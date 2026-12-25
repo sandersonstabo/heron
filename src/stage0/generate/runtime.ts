@@ -1,7 +1,7 @@
 import { type Assembler, type Label, condition, register } from "../machine-code/assembler.ts";
 import { type DataSection, header, object } from "../machine-code/data-section.ts";
 
-const { rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r15 } = register;
+const { rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r14, r15 } = register;
 
 export const nil = 1n;
 export const finish_input = 2n;
@@ -27,6 +27,14 @@ export interface Runtime {
   readonly exit: Label;
   readonly checked_one: Label;
   readonly pack_bytes: Label;
+  readonly program_arguments: Label;
+  readonly open_file: Label;
+  readonly remove_file: Label;
+  readonly close_file: Label;
+  readonly read_all: Label;
+  readonly write_to: Label;
+  readonly leave: Label;
+  readonly is_unicode: Label;
 }
 
 const heap_size = 1n << 36n;
@@ -96,9 +104,10 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
     asm.return();
   });
 
-  const check_input = routine(() => {
+  const is_encoded = routine(() => {
     const next = asm.label();
     const done = asm.label();
+    const wrong = asm.label();
     asm.op("mov", rcx, r8);
     asm.bind(next);
     asm.op("cmp", rcx, r9);
@@ -108,7 +117,7 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
     asm.op_constant("cmp", rax, 0x80);
     asm.jump_if(condition.below, single);
     asm.op_constant("cmp", rax, 0xc0);
-    asm.jump_if(condition.below, bad_input);
+    asm.jump_if(condition.below, wrong);
     for (const { size, limit, mask, least } of [
       { size: 2, limit: 0xe0, mask: 0x1f, least: 0x80 },
       { size: 3, limit: 0xf0, mask: 0x0f, least: 0x800 },
@@ -122,26 +131,30 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
         asm.load_byte(rdx, rcx, offset);
         asm.op_constant("xor", rdx, 0x80);
         asm.op_constant("cmp", rdx, 0x40);
-        asm.jump_if(condition.above_equal, bad_input);
+        asm.jump_if(condition.above_equal, wrong);
         asm.shift("shl", rax, 6);
         asm.op("or", rax, rdx);
       }
       asm.op_constant("cmp", rax, least);
-      asm.jump_if(condition.below, bad_input);
+      asm.jump_if(condition.below, wrong);
       asm.op_constant("cmp", rax, 0x10ffff);
-      asm.jump_if(condition.above, bad_input);
+      asm.jump_if(condition.above, wrong);
       asm.shift("shr", rax, 11);
       asm.op_constant("cmp", rax, 0x1b);
-      asm.jump_if(condition.equal, bad_input);
+      asm.jump_if(condition.equal, wrong);
       asm.op_constant("add", rcx, size);
       asm.jump(next);
       asm.bind(longer);
     }
-    asm.jump(bad_input);
+    asm.jump(wrong);
     asm.bind(single);
     asm.op_constant("add", rcx, 1);
     asm.jump(next);
     asm.bind(done);
+    asm.constant(rax, 1n);
+    asm.return();
+    asm.bind(wrong);
+    asm.constant(rax, 0n);
     asm.return();
   });
 
@@ -158,6 +171,7 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
 
   const start = routine(() => {
     asm.pop(rbx);
+    asm.op("mov", r14, rsp);
     map_memory(heap_size, 0x4022n);
     asm.op("mov", r15, rax);
     map_memory(stack_size, 0x4022n);
@@ -168,13 +182,13 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
     asm.return();
   });
 
-  const read_input = routine(() => {
+  const read_all = routine(() => {
     const again = asm.label();
     const done = asm.label();
+    asm.shift("sar", rdi, 1);
     asm.op("mov", r8, r15);
     asm.op("mov", r9, r15);
     asm.bind(again);
-    asm.constant(rdi, 0n);
     asm.op("mov", rsi, r9);
     asm.constant(rdx, 1n << 20n);
     asm.constant(rax, 0n);
@@ -184,7 +198,6 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
     asm.op("add", r9, rax);
     asm.jump(again);
     asm.bind(done);
-    asm.call(check_input);
     asm.address(r15, r9, 7);
     asm.op_constant("and", r15, -8);
     asm.constant(rcx, header(object.text, 0));
@@ -196,6 +209,126 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
     asm.store(r15, 24, rcx);
     asm.op("mov", rax, r15);
     asm.op_constant("add", r15, 32);
+    asm.return();
+  });
+
+  const text_is_encoded = () => {
+    asm.load(r8, rdi, 8);
+    asm.load(r9, rdi, 16);
+    asm.op("add", r9, r8);
+    asm.call(is_encoded);
+  };
+
+  const read_input = routine(() => {
+    asm.constant(rdi, 1n);
+    asm.call(read_all);
+    asm.push(rax);
+    asm.op("mov", rdi, rax);
+    text_is_encoded();
+    asm.op("test", rax, rax);
+    asm.pop(rax);
+    asm.jump_if(condition.equal, bad_input);
+    asm.return();
+  });
+
+  const is_unicode = routine(() => {
+    text_is_encoded();
+    asm.op("add", rax, rax);
+    asm.op_constant("add", rax, 1);
+    asm.return();
+  });
+
+  const give_number = () => {
+    asm.op("add", rax, rax);
+    asm.op_constant("add", rax, 1);
+    asm.return();
+  };
+
+  const terminated_path = routine(() => {
+    asm.op("mov", r8, rsi);
+    asm.load(rsi, rdi, 8);
+    asm.load(rcx, rdi, 16);
+    asm.op("mov", rdi, r15);
+    asm.copy_bytes();
+    asm.constant(rax, 0n);
+    asm.store_byte(rdi, 0, rax);
+    asm.op("mov", rdi, r15);
+    asm.op("mov", rsi, r8);
+    asm.return();
+  });
+
+  const open_file = routine(() => {
+    asm.call(terminated_path);
+    asm.shift("sar", rsi, 1);
+    asm.shift("sar", rdx, 1);
+    asm.constant(rax, 2n);
+    asm.system_call();
+    give_number();
+  });
+
+  const remove_file = routine(() => {
+    asm.call(terminated_path);
+    asm.constant(rax, 87n);
+    asm.system_call();
+    give_number();
+  });
+
+  const close_file = routine(() => {
+    asm.shift("sar", rdi, 1);
+    asm.constant(rax, 3n);
+    asm.system_call();
+    give_number();
+  });
+
+  const write_to = routine(() => {
+    asm.shift("sar", rdi, 1);
+    asm.call(write);
+    asm.constant(rax, 1n);
+    asm.return();
+  });
+
+  const leave = routine(() => {
+    asm.shift("sar", rdi, 1);
+    asm.jump(exit);
+  });
+
+  const program_arguments = routine(() => {
+    const next = asm.label();
+    const done = asm.label();
+    const scan = asm.label();
+    const ended = asm.label();
+    asm.constant(rax, nil);
+    asm.load(rcx, r14, 0);
+    asm.bind(next);
+    asm.op_constant("sub", rcx, 1);
+    asm.jump_if(condition.below_equal, done);
+    asm.op("mov", rsi, rcx);
+    asm.shift("shl", rsi, 3);
+    asm.op("add", rsi, r14);
+    asm.load(rsi, rsi, 8);
+    asm.op("mov", rdi, rsi);
+    asm.bind(scan);
+    asm.load_byte(rdx, rdi, 0);
+    asm.op("test", rdx, rdx);
+    asm.jump_if(condition.equal, ended);
+    asm.op_constant("add", rdi, 1);
+    asm.jump(scan);
+    asm.bind(ended);
+    asm.op("sub", rdi, rsi);
+    asm.constant(rdx, header(object.text, 0));
+    asm.store(r15, 0, rdx);
+    asm.store(r15, 8, rsi);
+    asm.store(r15, 16, rdi);
+    asm.constant(rdx, 0n);
+    asm.store(r15, 24, rdx);
+    asm.constant(rdx, header(object.cons, 2));
+    asm.store(r15, 32, rdx);
+    asm.store(r15, 40, r15);
+    asm.store(r15, 48, rax);
+    asm.address(rax, r15, 32);
+    asm.op_constant("add", r15, 56);
+    asm.jump(next);
+    asm.bind(done);
     asm.return();
   });
 
@@ -610,7 +743,8 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
   });
 
   return {
-    equal, append, length, scalars, text_of, scalar, reverse, feed, collect_one, collect_many, trap, overflow, division,
+    equal, append, length, program_arguments, open_file, remove_file, close_file, read_all, write_to, leave, is_unicode,
+    scalars, text_of, scalar, reverse, feed, collect_one, collect_many, trap, overflow, division,
     start, read_input, write, exit, checked_one, pack_bytes,
   };
 };

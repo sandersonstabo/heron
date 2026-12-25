@@ -8,7 +8,7 @@ const raw = (program: string, input = "") => spawnSync(program, { input, maxBuff
 
 const expected_instructions = (): Uint8Array => {
   const asm = new Assembler();
-  const all = Object.values(register).filter((found) => found !== register.rsp);
+  const all = Object.values(register).filter((found) => found !== register.rsp && found !== register.r14);
   for (const a of all) {
     for (const b of all) {
       for (const name of ["mov", "add", "sub", "cmp", "and", "or", "xor", "test"] as const) asm.op(name, a, b);

@@ -107,6 +107,7 @@ export type Definition = Data.TaggedEnum<{
   Gives: { readonly names: ReadonlyArray<string>; readonly at: number };
   Use: {
     readonly source: string;
+    readonly is_text: boolean;
     readonly alias: string | undefined;
     readonly names: ReadonlyArray<string>;
     readonly at: number;

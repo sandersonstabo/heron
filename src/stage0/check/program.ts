@@ -243,11 +243,12 @@ class Checker {
 
   main(file: SourceFile): void {
     const main = this.find_declared(file, "main");
-    if (main === undefined || main.arrow.kind.startsWith("⇝")) return;
+    if (main === undefined) return;
     const { from, to, fails } = this.arrow_type(main, false);
+    if (main.arrow.kind === "⇝" && is_same(from, known("Event")) && is_same(to, known("Request"))) return;
     const gives = describe_type(to);
     if (describe_type(from) !== "Text" || (gives !== "Text" && gives !== "List ℤ")) {
-      this.mistake(main.file, main.signature.at, "`main` must take Text and give Text, or List ℤ for raw bytes");
+      this.mistake(main.file, main.signature.at, "`main` must be a machine from Event to Request, or a function from Text to Text or List ℤ");
     }
     if (fails.length > 1) this.mistake(main.file, main.signature.at, "`main` can only fail with one type");
   }
@@ -418,7 +419,7 @@ class Checker {
         }
         const key = this.key(place.file, "value", name);
         if (this.values.has(key)) return this.value_type(key, place, at);
-        const primitive = this.primitive(name);
+        const primitive = this.primitive(name, place.file);
         if (primitive !== undefined) return primitive;
         this.mistake(place.file, at, `there is no value called \`${name}\``);
         return unknown();
@@ -438,7 +439,8 @@ class Checker {
     });
   }
 
-  primitive(name: string): Checked | undefined {
+  primitive(name: string, file: SourceFile): Checked | undefined {
+    if (name.startsWith("system_") && file.name !== "prelude.heron") return undefined;
     const pure = (from: Checked, to: Checked) => Checked.Function({ from, to, fails: [], partial: false });
     const member = unknown();
     return new Map([
@@ -447,6 +449,15 @@ class Checker {
       ["scalar", pure(integer, character)],
       ["scalars", pure(text, integer)],
       ["reverse", pure(list(member), list(member))],
+      ["system_arguments", pure(integer, list(text))],
+      ["system_open", pure(product([text, integer, integer]), integer)],
+      ["system_remove", pure(text, integer)],
+      ["system_close", pure(integer, integer)],
+      ["system_read", pure(integer, text)],
+      ["system_write", pure(product([integer, text]), integer)],
+      ["system_exit", pure(integer, integer)],
+      ["system_pack", pure(list(integer), text)],
+      ["system_is_unicode", pure(text, truth)],
     ]).get(name);
   }
 

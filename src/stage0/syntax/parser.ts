@@ -474,6 +474,7 @@ const definition: Parser<Definition> = flat_map(
           all({
             at: here,
             mark: symbol("use"),
+            is_text: ((tokens, index) => Result.succeed([starts_literal(tokens, index), index])) satisfies Parser<boolean>,
             source: module_source,
             alias: optional("as", name),
             names: when_next<ReadonlyArray<string>>(
@@ -482,7 +483,7 @@ const definition: Parser<Definition> = flat_map(
               succeed([]),
             ),
           }),
-          ({ at, source, alias, names }) => Definition.Use({ source, alias, names, at }),
+          ({ at, source, is_text, alias, names }) => Definition.Use({ source, is_text, alias, names, at }),
         ),
         when_next(
           next_is("test"),

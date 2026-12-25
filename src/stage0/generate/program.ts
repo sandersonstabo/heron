@@ -52,7 +52,22 @@ const comparisons: Readonly<Record<string, Condition>> = {
   ">": condition.greater,
   "≥": condition.greater_equal,
 };
-const primitives = new Set(["text", "code", "scalar", "scalars", "reverse"]);
+const primitives: Readonly<Record<string, { readonly arity: number; readonly routine?: keyof Runtime }>> = {
+  text: { arity: 1, routine: "text_of" },
+  code: { arity: 1 },
+  scalar: { arity: 1, routine: "scalar" },
+  scalars: { arity: 1, routine: "scalars" },
+  reverse: { arity: 1, routine: "reverse" },
+  system_arguments: { arity: 1, routine: "program_arguments" },
+  system_open: { arity: 3, routine: "open_file" },
+  system_remove: { arity: 1, routine: "remove_file" },
+  system_close: { arity: 1, routine: "close_file" },
+  system_read: { arity: 1, routine: "read_all" },
+  system_write: { arity: 2, routine: "write_to" },
+  system_exit: { arity: 1, routine: "leave" },
+  system_pack: { arity: 1, routine: "pack_bytes" },
+  system_is_unicode: { arity: 1, routine: "is_unicode" },
+};
 const small = (value: bigint): bigint => value * 2n + 1n;
 const boolean = { no: small(0n), yes: small(1n) } as const;
 
@@ -443,13 +458,12 @@ class Generator {
       return this.build(tag.id, values, frame);
     }
     const key = name === undefined ? undefined : this.scopes.find(frame.file, "value", name);
-    if (name !== undefined && key === undefined && primitives.has(name) && only !== undefined && values.length === 1) {
-      this.expr(only, frame);
-      if (name === "code") return;
-      asm.op("mov", rdi, rax);
-      return asm.call(
-        name === "text" ? runtime.text_of : name === "scalar" ? runtime.scalar : name === "scalars" ? runtime.scalars : runtime.reverse,
-      );
+    const primitive = name === undefined || key !== undefined ? undefined : primitives[name];
+    if (primitive !== undefined) {
+      this.push_all(values, frame);
+      if (primitive.routine === undefined) return asm.pop(rax);
+      [rdi, rsi, rdx].slice(0, primitive.arity).toReversed().forEach((target) => asm.pop(target));
+      return asm.call(runtime[primitive.routine]);
     }
     const callable = key === undefined ? undefined : this.callables.get(key);
     const spread = values.length === 1 && only !== undefined && Expr.$is("Tuple")(only) && only.members.length > 1 && callable?.arity !== 1 ? only.members : values;
@@ -707,7 +721,7 @@ class Generator {
         if (binding !== undefined) return this.read(binding);
         if (callable !== undefined) return asm.constant(rax, BigInt(this.data.closure(callable.label, callable.arity)));
         if (value !== undefined) return this.expr(value.value, { ...frame, file: value.file, scope: new Map() });
-        if (primitives.has(name)) return this.expr(primitive_function(name, at), frame);
+        if (primitives[name] !== undefined) return this.expr(primitive_function(name, at), frame);
         this.mistake(frame.file, at, `there is no value called \`${name}\``);
       },
       Tag: ({ tag, at }) => {
@@ -966,8 +980,11 @@ class Generator {
 
   main_entry(files: ReadonlyArray<SourceFile>): void {
     const { asm, runtime } = this;
-    const [, file] = files;
-    const main = file === undefined ? undefined : this.callables.get(this.key(file, "value", "main"));
+    const [prelude, file] = files;
+    const key = file === undefined ? "" : this.key(file, "value", "main");
+    const machine = this.machines.get(key);
+    if (machine !== undefined && prelude !== undefined) return this.machine_entry(machine, prelude);
+    const main = this.callables.get(key);
     if (main === undefined || main.arity !== 1) {
       if (file !== undefined) this.mistake(file, 0, "there is no `main : Text → Text`");
       return;
@@ -990,7 +1007,100 @@ class Generator {
     asm.constant(rdi, 0n);
     asm.jump(runtime.exit);
     asm.bind(failed);
-    const [failure] = arrow_of(main.signature.type)?.fails ?? [];
+    this.report_failure(main.signature);
+  }
+
+  machine_entry({ start, step, file, signature }: Machine, prelude: SourceFile): void {
+    const { asm, runtime } = this;
+    const at = signature.at;
+    if (start === undefined) return this.mistake(file, at, "`main` has no starting state");
+    const set_slots = asm.enter();
+    const failed = asm.label();
+    const [next, drained, last, finished] = [asm.label(), asm.label(), asm.label(), asm.label()];
+    const frame: Frame = { file, exit: failed, scope: new Map(), slots: { count: 0 } };
+    const [sink, main, events] = [this.slot(frame), this.slot(frame), this.slot(frame)];
+    const perform = asm.label();
+    const create = (into: number, code: Label, put_sink: () => void) => {
+      asm.store(r15, instance.state, rax);
+      asm.constant(rcx, header(object.instance, 3));
+      asm.store(r15, 0, rcx);
+      asm.code_address(rcx, code);
+      asm.store(r15, instance.step, rcx);
+      put_sink();
+      asm.store(r15, instance.sink, rcx);
+      asm.store(rbp, into, r15);
+      asm.op_constant("add", r15, 32);
+    };
+    asm.constant(rax, nil);
+    create(sink, perform, () => asm.constant(rcx, 0n));
+    this.expr(start, frame);
+    create(main, step, () => asm.load(rcx, rbp, sink));
+    const zero = Expr.Constant({ value: Literal.Integer({ value: 0n }), at });
+    const words = Expr.Apply({ target: Expr.Name({ path: ["system_arguments"], at }), arguments: [zero], at });
+    const event = Expr.Apply({ target: Expr.Tag({ tag: "Arguments", at }), arguments: [words], at });
+    this.expr(Expr.Items({ members: [event], at }), { ...frame, file: prelude });
+    asm.store(rbp, events, rax);
+    const send = () => {
+      asm.load(rdi, rbp, main);
+      asm.call(step);
+      asm.op("test", rdx, rdx);
+      asm.jump_if(condition.not_equal, failed);
+    };
+    asm.bind(next);
+    asm.load(rax, rbp, events);
+    asm.op_constant("cmp", rax, Number(nil));
+    asm.jump_if(condition.equal, drained);
+    asm.load(rsi, rax, 8);
+    asm.load(rax, rax, 16);
+    asm.store(rbp, events, rax);
+    send();
+    asm.load(rax, rbp, main);
+    asm.load(rax, rax, instance.state);
+    asm.op("test", rax, rax);
+    asm.jump_if(condition.equal, finished);
+    asm.jump(next);
+    asm.bind(drained);
+    asm.load(rcx, rbp, sink);
+    asm.load(rdi, rcx, instance.state);
+    asm.op_constant("cmp", rdi, Number(nil));
+    asm.jump_if(condition.equal, last);
+    asm.constant(rax, nil);
+    asm.store(rcx, instance.state, rax);
+    asm.call(runtime.reverse);
+    asm.store(rbp, events, rax);
+    asm.jump(next);
+    asm.bind(last);
+    asm.constant(rsi, finish_input);
+    send();
+    asm.bind(finished);
+    asm.constant(rdi, 0n);
+    asm.jump(runtime.exit);
+    asm.bind(failed);
+    this.report_failure(signature);
+    set_slots(frame.slots.count);
+    const answered = asm.label();
+    const performer = this.callables.get("perform");
+    asm.bind(perform);
+    asm.op_constant("cmp", rsi, Number(finish_input));
+    asm.jump_if(condition.equal, answered);
+    asm.push(rdi);
+    asm.push(rsi);
+    if (performer !== undefined) asm.call(performer.label);
+    asm.op_constant("add", rsp, 8);
+    asm.pop(rdi);
+    asm.op_constant("cmp", rax, Number(nil));
+    asm.jump_if(condition.equal, answered);
+    asm.load(rcx, rdi, instance.state);
+    asm.store(rax, 16, rcx);
+    asm.store(rdi, instance.state, rax);
+    asm.bind(answered);
+    asm.constant(rdx, 0n);
+    asm.return();
+  }
+
+  report_failure(signature: Signature): void {
+    const { asm, runtime } = this;
+    const [failure] = arrow_of(signature.type)?.fails ?? [];
     if (failure !== undefined && Type.$is("Named")(failure) && failure.name === "Text") {
       asm.op("mov", rsi, rax);
       asm.constant(rdi, 2n);
