@@ -404,12 +404,21 @@ const summand: Parser<Summand> = all({ tag, fields: many_while(starts_type_atom,
 
 const example: Parser<Example> = flat_map(line, () => all({ at: here, input: expression, outcome }));
 
+const path_step = when_next(
+  next_is("‥"),
+  map(symbol("‥"), () => ".."),
+  name,
+);
+
 const module_source = when_next(
   starts_literal,
   take("a file", (token) => (Token.$is("Text")(token) ? token.value : undefined)),
   when_next(
-    next_is("."),
-    map(all({ dot: symbol("."), slash: symbol("/"), file: name }), ({ file }) => `./${file}`),
+    next_is(".", "‥"),
+    map(
+      all({ start: one_of_symbols([".", "‥"]), slash: symbol("/"), steps: separated(path_step, "/") }),
+      ({ start, steps }) => [start === "." ? "." : "..", ...steps].join("/"),
+    ),
     name,
   ),
 );

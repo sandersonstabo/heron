@@ -8,6 +8,8 @@ import { show_tree } from "./show-tree.ts";
 const everything = `gives f, Shape
 use text as t (from_hex, Set)
 use "a b.sql" as orders
+use ./near
+use ../up/../side/file
 
 Tree A = Leaf ⊎ Node (Tree A) A (Tree A)
 

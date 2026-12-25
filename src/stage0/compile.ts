@@ -24,7 +24,7 @@ const load_used = (read: ReadSource, loaded: ReadonlyArray<SourceFile>, file: So
   file.definitions.filter(Definition.$is("Use")).reduce<Loaded>(
     (before, { source, at }) =>
       Result.flatMap(before, (files) => {
-        const path = source.startsWith("./") ? `${join(dirname(file.name), source.slice(2))}.heron` : undefined;
+        const path = source.startsWith(".") ? `${join(dirname(file.name), source)}.heron` : undefined;
         if (path !== undefined && files.some(({ name }) => name === path)) return Result.succeed(files);
         const found = path === undefined ? undefined : read(path);
         return path === undefined || found === undefined

@@ -10,7 +10,8 @@ Names that start with a capital are types or tags. All other names are values. I
 file        = { header } , { definition } ;
 header      = "gives" , names
             | "use" , source , [ "as" , name ] , [ "(" , names , ")" ] ;
-source      = name | "./" , path | text ;
+source      = name | ( "." | ".." ) , "/" , step , { "/" , step } | text ;
+step        = name | ".." ;
 
 definition  = signature | value | data | test ;
 data        = Name , { name } , "=" , summand , { "⊎" , summand } ;
