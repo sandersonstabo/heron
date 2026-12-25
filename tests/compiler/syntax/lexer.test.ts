@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Result } from "effect";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { type Goal, compile } from "../../../src/stage0/compile.ts";
+import { compile } from "../../../src/stage0/compile.ts";
+import type { Goal } from "../../../src/stage0/generate/program.ts";
 import { lex } from "../../../src/stage0/syntax/lexer.ts";
 import { Token } from "../../../src/stage0/syntax/token.ts";
 
