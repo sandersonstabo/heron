@@ -1,0 +1,65 @@
+# Mealy errors
+
+Every error has the same shape. This is the format for the compiler written in Mealy. Stage 0 prints single lines.
+
+```text
+[CODE]: one technical sentence, precise enough to act on
+
+  file:line:column
+  the source, with the exact expression marked
+
+  why:   the chain of facts that led here, shortest first
+  means: the same problem in plain words
+  fix:   a change that would resolve it, only when there is one clear choice
+```
+
+A code is a name, not a number, so it can be read, searched and remembered. A code never changes meaning. `mealy explain CODE` prints its rule from the core and a small example.
+
+## A missing transition
+
+```text
+[TRANSITION_UNDEFINED]: δ is not total for `door`: no rule covers (Shut _, Lock _)
+
+  door.mealy:7:3
+  7 |   Shut 1 ? Lock _   ⇒ Open
+    |        ^ covers Shut 1 only
+
+  why:   Open ─ Push → Shut 1        door.mealy:6
+         Open ─ Lock 2 → Shut 2      door.mealy:5
+         Shut 2 ─ Lock 0 → nothing
+  means: once `door` is shut with anything but 1, a Lock has nowhere to go
+```
+
+The chain is the shortest sequence of inputs that reaches the problem from the starting state, when the compiler can find one. Otherwise it shows the state and input alone and says that it found no path.
+
+## A type mismatch
+
+```text
+[TYPE_MISMATCH]: cannot unify List ℤ with List Text in the result of `names`
+
+  users.mealy:12:9
+  12 |   us ↦ map us age
+     |        ^^^^^^^^^^ List ℤ
+
+  why:   `age` gives ℤ                      users.mealy:4
+         `map` gives a List of what `age` gives
+         `names` promises List Text         users.mealy:11
+```
+
+## While running
+
+```text
+[FAILURE_UNHANDLED]: `load` failed with NotFound "config.json" and `main` does not handle it
+
+  load ? p                 config.mealy:8    p = "config.json"
+  main                     app.mealy:3
+  2 calls inside std.disk hidden, --full shows them
+```
+
+A trace shows the program's own code only. Runs of library calls and repeated recursion fold into one line that says how many were hidden. For a machine, the trace is the last inputs it received and the states it went through, because those explain its state and a call stack does not.
+
+## For people and for agents
+
+The terminal shows the form above. `--json` gives the same error with every step of the chain, each with its place and type, and nothing folded.
+
+This split follows Krishnamurthi and Flatt, *Type-Error Ablation and AI Coding Agents*, 2026. In their main experiment agents fixed 47.8% of type errors when shown one location and 52.8% when shown the whole chain. They call the result very preliminary.
