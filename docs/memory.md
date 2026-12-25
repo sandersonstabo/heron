@@ -4,32 +4,41 @@ Heron has no tracing collector, no `free` and no lifetimes in types. Memory is r
 
 ## Why it can work
 
-- Data is immutable and built strictly, so a value can only point at values older than itself. Data has no cycles, and a count that reaches zero is always right.
+- Data is immutable and built strictly, so a finished value can only point at values that were finished before it. Data has no cycles, and a count that reaches zero is always right.
 - A machine's state is its only long-lived memory, and transitions are the only points where that state changes.
 
 ## The ledger
 
 Every rule is an entry in a ledger. Taking a value apart earns its cells, and building one spends them.
 
-1. **Balance.** For each rule the compiler knows how many cells of each size its patterns earn and its results spend. Where nobody else holds the value, earned cells are spent directly. A rule that balances touches no allocator.
+1. **Balance.** For each rule the compiler knows how many cells of each size its own patterns earn and its own constructors spend. What the functions it calls allocate is not part of this. Where nobody else holds the value, earned cells are spent directly. A rule that balances takes nothing from the allocator itself.
 2. **Frame.** A value that does not outlive the function that made it lives in the stack frame and never enters the ledger.
 3. **Count.** Naming a value twice shares it, and a shared value carries a plain count. Values used once have no count operations beyond the check that nobody else holds them.
 4. **Debt.** A value that dies is not taken apart. It is added to a list of debts in constant time. An allocation pays one debt: it takes one dead cell, adds that cell's children to the list if nobody else holds them, and uses the cell. Fresh memory is used only when there is no debt.
-5. **Region.** Machines joined with `⨟` share one region, so values pass between them by moving a pointer. A region runs on one core at a time, so its counts are never atomic. When the pipeline ends, the region's pages are returned at once and its debts are forgotten.
+5. **Region.** A machine that is started, and not just applied, has a region, which it shares with the machines joined to it by `⨟`. Values pass between them by moving a pointer. A region runs on one core at a time, so its counts are never atomic. When the machines end, the region's pages are returned at once and its debts are forgotten. A machine applied like a function runs in its caller's region, so its result can stay there.
 
-Values cross between regions only at `∥` and at ports. A value built to be sent is built in the receiver's region. A value that already exists is copied, unless it is frozen, which shares it between regions with an atomic count. `heron check --cost` lists each copy, freeze and count.
+Values cross between regions only at ports and between machines that run at the same time. A value built to be sent is built in pages of its own, which then become the receiver's. A value that already exists is copied. A frozen value is copied once, with everything it points at, into storage that belongs to no region. It has atomic counts there and lives until they reach zero, so no region can end too early for it. `heron check --cost` lists each copy, freeze and count.
 
 ### What follows from debt
 
-With cells of one size, fresh memory is taken only when every dead cell has been used. The region then never holds more cells than were reachable at its largest moment, which is the same bound as freeing eagerly. Dropping any structure takes constant time, however large it is.
+With cells of one size, a region never holds more cells than were reachable at its largest moment, counting a cell being built as reachable. The argument assumes that counts are exact, that every dead cell with a zero count is on the list, and that an allocation always takes from the list first:
 
-With several sizes, each size has its own list. An allocation that finds its list empty pays a small fixed number of debts from the others before taking fresh memory. The exact bound no longer holds, and how far it is exceeded has not been measured.
+- Suppose some cell is dead. Data has no cycles, so among the dead cells there is one that no dead cell points at. Nothing reachable points at it either, so its count is zero and it is on the list.
+- So the list is empty only when no cell is dead. Fresh memory is taken only then, when every cell held is reachable.
+
+This bounds cells against the same sequence of allocations. Debt can itself cause extra copies, as described under limits, and those are extra allocations.
+
+A dead cell no longer needs its count, so the list is threaded through the counts and takes no memory of its own. Dropping any structure takes constant time, however large it is.
+
+With several sizes, each size has its own list. An allocation that finds its list empty pays a small fixed number of debts from the others before taking fresh memory. The exact bound no longer holds, and how far it is exceeded has not been measured. A region that lives as long as a server also has to give empty pages back after a peak, which is not designed yet.
 
 Files, sockets and other resources are never debts. They belong to a state and close when the machine leaves it.
 
 ### Bounds as claims
 
-Because each rule's balance is known, a claim about the size of a state is also a claim about memory. From `□ (Cart xs ∨ Paying xs ⊃ #xs ≤ 100)` the compiler can derive a ceiling for the machine, and a program can state one with `□ cells ≤ 400`. Such a claim is checked like any other: it holds at the start, and each rule preserves it.
+A claim about a state is a claim about memory only when it bounds everything the state holds. `□ (Cart xs ∨ Paying xs ⊃ #xs ≤ 100)` bounds the length of a list and says nothing about the size of its elements, which may be text or unbounded integers.
+
+A ceiling on memory therefore needs three things: a bound on the size of every field, the largest amount a transition allocates before it ends, and the largest amount waiting to be received. With those the compiler can add up a ceiling in bytes. The notation is not decided.
 
 ### What was tried
 
@@ -49,20 +58,23 @@ The third column marked each pointer as shared or not, so that unshared values h
 
 ## Guarantees a program can ask for
 
-- `□ in_place` on a function states that it neither allocates nor frees and uses constant stack, given arguments that nobody else holds. The compiler rejects the function if it cannot show this.
-- When an argument is shared after all, the function copies it once. A caller that must rule this out states `□ unique x`.
+These are contracts of a function, not `□` claims. Their notation is not decided.
+
+- *In place* states that a function neither allocates nor frees and uses constant stack, given unique arguments. The compiler rejects the function if it cannot show this.
+- *Unique* means that a value, and everything it points at, has never been shared since it was built. It does not mean that nobody shares it now, because a dead value in debt may still hold a count.
+- When an argument is not known to be unique, the function checks the count and copies when it has to.
 
 ## Building data front to back
 
-A recursive call whose result only becomes a field of new data is compiled as a loop that fills the field in later. `map` therefore runs in constant stack without reversing its result.
+A recursive call whose result only becomes a field of new data is compiled as a loop that fills the field in later. `map` therefore uses constant stack of its own without reversing its result. The unfinished value cannot be read, shared or sent until its last field is filled, so finished data still has no cycles.
 
 ## Separate checking
 
-Whether a parameter is borrowed or owned is inferred inside a definition and written in its signature when it is borrowed. Changing a body never changes what its callers compiled against.
+A parameter is owned unless its signature says that it is borrowed. The compiler suggests borrowing and never decides it silently. Changing a body therefore never changes what its callers compiled against. A function passed as a value always owns its parameters.
 
 ## Limits
 
-- Counting is automatic memory management. It is not free, and the design goal is to remove most of it, not to claim it is absent.
+- Counting is automatic memory management, and in the broad sense it is garbage collection. There is no tracing and no pause to scan the heap. Counting is not free, and the design goal is to remove most of it, not to claim it is absent.
 - A dead value in debt still counts as a holder of its children. A child that could have been updated in place may be copied once instead.
 - Debt moves the work of freeing into later allocations. It does not remove it.
 - `F64` arrays and other large flat values need their own treatment, which is not designed yet.
