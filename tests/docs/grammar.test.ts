@@ -1,13 +1,14 @@
 import { globSync, readFileSync } from "node:fs";
-import { Result } from "effect";
 import { describe, expect, test } from "vitest";
-import { lex } from "../../src/stage0/syntax/lexer.ts";
-import { parse } from "../../src/stage0/syntax/parser.ts";
+import { tokens_of, tree_of } from "../compiler/tree.ts";
 import { every_construct } from "../syntax/every-construct.ts";
 import { accepts, read_grammar, undefined_rules } from "./grammar.ts";
 
 const grammar = read_grammar(readFileSync("docs/heron.ebnf", "utf8"));
-const is_accepted = (source: string) => Result.match(lex(source), { onFailure: () => false, onSuccess: (tokens) => accepts(grammar, tokens) });
+const is_accepted = (source: string) => {
+  const tokens = tokens_of(source);
+  return tokens !== undefined && accepts(grammar, tokens);
+};
 
 describe("the official grammar", () => {
   test("defines every rule it uses", () => {
@@ -24,7 +25,7 @@ describe("the official grammar", () => {
       const around = (middle: ReadonlyArray<string>) => [...words.slice(0, index), ...middle, ...words.slice(index + 1)].join("");
       return /^\s*$/u.test(word) ? [] : [around([]), around([word, " ", word]), around(["="]), around(["("]), around(["x"]), around(["✗"])];
     });
-    const verdicts = altered.map((source) => [source, Result.isSuccess(parse(source))] as const);
+    const verdicts = altered.map((source) => [source, tree_of(source) !== undefined] as const);
     expect(new Set(verdicts.map(([, valid]) => valid)).size).toBe(2);
     expect(verdicts.filter(([source, valid]) => is_accepted(source) !== valid).map(([source]) => source)).toEqual([]);
   }, 30_000);

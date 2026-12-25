@@ -1,14 +1,9 @@
-import { Result } from "effect";
 import { describe, expect, test } from "vitest";
-import { compile } from "../../src/stage0/compile.ts";
+import { problems } from "../../heron.ts";
 
 const library = "gives read_k, Kept\n\nk = 10\nKept   = Kept ℤ\nHidden = Hidden\n\nsecret : ℤ → ℤ\n  n ↦ n + k\n\nread_k : ℤ → ℤ\n  n ↦ secret n\n";
 
-const mistakes = (source: string, files: Readonly<Record<string, string>> = { "library.heron": library }): ReadonlyArray<string> =>
-  Result.match(compile("app.heron", source, "tests", (path) => files[path]), {
-    onFailure: (lines) => lines.map((line) => line.replace(/^[^:]+:\d+:\d+: /u, "")),
-    onSuccess: () => [],
-  });
+const mistakes = (source: string, files: Readonly<Record<string, string>> = { "library.heron": library }) => problems(source, files);
 
 describe("names in files", () => {
   test("what a file gives can be used", () => {

@@ -1,6 +1,6 @@
 # Heron errors
 
-Every error has the same shape. This is the format for the compiler written in Heron. Stage 0 prints single lines.
+Every error has the same shape. The compiler prints the sentence, the place and the marked source. It reports one problem for each definition. The `why`, `means` and `fix` lines, `heron explain`, `--json` and traces of running programs are designed and not built.
 
 ```text
 [CODE]: one technical sentence, precise enough to act on

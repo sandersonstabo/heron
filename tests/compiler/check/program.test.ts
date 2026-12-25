@@ -1,12 +1,5 @@
-import { Result } from "effect";
 import { describe, expect, test } from "vitest";
-import { compile } from "../../../src/stage0/compile.ts";
-
-const mistakes = (source: string): ReadonlyArray<string> =>
-  Result.match(compile("bad.heron", source, "tests"), {
-    onFailure: (lines) => lines.map((line) => line.replace(/^bad\.heron:\d+:\d+: /u, "")),
-    onSuccess: () => [],
-  });
+import { problems as mistakes } from "../../heron.ts";
 
 const door = (rules: string) => `Event = Push ⊎ Lock ℤ\n\ndoor : Event ⇝ Text\n  Open\n${rules}`;
 
@@ -123,6 +116,10 @@ describe("machines", () => {
 
   test("a machine that sends once cannot send and then fail", () => {
     expect(mistakes("f : Char ⇝¹ ℤ ✗ Text\n  Go\n  Go ? _ ! 1 ✗ \"late\"\n")).toHaveLength(1);
+  });
+
+  test("a rule for a state that nothing enters is reported", () => {
+    expect(mistakes(door("  _ ? ⊣ ⇒ ⊣\n  Open ? _ ⇒ Open\n  Dead ? _ ⇒ Open\n"))).toEqual(["`door` never enters the state `Dead`"]);
   });
 
   test("a state keeps the same field types everywhere", () => {

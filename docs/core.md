@@ -139,6 +139,23 @@ Checking claims and guards is undecidable in general. The compiler decides a fix
 
 A definition is checked against the signatures of what it uses, never their bodies. Anything a caller may rely on, including totality, borrowing and facts used to remove a check, is part of the signature. A definition is checked again when a signature it uses changes. Definitions that call each other in a circle are checked for termination together.
 
+## Programs
+
+A program is a file with a `main`. The full form is a machine:
+
+```
+main : Event ⇝ Request
+
+Event   = Arguments (List Text) ⊎ Found Text Text ⊎ Missing Text ⊎ NotText Text ⊎ Refused Text
+Request = Read Text ⊎ Write Text (List ℤ) ⊎ WriteProgram Text (List ℤ) ⊎ Print Text ⊎ Report Text ⊎ Exit ℤ
+```
+
+The machine receives `Arguments` first. It sends requests, which are carried out in the order it sends them, and what comes back arrives as the next input. The program is a value that describes its effects, and nothing in it can reach a file in any other way. The compiler is itself such a machine.
+
+A program that only transforms its input can be a function from `Text` to `Text`, or to `List ℤ` for raw bytes.
+
+A file can be used as data: `use "page.html" as page` makes `page` the `Text` the file held when the program was compiled.
+
 ## Replacing code while it runs
 
 Replacement swaps a whole set of definitions between two inputs, never one at a time. Two versions can each be total while a mixture of them is not.
@@ -152,6 +169,7 @@ Replacement swaps a whole set of definitions between two inputs, never one at a 
 
 - That a well typed program never reaches a state in which no rule applies, and that replacement preserves this
 - That grouping does not matter for `⨟`
-- Termination. Stage 0 only checks that `→` functions do not use `⇀` ones. `many` in the parser is an example that this will reject: it repeats a reader that is not known to consume anything, and needs a contract on its argument
-- `□`, ports, `∥` and `F64` are not in stage 0
-- Stage 0 stops the program where the core asks for a proof: a zero divisor, a number past 63 bits, and a `scalar` out of range
+- Termination. The compiler only checks that `→` functions do not use `⇀` ones. `many` in the parser is an example that this will reject: it repeats a reader that is not known to consume anything, and needs a contract on its argument
+- `□` is read and not checked. Ports, `∥` and `F64` are not in the compiler
+- `ℤ` stops the program past 63 bits instead of growing
+- A compiled program stops where the core asks for a proof: a zero divisor and a `scalar` out of range

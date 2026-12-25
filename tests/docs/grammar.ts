@@ -1,5 +1,4 @@
 import { Data } from "effect";
-import { Token } from "../../src/stage0/syntax/token.ts";
 
 type Form = Data.TaggedEnum<{
   Terminal: { readonly text: string };
@@ -68,14 +67,19 @@ export const read_grammar = (source: string): Grammar => {
   return rules;
 };
 
-const token_rules: Readonly<Record<string, (token: Token) => boolean>> = {
-  name: Token.$is("Name"),
-  tag: Token.$is("Tag"),
-  integer: Token.$is("Integer"),
-  text: Token.$is("Text"),
-  character: Token.$is("Character"),
-  "column one": Token.$is("Definition"),
-  "rule line": Token.$is("Line"),
+const token_rules: Readonly<Record<string, string>> = {
+  name: "Name",
+  tag: "Tag",
+  integer: "Integer",
+  text: "Text",
+  character: "Character",
+  "column one": "Definition",
+  "rule line": "Line",
+};
+
+const read_token = (line: string) => {
+  const [, kind = "", ...text] = line.split(" ");
+  return { kind, text: text.join(" ") };
 };
 
 export const undefined_rules = (grammar: Grammar): ReadonlyArray<string> => {
@@ -90,17 +94,14 @@ export const undefined_rules = (grammar: Grammar): ReadonlyArray<string> => {
   return [...grammar.values()].flatMap(used).filter((name) => !grammar.has(name) && !(name in token_rules));
 };
 
-export const accepts = (grammar: Grammar, all_tokens: ReadonlyArray<Token>): boolean => {
-  const tokens = all_tokens.filter((token) => !Token.$is("End")(token));
+export const accepts = (grammar: Grammar, lines: ReadonlyArray<string>): boolean => {
+  const tokens = lines.map(read_token).filter(({ kind }) => kind !== "End");
   const known = new Map<string, ReadonlySet<number>>();
   const step = (starts: ReadonlySet<number>, form: Form): ReadonlySet<number> =>
     new Set([...starts].flatMap((start) => [...ends(form, start)]));
   const rule_ends = (name: string, start: number): ReadonlySet<number> => {
-    const is_token = token_rules[name];
-    if (is_token !== undefined) {
-      const token = tokens[start];
-      return new Set(token !== undefined && is_token(token) ? [start + 1] : []);
-    }
+    const kind = token_rules[name];
+    if (kind !== undefined) return new Set(tokens[start]?.kind === kind ? [start + 1] : []);
     const key = `${name} ${start}`;
     const found = known.get(key) ?? ends(grammar.get(name) ?? Form.Either({ options: [] }), start);
     known.set(key, found);
@@ -110,7 +111,7 @@ export const accepts = (grammar: Grammar, all_tokens: ReadonlyArray<Token>): boo
     Form.$match(form, {
       Terminal: ({ text }) => {
         const token = tokens[start];
-        return new Set(token !== undefined && Token.$is("Symbol")(token) && token.text === text ? [start + 1] : []);
+        return new Set(token?.kind === "Symbol" && token.text === text ? [start + 1] : []);
       },
       Rule: ({ name }) => rule_ends(name, start),
       Sequence: ({ parts }) => parts.reduce<ReadonlySet<number>>(step, new Set([start])),

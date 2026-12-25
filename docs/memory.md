@@ -1,6 +1,6 @@
 # Heron memory
 
-Heron has no tracing collector, no `free` and no lifetimes in types. Memory is released at points the compiler chooses from the program text. This is the design. Stage 0 implements none of it and never frees memory.
+Heron has no tracing collector, no `free` and no lifetimes in types. Memory is released at points the compiler chooses from the program text. This is the design. The compiler implements none of it yet and never frees memory.
 
 ## Why it can work
 
