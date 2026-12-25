@@ -7,19 +7,45 @@ Mealy has no tracing collector, no `free` and no lifetimes in types. Memory is r
 - Data is immutable and built strictly, so a value can only point at values older than itself. Data has no cycles, and a count that reaches zero is always right.
 - A machine's state is its only long-lived memory, and transitions are the only points where that state changes.
 
-## Strategy
+## The ledger
 
-The compiler takes the first of these that applies to each value.
+Every rule is an entry in a ledger. Taking a value apart earns its cells, and building one spends them.
 
-1. **Frame.** A value that does not outlive the function that made it lives in the stack frame.
-2. **Reuse.** When a rule takes apart a value nobody else holds, a new value of the same size is written over it. No allocation happens.
-3. **Move.** A value whose last use is a send belongs to the receiver. Nothing is copied or counted.
-4. **Region.** Memory made during one transition that does not reach the next state is released in one step when the transition ends.
-5. **Count.** A value that is still shared carries a count. The count is dropped at the last use, not at the end of a scope.
+1. **Balance.** For each rule the compiler knows how many cells of each size its patterns earn and its results spend. Where nobody else holds the value, earned cells are spent directly. A rule that balances touches no allocator.
+2. **Frame.** A value that does not outlive the function that made it lives in the stack frame and never enters the ledger.
+3. **Count.** Naming a value twice shares it, and a shared value carries a plain count. Values used once have no count operations beyond the check that nobody else holds them.
+4. **Debt.** A value that dies is not taken apart. It is added to a list of debts in constant time. An allocation pays one debt: it takes one dead cell, adds that cell's children to the list if nobody else holds them, and uses the cell. Fresh memory is used only when there is no debt.
+5. **Region.** Machines joined with `⨟` share one region, so values pass between them by moving a pointer. A region runs on one core at a time, so its counts are never atomic. When the pipeline ends, the region's pages are returned at once and its debts are forgotten.
 
-A machine and everything its state reaches form a region that no other machine can point into. Counts inside a region therefore never need atomic instructions, and a machine can move to another core by moving one pointer.
+Values cross between regions only at `∥` and at ports. A value built to be sent is built in the receiver's region. A value that already exists is copied, unless it is frozen, which shares it between regions with an atomic count. `mealy check --cost` lists each copy, freeze and count.
 
-Sending a value the sender still uses copies it into the receiver, unless it is frozen first. A frozen value is shared by every machine and has an atomic count. Neither happens silently: `mealy check --cost` lists each copy, freeze and remaining count.
+### What follows from debt
+
+With cells of one size, fresh memory is taken only when every dead cell has been used. The region then never holds more cells than were reachable at its largest moment, which is the same bound as freeing eagerly. Dropping any structure takes constant time, however large it is.
+
+With several sizes, each size has its own list. An allocation that finds its list empty pays a small fixed number of debts from the others before taking fresh memory. The exact bound no longer holds, and how far it is exceeded has not been measured.
+
+Files, sockets and other resources are never debts. They belong to a state and close when the machine leaves it.
+
+### Bounds as claims
+
+Because each rule's balance is known, a claim about the size of a state is also a claim about memory. From `□ (Cart xs ∨ Paying xs ⊃ #xs ≤ 100)` the compiler can derive a ceiling for the machine, and a program can state one with `□ cells ≤ 400`. Such a claim is checked like any other: it holds at the start, and each rule preserves it.
+
+### What was tried
+
+A prototype in C inserted keys into an immutable binary tree while keeping up to 16 old versions, with one cell size on one core. Times are medians of 7 runs for 1,000,000 inserts over 200,000 keys.
+
+| Old version kept | Counts, eager freeing | Counts, debt | Counts only after sharing, debt |
+|---|---|---|---|
+| Never | 229 ms | 238 ms | 241 ms |
+| Every 10,000 inserts | 674 ms | 490 ms | 470 ms |
+| Every 100 inserts | 513 ms | 345 ms | 388 ms |
+| Every insert | 460 ms | 336 ms | 400 ms |
+| Longest time to drop everything | 73 ms | under 0.001 ms | under 0.001 ms |
+
+All three gave the same results, used the same number of cells and returned every cell.
+
+The third column marked each pointer as shared or not, so that unshared values had no count at all. It removed every count operation when nothing was shared and was still no faster, because the cell has to be read anyway. It was dropped.
 
 ## Guarantees a program can ask for
 
@@ -37,10 +63,13 @@ Whether a parameter is borrowed or owned is inferred inside a definition and wri
 ## Limits
 
 - Counting is automatic memory management. It is not free, and the design goal is to remove most of it, not to claim it is absent.
-- Reuse may hold memory slightly longer than needed. The bound is a constant for each active call.
-- Releasing one very large shared structure takes time in proportion to its size.
+- A dead value in debt still counts as a holder of its children. A child that could have been updated in place may be copied once instead.
+- Debt moves the work of freeing into later allocations. It does not remove it.
+- `F64` arrays and other large flat values need their own treatment, which is not designed yet.
 
 ## Sources
+
+The ledger combines known parts. Paying for frees at allocation goes back to Weizenbaum's list processor of 1963. Joining it with one region per pipeline and with claims about a machine's state is Mealy's own arrangement, and no search has been made for earlier work that does the same.
 
 | Idea | Paper |
 |---|---|
