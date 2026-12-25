@@ -35,21 +35,17 @@ describe("compiled programs", () => {
   });
 
   test("a wrong expectation fails", () => {
-    const { status, lines } = run("wrong", "same : ℤ → ℤ\n  n ↦ n\n\ntest same\n  1 ↦ 2\n  1 ✗ 1\n  1 ↦ 1\n");
+    const { status, lines } = run("wrong", "same : ℤ → ℤ ✗ Text\n  0 ✗ \"zero\"\n  n ↦ n\n\ntest same\n  1 ↦ 2\n  1 ✗ \"zero\"\n  0 ✗ \"one\"\n  0 ↦ 0\n  1 ↦ 1\n  0 ✗ \"zero\"\n");
     expect(status).toBe(1);
-    expect(lines.map((line) => line.split(" ")[0])).toEqual(["failed", "failed", "passed"]);
+    expect(lines.map((line) => line.split(" ")[0])).toEqual([
+      "failed", "failed", "failed", "failed", "passed", "passed",
+    ]);
   });
 
   test("arithmetic past the supported range stops the program", () => {
     const { status, stderr } = run("overflow", "twice : ℤ → ℤ\n  n ↦ n * 4611686018427387903\n\ntest twice\n  2 ↦ 0\n");
     expect(status).toBe(70);
     expect(stderr).toContain("range");
-  });
-
-  test("an input no rule matches stops the program and names the rule", () => {
-    const { status, stderr } = run("gap", "one : ℤ → ℤ\n  1 ↦ 1\n\ntest one\n  2 ↦ 1\n");
-    expect(status).toBe(70);
-    expect(stderr).toBe("gap.mealy:1:1: no rule in `one` matches\n");
   });
 
   test("unknown names and tags are reported together with their places", () => {

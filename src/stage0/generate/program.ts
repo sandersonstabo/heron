@@ -3,21 +3,10 @@ import { Assembler, type Condition, type Label, type Register, condition, fits_3
 import { DataSection, header, object } from "../machine-code/data-section.ts";
 import { code_start, write_executable } from "../machine-code/executable.ts";
 import { Action, Definition, type Example, Expr, type FunctionRule, Literal, Outcome, Pattern, Rule, Type } from "../syntax/tree.ts";
+import { MeaningMistake, type SourceFile, describe_place } from "../source-file.ts";
 import { type Runtime, emit_runtime, finish_input, instance, nil } from "./runtime.ts";
 
 const { rax, rcx, rdx, rsp, rbp, rsi, rdi, r15 } = register;
-
-export interface SourceFile {
-  readonly name: string;
-  readonly source: string;
-  readonly definitions: ReadonlyArray<Definition>;
-}
-
-export class MeaningMistake extends Data.TaggedError("MeaningMistake")<{
-  readonly file: SourceFile;
-  readonly at: number;
-  readonly message: string;
-}> {}
 
 export type Goal = "main" | "tests";
 
@@ -897,11 +886,6 @@ class Generator {
     return Result.succeed(write_executable({ code, data, entry }));
   }
 }
-
-export const describe_place = (file: Pick<SourceFile, "name" | "source">, at: number): string => {
-  const before = file.source.slice(0, at).split("\n");
-  return `${file.name}:${before.length}:${(before.at(-1)?.length ?? 0) + 1}`;
-};
 
 export const generate = (
   files: ReadonlyArray<SourceFile>, goal: Goal,
