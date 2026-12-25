@@ -76,7 +76,7 @@ export const show_tree = (source: string, definitions: ReadonlyArray<Definition>
 
   const definition = Definition.$match({
     Gives: ({ at, names }) => node("Gives", place(at), group(names, same)),
-    Use: ({ at, source: from, alias, names }) => node("Use", place(at), from, maybe(alias, same), group(names, same)),
+    Use: ({ at, source: from, is_text, alias, names }) => node(is_text ? "UseText" : "Use", place(at), from, maybe(alias, same), group(names, same)),
     DataType: ({ at, name, parameters, summands }) =>
       node("DataType", place(at), name, group(parameters, same), group(summands, ({ tag, fields }) => node("Summand", tag, group(fields, type)))),
     Value: ({ at, name, value }) => node("Value", place(at), name, expr(value)),

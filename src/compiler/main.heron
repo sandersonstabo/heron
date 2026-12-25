@@ -1,0 +1,104 @@
+use "../prelude/prelude.heron" as prelude
+
+use ./check/known
+use ./check/program
+use ./data/list
+use ./data/table
+use ./generate/program
+use ./names/path
+use ./names/resolve
+use ./names/scope
+use ./problem
+use ./syntax/parser
+use ./syntax/token
+use ./syntax/tree
+
+Job  = Job Text Text Text
+Need = Module Text ⊎ Words Text
+
+usage = "usage: heron build|test source.heron output\n       heron check source.heron\n"
+
+main : Event ⇝ Request ✗ Text
+  Begin
+  _                              ? ⊣                        ⇒ ⊣
+  Begin                          ? Arguments ws             ⇒ Next job [Module (source_of job)] [] Empty ↩                          where job = job_from ws
+  Next job (need ∷ rest) files texts ? _                    ! Read (path_of need)  ⇒ Wait job need rest files texts
+  Next (Job "check" _ _) [] files texts ? _                 ! Print "no problems\n"  ⇒ ⊣                                             where _ = checked files texts
+  Next (Job goal source output) [] files texts ? _          ! WriteProgram output (compiled goal source files texts)  ⇒ Written
+  Wait job (Words path) rest files texts ? Found _ t        ⇒ Next job rest files (put texts path t) ↩
+  Wait job (Module path) rest files texts ? Found _ t       ⇒ Next job (rest ⧺ new_needs file rest files texts) (files ⧺ [file]) texts ↩   where file = module path t
+  _                              ? Missing path             ✗ "[FILE_MISSING]: cannot find `" ⧺ path ⧺ "`\n"
+  _                              ? NotText path             ✗ "[FILE_NOT_TEXT]: `" ⧺ path ⧺ "` is not UTF-8\n"
+  _                              ? Refused path             ✗ "[FILE_REFUSED]: cannot write `" ⧺ path ⧺ "`\n"
+  _                              ? _                        ⇒ Written
+
+job_from : List Text → Job ✗ Text
+  "check" ∷ source ∷ []            ↦ Job "check" (used_path "" source) ""
+  "build" ∷ source ∷ output ∷ []   ↦ Job "build" (used_path "" source) output
+  "test" ∷ source ∷ output ∷ []    ↦ Job "test" (used_path "" source) output
+  _                                ✗ usage
+
+source_of : Job → Text
+  Job _ source _ ↦ source
+
+path_of : Need → Text
+  Module path  ↦ path
+  Words path   ↦ path
+
+module : Text × Text → File ✗ Text
+  path, t ↦ parse t ▷ (ds ↦ File path t ds; ✗ Mistake at expected ✗ show_problem path t (Problem at "SYNTAX" ("expected " ⧺ expected)))
+
+new_needs : File × List Need × List File × Table Text → List Need
+  File path _ ds, waiting, files, texts ↦
+      without_needs (needs_in path ds) (map waiting path_of ⧺ map files name_of ⧺ map (entries texts) (w, _ ↦ w) ⧺ [path])
+
+name_of : File → Text
+  File name _ _ ↦ name
+
+without_needs : List Need × List Text → List Need
+  [], _                ↦ []
+  need ∷ rest, known   ↦ contains known (path_of need) ▷ (True ↦ without_needs rest known; False ↦ need ∷ without_needs rest (path_of need ∷ known))
+
+needs_in : Text × List Definition → List Need
+  path, ds ↦ flatten (map ds (
+      Use _ True source _ _ ↦ [Words (used_path path source)];
+      Use _ False source _ _ ↦ [Module (used_path path (source ⧺ ".heron"))];
+      _ ↦ []))
+
+with_texts : Table Text × File → File
+  texts, File path source ds ↦ File path source (map ds (d ↦ with_text texts path d))
+
+with_text : Table Text × Text × Definition → Definition
+  texts, path, Use at True source (Some w) ws ↦ find texts (used_path path source) ▷ (
+      Some t ↦ Value at w (Constant at (Phrase t));
+      None ↦ Use at True source (Some w) ws)
+  _, _, d ↦ d
+
+checked : List File × Table Text → Known × List Item ✗ Text
+  files, texts ↦ (known, passed all (check known items (root_of files)) items)
+      where standard = module prelude_name prelude, all = standard ∷ map files (file ↦ with_texts texts file),
+            (found, wrong) = resolve all, items = passed all wrong found, known = known_from items
+
+root_of : List File → Text
+  File name _ _ ∷ _  ↦ name
+  []                 ↦ ""
+
+passed : List File × List Reported × List Item → List Item ✗ Text
+  _, [], items      ↦ items
+  files, wrong, _   ✗ join (map wrong (report ↦ show_report files report)) "\n"
+
+show_report : List File × Reported → Text
+  files, Reported file problem ↦ show_problem file (source_named files file) problem
+
+source_named : List File × Text → Text
+  [], _                         ↦ ""
+  File name source _ ∷ rest, w  ↦ name = w ▷ (True ↦ source; False ↦ source_named rest w)
+
+compiled : Text × Text × List File × Table Text → List ℤ ✗ Text
+  goal, source, files, texts ↦ build known items (goal = "test" ▷ (True ↦ Examples (at, file ↦ place_shown files at file); False ↦ Program source)) ▷ (
+          code ↦ code;
+          ✗ problem ✗ show_problem source (source_named files source) problem)
+      where (known, items) = checked files texts
+
+place_shown : List File × ℤ × Text → Text
+  files, at, file ↦ file ⧺ ":" ⧺ decimal line ⧺ ":" ⧺ decimal column   where (line, column, _) = line_at at (source_named files file)

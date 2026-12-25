@@ -1,0 +1,99 @@
+gives Goal, build
+
+use ../check/known
+use ../check/type
+use ../data/list
+use ../data/table
+use ../machine/code
+use ../machine/encode
+use ../machine/link
+use ../names/resolve
+use ../problem
+use ../syntax/tree (Expr, Rule, Definition, Example, Outcome, Constant, Clause, Pattern)
+use ./expression
+use ./machine
+use ./object
+use ./runtime
+
+Goal = Program Text ⊎ Examples (ℤ × Text → Text)
+
+build : Known × List Item × Goal → List ℤ ✗ Problem
+  known, items, goal ↦ executable code [] entry
+      where g = Global known (tag_shapes items) (values_in items), own = flatten (try_map items (item ↦ item_pieces g item)),
+            all = entry_pieces g items goal ⧺ own ⧺ runtime, (code, entry) = linked all
+
+linked : List Piece → List ℤ × ℤ ✗ Problem
+  pieces ↦ link pieces ▷ ((code, table) ↦ (code, place_of table "%start" ▷ (at ↦ at; ✗ _ ↦ 0)); ✗ NoPiece w ✗ Problem 0 "COMPILER_WRONG" ("nothing is called `" ⧺ w ⧺ "`"); ✗ NoBlock _ ✗ Problem 0 "COMPILER_WRONG" "a jump leaves too many blocks")
+
+values_in : List Item → Table Expr
+  items ↦ fold items Empty (table, item ↦ item ▷ (Item _ (Value _ w e) ↦ put table w e; _ ↦ table))
+
+item_pieces : Global × Item → List Piece ✗ Problem
+  g, Item _ (Value _ w e)            ↦ [value_piece g w e]
+  g, Item _ (Signature _ w _ rules)  ↦ signature_pieces g w rules (known_sign g w)
+  _, _                               ↦ []
+
+known_sign : Global × Text → Maybe Signed
+  Global known _ _, w ↦ find_sign known w
+
+signature_pieces : Global × Text × List Rule × Maybe Signed → List Piece ✗ Problem
+  _, _, _, None ↦ []
+  g, w, rules, Some (Signed kind params t) ↦ (kind = "⇝" ∨ kind = "⇝¹") ▷ (
+      True ↦ machine_pieces g w rules;
+      False ↦ [callable_piece g w (Signed kind params t) (flatten (map rules (Function c ↦ [c]; _ ↦ [])))])
+
+call : Text × List Expr → Expr
+  w, es ↦ Apply 0 (Name 0 [w]) es
+
+clause_for : Bool × Pattern × Expr → Clause
+  handles, p, e ↦ Clause 0 handles [p] (Gives e) None []
+
+result = Name 0 ["result"]
+
+entry_pieces : Global × List Item × Goal → List Piece ✗ Problem
+  g, _, Program root       ↦ main_pieces g ("main@" ⧺ root) (known_sign g ("main@" ⧺ root))
+  g, items, Examples place ↦ expression_entry g (call "finish_examples@" [Items 0 (flatten (map items (item ↦ examples_in item place)))])
+
+expression_entry : Global × Expr → List Piece ✗ Problem
+  g, e ↦ [Piece "%start" (then (Call "%begin") (Call "%entry")), value_piece g "%entry" e]
+
+main_pieces : Global × Text × Maybe Signed → List Piece ✗ Problem
+  g, w, Some (Signed "⇝" _ (Fun _ _ fails _)) ↦ [Piece "%start" (served w fails), value_piece g "%events" (Items 0 [Apply 0 (Tag 0 "Arguments@") [call "%system_arguments" [Constant 0 (Whole 0)]]])]
+  g, w, Some (Signed _ _ (Fun _ to fails _)) ↦ expression_entry g (Binary 0 "▷" (call w [call "input_text@" [Constant 0 (Whole 0)]]) (Choice 0 [
+      clause_for False (Bind 0 "result") (call "finish_output@" [output_of to]), clause_for True (Bind 0 "result") (failure_of fails)]))
+  _, _, _ ✗ Problem 0 "MAIN_MISSING" "there is no `main` to build"
+
+output_of : Type → Expr
+  Con "List" _  ↦ call "%system_pack" [result]
+  _             ↦ result
+
+failure_of : List Type → Expr
+  Con "Text" _ ∷ _  ↦ call "finish_failure@" [result]
+  _                 ↦ call "%system_exit" [Constant 0 (Whole 1)]
+
+served : Text × List Type → Code
+  w, fails ↦ sequence [Call "%begin", constant rax nil, zero rcx, new_instance "%performing", push rax, Call (w ⧺ ":start"), pop rcx, push rcx, new_instance w, push rax,
+      Call "%events", move rsi rax, pop rdi, pop rdx, Call "%serve", test_bits rdx rdx,
+      block (sequence [LeaveIf equal 0, reported fails, constant rdi 3, Call "%system_exit"]), constant rdi 1, Call "%system_exit"]
+
+reported : List Type → Code
+  Con "Text" _ ∷ _  ↦ then (push rax) (Call "finish_failure@")
+  _                 ↦ Nothing
+
+examples_in : Item × (ℤ × Text → Text) → List Expr
+  Item file (Test _ w examples), place ↦ map examples (Example at input out ↦ call "report_example@" [Constant 0 (Phrase (place at file)), tried (call w (arguments_in input)) out])
+  _, _                                ↦ []
+
+arguments_in : Expr → List Expr
+  Tuple at (a ∷ b ∷ rest)  ↦ a ∷ b ∷ rest
+  e                        ↦ [e]
+
+yes = Tag 0 "True@"
+no  = Tag 0 "False@"
+
+tried : Expr × Outcome → Expr
+  actual, Gives e  ↦ safely (Binary 0 "▷" actual (Choice 0 [clause_for False (Bind 0 "result") (Binary 0 "=" result e), clause_for True (Any 0) no]))
+  actual, Fails e  ↦ safely (Binary 0 "▷" actual (Choice 0 [clause_for False (Any 0) no, clause_for True (Bind 0 "result") (Binary 0 "=" result e)]))
+
+safely : Expr → Expr
+  e ↦ Binary 0 "▷" e (Choice 0 [clause_for False (Bind 0 "result") result, clause_for True (Any 0) no])
