@@ -51,7 +51,7 @@ In state `s`, receiving `x`, the first matching rule fires. It may:
 | Mark | Effect |
 |---|---|
 | `! v` | Send `v` |
-| `p ! v` | Send `v` to port `p` |
+| `! v @ p` | Send `v` to port `p` |
 | `⇒ s'` | Continue in `s'`. Without it the machine halts |
 | `↩ x` | Receive `x` again before the next input |
 | `✗ e` | Fail with `e` and halt |

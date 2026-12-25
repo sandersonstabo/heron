@@ -31,7 +31,7 @@ rule        = function-rule | start | transition ;
 function-rule = patterns , ( "↦" | "✗" ) , expr , [ guard ] ;
 start       = expr ;
 transition  = [ pattern ] , "?" , pattern , { action } , [ guard ] ;
-action      = [ name ] , "!" , expr | "⇒" , ( expr | "⊣" ) | "↩" , expr | "✗" , expr ;
+action      = "!" , expr , [ "@" , name ] | "⇒" , ( expr | "⊣" ) | "↩" , expr | "✗" , expr ;
 guard       = "when" , expr ;
 
 patterns    = pattern , { "," , pattern } ;
@@ -61,7 +61,7 @@ guest       = name , [ name ] , "⟦" , { raw | "⟨" , expr , "⟩" } , "⟧" ;
 literal     = integer | float | text | character ;
 ```
 
-A name directly before `!` is a port, so `apply` stops in front of it. A parenthesis opens a choice when it contains `↦` or `✗` at its own depth.
+Every action starts with its own mark, so a rule may hold several. A parenthesis opens a choice when it contains `↦` or `✗` at its own depth.
 
 ## Plain spellings
 

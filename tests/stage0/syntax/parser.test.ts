@@ -28,11 +28,15 @@ describe("parse", () => {
     );
   });
 
-  test("a name before a send is a port and not an argument", () => {
-    const [found] = Result.getOrThrow(parse("f : A ⇝ B needs db\n  ? c  ! g c  db ! c  ⇒ S\n"));
+  test("a rule can send several values and name a port", () => {
+    const [found] = Result.getOrThrow(parse("f : A ⇝ B needs db\n  ? c  ! g c  ! c @ db  ⇒ S\n"));
     const rules = found !== undefined && Definition.$is("Signature")(found) ? found.rules : [];
     const actions = rules.flatMap((rule) => (Rule.$is("Transition")(rule) ? rule.actions : []));
-    expect(actions.map((action) => action._tag)).toEqual(["Send", "Send", "Become"]);
+    expect(actions.map((action) => [action._tag, "port" in action ? action.port : undefined])).toEqual([
+      ["Send", undefined],
+      ["Send", "db"],
+      ["Become", undefined],
+    ]);
   });
 
   test("a parenthesis with a rule is a choice", () => {

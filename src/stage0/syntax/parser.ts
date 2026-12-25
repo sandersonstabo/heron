@@ -299,13 +299,11 @@ const atom: Parser<Expr> = when_next(
   ),
 );
 
-const starts_port = (tokens: Tokens, index: number) => starts_name(tokens, index) && next_is("!")(tokens, index + 1);
 const starts_atom = (tokens: Tokens, index: number) =>
-  !starts_port(tokens, index) &&
-  (starts_name(tokens, index) ||
-    starts_tag(tokens, index) ||
-    starts_literal(tokens, index) ||
-    next_is("(", "[")(tokens, index));
+  starts_name(tokens, index) ||
+  starts_tag(tokens, index) ||
+  starts_literal(tokens, index) ||
+  next_is("(", "[")(tokens, index);
 
 const application = map(all({ at: here, target: atom, rest: many_while(starts_atom, atom) }), ({ at, target, rest }) =>
   rest.length === 0 ? target : Expr.Apply({ target, arguments: rest, at }),
@@ -344,16 +342,17 @@ const function_rule: Parser<FunctionRule> = all({
 });
 
 const action: Parser<Action> = when_next(
-  starts_port,
-  map(all({ port: name, mark: symbol("!"), value: expression }), ({ port, value }) => Action.Send({ port, value })),
-  flat_map(one_of_symbols(["!", "⇒", "↩", "✗"]), (mark) =>
+  next_is("!"),
+  map(all({ mark: symbol("!"), value: expression, port: optional("@", name) }), ({ port, value }) =>
+    Action.Send({ port, value }),
+  ),
+  flat_map(one_of_symbols(["⇒", "↩", "✗"]), (mark) =>
     when_next<Action>(
       (tokens, index) => mark === "⇒" && next_is("⊣")(tokens, index),
       map(symbol("⊣"), () => Action.Halt()),
       map(expression, (value) =>
         pipe(
           Match.value(mark),
-          Match.when("!", () => Action.Send({ port: undefined, value })),
           Match.when("⇒", () => Action.Become({ state: value })),
           Match.when("↩", () => Action.Return({ value })),
           Match.orElse(() => Action.Fail({ error: value })),
@@ -362,8 +361,7 @@ const action: Parser<Action> = when_next(
     ),
   ),
 );
-const starts_action = (tokens: Tokens, index: number) =>
-  starts_port(tokens, index) || next_is("!", "⇒", "↩", "✗")(tokens, index);
+const starts_action = next_is("!", "⇒", "↩", "✗");
 
 const transition: Parser<Rule> = map(
   all({
