@@ -78,6 +78,11 @@ describe("machines", () => {
     ]);
   });
 
+  test("two machines can use the same state name differently", () => {
+    const machine = (name: string, state: string, start: string) => `${name} : Char ⇝¹ ℤ\n  ${start}\n  ${state} ? ⊣ ! 1\n  ${state} ? _ ⇒ ${start}\n`;
+    expect(mistakes(`${machine("f", "Go", "Go")}\n${machine("g", "Go _", "Go 1")}`)).toEqual([]);
+  });
+
   test("a state keeps the same field types everywhere", () => {
     expect(mistakes(door("  Open ? ⊣ ⇒ ⊣\n  Open ? Push ⇒ Shut 1\n  Open ? _ ⇒ Shut \"a\"\n  Shut _ ? _ ⇒ ⊣\n"))).toEqual([
       "this is Text, but ℤ is needed here",

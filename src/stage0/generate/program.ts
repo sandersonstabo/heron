@@ -70,6 +70,31 @@ const free_names = (expr: Expr): ReadonlySet<string> => {
   return names;
 };
 
+const own_states = (signature: Signature): Signature => {
+  const own = (tag: string) => `${signature.name}.${tag}`;
+  const state = (expr: Expr): Expr =>
+    Expr.$is("Tag")(expr)
+      ? Expr.Tag({ ...expr, tag: own(expr.tag) })
+      : Expr.$is("Apply")(expr)
+        ? Expr.Apply({ ...expr, target: state(expr.target) })
+        : expr;
+  return Definition.Signature({
+    ...signature,
+    rules: signature.rules.map((rule) => {
+      if (Rule.$is("Start")(rule)) return Rule.Start({ state: state(rule.state) });
+      if (!Rule.$is("Transition")(rule)) return rule;
+      const from = rule.state;
+      return Rule.Transition({
+        ...rule,
+        state: from !== undefined && Pattern.$is("Tagged")(from) ? Pattern.Tagged({ ...from, tag: own(from.tag) }) : from,
+        actions: rule.actions.map((action) =>
+          Action.$is("Become")(action) ? Action.Become({ state: state(action.state) }) : action,
+        ),
+      });
+    }),
+  }) as Signature;
+};
+
 class Generator {
   readonly asm = new Assembler();
   readonly data = new DataSection();
@@ -103,8 +128,9 @@ class Generator {
         DataType: ({ summands, at }) => summands.forEach(({ tag, fields }) => add_tag(tag, fields.length, at)),
         Value: ({ name, value }) => void this.values.set(name, { file, value }),
         Test: ({ name, examples }) => examples.forEach((example) => void this.tests.push({ file, name, example })),
-        Signature: (signature) => {
-          const arrow = arrow_of(signature.type);
+        Signature: (written) => {
+          const arrow = arrow_of(written.type);
+          const signature = arrow?.kind.startsWith("⇝") === true ? own_states(written) : written;
           if (this.callables.has(signature.name) || this.machines.has(signature.name)) {
             this.mistake(file, signature.at, `\`${signature.name}\` is defined twice`);
           }
