@@ -1,0 +1,124 @@
+gives parse, Json, Mistake
+
+Json    = Null ⊎ Flag Bool ⊎ Num Text ⊎ Str Text ⊎ Arr (List Json) ⊎ Obj (List (Text × Json))
+Token   = Sym Char ⊎ Lit Json
+Frame   = Seq (List Json) ⊎ Map Text (List (Text × Json))
+Mistake = Stray Char ⊎ BadWord Text ⊎ BadNumber Text ⊎ BadEscape Text ⊎ Unexpected Token ⊎ Unfinished
+
+digit = '0'‥'9'
+hex   = digit ∪ 'a'‥'f' ∪ 'A'‥'F'
+
+parse : Text → Json ✗ Mistake
+  t ↦ t ▷ lex ⨟ build
+
+lex : Char ⇝ Token ✗ Mistake
+  Start
+  Start     ? ⊣                    ⇒ ⊣
+  Start     ? c ∈ " \t\r\n"        ⇒ Start
+  Start     ? c ∈ "[]{},:"         ! Sym c            ⇒ Start
+  Start     ? '"'                  ⇒ Inside ""
+  Start     ? c ∈ digit ∪ "-"      ⇒ Digits (text c)
+  Start     ? c ∈ 'a'‥'z'          ⇒ Name (text c)
+  Start     ? c                    ✗ Stray c
+
+  Name w    ? c ∈ 'a'‥'z'          ⇒ Name (w ⧺ text c)
+  Name w    ? x                    ! Lit (word w)     ⇒ Start ↩ x
+
+  Digits d  ? c ∈ digit ∪ "+-.eE"  ⇒ Digits (d ⧺ text c)
+  Digits d  ? x                    ! Lit (number d)   ⇒ Start ↩ x
+
+  Inside s  ? '"'                  ! Lit (Str s)      ⇒ Start
+  Inside s  ? '\\'                 ⇒ Escape s
+  Inside s  ? c ∈ ' '‥'\u{10FFFF}' ⇒ Inside (s ⧺ text c)
+
+  Escape s  ? 'u'                  ⇒ Hex s ""
+  Escape s  ? c ∈ "\"\\/bfnrt"     ⇒ Inside (s ⧺ text (escape c))
+
+  Hex s h   ? c ∈ hex              ⇒ Hex s (h ⧺ text c)                    when scalars h < 3
+  Hex s h   ? c ∈ hex              ⇒ Inside (s ⧺ text (unicode (h ⧺ text c)))
+
+  _         ? ⊣                    ✗ Unfinished
+  _         ? c                    ✗ Stray c
+
+build : Token ⇝¹ Json ✗ Mistake
+  Want []
+  Want fs                 ? Lit v        ⇒ Have v fs
+  Want fs                 ? Sym '['      ⇒ Open fs
+  Want fs                 ? Sym '{'      ⇒ Fields fs
+
+  Open fs                 ? Sym ']'      ⇒ Have (Arr []) fs
+  Open fs                 ? t            ⇒ Want (Seq [] ∷ fs) ↩ t
+
+  Fields fs               ? Sym '}'      ⇒ Have (Obj []) fs
+  Fields fs               ? t            ⇒ Key [] fs ↩ t
+
+  Key ms fs               ? Lit (Str k)  ⇒ Colon k ms fs
+  Colon k ms fs           ? Sym ':'      ⇒ Want (Map k ms ∷ fs)
+
+  Have v (Seq xs ∷ fs)    ? Sym ','      ⇒ Want (Seq (v ∷ xs) ∷ fs)
+  Have v (Seq xs ∷ fs)    ? Sym ']'      ⇒ Have (Arr (reverse (v ∷ xs))) fs
+  Have v (Map k ms ∷ fs)  ? Sym ','      ⇒ Key ((k, v) ∷ ms) fs
+  Have v (Map k ms ∷ fs)  ? Sym '}'      ⇒ Have (Obj (reverse ((k, v) ∷ ms))) fs
+  Have v []               ? ⊣            ! v
+
+  _                       ? ⊣            ✗ Unfinished
+  _                       ? t            ✗ Unexpected t
+
+word : Text → Json ✗ Mistake
+  "null"  ↦ Null
+  "true"  ↦ Flag True
+  "false" ↦ Flag False
+  w       ✗ BadWord w
+
+number : Text → Json ✗ Mistake
+  d ↦ Num (d ▷ shape)
+
+shape : Char ⇝¹ Text ✗ Mistake
+  Sign ""
+  Sign d     ? '-'             ⇒ Whole (d ⧺ "-")
+  Sign d     ? x               ⇒ Whole d ↩ x
+  Whole d    ? '0'             ⇒ Point (d ⧺ "0")
+  Whole d    ? c ∈ '1'‥'9'     ⇒ More (d ⧺ text c)
+  More d     ? c ∈ digit       ⇒ More (d ⧺ text c)
+  More d     ? x               ⇒ Point d ↩ x
+  Point d    ? '.'             ⇒ Tenth (d ⧺ ".")
+  Point d    ? x               ⇒ Power d ↩ x
+  Tenth d    ? c ∈ digit       ⇒ Part (d ⧺ text c)
+  Part d     ? c ∈ digit       ⇒ Part (d ⧺ text c)
+  Part d     ? x               ⇒ Power d ↩ x
+  Power d    ? c ∈ "eE"        ⇒ Plus (d ⧺ text c)
+  Power d    ? ⊣               ! d
+  Plus d     ? c ∈ "+-"        ⇒ First (d ⧺ text c)
+  Plus d     ? x               ⇒ First d ↩ x
+  First d    ? c ∈ digit       ⇒ Last (d ⧺ text c)
+  Last d     ? c ∈ digit       ⇒ Last (d ⧺ text c)
+  Last d     ? ⊣               ! d
+  Sign d     ? _               ✗ BadNumber d
+  Whole d    ? _               ✗ BadNumber d
+  Power d    ? c               ✗ BadNumber (d ⧺ text c)
+  Tenth d    ? _               ✗ BadNumber d
+  Plus d     ? _               ✗ BadNumber d
+  First d    ? _               ✗ BadNumber d
+  Last d     ? c               ✗ BadNumber (d ⧺ text c)
+
+escape : Char → Char
+  'b' ↦ '\b'
+  'f' ↦ '\f'
+  'n' ↦ '\n'
+  'r' ↦ '\r'
+  't' ↦ '\t'
+  c   ↦ c
+
+unicode : Text → Char ✗ Mistake
+  h ↦ scalar (from_hex h)   when from_hex h ∉ 0xD800‥0xDFFF
+  h ✗ BadEscape h
+
+test parse
+  "[1, {}]"      ↦ Arr [Num "1", Obj []]
+  "{\"a\":true}" ↦ Obj [("a", Flag True)]
+  "\"\\u0041\\n\"" ↦ Str "A\n"
+  "-0.5e+10"     ↦ Num "-0.5e+10"
+  "[1,]"         ✗ Unexpected (Sym ']')
+  "[1"           ✗ Unfinished
+  "01"           ✗ BadNumber "01"
+  "\"\\uD800\""  ✗ BadEscape "D800"
