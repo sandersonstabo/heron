@@ -48,6 +48,24 @@ describe("compiled programs", () => {
     expect(stderr).toContain("range");
   });
 
+  test("files can use each other in a circle", () => {
+    const even = "use ./odd\n\neven : ℤ → Bool\n  0 ↦ True\n  n ↦ odd (n - 1)\n\ntest even\n  10 ↦ True\n";
+    const odd = "use ./even\n\nodd : ℤ → Bool\n  0 ↦ False\n  n ↦ even (n - 1)\n";
+    const built = compile("a/even.mealy", even, "tests", (path) => ({ "a/odd.mealy": odd, "a/even.mealy": even })[path]);
+    expect(Result.isSuccess(built)).toBe(true);
+    expect(Result.getOrThrow(Result.flip(compile("a/even.mealy", even, "tests")))).toEqual([
+      "a/even.mealy:1:1: cannot find `./odd`",
+    ]);
+  });
+
+  test("a main that gives numbers writes raw bytes", () => {
+    const path = join(folder, "bytes");
+    const source = "main : Text → List ℤ ✗ Text\n  \"\" ✗ \"empty\\n\"\n  t ↦ [0, 127, 128, 255, scalars t]\n";
+    writeFileSync(path, Result.getOrThrow(compile("bytes.mealy", source, "main")), { mode: 0o755 });
+    expect([...spawnSync(path, { input: "éé" }).stdout]).toEqual([0, 127, 128, 255, 2]);
+    expect(spawnSync(path, { input: "", encoding: "utf8" })).toMatchObject({ status: 1, stdout: "", stderr: "empty\n" });
+  });
+
   test("unknown names and tags are reported together with their places", () => {
     expect(mistakes_of("f : ℤ → ℤ\n  n ↦ missing\n  Nope ↦ 1\n")).toEqual([
       "bad.mealy:2:7: there is no value called `missing`",

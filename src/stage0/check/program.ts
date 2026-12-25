@@ -102,6 +102,17 @@ class Checker {
     }) as FunctionType;
   }
 
+  main(): void {
+    const main = this.declared.get("main");
+    if (main === undefined) return;
+    const { from, to, fails } = this.arrow_type(main, false);
+    const gives = describe_type(to);
+    if (describe_type(from) !== "Text" || (gives !== "Text" && gives !== "List ℤ")) {
+      this.mistake(main.file, main.signature.at, "`main` must take Text and give Text, or List ℤ for raw bytes");
+    }
+    if (fails.length > 1) this.mistake(main.file, main.signature.at, "`main` can only fail with one type");
+  }
+
   machine_named(expr: Expr, place: Place): Declared | undefined {
     const name = Expr.$is("Name")(expr) ? (expr.path[0] ?? "") : "";
     const found = place.scope.has(name) ? undefined : this.declared.get(name);
@@ -519,6 +530,7 @@ class Checker {
       const rules = signature.rules.flatMap((rule) => (Rule.$is("Function")(rule) ? [rule.rule] : []));
       this.function_rules(rules, type, signature.at, name, this.place_for(file, name, type.fails));
     });
+    this.main();
     this.joins.forEach(({ file, at, type }) => {
       const found = settle(type);
       if (Checked.$is("Known")(found) && found.name !== "Text" && found.name !== "List") {

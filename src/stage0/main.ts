@@ -1,6 +1,8 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { Console, Data, Effect, Match, Result, pipe } from "effect";
-import { compile } from "./compile.ts";
+import { type ReadSource, compile } from "./compile.ts";
+
+const read_used: ReadSource = (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
 
 class CommandMistake extends Data.TaggedError("CommandMistake")<{ readonly lines: ReadonlyArray<string> }> {}
 
@@ -20,7 +22,7 @@ const program = Effect.gen(function* () {
   const chosen = yield* goal;
   const source = yield* file_work(() => readFileSync(source_path, "utf8"));
   const executable = yield* pipe(
-    compile(source_path, source, chosen),
+    compile(source_path, source, chosen, read_used),
     Result.mapError((lines) => new CommandMistake({ lines })),
     Effect.fromResult,
   );

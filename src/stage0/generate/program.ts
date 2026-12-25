@@ -99,7 +99,7 @@ class Generator {
     for (const definition of file.definitions) {
       Definition.$match(definition, {
         Gives: () => undefined,
-        Use: ({ at, source }) => this.mistake(file, at, `stage 0 cannot use \`${source}\` yet`),
+        Use: () => undefined,
         DataType: ({ summands, at }) => summands.forEach(({ tag, fields }) => add_tag(tag, fields.length, at)),
         Value: ({ name, value }) => void this.values.set(name, { file, value }),
         Test: ({ name, examples }) => examples.forEach((example) => void this.tests.push({ file, name, example })),
@@ -850,17 +850,29 @@ class Generator {
       return;
     }
     const failed = asm.label();
+    const result = arrow_of(main.signature.type)?.to;
+    const gives_bytes = result !== undefined && Type.$is("Named")(result) && result.name === "List";
     asm.call(runtime.read_input);
     asm.push(rax);
     asm.call(main.label);
     asm.op("test", rdx, rdx);
     asm.jump_if(condition.not_equal, failed);
+    if (gives_bytes) {
+      asm.op("mov", rdi, rax);
+      asm.call(runtime.pack_bytes);
+    }
     asm.op("mov", rsi, rax);
     asm.constant(rdi, 1n);
     asm.call(runtime.write);
     asm.constant(rdi, 0n);
     asm.jump(runtime.exit);
     asm.bind(failed);
+    const [failure] = arrow_of(main.signature.type)?.fails ?? [];
+    if (failure !== undefined && Type.$is("Named")(failure) && failure.name === "Text") {
+      asm.op("mov", rsi, rax);
+      asm.constant(rdi, 2n);
+      asm.call(runtime.write);
+    }
     asm.constant(rdi, 1n);
     asm.jump(runtime.exit);
   }

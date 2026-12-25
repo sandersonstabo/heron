@@ -25,6 +25,7 @@ export interface Runtime {
   readonly write: Label;
   readonly exit: Label;
   readonly checked_one: Label;
+  readonly pack_bytes: Label;
 }
 
 const heap_size = 1n << 36n;
@@ -506,6 +507,34 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
     set_slots(3);
   });
 
+  const pack_bytes = routine(() => {
+    const again = asm.label();
+    const done = asm.label();
+    asm.op("mov", rax, r15);
+    asm.address(rsi, r15, 32);
+    asm.store(rax, 8, rsi);
+    asm.constant(rcx, header(object.text, 0));
+    asm.store(rax, 0, rcx);
+    asm.constant(rcx, 0n);
+    asm.store(rax, 24, rcx);
+    asm.bind(again);
+    asm.op_constant("cmp", rdi, Number(nil));
+    asm.jump_if(condition.equal, done);
+    asm.load(rcx, rdi, 8);
+    asm.shift("sar", rcx, 1);
+    asm.store_byte(rsi, 0, rcx);
+    asm.op_constant("add", rsi, 1);
+    asm.load(rdi, rdi, 16);
+    asm.jump(again);
+    asm.bind(done);
+    asm.address(r15, rsi, 7);
+    asm.op_constant("and", r15, -8);
+    asm.load(rcx, rax, 8);
+    asm.op("sub", rsi, rcx);
+    asm.store(rax, 16, rsi);
+    asm.return();
+  });
+
   const checked_one = routine(() => {
     asm.op_constant("cmp", rax, Number(finish_input));
     asm.jump_if(condition.equal, nothing_sent);
@@ -514,6 +543,6 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
 
   return {
     equal, append, length, scalars, text_of, reverse, feed, collect_one, collect_many, trap, overflow, division,
-    start, read_input, write, exit, checked_one,
+    start, read_input, write, exit, checked_one, pack_bytes,
   };
 };
