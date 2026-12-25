@@ -54,6 +54,11 @@ describe("machine code written in Heron", () => {
     expect(stdout.toString("hex")).toBe(Buffer.from(expected_instructions()).toString("hex"));
   });
 
+  test("addresses relative to the stack pointer take one more byte", () => {
+    const { stdout } = raw(build("tests/compiler/machine/stack.heron", "main"));
+    expect(stdout.toString("hex")).toBe("488b842408000000" + "4889bc24f0ffffff");
+  });
+
   test("writes an executable that runs", () => {
     const { stdout } = raw(build("tests/compiler/machine/hello.heron", "main"), "hello\n");
     const path = build("examples/json.heron", "tests").replace(/[^/]+$/u, "written-by-heron");
