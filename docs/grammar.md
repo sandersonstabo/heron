@@ -1,74 +1,34 @@
 # Heron grammar
 
-Source is UTF-8. A definition starts in column one and continues over every following indented or blank line. A file can therefore be split into definitions by looking at line starts alone. No token may contain a line break.
+The grammar is `heron.ebnf`, in Extended Backus-Naur Form. The tests read that file and check it against every Heron program here, and against programs with one word changed, where it must accept exactly what the parser accepts.
 
-Inside a definition, a line indented by two spaces starts a rule or a claim. A deeper line continues the one before it.
+## Layout
+
+Source is UTF-8. A definition starts in column one and continues over every following indented or blank line. A file can therefore be split into definitions by looking at line starts alone. No token contains a line break.
+
+Inside a definition, a line indented by two spaces starts a rule, unless a bracket is still open. Every other indented line continues the one before it.
+
+## Names
 
 Names that start with a capital are types or tags. All other names are values. In type position a capital name is a type, and elsewhere it is a tag.
 
-```ebnf
-file        = { header } , { definition } ;
-header      = "gives" , names
-            | "use" , source , [ "as" , name ] , [ "(" , names , ")" ] ;
-source      = name | ( "." | ".." ) , "/" , step , { "/" , step } | text ;
-step        = name | ".." ;
+A name is private to its file unless `gives` lists it. A type is given together with its tags. `use ./file` brings in everything the file gives, and `use ./file (a, B)` only the names listed. A file's own names win over used ones, and used ones win over the prelude. Two used files that give the same name are an error.
 
-definition  = signature | value | data | test ;
-data        = Name , { name } , "=" , summand , { "⊎" , summand } ;
-summand     = Name , { type-atom } ;
-value       = name , "=" , expr ;
-signature   = name , ":" , type , { claim | rule } ;
-claim       = "□" , expr ;
-test        = "test" , name , { expr , ( "↦" | "✗" ) , expr } ;
+## Reading order
 
-type        = [ "∀" , { Name } , "." ] , arrow ;
-arrow       = product , [ ( "→" | "⇀" | "⇝" | "⇝¹" ) , product , rows ] ;
-rows        = [ "✗" , product ] , [ "needs" , names ] ;
-product     = type-app , { "×" , type-app } ;
-type-app    = Name , { type-atom } | type-atom ;
-type-atom   = Name | "𝟙" | "𝟘" | "(" , type , ")" ;
+- A parenthesis holds a choice when `↦` or `✗` appears in it outside any inner bracket. Otherwise it holds a value or a tuple.
+- `¬` covers a whole comparison, so `¬ x = y` is `¬ (x = y)`.
+- `‥` is looser than arithmetic, so `0‥n - 1` ends at `n - 1`.
+- `∈` in a pattern applies to the whole pattern before it.
+- `+`, `*`, `∧`, `∨`, `⨟`, `∥`, `∪` and `▷` group to the left. `∷`, `⧺`, `⊃` and `¬` group to the right. Comparisons and `‥` do not chain.
 
-rule        = function-rule | start | transition ;
-function-rule = patterns , ( "↦" | "✗" ) , expr , [ guard ] , [ locals ] ;
-start       = expr ;
-transition  = [ pattern ] , "?" , pattern , { action } , [ guard ] , [ locals ] ;
-action      = "!" , expr , [ "@" , name ] | "⇒" , ( expr | "⊣" ) | "↩" , expr | "✗" , expr ;
-guard       = "when" , expr ;
-locals      = "where" , local , { "," , local } ;
-local       = pattern , "=" , expr ;
+## One mark, several places
 
-patterns    = pattern , { "," , pattern } ;
-pattern     = pattern-app , [ "∷" , pattern ] , [ "∈" , expr ] ;
-pattern-app = Name , { pattern-atom } | pattern-atom ;
-pattern-atom = name | Name | "_" | "⊣" | literal
-            | "(" , patterns , ")" | "[" , [ patterns ] , "]" ;
-
-expr        = pipe ;
-pipe        = compose , { "▷" , compose } ;
-compose     = implies , { ( "⨟" | "∥" ) , implies } ;
-implies     = or , [ "⊃" , implies ] ;
-or          = and , { "∨" , and } ;
-and         = compare , { "∧" , compare } ;
-compare     = cons , [ ( "=" | "≠" | "<" | "≤" | ">" | "≥" | "∈" | "∉" ) , cons ] ;
-cons        = sum , [ ( "∷" | "⧺" ) , cons ] ;
-sum         = term , { ( "+" | "-" | "∪" ) , term } ;
-term        = range , { ( "*" | "/" | "mod" ) , range } ;
-range       = prefix , [ "‥" , prefix ] ;
-prefix      = [ "¬" | "#" | "-" ] , apply ;
-apply       = atom , { atom } ;
-atom        = name , { "." , name } | Name | literal | guest
-            | "(" , expr , { "," , expr } , ")"
-            | "(" , function-rule , { ";" , function-rule } , ")"
-            | "[" , [ expr , { "," , expr } ] , "]" ;
-guest       = name , [ name ] , "⟦" , { raw | "⟨" , expr , "⟩" } , "⟧" ;
-literal     = integer | float | text | character ;
-```
-
-Every action starts with its own mark, so a rule may hold several. A parenthesis opens a choice when it contains `↦` or `✗` at its own depth.
+`✗` always concerns failure: in a type the failures that can happen, at the end of a rule the failure it makes, and at the start of a rule in a choice the failure it handles. `=` defines, names or compares, depending on where it stands. `⊣` is the end of input, and `⇒ ⊣` goes to that end.
 
 ## Plain spellings
 
-The formatter rewrites the left column to the right one. Any other symbol outside text is an error.
+The formatter rewrites the plain spelling to the symbol.
 
 | Plain | Symbol | Plain | Symbol |
 |---|---|---|---|
@@ -80,3 +40,10 @@ The formatter rewrites the left column to the right one. Any other symbol outsid
 | `++` | `⧺` | `..` | `‥` |
 | `/=` | `≠` | `<=`, `>=` | `≤`, `≥` |
 | `~>1` | `⇝¹` | `-\|` | `⊣` |
+
+In a path the symbol `‥` still means the folder above.
+
+## Planned, not in the grammar
+
+- **Guest languages.** `html⟦ … ⟨hole⟩ … ⟧`, with nothing between the name and `⟦`. A reader is a total function that runs while compiling. It receives the literal pieces and the type of each hole, never the code in it, and gives plain data with places for the holes. The holes are evaluated as ordinary Heron. A `psql` reader gets table types from a schema file that the program names with `use`.
+- **Named fields** in data.
