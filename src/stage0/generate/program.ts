@@ -2,7 +2,7 @@ import { Data, Result } from "effect";
 import { Assembler, type Condition, type Label, type Register, condition, fits_32, register } from "../machine-code/assembler.ts";
 import { DataSection, header, object } from "../machine-code/data-section.ts";
 import { code_start, write_executable } from "../machine-code/executable.ts";
-import { Action, Definition, type Example, Expr, type FunctionRule, Literal, Outcome, Pattern, Rule, Type } from "../syntax/tree.ts";
+import { Action, Definition, type Example, Expr, type FunctionRule, Literal, type Local, Outcome, Pattern, Rule, Type } from "../syntax/tree.ts";
 import { MeaningMistake, type SourceFile, describe_place } from "../source-file.ts";
 import { type Runtime, emit_runtime, finish_input, instance, nil } from "./runtime.ts";
 
@@ -693,6 +693,22 @@ class Generator {
     });
   }
 
+  locals(locals: ReadonlyArray<Local>, frame: Frame): Frame {
+    return locals.reduce((inner, { pattern, value, at }) => {
+      const slot = this.slot(inner);
+      const otherwise = this.asm.label();
+      const matched = this.asm.label();
+      this.expr(value, inner);
+      this.asm.store(rbp, slot, rax);
+      const bound = this.pattern(pattern, slot, otherwise, inner);
+      this.asm.jump(matched);
+      this.asm.bind(otherwise);
+      this.trap(inner.file, at, "this value does not fit its pattern");
+      this.asm.bind(matched);
+      return bound;
+    }, frame);
+  }
+
   leave_with(outcome: Outcome, frame: Frame): void {
     Outcome.$match(outcome, {
       Gives: ({ value }) => {
@@ -726,7 +742,7 @@ class Generator {
         frame,
       );
       if (rule.guard !== undefined) this.branch_unless(rule.guard, next, bound);
-      this.leave_with(rule.outcome, bound);
+      this.leave_with(rule.outcome, this.locals(rule.locals, bound));
       asm.bind(next);
     });
     this.trap(file, at, `no rule in ${name} matches`);
@@ -741,8 +757,9 @@ class Generator {
     const [self, input, state, following, returned] = [-8, -16, -24, -32, -40];
     const next = asm.label();
     const with_state = rule.state === undefined ? frame : this.pattern(rule.state, state, next, frame);
-    const bound = this.pattern(rule.input, input, next, with_state);
-    if (rule.guard !== undefined) this.branch_unless(rule.guard, next, bound);
+    const matched = this.pattern(rule.input, input, next, with_state);
+    if (rule.guard !== undefined) this.branch_unless(rule.guard, next, matched);
+    const bound = this.locals(rule.locals, matched);
     const send = () => {
       asm.load(rdi, rbp, self);
       asm.load(rdi, rdi, instance.sink);
@@ -823,7 +840,7 @@ class Generator {
   thunk(expr: Expr, file: SourceFile, at: number): Label {
     const label = this.asm.label();
     this.pending.push(() =>
-      this.function(label, [{ patterns: [], outcome: Outcome.Gives({ value: expr }), guard: undefined, at }], 0, file, at, "this value", new Map()),
+      this.function(label, [{ patterns: [], outcome: Outcome.Gives({ value: expr }), guard: undefined, locals: [], at }], 0, file, at, "this value", new Map()),
     );
     return label;
   }

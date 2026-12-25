@@ -21,7 +21,7 @@ const plain_spellings: Readonly<Record<string, string>> = {
   "-|": "⊣",
 };
 
-const keywords = new Set(["gives", "use", "as", "test", "when", "needs", "mod"]);
+const keywords = new Set(["gives", "use", "as", "test", "when", "where", "needs", "mod"]);
 
 const escapes: Readonly<Record<string, string>> = {
   n: "\n",

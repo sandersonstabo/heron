@@ -40,6 +40,8 @@ A function is a list of rules tried from top to bottom. Rules are not equations,
 
 `f a b` abbreviates `(a, b) ▷ f`. Application is `x ▷ f`, and `f ⨟ g` is composition, so `x ▷ (f ⨟ g)` is `(x ▷ f) ▷ g`.
 
+`where` names intermediate results. The guard is decided first, then each name is computed in order, and later ones may use earlier ones. If one fails, the rule fails. The pattern on the left must cover every value it can be given.
+
 A `→` function must be shown to terminate, by recursion on a structurally smaller argument or by a decreasing measure. Otherwise its type is `⇀`. Only `→` functions may appear in a claim.
 
 ## Machines

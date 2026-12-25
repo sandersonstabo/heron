@@ -28,11 +28,13 @@ type-app    = Name , { type-atom } | type-atom ;
 type-atom   = Name | "𝟙" | "𝟘" | "(" , type , ")" ;
 
 rule        = function-rule | start | transition ;
-function-rule = patterns , ( "↦" | "✗" ) , expr , [ guard ] ;
+function-rule = patterns , ( "↦" | "✗" ) , expr , [ guard ] , [ locals ] ;
 start       = expr ;
-transition  = [ pattern ] , "?" , pattern , { action } , [ guard ] ;
+transition  = [ pattern ] , "?" , pattern , { action } , [ guard ] , [ locals ] ;
 action      = "!" , expr , [ "@" , name ] | "⇒" , ( expr | "⊣" ) | "↩" , expr | "✗" , expr ;
 guard       = "when" , expr ;
+locals      = "where" , local , { "," , local } ;
+local       = pattern , "=" , expr ;
 
 patterns    = pattern , { "," , pattern } ;
 pattern     = pattern-app , [ "∷" , pattern ] , [ "∈" , expr ] ;

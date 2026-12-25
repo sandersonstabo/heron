@@ -53,10 +53,17 @@ export type Outcome = Data.TaggedEnum<{
 }>;
 export const Outcome = Data.taggedEnum<Outcome>();
 
+export interface Local {
+  readonly pattern: Pattern;
+  readonly value: Expr;
+  readonly at: number;
+}
+
 export interface FunctionRule {
   readonly patterns: ReadonlyArray<Pattern>;
   readonly outcome: Outcome;
   readonly guard: Expr | undefined;
+  readonly locals: ReadonlyArray<Local>;
   readonly at: number;
 }
 
@@ -77,6 +84,7 @@ export type Rule = Data.TaggedEnum<{
     readonly input: Pattern;
     readonly actions: ReadonlyArray<Action>;
     readonly guard: Expr | undefined;
+    readonly locals: ReadonlyArray<Local>;
     readonly at: number;
   };
   Claim: { readonly claim: Expr };

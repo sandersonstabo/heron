@@ -1,6 +1,6 @@
 import { Data } from "effect";
 import { MeaningMistake, type SourceFile } from "../source-file.ts";
-import { Action, Definition, Expr, type FunctionRule, Literal, Outcome, Pattern, Rule, Type } from "../syntax/tree.ts";
+import { Action, Definition, Expr, type FunctionRule, Literal, type Local, Outcome, Pattern, Rule, Type } from "../syntax/tree.ts";
 import { type Shape, cover_input, cover_of, describe_cover, find_gap } from "./coverage.ts";
 import {
   Checked, character, describe_type, from_written, integer, known, list, product, settle, text, truth, unify, unknown,
@@ -364,6 +364,18 @@ class Checker {
     });
   }
 
+  locals(locals: ReadonlyArray<Local>, place: Place): Place {
+    return locals.reduce((inner, { pattern, value, at }) => {
+      const type = this.infer(value, inner);
+      const bound = this.pattern(pattern, type, inner);
+      const gap = find_gap([[cover_of(pattern)]], [type], (found) => this.shapes(found, new Map()));
+      if (gap !== undefined) {
+        this.mistake(place.file, at, `this pattern does not cover ${gap.map((cover) => describe_cover(cover)).join(", ")}`);
+      }
+      return bound;
+    }, place);
+  }
+
   outcome(outcome: Outcome, to: Checked, place: Place): void {
     Outcome.$match(outcome, {
       Gives: ({ value }) => this.require(this.infer(value, place), to, place, value.at),
@@ -383,7 +395,7 @@ class Checker {
       }
       const inner = rule.patterns.reduce((bound, pattern, index) => this.pattern(pattern, types[index] ?? unknown(), bound), place);
       if (rule.guard !== undefined) this.require(this.infer(rule.guard, inner), truth, inner, rule.guard.at);
-      this.outcome(rule.outcome, to, inner);
+      this.outcome(rule.outcome, to, this.locals(rule.locals, inner));
     });
     const rows = rules
       .filter(({ guard }) => guard === undefined)
@@ -461,8 +473,9 @@ class Checker {
                 return from.fields.reduce((inner, field, index) => this.pattern(field, fields[index] ?? unknown(), inner), place);
               })()
             : (this.mistake(file, from.at, "a rule must name its state or use `_`"), place);
-      const inner = Pattern.$is("Finish")(rule.input) ? with_state : this.pattern(rule.input, type.from, with_state);
-      if (rule.guard !== undefined) this.require(this.infer(rule.guard, inner), truth, inner, rule.guard.at);
+      const matched = Pattern.$is("Finish")(rule.input) ? with_state : this.pattern(rule.input, type.from, with_state);
+      if (rule.guard !== undefined) this.require(this.infer(rule.guard, matched), truth, matched, rule.guard.at);
+      const inner = this.locals(rule.locals, matched);
       rule.actions.forEach((action) =>
         Action.$match(action, {
           Send: ({ value }) => this.require(this.infer(value, inner), type.to, inner, value.at),

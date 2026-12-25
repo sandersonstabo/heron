@@ -12,14 +12,14 @@ use "a b.sql" as orders
 Tree A = Leaf ⊎ Node (Tree A) A (Tree A)
 
 f : ∀ A B. List A × (A → B ✗ E ⊎ F) → 𝟙 ✗ E ⊎ F
-  [], g        ↦ ¬(a ∧ b) ∨ #c ≥ 2 ⊃ d ⊃ e
+  [], g        ↦ ¬(a ∧ b) ∨ #c ≥ 2 ⊃ d ⊃ e where a = 1, (b, [c]) = g a
   [x, y], _    ✗ E (x, -y) when x ∈ 'a'‥'z' ∪ "_"
   (x, z) ∷ xs, g  ↦ a.b.C ▷ m ⨟ n ∥ o ▷ (True ↦ 1; False ✗ "\\u{1F600}\\n")
 
 m : A ⇝¹ B needs db, disk
   □ Go n ⊃ n ≤ 100 * 2 - 3 mod 4
   Go 0
-  Go n ? c ∈ 0x1F‥99  ! n @ db  ! c  ⇒ Go (n + 1) ↩ c  when n ≠ 1
+  Go n ? c ∈ 0x1F‥99  ! n @ db  ! c  ⇒ Go (n + 1) ↩ c  when n ≠ 1 where d = n
   ? ⊣  ⇒ ⊣
 
 test f

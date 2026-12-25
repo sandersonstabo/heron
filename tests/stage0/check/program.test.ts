@@ -65,6 +65,21 @@ describe("missing rules", () => {
   });
 });
 
+describe("local names", () => {
+  test("a later name can use an earlier one, but not the other way round", () => {
+    expect(mistakes("f : ℤ → ℤ\n  n ↦ b where a = n + 1, b = a * 2\n")).toEqual([]);
+    expect(mistakes("f : ℤ → ℤ\n  n ↦ b where b = a * 2, a = n + 1\n")).toEqual(["there is no value called `a`"]);
+  });
+
+  test("a pattern must cover its value", () => {
+    expect(mistakes("f : List ℤ → ℤ\n  xs ↦ x where x ∷ _ = xs\n")).toEqual(["this pattern does not cover []"]);
+  });
+
+  test("a hidden failure is still reported", () => {
+    expect(mistakes("f : Text → ℤ\n  t ↦ n where n = from_hex t\n")).toHaveLength(1);
+  });
+});
+
 describe("machines", () => {
   test("handing input back in a circle is rejected", () => {
     expect(mistakes(door("  Open ? x ⇒ Shut ↩ x\n  Shut ? x ⇒ Open ↩ x\n"))).toEqual([

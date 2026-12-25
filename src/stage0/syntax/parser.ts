@@ -23,7 +23,7 @@ import {
 } from "./combinator.ts";
 import { lex } from "./lexer.ts";
 import { type SyntaxMistake, Token } from "./token.ts";
-import { Action, Definition, type Example, Expr, type FunctionRule, Literal, Outcome, Pattern, Rule, type Summand, Type } from "./tree.ts";
+import { Action, Definition, type Example, Expr, type FunctionRule, Literal, type Local, Outcome, Pattern, Rule, type Summand, Type } from "./tree.ts";
 
 const name = take("a lowercase name", (token) => (Token.$is("Name")(token) ? token.text : undefined));
 const tag = take("a capitalized name", (token) => (Token.$is("Tag")(token) ? token.text : undefined));
@@ -334,11 +334,15 @@ const outcome: Parser<Outcome> = flat_map(one_of_symbols(["↦", "✗"]), (mark)
   map(expression, (value) => (mark === "↦" ? Outcome.Gives({ value }) : Outcome.Fails({ error: value }))),
 );
 
+const local: Parser<Local> = all({ at: here, pattern, equals: symbol("="), value: expression });
+const locals: Parser<ReadonlyArray<Local>> = map(optional("where", separated(local, ",")), (found = []) => found);
+
 const function_rule: Parser<FunctionRule> = all({
   at: here,
   patterns,
   outcome,
   guard: optional("when", expression),
+  locals,
 });
 
 const action: Parser<Action> = when_next(
@@ -371,8 +375,10 @@ const transition: Parser<Rule> = map(
     input: pattern,
     actions: many_while(starts_action, action),
     guard: optional("when", expression),
+    locals,
   }),
-  ({ at, state, input, actions, guard }) => Rule.Transition({ state, input, actions, guard, at }),
+  ({ at, state, input, actions, guard, locals: named }) =>
+    Rule.Transition({ state, input, actions, guard, locals: named, at }),
 );
 
 const rule: Parser<Rule> = flat_map(line, () =>

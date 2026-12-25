@@ -26,7 +26,7 @@ describe("compiled programs", () => {
       stderr: "",
       failed: [],
     });
-    expect(lines).toHaveLength(18);
+    expect(lines).toHaveLength(21);
   });
 
   test("the JSON parser passes", () => {

@@ -1,4 +1,4 @@
-import { Action, Definition, Expr, type FunctionRule, Literal, Outcome, Pattern, Rule, Type } from "../../../src/stage0/syntax/tree.ts";
+import { Action, Definition, Expr, type FunctionRule, Literal, type Local, Outcome, Pattern, Rule, Type } from "../../../src/stage0/syntax/tree.ts";
 
 const node = (name: string, ...parts: ReadonlyArray<string | number>): string => `(${[name, ...parts].join(" ")})`;
 const group = <A>(items: ReadonlyArray<A>, show: (item: A) => string): string => `[${items.map((item) => ` ${show(item)}`).join("")}]`;
@@ -53,8 +53,10 @@ export const show_tree = (source: string, definitions: ReadonlyArray<Definition>
     Fails: ({ error }) => node("Fails", expr(error)),
   });
 
-  const clause = ({ at, patterns, outcome: result, guard }: FunctionRule): string =>
-    node("Clause", place(at), group(patterns, pattern), outcome(result), maybe(guard, expr));
+  const local = ({ at, pattern: name, value }: Local): string => node("Local", place(at), pattern(name), expr(value));
+
+  const clause = ({ at, patterns, outcome: result, guard, locals }: FunctionRule): string =>
+    node("Clause", place(at), group(patterns, pattern), outcome(result), maybe(guard, expr), group(locals, local));
 
   const action = Action.$match({
     Send: ({ value, port }) => node("Send", expr(value), maybe(port, same)),
@@ -67,8 +69,8 @@ export const show_tree = (source: string, definitions: ReadonlyArray<Definition>
   const rule = Rule.$match({
     Function: ({ rule: found }) => node("Function", clause(found)),
     Start: ({ state }) => node("Start", expr(state)),
-    Transition: ({ at, state, input, actions, guard }) =>
-      node("Transition", place(at), maybe(state, pattern), pattern(input), group(actions, action), maybe(guard, expr)),
+    Transition: ({ at, state, input, actions, guard, locals }) =>
+      node("Transition", place(at), maybe(state, pattern), pattern(input), group(actions, action), maybe(guard, expr), group(locals, local)),
     Claim: ({ claim }) => node("Claim", expr(claim)),
   });
 
