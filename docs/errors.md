@@ -1,6 +1,6 @@
-# Mealy errors
+# Heron errors
 
-Every error has the same shape. This is the format for the compiler written in Mealy. Stage 0 prints single lines.
+Every error has the same shape. This is the format for the compiler written in Heron. Stage 0 prints single lines.
 
 ```text
 [CODE]: one technical sentence, precise enough to act on
@@ -13,19 +13,19 @@ Every error has the same shape. This is the format for the compiler written in M
   fix:   a change that would resolve it, only when there is one clear choice
 ```
 
-A code is a name, not a number, so it can be read, searched and remembered. A code never changes meaning. `mealy explain CODE` prints its rule from the core and a small example.
+A code is a name, not a number, so it can be read, searched and remembered. A code never changes meaning. `heron explain CODE` prints its rule from the core and a small example.
 
 ## A missing transition
 
 ```text
 [TRANSITION_UNDEFINED]: δ is not total for `door`: no rule covers (Shut _, Lock _)
 
-  door.mealy:7:3
+  door.heron:7:3
   7 |   Shut 1 ? Lock _   ⇒ Open
     |        ^ covers Shut 1 only
 
-  why:   Open ─ Push → Shut 1        door.mealy:6
-         Open ─ Lock 2 → Shut 2      door.mealy:5
+  why:   Open ─ Push → Shut 1        door.heron:6
+         Open ─ Lock 2 → Shut 2      door.heron:5
          Shut 2 ─ Lock 0 → nothing
   means: once `door` is shut with anything but 1, a Lock has nowhere to go
 ```
@@ -37,13 +37,13 @@ The chain is the shortest sequence of inputs that reaches the problem from the s
 ```text
 [TYPE_MISMATCH]: cannot unify List ℤ with List Text in the result of `names`
 
-  users.mealy:12:9
+  users.heron:12:9
   12 |   us ↦ map us age
      |        ^^^^^^^^^^ List ℤ
 
-  why:   `age` gives ℤ                      users.mealy:4
+  why:   `age` gives ℤ                      users.heron:4
          `map` gives a List of what `age` gives
-         `names` promises List Text         users.mealy:11
+         `names` promises List Text         users.heron:11
 ```
 
 ## While running
@@ -51,8 +51,8 @@ The chain is the shortest sequence of inputs that reaches the problem from the s
 ```text
 [FAILURE_UNHANDLED]: `load` failed with NotFound "config.json" and `main` does not handle it
 
-  load ? p                 config.mealy:8    p = "config.json"
-  main                     app.mealy:3
+  load ? p                 config.heron:8    p = "config.json"
+  main                     app.heron:3
   2 calls inside std.disk hidden, --full shows them
 ```
 

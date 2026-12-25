@@ -1,6 +1,6 @@
-# Mealy memory
+# Heron memory
 
-Mealy has no tracing collector, no `free` and no lifetimes in types. Memory is released at points the compiler chooses from the program text. This is the design. Stage 0 implements none of it and never frees memory.
+Heron has no tracing collector, no `free` and no lifetimes in types. Memory is released at points the compiler chooses from the program text. This is the design. Stage 0 implements none of it and never frees memory.
 
 ## Why it can work
 
@@ -17,7 +17,7 @@ Every rule is an entry in a ledger. Taking a value apart earns its cells, and bu
 4. **Debt.** A value that dies is not taken apart. It is added to a list of debts in constant time. An allocation pays one debt: it takes one dead cell, adds that cell's children to the list if nobody else holds them, and uses the cell. Fresh memory is used only when there is no debt.
 5. **Region.** Machines joined with `⨟` share one region, so values pass between them by moving a pointer. A region runs on one core at a time, so its counts are never atomic. When the pipeline ends, the region's pages are returned at once and its debts are forgotten.
 
-Values cross between regions only at `∥` and at ports. A value built to be sent is built in the receiver's region. A value that already exists is copied, unless it is frozen, which shares it between regions with an atomic count. `mealy check --cost` lists each copy, freeze and count.
+Values cross between regions only at `∥` and at ports. A value built to be sent is built in the receiver's region. A value that already exists is copied, unless it is frozen, which shares it between regions with an atomic count. `heron check --cost` lists each copy, freeze and count.
 
 ### What follows from debt
 
@@ -69,7 +69,7 @@ Whether a parameter is borrowed or owned is inferred inside a definition and wri
 
 ## Sources
 
-The ledger combines known parts. Paying for frees at allocation goes back to Weizenbaum's list processor of 1963. Joining it with one region per pipeline and with claims about a machine's state is Mealy's own arrangement, and no search has been made for earlier work that does the same.
+The ledger combines known parts. Paying for frees at allocation goes back to Weizenbaum's list processor of 1963. Joining it with one region per pipeline and with claims about a machine's state is Heron's own arrangement, and no search has been made for earlier work that does the same.
 
 | Idea | Paper |
 |---|---|

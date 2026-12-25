@@ -1,4 +1,4 @@
-# Mealy grammar
+# Heron grammar
 
 Source is UTF-8. A definition starts in column one and continues over every following indented or blank line. A file can therefore be split into definitions by looking at line starts alone. No token may contain a line break.
 

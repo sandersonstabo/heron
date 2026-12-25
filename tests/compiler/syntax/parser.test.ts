@@ -26,21 +26,21 @@ test f
   [] ↦ [1, 2]
 `;
 
-describe("the parser written in Mealy", () => {
+describe("the parser written in Heron", () => {
   let show = "";
   beforeAll(() => {
-    show = build("src/compiler/syntax/show-tree.mealy", "main");
+    show = build("src/compiler/syntax/show-tree.heron", "main");
   });
 
   test("passes its own tests", () => {
-    expect(failed_tests("src/compiler/syntax/parser.mealy")).toEqual([]);
+    expect(failed_tests("src/compiler/syntax/parser.heron")).toEqual([]);
   });
 
   test("agrees with stage 0 on every construct", () => {
     expect(run(show, everything).stdout).toBe(show_tree(everything, Result.getOrThrow(parse(everything))));
   });
 
-  test.each(globSync(["src/**/*.mealy", "examples/**/*.mealy", "tests/**/*.mealy"]))("agrees with stage 0 on %s", (path) => {
+  test.each(globSync(["src/**/*.heron", "examples/**/*.heron", "tests/**/*.heron"]))("agrees with stage 0 on %s", (path) => {
     const source = readFileSync(path, "utf8");
     expect(run(show, source).stdout).toBe(show_tree(source, Result.getOrThrow(parse(source))));
   });

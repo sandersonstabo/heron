@@ -1,6 +1,6 @@
-# Mealy core
+# Heron core
 
-Mealy has three kinds of thing: data, functions and machines. Every construct in the surface language translates into the core described here. A feature that cannot be translated does not belong in the language.
+Heron has three kinds of thing: data, functions and machines. Every construct in the surface language translates into the core described here. A feature that cannot be translated does not belong in the language.
 
 ## Types
 

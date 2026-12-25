@@ -11,7 +11,7 @@ type Mistakes = ReadonlyArray<string>;
 type Loaded = Result.Result<ReadonlyArray<SourceFile>, Mistakes>;
 export type ReadSource = (path: string) => string | undefined;
 
-const prelude = readFileSync(new URL("./prelude/prelude.mealy", import.meta.url), "utf8");
+const prelude = readFileSync(new URL("./prelude/prelude.heron", import.meta.url), "utf8");
 
 const parse_file = (name: string, source: string): Result.Result<SourceFile, Mistakes> =>
   pipe(
@@ -24,7 +24,7 @@ const load_used = (read: ReadSource, loaded: ReadonlyArray<SourceFile>, file: So
   file.definitions.filter(Definition.$is("Use")).reduce<Loaded>(
     (before, { source, at }) =>
       Result.flatMap(before, (files) => {
-        const path = source.startsWith("./") ? `${join(dirname(file.name), source.slice(2))}.mealy` : undefined;
+        const path = source.startsWith("./") ? `${join(dirname(file.name), source.slice(2))}.heron` : undefined;
         if (path !== undefined && files.some(({ name }) => name === path)) return Result.succeed(files);
         const found = path === undefined ? undefined : read(path);
         return path === undefined || found === undefined
@@ -48,7 +48,7 @@ export const compile = (
   name: string, source: string, goal: Goal, read: ReadSource = () => undefined,
 ): Result.Result<Uint8Array, Mistakes> =>
   pipe(
-    parse_file("prelude.mealy", prelude),
+    parse_file("prelude.heron", prelude),
     Result.flatMap((first) => load(read, [first], name, source)),
     Result.flatMap((files) => checked(files, goal)),
   );

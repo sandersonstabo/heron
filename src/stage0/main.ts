@@ -12,7 +12,7 @@ const goal = pipe(
   Match.value(command),
   Match.when("build", () => Effect.succeed("main" as const)),
   Match.when("test", () => Effect.succeed("tests" as const)),
-  Match.orElse(() => Effect.fail(new CommandMistake({ lines: ["usage: main.ts build|test source.mealy output"] }))),
+  Match.orElse(() => Effect.fail(new CommandMistake({ lines: ["usage: main.ts build|test source.heron output"] }))),
 );
 
 const file_work = <A>(work: () => A) =>

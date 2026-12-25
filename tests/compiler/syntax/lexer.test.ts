@@ -25,17 +25,17 @@ const stage0_tokens = (source: string): ReadonlyArray<string> =>
     return `${at} ${shown(token)}`;
   });
 
-describe("the lexer written in Mealy", () => {
+describe("the lexer written in Heron", () => {
   let show_tokens = "";
   beforeAll(() => {
-    show_tokens = build("src/compiler/syntax/show-tokens.mealy", "main");
+    show_tokens = build("src/compiler/syntax/show-tokens.heron", "main");
   });
 
   test("passes its own tests", () => {
-    expect(failed_tests("src/compiler/syntax/lexer.mealy")).toEqual([]);
+    expect(failed_tests("src/compiler/syntax/lexer.heron")).toEqual([]);
   });
 
-  test.each(globSync(["src/**/*.mealy", "examples/**/*.mealy", "tests/**/*.mealy"]))("agrees with stage 0 on %s", (path) => {
+  test.each(globSync(["src/**/*.heron", "examples/**/*.heron", "tests/**/*.heron"]))("agrees with stage 0 on %s", (path) => {
     const source = readFileSync(path, "utf8");
     const { stdout } = run(show_tokens, source);
     expect(stdout.trimEnd().split("\n")).toEqual(stage0_tokens(source));

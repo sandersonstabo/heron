@@ -3,8 +3,8 @@ import { describe, expect, test } from "vitest";
 import { compile } from "../../../src/stage0/compile.ts";
 
 const mistakes = (source: string): ReadonlyArray<string> =>
-  Result.match(compile("bad.mealy", source, "tests"), {
-    onFailure: (lines) => lines.map((line) => line.replace(/^bad\.mealy:\d+:\d+: /u, "")),
+  Result.match(compile("bad.heron", source, "tests"), {
+    onFailure: (lines) => lines.map((line) => line.replace(/^bad\.heron:\d+:\d+: /u, "")),
     onSuccess: () => [],
   });
 

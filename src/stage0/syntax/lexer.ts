@@ -88,7 +88,7 @@ export const lex = (source: string): Result.Result<ReadonlyArray<Token>, SyntaxM
   while (at < source.length) {
     lexeme.lastIndex = at;
     const found = lexeme.exec(source);
-    if (found?.groups === undefined) return Result.fail(new SyntaxMistake({ at, expected: "a Mealy symbol" }));
+    if (found?.groups === undefined) return Result.fail(new SyntaxMistake({ at, expected: "a Heron symbol" }));
     const { space, newline } = found.groups;
     if (newline !== undefined) {
       fresh = true;

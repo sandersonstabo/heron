@@ -51,7 +51,7 @@ describe("parse", () => {
   });
 
   test("reads the JSON parser", () => {
-    const definitions = Result.getOrThrow(parse(readFileSync("examples/json.mealy", "utf8")));
+    const definitions = Result.getOrThrow(parse(readFileSync("examples/json.heron", "utf8")));
     const rules = Object.fromEntries(
       definitions.flatMap((found) => (Definition.$is("Signature")(found) ? [[found.name, found.rules.length]] : [])),
     );

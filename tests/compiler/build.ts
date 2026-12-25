@@ -7,7 +7,7 @@ import { afterAll } from "vitest";
 import { compile } from "../../src/stage0/compile.ts";
 import type { Goal } from "../../src/stage0/generate/program.ts";
 
-const folder = mkdtempSync(join(tmpdir(), "mealy-"));
+const folder = mkdtempSync(join(tmpdir(), "heron-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 export const build = (source: string, goal: Goal): string => {
