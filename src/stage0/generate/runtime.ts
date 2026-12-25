@@ -13,6 +13,7 @@ export interface Runtime {
   readonly length: Label;
   readonly scalars: Label;
   readonly text_of: Label;
+  readonly scalar: Label;
   readonly reverse: Label;
   readonly feed: Label;
   readonly collect_one: Label;
@@ -81,6 +82,68 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
   const overflow = trap_with("a number left the range stage 0 supports");
   const division = trap_with("division by zero");
   const nothing_sent = trap_with("a machine halted without sending");
+  const bad_scalar = trap_with("a number is not a Unicode scalar value");
+  const bad_input = trap_with("the input is not UTF-8");
+
+  const scalar = routine(() => {
+    asm.op("mov", rax, rdi);
+    asm.shift("sar", rdi, 1);
+    asm.op_constant("cmp", rdi, 0x10ffff);
+    asm.jump_if(condition.above, bad_scalar);
+    asm.shift("shr", rdi, 11);
+    asm.op_constant("cmp", rdi, 0x1b);
+    asm.jump_if(condition.equal, bad_scalar);
+    asm.return();
+  });
+
+  const check_input = routine(() => {
+    const next = asm.label();
+    const done = asm.label();
+    asm.op("mov", rcx, r8);
+    asm.bind(next);
+    asm.op("cmp", rcx, r9);
+    asm.jump_if(condition.above_equal, done);
+    asm.load_byte(rax, rcx, 0);
+    const single = asm.label();
+    asm.op_constant("cmp", rax, 0x80);
+    asm.jump_if(condition.below, single);
+    asm.op_constant("cmp", rax, 0xc0);
+    asm.jump_if(condition.below, bad_input);
+    for (const { size, limit, mask, least } of [
+      { size: 2, limit: 0xe0, mask: 0x1f, least: 0x80 },
+      { size: 3, limit: 0xf0, mask: 0x0f, least: 0x800 },
+      { size: 4, limit: 0xf8, mask: 0x07, least: 0x10000 },
+    ]) {
+      const longer = asm.label();
+      asm.op_constant("cmp", rax, limit);
+      asm.jump_if(condition.above_equal, longer);
+      asm.op_constant("and", rax, mask);
+      for (let offset = 1; offset < size; offset += 1) {
+        asm.load_byte(rdx, rcx, offset);
+        asm.op_constant("xor", rdx, 0x80);
+        asm.op_constant("cmp", rdx, 0x40);
+        asm.jump_if(condition.above_equal, bad_input);
+        asm.shift("shl", rax, 6);
+        asm.op("or", rax, rdx);
+      }
+      asm.op_constant("cmp", rax, least);
+      asm.jump_if(condition.below, bad_input);
+      asm.op_constant("cmp", rax, 0x10ffff);
+      asm.jump_if(condition.above, bad_input);
+      asm.shift("shr", rax, 11);
+      asm.op_constant("cmp", rax, 0x1b);
+      asm.jump_if(condition.equal, bad_input);
+      asm.op_constant("add", rcx, size);
+      asm.jump(next);
+      asm.bind(longer);
+    }
+    asm.jump(bad_input);
+    asm.bind(single);
+    asm.op_constant("add", rcx, 1);
+    asm.jump(next);
+    asm.bind(done);
+    asm.return();
+  });
 
   const map_memory = (size: bigint, flags: bigint) => {
     asm.constant(rdi, 0n);
@@ -121,6 +184,7 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
     asm.op("add", r9, rax);
     asm.jump(again);
     asm.bind(done);
+    asm.call(check_input);
     asm.address(r15, r9, 7);
     asm.op_constant("and", r15, -8);
     asm.constant(rcx, header(object.text, 0));
@@ -433,6 +497,10 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
       asm.call_register(rax);
       asm.op("test", rdx, rdx);
       asm.jump_if(condition.not_equal, failed);
+      asm.load(rcx, rbp, -8);
+      asm.load(rcx, rcx, instance.state);
+      asm.op("test", rcx, rcx);
+      asm.jump_if(condition.equal, failed);
     };
     asm.op_constant("cmp", rsi, Number(nil));
     asm.jump_if(condition.equal, finish);
@@ -542,7 +610,7 @@ export const emit_runtime = (asm: Assembler, data: DataSection): Runtime => {
   });
 
   return {
-    equal, append, length, scalars, text_of, reverse, feed, collect_one, collect_many, trap, overflow, division,
+    equal, append, length, scalars, text_of, scalar, reverse, feed, collect_one, collect_many, trap, overflow, division,
     start, read_input, write, exit, checked_one, pack_bytes,
   };
 };

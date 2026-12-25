@@ -26,7 +26,7 @@ describe("compiled programs", () => {
       stderr: "",
       failed: [],
     });
-    expect(lines).toHaveLength(21);
+    expect(lines).toHaveLength(44);
   });
 
   test("the JSON parser passes", () => {
@@ -46,15 +46,44 @@ describe("compiled programs", () => {
     const { status, stderr } = run("overflow", "twice : ℤ → ℤ\n  n ↦ n * 4611686018427387903\n\ntest twice\n  2 ↦ 0\n");
     expect(status).toBe(70);
     expect(stderr).toContain("range");
+    const divided = run("division", "f : ℤ → ℤ\n  n ↦ (n - 1) / -1\n\ntest f\n  -4611686018427387903 ↦ 0\n");
+    expect(divided).toMatchObject({ status: 70, stderr: expect.stringContaining("range") });
+  });
+
+  test.each(["0xD800", "0x110000", "(-1)"])("scalar %s stops the program", (number) => {
+    const { status, stderr } = run(`scalar${number}`, `f : ℤ → Text\n  _ ↦ text (scalar ${number})\n\ntest f\n  0 ↦ ""\n`);
+    expect({ status, stderr }).toEqual({ status: 70, stderr: "a number is not a Unicode scalar value\n" });
+  });
+
+  test("input that is not UTF-8 stops the program", () => {
+    const path = join(folder, "echo");
+    writeFileSync(path, Result.getOrThrow(compile("echo.heron", "main : Text → Text\n  t ↦ t\n", "main")), { mode: 0o755 });
+    const accepted = (bytes: ReadonlyArray<number>) => {
+      const { status, stdout } = spawnSync(path, { input: Buffer.from(bytes) });
+      return status === 0 && Buffer.from(bytes).equals(stdout);
+    };
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    const is_text = (bytes: ReadonlyArray<number>) => Result.isSuccess(Result.try(() => decoder.decode(Buffer.from(bytes))));
+    const edges = [0x00, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xe1, 0xed, 0xef, 0xf0, 0xf4, 0xf5, 0xff];
+    const inputs = [
+      ...edges.flatMap((first) => edges.map((second) => [first, second])),
+      ...[0xe0, 0xed, 0xef, 0xf0, 0xf4].flatMap((first) => [0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf].flatMap((second) => [[first, second, 0x80], [first, second, 0x80, 0xbf]])),
+    ];
+    expect(inputs.filter((bytes) => accepted(bytes) !== is_text(bytes))).toEqual([]);
+  });
+
+  test("an expected value that fails is a failed test", () => {
+    const source = "f : ℤ → ℤ ✗ NotHex\n  n ↦ n\n\ntest f\n  0 ↦ from_hex \"z\"\n";
+    expect(run("expected", source).lines).toEqual(["failed  expected.heron:5:3"]);
   });
 
   test("files can use each other in a circle", () => {
-    const even = "use ./odd\n\neven : ℤ → Bool\n  0 ↦ True\n  n ↦ odd (n - 1)\n\ntest even\n  10 ↦ True\n";
-    const odd = "use ./even\n\nodd : ℤ → Bool\n  0 ↦ False\n  n ↦ even (n - 1)\n";
+    const even = "gives even\n\nuse ./odd\n\neven : ℤ → Bool\n  0 ↦ True\n  n ↦ odd (n - 1)\n\ntest even\n  10 ↦ True\n";
+    const odd = "gives odd\n\nuse ./even\n\nodd : ℤ → Bool\n  0 ↦ False\n  n ↦ even (n - 1)\n";
     const built = compile("a/even.heron", even, "tests", (path) => ({ "a/odd.heron": odd, "a/even.heron": even })[path]);
     expect(Result.isSuccess(built)).toBe(true);
     expect(Result.getOrThrow(Result.flip(compile("a/even.heron", even, "tests")))).toEqual([
-      "a/even.heron:1:1: cannot find `./odd`",
+      "a/even.heron:3:1: cannot find `./odd`",
     ]);
   });
 

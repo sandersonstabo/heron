@@ -60,6 +60,7 @@ export interface Local {
 }
 
 export interface FunctionRule {
+  readonly handles_failure: boolean;
   readonly patterns: ReadonlyArray<Pattern>;
   readonly outcome: Outcome;
   readonly guard: Expr | undefined;
@@ -71,7 +72,7 @@ export type Action = Data.TaggedEnum<{
   Send: { readonly port: string | undefined; readonly value: Expr };
   Become: { readonly state: Expr };
   Halt: {};
-  Return: { readonly value: Expr };
+  Return: {};
   Fail: { readonly error: Expr };
 }>;
 export const Action = Data.taggedEnum<Action>();

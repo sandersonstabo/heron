@@ -55,14 +55,14 @@ export const show_tree = (source: string, definitions: ReadonlyArray<Definition>
 
   const local = ({ at, pattern: name, value }: Local): string => node("Local", place(at), pattern(name), expr(value));
 
-  const clause = ({ at, patterns, outcome: result, guard, locals }: FunctionRule): string =>
-    node("Clause", place(at), group(patterns, pattern), outcome(result), maybe(guard, expr), group(locals, local));
+  const clause = ({ at, handles_failure, patterns, outcome: result, guard, locals }: FunctionRule): string =>
+    node(handles_failure ? "Handler" : "Clause", place(at), group(patterns, pattern), outcome(result), maybe(guard, expr), group(locals, local));
 
   const action = Action.$match({
     Send: ({ value, port }) => node("Send", expr(value), maybe(port, same)),
     Become: ({ state }) => node("Become", expr(state)),
     Halt: () => node("Halt"),
-    Return: ({ value }) => node("Return", expr(value)),
+    Return: () => node("Return"),
     Fail: ({ error }) => node("Fail", expr(error)),
   });
 

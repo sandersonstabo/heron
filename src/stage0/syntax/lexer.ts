@@ -38,7 +38,7 @@ const lexeme = new RegExp(
   [
     String.raw`(?<space>[ ]+)`,
     String.raw`(?<newline>\n)`,
-    String.raw`(?<integer>0x[0-9a-fA-F]+|[0-9]+)`,
+    String.raw`(?<integer>(?:0x[0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_]))`,
     String.raw`(?<name>[a-z][a-z0-9_]*)`,
     String.raw`(?<tag>[A-Z][A-Za-z0-9]*|ℤ64|ℤ|ℕ)`,
     `"(?<text>(?:[^"\\\\\\n]|${escaped})*)"`,
@@ -52,6 +52,10 @@ const unescape_text = (raw: string): string =>
   raw.replace(/\\(?:u\{([0-9a-fA-F]+)\}|(.))/gu, (_, code: string | undefined, short: string) =>
     code === undefined ? (escapes[short] ?? short) : String.fromCodePoint(Number.parseInt(code, 16)),
   );
+
+const is_scalar = (code: number): boolean => code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+const has_bad_scalar = (raw: string): boolean =>
+  [...raw.matchAll(/\\(?:u\{([0-9a-fA-F]+)\}|.)/gu)].some(([, code]) => code !== undefined && !is_scalar(Number.parseInt(code, 16)));
 
 const token_of = (groups: Readonly<Record<string, string | undefined>>, at: number): Token =>
   pipe(
@@ -89,7 +93,8 @@ export const lex = (source: string): Result.Result<ReadonlyArray<Token>, SyntaxM
     lexeme.lastIndex = at;
     const found = lexeme.exec(source);
     if (found?.groups === undefined) return Result.fail(new SyntaxMistake({ at, expected: "a Heron symbol" }));
-    const { space, newline } = found.groups;
+    const { space, newline, text, character } = found.groups;
+    if (has_bad_scalar(text ?? character ?? "")) return Result.fail(new SyntaxMistake({ at, expected: "Unicode scalar values" }));
     if (newline !== undefined) {
       fresh = true;
       indent = 0;

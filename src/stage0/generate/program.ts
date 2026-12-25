@@ -3,7 +3,9 @@ import { Assembler, type Condition, type Label, type Register, condition, fits_3
 import { DataSection, header, object } from "../machine-code/data-section.ts";
 import { code_start, write_executable } from "../machine-code/executable.ts";
 import { Action, Definition, type Example, Expr, type FunctionRule, Literal, type Local, Outcome, Pattern, Rule, Type } from "../syntax/tree.ts";
+import type { Kind, Scopes } from "../scope.ts";
 import { MeaningMistake, type SourceFile, describe_place } from "../source-file.ts";
+import { composed_function, primitive_function } from "../syntax/expand.ts";
 import { type Runtime, emit_runtime, finish_input, instance, nil } from "./runtime.ts";
 
 const { rax, rcx, rdx, rsp, rbp, rsi, rdi, r15 } = register;
@@ -70,8 +72,8 @@ const free_names = (expr: Expr): ReadonlySet<string> => {
   return names;
 };
 
-const own_states = (signature: Signature): Signature => {
-  const own = (tag: string) => `${signature.name}.${tag}`;
+const own_states = (signature: Signature, key: string): Signature => {
+  const own = (tag: string) => `${key}.${tag}`;
   const state = (expr: Expr): Expr =>
     Expr.$is("Tag")(expr)
       ? Expr.Tag({ ...expr, tag: own(expr.tag) })
@@ -106,6 +108,19 @@ class Generator {
   readonly values = new Map<string, { readonly file: SourceFile; readonly value: Expr }>();
   readonly tests: Array<{ readonly file: SourceFile; readonly name: string; readonly example: Example }> = [];
   readonly pending: Array<() => void> = [];
+  readonly scopes: Scopes;
+
+  constructor(scopes: Scopes) {
+    this.scopes = scopes;
+  }
+
+  key(file: SourceFile, kind: Kind, name: string): string {
+    return this.scopes.find(file, kind, name) ?? name;
+  }
+
+  find_tag(file: SourceFile, tag: string): Tag | undefined {
+    return this.tags.get(this.key(file, "tag", tag));
+  }
 
   mistake(file: SourceFile, at: number, message: string): void {
     this.mistakes.push(new MeaningMistake({ file, at, message }));
@@ -125,23 +140,21 @@ class Generator {
       Definition.$match(definition, {
         Gives: () => undefined,
         Use: () => undefined,
-        DataType: ({ summands, at }) => summands.forEach(({ tag, fields }) => add_tag(tag, fields.length, at)),
-        Value: ({ name, value }) => void this.values.set(name, { file, value }),
+        DataType: ({ summands, at }) => summands.forEach(({ tag, fields }) => add_tag(this.key(file, "tag", tag), fields.length, at)),
+        Value: ({ name, value }) => void this.values.set(this.key(file, "value", name), { file, value }),
         Test: ({ name, examples }) => examples.forEach((example) => void this.tests.push({ file, name, example })),
         Signature: (written) => {
           const arrow = arrow_of(written.type);
-          const signature = arrow?.kind.startsWith("⇝") === true ? own_states(written) : written;
-          if (this.callables.has(signature.name) || this.machines.has(signature.name)) {
-            this.mistake(file, signature.at, `\`${signature.name}\` is defined twice`);
-          }
+          const key = this.key(file, "value", written.name);
+          const signature = arrow?.kind.startsWith("⇝") === true ? own_states(written, key) : written;
           if (arrow === undefined) {
             this.mistake(file, signature.at, `\`${signature.name}\` needs an arrow in its type`);
           } else if (arrow.kind === "→" || arrow.kind === "⇀") {
             const arity = Type.$is("Product")(arrow.from) ? arrow.from.members.length : 1;
-            this.callables.set(signature.name, { file, label: this.asm.label(), arity, signature });
+            this.callables.set(key, { file, label: this.asm.label(), arity, signature });
           } else {
             const start = signature.rules.find(Rule.$is("Start"))?.state;
-            this.machines.set(signature.name, {
+            this.machines.set(key, {
               file, step: this.asm.label(), single: arrow.kind === "⇝¹", signature, start,
             });
             const states = signature.rules.flatMap((rule) =>
@@ -276,8 +289,8 @@ class Generator {
       asm.bind(found);
       return;
     }
-    const named = Expr.$is("Name")(set) ? this.values.get(set.path[0] ?? "") : undefined;
-    if (named !== undefined) return this.member(named.value, offset, otherwise, { ...frame, file: named.file });
+    const named = Expr.$is("Name")(set) ? this.values.get(this.key(frame.file, "value", set.path[0] ?? "")) : undefined;
+    if (named !== undefined) return this.member(named.value, offset, otherwise, { ...frame, file: named.file, scope: new Map() });
     this.mistake(frame.file, set.at, "this is not a set stage 0 can test");
   }
 
@@ -329,7 +342,7 @@ class Generator {
         return frame;
       },
       Tagged: ({ tag, fields, at }) => {
-        const known = this.tags.get(tag);
+        const known = this.find_tag(frame.file, tag);
         if (known === undefined || known.fields !== fields.length) {
           this.mistake(
             frame.file, at,
@@ -342,6 +355,7 @@ class Generator {
         return inside(fields);
       },
       Tuple: ({ members }) => {
+        if (members.length === 0) return frame;
         has_header(object.tuple, members.length);
         return inside(members);
       },
@@ -366,7 +380,7 @@ class Generator {
 
   chain(expr: Expr, frame: Frame): ReadonlyArray<Machine> | undefined {
     if (Expr.$is("Name")(expr) && !frame.scope.has(expr.path[0] ?? "")) {
-      const machine = this.machines.get(expr.path[0] ?? "");
+      const machine = this.machines.get(this.key(frame.file, "value", expr.path[0] ?? ""));
       return machine === undefined ? undefined : [machine];
     }
     if (!Expr.$is("Binary")(expr) || expr.operator !== "⨟") return undefined;
@@ -375,7 +389,7 @@ class Generator {
     return left === undefined || right === undefined ? undefined : [...left, ...right];
   }
 
-  run_chain(input: Expr, machines: ReadonlyArray<Machine>, frame: Frame, at: number): void {
+  run_chain(input: Expr, machines: ReadonlyArray<Machine>, frame: Frame): void {
     const { asm, runtime } = this;
     const [source, collector, current] = [this.slot(frame), this.slot(frame), this.slot(frame)];
     const single = machines.at(-1)?.single ?? false;
@@ -410,7 +424,6 @@ class Generator {
     asm.load(rdi, rbp, collector);
     asm.load(single ? rax : rdi, rdi, instance.state);
     asm.call(single ? runtime.checked_one : runtime.reverse);
-    void at;
   }
 
   call(target: Expr, values: ReadonlyArray<Expr>, frame: Frame, at: number): void {
@@ -418,25 +431,28 @@ class Generator {
     const [only] = values;
     const machines = this.chain(target, frame);
     if (machines !== undefined) {
-      return this.run_chain(values.length === 1 && only !== undefined ? only : Expr.Tuple({ members: values, at }), machines, frame, at);
+      return this.run_chain(values.length === 1 && only !== undefined ? only : Expr.Tuple({ members: values, at }), machines, frame);
     }
     const name = Expr.$is("Name")(target) && !frame.scope.has(target.path[0] ?? "") ? target.path[0] ?? "" : undefined;
     if (Expr.$is("Tag")(target)) {
-      const tag = this.tags.get(target.tag);
+      const tag = this.find_tag(frame.file, target.tag);
       if (tag === undefined) return this.mistake(frame.file, target.at, `there is no tag \`${target.tag}\``);
       if (tag.fields !== values.length) {
         return this.mistake(frame.file, at, `\`${target.tag}\` needs ${tag.fields} fields, not ${values.length}`);
       }
       return this.build(tag.id, values, frame);
     }
-    if (name !== undefined && primitives.has(name) && only !== undefined && values.length === 1) {
+    const key = name === undefined ? undefined : this.scopes.find(frame.file, "value", name);
+    if (name !== undefined && key === undefined && primitives.has(name) && only !== undefined && values.length === 1) {
       this.expr(only, frame);
-      if (name === "code" || name === "scalar") return;
+      if (name === "code") return;
       asm.op("mov", rdi, rax);
-      return asm.call(name === "text" ? runtime.text_of : name === "scalars" ? runtime.scalars : runtime.reverse);
+      return asm.call(
+        name === "text" ? runtime.text_of : name === "scalar" ? runtime.scalar : name === "scalars" ? runtime.scalars : runtime.reverse,
+      );
     }
-    const callable = name === undefined ? undefined : this.callables.get(name);
-    const spread = values.length === 1 && only !== undefined && Expr.$is("Tuple")(only) && callable?.arity !== 1 ? only.members : values;
+    const callable = key === undefined ? undefined : this.callables.get(key);
+    const spread = values.length === 1 && only !== undefined && Expr.$is("Tuple")(only) && only.members.length > 1 && callable?.arity !== 1 ? only.members : values;
     if (callable !== undefined) {
       if (callable.arity === spread.length) this.push_all(spread, frame);
       else if (spread.length === 1) {
@@ -542,6 +558,40 @@ class Generator {
     );
   }
 
+  handle(left: Expr, rules: ReadonlyArray<FunctionRule>, at: number, frame: Frame): void {
+    const { asm } = this;
+    const [stack, value] = [this.slot(frame), this.slot(frame)];
+    const [caught, done] = [asm.label(), asm.label()];
+    const try_rules = (chosen: ReadonlyArray<FunctionRule>) =>
+      chosen.forEach((rule) => {
+        const [only] = rule.patterns;
+        const pattern = rule.patterns.length === 1 && only !== undefined ? only : Pattern.Tuple({ members: rule.patterns, at });
+        const next = asm.label();
+        const bound = this.pattern(pattern, value, next, frame);
+        if (rule.guard !== undefined) this.branch_unless(rule.guard, next, bound);
+        const inner = this.locals(rule.locals, bound);
+        if (Outcome.$is("Fails")(rule.outcome)) this.leave_with(rule.outcome, inner);
+        else {
+          this.expr(rule.outcome.value, inner);
+          asm.jump(done);
+        }
+        asm.bind(next);
+      });
+    asm.store(rbp, stack, rsp);
+    this.expr(left, { ...frame, exit: caught });
+    asm.store(rbp, value, rax);
+    try_rules(rules.filter((rule) => !rule.handles_failure));
+    this.trap(frame.file, at, "no rule in this choice matches");
+    asm.bind(caught);
+    asm.load(rsp, rbp, stack);
+    asm.store(rbp, value, rax);
+    try_rules(rules.filter((rule) => rule.handles_failure));
+    asm.load(rax, rbp, value);
+    asm.constant(rdx, 1n);
+    asm.jump(frame.exit);
+    asm.bind(done);
+  }
+
   binary(operator: string, left: Expr, right: Expr, at: number, frame: Frame): void {
     const { asm, runtime } = this;
     const compared = comparisons[operator];
@@ -552,7 +602,11 @@ class Generator {
     }
     switch (operator) {
       case "▷":
-        return this.call(right, [left], frame, at);
+        return Expr.$is("Choice")(right) && right.rules.some((rule) => rule.handles_failure)
+          ? this.handle(left, right.rules, right.at, frame)
+          : this.call(right, [left], frame, at);
+      case "⨟":
+        return this.expr(composed_function(left, right, at), frame);
       case "+":
         this.pair(left, right, frame);
         asm.op_constant("sub", rax, 1);
@@ -636,7 +690,8 @@ class Generator {
     asm.op("add", rdx, rcx);
     asm.bind(exact);
     if (operator === "mod") asm.op("mov", rax, rdx);
-    asm.shift("shl", rax, 1);
+    asm.op("add", rax, rax);
+    asm.jump_if(condition.overflow, this.runtime.overflow);
     asm.op_constant("or", rax, 1);
   }
 
@@ -645,16 +700,18 @@ class Generator {
     Expr.$match(expr, {
       Name: ({ path: [name = "", ...rest], at }) => {
         const binding = frame.scope.get(name);
-        const callable = this.callables.get(name);
-        const value = this.values.get(name);
+        const key = this.key(frame.file, "value", name);
+        const callable = this.callables.get(key);
+        const value = this.values.get(key);
         if (rest.length > 0) return this.mistake(frame.file, at, "stage 0 has no modules or named fields yet");
         if (binding !== undefined) return this.read(binding);
         if (callable !== undefined) return asm.constant(rax, BigInt(this.data.closure(callable.label, callable.arity)));
         if (value !== undefined) return this.expr(value.value, { ...frame, file: value.file, scope: new Map() });
+        if (primitives.has(name)) return this.expr(primitive_function(name, at), frame);
         this.mistake(frame.file, at, `there is no value called \`${name}\``);
       },
       Tag: ({ tag, at }) => {
-        const known = this.tags.get(tag);
+        const known = this.find_tag(frame.file, tag);
         if (known === undefined) return this.mistake(frame.file, at, `there is no tag \`${tag}\``);
         if (known.fields > 0) return this.mistake(frame.file, at, `\`${tag}\` needs ${known.fields} fields`);
         asm.constant(rax, small(BigInt(known.id)));
@@ -678,7 +735,8 @@ class Generator {
         asm.jump_if(condition.overflow, runtime.overflow);
       },
       Binary: ({ operator, left, right, at }) => this.binary(operator, left, right, at, frame),
-      Tuple: ({ members }) => this.build(object.tuple, members, frame),
+      Tuple: ({ members }) =>
+        members.length === 0 ? asm.constant(rax, small(0n)) : this.build(object.tuple, members, frame),
       Items: ({ members, at }) =>
         members.length === 0
           ? asm.constant(rax, nil)
@@ -733,14 +791,18 @@ class Generator {
     const frame: Frame = { file, exit: asm.label(), scope, slots: { count: 1 } };
     asm.store(rbp, -8, rdi);
     rules.forEach((rule) => {
-      if (rule.patterns.length !== arity) {
-        return this.mistake(file, rule.at, `${name} takes ${arity} values, but this rule has ${rule.patterns.length}`);
+      const [only] = rule.patterns;
+      const whole = rule.patterns.length === 1 && arity > 1 ? only : undefined;
+      const patterns = whole !== undefined && Pattern.$is("Tuple")(whole) ? whole.members : rule.patterns;
+      const place_of = (index: number) => 16 + 8 * (arity - 1 - index);
+      if (whole === undefined && patterns.length !== arity) {
+        return this.mistake(file, rule.at, `${name} takes ${arity} values, but this rule has ${patterns.length}`);
       }
       const next = asm.label();
-      const bound = rule.patterns.reduce(
-        (inner, pattern, index) => this.pattern(pattern, 16 + 8 * (arity - 1 - index), next, inner),
-        frame,
-      );
+      const bound =
+        patterns.length === arity
+          ? patterns.reduce((inner, pattern, index) => this.pattern(pattern, place_of(index), next, inner), frame)
+          : this.pattern(whole ?? Pattern.Any({ at }), this.gather(arity, place_of, frame), next, frame);
       if (rule.guard !== undefined) this.branch_unless(rule.guard, next, bound);
       this.leave_with(rule.outcome, this.locals(rule.locals, bound));
       asm.bind(next);
@@ -752,11 +814,27 @@ class Generator {
     set_slots(frame.slots.count);
   }
 
-  transition(rule: Transition, again: Label, done: Label, frame: Frame): void {
+  gather(arity: number, place_of: (index: number) => number, frame: Frame): number {
+    const slot = this.slot(frame);
+    Array.from({ length: arity }, (_, index) => {
+      this.asm.load(rax, rbp, place_of(index));
+      this.asm.push(rax);
+    });
+    this.allocate(object.tuple, arity);
+    this.asm.store(rbp, slot, rax);
+    return slot;
+  }
+
+  transition(rule: Transition, again: Label, done: Label, cancelled: Label, frame: Frame): void {
     const { asm } = this;
-    const [self, input, state, following, returned] = [-8, -16, -24, -32, -40];
+    const [self, input, state, following] = [-8, -16, -24, -32];
     const next = asm.label();
     const with_state = rule.state === undefined ? frame : this.pattern(rule.state, state, next, frame);
+    if (!Pattern.$is("Any")(rule.input) && !Pattern.$is("Finish")(rule.input)) {
+      asm.load(rax, rbp, input);
+      asm.op_constant("cmp", rax, Number(finish_input));
+      asm.jump_if(condition.equal, next);
+    }
     const matched = this.pattern(rule.input, input, next, with_state);
     if (rule.guard !== undefined) this.branch_unless(rule.guard, next, matched);
     const bound = this.locals(rule.locals, matched);
@@ -766,6 +844,11 @@ class Generator {
       asm.load(rax, rdi, instance.step);
       asm.call_register(rax);
       this.check_failure(bound);
+      asm.load(rcx, rbp, self);
+      asm.load(rcx, rcx, instance.sink);
+      asm.load(rcx, rcx, instance.state);
+      asm.op("test", rcx, rcx);
+      asm.jump_if(condition.equal, cancelled);
     };
     rule.actions.forEach((action) =>
       Action.$match(action, {
@@ -779,18 +862,13 @@ class Generator {
           this.expr(value, bound);
           asm.store(rbp, following, rax);
         },
-        Return: ({ value }) => {
-          this.expr(value, bound);
-          asm.store(rbp, returned, rax);
-        },
+        Return: () => undefined,
         Fail: ({ error }) => this.leave_with(Outcome.Fails({ error }), bound),
         Halt: () => undefined,
       }),
     );
     const continues = rule.actions.some(Action.$is("Become"));
     const returns = rule.actions.some(Action.$is("Return"));
-    if (returns && !continues) this.mistake(bound.file, rule.at, "a rule that hands input back must name the next state");
-    if (rule.actions.length === 0) this.mistake(bound.file, rule.at, "this rule does nothing");
     if (!rule.actions.some(Action.$is("Fail"))) {
       asm.load(rcx, rbp, self);
       if (continues) asm.load(rax, rbp, following);
@@ -799,10 +877,6 @@ class Generator {
       if (!continues) {
         asm.constant(rsi, finish_input);
         send();
-      }
-      if (returns) {
-        asm.load(rax, rbp, returned);
-        asm.store(rbp, input, rax);
       }
       asm.jump(returns ? again : done);
     }
@@ -813,9 +887,10 @@ class Generator {
     const { asm } = this;
     asm.bind(step);
     const set_slots = asm.enter();
-    const frame: Frame = { file, exit: asm.label(), scope: new Map(), slots: { count: 5 } };
+    const frame: Frame = { file, exit: asm.label(), scope: new Map(), slots: { count: 4 } };
     const again = asm.label();
     const done = asm.label();
+    const cancelled = asm.label();
     asm.store(rbp, -8, rdi);
     asm.store(rbp, -16, rsi);
     asm.bind(again);
@@ -825,10 +900,13 @@ class Generator {
     asm.op("test", rax, rax);
     asm.jump_if(condition.equal, done);
     signature.rules.forEach((rule) => {
-      if (Rule.$is("Transition")(rule)) this.transition(rule, again, done, frame);
-      if (Rule.$is("Function")(rule)) this.mistake(file, rule.rule.at, "a machine cannot have function rules");
+      if (Rule.$is("Transition")(rule)) this.transition(rule, again, done, cancelled, frame);
     });
     this.trap(file, signature.at, `no rule in \`${signature.name}\` matches`);
+    asm.bind(cancelled);
+    asm.load(rcx, rbp, -8);
+    asm.constant(rax, 0n);
+    asm.store(rcx, instance.state, rax);
     asm.bind(done);
     asm.constant(rdx, 0n);
     asm.bind(frame.exit);
@@ -840,7 +918,7 @@ class Generator {
   thunk(expr: Expr, file: SourceFile, at: number): Label {
     const label = this.asm.label();
     this.pending.push(() =>
-      this.function(label, [{ patterns: [], outcome: Outcome.Gives({ value: expr }), guard: undefined, locals: [], at }], 0, file, at, "this value", new Map()),
+      this.function(label, [{ handles_failure: false, patterns: [], outcome: Outcome.Gives({ value: expr }), guard: undefined, locals: [], at }], 0, file, at, "this value", new Map()),
     );
     return label;
   }
@@ -866,6 +944,8 @@ class Generator {
       asm.op_constant("cmp", rdx, fails ? 1 : 0);
       asm.jump_if(condition.not_equal, wrong);
       asm.call(this.thunk(Outcome.$is("Fails")(example.outcome) ? example.outcome.error : example.outcome.value, file, example.at));
+      asm.op("test", rdx, rdx);
+      asm.jump_if(condition.not_equal, wrong);
       asm.load(rdi, rbp, -8);
       asm.op("mov", rsi, rax);
       asm.call(runtime.equal);
@@ -886,8 +966,8 @@ class Generator {
 
   main_entry(files: ReadonlyArray<SourceFile>): void {
     const { asm, runtime } = this;
-    const main = this.callables.get("main");
-    const [file] = files.slice(-1);
+    const [, file] = files;
+    const main = file === undefined ? undefined : this.callables.get(this.key(file, "value", "main"));
     if (main === undefined || main.arity !== 1) {
       if (file !== undefined) this.mistake(file, 0, "there is no `main : Text → Text`");
       return;
@@ -943,5 +1023,5 @@ class Generator {
 }
 
 export const generate = (
-  files: ReadonlyArray<SourceFile>, goal: Goal,
-): Result.Result<Uint8Array, ReadonlyArray<MeaningMistake>> => new Generator().generate(files, goal);
+  files: ReadonlyArray<SourceFile>, goal: Goal, scopes: Scopes,
+): Result.Result<Uint8Array, ReadonlyArray<MeaningMistake>> => new Generator(scopes).generate(files, goal);

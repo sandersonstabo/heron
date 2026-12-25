@@ -35,6 +35,15 @@ describe("the lexer written in Heron", () => {
     expect(failed_tests("src/compiler/syntax/lexer.heron")).toEqual([]);
   });
 
+  test.each([
+    "0x ", "0xg", "0xFf_", "12a", "1_", "'''", "'\t'", "'\n'", '"\\u{}"', '"\\u{0000041}"', '"\\u{10FFFF}"', '"\\u{110000}"', "'\\u{D7FF}'", "'\\u{D800}'",
+    "a -/ b", "a -/> b", "a -/= b", "a |- b", "~>1 ~>2 ~>",
+  ])("accepts and rejects the same as stage 0: %s", (source) => {
+    const { status, stdout } = run(show_tokens, source);
+    const expected = Result.isSuccess(lex(source)) ? stage0_tokens(source) : undefined;
+    expect(status === 0 ? stdout.trimEnd().split("\n") : undefined).toEqual(expected);
+  });
+
   test.each(globSync(["src/**/*.heron", "examples/**/*.heron", "tests/**/*.heron"]))("agrees with stage 0 on %s", (path) => {
     const source = readFileSync(path, "utf8");
     const { stdout } = run(show_tokens, source);

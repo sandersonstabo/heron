@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { Result, pipe } from "effect";
 import { check } from "./check/program.ts";
 import { type Goal, generate } from "./generate/program.ts";
+import { scopes_of, used_path } from "./scope.ts";
 import { type SourceFile, describe_place } from "./source-file.ts";
 import { parse } from "./syntax/parser.ts";
 import { Definition } from "./syntax/tree.ts";
@@ -24,7 +24,7 @@ const load_used = (read: ReadSource, loaded: ReadonlyArray<SourceFile>, file: So
   file.definitions.filter(Definition.$is("Use")).reduce<Loaded>(
     (before, { source, at }) =>
       Result.flatMap(before, (files) => {
-        const path = source.startsWith(".") ? `${join(dirname(file.name), source)}.heron` : undefined;
+        const path = used_path(file, source);
         if (path !== undefined && files.some(({ name }) => name === path)) return Result.succeed(files);
         const found = path === undefined ? undefined : read(path);
         return path === undefined || found === undefined
@@ -38,8 +38,9 @@ const load = (read: ReadSource, loaded: ReadonlyArray<SourceFile>, name: string,
   Result.flatMap(parse_file(name, source), (file) => load_used(read, loaded, file));
 
 const checked = (files: ReadonlyArray<SourceFile>, goal: Goal): Result.Result<Uint8Array, Mistakes> => {
-  const mistakes = check(files);
-  return Result.mapError(mistakes.length > 0 ? Result.fail(mistakes) : generate(files, goal), (found) =>
+  const scopes = scopes_of(files);
+  const mistakes = scopes.mistakes.length > 0 ? scopes.mistakes : check(files, scopes);
+  return Result.mapError(mistakes.length > 0 ? Result.fail(mistakes) : generate(files, goal, scopes), (found) =>
     found.map(({ file, at, message }) => `${describe_place(file, at)}: ${message}`),
   );
 };

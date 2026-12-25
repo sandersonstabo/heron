@@ -20,9 +20,22 @@ describe("parse", () => {
     expect(value_of("a ∷ b ∷ c")).toEqual(value_of("a ∷ (b ∷ c)"));
   });
 
+  test("a range is looser than arithmetic and tighter than a union", () => {
+    expect(value_of("0‥n - 1 ∪ s")).toEqual(value_of("(0‥(n - 1)) ∪ s"));
+  });
+
+  test("not covers a whole comparison, and prefixes can repeat", () => {
+    expect(value_of("¬ x = y ∧ z")).toEqual(value_of("(¬ (x = y)) ∧ z"));
+    expect(value_of("-#xs - 1 ∨ ¬ ¬ b")).toEqual(value_of("((-(#xs)) - 1) ∨ (¬ (¬ b))"));
+  });
+
+  test("escapes must be Unicode scalar values and numbers end cleanly", () => {
+    ['"\\u{110000}"', "'\\u{DFFF}'", "0x", "12a"].forEach((source) => expect(Result.isFailure(parse(`v = ${source}\n`))).toBe(true));
+  });
+
   test("plain spellings give the same tree as symbols", () => {
-    const plain = "f : A ~>1 B\n  S ? x => T <~ x\n";
-    const symbols = "f : A ⇝¹ B\n  S ? x ⇒ T ↩ x\n";
+    const plain = "f : A ~>1 B\n  S ? _ => T <~\n";
+    const symbols = "f : A ⇝¹ B\n  S ? _ ⇒ T ↩\n";
     expect(without_positions(Result.getOrThrow(parse(plain)))).toEqual(
       without_positions(Result.getOrThrow(parse(symbols))),
     );
@@ -55,6 +68,6 @@ describe("parse", () => {
     const rules = Object.fromEntries(
       definitions.flatMap((found) => (Definition.$is("Signature")(found) ? [[found.name, found.rules.length]] : [])),
     );
-    expect(rules).toMatchObject({ lex: 21, build: 17, shape: 26 });
+    expect(rules).toMatchObject({ lex: 21, build: 17, shape: 24 });
   });
 });

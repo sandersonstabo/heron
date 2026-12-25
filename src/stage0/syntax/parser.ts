@@ -133,7 +133,7 @@ const pattern: Parser<Pattern> = defer(() =>
 const patterns = separated(pattern, ",");
 
 const group_pattern = map(
-  all({ at: here, members: between("(", patterns, ")") }),
+  all({ at: here, members: between("(", when_next(next_is(")"), succeed<ReadonlyArray<Pattern>>([]), patterns), ")") }),
   ({ at, members }) => (members.length === 1 && members[0] !== undefined ? members[0] : Pattern.Tuple({ members, at })),
 );
 
@@ -147,10 +147,19 @@ const list_pattern = map(
   ({ at, members }) => Pattern.Items({ members, at }),
 );
 
+const negative_pattern = map(
+  all({
+    at: here,
+    minus: symbol("-"),
+    value: take("a number", (token) => (Token.$is("Integer")(token) ? token.value : undefined)),
+  }),
+  ({ at, value }) => Pattern.Constant({ value: Literal.Integer({ value: -value }), at }),
+);
+
 const pattern_atom: Parser<Pattern> = flat_map(here, (at) =>
   when_next(
-    next_is("("),
-    group_pattern,
+    next_is("(", "-"),
+    when_next(next_is("-"), negative_pattern, group_pattern),
     when_next(
       next_is("["),
       list_pattern,
@@ -248,8 +257,12 @@ const path = flat_map(name, (first) =>
   ),
 );
 
-const group_expression = map(all({ at: here, members: between("(", separated(expression, ","), ")") }), ({ at, members }) =>
-  members.length === 1 && members[0] !== undefined ? members[0] : Expr.Tuple({ members, at }),
+const group_expression = map(
+  all({
+    at: here,
+    members: between("(", when_next(next_is(")"), succeed<ReadonlyArray<Expr>>([]), separated(expression, ",")), ")"),
+  }),
+  ({ at, members }) => (members.length === 1 && members[0] !== undefined ? members[0] : Expr.Tuple({ members, at })),
 );
 
 const list_expression = map(
@@ -309,22 +322,28 @@ const application = map(all({ at: here, target: atom, rest: many_while(starts_at
   rest.length === 0 ? target : Expr.Apply({ target, arguments: rest, at }),
 );
 
-const prefix_operators = ["¬", "#", "-"];
-const prefixed = when_next(
-  next_is(...prefix_operators),
-  map(all({ at: here, operator: one_of_symbols(prefix_operators), operand: application }), ({ at, operator, operand }) =>
-    Expr.Unary({ operator, operand, at }),
-  ),
-  application,
-);
+const prefix_operators = ["#", "-"];
+const prefix = (operators: ReadonlyArray<string>, operand: Parser<Expr>): Parser<Expr> => {
+  const self: Parser<Expr> = when_next(
+    next_is(...operators),
+    map(all({ at: here, operator: one_of_symbols(operators), inner: defer(() => self) }), ({ at, operator, inner }) =>
+      Expr.Unary({ operator, operand: inner, at }),
+    ),
+    operand,
+  );
+  return self;
+};
 
-const range = single_binary(prefixed, ["‥"]);
-const term = left_binary(range, ["*", "/", "mod"]);
-const sum = left_binary(term, ["+", "-", "∪"]);
-const set_expression: Parser<Expr> = defer(() => sum);
-const prepend = right_binary(sum, ["∷", "⧺"]);
+const prefixed = prefix(prefix_operators, application);
+const term = left_binary(prefixed, ["*", "/", "mod"]);
+const sum = left_binary(term, ["+", "-"]);
+const range = single_binary(sum, ["‥"]);
+const union = left_binary(range, ["∪"]);
+const set_expression: Parser<Expr> = defer(() => union);
+const prepend = right_binary(union, ["∷", "⧺"]);
 const comparison = single_binary(prepend, ["=", "≠", "<", "≤", ">", "≥", "∈", "∉"]);
-const conjunction = left_binary(comparison, ["∧"]);
+const negation = prefix(["¬"], comparison);
+const conjunction = left_binary(negation, ["∧"]);
 const disjunction = left_binary(conjunction, ["∨"]);
 const implication = right_binary(disjunction, ["⊃"]);
 const composition = left_binary(implication, ["⨟", "∥"]);
@@ -339,6 +358,7 @@ const locals: Parser<ReadonlyArray<Local>> = map(optional("where", separated(loc
 
 const function_rule: Parser<FunctionRule> = all({
   at: here,
+  handles_failure: when_next(next_is("✗"), map(symbol("✗"), () => true), succeed(false)),
   patterns,
   outcome,
   guard: optional("when", expression),
@@ -352,15 +372,12 @@ const action: Parser<Action> = when_next(
   ),
   flat_map(one_of_symbols(["⇒", "↩", "✗"]), (mark) =>
     when_next<Action>(
-      (tokens, index) => mark === "⇒" && next_is("⊣")(tokens, index),
-      map(symbol("⊣"), () => Action.Halt()),
-      map(expression, (value) =>
-        pipe(
-          Match.value(mark),
-          Match.when("⇒", () => Action.Become({ state: value })),
-          Match.when("↩", () => Action.Return({ value })),
-          Match.orElse(() => Action.Fail({ error: value })),
-        ),
+      () => mark === "↩",
+      succeed(Action.Return()),
+      when_next<Action>(
+        (tokens, index) => mark === "⇒" && next_is("⊣")(tokens, index),
+        map(symbol("⊣"), () => Action.Halt()),
+        map(expression, (value) => (mark === "⇒" ? Action.Become({ state: value }) : Action.Fail({ error: value }))),
       ),
     ),
   ),
@@ -407,7 +424,7 @@ const example: Parser<Example> = flat_map(line, () => all({ at: here, input: exp
 const path_step = when_next(
   next_is("‥"),
   map(symbol("‥"), () => ".."),
-  name,
+  map(separated(name, "-"), (parts) => parts.join("-")),
 );
 
 const module_source = when_next(
