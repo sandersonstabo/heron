@@ -9,8 +9,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | Module | What it is for |
 |---|---|
 | `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size |
+| `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
 | `compress/lz4`, `compress/snappy` | The framed forms with `pack` and `unpack`, and single blocks |
-| `compress/matches`, `compress/huffman`, `compress/output` | What a compressor of your own needs: repeats in the content, Huffman codes, and output that grows |
+| `compress/matches`, `compress/huffman`, `compress/fse`, `compress/bits`, `compress/output` | What a compressor of your own needs: repeats in the content, Huffman and FSE codes, bits in a row, and output that grows |
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |

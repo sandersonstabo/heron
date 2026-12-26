@@ -1,4 +1,4 @@
-import { gunzipSync, gzipSync, deflateRawSync, inflateRawSync, deflateSync, inflateSync } from "node:zlib";
+import { gunzipSync, gzipSync, deflateRawSync, inflateRawSync, deflateSync, inflateSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
@@ -7,6 +7,7 @@ use std/compress/gzip as gzip
 use std/compress/zlib as zlib
 use std/compress/lz4 as lz4
 use std/compress/snappy as snappy
+use std/compress/zstd as zstd
 use std/compress/output
 use std/encoding/hex
 use std/text/text (split)
@@ -26,6 +27,8 @@ asked : Text × Array Byte → Array Byte ✗ BadPack
   "gunzip", b    ↦ gzip.unpack b
   "zlib", b      ↦ zlib.pack b
   "unzlib", b    ↦ zlib.unpack b
+  "zstd", b      ↦ zstd.pack b
+  "unzstd", b    ↦ zstd.unpack b
   "lz4", b       ↦ lz4.unpack (lz4.pack b)
   "unlz4", b     ↦ lz4.unpack b
   "snappy", b    ↦ snappy.unpack (snappy.pack b)
@@ -46,8 +49,8 @@ const contents: ReadonlyArray<Buffer> = [
 ];
 
 type Reader = (content: Buffer) => Buffer;
-const readers: Readonly<Record<string, Reader>> = { stored: inflateRawSync, quick: inflateRawSync, deflate: inflateRawSync, gzip: gunzipSync, zlib: inflateSync };
-const writers: Readonly<Record<string, Reader>> = { inflate: deflateRawSync, gunzip: (content) => Buffer.concat([gzipSync(content), gzipSync(content)]), unzlib: deflateSync };
+const readers: Readonly<Record<string, Reader>> = { stored: inflateRawSync, quick: inflateRawSync, deflate: inflateRawSync, gzip: gunzipSync, zlib: inflateSync, zstd: zstdDecompressSync };
+const writers: Readonly<Record<string, Reader>> = { inflate: deflateRawSync, gunzip: (content) => Buffer.concat([gzipSync(content), gzipSync(content)]), unzlib: deflateSync, unzstd: zstdCompressSync };
 
 const answers = (profile: string, questions: ReadonlyArray<readonly [string, Buffer]>): ReadonlyArray<string> => {
   const root = write_files({ "main.heron": program });
@@ -57,7 +60,7 @@ const answers = (profile: string, questions: ReadonlyArray<readonly [string, Buf
 };
 
 describe.each(["debug", "release"])("compression in a %s build", (profile) => {
-  test("zlib reads what is packed here, and what zlib packs is read here", () => {
+  test("the reference programs read what is packed here, and what they pack is read here", () => {
     const packed = contents.flatMap((content) => Object.keys(readers).map((name) => [name, content] as const));
     const unpacked = contents.flatMap((content) => Object.entries(writers).map(([name, write]) => [name, write(content), name === "gunzip" ? Buffer.concat([content, content]) : content] as const));
     const found = answers(profile, [...packed, ...unpacked.map(([name, content]) => [name, content] as const)]);
