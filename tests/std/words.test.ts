@@ -75,3 +75,71 @@ describe.each(["debug", "release"])("words in bytes in a %s build", (profile) =>
     expect(run(`${root}/program`, "a").stderr).toContain("INDEX_OUTSIDE");
   });
 });
+
+const moving = `use std/data/words
+use std/encoding/hex
+
+boxed : ∀ A. List A × ℤ × A → Array A
+  xs, n, x ↦ freeze (filled_up (array n x) xs 0)
+
+filled_up : ∀ A. (Array A)¹ × List A × ℤ → (Array A)¹
+  made, [], _       ↦ made
+  made, x ∷ xs, at  ↦ filled_up (put_at made at x) xs (at + 1)
+
+row : ℤ → Array Byte
+  n ↦ freeze (each (array n 0) 0 n)
+
+each : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
+  made, i, n  ↦ made   when i ≥ n
+  made, i, n  ↦ each (put_at made i ((i * 7 + 1) mod 256)) (i + 1) n
+
+tried : ℤ → Text
+  0  ↦ to_hex (freeze (copied_in (array 40 9) 3 (row 50) 5 30))
+  1  ↦ to_hex (freeze (copied_in (array 40 9) 3 (boxed [1, 2, 3, 4, 5] 5 0) 1 4))
+  2  ↦ to_hex (freeze (repeated_back (thaw (row 60)) 20 3 30))
+  3  ↦ to_hex (freeze (repeated_back (thaw (row 60)) 20 20 40))
+  4  ↦ to_hex (freeze (repeated_back (thaw (row 60)) 20 9 37))
+  5  ↦ to_hex (freeze (repeated_back (thaw (boxed [1, 2, 3, 4, 5] 20 0)) 5 4 12))
+  6  ↦ to_hex (freeze (copied_in (array 40 9) 11 (row 50) 0 30))
+  7  ↦ to_hex (freeze (copied_in (array 40 9) 3 (row 20) 0 30))
+  8  ↦ to_hex (freeze (repeated_back (array 40 9) 3 4 1))
+  9  ↦ to_hex (freeze (repeated_back (array 40 9) 3 0 1))
+  10  ↦ to_hex (freeze (repeated_back (array 40 9) 3 2 38))
+  11  ↦ to_hex (freeze (copied_in (array 40 9) 3 (row 50) 5 (-1)))
+  12  ↦ to_hex (freeze (copied_in (array 40 9) 40 (row 50) 50 0))
+  13  ↦ to_hex (freeze (copied_in (array 40 9) (-1) (row 50) 5 2))
+  14  ↦ to_hex (freeze (copied_in (array 40 9) 1 (row 50) (-1) 2))
+  15  ↦ to_hex (freeze (repeated_back (array 40 9) 3 (-1) 2))
+  16  ↦ to_hex (freeze (repeated_back (array 40 9) (-1) 1 2))
+  17  ↦ to_hex (freeze (repeated_back (array 40 9) 3 1 (-2)))
+  18  ↦ to_hex (freeze (repeated_back (array 40 9) (2^70) 1 (-2)))
+  _  ↦ look64 (thaw (row 20)) 4 ▷ (made, n ↦ decimal (residue n) ⧺ to_hex (freeze (look32 made 1 ▷ (made, m ↦ store32 made 0 m))))
+
+main : Text → Text
+  t ↦ tried (scalars t)
+`;
+
+const row = (size: number): Buffer => Buffer.from(Array.from({ length: size }, (_, at) => (at * 7 + 1) % 256));
+const nines = Buffer.alloc(40, 9);
+const copied = (made: Buffer, to: number, from: Buffer, start: number, size: number): string => Buffer.concat([made.subarray(0, to), from.subarray(start, start + size), made.subarray(to + size)]).toString("hex");
+const repeated = (made: Buffer, to: number, distance: number, size: number): string =>
+  Buffer.concat([made.subarray(0, to), Buffer.from(Array.from({ length: size }, (_, at) => made[to - distance + (at % distance)] ?? 0)), made.subarray(to + size)]).toString("hex");
+const short = Buffer.concat([Buffer.from([1, 2, 3, 4, 5]), Buffer.alloc(15)]);
+
+const moves: ReadonlyArray<readonly [number, string]> = [
+  [0, copied(nines, 3, row(50), 5, 30)],
+  [1, copied(nines, 3, Buffer.from([1, 2, 3, 4, 5]), 1, 4)],
+  [2, repeated(row(60), 20, 3, 30)],
+  [3, repeated(row(60), 20, 20, 40)],
+  [4, repeated(row(60), 20, 9, 37)],
+  [5, repeated(short, 5, 4, 12)],
+  [12, nines.toString("hex")],
+];
+const wrong = [6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18];
+
+test.each(["debug", "release"])("runs of bytes are copied and repeated inside their arrays and nowhere else in a %s build", (profile) => {
+  const root = write_files({ "main.heron": moving });
+  expect(run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`)).toMatchObject({ status: 0, stderr: "" });
+  expect(moves.map(([which]) => run(`${root}/program`, "a".repeat(which)).stdout)).toEqual(moves.map(([, bytes]) => bytes));
+  wrong.forEach((which) => expect(run(`${root}/program`, "a".repeat(which)).stderr).toContain("INDEX_OUTSIDE"));
+});
