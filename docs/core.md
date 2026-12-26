@@ -304,7 +304,7 @@ port price : Text → ℤ ✗ Unknown
 
 This is the deep handler of algebraic effects, restricted so that every question is answered exactly once.
 
-The prelude has ports for the terminal (`print`, `report`, `line`), files (`read`, `write`, `write_bytes`, `write_program`, `remove`, `folder`, `scratch`, `discard`, `watcher`, `watch`, `changed`), other programs (`run`), time (`now`, `sleep`) and the network (`listen`, `accept`, `connect`, `receive`, `send`, `close`). They are written in Heron over the system calls of Linux, which only the prelude can use.
+The prelude has ports for the terminal (`print`, `report`, `line`, `input_bytes`, `print_bytes`), files (`read`, `write`, `read_bytes`, `write_bytes`, `write_program`, `remove`, `folder`, `scratch`, `discard`, `watcher`, `watch`, `changed`), other programs (`run`), time (`now`, `sleep`) and the network (`listen`, `accept`, `connect`, `receive`, `send`, `receive_bytes`, `send_bytes`, `close`). They are written in Heron over the system calls of Linux, which only the prelude can use.
 
 ### Starting
 
