@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
-const sections = readFileSync("docs/codes.md", "utf8").split("\n## ").slice(1).map((text) => ({ code: text.slice(0, text.indexOf("\n")), text }));
+const sections = readFileSync("src/tool/codes.md", "utf8").split("\n## ").slice(1).map((text) => ({ code: text.slice(0, text.indexOf("\n")), text }));
 const examples = sections.flatMap(({ code, text }) =>
   [...text.matchAll(/```(wrong|right)\n(.*?)```/gsu)].map(([, kind = "", source = ""]) => ({ code, kind, source })),
 );
@@ -17,9 +17,9 @@ describe("the page of error codes", () => {
   });
 
   test("has wrong examples that give their code, and right ones that pass", () => {
-    const root = write_files(Object.fromEntries(examples.map(({ source }, index) => [`${index}.heron`, source])));
+    const root = write_files(Object.fromEntries(examples.map(({ source }, index) => [`example_${index}.heron`, source])));
     const outcomes = examples.map(({ code, kind }, index) => {
-      const { stderr } = run(compiler(), "", "check", join(root, `${index}.heron`));
+      const { stderr } = run(compiler(), "", "check", join(root, `example_${index}.heron`));
       return { code, kind, found: [...new Set([...stderr.matchAll(/^\[([A-Z_]+)\]/gmu)].map(([, found]) => found))] };
     });
     expect(outcomes).toEqual(outcomes.map(({ code, kind }) => ({ code, kind, found: kind === "wrong" ? [code] : [] })));

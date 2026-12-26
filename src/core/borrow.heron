@@ -1,0 +1,124 @@
+gives Lent ⊎, lent_table, lent_for, takes, all_owned
+
+use data/list
+use data/table
+use core/term
+
+Lent   = Lent (Table (List Bool))
+Root   = Root ℤ Bool
+Demand = Must ℤ ⊎ Passed Text ℤ ℤ ⊎ Opened ℤ ℤ ⊎ Rebuilt ℤ
+Facts  = Facts Text ℤ (List Demand)
+
+takes : Text → List Bool
+  "%reverse"         ↦ [True]
+  "%append"          ↦ [True, False]
+  "%array"           ↦ [False, True]
+  "%put_at"          ↦ [True, False, True]
+  "%set_state"       ↦ [False, True]
+  "%fill"            ↦ [False, True]
+  "%system_guarded"  ↦ [False, True, False]
+  "%system_feed"     ↦ [False, True]
+  "%system_spread"   ↦ [False, False, True]
+  "%checked_one"     ↦ [True]
+  _                  ↦ []
+
+all_owned = Lent Empty
+
+lent_for : Lent × Text → List Bool
+  Lent table, w ↦ find table w ▷ (Some flags ↦ flags; None ↦ fixed_lent w)
+
+fixed_lent : Text → List Bool
+  "%decode"  ↦ [True, True]
+  "%feed"    ↦ [True, True]
+  _          ↦ []
+
+lent_table : List Def → Lent
+  defs ↦ Lent (fold facts Empty (table, Facts w n _ ↦ put table w (flags_of owned w 0 n)))
+      where facts = map∥ (keep defs may_lend) facts_of, owned = spread_owned (flatten (map facts musts)) (fold facts Empty with_edges) Empty
+
+may_lend : Def → Bool
+  d ↦ ¬ d.closed ∧ d.params ≠ [] ∧ ¬ is_step d.name
+
+is_step : Text → Bool
+  w ↦ w ▷ ends_in_step
+
+ends_in_step : Char ⇝¹ Bool
+  Look
+  Look    ? ':'  ⇒ After ""
+  Look    ? ⊣    ! False
+  Look    ? _    ⇒ Look
+  After w ? ⊣    ! w = "step"
+  After w ? c    ⇒ After (w ⧺ text c)
+
+key : Text × ℤ → Text
+  w, i ↦ w ⧺ "#" ⧺ decimal i
+
+flags_of : Table 𝟙 × Text × ℤ × ℤ → List Bool
+  _, _, i, n      ↦ []   when i ≥ n
+  owned, w, i, n  ↦ (find owned (key w i) = None) ∷ flags_of owned w (i + 1) n
+
+musts : Facts → List Text
+  Facts w _ demands ↦ flatten (map demands (Must i ↦ [key w i]; Opened i shape ↦ any demands (d ↦ d = Rebuilt shape) ▷ (True ↦ [key w i]; False ↦ []); _ ↦ []))
+
+with_edges : Table (List Text) × Facts → Table (List Text)
+  table, Facts w _ demands ↦ fold demands table (found, d ↦ d ▷ (Passed g j i ↦ put found (key g j) (key w i ∷ (find found (key g j) ▷ (Some ks ↦ ks; None ↦ []))); _ ↦ found))
+
+spread_owned : List Text × Table (List Text) × Table 𝟙 → Table 𝟙
+  trust finishes
+  [], _, owned          ↦ owned
+  k ∷ ks, edges, owned  ↦ find owned k ▷ (
+      Some _ ↦ spread_owned ks edges owned;
+      None ↦ spread_owned ((find edges k ▷ (Some next ↦ next; None ↦ [])) ⧺ ks) edges (put owned k ()))
+
+facts_of : Def → Facts
+  d ↦ Facts d.name (#d.params) (demands_in d.name (rooted d.params 0 Bare) d.body [])
+
+rooted : List ℤ × ℤ × Numbered Root → Numbered Root
+  [], _, table      ↦ table
+  v ∷ vs, i, table  ↦ rooted vs (i + 1) (is_pointer v ▷ (True ↦ put_number table v (Root i True); False ↦ table))
+
+root_of : Numbered Root × Atom → Maybe Root
+  roots, Var v  ↦ find_number roots v
+  _, _          ↦ None
+
+taken : Numbered Root × List Atom × List Demand → List Demand
+  roots, atoms, found ↦ fold atoms found (so_far, a ↦ root_of roots a ▷ (Some (Root i True) ↦ Must i ∷ so_far; _ ↦ so_far))
+
+taken_by : Numbered Root × List Atom × List Bool × List Demand → List Demand
+  roots, a ∷ atoms, True ∷ flags, found  ↦ taken_by roots atoms flags (taken roots [a] found)
+  roots, _ ∷ atoms, _ ∷ flags, found     ↦ taken_by roots atoms flags found
+  _, _, _, found                         ↦ found
+
+passed_on : Numbered Root × Text × List Atom × ℤ × List Demand → List Demand
+  _, _, [], _, found             ↦ found
+  roots, g, a ∷ atoms, j, found  ↦ passed_on roots g atoms (j + 1) (root_of roots a ▷ (Some (Root i True) ↦ Passed g j i ∷ found; _ ↦ found))
+
+looped : Numbered Root × Text × List Atom × ℤ × List Demand → List Demand
+  _, _, [], _, found             ↦ found
+  roots, w, a ∷ atoms, j, found  ↦ looped roots w atoms (j + 1) ((a, root_of roots a) ▷ (
+      Var v, None ↦ is_pointer v ▷ (True ↦ Must j ∷ found; False ↦ found);
+      _, Some (Root i direct) ↦ i = j ∧ direct ▷ (True ↦ found; False ↦ Passed w i j ∷ Passed w j (direct ▷ (True ↦ i; False ↦ j)) ∷ found);
+      _, None ↦ found))
+
+demands_in : Text × Numbered Root × Term × List Demand → List Demand
+  trust finishes
+  _, roots, Give atoms, found                   ↦ taken roots atoms found
+  _, roots, Throw a, found                      ↦ taken roots [a] found
+  _, _, Stop _, found                           ↦ found
+  w, roots, Goto 0 atoms, found                 ↦ looped roots w atoms 0 found
+  _, roots, Goto _ atoms, found                 ↦ taken roots atoms found
+  w, roots, Set v (Read a _ shape) t, found     ↦ root_of roots a ▷ (
+      Some (Root i direct) ↦ demands_in w (put_number roots v (Root i False)) t (direct ▷ (True ↦ Opened i shape ∷ found; False ↦ found));
+      None ↦ demands_in w roots t found)
+  w, roots, Set _ (Make kind atoms _) t, found  ↦ demands_in w roots t (Rebuilt (shape_of kind (#atoms)) ∷ taken roots atoms found)
+  w, roots, Set _ (Lambda _ _ atoms) t, found   ↦ demands_in w roots t (taken roots atoms found)
+  w, roots, Set _ (Prim p atoms) t, found       ↦ demands_in w roots t (taken_by roots atoms (takes p) found)
+  w, roots, Set _ _ t, found                    ↦ demands_in w roots t found
+  w, roots, Invoke _ f atoms failing t, found   ↦ demands_in w roots t (failing ▷ (Some (_, other) ↦ demands_in w roots other so_far; None ↦ so_far))
+      where so_far = f ▷ (Direct g ↦ passed_on roots g atoms 0 found; _ ↦ taken roots atoms found)
+  w, roots, Branch _ a b, found                 ↦ demands_in w roots b (demands_in w roots a found)
+  w, roots, Join _ _ a b, found                 ↦ demands_in w roots b (demands_in w roots a found)
+  w, roots, Loops [Stage 0 params body] (Goto 0 _), found  ↦ demands_in w (rooted params 0 roots) body found
+  w, roots, Loops blocks t, found               ↦ demands_in w roots t (fold blocks found (so_far, Stage _ _ body ↦ demands_in w roots body so_far))
+  w, roots, Mind _ t, found                     ↦ demands_in w roots t found
+  w, roots, Alive _ t, found                    ↦ demands_in w roots t found

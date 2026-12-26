@@ -12,7 +12,31 @@ Inside a definition, a line indented by two spaces starts a rule, and a line und
 
 Names that start with a capital are types or tags. All other names are values. In type position a capital name is a type, and elsewhere it is a tag.
 
-A name is private to its file unless `gives` lists it. A type is given together with its tags. `use ./file` brings in everything the file gives, and `use ./file (a, B)` only the names listed. A file's own names win over used ones, and used ones win over the prelude. Two used files that give the same name are an error.
+Casing is part of the grammar. A type or tag is written `PascalCase` and has no `_`. A value, a field, a file and a folder are written `snake_case`.
+
+A name is private to its file unless `gives` lists it. `use orders` brings in everything the file gives, `use orders (total, Order)` only the names listed, and `use orders as o` puts the values behind a name, as in `o.total`. A file's own names win over used ones, and used ones win over the prelude. Two used files that give the same name are an error.
+
+`gives Email` gives the type without its tags: others can hold an `Email`, pass it on and compare it, and only this file can build one or look inside. `gives Shape ⊎` gives the tags and fields too.
+
+## Files, folders and modules
+
+A project is the folder with `main.heron` and everything below it. Every path in a `use` starts there and goes down, so it means the same in every file:
+
+```text
+main.heron             use orders
+import.heron           another program, with a `main` of its own
+orders.heron           use orders/price
+orders/price.heron
+orders/stock.heron     use orders/price
+pages/cart.html        use html "pages/cart.html" as cart
+```
+
+- A project has one `main.heron`. The compiler looks for it from the file upwards, as far as the folder that holds `.git`. A file with no `main.heron` above it is a small program by itself, and its paths start in its own folder.
+- A folder with a file of the same name beside it is a module. Only the module's own files can use what is in `orders/`, and `orders.heron` decides what the others get. It may give what the files inside it give, as if it were its own.
+- A folder without such a file is only a folder.
+- Modules can stand inside modules.
+- Two modules cannot use each other, also not through a third file.
+- `use std/json` brings in a module of the standard library, so a folder of your own cannot be called `std`.
 
 ## Reading order
 

@@ -1,0 +1,106 @@
+gives alive, joined_live, without_live, is_live
+
+use data/list
+use core/term
+use core/tidy (goals)
+
+alive : Term → Term
+  t ↦ Alive live marked   where (marked, live) = seen_in Bare t
+
+is_live : List ℤ × ℤ → Bool
+  [], _      ↦ False
+  x ∷ xs, v  ↦ x = v ∨ x < v ∧ is_live xs v
+
+joined_live : List ℤ × List ℤ → List ℤ
+  [], ys          ↦ ys
+  xs, []          ↦ xs
+  x ∷ xs, y ∷ ys  ↦ x ∷ joined_live xs (y ∷ ys)   when x < y
+  x ∷ xs, y ∷ ys  ↦ x ∷ joined_live xs ys         when x = y
+  xs, y ∷ ys      ↦ y ∷ joined_live xs ys
+
+without_live : List ℤ × List ℤ → List ℤ
+  live, vs ↦ keep live (v ↦ ¬ any vs (other ↦ other = v))
+
+with_atoms : List ℤ × List Atom → List ℤ
+  live, atoms ↦ fold atoms live (found, a ↦ a ▷ (Var v ↦ joined_live [v] found; _ ↦ found))
+
+atoms_of_test : Test → List Atom
+  Compare _ a b  ↦ [a, b]
+  Shaped a _ _   ↦ [a]
+  Equal a b      ↦ [a, b]
+
+atoms_of_op : Op → List Atom
+  Math _ a b        ↦ [a, b]
+  Read a _ _        ↦ [a]
+  Make _ atoms v    ↦ v < 0 ▷ (True ↦ atoms; False ↦ Var v ∷ atoms)
+  Lambda _ _ atoms  ↦ atoms
+  Truth asked       ↦ atoms_of_test asked
+  Prim _ atoms      ↦ atoms
+
+atoms_of_callee : Callee → List Atom
+  Direct _   ↦ []
+  Through a  ↦ [a]
+  Feeding a  ↦ [a]
+
+is_needless : Op → Bool
+  Read _ _ _    ↦ True
+  Make _ _ _    ↦ True
+  Lambda _ _ _  ↦ True
+  Truth _       ↦ True
+  _             ↦ False
+
+of_care : Care × List ℤ → List ℤ
+  Dup v, live                   ↦ joined_live [v] live
+  Drop v, live                  ↦ joined_live [v] live
+  Unpack v _ views token, live  ↦ joined_live [v] (fold views (without_live live [token]) (found, (w, _) ↦ is_pointer w ▷ (True ↦ joined_live [w] found; False ↦ found)))
+  Spare v _, live               ↦ joined_live [v] live
+
+seen_in : Numbered (List ℤ) × Term → Term × List ℤ
+  _, Give atoms                        ↦ (Give atoms, with_atoms [] atoms)
+  _, Throw a                           ↦ (Throw a, with_atoms [] [a])
+  _, Stop t                            ↦ (Stop t, [])
+  labels, Goto l atoms                 ↦ (Goto l atoms, with_atoms (find_number labels l ▷ (Some live ↦ live; None ↦ [])) atoms)
+  labels, Alive _ t                    ↦ seen_in labels t
+  labels, Set v op t                   ↦ is_needless op ∧ ¬ is_live live v ▷ (
+      True ↦ (next, live);
+      False ↦ (Set v op (Alive live next), with_atoms (without_live live [v]) (atoms_of_op op)))
+      where (next, live) = seen_in labels t
+  labels, Mind care t                  ↦ (Mind care (Alive live next), of_care care live)      where (next, live) = seen_in labels t
+  labels, Invoke vs f atoms failing t  ↦ (Invoke vs f atoms failed (Alive live next), with_atoms (with_atoms (joined_live after (without_live live vs)) atoms) (atoms_of_callee f))
+      where (next, live) = seen_in labels t,
+            (failed, after) = failing ▷ (Some (v, other) ↦ seen_in labels other ▷ (marked, kept ↦ (Some (v, Alive kept marked), without_live kept [v])); None ↦ (None, []))
+  labels, Branch asked a b             ↦ (Branch asked (Alive live_a yes) (Alive live_b no), with_atoms (joined_live live_a live_b) (atoms_of_test asked))
+      where (yes, live_a) = seen_in labels a, (no, live_b) = seen_in labels b
+  labels, Join l params body t         ↦ (Join l params (Alive live inner) rest, after)
+      where (inner, live) = seen_in labels body, (rest, after) = seen_in (put_number labels l (without_live live params)) t
+  labels, Loops blocks t               ↦ (Loops (map marked (block, _ ↦ block)) rest, after)
+      where outer = fold (flatten (map blocks (Stage _ _ body ↦ goals body))) (held_around blocks) (found, l ↦ joined_live found (find_number labels l ▷ (Some live ↦ live; None ↦ []))), inner = fold blocks labels (table, Stage l _ _ ↦ put_number table l outer),
+            marked = map blocks (Stage l params body ↦ seen_in inner body ▷ (term, live ↦ (Stage l params (Alive (joined_live live outer) term), live))), (rest, after) = seen_in inner t
+
+held_around : List Stage → List ℤ
+  blocks ↦ keep (fold blocks [] (found, Stage _ _ body ↦ joined_live found (mentioned body []))) (v ↦ find_number made v = None)
+      where made = fold blocks Bare (table, Stage _ params body ↦ made_in body (fold params table (t, v ↦ put_number t v ())))
+
+mentioned : Term × List ℤ → List ℤ
+  Give atoms, found                  ↦ with_atoms found atoms
+  Throw a, found                     ↦ with_atoms found [a]
+  Goto _ atoms, found                ↦ with_atoms found atoms
+  Stop _, found                      ↦ found
+  Set _ op t, found                  ↦ mentioned t (with_atoms found (atoms_of_op op))
+  Mind care t, found                 ↦ mentioned t (of_care care found)
+  Alive _ t, found                   ↦ mentioned t found
+  Invoke _ f atoms failing t, found  ↦ mentioned t (failing ▷ (Some (_, other) ↦ mentioned other so_far; None ↦ so_far))   where so_far = with_atoms (with_atoms found atoms) (atoms_of_callee f)
+  Branch asked a b, found            ↦ mentioned b (mentioned a (with_atoms found (atoms_of_test asked)))
+  Join _ _ a b, found                ↦ mentioned b (mentioned a found)
+  Loops blocks t, found              ↦ fold blocks (mentioned t found) (so_far, Stage _ _ body ↦ mentioned body so_far)
+
+made_in : Term × Numbered 𝟙 → Numbered 𝟙
+  Set v _ t, found                ↦ made_in t (put_number found v ())
+  Mind (Unpack _ _ _ v) t, found  ↦ made_in t (v < 0 ▷ (True ↦ found; False ↦ put_number found v ()))
+  Mind _ t, found                 ↦ made_in t found
+  Alive _ t, found                ↦ made_in t found
+  Invoke vs _ _ failing t, found  ↦ made_in t (failing ▷ (Some (v, other) ↦ made_in other (put_number so_far v ()); None ↦ so_far))   where so_far = fold vs found (table, v ↦ put_number table v ())
+  Branch _ a b, found             ↦ made_in b (made_in a found)
+  Join _ params a b, found        ↦ made_in b (made_in a (fold params found (table, v ↦ put_number table v ())))
+  Loops blocks t, found           ↦ fold blocks (made_in t found) (so_far, Stage _ params body ↦ made_in body (fold params so_far (table, v ↦ put_number table v ())))
+  _, found                        ↦ found

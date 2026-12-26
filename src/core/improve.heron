@@ -1,0 +1,427 @@
+gives improved
+
+use data/list
+use data/table
+use machine/encode (equal, not_equal, less, less_equal, greater, greater_equal)
+use core/rename
+use core/term
+use core/tidy
+
+Fact   = Built ℤ (List Atom) ⊎ Function Text ℤ (List Atom) ⊎ Kind ℤ ℤ ⊎ NotKinds (List (ℤ × ℤ)) ⊎ Answer Test
+Env    = Env {atoms : Numbered Atom, facts : Numbered Fact}
+Shop   = Shop {source : Table Def, done : Table Def, active : Table 𝟙, next : ℤ, room : ℤ}
+Target = Target Text (List Atom) (Maybe (List ℤ))
+Chosen = Chosen {name : Text, atoms : List Atom}
+Place  = Place {at : ℤ, function : Text, held : List Atom, arity : ℤ, atom : Atom}
+
+improved : List Def × List Text → List Def
+  defs, roots ↦ map (entries shop.done) (_, d ↦ d {body = sure_calls shop.done d.body})
+      where source = fold defs Empty (table, d ↦ put table d.name d), shop = fold roots (Shop {source, done = Empty, active = Empty, next = 0, room = 0}) with_def
+
+most_inlined   = 12
+most_grown     = 6000
+longest_name   = 400
+smallest_whole = -1000000000000000000
+largest_whole  = 1000000000000000000
+
+with_def : Shop × Text → Shop
+  trust finishes
+  shop, w  ↦ (find shop.done w, find shop.active w, find shop.source w) ▷ (
+      None, None, Some d ↦ finished (rounds d 3 (shop {active = put shop.active w (), next = top_number d, room = most_grown})) shop;
+      _, _, _ ↦ shop)
+
+finished : (Def × Shop) × Shop → Shop
+  (d, shop), before ↦ shop {done = put shop.done d.name (d {fails = d.closed ∨ d.fails ∧ throws d.body}), next = before.next, room = before.room}
+
+rounds : Def × ℤ × Shop → Def × Shop
+  trust finishes
+  d, 0, shop  ↦ (d, shop)
+  d, n, shop  ↦ rounds (d {body = tidy body}) (n - 1) after   where (body, after) = better (Env {atoms = Bare, facts = Bare}) d.body shop
+
+throws : Term → Bool
+  Throw _                 ↦ True
+  Set _ _ t               ↦ throws t
+  Invoke _ _ _ failing t  ↦ throws t ∨ (failing ▷ (Some (_, other) ↦ throws other; None ↦ False))
+  Branch _ a b            ↦ throws a ∨ throws b
+  Join _ _ a b            ↦ throws a ∨ throws b
+  Loops blocks t          ↦ throws t ∨ any blocks (Stage _ _ body ↦ throws body)
+  Mind _ t                ↦ throws t
+  Alive _ t               ↦ throws t
+  _                       ↦ False
+
+sure_calls : Table Def × Term → Term
+  table, Set v op t                   ↦ Set v op (sure_calls table t)
+  table, Invoke vs (Direct w) atoms failing t  ↦ Invoke vs (Direct w) atoms (find table w ▷ (Some d ↦ d.fails ▷ (True ↦ sure_handler table failing; False ↦ None); None ↦ sure_handler table failing)) (sure_calls table t)
+  table, Invoke vs f atoms failing t  ↦ Invoke vs f atoms (sure_handler table failing) (sure_calls table t)
+  table, Branch asked a b             ↦ Branch asked (sure_calls table a) (sure_calls table b)
+  table, Join l vs a b                ↦ Join l vs (sure_calls table a) (sure_calls table b)
+  table, Loops blocks t               ↦ Loops (map blocks (Stage l vs body ↦ Stage l vs (sure_calls table body))) (sure_calls table t)
+  _, t                                ↦ t
+
+sure_handler : Table Def × Maybe (ℤ × Term) → Maybe (ℤ × Term)
+  _, None                 ↦ None
+  table, Some (v, other)  ↦ Some (v, sure_calls table other)
+
+atom : Env × Atom → Atom
+  env, Var v  ↦ find_number env.atoms v ▷ (Some a ↦ a; None ↦ Var v)
+  _, a        ↦ a
+
+atoms_in : Env × List Atom → List Atom
+  env, atoms ↦ map atoms (a ↦ atom env a)
+
+known_as : Env × ℤ × Atom → Env
+  env, v, a ↦ env {atoms = put_number env.atoms v a}
+
+with_fact : Env × Atom × Fact → Env
+  env, Var v, fact  ↦ env {facts = put_number env.facts v fact}
+  env, _, _         ↦ env
+
+fact_of : Env × Atom → Maybe Fact
+  env, Var v   ↦ find_number env.facts v
+  _, Quoted _  ↦ Some (Kind text_kind 3)
+  _, Fixed w   ↦ Some (Function w 0 [])
+  _, Word _    ↦ None
+
+better : Env × Term × Shop → Term × Shop
+  trust finishes
+  env, Give atoms, shop                   ↦ (Give (atoms_in env atoms), shop)
+  env, Throw a, shop                      ↦ (Throw (atom env a), shop)
+  env, Goto l atoms, shop                 ↦ (Goto l (atoms_in env atoms), shop)
+  _, Stop t, shop                         ↦ (Stop t, shop)
+  env, Alive _ t, shop                    ↦ better env t shop
+  env, Mind _ t, shop                     ↦ better env t shop
+  env, Set v op t, shop                   ↦ simpler env (op_in env op) ▷ (
+      Some a ↦ better (known_as env v a) t shop;
+      None ↦ (Set v new inner, after) where new = op_in env op, (inner, after) = better (after_set env v new) t shop)
+  env, Branch asked a b, shop             ↦ (decided env (test_in env asked), asked_before env (test_in env asked)) ▷ (
+      Some True, _ ↦ better env a shop;
+      Some False, _ ↦ better env b shop;
+      None, Some (before, True) ↦ better env (Branch before a b) shop;
+      None, Some (before, False) ↦ better env (Branch before b a) shop;
+      None, None ↦ (Branch (test_in env asked) yes no, s2) where (yes, s1) = better (when_true env (test_in env asked)) a shop, (no, s2) = better (when_false env (test_in env asked)) b s1)
+  env, Join l vs a b, shop                ↦ (Join l vs first second, s2)   where (first, s1) = better env a shop, (second, s2) = better env b s1
+  env, Loops [Stage l vs body] (Goto m atoms), shop  ↦ (Loops [Stage l vs inner] (Goto m start), after)   when l = m
+      where given_atoms = atoms_in env atoms, steady = steady_params l vs body, start = blanked given_atoms steady,
+            (inner, after) = better (fold (steady_pairs vs given_atoms steady) env (e, (v, a) ↦ known_as e v a)) (with_blanks body l steady) shop
+  env, Loops blocks t, shop               ↦ (Loops found start, s2)        where (found, s1) = better_blocks env blocks shop, (start, s2) = better env t s1
+  env, Invoke vs f atoms failing t, shop  ↦ target_of env f (atoms_in env atoms) shop ▷ (
+      Target "" _ _ ↦ (Invoke vs callee (atoms_in env atoms) handler inner, s2) where callee = f ▷ (Direct w ↦ Direct w; Through a ↦ Through (atom env a); Feeding a ↦ Feeding (atom env a)), (handler, s1) = better_handler env failing shop, (inner, s2) = better env t s1;
+      Target w given_atoms (Some parts) ↦ invoked env (vs ▷ (v ∷ _ ↦ v; [] ↦ 0)) parts w given_atoms failing t shop;
+      Target w given_atoms None ↦ direct env vs w given_atoms failing t shop)
+
+invoked : Env × ℤ × List ℤ × Text × List Atom × Maybe (ℤ × Term) × Term × Shop → Term × Shop
+  trust finishes
+  env, v, parts, w, atoms, failing, t, shop  ↦ direct env (map parts (n ↦ n + shop.next)) w atoms failing (Set v (Make tuple_kind (map parts (n ↦ Var (n + shop.next))) (-1)) t) (shop {next = shop.next + #parts * 2 + 2})
+
+better_handler : Env × Maybe (ℤ × Term) × Shop → Maybe (ℤ × Term) × Shop
+  trust finishes
+  _, None, shop               ↦ (None, shop)
+  env, Some (v, other), shop  ↦ (Some (v, inner), after)   where (inner, after) = better env other shop
+
+better_blocks : Env × List Stage × Shop → List Stage × Shop
+  trust finishes
+  _, [], shop                        ↦ ([], shop)
+  env, Stage l vs body ∷ rest, shop  ↦ (Stage l vs inner ∷ others, s2)   where (inner, s1) = better env body shop, (others, s2) = better_blocks env rest s1
+
+test_in : Env × Test → Test
+  env, Compare c a b    ↦ Compare c (atom env a) (atom env b)
+  env, Shaped a kind n  ↦ Shaped (atom env a) kind n
+  env, Equal a b        ↦ Equal (atom env a) (atom env b)
+
+op_in : Env × Op → Op
+  env, Math w a b         ↦ Math w (atom env a) (atom env b)
+  env, Read a at shape    ↦ Read (atom env a) at shape
+  env, Make kind atoms v  ↦ Make kind (atoms_in env atoms) v
+  env, Lambda w n atoms   ↦ Lambda w n (atoms_in env atoms)
+  env, Truth asked        ↦ Truth (test_in env asked)
+  env, Prim w atoms       ↦ Prim w (atoms_in env atoms)
+
+atom_at : List Atom × ℤ → Maybe Atom
+  [], _       ↦ None
+  a ∷ _, 1    ↦ Some a
+  _ ∷ as_, n  ↦ atom_at as_ (n - 1)
+
+simpler : Env × Op → Maybe Atom
+  env, Read a at _               ↦ fact_of env a ▷ (Some (Built _ atoms) ↦ atom_at atoms at; Some (Function _ _ atoms) ↦ atom_at atoms (at - 1); _ ↦ None)
+  env, Truth asked               ↦ decided env asked ▷ (Some True ↦ Some (Word 3); Some False ↦ Some (Word 1); None ↦ None)
+  _, Math "^" (Word a) (Word 2)  ↦ Some (Word (a = 3 ▷ (True ↦ 1; False ↦ 3)))
+  _, Math w (Word a) (Word b)    ↦ counted w (a / 2) (b / 2)
+  _, Math "+" a (Word 1)         ↦ Some a
+  _, Math "+" (Word 1) a         ↦ Some a
+  _, Math "-" a (Word 1)         ↦ Some a
+  _, Math "*" a (Word 3)         ↦ Some a
+  _, Math "*" (Word 3) a         ↦ Some a
+  _, Prim "%append" [Quoted a, Quoted b]  ↦ Some (Quoted (a ⧺ b))
+  _, Prim "%append" [Word _, b]  ↦ Some b
+  _, Prim "%scalars" [Quoted a]  ↦ Some (Word (small (scalars a)))
+  _, _                           ↦ None
+
+counted : Text × ℤ × ℤ → Maybe Atom
+  _, a, b      ↦ None                            when a < smallest_whole ∨ a > largest_whole ∨ b < smallest_whole ∨ b > largest_whole
+  "+", a, b    ↦ Some (Word (small (a + b)))
+  "-", a, b    ↦ Some (Word (small (a - b)))
+  "*", a, b    ↦ Some (Word (small (a * b)))     when a < 1000000000 ∧ a > -1000000000 ∧ b < 1000000000 ∧ b > -1000000000
+  "and", a, b  ↦ Some (Word (small (bits_and a b)))
+  "or", a, b   ↦ Some (Word (small (bits_or a b)))
+  "xor", a, b  ↦ Some (Word (small (bits_xor a b)))
+  "/", a, b    ↦ Some (Word (small (a / b)))     when b > 0
+  "mod", a, b  ↦ Some (Word (small (a mod b)))   when b > 0
+  _, _, _      ↦ None
+
+after_set : Env × ℤ × Op → Env
+  env, v, Make kind atoms _    ↦ with_fact env (Var v) (Built kind atoms)
+  env, v, Lambda w n atoms     ↦ with_fact env (Var v) (Function w n atoms)
+  env, _, Truth (Equal _ _)    ↦ env
+  env, v, Truth asked          ↦ with_fact env (Var v) (Answer asked)
+  env, v, Math "^" x (Word 2)  ↦ fact_of env x ▷ (Some (Answer (Compare c a b)) ↦ with_fact env (Var v) (Answer (Compare (c + 1 - c mod 2 * 2) a b)); _ ↦ env)
+  env, _, _                    ↦ env
+
+asked_before : Env × Test → Maybe (Test × Bool)
+  env, Compare c a (Word n)  ↦ fact_of env a ▷ (Some (Answer asked) ↦ Some (asked, n = 3); _ ↦ None)   when c = equal ∧ (n = 1 ∨ n = 3)
+  _, _                       ↦ None
+
+is_pointer_fact : Maybe Fact → Bool
+  None               ↦ False
+  Some (NotKinds _)  ↦ False
+  Some (Answer _)    ↦ False
+  _                  ↦ True
+
+decided : Env × Test → Maybe Bool
+  _, Compare c (Word a) (Word b)  ↦ compared c a b
+  env, Compare c a (Word _)       ↦ Some (c = not_equal)   when (c = equal ∨ c = not_equal) ∧ is_pointer_fact (fact_of env a)
+  env, Shaped a kind n            ↦ (a, fact_of env a) ▷ (
+      Word _, _ ↦ Some False;
+      _, Some (Built k atoms) ↦ Some (k = kind ∧ #atoms = n);
+      _, Some (Kind k m) ↦ Some (k = kind ∧ m = n);
+      _, Some (NotKinds others) ↦ any others (k, m ↦ k = kind ∧ m = n) ▷ (True ↦ Some False; False ↦ None);
+      _, _ ↦ None)
+  _, Equal (Quoted a) (Quoted b)  ↦ Some (a = b)
+  _, Equal (Word a) (Word b)      ↦ Some (a = b)
+  _, _                            ↦ None
+
+compared : ℤ × ℤ × ℤ → Maybe Bool
+  c, a, b ↦ [(equal, a = b), (not_equal, a ≠ b), (less, a < b), (less_equal, a ≤ b), (greater, a > b), (greater_equal, a ≥ b)] ▷ (answers ↦ answer_for answers c)
+
+answer_for : List (ℤ × Bool) × ℤ → Maybe Bool
+  [], _                    ↦ None
+  (c, yes) ∷ rest, wanted  ↦ c = wanted ▷ (True ↦ Some yes; False ↦ answer_for rest wanted)
+
+when_true : Env × Test → Env
+  env, Shaped a kind n             ↦ fact_of env a ▷ (Some (Built _ _) ↦ env; _ ↦ with_fact env a (Kind kind n))
+  env, Compare c (Var v) (Word n)  ↦ known_as env v (Word n)   when c = equal
+  env, _                           ↦ env
+
+when_false : Env × Test → Env
+  env, Shaped a kind n             ↦ fact_of env a ▷ (Some (NotKinds others) ↦ with_fact env a (NotKinds ((kind, n) ∷ others)); None ↦ with_fact env a (NotKinds [(kind, n)]); _ ↦ env)
+  env, Compare c (Var v) (Word n)  ↦ known_as env v (Word n)   when c = not_equal
+  env, _                           ↦ env
+
+gotos : ℤ × Term → List (List Atom)
+  l, Goto m atoms            ↦ l = m ▷ (True ↦ [atoms]; False ↦ [])
+  l, Set _ _ t               ↦ gotos l t
+  l, Invoke _ _ _ failing t  ↦ (failing ▷ (Some (_, other) ↦ gotos l other; None ↦ [])) ⧺ gotos l t
+  l, Branch _ a b            ↦ gotos l a ⧺ gotos l b
+  l, Join _ _ a b            ↦ gotos l a ⧺ gotos l b
+  l, Loops blocks t          ↦ gotos l t ⧺ flatten (map blocks (Stage _ _ body ↦ gotos l body))
+  l, Alive _ t               ↦ gotos l t
+  l, Mind _ t                ↦ gotos l t
+  _, _                       ↦ []
+
+steady_params : ℤ × List ℤ × Term → List Bool
+  l, vs, body ↦ fold (gotos l body) (map vs (_ ↦ True)) (found, atoms ↦ still_steady found vs atoms)
+
+still_steady : List Bool × List ℤ × List Atom → List Bool
+  yes ∷ found, v ∷ vs, a ∷ atoms  ↦ (yes ∧ a = Var v) ∷ still_steady found vs atoms
+  _, _, _                         ↦ []
+
+blanked : List Atom × List Bool → List Atom
+  a ∷ atoms, yes ∷ steady  ↦ (yes ▷ (True ↦ Word unit_word; False ↦ a)) ∷ blanked atoms steady
+  _, _                     ↦ []
+
+steady_pairs : List ℤ × List Atom × List Bool → List (ℤ × Atom)
+  v ∷ vs, a ∷ atoms, yes ∷ steady  ↦ yes ▷ (True ↦ (v, a) ∷ steady_pairs vs atoms steady; False ↦ steady_pairs vs atoms steady)
+  _, _, _                          ↦ []
+
+with_blanks : Term × ℤ × List Bool → Term
+  t, l, steady ↦ any steady (yes ↦ yes) ▷ (True ↦ gotos_changed t l (atoms ↦ Goto l (blanked atoms steady)); False ↦ t)
+
+gotos_changed : Term × ℤ × (List Atom → Term) → Term
+  Goto m atoms, l, f                 ↦ l = m ▷ (True ↦ f atoms; False ↦ Goto m atoms)
+  Set v op t, l, f                   ↦ Set v op (gotos_changed t l f)
+  Invoke vs g atoms failing t, l, f  ↦ Invoke vs g atoms (failing ▷ (Some (v, other) ↦ Some (v, gotos_changed other l f); None ↦ None)) (gotos_changed t l f)
+  Branch asked a b, l, f             ↦ Branch asked (gotos_changed a l f) (gotos_changed b l f)
+  Join m vs a b, l, f                ↦ Join m vs (gotos_changed a l f) (gotos_changed b l f)
+  Loops blocks t, l, f               ↦ Loops (map blocks (Stage m vs body ↦ Stage m vs (gotos_changed body l f))) (gotos_changed t l f)
+  t, _, _                            ↦ t
+
+ends_changed : Term × (List Atom → Term) × (Atom → Term) → Term
+  Give atoms, f, _                   ↦ f atoms
+  Throw a, _, g                      ↦ g a
+  Set v op t, f, g                   ↦ Set v op (ends_changed t f g)
+  Invoke vs h atoms failing t, f, g  ↦ Invoke vs h atoms (failing ▷ (Some (v, other) ↦ Some (v, ends_changed other f g); None ↦ None)) (ends_changed t f g)
+  Branch asked a b, f, g             ↦ Branch asked (ends_changed a f g) (ends_changed b f g)
+  Join m vs a b, f, g                ↦ Join m vs (ends_changed a f g) (ends_changed b f g)
+  Loops blocks t, f, g               ↦ Loops (map blocks (Stage m vs body ↦ Stage m vs (ends_changed body f g))) (ends_changed t f g)
+  t, _, _                            ↦ t
+
+value_base : Text → Text
+  w ↦ w ▷ until_value
+
+until_value : Char ⇝¹ Text
+  Kept "" ""
+  Kept _ "" ? ⊣    ! ""
+  Kept w "" ? ':'  ⇒ Kept w ":"
+  Kept w "" ? c    ⇒ Kept (w ⧺ text c) ""
+  Kept w p  ? ⊣    ! p ▷ (":value" ↦ w; _ ↦ "")
+  Kept w p  ? c    ⇒ Kept w (p ⧺ text c)
+
+function_named : Env × Atom × Shop → Maybe (Text × List Atom × Def)
+  env, a, shop ↦ fact_of env a ▷ (
+      Some (Function w _ atoms) ↦ a ▷ (
+      Fixed _ ↦ found_def (value_base w) [] shop;
+      _ ↦ found_def w atoms shop);
+      _ ↦ None)
+
+found_def : Text × List Atom × Shop → Maybe (Text × List Atom × Def)
+  w, atoms, shop ↦ find shop.source w ▷ (Some d ↦ Some (w, atoms, d); None ↦ None)
+
+target_of : Env × Callee × List Atom × Shop → Target
+  _, Direct w, atoms, shop     ↦ find shop.source w ▷ (Some _ ↦ Target w atoms None; None ↦ Target "" [] None)
+  env, Through a, atoms, shop  ↦ function_named env (atom env a) shop ▷ (
+      Some (w, held, d) ↦ d.closed ▷ (
+      True ↦ #d.params = #atoms + 1 ▷ (True ↦ Target (opened_name w) (held ⧺ atoms) None; False ↦ Target "" [] None);
+      False ↦ #d.params = #atoms ▷ (True ↦ Target w atoms (d.results = 1 ▷ (True ↦ None; False ↦ Some (evens 0 d.results))); False ↦ Target "" [] None));
+      None ↦ Target "" [] None)
+  _, _, _, _                   ↦ Target "" [] None
+
+evens : ℤ × ℤ → List ℤ
+  _, n   ↦ []   when n ≤ 0
+  at, n  ↦ at ∷ evens (at + 2) (n - 1)
+
+opened_name : Text → Text
+  w ↦ w ⧺ ":open"
+
+with_opened : Shop × Text × ℤ → Shop
+  shop, w, held ↦ find shop.source (opened_name w) ▷ (
+      Some _ ↦ shop;
+      None ↦ find shop.source w ▷ (
+          Some d ↦ opened d held shop;
+          None ↦ shop))
+
+opened : Def × ℤ × Shop → Shop
+  d, held, shop ↦ d.params ▷ (
+      self ∷ params ↦ shop {source = put shop.source (opened_name d.name) (Def {name = opened_name d.name, params = caught ⧺ params, results = 1, fails = True, closed = False, body = Set self (Lambda d.name (#params) (map caught (v ↦ Var v))) d.body})} where caught = map (evens 0 held) (n ↦ n + top_number d);
+      [] ↦ shop)
+
+direct : Env × List ℤ × Text × List Atom × Maybe (ℤ × Term) × Term × Shop → Term × Shop
+  trust finishes
+  env, vs, w, atoms, failing, t, shop  ↦ inlined_body s2 chosen.name ▷ (
+      Some d ↦ (Join out vs after (failing ▷ (Some (v, _) ↦ Join wrong [v] handled inner; None ↦ inner)), s5 {room = s5.room - size_of d.body 0})
+      where by = s2.next, out = by + top_number d, wrong = out + 2, (inner, s3) = better (fold (arguments d.params chosen.atoms by) env (e, (v, a) ↦ known_as e v a)) (ends_changed (shifted d.body by) (found ↦ Goto out found) (e ↦ failing ▷ (Some _ ↦ Goto wrong [e]; None ↦ Throw e))) (s2 {next = wrong + 2}),
+      (handled, s4) = failing ▷ (Some (_, other) ↦ better env other s3; None ↦ (Stop "", s3)), (after, s5) = better env t s4;
+      None ↦ (Invoke vs (Direct chosen.name) chosen.atoms handler after, s4) where (handler, s3) = better_handler env failing s2, (after, s4) = better env t s3)
+      where s0 = is_opened w ▷ (True ↦ with_opened shop (without_open w) (#atoms - closure_arity shop (without_open w)); False ↦ shop), (chosen, s1) = specialised env w atoms s0, s2 = with_def s1 chosen.name
+
+arguments : List ℤ × List Atom × ℤ → List (ℤ × Atom)
+  v ∷ vs, a ∷ atoms, by  ↦ (v + by, a) ∷ arguments vs atoms by
+  _, _, _                ↦ []
+
+closure_arity : Shop × Text → ℤ
+  shop, w ↦ find shop.source w ▷ (Some d ↦ #d.params - 1; None ↦ 0)
+
+is_opened : Text → Bool
+  w ↦ without_open w ≠ w
+
+without_open : Text → Text
+  w ↦ w ▷ until_open
+
+until_open : Char ⇝¹ Text
+  Kept "" ""
+  Kept w p  ? ⊣    ! p ▷ (":open" ↦ w; _ ↦ w ⧺ p)
+  Kept w p  ? ':'  ⇒ Kept (w ⧺ p) ":"
+  Kept w "" ? c    ⇒ Kept (w ⧺ text c) ""
+  Kept w p  ? c    ⇒ Kept w (p ⧺ text c)
+
+inlined_body : Shop × Text → Maybe Def
+  shop, w ↦ find shop.done w ▷ (
+      Some d ↦ size_of d.body 0 ≤ most_inlined ∧ ¬ calls_itself w d.body ∧ shop.room > 0 ▷ (True ↦ Some d; False ↦ None);
+      None ↦ None)
+
+calls_itself : Text × Term → Bool
+  w, Invoke _ f _ failing t  ↦ f = Direct w ∨ calls_itself w t ∨ (failing ▷ (Some (_, other) ↦ calls_itself w other; None ↦ False))
+  w, Set _ _ t               ↦ calls_itself w t
+  w, Branch _ a b            ↦ calls_itself w a ∨ calls_itself w b
+  w, Join _ _ a b            ↦ calls_itself w a ∨ calls_itself w b
+  w, Loops blocks t          ↦ calls_itself w t ∨ any blocks (Stage _ _ body ↦ calls_itself w body)
+  _, _                       ↦ False
+
+size_of : Term × ℤ → ℤ
+  Set _ (Make _ atoms _) t, n    ↦ size_of t (n + 2 + #atoms)
+  Set _ _ t, n                   ↦ size_of t (n + 1)
+  Invoke _ _ atoms failing t, n  ↦ size_of t (failing ▷ (Some (_, Throw _) ↦ so_far; Some (_, other) ↦ size_of other so_far; None ↦ so_far))   where so_far = n + 3 + #atoms
+  Branch _ a b, n                ↦ size_of b (size_of a (n + 2))
+  Join _ _ a b, n                ↦ size_of b (size_of a n)
+  Loops blocks t, n              ↦ fold blocks (size_of t (n + 1)) (so_far, Stage _ _ body ↦ size_of body so_far)
+  Stop _, n                      ↦ n + 2
+  Alive _ t, n                   ↦ size_of t n
+  Mind _ t, n                    ↦ size_of t (n + 1)
+  _, n                           ↦ n + 1
+
+specialised : Env × Text × List Atom × Shop → Chosen × Shop
+  env, w, atoms, shop ↦ find shop.source w ▷ (
+      Some d ↦ (d.params ≠ [] ∧ scalars w < longest_name ▷ (True ↦ function_places env atoms (called_in d) d.params shop 0; False ↦ [])) ▷ (
+      [] ↦ (Chosen {name = w, atoms}, shop);
+      places ↦ (Chosen {name = name, atoms = spread_atoms atoms places 0}, find shop.source name ▷ (Some _ ↦ shop; None ↦ shop {source = put shop.source name (narrowed d name places)}))
+      where name = w ⧺ "|" ⧺ join (map places (place ↦ decimal place.at ⧺ "=" ⧺ place.function ⧺ "+" ⧺ decimal (#(place.held)))) ",");
+      None ↦ (Chosen {name = w, atoms}, shop))
+
+function_places : Env × List Atom × List ℤ × List ℤ × Shop × ℤ → List Place
+  env, a ∷ atoms, called, v ∷ vs, shop, at  ↦ (any called (x ↦ x = v) ▷ (True ↦ function_named env a shop; False ↦ None)) ▷ (
+      Some (g, held, d) ↦ Place {at, function = g, held, arity = d.closed ▷ (True ↦ #d.params - 1; False ↦ #d.params), atom = a} ∷ function_places env atoms called vs shop (at + 1);
+      None ↦ function_places env atoms called vs shop (at + 1))
+  _, _, _, _, _, _                          ↦ []
+
+place_at : List Place × ℤ → Maybe Place
+  [], _             ↦ None
+  place ∷ rest, at  ↦ place.at = at ▷ (True ↦ Some place; False ↦ place_at rest at)
+
+spread_atoms : List Atom × List Place × ℤ → List Atom
+  [], _, _               ↦ []
+  a ∷ atoms, places, at  ↦ (place_at places at ▷ (Some place ↦ place.held; None ↦ [a])) ⧺ spread_atoms atoms places (at + 1)
+
+called_in : Def → List ℤ
+  d ↦ d.body ▷ (
+      Loops [Stage l vs body] (Goto m atoms) ↦ flatten (map (function_uses body []) (v ↦ outer_name vs atoms v)) when l = m;
+      body ↦ function_uses body [])
+
+outer_name : List ℤ × List Atom × ℤ → List ℤ
+  v ∷ vs, Var outer ∷ atoms, wanted  ↦ v = wanted ▷ (True ↦ [outer]; False ↦ outer_name vs atoms wanted)
+  _ ∷ vs, _ ∷ atoms, wanted          ↦ outer_name vs atoms wanted
+  _, _, wanted                       ↦ [wanted]
+
+variables : List Atom × List ℤ → List ℤ
+  atoms, found ↦ fold atoms found (so_far, a ↦ a ▷ (Var v ↦ v ∷ so_far; _ ↦ so_far))
+
+function_uses : Term × List ℤ → List ℤ
+  Invoke _ f atoms failing t, found  ↦ function_uses t (failing ▷ (Some (_, other) ↦ function_uses other so_far; None ↦ so_far))
+      where so_far = f ▷ (Through a ↦ variables [a] (variables atoms found); Direct _ ↦ variables atoms found; Feeding _ ↦ found)
+  Set _ (Lambda _ _ atoms) t, found  ↦ function_uses t (variables atoms found)
+  Set _ _ t, found                   ↦ function_uses t found
+  Branch _ a b, found                ↦ function_uses b (function_uses a found)
+  Join _ _ a b, found                ↦ function_uses b (function_uses a found)
+  Loops blocks t, found              ↦ fold blocks (function_uses t found) (so_far, Stage _ _ body ↦ function_uses body so_far)
+  _, found                           ↦ found
+
+narrowed : Def × Text × List Place → Def
+  d, name, places ↦ d {name = name, params = params, body = tidy (fold bound d.body (t, (v, a, op) ↦ a ▷ (Fixed w ↦ Join v [v] t (Goto v [Fixed w]); _ ↦ Set v op t)))}
+      where (params, bound) = narrowed_params d.params places 0 (top_number d)
+
+narrowed_params : List ℤ × List Place × ℤ × ℤ → List ℤ × List (ℤ × Atom × Op)
+  [], _, _, _               ↦ ([], [])
+  v ∷ vs, places, at, next  ↦ place_at places at ▷ (
+      Some place ↦ (names ⧺ params, (v, place.atom, Lambda place.function place.arity (map names (n ↦ Var n))) ∷ bound) where names = names_for place.held next, (params, bound) = narrowed_params vs places (at + 1) (next + #(place.held) * 2);
+      None ↦ (v ∷ params, bound) where (params, bound) = narrowed_params vs places (at + 1) next)
+
+names_for : List Atom × ℤ → List ℤ
+  [], _            ↦ []
+  a ∷ atoms, next  ↦ (a ▷ (Var v ↦ next + v mod 2; _ ↦ next)) ∷ names_for atoms (next + 2)

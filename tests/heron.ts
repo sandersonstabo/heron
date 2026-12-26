@@ -44,7 +44,7 @@ export const watched = (program: string, words: ReadonlyArray<string>) => {
 };
 
 const built: { compiler?: string } = {};
-export const compiler = (): string => (built.compiler ??= build_with("bootstrap/heron", "src/compiler/main.heron", "build"));
+export const compiler = (): string => (built.compiler ??= build_with("bootstrap/heron", "src/main.heron", "build"));
 export const build = (source: string, goal: Goal): string => build_with(compiler(), source, goal);
 
 export const write_files = (files: Files): string => {
@@ -62,7 +62,7 @@ export const build_text = (source: string, goal: Goal): string => build(join(wri
 
 export const problems = (source: string, files: Files = {}): ReadonlyArray<string> => {
   const { status, stderr } = run(compiler(), "", "check", join(write_files({ ...files, "app.heron": source }), "app.heron"));
-  const found = [...stderr.matchAll(/^\[[A-Z_]+\]: (.*)$/gmu)].map(([, sentence = ""]) => sentence);
+  const found = [...stderr.matchAll(/^\[[A-Z_]+\]: (.*)$/gmu)].map(([, sentence = ""]) => without_folders(sentence));
   if ((status === 0) !== (found.length === 0)) throw new Error(`the compiler stopped with ${status}: ${stderr}`);
   return found;
 };

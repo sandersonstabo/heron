@@ -1,0 +1,187 @@
+gives check_finishing, name_of
+
+use data/graph
+use data/list
+use data/table
+use names/resolve
+use names/scope (shown_name)
+use problem
+use syntax/tree
+use check/calls
+use check/known
+use check/size
+use check/type
+
+Graph = Graph ℤ Text Text (List Link)
+Link  = Link ℤ ℤ Bool
+Node  = Node Text Text (List Call)
+
+first_measure = 1000
+
+check_finishing : Known × List Item → List Reported
+  known, items ↦ flatten (map∥ (circles next (#items)) (group ↦ check_circle known (items_at found group) (items_at found (helpers next group))))
+      where (found, names, _) = fold items (Bare, Empty, 0) ((table, seen, n), item ↦ (put_number table n item, name_of item ▷ (Some w ↦ put seen w n; None ↦ seen), n + 1)),
+            (next, _) = fold items (Bare, 0) ((table, n), item ↦ (put_number table n (called_from names item), n + 1))
+
+items_at : Numbered Item × List ℤ → List Item
+  found, ns ↦ flatten (map ns (n ↦ find_number found n ▷ (Some item ↦ [item]; None ↦ [])))
+
+helpers : Numbered (List ℤ) × List ℤ → List ℤ
+  next, group ↦ fold (flatten (map group (n ↦ next_of next n))) (fold group Bare (seen, n ↦ put_number seen n ()), []) ((seen, found), n ↦ find_number seen n ▷ (Some _ ↦ (seen, found); None ↦ (put_number seen n (), n ∷ found))) ▷ (_, found ↦ found)
+
+name_of : Item → Maybe Text
+  Item _ (Signature _ _ (Arrow "⇀" _ _ _ _) _)  ↦ None
+  Item _ (Signature _ _ (Every _ (Arrow "⇀" _ _ _ _)) _)  ↦ None
+  Item _ (Signature _ w _ _)  ↦ Some w
+  Item _ (Value _ w _)        ↦ Some w
+  _                           ↦ None
+
+called_from : Table ℤ × Item → List ℤ
+  names, Item file d ↦ name_of (Item file d) ▷ (
+      Some _ ↦ flatten (map (called d) (w ↦ find names w ▷ (Some n ↦ [n]; None ↦ [])));
+      None ↦ [])
+
+check_circle : Known × List Item × List Item → List Reported
+  known, items, others ↦ failures = [] ▷ (True ↦ []; False ↦ blamed failures items)
+      where trusted = fold items Empty (table, item ↦ trusts item ▷ (Some w ↦ put table w (); None ↦ table)),
+            results = settled_results known (others ⧺ items) Empty 0, nodes = flatten (map items (item ↦ node_of known results item)),
+            measures = fold nodes Empty (table, Node _ w calls ↦ put table w (measures_in calls)),
+            graphs = flatten (map nodes (node ↦ links_from node measures trusted)),
+            failures = keep (closed graphs graphs Empty) (Graph _ f g links ↦ f = g ∧ ¬ shrinks links 0)
+
+settled_results : Known × List Item × Table Result × ℤ → Table Result
+  known, items, results, n  ↦ same_results (entries next) results ▷ (True ↦ results; False ↦ settled_results known items next (n + 1))   when n < 9
+      where next = next_results known items (n = 0 ▷ (True ↦ starting items; False ↦ results))
+  _, _, _, _                ↦ Empty
+
+next_results : Known × List Item × Table Result → Table Result
+  known, items, results ↦ fold items Empty (table, item ↦ item ▷ (
+      Item _ (Signature _ w _ rules) ↦ find_sign known w ▷ (
+      Some (Signed "→" _ (Fun from to _ _)) ↦ put table w (with_free (result_of_function results (flatten (map rules (Function c ↦ [c]; _ ↦ []))) (width_of from)) (free_result from to));
+      _ ↦ table);
+      _ ↦ table))
+
+with_free : Result × List Arc → Result
+  Parts [arcs], free  ↦ Parts [arcs ⧺ keep free (Arc i _ ↦ ¬ any arcs (Arc j _ ↦ i = j))]
+  result, _           ↦ result
+
+free_result : Type × Type → List Arc
+  from, Con "List" [Rigid w]  ↦ holders (types_of from) w 0 ▷ ([Some k] ↦ [Arc (k + depth_columns) False]; _ ↦ [])
+  _, _                        ↦ []
+
+holders : List Type × Text × ℤ → List (Maybe ℤ)
+  [], _, _                 ↦ []
+  Fun _ to _ _ ∷ ts, w, k  ↦ (mentions_name to w ▷ (True ↦ [None]; False ↦ [])) ⧺ holders ts w (k + 1)
+  t ∷ ts, w, k             ↦ (mentions_name t w ▷ (True ↦ [t = Con "List" [Rigid w] ▷ (True ↦ Some k; False ↦ None)]; False ↦ [])) ⧺ holders ts w (k + 1)
+
+starting : List Item → Table Result
+  items ↦ fold items Empty (table, item ↦ item ▷ (Item _ (Signature _ w _ _) ↦ put table w Best; _ ↦ table))
+
+same_results : List (Text × Result) × Table Result → Bool
+  found, results ↦ every found (w, result ↦ find results w = Some result)
+
+trusts : Item → Maybe Text
+  Item _ (Signature _ w _ rules)  ↦ any rules (Trust _ _ ↦ True; _ ↦ False) ▷ (True ↦ Some w; False ↦ None)
+  _                               ↦ None
+
+node_of : Known × Table Result × Item → List Node
+  known, results, Item file (Value _ w e)  ↦ [Node file w (calls_in known (no_sizes results) e)]
+  known, results, Item file (Signature _ w _ rules)  ↦ find_sign known w ▷ (
+      Some (Signed "⇀" _ _) ↦ [];
+      Some (Signed kind _ (Fun from _ _ _)) ↦ [Node file w (clause_sizes known results (flatten (map rules before_waiting)) (width_of from))] when kind = "→" ∨ kind = "script" ∨ kind = "port";
+      _ ↦ [Node file w (flatten (map rules (rule ↦ in_step known results rule)))])
+  _, _, _  ↦ []
+
+width_of : Type → ℤ
+  Con "×" ts  ↦ #ts
+  _           ↦ 1
+
+in_step : Known × Table Result × Rule → List Call
+  known, results, Start e  ↦ calls_in known (no_sizes results) e
+  known, results, Transition _ _ _ actions guard ls  ↦ flatten (map actions (a ↦ in_action known results a)) ⧺ (guard ▷ (Some e ↦ calls_in known (no_sizes results) e; None ↦ [])) ⧺ flatten (map ls (Let _ _ e ↦ calls_in known (no_sizes results) e))
+  _, _, _                  ↦ []
+
+in_action : Known × Table Result × Action → List Call
+  known, results, Send e    ↦ calls_in known (no_sizes results) e
+  known, results, Become e  ↦ calls_in known (no_sizes results) e
+  known, results, Fail e    ↦ calls_in known (no_sizes results) e
+  _, _, _                   ↦ []
+
+measures_in : List Call → List (List (ℤ × ℤ))
+  calls ↦ fold calls [] (found, Call _ _ _ facts ↦ fold facts found (so_far, Linear _ xs ↦ (xs = [] ∨ any so_far (ys ↦ xs = ys)) ▷ (True ↦ so_far; False ↦ so_far ⧺ [xs])))
+
+links_from : Node × Table (List (List (ℤ × ℤ))) × Table 𝟙 → List Graph
+  Node _ w calls, measures, trusted ↦ flatten (map calls (Call at g sizes facts ↦ (find trusted g, find measures g) ▷ (
+      None, Some wanted ↦ [Graph at w g (size_links sizes 0 ⧺ measure_links wanted first_measure sizes facts (found_in measures w))];
+      _, _ ↦ [])))
+
+found_in : Table (List (List (ℤ × ℤ))) × Text → List (List (ℤ × ℤ))
+  measures, w ↦ find measures w ▷ (Some xs ↦ xs; None ↦ [])
+
+size_links : List Size × ℤ → List Link
+  [], _           ↦ []
+  size ∷ rest, j  ↦ map (arcs_of size) (Arc i strict ↦ Link i (i < depth_columns ▷ (True ↦ j; False ↦ j + depth_columns)) strict) ⧺ size_links rest (j + 1)
+
+measure_links : List (List (ℤ × ℤ)) × ℤ × List Size × List Linear × List (List (ℤ × ℤ)) → List Link
+  [], _, _, _, _                   ↦ []
+  xs ∷ rest, j, sizes, facts, own  ↦ (value_of xs sizes ▷ (Some l ↦ linked l facts own first_measure j; None ↦ [])) ⧺ measure_links rest (j + 1) sizes facts own
+
+value_of : List (ℤ × ℤ) × List Size → Maybe Linear
+  [], _                 ↦ Some (Linear 0 [])
+  (i, n) ∷ rest, sizes  ↦ (size_at sizes i, value_of rest sizes) ▷ (Size _ (Some l) _, Some total ↦ Some (linear_sum total (linear_scaled l n)); _, _ ↦ None)
+
+size_at : List Size × ℤ → Size
+  [], _        ↦ unknown_size
+  size ∷ _, 0  ↦ size
+  _ ∷ rest, i  ↦ size_at rest (i - 1)
+
+linked : Linear × List Linear × List (List (ℤ × ℤ)) × ℤ × ℤ → List Link
+  _, _, [], _, _                 ↦ []
+  value, facts, ys ∷ rest, i, j  ↦ (falls_by change 0 facts ▷ (True ↦ [Link i j (falls_by change 1 facts ∧ any facts (Linear _ zs ↦ zs = ys))]; False ↦ [])) ⧺ linked value facts rest (i + 1) j
+      where change = linear_sum value (linear_scaled (Linear 0 ys) (-1))
+
+falls_by : Linear × ℤ × List Linear → Bool
+  Linear c [], k, _      ↦ c + k ≤ 0
+  Linear c xs, k, facts  ↦ linear_scaled (Linear c xs) (-1) ▷ (Linear _ risen ↦ any facts (Linear b ys ↦ ys = risen ∧ b + c + k ≤ 0))
+
+blamed : List Graph × List Item → List Reported
+  Graph at f _ _ ∷ _, items  ↦ flatten (map items (Item file d ↦ name_of (Item file d) = Some f ▷ (True ↦ [Reported file (unfinished f at)]; False ↦ [])))
+  [], _                      ↦ []
+
+unfinished : Text × ℤ → Problem
+  f, at ↦ Problem at "NOT_SHOWN_TO_FINISH" ("`" ⧺ shown_name f ⧺ "` promises to finish, but nothing is known to get smaller each time it comes back here")
+
+closed : List Graph × List Graph × Table (List Graph) → List Graph
+  trust finishes
+  [], _, table                   ↦ flatten (map (entries table) (_, found ↦ found))
+  graph ∷ waiting, steps, table  ↦ is_known graph table ▷ (
+      True ↦ closed waiting steps table;
+      False ↦ closed (flatten (map steps (step ↦ followed graph step)) ⧺ waiting) steps (remembered graph table))
+
+pair_key : Graph → Text
+  Graph _ f g _ ↦ f ⧺ ">" ⧺ g
+
+is_known : Graph × Table (List Graph) → Bool
+  graph, table ↦ find table (pair_key graph) ▷ (Some found ↦ any found (other ↦ says_less other graph); None ↦ False)
+
+remembered : Graph × Table (List Graph) → Table (List Graph)
+  graph, table ↦ put table key (graph ∷ (find table key ▷ (Some found ↦ keep found (other ↦ ¬ says_less graph other); None ↦ [])))   where key = pair_key graph
+
+says_less : Graph × Graph → Bool
+  Graph _ _ _ few, Graph _ _ _ many ↦ every few (Link i j strict ↦ any many (Link k l other ↦ i = k ∧ j = l ∧ (other ∨ ¬ strict)))
+
+followed : Graph × Graph → List Graph
+  Graph at f g first, Graph _ h k second  ↦ [Graph at f k (joined_links first second)]   when g = h
+  _, _  ↦ []
+
+joined_links : List Link × List Link → List Link
+  first, second ↦ fold first [] (found, Link i j a ↦ fold second found (so_far, Link k l b ↦ j = k ▷ (True ↦ with_link so_far (Link i l (a ∨ b)); False ↦ so_far)))
+
+with_link : List Link × Link → List Link
+  [], link                       ↦ [link]
+  Link i j a ∷ rest, Link k l b  ↦ Link i j (a ∨ b) ∷ rest   when i = k ∧ j = l
+  first ∷ rest, link             ↦ first ∷ with_link rest link
+
+shrinks : List Link × ℤ → Bool
+  links, n  ↦ any links (Link i j strict ↦ strict ∧ i = j)   when n ≥ 6
+  links, n  ↦ shrinks (joined_links links links) (n + 1)

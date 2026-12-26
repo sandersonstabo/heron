@@ -1,0 +1,86 @@
+gives check
+
+use data/list
+use data/table
+use names/resolve
+use names/scope
+use problem
+use syntax/tree
+use check/data
+use check/fields
+use check/infer
+use check/known
+use check/machine
+use check/reach
+use check/script
+use check/settled
+use check/type
+use check/why
+
+check : Known × List Item × List Text × (Text × Text → Bool) → List Item × List Reported
+  known, items, roots, sees ↦ (map found (item, _ ↦ item), flatten (map found (_, wrong ↦ wrong)) ⧺ check_reach items roots)   where found = map∥ items (item ↦ check_item known items item roots sees)
+
+check_item : Known × List Item × Item × List Text × (Text × Text → Bool) → Item × List Reported
+  known, items, Item file d, roots, sees ↦ (check_definition known d (contains roots file) ▷ (notes ↦ all_seen file notes sees)) ▷ (notes ↦ (Item file (without_labels known notes d), []); ✗ problem ↦ (Item file d, [Reported file (explained_problem known items d problem)]))
+
+all_seen : Text × List Chosen × (Text × Text → Bool) → List Chosen ✗ Problem
+  file, notes, sees ↦ notes   where _ = try_map notes (Chosen at owner ↦ seen_or_hidden at owner (sees file owner); _ ↦ ())
+
+seen_or_hidden : ℤ × Text × Bool → 𝟙 ✗ Problem
+  _, _, True        ↦ ()
+  at, owner, False  ✗ Problem at "FIELD_HIDDEN" ("the fields of `" ⧺ shown_name owner ⧺ "` cannot be used here, because its tags are not given to this file")
+
+quoted : Text → Text
+  w ↦ "`" ⧺ shown_name w ⧺ "`"
+
+check_definition : Known × Definition × Bool → List Chosen ✗ Problem
+  known, DataType at w _ _, _          ↦ []   where _ = check_data known at w
+  known, Value _ w e, _                ↦ finish known (quoted w) [] False s   where (_, s) = infer (Env known Empty [w]) e fresh_state
+  known, Test _ w examples, _          ↦ flatten (try_map examples (x ↦ check_example known w x))
+  known, Signature at w _ rules, root  ↦ check_signature known at w (find_sign known w) rules root
+  _, _, _                              ↦ []
+
+check_signature : Known × ℤ × Text × Maybe Signed × List Rule × Bool → List Chosen ✗ Problem
+  known, at, w, Some (Signed kind _ (Fun from to fails partial)), rules, root  ↦
+      (kind = "⇝" ∨ kind = "⇝¹") ▷ (
+      True ↦ check_machine known (quoted w) kind at (Fun from to fails partial) rules;
+      False ↦ check_script known (quoted w) at (Fun from to fails partial) rules when kind = "script" ∨ kind = "port";
+      False ↦ finish known (quoted w) fails partial (check_clauses (Env known Empty []) at (quoted w) (clauses_in rules) from to fresh_state))
+      where _ = check_main at (root ∧ shown_name w = "main") kind (Fun from to fails partial)
+  _, _, _, _, _, _  ↦ []
+
+clauses_in : List Rule → List Clause
+  rules ↦ flatten (map rules (Function c ↦ [c]; _ ↦ []))
+
+check_main : ℤ × Bool × Text × Type → 𝟙 ✗ Problem
+  _, False, _, _                   ↦ ()
+  at, _, _, Fun _ _ (_ ∷ _ ∷ _) _  ✗ Problem at "MAIN_WRONG" "`main` can only fail with one type"
+  _, _, "→", Fun (Con "Text" _) (Con "Text" _) _ _  ↦ ()
+  _, _, "⇀", Fun (Con "Text" _) (Con "Text" _) _ _  ↦ ()
+  _, _, "→", Fun (Con "Text" _) (Con "List" (Con "ℤ" _ ∷ _)) _ _  ↦ ()
+  _, _, "⇀", Fun (Con "Text" _) (Con "List" (Con "ℤ" _ ∷ _)) _ _  ↦ ()
+  _, _, "script", Fun (Con "List" [Con "Text" _]) (Con "Task" [Con t _, Con "✗" fails]) _ _  ↦ ()   when (t = "𝟙" ∨ t = "ℤ") ∧ (fails = [] ∨ fails = [words])
+  at, _, "script", _               ✗ Problem at "MAIN_WRONG" "a script `main` takes List Text, gives 𝟙 or ℤ, and can only fail with Text"
+  at, _, _, _                      ✗ Problem at "MAIN_WRONG" "`main` must be a script from List Text to 𝟙 or ℤ, or a function from Text to Text or List ℤ"
+
+check_example : Known × Text × Example → List Chosen ✗ Problem
+  known, w, Example at input out ↦ finish known (quoted w) (declared known w) True (outcome_type env at out t s)
+      where env = Env known Empty [], (t, s) = result_type (infer env (tested_call at w input) fresh_state)
+
+result_type : Type × State → Type × State
+  t, s ↦ whole_in t s ▷ (Con "Task" [found, _] ↦ (found, s); found ↦ (found, s))
+
+declared : Known × Text → List Type
+  known, w ↦ find_sign known w ▷ (Some (Signed _ _ (Fun _ (Con "Task" [_, Con "✗" fails]) _ _)) ↦ fails; Some (Signed _ _ (Fun _ _ fails _)) ↦ fails; _ ↦ [])
+
+tested_call : ℤ × Text × Expr → Expr
+  at, w, Binary b "given" input with  ↦ Binary b "given" (tested_call at w input) with
+  at, w, input                        ↦ Apply at (Name at [w]) (arguments_in input)
+
+arguments_in : Expr → List Expr
+  Tuple _ (a ∷ b ∷ rest)  ↦ a ∷ b ∷ rest
+  e                       ↦ [e]
+
+outcome_type : Env × ℤ × Outcome × Type × State → State ✗ Problem
+  env, at, Gives e, t, s  ↦ need env e t s1              where (_, s1) = infer env (Binary at "=" e e) s
+  env, at, Fails e, _, s  ↦ add_fail (place_of e) t s1   where (t, s1) = infer env (Binary at "=" e e) s ▷ (_, found ↦ infer env e found)

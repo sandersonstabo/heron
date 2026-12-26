@@ -1,0 +1,105 @@
+gives tags_with_fields, fields_named, bound, Chosen ⊎, is_once, is_steady, Known ⊎, Readers ⊎, Signed ⊎, TagFacts ⊎, DataFacts ⊎, Shape ⊎, known_from, find_sign, find_facts, is_machine_named, shapes_of
+
+use core/term (Def)
+use data/list
+use data/table
+use names/resolve
+use syntax/tree
+use check/type
+
+Signed    = Signed Text (List Text) Type
+TagFacts  = TagFacts Text (List Text) (List Type) (List Text)
+DataFacts = DataFacts (List Text) (List Text) Bool
+Known     = Known {signs : Table Signed, tags : Table TagFacts, data : Table DataFacts, values : Table Expr, steady : Table 𝟙, readers : Readers}
+Readers   = Readers {defs : Table Def, tags : Table ℤ}
+Shape     = Shape Text (List Type)
+Chosen    = Chosen ℤ Text ⊎ Grown ℤ Expr
+
+known_from : List Item → Known
+  items ↦ with_once (fold items (Known Empty Empty Empty Empty Empty (Readers Empty Empty)) (known, item ↦ learn known item))
+
+with_once : Known → Known
+  trust finishes
+  known  ↦ found = [] ▷ (
+      True ↦ known;
+      False ↦ with_once (known {data = fold found known.data (table, w ↦ find table w ▷ (Some (DataFacts params names _) ↦ put table w (DataFacts params names True); None ↦ table))}))
+      where found = map (keep (entries known.data) (_, facts ↦ facts ▷ (DataFacts _ names once ↦ ¬ once ∧ any names (tag ↦ holds_once known tag)))) (w, _ ↦ w)
+
+holds_once : Known × Text → Bool
+  known, tag ↦ find known.tags tag ▷ (Some (TagFacts _ _ fields _) ↦ any fields (t ↦ is_once known t); None ↦ False)
+
+is_once : Known × Type → Bool
+  _, Con "¹" _     ↦ True
+  known, Con w ts  ↦ any ts (t ↦ is_once known t) ∨ (find known.data w ▷ (Some (DataFacts _ _ once) ↦ once; None ↦ False))
+  _, _             ↦ False
+
+learn : Known × Item → Known
+  known, Item _ (Signature _ w t rules)   ↦ known {signs = put known.signs w (sign_of t), steady = every rules answers_once ▷ (True ↦ put known.steady w (); False ↦ known.steady)}
+  known, Item _ (Value _ w e)             ↦ known {values = put known.values w e}
+  known, Item _ (DataType _ w params ss)  ↦ known {
+      tags = fold ss known.tags (table, Summand tag labels ts ↦ put table tag (TagFacts w params (map ts (t ↦ from_written t params)) labels)),
+      data = put known.data w (DataFacts params (map ss (Summand tag _ _ ↦ tag)) False)}
+  known, _                                ↦ known
+
+answers_once : Rule → Bool
+  Transition _ _ (Finish _) _ _ _  ↦ True
+  Transition _ _ _ [Send _, Become _] _ _  ↦ True
+  Transition _ _ _ [Become _, Return] _ _  ↦ True
+  Transition _ _ _ [Fail _] _ _    ↦ True
+  Transition _ _ _ _ _ _           ↦ False
+  _                                ↦ True
+
+is_steady : Known × Text → Bool
+  Known _ _ _ _ steady _, w ↦ find steady w ≠ None
+
+sign_of : Written → Signed
+  Every params t  ↦ Signed (kind_of t) params (from_signature t params)
+  t               ↦ Signed (kind_of t) [] (from_signature t [])
+
+from_signature : Written × List Text → Type
+  Arrow "script" from to fails ports, params  ↦ from_written (Arrow "script" from to fails ports) params
+  Arrow "⇀" from to fails ports, params  ↦ from_written (Arrow "⇀" from to fails ports) params
+  Arrow _ from to fails ports, params    ↦ from_written (Arrow "→" from to fails ports) params
+  t, params                              ↦ from_written t params
+
+kind_of : Written → Text
+  Arrow kind _ _ _ _  ↦ kind
+  _                   ↦ ""
+
+find_sign : Known × Text → Maybe Signed
+  Known signs _ _ _ _ _, w ↦ find signs w
+
+find_facts : Known × Text → Maybe TagFacts
+  Known _ tags _ _ _ _, w ↦ find tags w
+
+is_machine_named : Known × Text → Bool
+  known, w ↦ find_sign known w ▷ (Some (Signed "⇝" _ _) ↦ True; Some (Signed "⇝¹" _ _) ↦ True; _ ↦ False)
+
+fields_named : Known × Text × Text → Maybe (List (Text × Maybe Type))
+  Known _ tags data _ _ _, owner, label ↦ find data owner ▷ (
+      Some (DataFacts _ names _) ↦ Some (map names (tag ↦ (tag, find tags tag ▷ (Some (TagFacts _ _ fields labels) ↦ labelled labels fields label; None ↦ None))));
+      None ↦ None)
+
+labelled : List Text × List Type × Text → Maybe Type
+  w ∷ ws, t ∷ ts, label  ↦ w = label ▷ (True ↦ Some t; False ↦ labelled ws ts label)
+  _, _, _                ↦ None
+
+shapes_of : Known × Table (List Type) × Type → Maybe (List Shape)
+  _, _, Con "𝟘" _                       ↦ Some []
+  _, _, Con "𝟙" _                       ↦ Some [Shape "×" []]
+  _, _, Con "×" ts                      ↦ Some [Shape "×" ts]
+  _, _, Con "List" (t ∷ _)              ↦ Some [Shape "[]" [], Shape "∷" [t, Con "List" [t]]]
+  _, _, Con "input" ts                  ↦ Some [Shape "⊣" [], Shape "value" ts]
+  _, states, Con "state" _              ↦ Some (map (entries states) (w, ts ↦ Shape w ts))
+  Known _ tags data _ _ _, _, Con w ts  ↦ find data w ▷ (None ↦ None; Some (DataFacts params names _) ↦ Some (map names (tag ↦ tag_shape tags tag (bound params ts Empty))))
+  _, _, _                               ↦ None
+
+tags_with_fields : Known × Text → List (Text × List Type)
+  Known _ tags data _ _ _, w ↦ find data w ▷ (None ↦ []; Some (DataFacts _ names _) ↦ map names (tag ↦ (tag, find tags tag ▷ (Some (TagFacts _ _ fields _) ↦ fields; None ↦ []))))
+
+tag_shape : Table TagFacts × Text × Table Type → Shape
+  tags, tag, types ↦ Shape tag (find tags tag ▷ (Some (TagFacts _ _ fields _) ↦ map fields (t ↦ replaced t types); None ↦ []))
+
+bound : List Text × List Type × Table Type → Table Type
+  w ∷ ws, t ∷ ts, table  ↦ bound ws ts (put table w t)
+  _, _, table            ↦ table

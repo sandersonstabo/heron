@@ -1,0 +1,174 @@
+gives Call ⊎, before_waiting, types_of, mentions_name, called, calls_in, clause_sizes, result_of_function
+
+use data/list
+use data/table
+use syntax/tree
+use check/known
+use check/size
+use check/type
+
+Call = Call ℤ Text (List Size) (List Linear)
+
+is_global : Text → Bool
+  w ↦ w ▷ finds_at
+
+finds_at : Char ⇝¹ Bool
+  Look
+  Look ? '@'  ! True
+  Look ? ⊣    ! False
+  Look ? _    ⇒ Look
+
+called : Definition → List Text
+  Value _ _ e            ↦ called_in e
+  Signature _ _ _ rules  ↦ flatten (map rules called_by_rule)
+  _                      ↦ []
+
+called_by_rule : Rule → List Text
+  Function c              ↦ called_by_clause c
+  Start e                 ↦ called_in e
+  Transition _ _ _ actions guard ls  ↦ flatten (map actions (Send e ↦ called_in e; Become e ↦ called_in e; Fail e ↦ called_in e; _ ↦ [])) ⧺ called_after guard ls
+  Script _ _ guard steps  ↦ called_after guard [] ⧺ flatten (map steps called_by_step)
+  _                       ↦ []
+
+called_by_step : Step → List Text
+  Take _ _ e cs     ↦ called_in e ⧺ flatten (map cs called_by_clause)
+  Hold (Let _ _ e)  ↦ called_in e
+  Last _ a          ↦ a ▷ (Send e ↦ called_in e; Become e ↦ called_in e; Fail e ↦ called_in e; _ ↦ [])
+
+called_by_clause : Clause → List Text
+  Clause _ _ _ out guard ls ↦ called_in (result_of out) ⧺ called_after guard ls
+
+called_after : Maybe Expr × List Local → List Text
+  guard, ls ↦ (guard ▷ (Some e ↦ called_in e; None ↦ [])) ⧺ flatten (map ls (Let _ _ e ↦ called_in e))
+
+called_in : Expr → List Text
+  Name _ [w]      ↦ is_global w ▷ (True ↦ [w]; False ↦ [])
+  Apply _ f es    ↦ called_in f ⧺ flatten (map es called_in)
+  Unary _ _ e     ↦ called_in e
+  Binary _ "⟦" (Apply _ (Name _ [w]) _) (Items _ holes)  ↦ ("⟦" ⧺ w) ∷ flatten (map holes called_in)
+  Binary _ _ a b  ↦ called_in a ⧺ called_in b
+  Tuple _ es      ↦ flatten (map es called_in)
+  Items _ es      ↦ flatten (map es called_in)
+  Choice _ cs     ↦ flatten (map cs called_by_clause)
+  _               ↦ []
+
+calls_in : Known × Sizes × Expr → List Call
+  _, Sizes _ facts _, Name at [w]     ↦ is_global w ▷ (True ↦ [Call at w [] facts]; False ↦ [])
+  known, sizes, Apply at (Name _ [w]) es  ↦ named_call known sizes at w es
+  known, sizes, Apply _ (Tag _ _) es  ↦ in_each known sizes es
+  known, sizes, Apply at (Choice _ cs) es  ↦ in_each known sizes es ⧺ in_choice known sizes (one_or_tuple at es) cs
+  known, sizes, Apply _ f es          ↦ calls_in known sizes f ⧺ in_each known sizes es
+  known, sizes, Unary _ _ e           ↦ calls_in known sizes e
+  known, sizes, Binary _ "▷" e (Choice _ cs)  ↦ calls_in known sizes e ⧺ in_choice known sizes e cs
+  known, sizes, Binary _ "∧" a b      ↦ calls_in known sizes a ⧺ calls_in known (learn_fact sizes a True) b
+  known, sizes, Binary _ "∨" a b      ↦ calls_in known sizes a ⧺ calls_in known (learn_fact sizes a False) b
+  known, sizes, Binary _ _ a b        ↦ calls_in known sizes a ⧺ calls_in known sizes b
+  known, sizes, Tuple _ es            ↦ in_each known sizes es
+  known, sizes, Items _ es            ↦ in_each known sizes es
+  known, sizes, Choice _ cs           ↦ in_clauses known sizes cs [unknown_size]
+  _, _, _                             ↦ []
+
+before_waiting : Rule → List Clause
+  Script at ps guard steps  ↦ [Clause at False ps (Gives first) guard held]   where (held, first) = until_waiting steps
+  Function c                ↦ [c]
+  _                         ↦ []
+
+until_waiting : List Step → List Local × Expr
+  Hold l ∷ steps         ↦ (l ∷ held, first)   where (held, first) = until_waiting steps
+  Take _ _ e _ ∷ _       ↦ ([], e)
+  Last _ (Send e) ∷ _    ↦ ([], e)
+  Last _ (Become e) ∷ _  ↦ ([], e)
+  Last _ (Fail e) ∷ _    ↦ ([], e)
+  _                      ↦ ([], Tuple 0 [])
+
+in_each : Known × Sizes × List Expr → List Call
+  known, sizes, es ↦ flatten (map es (e ↦ calls_in known sizes e))
+
+named_call : Known × Sizes × ℤ × Text × List Expr → List Call
+  known, Sizes table facts results, at, w, es ↦ (is_global w ▷ (True ↦ [Call at w (map es (e ↦ size_of (Sizes table facts results) e)) facts]; False ↦ [])) ⧺ in_arguments known (Sizes table facts results) es (handed known (Sizes table facts results) w es)
+
+in_arguments : Known × Sizes × List Expr × List (List Size) → List Call
+  known, sizes, Choice _ cs ∷ es, handed_on ∷ rest  ↦ in_clauses known sizes cs handed_on ⧺ in_arguments known sizes es rest
+  known, Sizes table facts results, Name at [w] ∷ es, handed_on ∷ rest  ↦ (is_global w ▷ (True ↦ [Call at w handed_on facts]; False ↦ [])) ⧺ in_arguments known (Sizes table facts results) es rest
+  known, sizes, e ∷ es, _ ∷ rest                    ↦ calls_in known sizes e ⧺ in_arguments known sizes es rest
+  known, sizes, es, _                               ↦ in_each known sizes es
+
+handed : Known × Sizes × Text × List Expr → List (List Size)
+  known, sizes, w, es ↦ find_sign known w ▷ (
+      Some (Signed _ _ (Fun from _ _ _)) ↦ handed_by sizes es (types_of from);
+      _ ↦ map es (_ ↦ [unknown_size]))
+
+types_of : Type → List Type
+  Con "×" ts  ↦ ts
+  t           ↦ [t]
+
+handed_by : Sizes × List Expr × List Type → List (List Size)
+  _, es, ts      ↦ map es (_ ↦ [unknown_size])   when #es ≠ #ts
+  sizes, es, ts  ↦ map ts (Fun from _ _ _ ↦ map (types_of from) (t ↦ handed_on_as sizes es ts t); _ ↦ [unknown_size])
+
+handed_on_as : Sizes × List Expr × List Type × Type → Size
+  sizes, es, ts, Rigid w  ↦ only_source (sources sizes es ts w)
+  _, _, _, _              ↦ unknown_size
+
+only_source : List Size → Size
+  [size]  ↦ size
+  _       ↦ unknown_size
+
+sources : Sizes × List Expr × List Type × Text → List Size
+  sizes, e ∷ es, t ∷ ts, w  ↦ source sizes e t w ⧺ sources sizes es ts w
+  _, _, _, _                ↦ []
+
+source : Sizes × Expr × Type × Text → List Size
+  _, _, Fun _ to _ _, w  ↦ mentions_name to w ▷ (True ↦ [unknown_size, unknown_size]; False ↦ [])
+  sizes, e, Rigid v, w   ↦ v = w ▷ (True ↦ [size_of sizes e]; False ↦ [])
+  sizes, e, t, w         ↦ mentions_name t w ▷ (True ↦ [below (size_of sizes e)]; False ↦ [])
+
+mentions_name : Type × Text → Bool
+  Rigid v, w          ↦ v = w
+  Con _ ts, w         ↦ any ts (t ↦ mentions_name t w)
+  Fun a b fails _, w  ↦ mentions_name a w ∨ mentions_name b w ∨ any fails (t ↦ mentions_name t w)
+  _, _                ↦ False
+
+in_choice : Known × Sizes × Expr × List Clause → List Call
+  known, sizes, e, cs ↦ flatten (map cs (c ↦ in_clause known (truth_learned sizes e c) c subjects))   where subjects = parts_of sizes e
+
+truth_learned : Sizes × Expr × Clause → Sizes
+  sizes, e, Clause _ False [Tagged _ "True@" []] _ _ _  ↦ learn_fact sizes e True
+  sizes, e, Clause _ False [Tagged _ "False@" []] _ _ _  ↦ learn_fact sizes e False
+  sizes, _, _  ↦ sizes
+
+in_clauses : Known × Sizes × List Clause × List Size → List Call
+  _, _, [], _                     ↦ []
+  known, sizes, c ∷ cs, subjects  ↦ in_clause known sizes c subjects ⧺ in_clauses known (after_clause sizes c subjects) cs subjects
+
+in_clause : Known × Sizes × Clause × List Size → List Call
+  known, sizes, Clause _ handles ps out guard ls, subjects ↦ (guard ▷ (Some e ↦ calls_in known start e; None ↦ [])) ⧺ in_locals known chosen ls ⧺ calls_in known (bind_locals chosen ls) (result_of out)
+      where start = bind_sizes sizes ps (handles ▷ (True ↦ [unknown_size]; False ↦ subjects)), chosen = guard ▷ (Some e ↦ learn_fact start e True; None ↦ start)
+
+in_locals : Known × Sizes × List Local → List Call
+  _, _, []                         ↦ []
+  known, sizes, Let at p e ∷ rest  ↦ calls_in known sizes e ⧺ in_locals known (bind_locals sizes [Let at p e]) rest
+
+result_of : Outcome → Expr
+  Gives e  ↦ e
+  Fails e  ↦ e
+
+after_clause : Sizes × Clause × List Size → Sizes
+  Sizes table facts results, Clause _ False ps _ (Some e) _, subjects  ↦ Sizes table (facts_in (bind_sizes (Sizes table facts results) ps subjects) e False ⧺ facts) results   when every ps takes_all
+  sizes, _, _  ↦ sizes
+
+takes_all : Pattern → Bool
+  Any _      ↦ True
+  Bind _ _   ↦ True
+  Pair _ ps  ↦ every ps takes_all
+  _          ↦ False
+
+clause_sizes : Known × Table Result × List Clause × ℤ → List Call
+  known, results, cs, arity ↦ in_clauses known (no_sizes results) cs (parameters 0 arity)
+
+result_of_function : Table Result × List Clause × ℤ → Result
+  results, cs, arity ↦ fold cs Best (found, Clause _ _ ps out _ ls ↦ least found (results_from (bind_locals (bind_sizes (no_sizes results) ps (parameters 0 arity)) ls) out))
+
+parameters : ℤ × ℤ → List Size
+  i, n  ↦ []   when i ≥ n
+  i, n  ↦ parameter i ∷ parameters (i + 1) n

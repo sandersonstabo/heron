@@ -7,7 +7,7 @@ export const grammar = read_grammar(readFileSync("docs/heron.ebnf", "utf8"));
 
 export const verdicts_on = (sources: ReadonlyArray<string>) => {
   const root = write_files(Object.fromEntries(sources.map((source, index) => [`${index}`, source])));
-  const { stdout } = run(build("tests/docs/verdicts.heron", "build"), "", ...sources.map((_, index) => join(root, `${index}`)));
+  const { stdout } = run(build("src/syntax/verdicts.heron", "build"), "", ...sources.map((_, index) => join(root, `${index}`)));
   const shown = stdout.split("\n\n").slice(0, -1);
   if (shown.length !== sources.length) throw new Error(`${shown.length} verdicts for ${sources.length} programs`);
   return shown.map((text, index) => {

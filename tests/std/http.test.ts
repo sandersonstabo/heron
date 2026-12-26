@@ -5,11 +5,11 @@ import { build, watched, write_files } from "../heron.ts";
 test("a server answers with pages, JSON and queries that keep values apart from code", async () => {
   const root = write_files({
     "page.html": `<html><body><h1>⟨title : Text⟩</h1><ul>⟨names : List Text ↦ map names row⟩</ul></body></html>`,
-    "app.heron": `use html
+    "app.heron": `use std/html
 use html "page.html" as page
-use http
-use json
-use sql
+use std/http
+use std/json
+use std/sql
 
 main : List Text ⇝¹ 𝟙 ✗ Text needs listen, accept, receive, send, close, print
   _ ⇒

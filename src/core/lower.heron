@@ -1,0 +1,1048 @@
+gives Global ⊎, lower_function, lower_constant, lower_machine, tag_table, with_tag, tag_number, wrapper_of, is_flat, parameter_count, result_count
+
+use check/known
+use check/machine (states_of)
+use check/type
+use data/list
+use data/table
+use machine/encode (equal, not_equal, less, less_equal, greater, greater_equal, below, below_equal)
+use names/resolve
+use syntax/tree
+use core/script
+use core/names
+use core/term
+
+Global  = Global {known : Known, tags : Table ℤ, values : Table Expr}
+Value   = One Atom ⊎ Many (List Atom)
+Held    = Held Value Type
+Wrap    = BindW ℤ Op ⊎ CallW (List ℤ) Callee (List Atom) (Maybe (ℤ × Term)) ⊎ JoinW ℤ (List ℤ) Term
+Aim     = Final ⊎ Into ℤ ℤ
+Seen    = Seen ℤ ℤ ℤ
+Arrival = Arrival {row : ℤ, label : ℤ, params : List ℤ, names : List (Text × Held)}
+Work    = Work {next : ℤ, wraps : List Wrap, defs : List Def, arrivals : List Arrival, types : List (ℤ × Type)}
+Ctx     = Ctx {g : Global, names : Table Held, seen : List Seen, fail : ℤ, self : Text, width : ℤ}
+State   = State {name : Text, types : List Type, fetch : ℤ, value : ℤ, end : ℤ}
+Loop    = Loop {states : List State, single : Bool, text : Atom, stop : Atom, is_text : Bool}
+Turn    = Turn {input : Atom, at : List Atom, out : List Atom}
+Row     = Row {todo : List (Pattern × Held), found : List (Text × Held), number : ℤ, wanted : List Text, guard : Maybe Expr}
+Key     = Exactly ℤ ⊎ Shape ℤ ℤ ⊎ Listed ⊎ Spelled Text
+Arm     = Arm Key (List Type)
+
+unknown = Open 0
+
+instance_shape = shape_of instance_kind 3
+
+tag_table : List Item → Table ℤ
+  items ↦ fold (flatten (map items tags_in)) (put (put Empty "False@" 0) "True@" 1) with_tag
+
+with_tag : Table ℤ × Text → Table ℤ
+  table, w ↦ find table w ▷ (
+      Some _ ↦ table;
+      None ↦ put (put table w id) (number_name id) id where id = free_number table (first_tag + hash_text w mod 0xFFFE00))
+
+number_name : ℤ → Text
+  id ↦ "#" ⧺ decimal id
+
+free_number : Table ℤ × ℤ → ℤ
+  trust finishes
+  table, id  ↦ find table (number_name id) ▷ (Some _ ↦ free_number table (id + 1); None ↦ id)
+
+tag_number : Global × Text → ℤ
+  g, w ↦ find g.tags w ▷ (Some id ↦ id; None ↦ 0)
+
+tags_in : Item → List Text
+  Item _ (DataType _ _ _ ss)  ↦ map ss (Summand w _ _ ↦ w)
+  _                           ↦ []
+
+is_flat : Known × Type → Bool
+  _, Con "ℤ" _     ↦ True
+  _, Con "Char" _  ↦ True
+  _, Con "𝟙" _     ↦ True
+  known, Con w []  ↦ find known.data w ≠ None ∧ #tagged > 1 ∧ every tagged (_, ts ↦ ts = [])   where tagged = tags_with_fields known w
+  _, _             ↦ False
+
+types_in : Type → List Type
+  Con "×" ts  ↦ ts
+  t           ↦ [t]
+
+parameter_count : Signed → ℤ
+  Signed _ _ (Fun from _ _ _)  ↦ #(types_in from)
+  _                            ↦ 0
+
+result_count : Signed → ℤ
+  Signed _ _ (Fun _ to _ _)  ↦ width_of to
+  _                          ↦ 1
+
+width_of : Type → ℤ
+  Con "×" ts  ↦ #ts ≤ 6 ▷ (True ↦ #ts; False ↦ 1)
+  _           ↦ 1
+
+can_fail : Signed → Bool
+  Signed _ _ (Fun _ _ (_ ∷ _) _)  ↦ True
+  _                               ↦ False
+
+new_work : ℤ → Work
+  next ↦ Work {next, wraps = [], defs = [], arrivals = [], types = []}
+
+fresh_label : Work → ℤ × Work
+  s ↦ (s.next * 2, s {next = s.next + 1})
+
+fresh_of : Known × Type × Work → ℤ × Work
+  known, t, s ↦ (s.next * 2 + (is_flat known t ▷ (True ↦ 1; False ↦ 0)), s {next = s.next + 1})
+
+fresh_all : Known × List Type × Work → List ℤ × Work
+  _, [], s          ↦ ([], s)
+  known, t ∷ ts, s  ↦ (v ∷ vs, s2)   where (v, s1) = fresh_of known t s, (vs, s2) = fresh_all known ts s1
+
+with_wrap : Work × Wrap → Work
+  s, w ↦ s {wraps = w ∷ s.wraps}
+
+closed : List Wrap × Term → Term
+  [], t                             ↦ t
+  BindW v op ∷ ws, t                ↦ closed ws (Set v op t)
+  CallW vs f atoms failing ∷ ws, t  ↦ closed ws (Invoke vs f atoms failing t)
+  JoinW l ps inner ∷ ws, t          ↦ closed ws (Join l ps t inner)
+
+inside : Work → Work
+  s ↦ s {wraps = []}
+
+outside : Work × Work → Work
+  s, outer ↦ s {wraps = outer.wraps}
+
+known_in : Ctx → Known
+  ctx ↦ ctx.g.known
+
+bound_op : Ctx × Op × Type × Work → Atom × Work
+  ctx, op, t, s ↦ (Var v, with_wrap s1 (BindW v op))   where (v, s1) = fresh_of (known_in ctx) t s
+
+one : Atom × Type × Work → Value × Type × Work
+  a, t, s ↦ (One a, t, s)
+
+done_op : Ctx × Op × Type × Work → Value × Type × Work
+  ctx, op, t, s ↦ (One a, t, s1)   where (a, s1) = bound_op ctx op t s
+
+atom_of : Ctx × Value × Work → Atom × Work
+  _, One a, s         ↦ (a, s)
+  ctx, Many atoms, s  ↦ bound_op ctx (Make tuple_kind atoms (-1)) unknown s
+
+several : ∀ A. A × ℤ → List A
+  _, n  ↦ []   when n ≤ 0
+  x, n  ↦ x ∷ several x (n - 1)
+
+part_types : Type × ℤ → List Type
+  Con "×" ts, n  ↦ ts   when #ts = n
+  _, n           ↦ several unknown n
+
+spread : Ctx × Value × Type × ℤ × Work → List Atom × Work
+  ctx, v, _, 1, s         ↦ ([a], s1)   where (a, s1) = atom_of ctx v s
+  _, Many atoms, _, n, s  ↦ (atoms, s)   when #atoms = n
+  ctx, v, t, n, s         ↦ read_all ctx a (part_types t n) 1 (shape_of tuple_kind n) s1   where (a, s1) = atom_of ctx v s
+
+read_all : Ctx × Atom × List Type × ℤ × ℤ × Work → List Atom × Work
+  _, _, [], _, _, s         ↦ ([], s)
+  ctx, a, t ∷ ts, at, n, s  ↦ (x ∷ xs, s2)   where (x, s1) = bound_op ctx (Read a at n) t s, (xs, s2) = read_all ctx a ts (at + 1) n s1
+
+lower : Ctx × Expr × ℤ × Work → Value × Type × Work
+  trust finishes
+  _, Constant _ (Whole n), _, s                   ↦ one (Word (small n)) integer s
+  _, Constant _ (Sign c), _, s                    ↦ one (Word (small (code c))) character s
+  _, Constant _ (Phrase t), _, s                  ↦ one (Quoted t) words s
+  ctx, Name _ (w ∷ _), _, s                       ↦ find ctx.names w ▷ (Some (Held v t) ↦ (v, t, s); None ↦ lower_global ctx w s)
+  ctx, Tag _ w, _, s                              ↦ one (Word (small (tag_number ctx.g w))) (owner_of ctx w []) s
+  ctx, Apply _ (Name _ ["%start"]) [e], _, s      ↦ lower_start ctx e "Begin@" s
+  ctx, Apply _ (Name _ ["%forget"]) [e], _, s     ↦ lower_start ctx e "Forget@" s
+  ctx, Apply _ (Name _ [w]) es, _, s              ↦ (v, t, s2)   when task_named w ≠ ""            where (a, s1) = lower_boxed ctx es s, (v, t, s2) = made_task ctx (task_named w) [a] s1
+  ctx, Apply _ (Tag _ w) es, _, s                 ↦ (v, owner_of ctx w ts, s2)
+      where (atoms, ts, s1) = lower_atoms ctx es s, (v, _, s2) = done_op ctx (Make (tag_number ctx.g w) atoms (-1)) unknown s1
+  ctx, Apply at (Choice b cs) es, want, s         ↦ lower_joined ctx (Binary at "▷" (es ▷ ([e] ↦ e; _ ↦ Tuple at es)) (Choice b cs)) want s
+  ctx, Apply _ f es, _, s                         ↦ lower_apply ctx f es s
+  ctx, Unary _ "¬" e, _, s                        ↦ done_op ctx (Math "^" a (Word 2)) truth s2     where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
+  ctx, Unary _ "#" e, _, s                        ↦ done_op ctx (Prim "%length" [a]) integer s2    where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
+  ctx, Unary _ _ e, _, s                          ↦ done_op ctx (Math "-" (Word 1) a) integer s2   where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
+  _, Tuple _ [], _, s                             ↦ one (Word unit_word) nothing s
+  ctx, Tuple _ es, _, s                           ↦ (Many atoms, Con "×" ts, s1)                   where (atoms, ts, s1) = lower_atoms ctx es s
+  _, Items _ [], _, s                             ↦ one (Word nil_word) (list_of unknown) s
+  ctx, Items _ es, _, s                           ↦ lower_items ctx es s
+  ctx, Choice _ cs, _, s                          ↦ lower_lambda ctx cs None s
+  ctx, Binary _ "@" a (Name _ [w]), _, s          ↦ made_task ctx "Ask@" [Quoted w, Fixed (w ⧺ ":value"), x] s1   when is_port ctx w   where (x, s1) = lower_boxed ctx [a] s
+  ctx, Binary _ "@" a machine, _, s               ↦ made_task ctx "Tell@" [m, x] s2                where (m, s1) = lower_boxed ctx [machine] s, (x, s2) = lower_boxed ctx [a] s1
+  ctx, Binary _ "given" e (Unary _ w with), _, s  ↦ made_task ctx "With@" [Quoted w, f, task] s2   where (f, s1) = lower_boxed ctx [with] s, (task, s2) = lower_boxed ctx [e] s1
+  ctx, Binary at "▷" e (Choice b cs), want, s     ↦ lower_joined ctx (Binary at "▷" e (Choice b cs)) want s
+  ctx, Binary _ "∷" a b, _, s                     ↦ (v, list_of t, s2)
+      where (atoms, ts, s1) = lower_atoms ctx [a, b] s, t = ts ▷ (u ∷ Con "List" [Open 0] ∷ _ ↦ u; _ ∷ Con "List" [u] ∷ _ ↦ u; u ∷ _ ↦ u; [] ↦ unknown), (v, _, s2) = done_op ctx (Make cons_kind atoms (-1)) unknown s1
+  ctx, Binary _ "⧺" a b, _, s                     ↦ (v, joined_type ts, s2)                        where (atoms, ts, s1) = lower_atoms ctx [a, b] s, (v, _, s2) = done_op ctx (Prim "%append" atoms) unknown s1
+  ctx, Binary at w a b, want, s                   ↦ lower_binary ctx at w a b want s
+  _, Name _ [], _, s                              ↦ one (Word unit_word) nothing s
+
+joined_type : List Type → Type
+  Con "List" [Open 0] ∷ t ∷ _  ↦ t
+  Open 0 ∷ t ∷ _               ↦ t
+  t ∷ _                        ↦ t
+  []                           ↦ unknown
+
+lower_binary : Ctx × ℤ × Text × Expr × Expr × ℤ × Work → Value × Type × Work
+  trust finishes
+  ctx, _, w, a, b, _, s      ↦ (v, integer, s2)   when is_arithmetic w
+      where (atoms, _, s1) = lower_atoms ctx [a, b] s, (v, _, s2) = done_op ctx (Math w (first_atom atoms) (second_atom atoms)) integer s1
+  ctx, _, w, a, b, _, s      ↦ asked_test ▷ (
+      Equal _ _ ↦ (v, truth, s3) when w = "≠" where (same, s2) = bound_op ctx (Truth asked_test) truth s1, (v, _, s3) = done_op ctx (Math "^" same (Word 2)) truth s2;
+      _ ↦ done_op ctx (Truth asked_test) truth s1)
+      when condition_of w ≥ 0
+      where (x, tx, y, ty, s1) = lower_two ctx a b s, asked_test = compared (condition_of w) x tx y ty (known_in ctx)
+  ctx, at, w, a, b, want, s  ↦ lower_joined ctx (Binary at w a b) want s
+
+is_arithmetic : Text → Bool
+  w ↦ contains ["+", "-", "*", "/", "mod"] w
+
+first_atom : List Atom → Atom
+  a ∷ _  ↦ a
+  []     ↦ Word unit_word
+
+second_atom : List Atom → Atom
+  _ ∷ a ∷ _  ↦ a
+  _          ↦ Word unit_word
+
+lower_two : Ctx × Expr × Expr × Work → Atom × Type × Atom × Type × Work
+  ctx, a, b, s ↦ (first_atom atoms, ts ▷ (t ∷ _ ↦ t; _ ↦ unknown), second_atom atoms, ts ▷ (_ ∷ t ∷ _ ↦ t; _ ↦ unknown), s1)   where (atoms, ts, s1) = lower_atoms ctx [a, b] s
+
+condition_of : Text → ℤ
+  "="  ↦ equal
+  "≠"  ↦ not_equal
+  "<"  ↦ less
+  "≤"  ↦ less_equal
+  ">"  ↦ greater
+  "≥"  ↦ greater_equal
+  _    ↦ -1
+
+compared : ℤ × Atom × Type × Atom × Type × Known → Test
+  condition, a, t, b, u, known  ↦ Compare condition a b   when condition ≠ equal ∧ condition ≠ not_equal ∨ is_word a ∨ is_word b ∨ is_flat known t ∨ is_flat known u
+  condition, a, _, b, _, _      ↦ Equal a b               when condition = equal
+  _, a, _, b, _, _              ↦ Equal a b
+
+is_word : Atom → Bool
+  Word _  ↦ True
+  _       ↦ False
+
+lower_atoms : Ctx × List Expr × Work → List Atom × List Type × Work
+  trust finishes
+  _, [], s        ↦ ([], [], s)
+  ctx, e ∷ es, s  ↦ (a ∷ atoms, t ∷ ts, s3)   where (v, t, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (atoms, ts, s3) = lower_atoms ctx es s2
+
+lower_boxed : Ctx × List Expr × Work → Atom × Work
+  trust finishes
+  ctx, [e], s  ↦ atom_of ctx v s1   where (v, _, s1) = lower ctx e 1 s
+  ctx, es, s   ↦ bound_op ctx (Make tuple_kind atoms (-1)) unknown s1   where (atoms, _, s1) = lower_atoms ctx es s
+
+lower_items : Ctx × List Expr × Work → Value × Type × Work
+  ctx, es, s ↦ (One list, list_of (ts ▷ (t ∷ _ ↦ t; [] ↦ unknown)), s2)
+      where (atoms, ts, s1) = lower_atoms ctx es s, (list, s2) = fold (reverse atoms) (Word nil_word, s1) ((rest, work), a ↦ bound_op ctx (Make cons_kind [a, rest] (-1)) unknown work)
+
+owner_of : Ctx × Text × List Type → Type
+  ctx, w, ts ↦ find_facts (known_in ctx) w ▷ (
+      Some (TagFacts owner params fields _) ↦ Con owner (map params (p ↦ find table p ▷ (Some t ↦ t; None ↦ unknown))) where table = matched_all fields ts Empty;
+      None ↦ unknown)
+
+matched_all : List Type × List Type × Table Type → Table Type
+  a ∷ as_, b ∷ bs, table  ↦ matched_all as_ bs (matched a b table)
+  _, _, table             ↦ table
+
+matched : Type × Type × Table Type → Table Type
+  Rigid w, t, table                ↦ find table w ▷ (Some (Open _) ↦ put table w t; Some _ ↦ table; None ↦ put table w t)
+  Con a as_, Con b bs, table       ↦ matched_all as_ bs table   when a = b
+  Fun a b _ _, Fun c d _ _, table  ↦ matched b d (matched a c table)
+  _, _, table                      ↦ table
+
+filled_in : Type × Table Type → Type
+  Rigid w, table          ↦ find table w ▷ (Some t ↦ t; None ↦ unknown)
+  Con w ts, table         ↦ Con w (map ts (t ↦ filled_in t table))
+  Fun a b fails p, table  ↦ Fun (filled_in a table) (filled_in b table) (map fails (t ↦ filled_in t table)) p
+  t, _                    ↦ t
+
+is_port : Ctx × Text → Bool
+  ctx, w ↦ find ctx.names w = None ∧ (find_sign (known_in ctx) w ▷ (Some (Signed "port" _ _) ↦ True; _ ↦ False))
+
+lower_global : Ctx × Text × Work → Value × Type × Work
+  trust finishes
+  ctx, w, s  ↦ (find ctx.g.values w, find_sign (known_in ctx) w) ▷ (
+      Some (Constant at c), _ ↦ lower ctx (Constant at c) 1 s;
+      Some (Tag at tag), _ ↦ lower ctx (Tag at tag) 1 s;
+      Some _, _ ↦ (One (Var v), unknown, with_wrap s1 (CallW [v] (Direct w) [] never)) where (v, s1) = fresh_of (known_in ctx) unknown s;
+      None, Some (Signed _ params t) ↦ one (Fixed (w ⧺ ":value")) (filled_in t Empty) s where _ = params;
+      None, None ↦ one (Fixed (w ⧺ ":value")) unknown s)
+
+task_named : Text → Text
+  "%answer"  ↦ "Done@"
+  "%wait"    ↦ "Awaiting@"
+  "%stop"    ↦ "Cancel@"
+  _          ↦ ""
+
+made_task : Ctx × Text × List Atom × Work → Value × Type × Work
+  ctx, tag, atoms, s ↦ done_op ctx (Make (tag_number ctx.g tag) atoms (-1)) (Con "Task" []) s
+
+lower_start : Ctx × Expr × Text × Work → Value × Type × Work
+  trust finishes
+  ctx, Name at [w], tag, s  ↦ chain_of ctx (Name at [w]) ▷ (
+      [] ↦ lower_begun ctx (Name at [w]) tag s;
+      _ ↦ (v, t, s3) where (state, s1) = fresh_of (known_in ctx) unknown s,
+      (machine, s2) = bound_op ctx (Make instance_kind [Fixed (w ⧺ ":step"), Var state, Word 0] (-1)) unknown (with_wrap s1 (CallW [state] (Direct (w ⧺ ":start")) [] never)), (v, t, s3) = made_task ctx "Done@" [machine] s2)
+  ctx, e, tag, s            ↦ lower_begun ctx e tag s
+
+lower_begun : Ctx × Expr × Text × Work → Value × Type × Work
+  trust finishes
+  ctx, e, tag, s  ↦ made_task ctx tag [task] s1   where (task, s1) = lower_boxed ctx [begun_later e] s
+
+chain_of : Ctx × Expr → List Text
+  ctx, Name _ (w ∷ _)    ↦ (find ctx.names w = None ∧ is_machine_named (known_in ctx) w) ▷ (True ↦ [w]; False ↦ [])
+  ctx, Binary _ "⨟" a b  ↦ chain_of ctx a ⧺ chain_of ctx b
+  _, _                   ↦ []
+
+failure_in : Ctx × Work → Maybe (ℤ × Term) × Work
+  ctx, s ↦ (Some (v, raised ctx (Var v)), s1)   where (v, s1) = fresh_of (known_in ctx) unknown s
+
+raised : Ctx × Atom → Term
+  ctx, a ↦ ctx.fail < 0 ▷ (True ↦ Throw a; False ↦ Goto ctx.fail [a])
+
+lower_apply : Ctx × Expr × List Expr × Work → Value × Type × Work
+  trust finishes
+  ctx, Name at (w ∷ ws), es, s  ↦ (find ctx.names w, find_sign (known_in ctx) w) ▷ (
+      Some _, _ ↦ lower_through ctx (Name at (w ∷ ws)) es s;
+      None, Some sign ↦ lower_direct ctx w sign es s when ¬ is_machine_named (known_in ctx) w;
+      None, Some _ ↦ lower_run ctx [w] es s;
+      None, None ↦ find ctx.g.values w ▷ (Some _ ↦ lower_through ctx (Name at (w ∷ ws)) es s; None ↦ lower_primitive ctx w es s))
+  ctx, f, es, s                 ↦ chain_of ctx f ▷ ([] ↦ lower_through ctx f es s; machines ↦ lower_run ctx machines es s)
+
+lower_arguments : Ctx × List Expr × List Type × Table Type × Work → List Atom × Table Type × Work
+  trust finishes
+  _, [], _, table, s                       ↦ ([], table, s)
+  ctx, Choice _ cs ∷ es, t ∷ ts, table, s  ↦ (a ∷ atoms, table2, s3)
+      where (v, found, s1) = lower_lambda ctx cs (Some (filled_in t table)) s, (a, s2) = atom_of ctx v s1, (atoms, table2, s3) = lower_arguments ctx es ts (matched t found table) s2
+  ctx, e ∷ es, ts, table, s                ↦ (a ∷ atoms, table2, s3)
+      where (v, found, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (t, rest) = ts ▷ (t ∷ rest ↦ (t, rest); [] ↦ (unknown, [])), (atoms, table2, s3) = lower_arguments ctx es rest (matched t found table) s2
+
+lower_all_arguments : Ctx × List Expr × Type × Work → List Atom × Table Type × Work
+  trust finishes
+  ctx, [e], from, s  ↦ #(types_in from) ▷ (
+      1 ↦ lower_arguments ctx [e] [from] Empty s;
+      n ↦ (atoms, matched from t Empty, s2) where (v, t, s1) = lower ctx e n s, (atoms, s2) = spread ctx v t n s1)
+  ctx, es, from, s   ↦ #(types_in from) = #es ▷ (
+      True ↦ lower_arguments ctx es (types_in from) Empty s;
+      False ↦ ([a], Empty, s1) where (a, s1) = lower_boxed ctx es s)
+
+results_for : Ctx × Type × ℤ × Work → List ℤ × Value × Work
+  ctx, t, 1, s  ↦ ([v], One (Var v), s1)                where (v, s1) = fresh_of (known_in ctx) t s
+  ctx, t, n, s  ↦ (vs, Many (map vs (v ↦ Var v)), s1)   where (vs, s1) = fresh_all (known_in ctx) (part_types t n) s
+
+lower_direct : Ctx × Text × Signed × List Expr × Work → Value × Type × Work
+  trust finishes
+  ctx, w, Signed kind params t, es, s  ↦ (v, to, s4 {wraps = CallW vs (Direct w) atoms failing ∷ s4.wraps})
+      where (from, written_to) = t ▷ (Fun a b _ _ ↦ (a, b); _ ↦ (unknown, unknown)), (atoms, table, s1) = lower_all_arguments ctx es from s, to = filled_in written_to table,
+            (vs, v, s2) = results_for ctx to (result_count (Signed kind params t)) s1,
+            (failing, s4) = can_fail (Signed kind params t) ▷ (True ↦ failure_in ctx s2; False ↦ (never, s2))
+
+lower_through : Ctx × Expr × List Expr × Work → Value × Type × Work
+  trust finishes
+  ctx, f, es, s  ↦ (One (Var v), to, s5 {wraps = CallW [v] (Through callee) atoms failing ∷ s5.wraps})
+      where (vf, tf, s1) = lower ctx f 1 s, (callee, s2) = atom_of ctx vf s1, (atoms, ts, s3) = lower_atoms ctx es s2,
+            (to, sure) = tf ▷ (Fun _ b fails _ ↦ (b, fails = []); _ ↦ (unknown, False)), _ = ts, (v, s4) = fresh_of (known_in ctx) to s3,
+            (failing, s5) = sure ▷ (True ↦ (never, s4); False ↦ failure_in ctx s4)
+
+lower_primitive : Ctx × Text × List Expr × Work → Value × Type × Work
+  trust finishes
+  ctx, w, es, s  ↦ primitive_done ctx w atoms ts s1   where (atoms, ts, s1) = lower_atoms ctx (spread_out w es) s
+
+spread_out : Text × List Expr → List Expr
+  _, [Tuple _ (a ∷ b ∷ rest)]  ↦ a ∷ b ∷ rest
+  _, es                        ↦ es
+
+primitive_done : Ctx × Text × List Atom × List Type × Work → Value × Type × Work
+  _, "%code", a ∷ _, _, s                  ↦ one a integer s
+  _, "%system_as", [a], _, s               ↦ one a unknown s
+  ctx, "%system_as", atoms, _, s           ↦ done_op ctx (Make tuple_kind atoms (-1)) unknown s
+  ctx, "%bits_and", [a, b], _, s           ↦ done_op ctx (Math "and" a b) integer s
+  ctx, "%bits_or", [a, b], _, s            ↦ done_op ctx (Math "or" a b) integer s
+  ctx, "%bits_xor", [a, b], _, s           ↦ done_op ctx (Math "xor" a b) integer s
+  _, "%once", a ∷ _, t ∷ _, s              ↦ one a (Con "¹" [t]) s
+  _, "%spent", a ∷ _, Con "¹" [t] ∷ _, s   ↦ one a t s
+  _, "%freeze", a ∷ _, Con "¹" [t] ∷ _, s  ↦ one a t s
+  _, "%spent", a ∷ _, _, s                 ↦ one a unknown s
+  _, "%freeze", a ∷ _, _, s                ↦ one a unknown s
+  ctx, "%look_at", [a, i], t ∷ _, s        ↦ (Many [a, x], Con "×" [t, item], s1)   where item = item_of t, (x, s1) = bound_op ctx (Prim "%item_at" [a, i]) item s
+  ctx, w, atoms, ts, s                     ↦ done_op ctx (Prim w atoms) (primitive_type w ts) s
+
+item_of : Type → Type
+  Con "¹" [t]      ↦ item_of t
+  Con "Array" [t]  ↦ t
+  _                ↦ unknown
+
+primitive_type : Text × List Type → Type
+  "%text", _                       ↦ words
+  "%scalar", _                     ↦ character
+  "%scalars", _                    ↦ integer
+  "%hash_text", _                  ↦ integer
+  "%size", _                       ↦ integer
+  "%reverse", t ∷ _                ↦ t
+  "%array", _ ∷ t ∷ _              ↦ Con "¹" [Con "Array" [t]]
+  "%put_at", t ∷ _                 ↦ t
+  "%item_at", t ∷ _                ↦ item_of t
+  "%system_call", _                ↦ integer
+  "%system_address", _             ↦ integer
+  "%system_byte", _                ↦ integer
+  "%system_size", _                ↦ integer
+  "%system_exit", _                ↦ integer
+  "%system_write", _               ↦ integer
+  "%system_patch", _               ↦ integer
+  "%system_environment", _         ↦ integer
+  "%system_busy", _                ↦ truth
+  "%system_holds", _               ↦ truth
+  "%system_is_unicode", _          ↦ truth
+  "%system_space", _               ↦ words
+  "%system_part", _                ↦ words
+  "%system_read", _                ↦ words
+  "%system_pack", _                ↦ words
+  "%system_arguments", _           ↦ list_of words
+  "%system_feed", _                ↦ Con "×" [integer, unknown]
+  "%system_spread", _ ∷ _ ∷ t ∷ _  ↦ t
+  _, _                             ↦ unknown
+
+lower_lambda : Ctx × List Clause × Maybe Type × Work → Value × Type × Work
+  trust finishes
+  ctx, cs, hint, s  ↦ kept = [] ▷ (True ↦ (One (Fixed (name ⧺ ":value")), shown, s4); False ↦ (v, shown, s5) where (v, _, s5) = done_op ctx (Lambda name arity kept) unknown s4)
+      where names = keep (free_in_clauses cs) (w ↦ find ctx.names w ≠ None), kept = flatten (map names (w ↦ atoms_held ctx w)),
+            (id, s0) = fresh_label s, name = ctx.self ⧺ "\\" ⧺ decimal id, arity = widest cs, from = hint ▷ (Some (Fun a _ _ _) ↦ a; _ ↦ unknown), types = part_types_or from arity,
+            shown = hint ▷ (Some t ↦ t; None ↦ unknown),
+            (self, s1) = fresh_of (known_in ctx) unknown (inside s0), (held, s2) = capture_names ctx names (Var self) 2 (shape_of closure_kind (#kept + 1)) s1, (params, s3) = fresh_all (known_in ctx) types s2,
+            inner = ctx {names = held, seen = [], fail = -1, self = name, width = 1},
+            s4 = finished_lambda inner name (self ∷ params) (Held (Many (map params (p ↦ Var p))) (product_of types)) cs s3 s0
+
+part_types_or : Type × ℤ → List Type
+  t, 1  ↦ [t]
+  t, n  ↦ part_types t n
+
+finished_lambda : Ctx × Text × List ℤ × Held × List Clause × Work × Work → Work
+  trust finishes
+  ctx, name, params, subject, cs, s, outer  ↦ (outside s2 outer) {defs = Def {name, params, results = 1, fails = True, closed = True, body = closed s.wraps body} ∷ s2.defs}
+      where (body, s2) = lower_match ctx (single_held subject) cs Final (Stop wrong) (inside s)
+
+single_held : Held → Held
+  Held (Many [a]) t  ↦ Held (One a) t
+  held               ↦ held
+
+wrong = "[COMPILER_WRONG]: no rule fits here, although the compiler promised that one does\n"
+
+atoms_held : Ctx × Text → List Atom
+  ctx, w ↦ find ctx.names w ▷ (Some (Held (One a) _) ↦ [a]; Some (Held (Many atoms) _) ↦ atoms; None ↦ [])
+
+capture_names : Ctx × List Text × Atom × ℤ × ℤ × Work → Table Held × Work
+  _, [], _, _, _, s            ↦ (Empty, s)
+  ctx, w ∷ ws, self, at, n, s  ↦ find ctx.names w ▷ (
+      Some (Held (One _) t) ↦ (put rest w (Held (One a) t), s2) where (a, s1) = bound_op ctx (Read self at n) t s, (rest, s2) = capture_names ctx ws self (at + 1) n s1;
+      Some (Held (Many atoms) t) ↦ (put rest w (Held (Many found) t), s2) where (found, s1) = read_all ctx self (part_types t (#atoms)) at n s, (rest, s2) = capture_names ctx ws self (at + #atoms) n s1;
+      None ↦ capture_names ctx ws self at n s)
+
+widest : List Clause → ℤ
+  Clause _ _ ps _ _ _ ∷ _  ↦ #ps
+  []                       ↦ 0
+
+lower_joined : Ctx × Expr × ℤ × Work → Value × Type × Work
+  trust finishes
+  ctx, e, want, s  ↦ (v, t, (outside s2 s) {wraps = JoinW label vs term ∷ s.wraps, next = s3.next})
+      where (label, s1) = fresh_label s, (term, s2) = lower_to ctx e (Into label want) (inside s1), t = type_reached s2.types label, (vs, v, s3) = results_for ctx t want s2
+
+type_reached : List (ℤ × Type) × ℤ → Type
+  [], _                 ↦ unknown
+  (l, t) ∷ rest, label  ↦ l = label ∧ t ≠ unknown ▷ (True ↦ t; False ↦ type_reached rest label)
+
+deliver : Ctx × Aim × Value × Type × Work → Term × Work
+  ctx, Final, v, t, s            ↦ (closed s1.wraps (Give atoms), s1)   where (atoms, s1) = spread ctx v t ctx.width s
+  ctx, Into label want, v, t, s  ↦ (closed s1.wraps (Goto label atoms), s1 {types = (label, t) ∷ s1.types})   where (atoms, s1) = spread ctx v t want s
+
+lower_to : Ctx × Expr × Aim × Work → Term × Work
+  trust finishes
+  ctx, Binary _ "▷" e (Choice _ cs), aim, s  ↦ lower_choice ctx e cs aim s
+  ctx, Apply at (Choice b cs) es, aim, s     ↦ lower_to ctx (Binary at "▷" (es ▷ ([e] ↦ e; _ ↦ Tuple at es)) (Choice b cs)) aim s
+  ctx, Apply _ (Name _ [w]) es, Final, s     ↦ (closed s1.wraps (Goto 0 atoms), s1)      when w = ctx.self ∧ ctx.fail < 0
+      where (atoms, _, s1) = lower_all_arguments ctx es (find_sign (known_in ctx) w ▷ (Some (Signed _ _ (Fun from _ _ _)) ↦ from; _ ↦ unknown)) s
+  ctx, Binary at w a b, aim, s               ↦ lower_truth ctx (Binary at w a b) aim s   when contains ["∧", "∨", "⊃", "∈", "∉"] w
+  ctx, e, aim, s                             ↦ deliver ctx aim v t s1   where (v, t, s1) = lower ctx e (aim ▷ (Final ↦ ctx.width; Into _ want ↦ want)) s
+
+lower_truth : Ctx × Expr × Aim × Work → Term × Work
+  trust finishes
+  ctx, e, aim, s  ↦ (closed s.wraps (Join yes [] if_yes (Join no [] if_no term)), s5)
+      where (yes, s1) = fresh_label s, (no, s2) = fresh_label s1, (if_yes, s3) = deliver ctx aim (One (Word 3)) truth (inside s2), (if_no, s4) = deliver ctx aim (One (Word 1)) truth (inside s3),
+            (term, s5) = lower_branch ctx e (Goto yes []) (Goto no []) (inside s4)
+
+lower_branch : Ctx × Expr × Term × Term × Work → Term × Work
+  trust finishes
+  ctx, Binary _ "∧" a b, yes, no, s     ↦ (closed s.wraps (Join middle [] second first), s3)
+      where (middle, s1) = fresh_label s, (second, s2) = lower_branch ctx b yes no (inside s1), (first, s3) = lower_branch ctx a (Goto middle []) no (inside s2)
+  ctx, Binary _ "∨" a b, yes, no, s     ↦ (closed s.wraps (Join middle [] second first), s3)
+      where (middle, s1) = fresh_label s, (second, s2) = lower_branch ctx b yes no (inside s1), (first, s3) = lower_branch ctx a yes (Goto middle []) (inside s2)
+  ctx, Binary _ "⊃" a b, yes, no, s     ↦ (closed s.wraps (Join middle [] second first), s3)
+      where (middle, s1) = fresh_label s, (second, s2) = lower_branch ctx b yes no (inside s1), (first, s3) = lower_branch ctx a (Goto middle []) yes (inside s2)
+  ctx, Unary _ "¬" e, yes, no, s        ↦ lower_branch ctx e no yes s
+  ctx, Binary _ "∈" a set, yes, no, s   ↦ (closed s2.wraps term, s3)                           where (v, _, s1) = lower ctx a 1 s, (x, s2) = atom_of ctx v s1, (term, s3) = lower_member ctx x set yes no (inside s2)
+  ctx, Binary at "∉" a set, yes, no, s  ↦ lower_branch ctx (Binary at "∈" a set) no yes s
+  ctx, Binary _ w a b, yes, no, s       ↦ (closed s1.wraps (branch_on (compared (condition_of w) x tx y ty (known_in ctx)) (condition_of w) yes no), s1)
+      when condition_of w ≥ 0
+      where (x, tx, y, ty, s1) = lower_two ctx a b s
+  ctx, e, yes, no, s                    ↦ (closed s2.wraps (Branch (Compare equal a (Word 3)) yes no), s2)   where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
+
+branch_on : Test × ℤ × Term × Term → Term
+  Equal a b, condition, yes, no  ↦ Branch (Equal a b) no yes   when condition = not_equal
+  asked_test, _, yes, no         ↦ Branch asked_test yes no
+
+lower_member : Ctx × Atom × Expr × Term × Term × Work → Term × Work
+  trust finishes
+  ctx, a, set, yes, no, s  ↦ intervals_of set ▷ (
+      Some spans ↦ among_spans ctx a (merged (sorted_spans spans)) yes no s;
+      None ↦ lower_open_member ctx a set yes no s)
+
+lower_open_member : Ctx × Atom × Expr × Term × Term × Work → Term × Work
+  trust finishes
+  ctx, a, Binary _ "∪" x y, yes, no, s  ↦ (closed s.wraps (Join middle [] second first), s3)
+      where (middle, s1) = fresh_label s, (second, s2) = lower_member ctx a y yes no (inside s1), (first, s3) = lower_member ctx a x yes (Goto middle []) (inside s2)
+  ctx, a, Binary _ _ x y, yes, no, s    ↦ (closed s1.wraps (Branch (Compare less_equal (first_atom atoms) a) (Branch (Compare less_equal a (second_atom atoms)) yes no) no), s1)
+      where (atoms, _, s1) = lower_atoms ctx [x, y] s
+  _, _, _, _, no, s                     ↦ (closed s.wraps no, s)
+
+intervals_of : Expr → Maybe (List (ℤ × ℤ))
+  Binary _ "∪" a b       ↦ (intervals_of a, intervals_of b) ▷ (Some xs, Some ys ↦ Some (xs ⧺ ys); _, _ ↦ None)
+  Binary _ "‥" a b       ↦ (number_in a, number_in b) ▷ (Some x, Some y ↦ Some [(x, y)]; _, _ ↦ None)
+  Constant _ (Phrase t)  ↦ Some (map (t ▷ scalar_values) (n ↦ (n, n)))
+  _                      ↦ None
+
+number_in : Expr → Maybe ℤ
+  Constant _ (Whole n)  ↦ Some n
+  Constant _ (Sign c)   ↦ Some (code c)
+  Unary _ "-" (Constant _ (Whole n))  ↦ Some (-n)
+  _                     ↦ None
+
+scalar_values : Char ⇝ ℤ
+  Go
+  Go ? ⊣  ⇒ ⊣
+  Go ? c  ! code c  ⇒ Go
+
+sorted_spans : List (ℤ × ℤ) → List (ℤ × ℤ)
+  spans ↦ fold spans [] (found, span ↦ placed_span span found)
+
+placed_span : (ℤ × ℤ) × List (ℤ × ℤ) → List (ℤ × ℤ)
+  span, []               ↦ [span]
+  (a, b), (c, d) ∷ rest  ↦ (a, b) ∷ (c, d) ∷ rest   when a ≤ c
+  span, first ∷ rest     ↦ first ∷ placed_span span rest
+
+merged : List (ℤ × ℤ) → List (ℤ × ℤ)
+  trust finishes
+  (a, b) ∷ rest           ↦ merged rest   when a > b
+  (a, b) ∷ (c, d) ∷ rest  ↦ merged ((a, b > d ▷ (True ↦ b; False ↦ d)) ∷ rest)   when c ≤ b + 1
+  span ∷ rest             ↦ span ∷ merged rest
+  []                      ↦ []
+
+among_spans : Ctx × Atom × List (ℤ × ℤ) × Term × Term × Work → Term × Work
+  trust finishes
+  _, _, [], _, no, s            ↦ (closed s.wraps no, s)
+  _, a, [(x, y)], yes, no, s    ↦ (closed s.wraps (Branch (Compare equal a (Word (small x))) yes no), s)   when x = y
+  ctx, a, [(x, y)], yes, no, s  ↦ (closed s1.wraps (Branch (Compare below_equal away (Word ((y - x) * 2))) yes no), s1)   where (away, s1) = bound_op ctx (Math "~" a (Word (small x))) integer s
+  ctx, a, spans, yes, no, s     ↦ (closed s.wraps (Branch (Compare less a (Word (small least))) low high), s2)
+      where (left, right) = halves spans (#spans / 2) [], least = right ▷ ((x, _) ∷ _ ↦ x; [] ↦ 0), (low, s1) = among_spans ctx a left yes no (inside s), (high, s2) = among_spans ctx a right yes no (inside s1)
+
+halves : ∀ A. List A × ℤ × List A → List A × List A
+  x ∷ xs, n, left  ↦ halves xs (n - 1) (x ∷ left)   when n > 0
+  xs, _, left      ↦ (reverse left, xs)
+
+lower_choice : Ctx × Expr × List Clause × Aim × Work → Term × Work
+  trust finishes
+  ctx, e, cs, aim, s  ↦ any cs is_handler ▷ (
+      False ↦ (closed s1.wraps term, s2) where (v, t, s1) = lower ctx e (width_wanted cs) s, (term, s2) = lower_match ctx (Held v t) cs aim (Stop wrong) (inside s1);
+      True ↦ (closed s.wraps (Join label [failure] handler (closed s3.wraps term)), s5)
+      where (label, s1) = fresh_label s, (failure, s2) = fresh_of (known_in ctx) unknown s1, (v, t, s3) = lower (ctx {fail = label}) e (width_wanted cs) (inside s2),
+      (term, s4) = lower_match ctx (Held v t) (keep cs (c ↦ ¬ is_handler c)) aim (Stop wrong) (inside s3),
+      (handler, s5) = lower_match ctx (Held (One (Var failure)) unknown) (map (keep cs is_handler) as_rule) aim (raised ctx (Var failure)) (inside s4))
+
+is_handler : Clause → Bool
+  Clause _ handles _ _ _ _ ↦ handles
+
+as_rule : Clause → Clause
+  Clause at _ ps out guard ls ↦ Clause at False ps out guard ls
+
+width_wanted : List Clause → ℤ
+  cs ↦ fold cs 1 (n, Clause _ _ ps _ _ _ ↦ ps ▷ ([Pair _ (a ∷ b ∷ rest)] ↦ #(a ∷ b ∷ rest); [_] ↦ n; _ ↦ #ps))
+
+lower_match : Ctx × Held × List Clause × Aim × Term × Work → Term × Work
+  trust finishes
+  ctx, subject, cs, aim, fallback, s  ↦ (closed s.wraps (fold bodies term (inner, (label, params, body) ↦ Join label params body inner)), s2 {arrivals = s.arrivals})
+      where rows = numbered_rows cs subject 0, (term, s1) = decide ctx rows fallback ((inside s) {arrivals = []}),
+            (bodies, s2) = lower_bodies ctx (reverse s1.arrivals) cs aim (inside s1)
+
+numbered_rows : List Clause × Held × ℤ → List Row
+  [], _, _  ↦ []
+  Clause at _ ps _ guard _ ∷ cs, subject, n  ↦ Row {todo = [(ps ▷ ([p] ↦ p; _ ↦ Pair at ps), subject)], found = [], number = n, wanted = flatten (map ps names_in), guard} ∷ numbered_rows cs subject (n + 1)
+
+lower_bodies : Ctx × List Arrival × List Clause × Aim × Work → List (ℤ × List ℤ × Term) × Work
+  trust finishes
+  _, [], _, _, s                   ↦ ([], s)
+  ctx, arrival ∷ rest, cs, aim, s  ↦ ((arrival.label, arrival.params, body) ∷ others, s2)
+      where (body, s1) = lower_body (ctx {names = with_names ctx.names arrival.names}) (clause_at cs arrival.row) aim (inside s), (others, s2) = lower_bodies ctx rest cs aim s1
+
+clause_at : List Clause × ℤ → Maybe Clause
+  [], _      ↦ None
+  c ∷ _, 0   ↦ Some c
+  _ ∷ cs, n  ↦ clause_at cs (n - 1)
+
+with_names : Table Held × List (Text × Held) → Table Held
+  table, names ↦ fold names table (found, (w, held) ↦ put found w held)
+
+lower_body : Ctx × Maybe Clause × Aim × Work → Term × Work
+  trust finishes
+  _, None, _, s                              ↦ (Stop wrong, s)
+  ctx, Some (Clause _ _ _ out _ ls), aim, s  ↦ lower_outcome inner out aim s1   where (inner, s1) = lower_locals ctx ls s
+
+lower_outcome : Ctx × Outcome × Aim × Work → Term × Work
+  trust finishes
+  ctx, Gives e, aim, s  ↦ lower_to ctx e aim s
+  ctx, Fails e, _, s    ↦ (closed s2.wraps (raised ctx a), s2)   where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
+
+lower_locals : Ctx × List Local × Work → Ctx × Work
+  trust finishes
+  ctx, [], s                ↦ (ctx, s)
+  ctx, Let _ p e ∷ rest, s  ↦ lower_locals inner rest s2   where (v, t, s1) = lower ctx e (pattern_width p) s, (inner, s2) = bind_sure ctx [(p, Held v t)] s1
+
+pattern_width : Pattern → ℤ
+  Pair _ (a ∷ b ∷ rest)  ↦ #(a ∷ b ∷ rest)
+  _                      ↦ 1
+
+bind_sure : Ctx × List (Pattern × Held) × Work → Ctx × Work
+  trust finishes
+  ctx, [], s                              ↦ (ctx, s)
+  ctx, (Bind _ w, held) ∷ rest, s         ↦ bind_sure (ctx {names = put ctx.names w held}) rest s
+  ctx, (Pair _ (a ∷ ps), held) ∷ rest, s  ↦ bind_sure inner (zipped (a ∷ ps) parts ⧺ rest) s1       where (parts, inner, s1) = parts_of ctx held (#ps + 1) s
+  ctx, (Tagged _ w (a ∷ ps), held) ∷ rest, s  ↦ bind_sure inner (zipped (a ∷ ps) parts ⧺ rest) s1   where (parts, inner, s1) = fields_read ctx held (tag_number ctx.g w) (field_types ctx w held) (map (a ∷ ps) is_ignored) s
+  ctx, (Prepend _ a b, held) ∷ rest, s    ↦ bind_sure inner (zipped [a, b] parts ⧺ rest) s1         where (parts, inner, s1) = fields_read ctx held cons_kind (list_fields held) [is_ignored a, is_ignored b] s
+  ctx, (Several at (p ∷ ps), held) ∷ rest, s  ↦ bind_sure ctx ((Prepend at p (Several at ps), held) ∷ rest) s
+  ctx, (Among _ p _, held) ∷ rest, s      ↦ bind_sure ctx ((p, held) ∷ rest) s
+  ctx, _ ∷ rest, s                        ↦ bind_sure ctx rest s
+
+zipped : ∀ A B. List A × List B → List (A × B)
+  a ∷ as_, b ∷ bs  ↦ (a, b) ∷ zipped as_ bs
+  _, _             ↦ []
+
+is_ignored : Pattern → Bool
+  Any _      ↦ True
+  Pair _ []  ↦ True
+  _          ↦ False
+
+parts_of : Ctx × Held × ℤ × Work → List Held × Ctx × Work
+  ctx, Held (Many atoms) t, n, s  ↦ (map (zipped atoms (part_types t n)) (a, u ↦ Held (One a) u), ctx, s)   when #atoms = n
+  ctx, Held v t, n, s             ↦ fields_read ctx (Held v t) tuple_kind (part_types t n) (several False n) s
+
+fields_read : Ctx × Held × ℤ × List Type × List Bool × Work → List Held × Ctx × Work
+  ctx, Held v _, kind, ts, ignored, s ↦ fields_from ctx a ts ignored 1 (shape_of kind (#ts)) s1   where (a, s1) = atom_of ctx v s
+
+fields_from : Ctx × Atom × List Type × List Bool × ℤ × ℤ × Work → List Held × Ctx × Work
+  ctx, a, t ∷ ts, True ∷ ignored, at, n, s  ↦ (Held (One (Word unit_word)) t ∷ rest, last, s1)   where (rest, last, s1) = fields_from ctx a ts ignored (at + 1) n s
+  ctx, a, t ∷ ts, _ ∷ ignored, at, n, s     ↦ (Held (One x) t ∷ rest, last, s2)
+      where (x, inner, s1) = read_once ctx a at n t s, (rest, last, s2) = fields_from inner a ts ignored (at + 1) n s1
+  ctx, _, _, _, _, _, s                     ↦ ([], ctx, s)
+
+read_once : Ctx × Atom × ℤ × ℤ × Type × Work → Atom × Ctx × Work
+  ctx, Var x, at, n, t, s  ↦ keep ctx.seen (Seen y i _ ↦ x = y ∧ i = at) ▷ (
+      Seen _ _ v ∷ _ ↦ (Var v, ctx, s);
+      [] ↦ (Var v, ctx {seen = Seen x at v ∷ ctx.seen}, with_wrap s1 (BindW v (Read (Var x) at n))) where (v, s1) = fresh_of (known_in ctx) t s)
+  ctx, a, at, n, t, s      ↦ (x, ctx, s1)   where (x, s1) = bound_op ctx (Read a at n) t s
+
+list_fields : Held → List Type
+  Held _ (Con "List" [t])  ↦ [t, Con "List" [t]]
+  _                        ↦ [unknown, unknown]
+
+field_types : Ctx × Text × Held → List Type
+  ctx, w, Held _ t ↦ find_facts (known_in ctx) w ▷ (
+      Some (TagFacts owner params fields _) ↦ map fields (field ↦ filled_in field table) where table = t ▷ (Con other ts ↦ other = owner ▷ (True ↦ bound params ts Empty; False ↦ Empty); _ ↦ Empty);
+      None ↦ [])
+
+decide : Ctx × List Row × Term × Work → Term × Work
+  trust finishes
+  _, [], fallback, s      ↦ (closed s.wraps fallback, s)
+  ctx, rows, fallback, s  ↦ (closed s.wraps (closed s1.wraps term), s2)
+      where (settled, inner, s1) = settle_rows ctx rows (inside s), (term, s2) = decide_settled inner settled fallback (inside s1)
+
+settle_rows : Ctx × List Row × Work → List Row × Ctx × Work
+  ctx, [], s          ↦ ([], ctx, s)
+  ctx, row ∷ rows, s  ↦ (row {todo = left, found = found} ∷ rest, last, s2)
+      where (left, found, inner, s1) = settle_todo ctx row.todo row.found [] s, (rest, last, s2) = left = [] ∧ row.guard = None ▷ (True ↦ ([], inner, s1); False ↦ settle_rows inner rows s1)
+
+settle_todo : Ctx × List (Pattern × Held) × List (Text × Held) × List (Pattern × Held) × Work → List (Pattern × Held) × List (Text × Held) × Ctx × Work
+  trust finishes
+  ctx, [], found, left, s                         ↦ (reverse left, found, ctx, s)
+  ctx, (Any _, _) ∷ rest, found, left, s          ↦ settle_todo ctx rest found left s
+  ctx, (Bind _ w, held) ∷ rest, found, left, s    ↦ settle_todo ctx rest ((w, held) ∷ found) left s
+  ctx, (Pair _ [], _) ∷ rest, found, left, s      ↦ settle_todo ctx rest found left s
+  ctx, (Pair _ [p], held) ∷ rest, found, left, s  ↦ settle_todo ctx ((p, held) ∷ rest) found left s
+  ctx, (Pair _ ps, held) ∷ rest, found, left, s   ↦ settle_todo inner (zipped ps parts ⧺ rest) found left s1   where (parts, inner, s1) = parts_of ctx held (#ps) s
+  ctx, first ∷ rest, found, left, s               ↦ settle_todo ctx rest found (first ∷ left) s
+
+decide_settled : Ctx × List Row × Term × Work → Term × Work
+  trust finishes
+  _, [], fallback, s            ↦ (fallback, s)
+  ctx, row ∷ rows, fallback, s  ↦ row.todo ▷ (
+      [] ↦ arrived ctx row rows fallback s;
+      (Among at p set, held) ∷ rest ↦ decide_member ctx (row {todo = (p, held) ∷ rest}) rows at set held fallback s;
+      (_, held) ∷ _ ↦ decide_key ctx (row ∷ rows) held fallback s)
+
+arrived : Ctx × Row × List Row × Term × Work → Term × Work
+  trust finishes
+  ctx, row, rows, fallback, s  ↦ row.guard ▷ (
+      None ↦ arrive ctx row s;
+      Some e ↦ (Join other [] rest (Join chosen [] into asked_test), s5)
+      where (other, s1) = fresh_label s, (chosen, s2) = fresh_label s1, (into, s3) = arrive ctx row s2,
+      (asked_test, s4) = lower_branch (ctx {names = with_names ctx.names row.found}) e (Goto chosen []) (Goto other []) (inside s3), (rest, s5) = decide_settled ctx rows fallback (inside s4))
+
+arrive : Ctx × Row × Work → Term × Work
+  ctx, row, s ↦ keep s.arrivals (a ↦ a.row = row.number) ▷ (
+      a ∷ _ ↦ (Goto a.label atoms, s);
+      [] ↦ (Goto label atoms, s2 {arrivals = Arrival {row = row.number, label, params, names} ∷ s2.arrivals})
+      where (label, s1) = fresh_label s, (names, params, s2) = mirrored ctx held s1)
+      where held = flatten (map row.wanted (w ↦ map (keep row.found (v, _ ↦ v = w)) (v, h ↦ (v, h)))), atoms = flatten (map held (_, Held v _ ↦ v ▷ (One a ↦ [a]; Many found ↦ found)))
+
+mirrored : Ctx × List (Text × Held) × Work → List (Text × Held) × List ℤ × Work
+  _, [], s                            ↦ ([], [], s)
+  ctx, (w, Held (One _) t) ∷ rest, s  ↦ ((w, Held (One (Var v)) t) ∷ names, v ∷ vs, s2)                       where (v, s1) = fresh_of (known_in ctx) t s, (names, vs, s2) = mirrored ctx rest s1
+  ctx, (w, Held (Many atoms) t) ∷ rest, s  ↦ ((w, Held (Many (map us (v ↦ Var v))) t) ∷ names, us ⧺ vs, s2)
+      where (us, s1) = fresh_all (known_in ctx) (part_types t (#atoms)) s, (names, vs, s2) = mirrored ctx rest s1
+
+decide_member : Ctx × Row × List Row × ℤ × Expr × Held × Term × Work → Term × Work
+  trust finishes
+  ctx, row, rows, _, set, Held v _, fallback, s  ↦ (closed s1.wraps (Join other [] rest (Join inside_set [] hit asked_test)), s6)
+      where (a, s1) = atom_of ctx v s, (other, s2) = fresh_label s1, (inside_set, s3) = fresh_label s2, (hit, s4) = decide ctx [row] (Goto other []) (inside s3),
+            (asked_test, s5) = lower_member ctx a set (Goto inside_set []) (Goto other []) (inside s4), (rest, s6) = decide_settled ctx rows fallback (inside s5)
+
+key_of : Ctx × Pattern → Maybe Key
+  ctx, Tagged _ w []    ↦ Some (Exactly (small (tag_number ctx.g w)))
+  ctx, Tagged _ w ps    ↦ Some (Shape (tag_number ctx.g w) (#ps))
+  _, Same _ (Whole n)   ↦ Some (Exactly (small n))
+  _, Same _ (Sign c)    ↦ Some (Exactly (small (code c)))
+  _, Same _ (Phrase t)  ↦ Some (Spelled t)
+  _, Several _ []       ↦ Some (Exactly nil_word)
+  _, Several _ _        ↦ Some Listed
+  _, Prepend _ _ _      ↦ Some Listed
+  _, Finish _           ↦ Some (Exactly finish_word)
+  _, _                  ↦ None
+
+same_place : Held × Held → Bool
+  Held (One (Var a)) _, Held (One (Var b)) _  ↦ a = b
+  Held a _, Held b _                          ↦ a = b
+
+asked_of : Ctx × Held × Row → Maybe (Pattern × Key)
+  ctx, held, row ↦ asked_in ctx held row.todo
+
+asked_in : Ctx × Held × List (Pattern × Held) → Maybe (Pattern × Key)
+  _, _, []                      ↦ None
+  ctx, held, (p, other) ∷ rest  ↦ same_place held other ▷ (True ↦ key_of ctx p ▷ (Some k ↦ Some (p, k); None ↦ asked_in ctx held rest); False ↦ asked_in ctx held rest)
+
+decide_key : Ctx × List Row × Held × Term × Work → Term × Work
+  trust finishes
+  ctx, rows, held, fallback, s  ↦ (closed s1.wraps (chosen_by (Held (One a) t) arms other ▷ (term ↦ term)), s4)
+      where Held v t = held, (a, s1) = atom_of ctx v s, keys = keys_in (flatten (map rows (row ↦ asked_of ctx held row ▷ (Some (p, k) ↦ [(p, k)]; None ↦ [])))) [],
+            (arms, s2) = decide_arms ctx rows (Held v t) keys fallback (inside s1), others = keep rows (row ↦ asked_of ctx held row = None),
+            (rest, s3) = decide_settled ctx others fallback (inside s2), other = others = [] ▷ (True ↦ fallback; False ↦ rest), s4 = s3
+
+keys_in : List (Pattern × Key) × List (Pattern × Key) → List (Pattern × Key)
+  [], found             ↦ reverse found
+  (p, k) ∷ rest, found  ↦ keys_in rest (any found (_, other ↦ other = k) ▷ (True ↦ found; False ↦ (p, k) ∷ found))
+
+decide_arms : Ctx × List Row × Held × List (Pattern × Key) × Term × Work → List (Key × Term) × Work
+  trust finishes
+  _, _, _, [], _, s                            ↦ ([], s)
+  ctx, rows, held, (p, k) ∷ keys, fallback, s  ↦ ((k, closed s1.wraps term) ∷ others, s3)
+      where asked = keep rows (row ↦ asked_of ctx held row ▷ (Some (_, other) ↦ other = k; None ↦ True)), types = key_types ctx p held,
+            ignored = ignored_fields ctx held asked (#types), (parts, inner, s1) = fields_read ctx held (k ▷ (Shape kind _ ↦ kind; _ ↦ cons_kind)) types ignored (inside s),
+            (term, s2) = decide inner (map asked (row ↦ row {todo = opened_todo ctx held parts row.todo})) fallback (inside s1), (others, s3) = decide_arms ctx rows held keys fallback (inside s2)
+
+key_types : Ctx × Pattern × Held → List Type
+  ctx, Tagged _ w ps, held    ↦ field_types ctx w held ▷ ([] ↦ several unknown (#ps); ts ↦ ts)
+  _, Several _ (_ ∷ _), held  ↦ list_fields held
+  _, Prepend _ _ _, held      ↦ list_fields held
+  _, _, _                     ↦ []
+
+parts_in : Pattern → List Pattern
+  Tagged _ _ ps        ↦ ps
+  Several at (p ∷ ps)  ↦ [p, Several at ps]
+  Prepend _ a b        ↦ [a, b]
+  _                    ↦ []
+
+ignored_fields : Ctx × Held × List Row × ℤ → List Bool
+  ctx, held, rows, n ↦ fold rows (several True n) (found, row ↦ asked_of ctx held row ▷ (Some (p, _) ↦ map (zipped found (map (parts_in p) is_ignored)) (a, b ↦ a ∧ b); None ↦ found))
+
+opened_todo : Ctx × Held × List Held × List (Pattern × Held) → List (Pattern × Held)
+  _, _, _, []                          ↦ []
+  ctx, held, parts, (p, other) ∷ rest  ↦ same_place held other ∧ key_of ctx p ≠ None ▷ (True ↦ zipped (parts_in p) parts ⧺ rest; False ↦ (p, other) ∷ opened_todo ctx held parts rest)
+
+chosen_by : Held × List (Key × Term) × Term → Term
+  Held (One a) _, arms, other  ↦ chosen a arms other
+  _, _, other                  ↦ other
+
+chosen : Atom × List (Key × Term) × Term → Term
+  _, [], other                ↦ other
+  _, [(_, term)], Stop _      ↦ term
+  a, (k, term) ∷ arms, other  ↦ Branch (test_of a k) term (chosen a arms other)
+
+test_of : Atom × Key → Test
+  a, Exactly n     ↦ Compare equal a (Word n)
+  a, Shape kind n  ↦ Shaped a kind n
+  a, Listed        ↦ Compare not_equal a (Word nil_word)
+  a, Spelled t     ↦ Equal a (Quoted t)
+
+lower_function : Global × Text × Signed × List Clause → List Def
+  g, w, Signed kind generic t, cs ↦ Def {name = w, params, results = ctx.width, fails = can_fail (Signed kind generic t), closed = False, body = Loops [Stage 0 inner body] (Goto 0 (map params (p ↦ Var p)))} ∷ s3.defs
+      where (from, to) = t ▷ (Fun a b _ _ ↦ (a, b); _ ↦ (unknown, unknown)), types = types_in (filled_in from Empty), _ = to, (params, s1) = fresh_all g.known types (new_work 1), (inner, s2) = fresh_all g.known types s1,
+            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w, width = result_count (Signed kind generic t)},
+            (body, s3) = lower_match ctx (single_held (Held (Many (map inner (p ↦ Var p))) (product_of types))) cs Final (Stop wrong) s2
+
+lower_constant : Global × Text × Expr → List Def
+  g, w, e ↦ Def {name = w, params = [], results = 1, fails = False, closed = False, body} ∷ s.defs
+      where ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w, width = 1}, (body, s) = lower_to ctx e Final (new_work 1)
+
+wrapper_of : Known × Text × Signed → Def
+  known, w, sign  ↦ boxed_call known w (w ⧺ ":any") [unknown] (loop_results sign) (can_fail sign)   when is_machine_named known w
+  known, w, sign  ↦ boxed_call known w w (sign ▷ (Signed _ _ (Fun from _ _ _) ↦ types_in (filled_in from Empty); _ ↦ [])) (result_count sign) (can_fail sign)
+
+boxed_call : Known × Text × Text × List Type × ℤ × Bool → Def
+  known, w, inner, types, n, fails ↦ Def {name = w ⧺ ":boxed", params = 0 ∷ params, results = 1, fails = True, closed = True, body}
+      where (params, s1) = fresh_all known types (new_work 1), (vs, s2) = fresh_all known (several unknown n) s1, (made, s3) = fresh_of known unknown s2, (e, _) = fresh_of known unknown s3, failing = fails ▷ (True ↦ Some (e, Throw (Var e)); False ↦ never),
+            body = Invoke vs (Direct inner) (map params (p ↦ Var p)) failing (n = 1 ▷ (True ↦ Give (map vs (v ↦ Var v)); False ↦ Set made (Make tuple_kind (map vs (v ↦ Var v)) (-1)) (Give [Var made])))
+
+lower_run : Ctx × List Text × List Expr × Work → Value × Type × Work
+  trust finishes
+  ctx, machines, es, s  ↦ run_on ctx machines a t s2   where (v, t, s1) = lower ctx (es ▷ ([e] ↦ e; _ ↦ Tuple 0 es)) 1 s, (a, s2) = atom_of ctx v s1
+
+run_on : Ctx × List Text × Atom × Type × Work → Value × Type × Work
+  ctx, [w], a, Con "Text" _, s  ↦ run_as ctx w ":text" a s
+  ctx, [w], a, Con "List" _, s  ↦ run_as ctx w ":list" a s
+  ctx, [w], a, _, s             ↦ run_as ctx w ":any" a s
+  ctx, machines, a, _, s        ↦ run_chain ctx machines a s
+
+machine_results : Ctx × Text → Type × Bool × Bool
+  ctx, w ↦ find_sign (known_in ctx) w ▷ (
+      Some (Signed kind params (Fun from to fails p)) ↦ (kind = "⇝¹" ▷ (True ↦ filled_in to Empty; False ↦ list_of (filled_in to Empty)), kind = "⇝¹", can_fail (Signed kind params (Fun from to fails p)));
+      _ ↦ (unknown, False, True))
+
+run_as : Ctx × Text × Text × Atom × Work → Value × Type × Work
+  ctx, w, suffix, a, s ↦ (v, t, s2 {wraps = CallW vs (Direct (w ⧺ suffix)) [a] failing ∷ s2.wraps})
+      where (t, _, fails) = machine_results ctx w, (vs, v, s1) = results_for ctx t (width_of t) s, (failing, s2) = fails ▷ (True ↦ failure_in ctx s1; False ↦ (never, s1))
+
+run_chain : Ctx × List Text × Atom × Work → Value × Type × Work
+  ctx, machines, a, s ↦ (v, t, s6)
+      where last = reverse machines ▷ (w ∷ _ ↦ w; [] ↦ ""), (t, single, _) = machine_results ctx last,
+            (sink, s1) = bound_op ctx (Make instance_kind [Fixed (single ▷ (True ↦ "%collect_one"; False ↦ "%collect_many")), Word (single ▷ (True ↦ finish_word; False ↦ nil_word)), Word 0] (-1)) unknown s,
+            (first, s2) = fold (reverse machines) (sink, s1) ((after, work), w ↦ linked ctx w after work), (failing, s3) = failure_in ctx s2,
+            s4 = s3 {wraps = CallW [] (Direct "%feed") [first, a] failing ∷ s3.wraps}, (held, s5) = bound_op ctx (Prim "%taken_state" [sink]) unknown s4,
+            (v, _, s6) = single ▷ (True ↦ done_op ctx (Prim "%checked_one" [held]) unknown s5; False ↦ done_op ctx (Prim "%reverse" [held]) unknown s5)
+
+linked : Ctx × Text × Atom × Work → Atom × Work
+  ctx, w, after, s ↦ bound_op ctx (Make instance_kind [Fixed (w ⧺ ":step"), Var state, after] (-1)) unknown (with_wrap s1 (CallW [state] (Direct (w ⧺ ":start")) [] never))   where (state, s1) = fresh_of (known_in ctx) unknown s
+
+lower_machine : Global × Text × Signed × List Rule → List Def
+  g, w, sign, rules ↦ lower_constant g2 (w ⧺ ":start") (start_of rules) ⧺ lower_step g2 w rules ⧺ lower_loop g2 w sign rules states True ⧺ lower_loop g2 w sign rules states False ⧺ [either_input w sign]
+      where g2 = g {tags = fold (state_names rules) g.tags with_tag}, states = state_types g.known w sign rules
+
+start_of : List Rule → Expr
+  Start e ∷ _  ↦ e
+  _ ∷ rules    ↦ start_of rules
+  []           ↦ Tuple 0 []
+
+state_names : List Rule → List Text
+  rules ↦ distinct_names (flatten (map rules named_states)) []
+
+distinct_names : List Text × List Text → List Text
+  [], found      ↦ reverse found
+  w ∷ ws, found  ↦ distinct_names ws (contains found w ▷ (True ↦ found; False ↦ w ∷ found))
+
+named_states : Rule → List Text
+  Start e                          ↦ [state_name e]
+  Transition _ from _ actions _ _  ↦ (from ▷ (Some (Tagged _ w _) ↦ [w]; _ ↦ [])) ⧺ flatten (map actions (Become e ↦ [state_name e]; _ ↦ []))
+  _                                ↦ []
+
+state_name : Expr → Text
+  Apply _ (Tag _ w) _  ↦ w
+  Tag _ w              ↦ w
+  _                    ↦ ""
+
+state_types : Known × Text × Signed × List Rule → List (Text × List Type)
+  known, w, Signed kind _ t, rules ↦ map (states_of known w kind t rules) (name, ts ↦ (name, ts))
+
+transitions : List Rule → List Rule
+  rules ↦ keep rules (Transition _ _ _ _ _ _ ↦ True; _ ↦ False)
+
+rule_rows : List Rule × Bool × Held × List (Text × List Held) × ℤ → List Row
+  [], _, _, _, _                     ↦ []
+  Transition _ from p _ guard _ ∷ rules, ended, input, state, n  ↦ (meets_state from state ∧ meets_input p ended ▷ (
+      True ↦ [Row {todo = state_todo from state ⧺ (ended ▷ (True ↦ []; False ↦ [(p, input)])), found = [], number = n * 2 + (ended ▷ (True ↦ 1; False ↦ 0)), wanted = (from ▷ (Some q ↦ names_in q; None ↦ [])) ⧺ names_in p, guard}];
+      False ↦ [])) ⧺ rule_rows rules ended input state (n + 1)
+  _ ∷ rules, ended, input, state, n  ↦ rule_rows rules ended input state (n + 1)
+
+meets_state : Maybe Pattern × List (Text × List Held) → Bool
+  Some (Tagged _ w _), (name, _) ∷ _  ↦ name = "" ∨ name = w
+  _, _                                ↦ True
+
+meets_input : Pattern × Bool → Bool
+  Any _, _         ↦ True
+  Finish _, ended  ↦ ended
+  _, ended         ↦ ¬ ended
+
+state_todo : Maybe Pattern × List (Text × List Held) → List (Pattern × Held)
+  Some (Tagged at w ps), ("", held ∷ _) ∷ _  ↦ [(Tagged at w ps, held)]
+  Some (Tagged _ _ ps), (_, fields) ∷ _  ↦ zipped ps fields
+  _, _  ↦ []
+
+rule_at : List Rule × ℤ → Maybe Rule
+  [], _      ↦ None
+  r ∷ _, 0   ↦ Some r
+  _ ∷ rs, n  ↦ rule_at rs (n - 1)
+
+nothing_sent = "[NOTHING_SENT]: a machine `⇝¹` got to the end of its input without sending\n"
+
+lower_step : Global × Text × List Rule → List Def
+  g, w, rules ↦ Def {name = w ⧺ ":step", params = [self, input], results = 0, fails = True, closed = False,
+      body = Loops [Stage 0 [taken] (Set state (Read (Var self) 2 instance_shape) (Branch (Compare equal (Var state) (Word 0)) (Give []) (fold bodies (Branch (Compare equal (Var taken) (Word finish_word)) at_end at_value) (inner, (label, params, body) ↦ Join label params body inner))))] (Goto 0 [Var input])} ∷ s6.defs
+      where (self, s1) = fresh_of g.known unknown (new_work 1), (input, s2) = fresh_of g.known unknown s1, (taken, s3) = fresh_of g.known unknown s2, (state, s4) = fresh_of g.known unknown s3,
+            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w ⧺ ":step", width = 0}, held = [("", [Held (One (Var state)) unknown])], moves = transitions rules,
+            (at_end, e1) = decide ctx (rule_rows moves True (Held (One (Word finish_word)) unknown) held 0) (Stop wrong) (inside s4),
+            (at_value, e2) = decide ctx (rule_rows moves False (Held (One (Var taken)) unknown) held 0) (Stop wrong) (inside e1),
+            (bodies, s6) = step_bodies ctx (reverse e2.arrivals) moves self taken (inside e2)
+
+step_bodies : Ctx × List Arrival × List Rule × ℤ × ℤ × Work → List (ℤ × List ℤ × Term) × Work
+  _, [], _, _, _, s                           ↦ ([], s)
+  ctx, arrival ∷ rest, rules, self, taken, s  ↦ ((arrival.label, arrival.params, body) ∷ others, s2)
+      where (body, s1) = step_body (ctx {names = with_names ctx.names arrival.names}) (rule_at rules (arrival.row / 2)) self taken (inside s), (others, s2) = step_bodies ctx rest rules self taken s1
+
+step_body : Ctx × Maybe Rule × ℤ × ℤ × Work → Term × Work
+  ctx, Some (Transition _ _ _ actions _ ls), self, taken, s  ↦ step_actions inner actions self taken s1   where (inner, s1) = lower_locals ctx ls s
+  _, _, _, _, s  ↦ (Stop wrong, s)
+
+step_actions : Ctx × List Action × ℤ × ℤ × Work → Term × Work
+  ctx, Send e ∷ rest, self, taken, s          ↦ (closed s5.wraps (Set after (Read (Var sink) 2 instance_shape) (Branch (Compare equal (Var after) (Word 0)) halted going)), s8)
+      where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (sink, s3) = sink_of ctx self s2, (failing, s4) = failure_in ctx s3, s5 = s4 {wraps = CallW [] (Feeding (Var sink)) [a] failing ∷ s4.wraps},
+            (after, s6) = fresh_of (known_in ctx) unknown s5, (halted, s7) = (Set (after + 1) (Prim "%set_state" [Var self, Word 0]) (Give []), s6), (going, s8) = step_actions ctx rest self taken (inside s7)
+  ctx, Become e ∷ Return ∷ _, self, taken, s  ↦ (closed s1.wraps (Goto 0 [Var taken]), s1)   where s1 = become ctx e self s
+  ctx, Become e ∷ _, self, _, s               ↦ (closed s1.wraps (Give []), s1)              where s1 = become ctx e self s
+  ctx, Fail e ∷ _, _, _, s                    ↦ (closed s2.wraps (raised ctx a), s2)         where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
+  ctx, _, self, _, s                          ↦ (closed s4.wraps (Give []), s4)
+      where (_, s1) = bound_op ctx (Prim "%set_state" [Var self, Word 0]) integer s, (sink, s2) = sink_of ctx self s1, (failing, s3) = failure_in ctx s2, s4 = s3 {wraps = CallW [] (Feeding (Var sink)) [Word finish_word] failing ∷ s3.wraps}
+
+sink_of : Ctx × ℤ × Work → ℤ × Work
+  ctx, self, s ↦ (sink, with_wrap s1 (BindW sink (Read (Var self) 3 instance_shape)))   where (sink, s1) = fresh_of (known_in ctx) unknown s
+
+become : Ctx × Expr × ℤ × Work → Work
+  ctx, e, self, s ↦ s3   where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (_, s3) = bound_op ctx (Prim "%set_state" [Var self, a]) integer s2
+
+either_input : Text × Signed → Def
+  w, sign ↦ Def {name = w ⧺ ":any", params = [2], results = n, fails = can_fail sign, closed = False, body = Branch (Shaped (Var 2) text_kind 3) (passed (w ⧺ ":text")) (passed (w ⧺ ":list"))}
+      where n = loop_results sign, vs = numbered 4 n, failing = can_fail sign ▷ (True ↦ Some (100, Throw (Var 100)); False ↦ never), passed = (name ↦ Invoke vs (Direct name) [Var 2] failing (Give (map vs (v ↦ Var v))))
+
+numbered : ℤ × ℤ → List ℤ
+  _, n   ↦ []   when n ≤ 0
+  at, n  ↦ at ∷ numbered (at + 2) (n - 1)
+
+loop_results : Signed → ℤ
+  Signed "⇝¹" _ (Fun _ to _ _)  ↦ width_of to
+  _                             ↦ 1
+
+lower_loop : Global × Text × Signed × List Rule × List (Text × List Type) × Bool → List Def
+  g, w, Signed kind generic t, rules, types, is_text ↦ Def {name = w ⧺ (is_text ▷ (True ↦ ":text"; False ↦ ":list")), params = [source], results = ctx.width, fails = can_fail (Signed kind generic t), closed = False,
+      body = is_text ▷ (True ↦ Set at (Prim "%text_start" [Var source]) (Set stop (Prim "%text_end" [Var source]) running); False ↦ running)} ∷ s6.defs
+      where from = t ▷ (Fun a _ _ _ ↦ filled_in a Empty; _ ↦ unknown), (source, s1) = fresh_of g.known unknown (new_work 1), (at, s2) = fresh_of g.known integer s1, (stop, s3) = fresh_of g.known integer s2,
+            (states, s4) = labelled_states (state_names rules) types s3, single = kind = "⇝¹", loop = Loop {states, single, text = Var source, stop = Var stop, is_text},
+            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w ⧺ (is_text ▷ (True ↦ ":text"; False ↦ ":list")), width = loop_results (Signed kind generic t)},
+            first = Turn {input = Word finish_word, at = [Var (is_text ▷ (True ↦ at; False ↦ source))], out = single ▷ (True ↦ []; False ↦ [Word nil_word])},
+            (start, s5) = loop_become ctx loop (start_of rules) False first (inside s4), (blocks, s6) = loop_states ctx loop states (transitions rules) (is_text ▷ (True ↦ character; False ↦ from)) ((inside s5) {arrivals = []}),
+            running = Loops blocks start
+
+labelled_states : List Text × List (Text × List Type) × Work → List State × Work
+  [], _, s          ↦ ([], s)
+  w ∷ ws, types, s  ↦ (State {name = w, types = types_named types w, fetch, value, end} ∷ rest, s4)
+      where (fetch, s1) = fresh_label s, (value, s2) = fresh_label s1, (end, s3) = fresh_label s2, (rest, s4) = labelled_states ws types s3
+
+types_named : List (Text × List Type) × Text → List Type
+  [], _                 ↦ []
+  (name, ts) ∷ rest, w  ↦ name = w ▷ (True ↦ ts; False ↦ types_named rest w)
+
+loop_states : Ctx × Loop × List State × List Rule × Type × Work → List Stage × Work
+  ctx, loop, states, rules, from, s ↦ (blocks ⧺ bodies, s2)   where (blocks, s1) = state_blocks ctx loop states rules from s, (bodies, s2) = loop_bodies ctx loop (reverse s1.arrivals) rules (inside s1)
+
+state_blocks : Ctx × Loop × List State × List Rule × Type × Work → List Stage × Work
+  _, _, [], _, _, s                          ↦ ([], s)
+  ctx, loop, state ∷ states, rules, from, s  ↦ (first ∷ second ∷ third ∷ rest, s4)
+      where (first, s1) = fetch_block ctx loop state from s, (second, s2) = turn_block ctx loop state rules from False s1, (third, s3) = turn_block ctx loop state rules from True s2, (rest, s4) = state_blocks ctx loop states rules from s3
+
+turn_variables : Ctx × Loop × Bool × Type × Work → Turn × List ℤ × Work
+  ctx, loop, ended, from, s ↦ (Turn {input = ended ▷ (True ↦ Word finish_word; False ↦ Var c), at = ended ▷ (True ↦ []; False ↦ [Var at]), out = map outs (v ↦ Var v)}, (ended ▷ (True ↦ []; False ↦ [c, at])) ⧺ outs, s3)
+      where (c, s1) = fresh_of (known_in ctx) from s, (at, s2) = fresh_of (known_in ctx) (loop.is_text ▷ (True ↦ integer; False ↦ unknown)) s1,
+            (outs, s3) = loop.single ▷ (True ↦ ([], s2); False ↦ fresh_all (known_in ctx) [unknown] s2)
+
+turn_atoms : Turn × Bool → List Atom
+  turn, True   ↦ turn.out
+  turn, False  ↦ turn.input ∷ turn.at ⧺ turn.out
+
+fetch_block : Ctx × Loop × State × Type × Work → Stage × Work
+  ctx, loop, state, from, s ↦ (Stage state.fetch (fields ⧺ at ∷ outs) (loop.is_text ▷ (
+      True ↦ Branch (Compare below (Var at) loop.stop) (Invoke [c, next] (Direct "%decode") [Var at, loop.text] never (Goto state.value (kept ⧺ [Var c, Var next] ⧺ out))) (Goto state.end (kept ⧺ out));
+      False ↦ Branch (Compare equal (Var at) (Word nil_word)) (Goto state.end (kept ⧺ out)) (Set c (Read (Var at) 1 (shape_of cons_kind 2)) (Set next (Read (Var at) 2 (shape_of cons_kind 2)) (Goto state.value (kept ⧺ [Var c, Var next] ⧺ out)))))), s5)
+      where (fields, s1) = fresh_all (known_in ctx) state.types s, place = loop.is_text ▷ (True ↦ integer; False ↦ unknown), (at, s2) = fresh_of (known_in ctx) place s1, (c, s3) = fresh_of (known_in ctx) from s2, (next, s4) = fresh_of (known_in ctx) place s3,
+            (outs, s5) = loop.single ▷ (True ↦ ([], s4); False ↦ fresh_all (known_in ctx) [unknown] s4), kept = map fields (v ↦ Var v), out = map outs (v ↦ Var v)
+
+turn_block : Ctx × Loop × State × List Rule × Type × Bool × Work → Stage × Work
+  ctx, loop, state, rules, from, ended, s ↦ (Stage (ended ▷ (True ↦ state.end; False ↦ state.value)) (fields ⧺ vars) (with_turn term s3.arrivals (turn_atoms turn ended)), s3)
+      where (fields, s1) = fresh_all (known_in ctx) state.types s, (turn, vars, s2) = turn_variables ctx loop ended from s1,
+            rows = rule_rows rules ended (Held (One turn.input) from) [(state.name, map (zipped fields state.types) (v, t ↦ Held (One (Var v)) t))] 0, (term, s3) = decide ctx rows (Stop wrong) (inside s2)
+
+with_turn : Term × List Arrival × List Atom → Term
+  Goto l atoms, arrivals, more           ↦ any arrivals (a ↦ a.label = l) ▷ (True ↦ Goto l (atoms ⧺ more); False ↦ Goto l atoms)
+  Set v op t, arrivals, more             ↦ Set v op (with_turn t arrivals more)
+  Invoke vs f atoms failing t, arrivals, more  ↦ Invoke vs f atoms failing (with_turn t arrivals more)
+  Branch asked_test a b, arrivals, more  ↦ Branch asked_test (with_turn a arrivals more) (with_turn b arrivals more)
+  Join l vs a b, arrivals, more          ↦ Join l vs (with_turn a arrivals more) (with_turn b arrivals more)
+  t, _, _                                ↦ t
+
+loop_bodies : Ctx × Loop × List Arrival × List Rule × Work → List Stage × Work
+  _, _, [], _, s                       ↦ ([], s)
+  ctx, loop, arrival ∷ rest, rules, s  ↦ (Stage arrival.label (arrival.params ⧺ vars) body ∷ others, s3)
+      where ended = arrival.row mod 2 = 1, (turn, vars, s1) = turn_variables ctx loop ended (input_type ctx) s, (body, s2) = loop_body (ctx {names = with_names ctx.names arrival.names}) loop (rule_at rules (arrival.row / 2)) ended turn (inside s1),
+            (others, s3) = loop_bodies ctx loop rest rules s2
+
+input_type : Ctx → Type
+  ctx ↦ find_sign (known_in ctx) (ctx.self ▷ until_colon) ▷ (Some (Signed _ _ (Fun a _ _ _)) ↦ filled_in a Empty; _ ↦ unknown)
+
+until_colon : Char ⇝¹ Text
+  Kept ""
+  Kept w ? ⊣    ! w
+  Kept w ? ':'  ! w
+  Kept w ? c    ⇒ Kept (w ⧺ text c)
+
+loop_body : Ctx × Loop × Maybe Rule × Bool × Turn × Work → Term × Work
+  ctx, loop, Some (Transition _ _ _ actions _ ls), ended, turn, s  ↦ loop_actions inner loop actions ended turn s1   where (inner, s1) = lower_locals ctx ls s
+  _, _, _, _, _, s  ↦ (Stop wrong, s)
+
+loop_actions : Ctx × Loop × List Action × Bool × Turn × Work → Term × Work
+  ctx, loop, Send e ∷ rest, ended, turn, s          ↦ loop.single ▷ (
+      True ↦ deliver ctx Final v t s1 where (v, t, s1) = lower ctx e ctx.width s;
+      False ↦ loop_actions ctx loop rest ended (turn {out = [next]}) s3 where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (next, s3) = bound_op ctx (Make cons_kind (a ∷ turn.out) (-1)) unknown s2)
+  ctx, loop, Become e ∷ Return ∷ _, ended, turn, s  ↦ loop_return ctx loop e ended turn s
+  ctx, loop, Become e ∷ _, ended, turn, s           ↦ loop_become ctx loop e ended turn s
+  ctx, _, Fail e ∷ _, _, _, s                       ↦ (closed s2.wraps (raised ctx a), s2)   where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
+  ctx, loop, _, _, turn, s                          ↦ loop.single ▷ (True ↦ (closed s.wraps (Stop nothing_sent), s); False ↦ (closed s1.wraps (Give [all]), s1) where (all, s1) = bound_op ctx (Prim "%reverse" turn.out) unknown s)
+
+state_named : List State × Text → Maybe State
+  [], _            ↦ None
+  state ∷ rest, w  ↦ state.name = w ▷ (True ↦ Some state; False ↦ state_named rest w)
+
+state_fields : Expr → List Expr
+  Apply _ _ es  ↦ es
+  _             ↦ []
+
+loop_become : Ctx × Loop × Expr × Bool × Turn × Work → Term × Work
+  ctx, loop, e, _, turn, s ↦ state_named loop.states (state_name e) ▷ (
+      Some state ↦ (closed s1.wraps (Goto state.fetch (atoms ⧺ turn.at ⧺ turn.out)), s1) where (atoms, _, s1) = lower_atoms ctx (state_fields e) s;
+      None ↦ (Stop wrong, s))
+
+loop_return : Ctx × Loop × Expr × Bool × Turn × Work → Term × Work
+  ctx, loop, e, ended, turn, s ↦ state_named loop.states (state_name e) ▷ (
+      Some state ↦ (closed s1.wraps (Goto (ended ▷ (True ↦ state.end; False ↦ state.value)) (atoms ⧺ turn_atoms turn ended)), s1) where (atoms, _, s1) = lower_atoms ctx (state_fields e) s;
+      None ↦ (Stop wrong, s))

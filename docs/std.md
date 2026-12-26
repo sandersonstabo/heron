@@ -1,6 +1,6 @@
 # The standard library
 
-The library is written in Heron and lives inside the compiler, so there is nothing to install and no version to choose. `use json` brings in everything the module gives, `use json (parse_json)` only the names listed, and `use text as t` puts them behind a name, as in `t.split`. A file of your own starts with `./`.
+The library is written in Heron and lives inside the compiler, so there is nothing to install and no version to choose. `use std/json` brings in everything the module gives, `use std/json (parse_json)` only the names listed, and `use std/text as t` puts them behind a name, as in `t.split`.
 
 A program contains only the functions it reaches. The prelude, with lists, text, files, processes and connections, needs no `use`. The library asks for the outside through ports like any other code, so a signature shows what it can touch.
 
@@ -11,7 +11,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `arguments` | The words after a program's name: options, flags and the rest |
 | `base64` | Base64, also the form for URLs |
 | `guest` | Helpers for writing a reader for a language of your own |
-| `html` | `html⟦ … ⟧`, pages from files, and elements as data |
+| `html` | `html⟦ … ⟧` and pages from files |
 | `http` | A server, and a client for `http://` |
 | `json` | Reading, writing, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `list` | Sorting, grouping, searching, cutting and joining lists |
@@ -30,8 +30,8 @@ The first line of each file in `src/std` lists what it gives, and the tests in i
 
 `html`, `json`, `sql` and `regex` are readers of guest languages. What stands between `⟦` and `⟧` is read while the program is compiled, and a mistake in it is an ordinary error that points into it. The result is data, never a text that is put together:
 
-- In `html`, a hole that holds `Text` is always escaped, and a hole that holds `Html` is an element.
-- In `sql`, a hole is a parameter such as `$1`, so a value can never become part of a statement. A hole that holds a `Query` puts that query there and renumbers its parameters. `in ⟨ids⟩` takes a list.
+- In `html`, a hole that holds `Text` is always escaped, and a hole that holds `Html` is an element. `Html` is given without its tags, so only `html⟦ … ⟧` can make raw markup.
+- In `sql`, a hole is a parameter such as `$1`, so a value can never become part of a statement. `Query` is given without its tags too, so a query cannot be put together from text. A hole that holds a `Query` puts that query there and renumbers its parameters. `in ⟨ids⟩` takes a list.
 - In `json`, a hole is a whole value.
 - In `regex`, a pattern that is wrong is found before the program runs. Matching never goes back, so the time grows in proportion to the text and there is no pattern that hangs a server.
 

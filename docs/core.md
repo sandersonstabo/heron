@@ -248,7 +248,7 @@ What it gives is the exit status, or `𝟙` for status 0. A failure is written t
 
 A program that only transforms its input can be a function from `Text` to `Text`, or to `List ℤ` for raw bytes.
 
-`use ./file` brings in another file of the program, and `use json` a module of the standard library (`std.md`).
+`use orders/price` brings in another file of the program, and `use std/json` a module of the standard library (`std.md`). Where paths start, and what a module keeps to itself, is described in `grammar.md`.
 
 A file can be used as data: `use "page.html" as page` makes `page` the `Text` the file held when the program was compiled. `use html "page.html" as page` has it read by the guest language `html`, and `page` is then a function from the values of its holes, or the data itself when it has none. Guest languages are described in `grammar.md`.
 

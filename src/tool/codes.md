@@ -1,0 +1,1421 @@
+# Heron error codes
+
+Every error starts with one of these codes. `heron explain CODE` prints its part of this file.
+
+## ADDRESS_TAKEN
+
+Another program already listens at this address.
+
+Fix: stop the other program, or use another port number.
+
+## ANSWERS_ONCE
+
+A started machine answers every message with one value, so each of its rules has to send exactly one.
+
+Fix: send once in every rule, or use the machine on a list instead of starting it.
+
+## ARGUMENT_COUNT
+
+A rule has to name as many values as the type before the arrow has.
+
+Fix: write one pattern for each value, separated by commas.
+
+```wrong
+f : ℤ × ℤ × ℤ → ℤ
+  a, b ↦ a + b
+```
+
+```right
+f : ℤ × ℤ × ℤ → ℤ
+  a, b, _ ↦ a + b
+```
+
+## ARROW_MISSING
+
+A name with rules is a function, a machine or a script, and its type says which with an arrow.
+
+Fix: give the type an arrow, or write `name = value` for a plain value.
+
+```wrong
+f : ℤ
+  1 ↦ 2
+```
+
+```right
+f : ℤ → ℤ
+  _ ↦ 2
+```
+
+## CLAIM_NOT_SHOWN
+
+The claim may be true, but it does not follow from one step of the machine to the next.
+
+Fix: claim something stronger that every step keeps, or put a guard on the rule that breaks it.
+
+```wrong
+m : ℤ ⇝ ℤ
+  □ Go n ⊃ n ≤ 9
+  Go 0
+  Go _ ? ⊣  ⇒ ⊣
+  Go n ? _  ⇒ Go (n + 1)
+```
+
+```right
+m : ℤ ⇝ ℤ
+  □ Go n ⊃ n ≤ 9
+  Go 0
+  Go _ ? ⊣  ⇒ ⊣
+  Go n ? _  ⇒ Go (n + 1)   when n < 9
+  Go n ? _  ⇒ Go n
+```
+
+## CLAIM_UNCLEAR
+
+A claim is about the fields of one state, and names them.
+
+Fix: write it as `□ State a b ⊃ …`.
+
+```wrong
+m : ℤ ⇝ ℤ
+  □ 1 < 2
+  Go
+  Go ? _  ⇒ ⊣
+```
+
+```right
+m : ℤ ⇝ ℤ
+  □ Go n ⊃ n = 0
+  Go 0
+  Go _ ? _  ⇒ ⊣
+```
+
+## COMPILER_WRONG
+
+This is a mistake in the compiler, not in your program.
+
+Fix: please report it with the program that shows it.
+
+## COMPOSITION_MIXED
+
+`⨟` joins two functions or two machines, and here there is one of each.
+
+Fix: apply them one after the other with `▷`.
+
+```wrong
+m : Char ⇝ Char
+  Go
+  Go ? ⊣  ⇒ ⊣
+  Go ? c  ! c  ⇒ Go
+
+f : Text → ℤ
+  t ↦ t ▷ m ⨟ size_of
+
+size_of : List Char → ℤ
+  cs ↦ #cs
+```
+
+```right
+m : Char ⇝ Char
+  Go
+  Go ? ⊣  ⇒ ⊣
+  Go ? c  ! c  ⇒ Go
+
+f : Text → ℤ
+  t ↦ t ▷ m ▷ size_of
+
+size_of : List Char → ℤ
+  cs ↦ #cs
+```
+
+## DATA_NOT_POSITIVE
+
+A type that holds a function from itself could be used to loop forever without any recursion in sight.
+
+Fix: let the function take something else, or hold what it needs as data.
+
+```wrong
+T = T (T → ℤ)
+```
+
+```right
+T = T (ℤ → ℤ)
+```
+
+## DISCONNECTED
+
+The other side ended the connection.
+
+## DIVISION_BY_ZERO
+
+A number was divided by zero while the program ran.
+
+Fix: check the divisor with a guard first.
+
+## ENDING_WRONG
+
+A rule of a machine sends first and then ends in one way. A script ends with one step.
+
+Fix: put what is sent before `⇒`, and keep one ending.
+
+```wrong
+m : ℤ ⇝ ℤ
+  Go
+  Go ? _  ⇒ Go  ! 1
+```
+
+```right
+m : ℤ ⇝ ℤ
+  Go
+  Go ? ⊣  ⇒ ⊣
+  Go ? _  ! 1  ⇒ Go
+```
+
+## END_MISPLACED
+
+`⊣` is the end of the input of a machine, and nothing else can be matched with it.
+
+Fix: use `[]` for the end of a list.
+
+```wrong
+f : List ℤ → ℤ
+  ⊣  ↦ 0
+  _  ↦ 1
+```
+
+```right
+f : List ℤ → ℤ
+  []  ↦ 0
+  _   ↦ 1
+```
+
+## FAILURES_ALIKE
+
+Whoever handles a failure tells it apart by its data type, so two failures need two different ones.
+
+Fix: join them into one data type with a tag for each.
+
+```wrong
+f : ℤ → ℤ ✗ Text ⊎ Text
+  n ↦ n
+```
+
+```right
+Wrong = Small Text ⊎ Large Text
+
+f : ℤ → ℤ ✗ Wrong
+  0  ✗ Small "no"
+  n  ↦ n
+```
+
+## FAILURE_UNDECLARED
+
+Something here can fail, and the type has to say so or the failure has to be handled.
+
+Fix: add the failure after `✗` in the type, or handle it with `▷ (x ↦ …; ✗ e ↦ …)`.
+
+```wrong
+f : Text → ℤ
+  t ↦ from_hex t
+```
+
+```right
+f : Text → ℤ
+  t ↦ from_hex t ▷ (n ↦ n; ✗ _ ↦ 0)
+```
+
+## FIELD_COUNT
+
+A tag always has the same number of fields.
+
+Fix: give each field a value, or `_` in a pattern.
+
+```wrong
+P = P ℤ ℤ
+
+f : P → ℤ
+  P a ↦ a
+```
+
+```right
+P = P ℤ ℤ
+
+f : P → ℤ
+  P a _ ↦ a
+```
+
+## FIELD_DIFFERS
+
+`x.name` has one type, so the field must have that type in every tag.
+
+Fix: match the tags one by one.
+
+```wrong
+P = A {x : ℤ} ⊎ B {x : Text}
+
+f : P → ℤ
+  p ↦ p.x
+```
+
+```right
+P = A {x : ℤ} ⊎ B {x : Text}
+
+f : P → ℤ
+  A {x}  ↦ x
+  B _    ↦ 0
+```
+
+## FIELD_HIDDEN
+
+The fields of a type belong to its tags, and those are not given to this file.
+
+Fix: let the file that makes the type give a function for it, or write `⊎` after the type in `gives`.
+
+## FIELD_MISSING
+
+Data is always built with all of its fields.
+
+Fix: give the missing field a value.
+
+```wrong
+P = P {x : ℤ, y : ℤ}
+
+f : ℤ → P
+  x ↦ P {x}
+```
+
+```right
+P = P {x : ℤ, y : ℤ}
+
+f : ℤ → P
+  x ↦ P {x, y = 0}
+```
+
+## FIELD_PARTIAL
+
+The value may have a tag that does not have this field.
+
+Fix: match the tags, and say what happens for the others.
+
+```wrong
+P = A {x : ℤ} ⊎ B
+
+f : P → ℤ
+  p ↦ p.x
+```
+
+```right
+P = A {x : ℤ} ⊎ B
+
+f : P → ℤ
+  A {x}  ↦ x
+  B      ↦ 0
+```
+
+## FIELD_REPEATED
+
+A field gets one value.
+
+Fix: remove one of the two.
+
+```wrong
+P = P {x : ℤ}
+
+f : ℤ → P
+  x ↦ P {x, x = 1}
+```
+
+```right
+P = P {x : ℤ}
+
+f : ℤ → P
+  x ↦ P {x}
+```
+
+## FIELD_UNKNOWN
+
+The data has no field with this name.
+
+```wrong
+P = P {x : ℤ}
+
+f : P → ℤ
+  p ↦ p.y
+```
+
+```right
+P = P {x : ℤ}
+
+f : P → ℤ
+  p ↦ p.x
+```
+
+## FIELD_UNNAMED
+
+The fields of this tag have no names, so they are given in their order.
+
+Fix: name the fields where the type is defined, or write the values without names.
+
+```wrong
+P = P ℤ
+
+f : ℤ → P
+  n ↦ P {x = n}
+```
+
+```right
+P = P ℤ
+
+f : ℤ → P
+  n ↦ P n
+```
+
+## FILE_MISSING
+
+A file that the program uses is not where it says.
+
+Fix: write the path from the folder of `main.heron`.
+
+## FILE_NAME
+
+A path in `use` is written like a name, so files and folders are named like values.
+
+Fix: rename the file or folder, as in `stock_count.heron`.
+
+## FILE_NOT_TEXT
+
+A text is UTF-8, and this file is not.
+
+Fix: use the file as it was meant, or convert it.
+
+## FILE_REFUSED
+
+The system does not let this program use the file.
+
+Fix: change the permissions of the file.
+
+## FILE_TROUBLE
+
+The system refused to work with the file, and gave a number that says why.
+
+## FILE_WRONG
+
+The file cannot be used until its own problem is solved.
+
+Fix: solve the problem in that file first.
+
+## FOLDER_MISSING
+
+The folder of the file does not exist.
+
+Fix: make the folder first.
+
+## GUARD_MAY_FAIL
+
+A condition in a script only decides which rule applies, so it cannot fail.
+
+Fix: ask or compute it in a step, and handle the failure there.
+
+## GUEST_NOT_READY
+
+The compiler runs the reader of a guest language, and this one cannot run yet.
+
+Fix: solve the problem in the reader, and write it without guest languages.
+
+## GUEST_RESULT_WRONG
+
+What the reader gave has to be written into the program as data.
+
+Fix: give numbers, texts, lists and data types, and no functions with values inside them.
+
+## GUEST_STOPPED
+
+The reader divided by zero, looked at the value of a hole or used the system.
+
+Fix: change the reader, which can only know the type of a hole.
+
+## GUEST_TOO_LONG
+
+The compiler stops a reader that takes too many steps.
+
+Fix: split the text, or look for a loop in the reader.
+
+## GUEST_UNKNOWN
+
+Only a function that reads parts can stand before `⟦`.
+
+Fix: give the function the type `List Part → … ✗ Flaw`.
+
+```wrong
+f : Text → Text
+  t ↦ t
+
+x = f⟦a⟧
+```
+
+```right
+f : List Part → ℤ
+  parts ↦ #parts
+
+x = f⟦a⟧
+```
+
+## GUEST_WRONG
+
+The text is not correct in the language it is written in.
+
+```wrong
+use std/html
+
+page = html⟦<b>hi</i>⟧
+```
+
+```right
+use std/html
+
+page = html⟦<b>hi</b>⟧
+```
+
+## HANDLER_ALONE
+
+A choice that handles failures belongs to the value before it.
+
+Fix: write it straight after `▷`.
+
+## HANDLER_UNCLEAR
+
+Several failures are possible, and the pattern has to say which one it handles.
+
+Fix: start the pattern with a tag of that failure, or use `_` for all of them.
+
+## HOLE_EMPTY
+
+`hole` has a value only while the compiler reads a guest language.
+
+Fix: call the reader with `⟦…⟧` instead of as an ordinary function.
+
+## HTTP_WRONG
+
+The address, the request or the answer does not follow HTTP.
+
+## INDEX_OUTSIDE
+
+The index is below zero, or not smaller than the size of the array.
+
+Fix: compare it with `size` first.
+
+## INPUT_NOT_TEXT
+
+`main` takes a Text, and the input is not UTF-8.
+
+Fix: convert the input before it is sent to the program.
+
+## JSON_UNFIT
+
+The JSON is correct, but a member is missing or is of another kind.
+
+## JSON_WRONG
+
+The text is not JSON at this place.
+
+## MAIN_MISSING
+
+A program starts at `main`, and this file has none.
+
+Fix: write `main : List Text ⇝¹ 𝟙`, or build the file that has it.
+
+## MAIN_TWICE
+
+A project is the folder with `main.heron` and everything below it, so two of them cannot lie inside each other.
+
+Fix: give the inner program another name, such as `import.heron`. A program can be any file with a `main`.
+
+## MAIN_WRONG
+
+The system can only start a program and read its result in a few ways.
+
+Fix: give `main` the type `List Text ⇝¹ 𝟙 ✗ Text` or `Text → Text`.
+
+```wrong
+main : ℤ → ℤ
+  n ↦ n
+```
+
+```right
+main : Text → Text
+  t ↦ t
+```
+
+## MAY_NOT_RETURN
+
+A function with `→` always gives an answer, so it cannot rely on one with `⇀`.
+
+Fix: write `⇀` in this type too.
+
+```wrong
+f : ℤ ⇀ ℤ
+  n ↦ f n
+
+g : ℤ → ℤ
+  n ↦ f n
+```
+
+```right
+f : ℤ ⇀ ℤ
+  n ↦ f n
+
+g : ℤ ⇀ ℤ
+  n ↦ f n
+```
+
+## MEMORY_EXHAUSTED
+
+The program used all the memory it may have.
+
+Fix: keep less at a time, or look for a list that only grows.
+
+## MEMORY_REFUSED
+
+The system has no memory for this program.
+
+## MODULE_CIRCLE
+
+Modules that need each other can only be read, changed and moved together.
+
+Fix: move what both need into a file of its own, or join the two.
+
+## MODULE_CLOSED
+
+A folder with a file of the same name is a module, and only that file speaks for it.
+
+## MODULE_UNKNOWN
+
+The standard library has no module with this name.
+
+Fix: look at the list in `docs/std.md`.
+
+## NAME_AMBIGUOUS
+
+Two files give the same name, and nothing says which one is meant.
+
+Fix: name what you need from each file, as in `use file (name)`, or write `use file as f` and `f.name`.
+
+## NAME_MISSING
+
+A text from a file needs a name of its own.
+
+Fix: write `as name` after the path.
+
+## NAME_NOT_GIVEN
+
+A name is private to its file until `gives` lists it.
+
+Fix: add the name to `gives` in that file.
+
+## NAME_REPEATED
+
+Each name in a pattern stands for one value.
+
+Fix: use two names, and compare them after `when`.
+
+```wrong
+f : ℤ × ℤ → ℤ
+  a, a ↦ a
+```
+
+```right
+f : ℤ × ℤ → ℤ
+  a, b  ↦ a   when a = b
+  _, _  ↦ 0
+```
+
+## NAME_TWICE
+
+One name means one thing in a file.
+
+Fix: rename one of them.
+
+```wrong
+a = 1
+a = 2
+```
+
+```right
+a = 1
+b = 2
+```
+
+## NAME_UNKNOWN
+
+Nothing with this name can be seen from here.
+
+```wrong
+x = lenght [1]
+```
+
+```right
+x = #[1]
+```
+
+## NEEDLESS_CHOICE
+
+The choice gives the value it looked at.
+
+Fix: write the condition itself.
+
+## NEEDLESS_COMPARISON
+
+The value is already True or False.
+
+Fix: leave out the comparison.
+
+## NETWORK_TROUBLE
+
+The system refused to work with the connection, and gave a number that says why.
+
+## NOTHING_CONTINUES
+
+Every script waits for another one.
+
+Fix: find the two scripts that wait for each other, and let one of them go first.
+
+## NOTHING_FAILS
+
+The value before `▷` cannot fail, so the handler would never run.
+
+Fix: remove the rule that starts with `✗`.
+
+```wrong
+f : ℤ → ℤ
+  n ↦ n + 1 ▷ (m ↦ m; ✗ _ ↦ 0)
+```
+
+```right
+f : ℤ → ℤ
+  n ↦ n + 1
+```
+
+## NOTHING_SENT
+
+A machine `⇝¹` came to the end of its input without sending an answer.
+
+Fix: send something in the rule for `⊣`.
+
+## NOT_A_MACHINE
+
+`⨟` joins machines here, and this is something else.
+
+Fix: name a machine.
+
+## NOT_A_PORT
+
+After `@` comes a port, or a machine that was started.
+
+Fix: use `▷` for a function.
+
+```wrong
+f : ℤ ⇝¹ ℤ
+  n ⇒ ⇒ n @ 1
+```
+
+```right
+f : ℤ ⇝¹ ℤ
+  n ⇒ ⇒ answer n
+```
+
+## NOT_A_SCALAR
+
+The number is no Unicode character.
+
+Fix: check that it is below 0x110000 and not from 0xD800 to 0xDFFF.
+
+## NOT_A_SCRIPT
+
+A step waits for a script or for the answer of a port, and this is an ordinary value.
+
+Fix: write `x = …` instead of `x ← …`.
+
+```wrong
+f : ℤ ⇝¹ ℤ
+  n ⇒
+    m ← n + 1
+    ! m
+```
+
+```right
+f : ℤ ⇝¹ ℤ
+  n ⇒
+    m = n + 1
+    ! m
+```
+
+## NOT_A_SET
+
+After `∈` comes a range, a text of characters or a union of them.
+
+Fix: use `'a'‥'z' ∪ "_"`, or write a function that decides.
+
+## NOT_COMPARABLE
+
+Functions, scripts and values of a type that is not known have no equality, and only ℤ and Char have an order.
+
+Fix: compare the parts that matter, or pass a function that compares.
+
+```wrong
+f : Text → Bool
+  t ↦ t < "b"
+```
+
+```right
+f : Text → Bool
+  t ↦ t = "b"
+```
+
+## NOT_JOINABLE
+
+`⧺` joins two texts or two lists.
+
+Fix: turn a number into text with `decimal`.
+
+```wrong
+x = 1 ⧺ 2
+```
+
+```right
+x = decimal 1 ⧺ decimal 2
+```
+
+## NOT_RUNNING
+
+Only what `start` gave can be waited for.
+
+Fix: start the script first.
+
+## NOT_SHOWN_TO_FINISH
+
+The compiler could not see that this ends.
+
+Fix: go on with a part of the input, or count down to a guard. If you know it ends, write `trust finishes` as the first rule. If it may not end, write `⇀`.
+
+```wrong
+f : ℤ → ℤ
+  0  ↦ 0
+  n  ↦ f (n - 1)
+```
+
+```right
+f : ℤ → ℤ
+  n  ↦ 0   when n ≤ 0
+  n  ↦ f (n - 1)
+```
+
+## NO_HALT_AT_END
+
+After `⊣` there is no more input, so the machine has to stop there.
+
+Fix: write `⇒ ⊣`, or handle `⊣` in a rule before this one.
+
+```wrong
+m : ℤ ⇝ ℤ
+  Go
+  Go ? _  ⇒ Go
+```
+
+```right
+m : ℤ ⇝ ℤ
+  Go
+  Go ? ⊣  ⇒ ⊣
+  Go ? _  ⇒ Go
+```
+
+## NUMBER_TOO_LARGE
+
+A number has 62 bits and a sign.
+
+Fix: split the number, or keep it as text or as a list of digits.
+
+```wrong
+x = 9999999999999999999
+```
+
+```right
+x = 999999999999999999
+```
+
+## ONCE_IN_GENERAL
+
+A general function may use its input twice or not at all, and this value must be used once.
+
+Fix: write a function for exactly this type.
+
+```wrong
+H = H ℤ
+
+twice : ∀ A. A → A × A
+  a ↦ (a, a)
+
+f : H¹ → H¹ × H¹
+  h ↦ twice h
+```
+
+## ONCE_KEPT
+
+A function that is kept may run many times or never, so it cannot hold a value that is used once.
+
+Fix: use the value outside the function.
+
+## ONCE_NOT_DATA
+
+Only a value of a data type of your own can be made to be used once.
+
+Fix: wrap it in a data type.
+
+## ONCE_REPEATED
+
+A `¹` value is gone after its first use.
+
+Fix: use what the first use gives back.
+
+```wrong
+H = H ℤ
+
+f : H¹ → H¹ × H¹
+  h ↦ (h, h)
+```
+
+```right
+H = H ℤ
+
+f : H¹ → H¹
+  h ↦ h
+```
+
+## ONCE_SOMETIMES
+
+Every way through the function has to use the value once.
+
+Fix: use it in the other choices too.
+
+## ONCE_UNUSED
+
+A `¹` value stands for something that has to be finished, so it cannot be forgotten.
+
+Fix: hand it to the function that finishes it.
+
+```wrong
+H = H ℤ
+
+f : H¹ → ℤ
+  _ ↦ 1
+```
+
+```right
+H = H ℤ
+
+f : H¹ → H
+  h ↦ spent h
+```
+
+## PATH_WRONG
+
+Every path starts at the folder of `main.heron`, so it means the same in every file.
+
+Fix: write the whole path from there, without `..` or a first `/`.
+
+```wrong
+use "../page.html" as page
+
+x = 1
+```
+
+## PATTERN_PARTIAL
+
+A pattern after `where` or `←` has no other rule to fall back on.
+
+Fix: use `▷ (…; …)` with a rule for each case.
+
+```wrong
+f : List ℤ → ℤ
+  ns ↦ n   where [n] = ns
+```
+
+```right
+f : List ℤ → ℤ
+  ns ↦ ns ▷ ([n] ↦ n; _ ↦ 0)
+```
+
+## PORT_ALONE
+
+A port is a question to the outside, not a function.
+
+Fix: ask it with `@`.
+
+## PORT_NOT_GIVEN
+
+A test never reaches the outside, and a program needs an answer for each of its ports.
+
+Fix: write `given port = function` after the call.
+
+```wrong
+f : ℤ ⇝¹ 𝟙 needs print
+  n ⇒ ⇒ decimal n @ print
+
+test f
+  1 ↦ ()
+```
+
+```right
+f : ℤ ⇝¹ 𝟙 needs print
+  n ⇒ ⇒ decimal n @ print
+
+test f
+  1 given print = (_ ↦ answer ()) ↦ ()
+```
+
+## PORT_UNDECLARED
+
+The type of a script says everything outside that it can reach.
+
+Fix: add the port to `needs`.
+
+```wrong
+f : ℤ ⇝¹ 𝟙
+  n ⇒ ⇒ decimal n @ print
+```
+
+```right
+f : ℤ ⇝¹ 𝟙 needs print
+  n ⇒ ⇒ decimal n @ print
+```
+
+## PORT_UNKNOWN
+
+There is no port with this name.
+
+## PROFILE_UNKNOWN
+
+There are two profiles, debug and release.
+
+Fix: write `--profile=debug` or `--profile=release`.
+
+## QUANTIFIER_INSIDE
+
+`∀` belongs at the start of a signature.
+
+Fix: move it to the front.
+
+```wrong
+f : (∀ A. A → A) → ℤ
+  _ ↦ 1
+```
+
+```right
+f : ∀ A. (A → A) → ℤ
+  _ ↦ 1
+```
+
+## RESULT_DROPPED
+
+A step gives a value that nothing looks at, which is often a mistake.
+
+Fix: name it, or write `_ ←`.
+
+```wrong
+f : 𝟙 ⇝¹ 𝟙 needs now
+  () ⇒
+    ← () @ now
+    ! ()
+```
+
+```right
+f : 𝟙 ⇝¹ 𝟙 needs now
+  () ⇒
+    _ ← () @ now
+    ! ()
+```
+
+## RETURNS_FOREVER
+
+`↩` hands the same input to the next state, and these states pass it round in a circle.
+
+Fix: take the input in one of them.
+
+```wrong
+m : ℤ ⇝ ℤ
+  A
+  _ ? ⊣  ⇒ ⊣
+  A ? _  ⇒ B ↩
+  B ? _  ⇒ A ↩
+```
+
+```right
+m : ℤ ⇝ ℤ
+  A
+  _ ? ⊣  ⇒ ⊣
+  A ? _  ⇒ B ↩
+  B ? _  ⇒ A
+```
+
+## RULE_INCOMPLETE
+
+A rule of a function gives a value after `↦`, and a rule of a script goes on after `⇒`.
+
+Fix: add the arrow and what follows it.
+
+## RULE_MISPLACED
+
+This kind of rule belongs to another kind of definition.
+
+Fix: check the arrow in the type: `→` has `↦`, `⇝` has `?`, and a script has `⇒`.
+
+```wrong
+f : ℤ → ℤ
+  Go ? _  ⇒ Go
+```
+
+```right
+f : ℤ → ℤ
+  n ↦ n
+```
+
+## RULE_MISSING
+
+The rules together have to cover every value of the type.
+
+Fix: add a rule for it, or a last rule with `_`.
+
+```wrong
+f : List ℤ → ℤ
+  n ∷ _ ↦ n
+```
+
+```right
+f : List ℤ → ℤ
+  n ∷ _  ↦ n
+  []     ↦ 0
+```
+
+## RULE_UNREACHABLE
+
+Rules are tried from the top, and an earlier one takes everything this one would.
+
+Fix: move this rule up, or remove it.
+
+```wrong
+f : ℤ → ℤ
+  _  ↦ 0
+  1  ↦ 1
+```
+
+```right
+f : ℤ → ℤ
+  1  ↦ 1
+  _  ↦ 0
+```
+
+## SCRIPT_FAILED
+
+A script that was started failed, and nothing waited for it.
+
+Fix: wait for it, and handle the failure there.
+
+## SCRIPT_STOPPED
+
+The script was stopped before it had a result.
+
+## SENDS_ONCE
+
+A machine with `⇝¹` gives one answer, and stops when it has given it.
+
+Fix: write `!` only in the rules that end, or use `⇝`.
+
+```wrong
+m : ℤ ⇝¹ ℤ
+  Go
+  Go ? n  ! n  ⇒ Go
+```
+
+```right
+m : ℤ ⇝¹ ℤ
+  Go
+  Go ? ⊣  ! 0
+  Go ? n  ! n
+```
+
+## SET_AS_VALUE
+
+A range or a union only stands after `∈`.
+
+Fix: write a list, or use the set in a condition.
+
+```wrong
+f : ℤ → List ℤ
+  n ↦ 1‥n
+```
+
+```right
+use std/list
+
+f : ℤ → List ℤ
+  n ↦ range 1 n
+```
+
+## SIZE_NEGATIVE
+
+An array cannot have fewer than zero places.
+
+## SLOW_APPEND
+
+Every step copies all the text that comes after it, so the time grows with the square of the length.
+
+Fix: build the text from the left, or join a list of parts.
+
+## STACK_EXHAUSTED
+
+A function called itself too many times before the first call was done.
+
+Fix: let the last thing a rule does be the call, and carry the result along as an input.
+
+## START_MISSING
+
+A machine starts in one state, written on a line of its own.
+
+Fix: write the first state above the rules.
+
+```wrong
+m : ℤ ⇝ ℤ
+  Go ? _  ⇒ ⊣
+```
+
+```right
+m : ℤ ⇝ ℤ
+  Go
+  Go ? _  ⇒ ⊣
+```
+
+## STATE_NEVER_ENTERED
+
+No rule leads to this state, so its rules can never apply.
+
+Fix: lead to it from another state, or remove it.
+
+```wrong
+m : ℤ ⇝ ℤ
+  A
+  A ? _  ⇒ ⊣
+  B ? _  ⇒ ⊣
+```
+
+```right
+m : ℤ ⇝ ℤ
+  A
+  A ? 0  ⇒ B
+  A ? _  ⇒ ⊣
+  B ? _  ⇒ ⊣
+```
+
+## STATE_NOT_A_TAG
+
+A state is a tag with its fields, so that the compiler can follow where the machine goes.
+
+Fix: choose between states with a guard on two rules.
+
+```wrong
+m : ℤ ⇝ ℤ
+  Go
+  n ? _  ⇒ ⊣
+```
+
+```right
+m : ℤ ⇝ ℤ
+  Go
+  _ ? _  ⇒ ⊣
+```
+
+## SYNTAX
+
+The text is not a Heron program at this place.
+
+```wrong
+f : ℤ → ℤ
+  n ↦ (n
+```
+
+```right
+f : ℤ → ℤ
+  n ↦ (n)
+```
+
+## TAG_HIDDEN
+
+A type given without `⊎` can be passed around, and only the file that makes it can build it or look inside.
+
+## TAG_UNKNOWN
+
+No data type that can be seen from here has this tag.
+
+```wrong
+x = Som 1
+```
+
+```right
+x = Some 1
+```
+
+## TRANSITION_UNDEFINED
+
+The machine can be in this state when this input comes, and no rule says what happens.
+
+Fix: add a rule for it, or a last rule `_ ? _`.
+
+```wrong
+Door = Open ⊎ Shut ℤ
+Key  = Turn ⊎ Lock ℤ
+
+door : Key ⇝ ℤ
+  Open
+  _      ? ⊣       ⇒ ⊣
+  Open   ? Lock n  ⇒ Shut n
+  Open   ? Turn    ⇒ Open
+  Shut _ ? Turn    ⇒ Open
+```
+
+```right
+Door = Open ⊎ Shut ℤ
+Key  = Turn ⊎ Lock ℤ
+
+door : Key ⇝ ℤ
+  Open
+  _      ? ⊣       ⇒ ⊣
+  Open   ? Lock n  ⇒ Shut n
+  Open   ? Turn    ⇒ Open
+  Shut _ ? Turn    ⇒ Open
+  Shut n ? Lock _  ⇒ Shut n
+```
+
+## TRUST_UNKNOWN
+
+The compiler can be told one thing without a proof: that a function finishes.
+
+Fix: write `trust finishes`.
+
+```wrong
+f : ℤ → ℤ
+  trust me
+  n ↦ n
+```
+
+```right
+f : ℤ → ℤ
+  trust finishes
+  n ↦ n
+```
+
+## TYPE_MISMATCH
+
+A value of one type stands where another type is needed.
+
+```wrong
+f : ℤ → Text
+  n ↦ n + 1
+```
+
+```right
+f : ℤ → Text
+  n ↦ decimal (n + 1)
+```
+
+## TYPE_SIZE
+
+A type that holds others always takes the same number of them.
+
+Fix: give it the right number of types.
+
+```wrong
+f : List → ℤ
+  _ ↦ 1
+```
+
+```right
+f : List ℤ → ℤ
+  _ ↦ 1
+```
+
+## TYPE_UNCLEAR
+
+The type of a value has to be known before its fields can be read.
+
+Fix: put the value in a function of its own, whose type names it.
+
+## TYPE_UNKNOWN
+
+No type with this name can be seen from here.
+
+```wrong
+f : Txt → ℤ
+  _ ↦ 1
+```
+
+```right
+f : Text → ℤ
+  _ ↦ 1
+```
+
+## UNREACHABLE
+
+Nothing answers at this address.
+
+Fix: check that the server runs, and that the address is right.
+
+## UNSUPPORTED
+
+This is written correctly, but the compiler cannot do it.
+
+## UNUSED_DEFINITION
+
+Nothing in the program reaches this definition.
+
+Fix: remove it, or list it in `gives`.
+
+## UNUSED_FILE
+
+The file is used without taking anything from it.
+
+Fix: remove the line.
+
+## UNUSED_NAME
+
+The value is named, and the name never appears again.
+
+Fix: write `_` instead of the name.
+
+## VALUE_CIRCULAR
+
+The value needs itself before it exists.
+
+Fix: write a function, or start from a value that is known.
+
+```wrong
+a = b + 1
+b = a + 1
+```
+
+```right
+a = 1
+b = a + 1
+```
+
+## VARIABLE_IS_TYPE
+
+A type variable stands for any type, so it cannot have the name of one.
+
+Fix: use another capital letter.
+
+```wrong
+f : ∀ Text. Text → Text
+  t ↦ t
+```
+
+```right
+f : ∀ A. A → A
+  a ↦ a
+```

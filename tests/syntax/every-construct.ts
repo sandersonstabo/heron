@@ -1,9 +1,9 @@
-export const every_construct = `gives f, Shape
-use text as t (from_hex, Set)
+export const every_construct = `gives f, Shape ⊎, Tree
+use std/text as t (from_hex, Set)
 use "a b.sql" as orders
 use html "a/b.html" as page
-use ./near
-use ../up/../side/some-long-file
+use near
+use side/some_long_file
 
 Tree A = Leaf ⊎ Node (Tree A) A (Tree A)
 
