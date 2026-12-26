@@ -96,33 +96,79 @@ export const undefined_rules = (grammar: Grammar): ReadonlyArray<string> => {
   return [...grammar.values()].flatMap(used).filter((name) => !grammar.has(name) && !(name in token_rules));
 };
 
-export const accepts = (grammar: Grammar, lines: ReadonlyArray<string>): boolean => {
-  const tokens = lines.map(read_token).filter(({ kind }) => kind !== "End");
-  const known = new Map<string, ReadonlySet<number>>();
-  const step = (starts: ReadonlySet<number>, form: Form): ReadonlySet<number> =>
-    new Set([...starts].flatMap((start) => [...ends(form, start)]));
-  const rule_ends = (name: string, start: number): ReadonlySet<number> => {
-    const kind = token_rules[name];
-    if (kind !== undefined) return new Set(tokens[start]?.kind === kind ? [start + 1] : []);
-    const key = `${name} ${start}`;
-    const found = known.get(key) ?? ends(grammar.get(name) ?? Form.Either({ options: [] }), start);
-    known.set(key, found);
+const nothing = "nothing";
+const anything_named = (text: string) => `text ${text}`;
+const anything_of = (kind: string) => `kind ${kind}`;
+
+const openings_of = (grammar: Grammar): ((form: Form) => ReadonlySet<string>) => {
+  const by_rule = new Map<string, ReadonlySet<string>>();
+  const openings = (form: Form): ReadonlySet<string> =>
+    Form.$match(form, {
+      Terminal: ({ text }) => new Set([anything_named(text)]),
+      Rule: ({ name }) => (token_rules[name] === undefined ? (by_rule.get(name) ?? new Set<string>()) : new Set([anything_of(token_rules[name])])),
+      Sequence: ({ parts }) =>
+        parts.reduce<ReadonlySet<string>>(
+          (found, part) => (found.has(nothing) ? new Set([...[...found].filter((opening) => opening !== nothing), ...openings(part)]) : found),
+          new Set([nothing]),
+        ),
+      Either: ({ options }) => new Set(options.flatMap((option) => [...openings(option)])),
+      Repeated: ({ form: inner }) => new Set([nothing, ...openings(inner)]),
+    });
+  const grew = () =>
+    [...grammar].filter(([name, form]) => {
+      const before = by_rule.get(name)?.size ?? 0;
+      by_rule.set(name, openings(form));
+      return by_rule.get(name)?.size !== before;
+    }).length > 0;
+  while (grew());
+  const known = new Map<Form, ReadonlySet<string>>();
+  return (form) => {
+    const found = known.get(form) ?? openings(form);
+    known.set(form, found);
     return found;
   };
-  const ends = (form: Form, start: number): ReadonlySet<number> =>
-    Form.$match(form, {
-      Terminal: ({ text }) => {
-        const token = tokens[start];
-        return new Set((token?.kind === "Symbol" || token?.kind === "Name") && token.text === text ? [start + 1] : []);
-      },
-      Rule: ({ name }) => rule_ends(name, start),
-      Sequence: ({ parts }) => parts.reduce<ReadonlySet<number>>(step, new Set([start])),
-      Either: ({ options }) => new Set(options.flatMap((option) => [...ends(option, start)])),
-      Repeated: ({ form: inner }) => {
-        const reached = new Set([start]);
-        for (const from of reached) ends(inner, from).forEach((end) => reached.add(end));
-        return reached;
-      },
-    });
-  return ends(Form.Rule({ name: "file" }), 0).has(tokens.length);
+};
+
+const opening_tables = new WeakMap<Grammar, (form: Form) => ReadonlySet<string>>();
+
+type Places = ReadonlyArray<number>;
+
+const none: Places = [];
+const joined = (all: ReadonlyArray<Places>): Places => (all.length === 1 ? (all[0] ?? none) : [...new Set(all.flat())]);
+
+export const accepts = (grammar: Grammar, lines: ReadonlyArray<string>): boolean => {
+  const tokens = lines.map(read_token).filter(({ kind }) => kind !== "End");
+  const known = new Map<string, Array<Places | undefined>>([...grammar.keys()].map((name) => [name, []]));
+  const openings = opening_tables.get(grammar) ?? openings_of(grammar);
+  opening_tables.set(grammar, openings);
+  const signs = tokens.map(({ kind, text }) => [anything_named(text), anything_of(kind)] as const);
+  const can_open = (form: Form, start: number): boolean => {
+    const possible = openings(form);
+    const [by_text = nothing, by_kind = nothing] = signs[start] ?? [];
+    return possible.has(nothing) || possible.has(by_text) || possible.has(by_kind);
+  };
+  const rule_ends = (name: string, start: number): Places => {
+    const kind = token_rules[name];
+    if (kind !== undefined) return tokens[start]?.kind === kind ? [start + 1] : none;
+    const places = known.get(name) ?? [];
+    return (places[start] ??= ends(grammar.get(name) ?? Form.Either({ options: [] }), start));
+  };
+  const ends = (form: Form, start: number): Places =>
+    can_open(form, start)
+      ? Form.$match(form, {
+          Terminal: ({ text }) => {
+            const token = tokens[start];
+            return (token?.kind === "Symbol" || token?.kind === "Name") && token.text === text ? [start + 1] : none;
+          },
+          Rule: ({ name }) => rule_ends(name, start),
+          Sequence: ({ parts }) => parts.reduce<Places>((starts, part) => (starts.length === 0 ? none : joined(starts.map((from) => ends(part, from)))), [start]),
+          Either: ({ options }) => joined(options.map((option) => ends(option, start)).filter((found) => found.length > 0)),
+          Repeated: ({ form: inner }) => {
+            const reached = new Set([start]);
+            for (const from of reached) ends(inner, from).forEach((end) => reached.add(end));
+            return [...reached];
+          },
+        })
+      : none;
+  return ends(Form.Rule({ name: "file" }), 0).includes(tokens.length);
 };
