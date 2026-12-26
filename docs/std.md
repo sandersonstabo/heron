@@ -21,10 +21,18 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
 | `data/array` | Arrays from lists and functions, `mapped`, `folded`, `kept`, `sorted`, `windows`, `chunks` and the rest |
 | `data/bits` | Counting, finding, turning around, spreading and gathering the bits of a number, and Gray codes |
+| `data/bitset` | A set of small whole numbers, one bit each, with counts and the next member |
+| `data/bloom` | A Bloom filter: "certainly not" or "probably", in about 10 bits for each value |
+| `data/deque` | A queue that takes and gives at both ends |
+| `data/heap` | The smallest first: `put`, `first`, `rest`, and two heaps `united` |
+| `data/interval` | Ranges with a value each, found by a place inside them or by what they touch |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |
-| `data/map` | A map from any keys that can be compared to values, with its entries in order |
-| `data/set` | A set of any values that can be compared, in order |
+| `data/map` | A map from any keys that can be compared to values, with its entries in order, the nth entry and the nearest one `above` or `below` a key |
+| `data/ring` | The newest so many items |
+| `data/rope` | Long text that is cut, joined and changed in the middle, by character or by line |
+| `data/set` | A set of any values that can be compared, in order, with the nth and the nearest |
 | `data/table` | A table from text to values. `entries` gives them in no useful order |
+| `data/trie` | Keys that are lists: everything that starts alike, and the longest key at the start of a list |
 | `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order |
 | `encoding/base64` | Bytes to Base64 and back, also the form for URLs |
 | `encoding/hex`, `encoding/base32`, `encoding/base58` | Bytes to text and back |
