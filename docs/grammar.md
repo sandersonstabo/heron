@@ -88,6 +88,8 @@ The compiler runs the reader while it checks the program. `Raw` is the text as w
 
 The holes are evaluated once each, from left to right. `⟨`, `⟩` and `⟧` cannot be written in raw text; use a hole that holds a text. Because the reader is an ordinary function, a program can define its own languages, and `heron test` can test them. The function a reader uses may not use a guest language itself.
 
+A reader whose type is `List Part → Code` writes code. `std/code` has the pieces: names, calls, cases and tags, and `At` says which place in the raw text an error in a piece belongs to. A function of the reader's own file goes in as `Known (carried f)`. The code is checked where it is placed, like code written by hand, and a tag in it means the tag that can be seen from there.
+
 A whole file can be read the same way:
 
 ```text

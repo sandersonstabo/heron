@@ -46,6 +46,12 @@ f : ℤ → ℤ
   _ ↦ 2
 ```
 
+## BAD_BYTES
+
+A program read bytes that do not follow the layout they were read with, or wrote a value the layout has no room for.
+
+Fix: correct the bytes or the value, or change the layout to match the format.
+
 ## CLAIM_NOT_SHOWN
 
 The claim may be true, but it does not follow from one step of the machine to the next.
