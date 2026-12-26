@@ -88,7 +88,7 @@ describe("compiled programs", () => {
   });
 
   test("a long loop does not use up the stack", () => {
-    expect(tested("sum : ℤ × ℤ → ℤ\n  0, total ↦ total\n  n, total ↦ sum (n - 1) (total + n)\n\ntest sum\n  (20000000, 0) ↦ 200000010000000\n").status).toBe(0);
+    expect(tested("sum : ℤ × ℤ → ℤ\n  n, total ↦ total   when n ≤ 0\n  n, total ↦ sum (n - 1) (total + n)\n\ntest sum\n  (20000000, 0) ↦ 200000010000000\n").status).toBe(0);
   });
 });
 

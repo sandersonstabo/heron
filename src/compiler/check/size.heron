@@ -1,0 +1,235 @@
+gives least, depth_columns, arcs_of, Arc, Linear, Size, Sizes, Result, unknown_size, no_sizes, size_of, parts_of, one_or_tuple, below, bind_size, bind_sizes, results_from, shape_key, pattern_key, bind_locals, learn_fact, facts_in, is_bounded, linear_sum, linear_scaled, parameter
+
+use ../data/list
+use ../data/table
+use ../syntax/tree
+
+Arc    = Arc ℤ Bool
+Linear = Linear ℤ (List (ℤ × ℤ))
+Size   = Size (List Arc) (Maybe Linear) (List Arc)
+Sizes  = Sizes (Table Size) (List Linear) (Table Result)
+Result = Best ⊎ Parts (List (List Arc))
+
+depth_columns = 500
+unknown_size  = Size [] None []
+
+no_sizes : Table Result → Sizes
+  results ↦ Sizes Empty [] results
+
+parameter : ℤ → Size
+  i ↦ Size [Arc i False] (Some (Linear 0 [(i, 1)])) [Arc i False]
+
+below : Size → Size
+  Size arcs _ depths ↦ Size (all_strict arcs) None (all_strict depths)
+
+all_strict : List Arc → List Arc
+  arcs ↦ map arcs (Arc i _ ↦ Arc i True)
+
+tail_of : Size → Size
+  Size arcs _ depths ↦ Size (all_strict arcs) None depths
+
+linear_sum : Linear × Linear → Linear
+  Linear a xs, Linear b ys ↦ Linear (a + b) (fold ys xs (found, (i, n) ↦ added found i n))
+
+added : List (ℤ × ℤ) × ℤ × ℤ → List (ℤ × ℤ)
+  [], i, n             ↦ [(i, n)]
+  (j, m) ∷ rest, i, n  ↦ rest                     when i = j ∧ m + n = 0
+  (j, m) ∷ rest, i, n  ↦ (j, m + n) ∷ rest        when i = j
+  (j, m) ∷ rest, i, n  ↦ (i, n) ∷ (j, m) ∷ rest   when i < j
+  first ∷ rest, i, n   ↦ first ∷ added rest i n
+
+linear_scaled : Linear × ℤ → Linear
+  _, 0            ↦ Linear 0 []
+  Linear a xs, k  ↦ Linear (a * k) (map xs (i, n ↦ (i, n * k)))
+
+size_of : Sizes × Expr → Size
+  Sizes known _ _, Name _ [w]      ↦ find known w ▷ (Some size ↦ size; None ↦ unknown_size)
+  _, Constant _ (Whole n)          ↦ Size [] (Some (Linear n [])) []
+  sizes, Unary _ "-" e             ↦ Size [] (linear_of sizes e ▷ (Some l ↦ Some (linear_scaled l (-1)); None ↦ None)) []
+  sizes, Binary _ "+" a b          ↦ Size [] (combined (linear_of sizes a) (linear_of sizes b) 1) []
+  sizes, Binary _ "-" a b          ↦ Size [] (combined (linear_of sizes a) (linear_of sizes b) (-1)) []
+  sizes, Binary _ "/" a (Constant _ (Whole k))  ↦ divided sizes (linear_of sizes a) k
+  Sizes known _ _, Tag _ w         ↦ rebuilt known (Some w)
+  Sizes known facts results, Apply _ (Tag a w) es  ↦ with_depth (rebuilt known (shape_key (Apply a (Tag a w) es))) (depth_of (Sizes known facts results) es)
+  sizes, Tuple _ es                ↦ Size [] None (depth_of sizes es)
+  sizes, Items _ es                ↦ Size [] None (depth_of sizes es)
+  Sizes known facts results, Binary a "∷" b c  ↦ with_depth (rebuilt known (shape_key (Binary a "∷" b c))) (list_depth (Sizes known facts results) b c)
+  sizes, Apply at (Name a [g]) es  ↦ parts_of sizes (Apply at (Name a [g]) es) ▷ ([size] ↦ size; _ ↦ unknown_size)
+  _, _                             ↦ unknown_size
+
+with_depth : Size × List Arc → Size
+  Size arcs l [], depths  ↦ Size arcs l depths
+  size, _                 ↦ size
+
+depth_of : Sizes × List Expr → List Arc
+  sizes, es ↦ keep es (e ↦ ¬ is_plain e) ▷ (
+      [] ↦ [];
+      e ∷ rest ↦ fold rest (strict_depths sizes e) (found, other ↦ shared found (strict_depths sizes other)) ▷ (arcs ↦ map arcs (Arc i _ ↦ Arc i False)))
+
+list_depth : Sizes × Expr × Expr → List Arc
+  sizes, first, rest ↦ shared (map (strict_depths sizes first) (Arc i _ ↦ Arc i False)) (size_of sizes rest ▷ (Size _ _ depths ↦ depths))
+
+strict_depths : Sizes × Expr → List Arc
+  sizes, e ↦ size_of sizes e ▷ (Size _ _ depths ↦ keep depths (Arc _ strict ↦ strict))
+
+is_plain : Expr → Bool
+  Constant _ _  ↦ True
+  Tag _ _       ↦ True
+  _             ↦ False
+
+rebuilt : Table Size × Maybe Text → Size
+  known, Some key  ↦ find known key ▷ (Some size ↦ size; None ↦ unknown_size)
+  _, None          ↦ unknown_size
+
+shape_key : Expr → Maybe Text
+  Name _ [w]             ↦ Some w
+  Tag _ w                ↦ Some w
+  Apply _ (Tag _ w) es   ↦ joined_keys w (map es shape_key)
+  Binary _ "∷" a b       ↦ joined_keys "∷" [shape_key a, shape_key b]
+  Constant _ (Whole n)   ↦ Some (decimal n)
+  Constant _ (Phrase t)  ↦ Some ("\"" ⧺ t ⧺ "\"")
+  _                      ↦ None
+
+pattern_key : Pattern → Maybe Text
+  Bind _ w           ↦ Some w
+  Tagged _ w []      ↦ Some w
+  Tagged _ w ps      ↦ joined_keys w (map ps pattern_key)
+  Prepend _ a b      ↦ joined_keys "∷" [pattern_key a, pattern_key b]
+  Same _ (Whole n)   ↦ Some (decimal n)
+  Same _ (Phrase t)  ↦ Some ("\"" ⧺ t ⧺ "\"")
+  _                  ↦ None
+
+joined_keys : Text × List (Maybe Text) → Maybe Text
+  w, keys ↦ any keys (key ↦ key = None) ▷ (
+      True ↦ None;
+      False ↦ Some (fold keys ("(" ⧺ w) (t, key ↦ t ⧺ " " ⧺ (key ▷ (Some k ↦ k; None ↦ ""))) ⧺ ")"))
+
+parts_of : Sizes × Expr → List Size
+  trust finishes
+  sizes, Tuple _ es  ↦ map es (e ↦ size_of sizes e)
+  Sizes known facts results, Apply _ (Name _ [g]) es  ↦ find results g ▷ (
+      Some (Parts parts) ↦ map parts (arcs ↦ through (Sizes known facts results) arcs es);
+      _ ↦ [unknown_size])
+  sizes, e           ↦ [size_of sizes e]
+
+through : Sizes × List Arc × List Expr → Size
+  sizes, arcs, es ↦ Size (flatten (map (keep arcs (Arc k _ ↦ k < depth_columns)) (Arc k strict ↦ size_of sizes (nth es k) ▷ (Size inner _ _ ↦ raised_arcs inner strict)))) None
+      (flatten (map (keep arcs (Arc k _ ↦ k ≥ depth_columns)) (Arc k strict ↦ size_of sizes (nth es (k - depth_columns)) ▷ (Size _ _ inner ↦ raised_arcs inner strict))))
+
+raised_arcs : List Arc × Bool → List Arc
+  arcs, strict ↦ map arcs (Arc i other ↦ Arc i (strict ∨ other))
+
+nth : List Expr × ℤ → Expr
+  [], _      ↦ Tuple 0 []
+  e ∷ _, 0   ↦ e
+  _ ∷ es, i  ↦ nth es (i - 1)
+
+one_or_tuple : ℤ × List Expr → Expr
+  _, [e]  ↦ e
+  at, es  ↦ Tuple at es
+
+results_from : Sizes × Outcome → Result
+  _, Fails _      ↦ Best
+  sizes, Gives e  ↦ result_from sizes e
+
+result_from : Sizes × Expr → Result
+  trust finishes
+  sizes, Apply at (Choice b cs) es     ↦ result_from sizes (Binary at "▷" (one_or_tuple at es) (Choice b cs))
+  sizes, Binary _ "▷" e (Choice _ cs)  ↦ fold cs Best (found, Clause _ handles ps out _ ls ↦ least found (results_from (bind_locals (bind_sizes sizes ps (handles ▷ (True ↦ [unknown_size]; False ↦ parts_of sizes e))) ls) out))
+  Sizes known facts results, Apply at (Name a [g]) es  ↦ find results g ▷ (
+      Some Best ↦ Best;
+      _ ↦ Parts (map (parts_of (Sizes known facts results) (Apply at (Name a [g]) es)) arcs_of))
+  sizes, e                             ↦ Parts (map (parts_of sizes e) arcs_of)
+
+arcs_of : Size → List Arc
+  Size arcs _ depths ↦ arcs ⧺ map depths (Arc i strict ↦ Arc (i + depth_columns) strict)
+
+least : Result × Result → Result
+  Best, other       ↦ other
+  other, Best       ↦ other
+  Parts a, Parts b  ↦ Parts (#a = #b ▷ (True ↦ common a b; False ↦ [[]]))
+
+shared : List Arc × List Arc → List Arc
+  a, b ↦ flatten (map a (Arc i s ↦ keep b (Arc j _ ↦ i = j) ▷ (Arc _ t ∷ _ ↦ [Arc i (s ∧ t)]; [] ↦ [])))
+
+common : List (List Arc) × List (List Arc) → List (List Arc)
+  a ∷ as_, b ∷ bs  ↦ shared a b ∷ common as_ bs
+  _, _             ↦ []
+
+divided : Sizes × Maybe Linear × ℤ → Size
+  sizes, Some (Linear c [(i, 1)]), k  ↦ Size [Arc i True] None []   when k > 1 ∧ c ≤ 0 ∧ is_bounded sizes (Linear (-1) [(i, 1)])
+  _, _, _                             ↦ unknown_size
+
+linear_of : Sizes × Expr → Maybe Linear
+  sizes, e ↦ size_of sizes e ▷ (Size _ l _ ↦ l)
+
+combined : Maybe Linear × Maybe Linear × ℤ → Maybe Linear
+  Some a, Some b, sign  ↦ Some (linear_sum a (linear_scaled b sign))
+  _, _, _               ↦ None
+
+is_bounded : Sizes × Linear → Bool
+  Sizes _ facts _, Linear a xs ↦ any facts (Linear b ys ↦ xs = ys ∧ b ≤ a)
+
+bind_size : Sizes × Pattern × Size → Sizes
+  sizes, p, size ↦ bind_inner (known_shape sizes (pattern_key p) size) p size
+
+known_shape : Sizes × Maybe Text × Size → Sizes
+  Sizes known facts results, Some key, size  ↦ Sizes (put (find known key ▷ (Some _ ↦ without_shapes known; None ↦ known)) key size) facts results
+  sizes, None, _                             ↦ sizes
+
+without_shapes : Table Size → Table Size
+  known ↦ fold (entries known) Empty (table, (key, size) ↦ is_shape key ▷ (True ↦ table; False ↦ put table key size))
+
+is_shape : Text → Bool
+  key ↦ key ▷ starts_open
+
+starts_open : Char ⇝¹ Bool
+  Look
+  Look ? '('  ! True
+  Look ? _    ! False
+
+bind_inner : Sizes × Pattern × Size → Sizes
+  sizes, Tagged _ _ ps, size  ↦ bind_each sizes ps (below size)
+  sizes, Pair _ ps, size      ↦ bind_each sizes ps (below size)
+  sizes, Several _ ps, size   ↦ bind_each sizes ps (below size)
+  sizes, Prepend _ a b, size  ↦ bind_size (bind_size sizes a (below size)) b (tail_of size)
+  sizes, Among _ p _, size    ↦ bind_size sizes p size
+  sizes, _, _                 ↦ sizes
+
+bind_each : Sizes × List Pattern × Size → Sizes
+  sizes, ps, size ↦ fold ps sizes (found, p ↦ bind_size found p size)
+
+bind_sizes : Sizes × List Pattern × List Size → Sizes
+  sizes, p ∷ ps, size ∷ rest  ↦ bind_sizes (bind_size sizes p size) ps rest   when #ps = #rest
+  sizes, [Pair _ ps], found   ↦ bind_sizes sizes ps found                     when #ps = #found
+  sizes, ps, [size]           ↦ bind_each sizes ps (below size)
+  sizes, ps, _                ↦ bind_each sizes ps unknown_size
+
+bind_locals : Sizes × List Local → Sizes
+  sizes, ls ↦ fold ls sizes (found, Let _ p e ↦ bind_local found p e)
+
+bind_local : Sizes × Pattern × Expr → Sizes
+  sizes, Pair _ ps, e  ↦ bind_sizes sizes ps (parts_of sizes e)
+  sizes, p, e          ↦ bind_size sizes p (size_of sizes e)
+
+learn_fact : Sizes × Expr × Bool → Sizes
+  Sizes known facts results, e, truth ↦ Sizes known (facts_in (Sizes known facts results) e truth ⧺ facts) results
+
+facts_in : Sizes × Expr × Bool → List Linear
+  sizes, Unary _ "¬" e, truth     ↦ facts_in sizes e (¬ truth)
+  sizes, Binary _ "∧" a b, True   ↦ facts_in sizes a True ⧺ facts_in sizes b True
+  sizes, Binary _ "∨" a b, False  ↦ facts_in sizes a False ⧺ facts_in sizes b False
+  sizes, Binary _ ">" a b, True   ↦ positive (linear_of sizes a) (linear_of sizes b) (-1)
+  sizes, Binary _ "≤" a b, False  ↦ positive (linear_of sizes a) (linear_of sizes b) (-1)
+  sizes, Binary _ "≥" a b, True   ↦ positive (linear_of sizes a) (linear_of sizes b) 0
+  sizes, Binary _ "<" a b, False  ↦ positive (linear_of sizes a) (linear_of sizes b) 0
+  sizes, Binary _ "<" a b, True   ↦ positive (linear_of sizes b) (linear_of sizes a) (-1)
+  sizes, Binary _ "≥" a b, False  ↦ positive (linear_of sizes b) (linear_of sizes a) (-1)
+  sizes, Binary _ "≤" a b, True   ↦ positive (linear_of sizes b) (linear_of sizes a) 0
+  sizes, Binary _ ">" a b, False  ↦ positive (linear_of sizes b) (linear_of sizes a) 0
+  sizes, Binary _ "=" a b, True   ↦ positive (linear_of sizes a) (linear_of sizes b) 0 ⧺ positive (linear_of sizes b) (linear_of sizes a) 0
+  sizes, Binary _ "≠" a b, False  ↦ positive (linear_of sizes a) (linear_of sizes b) 0 ⧺ positive (linear_of sizes b) (linear_of sizes a) 0
+  _, _, _                         ↦ []
+
+positive : Maybe Linear × Maybe Linear × ℤ → List Linear
+  a, b, shift ↦ combined a b (-1) ▷ (Some l ↦ [linear_sum l (Linear shift [])]; None ↦ [])

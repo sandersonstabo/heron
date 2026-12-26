@@ -59,6 +59,23 @@ A failure in any step is a failure of the whole function. It never causes anothe
 
 A `→` function must terminate for every argument of its type, including every function it could be passed. It terminates by recursion on a structurally smaller argument, or by a measure that decreases in a well-founded order. A decreasing integer is not enough without a lower bound. Otherwise its type is `⇀`. A `→` function cannot call a `⇀` function or be given one. The check covers functions and the machines they run as one call graph.
 
+The compiler shows this by size-change termination: along every endless chain of calls, something would have to get smaller endlessly. It knows these measures:
+
+- An argument is a part of the one before.
+- An argument is less deeply nested. The length of a list does not count towards its depth, so a filtered or regrouped list is not deeper.
+- A whole number, or a difference of numbers, goes down while a guard keeps it above a bound.
+
+What a polymorphic function hands to a function argument must come from its other arguments, because its type lets it make nothing else. This is how `map ts f` is known to call `f` on parts of `ts`.
+
+A function that finishes for a reason outside these can say so:
+
+```
+settle : Type × Solved → Type
+  trust finishes
+```
+
+`trust` is an assumption, not a proof. If it is wrong, the program can run forever, and nothing else goes wrong.
+
 ## Failures
 
 The part after `✗` is a set of data types. `✗ E ⊎ F` means a failure is an `E` or an `F`. The tags of different data types are different, so the two can always be told apart, and naming the same type twice changes nothing. A function that fails less than a type allows can be used there.
@@ -169,7 +186,7 @@ Replacement swaps a whole set of definitions between two inputs, never one at a 
 
 - That a well typed program never reaches a state in which no rule applies, and that replacement preserves this
 - That grouping does not matter for `⨟`
-- Termination. The compiler only checks that `→` functions do not use `⇀` ones. `many` in the parser is an example that this will reject: it repeats a reader that is not known to consume anything, and needs a contract on its argument
+- That the termination check is right. It follows a known method, but the version here, with the two measures and the use of polymorphic types, has no written proof
 - `□` is read and not checked. Ports, `∥` and `F64` are not in the compiler
 - `ℤ` stops the program past 63 bits instead of growing
 - A compiled program stops where the core asks for a proof: a zero divisor and a `scalar` out of range
