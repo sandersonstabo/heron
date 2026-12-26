@@ -1,0 +1,174 @@
+gives XmlToken ⊎, XmlReader, xml_reader, next_token
+
+use std/data/table
+use std/format/scan
+use std/format/xml/parts
+use std/format/xml/doctype
+
+XmlToken  = Open Text (List (Text × Text)) ⊎ Close Text ⊎ Chars Text ⊎ Comment Text ⊎ Instruction Text Text ⊎ Start Doctype ⊎ Finished
+Stage     = Before ⊎ Declared ⊎ Over
+Layer     = Layer {src : Array Byte, at : ℤ, depth : ℤ, name : Text}
+XmlReader = XmlReader {main : Array Byte, src : Array Byte, at : ℤ, place : ℤ, known : Known, open : List Text, depth : ℤ, layers : List Layer, busy : Table 𝟙, stage : Stage, ending : Bool, alone : Bool}
+Given     = Given {attributes : List (Text × Text), end : ℤ, ending : Bool, known : Known, seen : Table 𝟙}
+
+xml_reader : Text → XmlReader ✗ BadText
+  t ↦ bytes t ▷ (src ↦ started src ▷ (r ↦ r; ✗ slip ✗ bad_text src slip))
+
+started : Array Byte → XmlReader ✗ Slip
+  src ↦ first_forbidden src 0 ▷ (at ↦ at < #src ▷ (
+      True ✗ Slip at "XML cannot hold this character";
+      False ↦ (starts_at src 0 [0xef, 0xbb, 0xbf] ▷ (True ↦ 3; False ↦ 0)) ▷ (from ↦ (starts_at src from (bytes "<?xml") ∧ is_blank (byte_at src (from + 5)) ▷ (True ↦ heading_at src (from + 5); False ↦ (False, from))) ▷ (alone, at ↦
+      XmlReader {main = src, src, at, place = 0, known = nothing_known, open = [], depth = 0, layers = [], busy = empty, stage = Before, ending = False, alone}))))
+
+heading_at : Array Byte × ℤ → Bool × ℤ ✗ Slip
+  src, from ↦ setting_at src from "version" ▷ (
+      None ✗ Slip from "`version` is needed here";
+      Some (version, end) ↦ is_version (bytes version) ▷ (
+      False ✗ Slip from "this is not a version of XML 1";
+      True ↦ setting_at src end "encoding" ▷ (encoding ↦ (encoding ▷ (Some (w, end) ↦ is_encoding (bytes w) ▷ (True ↦ end; False ✗ Slip end "this is not the name of an encoding"); None ↦ end)) ▷ (end ↦
+          setting_at src end "standalone" ▷ (
+              None ↦ (False, heading_end src end);
+              Some ("yes", end) ↦ (True, heading_end src end);
+              Some ("no", end) ↦ (False, heading_end src end);
+              Some (_, end) ✗ Slip end "`standalone` is `yes` or `no`")))))
+
+heading_end : Array Byte × ℤ → ℤ ✗ Slip
+  src, from ↦ spaces_from src from ▷ (at ↦ starts_at src at [63, 62] ▷ (True ↦ at + 2; False ✗ Slip at "`?>` is needed here"))
+
+setting_at : Array Byte × ℤ × Text → Maybe (Text × ℤ) ✗ Slip
+  src, from, name ↦ spaces_from src from ▷ (at ↦ at > from ∧ starts_at src at (bytes name) ▷ (
+      False ↦ None;
+      True ↦ value_place src (at + #(bytes name)) ▷ (start ↦ literal_end src start ▷ (end ↦ Some (text_between src (start + 1) end, end + 1)))))
+
+value_place : Array Byte × ℤ → ℤ ✗ Slip
+  src, from ↦ spaces_from src from ▷ (at ↦ byte_at src at = 61 ▷ (True ↦ spaces_from src (at + 1); False ✗ Slip at "`=` is needed here"))
+
+is_version : Array Byte → Bool
+  b ↦ #b > 2 ∧ byte_at b 0 = 49 ∧ byte_at b 1 = 46 ∧ skipped b 2 (b ↦ b ∈ 48‥57) = #b
+
+is_encoding : Array Byte → Bool
+  b ↦ (byte_at b 0 ∈ 65‥90 ∨ byte_at b 0 ∈ 97‥122) ∧ skipped b 0 (b ↦ b ∈ 65‥90 ∨ b ∈ 97‥122 ∨ b ∈ 48‥57 ∨ b = 45 ∨ b = 46 ∨ b = 95) = #b
+
+next_token : XmlReader → XmlToken × XmlReader ✗ BadText
+  r ↦ token_from r ▷ (made ↦ made; ✗ Slip at why ✗ bad_text r.main (Slip at why))
+
+token_from : XmlReader → XmlToken × XmlReader ✗ Slip
+  trust finishes
+  r  ↦ r.ending ▷ (
+      True ↦ after_close r r.at;
+      False ↦ r.depth = 0 ▷ (
+          True ↦ outside_token r (spaces_from r.src r.at);
+          False ↦ r.layers ▷ (
+              [] ↦ inside_token r;
+              _ ↦ inside_token r ▷ (made ↦ made; ✗ Slip _ why ✗ Slip r.place why))))
+
+after_close : XmlReader × ℤ → XmlToken × XmlReader ✗ Slip
+  r, at ↦ r.open ▷ (
+      name ∷ open ↦ (Close name, r {at, open, depth = r.depth - 1, ending = False, stage = r.depth = 1 ▷ (True ↦ Over; False ↦ r.stage)});
+      [] ✗ Slip at "there is no element to close here")
+
+outside_token : XmlReader × ℤ → XmlToken × XmlReader ✗ Slip
+  r, at ↦ at ≥ #r.src ▷ (
+      True ↦ is_over r.stage ▷ (True ↦ (Finished, r {at}); False ✗ Slip at "an element is needed");
+      False ↦ starts_at r.src at [60, 33, 45, 45] ▷ (
+      True ↦ comment_at r at;
+      False ↦ starts_at r.src at [60, 63] ▷ (
+      True ↦ instruction_token r at;
+      False ↦ is_over r.stage ∨ byte_at r.src at ≠ 60 ▷ (
+          True ✗ Slip at "nothing else can stand outside of the one element";
+          False ↦ r.stage ▷ (
+              Before ↦ starts_at r.src at (bytes "<!DOCTYPE") ▷ (True ↦ doctype_at r.src at r.alone ▷ (made, end, known ↦ (Start made, r {at = end, known, stage = Declared})); False ↦ element_at r at);
+              _ ↦ element_at r at)))))
+
+is_over : Stage → Bool
+  Over  ↦ True
+  _     ↦ False
+
+comment_at : XmlReader × ℤ → XmlToken × XmlReader ✗ Slip
+  r, at ↦ comment_end r.src at ▷ (end ↦ (Comment (piece r (at + 4) end), r {at = end + 3}))
+
+instruction_token : XmlReader × ℤ → XmlToken × XmlReader ✗ Slip
+  r, at ↦ instruction_at r.src at ▷ (target, content, end ↦ (Instruction target content, r {at = end}))
+
+piece : XmlReader × ℤ × ℤ → Text
+  r, from, end ↦ r.layers ▷ ([] ↦ unbroken r.src from end; _ ↦ text_between r.src from end)
+
+inside_token : XmlReader → XmlToken × XmlReader ✗ Slip
+  trust finishes
+  r  ↦ chars_onto r r.at r.at "" ▷ (found, at ↦ found ≠ "" ▷ (
+      True ↦ (Chars found, r {at});
+      False ↦ at ≥ #r.src ▷ (
+          True ↦ layer_over r;
+          False ↦ byte_at r.src at = 38 ▷ (
+              True ↦ entity_token r at;
+              False ↦ byte_at r.src (at + 1) ▷ (
+              47 ↦ close_at r at;
+              63 ↦ instruction_token r at;
+              33 ↦ starts_at r.src at [60, 33, 45, 45] ▷ (True ↦ comment_at r at; False ✗ Slip at "this cannot stand inside an element");
+              _ ↦ element_at r at)))))
+
+layer_over : XmlReader → XmlToken × XmlReader ✗ Slip
+  trust finishes
+  r  ↦ r.layers ▷ (
+      [] ✗ Slip r.at (r.open ▷ (name ∷ _ ↦ "`<" ⧺ name ⧺ ">` is never closed"; [] ↦ "an element is needed"));
+      Layer {src, at, depth, name} ∷ layers ↦ r.depth = depth ▷ (
+      True ↦ token_from (r {src, at, layers, busy = drop r.busy name});
+      False ✗ Slip r.place ("an element does not end inside `&" ⧺ name ⧺ ";`, where it starts")))
+
+chars_onto : XmlReader × ℤ × ℤ × Text → Text × ℤ ✗ Slip
+  trust finishes
+  r, from, at, found  ↦ skipped r.src at (b ↦ b ≠ 60 ∧ b ≠ 38 ∧ b ≠ 93) ▷ (at ↦ at ≥ #r.src ▷ (
+      True ↦ (found ⧺ piece r from at, at);
+      False ↦ byte_at r.src at ▷ (
+          93 ↦ starts_at r.src at [93, 93, 62] ▷ (True ✗ Slip at "`]]>` has to be written as `]]&gt;`"; False ↦ chars_onto r from (at + 1) found);
+          60 ↦ starts_at r.src at (bytes "<![CDATA[") ▷ (
+          False ↦ (found ⧺ piece r from at, at);
+          True ↦ place_of r.src [93, 93, 62] (at + 9) ▷ (end ↦ end ≥ #r.src ▷ (True ✗ Slip at "this `<![CDATA[` is never closed"; False ↦ chars_onto r (end + 3) (end + 3) (found ⧺ piece r from at ⧺ piece r (at + 9) end))));
+          _ ↦ reference_at r.src at ▷ (
+              Letter t, after ↦ chars_onto r after after (found ⧺ piece r from at ⧺ t);
+              Named _, _ ↦ (found ⧺ piece r from at, at)))))
+
+entity_token : XmlReader × ℤ → XmlToken × XmlReader ✗ Slip
+  trust finishes
+  r, at  ↦ reference_at r.src at ▷ (
+      Named name, after ↦ has r.busy name ▷ (
+          True ✗ Slip at ("`&" ⧺ name ⧺ ";` holds itself");
+          False ↦ find r.known.entities name ▷ (
+              Some (Inner t) ↦ bytes t ▷ (inner ↦ spent r.known (#inner + 1) at ▷ (known ↦
+              token_from (r {src = inner, at = 0, known, place = (r.layers ▷ ([] ↦ at; _ ↦ r.place)), layers = Layer {src = r.src, at = after, depth = r.depth, name} ∷ r.layers, busy = put r.busy name ()})));
+              other ↦ unknown_entity r.known name other at));
+      _, _ ✗ Slip at "a name is needed here")
+
+close_at : XmlReader × ℤ → XmlToken × XmlReader ✗ Slip
+  r, at ↦ r.layers ▷ (
+      Layer {depth} ∷ _ ✗ Slip at "an element cannot end inside another name than it starts in" when r.depth ≤ depth;
+      _ ↦ name_from r.src (at + 2) ▷ (name, end ↦ (r.open ▷ (wanted ∷ _ ↦ wanted; [] ↦ "")) ▷ (wanted ↦ name = wanted ▷ (
+      False ✗ Slip at ("`</" ⧺ wanted ⧺ ">` is needed here");
+      True ↦ spaces_from r.src end ▷ (last ↦ byte_at r.src last = 62 ▷ (True ↦ after_close r (last + 1); False ✗ Slip last "`>` is needed here"))))))
+
+element_at : XmlReader × ℤ → XmlToken × XmlReader ✗ Slip
+  r, at ↦ r.depth ≥ 1000000 ▷ (
+      True ✗ Slip at "this is nested deeper than a million levels";
+      False ↦ name_from r.src (at + 1) ▷ (name, end ↦ find r.known.rules name ▷ (rules ↦ each_attribute r end rules (Given {attributes = [], end, ending = False, known = r.known, seen = empty}) ▷ (held ↦ with_defaults held rules at ▷ (held ↦
+      (Open name (reverse held.attributes), r {at = held.end, known = held.known, open = name ∷ r.open, depth = r.depth + 1, ending = held.ending}))))))
+
+each_attribute : XmlReader × ℤ × Maybe Rules × Given → Given ✗ Slip
+  trust finishes
+  r, from, rules, held  ↦ spaces_from r.src from ▷ (at ↦ byte_at r.src at = 62 ▷ (
+      True ↦ held {end = at + 1};
+      False ↦ starts_at r.src at [47, 62] ▷ (
+      True ↦ held {end = at + 2, ending = True};
+      False ↦ at = from ▷ (
+          True ✗ Slip at "a space, `>` or `/>` is needed here";
+          False ↦ name_from r.src at ▷ (name, end ↦ has held.seen name ▷ (
+              True ✗ Slip at ("`" ⧺ name ⧺ "` is already given");
+              False ↦ attribute_value held.known r.src (value_place r.src end) (r.layers ▷ ([] ↦ True; _ ↦ False)) ▷ (t, end, known ↦
+              each_attribute r end rules (held {attributes = (name, tidied_value rules name t) ∷ held.attributes, known, seen = put held.seen name ()}))))))))
+
+tidied_value : Maybe Rules × Text × Text → Text
+  None, _, t           ↦ t
+  Some rules, name, t  ↦ find rules.tidied name ▷ (Some True ↦ collapsed t; _ ↦ t)
+
+with_defaults : Given × Maybe Rules × ℤ → Given ✗ Slip
+  held, None, _         ↦ held
+  held, Some rules, at  ↦ spent held.known rules.weight at ▷ (known ↦ held {known, attributes = fold (reverse rules.defaults) held.attributes (found, (name, t) ↦ has held.seen name ▷ (True ↦ found; False ↦ (name, t) ∷ found))})

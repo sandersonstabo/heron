@@ -1,0 +1,257 @@
+gives decode, encode, xml_plain, Xml ⊎, XmlDocument ⊎, BadXml ⊎, read_xml, read_xml_document, xml_text, xml_pretty, document_text, child, children, attribute, text_inside, with_namespaces
+
+use std/data/table
+use std/encoding/base64 (to_base64)
+use std/format/plain
+use std/format/scan
+use std/format/xml/doctype (Doctype)
+use std/format/xml/parts (is_name, is_blank, first_forbidden)
+use std/format/xml/tokens
+use std/number/float (show_float)
+use std/text/text (split, split_once, holds, ends_with, lower, repeat)
+
+Xml         = Element Text (List (Text × Text)) (List Xml) ⊎ Content Text ⊎ Note Text ⊎ Order Text Text
+XmlDocument = XmlDocument {before : List Xml, doctype : Maybe Doctype, root : Xml, after : List Xml}
+BadXml      = BadXml Text
+Frame       = Frame {name : Text, attributes : List (Text × Text), items : List Xml}
+Building    = Building {frames : List Frame, before : List Xml, doctype : Maybe Doctype, root : Maybe Xml, after : List Xml}
+
+decode : ∀ A. Text × Shape A → A ✗ BadText ⊎ Unfit
+  t, wanted ↦ from_members (xml_plain (read_xml t)) wanted
+
+encode : ∀ A. A × Text × Shape A → Text ✗ BadXml
+  x, name, given_shape ↦ xml_text (Element name [] (contents_of (to_plain x given_shape)))
+
+xml_plain : Xml → Plain
+  trust finishes
+  Element _ attributes items  ↦ keep attributes (w, _ ↦ ¬ is_namespace w) ▷ (own ↦ keep items is_element ▷ (inner ↦ (own, inner) ▷ (
+      [], [] ↦ Words (content_text items "");
+      _ ↦ Fields (map own (w, t ↦ (local_name w, Words t)) ⧺ map inner (x ↦ (local_name (name_of x), xml_plain x)) ⧺ loose_text (content_text items "")))))
+  Content t                   ↦ Words t
+  _                           ↦ Words ""
+
+is_namespace : Text → Bool
+  w ↦ w = "xmlns" ∨ starts_at (bytes w) 0 (bytes "xmlns:")
+
+is_element : Xml → Bool
+  Element _ _ _  ↦ True
+  _              ↦ False
+
+name_of : Xml → Text
+  Element w _ _  ↦ w
+  _              ↦ ""
+
+local_name : Text → Text
+  w ↦ split_once w ":" ▷ (Some (_, rest) ↦ rest; None ↦ w)
+
+content_text : List Xml × Text → Text
+  [], found                ↦ found
+  Content t ∷ rest, found  ↦ content_text rest (found ⧺ t)
+  _ ∷ rest, found          ↦ content_text rest found
+
+loose_text : Text → List (Text × Plain)
+  t ↦ bytes t ▷ (b ↦ skipped b 0 is_blank = #b ▷ (True ↦ []; False ↦ [("text", Words t)]))
+
+contents_of : Plain → List Xml
+  trust finishes
+  NoValue     ↦ []
+  Words ""    ↦ []
+  Words t     ↦ [Content t]
+  Truth b     ↦ [Content (b ▷ (True ↦ "true"; False ↦ "false"))]
+  Number n    ↦ [Content (decimal n)]
+  Fraction x  ↦ [Content (show_float x)]
+  Blob b      ↦ [Content (to_base64 b)]
+  Row ps      ↦ map ps (p ↦ Element "item" [] (contents_of p))
+  Fields ms   ↦ fold (reverse ms) [] (all, (w, p) ↦ elements_of w p ⧺ all)
+
+elements_of : Text × Plain → List Xml
+  trust finishes
+  _, NoValue  ↦ []
+  w, Row ps   ↦ map ps (p ↦ Element w [] (contents_of p))
+  w, p        ↦ [Element w [] (contents_of p)]
+
+read_xml : Text → Xml ✗ BadText
+  t ↦ (read_xml_document t).root
+
+read_xml_document : Text → XmlDocument ✗ BadText
+  t ↦ build (xml_reader t) (Building {frames = [], before = [], doctype = None, root = None, after = []})
+
+build : XmlReader × Building → XmlDocument ✗ BadText
+  trust finishes
+  r, b  ↦ next_token r ▷ (token, r ↦ token ▷ (
+      Open name attributes ↦ build r (b {frames = Frame {name, attributes, items = []} ∷ b.frames});
+      Close _ ↦ b.frames ▷ (
+          Frame {name, attributes, items} ∷ rest ↦ build r (put_in (b {frames = rest}) (Element name attributes (reverse items)));
+          [] ↦ build r b);
+      Chars t ↦ build r (put_in b (Content t));
+      Comment t ↦ build r (put_in b (Note t));
+      Instruction target t ↦ build r (put_in b (Order target t));
+      Start doctype ↦ build r (b {doctype = Some doctype});
+      Finished ↦ XmlDocument {before = reverse b.before, doctype = b.doctype, root = (b.root ▷ (Some x ↦ x; None ↦ Content "")), after = reverse b.after}))
+
+put_in : Building × Xml → Building
+  b, x ↦ (b.frames, x) ▷ (
+      Frame {name, attributes, items = Content a ∷ items} ∷ rest, Content t ↦ b {frames = Frame {name, attributes, items = Content (a ⧺ t) ∷ items} ∷ rest};
+      Frame {name, attributes, items} ∷ rest, _ ↦ b {frames = Frame {name, attributes, items = x ∷ items} ∷ rest};
+      [], Element _ _ _ ↦ b {root = Some x};
+      [], _ ↦ b.root ▷ (None ↦ b {before = x ∷ b.before}; Some _ ↦ b {after = x ∷ b.after}))
+
+child : Xml × Text → Maybe Xml
+  x, wanted ↦ children x wanted ▷ (found ∷ _ ↦ Some found; [] ↦ None)
+
+children : Xml × Text → List Xml
+  Element _ _ items, wanted  ↦ keep items (x ↦ is_element x ∧ name_of x = wanted)
+  _, _                       ↦ []
+
+attribute : Xml × Text → Maybe Text
+  Element _ attributes _, wanted  ↦ attribute_in attributes wanted
+  _, _                            ↦ None
+
+attribute_in : List (Text × Text) × Text → Maybe Text
+  [], _                  ↦ None
+  (w, t) ∷ rest, wanted  ↦ w = wanted ▷ (True ↦ Some t; False ↦ attribute_in rest wanted)
+
+text_inside : Xml → Text
+  x ↦ inside_onto "" x
+
+inside_onto : Text × Xml → Text
+  trust finishes
+  out, Content t          ↦ out ⧺ t
+  out, Element _ _ items  ↦ fold items out (out, x ↦ inside_onto out x)
+  out, _                  ↦ out
+
+xml_text : Xml → Text ✗ BadXml
+  x ↦ element_onto "" x (-1)
+
+xml_pretty : Xml → Text ✗ BadXml
+  x ↦ element_onto "" x 0 ⧺ "\n"
+
+document_text : XmlDocument → Text ✗ BadXml
+  d ↦ each_line (doctype_line (each_line "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" d.before) d.doctype) [d.root] ▷ (out ↦ each_line out d.after)
+
+each_line : Text × List Xml → Text ✗ BadXml
+  trust finishes
+  out, []      ↦ out
+  out, x ∷ xs  ↦ each_line (element_onto out x (-1) ⧺ "\n") xs
+
+doctype_line : Text × Maybe Doctype → Text
+  out, None  ↦ out
+  out, Some (Doctype {name, public, system, inner})  ↦ out ⧺ "<!DOCTYPE " ⧺ name ⧺ ((public, system) ▷ (
+      Some p, Some s ↦ " PUBLIC \"" ⧺ p ⧺ "\" " ⧺ in_quotes s;
+      _, Some s ↦ " SYSTEM " ⧺ in_quotes s;
+      _, _ ↦ "")) ⧺ (inner = "" ▷ (True ↦ ""; False ↦ " [" ⧺ inner ⧺ "]")) ⧺ ">\n"
+
+in_quotes : Text → Text
+  t ↦ holds t "\"" ▷ (True ↦ "'" ⧺ t ⧺ "'"; False ↦ "\"" ⧺ t ⧺ "\"")
+
+element_onto : Text × Xml × ℤ → Text ✗ BadXml
+  trust finishes
+  out, Content t, _                         ↦ out ⧺ escaped_text (known_characters t)
+  out, Note t, _                            ↦ holds t "--" ∨ ends_with t "-" ▷ (True ✗ BadXml "a comment cannot hold `--`"; False ↦ out ⧺ "<!--" ⧺ known_characters t ⧺ "-->")
+  out, Order target t, _                    ↦ holds t "?>" ∨ lower target = "xml" ▷ (True ✗ BadXml "this instruction cannot be written"; False ↦ out ⧺ "<?" ⧺ known_name target ⧺ (t = "" ▷ (True ↦ ""; False ↦ " ")) ⧺ known_characters t ⧺ "?>")
+  out, Element name attributes items, deep  ↦ attributes_onto (out ⧺ "<" ⧺ known_name name) attributes ▷ (out ↦ items ▷ (
+      [] ↦ out ⧺ "/>";
+      _ ↦ deep ≥ 0 ∧ deep < 100 ∧ ¬ has_content items ▷ (
+          True ↦ indented_onto (out ⧺ ">") items ("\n" ⧺ repeat "  " (deep + 1)) (deep + 1) ⧺ "\n" ⧺ repeat "  " deep ⧺ "</" ⧺ name ⧺ ">";
+          False ↦ items_onto (out ⧺ ">") items ⧺ "</" ⧺ name ⧺ ">")))
+
+items_onto : Text × List Xml → Text ✗ BadXml
+  trust finishes
+  out, []      ↦ out
+  out, x ∷ xs  ↦ items_onto (element_onto out x (-1)) xs
+
+indented_onto : Text × List Xml × Text × ℤ → Text ✗ BadXml
+  trust finishes
+  out, [], _, _           ↦ out
+  out, x ∷ xs, gap, deep  ↦ indented_onto (element_onto (out ⧺ gap) x deep) xs gap deep
+
+has_content : List Xml → Bool
+  []             ↦ False
+  Content _ ∷ _  ↦ True
+  _ ∷ rest       ↦ has_content rest
+
+attributes_onto : Text × List (Text × Text) → Text ✗ BadXml
+  trust finishes
+  out, []             ↦ out
+  out, (w, t) ∷ rest  ↦ attributes_onto (out ⧺ " " ⧺ known_name w ⧺ "=\"" ⧺ escaped_value (known_characters t) ⧺ "\"") rest
+
+known_name : Text → Text ✗ BadXml
+  w ↦ is_name w ▷ (True ↦ w; False ✗ BadXml ("`" ⧺ w ⧺ "` cannot be a name in XML"))
+
+known_characters : Text → Text ✗ BadXml
+  t ↦ bytes t ▷ (b ↦ first_forbidden b 0 ≥ #b ▷ (True ↦ t; False ✗ BadXml "this text holds a character that XML has no way to write"))
+
+escaped_text : Text → Text
+  t ↦ t ▷ escaping_text
+
+escaped_value : Text → Text
+  t ↦ t ▷ escaping_value
+
+escaping_text : Char ⇝¹ Text
+  Done ""
+  Done s ? ⊣     ! s
+  Done s ? '&'   ⇒ Done (s ⧺ "&amp;")
+  Done s ? '<'   ⇒ Done (s ⧺ "&lt;")
+  Done s ? '>'   ⇒ Done (s ⧺ "&gt;")
+  Done s ? '\r'  ⇒ Done (s ⧺ "&#13;")
+  Done s ? c     ⇒ Done (s ⧺ text c)
+
+escaping_value : Char ⇝¹ Text
+  Done ""
+  Done s ? ⊣     ! s
+  Done s ? '&'   ⇒ Done (s ⧺ "&amp;")
+  Done s ? '<'   ⇒ Done (s ⧺ "&lt;")
+  Done s ? '"'   ⇒ Done (s ⧺ "&quot;")
+  Done s ? '\r'  ⇒ Done (s ⧺ "&#13;")
+  Done s ? '\n'  ⇒ Done (s ⧺ "&#10;")
+  Done s ? '\t'  ⇒ Done (s ⧺ "&#9;")
+  Done s ? c     ⇒ Done (s ⧺ text c)
+
+with_namespaces : Xml → Xml ✗ BadXml
+  x ↦ in_namespaces x (put empty "xml" "http://www.w3.org/XML/1998/namespace")
+
+in_namespaces : Xml × Table Text → Xml ✗ BadXml
+  trust finishes
+  Element name attributes items, spaces  ↦ declared spaces attributes ▷ (spaces ↦
+      Element (whole_name spaces name True) (each_name spaces attributes empty) (each_in_namespaces items spaces))
+  x, _  ↦ x
+
+each_in_namespaces : List Xml × Table Text → List Xml ✗ BadXml
+  trust finishes
+  [], _           ↦ []
+  x ∷ xs, spaces  ↦ in_namespaces x spaces ∷ each_in_namespaces xs spaces
+
+declared : Table Text × List (Text × Text) → Table Text ✗ BadXml
+  trust finishes
+  spaces, []             ↦ spaces
+  spaces, (w, t) ∷ rest  ↦ is_namespace w ▷ (
+      False ↦ declared spaces rest;
+      True ↦ split w ":" ▷ (
+          ["xmlns"] ↦ is_reserved t ▷ (True ✗ BadXml "this namespace is kept for XML itself"; False ↦ declared (put spaces "" t) rest);
+          [_, "xml"] ↦ t = "http://www.w3.org/XML/1998/namespace" ▷ (True ↦ declared spaces rest; False ✗ BadXml "`xml` always stands for the same namespace");
+          [_, prefix] ↦ prefix = "xmlns" ∨ prefix = "" ∨ t = "" ∨ is_reserved t ▷ (True ✗ BadXml ("`" ⧺ w ⧺ "` cannot be declared like this"); False ↦ declared (put spaces prefix t) rest);
+          _ ✗ BadXml ("`" ⧺ w ⧺ "` has more than one `:`")))
+
+is_reserved : Text → Bool
+  t ↦ t = "http://www.w3.org/XML/1998/namespace" ∨ t = "http://www.w3.org/2000/xmlns/"
+
+whole_name : Table Text × Text × Bool → Text ✗ BadXml
+  spaces, w, element ↦ split w ":" ▷ (
+      [_] ↦ element ▷ (False ↦ w; True ↦ find spaces "" ▷ (None ↦ w; Some "" ↦ w; Some space ↦ "{" ⧺ space ⧺ "}" ⧺ w));
+      [prefix, own] ↦ is_name own ∧ is_name prefix ▷ (
+      False ✗ BadXml ("`" ⧺ w ⧺ "` is not a name in a namespace");
+      True ↦ find spaces prefix ▷ (Some space ↦ "{" ⧺ space ⧺ "}" ⧺ own; None ✗ BadXml ("`" ⧺ prefix ⧺ "` stands for no namespace here")));
+      _ ✗ BadXml ("`" ⧺ w ⧺ "` has more than one `:`"))
+
+each_name : Table Text × List (Text × Text) × Table 𝟙 → List (Text × Text) ✗ BadXml
+  trust finishes
+  _, [], _                     ↦ []
+  spaces, (w, t) ∷ rest, seen  ↦ is_namespace w ▷ (
+      True ↦ each_name spaces rest seen;
+      False ↦ whole_name spaces w False ▷ (name ↦ has seen name ▷ (True ✗ BadXml ("`" ⧺ name ⧺ "` is given twice"); False ↦ (name, t) ∷ each_name spaces rest (put seen name ()))))
+
+pretty : Text → Text ✗ BadText ⊎ BadXml
+  t ↦ xml_pretty (read_xml t)
+
+test pretty
+  "<a><b>x</b><c><d/></c></a>" ↦ "<a>\n  <b>x</b>\n  <c>\n    <d/>\n  </c>\n</a>\n"
