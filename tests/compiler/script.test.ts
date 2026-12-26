@@ -249,6 +249,37 @@ replied : Connection × Text ⇝¹ 𝟙 ✗ NetError needs receive, send
     server.stop();
   });
 
+  test("keeps a connection open for whoever gets it, and closes it with the last one", () => {
+    expect(
+      ran(`main : List Text ⇝¹ 𝟙 ✗ Text needs listen, connect, accept, send, receive, print
+  _ ⇒
+    door  ← ("127.0.0.1", 18232) @ listen ▷ (✗ e ✗ net_explained e)
+    asked ← start (reached 0)
+    found ← wait asked ▷ (some ↦ some; ✗ _ ↦ [])
+    guest ← door @ accept ▷ (✗ e ✗ net_explained e)
+    sent  ← start (greeted found)
+    ← wait sent ▷ (✗ _ ↦ ())
+    first ← guest @ receive ▷ (✗ e ✗ net_explained e)
+    last  ← guest @ receive ▷ (✗ e ✗ net_explained e)
+    ← shown first ⧺ shown last @ print
+
+shown : Maybe Text → Text
+  Some t  ↦ t ⧺ ";"
+  None    ↦ "end\\n"
+
+reached : ℤ ⇝¹ List (ℤ × Connection) ✗ NetError needs connect
+  n ⇒
+    guest ← ("127.0.0.1", 18232) @ connect
+    ! [(n, guest)]
+
+greeted : List (ℤ × Connection) ⇝¹ 𝟙 needs send
+  (_, guest) ∷ _ ⇒
+    ← (guest, "hello") @ send ▷ (✗ _ ↦ ())
+  [] ⇒ ! ()
+`),
+    ).toMatchObject({ status: 0, stdout: "hello;end\n", stderr: "" });
+  });
+
   test("runs another program without stopping the rest", () => {
     expect(
       ran(`main : List Text ⇝¹ ℤ needs run, sleep, print

@@ -189,7 +189,7 @@ The prelude has ports for the terminal (`print`, `report`, `line`), files (`read
 
 ### Starting
 
-`start task` does a task beside the script, and gives a `Running B`. `wait` is the task that gives its result, and `stop` ends it. Everything started belongs to the script that started it and ends with it, together with the files and connections it holds. An open file or connection belongs to the script that used it last.
+`start task` does a task beside the script, and gives a `Running B`. `wait` is the task that gives its result, and `stop` ends it. Everything started belongs to the script that started it and ends with it, together with the files and connections it holds. An open file or connection belongs to the script that used it last. When that script ends, what its result still holds passes to its owner, and the rest is closed.
 
 `start m` starts a machine and gives a value of type `A ⇝ B`. `x @ m` sends it `x` and gives what it answers. Every rule of such a machine must send exactly one value and go on, or fail. A failure leaves the state as it was. This is how scripts share something that changes: the machine takes one question at a time, so nobody sees a state in between.
 
