@@ -11,6 +11,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `algorithm/components` | Connected and strongly connected parts, bridges, cut points, and groups that grow together |
 | `algorithm/edit_distance` | Edit distances with your own costs, the longest common part, and the fewest edits (Myers) |
 | `algorithm/flow` | The largest flow, the smallest cut, and the cheapest flow of an amount |
+| `algorithm/geometry` | Points with whole coordinates and answers without rounding: hulls, crossings, inside or outside, closest and farthest pairs, and simpler lines |
 | `algorithm/matching` | The most pairs between two sides or in any graph, the cheapest assignment, and stable pairs |
 | `algorithm/search` | Places in a sorted array, and the first or last number for which something holds |
 | `algorithm/select` | The nth smallest, the smallest or largest few and the median, without sorting everything |
