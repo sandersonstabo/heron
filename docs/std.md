@@ -37,6 +37,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `hash/xxh32`, `hash/xxh64`, `hash/siphash` | Fast hashes for tables, SipHash with a secret key |
 | `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
 | `http/h1` | HTTP/1.0 and 1.1 as a state machine for both sides: bytes in, heads, content and trailers out |
+| `http/hpack`, `http/huffman` | The packed fields of HTTP/2, with their table, and the Huffman code below them |
 | `http/message` | What every version of HTTP shares: requests, responses, fields, media types, preferences, ranges, tags and dates |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/guest` | Helpers for writing a reader for a language of your own |

@@ -1,0 +1,139 @@
+gives HeaderTable, HpackWrong ⊎, header_table, table_limit, resized, hpack_decode, hpack_encode, prefixed, read_prefixed, string_bytes, read_string
+
+use std/data/bytes (latin_text, latin_bytes)
+use std/encoding/hex
+use std/http/huffman
+use std/http/message (Field)
+
+HeaderTable = HeaderTable {entries : List Field, size : ℤ, limit : ℤ, allowed : ℤ, told : Maybe ℤ}
+HpackWrong  = HpackWrong Text
+
+fixed_fields : Array Field = [(":authority", ""), (":method", "GET"), (":method", "POST"), (":path", "/"), (":path", "/index.html"), (":scheme", "http"), (":scheme", "https"), (":status", "200"), (":status", "204"), (":status", "206"), (":status", "304"), (":status", "400"), (":status", "404"), (":status", "500"), ("accept-charset", ""), ("accept-encoding", "gzip, deflate"), ("accept-language", ""), ("accept-ranges", ""), ("accept", ""), ("access-control-allow-origin", ""), ("age", ""), ("allow", ""), ("authorization", ""), ("cache-control", ""), ("content-disposition", ""), ("content-encoding", ""), ("content-language", ""), ("content-length", ""), ("content-location", ""), ("content-range", ""), ("content-type", ""), ("cookie", ""), ("date", ""), ("etag", ""), ("expect", ""), ("expires", ""), ("from", ""), ("host", ""), ("if-match", ""), ("if-modified-since", ""), ("if-none-match", ""), ("if-range", ""), ("if-unmodified-since", ""), ("last-modified", ""), ("link", ""), ("location", ""), ("max-forwards", ""), ("proxy-authenticate", ""), ("proxy-authorization", ""), ("range", ""), ("referer", ""), ("refresh", ""), ("retry-after", ""), ("server", ""), ("set-cookie", ""), ("strict-transport-security", ""), ("transfer-encoding", ""), ("user-agent", ""), ("vary", ""), ("via", ""), ("www-authenticate", "")]
+
+header_table : ℤ → HeaderTable
+  limit ↦ HeaderTable {entries = [], size = 0, limit, allowed = limit, told = None}
+
+table_limit : HeaderTable × ℤ → HeaderTable
+  table, allowed ↦ table {allowed}
+
+resized : HeaderTable × ℤ → HeaderTable
+  table, limit ↦ (shrunk (table {limit})) {told = Some (table.told ▷ (Some n ↦ n < limit ▷ (True ↦ n; False ↦ limit); None ↦ limit))}
+
+entry_size : Field → ℤ
+  name, value ↦ scalars name + scalars value + 32
+
+shrunk : HeaderTable → HeaderTable
+  table  ↦ table   when table.size ≤ table.limit
+  table  ↦ kept_entries table.entries table.limit 0 [] ▷ (entries, size ↦ table {entries, size})
+
+kept_entries : List Field × ℤ × ℤ × List Field → List Field × ℤ
+  entry ∷ rest, limit, size, found  ↦ kept_entries rest limit (size + entry_size entry) (entry ∷ found)   when size + entry_size entry ≤ limit
+  _, _, size, found                 ↦ (reverse found, size)
+
+added : HeaderTable × Field → HeaderTable
+  table, entry ↦ entry_size entry > table.limit ▷ (True ↦ table {entries = [], size = 0}; False ↦ shrunk (table {entries = entry ∷ table.entries, size = table.size + entry_size entry}))
+
+entry_at : HeaderTable × ℤ → Field ✗ HpackWrong
+  _, n      ↦ item_at fixed_fields (n - 1)   when n ∈ 1‥61
+  table, n  ↦ nth table.entries (n - 62)
+
+nth : List Field × ℤ → Field ✗ HpackWrong
+  entry ∷ _, 0  ↦ entry
+  _ ∷ rest, n   ↦ nth rest (n - 1)   when n > 0
+  _, _          ✗ HpackWrong "a field points outside the table"
+
+hpack_decode : HeaderTable × Array Byte × ℤ → HeaderTable × List Field ✗ HpackWrong
+  table, b, most ↦ each_field table b 0 most True []
+
+each_field : HeaderTable × Array Byte × ℤ × ℤ × Bool × List Field → HeaderTable × List Field ✗ HpackWrong
+  trust finishes
+  _, _, _, left, _, _               ✗ HpackWrong "the fields are too large"   when left < 0
+  table, b, at, _, _, found         ↦ (table, reverse found)                  when at ≥ #b
+  table, b, at, left, start, found  ↦ item_at b at ▷ (
+      n ↦ read_prefixed b at 7 ▷ (index, at ↦ entry_at table index ▷ (entry ↦ each_field table b at (left - entry_size entry) False (entry ∷ found))) when n ≥ 128;
+      n ↦ literal_at table b at 6 ▷ (entry, at ↦ each_field (added table entry) b at (left - entry_size entry) False (entry ∷ found)) when n ≥ 64;
+      n ↦ read_prefixed b at 5 ▷ (size, at ↦ start ∧ size ≤ table.allowed ▷ (True ↦ each_field (shrunk (table {limit = size})) b at left True found; False ✗ HpackWrong "the size of the table changes where it may not")) when n ≥ 32;
+      _ ↦ literal_at table b at 4 ▷ (entry, at ↦ each_field table b at (left - entry_size entry) False (entry ∷ found)))
+
+literal_at : HeaderTable × Array Byte × ℤ × (1‥8) → Field × ℤ ✗ HpackWrong
+  table, b, at, bits ↦ read_prefixed b at bits ▷ (
+      0, at ↦ read_string b at 7 ▷ (name, at ↦ read_string b at 7 ▷ (value, at ↦ ((name, value), at)));
+      index, at ↦ entry_at table index ▷ (name, _ ↦ read_string b at 7 ▷ (value, at ↦ ((name, value), at))))
+
+read_prefixed : Array Byte × ℤ × (1‥8) → ℤ × ℤ ✗ HpackWrong
+  b, at, _     ✗ HpackWrong "a field ends too early"   when at ≥ #b
+  b, at, bits  ↦ item_at b at mod 2^bits ▷ (n ↦ n < 2^bits - 1 ▷ (True ↦ (n, at + 1); False ↦ more_of b (at + 1) 1 n))
+
+more_of : Array Byte × ℤ × ℤ × ℤ → ℤ × ℤ ✗ HpackWrong
+  b, at, scale, _  ✗ HpackWrong "a number is too large or ends too early"   when at ≥ #b ∨ scale > 2^56
+  b, at, scale, n  ↦ item_at b at < 128 ▷ (True ↦ (n + item_at b at * scale, at + 1); False ↦ more_of b (at + 1) (scale * 128) (n + (item_at b at - 128) * scale))
+
+read_string : Array Byte × ℤ × (1‥7) → Text × ℤ ✗ HpackWrong
+  b, at, bits ↦ read_prefixed b at bits ▷ (size, from ↦ from + size > #b ▷ (
+      True ✗ HpackWrong "a text ends too early";
+      False ↦ (item_at b at / 2^bits mod 2 = 1 ▷ (True ↦ from_huffman (part b from size) ▷ (found ↦ latin_text found; ✗ BadHuffman ✗ HpackWrong "the packed text is wrong"); False ↦ latin_text (part b from size)), from + size)))
+
+prefixed : ℤ × ℤ × (1‥8) → Array Byte
+  start, n, bits  ↦ [(start + n) mod 256]   when n < 2^bits - 1
+  start, n, bits  ↦ [(start + 2^bits - 1) mod 256] ⧺ rest_of (n - 2^bits + 1)
+
+rest_of : ℤ → Array Byte
+  n  ↦ [n mod 128 + 128] ⧺ rest_of (n / 128)   when n ≥ 128
+  n  ↦ [n mod 256]
+
+string_bytes : ℤ × Text × (1‥7) → Array Byte ✗ HpackWrong
+  start, t, bits ↦ latin_bytes t ▷ (
+      Some b ↦ huffman_size b < #b ▷ (True ↦ prefixed (start + 2^bits) (huffman_size b) bits ⧺ huffman_bytes b; False ↦ prefixed start (#b) bits ⧺ b);
+      None ✗ HpackWrong "a field has a sign that is not allowed")
+
+hpack_encode : HeaderTable × List Field × List Text → HeaderTable × Array Byte ✗ HpackWrong
+  table, fields, hidden ↦ each_encoded (table {told = None}) fields hidden (size_change table)
+
+size_change : HeaderTable → Array Byte
+  table ↦ table.told ▷ (Some n ↦ n < table.limit ▷ (True ↦ prefixed 32 n 5 ⧺ prefixed 32 table.limit 5; False ↦ prefixed 32 table.limit 5); None ↦ [])
+
+each_encoded : HeaderTable × List Field × List Text × Array Byte → HeaderTable × Array Byte ✗ HpackWrong
+  table, [], _, made                         ↦ (table, made)
+  table, (name, value) ∷ rest, hidden, made  ↦ place_in table name value ▷ (
+      Whole n ↦ each_encoded table rest hidden (made ⧺ prefixed 128 n 7);
+      Named n ↦ is_hidden hidden name ▷ (
+          True ↦ each_encoded table rest hidden (made ⧺ prefixed 16 n 4 ⧺ (n = 0 ▷ (True ↦ string_bytes 0 name 7; False ↦ [])) ⧺ string_bytes 0 value 7);
+          False ↦ each_encoded (added table (name, value)) rest hidden (made ⧺ prefixed 64 n 6 ⧺ (n = 0 ▷ (True ↦ string_bytes 0 name 7; False ↦ [])) ⧺ string_bytes 0 value 7)))
+
+Spot = Whole ℤ ⊎ Named ℤ
+
+is_hidden : List Text × Text → Bool
+  [], _           ↦ False
+  a ∷ rest, name  ↦ a = name ∨ is_hidden rest name
+
+place_in : HeaderTable × Text × Text → Spot
+  table, name, value ↦ in_entries table.entries name value 62 (in_fixed name value 0 (Named 0))
+
+in_fixed : Text × Text × ℤ × Spot → Spot
+  _, _, at, spot         ↦ spot   when at ≥ 61
+  name, value, at, spot  ↦ item_at fixed_fields at ▷ (a, b ↦ a = name ▷ (True ↦ b = value ▷ (True ↦ Whole (at + 1); False ↦ in_fixed name value (at + 1) (spot = Named 0 ▷ (True ↦ Named (at + 1); False ↦ spot))); False ↦ in_fixed name value (at + 1) spot))
+
+in_entries : List Field × Text × Text × ℤ × Spot → Spot
+  _, _, _, _, Whole n                  ↦ Whole n
+  [], _, _, _, spot                    ↦ spot
+  (a, b) ∷ rest, name, value, n, spot  ↦ a = name ▷ (True ↦ b = value ▷ (True ↦ Whole n; False ↦ in_entries rest name value (n + 1) (spot = Named 0 ▷ (True ↦ Named n; False ↦ spot))); False ↦ in_entries rest name value (n + 1) spot)
+
+read_all : List Text → Text ✗ HpackWrong
+  blocks ↦ each_block (header_table 256) blocks []
+
+each_block : HeaderTable × List Text × List Text → Text ✗ HpackWrong
+  table, [], found        ↦ join (reverse (decimal table.size ∷ found)) "\n"
+  table, t ∷ rest, found  ↦ hpack_decode table (from_hex t ▷ (b ↦ b; ✗ _ ↦ [])) 65536 ▷ (table, fields ↦ each_block table rest (join (map fields (name, value ↦ name ⧺ "=" ⧺ value)) "\n" ∷ found))
+
+test read_all
+  ["488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3", "4883640effc1c0bf"]  ↦ ":status=302\ncache-control=private\ndate=Mon, 21 Oct 2013 20:13:21 GMT\nlocation=https://www.example.com\n:status=307\ncache-control=private\ndate=Mon, 21 Oct 2013 20:13:21 GMT\nlocation=https://www.example.com\n222"
+  ["c6"]                        ✗ HpackWrong "a field points outside the table"
+  ["80"]                        ✗ HpackWrong "a field points outside the table"
+  ["8220"]                      ✗ HpackWrong "the size of the table changes where it may not"
+  ["7fffffffffffffffffffff01"]  ✗ HpackWrong "a number is too large or ends too early"
+
+put_and_read : List Field → List Field ✗ HpackWrong
+  fields ↦ hpack_encode (resized (header_table 4096) 60) fields ["secret"] ▷ (_, b ↦ hpack_decode (header_table 4096) b 65536 ▷ (_, found ↦ found))
+
+test put_and_read
+  [(":method", "GET"), ("secret", "a"), ("a", "b"), ("a", "b"), ("x", "é")] ↦ [(":method", "GET"), ("secret", "a"), ("a", "b"), ("a", "b"), ("x", "é")]
