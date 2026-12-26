@@ -1,0 +1,181 @@
+gives RsaHash ⊎, RsaPublic ⊎, RsaPrivate ⊎, RsaParts ⊎, public_key, private_key, sign_pkcs1, verify_pkcs1, sign_pss, verify_pss, sealed_oaep, opened_oaep
+
+use std/crypto/montgomery as m
+use std/crypto/montgomery (Modulus, Limbs)
+use std/crypto/refused
+use std/crypto/secret (is_equal, is_zero)
+use std/hash/blocks (Hidden)
+use std/hash/sha1 as sha1
+use std/hash/sha224 as sha224
+use std/hash/sha256 as sha256
+use std/hash/sha384 as sha384
+use std/hash/sha512 as sha512
+
+Long       = ℤ mod 2^64
+Private64  = Secret (ℤ mod 2^64)
+RsaHash    = WithSha1 ⊎ WithSha224 ⊎ WithSha256 ⊎ WithSha384 ⊎ WithSha512
+RsaPublic  = RsaPublic {modulus : Modulus, exponent : Array Byte, size : ℤ, bits : ℤ}
+RsaParts   = RsaParts {n : Array Byte, e : Array Byte, d : Array Hidden, p : Array Hidden, q : Array Hidden, dp : Array Hidden, dq : Array Hidden, inverse : Array Hidden}
+RsaPrivate = RsaPrivate {public : RsaPublic, p : Modulus, q : Modulus, dp : Array Hidden, dq : Array Hidden, inverse : Limbs, factor : Limbs}
+
+public_key : Array Byte × Array Byte → RsaPublic ✗ Refused
+  n, e ↦ (trimmed n 0, trimmed e 0) ▷ (n, e ↦ bits_of n ▷ (bits ↦ bits < 1024 ∨ bits > 16384 ∨ is_even n ∨ is_even e ∨ #e > 8 ∨ (#e = 1 ∧ item_at e 0 < 3) ▷ (
+      True ✗ BadKey;
+      False ↦ RsaPublic {modulus = modulus_of (secret_bytes n), exponent = e, size = #n, bits})))
+
+is_even : Array Byte → Bool
+  n  ↦ True   when #n = 0
+  n  ↦ item_at n (#n - 1) mod 2 = 0
+
+trimmed : Array Byte × ℤ → Array Byte
+  n, at  ↦ []                   when at ≥ #n
+  n, at  ↦ trimmed n (at + 1)   when item_at n at = 0
+  n, at  ↦ part n at (#n - at)
+
+bits_of : Array Byte → ℤ
+  n  ↦ 0   when #n = 0
+  n  ↦ #n * 8 - 8 + bit_length (item_at n 0) 0
+
+bit_length : ℤ × ℤ → ℤ
+  n, found  ↦ found   when n ≤ 0
+  n, found  ↦ bit_length (n / 2) (found + 1)
+
+modulus_of : Array Hidden → Modulus
+  n ↦ m.modulus (limbs_of n)
+
+limbs_of : Array Hidden → Limbs
+  n ↦ m.limbs_from n (m.limb_count (#n))
+
+private_key : RsaParts → RsaPrivate ✗ Refused
+  RsaParts n e _ p q dp dq inverse ↦ public_key n e ▷ (public ↦ #p < 32 ∨ #q < 32 ∨ #p + #q > public.size + 16 ∨ #dp = 0 ∨ #dp > #p ∨ #dq = 0 ∨ #dq > #q ∨ #inverse = 0 ∨ #inverse > #p ∨ hidden_even p ∨ hidden_even q ▷ (
+      True ✗ BadKey;
+      False ↦ (modulus_of p, modulus_of q) ▷ (first, second ↦ known (m.is_same (m.times public.modulus (m.into public.modulus (limbs_of p)) (m.into public.modulus (limbs_of q))) (m.none public.modulus.count)) ▷ (
+      True ↦ RsaPrivate {public, p = first, q = second, dp, dq, inverse = m.into first (limbs_of inverse), factor = m.into public.modulus (limbs_of q)};
+      False ✗ BadKey))))
+
+hidden_even : Array Hidden → Bool
+  n ↦ residue (revealed (item_at n (#n - 1) ∧ 1)) = 0
+
+known : Private64 → Bool
+  n ↦ residue (revealed n) = 1
+
+raised_public : RsaPublic × Array Hidden → Array Hidden ✗ Refused
+  key, x ↦ m.limbs_from x key.modulus.count ▷ (a ↦ known (m.is_below a key.modulus.limbs) ▷ (
+      True ↦ m.bytes_from (m.out_of key.modulus (m.power_known key.modulus (m.into key.modulus a) key.exponent)) key.size;
+      False ✗ BadLength))
+
+raised_private : RsaPrivate × Array Hidden → Array Hidden ✗ Refused
+  key, x ↦ m.limbs_from x key.public.modulus.count ▷ (a ↦ known (m.is_below a key.public.modulus.limbs) ▷ (
+      False ✗ BadLength;
+      True ↦ m.out_of key.q (m.power key.q (m.into key.q a) key.dq) ▷ (second ↦ m.out_of key.p (m.times key.p key.inverse (m.minus key.p (m.power key.p (m.into key.p a) key.dp) (m.into key.p second))) ▷ (gap ↦
+      m.plus key.public.modulus (m.into key.public.modulus second) (m.times key.public.modulus key.factor (m.into key.public.modulus gap)) ▷ (made ↦
+      known (m.is_same (m.power_known key.public.modulus made key.public.exponent) (m.into key.public.modulus a)) ▷ (
+      True ↦ m.bytes_from (m.out_of key.public.modulus made) key.public.size;
+      False ✗ BadKey))))))
+
+digest_of : RsaHash × Array Hidden → Array Hidden
+  WithSha1, content    ↦ sha1.finish_secret (sha1.add_secret sha1.start content)
+  WithSha224, content  ↦ sha224.finish_secret (sha224.add_secret sha224.start content)
+  WithSha256, content  ↦ sha256.finish_secret (sha256.add_secret sha256.start content)
+  WithSha384, content  ↦ sha384.finish_secret (sha384.add_secret sha384.start content)
+  WithSha512, content  ↦ sha512.finish_secret (sha512.add_secret sha512.start content)
+
+size_of : RsaHash → ℤ
+  WithSha1    ↦ 20
+  WithSha224  ↦ 28
+  WithSha256  ↦ 32
+  WithSha384  ↦ 48
+  WithSha512  ↦ 64
+
+name_of : RsaHash → Array Byte
+  WithSha1    ↦ [0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14]
+  WithSha224  ↦ [0x30, 0x2d, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x04, 0x05, 0x00, 0x04, 0x1c]
+  WithSha256  ↦ [0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]
+  WithSha384  ↦ [0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30]
+  WithSha512  ↦ [0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40]
+
+digest : RsaHash × Array Byte → Array Byte
+  hash, content ↦ revealed_bytes (digest_of hash (secret_bytes content))
+
+filler : ℤ × Byte → Array Byte
+  size, value ↦ freeze (array (larger_of size 0) value)
+
+larger_of : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+named_digest : ℤ × RsaHash × Array Byte → Array Byte
+  size, hash, content ↦ name_of hash ⧺ digest hash content ▷ (named ↦ [0, 1] ⧺ filler (size - 3 - #named) 255 ⧺ [0] ⧺ named)
+
+sign_pkcs1 : RsaPrivate × RsaHash × Array Byte → Array Byte ✗ Refused
+  key, hash, content ↦ raised_private key (secret_bytes (named_digest key.public.size hash content)) ▷ (s ↦ revealed_bytes s)
+
+verify_pkcs1 : RsaPublic × RsaHash × Array Byte × Array Byte → Bool
+  key, _, _, signature           ↦ False   when #signature ≠ key.size
+  key, hash, content, signature  ↦ raised_public key (secret_bytes signature) ▷ (found ↦ revealed_bytes found = named_digest key.size hash content; ✗ _ ↦ False)
+
+stretched : RsaHash × Array Hidden × ℤ → Array Hidden
+  hash, seed, size ↦ part (each_stretch hash seed ((size + size_of hash - 1) / size_of hash) 0 []) 0 size
+
+each_stretch : RsaHash × Array Hidden × ℤ × ℤ × Array Hidden → Array Hidden
+  _, _, count, at, made        ↦ made   when at ≥ count
+  hash, seed, count, at, made  ↦ each_stretch hash seed count (at + 1) (made ⧺ digest_of hash (seed ⧺ secret_bytes [0, 0, at / 256 mod 256, at mod 256]))
+
+mixed : Array Hidden × Array Hidden → Array Hidden
+  a, b ↦ freeze (each_mixed a b (array (#a) 0) 0)
+
+each_mixed : Array Hidden × Array Hidden × (Array Hidden)¹ × ℤ → (Array Hidden)¹
+  a, _, made, at  ↦ made   when at ≥ #a
+  a, b, made, at  ↦ each_mixed a b (put_at made at (item_at a at ⊕ item_at b at)) (at + 1)
+
+pss_digest : RsaHash × Array Byte × Array Hidden → Array Hidden
+  hash, content, salt ↦ digest_of hash (secret_bytes (filler 8 0 ⧺ digest hash content) ⧺ salt)
+
+top_of : ℤ → Byte
+  bits ↦ 255 / 2^((8 - bits mod 8) mod 8) mod 256
+
+sign_pss : RsaPrivate × RsaHash × Array Byte × Array Byte → Array Byte ✗ Refused
+  key, hash, content, salt ↦ (key.public.bits + 6) / 8 ▷ (size ↦ size < size_of hash + #salt + 2 ▷ (
+      True ✗ BadLength;
+      False ↦ pss_digest hash content (secret_bytes salt) ▷ (h ↦ mixed (secret_bytes (filler (size - #salt - size_of hash - 2) 0 ⧺ [1] ⧺ salt)) (stretched hash h (size - size_of hash - 1)) ▷ (masked ↦
+      raised_private key (secret_bytes (filler (key.public.size - size) 0) ⧺ masked_first masked (top_of (key.public.bits - 1)) ⧺ h ⧺ [0xbc]) ▷ (s ↦ revealed_bytes s)))))
+
+verify_pss : RsaPublic × RsaHash × ℤ × Array Byte × Array Byte → Bool
+  key, _, _, _, signature                   ↦ False   when #signature ≠ key.size
+  key, hash, salt_size, content, signature  ↦ (key.bits + 6) / 8 ▷ (size ↦ salt_size < 0 ∨ size < size_of hash + salt_size + 2 ▷ (
+      True ↦ False;
+      False ↦ raised_public key (secret_bytes signature) ▷ (
+      ✗ _ ↦ False;
+      found ↦ pss_fits hash salt_size content (revealed_bytes found) (key.size - size) (size - size_of hash - 1) (top_of (key.bits - 1)))))
+
+masked_first : Array Hidden × Byte → Array Hidden
+  a, top ↦ [item_at a 0 ∧ item_at (secret_bytes [top]) 0] ⧺ part a 1 (#a - 1)
+
+pss_fits : RsaHash × ℤ × Array Byte × Array Byte × ℤ × ℤ × Byte → Bool
+  hash, salt_size, content, found, from, size, top ↦ (part found from size, part found (from + size) (size_of hash)) ▷ (masked, h ↦
+      item_at found (#found - 1) = 0xbc ∧ (from = 0 ∨ item_at found 0 = 0) ∧ item_at masked 0 ≤ top ∧ (revealed_bytes (masked_first (mixed (secret_bytes masked) (stretched hash (secret_bytes h) size)) top) ▷ (opened ↦
+      part opened 0 (size - salt_size) = filler (size - salt_size - 1) 0 ⧺ [1] ∧ revealed_bytes (pss_digest hash content (secret_bytes (part opened (size - salt_size) salt_size))) = h)))
+
+sealed_oaep : RsaPublic × RsaHash × Array Byte × Array Hidden × Array Hidden → Array Byte ✗ Refused
+  key, hash, label, seed, content ↦ size_of hash ▷ (h ↦ #seed ≠ h ∨ #content > key.size - 2 * h - 2 ▷ (
+      True ✗ BadLength;
+      False ↦ mixed (secret_bytes (digest hash label ⧺ filler (key.size - #content - 2 * h - 2) 0 ⧺ [1]) ⧺ content) (stretched hash seed (key.size - h - 1)) ▷ (body ↦
+      raised_public key ([0] ⧺ mixed seed (stretched hash body h) ⧺ body) ▷ (s ↦ revealed_bytes s))))
+
+opened_oaep : RsaPrivate × RsaHash × Array Byte × Array Byte → Array Hidden ✗ Refused
+  key, hash, _, sealed      ✗ BadSeal   when #sealed ≠ key.public.size ∨ key.public.size < 2 * size_of hash + 2
+  key, hash, label, sealed  ↦ size_of hash ▷ (h ↦ raised_private key (secret_bytes sealed) ▷ (
+      ✗ BadKey ✗ BadKey;
+      ✗ _ ✗ BadSeal;
+      found ↦ part found (1 + h) (#found - 1 - h) ▷ (body ↦ mixed body (stretched hash (mixed (part found 1 h) (stretched hash body h)) (#body)) ▷ (opened ↦
+      each_gap opened h 1 0 ((item_at found 0 mod Long) ∨ differing opened (secret_bytes (digest hash label)) 0 0) ▷ (start, bad ↦ known (is_zero bad) ▷ (
+      True ↦ residue (revealed start) ▷ (start ↦ part opened start (#opened - start));
+      False ✗ BadSeal))))))
+
+differing : Array Hidden × Array Hidden × ℤ × Private64 → Private64
+  _, b, at, found  ↦ found   when at ≥ #b
+  a, b, at, found  ↦ differing a b (at + 1) (found ∨ ((item_at a at ⊕ item_at b at) mod Long))
+
+each_gap : Array Hidden × ℤ × Private64 × Private64 × Private64 → Private64 × Private64
+  opened, at, looking, start, bad  ↦ (start, bad ∨ looking)   when at ≥ #opened
+  opened, at, looking, start, bad  ↦ item_at opened at mod Long ▷ (x ↦ (looking ∧ is_equal x 1, looking ∧ is_equal x 0) ▷ (ends, goes ↦
+      each_gap opened (at + 1) goes (start ∨ (-ends ∧ secret ((at + 1) mod Long))) (bad ∨ (looking ⊕ ends ⊕ goes))))
