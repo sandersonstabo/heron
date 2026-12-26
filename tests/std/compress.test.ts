@@ -1,4 +1,4 @@
-import { gunzipSync, gzipSync, deflateRawSync, inflateRawSync, deflateSync, inflateSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync, deflateRawSync, inflateRawSync, deflateSync, inflateSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
@@ -8,6 +8,7 @@ use std/compress/zlib as zlib
 use std/compress/lz4 as lz4
 use std/compress/snappy as snappy
 use std/compress/zstd as zstd
+use std/compress/brotli as brotli
 use std/compress/output
 use std/encoding/hex
 use std/text/text (split)
@@ -27,6 +28,8 @@ asked : Text × Array Byte → Array Byte ✗ BadPack
   "gunzip", b    ↦ gzip.unpack b
   "zlib", b      ↦ zlib.pack b
   "unzlib", b    ↦ zlib.unpack b
+  "brotli", b    ↦ brotli.pack b
+  "unbrotli", b  ↦ brotli.unpack b
   "zstd", b      ↦ zstd.pack b
   "unzstd", b    ↦ zstd.unpack b
   "lz4", b       ↦ lz4.unpack (lz4.pack b)
@@ -44,13 +47,14 @@ const contents: ReadonlyArray<Buffer> = [
   Buffer.from("the quick brown fox jumps over the lazy dog, the quick brown fox. ".repeat(40)),
   Buffer.alloc(70_000, 120),
   noise(3000),
+  Buffer.from("The website of the Government and the University, with information about the International Council. "),
   Buffer.concat([noise(500), Buffer.alloc(300), noise(500)]),
   Buffer.from(Array.from({ length: 5000 }, (_, at) => `${at * 37},`).join("")),
 ];
 
 type Reader = (content: Buffer) => Buffer;
-const readers: Readonly<Record<string, Reader>> = { stored: inflateRawSync, quick: inflateRawSync, deflate: inflateRawSync, gzip: gunzipSync, zlib: inflateSync, zstd: zstdDecompressSync };
-const writers: Readonly<Record<string, Reader>> = { inflate: deflateRawSync, gunzip: (content) => Buffer.concat([gzipSync(content), gzipSync(content)]), unzlib: deflateSync, unzstd: zstdCompressSync };
+const readers: Readonly<Record<string, Reader>> = { stored: inflateRawSync, quick: inflateRawSync, deflate: inflateRawSync, gzip: gunzipSync, zlib: inflateSync, zstd: zstdDecompressSync, brotli: brotliDecompressSync };
+const writers: Readonly<Record<string, Reader>> = { inflate: deflateRawSync, gunzip: (content) => Buffer.concat([gzipSync(content), gzipSync(content)]), unzlib: deflateSync, unzstd: zstdCompressSync, unbrotli: brotliCompressSync };
 
 const answers = (profile: string, questions: ReadonlyArray<readonly [string, Buffer]>): ReadonlyArray<string> => {
   const root = write_files({ "main.heron": program });
