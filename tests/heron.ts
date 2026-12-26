@@ -30,14 +30,16 @@ export const watched = (program: string, words: ReadonlyArray<string>) => {
   const collect = (part: Buffer) => (seen.text += part.toString());
   child.stdout.on("data", collect);
   child.stderr.on("data", collect);
-  const until = async (wanted: string, patience = 5000): Promise<void> => {
-    const at = seen.text.indexOf(wanted, seen.place);
-    if (at >= 0) seen.place = at + wanted.length;
-    else if (patience <= 0) throw new Error(`never saw ${wanted} in:\n${seen.text}`);
-    else {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      await until(wanted, patience - 10);
+  const until = async (wanted: string, patience = 5000): Promise<string> => {
+    const from = seen.place;
+    const at = seen.text.indexOf(wanted, from);
+    if (at >= 0) {
+      seen.place = at + wanted.length;
+      return seen.text.slice(from, at);
     }
+    if (patience <= 0) throw new Error(`never saw ${wanted} in:\n${seen.text}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return until(wanted, patience - 10);
   };
   onTestFinished(() => void child.kill("SIGTERM"));
   return { until };
