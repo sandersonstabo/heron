@@ -26,9 +26,12 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `encoding/hex`, `encoding/base32`, `encoding/base58` | Bytes to text and back |
 | `encoding/percent`, `encoding/punycode`, `encoding/utf16` | Text in addresses and forms, in domain names, and in two-byte units |
 | `encoding/varint` | LEB128 numbers of any size, with and without a sign, and zigzag |
+| `format/cbor` | CBOR (RFC 8949): `decode` and `encode` for a type of your own, `read_cbor` and `cbor_bytes` for a tree, `ordered_cbor_bytes` for signing, and `token_at` for reading piece by piece |
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `format/layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
+| `format/messagepack` | MessagePack, with the same functions, and times |
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
+| `format/scan` | What a reader of your own needs: numbers in either byte order, places in a text, and refusals that show the place |
 | `hash/sha256`, `hash/sha512`, `hash/sha224`, `hash/sha384`, `hash/sha512_256`, `hash/sha1`, `hash/md5` | The SHA-2 family, and SHA-1 and MD5 for formats that still ask for them |
 | `hash/sha3_224` to `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |
 | `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
