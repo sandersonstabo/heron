@@ -17,6 +17,7 @@ Nothing here is proved yet. Statements that still need a proof, or that the comp
 | `A ⇝ B` | Machine that receives values of `A` and sends values of `B` |
 | `A ⇝¹ B` | Machine that sends exactly one `B` over its whole run and then halts, unless it fails |
 | `T ✗ E` | The result may fail with an `E` |
+| `T¹` | A `T` that must be used exactly once |
 | `T needs R` | The machine uses the ports in `R` |
 | `∀ A. T` | Polymorphic type. `∀` stands only at the start of a signature |
 
@@ -87,6 +88,16 @@ from_hex t ▷ (n ↦ n; ✗ NotHex _ ↦ 0)
 ```
 
 A rule that starts with `✗` receives a failure of the expression to the left of `▷`. The other rules receive its value. The rules for one failure type must cover it, and that type then leaves the row. A type that no rule names stays in the row. `✗ _` handles everything. A failure raised inside the choice itself is not caught by it.
+
+## Values used exactly once
+
+`T¹` is the type of a `T` that must be used exactly once on every path. Data that holds one must be used exactly once too. The compiler rejects a rule that drops it, uses it twice, or uses it in only some choices, and a function kept for later cannot hold it. A function with type variables cannot be given one, because its type does not say whether it copies.
+
+`once` makes a `T¹` from a value of a data type and `spent` takes it back. A file that gives neither the tags of `T` nor a function that skips a step decides in this way how its `T¹` may be used.
+
+An array is made as `(Array A)¹`. Since there is only one user, `put_at` changes it in place and is still a function: nobody can see the old array. `freeze` gives an `Array A`, which can be shared and no longer changes. An index outside the array stops the program.
+
+A failure that passes through a function abandons the values it held.
 
 ## Machines
 

@@ -40,6 +40,7 @@ The formatter rewrites the plain spelling to the symbol.
 | `++` | `⧺` | `..` | `‥` |
 | `/=` | `≠` | `<=`, `>=` | `≤`, `≥` |
 | `~>1` | `⇝¹` | `-\|` | `⊣` |
+| `^1` | `¹` | | |
 
 In a path the symbol `‥` still means the folder above.
 

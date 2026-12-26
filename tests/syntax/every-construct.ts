@@ -6,7 +6,7 @@ use ../up/../side/some-long-file
 
 Tree A = Leaf ⊎ Node (Tree A) A (Tree A)
 
-f : ∀ A B. List A × (A → B ✗ E ⊎ F) → 𝟙 ✗ E ⊎ F
+f : ∀ A B. (List A)¹ × (A → B ✗ E ⊎ F) → 𝟙 ✗ E ⊎ F
   [], g        ↦ ¬(a ∧ b) ∨ #c ≥ 2 ⊃ d ⊃ e where a = 1, (b, [c]) = g a
   [x, y], _    ✗ E (x, -y) when x ∈ 'a'‥'z' ∪ "_"
   (-1, ()) ∷ _, _  ↦ ¬ a = -#-b ∧ ¬ ¬ () when ¬ c

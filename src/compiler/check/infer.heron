@@ -1,4 +1,4 @@
-gives State, Env, Later, Raised, fresh_state, infer, need, require, bind_all, check_clauses, check_locals, check_guard, add_fail, chain_type, is_chain, fresh_many, instance_of, whole_in
+gives State, Env, Later, Raised, fresh_state, infer, need, require, bind_all, check_clauses, check_locals, check_guard, add_fail, chain_type, is_chain, fresh_many, note_uses, instance_of, whole_in
 
 use ../data/list
 use ../data/table
@@ -8,9 +8,10 @@ use ../syntax/tree
 use ../data/numbered
 use ./known
 use ./type
+use ./usage
 
 Raised = Raised ℤ Type
-Later  = Compared ℤ Text Type ⊎ Covered ℤ Text (List Clause) Type ⊎ Fitted ℤ Pattern Type
+Later  = Compared ℤ Text Type ⊎ Covered ℤ Text (List Clause) Type ⊎ Fitted ℤ Pattern Type ⊎ Used ℤ Text Type Scope ⊎ Dropped ℤ Type ⊎ General ℤ (List Type) ⊎ Owned ℤ Type
 State  = State ℤ Solved (List Raised) (Maybe ℤ) (List Later)
 Env    = Env Known (Table Type) (List Text)
 
@@ -96,7 +97,7 @@ infer_name : Env × ℤ × Text × State → Type × State ✗ Problem
 
 infer_global : Env × ℤ × Text × State → Type × State ✗ Problem
   Env known locals seen, at, w, s ↦ find_sign known w ▷ (
-      Some (Signed _ params t) ↦ (replaced t types, s1) when ¬ is_machine_named known w where (types, s1) = instance_of params s;
+      Some (Signed _ params t) ↦ (replaced t types, params = [] ▷ (True ↦ s1; False ↦ later (General at (map params (p ↦ replaced (Rigid p) types))) s1)) when ¬ is_machine_named known w where (types, s1) = instance_of params s;
       Some _ ✗ Problem at "UNSUPPORTED" "a machine can only be used by sending it input";
       None ↦ infer_value (Env known locals seen) at w s)
 
@@ -110,12 +111,23 @@ infer_value : Env × ℤ × Text × State → Type × State ✗ Problem
 pure : Type × Type → Type
   from, to ↦ Fun from to [] False
 
+array_of : Type → Type
+  t ↦ Con "Array" [t]
+
 primitive : ℤ × Text × State → Type × State ✗ Problem
   _, "%text", s                ↦ (pure character words, s)
   _, "%code", s                ↦ (pure character integer, s)
   _, "%scalar", s              ↦ (pure integer character, s)
   _, "%scalars", s             ↦ (pure words integer, s)
-  _, "%reverse", s             ↦ (pure (list_of t) (list_of t), s1)   where (t, s1) = fresh s
+  _, "%reverse", s             ↦ (pure (list_of t) (list_of t), s1)                where (t, s1) = fresh s
+  at, "%once", s               ↦ (pure t (Con "¹" [t]), later (Owned at t) s1)     where (t, s1) = fresh s
+  _, "%spent", s               ↦ (pure (Con "¹" [t]) t, s1)                        where (t, s1) = fresh s
+  at, "%array", s              ↦ (pure (product_of [integer, t]) (Con "¹" [array_of t]), later (General at [t]) s1)   where (t, s1) = fresh s
+  _, "%put_at", s              ↦ (pure (product_of [Con "¹" [array_of t], integer, t]) (Con "¹" [array_of t]), s1)   where (t, s1) = fresh s
+  _, "%look_at", s             ↦ (pure (product_of [Con "¹" [array_of t], integer]) (product_of [Con "¹" [array_of t], t]), s1)   where (t, s1) = fresh s
+  _, "%freeze", s              ↦ (pure (Con "¹" [array_of t]) (array_of t), s1)    where (t, s1) = fresh s
+  _, "%item_at", s             ↦ (pure (product_of [array_of t, integer]) t, s1)   where (t, s1) = fresh s
+  _, "%size", s                ↦ (pure (array_of t) integer, s1)                   where (t, s1) = fresh s
   _, "%system_arguments", s    ↦ (pure integer (list_of words), s)
   _, "%system_call", s         ↦ (pure (product_of [integer, list_of integer]) integer, s)
   _, "%system_address", s      ↦ (pure words integer, s)
@@ -218,9 +230,20 @@ check_clauses : Env × ℤ × Text × List Clause × Type × Type × State → S
   env, at, name, cs, from, to, s ↦ later (Covered at name cs from) (try_fold cs s (found, c ↦ check_clause env name c from to found))
 
 check_clause : Env × Text × Clause × Type × Type × State → State ✗ Problem
-  env, name, Clause at _ ps out guard ls, from, to, s ↦ check_outcome inner out to s3
+  env, name, Clause at handles ps out guard ls, from, to, s ↦ check_outcome inner out to s4
       where types = argument_types at name (#ps) (settled from s), (bound, s1) = bind_all env ps types s,
-            s2 = check_guard bound guard s1, (inner, s3) = check_locals bound ls s2
+            s2 = check_guard bound guard s1, (inner, s3) = check_locals bound ls s2,
+            s4 = note_uses inner (flatten (map ps bound_names)) ls (clause_scope (Clause at handles ps out guard ls)) s3
+
+note_uses : Env × List (ℤ × Text) × List Local × Scope × State → State
+  env, names, ls, Scope guard others es, s ↦ note_locals env ls es (fold names s (found, (at, w) ↦ note_use env at w (Scope guard others es) found))
+
+note_use : Env × ℤ × Text × Scope × State → State
+  Env _ locals _, at, w, scope, s ↦ find locals w ▷ (Some t ↦ later (Used at w t scope) s; None ↦ s)
+
+note_locals : Env × List Local × List Expr × State → State
+  _, [], _, s                   ↦ s
+  env, Let _ p _ ∷ rest, es, s  ↦ note_locals env rest es (fold (bound_names p) s (found, (at, w) ↦ note_use env at w (Scope None rest es) found))
 
 argument_types : ℤ × Text × ℤ × Type → List Type ✗ Problem
   _, _, 1, t           ↦ [t]
@@ -245,7 +268,7 @@ bind_all : Env × List Pattern × List Type × State → Env × State ✗ Proble
   env, _, _, s            ↦ (env, s)
 
 bind : Env × Pattern × Type × State → Env × State ✗ Problem
-  env, Any _, _, s                       ↦ (env, s)
+  env, Any at, t, s                      ↦ (env, later (Dropped at t) s)
   Env known locals seen, Bind _ w, t, s  ↦ (Env known (put locals w t) seen, s)
   _, Finish at, _, _                     ✗ Problem at "END_MISPLACED" "`⊣` can only be matched as a machine's input"
   env, Same at c, t, s                   ↦ (env, require at (constant_type c) t s)
