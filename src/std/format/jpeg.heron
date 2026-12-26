@@ -1,0 +1,620 @@
+gives decode, encode, encode_with
+
+use std/compress/output (BadPack)
+use std/data/array
+use std/data/list as lists
+use std/data/words
+use std/format/binary
+use std/format/high_bits
+use std/format/picture
+
+Long  = ℤ mod 2^64
+Coef  = -0x8000‥0x7fff
+Part  = Part {name : Byte, across : 1‥4, down : 1‥4, scales : 0‥3, wide : ℤ, high : ℤ, stride : ℤ, first : ℤ, blocks : ℤ}
+Codes = Codes {quick : Array (0‥0xffff), ends : Array ℤ, shifts : Array ℤ, names : Array Byte}
+Raw   = Raw {counts : Array Byte, names : Array Byte}
+Head  = Head {width : 0‥, height : 0‥, parts : List Part, most_across : 1‥4, most_down : 1‥4, cells_across : ℤ, cells_down : ℤ, stepwise : Bool}
+Known = Known {head : Maybe Head, scales : List (ℤ × Array ℤ), codes : List (ℤ × Raw), pause : ℤ, adobe : ℤ, jfif : Bool}
+Scan  = Scan {start : 0‥63, end : 0‥63, before : 0‥13, now : 0‥13}
+Unit  = Unit {part : Part, index : 0‥3, x : ℤ, y : ℤ, direct : Codes, rest : Codes}
+Flow  = Flow {at : ℤ, hold : Long, count : 0‥64, blank : ℤ, coefs : (Array Coef)¹, lasts : (Array ℤ)¹}
+Plane = Plane {data : Array Byte, stride : ℤ, wide : ℤ, high : ℤ, across : ℤ, down : ℤ}
+
+block_order : Array (0‥63) = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
+
+decode : Array Byte × ℤ → Picture ✗ BadPack
+  src, limit ↦ ensure (#src ≥ 2 ∧ item_at src 0 = 0xff ∧ item_at src 1 = 0xd8) 0 "this is not a JPEG" ▷ (_ ↦ before_scans src 2 limit (Known {head = None, scales = [], codes = [], pause = 0, adobe = -1, jfif = False}))
+
+marker_at : Array Byte × ℤ → ℤ × ℤ ✗ BadPack
+  trust finishes
+  src, at  ↦ ensure (item_at src (inside src at 2) = 0xff) at "a part has no marker" ▷ (_ ↦ item_at src (at + 1) ▷ (0xff ↦ marker_at src (at + 1); 0 ✗ BadPack at "a part has no marker"; n ↦ (n, at + 2)))
+
+before_scans : Array Byte × ℤ × ℤ × Known → Picture ✗ BadPack
+  trust finishes
+  src, at, limit, known  ↦ marker_at src at ▷ (kind, at ↦ segment_at src at ▷ (content ↦ at + 2 + #content ▷ (after ↦ kind ▷ (
+      0xda ↦ known.head ▷ (None ✗ BadPack at "a scan comes before the head"; Some head ↦ first_flow head ▷ (coefs, blocks ↦ each_scan src head known content after coefs (freeze (array 256 (-1))) blocks));
+      0xd9 ✗ BadPack at "the picture has no pixels";
+      _ ↦ before_scans src after limit (with_segment known kind content at limit)))))
+
+segment_at : Array Byte × ℤ → Array Byte ✗ BadPack
+  src, at ↦ high_number src at 2 ▷ (size ↦ ensure (size ≥ 2) at "a part is too short" ▷ (_ ↦ piece src (at + 2) (size - 2)))
+
+with_segment : Known × ℤ × Array Byte × ℤ × ℤ → Known ✗ BadPack
+  known, 0xdb, b, _, _       ↦ known {scales = each_scales b 0 known.scales}
+  known, 0xc4, b, _, _       ↦ known {codes = each_codes b 0 known.codes}
+  known, 0xdd, b, _, _       ↦ known {pause = high_number b 0 2}
+  known, 0xe0, b, _, _       ↦ known {jfif = known.jfif ∨ #b ≥ 5 ∧ part b 0 5 = [0x4a, 0x46, 0x49, 0x46, 0]}
+  known, 0xee, b, _, _       ↦ known {adobe = #b ≥ 12 ∧ part b 0 5 = [0x41, 0x64, 0x6f, 0x62, 0x65] ▷ (True ↦ item_at b 11; False ↦ known.adobe)}
+  known, kind, b, at, limit  ↦ ensure (known.head = None) at "the picture has two heads" ▷ (_ ↦ known {head = Some (head_of b (kind = 0xc2) limit)})   when kind ∈ 0xc0‥0xc2
+  _, kind, _, at, _          ✗ BadPack at "this kind of JPEG cannot be read"   when kind ∈ 0xc3‥0xcf ∧ kind ≠ 0xc8 ∨ kind ∈ 0xd0‥0xd9 ∨ kind = 1
+  known, _, _, _, _          ↦ known
+
+each_scales : Array Byte × ℤ × List (ℤ × Array ℤ) → List (ℤ × Array ℤ) ✗ BadPack
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ found; False ↦ item_at b at ▷ (head ↦ head < 16 ▷ (
+      True ↦ ensure (head < 4) at "there is no such table" ▷ (_ ↦ piece b (at + 1) 64 ▷ (values ↦ each_scales b (at + 65) (set_in found head (array_by 64 (i ↦ item_at values i)))));
+      False ↦ ensure (head < 20 ∧ head ≥ 16) at "there is no such table" ▷ (_ ↦ piece b (at + 1) 128 ▷ (values ↦ each_scales b (at + 129) (set_in found (head - 16) (array_by 64 (i ↦ item_at values (i * 2) * 256 + item_at values (i * 2 + 1)))))))))
+
+set_in : ∀ A. List (ℤ × A) × ℤ × A → List (ℤ × A)
+  found, name, x ↦ (name, x) ∷ keep found (other, _ ↦ other ≠ name)
+
+taken_from : ∀ A. List (ℤ × A) × ℤ → A ✗ BadPack
+  [], _                     ✗ BadPack 0 "a table was never given"
+  (name, x) ∷ rest, wanted  ↦ name = wanted ▷ (True ↦ x; False ↦ taken_from rest wanted)
+
+each_codes : Array Byte × ℤ × List (ℤ × Raw) → List (ℤ × Raw) ✗ BadPack
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ found; False ↦ ensure (item_at b at mod 16 < 4 ∧ item_at b at < 32) at "there is no such table" ▷ (_ ↦ piece b (at + 1) 16 ▷ (counts ↦ fold (list_of counts) 0 (a, n ↦ a + n) ▷ (size ↦
+      ensure (size ≤ 256) at "a table has too many codes" ▷ (_ ↦ each_codes b (at + 17 + size) (set_in found (item_at b at) (Raw {counts, names = piece b (at + 17) size})))))))
+
+codes_from : Raw → Codes ✗ BadPack
+  raw ↦ each_size raw 0 0 0 (array 1024 0) (array 17 0) (array 17 0)
+
+each_size : Raw × (0‥16) × ℤ × ℤ × (Array (0‥0xffff))¹ × (Array ℤ)¹ × (Array ℤ)¹ → Codes ✗ BadPack
+  raw, n, _, _, quick, ends, shifts      ↦ Codes {quick = freeze quick, ends = freeze ends, shifts = freeze shifts, names = raw.names}   when n ≥ 16
+  raw, n, code, at, quick, ends, shifts  ↦ item_at raw.counts n ▷ (count ↦ right_codes ((code + count) * 2^(15 - n)) ▷ (_ ↦
+      each_size raw (n + 1) ((code + count) * 2) (at + count) (n < 10 ▷ (True ↦ each_quick raw.names quick (n + 1) code at (at + count); False ↦ quick)) (put_at ends (n + 1) ((code + count) * 2^(15 - n))) (put_at shifts (n + 1) (at - code))))
+
+right_codes : ℤ → 𝟙 ✗ BadPack
+  end ↦ ensure (end ≤ 65536) 0 "the codes do not fit together"
+
+each_quick : Array Byte × (Array (0‥0xffff))¹ × ℤ × ℤ × ℤ × ℤ → (Array (0‥0xffff))¹
+  _, quick, _, _, at, end            ↦ quick   when at ≥ end
+  names, quick, size, code, at, end  ↦ each_quick names (each_same quick (code * 2^((10 - size) mod 16)) ((code + 1) * 2^((10 - size) mod 16)) ((item_at names at * 16 + size) mod 0x10000)) size (code + 1) (at + 1) end
+
+each_same : (Array (0‥0xffff))¹ × ℤ × ℤ × (0‥0xffff) → (Array (0‥0xffff))¹
+  quick, at, end, _  ↦ quick   when at ≥ end
+  quick, at, end, n  ↦ each_same (put_at quick at n) (at + 1) end n
+
+head_of : Array Byte × Bool × ℤ → Head ✗ BadPack
+  b, stepwise, limit ↦ (high_number b 0 1, high_number b 1 2, high_number b 3 2, high_number b 5 1) ▷ (depth, height, width, count ↦ ensure (depth = 8) 0 "only 8 bits for each sample can be read" ▷ (_ ↦ fits_limit width height limit ▷ (_ ↦
+      ensure (count = 1 ∨ count = 3 ∨ count = 4) 5 "this number of colours cannot be read" ▷ (_ ↦ parts_in b (list_of (array_by count (i ↦ i))) ▷ (parts ↦ fold parts 1 (a, p ↦ larger_factor a p.across) ▷ (across ↦ fold parts 1 (a, p ↦ larger_factor a p.down) ▷ (down ↦
+      (rounded width (across * 8), rounded height (down * 8)) ▷ (cells_across, cells_down ↦ whole_ratios parts across down ▷ (_ ↦
+      Head {width = positive width, height = positive height, parts = placed_parts parts width height across down cells_across cells_down 0, most_across = across, most_down = down, cells_across, cells_down, stepwise})))))))))
+
+positive : ℤ → 0‥
+  n  ↦ n   when n ≥ 0
+  _  ↦ 0
+
+rounded : ℤ × ℤ → ℤ
+  n, step  ↦ (n + step - 1) / step   when step > 0
+  n, _     ↦ n
+
+larger_factor : (1‥4) × (1‥4) → 1‥4
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+whole_ratios : List Part × (1‥4) × (1‥4) → 𝟙 ✗ BadPack
+  parts, across, down ↦ ensure (lists.every parts (p ↦ across mod p.across = 0 ∧ down mod p.down = 0)) 0 "these sizes of the colours cannot be read"
+
+parts_in : Array Byte × List ℤ → List Part ✗ BadPack
+  _, []        ↦ []
+  b, i ∷ rest  ↦ high_number b (7 + i * 3) 1 ▷ (sizes ↦ Part {name = item_at b (6 + i * 3), across = factor (sizes / 16), down = factor (sizes mod 16), scales = high_number b (8 + i * 3) 1 mod 4, wide = 0, high = 0, stride = 0, first = 0, blocks = 0} ∷ parts_in b rest)
+
+factor : ℤ → 1‥4 ✗ BadPack
+  n  ↦ n   when n ∈ 1‥4
+  _  ✗ BadPack 0 "a colour has a wrong size"
+
+placed_parts : List Part × ℤ × ℤ × (1‥4) × (1‥4) × ℤ × ℤ × ℤ → List Part
+  [], _, _, _, _, _, _, _  ↦ []
+  p ∷ rest, width, height, across, down, cells_across, cells_down, first  ↦ (cells_across * p.across, cells_down * p.down) ▷ (stride, blocks_down ↦
+      (p {wide = rounded (width * p.across) across, high = rounded (height * p.down) down, stride, first, blocks = stride * blocks_down}) ∷ placed_parts rest width height across down cells_across cells_down (first + stride * blocks_down))
+
+first_flow : Head → (Array Coef)¹ × ℤ
+  head ↦ fold head.parts 0 (sum, p ↦ sum + p.blocks) ▷ (blocks ↦ (array (blocks * 64) 0, blocks))
+
+each_scan : Array Byte × Head × Known × Array Byte × ℤ × (Array Coef)¹ × Array ℤ × ℤ → Picture ✗ BadPack
+  trust finishes
+  src, head, known, content, at, coefs, levels, blocks  ↦ scan_of head content ▷ (scan, chosen ↦ units_of known chosen scan ▷ (units ↦ checked_levels head (thaw levels) chosen scan ▷ (levels ↦
+      scan_end src at ▷ (end ↦ decoded_scan head known scan units (cleaned src at end) coefs ▷ (coefs ↦ after_scan src end known ▷ (kind, segment, after, known ↦ kind = 0xda ▷ (
+          True ↦ each_scan src head known segment after coefs levels blocks;
+          False ↦ picture_of head known (freeze coefs))))))))
+
+after_scan : Array Byte × ℤ × Known → ℤ × Array Byte × ℤ × Known ✗ BadPack
+  trust finishes
+  src, at, known  ↦ marker_at src at ▷ (0xd9, at ↦ (0xd9, [], at, known); kind, at ↦ segment_at src at ▷ (content ↦ kind = 0xda ▷ (True ↦ (kind, content, at + 2 + #content, known); False ↦ after_scan src (at + 2 + #content) (with_segment known kind content at 0))))
+
+scan_of : Head × Array Byte → Scan × List (Part × ℤ × ℤ) ✗ BadPack
+  head, b ↦ high_number b 0 1 ▷ (count ↦ ensure (count ∈ 1‥4 ∧ #b = 4 + count * 2) 0 "a scan has a wrong head" ▷ (_ ↦ (item_at b (1 + count * 2), item_at b (2 + count * 2), item_at b (3 + count * 2)) ▷ (start, end, levels ↦
+      (Scan {start = place_in start, end = place_in end, before = level_in (levels / 16), now = level_in (levels mod 16)}, chosen_parts head.parts b 0 count) ▷ (scan, chosen ↦ ensure (right_scan head scan count) 0 "a scan has a wrong head" ▷ (_ ↦ (scan, chosen))))))
+
+place_in : ℤ → 0‥63 ✗ BadPack
+  n  ↦ n   when n ∈ 0‥63
+  _  ✗ BadPack 0 "a scan has a wrong head"
+
+level_in : ℤ → 0‥13 ✗ BadPack
+  n  ↦ n   when n ∈ 0‥13
+  _  ✗ BadPack 0 "a scan has a wrong head"
+
+right_scan : Head × Scan × ℤ → Bool
+  head, scan, count ↦ head.stepwise ▷ (
+      True ↦ (scan.start = 0 ∧ scan.end = 0 ∨ scan.start > 0 ∧ scan.end ≥ scan.start ∧ count = 1) ∧ (scan.before = 0 ∨ scan.before = scan.now + 1);
+      False ↦ scan.start = 0 ∧ scan.end = 63 ∧ scan.before = 0 ∧ scan.now = 0)
+
+chosen_parts : List Part × Array Byte × ℤ × ℤ → List (Part × ℤ × ℤ) ✗ BadPack
+  _, _, i, count      ↦ []   when i ≥ count
+  parts, b, i, count  ↦ chosen_part (part_named parts (item_at b (1 + i * 2)) 0) (item_at b (2 + i * 2)) ∷ chosen_parts parts b (i + 1) count
+
+chosen_part : (Part × ℤ) × ℤ → Part × ℤ × ℤ
+  (p, index), tables ↦ (p, index, tables)
+
+part_named : List Part × Byte × ℤ → Part × ℤ ✗ BadPack
+  [], _, _            ✗ BadPack 0 "a scan names a colour that is not there"
+  p ∷ rest, name, at  ↦ p.name = name ▷ (True ↦ (p, at); False ↦ part_named rest name (at + 1))
+
+checked_levels : Head × (Array ℤ)¹ × List (Part × ℤ × ℤ) × Scan → Array ℤ ✗ BadPack
+  _, levels, [], _                          ↦ freeze levels
+  head, levels, (_, index, _) ∷ rest, scan  ↦ checked_levels head (each_level levels (index * 64 + scan.start) (index * 64 + scan.end) (scan.before = 0 ▷ (True ↦ -1; False ↦ scan.before)) scan.now) rest scan
+
+each_level : (Array ℤ)¹ × ℤ × ℤ × ℤ × ℤ → (Array ℤ)¹ ✗ BadPack
+  levels, at, end, _, _         ↦ levels   when at > end
+  levels, at, end, before, now  ↦ look_at levels at ▷ (levels, found ↦ ensure (found = before) 0 "a scan gives what was given already" ▷ (_ ↦ each_level (put_at levels at now) (at + 1) end before now))
+
+no_codes = Codes {quick = [], ends = [], shifts = [], names = []}
+
+units_of : Known × List (Part × ℤ × ℤ) × Scan → List Unit ✗ BadPack
+  _, [], _                                ↦ []
+  known, (p, index, tables) ∷ rest, scan  ↦ (scan.start = 0 ∧ scan.before = 0 ▷ (True ↦ codes_from (taken_from known.codes (tables / 16)); False ↦ no_codes), scan.end > 0 ▷ (True ↦ codes_from (taken_from known.codes (16 + tables mod 16)); False ↦ no_codes)) ▷ (direct, others ↦
+      each_cell p (index mod 4) direct others 0 0 ⧺ units_of known rest scan)
+
+each_cell : Part × (0‥3) × Codes × Codes × ℤ × ℤ → List Unit
+  trust finishes
+  p, index, direct, others, x, y  ↦ y ≥ p.down ▷ (True ↦ []; False ↦ x ≥ p.across ▷ (True ↦ each_cell p index direct others 0 (y + 1); False ↦ Unit {part = p, index, x, y, direct, rest = others} ∷ each_cell p index direct others (x + 1) y))
+
+scan_end : Array Byte × ℤ → ℤ ✗ BadPack
+  src, at  ↦ place_of src 0xff at (#src) ▷ (at ↦ next_byte src at ▷ (n ↦ n = 0 ∨ n ∈ 0xd0‥0xd7 ▷ (True ↦ scan_end src (at + 2); False ↦ at)))   when at < #src
+  _, _     ✗ CutShort
+  trust finishes
+
+next_byte : Array Byte × ℤ → Byte ✗ BadPack
+  src, at  ↦ item_at src (at + 1)   when at + 1 < #src
+  _, _     ✗ CutShort
+
+cleaned : Array Byte × ℤ × ℤ → List (Array Byte)
+  src, at, end ↦ each_clean src at end (array (end - at) 0) 0 0 []
+
+each_clean : Array Byte × ℤ × ℤ × (Array Byte)¹ × ℤ × ℤ × List (ℤ × ℤ) → List (Array Byte)
+  trust finishes
+  src, at, end, made, used, from, found  ↦ at ≥ end ▷ (
+      True ↦ freeze made ▷ (made ↦ map (reverse ((from, used) ∷ found)) (a, b ↦ part made a (b - a)));
+      False ↦ place_of src 0xff at end ▷ (mark ↦ copied_in made used src at (mark - at) ▷ (made ↦ used + mark - at ▷ (used ↦ mark ≥ end ▷ (
+          True ↦ each_clean src end end made used from found;
+          False ↦ item_at src (mark + 1) = 0 ▷ (True ↦ each_clean src (mark + 2) end (put_at made used 0xff) (used + 1) from found; False ↦ each_clean src (mark + 2) end made used used ((from, used) ∷ found)))))))
+
+decoded_scan : Head × Known × Scan × List Unit × List (Array Byte) × (Array Coef)¹ → (Array Coef)¹ ✗ BadPack
+  head, known, scan, units, pieces, coefs ↦ is_single units ▷ (
+      Some p ↦ (rounded p.wide 8, rounded p.high 8, lists.take units 1);
+      None ↦ (head.cells_across, head.cells_down, units)) ▷ (across, down, units ↦ each_piece head scan units pieces across (across * down) (known.pause = 0 ▷ (True ↦ across * down; False ↦ known.pause)) 0 coefs)
+
+is_single : List Unit → Maybe Part
+  []           ↦ None
+  unit ∷ rest  ↦ lists.every rest (other ↦ other.index = unit.index) ▷ (True ↦ Some unit.part; False ↦ None)
+
+each_piece : Head × Scan × List Unit × List (Array Byte) × ℤ × ℤ × ℤ × ℤ × (Array Coef)¹ → (Array Coef)¹ ✗ BadPack
+  trust finishes
+  head, scan, units, pieces, across, total, pause, at, coefs  ↦ at ≥ total ▷ (
+      True ↦ coefs;
+      False ↦ first_piece pieces ▷ (b, rest ↦ each_mcu head scan units b across at (smaller total (at + pause)) (Flow {at = 0, hold = 0, count = 0, blank = 0, coefs, lasts = array 4 0}) ▷ (Flow _ _ _ _ coefs lasts ↦ kept_first coefs (freeze lasts) ▷ (coefs ↦
+          each_piece head scan units rest across total pause (at + pause) coefs))))
+
+kept_first : (Array Coef)¹ × Array ℤ → (Array Coef)¹
+  a, _ ↦ a
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+first_piece : List (Array Byte) → Array Byte × List (Array Byte) ✗ BadPack
+  []        ✗ CutShort
+  b ∷ rest  ↦ (b, rest)
+
+each_mcu : Head × Scan × List Unit × Array Byte × ℤ × ℤ × ℤ × Flow → Flow ✗ BadPack
+  _, _, _, _, _, at, end, flow                 ↦ flow   when at ≥ end
+  head, scan, units, b, across, at, end, flow  ↦ each_mcu head scan units b across (at + 1) end (each_unit head scan units b (at mod across) (at / across) flow)
+
+each_unit : Head × Scan × List Unit × Array Byte × ℤ × ℤ × Flow → Flow ✗ BadPack
+  _, _, [], _, _, _, flow                 ↦ flow
+  head, scan, [unit], b, x, y, flow       ↦ one_block head.stepwise scan unit b ((unit.part.first + y * unit.part.stride + x) * 64) flow
+  head, scan, unit ∷ rest, b, x, y, flow  ↦ each_unit_of head scan rest b x y (one_block head.stepwise scan unit b (block_place unit x y) flow)
+
+each_unit_of : Head × Scan × List Unit × Array Byte × ℤ × ℤ × Flow → Flow ✗ BadPack
+  _, _, [], _, _, _, flow                 ↦ flow
+  head, scan, unit ∷ rest, b, x, y, flow  ↦ each_unit_of head scan rest b x y (one_block head.stepwise scan unit b (block_place unit x y) flow)
+
+block_place : Unit × ℤ × ℤ → ℤ
+  unit, x, y ↦ (unit.part.first + (y * unit.part.down + unit.y) * unit.part.stride + x * unit.part.across + unit.x) * 64
+
+one_block : Bool × Scan × Unit × Array Byte × ℤ × Flow → Flow ✗ BadPack
+  False, _, unit, b, to, flow  ↦ direct_value unit b to 0 flow ▷ (Flow at hold count blank coefs lasts ↦ each_value unit.rest b to 1 63 0 at hold count coefs ▷ (at, hold, count, _, coefs ↦ Flow at hold count blank coefs lasts))
+  _, scan, unit, b, to, flow   ↦ scan.start = 0 ▷ (
+      True ↦ scan.before = 0 ▷ (True ↦ direct_value unit b to scan.now flow; False ↦ direct_bit b to scan.now flow);
+      False ↦ scan.before = 0 ▷ (True ↦ first_values scan unit b to flow; False ↦ later_values scan unit b to flow))
+
+name_at : Codes × ℤ × Long × (0‥64) → ℤ ✗ BadPack
+  codes, _, hold, _ ↦ item_at codes.quick (residue (hold ≫ 54)) ▷ (0 ↦ long_name codes (residue (hold ≫ 48)) 11; entry ↦ entry)
+
+long_name : Codes × ℤ × ℤ → ℤ ✗ BadPack
+  _, _, size         ✗ BadPack 0 "no code has these bits"   when size > 16
+  codes, bits, size  ↦ bits < item_at codes.ends size ▷ (True ↦ item_at codes.names (item_at codes.shifts size + bits / 2^((16 - size) mod 16)) * 32 + size + 0x100000; False ↦ long_name codes bits (size + 1))
+
+entry_size : ℤ → 0‥31
+  entry  ↦ entry mod 16   when entry < 0x100000
+  entry  ↦ entry mod 32
+
+entry_name : ℤ → Byte
+  entry  ↦ entry / 16 mod 256   when entry < 0x100000
+  entry  ↦ entry / 32 mod 256
+
+without : (0‥64) × (0‥31) → 0‥64 ✗ BadPack
+  count, n  ↦ count - n   when n ≤ count
+  _, _      ✗ CutShort
+
+grown_value : Long × (0‥15) → ℤ
+  hold, size  ↦ residue (hold ≫ (64 - size)) ▷ (n ↦ n * 2 < 2^size ▷ (True ↦ n - 2^size + 1; False ↦ n))   when size > 0
+  _, _        ↦ 0
+
+held : ℤ → Coef
+  n  ↦ n   when n ∈ -0x8000‥0x7fff
+  _  ↦ 0
+
+direct_value : Unit × Array Byte × ℤ × (0‥13) × Flow → Flow ✗ BadPack
+  unit, b, to, now, Flow at hold count blank coefs lasts ↦ high_filled b (HighBits at hold count) ▷ (HighBits at hold count ↦ name_at unit.direct at hold count ▷ (entry ↦ direct_known unit to now (small_size entry) at (hold ≪ entry_size entry) (without count (entry_size entry)) blank coefs lasts))
+
+small_size : ℤ → 0‥15 ✗ BadPack
+  entry ↦ ensure (entry_name entry < 16) 0 "a direct value is too long" ▷ (_ ↦ low_half (entry_name entry))
+
+low_half : Byte → 0‥15
+  n ↦ n mod 16
+
+high_half : Byte → 0‥15
+  n ↦ n / 16
+
+direct_known : Unit × ℤ × (0‥13) × (0‥15) × ℤ × Long × (0‥64) × ℤ × (Array Coef)¹ × (Array ℤ)¹ → Flow ✗ BadPack
+  unit, to, now, size, at, hold, count, blank, coefs, lasts ↦ look_at lasts unit.index ▷ (lasts, last ↦ held (last + grown_value hold size) ▷ (n ↦ Flow at (hold ≪ size) (without count size) blank (put_at coefs to (held (n * 2^now))) (put_at lasts unit.index n)))
+
+direct_bit : Array Byte × ℤ × (0‥13) × Flow → Flow ✗ BadPack
+  b, to, now, Flow at hold count blank coefs lasts ↦ high_filled b (HighBits at hold count) ▷ (HighBits at hold count ↦ Flow at (hold ≪ 1) (without count 1) blank (residue (hold ≫ 63) = 1 ▷ (True ↦ look_at coefs to ▷ (coefs, n ↦ put_at coefs to (held (n / 2^(now + 1) * 2^(now + 1) + 2^now + n mod 2^now))); False ↦ coefs)) lasts)
+
+each_value : Codes × Array Byte × ℤ × ℤ × ℤ × (0‥13) × ℤ × Long × (0‥64) × (Array Coef)¹ → ℤ × Long × (0‥64) × ℤ × (Array Coef)¹ ✗ BadPack
+  trust finishes
+  codes, b, to, k, end, now, at, hold, count, coefs  ↦ k > end ▷ (
+      True ↦ (at, hold, count, 0, coefs);
+      False ↦ count < 32 ▷ (
+          True ↦ high_filled b (HighBits at hold count) ▷ (HighBits at hold count ↦ on_value codes b to k end now at hold count coefs);
+          False ↦ on_value codes b to k end now at hold count coefs))
+
+on_value : Codes × Array Byte × ℤ × ℤ × ℤ × (0‥13) × ℤ × Long × (0‥64) × (Array Coef)¹ → ℤ × Long × (0‥64) × ℤ × (Array Coef)¹ ✗ BadPack
+  trust finishes
+  codes, b, to, k, end, now, at, hold, count, coefs  ↦ name_at codes at hold count ▷ (entry ↦ (entry_name entry, entry_size entry) ▷ (name, used ↦ hold ≪ used ▷ (hold ↦ without count used ▷ (count ↦ low_half name ▷ (
+      0 ↦ name = 240 ▷ (
+          True ↦ each_value codes b to (k + 16) end now at hold count coefs;
+          False ↦ high_half name ▷ (0 ↦ (at, hold, count, 1, coefs); more ↦ (at, hold ≪ more, without count more, 2^more + run_bits hold more, coefs)));
+      size ↦ ensure (k + name / 16 ≤ end) 0 "a block has too many values" ▷ (_ ↦ each_value codes b to (k + name / 16 + 1) end now at (hold ≪ size) (without count size) (put_at coefs (to + item_at block_order (k + name / 16)) (held (grown_value hold size * 2^now)))))))))
+
+run_bits : Long × (0‥15) → ℤ
+  _, 0        ↦ 0
+  hold, size  ↦ residue (hold ≫ (64 - size))
+
+first_values : Scan × Unit × Array Byte × ℤ × Flow → Flow ✗ BadPack
+  scan, unit, b, to, Flow at hold count blank coefs lasts ↦ blank > 0 ▷ (
+      True ↦ Flow at hold count (blank - 1) coefs lasts;
+      False ↦ each_value unit.rest b to scan.start scan.end scan.now at hold count coefs ▷ (at, hold, count, run, coefs ↦ Flow at hold count (run > 0 ▷ (True ↦ run - 1; False ↦ 0)) coefs lasts))
+
+later_values : Scan × Unit × Array Byte × ℤ × Flow → Flow ✗ BadPack
+  scan, unit, b, to, Flow at hold count blank coefs lasts ↦ blank > 0 ▷ (
+      True ↦ each_bit b to scan.start scan.end scan.now (-1) at hold count coefs ▷ (_, at, hold, count, coefs ↦ Flow at hold count (blank - 1) coefs lasts);
+      False ↦ each_later unit.rest b to scan.start scan.end scan.now at hold count coefs ▷ (at, hold, count, run, coefs ↦ Flow at hold count (run > 0 ▷ (True ↦ run - 1; False ↦ 0)) coefs lasts))
+
+each_later : Codes × Array Byte × ℤ × ℤ × ℤ × (0‥13) × ℤ × Long × (0‥64) × (Array Coef)¹ → ℤ × Long × (0‥64) × ℤ × (Array Coef)¹ ✗ BadPack
+  trust finishes
+  codes, b, to, k, end, now, at, hold, count, coefs  ↦ k > end ▷ (
+      True ↦ (at, hold, count, 0, coefs);
+      False ↦ high_filled b (HighBits at hold count) ▷ (HighBits at hold count ↦ name_at codes at hold count ▷ (entry ↦ (entry_name entry, entry_size entry) ▷ (name, used ↦ hold ≪ used ▷ (hold ↦ without count used ▷ (count ↦ one_bit name ▷ (
+      0 ↦ name < 240 ▷ (
+          True ↦ high_half name ▷ (more ↦ each_bit b to k end now (-1) at (hold ≪ more) (without count more) coefs ▷ (_, at, after, count, coefs ↦ (at, after, count, 2^more + run_bits hold more, coefs)));
+          False ↦ each_bit b to k end now 15 at hold count coefs ▷ (k, at, hold, count, coefs ↦ each_later codes b to (k + 1) end now at hold count coefs));
+      _ ↦ (residue (hold ≫ 63) = 1 ▷ (True ↦ held (2^now); False ↦ held (-(2^now)))) ▷ (n ↦ each_bit b to k end now (name / 16) at (hold ≪ 1) (without count 1) coefs ▷ (k, at, hold, count, coefs ↦ ensure (k ≤ end) 0 "a block has too many values" ▷ (_ ↦
+      each_later codes b to (k + 1) end now at hold count (put_at coefs (to + item_at block_order k) n)))))))))))
+
+one_bit : Byte → 0‥1 ✗ BadPack
+  name  ↦ 0   when name mod 16 = 0
+  name  ↦ 1   when name mod 16 = 1
+  _     ✗ BadPack 0 "a later scan gives more than one bit"
+
+each_bit : Array Byte × ℤ × ℤ × ℤ × (0‥13) × ℤ × ℤ × Long × (0‥64) × (Array Coef)¹ → ℤ × ℤ × Long × (0‥64) × (Array Coef)¹ ✗ BadPack
+  trust finishes
+  b, to, k, end, now, zeros, at, hold, count, coefs  ↦ k > end ▷ (
+      True ↦ (k, at, hold, count, coefs);
+      False ↦ look_at coefs (to + item_at block_order k) ▷ (
+      coefs, 0 ↦ zeros = 0 ▷ (True ↦ (k, at, hold, count, coefs); False ↦ each_bit b to (k + 1) end now (zeros - 1) at hold count coefs);
+      coefs, n ↦ high_filled b (HighBits at hold count) ▷ (HighBits at hold count ↦ without count 1 ▷ (count ↦ each_bit b to (k + 1) end now zeros at (hold ≪ 1) count (residue (hold ≫ 63) = 1 ▷ (True ↦ put_at coefs (to + item_at block_order k) (held (with_bit n now)); False ↦ coefs))))))
+
+with_bit : Coef × (0‥13) → ℤ
+  n, now ↦ n > 0 ▷ (True ↦ n / 2^now mod 2 = 0 ▷ (True ↦ n + 2^now; False ↦ n); False ↦ -n / 2^now mod 2 = 0 ▷ (True ↦ n - 2^now; False ↦ n))
+
+picture_of : Head × Known × Array Coef → Picture ✗ BadPack
+  head, known, coefs ↦ planes_of head known coefs head.parts ▷ (planes ↦ planes ▷ (
+      [y] ↦ Picture {width = head.width, height = head.height, channels = 1, sample_size = 1, pixels = whole_plane y head.width head.height};
+      [a, b, c] ↦ Picture {width = head.width, height = head.height, channels = 3, sample_size = 1, pixels = freeze (each_colour (whole_plane a head.width head.height) (whole_plane b head.width head.height) (whole_plane c head.width head.height) (is_mixed head known) 0 (head.width * head.height) (array (head.width * head.height * 3) 0))};
+      [a, b, c, d] ↦ Picture {width = head.width, height = head.height, channels = 3, sample_size = 1, pixels = freeze (each_ink (freeze (each_colour (whole_plane a head.width head.height) (whole_plane b head.width head.height) (whole_plane c head.width head.height) (known.adobe = 2) 0 (head.width * head.height) (array (head.width * head.height * 3) 0)))
+      (whole_plane d head.width head.height) (known.adobe = 2) (known.adobe ≥ 0) 0 (head.width * head.height) (array (head.width * head.height * 3) 0))};
+      _ ✗ BadPack 0 "this number of colours cannot be read"))
+
+is_mixed : Head × Known → Bool
+  head, known ↦ known.jfif ∨ (known.adobe ≥ 0 ▷ (True ↦ known.adobe ≠ 0; False ↦ map head.parts (p ↦ p.name) ≠ [82, 71, 66]))
+
+planes_of : Head × Known × Array Coef × List Part → List Plane ✗ BadPack
+  _, _, _, []                   ↦ []
+  head, known, coefs, p ∷ rest  ↦ taken_from known.scales p.scales ▷ (scales ↦ Plane {data = freeze (each_idct coefs (spread_scales scales) p 0 p.blocks (array (p.blocks * 64) 0) (array 64 0)), stride = p.stride * 8, wide = p.wide, high = p.high, across = head.most_across / p.across, down = head.most_down / p.down} ∷ planes_of head known coefs rest)
+
+spread_scales : Array ℤ → Array ℤ
+  scales ↦ freeze (each_scale scales 0 (array 64 0))
+
+each_scale : Array ℤ × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  _, at, made       ↦ made   when at ≥ 64
+  scales, at, made  ↦ each_scale scales (at + 1) (put_at made (item_at block_order at) (item_at scales at))
+
+each_idct : Array Coef × Array ℤ × Part × ℤ × ℤ × (Array Byte)¹ × (Array ℤ)¹ → (Array Byte)¹
+  _, _, _, n, end, made, room           ↦ with_room made (freeze room)   when n ≥ end
+  coefs, scales, p, n, end, made, room  ↦ (n / larger 1 p.stride * p.stride * 64 + n mod larger 1 p.stride * 8) ▷ (to ↦ block_out coefs scales ((p.first + n) * 64) made room to (p.stride * 8) ▷ (made, room ↦ each_idct coefs scales p (n + 1) end made room))
+
+larger : (1‥) × ℤ → 1‥
+  a, b  ↦ b   when b > a
+  a, _  ↦ a
+
+with_room : (Array Byte)¹ × Array ℤ → (Array Byte)¹
+  made, _ ↦ made
+
+block_out : Array Coef × Array ℤ × ℤ × (Array Byte)¹ × (Array ℤ)¹ × ℤ × ℤ → (Array Byte)¹ × (Array ℤ)¹
+  coefs, scales, from, made, room, to, stride ↦ is_flat coefs from 1 ▷ (
+      True ↦ (each_flat made to stride 0 (bounded ((item_at coefs from * item_at scales 0 + 4) / 8 + 128)), room);
+      False ↦ freeze (each_column coefs scales from 0 room) ▷ (held ↦ (each_line held 0 made to stride, thaw held)))
+
+is_flat : Array Coef × ℤ × ℤ → Bool
+  _, _, k         ↦ True   when k ≥ 64
+  coefs, from, k  ↦ item_at coefs (from + k) = 0 ∧ is_flat coefs from (k + 1)
+
+each_flat : (Array Byte)¹ × ℤ × ℤ × ℤ × Byte → (Array Byte)¹
+  made, _, _, y, _        ↦ made   when y ≥ 8
+  made, to, stride, y, n  ↦ each_flat (repeated_back (put_at made (to + y * stride) n) (to + y * stride + 1) 1 7) to stride (y + 1) n
+
+bounded : ℤ → Byte
+  n  ↦ n   when n ∈ 0‥255
+  n  ↦ 0   when n < 0
+  _  ↦ 255
+
+each_column : Array Coef × Array ℤ × ℤ × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  _, _, _, x, room              ↦ room   when x ≥ 8
+  coefs, scales, from, x, room  ↦ scaled coefs scales from x ▷ (a ↦ (scaled coefs scales from (x + 8), scaled coefs scales from (x + 16), scaled coefs scales from (x + 24), scaled coefs scales from (x + 32), scaled coefs scales from (x + 40), scaled coefs scales from (x + 48), scaled coefs scales from (x + 56)) ▷ (b, c, d, e, f, g, h ↦
+      each_column coefs scales from (x + 1) (b = 0 ∧ c = 0 ∧ d = 0 ∧ e = 0 ∧ f = 0 ∧ g = 0 ∧ h = 0 ▷ (
+      True ↦ put_column room x (a * 4) (a * 4) (a * 4) (a * 4) (a * 4) (a * 4) (a * 4) (a * 4);
+      False ↦ waves a b c d e f g h ▷ (a, b, c, d, e, f, g, h ↦ put_column room x ((a + 1024) / 2048) ((b + 1024) / 2048) ((c + 1024) / 2048) ((d + 1024) / 2048) ((e + 1024) / 2048) ((f + 1024) / 2048) ((g + 1024) / 2048) ((h + 1024) / 2048))))))
+
+scaled : Array Coef × Array ℤ × ℤ × ℤ → ℤ
+  coefs, scales, from, at ↦ item_at coefs (from + at) * item_at scales at
+
+put_column : (Array ℤ)¹ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → (Array ℤ)¹
+  room, x, a, b, c, d, e, f, g, h ↦ put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at room x a) (x + 8) b) (x + 16) c) (x + 24) d) (x + 32) e) (x + 40) f) (x + 48) g) (x + 56) h
+
+waves : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ
+  a, b, c, d, e, f, g, h ↦ (tmp10 + odd3, tmp11 + odd2, tmp12 + odd1, tmp13 + odd0, tmp13 - odd0, tmp12 - odd1, tmp11 - odd2, tmp10 - odd3)
+      where z1 = (c + g) * 4433, even2 = z1 - g * 15137, even3 = z1 + c * 6270, even0 = (a + e) * 8192, even1 = (a - e) * 8192, tmp10 = even0 + even3, tmp13 = even0 - even3, tmp11 = even1 + even2, tmp12 = even1 - even2,
+            z5 = (h + d + f + b) * 9633, y1 = -(h + b) * 7373, y2 = -(f + d) * 20995, y3 = -(h + d) * 16069 + z5, y4 = -(f + b) * 3196 + z5, odd0 = h * 2446 + y1 + y3, odd1 = f * 16819 + y2 + y4, odd2 = d * 25172 + y2 + y3, odd3 = b * 12299 + y1 + y4
+
+each_line : Array ℤ × ℤ × (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
+  _, y, made, _, _           ↦ made   when y ≥ 8
+  room, y, made, to, stride  ↦ y * 8 ▷ (at ↦ waves (item_at room at) (item_at room (at + 1)) (item_at room (at + 2)) (item_at room (at + 3)) (item_at room (at + 4)) (item_at room (at + 5)) (item_at room (at + 6)) (item_at room (at + 7)) ▷ (a, b, c, d, e, f, g, h ↦
+      each_line room (y + 1) (put_line made (to + y * stride) (settled a) (settled b) (settled c) (settled d) (settled e) (settled f) (settled g) (settled h)) to stride))
+
+settled : ℤ → Byte
+  n ↦ bounded ((n + 131072) / 262144 + 128)
+
+put_line : (Array Byte)¹ × ℤ × Byte × Byte × Byte × Byte × Byte × Byte × Byte × Byte → (Array Byte)¹
+  made, at, a, b, c, d, e, f, g, h ↦ put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at made at a) (at + 1) b) (at + 2) c) (at + 3) d) (at + 4) e) (at + 5) f) (at + 6) g) (at + 7) h
+
+whole_plane : Plane × ℤ × ℤ → Array Byte
+  plane, width, height  ↦ freeze (each_plain plane 0 width height (array (width * height) 0))   when plane.across = 1 ∧ plane.down = 1
+  plane, width, height  ↦ freeze (each_grown plane (plane.wide > 2 ∨ plane.across = 1) 0 0 width height (array (width * height) 0))
+
+each_plain : Plane × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, y, _, height, made          ↦ made   when y ≥ height
+  plane, y, width, height, made  ↦ each_plain plane (y + 1) width height (copied_in made (y * width) plane.data (y * plane.stride) width)
+
+each_grown : Plane × Bool × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  trust finishes
+  plane, smooth, x, y, width, height, made  ↦ y ≥ height ▷ (
+      True ↦ made;
+      False ↦ x ≥ width ▷ (True ↦ each_grown plane smooth 0 (y + 1) width height made; False ↦ each_grown plane smooth (x + 1) y width height (put_at made (y * width + x) (grown_at plane smooth x y))))
+
+grown_at : Plane × Bool × ℤ × ℤ → Byte
+  plane, smooth, x, y ↦ (plane.across, plane.down) ▷ (
+      2, 1 ↦ (at_place plane (x / 2) y * 3 + at_place plane (side x (plane.wide - 1)) y + 1 + x mod 2) / 4 mod 256 when smooth;
+      1, 2 ↦ (at_place plane x (y / 2) * 3 + at_place plane x (side y (plane.high - 1)) + 1 + y mod 2) / 4 mod 256 when smooth;
+      2, 2 ↦ (column_sum plane (x / 2) y * 3 + column_sum plane (side x (plane.wide - 1)) y + 8 - x mod 2) / 16 mod 256 when smooth;
+      across, down ↦ at_place plane (x / larger 1 across) (y / larger 1 down))
+
+side : ℤ × ℤ → ℤ
+  n, last ↦ n / 2 + n mod 2 * 2 - 1 ▷ (at ↦ at < 0 ▷ (True ↦ 0; False ↦ at > last ▷ (True ↦ last; False ↦ at)))
+
+column_sum : Plane × ℤ × ℤ → ℤ
+  plane, x, y ↦ at_place plane x (y / 2) * 3 + at_place plane x (side y (plane.high - 1))
+
+at_place : Plane × ℤ × ℤ → Byte
+  plane, x, y ↦ item_at plane.data (y * plane.stride + x)
+
+each_colour : Array Byte × Array Byte × Array Byte × Bool × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, _, _, at, end, made      ↦ made   when at ≥ end
+  a, b, c, mixed, at, end, made  ↦ each_colour a b c mixed (at + 1) end (mixed ▷ (
+      True ↦ (item_at a at, item_at b at - 128, item_at c at - 128) ▷ (y, u, v ↦ put_three made (at * 3) (bounded (y + (v * 91881 + 32768) / 65536)) (bounded (y + (32768 - u * 22554 - v * 46802) / 65536)) (bounded (y + (u * 116130 + 32768) / 65536)));
+      False ↦ put_three made (at * 3) (item_at a at) (item_at b at) (item_at c at)))
+
+put_three : (Array Byte)¹ × ℤ × Byte × Byte × Byte → (Array Byte)¹
+  made, at, r, g, b ↦ put_at (put_at (put_at made at r) (at + 1) g) (at + 2) b
+
+each_ink : Array Byte × Array Byte × Bool × Bool × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, _, _, at, end, made                         ↦ made   when at ≥ end
+  inks, black, turned, stored_light, at, end, made  ↦ (stored_light ▷ (True ↦ item_at black at; False ↦ 255 - item_at black at)) ▷ (k ↦ turned = stored_light ▷ (flip ↦
+      each_ink inks black turned stored_light (at + 1) end (put_three made (at * 3) (inked (item_at inks (at * 3)) k flip) (inked (item_at inks (at * 3 + 1)) k flip) (inked (item_at inks (at * 3 + 2)) k flip))))
+
+inked : Byte × ℤ × Bool → Byte
+  n, k, flip ↦ (flip ▷ (True ↦ 255 - n; False ↦ n)) * k / 255 mod 256
+
+Ink   = Ink {scales : Array ℤ, direct : Array (0‥0x1fffff), rest : Array (0‥0x1fffff)}
+Layer = Layer {plane : Array Byte, wide : ℤ, high : ℤ, half : Bool, ink : Ink}
+Paper = Paper {to : HighOut, space : ℤ, lasts : (Array ℤ)¹}
+
+light_scales : Array Byte = [16, 11, 12, 14, 12, 10, 16, 14, 13, 14, 18, 17, 16, 19, 24, 40, 26, 24, 22, 22, 24, 49, 35, 37, 29, 40, 58, 51, 61, 60, 57, 51, 56, 55, 64, 72, 92, 78, 64, 68, 87, 69, 55, 56, 80, 109, 81, 87, 95, 98, 103, 104, 103, 62, 77, 113, 121, 112, 100, 120, 92, 101, 103, 99]
+tint_scales : Array Byte = [17, 18, 18, 24, 21, 24, 47, 26, 26, 47, 99, 66, 56, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99]
+light_direct = Raw {counts = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], names = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}
+tint_direct  = Raw {counts = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0], names = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}
+light_rest   = Raw {counts = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125], names = [1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21, 82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250]}
+tint_rest    = Raw {counts = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119], names = [0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240, 21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38, 39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228, 229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250]}
+
+encode : Picture → Array Byte
+  p ↦ encode_with p 85 True
+
+encode_with : Picture × ℤ × Bool → Array Byte
+  p, quality, half ↦ (light_scales, tint_scales) ▷ (light, tint ↦ (scaled_for light quality, scaled_for tint quality) ▷ (light, tint ↦ with_eight_bits (with_channels p (p.channels < 3 ▷ (True ↦ 1; False ↦ 3))) ▷ (p ↦ p.channels = 1 ▷ (grey ↦
+      joined [these [0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0], segment 0xdb (joined ([these [0], byte_scales light] ⧺ (grey ▷ (True ↦ []; False ↦ [these [1], byte_scales tint])))),
+          segment 0xc0 (joined ([these [8], high_bytes p.height 2, high_bytes p.width 2, grey ▷ (True ↦ [1, 1, 0x11, 0]; False ↦ [3, 1, half ▷ (True ↦ 0x22; False ↦ 0x11), 0, 2, 0x11, 1, 3, 0x11, 1])])),
+          segment 0xc4 (joined ([code_bytes 0 light_direct, code_bytes 16 light_rest] ⧺ (grey ▷ (True ↦ []; False ↦ [code_bytes 1 tint_direct, code_bytes 17 tint_rest])))),
+          segment 0xda (grey ▷ (True ↦ these [1, 1, 0, 0, 63, 0]; False ↦ [3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])), stuffed (scanned p (grey ▷ (True ↦ False; False ↦ half)) (Ink {scales = light, direct = codes_for light_direct, rest = codes_for light_rest}) (Ink {scales = tint, direct = codes_for tint_direct, rest = codes_for tint_rest})), [0xff, 0xd9]]))))
+
+segment : Byte × Array Byte → Array Byte
+  kind, content ↦ joined [these [0xff, kind], high_bytes (#content + 2) 2, content]
+
+code_bytes : Byte × Raw → Array Byte
+  name, raw ↦ joined [these [name], raw.counts, raw.names]
+
+byte_scales : Array ℤ → Array Byte
+  scales ↦ array_by 64 (i ↦ item_at scales i mod 256)
+
+scaled_for : Array Byte × ℤ → Array ℤ
+  scales, quality ↦ (quality < 1 ▷ (True ↦ 1; False ↦ smaller quality 100)) ▷ (quality ↦ (quality < 50 ▷ (True ↦ 5000 / larger 1 quality; False ↦ 200 - quality * 2)) ▷ (times ↦ array_by 64 (i ↦ smaller 255 (larger 1 ((item_at scales i * times + 50) / 100)))))
+
+codes_for : Raw → Array (0‥0x1fffff)
+  raw ↦ freeze (each_code_size raw 0 0 0 (array 256 0))
+
+each_code_size : Raw × (0‥16) × ℤ × ℤ × (Array (0‥0x1fffff))¹ → (Array (0‥0x1fffff))¹
+  _, n, _, _, made        ↦ made   when n ≥ 16
+  raw, n, code, at, made  ↦ each_code_size raw (n + 1) ((code + item_at raw.counts n) * 2) (at + item_at raw.counts n) (each_code_put raw.names at (at + item_at raw.counts n) code (n + 1) made)
+
+each_code_put : Array Byte × ℤ × ℤ × ℤ × ℤ × (Array (0‥0x1fffff))¹ → (Array (0‥0x1fffff))¹
+  _, at, end, _, _, made            ↦ made   when at ≥ end
+  names, at, end, code, size, made  ↦ each_code_put names (at + 1) end (code + 1) size (put_at made (item_at names at) ((code * 32 + size) mod 0x200000))
+
+stuffed : Array Byte → Array Byte
+  src ↦ marks_in src 0 0 ▷ (0 ↦ src; marks ↦ each_stuffed src 0 (array (#src + marks) 0) 0)
+
+marks_in : Array Byte × ℤ × ℤ → ℤ
+  src, at, n  ↦ n   when at ≥ #src
+  src, at, n  ↦ marks_in src (at + 1) (item_at src at = 0xff ▷ (True ↦ n + 1; False ↦ n))
+
+each_stuffed : Array Byte × ℤ × (Array Byte)¹ × ℤ → Array Byte
+  src, at, made, _     ↦ freeze made   when at ≥ #src
+  src, at, made, used  ↦ item_at src at ▷ (b ↦ each_stuffed src (at + 1) (put_at made used b) (b = 0xff ▷ (True ↦ used + 2; False ↦ used + 1)))
+
+scanned : Picture × Bool × Ink × Ink → Array Byte
+  p, half, light, tint ↦ (half ▷ (True ↦ 16; False ↦ 8)) ▷ (size ↦ layers_of p half light tint ▷ (layers ↦ (rounded p.width size) ▷ (across ↦
+      each_mcu_put layers half across 0 (across * rounded p.height size) (Paper {to = high_out (array (p.width * p.height / 2 + 8192) 0) 0, space = p.width * p.height / 2 + 8192, lasts = array 3 0}) ▷ (Paper to _ lasts ↦ first_held (high_held (high_padded to 1)) (freeze lasts)))))
+
+first_held : Array Byte × Array ℤ → Array Byte
+  a, _ ↦ a
+
+layers_of : Picture × Bool × Ink × Ink → List Layer
+  p, half, light, tint ↦ p.width * p.height ▷ (size ↦ p.channels = 1 ▷ (
+      True ↦ [Layer {plane = p.pixels, wide = p.width, high = p.height, half = False, ink = light}];
+      False ↦ [Layer {plane = freeze (each_tint p.pixels 19595 38470 7471 32768 0 size (array size 0)), wide = p.width, high = p.height, half = False, ink = light},
+          Layer {plane = freeze (each_tint p.pixels (-11059) (-21709) 32768 8421375 0 size (array size 0)), wide = p.width, high = p.height, half, ink = tint},
+          Layer {plane = freeze (each_tint p.pixels 32768 (-27439) (-5329) 8421375 0 size (array size 0)), wide = p.width, high = p.height, half, ink = tint}]))
+
+each_tint : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, _, _, _, at, end, made       ↦ made   when at ≥ end
+  src, r, g, b, more, at, end, made  ↦ each_tint src r g b more (at + 1) end (put_at made at (bounded ((item_at src (at * 3) * r + item_at src (at * 3 + 1) * g + item_at src (at * 3 + 2) * b + more) / 65536)))
+
+each_mcu_put : List Layer × Bool × ℤ × ℤ × ℤ × Paper → Paper
+  _, _, _, at, end, paper               ↦ paper   when at ≥ end
+  layers, half, across, at, end, paper  ↦ each_mcu_put layers half across (at + 1) end (each_layer layers 0 half (at mod across) (at / across) (with_room_left paper))
+
+with_room_left : Paper → Paper
+  Paper (HighOut out used hold count) space lasts ↦ used + 1400 ≤ space ▷ (
+      True ↦ Paper (HighOut out used hold count) space lasts;
+      False ↦ Paper (HighOut (copied_in (array (space * 2) 0) 0 (freeze out) 0 (used + 8)) used hold count) (space * 2) lasts)
+
+each_layer : List Layer × ℤ × Bool × ℤ × ℤ × Paper → Paper
+  [], _, _, _, _, paper               ↦ paper
+  layer ∷ rest, n, half, x, y, paper  ↦ each_layer rest (n + 1) half x y (half ∧ n = 0 ▷ (
+      True ↦ block_in (block_in (block_in (block_in paper layer n (x * 16) (y * 16)) layer n (x * 16 + 8) (y * 16)) layer n (x * 16) (y * 16 + 8)) layer n (x * 16 + 8) (y * 16 + 8);
+      False ↦ block_in paper layer n (x * 8) (y * 8)))
+
+block_in : Paper × Layer × ℤ × ℤ × ℤ → Paper
+  Paper to space lasts, layer, n, x, y ↦ freeze (each_column_in (freeze (each_line_in layer x y 0 (array 64 0))) layer.ink.scales 0 (array 64 0)) ▷ (coefs ↦ look_at lasts n ▷ (lasts, last ↦ item_at coefs 0 - last ▷ (change ↦
+      Paper (each_coef_put (put_value to layer.ink.direct 0 change) layer.ink.rest coefs 1 0) space (put_at lasts n (item_at coefs 0)))))
+
+put_value : HighOut × Array (0‥0x1fffff) × ℤ × ℤ → HighOut
+  to, codes, run, n ↦ bits_in n ▷ (size ↦ item_at codes (run * 16 + size) ▷ (code ↦ put_high (put_high to (code / 32) (code mod 32)) (n < 0 ▷ (True ↦ n + 2^size - 1; False ↦ n)) size))
+
+bits_in : ℤ → 0‥15
+  n ↦ grown_bits (n < 0 ▷ (True ↦ -n; False ↦ n)) 0
+
+grown_bits : ℤ × (0‥15) → 0‥15
+  0, size  ↦ size
+  n, size  ↦ grown_bits (n / 2) (size + 1)   when n > 0 ∧ size < 15
+  _, size  ↦ size
+
+each_coef_put : HighOut × Array (0‥0x1fffff) × Array ℤ × ℤ × ℤ → HighOut
+  trust finishes
+  to, codes, coefs, k, run  ↦ k ≥ 64 ▷ (
+      True ↦ run = 0 ▷ (True ↦ to; False ↦ put_value to codes 0 0);
+      False ↦ item_at coefs k ▷ (
+          0 ↦ each_coef_put to codes coefs (k + 1) (run + 1);
+          n ↦ run ≥ 16 ▷ (True ↦ each_coef_put (put_value to codes 15 0) codes coefs k (run - 16); False ↦ each_coef_put (put_value to codes run n) codes coefs (k + 1) 0)))
+
+sample_in : Layer × ℤ × ℤ → ℤ
+  layer, x, y  ↦ item_at layer.plane (smaller y (layer.high - 1) * layer.wide + smaller x (layer.wide - 1))   when ¬ layer.half
+  layer, x, y  ↦ smaller y ((layer.high + 1) / 2 - 1) * 2 ▷ (y ↦ (smaller y (layer.high - 1) * layer.wide, smaller (y + 1) (layer.high - 1) * layer.wide, smaller (x * 2) (layer.wide - 1), smaller (x * 2 + 1) (layer.wide - 1)) ▷ (above, below, left, right ↦
+      (item_at layer.plane (above + left) + item_at layer.plane (above + right) + item_at layer.plane (below + left) + item_at layer.plane (below + right) + 1 + x mod 2) / 4))
+
+each_line_in : Layer × ℤ × ℤ × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  _, _, _, n, made      ↦ made   when n ≥ 8
+  layer, x, y, n, made  ↦ parted (sample_in layer x (y + n) - 128) (sample_in layer (x + 1) (y + n) - 128) (sample_in layer (x + 2) (y + n) - 128) (sample_in layer (x + 3) (y + n) - 128) (sample_in layer (x + 4) (y + n) - 128) (sample_in layer (x + 5) (y + n) - 128)
+      (sample_in layer (x + 6) (y + n) - 128) (sample_in layer (x + 7) (y + n) - 128) ▷ (a, b, c, d, e, f, g, h ↦ n * 8 ▷ (at ↦ each_line_in layer x y (n + 1)
+      (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at made at (a * 4)) (at + 1) ((b + 1024) / 2048)) (at + 2) ((c + 1024) / 2048)) (at + 3) ((d + 1024) / 2048)) (at + 4) (e * 4)) (at + 5) ((f + 1024) / 2048)) (at + 6) ((g + 1024) / 2048)) (at + 7) ((h + 1024) / 2048))))
+
+parted : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ
+  a, b, c, d, e, f, g, h ↦ (tmp10 + tmp11, tmp7 * 12299 + y1 + y4, z1 + tmp13 * 6270, tmp6 * 25172 + y2 + y3, tmp10 - tmp11, tmp5 * 16819 + y2 + y4, z1 - tmp12 * 15137, tmp4 * 2446 + y1 + y3)
+      where tmp0 = a + h, tmp7 = a - h, tmp1 = b + g, tmp6 = b - g, tmp2 = c + f, tmp5 = c - f, tmp3 = d + e, tmp4 = d - e, tmp10 = tmp0 + tmp3, tmp13 = tmp0 - tmp3, tmp11 = tmp1 + tmp2, tmp12 = tmp1 - tmp2, z1 = (tmp12 + tmp13) * 4433,
+            z5 = (tmp4 + tmp6 + tmp5 + tmp7) * 9633, y1 = -(tmp4 + tmp7) * 7373, y2 = -(tmp5 + tmp6) * 20995, y3 = -(tmp4 + tmp6) * 16069 + z5, y4 = -(tmp5 + tmp7) * 3196 + z5
+
+each_column_in : Array ℤ × Array ℤ × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  _, _, x, made          ↦ made   when x ≥ 8
+  held, scales, x, made  ↦ parted (item_at held x) (item_at held (x + 8)) (item_at held (x + 16)) (item_at held (x + 24)) (item_at held (x + 32)) (item_at held (x + 40)) (item_at held (x + 48)) (item_at held (x + 56)) ▷ (a, b, c, d, e, f, g, h ↦ each_column_in held scales (x + 1)
+      (put_coef (put_coef (put_coef (put_coef (put_coef (put_coef (put_coef (put_coef made scales x ((a + 2) / 4)) scales (x + 8) ((b + 16384) / 32768)) scales (x + 16) ((c + 16384) / 32768)) scales (x + 24) ((d + 16384) / 32768)) scales (x + 32) ((e + 2) / 4))
+          scales (x + 40) ((f + 16384) / 32768)) scales (x + 48) ((g + 16384) / 32768)) scales (x + 56) ((h + 16384) / 32768)))
+
+order_places : Array ℤ = freeze (each_order 0 (array 64 0))
+
+each_order : ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  k, made  ↦ made   when k ≥ 64
+  k, made  ↦ each_order (k + 1) (put_at made (item_at block_order k) k)
+
+put_coef : (Array ℤ)¹ × Array ℤ × ℤ × ℤ → (Array ℤ)¹
+  made, scales, at, n ↦ item_at order_places at ▷ (k ↦ item_at scales k * 8 ▷ (step ↦ put_at made k (n < 0 ▷ (True ↦ -((step / 2 - n) / larger 1 step); False ↦ (n + step / 2) / larger 1 step))))
