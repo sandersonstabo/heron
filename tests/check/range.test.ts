@@ -14,6 +14,10 @@ describe("a value is in a range when", () => {
     ["a local name is computed from one", "f : Byte → Byte\n  b ↦ half + 1   where half = b / 2"],
     ["a wider range is wanted", "f : 1‥9 → Byte\n  n ↦ n\n\ng : Byte → ℤ\n  b ↦ b * 1000"],
     ["a field is", "Box = Box {b : Byte}\n\nf : Box → ℕ\n  x ↦ x.b"],
+    ["it has a name for a negative constant", "low = -3\n\nf : ℤ → -5‥-1\n  _ ↦ low"],
+    ["it is a failure", "f : ℤ → ℤ ✗ Byte\n  n  ✗ n   when n ∈ 0‥99\n  n  ↦ n\n\ng : ℤ → ℕ\n  n ↦ f n ▷ (_ ↦ 0; ✗ e ↦ e)"],
+    ["earlier rules of a script were not chosen", "g : Byte → Byte\n  b ↦ b\n\nf : ℤ ⇝¹ ℤ\n  n when n < 0 ⇒ ! 0\n  n when n > 255 ⇒ ! 1\n  n ⇒ ! g n"],
+    ["its range has a name", "Count = ℕ\n\nf : Count → ℕ\n  n ↦ n + 1"],
   ])("%s", (_, rules) => {
     expect(found(rules)).toEqual([]);
   });
@@ -21,6 +25,8 @@ describe("a value is in a range when", () => {
 
 describe("a value is not taken for one in a range when", () => {
   test.each([
+    ["it is a failure", "f : ℤ → ℤ ✗ Byte\n  n ✗ n", ["ℤ → 0‥255"]],
+    ["a function it calls fails with more", "g : ℤ → ℤ ✗ 0‥999\n  _ ✗ 999\n\nf : ℤ → ℤ ✗ Byte\n  n ↦ g n", ["0‥999 → 0‥255"]],
     ["nothing is known", "f : ℤ → Byte\n  n ↦ n", ["ℤ → 0‥255"]],
     ["a sum can be too large", "f : Byte × Byte → Byte\n  a, b ↦ a + b", ["ℤ → 0‥255"]],
     ["a difference can be negative", "f : ℕ → ℕ\n  n ↦ n - 5", ["ℤ → 0‥"]],

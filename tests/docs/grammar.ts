@@ -158,7 +158,7 @@ export const accepts = (grammar: Grammar, lines: ReadonlyArray<string>): boolean
       ? Form.$match(form, {
           Terminal: ({ text }) => {
             const token = tokens[start];
-            return (token?.kind === "Symbol" || token?.kind === "Name") && token.text === text ? [start + 1] : none;
+            return (token?.kind === "Symbol" || token?.kind === "Name" || token?.kind === "Tag") && token.text === text ? [start + 1] : none;
           },
           Rule: ({ name }) => rule_ends(name, start),
           Sequence: ({ parts }) => parts.reduce<Places>((starts, part) => (starts.length === 0 ? none : joined(starts.map((from) => ends(part, from)))), [start]),

@@ -9,6 +9,10 @@ Tree A = Leaf ⊎ Node (Tree A) A (Tree A)
 
 P A = P {x : List A, y : A → A} ⊎ Q
 
+Pairs = List (ℤ × 0‥9) × ℕ → Text ✗ E
+
+Below = ‥-1
+
 h : P A → B
   P {x, y = Q {x = [z]}}, Q  ↦ (y.x {x = 1}).y Q {x, y = 2}.x (1).a
 
