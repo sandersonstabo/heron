@@ -12,6 +12,7 @@ Nothing here is proved yet. Statements that still need a proof, or that the comp
 | `A × B` | Product |
 | `T = X A ⊎ Y B` | Tagged disjoint union, in a data definition only |
 | `List A` | Finite sequence |
+| `Array A`, `A^32` | Items side by side in memory, any number of them or exactly 32 |
 | `A → B` | Total function |
 | `A ⇀ B` | Partial function, which may not return |
 | `A ⇝ B` | Machine that receives values of `A` and sends values of `B`. As a value, one that has been started |
@@ -32,7 +33,7 @@ Byte = 0‥255
 Row  = List Byte
 ```
 
-A definition names a type when it starts with a number, a range, a parenthesis or one of `ℤ`, `Text`, `Char`, `List` and `Array`. Every other definition makes a data type. A name for a type is only short for it, so it cannot stand for itself.
+A definition names a type when it starts with a number, a range, a parenthesis, a type with a size such as `Byte^32`, or one of `ℤ`, `Text`, `Char`, `List` and `Array`. Every other definition makes a data type. A name for a type is only short for it, so it cannot stand for itself.
 
 A value of a range can be used wherever a wider range or `ℤ` is wanted. In the other direction the compiler must show that the value is in the range. It uses the types of the parts, the patterns with `∈`, the guard, the guards of earlier rules that were not chosen, the names in `where`, and what `mod`, `/`, `≫` and `∧` with a constant can give. When it cannot show it, that is an error, and nothing is checked while the program runs. Arithmetic itself gives `ℤ`.
 
@@ -88,6 +89,28 @@ Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘
 
 `Text` is a sequence of Unicode scalar values. `#` is not defined on `Text`. A program asks for `bytes`, `scalars` or `graphemes`. A machine that receives `Char` can be given a `Text`, which it receives one scalar at a time.
 
+## Arrays
+
+An `Array A` has its items side by side in memory. Items of a type with at most 32 bits take 1, 2 or 4 bytes each, so an `Array Byte` is as small as a text. Other items take a word each.
+
+| Form | Meaning |
+|---|---|
+| `[1, 2, 3]` | An array where one is asked for, and a list everywhere else |
+| `#a` | The count of items |
+| `item_at a i` | Item `i`, counted from 0. An index outside the array stops the program |
+| `a ⧺ b` | Both, one after the other |
+| `part a i n` | The `n` items from `i`. It shares the memory of `a` if the items take less than a word |
+| `array n x` | A new array of `n` times `x`, ready to be filled |
+| `bytes t`, `text_of_bytes b` | A text as UTF-8, and back if the bytes are valid UTF-8 |
+
+`A^32` is the type of the arrays of exactly 32 items, and is accepted where an `Array A` is asked for. The other way needs a reason, such as `when #a = 32`. The compiler adds the sizes for `⧺` and takes the count from `part`. A pattern `[a, b, c]` matches every `A^3`. A function that works for any size and keeps it says so with `∀ N. A^N → A^N`.
+
+A value outside every function can be given a type, which decides what a literal means:
+
+```
+starting : W32^4 = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+```
+
 ## Functions
 
 A function is a list of rules tried from top to bottom. Rules are not equations, because a later rule applies only where no earlier one was chosen. The rules must cover the argument type. A rule that no value can reach is an error.
@@ -139,7 +162,7 @@ A rule that starts with `✗` receives a failure of the expression to the left o
 
 `once` makes a `T¹` from a value of a data type and `spent` takes it back. A file that gives neither the tags of `T` nor a function that skips a step decides in this way how its `T¹` may be used.
 
-An array is made as `(Array A)¹`. Since there is only one user, `put_at` changes it in place and is still a function: nobody can see the old array. `freeze` gives an `Array A`, which can be shared and no longer changes. An index outside the array stops the program.
+An array that is being filled is an `(Array A)¹`. Since there is only one user, `put_at` changes it in place and is still a function: nobody can see the old array. `freeze` gives an `Array A`, which can be shared and no longer changes, and `thaw` goes back. It copies the array only if something else still uses it.
 
 A failure that passes through a function abandons the values it held.
 

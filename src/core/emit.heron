@@ -1,10 +1,11 @@
-gives emit, stub_register, stub_words, clean_place, heap_words, debt_place, limit_place, scratch_place, is_own, dropped, shared, kept_clean, allocated, Env ⊎, plain
+gives emit, byte_offset, stub_register, stub_words, clean_place, heap_words, debt_place, limit_place, scratch_place, is_own, dropped, shared, kept_clean, allocated, Env ⊎, plain
 
 use data/list
 use data/table
 use machine/code
 use machine/encode
 use core/alive
+use core/layout
 use core/place
 use core/reciprocal
 use core/rename (larger)
@@ -148,12 +149,47 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
   _, held, v, Truth (Ordered c a b), live, w    ↦ (Ready (sequence [spill, ordered held a b, truth_byte c rax, doubled to rax 1]) after, w)    where (to, after, spill) = placed held v live []
   env, held, v, Make kind atoms cell, live, w   ↦ (Ready (sequence [spill, built env held (shape_of kind (#atoms)) atoms cell, move to rax]) after, w)   where (to, after, spill) = placed held v live []
   env, held, v, Lambda p n atoms, live, w       ↦ (Ready (sequence [spill, built env held (shape_of (closure_kind + n) (#atoms + 1)) (Fixed p ∷ atoms) (-1), move to rax]) after, w)   where (to, after, spill) = placed held v live []
+  env, held, v, Prim p atoms, live, w           ↦ (Ready (sequence [spill, quick, Mark end]) after, w2 {cold = sequence [w2.cold, Mark other, slow, Go end]})   when is_array_use p
+      where (to, after, spill) = placed held v live [], (other, w1) = fresh w, (end, w2) = fresh w1, (quick, slow) = array_use env held p atoms to (is_live live v) (is_pointer v) other
   env, held, v, Prim p atoms, live, w           ↦ is_inline p ▷ (
       True ↦ (Ready (sequence [spill, inlined env held p atoms to (is_live live v ∧ is_pointer v)]) after, w) where (to, after, spill) = placed held v live [];
       False ↦ (Ready (sequence [keeping, moves_code (zipped_places argument_registers atoms held), Call p, to = rax ▷ (True ↦ Nothing; False ↦ move to rax)]) after, with_top w kept) where (kept, keeping) = saved (only_live held live) (slots_used held), (to, after, _) = placed kept v live [])
 
+is_array_use : Text → Bool
+  p ↦ contains ["%item_at", "%put_at", "%size"] p
+
+byte_offset : ℤ → Code
+  layout ↦ step_of layout ▷ (
+      0 ↦ shift_right rcx 1;
+      1 ↦ subtract_constant rcx 1;
+      _ ↦ sequence [subtract_constant rcx 1, add rcx rcx, TailIf below "%outside"])
+
+in_bounds : ℤ × ℤ × ℤ → Code
+  0, from, index       ↦ then (compare_memory index from 16) (TailIf above_equal "%outside")
+  layout, from, index  ↦ sequence [move rcx index, byte_offset layout, compare_memory rcx from 16, TailIf above_equal "%outside"]
+
+shape_for : ℤ → ℤ
+  0       ↦ boxed_shape
+  layout  ↦ packed_shape layout
+
+array_use : Env × List Held × Text × List Atom × ℤ × Bool × Bool × ℤ → Code × Code
+  _, held, "%size", [a, Word n], to, _, _, other  ↦ (sequence [first, compare_half from 4 (shape_for layout), GoIf not_equal other, layout = 0 ▷ (True ↦ load to from 16; False ↦ sequence [load rax from 16, shift_right rax (step_of layout), doubled to rax 1])],
+      sequence [move rax from, Call "%size_any", move to rax])
+      where (first, from) = in_register held a rax, layout = n / 2
+  env, held, "%item_at", [a, i, Word n], to, live, counts, other  ↦ (sequence [first, second, compare_half from 4 (shape_for layout), GoIf not_equal other, in_bounds layout from index, layout = 0 ▷ (
+      True ↦ sequence [load_scaled rax from index 2 20, live ∧ counts ▷ (True ↦ shared env rax; False ↦ Nothing), move to rax];
+      False ↦ sequence [load rax from 8, load_sized (step_of layout) (is_signed layout) rax rax rcx, doubled to rax 1])],
+      sequence [moves_code [(rax, Loc from), (rcx, Loc index)], Call "%item_any", live ∨ ¬ counts ▷ (True ↦ move to rax; False ↦ dropped (env {quick = False}) rax)])
+      where (first, from) = in_register held a rax, (second, index) = in_register held i rcx, layout = n / 2
+  env, held, "%put_at", [a, i, x, Word n], to, _, _, other  ↦ (sequence [moves_code [(rax, source_of held a), (rcx, source_of held i)], compare_half rax 4 (shape_for layout), GoIf not_equal other, in_bounds layout rax rcx, layout = 0 ▷ (
+      True ↦ sequence [scaled_address rax rax rcx 2 20, load rcx rax 0, store r14 scratch_place rcx, second, store rax 0 value, load rax r14 scratch_place, dropped env rax];
+      False ↦ sequence [load rax rax 8, add rcx rax, brought held x rax, shift_right rax 1, store_plain (step_of layout) rcx rax]), to = rax ▷ (True ↦ Nothing; False ↦ brought held a to)],
+      sequence [brought held x rcx, store r14 scratch_place rcx, moves_code [(rax, source_of held a), (rcx, source_of held i)], Call "%put_any", move to rax])
+      where (second, value) = in_register held x rcx, layout = n / 2
+  _, _, _, _, _, _, _, _                          ↦ (Nothing, Nothing)
+
 is_inline : Text → Bool
-  p ↦ contains ["%place", "%fill", "%text_start", "%text_end", "%item_at", "%put_at", "%size", "%set_state", "%taken_state", "%system_byte", "%system_size", "%system_address"] p
+  p ↦ contains ["%place", "%fill", "%text_start", "%text_end", "%set_state", "%taken_state", "%system_byte", "%system_size", "%system_address"] p
 
 math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   "^", held, a, Word n, to, _  ↦ then (brought held a to) (xor_constant to n)
@@ -278,21 +314,16 @@ shared : Env × ℤ → Code
   _, reg    ↦ then (is_own reg) (skip above_equal (more_by_one reg 0))
 
 inlined : Env × List Held × Text × List Atom × ℤ × Bool → Code
-  _, held, "%place", a ∷ Word n ∷ _, to, _    ↦ then code (offset_address to from (n * 8))            where (code, from) = in_register held a rax
-  _, held, "%fill", [place, x], _, _          ↦ sequence [code, second, store from 0 value]           where (code, from) = in_register held place rax, (second, value) = in_register held x rcx
-  _, held, "%text_start", a ∷ _, to, _        ↦ sequence [code, load rax from 8, doubled to rax 1]    where (code, from) = in_register held a rax
-  _, held, "%text_end", a ∷ _, to, _          ↦ sequence [code, load rcx from 8, load rax from 16, add rax rcx, doubled to rax 1]   where (code, from) = in_register held a rax
-  _, held, "%system_address", a ∷ _, to, _    ↦ sequence [code, load rax from 8, doubled to rax 1]    where (code, from) = in_register held a rax
-  _, held, "%system_size", a ∷ _, to, _       ↦ sequence [code, load rax from 16, doubled to rax 1]   where (code, from) = in_register held a rax
-  _, held, "%size", a ∷ _, to, _              ↦ then code (load to from 16)                           where (code, from) = in_register held a rax
-  _, held, "%taken_state", a ∷ _, to, _       ↦ sequence [code, load rcx from 16, set_word from 16 1, move to rcx]   where (code, from) = in_register held a rax
-  _, held, "%system_byte", [a, i], to, _      ↦ sequence [brought held i rcx, shift_right_signed rcx 1, code, load rax from 8, add rax rcx, load_byte rax rax 0, doubled to rax 1]   where (code, from) = in_register held a rax
-  env, held, "%item_at", [a, i], to, counted  ↦ sequence [first, second, compare_memory index from 16, TailIf above_equal "%outside", load_scaled rax from index 2 20, counted ▷ (True ↦ shared env rax; False ↦ Nothing), move to rax]
-      where (first, from) = in_register held a rax, (second, index) = in_register held i rcx
-  env, held, "%put_at", [a, i, x], to, _      ↦ sequence [moves_code [(rax, source_of held a), (rcx, source_of held i)], compare_memory rcx rax 16, TailIf above_equal "%outside", scaled_address rax rax rcx 2 20, load rcx rax 0, store r14 scratch_place rcx, second, store rax 0 value,
-      load rax r14 scratch_place, dropped env rax, to = rax ▷ (True ↦ Nothing; False ↦ brought held a to)]   where (second, value) = in_register held x rcx
-  env, held, "%set_state", [a, x], _, _       ↦ sequence [code, second, push_memory from 16, store from 16 value, pop rax, dropped env rax]   where (code, from) = in_register held a rax, (second, value) = in_register held x rcx
-  _, _, _, _, _, _                            ↦ Nothing
+  _, held, "%place", a ∷ Word n ∷ _, to, _  ↦ then code (offset_address to from (n * 8))                           where (code, from) = in_register held a rax
+  _, held, "%fill", [place, x], _, _        ↦ sequence [code, second, store from 0 value]                          where (code, from) = in_register held place rax, (second, value) = in_register held x rcx
+  _, held, "%text_start", a ∷ _, to, _      ↦ sequence [code, load rax from 8, doubled to rax 1]                   where (code, from) = in_register held a rax
+  _, held, "%text_end", a ∷ _, to, _        ↦ sequence [code, load rcx from 8, load rax from 16, add rax rcx, doubled to rax 1]   where (code, from) = in_register held a rax
+  _, held, "%system_address", a ∷ _, to, _  ↦ sequence [code, load rax from 8, doubled to rax 1]                   where (code, from) = in_register held a rax
+  _, held, "%system_size", a ∷ _, to, _     ↦ sequence [code, load rax from 16, doubled to rax 1]                  where (code, from) = in_register held a rax
+  _, held, "%taken_state", a ∷ _, to, _     ↦ sequence [code, load rcx from 16, set_word from 16 1, move to rcx]   where (code, from) = in_register held a rax
+  _, held, "%system_byte", [a, i], to, _    ↦ sequence [brought held i rcx, shift_right_signed rcx 1, code, load rax from 8, add rax rcx, load_byte rax rax 0, doubled to rax 1]   where (code, from) = in_register held a rax
+  env, held, "%set_state", [a, x], _, _     ↦ sequence [code, second, push_memory from 16, store from 16 value, pop rax, dropped env rax]   where (code, from) = in_register held a rax, (second, value) = in_register held x rcx
+  _, _, _, _, _, _                          ↦ Nothing
 
 closure_arguments : Callee × List Atom → List Atom
   Direct _, atoms   ↦ atoms

@@ -2,6 +2,7 @@ gives Around ⊎, Leaves, leaves_from, leaf_name, lies_within
 
 use check/claim
 use check/type
+use core/bounds (all_ones)
 use data/list
 use data/table
 use logic/linear
@@ -24,7 +25,8 @@ lies_within : Leaves × List Around × Maybe Expr × Type × Type → Bool
   leaves, around, Some (Tuple _ es), Con "×" ts, Con "×" us  ↦ all_within leaves around es ts us   when #es = #ts
   leaves, around, Some (Items _ es), Con "List" [t], Con "List" [u]  ↦ every es (e ↦ lies_within leaves around (Some e) t u)
   leaves, around, Some (Binary _ "∷" a b), Con "List" [t], Con "List" [u]  ↦ lies_within leaves around (Some a) t u ∧ lies_within leaves around (Some b) (list_of t) (list_of u)
-  leaves, around, Some e, actual, Range low high  ↦ is_shown leaves around e actual low high   when is_whole actual
+  leaves, around, Some e, actual, Range low high  ↦ is_shown leaves around e (ends_of actual) low high measured   when is_whole actual
+  leaves, around, Some e, Con "Array" [t, size], Con "Array" [u, Range low high]  ↦ is_part t u ∧ is_shown leaves around e (ends_of size) low high count_of
   _, _, _, _, _            ↦ False
 
 all_within : Leaves × List Around × List Expr × List Type × List Type → Bool
@@ -32,9 +34,9 @@ all_within : Leaves × List Around × List Expr × List Type × List Type → Bo
   leaves, around, e ∷ es, t ∷ ts, u ∷ us  ↦ lies_within leaves around (Some e) t u ∧ all_within leaves around es ts us
   _, _, _, _, _                           ↦ True
 
-is_shown : Leaves × List Around × Expr × Type × Maybe ℤ × Maybe ℤ → Bool
-  leaves, around, e, actual, low, high ↦ implies (Both fact (Both (about leaves table e) (in_ends s (ends_of actual)))) (Both (at_least s low) (at_most s high))
-      where Seen table fact = fold (reverse around) (Seen Empty nothing_known) (seen, a ↦ entered leaves seen a), s = measured table e
+is_shown : Leaves × List Around × Expr × Maybe (Maybe ℤ × Maybe ℤ) × Maybe ℤ × Maybe ℤ × (Table Named × Expr → Sum) → Bool
+  leaves, around, e, known, low, high, value_of ↦ implies (Both fact (Both (about leaves table e) (in_ends s known))) (Both (at_least s low) (at_most s high))
+      where Seen table fact = fold (reverse around) (Seen Empty nothing_known) (seen, a ↦ entered leaves seen a), s = value_of table e
 
 at_least : Sum × Maybe ℤ → Fact
   s, Some n  ↦ AtLeastZero (plus s (Sum (-n) []))
@@ -113,6 +115,9 @@ measured : Table Named × Expr → Sum
   _, Constant _ (Whole n)   ↦ Sum n []
   _, Constant _ (Sign c)    ↦ Sum (code c) []
   table, Unary _ "-" e      ↦ times (measured table e) (-1)
+  table, Unary _ "#" e      ↦ count_of table e
+  table, Apply _ (Name _ ["%size"]) [e]  ↦ count_of table e
+  _, Apply _ (Name _ ["%code"]) [Constant _ (Sign c)]  ↦ Sum (code c) []
   table, Binary _ "+" a b   ↦ plus (measured table a) (measured table b)
   table, Binary _ "-" a b   ↦ plus (measured table a) (times (measured table b) (-1))
   table, Binary at "*" a b  ↦ (measured table a, measured table b) ▷ (x, Sum k [] ↦ times x k; Sum k [], y ↦ times y k; _, _ ↦ sum_of (leaf_name (Binary at "*" a b)))
@@ -120,21 +125,52 @@ measured : Table Named × Expr → Sum
   table, Binary at "≪" a b  ↦ measured table b ▷ (Sum k [] ↦ times (measured table a) (power 2 k); _ ↦ sum_of (leaf_name (Binary at "≪" a b)))
   _, e                      ↦ sum_of (leaf_name e)
 
+count_of : Table Named × Expr → Sum
+  table, Binary _ "⧺" a b                ↦ plus (count_of table a) (count_of table b)
+  table, Binary _ "∷" _ b                ↦ plus (Sum 1 []) (count_of table b)
+  _, Items _ es                          ↦ Sum (#es) []
+  table, Apply _ (Name _ ["%part"]) [_, _, n]  ↦ measured table n
+  table, Apply _ (Name _ ["%array"]) [n, _]  ↦ measured table n
+  table, Apply _ (Name _ ["%put_at"]) (a ∷ _)  ↦ count_of table a
+  table, Apply _ (Name _ ["%thaw"]) [a]  ↦ count_of table a
+  table, Apply _ (Name _ ["%freeze"]) [a]  ↦ count_of table a
+  table, e                               ↦ count_in (measured table e)
+
+count_in : Sum → Sum
+  Sum 0 [(w, 1)]  ↦ sum_of ("size " ⧺ w)
+  s               ↦ s
+
+count_fact : Leaves × Table Named × Expr → Fact
+  Leaves types, table, e ↦ Both (AtLeastZero s) (Both (in_ends (plus s (times (count_in (sum_of (leaf_name e))) (-1))) (Some (Some 0, Some 0))) (find types (leaf_name e) ▷ (Some (Con "Array" [_, size]) ↦ in_ends s (ends_of size); _ ↦ nothing_known)))   where s = count_of table e
+
 about : Leaves × Table Named × Expr → Fact
-  leaves, table, Binary at w a b  ↦ Both (Both (about leaves table a) (about leaves table b)) (Both (leaf_fact leaves table (Binary at w a b)) (cut_fact table (Binary at w a b)))
-  leaves, table, Unary at w e     ↦ Both (about leaves table e) (leaf_fact leaves table (Unary at w e))
-  leaves, table, Apply at f es    ↦ leaf_fact leaves table (Apply at f es)
-  leaves, table, e                ↦ leaf_fact leaves table e
+  leaves, table, Binary at w a b                 ↦ Both (Both (about leaves table a) (about leaves table b)) (Both (leaf_fact leaves table (Binary at w a b)) (Both (cut_fact table (Binary at w a b)) (bits_fact leaves table (Binary at w a b))))
+  leaves, table, Unary _ "#" e                   ↦ Both (about leaves table e) (count_fact leaves table e)
+  leaves, table, Unary at w e                    ↦ Both (about leaves table e) (leaf_fact leaves table (Unary at w e))
+  leaves, table, Apply _ (Name _ ["%size"]) [e]  ↦ Both (about leaves table e) (count_fact leaves table e)
+  leaves, table, Apply at f es                   ↦ is_row leaves (Apply at f es) ▷ (True ↦ count_fact leaves table (Apply at f es); False ↦ leaf_fact leaves table (Apply at f es))
+  leaves, table, e                               ↦ leaf_fact leaves table e
+
+is_row : Leaves × Expr → Bool
+  Leaves types, e ↦ find types (leaf_name e) ▷ (Some (Con "Array" _) ↦ True; _ ↦ False)
 
 leaf_fact : Leaves × Table Named × Expr → Fact
-  _, _, Constant _ _        ↦ nothing_known
-  _, table, Unary at "#" e  ↦ AtLeastZero (measured table (Unary at "#" e))
-  Leaves types, table, e    ↦ find types (leaf_name e) ▷ (Some t ↦ in_ends (measured table e) (ends_of t); None ↦ nothing_known)
+  _, _, Constant _ _      ↦ nothing_known
+  Leaves types, table, e  ↦ find types (leaf_name e) ▷ (Some t ↦ in_ends (measured table e) (ends_of t); None ↦ nothing_known)
+
+bits_fact : Leaves × Table Named × Expr → Fact
+  leaves, table, Binary at w a b  ↦ (highest_of leaves table a, highest_of leaves table b) ▷ (Some m, Some n ↦ in_ends (measured table (Binary at w a b)) (Some (Some 0, Some (all_ones 1 (m > n ▷ (True ↦ m; False ↦ n))))); _, _ ↦ nothing_known)   when w = "∨" ∨ w = "⊕"
+  _, _, _                         ↦ nothing_known
+
+highest_of : Leaves × Table Named × Expr → Maybe ℤ
+  Leaves types, table, e ↦ measured table e ▷ (
+      Sum n [] ↦ (n ≥ 0 ▷ (True ↦ Some n; False ↦ None));
+      _ ↦ find types (leaf_name e) ▷ (Some (Range (Some low) (Some high)) ↦ (low ≥ 0 ▷ (True ↦ Some high; False ↦ None)); _ ↦ None))
 
 cut_fact : Table Named × Expr → Fact
-  table, Binary at "mod" a (Constant k (Whole n))  ↦ in_ends (measured table (Binary at "mod" a (Constant k (Whole n)))) (Some (Some 0, Some (n - 1)))   when n > 0
-  table, Binary at "/" a (Constant k (Whole n))  ↦ in_ends (plus (measured table a) (times (measured table (Binary at "/" a (Constant k (Whole n)))) (-n))) (Some (Some 0, Some (n - 1)))   when n > 0
+  table, Binary at "mod" a b  ↦ measured table b ▷ (Sum n [] ↦ in_ends (measured table (Binary at "mod" a b)) (Some (Some 0, Some (n - 1))) when n > 0; _ ↦ nothing_known)
+  table, Binary at "/" a b    ↦ measured table b ▷ (Sum n [] ↦ in_ends (plus (measured table a) (times (measured table (Binary at "/" a b)) (-n))) (Some (Some 0, Some (n - 1))) when n > 0; _ ↦ nothing_known)
   table, Binary at "≫" a (Constant k (Whole n))  ↦ in_ends (plus (measured table a) (times (measured table (Binary at "≫" a (Constant k (Whole n)))) (-size))) (Some (Some 0, Some (size - 1)))   where size = power 2 n
   table, Binary at "∧" a (Constant k (Whole n))  ↦ in_ends (measured table (Binary at "∧" a (Constant k (Whole n)))) (Some (Some 0, Some n))
   table, Binary at "∧" (Constant k (Whole n)) a  ↦ in_ends (measured table (Binary at "∧" (Constant k (Whole n)) a)) (Some (Some 0, Some n))
-  _, _  ↦ nothing_known
+  _, _                        ↦ nothing_known

@@ -913,6 +913,20 @@ Every way through the function has to use the value once.
 
 Fix: use it in the other choices too.
 
+## ONCE_NAMED
+
+A name outside every function can be used any number of times, so it cannot stand for a value that must be used exactly once.
+
+Fix: `freeze` the array, or make the value inside the function that uses it.
+
+```wrong
+zeros = array 4 0
+```
+
+```right
+zeros = freeze (array 4 0)
+```
+
 ## ONCE_UNUSED
 
 A `¹` value stands for something that has to be finished, so it cannot be forgotten.
@@ -1196,6 +1210,22 @@ f : ℤ → List ℤ
 ## SIZE_NEGATIVE
 
 An array cannot have fewer than zero places.
+
+## SIZE_UNKNOWN
+
+The size of an array is part of its type, so it is a number, or a name that stands for any size.
+
+Fix: write the number, or name the size after `∀`.
+
+```wrong
+f : (0‥255)^N → ℤ
+  a ↦ #a
+```
+
+```right
+f : ∀ N. (0‥255)^N → ℤ
+  a ↦ #a
+```
 
 ## SLOW_APPEND
 

@@ -10,6 +10,7 @@ use machine/encode (equal, not_equal, less, less_equal, greater, greater_equal, 
 use names/resolve
 use syntax/tree
 use core/bounds
+use core/layout
 use core/script
 use core/names
 use core/term
@@ -178,7 +179,7 @@ lower : Ctx × Expr × ℤ × Work → Value × Type × Work
   ctx, Binary at "▷" e (Choice b cs), want, s     ↦ lower_joined ctx (Binary at "▷" e (Choice b cs)) want s
   ctx, Binary _ "∷" a b, _, s                     ↦ (v, list_of t, s2)
       where (atoms, ts, s1) = lower_atoms ctx [a, b] s, t = ts ▷ (u ∷ Con "List" [w] ∷ _ ↦ either u w; u ∷ _ ↦ u; [] ↦ unknown), (v, _, s2) = done_op ctx (Make cons_kind atoms (-1)) unknown s1
-  ctx, Binary _ "⧺" a b, _, s                     ↦ (v, fold ts unknown either, s2)                  where (atoms, ts, s1) = lower_atoms ctx [a, b] s, (v, _, s2) = done_op ctx (Prim "%append" atoms) unknown s1
+  ctx, Binary _ "⧺" a b, _, s                     ↦ done_op ctx (Prim "%append" atoms) (fold ts unknown either) s1   where (atoms, ts, s1) = lower_atoms ctx [a, b] s
   ctx, Binary at w a b, want, s                   ↦ lower_binary ctx at w a b want s
   _, Name _ [], _, s                              ↦ one (Word unit_word) nothing s
 
@@ -278,6 +279,7 @@ is_port : Ctx × Text → Bool
 lower_global : Ctx × Text × Work → Value × Type × Work
   trust finishes
   ctx, w, s  ↦ (find ctx.g.values w, find_sign (known_in ctx) w) ▷ (
+      Some _, Some (Signed "value" _ t) ↦ (One (Var v), filled_in t Empty, with_wrap s1 (CallW [v] (Direct w) [] never)) where (v, s1) = fresh_of (known_in ctx) (filled_in t Empty) s;
       Some (Constant at c), _ ↦ lower ctx (Constant at c) 1 s;
       Some (Tag at tag), _ ↦ lower ctx (Tag at tag) 1 s;
       Some _, _ ↦ (One (Var v), unknown, with_wrap s1 (CallW [v] (Direct w) [] never)) where (v, s1) = fresh_of (known_in ctx) unknown s;
@@ -320,6 +322,7 @@ lower_apply : Ctx × Expr × List Expr × Work → Value × Type × Work
   trust finishes
   ctx, Name at (w ∷ ws), es, s  ↦ (find ctx.names w, find_sign (known_in ctx) w) ▷ (
       Some _, _ ↦ lower_through ctx (Name at (w ∷ ws)) es s;
+      None, Some (Signed "value" _ _) ↦ lower_through ctx (Name at (w ∷ ws)) es s;
       None, Some sign ↦ lower_direct ctx w sign es s when ¬ is_machine_named (known_in ctx) w;
       None, Some _ ↦ lower_run ctx [w] es s;
       None, None ↦ find ctx.g.values w ▷ (Some _ ↦ lower_through ctx (Name at (w ∷ ws)) es s; None ↦ lower_primitive ctx w es s))
@@ -384,22 +387,32 @@ spread_out : Text × List Expr → List Expr
   _, es                        ↦ es
 
 primitive_done : Ctx × Text × List Atom × List Type × Work → Value × Type × Work
-  _, "%code", a ∷ _, _, s                  ↦ one a integer s
-  _, "%system_as", [a], _, s               ↦ one a unknown s
-  ctx, "%system_as", atoms, _, s           ↦ done_op ctx (Make tuple_kind atoms (-1)) unknown s
-  ctx, "%bits_and", [a, b], [t, u], s      ↦ done_op ctx (Math "and" a b) (bounded "and" a t b u) s
-  ctx, "%bits_or", [a, b], [t, u], s       ↦ done_op ctx (Math "or" a b) (bounded "or" a t b u) s
-  ctx, "%bits_xor", [a, b], [t, u], s      ↦ done_op ctx (Math "xor" a b) (bounded "xor" a t b u) s
-  ctx, "%left", [a, k], _, s               ↦ done_op ctx (Math "≪" a k) word_sized s
-  ctx, "%right", [a, k], [t, _], s         ↦ done_op ctx (Math "≫" a k) (bounded "≫" a t k integer) s
-  ctx, "%turn", [a, k, Word size], _, s    ↦ turned ctx a k (size / 2) s
-  _, "%once", a ∷ _, t ∷ _, s              ↦ one a (Con "¹" [t]) s
-  _, "%spent", a ∷ _, Con "¹" [t] ∷ _, s   ↦ one a t s
-  _, "%freeze", a ∷ _, Con "¹" [t] ∷ _, s  ↦ one a t s
-  _, "%spent", a ∷ _, _, s                 ↦ one a unknown s
-  _, "%freeze", a ∷ _, _, s                ↦ one a unknown s
-  ctx, "%look_at", [a, i], t ∷ _, s        ↦ (Many [a, x], Con "×" [t, item], s1)   where item = item_of t, (x, s1) = bound_op ctx (Prim "%item_at" [a, i]) item s
-  ctx, w, atoms, ts, s                     ↦ done_op ctx (Prim w atoms) (primitive_type w ts) s
+  _, "%code", a ∷ _, _, s                           ↦ one a (Range (Some 0) (Some 0x10FFFF)) s
+  ctx, "%row", Word layout ∷ atoms, _ ∷ ts, s       ↦ row_built ctx atoms layout (array_of (item_type (layout / 2) (fold ts unknown either)) (exactly (#atoms))) s
+  ctx, "%shelf", [Word layout, n, x], [_, _, t], s  ↦ done_op ctx (Prim "%shelf" [n, x, Word layout]) (Con "¹" [array_of (item_type (layout / 2) t) natural]) s
+  ctx, "%item_at", [a, i], t ∷ _, s                 ↦ item_read ctx a i (item_of t) s
+  ctx, "%put_at", [a, i, x], t ∷ _, s               ↦ done_op ctx (Prim "%put_at" [a, i, x, layout_word t]) t s
+  ctx, "%size", [a], t ∷ _, s                       ↦ done_op ctx (Prim "%size" [a, layout_word t]) word_sized s
+  ctx, "%part", [a, from, n], t ∷ _, s              ↦ done_op ctx (Prim "%part" [a, from, n]) (resized t) s
+  ctx, "%bytes", [a], _, s                          ↦ done_op ctx (Prim "%relabel" [a, Word (packed_shape 4)]) (array_of (Range (Some 0) (Some 255)) natural) s
+  ctx, "%system_text", [a], _, s                    ↦ done_op ctx (Prim "%relabel" [a, Word (shape_of text_kind 3)]) words s
+  ctx, "%join", atoms, ts, s                        ↦ done_op ctx (Prim "%join" atoms) (resized (fold ts unknown either)) s
+  ctx, "%thaw", [a], t ∷ _, s                       ↦ done_op ctx (Prim "%thaw" [a]) (Con "¹" [t]) s
+  _, "%system_as", [a], _, s                        ↦ one a unknown s
+  ctx, "%system_as", atoms, _, s                    ↦ done_op ctx (Make tuple_kind atoms (-1)) unknown s
+  ctx, "%bits_and", [a, b], [t, u], s               ↦ done_op ctx (Math "and" a b) (bounded "and" a t b u) s
+  ctx, "%bits_or", [a, b], [t, u], s                ↦ done_op ctx (Math "or" a b) (bounded "or" a t b u) s
+  ctx, "%bits_xor", [a, b], [t, u], s               ↦ done_op ctx (Math "xor" a b) (bounded "xor" a t b u) s
+  ctx, "%left", [a, k], _, s                        ↦ done_op ctx (Math "≪" a k) word_sized s
+  ctx, "%right", [a, k], [t, _], s                  ↦ done_op ctx (Math "≫" a k) (bounded "≫" a t k integer) s
+  ctx, "%turn", [a, k, Word size], _, s             ↦ turned ctx a k (size / 2) s
+  _, "%once", a ∷ _, t ∷ _, s                       ↦ one a (Con "¹" [t]) s
+  _, "%spent", a ∷ _, Con "¹" [t] ∷ _, s            ↦ one a t s
+  _, "%freeze", a ∷ _, Con "¹" [t] ∷ _, s           ↦ one a t s
+  _, "%spent", a ∷ _, _, s                          ↦ one a unknown s
+  _, "%freeze", a ∷ _, _, s                         ↦ one a unknown s
+  ctx, "%look_at", [a, i], t ∷ _, s                 ↦ (Many [a, x], Con "×" [t, item], s1)   where item = item_of t, (x, s1) = bound_op ctx (Prim "%item_at" [a, i, layout_word t]) item s
+  ctx, w, atoms, ts, s                              ↦ done_op ctx (Prim w atoms) (primitive_type w ts) s
 
 turned : Ctx × Atom × Atom × ℤ × Work → Value × Type × Work
   ctx, a, k, size, s  ↦ done_op ctx (Math ("⋘" ⧺ decimal size) a k) (Modulo (power 2 size)) s   when size = 8 ∨ size = 16 ∨ size = 32
@@ -407,21 +420,35 @@ turned : Ctx × Atom × Atom × ℤ × Work → Value × Type × Work
       where whole = power 2 size, (up, s1) = bound_op ctx (Math "≪" a k) word_sized s, (left, s2) = bound_op ctx (Math "-" (Word (small size)) k) word_sized s1, (down, s3) = bound_op ctx (Math "≫" a left) word_sized s2,
             (both, s4) = bound_op ctx (Math "or" up down) word_sized s3
 
+item_read : Ctx × Atom × Atom × Type × Work → Value × Type × Work
+  ctx, a, i, item, s ↦ done_op ctx (Prim "%item_at" [a, i, Word (small (layout_of item))]) item s
+
+layout_word : Type → Atom
+  t ↦ Word (small (layout_of (item_of t)))
+
+resized : Type → Type
+  Con "Array" [t, _]  ↦ array_of t natural
+  t                   ↦ t
+
 item_of : Type → Type
-  Con "¹" [t]      ↦ item_of t
-  Con "Array" [t]  ↦ t
-  _                ↦ unknown
+  Con "¹" [t]         ↦ item_of t
+  Con "Array" [t, _]  ↦ t
+  _                   ↦ unknown
+
+row_built : Ctx × List Atom × ℤ × Type × Work → Value × Type × Work
+  ctx, [], layout, t, s            ↦ done_op ctx (Prim "%shelf" [Word 1, Word unit_word, Word layout]) t s
+  ctx, first ∷ rest, layout, t, s  ↦ row_filled ctx (bound_op ctx (Prim "%shelf" [Word (small (#rest + 1)), first, Word layout]) t s) rest 1 layout t
+
+row_filled : Ctx × (Atom × Work) × List Atom × ℤ × ℤ × Type → Value × Type × Work
+  _, (row, s), [], _, _, t                ↦ one row t s
+  ctx, (row, s), x ∷ rest, at, layout, t  ↦ row_filled ctx (bound_op ctx (Prim "%put_at" [row, Word (small at), x, Word layout]) t s) rest (at + 1) layout t
 
 primitive_type : Text × List Type → Type
   "%text", _                       ↦ words
   "%scalar", _                     ↦ character
   "%scalars", _                    ↦ word_sized
   "%hash_text", _                  ↦ word_sized
-  "%size", _                       ↦ word_sized
   "%reverse", t ∷ _                ↦ t
-  "%array", _ ∷ t ∷ _              ↦ Con "¹" [Con "Array" [t]]
-  "%put_at", t ∷ _                 ↦ t
-  "%item_at", t ∷ _                ↦ item_of t
   "%system_call", _                ↦ word_sized
   "%system_address", _             ↦ word_sized
   "%system_byte", _                ↦ word_sized
@@ -654,11 +681,21 @@ bind_sure : Ctx × List (Pattern × Held) × Work → Ctx × Work
   ctx, [], s                              ↦ (ctx, s)
   ctx, (Bind _ w, held) ∷ rest, s         ↦ bind_sure (ctx {names = put ctx.names w held}) rest s
   ctx, (Pair _ (a ∷ ps), held) ∷ rest, s  ↦ bind_sure inner (zipped (a ∷ ps) parts ⧺ rest) s1       where (parts, inner, s1) = parts_of ctx held (#ps + 1) s
+  ctx, (Tagged _ "%row" ps, held) ∷ rest, s  ↦ bind_sure ctx (zipped ps parts ⧺ rest) s1            where (parts, s1) = row_parts ctx held ps s
   ctx, (Tagged _ w (a ∷ ps), held) ∷ rest, s  ↦ bind_sure inner (zipped (a ∷ ps) parts ⧺ rest) s1   where (parts, inner, s1) = fields_read ctx held (tag_number ctx.g w) (field_types ctx w held) (map (a ∷ ps) is_ignored) s
   ctx, (Prepend _ a b, held) ∷ rest, s    ↦ bind_sure inner (zipped [a, b] parts ⧺ rest) s1         where (parts, inner, s1) = fields_read ctx held cons_kind (list_fields held) [is_ignored a, is_ignored b] s
   ctx, (Several at (p ∷ ps), held) ∷ rest, s  ↦ bind_sure ctx ((Prepend at p (Several at ps), held) ∷ rest) s
   ctx, (Among _ p _, held) ∷ rest, s      ↦ bind_sure ctx ((p, held) ∷ rest) s
   ctx, _ ∷ rest, s                        ↦ bind_sure ctx rest s
+
+row_parts : Ctx × Held × List Pattern × Work → List Held × Work
+  ctx, Held v t, ps, s ↦ items_read ctx a (item_of t) ps 0 s1   where (a, s1) = atom_of ctx v s
+
+items_read : Ctx × Atom × Type × List Pattern × ℤ × Work → List Held × Work
+  _, _, _, [], _, s            ↦ ([], s)
+  ctx, a, item, p ∷ ps, at, s  ↦ is_ignored p ▷ (
+      True ↦ items_read ctx a item ps (at + 1) s ▷ (rest, s1 ↦ (Held (One (Word unit_word)) item ∷ rest, s1));
+      False ↦ (Held x t ∷ others, s2) where (x, t, s1) = item_read ctx a (Word (small at)) item s, (others, s2) = items_read ctx a item ps (at + 1) s1)
 
 zipped : ∀ A B. List A × List B → List (A × B)
   a ∷ as_, b ∷ bs  ↦ (a, b) ∷ zipped as_ bs
@@ -716,6 +753,7 @@ settle_todo : Ctx × List (Pattern × Held) × List (Text × Held) × List (Patt
   ctx, (Pair _ [], _) ∷ rest, found, left, s             ↦ settle_todo ctx rest found left s
   ctx, (Pair _ [p], held) ∷ rest, found, left, s         ↦ settle_todo ctx ((p, held) ∷ rest) found left s
   ctx, (Pair _ ps, held) ∷ rest, found, left, s          ↦ settle_todo inner (zipped ps parts ⧺ rest) found left s1   where (parts, inner, s1) = parts_of ctx held (#ps) s
+  ctx, (Tagged _ "%row" ps, held) ∷ rest, found, left, s  ↦ settle_todo ctx (zipped ps parts ⧺ rest) found left s1    where (parts, s1) = row_parts ctx held ps s
   ctx, (Same at (Whole n), held) ∷ rest, found, left, s  ↦ settle_todo ctx rest found ((Among at (Any at) (Binary at "‥" (whole_expr at n) (whole_expr at n)), held) ∷ left) s   when n > largest_word ∨ n < -largest_word
   ctx, first ∷ rest, found, left, s                      ↦ settle_todo ctx rest found (first ∷ left) s
 

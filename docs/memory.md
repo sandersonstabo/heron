@@ -18,6 +18,8 @@ Every function is an account. Taking a value apart earns its cells, and building
 
 Constants and quoted text live in the program itself and are never counted.
 
+A text and an array of small items are a short cell that points into a buffer. A part of one is another short cell on the same buffer, so taking a part never copies, and the buffer stays for as long as any part of it is used. `⧺` writes into the free end of the buffer if nobody else has, and otherwise into a new one twice as large.
+
 A cell has a header of 8 bytes: a count of 32 bits, and a kind and number of fields. A number, a character, `()` and a tag without fields take no cell at all. The list of debts is threaded through the counts of the dead cells, so it takes no memory.
 
 ## Bounds
