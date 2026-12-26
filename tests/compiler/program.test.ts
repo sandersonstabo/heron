@@ -122,6 +122,14 @@ main : Event ⇝ Request ✗ Text
     expect(run(program)).toMatchObject({ status: 1, stderr: "no files\n" });
   });
 
+  test("the JSON example lays a file out like JSON.stringify", () => {
+    const value = { name: "Heron", wings: [true, { span: -1.5 }], none: [], empty: {}, says: "a \"kraak\"\\\n\u0001é😀", prey: null };
+    const root = write_files({ "good.json": JSON.stringify(value), "bad.json": "[01]" });
+    const program = build("examples/show-json.heron", "build");
+    expect(run(program, "", join(root, "good.json"))).toMatchObject({ status: 0, stdout: `${JSON.stringify(value, undefined, 2)}\n` });
+    expect(run(program, "", join(root, "bad.json"))).toMatchObject({ status: 1, stderr: `${join(root, "bad.json")}: \`01\` is not a number\n` });
+  });
+
   test("a file that cannot be written is reported", () => {
     const root = write_files({ "a.heron": "main : Text → Text\n  t ↦ t\n" });
     expect(run(compiler(), "", "build", join(root, "a.heron"), join(new_path("none"), "x"))).toMatchObject({
