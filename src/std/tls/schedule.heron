@@ -1,0 +1,76 @@
+gives Suite ⊎, Sealing ⊎, suite_number, suite_from, hash_size, digest, mac, expanded, derived, extracted, sealing, sealed_with, opened_with, seal_size, zero_secret, spread, nonce_for
+
+use std/crypto/aes_gcm as gcm
+use std/crypto/chacha20_poly1305 as chacha
+use std/crypto/hkdf
+use std/crypto/hmac
+use std/crypto/refused
+use std/data/bytes (big_bytes, joined)
+use std/hash/blocks (Hidden)
+use std/hash/sha256 as sha256
+use std/hash/sha384 as sha384
+
+Suite   = Aes128 ⊎ Aes256 ⊎ ChaCha
+Sealing = Sealing {suite : Suite, key : Array Hidden, nonce : Array Byte, count : ℤ}
+
+seal_size = 16
+
+suite_number : Suite → ℤ
+  Aes128  ↦ 0x1301
+  Aes256  ↦ 0x1302
+  ChaCha  ↦ 0x1303
+
+suite_from : ℤ → Maybe Suite
+  0x1301  ↦ Some Aes128
+  0x1302  ↦ Some Aes256
+  0x1303  ↦ Some ChaCha
+  _       ↦ None
+
+hash_size : Suite → ℤ
+  Aes256  ↦ 48
+  _       ↦ 32
+
+key_size : Suite → ℤ
+  Aes128  ↦ 16
+  _       ↦ 32
+
+digest : Suite × List (Array Byte) → Array Byte
+  Aes256, parts  ↦ sha384.digest (joined parts)
+  _, parts       ↦ sha256.digest (joined parts)
+
+mac : Suite × Array Hidden × Array Byte → Array Hidden
+  Aes256, key, content  ↦ hmac_secret sha384.method key (secret_bytes content)
+  _, key, content       ↦ hmac_secret sha256.method key (secret_bytes content)
+
+zero_secret : Suite → Array Hidden
+  suite ↦ secret_bytes (freeze (array (hash_size suite) 0))
+
+extracted : Suite × Array Hidden × Array Hidden → Array Hidden
+  Aes256, salt, material  ↦ extract sha384.method salt material
+  _, salt, material       ↦ extract sha256.method salt material
+
+spread : Suite × Array Hidden × Array Byte × ℤ → Array Hidden
+  Aes256, key, info, size  ↦ expand sha384.method key info size ▷ (b ↦ b; ✗ _ ↦ zero_secret Aes256)
+  suite, key, info, size   ↦ expand sha256.method key info size ▷ (b ↦ b; ✗ _ ↦ zero_secret suite)
+
+expanded : Suite × Array Hidden × Text × Array Byte × ℤ → Array Hidden
+  suite, key, label, context, size ↦ bytes ("tls13 " ⧺ label) ▷ (name ↦ spread suite key (joined [big_bytes size 2, big_bytes (#name) 1, name, big_bytes (#context) 1, context]) size)
+
+derived : Suite × Array Hidden × Text × List (Array Byte) → Array Hidden
+  suite, key, label, said ↦ expanded suite key label (digest suite said) (hash_size suite)
+
+sealing : Suite × Array Hidden × Text → Sealing
+  suite, traffic, prefix ↦ Sealing {suite, key = expanded suite traffic (prefix ⧺ "key") [] (key_size suite), nonce = revealed_bytes (expanded suite traffic (prefix ⧺ "iv") [] 12), count = 0}
+
+nonce_for : Array Byte × ℤ → Array Byte
+  nonce, count ↦ freeze (each_mixed (thaw nonce) (big_bytes count 8) 0)
+
+each_mixed : (Array Byte)¹ × Array Byte × ℤ → (Array Byte)¹
+  made, b, at  ↦ made   when at ≥ #b
+  made, b, at  ↦ look_at made (at + 4) ▷ (made, n ↦ each_mixed (put_at made (at + 4) (n ⊕ item_at b at)) b (at + 1))
+
+sealed_with : Sealing × Array Byte × Array Hidden → Array Byte ✗ Refused
+  s, about, content ↦ nonce_for s.nonce s.count ▷ (nonce ↦ s.suite ▷ (ChaCha ↦ chacha.sealed s.key nonce about content; _ ↦ gcm.sealed s.key nonce about content))
+
+opened_with : Sealing × Array Byte × Array Byte → Array Hidden ✗ Refused
+  s, about, content ↦ nonce_for s.nonce s.count ▷ (nonce ↦ s.suite ▷ (ChaCha ↦ chacha.opened s.key nonce about content; _ ↦ gcm.opened s.key nonce about content))

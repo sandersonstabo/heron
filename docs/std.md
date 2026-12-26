@@ -84,6 +84,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `system/terminal` | Keys, sizes, colours and raw input |
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
 | `text/text` | Splitting, trimming, padding, replacing and cases |
+| `tls/connection` | TLS 1.3 and 1.2 for both sides over any stream: `connect`, `serve`, `read_more`, `send`, `close`, new keys, and keys to `export` |
+| `tls/handshake` | The TLS 1.3 handshake without records, as QUIC needs it: certificates of both sides, ALPN, tickets and early content. Who is trusted is a function you give |
+| `tls/older`, `tls/message`, `tls/schedule` | The parts below: the TLS 1.2 handshake, the messages as bytes, and how keys come from one another |
 | `time/date` | Moments, dates and ISO 8601 |
 
 The first line of each file in `src/std` lists what it gives, and the tests in it show how each function is used.
@@ -181,3 +184,4 @@ A field has to hold exactly what its form can. `n : u16` for a field of type `By
 - No TLS, so the client cannot fetch `https://`, and a server needs something in front of it that can.
 - The client wants an IP address or `localhost`, because names are not looked up yet. It has no time limit of its own.
 - No fractions. JSON keeps a number that is not whole as the text it was written as.
+- `protocol/http` does not use `tls/connection` yet, so it fetches only `http://`.

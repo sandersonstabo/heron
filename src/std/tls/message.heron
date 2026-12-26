@@ -1,0 +1,144 @@
+gives Extension, Message ⊎, Entry ⊎, Offered ⊎, BadHandshake ⊎, message_from, message_bytes, extension, extension_data, vector, numbers_bytes, numbers_in, words_bytes, words_in, name_bytes, name_in, shares_bytes, shares_in, offers_bytes, offers_in, number_at, vector_at
+
+use std/data/bytes (big_bytes, big_number, joined)
+
+Extension    = ℤ × Array Byte
+Entry        = Entry {certificate : Array Byte, extensions : List Extension}
+Offered      = Offered {ticket : Array Byte, age : ℤ}
+Message      = ClientHello {random : Array Byte, session : Array Byte, suites : List ℤ, extensions : List Extension}
+    ⊎ ServerHello {random : Array Byte, session : Array Byte, suite : ℤ, extensions : List Extension}
+    ⊎ Encrypted (List Extension) ⊎ Request (Array Byte) (List Extension) ⊎ Certificates (Array Byte) (List Entry)
+    ⊎ Verify ℤ (Array Byte) ⊎ Finished (Array Byte) ⊎ Ticket {lasts : ℤ, add : ℤ, nonce : Array Byte, ticket : Array Byte, extensions : List Extension}
+    ⊎ EndOfEarly ⊎ NewKeys Bool ⊎ Unknown ℤ
+BadHandshake = BadHandshake ℤ Text
+
+number_at : Array Byte × ℤ × ℤ → ℤ ✗ BadHandshake
+  b, at, size ↦ at < 0 ∨ at + size > #b ▷ (True ✗ BadHandshake 50 "a message ends too early"; False ↦ big_number b at size)
+
+bytes_at : Array Byte × ℤ × ℤ → Array Byte ✗ BadHandshake
+  b, at, size ↦ at < 0 ∨ size < 0 ∨ at + size > #b ▷ (True ✗ BadHandshake 50 "a message ends too early"; False ↦ part b at size)
+
+vector_at : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadHandshake
+  b, at, width ↦ number_at b at width ▷ (n ↦ (bytes_at b (at + width) n, at + width + n))
+
+only_vector : Array Byte × ℤ × ℤ → Array Byte ✗ BadHandshake
+  b, at, width ↦ vector_at b at width ▷ (found, next ↦ ended b next ▷ (_ ↦ found))
+
+ended : Array Byte × ℤ → 𝟙 ✗ BadHandshake
+  b, at ↦ at = #b ▷ (True ↦ (); False ✗ BadHandshake 50 "bytes are left over in a message")
+
+vector : Array Byte × ℤ → Array Byte
+  b, width ↦ big_bytes (#b) width ⧺ b
+
+numbers_bytes : List ℤ × ℤ → Array Byte
+  ns, width ↦ vector (joined (map ns (n ↦ big_bytes n 2))) width
+
+numbers_in : Array Byte × ℤ → List ℤ ✗ BadHandshake
+  b, width ↦ each_number (only_vector b 0 width) 0 []
+
+each_number : Array Byte × ℤ × List ℤ → List ℤ ✗ BadHandshake
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ reverse found; False ↦ each_number b (at + 2) (number_at b at 2 ∷ found))
+
+words_bytes : List Text → Array Byte
+  ws ↦ vector (joined (map ws (w ↦ vector (bytes w) 1))) 2
+
+words_in : Array Byte → List Text ✗ BadHandshake
+  b ↦ each_word (only_vector b 0 2) 0 []
+
+each_word : Array Byte × ℤ × List Text → List Text ✗ BadHandshake
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (
+      True ↦ found = [] ▷ (True ✗ BadHandshake 50 "a list of protocols is empty"; False ↦ reverse found);
+      False ↦ vector_at b at 1 ▷ (w, next ↦ #w = 0 ▷ (True ✗ BadHandshake 50 "a protocol has no name"; False ↦ each_word b next ((text_of_bytes w ▷ (Some t ↦ t; None ↦ "")) ∷ found))))
+
+name_bytes : Text → Array Byte
+  name ↦ vector ([0] ⧺ vector (bytes name) 2) 2
+
+name_in : Array Byte → Text ✗ BadHandshake
+  b ↦ only_vector b 0 2 ▷ (list ↦ number_at list 0 1 ≠ 0 ▷ (True ↦ ""; False ↦ vector_at list 1 2 ▷ (name, _ ↦ text_of_bytes name ▷ (Some t ↦ t; None ✗ BadHandshake 50 "a name is wrong"))))
+
+shares_bytes : List (ℤ × Array Byte) → Array Byte
+  shares ↦ vector (joined (map shares (group, key ↦ big_bytes group 2 ⧺ vector key 2))) 2
+
+shares_in : Array Byte → List (ℤ × Array Byte) ✗ BadHandshake
+  b ↦ each_pair (only_vector b 0 2) 0 []
+
+each_pair : Array Byte × ℤ × List (ℤ × Array Byte) → List (ℤ × Array Byte) ✗ BadHandshake
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ reverse found; False ↦ number_at b at 2 ▷ (n ↦ vector_at b (at + 2) 2 ▷ (content, next ↦ keep found (k, _ ↦ k = n) = [] ▷ (True ↦ each_pair b next ((n, content) ∷ found); False ✗ BadHandshake 47 "something stands twice that may stand once"))))
+
+offers_bytes : List Offered × List (Array Byte) → Array Byte
+  offers, binders ↦ vector (joined (map offers (o ↦ vector o.ticket 2 ⧺ big_bytes o.age 4))) 2 ⧺ vector (joined (map binders (b ↦ vector b 1))) 2
+
+offers_in : Array Byte → List Offered × List (Array Byte) × ℤ ✗ BadHandshake
+  b ↦ vector_at b 0 2 ▷ (offers, next ↦ only_vector b next 2 ▷ (binders ↦ (each_offer offers 0 [], each_binder binders 0 []) ▷ (offers, binders ↦ #offers = 0 ∨ #offers ≠ #binders ▷ (
+      True ✗ BadHandshake 47 "the offered tickets are wrong";
+      False ↦ (offers, binders, #b - next)))))
+
+each_offer : Array Byte × ℤ × List Offered → List Offered ✗ BadHandshake
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ reverse found; False ↦ vector_at b at 2 ▷ (ticket, next ↦ each_offer b (next + 4) (Offered {ticket, age = number_at b next 4} ∷ found)))
+
+each_binder : Array Byte × ℤ × List (Array Byte) → List (Array Byte) ✗ BadHandshake
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ reverse found; False ↦ vector_at b at 1 ▷ (binder, next ↦ each_binder b next (binder ∷ found)))
+
+extension : List Extension × ℤ → Maybe (Array Byte)
+  extensions, kind ↦ keep extensions (k, _ ↦ k = kind) ▷ ((_, b) ∷ _ ↦ Some b; [] ↦ None)
+
+extension_data : List Extension → Array Byte
+  extensions ↦ vector (joined (map extensions (kind, b ↦ big_bytes kind 2 ⧺ vector b 2))) 2
+
+extensions_at : Array Byte × ℤ → List Extension × ℤ ✗ BadHandshake
+  b, at ↦ vector_at b at 2 ▷ (list, next ↦ (each_pair list 0 [], next))
+
+last_extensions : Array Byte × ℤ → List Extension ✗ BadHandshake
+  b, at ↦ extensions_at b at ▷ (found, next ↦ ended b next ▷ (_ ↦ found))
+
+message_from : ℤ × Array Byte → Message ✗ BadHandshake
+  kind, b ↦ kind ▷ (
+      1 ↦ client_hello b;
+      2 ↦ vector_at b 34 1 ▷ (session, at ↦ number_at b (at + 2) 1 ≠ 0 ▷ (True ✗ BadHandshake 47 "a hello asks for compression"; False ↦ ServerHello {random = part b 2 32, session, suite = number_at b at 2, extensions = last_extensions b (at + 3)}));
+      4 ↦ vector_at b 8 1 ▷ (nonce, at ↦ vector_at b at 2 ▷ (ticket, at ↦ Ticket {lasts = number_at b 0 4, add = number_at b 4 4, nonce, ticket, extensions = last_extensions b at}));
+      5 ↦ ended b 0 ▷ (_ ↦ EndOfEarly);
+      8 ↦ Encrypted (last_extensions b 0);
+      11 ↦ vector_at b 0 1 ▷ (context, at ↦ Certificates context (each_entry (only_vector b at 3) 0 []));
+      13 ↦ vector_at b 0 1 ▷ (context, at ↦ Request context (last_extensions b at));
+      15 ↦ Verify (number_at b 0 2) (only_vector b 2 2);
+      20 ↦ Finished b;
+      24 ↦ number_at b 0 1 ▷ (n ↦ #b ≠ 1 ∨ n > 1 ▷ (True ✗ BadHandshake 47 "a change of keys is wrong"; False ↦ NewKeys (n = 1)));
+      n ↦ Unknown n)
+
+client_hello : Array Byte → Message ✗ BadHandshake
+  b ↦ vector_at b 34 1 ▷ (session, at ↦ vector_at b at 2 ▷ (suites, at ↦ vector_at b at 1 ▷ (packings, at ↦ #session > 32 ∨ #suites mod 2 = 1 ∨ #suites = 0 ∨ ¬ holds_zero packings 0 ▷ (
+      True ✗ BadHandshake 47 "a hello is wrong";
+      False ↦ ClientHello {random = part b 2 32, session, suites = each_number suites 0 [], extensions = at = #b ▷ (True ↦ []; False ↦ last_extensions b at)}))))
+
+holds_zero : Array Byte × ℤ → Bool
+  b, at ↦ at < #b ∧ (item_at b at = 0 ∨ holds_zero b (at + 1))
+
+each_entry : Array Byte × ℤ × List Entry → List Entry ✗ BadHandshake
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ reverse found; False ↦ vector_at b at 3 ▷ (certificate, next ↦ extensions_at b next ▷ (extensions, next ↦ each_entry b next (Entry {certificate, extensions} ∷ found))))
+
+framed : ℤ × List (Array Byte) → Array Byte
+  kind, parts ↦ joined parts ▷ (b ↦ joined [big_bytes kind 1, big_bytes (#b) 3, b])
+
+old_version : Array Byte = [3, 3]
+
+no_packing : Array Byte = [1, 0]
+
+message_bytes : Message → Array Byte
+  message ↦ message ▷ (
+      ClientHello random session suites extensions ↦ framed 1 [old_version, random, vector session 1, numbers_bytes suites 2, no_packing, extension_data extensions];
+      ServerHello random session suite extensions ↦ framed 2 [old_version, random, vector session 1, big_bytes suite 2, big_bytes 0 1, extension_data extensions];
+      Ticket lasts add nonce ticket extensions ↦ framed 4 [big_bytes lasts 4, big_bytes add 4, vector nonce 1, vector ticket 2, extension_data extensions];
+      EndOfEarly ↦ framed 5 [];
+      Encrypted extensions ↦ framed 8 [extension_data extensions];
+      Certificates context entries ↦ framed 11 [vector context 1, vector (joined (map entries (e ↦ vector e.certificate 3 ⧺ extension_data e.extensions))) 3];
+      Request context extensions ↦ framed 13 [vector context 1, extension_data extensions];
+      Verify scheme signature ↦ framed 15 [big_bytes scheme 2, vector signature 2];
+      Finished b ↦ framed 20 [b];
+      NewKeys asks ↦ framed 24 [big_bytes (asks ▷ (True ↦ 1; False ↦ 0)) 1];
+      Unknown kind ↦ framed kind [])
