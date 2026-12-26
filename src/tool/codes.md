@@ -1079,6 +1079,10 @@ f : 1‥9 → ℤ
   n ↦ n
 ```
 
+## REFUSED
+
+A key, a nonce, a point, a signature or sealed content was not taken. The sentence beside the code says which. Content that was changed on the way gives the same code as content sealed with another key, because nobody can tell them apart.
+
 ## RESULT_DROPPED
 
 A step gives a value that nothing looks at, which is often a mistake.
