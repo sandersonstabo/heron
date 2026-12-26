@@ -83,4 +83,48 @@ describe("heron dev", () => {
     await dev.until("sing two\n");
     dev.stop();
   });
+
+  test("puts new code in a running script, which keeps its state until its shape changes", async () => {
+    const program = (step: string, state: string, start: string) => `use ./word
+
+Order = Add ℤ
+
+counter : Order ⇝ ℤ
+  Count 0 ${state}
+  Count n s ? Add k  ! n + ${step}  ⇒ Count (n + ${step}) s
+  _         ? ⊣      ⇒ ⊣
+
+main : List Text ⇝¹ 𝟙 needs print, sleep
+  _ ⇒
+    c ← start counter
+    ⇒ ticking c ${start}
+
+ticking : (Order ⇝ ℤ) × ℤ ⇝¹ 𝟙 needs print, sleep
+  c, n ⇒
+    m ← Add 1 @ c
+    ← shown n m @ print
+    ← 10 @ sleep
+    ⇒ ticking c (n + 1)
+`;
+    const shown = (word: string, more = "") => `gives shown\n\nshown : ℤ × ℤ → Text\n  n, m  ↦ "${word} " ⧺ (n > 9 ∧ m > 9 ▷ (True ↦ "on"; False ↦ "new")) ⧺ (m > 1000 ▷ (True ↦ " far"; False ↦ "")) ⧺ "\\n"${more}\n`;
+    const root = write_files({ "a.heron": program("k", "1", "0"), "word.heron": shown("one") });
+    const [main, word] = [join(root, "a.heron"), join(root, "word.heron")];
+    const dev = watched(compiler(), ["dev", main]);
+    await dev.until("one new\n");
+    await dev.until("one on\n");
+    writeFileSync(word, shown("two"));
+    await dev.until("changed shown\ntwo on\n");
+    writeFileSync(main, program("k * 1000", "1", "0"));
+    await dev.until("changed counter\ntwo on far\n");
+    writeFileSync(word, shown("two", ")"));
+    await dev.until("[SYNTAX]");
+    await dev.until("two on far\n");
+    writeFileSync(word, shown("three").replaceAll("ℤ × ℤ", "ℤ × ℤ64"));
+    await dev.until("changed shown\nthree on far\n");
+    writeFileSync(main, program("k", '"x"', "0"));
+    await dev.until("started again, because the states of `counter` changed\nthree new\n");
+    writeFileSync(main, program("k", '"x"', "1"));
+    await dev.until("started again, because `main` changed\nthree new\n");
+    dev.stop();
+  });
 });

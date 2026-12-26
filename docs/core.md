@@ -235,16 +235,20 @@ A file can be used as data: `use "page.html" as page` makes `page` the `Text` th
 
 ## Replacing code while it runs
 
-Replacement swaps a whole set of definitions between two inputs, never one at a time. Two versions can each be total while a mixture of them is not.
+`heron dev` puts a new version into the running program between two turns. All definitions change at once, so no turn sees two versions.
 
-- The new version must type check as a whole, including its connections. A machine whose input or output type changes is replaced together with its neighbours.
-- A state is kept when it converts to the new state type and satisfies the new claims, which are checked on the actual value. Otherwise the machine restarts, and its owner is told, because a restart can repeat a visible effect.
-- A call that is running finishes in the version it started in.
-- `heron dev` keeps every check that a release build would remove with a proof.
+- The new version must be a correct program as a whole. Until it is, the old one keeps running and the errors are shown.
+- A function whose shape is the same is replaced. Its shape is its type, with everything its data types say written out. Whoever calls it gets the new code from the next call on, also from code that is waiting.
+- A function whose shape changed is not replaced, because old code may still hand it old values. New code calls the new one. Values of the old shape therefore only ever reach old code, and that is why the mixture is safe.
+- A started machine keeps its state and gets its new rules. If its states changed shape, the program starts again.
+- `main` is never called again, so a change in it also starts the program again. The program says which of the two happened, and why.
+
+A script whose steps are waiting finishes the rule it is in with the old steps. A loop picks up its new steps the next time it calls itself.
 
 ## Not proved or not checked yet
 
-- That a well typed program never reaches a state in which no rule applies, and that replacement preserves this
+- That a well typed program never reaches a state in which no rule applies
+- That replacing functions of the same shape keeps a running program well typed
 - That grouping does not matter for `⨟`
 - That the termination check is right. It follows a known method, but the version here, with the two measures and the use of polymorphic types, has no written proof
 - That scripts taking turns give the same results for every order in which the outside answers. They do not, and nothing warns about it

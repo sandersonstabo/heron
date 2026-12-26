@@ -1,0 +1,91 @@
+gives live_pieces, empty_table
+
+use ../check/infer (Env, infer, fresh_state, whole_in)
+use ../check/known
+use ../check/machine (states_of)
+use ../check/type
+use ../data/list
+use ../data/table
+use ../machine/code
+use ../machine/encode
+use ../machine/link (Piece, bytes_of)
+use ../names/resolve
+use ../syntax/tree (Definition)
+use ./expression (Global, tag_number)
+use ./object
+
+Live = Live Text Bool ℤ ℤ
+
+empty_table = Piece "%live" (bytes (quad nil))
+
+live_pieces : Global × List Item × List Piece → List Piece
+  g, items, pieces ↦ Piece "%live" (place_or_nil rows 0) ∷ rows_from (tag_number g "Row@") rows 0
+      where shapes = fold (map∥ items (item ↦ shape_in g item)) Empty (table, found ↦ found ▷ (Some (w, machine, shape) ↦ put table w (machine, shape); None ↦ table)),
+            rows = map (entries (fold (map∥ pieces (piece ↦ live_in shapes piece)) Empty (table, found ↦ found ▷ (Some (Live w machine shape code_mark) ↦ put table w (Live w machine shape code_mark); None ↦ table)))) (_, row ↦ row)
+
+live_in : Table (Bool × ℤ) × Piece → Maybe Live
+  shapes, Piece w code ↦ find shapes (without_part w) ▷ (Some (machine, shape) ↦ Some (Live w machine shape (mark_of code 7)); None ↦ None)
+
+without_part : Text → Text
+  w ↦ w ▷ until_colon
+
+until_colon : Char ⇝¹ Text
+  Kept ""
+  Kept w ? ⊣    ! w
+  Kept w ? ':'  ! w
+  Kept w ? c    ⇒ Kept (w ⧺ text c)
+
+row_name : ℤ → Text
+  n ↦ "%live:" ⧺ decimal n
+
+place_or_nil : List Live × ℤ → Code
+  [], _  ↦ bytes (quad nil)
+  _, n   ↦ Place (row_name n)
+
+rows_from : ℤ × List Live × ℤ → List Piece
+  _, [], _            ↦ []
+  tag, row ∷ rest, n  ↦ Piece (row_name n) (row_code tag row (place_or_nil rest (n + 1))) ∷ rows_from tag rest (n + 1)
+
+row_code : ℤ × Live × Code → Code
+  tag, Live w machine shape code_mark, next ↦ sequence [bytes (quad (header cons_kind 2)), Here 16, next,
+      bytes (quad (header tag 6)), bytes (quad (small (hash w))), Here 40, bytes (quad (small (machine ▷ (True ↦ 1; False ↦ 0)))), bytes (quad (small shape)), bytes (quad (small code_mark)), Here 40,
+      bytes (quad (header text_kind 0)), Here 56, bytes (quad (#name)), bytes (quad 0), bytes (quad (header text_kind 0)), Place w, bytes (quad 0), bytes (quad 0), bytes name]
+      where name = bytes_of w
+
+mixed : ℤ × ℤ → ℤ
+  mark, n ↦ (mark * 1000003 + n) mod 1099511627689
+
+mark_of : Code × ℤ → ℤ
+  Nothing, mark      ↦ mark
+  Bytes _ ns, mark   ↦ fold ns mark mixed
+  Then _ a b, mark   ↦ mark_of b (mark_of a mark)
+  Block _ c, mark    ↦ mark_of c (mixed mark 1)
+  Loop _ c, mark     ↦ mark_of c (mixed mark 2)
+  Leave n, mark      ↦ mixed (mixed mark 3) n
+  LeaveIf n m, mark  ↦ mixed (mixed (mixed mark 4) n) m
+  Call w, mark       ↦ mixed (mixed mark 5) (hash w)
+  Address n w, mark  ↦ mixed (mixed (mixed mark 6) n) (hash w)
+  Quote n t, mark    ↦ mixed (mixed (mixed mark 7) n) (hash t)
+  Here n, mark       ↦ mixed (mixed mark 8) n
+  Place w, mark      ↦ mixed (mixed mark 9) (hash w)
+
+shape_in : Global × Item → Maybe (Text × Bool × ℤ)
+  Global known tags values, Item _ (Signature _ w _ rules)  ↦ find_sign known w ▷ (
+      Some (Signed kind params t) ↦ Some (w, is_machine_named known w, hash (kind ⧺ join params "," ⧺ expanded (Global known tags values) (t ∷ held) [] (show_type t ⧺ states))) where fields = is_machine_named known w ▷ (True ↦ states_of known w kind t rules; False ↦ []),
+      held = flatten (map fields (_, ts ↦ ts)), states = join (map fields (state, ts ↦ state ⧺ show_type (Con "×" ts))) ",";
+      None ↦ None)
+  Global known tags values, Item _ (Value _ w e)  ↦ infer (Env known Empty [w]) e fresh_state ▷ (t, s ↦ Some (w, False, hash (expanded (Global known tags values) [whole_in t s] [] (show_type (whole_in t s)))); ✗ _ ↦ None)
+  _, _  ↦ None
+
+fields_of : Global × Text → List (Text × List Type)
+  Global known _ _, w ↦ tags_with_fields known w
+
+expanded : Global × List Type × List Text × Text → Text
+  trust finishes
+  _, [], _, shown                             ↦ shown
+  g, Fun from to fails _ ∷ rest, seen, shown  ↦ expanded g (from ∷ to ∷ fails ⧺ rest) seen shown
+  g, Con w ts ∷ rest, seen, shown             ↦ contains seen w ▷ (
+      True ↦ expanded g (ts ⧺ rest) seen shown;
+      False ↦ expanded g (ts ⧺ flatten (map fields (_, inner ↦ inner)) ⧺ rest) (w ∷ seen) (shown ⧺ join (map fields (tag, inner ↦ tag ⧺ decimal (tag_number g tag) ⧺ show_type (Con "×" inner))) ",")
+      where fields = fields_of g w)
+  g, _ ∷ rest, seen, shown                    ↦ expanded g rest seen shown
