@@ -1,0 +1,201 @@
+gives Frame ⊎, BadFrame ⊎, Parameters ⊎, frames_in, frame_bytes, is_eliciting, usual_parameters, parameters_in, parameters_bytes
+
+use std/data/bytes (big_bytes, joined, lossy_text)
+use std/quic/varint
+
+Frame      = Ping ⊎ Ack {ranges : List (ℤ × ℤ), delay : ℤ, marks : Maybe (ℤ × ℤ × ℤ)} ⊎ ResetStream ℤ ℤ ℤ ⊎ StopSending ℤ ℤ ⊎ Crypto ℤ (Array Byte) ⊎ NewToken (Array Byte) ⊎ Stream ℤ ℤ (Array Byte) Bool
+    ⊎ MaxData ℤ ⊎ MaxStreamData ℤ ℤ ⊎ MaxStreams Bool ℤ ⊎ DataBlocked ℤ ⊎ StreamDataBlocked ℤ ℤ ⊎ StreamsBlocked Bool ℤ ⊎ NewId {sequence : ℤ, retire : ℤ, id : Array Byte, token : Array Byte} ⊎ RetireId ℤ
+    ⊎ Challenge (Array Byte) ⊎ Response (Array Byte) ⊎ Closing ℤ ℤ Text ⊎ Leaving ℤ Text ⊎ Confirmed ⊎ Datagram (Array Byte)
+BadFrame   = BadFrame ℤ Text
+Parameters = Parameters {first_to : Maybe (Array Byte), idle : ℤ, reset_token : Maybe (Array Byte), datagram : ℤ, data : ℤ, stream_near : ℤ, stream_far : ℤ, stream_one_way : ℤ, streams : ℤ, streams_one_way : ℤ, delay_exponent : ℤ, delay : ℤ, moves : Bool, preferred : Maybe (Array Byte), ids : ℤ, first_from : Maybe (Array Byte), retry_from : Maybe (Array Byte), message : ℤ, versions : Maybe (List ℤ), greases : Bool}
+
+usual_parameters : Parameters = Parameters {first_to = None, idle = 0, reset_token = None, datagram = 65527, data = 0, stream_near = 0, stream_far = 0, stream_one_way = 0, streams = 0, streams_one_way = 0, delay_exponent = 3, delay = 25, moves = True, preferred = None, ids = 2, first_from = None, retry_from = None, message = 0, versions = None, greases = False}
+
+most_streams = 1152921504606846976
+
+largest_place = 4611686018427387903
+
+nothing : Array Byte = []
+
+number : Array Byte × ℤ → ℤ × ℤ ✗ BadFrame
+  b, at ↦ var_at b at ▷ (n, at ↦ (n, at); ✗ CutShort ✗ BadFrame 7 "a frame ends too early")
+
+bytes_at : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadFrame
+  b, at, size ↦ at + size > #b ∨ size < 0 ∨ at < 0 ▷ (True ✗ BadFrame 7 "a frame ends too early"; False ↦ (part b at size, at + size))
+
+sized_at : Array Byte × ℤ → Array Byte × ℤ ✗ BadFrame
+  b, at ↦ number b at ▷ (size, at ↦ bytes_at b at size)
+
+two_numbers : Array Byte × ℤ → ℤ × ℤ × ℤ ✗ BadFrame
+  b, at ↦ number b at ▷ (x, at ↦ number b at ▷ (y, at ↦ (x, y, at)))
+
+frames_in : Array Byte → List Frame ✗ BadFrame
+  b ↦ #b = 0 ▷ (True ✗ BadFrame 10 "a packet is empty"; False ↦ each_frame b 0 [])
+
+each_frame : Array Byte × ℤ × List Frame → List Frame ✗ BadFrame
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (
+      True ↦ reverse found;
+      False ↦ item_at b at = 0 ▷ (True ↦ each_frame b (at + 1) found; False ↦ number b at ▷ (kind, next ↦ next - at ≠ var_size kind ▷ (True ✗ BadFrame 10 "the kind of a frame is written too long"; False ↦ frame_at b kind next ▷ (frame, at ↦ each_frame b at (frame ∷ found))))))
+
+frame_at : Array Byte × ℤ × ℤ → Frame × ℤ ✗ BadFrame
+  b, kind, at ↦ kind ▷ (
+      1 ↦ (Ping, at);
+      2 ↦ ack_at b at False;
+      3 ↦ ack_at b at True;
+      4 ↦ two_numbers b at ▷ (id, code, at ↦ number b at ▷ (size, at ↦ (ResetStream id code size, at)));
+      5 ↦ two_numbers b at ▷ (id, code, at ↦ (StopSending id code, at));
+      6 ↦ number b at ▷ (place, at ↦ sized_at b at ▷ (content, at ↦ placed place content ▷ (_ ↦ (Crypto place content, at))));
+      7 ↦ sized_at b at ▷ (token, at ↦ #token = 0 ▷ (True ✗ BadFrame 7 "a token is empty"; False ↦ (NewToken token, at)));
+      k ↦ stream_at b k at when k ≥ 8 ∧ k < 16;
+      16 ↦ number b at ▷ (n, at ↦ (MaxData n, at));
+      17 ↦ two_numbers b at ▷ (id, n, at ↦ (MaxStreamData id n, at));
+      18 ↦ streams_at b at ▷ (n, at ↦ (MaxStreams True n, at));
+      19 ↦ streams_at b at ▷ (n, at ↦ (MaxStreams False n, at));
+      20 ↦ number b at ▷ (n, at ↦ (DataBlocked n, at));
+      21 ↦ two_numbers b at ▷ (id, n, at ↦ (StreamDataBlocked id n, at));
+      22 ↦ streams_at b at ▷ (n, at ↦ (StreamsBlocked True n, at));
+      23 ↦ streams_at b at ▷ (n, at ↦ (StreamsBlocked False n, at));
+      24 ↦ new_id_at b at;
+      25 ↦ number b at ▷ (n, at ↦ (RetireId n, at));
+      26 ↦ bytes_at b at 8 ▷ (x, at ↦ (Challenge x, at));
+      27 ↦ bytes_at b at 8 ▷ (x, at ↦ (Response x, at));
+      28 ↦ two_numbers b at ▷ (code, frame, at ↦ sized_at b at ▷ (why, at ↦ (Closing code frame (lossy_text why), at)));
+      29 ↦ number b at ▷ (code, at ↦ sized_at b at ▷ (why, at ↦ (Leaving code (lossy_text why), at)));
+      30 ↦ (Confirmed, at);
+      48 ↦ (Datagram (part b at (#b - at)), #b);
+      49 ↦ sized_at b at ▷ (content, at ↦ (Datagram content, at));
+      _ ✗ BadFrame 7 "a frame is of an unknown kind")
+
+placed : ℤ × Array Byte → 𝟙 ✗ BadFrame
+  place, content ↦ place + #content > largest_place ▷ (True ✗ BadFrame 7 "content lies too far"; False ↦ ())
+
+streams_at : Array Byte × ℤ → ℤ × ℤ ✗ BadFrame
+  b, at ↦ number b at ▷ (n, at ↦ n > most_streams ▷ (True ✗ BadFrame 7 "there are too many streams"; False ↦ (n, at)))
+
+stream_at : Array Byte × ℤ × ℤ → Frame × ℤ ✗ BadFrame
+  b, kind, at ↦ number b at ▷ (id, at ↦ (kind / 4 mod 2 = 1 ▷ (True ↦ number b at; False ↦ (0, at))) ▷ (place, at ↦ (kind / 2 mod 2 = 1 ▷ (True ↦ sized_at b at; False ↦ (part b at (#b - at), #b))) ▷ (content, at ↦
+      placed place content ▷ (_ ↦ (Stream id place content (kind mod 2 = 1), at)))))
+
+new_id_at : Array Byte × ℤ → Frame × ℤ ✗ BadFrame
+  b, at ↦ two_numbers b at ▷ (sequence, retire, at ↦ bytes_at b at 1 ▷ (size, at ↦ item_at size 0 ▷ (size ↦ size = 0 ∨ size > 20 ∨ retire > sequence ▷ (
+      True ✗ BadFrame 7 "an id is wrong";
+      False ↦ bytes_at b at size ▷ (id, at ↦ bytes_at b at 16 ▷ (token, at ↦ (NewId {sequence, retire, id, token}, at)))))))
+
+ack_at : Array Byte × ℤ × Bool → Frame × ℤ ✗ BadFrame
+  b, at, marked ↦ two_numbers b at ▷ (largest, delay, at ↦ two_numbers b at ▷ (count, first, at ↦ first > largest ▷ (
+      True ✗ BadFrame 7 "an ack goes below zero";
+      False ↦ each_range b at count [(largest - first, largest)] ▷ (ranges, at ↦ marked ▷ (
+      False ↦ (Ack {ranges, delay, marks = None}, at);
+      True ↦ two_numbers b at ▷ (x, y, at ↦ number b at ▷ (z, at ↦ (Ack {ranges, delay, marks = Some (x, y, z)}, at))))))))
+
+each_range : Array Byte × ℤ × ℤ × List (ℤ × ℤ) → List (ℤ × ℤ) × ℤ ✗ BadFrame
+  trust finishes
+  b, at, count, found  ↦ (count, found) ▷ (
+      0, _ ↦ (reverse found, at);
+      _, (low, _) ∷ _ ↦ two_numbers b at ▷ (gap, size, at ↦ low - gap - 2 ▷ (high ↦ high - size < 0 ▷ (True ✗ BadFrame 7 "an ack goes below zero"; False ↦ each_range b at (count - 1) ((high - size, high) ∷ found))));
+      _, [] ↦ ([], at))
+
+is_eliciting : Frame → Bool
+  Ack _ _ _      ↦ False
+  Closing _ _ _  ↦ False
+  Leaving _ _    ↦ False
+  _              ↦ True
+
+numbers : List ℤ → Array Byte
+  ns ↦ joined (map ns var_bytes)
+
+sized : Array Byte → Array Byte
+  b ↦ var_bytes (#b) ⧺ b
+
+frame_bytes : Frame → Array Byte
+  frame ↦ frame ▷ (
+      Ping ↦ numbers [1];
+      Ack {ranges, delay, marks} ↦ ack_bytes ranges delay marks;
+      ResetStream id code size ↦ numbers [4, id, code, size];
+      StopSending id code ↦ numbers [5, id, code];
+      Crypto at content ↦ numbers [6, at] ⧺ sized content;
+      NewToken token ↦ numbers [7] ⧺ sized token;
+      Stream id at content ends ↦ joined [numbers ((8 + (at > 0 ▷ (True ↦ 4; False ↦ 0)) + 2 + (ends ▷ (True ↦ 1; False ↦ 0))) ∷ id ∷ (at > 0 ▷ (True ↦ [at]; False ↦ []))), sized content];
+      MaxData n ↦ numbers [16, n];
+      MaxStreamData id n ↦ numbers [17, id, n];
+      MaxStreams both n ↦ numbers [both ▷ (True ↦ 18; False ↦ 19), n];
+      DataBlocked n ↦ numbers [20, n];
+      StreamDataBlocked id n ↦ numbers [21, id, n];
+      StreamsBlocked both n ↦ numbers [both ▷ (True ↦ 22; False ↦ 23), n];
+      NewId {sequence, retire, id, token} ↦ joined [numbers [24, sequence, retire], big_bytes (#id) 1, id, token];
+      RetireId n ↦ numbers [25, n];
+      Challenge b ↦ numbers [26] ⧺ b;
+      Response b ↦ numbers [27] ⧺ b;
+      Closing code kind why ↦ numbers [28, code, kind] ⧺ sized (bytes why);
+      Leaving code why ↦ numbers [29, code] ⧺ sized (bytes why);
+      Confirmed ↦ numbers [30];
+      Datagram content ↦ numbers [49] ⧺ sized content)
+
+ack_bytes : List (ℤ × ℤ) × ℤ × Maybe (ℤ × ℤ × ℤ) → Array Byte
+  ranges, delay, marks ↦ ranges ▷ (
+      [] ↦ nothing;
+      (low, high) ∷ rest ↦ numbers ([marks ▷ (Some _ ↦ 3; None ↦ 2), high, delay, #rest, high - low] ⧺ gaps low rest ⧺ (marks ▷ (Some (x, y, z) ↦ [x, y, z]; None ↦ []))))
+
+gaps : ℤ × List (ℤ × ℤ) → List ℤ
+  _, []                       ↦ []
+  before, (low, high) ∷ rest  ↦ (before - high - 2) ∷ (high - low) ∷ gaps low rest
+
+parameters_in : Array Byte × Bool → Parameters ✗ BadFrame
+  b, from_server ↦ each_parameter b 0 from_server [] usual_parameters
+
+each_parameter : Array Byte × ℤ × Bool × List ℤ × Parameters → Parameters ✗ BadFrame
+  trust finishes
+  b, at, from_server, seen, p  ↦ at ≥ #b ▷ (
+      True ↦ p;
+      False ↦ number b at ▷ (kind, at ↦ sized_at b at ▷ (content, at ↦ (keep seen (k ↦ k = kind) ≠ [], ¬ from_server ∧ (kind = 0 ∨ kind = 2 ∨ kind = 13 ∨ kind = 16)) ▷ (
+          True, _ ✗ BadFrame 8 "a parameter is said twice";
+          _, True ✗ BadFrame 8 "only a server says this parameter";
+          _, _ ↦ each_parameter b at from_server (kind ∷ seen) (one_parameter p kind content)))))
+
+one_parameter : Parameters × ℤ × Array Byte → Parameters ✗ BadFrame
+  p, kind, b ↦ kind ▷ (
+      0 ↦ p {first_to = Some (an_id b)};
+      1 ↦ p {idle = only_number b 0 largest_place};
+      2 ↦ #b ≠ 16 ▷ (True ✗ BadFrame 8 "a token has the wrong size"; False ↦ p {reset_token = Some b});
+      3 ↦ p {datagram = only_number b 1200 largest_place};
+      4 ↦ p {data = only_number b 0 largest_place};
+      5 ↦ p {stream_near = only_number b 0 largest_place};
+      6 ↦ p {stream_far = only_number b 0 largest_place};
+      7 ↦ p {stream_one_way = only_number b 0 largest_place};
+      8 ↦ p {streams = only_number b 0 most_streams};
+      9 ↦ p {streams_one_way = only_number b 0 most_streams};
+      10 ↦ p {delay_exponent = only_number b 0 20};
+      11 ↦ p {delay = only_number b 0 16383};
+      12 ↦ #b > 0 ▷ (True ✗ BadFrame 8 "a flag has content"; False ↦ p {moves = False});
+      13 ↦ #b < 42 ▷ (True ✗ BadFrame 8 "a preferred address is wrong"; False ↦ item_at b 24 = 0 ∨ #b ≠ 41 + item_at b 24 ▷ (True ✗ BadFrame 8 "a preferred address is wrong"; False ↦ p {preferred = Some b}));
+      14 ↦ p {ids = only_number b 2 largest_place};
+      15 ↦ p {first_from = Some (an_id b)};
+      16 ↦ p {retry_from = Some (an_id b)};
+      17 ↦ #b = 0 ∨ #b mod 4 ≠ 0 ▷ (True ✗ BadFrame 8 "the versions are wrong"; False ↦ p {versions = Some (each_four b 0)});
+      32 ↦ p {message = only_number b 0 largest_place};
+      0x2AB2 ↦ #b > 0 ▷ (True ✗ BadFrame 8 "a flag has content"; False ↦ p {greases = True});
+      _ ↦ p)
+
+an_id : Array Byte → Array Byte ✗ BadFrame
+  b ↦ #b > 20 ▷ (True ✗ BadFrame 8 "an id is too long"; False ↦ b)
+
+only_number : Array Byte × ℤ × ℤ → ℤ ✗ BadFrame
+  b, least, most ↦ var_at b 0 ▷ (n, at ↦ at ≠ #b ∨ n < least ∨ n > most ▷ (True ✗ BadFrame 8 "a parameter is out of its range"; False ↦ n); ✗ CutShort ✗ BadFrame 8 "a parameter ends too early")
+
+each_four : Array Byte × ℤ → List ℤ
+  trust finishes
+  b, at  ↦ at + 4 > #b ▷ (True ↦ []; False ↦ (item_at b at * 16777216 + item_at b (at + 1) * 65536 + item_at b (at + 2) * 256 + item_at b (at + 3)) ∷ each_four b (at + 4))
+
+parameters_bytes : Parameters → Array Byte
+  p ↦ joined [said 0 p.first_to, counted 1 p.idle 0, said 2 p.reset_token, counted 3 p.datagram 65527, counted 4 p.data 0, counted 5 p.stream_near 0, counted 6 p.stream_far 0, counted 7 p.stream_one_way 0, counted 8 p.streams 0, counted 9 p.streams_one_way 0, counted 10 p.delay_exponent 3, counted 11 p.delay 25,
+      flag 12 (¬ p.moves), said 13 p.preferred, counted 14 p.ids 2, said 15 p.first_from, said 16 p.retry_from, said 17 (p.versions ▷ (Some versions ↦ Some (joined (map versions (v ↦ big_bytes v 4))); None ↦ None)), counted 32 p.message 0, flag 0x2AB2 p.greases]
+
+said : ℤ × Maybe (Array Byte) → Array Byte
+  kind, value ↦ value ▷ (Some b ↦ var_bytes kind ⧺ sized b; None ↦ nothing)
+
+counted : ℤ × ℤ × ℤ → Array Byte
+  kind, n, usual ↦ n = usual ▷ (True ↦ nothing; False ↦ var_bytes kind ⧺ sized (var_bytes n))
+
+flag : ℤ × Bool → Array Byte
+  kind, is_set ↦ is_set ▷ (True ↦ numbers [kind, 0]; False ↦ nothing)

@@ -69,6 +69,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `protocol/sse` | Server-sent events in both directions |
 | `protocol/url` | Addresses on the web by RFC 3986: reading, writing, and following one from another |
 | `protocol/websocket` | WebSocket for both sides over HTTP/1 and HTTP/2, with compression, and its frames by themselves |
+| `quic/connection` | QUIC 1 and 2 for both sides without sockets or clocks: datagrams and the time go in, and events, datagrams and the next deadline come out. Streams, messages, early content, new keys, and moving to another address |
+| `quic/packet`, `quic/frame`, `quic/varint` | The bytes of QUIC: protected packets, retry and version answers, frames and transport parameters |
+| `quic/recovery`, `quic/stream` | What was lost, how fast to send with Reno or Cubic, and streams put together from pieces |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
 | `protocol/mqtt` | MQTT 3.1.1 and 5: packets, topics, and delivery at each level |
