@@ -36,7 +36,7 @@ describe("the reasons for a problem", () => {
 
   test.each([
     ["x = decimale 1\n", "did you mean `decimal`?"],
-    ["f : Text → List Text\n  t ↦ split t \",\"\n", "the module `std/text` gives it, so add `use std/text`"],
+    ["f : Text → List Text\n  t ↦ split t \",\"\n", "the module `std/text/text` gives it, so add `use std/text/text`"],
     ["f : Txt → ℤ\n  _ ↦ 1\n", "did you mean `Text`?"],
   ])("%j is mended", (source, fix) => {
     expect(reasons(source).fix).toBe(fix);

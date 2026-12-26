@@ -18,9 +18,9 @@ const cases = Array.from({ length: 1500 }, (_, index) => {
 });
 
 test("finds the same matches as the regular expressions of JavaScript", () => {
-  const program = build_text(`use std/list (item)
-use std/regex
-use std/text (split)
+  const program = build_text(`use std/data/list (item)
+use std/text/regex
+use std/text/text (split)
 
 main : Text → Text
   t ↦ join (map (split t "\\n") found_in) "\\n"

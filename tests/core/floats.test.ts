@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
-const source = `use std/float
-use std/number (whole)
+const source = `use std/number/float
+use std/number/integer (whole)
 
 W64 = ℤ mod 2^64
 
@@ -73,7 +73,7 @@ test.each(["debug", "release"])("floats are the same to the last bit as elsewher
   expect(stdout.split("\n")).toEqual(inputs.map(row));
 });
 
-const kept = `use std/float
+const kept = `use std/number/float
 
 Shape = Circle F64 ⊎ Box {wide : F64, high : F32}
 

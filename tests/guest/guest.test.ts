@@ -75,7 +75,7 @@ main : Text → Text
 });
 
 describe("the guest languages of the standard library", () => {
-  const flaw = (language: string, body: string) => problems(`use std/${language}\n\nx : Text × ℤ × Bool → ${language === "html" ? "Html" : "Query"}\n  t, n, b ↦ ${language}⟦${body}⟧\n`)[0];
+  const flaw = (language: string, body: string) => problems(`use std/language/${language}\n\nx : Text × ℤ × Bool → ${language === "html" ? "Html" : "Query"}\n  t, n, b ↦ ${language}⟦${body}⟧\n`)[0];
 
   test.each([
     ["html", "<a onclick=⟨t⟩></a>⟨n⟩⟨b⟩", "a value cannot go into `onclick`, because it would run as JavaScript"],

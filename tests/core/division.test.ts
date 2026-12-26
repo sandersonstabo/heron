@@ -11,8 +11,8 @@ test("dividing by a constant rounds down over the whole range of numbers", () =>
   const near = divisors.flatMap((d) => [0n, 1n, -1n, 12345n, -12345n, largest / d, smallest / d].flatMap((q) => [q * d - 1n, q * d, q * d + 1n]));
   const numbers = [...near, smallest, largest].filter((n) => n >= smallest && n <= largest);
   const program = build_text(
-    `use std/number (whole)
-use std/text (lines)
+    `use std/number/integer (whole)
+use std/text/text (lines)
 
 main : Text → Text
   t ↦ join (map (lines t) shown) "\\n"

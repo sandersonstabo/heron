@@ -17,7 +17,7 @@ const both = (source: string, input = "") => {
 };
 
 describe("a release build", () => {
-  test.concurrent.each([...globSync("src/std/*.heron"), "src/main.heron"])("%s passes its tests", (path) => {
+  test.concurrent.each([...globSync("src/std/**/*.heron"), "src/main.heron"])("%s passes its tests", (path) => {
     const { status, stdout, stderr } = run(built("release", path, "--tests"));
     expect({ status, stderr, said: stdout }).toEqual({ status: 0, stderr: "", said: expect.stringMatching(/^\d+ passed\n$/) });
   });

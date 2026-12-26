@@ -1,5 +1,5 @@
 export const every_construct = `gives f, Shape ⊎, Tree
-use std/text as t (from_hex, Set)
+use std/text/text as t (from_hex, Set)
 use "a b.sql" as orders
 use html "a/b.html" as page
 use near

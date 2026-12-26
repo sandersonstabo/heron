@@ -24,8 +24,8 @@ const parsed = (text: string): string | undefined =>
   Effect.try(() => JSON.stringify(JSON.parse(text, (_, value: unknown) => (typeof value === "number" ? 0 : value)))).pipe(Effect.option, Effect.map(Option.getOrUndefined), Effect.runSync);
 
 test("accepts the same texts as JSON.parse and means the same by them", () => {
-  const program = build_text(`use std/json
-use std/text (split)
+  const program = build_text(`use std/format/json
+use std/text/text (split)
 
 main : Text → Text
   t ↦ join (map (split t "\\u{1}") shown) "\\u{1}"

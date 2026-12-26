@@ -68,7 +68,7 @@ describe("a type given without its tags", () => {
   });
 
   test("keeps text out of a query of the standard library", () => {
-    expect(problems('use std/sql\n\nq : Text → Query\n  t ↦ Query [Plain t]\n')).toEqual(["`std/sql` gives `Query` without its tags, so `Query` cannot be used here"]);
+    expect(problems('use std/language/sql\n\nq : Text → Query\n  t ↦ Query [Plain t]\n')).toEqual(["`std/language/sql` gives `Query` without its tags, so `Query` cannot be used here"]);
   });
 });
 

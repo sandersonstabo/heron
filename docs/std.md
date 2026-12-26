@@ -1,6 +1,6 @@
 # The standard library
 
-The library is written in Heron and lives inside the compiler, so there is nothing to install and no version to choose. `use std/json` brings in everything the module gives, `use std/json (parse_json)` only the names listed, and `use std/text as t` puts them behind a name, as in `t.split`.
+The library is written in Heron and lives inside the compiler, so there is nothing to install and no version to choose. `use std/format/json` brings in everything the module gives, `use std/format/json (parse_json)` only the names listed, and `use std/text/text as t` puts them behind a name, as in `t.split`.
 
 A program contains only the functions it reaches. The prelude, with lists, text, files, processes and connections, needs no `use`. The library asks for the outside through ports like any other code, so a signature shows what it can touch.
 
@@ -8,29 +8,29 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 
 | Module | What it is for |
 |---|---|
-| `arguments` | The words after a program's name: options, flags and the rest |
-| `base64` | Bytes to Base64 and back, also the form for URLs |
-| `code` | What a reader gives when it writes code instead of data, as `layout` does |
-| `float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
-| `guest` | Helpers for writing a reader for a language of your own |
-| `html` | `html⟦ … ⟧` and pages from files |
-| `http` | A server, and a client for `http://` |
-| `ieee` | The bits of a float, worked out exactly from whole numbers |
-| `json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
-| `layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
-| `list` | Sorting, grouping, searching, cutting and joining lists |
-| `map` | A map from any keys that can be compared to values, with its entries in order |
-| `number` | Reading numbers, other bases, powers and roots |
-| `path` | File paths as text |
-| `plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
-| `regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
-| `secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
-| `set` | A set of any values that can be compared, in order |
-| `sha256` | SHA-256 and HMAC of bytes |
-| `sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
-| `table` | A table from text to values. `entries` gives them in no useful order |
-| `text` | Splitting, trimming, padding, replacing and cases |
-| `time` | Moments, dates and ISO 8601 |
+| `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
+| `data/list` | Sorting, grouping, searching, cutting and joining lists |
+| `data/map` | A map from any keys that can be compared to values, with its entries in order |
+| `data/set` | A set of any values that can be compared, in order |
+| `data/table` | A table from text to values. `entries` gives them in no useful order |
+| `encoding/base64` | Bytes to Base64 and back, also the form for URLs |
+| `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
+| `format/layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
+| `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
+| `hash/sha2` | SHA-256 and HMAC of bytes |
+| `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
+| `language/guest` | Helpers for writing a reader for a language of your own |
+| `language/html` | `html⟦ … ⟧` and pages from files |
+| `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
+| `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
+| `number/ieee` | The bits of a float, worked out exactly from whole numbers |
+| `number/integer` | Reading numbers, other bases, powers and roots |
+| `protocol/http` | A server, and a client for `http://` |
+| `system/arguments` | The words after a program's name: options, flags and the rest |
+| `system/path` | File paths as text |
+| `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
+| `text/text` | Splitting, trimming, padding, replacing and cases |
+| `time/date` | Moments, dates and ISO 8601 |
 
 The first line of each file in `src/std` lists what it gives, and the tests in it show how each function is used.
 
@@ -70,7 +70,7 @@ A reader is an ordinary function, so a program can have its own. `grammar.md` sa
 A layout says once how a value stands in bytes. The compiler turns it into an ordinary function that writes and one that reads, so both always agree, and nothing is interpreted while the program runs:
 
 ```
-use std/layout
+use std/format/layout
 
 Message = Hello {version : 0‥0xffff, names : List Text} ⊎ Data {content : Array Byte} ⊎ Bye
 

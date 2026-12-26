@@ -2,8 +2,8 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
-const values = `use std/secret as s
-use std/number (hex)
+const values = `use std/crypto/secret as s
+use std/number/integer (hex)
 
 W = ℤ mod 2^64
 
@@ -27,8 +27,8 @@ main : Text → Text
   _ ↦ join (map pairs asked ⧺ [truth (s.same_bytes [1, 2] [1, 2]), truth (s.same_bytes [1, 2] [1, 3]), truth (s.same_bytes [1] [1, 3]), truth (s.same_bytes [255, 1] [0, 1]), hex (residue (revealed (table 1))), hex (residue (revealed (table 3))), hex (residue (revealed (table 0))), s.swapped 1 5 6 ▷ both, s.swapped 0 5 6 ▷ both]) " "
 `;
 
-const computed = `use std/number (hex)
-use std/secret as s
+const computed = `use std/number/integer (hex)
+use std/crypto/secret as s
 
 W8  = ℤ mod 2^8
 W32 = ℤ mod 2^32

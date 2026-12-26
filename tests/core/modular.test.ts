@@ -26,8 +26,8 @@ all${size} : W${size} × W${size} × ℕ → List W${size}
   a, b, k ↦ [a + b, a - b, a * b, -a, ¬ a, a ∧ b, a ∨ b, a ⊕ b, a ≪ k, a ≫ k, a ⋘ k, a ⋙ k, a^k]
 `;
 
-const source = `use std/number (whole)
-use std/text (lines, split)
+const source = `use std/number/integer (whole)
+use std/text/text (lines, split)
 
 main : Text → Text
   t ↦ join (map (lines t) line) "\\n"

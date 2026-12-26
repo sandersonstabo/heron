@@ -11,8 +11,8 @@ const results = ([a, b]: readonly [bigint, bigint]): string => {
   return [a + b, a - b, a * b, (a - remainder) / b, remainder, a < b ? -1 : a === b ? 0 : 1, a & b, a | b, a ^ b].join(" ");
 };
 
-const source = `use std/number (whole)
-use std/text (lines, split)
+const source = `use std/number/integer (whole)
+use std/text/text (lines, split)
 
 main : Text → Text
   t ↦ join (map (lines t) shown) "\\n"

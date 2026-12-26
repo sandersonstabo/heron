@@ -470,13 +470,13 @@ x = f⟦a⟧
 The text is not correct in the language it is written in.
 
 ```wrong
-use std/html
+use std/language/html
 
 page = html⟦<b>hi</i>⟧
 ```
 
 ```right
-use std/html
+use std/language/html
 
 page = html⟦<b>hi</b>⟧
 ```
@@ -768,7 +768,7 @@ Fix: use `'a'‥'z' ∪ "_"`, or write a function that decides.
 
 ## NOT_COMPARABLE
 
-Functions, scripts and values of a type that is not known have no equality and no order. A type variable written as in `∀ (A =).` stands only for types that have both. Floats have no `=`, because one that is not a number would not equal itself. `std/float` has `same` and `equal`.
+Functions, scripts and values of a type that is not known have no equality and no order. A type variable written as in `∀ (A =).` stands only for types that have both. Floats have no `=`, because one that is not a number would not equal itself. `std/number/float` has `same` and `equal`.
 
 Fix: compare the parts that matter, or pass a function that compares.
 
@@ -1202,7 +1202,7 @@ f : Secret (ℤ mod 2^32) → ℤ
 
 What a program does can never depend on a secret number, because how long it takes and what memory it reads can be measured from outside. So a secret cannot be compared, divided, chosen on, or become a whole number.
 
-Fix: use the functions in `std/secret`, which answer with another secret, or write `revealed` where the value may become known.
+Fix: use the functions in `std/crypto/secret`, which answer with another secret, or write `revealed` where the value may become known.
 
 ```wrong
 f : Secret (ℤ mod 2^32) → ℤ
@@ -1245,7 +1245,7 @@ f : ℤ → List ℤ
 ```
 
 ```right
-use std/list
+use std/data/list
 
 f : ℤ → List ℤ
   n ↦ range 1 n
@@ -1258,14 +1258,14 @@ f : ℤ → List ℤ
 Fix: take the shape as an argument when the type is a variable, or keep functions out of the data.
 
 ```wrong
-use std/json (encode)
+use std/format/json (encode)
 
 report : ∀ A. A → Text
   x ↦ encode x shape
 ```
 
 ```right
-use std/json (encode)
+use std/format/json (encode)
 
 report : ∀ A. A × Shape A → Text
   x, wanted ↦ encode x wanted

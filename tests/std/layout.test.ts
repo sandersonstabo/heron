@@ -1,9 +1,9 @@
 import { expect, test } from "vitest";
 import { compiler, problems, run, write_files } from "../heron.ts";
 
-const source = `use std/layout
-use std/number (hex)
-use std/text (pad_start)
+const source = `use std/format/layout
+use std/number/integer (hex)
+use std/text/text (pad_start)
 
 Header = Header {version : 0‥15, words : 0‥15, service : Byte, total : 0‥0xffff, id : 0‥0xffff, flags : 0‥7, offset : 0‥0x1fff, life : Byte, protocol : Byte, check : 0‥0xffff, source : Array Byte, target : Array Byte, options : Array Byte}
 
@@ -171,10 +171,10 @@ test.each([
   ["Array Byte", "n : bytes k", "no field called `k` stands before this"],
   ["Array Byte", "n : bytes in u7", "a length or a count is a whole number of whole bytes, such as `u16`"],
 ])("a field of type %s cannot be laid out as %s", (type, form, message) => {
-  expect(problems(`use std/layout\n\nA = A {n : ${type}}\n\na : Layout A = layout⟦A ${form}⟧\n`)).toEqual([message]);
+  expect(problems(`use std/format/layout\n\nA = A {n : ${type}}\n\na : Layout A = layout⟦A ${form}⟧\n`)).toEqual([message]);
 });
 
 test("a field is shown to fit however many bytes stand next to it", () => {
   const next = "x".repeat(80);
-  expect(problems(`use std/layout\n\nA = A {n : 0‥3}\n\na : Layout A = layout⟦A n : u2, _ : u6 = 0, _ : "${next}"⟧\n`)).toEqual([]);
+  expect(problems(`use std/format/layout\n\nA = A {n : 0‥3}\n\na : Layout A = layout⟦A n : u2, _ : u6 = 0, _ : "${next}"⟧\n`)).toEqual([]);
 });

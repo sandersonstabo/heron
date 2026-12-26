@@ -4,8 +4,8 @@ import { problems } from "../heron.ts";
 const types = "W32 = ℤ mod 2^32\n\nW64 = ℤ mod 2^64\n\n";
 
 test.each([
-  ["chosen on", "f : Secret W32 → ℤ\n  5  ↦ 1\n  _  ↦ 0", "`=` would tell something about a Secret (ℤ mod 2^32), so use `std/secret` or `revealed`"],
-  ["compared", "f : Secret W32 × Secret W32 → Bool\n  a, b ↦ a < b", "`<` would tell something about a Secret (ℤ mod 2^32), so use `std/secret` or `revealed`"],
+  ["chosen on", "f : Secret W32 → ℤ\n  5  ↦ 1\n  _  ↦ 0", "`=` would tell something about a Secret (ℤ mod 2^32), so use `std/crypto/secret` or `revealed`"],
+  ["compared", "f : Secret W32 × Secret W32 → Bool\n  a, b ↦ a < b", "`<` would tell something about a Secret (ℤ mod 2^32), so use `std/crypto/secret` or `revealed`"],
   ["compared inside data", "K = K (Secret W64)\n\nf : K × K → Bool\n  a, b ↦ a = b", "`=` cannot compare K"],
   ["a place in an array", "f : Array ℤ × Secret W32 → ℤ\n  xs, i ↦ item_at xs i", "this is (Array ℤ × Secret (ℤ mod 2^32)), but (Array _ × ℤ) is needed here"],
   ["a whole number", "f : Secret W32 → ℤ\n  a ↦ residue a", "Secret (ℤ mod 2^32) cannot become a whole number, because what is done with one can depend on its value"],

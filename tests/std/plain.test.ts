@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
-const source = `use std/json (decode, encode, JsonWrong)
-use std/plain (explain_misfit)
+const source = `use std/format/json (decode, encode, JsonWrong)
+use std/format/plain (explain_misfit)
 
 W32    = ℤ mod 2^32
 Suit   = Hearts ⊎ Spades ⊎ Joker {power : 0‥9, name : Text} ⊎ Pair Suit Suit

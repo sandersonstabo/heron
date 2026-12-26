@@ -3,7 +3,7 @@ import { build_text, run } from "../heron.ts";
 
 test("a machine's rule can use the fields of its state in a guest language and in labels", () => {
   const program = build_text(
-    `use std/html
+    `use std/language/html
 
 Person = Person {name : Text, age : ℤ}
 

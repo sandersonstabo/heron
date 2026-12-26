@@ -1,10 +1,10 @@
 import { expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
-const source = `use std/map as maps
-use std/map (Map)
-use std/set as sets
-use std/set (Set)
+const source = `use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
 
 next : ℤ → ℤ
   n ↦ (n * 1103515245 + 12345) mod 2^31

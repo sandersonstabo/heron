@@ -47,7 +47,7 @@ describe("heron lint", () => {
   test("a definition is used when a page of another language uses it", () => {
     const root = write_files({
       "page.html": "<p>⟨name : Text ↦ html⟦<b>⟨shown name⟩</b>⟧⟩</p>",
-      "a.heron": 'use std/html\nuse html "page.html" as page\n\nshown : Text → Text\n  name ↦ name ⧺ "!"\n\nmain : Text → Text\n  t ↦ html_text (page t)\n',
+      "a.heron": 'use std/language/html\nuse html "page.html" as page\n\nshown : Text → Text\n  name ↦ name ⧺ "!"\n\nmain : Text → Text\n  t ↦ html_text (page t)\n',
     });
     expect(heron("lint", join(root, "a.heron"))).toMatchObject({ status: 0, stdout: "nothing to improve\n" });
   });

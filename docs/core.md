@@ -63,7 +63,7 @@ mixed : Word × Word × ℤ mod 2^32 → Word
 
 - `+`, `-`, `*`, `∧`, `∨`, `⊕`, `¬`, `high_product` and the shifts and turns by a public count work, and give a secret. A literal can be secret too. `a mod W` changes the size.
 - `secret n` hides a number, and `revealed n` is the only way back. `secret_bytes` and `revealed_bytes` do this for a whole array of bytes without copying it.
-- Everything whose time or memory could depend on the value is an error: comparing, dividing, choosing a rule, a place in an array, and becoming a whole number. `std/secret` has the usual questions, and answers them with another secret.
+- Everything whose time or memory could depend on the value is an error: comparing, dividing, choosing a rule, a place in an array, and becoming a whole number. `std/crypto/secret` has the usual questions, and answers them with another secret.
 
 The machine code takes the same instructions in the same order for every value, in debug and release builds. The compiler never adds a choice of its own, so a secret modulo 2^64 is stored in one way, where a public one is stored by its size. A secret is not wiped from memory when it is dropped, and what a processor does with it inside one instruction is outside of what Heron can promise.
 
@@ -109,7 +109,7 @@ best : ∀ (A =). List A × A → A
 `shape : Shape A` is a value that describes the type `A`: its tags, the names and types of its fields, and its ranges. The compiler makes it from the type that is needed where `shape` stands, so nothing is written by hand and nothing has to be kept in step with the type.
 
 ```heron
-use std/json (decode, encode, JsonWrong)
+use std/format/json (decode, encode, JsonWrong)
 
 Person = Person {name : Text, age : 0‥150, tags : List Text}
 
@@ -134,7 +134,7 @@ Functions and machines have no shape. A type whose tags a file does not give has
 - `scalar n` must be given a proof that `n` is a Unicode scalar value.
 - `F64` is IEEE 754 binary64 and `F32` is binary32. `1.5` and `2.5e-3` are fractions, which are an `F64` unless an `F32` is asked for. A whole number such as `2` is a float where one is asked for. Every literal is rounded once, to the nearest float.
 - `+`, `-`, `*`, `/`, `<`, `≤`, `>` and `≥` on floats follow IEEE 754, so dividing by zero gives an infinity or no number at all, and never stops the program. ℤ, `F32` and `F64` do not mix by themselves: `float n`, `single x` and `double x` go from one to another, and `whole_part x` gives the whole number if there is one.
-- Floats have no `=`, because IEEE equality is not reflexive. Programs name the comparison they want, such as `same` or `equal` in `std/float`. A `test` compares the bits.
+- Floats have no `=`, because IEEE equality is not reflexive. Programs name the comparison they want, such as `same` or `equal` in `std/number/float`. A `test` compares the bits.
 - A float that gets smaller proves nothing about finishing, because `x - 1` can be `x`.
 
 ## Text
@@ -350,7 +350,7 @@ What it gives is the exit status, or `𝟙` for status 0. A failure is written t
 
 A program that only transforms its input can be a function from `Text` to `Text`, or to `List ℤ` for raw bytes.
 
-`use orders/price` brings in another file of the program, and `use std/json` a module of the standard library (`std.md`). Where paths start, and what a module keeps to itself, is described in `grammar.md`.
+`use orders/price` brings in another file of the program, and `use std/format/json` a module of the standard library (`std.md`). Where paths start, and what a module keeps to itself, is described in `grammar.md`.
 
 A file can be used as data: `use "page.html" as page` makes `page` the `Text` the file held when the program was compiled. `use html "page.html" as page` has it read by the guest language `html`, and `page` is then a function from the values of its holes, or the data itself when it has none. Guest languages are described in `grammar.md`.
 

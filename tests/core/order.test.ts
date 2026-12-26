@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
-const source = `use std/list (numbered, flat_map)
+const source = `use std/data/list (numbered, flat_map)
 
 Suit = Hearts ⊎ Spades ⊎ Joker ℤ Text ⊎ Clubs
 Card = Card {suit : Suit, rank : ℤ}
