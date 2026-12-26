@@ -62,6 +62,15 @@ describe("a script", () => {
     expect(once("    ← 1 @ sleep\n    T n = spent t\n    ! n")).toEqual([]);
     expect(once("    ← 1 @ sleep\n    ! 2")).toEqual(["`t` must be used exactly once, and nothing uses it"]);
     expect(once("    T n = spent t\n    T m = spent t\n    ! n + m")).toEqual(["`t` must be used exactly once, and it is used again"]);
+    expect(once("    kept = f t\n    n ← kept\n    ! n")).toEqual(["`f` promises to finish, but nothing is known to get smaller each time it comes back here"]);
+    const again = "\n\ng : T¹ ⇝¹ ℤ\n  t ⇒\n    T n = spent t\n    ! n";
+    expect(once(`    kept = g t\n    n ← kept\n    ! n${again}`)).toEqual([]);
+    expect(once(`    kept = g t\n    n ← kept\n    m ← kept\n    ! n + m${again}`)).toEqual(["`kept` must be used exactly once, and it is used again"]);
+    const port = "\n\nport take : T¹ → ℤ";
+    const asked = (source: string) => problems(`T = T ℤ\n\nf : T¹ ⇝¹ ℤ needs take\n  t ⇒\n    kept = ${source}\n    n ← kept\n    m ← kept\n    ! n + m${port}\n`);
+    expect(asked("t @ take")).toEqual(["`kept` must be used exactly once, and it is used again"]);
+    expect(asked("t @ take given take = (t ↦ t @ take)")).toEqual(["`kept` must be used exactly once, and it is used again"]);
+    expect(once(`    r ← start (answer t)\n    a ← wait r ▷ (✗ Fault _ ↦ once (T 1))\n    b ← wait r ▷ (✗ Fault _ ↦ once (T 1))\n    ← stop r\n    ! 1`)).toContain("`r` must be used exactly once, and it is used again");
   });
 });
 
