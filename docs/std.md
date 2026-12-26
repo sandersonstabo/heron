@@ -8,7 +8,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 
 | Module | What it is for |
 |---|---|
-| `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size |
+| `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size. `pack_part` and `unpack_part` of `deflate` do one part of a longer stream |
 | `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
 | `compress/brotli` | Brotli: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
 | `compress/lz4`, `compress/snappy` | The framed forms with `pack` and `unpack`, and single blocks |
