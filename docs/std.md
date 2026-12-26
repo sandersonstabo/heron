@@ -109,7 +109,7 @@ message : Layout Message = layout⟦u8 in u24
 
 `pack x message` gives the bytes and `unpack b message` the value. `unpack_from b at message` also gives the place after it. They fail with `TooShort n` when at least `n` more bytes have to arrive first, and with `BadBytes at why` when more bytes would not help.
 
-A layout is a tag with its fields, or a number form and one case for each tag. `name = Tag` is the case for every other number. The fields stand in the order of the bytes, on lines of their own or with commas between them:
+A layout is a tag with its fields, or a number form and one case for each tag. `name = Tag` is the case for every other number. `pack` refuses a number there that belongs to another case, because it would be read back as that one. The fields stand in the order of the bytes, on lines of their own or with commas between them:
 
 | Form | Holds |
 | --- | --- |
