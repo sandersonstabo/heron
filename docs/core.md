@@ -185,7 +185,7 @@ port price : Text → ℤ ✗ Unknown
 
 This is the deep handler of algebraic effects, restricted so that every question is answered exactly once.
 
-The prelude has the ports `print`, `report`, `line`, `read`, `write`, `remove`, `folder`, `run`, `now`, `sleep`, `listen`, `accept`, `connect`, `receive`, `send` and `close`. They are written in Heron over the system calls of Linux, which only the prelude can use.
+The prelude has ports for the terminal (`print`, `report`, `line`), files (`read`, `write`, `write_bytes`, `write_program`, `remove`, `folder`, `scratch`, `discard`, `watcher`, `watch`, `changed`), other programs (`run`), time (`now`, `sleep`) and the network (`listen`, `accept`, `connect`, `receive`, `send`, `close`). They are written in Heron over the system calls of Linux, which only the prelude can use.
 
 ### Starting
 
@@ -194,6 +194,12 @@ The prelude has the ports `print`, `report`, `line`, `read`, `write`, `remove`, 
 `start m` starts a machine and gives a value of type `A ⇝ B`. `x @ m` sends it `x` and gives what it answers. Every rule of such a machine must send exactly one value and go on, or fail. A failure leaves the state as it was. This is how scripts share something that changes: the machine takes one question at a time, so nobody sees a state in between.
 
 Scripts take turns. A turn ends at a `←`, and never inside an expression, so what runs between two arrows is never interrupted.
+
+### Several cores
+
+`map∥ xs f` gives exactly what `map xs f` gives, and computes the items on every core. Nothing else can be seen: the result has the same order, and if an item has a fault, the program stops with the fault of the first item that has one. `f` is pure, so it cannot matter which item is computed first.
+
+The caller starts alone and only gets help when the work has lasted 0.1 ms, so a short list costs nothing extra. Each core has its own memory, and the results are moved to the caller's when all are done.
 
 ### Faults
 
@@ -215,16 +221,13 @@ A definition is checked against the signatures of what it uses, never their bodi
 
 ## Programs
 
-A program is a file with a `main`. The full form is a machine:
+A program is a file with a `main`. It is a script that takes the words after the program's name:
 
 ```
-main : Event ⇝ Request
-
-Event   = Arguments (List Text) ⊎ Found Text Text ⊎ Missing Text ⊎ NotText Text ⊎ Refused Text
-Request = Read Text ⊎ Write Text (List ℤ) ⊎ WriteProgram Text (List ℤ) ⊎ Print Text ⊎ Report Text ⊎ Exit ℤ
+main : List Text ⇝¹ ℤ ✗ Text needs read, print
 ```
 
-The machine receives `Arguments` first. It sends requests, which are carried out in the order it sends them, and what comes back arrives as the next input. The program is a value that describes its effects, and nothing in it can reach a file in any other way. The compiler is itself such a machine.
+What it gives is the exit status, or `𝟙` for status 0. A failure is written to the error output and gives status 1. The compiler is itself such a script.
 
 A program that only transforms its input can be a function from `Text` to `Text`, or to `List ℤ` for raw bytes.
 

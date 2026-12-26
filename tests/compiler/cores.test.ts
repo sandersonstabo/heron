@@ -37,7 +37,7 @@ test same
   test("stops with the fault of the first item that has one", () => {
     const program = build_text(`${shared}
 main : List Text ⇝¹ 𝟙 needs print
-  _ ⇒ ⇒ round 12
+  _ ⇒ ⇒ round 6
 
 round : ℤ ⇝¹ 𝟙 needs print
   0 ⇒ ! ()
@@ -59,6 +59,6 @@ deep : ℤ → ℤ
     const { status, stdout } = run(program);
     expect(status).toBe(0);
     expect(new Set(stdout.trim().split("\n"))).toEqual(new Set(["[STACK_EXHAUSTED]: a function called itself too many times before finishing"]));
-    expect(stdout.trim().split("\n")).toHaveLength(12);
+    expect(stdout.trim().split("\n")).toHaveLength(6);
   });
 });

@@ -95,17 +95,28 @@ describe("compiled programs", () => {
 describe("a machine as main", () => {
   const source = `use "greeting.txt" as greeting
 
-main : Event ⇝ Request ✗ Text
-  Begin
-  _            ? ⊣               ⇒ ⊣
-  Begin        ? Arguments []    ✗ "no files\\n"
-  Begin        ? Arguments ps    ! Print greeting  ⇒ Ask ps ↩
-  Ask []       ? _               ! Exit 3  ⇒ Ask []
-  Ask (p ∷ ps) ? _               ! Read p  ⇒ Wait ps
-  Wait ps      ? Found p t       ! Print (decimal (scalars t) ⧺ "\\n")  ! Write (p ⧺ ".copy") [104, 105]  ⇒ Ask ps ↩
-  Wait ps      ? Missing _       ! Report "missing\\n"  ⇒ Ask ps ↩
-  Wait ps      ? NotText _       ! Report "not text\\n"  ⇒ Ask ps ↩
-  _            ? _               ⇒ ⊣
+main : List Text ⇝¹ ℤ ✗ Text needs read, write_bytes, print, report
+  [] ⇒ ✗ "no files\\n"
+  paths ⇒
+    ← greeting @ print
+    ⇒ copied paths
+
+copied : List Text ⇝¹ ℤ needs read, write_bytes, print, report
+  [] ⇒ ! 3
+  path ∷ rest ⇒
+    ← shown path ▷ (✗ NoFile _ ↦ (); ✗ _ ↦ ())
+    ⇒ copied rest
+
+shown : Text ⇝¹ 𝟙 ✗ FileError needs read, write_bytes, print, report
+  path ⇒
+    r ← start (path @ read)
+    found ← wait r ▷ (t ↦ Some t; ✗ _ ↦ None)
+    ⇒ found ▷ (Some t ↦ counted path t; None ↦ "unread\\n" @ report)
+
+counted : Text × Text ⇝¹ 𝟙 ✗ FileError needs write_bytes, print
+  path, t ⇒
+    ← decimal (scalars t) ⧺ "\\n" @ print
+    ⇒ (path ⧺ ".copy", [104, 105]) @ write_bytes
 `;
 
   test("reads and writes files in the order it asks", () => {
@@ -115,7 +126,7 @@ main : Event ⇝ Request ✗ Text
     expect(run(program, "", join(root, "one.txt"), join(root, "none.txt"), program)).toMatchObject({
       status: 3,
       stdout: "hello é\n2\n",
-      stderr: "missing\nnot text\n",
+      stderr: "unread\nunread\n",
     });
     expect(readFileSync(join(root, "one.txt.copy"), "utf8")).toBe("hi");
     expect(run(program)).toMatchObject({ status: 1, stderr: "no files\n" });
@@ -133,7 +144,7 @@ main : Event ⇝ Request ✗ Text
     const root = write_files({ "a.heron": "main : Text → Text\n  t ↦ t\n" });
     expect(run(compiler(), "", "build", join(root, "a.heron"), join(new_path("none"), "x"))).toMatchObject({
       status: 1,
-      stderr: expect.stringContaining("[FILE_REFUSED]"),
+      stderr: expect.stringContaining("[FOLDER_MISSING]"),
     });
   });
 });
