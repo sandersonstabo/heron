@@ -1,0 +1,157 @@
+gives Family ⊎, Font ⊎, Colour ⊎, Mark ⊎, Page ⊎, plain, bold, document, text_width, broken_lines
+
+use std/compress/output (BadPack)
+use std/compress/zlib as zlib
+use std/data/list as lists
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/binary
+use std/format/jpeg as jpeg
+use std/format/pdf/document
+use std/format/pdf/letters
+use std/format/pdf/objects
+use std/format/picture
+use std/format/png as png
+use std/text/text (split, words)
+
+Family = Sans ⊎ Serif ⊎ Mono
+Font   = Font {family : Family, bold : Bool, slanted : Bool}
+Colour = Colour {red : 0‥255, green : 0‥255, blue : 0‥255}
+Mark   = Words {x : F64, y : F64, font : Font, size : F64, colour : Colour, text : Text} ⊎ Box {x : F64, y : F64, width : F64, height : F64, colour : Colour} ⊎ Line {x : F64, y : F64, to_x : F64, to_y : F64, width : F64, colour : Colour} ⊎ Drawing {x : F64, y : F64, width : F64, height : F64, picture : Picture} ⊎ Photo {x : F64, y : F64, width : F64, height : F64, jpeg : Array Byte}
+Page   = Page {width : F64, height : F64, marks : List Mark}
+Made   = Made {objects : List (ℤ × Object), next : ℤ, fonts : Map Text ℤ}
+Sheet  = Sheet {made : Made, orders : List (Array Byte), pictures : List (Text × Object)}
+
+plain : Family → Font
+  family ↦ Font {family, bold = False, slanted = False}
+
+bold : Family → Font
+  family ↦ Font {family, bold = True, slanted = False}
+
+font_name : Font → Text
+  Font family bold slanted ↦ (family, bold, slanted) ▷ (
+      (Sans, False, False) ↦ "Helvetica";
+      (Sans, True, False) ↦ "Helvetica-Bold";
+      (Sans, False, True) ↦ "Helvetica-Oblique";
+      (Sans, True, True) ↦ "Helvetica-BoldOblique";
+      (Serif, False, False) ↦ "Times-Roman";
+      (Serif, True, False) ↦ "Times-Bold";
+      (Serif, False, True) ↦ "Times-Italic";
+      (Serif, True, True) ↦ "Times-BoldItalic";
+      (Mono, False, False) ↦ "Courier";
+      (Mono, True, False) ↦ "Courier-Bold";
+      (Mono, False, True) ↦ "Courier-Oblique";
+      (Mono, True, True) ↦ "Courier-BoldOblique")
+
+known_codes : Map ℤ ℤ = maps.map_from (each_known 255 [])
+
+each_known : ℤ × List (ℤ × ℤ) → List (ℤ × ℤ)
+  n, found  ↦ found   when n < 32
+  n, found  ↦ each_known (n - 1) (item_at win_letters n = 0 ∨ item_at win_letters n = 0x2022 ∧ n ≠ 149 ▷ (True ↦ found; False ↦ (item_at win_letters n + 0, n) ∷ found))
+
+codes : Char ⇝ ℤ
+  Go
+  Go ? ⊣  ⇒ ⊣
+  Go ? c  ! code c  ⇒ Go
+
+encoded : Text → Array Byte ✗ BadPack
+  t ↦ each_encoded (t ▷ codes) 0 []
+
+each_encoded : List ℤ × ℤ × List (Array Byte) → Array Byte ✗ BadPack
+  [], _, found         ↦ joined (reverse found)
+  c ∷ rest, at, found  ↦ maps.find known_codes c ▷ (Some n ↦ each_encoded rest (at + 1) (these [n mod 256] ∷ found); None ✗ BadPack at "the standard fonts do not have this letter")
+
+text_width : Font × F64 × Text → F64 ✗ BadPack
+  font, size, t ↦ widths_of (font_name font) ▷ (widths ↦ encoded t ▷ (b ↦ float (each_width widths b 0 0) * size / 1000))
+
+each_width : Array (0‥0xffff) × Array Byte × ℤ × ℤ → ℤ
+  _, b, at, sum       ↦ sum   when at ≥ #b
+  widths, b, at, sum  ↦ each_width widths b (at + 1) (sum + item_at widths (item_at b at))
+
+broken_lines : Font × F64 × F64 × Text → List Text ✗ BadPack
+  font, size, width, t ↦ text_width font size " " ▷ (gap ↦ each_paragraph (split t "\n") font size width gap)
+
+each_paragraph : List Text × Font × F64 × F64 × F64 → List Text ✗ BadPack
+  [], _, _, _, _                    ↦ []
+  t ∷ rest, font, size, width, gap  ↦ each_word (words t) font size width gap [] 0 ⧺ each_paragraph rest font size width gap
+
+each_word : List Text × Font × F64 × F64 × F64 × List Text × F64 → List Text ✗ BadPack
+  [], _, _, _, _, line, _                          ↦ [join (reverse line) " "]
+  word ∷ rest, font, size, width, gap, line, used  ↦ text_width font size word ▷ (wide ↦ line = [] ▷ (
+      True ↦ each_word rest font size width gap [word] wide;
+      False ↦ used + gap + wide > width ▷ (
+          True ↦ join (reverse line) " " ∷ each_word rest font size width gap [word] wide;
+          False ↦ each_word rest font size width gap (word ∷ line) (used + gap + wide))))
+
+document : List Page × List (Text × Text) → Array Byte ✗ BadPack
+  pages, about ↦ each_page pages (Made {objects = [], next = 4, fonts = maps.empty}) [] ▷ (made, kids ↦ pdf_file ([
+      (1, Fields [("Type", Name "Catalog"), ("Pages", Reference 2 0)]),
+      (2, Fields [("Type", Name "Pages"), ("Count", Whole (#kids)), ("Kids", Items (map kids (n ↦ Reference n 0)))]),
+      (3, Fields (map (("Producer", "Heron") ∷ about) (name, value ↦ (name, String (told_text value)))))] ⧺ reverse made.objects) [("Root", Reference 1 0), ("Info", Reference 3 0)])
+
+told_text : Text → Array Byte
+  t ↦ (t ▷ codes) ▷ (found ↦ lists.every found (n ↦ n < 127) ▷ (True ↦ bytes t; False ↦ joined (these [254, 255] ∷ map found pair_bytes)))
+
+pair_bytes : ℤ → Array Byte
+  n  ↦ high_bytes n 2   when n < 0x10000
+  n  ↦ joined [high_bytes (0xd800 + (n - 0x10000) / 1024) 2, high_bytes (0xdc00 + (n - 0x10000) mod 1024) 2]
+
+added : Made × Object → Made × ℤ
+  made, o ↦ (made {objects = (made.next, o) ∷ made.objects, next = made.next + 1}, made.next)
+
+each_page : List Page × Made × List ℤ → Made × List ℤ ✗ BadPack
+  [], made, kids           ↦ (made, reverse kids)
+  page ∷ rest, made, kids  ↦ each_mark page.marks (Sheet {made, orders = [], pictures = []}) ▷ (sheet ↦ added sheet.made (packed_stream [] (joined (reverse sheet.orders))) ▷ (made, content ↦ added made (Fields [
+      ("Type", Name "Page"), ("Parent", Reference 2 0), ("MediaBox", Items [Whole 0, Whole 0, Real page.width, Real page.height]), ("Contents", Reference content 0),
+      ("Resources", Fields [("Font", Fields (map (maps.entries made.fonts) (name, n ↦ (name, Reference n 0)))), ("XObject", Fields sheet.pictures)])]) ▷ (made, n ↦ each_page rest made (n ∷ kids))))
+
+packed_stream : List (Text × Object) × Array Byte → Object
+  found, b ↦ zlib.pack b ▷ (small ↦ #small < #b ▷ (True ↦ Stream (("Filter", Name "FlateDecode") ∷ found) small; False ↦ Stream found b))
+
+each_mark : List Mark × Sheet → Sheet ✗ BadPack
+  [], sheet           ↦ sheet
+  mark ∷ rest, sheet  ↦ each_mark rest (marked mark sheet)
+
+marked : Mark × Sheet → Sheet ✗ BadPack
+  Words x y font size colour t, sheet      ↦ font_name font ▷ (name ↦ with_font sheet name ▷ (sheet ↦ ordered sheet [colour_part colour "rg", bytes "BT ", written (Name name), numbers [size], bytes "Tf", numbers [x, y], bytes "Td ", written (String (encoded t)), bytes " Tj ET\n"]))
+  Box x y width height colour, sheet       ↦ ordered sheet [colour_part colour "rg", numbers [x, y, width, height], bytes "re f\n"]
+  Line x y to_x to_y width colour, sheet   ↦ ordered sheet [colour_part colour "RG", numbers [width], bytes "w", numbers [x, y], bytes "m", numbers [to_x, to_y], bytes "l S\n"]
+  Drawing x y width height picture, sheet  ↦ picture_objects sheet.made picture ▷ (made, n ↦ placed (sheet {made}) x y width height n)
+  Photo x y width height content, sheet    ↦ added sheet.made (photo_object content) ▷ (made, n ↦ placed (sheet {made}) x y width height n)
+
+ordered : Sheet × List (Array Byte) → Sheet
+  sheet, parts ↦ sheet {orders = joined parts ∷ sheet.orders}
+
+numbers : List F64 → Array Byte
+  found ↦ joined ([bytes " "] ⧺ lists.flat_map found (x ↦ [written (Real x), bytes " "]))
+
+colour_part : Colour × Text → Array Byte
+  Colour red green blue, order ↦ joined [numbers [float red / 255, float green / 255, float blue / 255], bytes order, bytes "\n"]
+
+with_font : Sheet × Text → Sheet
+  sheet, name ↦ maps.has sheet.made.fonts name ▷ (True ↦ sheet; False ↦ added sheet.made (Fields [("Type", Name "Font"), ("Subtype", Name "Type1"), ("BaseFont", Name name), ("Encoding", Name "WinAnsiEncoding")]) ▷ (made, n ↦ sheet {made = made {fonts = maps.put made.fonts name n}}))
+
+placed : Sheet × F64 × F64 × F64 × F64 × ℤ → Sheet
+  sheet, x, y, width, height, n ↦ "P" ⧺ decimal n ▷ (name ↦ ordered (sheet {pictures = (name, Reference n 0) ∷ sheet.pictures}) [bytes "q", numbers [width, 0, 0, height, x, y], bytes "cm ", written (Name name), bytes " Do Q\n"])
+
+picture_fields : ℤ × ℤ × Text → List (Text × Object)
+  width, height, space ↦ [("Type", Name "XObject"), ("Subtype", Name "Image"), ("Width", Whole width), ("Height", Whole height), ("ColorSpace", Name space), ("BitsPerComponent", Whole 8)]
+
+picture_objects : Made × Picture → Made × ℤ ✗ BadPack
+  made, p ↦ ensure (p.width > 0 ∧ p.height > 0) 0 "the picture has no pixels" ▷ (_ ↦ with_eight_bits p ▷ (p ↦ p.channels mod 2 = 0 ▷ (
+      False ↦ added made (picture_object p []);
+      True ↦ added made (picture_object (clearness p) []) ▷ (made, mask ↦ added made (picture_object (with_channels p (p.channels = 2 ▷ (True ↦ 1; False ↦ 3))) [("SMask", Reference mask 0)])))))
+
+picture_object : Picture × List (Text × Object) → Object
+  p, more ↦ Stream ([("Filter", Name "FlateDecode"), ("DecodeParms", Fields [("Predictor", Whole 15), ("Columns", Whole p.width), ("Colors", Whole p.channels)])] ⧺ more ⧺ picture_fields p.width p.height (p.channels = 1 ▷ (True ↦ "DeviceGray"; False ↦ "DeviceRGB"))) (zlib.pack (png.with_filters p))
+
+clearness : Picture → Picture
+  p ↦ p {channels = 1, pixels = freeze (each_clear p.pixels p.channels 0 (array (p.width * p.height) 0))}
+
+each_clear : Array Byte × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  pixels, step, at, made  ↦ made   when at * step + step > #pixels
+  pixels, step, at, made  ↦ each_clear pixels step (at + 1) (put_at made at (item_at pixels (at * step + step - 1)))
+  trust finishes
+
+photo_object : Array Byte → Object ✗ BadPack
+  b ↦ jpeg.shape_of b ▷ (width, height, parts ↦ Stream (("Filter", Name "DCTDecode") ∷ (parts = 4 ▷ (True ↦ [("Decode", Items [Whole 1, Whole 0, Whole 1, Whole 0, Whole 1, Whole 0, Whole 1, Whole 0])]; False ↦ [])) ⧺ picture_fields width height (parts ▷ (1 ↦ "DeviceGray"; 3 ↦ "DeviceRGB"; _ ↦ "DeviceCMYK"))) b)

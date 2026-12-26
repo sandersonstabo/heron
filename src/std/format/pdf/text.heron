@@ -1,0 +1,305 @@
+gives Run ⊎, page_text, page_runs, file_text
+
+use std/compress/output
+use std/data/array
+use std/data/list as lists
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/binary (joined, these, place_of)
+use std/format/pdf/document
+use std/format/pdf/letters
+use std/format/pdf/objects
+use std/text/text (holds)
+
+Run    = Run {x : F64, y : F64, along : F64, up : F64, width : F64, size : F64, text : Text}
+Matrix = Matrix F64 F64 F64 F64 F64 F64
+Font   = Font {pairs : Bool, letters : Map ℤ Text, table : Array ℤ, widths : Map ℤ F64, other : F64, direct : Bool}
+Pen    = Pen {space : Matrix, font : Font, size : F64, gap : F64, word_gap : F64, stretch : F64, leading : F64, rise : F64}
+Page   = Page {pen : Pen, saved : List Pen, line : Matrix, at : Matrix, found : List Run, fonts : Map ℤ Font, left : ℤ}
+Shown  = Shown {parts : List Text, count : ℤ, spaces : ℤ, width : F64}
+
+deepest = 20
+
+still = Matrix 1 0 0 1 0 0
+
+no_font = Font {pairs = False, letters = maps.empty, table = numbers standard_letters, widths = maps.empty, other = 0.5, direct = False}
+
+numbers : Array (0‥0xffff) → Array ℤ
+  letters ↦ array_by (#letters) (n ↦ item_at letters n)
+
+first_pen = Pen {space = still, font = no_font, size = 1, gap = 0, word_gap = 0, stretch = 1, leading = 0, rise = 0}
+
+times : Matrix × Matrix → Matrix
+  Matrix a b c d e f, Matrix p q r s t u ↦ Matrix (a * p + b * r) (a * q + b * s) (c * p + d * r) (c * q + d * s) (e * p + f * r + t) (e * q + f * s + u)
+
+root : F64 → F64
+  x  ↦ each_root x (x > 1 ▷ (True ↦ x; False ↦ 1)) 60   when x > 0
+  _  ↦ 0
+
+each_root : F64 × F64 × ℤ → F64
+  _, guess, left  ↦ guess   when left ≤ 0
+  x, guess, left  ↦ each_root x ((guess + x / guess) / 2) (left - 1)
+
+file_text : Document → Text ✗ BadPack
+  doc ↦ join (each_page doc (pages doc)) "\f"
+
+each_page : Document × List Object → List Text ✗ BadPack
+  _, []             ↦ []
+  doc, page ∷ rest  ↦ page_text doc page ∷ each_page doc rest
+
+page_text : Document × Object → Text ✗ BadPack
+  doc, page ↦ laid_out (page_runs doc page) None []
+
+page_runs : Document × Object → List Run ✗ BadPack
+  doc, page ↦ page_content doc (field doc page "Contents") ▷ (parts ↦ content_run doc (join_parts parts) (field doc page "Resources") 0 (Page {pen = first_pen, saved = [], line = still, at = still, found = [], fonts = maps.empty, left = doc.limit}) ▷ (state ↦ reverse state.found))
+
+page_content : Document × Object → List (Array Byte) ✗ BadPack
+  trust finishes
+  doc, Items (o ∷ rest)  ↦ stream_content doc o ∷ page_content doc (Items rest)
+  _, Items []            ↦ []
+  _, Nothing             ↦ []
+  doc, o                 ↦ [stream_content doc o]
+
+join_parts : List (Array Byte) → Array Byte
+  parts ↦ joined (lists.flat_map parts (b ↦ [b, [10]]))
+
+content_run : Document × Array Byte × Object × ℤ × Page → Page ✗ BadPack
+  trust finishes
+  doc, b, resources, depth, page  ↦ #b > page.left ▷ (True ✗ TooLarge doc.limit; False ↦ each_order doc b 0 resources depth [] (page {left = page.left - #b}))
+
+each_order : Document × Array Byte × ℤ × Object × ℤ × List Object × Page → Page ✗ BadPack
+  trust finishes
+  doc, b, at, resources, depth, held, page  ↦ next_token b at ▷ (
+      Ended, _ ↦ page;
+      Value o, after ↦ each_order doc b after resources depth (o ∷ held) page;
+      Word "BI", after ↦ each_order doc b (after_picture b after) resources depth [] page;
+      Word order, after ↦ each_order doc b after resources depth [] (obeyed doc resources depth order held page);
+      _, after ↦ each_order doc b after resources depth held page)
+
+next_token : Array Byte × ℤ → Token × ℤ
+  b, at ↦ token_at b at ▷ (found, after ↦ after > at ▷ (True ↦ (found, after); False ↦ (Ended, after)); ✗ _ ↦ white_end b at ▷ (at ↦ at < #b ∧ (item_at b at = 41 ∨ item_at b at = 62) ▷ (True ↦ (ListEnd, at + 1); False ↦ (Ended, #b))))
+
+after_picture : Array Byte × ℤ → ℤ
+  trust finishes
+  b, at  ↦ place_of b 69 at (#b) ▷ (mark ↦ mark + 1 ≥ #b ▷ (True ↦ #b; False ↦ item_at b (mark + 1) = 73 ∧ is_gap b (mark - 1) ∧ is_gap b (mark + 2) ▷ (True ↦ mark + 2; False ↦ after_picture b (mark + 1))))
+
+is_gap : Array Byte × ℤ → Bool
+  b, at ↦ at < 0 ∨ at ≥ #b ∨ item_at b at ≤ 32
+
+fraction : Object → F64
+  Whole n  ↦ float n
+  Real x   ↦ x
+  _        ↦ 0
+
+obeyed : Document × Object × ℤ × Text × List Object × Page → Page ✗ BadPack
+  trust finishes
+  doc, resources, depth, order, held, page  ↦ page.pen ▷ (pen ↦ (order, held) ▷ (
+      ("q", _) ↦ page {saved = lists.take (pen ∷ page.saved) 1000};
+      ("Q", _) ↦ page.saved ▷ ([] ↦ page; before ∷ rest ↦ page {pen = before, saved = rest});
+      ("cm", [f, e, d, c, b, a]) ↦ page {pen = pen {space = times (matrix_of a b c d e f) pen.space}};
+      ("BT", _) ↦ page {line = still, at = still};
+      ("Tc", [a]) ↦ page {pen = pen {gap = fraction a}};
+      ("Tw", [a]) ↦ page {pen = pen {word_gap = fraction a}};
+      ("Tz", [a]) ↦ page {pen = pen {stretch = fraction a / 100}};
+      ("TL", [a]) ↦ page {pen = pen {leading = fraction a}};
+      ("Ts", [a]) ↦ page {pen = pen {rise = fraction a}};
+      ("Tf", [size, Name name]) ↦ font_named doc resources name page ▷ (font, page ↦ page {pen = pen {font, size = fraction size}});
+      ("Td", [y, x]) ↦ moved_line page (fraction x) (fraction y);
+      ("TD", [y, x]) ↦ moved_line (page {pen = pen {leading = -(fraction y)}}) (fraction x) (fraction y);
+      ("Tm", [f, e, d, c, b, a]) ↦ matrix_of a b c d e f ▷ (m ↦ page {line = m, at = m});
+      ("T*", _) ↦ moved_line page 0 (-pen.leading);
+      ("Tj", [String b]) ↦ with_shown doc page b;
+      ("'", [String b]) ↦ with_shown doc (moved_line page 0 (-pen.leading)) b;
+      ("\"", [String b, gap, words]) ↦ with_shown doc (moved_line (page {pen = pen {gap = fraction gap, word_gap = fraction words}}) 0 (-pen.leading)) b;
+      ("TJ", [Items found]) ↦ each_shown doc found page;
+      ("Do", [Name name]) ↦ field doc (field doc resources "XObject") name ▷ (form ↦ is_name (field doc form "Subtype") "Form" ∧ depth < deepest ▷ (
+      True ↦ stream_content doc form ▷ (b ↦ content_run doc b (field doc form "Resources" ▷ (Fields f ↦ Fields f; _ ↦ resources)) (depth + 1) (page {left = page.left - 1000, pen = pen {space = times (form_matrix (field doc form "Matrix")) pen.space}, saved = []}) ▷ (after ↦ after {pen, saved = page.saved, line = page.line, at = page.at}));
+      False ↦ page));
+      _ ↦ page))
+
+matrix_of : Object × Object × Object × Object × Object × Object → Matrix
+  a, b, c, d, e, f ↦ Matrix (fraction a) (fraction b) (fraction c) (fraction d) (fraction e) (fraction f)
+
+form_matrix : Object → Matrix
+  Items [a, b, c, d, e, f]  ↦ matrix_of a b c d e f
+  _                         ↦ still
+
+moved_line : Page × F64 × F64 → Page
+  page, x, y ↦ times (Matrix 1 0 0 1 x y) page.line ▷ (m ↦ page {line = m, at = m})
+
+each_shown : Document × List Object × Page → Page ✗ BadPack
+  _, [], page                 ↦ page
+  doc, String b ∷ rest, page  ↦ each_shown doc rest (with_shown doc page b)
+  doc, o ∷ rest, page         ↦ each_shown doc rest (page {at = times (Matrix 1 0 0 1 (-(fraction o) / 1000 * page.pen.size * page.pen.stretch) 0) page.at})
+
+with_shown : Document × Page × Array Byte → Page ✗ BadPack
+  doc, page, b ↦ page.pen ▷ (pen ↦ each_code pen.font b 0 (Shown {parts = [], count = 0, spaces = 0, width = 0}) ▷ (shown ↦ join (reverse shown.parts) "" ▷ (t ↦ #(bytes t) > page.left ▷ (
+      True ✗ TooLarge doc.limit;
+      False ↦ (shown.width * pen.size + float shown.count * pen.gap + float shown.spaces * pen.word_gap) * pen.stretch ▷ (width ↦ times (times (Matrix pen.size 0 0 pen.size 0 pen.rise) page.at) pen.space ▷ (Matrix a b c d x y ↦ times page.at pen.space ▷ (Matrix p q _ _ _ _ ↦
+      page {at = times (Matrix 1 0 0 1 width 0) page.at, left = page.left - #(bytes t), found = t = "" ▷ (True ↦ page.found; False ↦ Run {x, y, along = unit a b, up = unit b a, width = width * root (p * p + q * q), size = root (c * c + d * d), text = t} ∷ page.found)})))))))
+
+unit : F64 × F64 → F64
+  a, b ↦ root (a * a + b * b) ▷ (size ↦ size > 0 ▷ (True ↦ a / size; False ↦ 0))
+
+each_code : Font × Array Byte × ℤ × Shown → Shown
+  trust finishes
+  font, b, at, shown  ↦ at ≥ #b ∨ font.pairs ∧ at + 1 ≥ #b ▷ (
+      True ↦ shown;
+      False ↦ (font.pairs ▷ (True ↦ item_at b at * 256 + item_at b (at + 1); False ↦ item_at b at)) ▷ (code ↦
+      each_code font b (font.pairs ▷ (True ↦ at + 2; False ↦ at + 1)) (Shown {parts = letter_for font code ∷ shown.parts, count = shown.count + 1, spaces = code = 32 ∧ ¬ font.pairs ▷ (True ↦ shown.spaces + 1; False ↦ shown.spaces), width = shown.width + (maps.find font.widths code ▷ (Some w ↦ w; None ↦ font.other))})))
+
+letter_for : Font × ℤ → Text
+  font, code ↦ maps.find font.letters code ▷ (Some t ↦ t; None ↦ font.pairs ▷ (
+      True ↦ font.direct ▷ (True ↦ letter_text code; False ↦ "�");
+      False ↦ item_at font.table code ▷ (0 ↦ ""; n ↦ letter_text n)))
+
+font_named : Document × Object × Text × Page → Font × Page ✗ BadPack
+  doc, resources, name, page ↦ field_of (field doc resources "Font") name ▷ (
+      Reference n _ ↦ maps.find page.fonts n ▷ (Some font ↦ (font, page); None ↦ font_of doc (object doc n) page ▷ (font, page ↦ (font, page {fonts = maps.put page.fonts n font})));
+      Nothing ↦ (no_font, page);
+      o ↦ font_of doc o page)
+
+font_of : Document × Object × Page → Font × Page ✗ BadPack
+  doc, o, page ↦ (field doc o "ToUnicode" ▷ (Stream f b ↦ stream_content doc (Stream f b); _ ↦ [])) ▷ (told ↦ #told > page.left ▷ (
+      True ✗ TooLarge doc.limit;
+      False ↦ letters_told told 0 [] maps.empty 0x40000 ▷ (letters ↦ (is_name (field doc o "Subtype") "Type0" ▷ (True ↦ paired_font doc o letters; False ↦ plain_font doc o letters), page {left = page.left - #told}))))
+
+paired_font : Document × Object × Map ℤ Text → Font ✗ BadPack
+  doc, o, letters ↦ (field doc o "DescendantFonts" ▷ (Items (first ∷ _) ↦ resolved doc first; _ ↦ Nothing)) ▷ (inner ↦ Font {pairs = True, letters, table = [], widths = field doc inner "W" ▷ (Items found ↦ each_width doc found maps.empty 0x40000; _ ↦ maps.empty), other = field doc inner "DW" ▷ (Nothing ↦ 1; w ↦ fraction w / 1000), direct = field doc o "Encoding" ▷ (Name n ↦ holds n "UCS2" ∨ holds n "UTF16"; _ ↦ False)})
+
+each_width : Document × List Object × Map ℤ F64 × ℤ → Map ℤ F64 ✗ BadPack
+  trust finishes
+  doc, Whole n ∷ next ∷ rest, found, left  ↦ resolved doc next ▷ (
+      Items widths ↦ each_width doc rest (each_listed widths n found) left;
+      Whole m ↦ rest ▷ (w ∷ rest ↦ each_width doc rest (each_same found n (smaller m (n + smaller left 65535)) (fraction w / 1000)) (left - (m - n)); [] ↦ found);
+      _ ↦ found)
+  _, _, found, _                           ↦ found
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+each_listed : List Object × ℤ × Map ℤ F64 → Map ℤ F64
+  [], _, found        ↦ found
+  w ∷ rest, n, found  ↦ each_listed rest (n + 1) (maps.put found n (fraction w / 1000))
+
+each_same : Map ℤ F64 × ℤ × ℤ × F64 → Map ℤ F64
+  found, n, last, _  ↦ found   when n > last
+  found, n, last, w  ↦ each_same (maps.put found n w) (n + 1) last w
+
+plain_font : Document × Object × Map ℤ Text → Font ✗ BadPack
+  doc, o, letters ↦ (field doc o "BaseFont" ▷ (Name n ↦ n; _ ↦ "")) ▷ (name ↦ table_for doc (field doc o "Encoding") name (own_table doc (field doc (field doc o "FontDescriptor") "FontFile")) ▷ (table ↦ (is_name (field doc o "Subtype") "Type3" ▷ (True ↦ field doc o "FontMatrix" ▷ (Items (a ∷ _) ↦ fraction a; _ ↦ 0.001); False ↦ 0.001)) ▷ (scale ↦
+      Font {pairs = False, letters, table, widths = field doc o "Widths" ▷ (Items found ↦ each_scaled found (whole_field doc o "FirstChar" 0) scale maps.empty; _ ↦ usual_widths table (widths_of name)), other = fraction (field doc (field doc o "FontDescriptor") "MissingWidth") / 1000, direct = False})))
+
+each_scaled : List Object × ℤ × F64 × Map ℤ F64 → Map ℤ F64
+  [], _, _, found            ↦ found
+  w ∷ rest, n, scale, found  ↦ each_scaled rest (n + 1) scale (maps.put found n (fraction w * scale))
+
+usual_widths : Array ℤ × Array (0‥0xffff) → Map ℤ F64
+  table, widths ↦ maps.map_from (list_of (array_by 256 (n ↦ (item_at win_letters n + 0, n)))) ▷ (places ↦ maps.map_from (list_of (array_by 256 (n ↦ (n, maps.find places (item_at table n) ▷ (Some at ↦ float (item_at widths at) / 1000; None ↦ 0.5))))))
+
+table_for : Document × Object × Text × Maybe (Array ℤ) → Array ℤ ✗ BadPack
+  doc, encoding, name, own ↦ encoding ▷ (
+      Name n ↦ table_named n name own;
+      Fields found ↦ table_named (field doc (Fields found) "BaseEncoding" ▷ (Name n ↦ n; _ ↦ "")) name own ▷ (table ↦ field doc (Fields found) "Differences" ▷ (Items changes ↦ freeze (each_change changes 0 (thaw table)); _ ↦ table));
+      _ ↦ table_named "" name own)
+
+table_named : Text × Text × Maybe (Array ℤ) → Array ℤ
+  "WinAnsiEncoding", _, _   ↦ numbers win_letters
+  "MacRomanEncoding", _, _  ↦ numbers mac_letters
+  _, _, Some own            ↦ own
+  _, name, None             ↦ holds name "Symbol" ▷ (True ↦ numbers symbol_letters; False ↦ holds name "Dingbats" ▷ (True ↦ numbers dingbat_letters; False ↦ numbers standard_letters))
+
+own_table : Document × Object → Maybe (Array ℤ) ✗ BadPack
+  doc, Stream f b  ↦ stream_content doc (Stream f b) ▷ (b ↦ part b 0 (smaller (#b) (larger 0 (whole_field doc (Fields f) "Length1" (#b))))) ▷ (clear ↦ place_after clear (bytes "/Encoding") 0 (#clear) ▷ (at ↦ at < 0 ▷ (
+      True ↦ None;
+      False ↦ token_at clear (at + 9) ▷ (Word "StandardEncoding", _ ↦ None; _, _ ↦ Some (freeze (each_own clear (at + 9) (array 256 0))); ✗ _ ↦ None))))
+  _, _             ↦ None
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+each_own : Array Byte × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  trust finishes
+  b, at, made  ↦ next_token b at ▷ (
+      Ended, _ ↦ made;
+      Word "def", _ ↦ made;
+      Word "readonly", _ ↦ made;
+      Word "dup", after ↦ next_token b after ▷ (
+          Value (Whole n), after ↦ next_token b after ▷ (
+          Value (Name t), after ↦ each_own b after (n ∈ 0‥255 ▷ (True ↦ put_at made n (code_named t); False ↦ made));
+          _, after ↦ each_own b after made);
+          _, after ↦ each_own b after made);
+      _, after ↦ each_own b after made)
+
+each_change : List Object × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  [], _, made              ↦ made
+  Whole n ∷ rest, _, made  ↦ each_change rest n made
+  Name t ∷ rest, n, made   ↦ each_change rest (n + 1) (n ∈ 0‥255 ▷ (True ↦ put_at made n (code_named t ▷ (0 ↦ t = ".notdef" ▷ (True ↦ 0; False ↦ item_at standard_letters n); code ↦ code)); False ↦ made))
+  _ ∷ rest, n, made        ↦ each_change rest n made
+
+code_named : Text → ℤ
+  t  ↦ letter_named t ▷ (Some n ↦ n; None ↦ holds t "." ∧ t ≠ ".notdef" ▷ (True ↦ code_named (before_dot t); False ↦ hex_code (bytes t)))
+  trust finishes
+
+before_dot : Text → Text
+  t ↦ bytes t ▷ (b ↦ letters_in (part b 0 (place_of b 46 0 (#b))))
+
+hex_code : Array Byte → ℤ
+  b ↦ #b ≥ 7 ∧ part b 0 3 = bytes "uni" ▷ (True ↦ hex_value b 3 7 0; False ↦ #b ∈ 5‥7 ∧ item_at b 0 = 117 ▷ (True ↦ hex_value b 1 (#b) 0; False ↦ 0))
+
+hex_value : Array Byte × ℤ × ℤ × ℤ → ℤ
+  b, at, end, sum  ↦ digit_of (item_at b at) ▷ (n ↦ n < 0 ▷ (True ↦ 0; False ↦ hex_value b (at + 1) end (sum * 16 + n)))   when at < end
+  _, _, _, sum     ↦ sum
+
+letters_told : Array Byte × ℤ × List Object × Map ℤ Text × ℤ → Map ℤ Text
+  trust finishes
+  b, at, held, found, left  ↦ next_token b at ▷ (
+      Ended, _ ↦ found;
+      Value o, after ↦ letters_told b after (o ∷ held) found left;
+      Word "endbfchar", after ↦ letters_told b after [] (each_letter (reverse held) found) left;
+      Word "endbfrange", after ↦ each_letter_range (reverse held) found left ▷ (found, left ↦ letters_told b after [] found left);
+      _, after ↦ letters_told b after [] found left)
+
+each_letter : List Object × Map ℤ Text → Map ℤ Text
+  String code ∷ String t ∷ rest, found  ↦ each_letter rest (maps.put found (code_of code) (wide_text t))
+  _, found                              ↦ found
+
+each_letter_range : List Object × Map ℤ Text × ℤ → Map ℤ Text × ℤ
+  String a ∷ String b ∷ String t ∷ rest, found, left  ↦ smaller (code_of b) (code_of a + smaller left 65535) ▷ (last ↦ each_letter_range rest (each_next found (code_of a) last t 0) (left - (last - code_of a) - 1))
+  String a ∷ String _ ∷ Items ts ∷ rest, found, left  ↦ each_letter_range rest (each_letter_listed ts (code_of a) found) left
+  _, found, left  ↦ (found, left)
+
+each_letter_listed : List Object × ℤ × Map ℤ Text → Map ℤ Text
+  String t ∷ rest, n, found  ↦ each_letter_listed rest (n + 1) (maps.put found n (wide_text t))
+  _, _, found                ↦ found
+
+each_next : Map ℤ Text × ℤ × ℤ × Array Byte × ℤ → Map ℤ Text
+  trust finishes
+  found, n, last, t, more  ↦ n > last ▷ (True ↦ found; False ↦ each_next (maps.put found n (wide_text (raised t more))) (n + 1) last t (more + 1))
+
+raised : Array Byte × ℤ → Array Byte
+  t, 0     ↦ t
+  t, more  ↦ #t < 2 ▷ (True ↦ t; False ↦ item_at t (#t - 2) * 256 + item_at t (#t - 1) + more ▷ (n ↦ joined [part t 0 (#t - 2), [n / 256 mod 256, n mod 256]]))
+
+code_of : Array Byte → ℤ
+  b ↦ #b = 0 ∨ #b > 4 ▷ (True ↦ 0; False ↦ fold (list_of b) 0 (sum, n ↦ sum * 256 + n))
+
+wide_text : Array Byte → Text
+  b ↦ #b = 1 ▷ (True ↦ letter_text (item_at b 0); False ↦ letters_in (joined [these [254, 255], part b 0 (smaller (#b) 128)]))
+
+laid_out : List Run × Maybe Run × List Text → Text
+  [], _, found                  ↦ join (reverse found) ""
+  now ∷ rest, None, found       ↦ laid_out rest (Some now) (now.text ∷ found)
+  now ∷ rest, Some last, found  ↦ laid_out rest (Some now) (now.text ∷ between last now found)
+
+between : Run × Run × List Text → List Text
+  last, now, found ↦ (now.x - last.x, now.y - last.y) ▷ (dx, dy ↦ (dx * last.along + dy * last.up - last.width, dy * last.along - dx * last.up) ▷ (gap, rise ↦ (last.size > now.size ▷ (True ↦ last.size; False ↦ now.size)) ▷ (size ↦
+      rise > size * 0.5 ∨ rise < size * -0.5 ∨ gap < size * -1 - last.width * 0.5 ∨ last.along * now.along + last.up * now.up < 0.5 ▷ (
+          True ↦ "\n" ∷ found;
+          False ↦ gap > size * 0.15 ∧ ¬ (ends_blank last.text ∨ starts_blank now.text) ▷ (True ↦ " " ∷ found; False ↦ found)))))
+
+ends_blank : Text → Bool
+  t ↦ bytes t ▷ (b ↦ #b > 0 ∧ item_at b (#b - 1) = 32)
+
+starts_blank : Text → Bool
+  t ↦ bytes t ▷ (b ↦ #b > 0 ∧ item_at b 0 = 32)
