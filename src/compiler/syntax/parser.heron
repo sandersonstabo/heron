@@ -1,6 +1,6 @@
 gives parse
 
-use ../data/list (join, any)
+use ../data/list (any)
 use ./token
 use ./lexer
 use ./tree
@@ -52,6 +52,7 @@ holds : Text × ℤ × List Placed → Bool
   _, _, At _ End ∷ _         ↦ False
   _, 0, At _ (Mark ")") ∷ _  ↦ False
   _, 0, At _ (Mark "]") ∷ _  ↦ False
+  _, 0, At _ (Mark "}") ∷ _  ↦ False
   m, 0, At _ (Mark w) ∷ _    ↦ True   when w = m
   m, d, At _ t ∷ ts          ↦ holds m (deeper d t) ts
 
@@ -144,6 +145,7 @@ prepended_after : Pattern × List Placed → Pattern × List Placed ✗ Mistake
   p, ts                     ↦ (p, ts)
 
 tagged : List Placed → Pattern × List Placed ✗ Mistake
+  At at (Capital w) ∷ At b (Mark "{") ∷ ts  ↦ pattern_atom (At at (Capital w) ∷ At b (Mark "{") ∷ ts)
   At at (Capital w) ∷ ts  ↦ many starts_pattern pattern_atom [] ts ▷ (ps, rest ↦ (Tagged at w ps, rest))
   ts                      ↦ pattern_atom ts
 
@@ -161,10 +163,14 @@ pattern_atom : List Placed → Pattern × List Placed ✗ Mistake
   At at (Quoted s) ∷ ts   ↦ (Same at (Phrase s), ts)
   At at (Letter c) ∷ ts   ↦ (Same at (Sign c), ts)
   At at (Word w) ∷ ts     ↦ (Bind at w, ts)
+  At at (Capital w) ∷ At _ (Mark "{") ∷ ts  ↦ separated "," named_pattern ts ▷ (ps, rest ↦ (Tagged at w ps, expect "}" rest))
   At at (Capital w) ∷ ts  ↦ (Tagged at w [], ts)
   At at (Mark "_") ∷ ts   ↦ (Any at, ts)
   At at (Mark "⊣") ∷ ts   ↦ (Finish at, ts)
   ts                      ✗ Mistake (place ts) "a pattern"
+
+named_pattern : List Placed → Pattern × List Placed ✗ Mistake
+  ts ↦ (Tagged (place ts) ("{" ⧺ w) [value ▷ (Some p ↦ p; None ↦ Bind (place ts) w)], rest)   where (w, a) = lower_name ts, (value, rest) = after_mark "=" pattern a
 
 starts_pattern : List Placed → Bool
   At _ (Mark w) ∷ _  ↦ w = "(" ∨ w = "[" ∨ w = "_" ∨ w = "⊣"
@@ -231,15 +237,29 @@ application : List Placed → Expr × List Placed ✗ Mistake
 atom : List Placed → Expr × List Placed ✗ Mistake
   At at (Mark "(") ∷ ts   ↦ separated ";" clause ts ▷ (cs, rest ↦ (Choice at cs, expect ")" rest))   when holds "↦" 0 ts ∨ holds "✗" 0 ts
   At at (Mark "(") ∷ At _ (Mark ")") ∷ ts  ↦ (Tuple at [], ts)
-  At at (Mark "(") ∷ ts   ↦ expressions ts ▷ (e ∷ [], rest ↦ (e, expect ")" rest); es, rest ↦ (Tuple at es, expect ")" rest))
+  At at (Mark "(") ∷ ts   ↦ expressions ts ▷ (e ∷ [], rest ↦ with_fields e (expect ")" rest); es, rest ↦ (Tuple at es, expect ")" rest))
   At at (Mark "[") ∷ At _ (Mark "]") ∷ ts  ↦ (Items at [], ts)
   At at (Mark "[") ∷ ts   ↦ expressions ts ▷ (es, rest ↦ (Items at es, expect "]" rest))
   At at (Number n) ∷ ts   ↦ (Constant at (Whole n), ts)
   At at (Quoted s) ∷ ts   ↦ (Constant at (Phrase s), ts)
   At at (Letter c) ∷ ts   ↦ (Constant at (Sign c), ts)
+  At at (Capital w) ∷ At _ (Mark "{") ∷ ts  ↦ separated "," named_value ts ▷ (es, rest ↦ with_fields (Apply at (Tag at w) es) (expect "}" rest))
   At at (Capital w) ∷ ts  ↦ (Tag at w, ts)
-  At at (Word w) ∷ ts     ↦ after_first "." any_name [w] ts ▷ (path, rest ↦ (Name at path, rest))
+  At at (Word w) ∷ ts     ↦ with_fields (Name at [w]) ts
   ts                      ✗ Mistake (place ts) "an expression"
+
+with_fields : Expr × List Placed → Expr × List Placed ✗ Mistake
+  trust finishes
+  e, At at (Mark ".") ∷ ts  ↦ lower_name ts ▷ (w, rest ↦ with_fields (Unary at ("." ⧺ w) e) rest)
+  e, At _ (Mark "{") ∷ ts   ↦ separated "," named_value ts ▷ (changes, rest ↦ with_fields (fold changes e changed) (expect "}" rest))
+  e, ts                     ↦ (e, ts)
+
+changed : Expr × Expr → Expr
+  e, Unary at w v  ↦ Binary at w e v
+  e, _             ↦ e
+
+named_value : List Placed → Expr × List Placed ✗ Mistake
+  ts ↦ (Unary (place ts) ("{" ⧺ w) (value ▷ (Some e ↦ e; None ↦ Name (place ts) [w])), rest)   where (w, a) = lower_name ts, (value, rest) = after_mark "=" expression a
 
 expressions : List Placed → List Expr × List Placed ✗ Mistake
   ts ↦ separated "," expression ts
@@ -378,7 +398,12 @@ chosen_names : List Placed → List Text × List Placed ✗ Mistake
   ts                    ↦ ([], ts)
 
 summand : List Placed → Summand × List Placed ✗ Mistake
-  ts ↦ (Summand w fields, rest)   where (w, a) = capital_name ts, (fields, rest) = many starts_type type_atom [] a
+  ts ↦ capital_name ts ▷ (
+      w, At _ (Mark "{") ∷ a ↦ separated "," named_type a ▷ (fields, rest ↦ (Summand w (map fields (name, _ ↦ name)) (map fields (_, t ↦ t)), expect "}" rest));
+      w, a ↦ many starts_type type_atom [] a ▷ (fields, rest ↦ (Summand w [] fields, rest)))
+
+named_type : List Placed → (Text × Written) × List Placed ✗ Mistake
+  ts ↦ ((w, t), rest)   where (w, a) = lower_name ts, (t, rest) = written (expect ":" a)
 
 example : List Placed → Example × List Placed ✗ Mistake
   At _ Line ∷ ts  ↦ (Example (place ts) input result, rest)   where (input, a) = expression ts, (result, rest) = outcome a

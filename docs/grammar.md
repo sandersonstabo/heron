@@ -17,6 +17,7 @@ A name is private to its file unless `gives` lists it. A type is given together 
 ## Reading order
 
 - A parenthesis holds a choice when `↦` or `✗` appears in it outside any inner bracket. Otherwise it holds a value or a tuple.
+- `.` and `{` bind tightest, so `f p.name` gives `f` the name, and `f p {age = 1}` gives it the changed `p`.
 - `¬` covers a whole comparison, so `¬ x = y` is `¬ (x = y)`.
 - `‥` is looser than arithmetic, so `0‥n - 1` ends at `n - 1`.
 - `∈` in a pattern applies to the whole pattern before it.
@@ -49,4 +50,3 @@ A name may end in `∥`, also written `||`, as in `map∥`. In a path the symbol
 ## Planned, not in the grammar
 
 - **Guest languages.** `html⟦ … ⟨hole⟩ … ⟧`, with nothing between the name and `⟦`. A reader is a total function that runs while compiling. It receives the literal pieces and the type of each hole, never the code in it, and gives plain data with places for the holes. The holes are evaluated as ordinary Heron. A `psql` reader gets table types from a schema file that the program names with `use`.
-- **Named fields** in data.

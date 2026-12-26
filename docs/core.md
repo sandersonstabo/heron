@@ -23,6 +23,23 @@ Nothing here is proved yet. Statements that still need a proof, or that the comp
 
 `∪` is for sets, and `∅` is the empty set. The empty list is `[]`. A set is not a value. It stands only to the right of `∈`, `∉` or a definition's `=`. Its members come from ranges of integers or characters, and a text there means the set of its characters.
 
+### Named fields
+
+The fields of a tag may have names. The names are part of the data definition and add no new kind of value:
+
+```
+Person = Person {name : Text, age : ℤ}
+```
+
+| Form | Meaning |
+|---|---|
+| `Person {name = "Ada", age = 36}` | Builds the value. Every field is named once, in any order. `{name}` is short for `{name = name}` |
+| `p.name` | The field of `p` |
+| `p {age = 37}` | A value like `p` with another `age` |
+| `Person {name}` as a pattern | Matches a `Person` and names the fields it mentions. The others may be anything |
+
+`p.name` and `p {name = x}` need every tag of the type to have the field with the same type, so they never fail. The type of `p` must be known where the field is used. Both are short for a choice over the tags. Fields can still be given and matched by position.
+
 ### Data in the total part
 
 Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘)` is rejected, because a total function could then call itself through the data and never return, without any visible recursion.

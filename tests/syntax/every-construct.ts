@@ -6,11 +6,16 @@ use ../up/../side/some-long-file
 
 Tree A = Leaf ⊎ Node (Tree A) A (Tree A)
 
+P A = P {x : List A, y : A → A} ⊎ Q
+
+h : P A → B
+  P {x, y = Q {x = [z]}}, Q  ↦ (y.x {x = 1}).y Q {x, y = 2}.x (1).a
+
 f : ∀ A B. (List A)¹ × (A → B ✗ E ⊎ F) → 𝟙 ✗ E ⊎ F
   [], g        ↦ ¬(a ∧ b) ∨ #c ≥ 2 ⊃ d ⊃ e where a = 1, (b, [c]) = g a
   [x, y], _    ✗ E (x, -y) when x ∈ 'a'‥'z' ∪ "_"
   (-1, ()) ∷ _, _  ↦ ¬ a = -#-b ∧ ¬ ¬ () when ¬ c
-  (x, z) ∷ xs, g  ↦ a.b.C ▷ m ⨟ n ▷ (True ↦ 1; False ✗ "\\u{1F600}\\n"; ✗ E c ↦ d; ✗ _ ✗ F)
+  (x, z) ∷ xs, g  ↦ a.b.c ▷ m ⨟ n ▷ (True ↦ 1; False ✗ "\\u{1F600}\\n"; ✗ E c ↦ d; ✗ _ ✗ F)
 
 m : A ⇝¹ B needs db, disk
   trust finishes

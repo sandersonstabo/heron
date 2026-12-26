@@ -10,7 +10,7 @@ use ./type
 use ./usage
 
 Raised = Raised ℤ Type
-Later  = Compared ℤ Text Type ⊎ Covered ℤ Text (List Clause) Type ⊎ Fitted ℤ Pattern Type ⊎ Used ℤ Text Type Scope ⊎ Dropped ℤ Type ⊎ General ℤ (List Type) ⊎ Owned ℤ Type
+Later  = Compared ℤ Text Type ⊎ Covered ℤ Text (List Clause) Type ⊎ Fitted ℤ Pattern Type ⊎ Used ℤ Text Type Scope ⊎ Dropped ℤ Type ⊎ General ℤ (List Type) ⊎ Owned ℤ Type ⊎ Noted Chosen
 State  = State ℤ Solved (List Raised) (Maybe ℤ) (List Later)
 Env    = Env Known (Table Type) (List Text)
 
@@ -73,6 +73,10 @@ infer : Env × Expr × State → Type × State ✗ Problem
   env, Apply at (Name _ ["%wait"]) [e], s       ↦ await_task env at e s
   env, Binary at "@" a port, s                  ↦ ask env at a port s
   env, Binary _ "given" e (Unary at w with), s  ↦ give_port env e at w with s
+  env, Unary at w e, s                          ↦ read_field env at w (infer env e s)       when w ▷ is_access
+  env, Binary at w e v, s                       ↦ change_field env at w v (infer env e s)   when w ▷ is_change
+  env, Apply at (Choice b cs) es, s             ↦ apply_choice env at b cs (infer_product env es s)
+  env, Apply at f es, s                         ↦ apply_hinted env at f es s                when any es is_choice ∧ ¬ is_chain env f
   env, Apply at f es, s                         ↦ apply env at f arg s1                  where (arg, s1) = infer_product env es s
   env, Unary _ "¬" e, s                         ↦ (truth, need env e truth s)
   env, Unary _ "#" e, s                         ↦ (integer, need env e (list_of t) s1)   where (t, s1) = fresh s
@@ -81,7 +85,90 @@ infer : Env × Expr × State → Type × State ✗ Problem
   env, Items _ es, s                            ↦ (list_of t, need_all env es t s1)      where (t, s1) = fresh s
   env, Binary at "▷" e (Choice b cs), s         ↦ handle env at e b cs s
   env, Binary at w a b, s                       ↦ infer_binary env at w a b s
-  env, Choice at cs, s                          ↦ infer_choice env at cs s
+  env, Choice at cs, s                          ↦ infer_choice env at cs None s
+
+is_choice : Expr → Bool
+  Choice _ _  ↦ True
+  _           ↦ False
+
+is_access : Char ⇝¹ Bool
+  First
+  First ? '.'  ! True
+  First ? _    ! False
+
+is_change : Char ⇝¹ Bool
+  First
+  First ? '{'  ! True
+  First ? _    ! False
+
+label_in : Char ⇝¹ Text
+  First
+  First  ? ⊣  ! ""
+  First  ? _  ⇒ Kept ""
+  Kept w ? ⊣  ! w
+  Kept w ? c  ⇒ Kept (w ⧺ text c)
+
+read_field : Env × ℤ × Text × (Type × State) → Type × State ✗ Problem
+  env, at, w, (t, s) ↦ (found, later (Noted (Chosen at owner)) s)   where (owner, found) = field_type env at (w ▷ label_in) (whole_in t s)
+
+change_field : Env × ℤ × Text × Expr × (Type × State) → Type × State ✗ Problem
+  env, at, w, v, (t, s) ↦ (t, later (Noted (Chosen at owner)) (need env v found s))   where (owner, found) = field_type env at (w ▷ label_in) (whole_in t s)
+
+field_type : Env × ℤ × Text × Type → Text × Type ✗ Problem
+  _, at, label, Open _                    ✗ Problem at "TYPE_UNCLEAR" ("the type of this value is not known here, so nothing says what its field `" ⧺ label ⧺ "` is")
+  Env known _ _, at, label, Con owner ts  ↦ fields_named known owner label ▷ (
+      Some (rows) ↦ (owner, same_field known at label owner ts rows);
+      None ✗ Problem at "FIELD_UNKNOWN" (show_type (Con owner ts) ⧺ " has no field `" ⧺ label ⧺ "`"))
+  _, at, label, t                         ✗ Problem at "FIELD_UNKNOWN" (show_type t ⧺ " has no field `" ⧺ label ⧺ "`")
+
+same_field : Known × ℤ × Text × Text × List Type × List (Text × Maybe Type) → Type ✗ Problem
+  _, at, label, owner, _, rows                    ✗ Problem at "FIELD_UNKNOWN" ("`" ⧺ shown_name owner ⧺ "` has no field `" ⧺ label ⧺ "`")   when every rows (_, t ↦ t = None)
+  Known _ _ data _ _, at, label, owner, ts, rows  ↦ keep rows (_, t ↦ t = None) ▷ (
+      (tag, _) ∷ _ ✗ Problem at "FIELD_PARTIAL" ("`" ⧺ shown_name tag ⧺ "` has no field `" ⧺ label ⧺ "`, and this value may be one");
+      [] ↦ flatten (map rows (_, t ↦ t ▷ (Some found ↦ [found]; None ↦ []))) ▷ (
+      t ∷ others ↦ replaced t (bound (find data owner ▷ (Some (DataFacts params _ _) ↦ params; None ↦ [])) ts Empty) when every others (other ↦ other = t);
+      _ ✗ Problem at "FIELD_DIFFERS" ("the field `" ⧺ label ⧺ "` does not have the same type in every tag of `" ⧺ shown_name owner ⧺ "`")))
+
+apply_hinted : Env × ℤ × Expr × List Expr × State → Type × State ✗ Problem
+  env, at, f, es, s ↦ once_done env at arg (apply_type at arg (settled callee s2) s2)
+      where (callee, s1) = infer env f s, (ts, s2) = infer_hinted env es (hints_from (settled callee s1) (#es) s1) s1, arg = product_of ts
+
+apply_choice : Env × ℤ × ℤ × List Clause × (Type × State) → Type × State ✗ Problem
+  env, at, b, cs, (arg, s) ↦ once_done env at arg (apply_type at arg (settled callee s1) s1)   where (callee, s1) = infer_choice env b cs (Some (Fun arg nothing [] False)) s
+
+hints_from : Type × ℤ × State → List (Maybe Type)
+  Fun from _ _ _, 1, _  ↦ [Some from]
+  Fun from _ _ _, n, s  ↦ settled from s ▷ (Con "×" ts ↦ map ts (t ↦ Some t) when #ts = n; _ ↦ [])
+  _, _, _               ↦ []
+
+infer_hinted : Env × List Expr × List (Maybe Type) × State → List Type × State ✗ Problem
+  env, es, hints, s ↦ infer_choices env es hints firsts s1   where (firsts, s1) = infer_others env es hints s
+
+infer_others : Env × List Expr × List (Maybe Type) × State → List Type × State ✗ Problem
+  _, [], _, s                     ↦ ([], s)
+  env, Choice _ _ ∷ es, hints, s  ↦ (nothing ∷ ts, s1)   where (ts, s1) = infer_others env es (rest_of hints) s
+  env, e ∷ es, hints, s           ↦ (t ∷ ts, s2)         where (t, s1) = infer env e s, (ts, s2) = infer_others env es (rest_of hints) (hinted t (first_of hints) s1)
+
+infer_choices : Env × List Expr × List (Maybe Type) × List Type × State → List Type × State ✗ Problem
+  env, Choice at cs ∷ es, hints, _ ∷ firsts, s  ↦ (t ∷ ts, s2)   where (t, s1) = infer_choice env at cs (settled_hint (first_of hints) s) s, (ts, s2) = infer_choices env es (rest_of hints) firsts s1
+  env, _ ∷ es, hints, first ∷ firsts, s  ↦ (first ∷ ts, s1)      where (ts, s1) = infer_choices env es (rest_of hints) firsts s
+  _, _, _, _, s                          ↦ ([], s)
+
+settled_hint : Maybe Type × State → Maybe Type
+  Some t, s  ↦ Some (settled t s)
+  None, _    ↦ None
+
+first_of : List (Maybe Type) → Maybe Type
+  hint ∷ _  ↦ hint
+  []        ↦ None
+
+rest_of : List (Maybe Type) → List (Maybe Type)
+  _ ∷ hints  ↦ hints
+  []         ↦ []
+
+hinted : Type × Maybe Type × State → State
+  t, Some wanted, State n m fails partial asks  ↦ State n (fits t wanted m ▷ (Some solved ↦ solved; None ↦ m)) fails partial asks
+  _, None, s  ↦ s
 
 infer_each : Env × List Expr × State → List Type × State ✗ Problem
   _, [], s        ↦ ([], s)
@@ -109,8 +196,16 @@ infer_value : Env × ℤ × Text × State → Type × State ✗ Problem
   trust finishes
   Env _ _ seen, at, w, _  ✗ Problem at "VALUE_CIRCULAR" ("the value `" ⧺ shown_name w ⧺ "` is defined by itself")   when contains seen w
   Env (Known signs tags data values steady) _ seen, at, w, s  ↦ find values w ▷ (
-      Some e ↦ infer (Env (Known signs tags data values steady) Empty (w ∷ seen)) e s;
+      Some e ↦ without_notes s (infer (Env (Known signs tags data values steady) Empty (w ∷ seen)) e s);
       None ↦ primitive at w s)
+
+without_notes : State × (Type × State) → Type × State
+  State _ _ _ _ before, (t, State n m fails partial after) ↦ (t, State n m fails partial (dropping_notes after (#after - #before)))
+
+dropping_notes : List Later × ℤ → List Later
+  Noted _ ∷ asks, n  ↦ dropping_notes asks (n - 1)         when n > 0
+  ask ∷ asks, n      ↦ ask ∷ dropping_notes asks (n - 1)   when n > 0
+  asks, _            ↦ asks
 
 pure : Type × Type → Type
   from, to ↦ Fun from to [] False
@@ -161,7 +256,7 @@ primitive : ℤ × Text × State → Type × State ✗ Problem
 
 tag_type : Env × ℤ × Text × State → List Type × Type × State ✗ Problem
   Env known _ _, at, w, s ↦ find_facts known w ▷ (
-      Some (TagFacts owner params fields) ↦ (map fields (t ↦ replaced t types), Con owner (map params (p ↦ replaced (Rigid p) types)), s1) where (types, s1) = instance_of params s;
+      Some (TagFacts owner params fields _) ↦ (map fields (t ↦ replaced t types), Con owner (map params (p ↦ replaced (Rigid p) types)), s1) where (types, s1) = instance_of params s;
       None ✗ Problem at "TAG_UNKNOWN" ("there is no tag `" ⧺ shown_name w ⧺ "`"))
 
 construct : Env × ℤ × Text × List Expr × State → Type × State ✗ Problem
@@ -234,10 +329,14 @@ set_type : Env × Expr × State → Type × State ✗ Problem
   env, Binary at _ a b, s    ↦ (t, later (Compared at "‥" t) (need env b t s1))   where (t, s1) = infer env a s
   _, _, s                    ↦ (character, s)
 
-infer_choice : Env × ℤ × List Clause × State → Type × State ✗ Problem
-  env, at, cs, State n m fails partial asks ↦ (Fun from to row (inner_partial ≠ None), State n3 m3 fails partial asks3)
-      where (froms, s1) = fresh_many (widest cs) (State n m [] None asks), (to, s2) = fresh s1, from = product_of froms,
+infer_choice : Env × ℤ × List Clause × Maybe Type × State → Type × State ✗ Problem
+  env, at, cs, hint, State n m fails partial asks ↦ (Fun from to row (inner_partial ≠ None), State n3 m3 fails partial asks3)
+      where (froms, s1) = fresh_many (widest cs) (State n m [] None asks), (to, s2) = fresh s1, from = hinted_from hint (#froms) (product_of froms) s1,
             State n3 m3 raised inner_partial asks3 = check_clauses env at "this choice" cs from to s2, row = distinct (map raised (Raised _ t ↦ t)) m3 []
+
+hinted_from : Maybe Type × ℤ × Type × State → Type
+  Some (Fun from _ _ _), n, other, s  ↦ settled from s ▷ (Open _ ↦ other; Con "×" ts ↦ Con "×" ts when n = 1 ∨ #ts = n; t ↦ t when n = 1; _ ↦ other)
+  _, _, other, _                      ↦ other
 
 widest : List Clause → List Pattern
   Clause _ _ ps _ _ _ ∷ _  ↦ ps
@@ -407,7 +506,7 @@ head : Type → Text
 handled_by : Known × Clause × List Type → List Type
   _, Clause _ _ (Any _ ∷ _) _ _ _, row  ↦ row
   _, _, t ∷ []                          ↦ [t]
-  known, Clause _ _ (Tagged _ w _ ∷ _) _ _ _, row  ↦ find_facts known w ▷ (Some (TagFacts owner _ _) ↦ keep row (t ↦ head t = owner); None ↦ [])
+  known, Clause _ _ (Tagged _ w _ ∷ _) _ _ _, row  ↦ find_facts known w ▷ (Some (TagFacts owner _ _ _) ↦ keep row (t ↦ head t = owner); None ↦ [])
   _, _, _                               ↦ []
 
 settle_failures : Env × ℤ × List Clause × List Type × Type × State → State ✗ Problem
