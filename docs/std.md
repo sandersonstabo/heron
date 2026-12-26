@@ -67,6 +67,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |
+| `number/modular` | Inverses, powers and square roots modulo a number, remainders together, primes, factors, orders and logarithms |
 | `number/precise` | Whole-number arithmetic with a known error, for π, roots, exponentials, logarithms and angles to as many bits as asked |
 | `number/rational` | Fractions in lowest terms, continued fractions, and the nearest fraction with a small bottom |
 | `number/special` | The error function, the normal distribution, gamma and beta, and the shares of gamma and beta that tests in statistics need |
