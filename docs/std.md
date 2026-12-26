@@ -61,6 +61,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
 | `protocol/mysql` | MySQL as a state machine: login, queries, prepared statements, and values as text and as bytes |
 | `protocol/postgres` | PostgreSQL: login, simple and prepared queries, copying, notices, and values as text and as bytes |
+| `protocol/redis` | Redis: commands, and replies in RESP2 and RESP3 |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
 | `system/file` | Open files that are read and written at any place, locks, links, modes, and what the system knows about a path |
 | `system/path` | File paths as text |
