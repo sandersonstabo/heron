@@ -36,6 +36,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it. `from_words` reads numbers and answers out of text, for formats that only have text |
 | `format/scan` | What a reader of your own needs: numbers in either byte order, places in a text, and refusals that show the place |
 | `format/toml` | TOML 1.1: `decode` and `encode`, `read_toml` and `toml_text` for a tree with days and times in it |
+| `format/yaml` | YAML 1.2: `decode` and `encode`, `read_yaml` and `yaml_text` for a tree, `read_documents` for more than one, and `merged` for `<<` |
+| `format/yaml/nodes` | YAML as it is written, with styles, names and tags, for tools |
 | `hash/sha256`, `hash/sha512`, `hash/sha224`, `hash/sha384`, `hash/sha512_256`, `hash/sha1`, `hash/md5` | The SHA-2 family, and SHA-1 and MD5 for formats that still ask for them |
 | `hash/sha3_224` to `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |
 | `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
