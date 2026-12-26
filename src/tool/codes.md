@@ -770,6 +770,22 @@ f : Text → Bool
   t ↦ t = "b"
 ```
 
+## NOT_IN_RANGE
+
+A type such as `0‥255` holds only the numbers in it, and the compiler could not show that this value is one of them.
+
+Fix: test the value with a guard or with `∈`, or bring it into the range with `mod`.
+
+```wrong
+f : ℤ → 0‥255
+  n ↦ n + 1
+```
+
+```right
+f : ℤ → 0‥255
+  n ↦ (n + 1) mod 256
+```
+
 ## NOT_JOINABLE
 
 `⧺` joins two texts or two lists.
@@ -1011,6 +1027,22 @@ f : (∀ A. A → A) → ℤ
 ```right
 f : ∀ A. (A → A) → ℤ
   _ ↦ 1
+```
+
+## RANGE_EMPTY
+
+The range starts after its end, so no number is in it.
+
+Fix: write the smaller number first.
+
+```wrong
+f : 9‥1 → ℤ
+  n ↦ n
+```
+
+```right
+f : 1‥9 → ℤ
+  n ↦ n
 ```
 
 ## RESULT_DROPPED
@@ -1308,6 +1340,26 @@ f : ℤ → ℤ
 f : ℤ → ℤ
   trust finishes
   n ↦ n
+```
+
+## TYPE_CIRCULAR
+
+A name for a type is short for what stands after `=`, so it cannot stand for itself.
+
+Fix: make it a data type with a tag.
+
+```wrong
+Row = List Row
+
+f : Row → ℤ
+  r ↦ #r
+```
+
+```right
+Row = Row (List Row)
+
+f : Row → ℤ
+  Row rs ↦ #rs
 ```
 
 ## TYPE_MISMATCH

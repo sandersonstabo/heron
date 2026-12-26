@@ -1,11 +1,11 @@
-gives task_of, row_of, handle_of, running_of, Type ⊎, Solved ⊎, whole, settle, fits, same_type, show_type, from_written, replaced, integer, character, words, truth, nothing, list_of, product_of
+gives too_wide, narrowed, traced, is_whole, task_of, row_of, handle_of, running_of, Type ⊎, Solved ⊎, whole, settle, fits, same_type, show_type, from_written, replaced, integer, character, words, truth, nothing, list_of, product_of
 
 use data/list
 use data/table
 use names/scope
 use syntax/tree
 
-Type   = Con Text (List Type) ⊎ Rigid Text ⊎ Open ℤ ⊎ Fun Type Type (List Type) Bool
+Type   = Con Text (List Type) ⊎ Link ℤ ⊎ Range (Maybe ℤ) (Maybe ℤ) ⊎ Rigid Text ⊎ Open ℤ ⊎ Fun Type Type (List Type) Bool
 Solved = Solved (Numbered Type)
 Clash  = Clash
 
@@ -35,6 +35,17 @@ product_of : List Type → Type
   t ∷ []  ↦ t
   ts      ↦ Con "×" ts
 
+traced : Type × Solved → Type
+  trust finishes
+  t, m  ↦ settle t m ▷ (
+      Con w ts ↦ Con w (map ts (inner ↦ traced_inside inner m));
+      Fun from to fails partial ↦ Fun (traced_inside from m) (traced_inside to m) (map fails (inner ↦ traced_inside inner m)) partial;
+      other ↦ other)
+
+traced_inside : Type × Solved → Type
+  trust finishes
+  t, m  ↦ is_whole (settle t m) ▷ (True ↦ t; False ↦ traced t m)
+
 settle : Type × Solved → Type
   trust finishes
   Open n, Solved m  ↦ find_number m n ▷ (Some t ↦ settle t (Solved m); None ↦ Open n)
@@ -53,11 +64,49 @@ mentions : Type × ℤ × Solved → Bool
       Open k ↦ k = n;
       Con _ ts ↦ any ts (inner ↦ mentions inner n m);
       Fun from to fails _ ↦ mentions from n m ∨ mentions to n m ∨ any fails (inner ↦ mentions inner n m);
+      Range _ _ ↦ False;
+      Link _ ↦ False;
       Rigid _ ↦ False)
 
 solve : ℤ × Type × Solved → Solved ✗ Clash
-  n, t, Solved m  ✗ Clash   when mentions t n (Solved m)
-  n, t, Solved m  ↦ Solved (put_number m n t)
+  n, Link k, Solved m  ↦ Solved (put_number m n (Open k))
+  n, t, Solved m       ✗ Clash   when mentions t n (Solved m)
+  n, t, Solved m       ↦ loosened t (inner_start + n * inner_most) (Solved m) ▷ (found, _, Solved inner ↦ Solved (put_number inner n found))
+
+inner_start = 1099511627776
+inner_most  = 4096
+
+loosened : Type × ℤ × Solved → Type × ℤ × Solved
+  trust finishes
+  Con "✗" ts, next, m                 ↦ (Con "✗" ts, next, m)
+  Con w ts, next, m                   ↦ is_whole (Con w ts) ▷ (True ↦ loose (Con w ts) next m; False ↦ loosened_all ts next m ▷ (found, after, inner ↦ (Con w found, after, inner)))
+  Range a b, next, m                  ↦ loose (Range a b) next m
+  Fun from to fails partial, next, m  ↦ loosened_all [from, to] next m ▷ ([a, b], after, inner ↦ (Fun a b fails partial, after, inner); _, after, inner ↦ (Fun from to fails partial, after, inner))
+  t, next, m                          ↦ (t, next, m)
+
+loose : Type × ℤ × Solved → Type × ℤ × Solved
+  t, next, Solved m ↦ (Open next, next + 1, Solved (put_number m next t))
+
+loosened_all : List Type × ℤ × Solved → List Type × ℤ × Solved
+  trust finishes
+  [], next, m      ↦ ([], next, m)
+  t ∷ ts, next, m  ↦ (found ∷ others, last, m2)   where (found, after, m1) = loosened t next m, (others, last, m2) = loosened_all ts after m1
+
+narrowed : Solved × ℤ × Type → Solved
+  Solved m, n, t ↦ Solved (put_number m n t)
+
+too_wide : Type × Type × Solved → List (ℤ × Type)
+  trust finishes
+  t, wanted, m  ↦ (settle t m, settle wanted m) ▷ (
+      found, Range low high ↦ last_open t m None ▷ (Some n ↦ [(n, Range low high)]; None ↦ []) when is_whole found ∧ found ≠ Range low high;
+      Con a ts, Con b us ↦ too_wide_each ts us m when a = b;
+      Fun a b _ _, Fun c d _ _ ↦ too_wide c a m ⧺ too_wide b d m;
+      _, _ ↦ [])
+
+too_wide_each : List Type × List Type × Solved → List (ℤ × Type)
+  trust finishes
+  t ∷ ts, u ∷ us, m  ↦ too_wide t u m ⧺ too_wide_each ts us m
+  _, _, _            ↦ []
 
 fits : Type × Type × Solved → Maybe Solved
   actual, wanted, m ↦ match actual wanted False m ▷ (found ↦ Some found; ✗ Clash ↦ None)
@@ -67,7 +116,32 @@ same_type : Type × Type × Solved → Bool
 
 match : Type × Type × Bool × Solved → Solved ✗ Clash
   trust finishes
-  a, b, exact, m  ↦ match_settled (settle a m) (settle b m) exact m
+  a, b, exact, m  ↦ (settle a m, settle b m) ▷ (x, y ↦ widened (last_open b m None) x y m when is_whole x ∧ is_whole y; x, y ↦ match_settled (linked a x m) (linked b y m) exact m)
+
+linked : Type × Type × Solved → Type
+  t, found, m  ↦ last_open t m None ▷ (Some n ↦ Link n; None ↦ found)   when is_whole found
+  _, found, _  ↦ found
+
+last_open : Type × Solved × Maybe ℤ → Maybe ℤ
+  trust finishes
+  Open n, Solved m, _  ↦ find_number m n ▷ (Some t ↦ last_open t (Solved m) (Some n); None ↦ Some n)
+  _, _, found          ↦ found
+
+widened : Maybe ℤ × Type × Type × Solved → Solved
+  Some n, a, b, Solved m  ↦ Solved (put_number m n (joined a b))   when a ≠ b
+  _, _, _, m              ↦ m
+
+joined : Type × Type → Type
+  Range a b, Range c d  ↦ Range (lower a c) (higher b d)
+  _, _                  ↦ integer
+
+lower : Maybe ℤ × Maybe ℤ → Maybe ℤ
+  Some a, Some b  ↦ Some (a < b ▷ (True ↦ a; False ↦ b))
+  _, _            ↦ None
+
+higher : Maybe ℤ × Maybe ℤ → Maybe ℤ
+  Some a, Some b  ↦ Some (a > b ▷ (True ↦ a; False ↦ b))
+  _, _            ↦ None
 
 match_settled : Type × Type × Bool × Solved → Solved ✗ Clash
   Open a, Open b, _, m                      ↦ m   when a = b
@@ -79,6 +153,11 @@ match_settled : Type × Type × Bool × Solved → Solved ✗ Clash
   Fun a b fails p, Fun c d row q, exact, m  ↦ match_rows fails row exact (match (as_called b c m) d exact (match c a exact m))
       when p = q ∨ ¬ exact ∧ q
   _, _, _, _                                ✗ Clash
+
+is_whole : Type → Bool
+  Con "ℤ" _  ↦ True
+  Range _ _  ↦ True
+  _          ↦ False
 
 as_called : Type × Type × Solved → Type
   result, from, m ↦ (settle result m, settle from m) ▷ (Con "¹" [Con "Task" ts], Con "¹" _ ↦ Con "Task" ts; _, _ ↦ result)
@@ -106,9 +185,12 @@ replaced : Type × Table Type → Type
   Con w ts, table             ↦ Con w (map ts (t ↦ replaced t table))
   Fun from to fails p, table  ↦ Fun (replaced from table) (replaced to table) (map fails (t ↦ replaced t table)) p
   Open n, _                   ↦ Open n
+  Range low high, _           ↦ Range low high
+  Link n, _                   ↦ Link n
 
 from_written : Written × List Text → Type
-  Named "ℕ" [], _                     ↦ integer
+  Named "ℕ" [], _                     ↦ Range (Some 0) None
+  Span low high, _                    ↦ Range low high
   Named "ℤ64" [], _                   ↦ integer
   Named w [], params                  ↦ Rigid w   when contains params w
   Named "Running" [t], params         ↦ running_of (from_written t params) (row_of [])
@@ -121,7 +203,9 @@ from_written : Written × List Text → Type
 
 show_type : Type → Text
   Open _                   ↦ "_"
+  Link _                   ↦ "ℤ"
   Rigid w                  ↦ w
+  Range low high           ↦ show_end low ⧺ "‥" ⧺ show_end high
   Con "×" ts               ↦ "(" ⧺ join (map ts show_type) " × " ⧺ ")"
   Con "¹" [t]              ↦ show_part t ⧺ "¹"
   Con "✗" ts               ↦ show_row ts
@@ -130,6 +214,10 @@ show_type : Type → Text
   Con "⇝" [from, to, row]  ↦ "(" ⧺ show_type from ⧺ " ⇝ " ⧺ show_type to ⧺ show_type row ⧺ ")"
   Con w ts                 ↦ join (shown_name w ∷ map ts show_part) " "
   Fun a b fails p          ↦ "(" ⧺ show_type a ⧺ (p ▷ (True ↦ " ⇀ "; False ↦ " → ")) ⧺ show_type b ⧺ show_row fails ⧺ ")"
+
+show_end : Maybe ℤ → Text
+  Some n  ↦ decimal n
+  None    ↦ ""
 
 show_part : Type → Text
   Con "¹" ts      ↦ show_type (Con "¹" ts)

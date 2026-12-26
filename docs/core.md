@@ -23,6 +23,19 @@ Nothing here is proved yet. Statements that still need a proof, or that the comp
 
 `∪` is for sets, and `∅` is the empty set. The empty list is `[]`. A set is not a value. It stands only to the right of `∈`, `∉` or a definition's `=`. Its members come from ranges of integers or characters, and a text there means the set of its characters.
 
+### Ranges and names for types
+
+`0‥255` is the type of the integers from 0 to 255. Either end can be left out, so `1‥` has no largest member. `ℕ` is `0‥`. A type can be given a name:
+
+```
+Byte = 0‥255
+Row  = List Byte
+```
+
+A definition names a type when it starts with a number, a range, a parenthesis or one of `ℤ`, `Text`, `Char`, `List` and `Array`. Every other definition makes a data type. A name for a type is only short for it, so it cannot stand for itself.
+
+A value of a range can be used wherever a wider range or `ℤ` is wanted. In the other direction the compiler must show that the value is in the range. It uses the types of the parts, the patterns with `∈`, the guard, the guards of earlier rules that were not chosen, the names in `where`, and what `mod`, `/` and `bits_and` with a constant can give. When it cannot show it, that is an error, and nothing is checked while the program runs. Arithmetic itself gives `ℤ`.
+
 ### Named fields
 
 The fields of a tag may have names. The names are part of the data definition and add no new kind of value:
@@ -51,7 +64,7 @@ Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘
 ## Numbers
 
 - `ℤ` is unbounded. An implementation stores it in a machine word when the value fits.
-- `ℕ` is the subset of `ℤ` with `n ≥ 0`. `a‥b` is the set of integers from `a` to `b` inclusive.
+- `ℕ` is the range `0‥`. `a‥b` is the set of integers from `a` to `b` inclusive.
 - `ℤ64` is the subset from -2⁶³ to 2⁶³ - 1. Its arithmetic must be proved to stay in range, or the program must name how it overflows. That includes dividing the smallest value by -1.
 - `/` rounds down and `mod` takes the sign of the divisor, so `(a / b) * b + a mod b = a`. The divisor must be proved not to be zero.
 - `scalar n` must be given a proof that `n` is a Unicode scalar value.
@@ -286,5 +299,5 @@ A script whose steps are waiting finishes the rule it is in with the old steps. 
 - That scripts taking turns give the same results for every order in which the outside answers. They do not, and nothing warns about it
 - `F64` is not in the compiler
 - `ℤ` stops the program outside -2⁶² to 2⁶² - 1 instead of growing
-- `ℕ` and `ℤ64` can be written and mean `ℤ`. Nothing checks yet that a value is in their range
+- `ℤ64` can be written and means `ℤ`. Nothing checks yet that a value is in its range
 - A compiled program stops where the core asks for a proof: a zero divisor and a `scalar` out of range

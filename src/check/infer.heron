@@ -1,4 +1,4 @@
-gives argument_types, State ⊎, Env ⊎, Later ⊎, Raised ⊎, fresh_state, infer, need, require, bind_all, check_clauses, check_locals, check_guard, add_fail, chain_type, is_chain, fresh_many, note_uses, instance_of, whole_in, infer_task, handle_result, bind
+gives surrounded, agree, matched, asks_in, argument_types, State ⊎, Env ⊎, Later ⊎, Raised ⊎, fresh_state, infer, need, require, bind_all, check_clauses, check_locals, check_guard, add_fail, chain_type, is_chain, fresh_many, note_uses, instance_of, whole_in, infer_task, handle_result, bind
 
 use data/list
 use data/table
@@ -8,11 +8,12 @@ use problem
 use syntax/token (most_written)
 use syntax/tree
 use check/known
+use check/range
 use check/type
 use check/usage
 
 Raised = Raised ℤ Type
-Later  = Compared ℤ Text Type ⊎ Covered ℤ Text (List Clause) Type ⊎ Fitted ℤ Pattern Type ⊎ Used ℤ Text Type Scope ⊎ Dropped ℤ Type ⊎ General ℤ (List Type) ⊎ Owned ℤ Type ⊎ Noted Chosen
+Later  = Compared ℤ Text Type ⊎ Covered ℤ Text (List Clause) Type ⊎ Fitted ℤ Pattern Type ⊎ Used ℤ Text Type Scope ⊎ Dropped ℤ Type ⊎ General ℤ (List Type) ⊎ Owned ℤ Type ⊎ Noted Chosen ⊎ Sized Text Type ⊎ Confined ℤ (Maybe Expr) Type Type (List Around)
 State  = State ℤ Solved (List Raised) (Maybe ℤ) (List Later)
 Env    = Env Known (Table Type) (List Text)
 
@@ -20,6 +21,9 @@ fresh_state = State 0 (Solved Bare) [] None []
 
 whole_in : Type × State → Type
   t, State _ m _ _ _ ↦ whole t m
+
+traced_in : Type × State → Type
+  t, State _ m _ _ _ ↦ traced t m
 
 settled : Type × State → Type
   t, State _ m _ _ _ ↦ settle t m
@@ -44,13 +48,34 @@ add_partial : ℤ × Bool × State → State
   at, True, State n m fails _ asks  ↦ State n m fails (Some at) asks
   _, False, s                       ↦ s
 
+asks_in : State → ℤ
+  State _ _ _ _ asks ↦ #asks
+
+surrounded : ℤ × Around × State → State
+  before, around, State n m fails partial asks ↦ State n m fails partial (placed_in asks (#asks - before) around)
+
+placed_in : List Later × ℤ × Around → List Later
+  Confined at e actual wanted outer ∷ asks, n, around  ↦ Confined at e actual wanted (outer ⧺ [around]) ∷ placed_in asks (n - 1) around   when n > 0
+  ask ∷ asks, n, around  ↦ ask ∷ placed_in asks (n - 1) around   when n > 0
+  asks, _, _             ↦ asks
+
 require : ℤ × Type × Type × State → State ✗ Problem
-  at, actual, wanted, State n m fails partial asks ↦ fits actual wanted m ▷ (
-      Some solved ↦ State n solved fails partial asks;
+  at, actual, wanted, s ↦ require_of None at actual wanted s
+
+require_of : Maybe Expr × ℤ × Type × Type × State → State ✗ Problem
+  e, at, actual, wanted, State n m fails partial asks ↦ fits actual wanted m ▷ (
+      Some solved ↦ State n solved fails partial (Confined at e actual wanted [] ∷ asks);
       None ✗ Problem at "TYPE_MISMATCH" ("this is " ⧺ show_type (whole actual m) ⧺ ", but " ⧺ show_type (whole wanted m) ⧺ " is needed here"))
 
+agree : ℤ × Type × Type × State → State ✗ Problem
+  at, actual, wanted, State n m fails partial asks ↦ require at actual wanted (State n m fails partial asks) ▷ (State n1 m1 fails1 partial1 _ ↦ State n1 m1 fails1 partial1 asks)
+
+matched : ℤ × Type × Type × State → State ✗ Problem
+  at, pattern, t, s ↦ later (Confined at None t pattern []) (agree at pattern t s)
+
 need : Env × Expr × Type × State → State ✗ Problem
-  env, e, wanted, s ↦ require (place_of e) t wanted s1   where (t, s1) = infer env e s
+  env, Binary at "▷" e (Choice b cs), wanted, s  ↦ s1   when is_whole (settled wanted s)          where (_, s1) = handle_into env at e b cs (Some wanted) s
+  env, e, wanted, s                              ↦ require_of (Some e) (place_of e) t wanted s1   where (t, s1) = infer env e s
 
 instance_of : List Text × State → Table Type × State
   params, s ↦ (assigned params types Empty, s1)   where (types, s1) = fresh_many params s
@@ -67,6 +92,15 @@ constant_type : ℤ × Constant → Type ✗ Problem
 
 infer : Env × Expr × State → Type × State ✗ Problem
   trust finishes
+  env, e, s  ↦ (t, is_sized e (settled t s1) ▷ (True ↦ later (Sized (leaf_name e) t) s1; False ↦ s1))   where (t, s1) = infer_plain env e s
+
+is_sized : Expr × Type → Bool
+  Constant _ _, _  ↦ False
+  _, Open _        ↦ True
+  _, t             ↦ is_whole t
+
+infer_plain : Env × Expr × State → Type × State ✗ Problem
+  trust finishes
   _, Constant at c, s                           ↦ (constant_type at c, s)
   env, Name at (w ∷ _), s                       ↦ infer_name env at w s
   _, Name at [], _                              ✗ Problem at "NAME_UNKNOWN" "a name is missing"
@@ -80,16 +114,20 @@ infer : Env × Expr × State → Type × State ✗ Problem
   env, Binary at w e v, s                       ↦ change_field env at w v (infer env e s)   when w ▷ is_change
   env, Apply at (Choice b cs) es, s             ↦ apply_choice env at b cs (infer_product env es s)
   env, Apply at f es, s                         ↦ apply_hinted env at f es s                when any es is_choice ∧ ¬ is_chain env f
-  env, Apply at f es, s                         ↦ apply env at f arg s1                  where (arg, s1) = infer_product env es s
+  env, Apply at f es, s                         ↦ apply env at f (product_expr at es) arg s1   where (arg, s1) = infer_product env es s
   env, Unary _ "¬" e, s                         ↦ (truth, need env e truth s)
-  env, Unary _ "#" e, s                         ↦ (integer, need env e (list_of t) s1)   where (t, s1) = fresh s
+  env, Unary _ "#" e, s                         ↦ (integer, need env e (list_of t) s1)         where (t, s1) = fresh s
   env, Unary _ _ e, s                           ↦ (integer, need env e integer s)
   env, Tuple _ es, s                            ↦ infer_product env es s
-  env, Items _ es, s                            ↦ (list_of t, need_all env es t s1)      where (t, s1) = fresh s
+  env, Items _ es, s                            ↦ (list_of t, need_all env es t s1)            where (t, s1) = fresh s
   env, Binary at "▷" e (Choice b cs), s         ↦ handle env at e b cs s
   env, Binary at "⟦" (Apply _ (Name _ [w]) raws) (Items _ holes), s  ↦ read_guest env at w raws holes (infer_each env holes s)
   env, Binary at w a b, s                       ↦ infer_binary env at w a b s
   env, Choice at cs, s                          ↦ infer_choice env at cs None s
+
+product_expr : ℤ × List Expr → Expr
+  _, [e]  ↦ e
+  at, es  ↦ Tuple at es
 
 is_choice : Expr → Bool
   Choice _ _  ↦ True
@@ -125,10 +163,10 @@ with_holes : Table Type × List Type × ℤ → Table Type
   locals, t ∷ ts, n  ↦ with_holes (put locals (hole_name n) t) ts (n + 1)
 
 read_field : Env × ℤ × Text × (Type × State) → Type × State ✗ Problem
-  env, at, w, (t, s) ↦ (found, later (Noted (Chosen at owner)) s)   where (owner, found) = field_type env at (w ▷ label_in) (whole_in t s)
+  env, at, w, (t, s) ↦ (found, later (Noted (Chosen at owner)) s)   where (owner, found) = field_type env at (w ▷ label_in) (traced_in t s)
 
 change_field : Env × ℤ × Text × Expr × (Type × State) → Type × State ✗ Problem
-  env, at, w, v, (t, s) ↦ (t, later (Noted (Chosen at owner)) (need env v found s))   where (owner, found) = field_type env at (w ▷ label_in) (whole_in t s)
+  env, at, w, v, (t, s) ↦ (t, later (Noted (Chosen at owner)) (need env v found s))   where (owner, found) = field_type env at (w ▷ label_in) (traced_in t s)
 
 field_type : Env × ℤ × Text × Type → Text × Type ✗ Problem
   _, at, label, Open _                    ✗ Problem at "TYPE_UNCLEAR" ("the type of this value is not known here, so nothing says what its field `" ⧺ label ⧺ "` is")
@@ -146,11 +184,11 @@ same_field : Known × ℤ × Text × Text × List Type × List (Text × Maybe Ty
       _ ✗ Problem at "FIELD_DIFFERS" ("the field `" ⧺ label ⧺ "` does not have the same type in every tag of `" ⧺ shown_name owner ⧺ "`")))
 
 apply_hinted : Env × ℤ × Expr × List Expr × State → Type × State ✗ Problem
-  env, at, f, es, s ↦ once_done env at arg (apply_type at arg (settled callee s2) s2)
+  env, at, f, es, s ↦ once_done env at arg (apply_type at (product_expr at es) arg (settled callee s2) s2)
       where (callee, s1) = infer env f s, (ts, s2) = infer_hinted env es (hints_from (settled callee s1) (#es) s1) s1, arg = product_of ts
 
 apply_choice : Env × ℤ × ℤ × List Clause × (Type × State) → Type × State ✗ Problem
-  env, at, b, cs, (arg, s) ↦ once_done env at arg (apply_type at arg (settled callee s1) s1)   where (callee, s1) = infer_choice env b cs (Some (Fun arg nothing [] False)) s
+  env, at, b, cs, (arg, s) ↦ once_done env at arg (apply_type at (Tuple at []) arg (settled callee s1) s1)   where (callee, s1) = infer_choice env b cs (Some (Fun arg nothing [] False)) s
 
 hints_from : Type × ℤ × State → List (Maybe Type)
   Fun from _ _ _, 1, _  ↦ [Some from]
@@ -171,7 +209,7 @@ infer_choices : Env × List Expr × List (Maybe Type) × List Type × State → 
   _, _, _, _, s                          ↦ ([], s)
 
 settled_hint : Maybe Type × State → Maybe Type
-  Some t, s  ↦ Some (settled t s)
+  Some t, s  ↦ Some (settled t s ▷ (found ↦ is_whole found ▷ (True ↦ t; False ↦ found)))
   None, _    ↦ None
 
 first_of : List (Maybe Type) → Maybe Type
@@ -212,6 +250,7 @@ infer_value : Env × ℤ × Text × State → Type × State ✗ Problem
   trust finishes
   Env _ _ seen, at, w, _      ✗ Problem at "VALUE_CIRCULAR" ("the value `" ⧺ shown_name w ⧺ "` is defined by itself")   when contains seen w
   Env known _ seen, at, w, s  ↦ find known.values w ▷ (
+      Some (Constant _ (Whole n)) ↦ (Range (Some n) (Some n), s);
       Some e ↦ without_notes s (infer (Env known Empty (w ∷ seen)) e s);
       None ↦ primitive at w s)
 
@@ -219,9 +258,11 @@ without_notes : State × (Type × State) → Type × State
   State _ _ _ _ before, (t, State n m fails partial after) ↦ (t, State n m fails partial (dropping_notes after (#after - #before)))
 
 dropping_notes : List Later × ℤ → List Later
-  Noted _ ∷ asks, n  ↦ dropping_notes asks (n - 1)         when n > 0
-  ask ∷ asks, n      ↦ ask ∷ dropping_notes asks (n - 1)   when n > 0
-  asks, _            ↦ asks
+  Sized _ _ ∷ asks, n           ↦ dropping_notes asks (n - 1)         when n > 0
+  Confined _ _ _ _ _ ∷ asks, n  ↦ dropping_notes asks (n - 1)         when n > 0
+  Noted _ ∷ asks, n             ↦ dropping_notes asks (n - 1)         when n > 0
+  ask ∷ asks, n                 ↦ ask ∷ dropping_notes asks (n - 1)   when n > 0
+  asks, _                       ↦ asks
 
 pure : Type × Type → Type
   from, to ↦ Fun from to [] False
@@ -307,13 +348,13 @@ parts : Type → Type × Type × List Type
   Fun from to fails _  ↦ (from, to, fails)
   t                    ↦ (t, t, [])
 
-apply : Env × ℤ × Expr × Type × State → Type × State ✗ Problem
-  env, at, f, arg, s  ↦ apply_chain at arg (chain_type env f s)   when is_chain env f
-  env, at, f, arg, s  ↦ once_done env at arg (apply_type at arg (settled callee s1) s1)   where (callee, s1) = infer env f s
+apply : Env × ℤ × Expr × Expr × Type × State → Type × State ✗ Problem
+  env, at, f, _, arg, s  ↦ apply_chain at arg (chain_type env f s)   when is_chain env f
+  env, at, f, e, arg, s  ↦ once_done env at arg (apply_type at e arg (settled callee s1) s1)   where (callee, s1) = infer env f s
 
 once_done : Env × ℤ × Type × (Type × State) → Type × State
   Env known _ _, at, arg, (t, s) ↦ settled t s ▷ (
-      Con "Task" ts ↦ is_once known (whole_in arg s) ▷ (True ↦ (Con "¹" [Con "Task" ts], s); False ↦ (Con "Task" ts, later (General at [arg]) s));
+      Con "Task" ts ↦ is_once known (traced_in arg s) ▷ (True ↦ (Con "¹" [Con "Task" ts], s); False ↦ (Con "Task" ts, later (General at [arg]) s));
       _ ↦ (t, s))
 
 apply_chain : ℤ × Type × (Type × Type × List Type × Bool × State) → Type × State ✗ Problem
@@ -323,16 +364,16 @@ feedable : ℤ × Type × Type × Type × State → State ✗ Problem
   at, _, Con "Text" _, from, s  ↦ require at character from s
   at, arg, _, from, s           ↦ require at arg (list_of from) s
 
-apply_type : ℤ × Type × Type × State → Type × State ✗ Problem
-  at, arg, Fun from to fails partial, s  ↦ (to, add_partial at partial (add_fails at fails (require at arg from s)))
-  at, arg, callee, s                     ↦ (to, require at callee (pure arg to) s1)   where (to, s1) = fresh s
+apply_type : ℤ × Expr × Type × Type × State → Type × State ✗ Problem
+  at, e, arg, Fun from to fails partial, s  ↦ (to, add_partial at partial (add_fails at fails (require_of (Some e) at arg from s)))
+  at, _, arg, callee, s                     ↦ (to, require at callee (pure arg to) s1)   where (to, s1) = fresh s
 
 infer_binary : Env × ℤ × Text × Expr × Expr × State → Type × State ✗ Problem
   env, _, w, a, b, s     ↦ (integer, both env a b integer s)                      when contains ["+", "-", "*", "/", "mod"] w
   env, _, w, a, b, s     ↦ (truth, both env a b truth s)                          when contains ["∧", "∨", "⊃"] w
   env, at, w, a, b, s    ↦ (truth, later (Compared at w t) (both env a b t s1))   when contains ["=", "≠", "<", "≤", ">", "≥"] w   where (t, s1) = fresh s
-  env, at, "⧺", a, b, s  ↦ (t, later (Compared at "⧺" t) (both env a b t s1))   where (t, s1) = fresh s
-  env, _, "∷", a, b, s   ↦ (list_of t, need env b (list_of t) s1)               where (t, s1) = infer env a s
+  env, at, "⧺", a, b, s  ↦ (t, later (Compared at "⧺" t) (both env a b t s1))      where (t, s1) = fresh s
+  env, _, "∷", a, b, s   ↦ (list_of t, need env b (list_of t) (need env a t s1))   where (t, s1) = fresh s
   env, _, "∈", a, b, s   ↦ (truth, member_of env a b s)
   env, _, "∉", a, b, s   ↦ (truth, member_of env a b s)
   _, at, w, _, _, _      ✗ Problem at "UNSUPPORTED" ("`" ⧺ w ⧺ "` cannot be used here")
@@ -341,11 +382,11 @@ both : Env × Expr × Expr × Type × State → State ✗ Problem
   env, a, b, t, s ↦ need env b t (need env a t s)
 
 member_of : Env × Expr × Expr × State → State ✗ Problem
-  env, a, set, s ↦ require (place_of a) t member s2   where (t, s1) = infer env a s, (member, s2) = set_type env set s1
+  env, a, set, s ↦ agree (place_of a) t member s2   where (t, s1) = infer env a s, (member, s2) = set_type env set s1
 
 set_type : Env × Expr × State → Type × State ✗ Problem
-  env, Binary at "∪" a b, s  ↦ (t, require at u t s2)                             where (t, s1) = set_type env a s, (u, s2) = set_type env b s1
-  env, Binary at _ a b, s    ↦ (t, later (Compared at "‥" t) (need env b t s1))   where (t, s1) = infer env a s
+  env, Binary at "∪" a b, s  ↦ (t, agree at u t s2)                                 where (t, s1) = set_type env a s, (u, s2) = set_type env b s1
+  env, Binary at _ a b, s    ↦ (t, later (Compared at "‥" t) (both env a b t s1))   where (t, s1) = fresh s
   _, _, s                    ↦ (character, s)
 
 infer_choice : Env × ℤ × List Clause × Maybe Type × State → Type × State ✗ Problem
@@ -354,7 +395,7 @@ infer_choice : Env × ℤ × List Clause × Maybe Type × State → Type × Stat
             State n3 m3 raised inner_partial asks3 = check_clauses env at "this choice" cs from to s2, row = distinct (map raised (Raised _ t ↦ t)) m3 []
 
 hinted_from : Maybe Type × ℤ × Type × State → Type
-  Some (Fun from _ _ _), n, other, s  ↦ settled from s ▷ (Open _ ↦ other; Con "×" ts ↦ Con "×" ts when n = 1 ∨ #ts = n; t ↦ t when n = 1; _ ↦ other)
+  Some (Fun from _ _ _), n, other, s  ↦ settled from s ▷ (Open _ ↦ other; Con "×" ts ↦ Con "×" ts when n = 1 ∨ #ts = n; _ ↦ from when n = 1; _ ↦ other)
   _, _, other, _                      ↦ other
 
 widest : List Clause → List Pattern
@@ -367,12 +408,16 @@ distinct : List Type × Solved × List Type → List Type
   t ∷ ts, m, found  ↦ distinct ts m (t ∷ found)
 
 check_clauses : Env × ℤ × Text × List Clause × Type × Type × State → State ✗ Problem
-  env, at, name, cs, from, to, s ↦ later (Covered at name cs from) (try_fold cs s (found, c ↦ check_clause env name c from to found))
+  env, at, name, cs, from, to, s ↦ later (Covered at name cs from) (try_fold cs (s, []) ((found, earlier), c ↦ (check_clause env name c earlier from to found, guarded c ⧺ earlier)) ▷ (found, _ ↦ found))
 
-check_clause : Env × Text × Clause × Type × Type × State → State ✗ Problem
-  env, name, Clause at handles ps out guard ls, from, to, s ↦ check_outcome inner out to s4
-      where types = argument_types at name (#ps) (settled from s), (bound, s1) = bind_all env ps types s,
-            s2 = check_guard bound guard s1, (inner, s3) = check_locals bound ls s2,
+guarded : Clause → List (List Pattern × Expr)
+  Clause _ _ ps _ (Some g) _  ↦ [(ps, g)]
+  _                           ↦ []
+
+check_clause : Env × Text × Clause × List (List Pattern × Expr) × Type × Type × State → State ✗ Problem
+  env, name, Clause at handles ps out guard ls, others, from, to, s ↦ surrounded (asks_in s2) (Around ps ls guard others) (check_outcome inner out to s4)
+      where types = #ps = 1 ▷ (True ↦ [from]; False ↦ argument_types at name (#ps) (settled from s)), (bound, s1) = bind_all env ps types s,
+            s2 = surrounded (asks_in s1) (Around ps [] None others) (check_guard bound guard s1), (inner, s3) = check_locals bound ls s2,
             s4 = note_uses inner (flatten (map ps bound_names)) ls (clause_scope (Clause at handles ps out guard ls)) s3
 
 note_uses : Env × List (ℤ × Text) × List Local × Scope × State → State
@@ -395,10 +440,11 @@ check_guard : Env × Maybe Expr × State → State ✗ Problem
   env, Some e, s  ↦ need env e truth s
 
 check_outcome : Env × Outcome × Type × State → State ✗ Problem
+  env, Gives e, to, s  ↦ need env e to s   when is_whole (settled to s)
   env, Gives e, to, s  ↦ settled to s ▷ (
-      Open n ↦ first_result (place_of e) (whole_in t s1) n s1;
-      Con "Task" [wanted, Open row] ↦ next_result (place_of e) (whole_in t s1) wanted row s1;
-      _ ↦ require (place_of e) t to s1)
+      Open n ↦ traced_in t s1 ▷ (Con "Task" ts ↦ first_result (place_of e) (Con "Task" ts) n s1; _ ↦ require_of (Some e) (place_of e) t to s1);
+      Con "Task" [wanted, Open row] ↦ next_result (place_of e) (traced_in t s1) wanted row s1;
+      _ ↦ require_of (Some e) (place_of e) t to s1)
       where (t, s1) = infer env e s
   env, Fails e, _, s   ↦ add_fail (place_of e) t s1   where (t, s1) = infer env e s
 
@@ -407,7 +453,7 @@ first_result : ℤ × Type × ℤ × State → State ✗ Problem
   at, t, n, s                              ↦ require at t (Open n) s
 
 next_result : ℤ × Type × Type × ℤ × State → State ✗ Problem
-  at, Con "Task" [t, Con "✗" fails], wanted, row, s  ↦ require at t wanted s ▷ (s1 ↦ known_as (Open row) (whole_in (Open row) s1 ▷ (Con "✗" others ↦ row_of (distinct (fails ⧺ others) (solved_in s1) []); _ ↦ row_of fails)) s1)
+  at, Con "Task" [t, Con "✗" fails], wanted, row, s  ↦ require at t wanted s ▷ (s1 ↦ known_as (Open row) (traced_in (Open row) s1 ▷ (Con "✗" others ↦ row_of (distinct (fails ⧺ others) (solved_in s1) []); _ ↦ row_of fails)) s1)
   at, t, wanted, row, s                              ↦ require at t (task_of wanted (Open row)) s
 
 known_as : Type × Type × State → State
@@ -430,26 +476,32 @@ bind : Env × Pattern × Type × State → Env × State ✗ Problem
   env, Any at, t, s                      ↦ (env, later (Dropped at t) s)
   Env known locals seen, Bind _ w, t, s  ↦ (Env known (put locals w t) seen, s)
   _, Finish at, _, _                     ✗ Problem at "END_MISPLACED" "`⊣` can only be matched as a machine's input"
-  env, Same at c, t, s                   ↦ (env, require at (constant_type at c) t s)
-  env, Tagged at w ps, t, s              ↦ bind_all env ps fields (require at owner t s1)
+  env, Same at c, t, s                   ↦ (env, agree at (constant_type at c) t s)
+  env, Tagged at w ps, t, s              ↦ bind_all env ps fields (matched at owner t s1)
       where (fields, owner, s1) = tag_type env at w s, _ = right_count at ("`" ⧺ shown_name w ⧺ "` has ") (#fields) (#ps)
-  env, Pair at ps, t, s                  ↦ bind_all env ps ts (require at (product_of ts) t s1)               where (ts, s1) = fresh_many ps s
-  env, Several at ps, t, s               ↦ bind_all env ps (map ps (_ ↦ u)) (require at (list_of u) t s1)     where (u, s1) = fresh s
-  env, Prepend at a b, t, s              ↦ bind_all env [a, b] [u, list_of u] (require at (list_of u) t s1)   where (u, s1) = fresh s
-  env, Among at p set, t, s              ↦ bind env p t (require at member t s1)                              where (member, s1) = set_type env set s
+  env, Pair at ps, t, s                  ↦ bind_all env ps ts (matched at (product_of ts) t s1)               where (ts, s1) = fresh_many ps s
+  env, Several at ps, t, s               ↦ bind_all env ps (map ps (_ ↦ u)) (matched at (list_of u) t s1)     where (u, s1) = fresh s
+  env, Prepend at a b, t, s              ↦ bind_all env [a, b] [u, list_of u] (matched at (list_of u) t s1)   where (u, s1) = fresh s
+  env, Among at p set, t, s              ↦ bind env p t (agree at member t s1)                                where (member, s1) = set_type env set s
 
 handle : Env × ℤ × Expr × ℤ × List Clause × State → Type × State ✗ Problem
-  env, _, e, b, cs, State n m fails partial asks ↦ handle_result env b cs from (distinct (map raised (Raised _ t ↦ whole t m1)) m1 []) (State n1 m1 fails partial1 asks1)
+  env, at, e, b, cs, s ↦ handle_into env at e b cs None s
+
+handle_into : Env × ℤ × Expr × ℤ × List Clause × Maybe Type × State → Type × State ✗ Problem
+  env, _, e, b, cs, wanted, State n m fails partial asks ↦ settle_result env b cs from wanted (distinct (map raised (Raised _ t ↦ whole t m1)) m1 []) (State n1 m1 fails partial1 asks1)
       where (from, State n1 m1 raised partial1 asks1) = infer env e (State n m [] partial asks)
 
 handle_result : Env × ℤ × List Clause × Type × List Type × State → Type × State ✗ Problem
-  env, b, cs, from, row, State n1 m1 fails partial1 asks1 ↦ (to, settle_failures env b handlers row to (State n4 m4 (rest ⧺ fails) partial4 asks4))
-      where (to, s2) = fresh (State n1 m1 [] partial1 asks1),
+  env, b, cs, from, row, s ↦ settle_result env b cs from None row s
+
+settle_result : Env × ℤ × List Clause × Type × Maybe Type × List Type × State → Type × State ✗ Problem
+  env, b, cs, from, wanted, row, State n1 m1 fails partial1 asks1 ↦ (to, settle_failures env b handlers row to (State n4 m4 (rest ⧺ fails) partial4 asks4))
+      where (open, s2) = fresh (State n1 m1 [] partial1 asks1), to = wanted ▷ (Some t ↦ t; None ↦ open),
             State n4 m4 rest partial4 asks4 = check_clauses env b "this choice" (keep cs (c ↦ ¬ is_handler c)) from to s2,
             handlers = keep cs is_handler, _ = can_tell_apart env b row
 
 infer_task : Env × Expr × State → Type × List Type × State ✗ Problem
-  env, e, s ↦ task_parts e (whole_in t s1) s1   where (t, s1) = infer env e s
+  env, e, s ↦ task_parts e (traced_in t s1) s1   where (t, s1) = infer env e s
 
 task_parts : Expr × Type × State → Type × List Type × State ✗ Problem
   _, Con "Task" [t, Con "✗" fails], s  ↦ (t, fails, s)
@@ -469,24 +521,24 @@ port_type : Env × Expr → Maybe Signed
 answers : Env × ℤ × Expr × Expr × Maybe Signed × State → Type × State ✗ Problem
   env, at, a, _, Some (Signed _ params t), s  ↦ once_done env at from (task_of to (row_of fails), need env a from s1)
       where (types, s1) = instance_of params s, (from, to, fails) = parts (replaced t types)
-  env, at, a, port, None, s                   ↦ whole_in t s1 ▷ (
+  env, at, a, port, None, s                   ↦ traced_in t s1 ▷ (
       Con "⇝" [from, to, row] ↦ once_done env at from (task_of to row, need env a from s1);
       other ✗ Problem (place_of port) "NOT_A_PORT" ("after `@` comes a port or a started machine, and this is " ⧺ show_type other))
       where (t, s1) = infer env port s
 
 give_port : Env × Expr × ℤ × Text × Expr × State → Type × State ✗ Problem
   Env known locals seen, task, at, w, with, s ↦ find_sign known w ▷ (
-      Some (Signed _ params t) ↦ (held_like (whole_in begun s1) (task_of to (row_of row)), stands_in at (whole_in given_type s3) from (task_of answer (row_of fails)) fails s3)
+      Some (Signed _ params t) ↦ (held_like (traced_in begun s1) (task_of to (row_of row)), stands_in at (traced_in given_type s3) from (task_of answer (row_of fails)) fails s3)
       where (types, s2) = instance_of params s1, (from, answer, fails) = parts (replaced t types), (given_type, s3) = infer (Env known locals seen) with s2;
       None ✗ Problem at "PORT_UNKNOWN" ("there is no port `" ⧺ shown_name w ⧺ "`"))
-      where (begun, s0) = infer (Env known locals seen) task s, (to, row, s1) = task_parts task (whole_in begun s0) s0
+      where (begun, s0) = infer (Env known locals seen) task s, (to, row, s1) = task_parts task (traced_in begun s0) s0
 
 held_like : Type × Type → Type
   Con "¹" _, t  ↦ Con "¹" [t]
   _, t          ↦ t
 
 stands_in : ℤ × Type × Type × Type × List Type × State → State ✗ Problem
-  at, Fun a b row partial, from, answer, fails, s  ↦ require at (whole_in (Fun a b row partial) s1) (Fun from answer fails False) s1   where s1 = require at from a s
+  at, Fun a b row partial, from, answer, fails, s  ↦ require at (traced_in (Fun a b row partial) s1) (Fun from answer fails False) s1   where s1 = require at from a s
   at, t, from, answer, fails, s                    ↦ require at t (Fun from answer fails False) s
 
 begin_task : Env × ℤ × Expr × State → Type × State ✗ Problem
@@ -498,7 +550,7 @@ is_startable : Env × ℤ × Text → 𝟙 ✗ Problem
   _, at, w             ✗ Problem at "ANSWERS_ONCE" ("`" ⧺ shown_name w ⧺ "` can only be started when every rule sends one answer and goes on with `⇒`, or fails")
 
 await_task : Env × ℤ × Expr × State → Type × State ✗ Problem
-  env, _, e, s ↦ whole_in t s1 ▷ (
+  env, _, e, s ↦ traced_in t s1 ▷ (
       Con "Running" [found, Con "✗" fails] ↦ (task_of found (row_of (Con "Fault@" [] ∷ fails)), s1);
       Con "Running" [found, _] ↦ (task_of found (row_of [Con "Fault@" []]), s1);
       other ✗ Problem (place_of e) "NOT_RUNNING" ("only what `start` gave can be waited for, and this is " ⧺ show_type other))
@@ -534,7 +586,7 @@ settle_failures : Env × ℤ × List Clause × List Type × Type × State → St
 check_handler : Env × Clause × List Type × Type × State → State ✗ Problem
   Env known locals seen, Clause at h ps out guard ls, row, to, s ↦ handled_by known (Clause at h ps out guard ls) row ▷ (
       [] ✗ Problem at "HANDLER_UNCLEAR" "this pattern must name one of the failures or use `_`";
-      t ∷ _ ↦ check_clause (Env known locals seen) "a failure" (Clause at h ps out guard ls) t to s)
+      t ∷ _ ↦ check_clause (Env known locals seen) "a failure" (Clause at h ps out guard ls) [] t to s)
 
 settle_failure : Known × ℤ × List Clause × List Type × Type × State → State
   known, at, handlers, row, t, s ↦ mine = [] ▷ (True ↦ add_fail at t s; False ↦ later (Covered at "this choice" mine t) s)

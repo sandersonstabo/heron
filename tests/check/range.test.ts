@@ -1,0 +1,42 @@
+import { describe, expect, test } from "vitest";
+import { problems } from "../heron.ts";
+
+const found = (rules: string) => problems(`Byte = 0‥255\n\n${rules}\n`).map((sentence) => sentence.replace(", and nothing here shows that it is ", " → ").replace("this is ", ""));
+
+describe("a value is in a range when", () => {
+  test.each([
+    ["a guard says so", "f : ℤ → Byte\n  n  ↦ n   when n ≥ 0 ∧ n ≤ 255\n  _  ↦ 0"],
+    ["the pattern says so", "f : ℤ → Byte\n  n ∈ 0‥99  ↦ n + 1\n  n         ↦ n mod 256"],
+    ["earlier rules were not chosen", "f : ℤ → Byte\n  n  ↦ 0     when n < 0\n  n  ↦ 255   when n > 255\n  n  ↦ n"],
+    ["its parts are in ranges", "f : List Byte → List Byte\n  bs ↦ map bs (b ↦ 255 - b)"],
+    ["every choice is", "f : ℤ × Bool → Byte\n  n, b ↦ b ▷ (True ↦ bits_and n 15; False ↦ n / 8 mod 32)"],
+    ["it has a name for a constant", "most = 200\n\nf : ℤ → Byte\n  _ ↦ most"],
+    ["a local name is computed from one", "f : Byte → Byte\n  b ↦ half + 1   where half = b / 2"],
+    ["a wider range is wanted", "f : 1‥9 → Byte\n  n ↦ n\n\ng : Byte → ℤ\n  b ↦ b * 1000"],
+    ["a field is", "Box = Box {b : Byte}\n\nf : Box → ℕ\n  x ↦ x.b"],
+  ])("%s", (_, rules) => {
+    expect(found(rules)).toEqual([]);
+  });
+});
+
+describe("a value is not taken for one in a range when", () => {
+  test.each([
+    ["nothing is known", "f : ℤ → Byte\n  n ↦ n", ["ℤ → 0‥255"]],
+    ["a sum can be too large", "f : Byte × Byte → Byte\n  a, b ↦ a + b", ["ℤ → 0‥255"]],
+    ["a difference can be negative", "f : ℕ → ℕ\n  n ↦ n - 5", ["ℤ → 0‥"]],
+    ["a function in `map` leaves the range", "f : List Byte → List Byte\n  bs ↦ map bs (b ↦ b + 1)", ["List ℤ → List 0‥255"]],
+    ["a total grows in `fold`", "f : List ℤ × Byte → Byte\n  ns, b ↦ fold ns b (t, n ↦ t + n)", ["ℤ → 0‥255"]],
+    ["only the guard that needs it says so", "g : Byte → Bool\n  b ↦ b > 3\n\nf : ℤ → ℤ\n  n  ↦ n   when g n ∧ n ≤ 255 ∧ n ≥ 0\n  _  ↦ 0", ["ℤ → 0‥255"]],
+    ["another value has its name", "f : ℤ × ℤ → Byte\n  n, m  ↦ n   when n ∈ 0‥9 where n = m\n  _, _  ↦ 0", ["ℤ → 0‥255"]],
+    ["a step gives its name to another value", "f : ℤ ⇝¹ Byte\n  n when n ∈ 0‥9 ⇒\n    n = n * 100\n    ! n\n  _ ⇒ ! 0", ["ℤ → 0‥255"]],
+    ["a function gives any number", "f : (ℤ → Byte) → Byte\n  g ↦ g 1\n\nh : ℤ → Byte\n  _ ↦ f (k ↦ k)", ["(ℤ → ℤ) → (ℤ → 0‥255)"]],
+    ["it goes into data", "Box = Box {b : Byte}\n\nf : ℤ → Box\n  n ↦ Box n", ["ℤ → 0‥255"]],
+  ])("%s", (_, rules, wanted) => {
+    expect(found(rules)).toEqual(wanted);
+  });
+});
+
+test("a name for a type cannot stand for itself, and a range has a member", () => {
+  expect(problems("A = List A\n")).toEqual(["the type `A` is defined by itself"]);
+  expect(problems("A = 9‥3\n")).toEqual(["no number is in `9‥3`"]);
+});
