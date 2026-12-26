@@ -16,6 +16,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
+| `crypto/chacha20_poly1305` | `sealed` and `opened` with a nonce of 12 bytes, `sealed_long` and `opened_long` with one of 24 bytes that may be picked at random |
+| `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them |
+| `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
 | `data/array` | Arrays from lists and from a function, and back to a list |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |
 | `data/map` | A map from any keys that can be compared to values, with its entries in order |
