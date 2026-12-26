@@ -1,0 +1,201 @@
+gives owned
+
+use ../data/list
+use ./alive
+use ./borrow
+use ./term
+
+Hold = Mine ⊎ Theirs ⊎ View ℤ ℤ ℤ
+Look = Look ℤ ℤ ℤ ℤ
+Aim  = Aim {lent : List Bool, keeps : List ℤ, views : List ℤ}
+Own  = Own {holds : Numbered Hold, mine : List ℤ, looks : List Look, cells : List (ℤ × ℤ), aims : Numbered Aim, watched : List ℤ, lent : Lent, self : List Bool, reuse : Bool}
+
+owned : Lent × Bool × Def → Def
+  lent, reuse, d ↦ d {body = body}
+      where flags = lent_for lent d.name, has_self = d.closed ∨ flags = [] ∧ d.results = 0,
+            start = with_params (Own {holds = Bare, mine = [], looks = [], cells = [], aims = Bare, watched = [], lent, self = has_self ▷ (True ↦ []; False ↦ flags), reuse}) d.params (has_self ▷ (True ↦ [True]; False ↦ flags)),
+            (body, _) = walked start (alive d.body) (top_number d)
+
+top_number : Def → ℤ
+  d ↦ (highest d.body (fold d.params 0 larger) / 2 + 1) * 2
+
+larger : ℤ × ℤ → ℤ
+  a, b  ↦ a   when a > b
+  _, b  ↦ b
+
+highest : Term × ℤ → ℤ
+  Set v _ t, n                ↦ highest t (larger v n)
+  Invoke vs _ _ failing t, n  ↦ highest t (failing ▷ (Some (v, other) ↦ highest other (larger v so_far); None ↦ so_far))   where so_far = fold vs n larger
+  Branch _ a b, n             ↦ highest b (highest a n)
+  Join l vs a b, n            ↦ highest b (highest a (fold vs (larger l n) larger))
+  Loops blocks t, n           ↦ fold blocks (highest t n) (so_far, Stage l vs body ↦ highest body (fold vs (larger l so_far) larger))
+  Mind _ t, n                 ↦ highest t n
+  Alive _ t, n                ↦ highest t n
+  _, n                        ↦ n
+
+with_params : Own × List ℤ × List Bool → Own
+  o, [], _                 ↦ o
+  o, v ∷ vs, True ∷ flags  ↦ with_params (o {holds = put_number o.holds v Theirs}) vs flags
+  o, v ∷ vs, flags         ↦ with_params (is_pointer v ▷ (True ↦ gained o v; False ↦ o)) vs (flags ▷ (_ ∷ rest ↦ rest; [] ↦ []))
+
+gained : Own × ℤ → Own
+  o, v ↦ o {holds = put_number o.holds v Mine, mine = v ∷ o.mine}
+
+gained_all : Own × List ℤ → Own
+  o, vs ↦ fold (keep vs is_pointer) o gained
+
+hold_of : Own × ℤ → Hold
+  o, v ↦ find_number o.holds v ▷ (Some h ↦ h; None ↦ Theirs)
+
+minded : List Care × Term → Term
+  cares, t ↦ fold cares t (inner, care ↦ Mind care inner)
+
+walked : Own × Term × ℤ → Term × ℤ
+  trust finishes
+  o, Alive live t, n                 ↦ (minded cares body, n2)                              where (settled, cares, n1) = settle o (keep o.mine (v ↦ ¬ is_live live v)) live t [] n, (body, n2) = walked settled t n1
+  o, Set v op (Alive live t), n      ↦ (minded cares (Set v made next), n1)
+      where (o1, cares) = taken o (takes_of op) (looks_at op) live [], (o2, made) = with_cell o1 op, (next, n1) = walked (after_op o2 v op) (Alive live t) n
+  o, Invoke vs f atoms failing t, n  ↦ (minded cares (Invoke vs f atoms failed next), n2)
+      where flags = callee_flags o f, live = joined_live (live_of t) (failing ▷ (Some (_, other) ↦ live_of other; None ↦ [])),
+            (o1, cares) = taken o (chosen_by_flags atoms flags False) (chosen_by_flags atoms flags True ⧺ (f ▷ (Through a ↦ [a]; Feeding a ↦ [a]; Direct _ ↦ []))) live [],
+            (failed, n1) = failing ▷ (Some (v, other) ↦ walked_branch (gained o1 v) other n ▷ (body, m ↦ (Some (v, body), m)); None ↦ (None, n)), (next, n2) = walked_branch (gained_all o1 vs) t n1
+  o, Branch asked a b, n             ↦ (Branch asked yes no, n2)                            where (yes, n1) = walked_branch o a n, (no, n2) = walked_branch o b n1
+  o, Join l params body t, n         ↦ (Join l params inner rest, n2)
+      where aim = aim_for o params [] (live_of body), (inner, n1) = walked (gained_all (o {mine = keep o.mine (v ↦ is_live aim.keeps v), cells = []}) params) body n,
+            (rest, n2) = walked (o {aims = put_number o.aims l aim, watched = joined_live o.watched aim.views}) t n1
+  o, Loops blocks t, n               ↦ (Loops found rest, n2)
+      where flags = (l ↦ l = 0 ▷ (True ↦ o.self; False ↦ [])), aims = fold blocks o.aims (table, Stage l params body ↦ put_number table l (aim_for o params (flags l) (live_of body))),
+            views = fold blocks o.watched (seen, Stage l _ _ ↦ find_number aims l ▷ (Some aim ↦ joined_live seen aim.views; None ↦ seen)), inner = o {aims = aims, watched = views},
+            (found, n1) = walked_blocks inner blocks n, (rest, n2) = walked inner t n1
+  o, Goto l atoms, n                 ↦ find_number o.aims l ▷ (
+      Some aim ↦ leave (o {watched = aim.views}) (chosen_by_flags atoms aim.lent False) aim.keeps (Goto l atoms) n;
+      None ↦ leave o atoms [] (Goto l atoms) n)
+  o, Give atoms, n                   ↦ leave (o {watched = []}) atoms [] (Give atoms) n
+  o, Throw a, n                      ↦ leave (o {watched = []}) [a] [] (Throw a) n
+  _, t, n                            ↦ (t, n)
+
+live_of : Term → List ℤ
+  Alive live _  ↦ live
+  _             ↦ []
+
+walked_blocks : Own × List Stage × ℤ → List Stage × ℤ
+  trust finishes
+  _, [], n                          ↦ ([], n)
+  o, Stage l params body ∷ rest, n  ↦ (Stage l params inner ∷ others, n2)
+      where aim = find_number o.aims l ▷ (Some a ↦ a; None ↦ Aim {lent = [], keeps = [], views = []}),
+            (inner, n1) = walked (with_params (o {mine = keep o.mine (v ↦ is_live aim.keeps v), cells = []}) params aim.lent) body n, (others, n2) = walked_blocks o rest n1
+
+aim_for : Own × List ℤ × List Bool × List ℤ → Aim
+  o, params, lent, live ↦ Aim {lent, keeps = fold views outer (found, v ↦ joined_live (parents o v) found), views}
+      where outer = without_live live params, views = keep outer (v ↦ is_view (hold_of o v))
+
+is_view : Hold → Bool
+  View _ _ _  ↦ True
+  _           ↦ False
+
+parents : Own × ℤ → List ℤ
+  trust finishes
+  o, v  ↦ hold_of o v ▷ (View x _ _ ↦ joined_live [x] (parents o x); _ ↦ [])
+
+walked_branch : Own × Term × ℤ → Term × ℤ
+  trust finishes
+  o, t, n  ↦ (minded (map unwanted (v, size ↦ Spare v size)) body, m)   where unwanted = keep o.cells (_, size ↦ ¬ wants t size 200), (body, m) = walked (o {cells = keep o.cells (_, size ↦ wants t size 200)}) t n
+
+wants : Term × ℤ × ℤ → Bool
+  _, _, 0                               ↦ False
+  Set _ (Make _ atoms (-1)) t, size, n  ↦ #atoms = size ∨ wants t size (n - 1)
+  Set _ _ t, size, n                    ↦ wants t size (n - 1)
+  Invoke _ _ _ _ t, size, n             ↦ wants t size (n - 1)
+  Branch _ a b, size, n                 ↦ wants a size (n - 1) ∨ wants b size (n - 1)
+  Join _ _ _ t, size, n                 ↦ wants t size (n - 1)
+  Alive _ t, size, n                    ↦ wants t size (n - 1)
+  Mind _ t, size, n                     ↦ wants t size (n - 1)
+  _, _, _                               ↦ False
+
+settle : Own × List ℤ × List ℤ × Term × List Care × ℤ → Own × List Care × ℤ
+  trust finishes
+  o, [], _, _, cares, n         ↦ (o, cares, n)
+  o, v ∷ vs, live, t, cares, n  ↦ views_below o v live ▷ (
+      [] ↦ settle (lost o v) vs live t (Drop v ∷ cares) n;
+      _ ↦ settle o vs live t cares n when any (watched_below o v) (w ↦ is_live live w);
+      views ↦ settle (fold (map views (w, _ ↦ w)) ((lost o v) {cells = wanted ▷ (True ↦ (n, size) ∷ o.cells; False ↦ o.cells)}) gained) (map (keep views (w, _ ↦ ¬ is_live live w)) (w, _ ↦ w) ⧺ vs) live t (Unpack v size (views ⧺ flat_below o v) (wanted ▷ (True ↦ n; False ↦ -1)) ∷ cares) (wanted ▷ (True ↦ n + 2; False ↦ n))
+      where size = size_below o v, wanted = o.reuse ∧ size < 40 ∧ wants t size 200)
+
+lost : Own × ℤ → Own
+  o, v ↦ o {mine = keep o.mine (w ↦ w ≠ v)}
+
+views_below : Own × ℤ × List ℤ → List (ℤ × ℤ)
+  trust finishes
+  o, v, live  ↦ flatten (map o.looks (Look w x at _ ↦ x = v ∧ is_pointer w ∧ (is_live live w ∨ views_below o w live ≠ []) ▷ (True ↦ [(w, at)]; False ↦ [])))
+
+flat_below : Own × ℤ → List (ℤ × ℤ)
+  o, v ↦ map (keep o.looks (Look w x _ _ ↦ x = v ∧ ¬ is_pointer w)) (Look w _ at _ ↦ (w, at))
+
+watched_below : Own × ℤ → List ℤ
+  o, v ↦ keep o.watched (w ↦ is_live (parents o w) v)
+
+size_below : Own × ℤ → ℤ
+  o, v ↦ keep o.looks (Look _ x _ _ ↦ x = v) ▷ (Look _ _ _ shape ∷ _ ↦ shape mod 256; [] ↦ 0)
+
+takes_of : Op → List Atom
+  Make _ atoms _    ↦ atoms
+  Lambda _ _ atoms  ↦ atoms
+  Prim w atoms      ↦ chosen_atoms atoms (takes w)
+  _                 ↦ []
+
+chosen_atoms : List Atom × List Bool → List Atom
+  a ∷ atoms, True ∷ flags  ↦ a ∷ chosen_atoms atoms flags
+  _ ∷ atoms, _ ∷ flags     ↦ chosen_atoms atoms flags
+  _, _                     ↦ []
+
+looks_at : Op → List Atom
+  Math _ a b             ↦ [a, b]
+  Read a _ _             ↦ [a]
+  Truth (Compare _ a b)  ↦ [a, b]
+  Truth (Shaped a _ _)   ↦ [a]
+  Truth (Equal a b)      ↦ [a, b]
+  Prim w atoms           ↦ others_of atoms (takes w)
+  _                      ↦ []
+
+others_of : List Atom × List Bool → List Atom
+  a ∷ atoms, False ∷ flags  ↦ a ∷ others_of atoms flags
+  _ ∷ atoms, _ ∷ flags      ↦ others_of atoms flags
+  atoms, []                 ↦ atoms
+  [], _                     ↦ []
+
+callee_flags : Own × Callee → List Bool
+  o, Direct w  ↦ lent_for o.lent w
+  _, _         ↦ []
+
+chosen_by_flags : List Atom × List Bool × Bool → List Atom
+  a ∷ atoms, flag ∷ flags, wanted  ↦ flag = wanted ▷ (True ↦ a ∷ chosen_by_flags atoms flags wanted; False ↦ chosen_by_flags atoms flags wanted)
+  atoms, [], False                 ↦ atoms
+  _, _, _                          ↦ []
+
+taken : Own × List Atom × List Atom × List ℤ × List Care → Own × List Care
+  o, [], _, _, cares                     ↦ (o, cares)
+  o, Var v ∷ atoms, looked, live, cares  ↦ is_pointer v ▷ (
+      False ↦ taken o atoms looked live cares;
+      True ↦ taken (lost o v) atoms looked live cares when hold_of o v = Mine ∧ ¬ is_live live v ∧ ¬ contains_var atoms v ∧ ¬ contains_var looked v ∧ views_below o v live = [];
+      True ↦ taken o atoms looked live (Dup v ∷ cares))
+  o, _ ∷ atoms, looked, live, cares      ↦ taken o atoms looked live cares
+
+contains_var : List Atom × ℤ → Bool
+  atoms, v ↦ any atoms (a ↦ a = Var v)
+
+with_cell : Own × Op → Own × Op
+  o, Make kind atoms (-1)  ↦ keep o.cells (_, size ↦ size = #atoms) ▷ (
+      (cell, _) ∷ _ ↦ (o {cells = keep o.cells (v, _ ↦ v ≠ cell)}, Make kind atoms cell);
+      [] ↦ (o, Make kind atoms (-1)))
+  o, op                    ↦ (o, op)
+
+after_op : Own × ℤ × Op → Own
+  o, v, Read (Var x) at shape  ↦ o {looks = Look v x at shape ∷ o.looks}   when ¬ is_pointer v ∧ is_pointer x
+  o, v, _                      ↦ o   when ¬ is_pointer v
+  o, v, Read (Var x) at shape  ↦ is_pointer x ▷ (True ↦ o {holds = put_number o.holds v (View x at shape), looks = Look v x at shape ∷ o.looks}; False ↦ o)
+  o, _, Read _ _ _             ↦ o
+  o, v, _                      ↦ gained o v
+
+leave : Own × List Atom × List ℤ × Term × ℤ → Term × ℤ
+  o, atoms, keeps, t, n ↦ (minded (cares ⧺ map o1.cells (v, size ↦ Spare v size)) (minded given_up t) ▷ (whole ↦ whole), n1)
+      where live = fold atoms keeps (found, a ↦ a ▷ (Var v ↦ joined_live [v] found; _ ↦ found)), (o1, cares, n1) = settle (o {reuse = False}) (keep o.mine (v ↦ ¬ is_live live v)) live t [] n, (_, given_up) = taken o1 atoms [] keeps []

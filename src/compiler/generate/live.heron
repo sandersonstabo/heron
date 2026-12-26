@@ -11,20 +11,36 @@ use ../machine/encode
 use ../machine/link (Piece, bytes_of)
 use ../names/resolve
 use ../syntax/tree (Definition)
-use ./expression (Global, tag_number)
-use ./object
+use ../core/lower
+use ../core/term
 
 Live = Live Text Bool ℤ ℤ
 
-empty_table = Piece "%live" (bytes (quad nil))
+empty_table = Piece "%live" (bytes (quad nil_word))
 
 live_pieces : Global × List Item × List Piece → List Piece
   g, items, pieces ↦ Piece "%live" (place_or_nil rows 0) ∷ rows_from (tag_number g "Row@") rows 0
       where shapes = fold (map∥ items (item ↦ shape_in g item)) Empty (table, found ↦ found ▷ (Some (w, machine, shape) ↦ put table w (machine, shape); None ↦ table)),
-            rows = map (entries (fold (map∥ pieces (piece ↦ live_in shapes piece)) Empty (table, found ↦ found ▷ (Some (Live w machine shape code_mark) ↦ put table w (Live w machine shape code_mark); None ↦ table)))) (_, row ↦ row)
+            marks = marks_of pieces, rows = map (entries (fold (map∥ pieces (piece ↦ live_in shapes marks piece)) Empty (table, found ↦ found ▷ (Some (Live w machine shape code_mark) ↦ put table w (Live w machine shape code_mark); None ↦ table)))) (_, row ↦ row)
 
-live_in : Table (Bool × ℤ) × Piece → Maybe Live
-  shapes, Piece w code ↦ find shapes (without_part w) ▷ (Some (machine, shape) ↦ Some (Live w machine shape (mark_of code 7)); None ↦ None)
+header_of : ℤ × ℤ → List ℤ
+  kind, n ↦ word 1 ⧺ word (shape_of kind n)
+
+live_in : Table (Bool × ℤ) × Table ℤ × Piece → Maybe Live
+  shapes, marks, Piece w _ ↦ find shapes (without_part w) ▷ (Some (machine, shape) ↦ Some (Live w machine shape (find marks (without_part w) ▷ (Some n ↦ n; None ↦ 0))); None ↦ None)
+
+marks_of : List Piece → Table ℤ
+  pieces ↦ fold (map∥ pieces (Piece w code ↦ (without_step w, mark_of code 7))) Empty (table, (w, n) ↦ put table w (mixed (find table w ▷ (Some m ↦ m; None ↦ 7)) n))
+
+without_step : Text → Text
+  w ↦ w ▷ until_step
+
+until_step : Char ⇝¹ Text
+  Kept ""
+  Kept w ? ⊣     ! w
+  Kept w ? ':'   ! w
+  Kept w ? '\\'  ! w
+  Kept w ? c     ⇒ Kept (w ⧺ text c)
 
 without_part : Text → Text
   w ↦ w ▷ until_colon
@@ -39,7 +55,7 @@ row_name : ℤ → Text
   n ↦ "%live:" ⧺ decimal n
 
 place_or_nil : List Live × ℤ → Code
-  [], _  ↦ bytes (quad nil)
+  [], _  ↦ bytes (quad nil_word)
   _, n   ↦ Place (row_name n)
 
 rows_from : ℤ × List Live × ℤ → List Piece
@@ -47,9 +63,9 @@ rows_from : ℤ × List Live × ℤ → List Piece
   tag, row ∷ rest, n  ↦ Piece (row_name n) (row_code tag row (place_or_nil rest (n + 1))) ∷ rows_from tag rest (n + 1)
 
 row_code : ℤ × Live × Code → Code
-  tag, Live w machine shape code_mark, next ↦ sequence [bytes (quad (header cons_kind 2)), Here 16, next,
-      bytes (quad (header tag 6)), bytes (quad (small (hash w))), Here 40, bytes (quad (small (machine ▷ (True ↦ 1; False ↦ 0)))), bytes (quad (small shape)), bytes (quad (small code_mark)), Here 40,
-      bytes (quad (header text_kind 0)), Here 56, bytes (quad (#name)), bytes (quad 0), bytes (quad (header text_kind 0)), Place w, bytes (quad 0), bytes (quad 0), bytes name]
+  tag, Live w machine shape code_mark, next ↦ sequence [bytes (header_of cons_kind 2), Here 16, next,
+      bytes (header_of tag 6), bytes (quad (small (hash w))), Here 40, bytes (quad (small (machine ▷ (True ↦ 1; False ↦ 0)))), bytes (quad (small shape)), bytes (quad (small code_mark)), Here 40,
+      bytes (header_of text_kind 3), Here 56, bytes (quad (#name)), bytes (quad 0), bytes (header_of text_kind 3), Place w, bytes (quad 0), bytes (quad 0), bytes name]
       where name = bytes_of w
 
 mixed : ℤ × ℤ → ℤ
@@ -62,23 +78,26 @@ mark_of : Code × ℤ → ℤ
   Block _ c, mark    ↦ mark_of c (mixed mark 1)
   Loop _ c, mark     ↦ mark_of c (mixed mark 2)
   Leave n, mark      ↦ mixed (mixed mark 3) n
+  Tail w, mark       ↦ mixed (mixed mark 10) (hash w)
+  TailIf n w, mark   ↦ mixed (mixed (mixed mark 11) n) (hash w)
   LeaveIf n m, mark  ↦ mixed (mixed (mixed mark 4) n) m
   Call w, mark       ↦ mixed (mixed mark 5) (hash w)
   Address n w, mark  ↦ mixed (mixed (mixed mark 6) n) (hash w)
   Quote n t, mark    ↦ mixed (mixed (mixed mark 7) n) (hash t)
   Here n, mark       ↦ mixed (mixed mark 8) n
   Place w, mark      ↦ mixed (mixed mark 9) (hash w)
+  _, mark            ↦ mark
 
 shape_in : Global × Item → Maybe (Text × Bool × ℤ)
-  Global known tags values, Item _ (Signature _ w _ rules)  ↦ find_sign known w ▷ (
-      Some (Signed kind params t) ↦ Some (w, is_machine_named known w, hash (kind ⧺ join params "," ⧺ expanded (Global known tags values) (t ∷ held) [] (show_type t ⧺ states))) where fields = is_machine_named known w ▷ (True ↦ states_of known w kind t rules; False ↦ []),
+  Global {known, tags, values}, Item _ (Signature _ w _ rules)  ↦ find_sign known w ▷ (
+      Some (Signed kind params t) ↦ Some (w, is_machine_named known w, hash (kind ⧺ join params "," ⧺ expanded (Global {known, tags, values}) (t ∷ held) [] (show_type t ⧺ states))) where fields = is_machine_named known w ▷ (True ↦ states_of known w kind t rules; False ↦ []),
       held = flatten (map fields (_, ts ↦ ts)), states = join (map fields (state, ts ↦ state ⧺ show_type (Con "×" ts))) ",";
       None ↦ None)
-  Global known tags values, Item _ (Value _ w e)  ↦ infer (Env known Empty [w]) e fresh_state ▷ (t, s ↦ Some (w, False, hash (expanded (Global known tags values) [whole_in t s] [] (show_type (whole_in t s)))); ✗ _ ↦ None)
+  Global {known, tags, values}, Item _ (Value _ w e)  ↦ infer (Env known Empty [w]) e fresh_state ▷ (t, s ↦ Some (w, False, hash (expanded (Global {known, tags, values}) [whole_in t s] [] (show_type (whole_in t s)))); ✗ _ ↦ None)
   _, _  ↦ None
 
 fields_of : Global × Text → List (Text × List Type)
-  Global known _ _, w ↦ tags_with_fields known w
+  Global {known}, w ↦ tags_with_fields known w
 
 expanded : Global × List Type × List Text × Text → Text
   trust finishes

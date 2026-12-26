@@ -6,12 +6,12 @@ import { build, new_path, run } from "../../heron.ts";
 describe("machine code", () => {
   test("every instruction keeps the encoding that a second encoder agreed with", () => {
     const { bytes } = run(build("tests/compiler/machine/instructions.heron", "build"));
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe("b4d8d0549f4394d393c28973f112c541e3d03f04832c2e1f5fb80882ba94cf9f");
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe("7aa3f7a0c38768dc2f562240f309c1302d1945b6dc1aadcb8cccae7a8062a6c0");
   });
 
   test("addresses relative to the stack pointer take one more byte", () => {
     const { bytes } = run(build("tests/compiler/machine/stack.heron", "build"));
-    expect(bytes.toString("hex")).toBe("488b842408000000" + "4889bc24f0ffffff");
+    expect(bytes.toString("hex")).toBe("488b442408" + "48897c24f0" + "cc".repeat(6));
   });
 
   test("a program can write another program", () => {

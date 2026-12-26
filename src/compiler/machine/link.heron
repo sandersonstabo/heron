@@ -1,5 +1,6 @@
 gives Piece, Unlinked, link, place_of, bytes_of, executable, code_start
 
+use ../core/term (shape_of, text_kind)
 use ../data/table
 use ./code
 use ./encode
@@ -28,7 +29,7 @@ quotes : Code × Table Text → Table Text
   _, found           ↦ found
 
 quote_piece : Text × Text → Piece
-  name, t ↦ Piece name (sequence [bytes (quad 1), Here 24, bytes (quad (#xs)), bytes (quad 0), bytes xs])   where xs = bytes_of t
+  name, t ↦ Piece name (sequence [bytes (quad (shape_of text_kind 3 * 4294967296 + 1)), Here 24, bytes (quad (#xs)), bytes (quad 0), bytes xs])   where xs = bytes_of t
 
 bytes_of : Text → List ℤ
   t ↦ t ▷ encoded
@@ -61,10 +62,13 @@ emit : Code × ℤ × List ℤ × Table ℤ × List ℤ → List ℤ ✗ Unlinke
   Leave depth, at, targets, _, rest          ↦ 0xE9 ∷ word (target - at - 5) ⧺ rest                  where target = outer targets depth
   LeaveIf when_ depth, at, targets, _, rest  ↦ 0x0F ∷ 0x80 + when_ ∷ word (target - at - 6) ⧺ rest   where target = outer targets depth
   Call name, at, _, table, rest              ↦ 0xE8 ∷ word (target - at - 5) ⧺ rest                  where target = place_of table name
+  Tail name, at, _, table, rest              ↦ 0xE9 ∷ word (target - at - 5) ⧺ rest                  where target = place_of table name
+  TailIf when_ name, at, _, table, rest      ↦ 0x0F ∷ 0x80 + when_ ∷ word (target - at - 6) ⧺ rest   where target = place_of table name
   Quote reg t, at, _, table, rest            ↦ address_code reg (quote_name t) at table rest
   Here n, at, _, _, rest                     ↦ quad (at + n) ⧺ rest
   Place name, _, _, table, rest              ↦ quad (place_of table name) ⧺ rest
   Address reg name, at, _, table, rest       ↦ address_code reg name at table rest
+  _, _, _, _, rest                           ↦ rest
 
 address_code : ℤ × Text × ℤ × Table ℤ × List ℤ → List ℤ ✗ Unlinked
   reg, name, at, table, rest ↦ [0x48 + reg / 8 * 4, 0x8D, reg mod 8 * 8 + 5] ⧺ word (target - at - 7) ⧺ rest   where target = place_of table name
@@ -88,12 +92,35 @@ zeros : ℤ × List ℤ → List ℤ
 segment : ℤ × ℤ × ℤ × ℤ × ℤ → List ℤ
   kind, flags, offset, address, length ↦ word kind ⧺ word flags ⧺ quad offset ⧺ quad address ⧺ quad address ⧺ quad length ⧺ quad length ⧺ quad page
 
-header : ℤ → List ℤ
-  entry ↦ [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0] ⧺ quad 0 ⧺ [2, 0, 0x3E, 0] ⧺ word 1 ⧺ quad entry ⧺ quad 64 ⧺ quad 0 ⧺ word 0 ⧺ [64, 0, 56, 0, 2, 0, 0, 0, 0, 0, 0, 0]
+header : ℤ × ℤ × ℤ → List ℤ
+  entry, sections, count ↦ [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0] ⧺ quad 0 ⧺ [2, 0, 0x3E, 0] ⧺ word 1 ⧺ quad entry ⧺ quad 64 ⧺ quad sections ⧺ word 0 ⧺ [64, 0, 56, 0, 2, 0, 64, 0, count, 0, (count = 0 ▷ (True ↦ 0; False ↦ 3)), 0]
 
-executable : List ℤ × ℤ × ℤ × ℤ → List ℤ
-  code, base, entry, flags ↦ start ⧺ zeros (page - #start) code
-      where start = header entry ⧺ segment 1 flags page base (#code) ⧺ segment 0x6474E551 6 0 0 0
+executable : List ℤ × ℤ × ℤ × ℤ × List (Text × ℤ) → List ℤ
+  code, base, entry, flags, []     ↦ start ⧺ zeros (page - #start) code   where start = file_start code base entry flags 0 0
+  code, base, entry, flags, names  ↦ start ⧺ zeros (page - #start) (code ⧺ symbols ⧺ letters ⧺ sections)
+      where size = #code, symbols = little_zeros 24 ⧺ symbol_entries names (base + size) 1, letters = 0 ∷ flatten_names names (section_names []), names_at = page + size, letters_at = names_at + #symbols, sections_at = letters_at + #letters,
+            start = file_start code base entry flags sections_at 4, words_at = #letters - #(section_names []),
+            sections = little_zeros 64 ⧺ section words_at 1 6 base page size 0 0 0 ⧺ section (words_at + 6) 2 0 0 names_at (#symbols) 3 1 24 ⧺ section (words_at + 14) 3 0 0 letters_at (#letters) 0 0 0
+
+file_start : List ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → List ℤ
+  code, base, entry, flags, sections, count ↦ header entry sections count ⧺ segment 1 flags page base (#code) ⧺ segment 0x6474E551 6 0 0 0
+
+little_zeros : ℤ → List ℤ
+  n ↦ zeros n []
+
+section_names : List ℤ → List ℤ
+  rest ↦ bytes_of ".text\0.symtab\0.strtab\0" ⧺ rest
+
+section : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → List ℤ
+  name, kind, flags, address, offset, length, other, first, each ↦ word name ⧺ word kind ⧺ quad flags ⧺ quad address ⧺ quad offset ⧺ quad length ⧺ word other ⧺ word first ⧺ quad 1 ⧺ quad each
+
+symbol_entries : List (Text × ℤ) × ℤ × ℤ → List ℤ
+  [], _, _                     ↦ []
+  (w, at) ∷ rest, end, letter  ↦ word letter ⧺ [0x12, 0, 1, 0] ⧺ quad at ⧺ quad ((rest ▷ ((_, next) ∷ _ ↦ next; [] ↦ end)) - at) ⧺ symbol_entries rest end (letter + #(bytes_of w) + 1)
+
+flatten_names : List (Text × ℤ) × List ℤ → List ℤ
+  [], rest              ↦ rest
+  (w, _) ∷ names, rest  ↦ bytes_of w ⧺ (0 ∷ flatten_names names rest)
 
 linked : List Piece → List ℤ ✗ Unlinked
   pieces ↦ code   where (code, _) = link pieces 0

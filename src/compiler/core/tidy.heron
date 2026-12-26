@@ -1,0 +1,114 @@
+gives tidy
+
+use ../data/list
+use ./term
+
+Later = Later (List ℤ) Term
+Tidy  = Tidy {atoms : Numbered Atom, later : Numbered Later, uses : Numbered ℤ}
+
+tidy : Term → Term
+  t ↦ once_more (once_more t)
+
+once_more : Term → Term
+  t ↦ in_term (Tidy {atoms = Bare, later = Bare, uses = uses_in t Bare}) t
+
+uses_in : Term × Numbered ℤ → Numbered ℤ
+  trust finishes
+  Goto l _, found                ↦ put_number found l (used found l + 1)
+  Set _ _ t, found               ↦ uses_in t found
+  Invoke _ _ _ failing t, found  ↦ uses_in t (failing ▷ (Some (_, other) ↦ uses_in other found; None ↦ found))
+  Branch _ a b, found            ↦ uses_in b (uses_in a found)
+  Join _ _ a b, found            ↦ uses_in b (uses_in a found)
+  Loops blocks t, found          ↦ fold (reached blocks (goals t) []) (uses_in t found) (so_far, Stage _ _ body ↦ uses_in body so_far)
+  Mind _ t, found                ↦ uses_in t found
+  Alive _ t, found               ↦ uses_in t found
+  _, found                       ↦ found
+
+used : Numbered ℤ × ℤ → ℤ
+  uses, l ↦ find_number uses l ▷ (Some n ↦ n; None ↦ 0)
+
+goals : Term → List ℤ
+  Goto l _                ↦ [l]
+  Set _ _ t               ↦ goals t
+  Invoke _ _ _ failing t  ↦ (failing ▷ (Some (_, other) ↦ goals other; None ↦ [])) ⧺ goals t
+  Branch _ a b            ↦ goals a ⧺ goals b
+  Join _ _ a b            ↦ goals a ⧺ goals b
+  Loops blocks t          ↦ goals t ⧺ flatten (map blocks (Stage _ _ body ↦ goals body))
+  Mind _ t                ↦ goals t
+  Alive _ t               ↦ goals t
+  _                       ↦ []
+
+reached : List Stage × List ℤ × List Stage → List Stage
+  trust finishes
+  _, [], found           ↦ found
+  blocks, l ∷ ls, found  ↦ keep blocks (Stage other _ _ ↦ other = l) ▷ (
+      Stage _ params body ∷ _ ↦ reached (keep blocks (Stage other _ _ ↦ other ≠ l)) (goals body ⧺ ls) (Stage l params body ∷ found);
+      [] ↦ reached blocks ls found)
+
+atom : Tidy × Atom → Atom
+  env, Var v  ↦ find_number env.atoms v ▷ (Some a ↦ a; None ↦ Var v)
+  _, a        ↦ a
+
+atoms_in : Tidy × List Atom → List Atom
+  env, atoms ↦ map atoms (a ↦ atom env a)
+
+in_test : Tidy × Test → Test
+  env, Compare c a b    ↦ Compare c (atom env a) (atom env b)
+  env, Shaped a kind n  ↦ Shaped (atom env a) kind n
+  env, Equal a b        ↦ Equal (atom env a) (atom env b)
+
+in_op : Tidy × Op → Op
+  env, Math w a b         ↦ Math w (atom env a) (atom env b)
+  env, Read a at shape    ↦ Read (atom env a) at shape
+  env, Make kind atoms v  ↦ Make kind (atoms_in env atoms) v
+  env, Lambda w n atoms   ↦ Lambda w n (atoms_in env atoms)
+  env, Truth asked        ↦ Truth (in_test env asked)
+  env, Prim w atoms       ↦ Prim w (atoms_in env atoms)
+
+in_callee : Tidy × Callee → Callee
+  env, Through a  ↦ Through (atom env a)
+  env, Feeding a  ↦ Feeding (atom env a)
+  _, f            ↦ f
+
+is_cheap : Term → Bool
+  Goto _ _  ↦ True
+  Throw _   ↦ True
+  Stop _    ↦ True
+  Give _    ↦ True
+  _         ↦ False
+
+in_term : Tidy × Term → Term
+  trust finishes
+  env, Give atoms                   ↦ Give (atoms_in env atoms)
+  env, Throw a                      ↦ Throw (atom env a)
+  env, Set v op t                   ↦ Set v (in_op env op) (in_term env t)
+  env, Invoke vs f atoms failing t  ↦ Invoke vs (in_callee env f) (atoms_in env atoms) (failing ▷ (Some (v, other) ↦ Some (v, in_term env other); None ↦ None)) (in_term env t)
+  env, Branch asked a b             ↦ in_branch (in_test env asked) env a b
+  env, Join l params body t         ↦ (used env.uses l < 2 ∨ is_cheap body) ▷ (
+      True ↦ in_term (env {later = put_number env.later l (Later params body)}) t;
+      False ↦ Join l params (in_term env body) (in_term env t))
+  env, Loops blocks t               ↦ in_loops env (keep blocks (Stage l _ _ ↦ used env.uses l > 0)) t
+  env, Goto l atoms                 ↦ find_number env.later l ▷ (
+      Some (Later params body) ↦ in_term (env {atoms = replaced env.atoms params (atoms_in env atoms)}) body;
+      None ↦ Goto l (atoms_in env atoms))
+  _, Stop t                         ↦ Stop t
+  env, Mind care t                  ↦ Mind care (in_term env t)
+  env, Alive live t                 ↦ Alive live (in_term env t)
+
+in_branch : Test × Tidy × Term × Term → Term
+  Compare 4 (Word a) (Word b), env, yes, no  ↦ in_term env (a = b ▷ (True ↦ yes; False ↦ no))
+  asked, env, yes, no                        ↦ Branch asked (in_term env yes) (in_term env no)
+
+in_loops : Tidy × List Stage × Term → Term
+  trust finishes
+  env, blocks, t  ↦ left ▷ ([] ↦ in_term inner t; _ ↦ Loops (map left (Stage l params body ↦ Stage l params (in_term inner body))) (in_term inner t))
+      where single = (Stage l _ body ↦ used env.uses l < 2 ∨ is_cheap body ∧ ¬ is_goto body), inner = env {later = fold (keep blocks single) env.later (table, Stage l params body ↦ put_number table l (Later params body))},
+            left = keep blocks (b ↦ ¬ single b)
+
+is_goto : Term → Bool
+  Goto _ _  ↦ True
+  _         ↦ False
+
+replaced : Numbered Atom × List ℤ × List Atom → Numbered Atom
+  table, v ∷ vs, a ∷ atoms  ↦ replaced (put_number table v a) vs atoms
+  table, _, _               ↦ table
