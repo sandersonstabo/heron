@@ -9,7 +9,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | Module | What it is for |
 |---|---|
 | `arguments` | The words after a program's name: options, flags and the rest |
-| `base64` | Base64, also the form for URLs |
+| `base64` | Bytes to Base64 and back, also the form for URLs |
 | `guest` | Helpers for writing a reader for a language of your own |
 | `html` | `html⟦ … ⟧` and pages from files |
 | `http` | A server, and a client for `http://` |
@@ -18,7 +18,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `number` | Reading numbers, other bases, powers and roots |
 | `path` | File paths as text |
 | `regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
-| `sha256` | SHA-256 and HMAC |
+| `sha256` | SHA-256 and HMAC of bytes |
 | `sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
 | `table` | A table from text to values. `entries` gives them in no useful order |
 | `text` | Splitting, trimming, padding, replacing and cases |
