@@ -12,7 +12,7 @@ This is a copying collector, in the family of Cheney's from 1970. It differs fro
 - Dead values cost nothing. The time of a pause depends only on what is kept. Keeping under a megabyte takes well under a millisecond.
 - Data has no cycles through a mutable value except the state of started machines, which is copied once like everything else.
 
-It also has a clear limit. One long computation between two arrows cannot give anything back until it ends, and a program that is only a function never does. Such a program stops with `[MEMORY_EXHAUSTED]` when it needs more than half of the computer's memory.
+It also has a clear limit. One long computation between two arrows cannot give anything back until it ends, and a program that is only a function never does. Such a program stops with `[MEMORY_EXHAUSTED]` when it needs more than half of the computer's memory, or more than 16 GB.
 
 The rest of this document is the design that would remove both the pause and that limit.
 

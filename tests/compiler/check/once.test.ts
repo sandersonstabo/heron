@@ -44,4 +44,10 @@ describe("arrays", () => {
   test.each(["-1", "3"])("index %s is outside", (index) => {
     expect(tested(`f : ℤ → ℤ\n  n ↦ item_at (freeze (array 3 0)) n\n\ntest f\n  ${index}  ↦ 0\n`)).toMatchObject({ status: 70, stderr: "[INDEX_OUTSIDE]: an index is outside the array\n" });
   });
+
+  test("refuses an array that cannot fit before filling any memory", () => {
+    const started = performance.now();
+    expect(tested("f : ℤ → ℤ\n  n ↦ size (freeze (array n 0))\n\ntest f\n  200000000000  ↦ 0\n")).toMatchObject({ status: 70, stderr: expect.stringContaining("[MEMORY_EXHAUSTED]") });
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
 });
