@@ -16,7 +16,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `data/table` | A table from text to values. `entries` gives them in no useful order |
 | `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order |
 | `encoding/base64` | Bytes to Base64 and back, also the form for URLs |
-| `encoding/hex` | Bytes to hexadecimal and back |
+| `encoding/hex`, `encoding/base32`, `encoding/base58` | Bytes to text and back |
+| `encoding/percent`, `encoding/punycode`, `encoding/utf16` | Text in addresses and forms, in domain names, and in two-byte units |
+| `encoding/varint` | LEB128 numbers of any size, with and without a sign, and zigzag |
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `format/layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
