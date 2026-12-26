@@ -45,6 +45,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `http/fields` | Requests and answers as the fields HTTP/2 and HTTP/3 send, with their rules |
 | `http/hpack`, `http/huffman` | The packed fields of HTTP/2, with their table, and the Huffman code below them |
 | `http/message` | What every version of HTTP shares: requests, responses, fields, media types, preferences, ranges, tags and dates |
+| `http/qpack` | The packed fields of HTTP/3, with a table that both sides fill and streams that wait for it |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/guest` | Helpers for writing a reader for a language of your own |
 | `language/html` | `html⟦ … ⟧` and pages from files |
