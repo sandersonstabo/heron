@@ -52,6 +52,12 @@ A program read bytes that do not follow the layout they were read with, or wrote
 
 Fix: correct the bytes or the value, or change the layout to match the format.
 
+## BAD_PACK
+
+A program unpacked content that is damaged, cut short, or larger than the limit it was given.
+
+Fix: get the content again, check that it is in the format it is read as, or raise the limit.
+
 ## CLAIM_NOT_SHOWN
 
 The claim may be true, but it does not follow from one step of the machine to the next.
