@@ -1,0 +1,136 @@
+gives decode, encode
+
+use std/compress/output (BadPack)
+use std/data/array
+use std/data/list as lists
+use std/data/words
+use std/format/binary
+use std/format/sound
+
+Order = Low ⊎ High
+Part  = Part {name : Array Byte, at : ℤ, size : ℤ}
+Shape = Shape {kind : ℤ, channels : 1‥, rate : 0‥, width : ℤ, bits : ℤ}
+Level = -0x80000000‥0x7fffffff
+Word  = ℤ mod 2^32
+Long  = ℤ mod 2^64
+
+number : Order × Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  Low, src, at, size   ↦ low_number src at size
+  High, src, at, size  ↦ high_number src at size
+
+decode : Array Byte × ℤ → Sound ✗ BadPack
+  src, limit ↦ order_of src ▷ (order ↦ parts_of src order ▷ (parts ↦ part_named parts "fmt " ▷ (head ↦ part_named parts "data" ▷ (body ↦ shape_of src order head ▷ (shape ↦ body.size / shape.width ▷ (count ↦ count > limit ▷ (
+      True ✗ TooLarge limit;
+      False ↦ sound shape.rate shape.channels (samples_in src order shape body.at (count - count mod shape.channels)))))))))
+
+order_of : Array Byte → Order ✗ BadPack
+  src ↦ ensure (#src ≥ 12 ∧ part src 8 4 = bytes "WAVE") 0 "this is not a WAV" ▷ (_ ↦ text_in src 0 4 ▷ ("RIFF" ↦ Low; "RF64" ↦ Low; "RIFX" ↦ High; _ ✗ BadPack 0 "this is not a WAV"))
+
+parts_of : Array Byte × Order → List Part ✗ BadPack
+  src, order ↦ each_part src order 12 (-1) []
+
+each_part : Array Byte × Order × ℤ × ℤ × List Part → List Part ✗ BadPack
+  trust finishes
+  src, order, at, large, found  ↦ at + 8 > #src ▷ (
+      True ↦ reverse found;
+      False ↦ part src at 4 ▷ (name ↦ number order src (at + 4) 4 ▷ (told ↦ name = bytes "data" ▷ (
+          True ↦ (told = 0xffffffff ▷ (True ↦ large < 0 ▷ (True ↦ #src - at - 8; False ↦ large); False ↦ told)) ▷ (size ↦ each_part src order (at + 8 + size + size mod 2) large (Part {name, at = inside src (at + 8) size, size} ∷ found));
+          False ↦ each_part src order (at + 8 + told + told mod 2) (name = bytes "ds64" ▷ (True ↦ low_number src (at + 16) 8; False ↦ large)) (Part {name, at = inside src (at + 8) told, size = told} ∷ found)))))
+
+part_named : List Part × Text → Part ✗ BadPack
+  parts, name ↦ lists.find_first parts (p ↦ p.name = bytes name) ▷ (Some p ↦ p; None ✗ BadPack 12 ("there is no part called " ⧺ name))
+
+shape_of : Array Byte × Order × Part → Shape ✗ BadPack
+  src, order, head ↦ ensure (head.size ≥ 16) head.at "the format is cut short" ▷ (_ ↦ (number order src head.at 2, number order src (head.at + 2) 2, number order src (head.at + 4) 4, number order src (head.at + 12) 2, number order src (head.at + 14) 2) ▷ (kind, channels, rate, step, bits ↦
+      (kind = 0xfffe ∧ head.size ≥ 40 ▷ (True ↦ (number order src (head.at + 24) 2, number order src (head.at + 18) 2); False ↦ (kind, bits))) ▷ (kind, useful ↦
+      ensure (channels > 0 ∧ step mod larger 1 channels = 0) head.at "the format does not fit together" ▷ (_ ↦ step / larger 1 channels ▷ (width ↦
+      ensure (right_kind kind width (useful = 0 ▷ (True ↦ bits; False ↦ useful))) head.at "this kind of samples cannot be read" ▷ (_ ↦
+      Shape {kind, channels = positive channels, rate = larger_than_none rate, width, bits = useful = 0 ▷ (True ↦ bits; False ↦ useful)}))))))
+
+positive : ℤ → 1‥
+  n  ↦ n   when n ≥ 1
+  _  ↦ 1
+
+larger_than_none : ℤ → 0‥
+  n  ↦ n   when n ≥ 0
+  _  ↦ 0
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+right_kind : ℤ × ℤ × ℤ → Bool
+  1, width, bits     ↦ width ∈ 1‥4 ∧ bits ≥ 1 ∧ bits ≤ width * 8
+  3, width, bits     ↦ (width = 4 ∨ width = 8) ∧ bits = width * 8
+  kind, width, bits  ↦ (kind = 6 ∨ kind = 7) ∧ width = 1 ∧ bits = 8
+
+samples_in : Array Byte × Order × Shape × ℤ × ℤ → Samples
+  src, order, shape, at, count ↦ shape.kind ▷ (
+      1 ↦ Whole (bits_in shape.bits) (whole_samples src order shape at count);
+      3 ↦ Fractional (array_by count (n ↦ fraction_at src order shape.width (at + n * shape.width)));
+      6 ↦ Whole 16 (array_by count (n ↦ item_at a_law (item_at src (at + n))));
+      _ ↦ Whole 16 (array_by count (n ↦ item_at mu_law (item_at src (at + n)))))
+
+bits_in : ℤ → 1‥32
+  n  ↦ n   when n ∈ 1‥32
+  _  ↦ 32
+
+whole_samples : Array Byte × Order × Shape × ℤ × ℤ → Array Level
+  src, order, shape, at, count ↦ 2^((shape.width * 8 - shape.bits) mod 64) ▷ (step ↦ (shape.width, order) ▷ (
+      (1, _) ↦ array_by count (n ↦ level ((item_at src (at + n) - 128) / step));
+      (2, Low) ↦ array_by count (n ↦ level (signed (residue (load16 src (at + n * 2))) 16 / step));
+      (2, High) ↦ array_by count (n ↦ level (signed (residue (load16_big src (at + n * 2))) 16 / step));
+      (3, Low) ↦ array_by count (n ↦ level (signed (item_at src (at + n * 3) + item_at src (at + n * 3 + 1) * 256 + item_at src (at + n * 3 + 2) * 65536) 24 / step));
+      (3, High) ↦ array_by count (n ↦ level (signed (item_at src (at + n * 3 + 2) + item_at src (at + n * 3 + 1) * 256 + item_at src (at + n * 3) * 65536) 24 / step));
+      (_, Low) ↦ array_by count (n ↦ level (signed (residue (load32 src (at + n * 4))) 32 / step));
+      (_, High) ↦ array_by count (n ↦ level (signed (residue (load32_big src (at + n * 4))) 32 / step))))
+
+level : ℤ → Level
+  n  ↦ n   when n ∈ -0x80000000‥0x7fffffff
+  _  ↦ 0
+
+fraction_at : Array Byte × Order × ℤ × ℤ → F64
+  src, Low, 4, at   ↦ double (single_of_bits (load32 src at))
+  src, High, 4, at  ↦ double (single_of_bits (load32_big src at))
+  src, Low, _, at   ↦ float_of_bits (load64 src at)
+  src, High, _, at  ↦ float_of_bits (load64_big src at)
+
+a_law : Array Level = array_by 256 (n ↦ residue ((n mod Word) ⊕ 0x55) ▷ (n ↦ n / 16 mod 8 ▷ (power ↦ (power = 0 ▷ (True ↦ n mod 16 * 16 + 8; False ↦ (n mod 16 * 16 + 264) * 2^((power - 1) mod 8))) ▷ (size ↦ level (n ≥ 128 ▷ (True ↦ size; False ↦ -size))))))
+mu_law : Array Level = array_by 256 (n ↦ 255 - n ▷ (n ↦ (n mod 16 * 8 + 132) * 2^(n / 16 mod 8) - 132 ▷ (size ↦ level (n ≥ 128 ▷ (True ↦ -size; False ↦ size)))))
+
+encode : Sound → Array Byte
+  s ↦ s.samples ▷ (
+      Whole bits a ↦ (bits + 7) / 8 ▷ (width ↦ whole_file s 1 width bits (freeze (each_whole a width (2^((width * 8 - bits) mod 64)) 0 (array (#a * width + 8) 0))) (#a * width));
+      Fractional a ↦ every_single a 0 ▷ (
+          True ↦ whole_file s 3 4 32 (freeze (each_single a 0 (array (#a * 4) 0))) (#a * 4);
+          False ↦ whole_file s 3 8 64 (freeze (each_double a 0 (array (#a * 8) 0))) (#a * 8)))
+
+every_single : Array F64 × ℤ → Bool
+  a, at  ↦ True   when at ≥ #a
+  a, at  ↦ float_bits (double (single (item_at a at))) = float_bits (item_at a at) ∧ every_single a (at + 1)
+
+each_single : Array F64 × ℤ × (Array Byte)¹ → (Array Byte)¹
+  a, at, made  ↦ made   when at ≥ #a
+  a, at, made  ↦ each_single a (at + 1) (store32 made (at * 4) (single_bits (single (item_at a at))))
+
+each_double : Array F64 × ℤ × (Array Byte)¹ → (Array Byte)¹
+  a, at, made  ↦ made   when at ≥ #a
+  a, at, made  ↦ each_double a (at + 1) (store64 made (at * 8) (float_bits (item_at a at)))
+
+each_whole : Array Level × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  a, _, _, at, made         ↦ made   when at ≥ #a
+  a, width, step, at, made  ↦ each_whole a width step (at + 1) (store32 made (at * width) ((item_at a at * step + (width = 1 ▷ (True ↦ 128; False ↦ 0))) mod Word))
+
+whole_file : Sound × ℤ × ℤ × ℤ × Array Byte × ℤ → Array Byte
+  s, kind, width, bits, body, size ↦ s.channels > 2 ∨ bits mod 8 > 0 ▷ (wide ↦ joined [low_bytes (wide ▷ (True ↦ 0xfffe; False ↦ kind)) 2, low_bytes s.channels 2, low_bytes s.rate 4, low_bytes (s.rate * s.channels * width) 4, low_bytes (s.channels * width) 2, low_bytes (width * 8) 2, wide ▷ (
+      True ↦ joined [low_bytes 22 2, low_bytes bits 2, low_bytes 0 4, low_bytes kind 2, these [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]];
+      False ↦ kind = 1 ▷ (True ↦ []; False ↦ [0, 0]))] ▷ (head ↦
+      joined [packed "fmt " head, kind = 1 ▷ (True ↦ []; False ↦ packed "fact" (low_bytes (smaller (moments s) 0xffffffff) 4))] ▷ (before ↦ 4 + #before + 8 + size + size mod 2 ▷ (total ↦
+      (total > 0xfffffff0 ▷ (
+          True ↦ joined [bytes "RF64", low_bytes 0xffffffff 4, bytes "WAVE", packed "ds64" (joined [low_bytes (total + 36) 8, low_bytes size 8, low_bytes (moments s) 8, low_bytes 0 4]), before, bytes "data", low_bytes 0xffffffff 4];
+          False ↦ joined [bytes "RIFF", low_bytes total 4, bytes "WAVE", before, bytes "data", low_bytes size 4])) ▷ (start ↦ joined [start, part body 0 size, zeros (size mod 2)])))))
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+packed : Text × Array Byte → Array Byte
+  name, b ↦ joined [bytes name, low_bytes (#b) 4, b]
