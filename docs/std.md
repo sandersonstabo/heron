@@ -10,9 +10,11 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 |---|---|
 | `arguments` | The words after a program's name: options, flags and the rest |
 | `base64` | Bytes to Base64 and back, also the form for URLs |
+| `float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
 | `guest` | Helpers for writing a reader for a language of your own |
 | `html` | `html⟦ … ⟧` and pages from files |
 | `http` | A server, and a client for `http://` |
+| `ieee` | The bits of a float, worked out exactly from whole numbers |
 | `json` | Reading, writing, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `list` | Sorting, grouping, searching, cutting and joining lists |
 | `number` | Reading numbers, other bases, powers and roots |

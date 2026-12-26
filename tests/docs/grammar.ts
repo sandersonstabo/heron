@@ -71,6 +71,7 @@ const token_rules: Readonly<Record<string, string>> = {
   name: "Name",
   tag: "Tag",
   integer: "Integer",
+  fraction: "Fraction",
   text: "Text",
   character: "Character",
   raw: "Raw",

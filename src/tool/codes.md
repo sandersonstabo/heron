@@ -756,7 +756,7 @@ Fix: use `'a'‥'z' ∪ "_"`, or write a function that decides.
 
 ## NOT_COMPARABLE
 
-Functions, scripts and values of a type that is not known have no equality, and only ℤ and Char have an order.
+Functions, scripts and values of a type that is not known have no equality, and only ℤ, `F64`, `F32` and Char have an order. Floats have no `=`, because one that is not a number would not equal itself. `std/float` has `same` and `equal`.
 
 Fix: compare the parts that matter, or pass a function that compares.
 
@@ -788,7 +788,7 @@ f : ℤ → 0‥255
 
 ## NOT_MODULAR
 
-`ℤ mod n` has `+`, `-`, `*` and `^`, and also the operators on bits when n is a power of 2. Only such a number has a fixed count of bits that `⋘` and `⋙` can turn.
+`ℤ mod n` has `+`, `-`, `*` and `^`, and also the operators on bits when n is a power of 2. Only such a number has a fixed count of bits that `⋘` and `⋙` can turn. Floats have `+`, `-`, `*` and `/`.
 
 Fix: divide the number that `residue` gives, or use a type such as `ℤ mod 2^32`.
 

@@ -73,7 +73,7 @@ Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘
 
 ### Equality
 
-`=` works on data built from integers, characters and text. It does not work on functions, machines, `F64`, any data that holds one of them, or a type variable. A polymorphic function that compares takes the comparison as an argument.
+`=` works on data built from integers, characters and text. It does not work on functions, machines, `F64`, `F32`, any data that holds one of them, or a type variable. A polymorphic function that compares takes the comparison as an argument.
 
 ## Numbers
 
@@ -83,7 +83,10 @@ Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘
 - `∧`, `∨`, `⊕` and `¬` on `ℤ` work on the bits of two's complement without an end, so `¬ x` is `-x - 1`. `x ≪ k` is `x * 2^k` and `x ≫ k` is `x / 2^k`. `x^k` needs k to be at least 0.
 - `/` rounds down and `mod` takes the sign of the divisor, so `(a / b) * b + a mod b = a`. The divisor must be proved not to be zero.
 - `scalar n` must be given a proof that `n` is a Unicode scalar value.
-- `F64` is IEEE 754 binary64. It has no `=`, because IEEE equality is not reflexive. Programs name the comparison they want.
+- `F64` is IEEE 754 binary64 and `F32` is binary32. `1.5` and `2.5e-3` are fractions, which are an `F64` unless an `F32` is asked for. A whole number such as `2` is a float where one is asked for. Every literal is rounded once, to the nearest float.
+- `+`, `-`, `*`, `/`, `<`, `≤`, `>` and `≥` on floats follow IEEE 754, so dividing by zero gives an infinity or no number at all, and never stops the program. ℤ, `F32` and `F64` do not mix by themselves: `float n`, `single x` and `double x` go from one to another, and `whole_part x` gives the whole number if there is one.
+- Floats have no `=`, because IEEE equality is not reflexive. Programs name the comparison they want, such as `same` or `equal` in `std/float`. A `test` compares the bits.
+- A float that gets smaller proves nothing about finishing, because `x - 1` can be `x`.
 
 ## Text
 
@@ -91,7 +94,7 @@ Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘
 
 ## Arrays
 
-An `Array A` has its items side by side in memory. Items of a type with at most 32 bits take 1, 2 or 4 bytes each, so an `Array Byte` is as small as a text. Items modulo 2⁶⁴ take 8 bytes, and other items take a word each.
+An `Array A` has its items side by side in memory. Items of a type with at most 32 bits take 1, 2 or 4 bytes each, so an `Array Byte` is as small as a text. Items modulo 2⁶⁴ and `F64` take 8 bytes, `F32` takes 4, and other items take a word each.
 
 | Form | Meaning |
 |---|---|
@@ -334,5 +337,4 @@ A script whose steps are waiting finishes the rule it is in with the old steps. 
 - That grouping does not matter for `⨟`
 - That the termination check is right. It follows a known method, but the version here, with the two measures and the use of polymorphic types, has no written proof
 - That scripts taking turns give the same results for every order in which the outside answers. They do not, and nothing warns about it
-- `F64` is not in the compiler
 - A compiled program stops where the core asks for a proof: a zero divisor and a `scalar` out of range
