@@ -1,6 +1,7 @@
 export const every_construct = `gives f, Shape
 use text as t (from_hex, Set)
 use "a b.sql" as orders
+use html "a/b.html" as page
 use ./near
 use ../up/../side/some-long-file
 
@@ -16,6 +17,9 @@ f : ∀ A B. (List A)¹ × (A → B ✗ E ⊎ F) → 𝟙 ✗ E ⊎ F
   [x, y], _    ✗ E (x, -y) when x ∈ 'a'‥'z' ∪ "_"
   (-1, ()) ∷ _, _  ↦ ¬ a = -#-b ∧ ¬ ¬ () when ¬ c
   (x, z) ∷ xs, g  ↦ a.b.c ▷ m ⨟ n ▷ (True ↦ 1; False ✗ "\\u{1F600}\\n"; ✗ E c ↦ d; ✗ _ ✗ F)
+
+g = f h⟦<a b="⟨x + 1⟩">
+    ⟨h⟦⟧⟩⟧ c
 
 m : A ⇝¹ B needs db, disk
   trust finishes

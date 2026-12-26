@@ -4,7 +4,7 @@ The grammar is `heron.ebnf`, in Extended Backus-Naur Form. The tests read that f
 
 ## Layout
 
-Source is UTF-8. A definition starts in column one and continues over every following indented or blank line. A file can therefore be split into definitions by looking at line starts alone. No token contains a line break.
+Source is UTF-8. A definition starts in column one and continues over every following indented or blank line. A file can therefore be split into definitions by looking at line starts alone. Only the raw text of a guest language contains line breaks.
 
 Inside a definition, a line indented by two spaces starts a rule, and a line under a rule indented by four spaces starts a step, unless a bracket is still open. Every other indented line continues the one before it.
 
@@ -47,6 +47,23 @@ The formatter rewrites the plain spelling to the symbol.
 
 A name may end in `∥`, also written `||`, as in `map∥`. In a path the symbol `‥` still means the folder above.
 
-## Planned, not in the grammar
+## Guest languages
 
-- **Guest languages.** `html⟦ … ⟨hole⟩ … ⟧`, with nothing between the name and `⟦`. A reader is a total function that runs while compiling. It receives the literal pieces and the type of each hole, never the code in it, and gives plain data with places for the holes. The holes are evaluated as ordinary Heron. A `psql` reader gets table types from a schema file that the program names with `use`.
+`html⟦ … ⟨hole⟩ … ⟧` writes another language inside Heron. The name before `⟦` is a reader: an ordinary total function from `List Part` to the data it reads, which may fail with a `Flaw`.
+
+```text
+Part = Raw Text ⊎ Hole ℤ Text
+Flaw = Flaw ℤ ℤ Text
+```
+
+The compiler runs the reader while it checks the program. `Raw` is the text as written. `Hole` has a number and the name of the type of the hole, never the code in it. The reader puts `hole n` where the value of hole `n` belongs, and the data it gives is checked again as an ordinary expression, so a reader can make neither an ill-typed program nor one that hides a call. A `Flaw` has the index of a part, a place in it and a sentence, and the error points at exactly that place.
+
+The holes are evaluated once each, from left to right. `⟨`, `⟩` and `⟧` cannot be written in raw text; use a hole that holds a text. Because the reader is an ordinary function, a program can define its own languages, and `heron test` can test them. The function a reader uses may not use a guest language itself.
+
+A whole file can be read the same way:
+
+```text
+use html "page.html" as page
+```
+
+A hole `⟨title : Text⟩` in the file names a parameter with its type, and every other hole is an expression that may use the parameters. Here `page` is a function of the typed holes in the order they are written, or a plain value when there are none.

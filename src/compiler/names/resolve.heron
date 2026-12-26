@@ -6,11 +6,12 @@ use ../problem
 use ../syntax/tree
 use ./scope
 
-Item  = Item Text Definition
-Home  = Home Visible Expr
-Kind  = OfFunction ⊎ OfMachine ⊎ OfScript ⊎ OfPort
-Facts = Facts (Table Home) (Table Kind) (Table ℤ) (Table (List Text))
-Names = Names Visible Facts (List Text)
+Item   = Item Text Definition
+Home   = Home Visible Expr
+Kind   = OfFunction ⊎ OfMachine ⊎ OfScript ⊎ OfPort
+Facts  = Facts (Table Home) (Table Kind) (Table ℤ) (Table (List Text)) (Table Reader)
+Reader = Reader Visible Written
+Names  = Names Visible Facts (List Text)
 
 passed = "⨟"
 
@@ -26,22 +27,32 @@ resolve_file : List File × Facts × File → List Item × List Reported
 resolve_all : Text × List Definition × Names → List Item × List Reported
   _, [], _             ↦ ([], [])
   file, d ∷ ds, names  ↦ resolve_definition names d ▷ (
-      Some found ↦ (Item file found ∷ items, wrong);
+      Some found ↦ (Item (source_of file d) found ∷ items, wrong);
       None ↦ (items, wrong);
-      ✗ problem ↦ (items, Reported file problem ∷ wrong))
+      ✗ problem ↦ (items, Reported (source_of file d) problem ∷ wrong))
       where (items, wrong) = resolve_all file ds names
 
+source_of : Text × Definition → Text
+  _, Page path _ _ _ _  ↦ path
+  file, _               ↦ file
+
 facts_of : List File → Facts
-  files ↦ fold files (Facts Empty Empty Empty Empty) (facts, file ↦ visible_in files file ▷ (v ↦ add_facts facts v file; ✗ _ ↦ facts))
+  files ↦ fold files (Facts Empty Empty Empty Empty Empty) (facts, file ↦ visible_in files file ▷ (v ↦ add_facts facts v file; ✗ _ ↦ facts))
 
 add_facts : Facts × Visible × File → Facts
   facts, visible, File _ _ definitions ↦ fold definitions facts (found, d ↦ add_fact found visible d)
 
 add_fact : Facts × Visible × Definition → Facts
-  Facts homes machines sizes labels, v, Value _ w e  ↦ Facts (put homes (value_key v w) (Home v e)) machines sizes labels
-  Facts homes machines sizes labels, v, Signature _ w t rules  ↦ Facts homes (put machines (value_key v w) (kind_from t rules)) sizes labels
-  Facts homes machines sizes labels, v, DataType _ w params ss  ↦ Facts homes machines (put sizes (type_key v w) (#params)) (fold ss labels (table, Summand tag names _ ↦ find_tag v tag ▷ (Some k ↦ put table k names; None ↦ table)))
+  Facts homes machines sizes labels readers, v, Value _ w e  ↦ Facts (put homes (value_key v w) (Home v e)) machines sizes labels readers
+  Facts homes machines sizes labels readers, v, Signature _ w t rules  ↦ Facts homes (put machines (value_key v w) (kind_from t rules)) sizes labels (reader_from t ▷ (Some to ↦ put readers (value_key v w) (Reader v to); None ↦ readers))
+  Facts homes machines sizes labels readers, v, Page _ w _ [] e  ↦ Facts (put homes (value_key v w) (Home v e)) machines sizes labels readers
+  Facts homes machines sizes labels readers, v, Page _ w _ _ _  ↦ Facts homes (put machines (value_key v w) OfFunction) sizes labels readers
+  Facts homes machines sizes labels readers, v, DataType _ w params ss  ↦ Facts homes machines (put sizes (type_key v w) (#params)) (fold ss labels (table, Summand tag names _ ↦ find_tag v tag ▷ (Some k ↦ put table k names; None ↦ table))) readers
   facts, _, _  ↦ facts
+
+reader_from : Written → Maybe Written
+  Arrow "→" (Named "List" [Named "Part" []]) to _ _  ↦ Some to
+  _  ↦ None
 
 kind_from : Written × List Rule → Kind
   Every _ t, rules           ↦ kind_from t rules
@@ -66,13 +77,27 @@ type_key : Visible × Text → Text
   v, w ↦ find_type v w ▷ (Some k ↦ k; None ↦ w)
 
 resolve_definition : Names × Definition → Maybe Definition ✗ Problem
-  _, Exports _ _              ↦ None
-  _, Use at True _ None _     ✗ Problem at "NAME_MISSING" "a used text needs a name after `as`"
-  _, Use _ _ _ _ _            ↦ None
-  n, DataType at w params ss  ↦ Some (DataType at (own_type n w) params (try_map ss (s ↦ resolve_summand n at params s)))
-  n, Value at w e             ↦ is_set n e [] ▷ (True ↦ no_set (resolve_set n e [own_value n w]); False ↦ Some (Value at (own_value n w) (resolve_expr n e)))
-  n, Signature at w t rules   ↦ Some (Signature at (own_value n w) (as_kind (kind_from t rules) (resolve_signature n at t)) (try_map rules (r ↦ resolve_rule n (kind_from t rules) r)))
-  n, Test at w examples       ↦ Some (Test at (tested n at w) (try_map examples (x ↦ resolve_example n x)))
+  _, Exports _ _               ↦ None
+  _, Use at True _ None _      ✗ Problem at "NAME_MISSING" "a used text needs a name after `as`"
+  _, Use _ _ _ _ _             ↦ None
+  _, Embed at _ path _         ✗ Problem at "FILE_MISSING" ("cannot find `" ⧺ path ⧺ "`")
+  n, Page _ w reader params e  ↦ Some (page_definition (own_value n w) (read_type n reader) (try_map params (v, t ↦ (v, resolve_type n 0 [] t))) (resolve_expr (with_names n (map params (v, _ ↦ v))) e))
+  n, DataType at w params ss   ↦ Some (DataType at (own_type n w) params (try_map ss (s ↦ resolve_summand n at params s)))
+  n, Value at w e              ↦ is_set n e [] ▷ (True ↦ no_set (resolve_set n e [own_value n w]); False ↦ Some (Value at (own_value n w) (resolve_expr n e)))
+  n, Signature at w t rules    ↦ Some (Signature at (own_value n w) (as_kind (kind_from t rules) (resolve_signature n at t)) (try_map rules (r ↦ resolve_rule n (kind_from t rules) r)))
+  n, Test at w examples        ↦ Some (Test at (tested n at w) (try_map examples (x ↦ resolve_example n x)))
+
+read_type : Names × Text → Written ✗ Problem
+  Names v (Facts homes kinds sizes labels readers) _, w ↦ find readers (value_key v w) ▷ (
+      Some (Reader home t) ↦ resolve_type (Names home (Facts homes kinds sizes labels readers) []) 0 [] t;
+      None ✗ not_a_reader 0 w)
+
+not_a_reader : ℤ × Text → Problem
+  at, w ↦ Problem at "GUEST_UNKNOWN" ("`" ⧺ w ⧺ "` does not read a guest language, because its type is not `List Part → … ✗ Flaw`")
+
+page_definition : Text × Written × List (Text × Written) × Expr → Definition
+  k, _, [], e       ↦ Value 0 k e
+  k, to, params, e  ↦ Signature 0 k (Arrow "→" (map params (_, t ↦ t) ▷ ([t] ↦ t; ts ↦ Times ts)) to [] []) [Function (Clause 0 False (map params (w, _ ↦ Bind 0 w)) (Gives e) None [])]
 
 no_set : Expr → Maybe Definition
   _ ↦ None
@@ -84,8 +109,8 @@ own_type : Names × Text → Text
   Names v _ _, w ↦ type_key v w
 
 tested : Names × ℤ × Text → Text ✗ Problem
-  Names v (Facts _ machines _ _) _, _, w  ↦ value_key v w   when has machines (value_key v w)
-  _, at, w                                ✗ Problem at "NAME_UNKNOWN" ("there is nothing called `" ⧺ w ⧺ "` to test")
+  Names v (Facts _ machines _ _ _) _, _, w  ↦ value_key v w   when has machines (value_key v w)
+  _, at, w  ✗ Problem at "NAME_UNKNOWN" ("there is nothing called `" ⧺ w ⧺ "` to test")
 
 has : ∀ A. Table A × Text → Bool
   table, k ↦ find table k ▷ (Some _ ↦ True; None ↦ False)
@@ -132,8 +157,8 @@ resolve_arrow : Names × ℤ × List Text × Written → Written ✗ Problem
   _, at, _, _  ✗ Problem at "ARROW_MISSING" "a signature needs an arrow in its type"
 
 port_key : Names × ℤ × Text → Text ✗ Problem
-  Names v (Facts _ kinds _ _) _, _, w  ↦ value_key v w   when find kinds (value_key v w) = Some OfPort
-  _, at, w                             ✗ Problem at "PORT_UNKNOWN" ("there is no port `" ⧺ w ⧺ "`")
+  Names v (Facts _ kinds _ _ _) _, _, w  ↦ value_key v w   when find kinds (value_key v w) = Some OfPort
+  _, at, w                               ✗ Problem at "PORT_UNKNOWN" ("there is no port `" ⧺ w ⧺ "`")
 
 resolve_failures : Names × ℤ × List Text × List Written → List Written ✗ Problem
   n, at, params, t ∷ []  ↦ [resolve_type n at params t]
@@ -158,7 +183,7 @@ resolve_type : Names × ℤ × List Text × Written → Written ✗ Problem
       where inner = (t ↦ resolve_type n at params t)
 
 type_named : Names × ℤ × Text → Text × ℤ ✗ Problem
-  Names v (Facts _ _ sizes _) _, at, w ↦ (built_in w, find_type v w) ▷ (
+  Names v (Facts _ _ sizes _ _) _, at, w ↦ (built_in w, find_type v w) ▷ (
       Some size, _ ↦ (w, size);
       None, Some k ↦ (k, find sizes k ▷ (Some size ↦ size; None ↦ 0));
       None, None ✗ Problem at "TYPE_UNKNOWN" ("there is no type `" ⧺ w ⧺ "`"))
@@ -305,7 +330,7 @@ label_of_value : Expr → Text
   _            ↦ ""
 
 labels_of : Names × ℤ × Text × Text → List Text ✗ Problem
-  Names _ (Facts _ _ _ labels) _, at, w, k ↦ find labels k ▷ (Some (label ∷ more) ↦ label ∷ more; _ ✗ Problem at "FIELD_UNNAMED" ("the fields of `" ⧺ w ⧺ "` have no names"))
+  Names _ (Facts _ _ _ labels _) _, at, w, k ↦ find labels k ▷ (Some (label ∷ more) ↦ label ∷ more; _ ✗ Problem at "FIELD_UNNAMED" ("the fields of `" ⧺ w ⧺ "` have no names"))
 
 right_labels : ℤ × Text × List Text × List Text → 𝟙 ✗ Problem
   at, w, labels, found ↦ (keep found (l ↦ ¬ any labels (label ↦ "{" ⧺ label = l)), repeated found) ▷ (
@@ -350,8 +375,8 @@ at_home : Names × Visible → Names
   Names _ facts _, v ↦ Names v facts []
 
 home_of : Names × Text × List Text → Maybe (Text × Home)
-  Names v (Facts _ _ _ _) locals, w, seen  ↦ None   when contains locals w ∨ contains seen (value_key v w)
-  Names v (Facts homes _ _ _) _, w, _      ↦ find homes k ▷ (Some home ↦ Some (k, home); None ↦ None)   where k = value_key v w
+  Names v (Facts _ _ _ _ _) locals, w, seen  ↦ None   when contains locals w ∨ contains seen (value_key v w)
+  Names v (Facts homes _ _ _ _) _, w, _      ↦ find homes k ▷ (Some home ↦ Some (k, home); None ↦ None)   where k = value_key v w
 
 resolve_set : Names × Expr × List Text → Expr ✗ Problem
   trust finishes
@@ -364,7 +389,7 @@ resolve_set : Names × Expr × List Text → Expr ✗ Problem
 not_a_set : ℤ → Problem
   at ↦ Problem at "NOT_A_SET" "this is not a set"
 
-primitives        = ["text", "code", "scalar", "scalars", "reverse", "once", "spent", "array", "put_at", "look_at", "freeze", "item_at", "size", "answer", "start", "wait", "stop"]
+primitives        = ["text", "code", "scalar", "scalars", "reverse", "once", "spent", "array", "put_at", "look_at", "freeze", "item_at", "size", "answer", "start", "wait", "stop", "bits_and", "bits_or", "bits_xor"]
 system_primitives = ["system_arguments", "system_call", "system_address", "system_space", "system_part", "system_byte", "system_environment", "system_read", "system_write", "system_exit", "system_pack", "system_is_unicode", "system_as", "system_guarded", "system_feed", "system_size", "system_spread", "system_busy", "system_holds", "system_table", "system_load", "system_patch"]
 
 global_name : Names × ℤ × Text → Expr ✗ Problem
@@ -390,21 +415,25 @@ as_value : Expr → Expr
   e                 ↦ e
 
 resolve_expr : Names × Expr → Expr ✗ Problem
-  n, Name at (w ∷ [])       ↦ as_value (global_name n at w)
-  _, Name at _              ✗ Problem at "UNSUPPORTED" "a file cannot be renamed yet"
-  n, Tag at w               ↦ Tag at (tag_key n at w)
-  _, Constant at c          ↦ Constant at c
+  n, Name at (w ∷ [])         ↦ as_value (global_name n at w)
+  _, Name at _                ✗ Problem at "UNSUPPORTED" "a file cannot be renamed yet"
+  n, Unary at w (Name _ [t])  ↦ global_name n at (t ⧺ w)   when is_aliased n t w
+  n, Tag at w                 ↦ Tag at (tag_key n at w)
+  _, Constant at c            ↦ Constant at c
   n, Apply at (Tag a w) (Unary b l v ∷ rest)  ↦ Apply at (Tag a key) (try_map (labels_of n at w key) (label ↦ value_named at w label found))
       when l ▷ is_label
       where key = tag_key n a w, _ = right_labels at w (labels_of n at w key) (map (Unary b l v ∷ rest) label_of_value), found = resolve_many n (Unary b l v ∷ rest)
-  n, Apply at (Tag a w) es  ↦ Apply at (Tag a (tag_key n a w)) (resolve_many n es)
-  n, Apply at f es          ↦ Apply at (resolve_callee n f) (spread (resolve_many n es))
-  n, Unary at w e           ↦ Unary at w (resolve_expr n e)
-  n, Tuple at es            ↦ Tuple at (resolve_many n es)
-  n, Items at es            ↦ Items at (resolve_many n es)
-  _, Choice at cs           ✗ Problem at "HANDLER_ALONE" "a choice that handles failures must come straight after `▷`"                         when any cs handles_failure
-  n, Choice at cs           ↦ Choice at (try_map cs (c ↦ resolve_clause n c))
-  n, Binary at w a b        ↦ resolve_binary n at w a b
+  n, Apply at (Tag a w) es    ↦ Apply at (Tag a (tag_key n a w)) (resolve_many n es)
+  n, Apply at f es            ↦ Apply at (resolve_callee n f) (spread (resolve_many n es))
+  n, Unary at w e             ↦ Unary at w (resolve_expr n e)
+  n, Tuple at es              ↦ Tuple at (resolve_many n es)
+  n, Items at es              ↦ Items at (resolve_many n es)
+  _, Choice at cs             ✗ Problem at "HANDLER_ALONE" "a choice that handles failures must come straight after `▷`"   when any cs handles_failure
+  n, Choice at cs             ↦ Choice at (try_map cs (c ↦ resolve_clause n c))
+  n, Binary at w a b          ↦ resolve_binary n at w a b
+
+is_aliased : Names × Text × Text → Bool
+  Names v _ locals, t, w ↦ ¬ contains locals t ∧ find_value v (t ⧺ w) ≠ None
 
 resolve_many : Names × List Expr → List Expr ✗ Problem
   n, es ↦ try_map es (e ↦ resolve_expr n e)
@@ -421,20 +450,27 @@ resolve_callee : Names × Expr → Expr ✗ Problem
   n, e                 ↦ resolve_expr n e
 
 resolve_binary : Names × ℤ × Text × Expr × Expr → Expr ✗ Problem
-  n, at, "▷", a, Tag b w          ↦ Apply at (Tag b (tag_key n b w)) [resolve_expr n a]
-  n, at, "▷", a, Choice b cs      ↦ Binary at "▷" (resolve_expr n a) (Choice b (try_map cs (c ↦ resolve_clause n c)))   when any cs handles_failure
-  n, at, "▷", a, b                ↦ Apply at (resolve_callee n b) (spread [resolve_expr n a])
-  n, at, "⨟", a, b                ↦ resolve_composition n at a b (is_machine n a) (is_machine n b)
-  n, at, "@", a, b                ↦ Binary at "@" (resolve_expr n a) (resolve_callee n b)
-  n, at, "given", a, Unary b w e  ↦ Binary at "given" (resolve_expr n a) (Unary b (port_key n b w) (resolve_expr n e))
-  n, at, "∈", a, b                ↦ Binary at "∈" (resolve_expr n a) (resolve_set n b [])
-  n, at, "∉", a, b                ↦ Binary at "∉" (resolve_expr n a) (resolve_set n b [])
-  _, at, "∪", _, _                ✗ Problem at "SET_AS_VALUE" "a set is not a value"
-  _, at, "‥", _, _                ✗ Problem at "SET_AS_VALUE" "a set is not a value"
-  n, at, w, a, b                  ↦ Binary at w (resolve_expr n a) (resolve_expr n b)
+  n, at, "▷", a, Tag b w                     ↦ Apply at (Tag b (tag_key n b w)) [resolve_expr n a]
+  n, at, "▷", a, Choice b cs                 ↦ Binary at "▷" (resolve_expr n a) (Choice b (try_map cs (c ↦ resolve_clause n c)))   when any cs handles_failure
+  n, at, "▷", a, b                           ↦ Apply at (resolve_callee n b) (spread [resolve_expr n a])
+  n, at, "⟦", Apply b f raws, Items c holes  ↦ Binary at "⟦" (Apply b (resolve_reader n f) raws) (Items c (resolve_many n holes))
+  n, at, "⨟", a, b                           ↦ resolve_composition n at a b (is_machine n a) (is_machine n b)
+  n, at, "@", a, b                           ↦ Binary at "@" (resolve_expr n a) (resolve_callee n b)
+  n, at, "given", a, Unary b w e             ↦ Binary at "given" (resolve_expr n a) (Unary b (port_key n b w) (resolve_expr n e))
+  n, at, "∈", a, b                           ↦ Binary at "∈" (resolve_expr n a) (resolve_set n b [])
+  n, at, "∉", a, b                           ↦ Binary at "∉" (resolve_expr n a) (resolve_set n b [])
+  _, at, "∪", _, _                           ✗ Problem at "SET_AS_VALUE" "a set is not a value"
+  _, at, "‥", _, _                           ✗ Problem at "SET_AS_VALUE" "a set is not a value"
+  n, at, w, a, b                             ↦ Binary at w (resolve_expr n a) (resolve_expr n b)
+
+resolve_reader : Names × Expr → Expr ✗ Problem
+  Names v (Facts _ _ _ _ readers) _, Name at [w]  ↦ Name at [value_key v w]   when find readers (value_key v w) ≠ None
+  _, Name at [w]  ✗ not_a_reader at w
+  n, e            ↦ resolve_expr n e
 
 is_machine : Names × Expr → Bool
-  Names v (Facts _ machines _ _) locals, Name _ (w ∷ [])  ↦ ¬ contains locals w ∧ find machines (value_key v w) = Some OfMachine
+  Names v (Facts _ machines _ _ _) locals, Name _ (w ∷ [])  ↦ ¬ contains locals w ∧ find machines (value_key v w) = Some OfMachine
+  Names v (Facts _ machines _ _ _) locals, Unary _ w (Name _ [t])  ↦ is_aliased (Names v (Facts Empty Empty Empty Empty Empty) locals) t w ∧ find machines (value_key v (t ⧺ w)) = Some OfMachine
   n, Binary _ "⨟" a b  ↦ is_machine n a ∧ is_machine n b
   _, _                 ↦ False
 

@@ -73,6 +73,7 @@ const token_rules: Readonly<Record<string, string>> = {
   integer: "Integer",
   text: "Text",
   character: "Character",
+  raw: "Raw",
   "column one": "Definition",
   "rule line": "Line",
   "step line": "Step",
