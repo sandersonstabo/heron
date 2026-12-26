@@ -71,9 +71,21 @@ Person = Person {name : Text, age : ℤ}
 
 Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘)` is rejected, because a total function could then call itself through the data and never return, without any visible recursion.
 
-### Equality
+### Equality, order and hashing
 
-`=` works on data built from integers, characters and text. It does not work on functions, machines, `F64`, `F32`, any data that holds one of them, or a type variable. A polymorphic function that compares takes the comparison as an argument.
+`=`, `<`, `≤`, `>` and `≥` work on data built from integers, characters and text. They do not work on functions, machines, any data that holds one of them, or a type variable. Floats have an order but no `=`, and data that holds one has neither.
+
+- Text is in the order of its scalar values. A pair, a list or an array is in the order of its first item that differs, and a shorter list comes before a longer one that starts the same.
+- The tags of a type are in the order they are written, so `False < True` and `None < Some x`. Two values with the same tag are in the order of their fields.
+- `order a b` is -1, 0 or 1. `hash x` is the same number for equal values, in every build. It is not for keeping secrets.
+
+A type variable in brackets with `=` stands only for types that can be compared, and the compiler checks that at each use:
+
+```
+best : ∀ (A =). List A × A → A
+  [], x      ↦ x
+  y ∷ ys, x  ↦ best ys (y > x ▷ (True ↦ y; False ↦ x))
+```
 
 ## Numbers
 

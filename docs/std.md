@@ -17,9 +17,11 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `ieee` | The bits of a float, worked out exactly from whole numbers |
 | `json` | Reading, writing, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `list` | Sorting, grouping, searching, cutting and joining lists |
+| `map` | A map from any keys that can be compared to values, with its entries in order |
 | `number` | Reading numbers, other bases, powers and roots |
 | `path` | File paths as text |
 | `regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
+| `set` | A set of any values that can be compared, in order |
 | `sha256` | SHA-256 and HMAC of bytes |
 | `sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
 | `table` | A table from text to values. `entries` gives them in no useful order |

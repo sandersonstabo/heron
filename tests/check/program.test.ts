@@ -173,7 +173,7 @@ describe("soundness", () => {
   });
 
   test("order is checked even when the type is found later", () => {
-    expect(mistakes("f : Text → Bool\n  t ↦ (x, y ↦ x < y) t t\n")).toEqual(["`<` cannot compare Text"]);
+    expect(mistakes("f : (ℤ → ℤ) → Bool\n  g ↦ (x, y ↦ x < y) g g\n")).toEqual(["`<` cannot compare (ℤ → ℤ)"]);
   });
 
   test("a value nobody uses is still checked, and cannot define itself", () => {

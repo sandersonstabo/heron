@@ -4,6 +4,7 @@ import { problems } from "../heron.ts";
 test.each([
   ["has no equality", "f : F64 × F64 → Bool\n  x, y ↦ x = y", "`=` cannot compare F64"],
   ["has no equality inside data", "P = P F32\n\nf : P × P → Bool\n  a, b ↦ a = b", "`=` cannot compare P"],
+  ["is no key", "use std/map\n\nf : Map F64 ℤ → Maybe ℤ\n  m ↦ find m 1.5", "`=` cannot compare F64"],
   ["is no pattern", "f : F64 → ℤ\n  0.5  ↦ 1\n  _    ↦ 2", "`=` cannot compare F64"],
   ["does not mix with ℤ", "f : F64 × ℤ → F64\n  x, n ↦ x * n", "this is ℤ, but F64 is needed here"],
   ["does not mix with the other size", "f : F64 × F32 → F64\n  x, y ↦ x * y", "this is F32, but F64 is needed here"],
