@@ -23,4 +23,6 @@ describe.each(profiles)("TOML in a %s build", (profile) => {
   test("builds tables from headers and dotted names, and refuses to define one twice", () => asked(profile, source, cases));
 
   test("reads a number with 50,000 digits in a moment", () => asked(profile, source, [[`a = 1${"9".repeat(50_000)}e-50000`, '{"a":2.0}']]));
+
+  test("refuses a whole number of more than 40,000 digits", () => asked(profile, source, [[`a = ${"9".repeat(40_001)}`, "1:5 this is not a number"]]));
 });
