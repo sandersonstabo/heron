@@ -27,6 +27,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `encoding/percent`, `encoding/punycode`, `encoding/utf16` | Text in addresses and forms, in domain names, and in two-byte units |
 | `encoding/varint` | LEB128 numbers of any size, with and without a sign, and zigzag |
 | `format/asn1` | ASN.1 as in certificates and keys: `read_der`, `read_ber` and `der_bytes`, `as_kind` for values with tags of their own, `moment_in` for times and `has_bit` for flags |
+| `format/avro` | Avro: `decode` and `encode` by a schema, `value_as` to read what another schema wrote, and files with `open_avro`, `next_rows` and `avro_bytes`, plain or packed |
+| `format/avro/schema` | `avro_schema` reads a schema, `canonical_text` and `fingerprint` tell two apart |
 | `format/cbor` | CBOR (RFC 8949): `decode` and `encode` for a type of your own, `read_cbor` and `cbor_bytes` for a tree, `ordered_cbor_bytes` for signing, and `token_at` for reading piece by piece |
 | `format/csv` | Tables: `decode` and `encode` for a list of records with a first line of names, `read_csv` and `csv_text` for rows of text, other separators, and `row_at` for one row at a time |
 | `format/ini` | Settings in sections: `decode` and `encode`, `read_ini` and `ini_text`, and `value_in` |
