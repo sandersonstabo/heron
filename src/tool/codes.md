@@ -577,6 +577,12 @@ Fix: keep less at a time, or look for a list that only grows.
 
 The system has no memory for this program.
 
+## MISFIT
+
+A program read data that does not fit the type it was read as. The message names the place in the data, such as `people.3.age`.
+
+Fix: correct the data, or change the type to match what the data really holds.
+
 ## MODULE_CIRCLE
 
 Modules that need each other can only be read, changed and moved together.
@@ -1205,6 +1211,26 @@ use std/list
 
 f : ℤ → List ℤ
   n ↦ range 1 n
+```
+
+## SHAPE_UNKNOWN
+
+`shape` describes data built from numbers, characters and text. A function or a machine has no shape, and neither has a type variable.
+
+Fix: take the shape as an argument when the type is a variable, or keep functions out of the data.
+
+```wrong
+use std/json (encode)
+
+report : ∀ A. A → Text
+  x ↦ encode x shape
+```
+
+```right
+use std/json (encode)
+
+report : ∀ A. A × Shape A → Text
+  x, wanted ↦ encode x wanted
 ```
 
 ## SIZE_NEGATIVE

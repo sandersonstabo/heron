@@ -1,0 +1,185 @@
+gives Plain ⊎, to_plain, from_plain, explain_misfit
+
+use std/base64 (from_base64)
+use std/float (read_float)
+
+Plain = NoValue ⊎ Truth Bool ⊎ Number ℤ ⊎ Fraction F64 ⊎ Words Text ⊎ Blob (Array Byte) ⊎ Row (List Plain) ⊎ Fields (List (Text × Plain))
+Form  = Optional Described ⊎ Answer ⊎ Wrapper Choice Described ⊎ Record Choice ⊎ Positions Choice ⊎ Several (Array Choice)
+
+to_plain : ∀ A. A × Shape A → Plain
+  x, wanted ↦ plain_of (taken_apart x wanted) d.root d.named   where d = description wanted
+
+from_plain : ∀ A. Plain × Shape A → A ✗ Unfit
+  p, wanted ↦ put_together (value_of p d.root d.named) wanted   where d = description wanted
+
+explain_misfit : Unfit → Text
+  Unfit [] why    ↦ "[MISFIT]: " ⧺ why ⧺ "\n"
+  Unfit path why  ↦ "[MISFIT]: " ⧺ why ⧺ ", at `" ⧺ join path "." ⧺ "`\n"
+
+form_of : ℤ × Array Definition → Form
+  n, named ↦ form_with (item_at named n).choices named
+
+form_with : Array Choice × Array Definition → Form
+  cs, _      ↦ single_form (item_at cs 0)   when #cs = 1
+  cs, named  ↦ (item_at cs 0, item_at cs 1) ▷ (
+      Choice "None" _ [] [], Choice "Some" _ [] [d] ↦ is_optional d named ▷ (True ↦ Several cs; False ↦ Optional d);
+      Choice "False" _ [] [], Choice "True" _ [] [] ↦ Answer;
+      _, _ ↦ Several cs)   when #cs = 2
+  cs, _      ↦ Several cs
+
+single_form : Choice → Form
+  c ↦ (c.labels, c.fields) ▷ ([], [d] ↦ Wrapper c d; [], _ ↦ Positions c; _, _ ↦ Record c)
+
+is_optional : Described × Array Definition → Bool
+  DataShape n, named  ↦ may_be_absent (item_at named n).choices named (#named)
+  _, _                ↦ False
+
+may_be_absent : Array Choice × Array Definition × ℤ → Bool
+  trust finishes
+  _, _, 0            ↦ False
+  cs, named, budget  ↦ (item_at cs 0) ▷ (Choice _ _ [] [DataShape n] ↦ may_be_absent (item_at named n).choices named (budget - 1); _ ↦ False)   when #cs = 1
+  cs, _, _           ↦ (item_at cs 0, item_at cs 1) ▷ (Choice "None" _ [] [], Choice "Some" _ [] [_] ↦ True; _, _ ↦ False)                      when #cs = 2
+  _, _, _            ↦ False
+
+tag_in : Array Choice × Text × ℤ → Maybe Choice
+  trust finishes
+  cs, w, at  ↦ at = #cs ▷ (True ↦ None; False ↦ (item_at cs at).tag = w ▷ (True ↦ Some (item_at cs at); False ↦ tag_in cs w (at + 1)))
+
+plain_of : Value × Described × Array Definition → Plain
+  trust finishes
+  WholeValue n, _, _                     ↦ Number n
+  FloatValue x, _, _                     ↦ Fraction x
+  TextValue t, _, _                      ↦ Words t
+  BytesValue b, _, _                     ↦ Blob b
+  ListValue vs, ListShape d, named       ↦ Row (map vs (v ↦ plain_of v d named))
+  ListValue vs, ArrayShape d _ _, named  ↦ Row (map vs (v ↦ plain_of v d named))
+  ListValue vs, TupleShape ds, named     ↦ Row (each_plain vs ds named)
+  TagValue w fields, DataShape n, named  ↦ tagged_plain w fields (form_of n named) named
+  _, _, _                                ↦ NoValue
+
+each_plain : List Value × List Described × Array Definition → List Plain
+  trust finishes
+  v ∷ vs, d ∷ ds, named  ↦ plain_of v d named ∷ each_plain vs ds named
+  _, _, _                ↦ []
+
+tagged_plain : Text × List (Text × Value) × Form × Array Definition → Plain
+  trust finishes
+  "None", _, Optional _, _           ↦ NoValue
+  _, (_, v) ∷ _, Optional d, named   ↦ plain_of v d named
+  w, _, Answer, _                    ↦ Truth (w = "True")
+  _, (_, v) ∷ _, Wrapper _ d, named  ↦ plain_of v d named
+  _, fields, Record c, named         ↦ Fields (labelled_plain fields c.fields named)
+  _, fields, Positions c, named      ↦ Row (each_plain (map fields (_, v ↦ v)) c.fields named)
+  w, fields, Several cs, named       ↦ tag_in cs w 0 ▷ (
+      Some (Choice _ _ _ []) ↦ Words w;
+      Some (Choice _ _ [] ds) ↦ Fields [("tag", Words w), ("fields", Row (each_plain (map fields (_, v ↦ v)) ds named))];
+      Some (Choice _ _ _ ds) ↦ Fields (("tag", Words w) ∷ labelled_plain fields ds named);
+      None ↦ NoValue)
+  _, _, _, _                         ↦ NoValue
+
+labelled_plain : List (Text × Value) × List Described × Array Definition → List (Text × Plain)
+  trust finishes
+  (w, v) ∷ rest, d ∷ ds, named  ↦ (w, plain_of v d named) ∷ labelled_plain rest ds named
+  _, _, _                       ↦ []
+
+misfit : ∀ A. Text → A ✗ Unfit
+  why ✗ Unfit [] why
+
+value_of : Plain × Described × Array Definition → Value ✗ Unfit
+  trust finishes
+  Number n, WholeShape low high, _    ↦ is_in n low high ▷ (True ↦ WholeValue n; False ↦ misfit (decimal n ⧺ " is not " ⧺ range_text low high))
+  Number n, FloatShape, _             ↦ WholeValue n
+  Number n, SingleShape, _            ↦ WholeValue n
+  Fraction x, FloatShape, _           ↦ FloatValue x
+  Fraction x, SingleShape, _          ↦ FloatValue x
+  Words t, FloatShape, _              ↦ FloatValue (read_float t ▷ (x ↦ x; ✗ _ ↦ misfit "a number is needed here"))
+  Words t, SingleShape, _             ↦ FloatValue (read_float t ▷ (x ↦ x; ✗ _ ↦ misfit "a number is needed here"))
+  Words t, TextShape, _               ↦ TextValue t
+  Words t, CharShape, _               ↦ scalars t = 1 ▷ (True ↦ TextValue t; False ↦ misfit "one character is needed here")
+  Row ps, ListShape d, named          ↦ ListValue (each_value ps d 0 named)
+  Blob b, ArrayShape (WholeShape (Some 0) (Some 255)) _ size, _  ↦ sized (#b) size (BytesValue b)
+  Words t, ArrayShape (WholeShape (Some 0) (Some 255)) _ size, _  ↦ from_base64 t ▷ (b ↦ sized (#b) size (BytesValue b); ✗ _ ↦ misfit "bytes written as Base64 are needed here")
+  Row ps, ArrayShape d _ size, named  ↦ sized (#ps) size (ListValue (each_value ps d 0 named))
+  Row ps, TupleShape ds, named        ↦ ListValue (map (fitted ps ds named) (_, v ↦ v))
+  p, DataShape n, named               ↦ data_value p (item_at named n).name (form_of n named) named
+  _, d, named                         ↦ misfit (needed d named ⧺ " is needed here")
+
+is_in : ℤ × Maybe ℤ × Maybe ℤ → Bool
+  n, Some low, _   ↦ False   when n < low
+  n, _, Some high  ↦ n ≤ high
+  _, _, _          ↦ True
+
+range_text : Maybe ℤ × Maybe ℤ → Text
+  low, high ↦ "in " ⧺ end_text low ⧺ "‥" ⧺ end_text high
+
+end_text : Maybe ℤ → Text
+  Some n  ↦ decimal n
+  None    ↦ ""
+
+sized : ℤ × Maybe ℤ × Value → Value ✗ Unfit
+  n, Some wanted, _  ↦ misfit (decimal wanted ⧺ " items are needed here, not " ⧺ decimal n)   when n ≠ wanted
+  _, _, v            ↦ v
+
+needed : Described × Array Definition → Text
+  WholeShape _ _, _   ↦ "a whole number"
+  FloatShape, _       ↦ "a number"
+  SingleShape, _      ↦ "a number"
+  TextShape, _        ↦ "a text"
+  CharShape, _        ↦ "one character"
+  DataShape n, named  ↦ (item_at named n).name
+  _, _                ↦ "a list"
+
+below : ∀ A. Text × Unfit → A ✗ Unfit
+  step, Unfit path why ✗ Unfit (step ∷ path) why
+
+each_value : List Plain × Described × ℤ × Array Definition → List Value ✗ Unfit
+  trust finishes
+  [], _, _, _           ↦ []
+  p ∷ ps, d, at, named  ↦ (value_of p d named ▷ (v ↦ v; ✗ wrong ↦ below (decimal at) wrong)) ∷ each_value ps d (at + 1) named
+
+fitted : List Plain × List Described × Array Definition → List (Text × Value) ✗ Unfit
+  trust finishes
+  ps, ds, named  ↦ #ps = #ds ▷ (True ↦ fitted_from ps ds 0 named; False ↦ misfit (decimal (#ds) ⧺ " items are needed here, not " ⧺ decimal (#ps)))
+
+fitted_from : List Plain × List Described × ℤ × Array Definition → List (Text × Value) ✗ Unfit
+  trust finishes
+  p ∷ ps, d ∷ ds, at, named  ↦ ("", value_of p d named ▷ (v ↦ v; ✗ wrong ↦ below (decimal at) wrong)) ∷ fitted_from ps ds (at + 1) named
+  _, _, _, _                 ↦ []
+
+data_value : Plain × Text × Form × Array Definition → Value ✗ Unfit
+  trust finishes
+  NoValue, _, Optional _, _           ↦ TagValue "None" []
+  p, _, Optional d, named             ↦ TagValue "Some" [("", value_of p d named)]
+  Truth yes, _, Answer, _             ↦ TagValue (yes ▷ (True ↦ "True"; False ↦ "False")) []
+  p, _, Wrapper c d, named            ↦ TagValue c.tag [("", value_of p d named)]
+  Fields ms, _, Record c, named       ↦ TagValue c.tag (members ms c.labels c.fields named)
+  Row ps, _, Positions c, named       ↦ TagValue c.tag (fitted ps c.fields named)
+  Words w, name, Several cs, _        ↦ tag_in cs w 0 ▷ (Some (Choice _ _ _ []) ↦ TagValue w []; Some _ ↦ misfit ("`" ⧺ w ⧺ "` needs its fields"); None ↦ not_a_tag w name)
+  Fields ms, name, Several cs, named  ↦ member_named "tag" ms ▷ (
+      Some (Words w) ↦ tag_in cs w 0 ▷ (Some c ↦ TagValue w (chosen_fields ms c named); None ↦ not_a_tag w name);
+      _ ↦ misfit ("`tag` has to say which " ⧺ name ⧺ " this is"))
+  _, _, Answer, _                     ↦ misfit "true or false is needed here"
+  _, name, _, _                       ↦ misfit (name ⧺ " is needed here")
+
+not_a_tag : ∀ A. Text × Text → A ✗ Unfit
+  w, name ↦ misfit ("`" ⧺ w ⧺ "` is not a " ⧺ name)
+
+chosen_fields : List (Text × Plain) × Choice × Array Definition → List (Text × Value) ✗ Unfit
+  trust finishes
+  _, Choice _ _ _ [], _        ↦ []
+  ms, Choice _ _ [] ds, named  ↦ member_named "fields" ms ▷ (Some (Row ps) ↦ fitted ps ds named; _ ↦ misfit "`fields` has to be a list")
+  ms, c, named                 ↦ members ms c.labels c.fields named
+
+members : List (Text × Plain) × List Text × List Described × Array Definition → List (Text × Value) ✗ Unfit
+  trust finishes
+  ms, w ∷ ws, d ∷ ds, named  ↦ (w, member_value (member_named w ms) w d named) ∷ members ms ws ds named
+  _, _, _, _                 ↦ []
+
+member_value : Maybe Plain × Text × Described × Array Definition → Value ✗ Unfit
+  trust finishes
+  Some p, w, d, named  ↦ value_of p d named ▷ (v ↦ v; ✗ wrong ↦ below w wrong)
+  None, w, d, named    ↦ is_optional d named ▷ (True ↦ value_of NoValue d named ▷ (v ↦ v; ✗ wrong ↦ below w wrong); False ↦ misfit ("the field `" ⧺ w ⧺ "` is missing"))
+
+member_named : Text × List (Text × Plain) → Maybe Plain
+  _, []                ↦ None
+  w, (name, p) ∷ rest  ↦ w = name ▷ (True ↦ Some p; False ↦ member_named w rest)

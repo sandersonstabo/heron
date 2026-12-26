@@ -87,6 +87,26 @@ best : ∀ (A =). List A × A → A
   y ∷ ys, x  ↦ best ys (y > x ▷ (True ↦ y; False ↦ x))
 ```
 
+### Shapes
+
+`shape : Shape A` is a value that describes the type `A`: its tags, the names and types of its fields, and its ranges. The compiler makes it from the type that is needed where `shape` stands, so nothing is written by hand and nothing has to be kept in step with the type.
+
+```heron
+use std/json (decode, encode, JsonWrong)
+
+Person = Person {name : Text, age : 0‥150, tags : List Text}
+
+older : Text → Text ✗ JsonWrong ⊎ Unfit
+  t ↦ encode (person {age = 150}) shape   where person = person_from t
+
+person_from : Text → Person ✗ JsonWrong ⊎ Unfit
+  t ↦ decode t shape
+```
+
+A shape is ordinary data that functions can take. `taken_apart x shape` gives a `Value`, a tree with the names of the tags and fields in it, and `put_together value shape` goes the other way. It fails with `Unfit path why` when the value does not fit the type, so what it gives always is a real `A`, inside its ranges. `description` gives the description itself. The standard formats are written with these three and need nothing else from the compiler.
+
+Functions and machines have no shape. A type whose tags a file does not give has none outside of that file, so what such a type promises about its values cannot be got around by decoding one.
+
 ## Numbers
 
 - `ℤ` is unbounded. It is stored in a machine word between -2⁶² and 2⁶² - 1, and as a list of digits outside that.

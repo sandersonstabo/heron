@@ -15,11 +15,12 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `html` | `html⟦ … ⟧` and pages from files |
 | `http` | A server, and a client for `http://` |
 | `ieee` | The bits of a float, worked out exactly from whole numbers |
-| `json` | Reading, writing, `json⟦ … ⟧` and questions such as `text_in v "name"` |
+| `json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `list` | Sorting, grouping, searching, cutting and joining lists |
 | `map` | A map from any keys that can be compared to values, with its entries in order |
 | `number` | Reading numbers, other bases, powers and roots |
 | `path` | File paths as text |
+| `plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
 | `regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
 | `set` | A set of any values that can be compared, in order |
 | `sha256` | SHA-256 and HMAC of bytes |
