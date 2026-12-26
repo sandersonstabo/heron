@@ -1,6 +1,6 @@
 import { globSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { grammar, is_accepted } from "./accepted.ts";
+import { grammar, verdicts_on } from "./accepted.ts";
 import { undefined_rules } from "./grammar.ts";
 
 describe("the official grammar", () => {
@@ -8,7 +8,10 @@ describe("the official grammar", () => {
     expect(undefined_rules(grammar)).toEqual([]);
   });
 
-  test.each(globSync(["src/**/*.heron", "examples/**/*.heron", "tests/**/*.heron"]))("accepts %s", (path) => {
-    expect(is_accepted(readFileSync(path, "utf8"))).toBe(true);
+  test("accepts every Heron file here", () => {
+    const paths = globSync(["src/**/*.heron", "examples/**/*.heron", "tests/**/*.heron"]);
+    const verdicts = verdicts_on(paths.map((path) => readFileSync(path, "utf8")));
+    expect(paths.length).toBeGreaterThan(40);
+    expect(paths.filter((_, index) => !verdicts[index]?.by_grammar || !verdicts[index]?.by_parser)).toEqual([]);
   });
 });

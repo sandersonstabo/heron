@@ -148,9 +148,9 @@ A state owns the machines it starts, and leaving the state cancels them. A state
 
 `P` is a proposition, not an expression. It is built from comparisons of total functions that cannot fail, `∧`, `∨`, `¬` and `⊃`. A state pattern in it, such as `Go n`, is the proposition that the machine is in that state, and it binds `n` in what follows `⊃`.
 
-The compiler checks that `P` holds in the initial state and that each transition preserves it. A true claim that is not preserved step by step is rejected until it is strengthened. Claims cover safety only. They do not say that anything eventually happens.
+The compiler checks that `P` holds in the initial state and that each transition preserves it. A true claim that is not preserved step by step is rejected until it is strengthened. The compiler reads claims of the form `□ Go n ⊃ P`, joined with `∧`, and `□ Bad ⊃ False` says that a state is never entered. It may use the guard of the rule, the guards of earlier rules that were not chosen, ranges of input and the names in `where`. `heron proof` lists what is proved, what is trusted, and what is checked while running. Claims cover safety only. They do not say that anything eventually happens.
 
-Checking claims and guards is undecidable in general. The compiler decides a fixed fragment: patterns, and linear arithmetic over integers with constant bounds. Outside it the answer is "not shown", which is a different error from "false" and comes without a counterexample. A guard never counts towards covering a case, so a rule without one must follow.
+Checking claims and guards is undecidable in general. The compiler decides a fixed fragment: patterns, and linear arithmetic over integers with constant bounds. Outside it the answer is "not shown". The compiler does not tell "not shown" from "false" yet, and gives no counterexample. A guard never counts towards covering a case, so a rule without one must follow.
 
 ## Separate checking
 
@@ -187,6 +187,6 @@ Replacement swaps a whole set of definitions between two inputs, never one at a 
 - That a well typed program never reaches a state in which no rule applies, and that replacement preserves this
 - That grouping does not matter for `⨟`
 - That the termination check is right. It follows a known method, but the version here, with the two measures and the use of polymorphic types, has no written proof
-- `□` is read and not checked. Ports, `∥` and `F64` are not in the compiler
+- Ports, `∥` and `F64` are not in the compiler
 - `ℤ` stops the program past 63 bits instead of growing
 - A compiled program stops where the core asks for a proof: a zero divisor and a `scalar` out of range
