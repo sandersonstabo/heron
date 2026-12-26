@@ -1182,6 +1182,38 @@ Fix: wait for it, and handle the failure there.
 
 The script was stopped before it had a result.
 
+## SECRET_UNFIT
+
+Only a number modulo 2^8, 2^16, 2^32 or 2^64 can be secret, because arithmetic on those takes the same steps for every value.
+
+Fix: hold the secret in such numbers. Text and bytes become an array of them with `secret_bytes`.
+
+```wrong
+f : Secret ℤ → ℤ
+  _ ↦ 1
+```
+
+```right
+f : Secret (ℤ mod 2^32) → ℤ
+  _ ↦ 1
+```
+
+## SECRET_USED
+
+What a program does can never depend on a secret number, because how long it takes and what memory it reads can be measured from outside. So a secret cannot be compared, divided, chosen on, or become a whole number.
+
+Fix: use the functions in `std/secret`, which answer with another secret, or write `revealed` where the value may become known.
+
+```wrong
+f : Secret (ℤ mod 2^32) → ℤ
+  a ↦ residue a
+```
+
+```right
+f : Secret (ℤ mod 2^32) → ℤ
+  a ↦ residue (revealed a)
+```
+
 ## SENDS_ONCE
 
 A machine with `⇝¹` gives one answer, and stops when it has given it.

@@ -46,9 +46,26 @@ W32   = ℤ mod 2^32
 Field = ℤ mod (2^255 - 19)
 ```
 
-`+`, `-`, `*` and `^` stay inside the type, so `x - 1` is the largest member when `x` is 0. When n is a power of 2, `∧`, `∨`, `⊕`, `¬`, `≪` and `≫` work on the bits, and `⋘` and `⋙` turn them. `/` and `mod` have no meaning here. Comparisons compare the numbers from 0 to n - 1.
+`+`, `-`, `*` and `^` stay inside the type, so `x - 1` is the largest member when `x` is 0. When n is a power of 2, `∧`, `∨`, `⊕`, `¬`, `≪` and `≫` work on the bits, and `⋘` and `⋙` turn them. `/` and `mod` have no meaning here. Comparisons compare the numbers from 0 to n - 1. `high_product a b` is the upper half of the product of two numbers modulo 2^64.
 
 Two such types never mix, with each other or with `ℤ`, unless n is the same. A number that is written out takes the type it needs, and must be in it. `k mod W32` brings any number into `W32`, and `residue x` gives the number from 0 to n - 1.
+
+### Secret numbers
+
+`Secret (ℤ mod 2^32)` is a number that a program can work with and never tell. It is for keys and for everything that is computed from them. The sizes are 2^8, 2^16, 2^32 and 2^64.
+
+```heron
+Word = Secret (ℤ mod 2^32)
+
+mixed : Word × Word × ℤ mod 2^32 → Word
+  key, a, public ↦ ((a + key) ⋘ 7) ⊕ secret public
+```
+
+- `+`, `-`, `*`, `∧`, `∨`, `⊕`, `¬`, `high_product` and the shifts and turns by a public count work, and give a secret. A literal can be secret too. `a mod W` changes the size.
+- `secret n` hides a number, and `revealed n` is the only way back. `secret_bytes` and `revealed_bytes` do this for a whole array of bytes without copying it.
+- Everything whose time or memory could depend on the value is an error: comparing, dividing, choosing a rule, a place in an array, and becoming a whole number. `std/secret` has the usual questions, and answers them with another secret.
+
+The machine code takes the same instructions in the same order for every value, in debug and release builds. The compiler never adds a choice of its own, so a secret modulo 2^64 is stored in one way, where a public one is stored by its size. A secret is not wiped from memory when it is dropped, and what a processor does with it inside one instruction is outside of what Heron can promise.
 
 ### Named fields
 

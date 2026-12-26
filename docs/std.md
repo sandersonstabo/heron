@@ -24,6 +24,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `path` | File paths as text |
 | `plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
 | `regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
+| `secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `set` | A set of any values that can be compared, in order |
 | `sha256` | SHA-256 and HMAC of bytes |
 | `sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
