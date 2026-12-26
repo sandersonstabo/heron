@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll } from "vitest";
+import { afterAll, onTestFinished } from "vitest";
 
 export type Goal = "build" | "test";
 export type Files = Readonly<Record<string, string>>;
@@ -39,7 +39,8 @@ export const watched = (program: string, words: ReadonlyArray<string>) => {
       await until(wanted, patience - 10);
     }
   };
-  return { until, stop: () => child.kill("SIGTERM") };
+  onTestFinished(() => void child.kill("SIGTERM"));
+  return { until };
 };
 
 const built: { compiler?: string } = {};
@@ -54,6 +55,8 @@ export const write_files = (files: Files): string => {
   });
   return root;
 };
+
+export const without_folders = (text: string): string => text.replaceAll(/\/\S*\/heron-\w+\/[\w-]+\//g, "");
 
 export const build_text = (source: string, goal: Goal): string => build(join(write_files({ "a.heron": source }), "a.heron"), goal);
 

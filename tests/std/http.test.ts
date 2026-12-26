@@ -41,5 +41,4 @@ row : Text → Html
   expect(await get("/echo?a=1&b=%C3%A9+x", long)).toEqual([200, JSON.stringify({ query: [["a", "1"], ["b", "é x"]], body: long })]);
   expect(await get("/sql?name=x'--")).toEqual([200, "select id from users where (name = $1) and id in ($2, $3);3"]);
   expect((await Promise.all(Array.from({ length: 50 }, () => get("/nope")))).every(([status]) => status === 404)).toBe(true);
-  server.stop();
 });

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { build_text, run, watched, write_files } from "../heron.ts";
+import { build_text, run, watched, write_files, without_folders } from "../heron.ts";
 
 const ran = (source: string, input = "", ...words: ReadonlyArray<string>) => run(build_text(source, "build"), input, ...words);
 const tested = (source: string) => run(build_text(source, "test"));
@@ -25,8 +25,7 @@ shown : List Text × ℤ ⇝¹ ℤ needs print
 
   test("does the first work of a started script in that script", () => {
     const divided = "[DIVISION_BY_ZERO]: a number was divided by zero\n";
-    expect(
-      ran(`main : List Text ⇝¹ 𝟙 needs print
+    const { status, stdout, stderr } = ran(`main : List Text ⇝¹ 𝟙 needs print
   _ ⇒
     a ← start (shared (12, 0) 1)
     b ← start (shared (12, 3) 1)
@@ -53,8 +52,8 @@ asked : ℤ ⇝¹ ℤ needs limit
   n ⇒
     m ← () @ limit
     ! 8 / (n + m)
-`),
-    ).toMatchObject({ status: 0, stdout: `${divided}4\n${divided}`, stderr: divided });
+`);
+    expect({ status, stdout, stderr: without_folders(stderr) }).toEqual({ status: 0, stdout: `${divided}4\n${divided}`, stderr: `${divided}\n  shared  a.heron:20\n  main    a.heron:1\n` });
   });
 
   test("reads and writes files and says what is wrong with them", () => {
@@ -280,7 +279,6 @@ replied : Connection × Text ⇝¹ 𝟙 ✗ NetError needs receive, send
       });
     const guests = Array.from({ length: 60 }, (_, n) => `guest é ${n}`);
     expect(await Promise.all(guests.map(talk))).toEqual(guests.map((words) => `<${words}>`));
-    server.stop();
   });
 
   test("keeps a connection open for whoever gets it, and closes it with the last one", () => {

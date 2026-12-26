@@ -42,7 +42,7 @@ describe("arrays", () => {
   });
 
   test.each(["-1", "3"])("index %s is outside", (index) => {
-    expect(tested(`f : ℤ → ℤ\n  n ↦ item_at (freeze (array 3 0)) n\n\ntest f\n  ${index}  ↦ 0\n`)).toMatchObject({ status: 70, stderr: "[INDEX_OUTSIDE]: an index is outside the array\n" });
+    expect(tested(`f : ℤ → ℤ\n  n ↦ item_at (freeze (array 3 0)) n\n\ntest f\n  ${index}  ↦ 0\n`)).toMatchObject({ status: 70, stderr: expect.stringMatching(/^\[INDEX_OUTSIDE\]: an index is outside the array\n\n {2}f {2}\S+:1\n$/) });
   });
 
   test("refuses an array that cannot fit before filling any memory", () => {

@@ -81,7 +81,6 @@ describe("heron dev", () => {
     await dev.until("[NAME_UNKNOWN]");
     writeFileSync(word, 'gives word\n\nword = "sing "\n');
     await dev.until("sing two\n");
-    dev.stop();
   });
 
   test("puts new code in a running script, which keeps its state until its shape changes", async () => {
@@ -125,6 +124,5 @@ ticking : (Order ⇝ ℤ) × ℤ ⇝¹ 𝟙 needs print, sleep
     await dev.until("started again, because the states of `counter` changed\nthree new\n");
     writeFileSync(main, program("k", '"x"', "1"));
     await dev.until("started again, because `main` changed\nthree new\n");
-    dev.stop();
   });
 });
