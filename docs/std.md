@@ -34,6 +34,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `format/messagepack` | MessagePack, with the same functions, and times |
 | `format/pem` | Keys and certificates as text: `read_pem`, `content_of` and `pem_text` |
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it. `from_words` reads numbers and answers out of text, for formats that only have text, and `from_members` also takes fields of the same name as a list |
+| `format/protobuf` | Protocol buffers: `schema` reads a `.proto` file, `decode` and `encode` read and write its messages, `message_plain` and `message_bytes` do so without a type, `delimited_at` for many in a row, and `wire_at` without a schema |
+| `format/protobuf/schema` | What a `.proto` file says, and `linked` for more than one file |
 | `format/scan` | What a reader of your own needs: numbers in either byte order, places in a text, and refusals that show the place |
 | `format/toml` | TOML 1.1: `decode` and `encode`, `read_toml` and `toml_text` for a tree with days and times in it |
 | `format/xml` | XML 1.0: `decode` and `encode`, `read_xml` and `xml_text` for a tree, `child`, `children`, `attribute` and `text_inside`, and `with_namespaces`. Other files are never read |

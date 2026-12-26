@@ -1,0 +1,417 @@
+gives decode, encode, schema, schema_of, message_plain, message_bytes, Wire ⊎, wire_at, number_field, bytes_field, delimited, delimited_at
+
+use std/data/map (Map)
+use std/data/map as maps
+use std/data/table
+use std/encoding/varint (to_varint, zigzag, from_zigzag)
+use std/format/plain
+use std/format/protobuf/schema
+use std/format/scan
+use std/number/float (read_float, infinity, not_a_number)
+
+Wire     = Varint ℤ ⊎ Eight ℤ ⊎ Four ℤ ⊎ Within ℤ ℤ ⊎ Group ℤ ℤ
+Gathered = Gathered {found : Map ℤ (List Wire), last : Table ℤ}
+Word     = ℤ mod 2^32
+Long     = ℤ mod 2^64
+
+decode : ∀ A. Schema × Text × Array Byte × Shape A → A ✗ BadData ⊎ UnknownType ⊎ Unfit
+  s, name, src, wanted ↦ from_plain (message_plain s name src) wanted
+
+encode : ∀ A. Schema × Text × A × Shape A → Array Byte ✗ UnknownType ⊎ Unfit
+  s, name, x, given_shape ↦ message_bytes s name (to_plain x given_shape)
+
+schema : Text → Schema ✗ BadText ⊎ UnknownType
+  t ↦ schema_of [read_proto t]
+
+schema_of : List Proto → Schema ✗ UnknownType
+  protos ↦ linked ((read_proto well_known ▷ (made ↦ [made]; ✗ _ ↦ [])) ⧺ protos)
+
+well_known = join [
+    "syntax = \"proto3\"; package google.protobuf;",
+    "message Timestamp { int64 seconds = 1; int32 nanos = 2; }",
+    "message Duration { int64 seconds = 1; int32 nanos = 2; }",
+    "message Any { string type_url = 1; bytes value = 2; }",
+    "message Empty {}",
+    "message FieldMask { repeated string paths = 1; }",
+    "message DoubleValue { double value = 1; }",
+    "message FloatValue { float value = 1; }",
+    "message Int64Value { int64 value = 1; }",
+    "message UInt64Value { uint64 value = 1; }",
+    "message Int32Value { int32 value = 1; }",
+    "message UInt32Value { uint32 value = 1; }",
+    "message BoolValue { bool value = 1; }",
+    "message StringValue { string value = 1; }",
+    "message BytesValue { bytes value = 1; }",
+    "message Struct { map<string, Value> fields = 1; }",
+    "message Value { oneof kind { NullValue null_value = 1; double number_value = 2; string string_value = 3; bool bool_value = 4; Struct struct_value = 5; ListValue list_value = 6; } }",
+    "enum NullValue { NULL_VALUE = 0; }",
+    "message ListValue { repeated Value values = 1; }"] "\n"
+
+delimited : Array Byte → Array Byte
+  b ↦ to_varint (#b) ⧺ b
+
+delimited_at : Array Byte × ℤ → Array Byte × ℤ ✗ BadData
+  src, at ↦ varint_from src at (#src) ▷ (size, from ↦ (content_part src from size, from + size))
+
+number_field : ℤ × ℤ → Array Byte
+  number, n ↦ to_varint (number * 8) ⧺ to_varint (n mod 2^64)
+
+bytes_field : ℤ × Array Byte → Array Byte
+  number, b ↦ to_varint (number * 8 + 2) ⧺ delimited b
+
+varint_from : Array Byte × ℤ × ℤ → ℤ × ℤ ✗ BadData
+  src, at, end ↦ each_seven src at end at 1 0
+
+each_seven : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ ✗ BadData
+  src, at, end, start, scale, held ↦ at ≥ end ▷ (
+      True ✗ BadData start "the content ends inside a number";
+      False ↦ at - start ≥ 10 ▷ (
+          True ✗ BadData start "this number is longer than ten bytes";
+          False ↦ byte_at src at ▷ (b ↦ b < 128 ▷ (True ↦ ((held + b * scale) mod 2^64, at + 1); False ↦ each_seven src (at + 1) end start (scale * 128) (held + (b - 128) * scale)))))
+
+wire_at : Array Byte × ℤ × ℤ → ℤ × Wire × ℤ ✗ BadData
+  src, at, end ↦ varint_from src at end ▷ (key, from ↦ key < 8 ∨ key ≥ 2^32 ▷ (
+      True ✗ BadData at "this is not the number of a field";
+      False ↦ key mod 8 ▷ (
+          0 ↦ varint_from src from end ▷ (n, after ↦ (key / 8, Varint n, after));
+          1 ↦ from + 8 > end ▷ (True ✗ BadData at "the content ends inside a number"; False ↦ (key / 8, Eight (little_at src from 8), from + 8));
+          2 ↦ varint_from src from end ▷ (size, start ↦ size > end - start ▷ (True ✗ BadData at "the content ends too early"; False ↦ (key / 8, Within start (start + size), start + size)));
+          3 ↦ group_end src from end [key / 8] ▷ (stop, after ↦ (key / 8, Group from stop, after));
+          5 ↦ from + 4 > end ▷ (True ✗ BadData at "the content ends inside a number"; False ↦ (key / 8, Four (little_at src from 4), from + 4));
+          _ ✗ BadData at "this kind of field does not exist")))
+
+group_end : Array Byte × ℤ × ℤ × List ℤ → ℤ × ℤ ✗ BadData
+  trust finishes
+  src, at, end, open  ↦ varint_from src at end ▷ (key, from ↦ key mod 8 = 4 ▷ (
+      True ↦ open ▷ (
+          number ∷ rest ↦ number = key / 8 ▷ (False ✗ BadData at "this ends another group than it stands in"; True ↦ rest ▷ ([] ↦ (at, from); _ ↦ group_end src from end rest));
+          [] ↦ (at, from));
+      False ↦ key mod 8 = 3 ∧ key ≥ 8 ▷ (
+          True ↦ group_end src from end (key / 8 ∷ open);
+          False ↦ wire_at src at end ▷ (_, _, after ↦ group_end src after end open))))
+
+message_plain : Schema × Text × Array Byte → Plain ✗ BadData ⊎ UnknownType
+  s, name, src ↦ find s.messages name ▷ (Some m ↦ read_message s m src [(0, #src)] 0; None ✗ UnknownType name)
+
+read_message : Schema × Message × Array Byte × List (ℤ × ℤ) × ℤ → Plain ✗ BadData
+  trust finishes
+  s, m, src, spans, depth  ↦ depth > 100 ▷ (
+      True ✗ BadData (spans ▷ ((at, _) ∷ _ ↦ at; [] ↦ 0)) "messages can stand inside each other up to 100 deep";
+      False ↦ each_span s m src spans (Gathered {found = maps.empty, last = empty}) ▷ (all ↦ Fields (each_field s (maps.values m.fields) src all.found depth)))
+
+each_span : Schema × Message × Array Byte × List (ℤ × ℤ) × Gathered → Gathered ✗ BadData
+  trust finishes
+  _, _, _, [], all                  ↦ all
+  s, m, src, (at, end) ∷ rest, all  ↦ at ≥ end ▷ (
+      True ↦ each_span s m src rest all;
+      False ↦ wire_at src at end ▷ (number, wire, after ↦ each_span s m src ((after, end) ∷ rest) (maps.find m.fields number ▷ (
+          Some f ↦ is_fitting s f wire ▷ (True ↦ with_wire all f wire; False ↦ all);
+          None ↦ all))))
+
+with_wire : Gathered × Field × Wire → Gathered
+  all, f, wire ↦ (f.one_of = "" ▷ (
+      True ↦ all;
+      False ↦ (find all.last f.one_of ▷ (Some other ↦ other = f.number ▷ (True ↦ all.found; False ↦ maps.drop all.found other); None ↦ all.found)) ▷ (found ↦ Gathered {found, last = put all.last f.one_of f.number}))) ▷ (all ↦
+      all {found = maps.changed all.found f.number [] (before ↦ wire ∷ before)})
+
+is_fitting : Schema × Field × Wire → Bool
+  s, f, wire ↦ wire ▷ (
+      Varint n ↦ f.kind ▷ (Chosen w ↦ is_choice s w n; kind ↦ wire_kind kind = 0);
+      Eight _ ↦ wire_kind f.kind = 1;
+      Four _ ↦ wire_kind f.kind = 5;
+      Group _ _ ↦ wire_kind f.kind = 3;
+      Within _ _ ↦ wire_kind f.kind = 2 ∨ is_many f ∧ wire_kind f.kind ≠ 3)
+
+is_many : Field → Bool
+  f ↦ f.presence ▷ (Many ↦ True; _ ↦ False)
+
+is_choice : Schema × Text × ℤ → Bool
+  s, w, n ↦ find s.choices w ▷ (Some c ↦ ¬ c.closed ∨ maps.find c.names (as_signed n (2^32)) ≠ None; None ↦ False)
+
+wire_kind : Kind → ℤ
+  Double      ↦ 1
+  Fixed64     ↦ 1
+  Sfixed64    ↦ 1
+  Float       ↦ 5
+  Fixed32     ↦ 5
+  Sfixed32    ↦ 5
+  Str         ↦ 2
+  Octets      ↦ 2
+  Inside _    ↦ 2
+  Mapped _ _  ↦ 2
+  Grouped _   ↦ 3
+  _           ↦ 0
+
+as_signed : ℤ × ℤ → ℤ
+  n, size ↦ n mod size ▷ (m ↦ m * 2 ≥ size ▷ (True ↦ m - size; False ↦ m))
+
+each_field : Schema × List Field × Array Byte × Map ℤ (List Wire) × ℤ → List (Text × Plain) ✗ BadData
+  trust finishes
+  _, [], _, _, _                  ↦ []
+  s, f ∷ rest, src, found, depth  ↦ (maps.find found f.number ▷ (Some wires ↦ given_field s f src wires depth; None ↦ missing_field s f (#src))) ⧺ each_field s rest src found depth
+
+given_field : Schema × Field × Array Byte × List Wire × ℤ → List (Text × Plain) ✗ BadData
+  trust finishes
+  s, f, src, wires, depth  ↦ (f.kind, f.presence) ▷ (
+      Mapped k v, _ ↦ [(f.name, Row (each_entry s k v src (reverse wires) depth empty []))];
+      kind, Many ↦ [(f.name, Row (each_item s kind src (reverse wires) depth []))];
+      Inside w, _ ↦ [(f.name, inner_message s w src (reverse wires) depth)];
+      Grouped w, _ ↦ [(f.name, inner_message s w src (reverse wires) depth)];
+      kind, _ ↦ wires ▷ (wire ∷ _ ↦ [(f.name, plain_of s kind src wire depth)]; [] ↦ []))
+
+inner_message : Schema × Text × Array Byte × List Wire × ℤ → Plain ✗ BadData
+  trust finishes
+  s, w, src, wires, depth  ↦ find s.messages w ▷ (Some m ↦ read_message s m src (map wires span_of) (depth + 1); None ↦ Fields [])
+
+span_of : Wire → ℤ × ℤ
+  Within from end  ↦ (from, end)
+  Group from end   ↦ (from, end)
+  _                ↦ (0, 0)
+
+each_item : Schema × Kind × Array Byte × List Wire × ℤ × List Plain → List Plain ✗ BadData
+  trust finishes
+  _, _, _, [], _, found                    ↦ reverse found
+  s, kind, src, wire ∷ rest, depth, found  ↦ (wire, wire_kind kind) ▷ (
+      Within from end, 0 ↦ each_item s kind src rest depth (packed_numbers s kind src from end found);
+      Within from end, 1 ↦ each_item s kind src rest depth (packed_fixed s kind src from end 8 found);
+      Within from end, 5 ↦ each_item s kind src rest depth (packed_fixed s kind src from end 4 found);
+      _, _ ↦ each_item s kind src rest depth (plain_of s kind src wire depth ∷ found))
+
+packed_numbers : Schema × Kind × Array Byte × ℤ × ℤ × List Plain → List Plain ✗ BadData
+  trust finishes
+  s, kind, src, at, end, found  ↦ at ≥ end ▷ (
+      True ↦ found;
+      False ↦ varint_from src at end ▷ (n, after ↦ packed_numbers s kind src after end (kind ▷ (Chosen w ↦ is_choice s w n; _ ↦ True) ▷ (True ↦ number_plain s kind n ∷ found; False ↦ found))))
+
+packed_fixed : Schema × Kind × Array Byte × ℤ × ℤ × ℤ × List Plain → List Plain ✗ BadData
+  trust finishes
+  s, kind, src, at, end, size, found  ↦ at ≥ end ▷ (
+      True ↦ found;
+      False ↦ at + size > end ▷ (True ✗ BadData at "the content ends inside a number"; False ↦ packed_fixed s kind src (at + size) end size (number_plain s kind (little_at src at size) ∷ found)))
+
+plain_of : Schema × Kind × Array Byte × Wire × ℤ → Plain ✗ BadData
+  trust finishes
+  s, kind, src, wire, depth  ↦ (wire, kind) ▷ (
+      Varint n, _ ↦ number_plain s kind n;
+      Eight n, _ ↦ number_plain s kind n;
+      Four n, _ ↦ number_plain s kind n;
+      Within from end, Octets ↦ Blob (content_part src from (end - from));
+      Within from end, Str ↦ text_of_bytes (content_part src from (end - from)) ▷ (Some t ↦ Words t; None ✗ BadData from "these bytes are not UTF-8");
+      _, Inside w ↦ inner_message s w src [wire] depth;
+      _, Grouped w ↦ inner_message s w src [wire] depth;
+      _, _ ↦ NoValue)
+
+number_plain : Schema × Kind × ℤ → Plain
+  s, kind, n ↦ kind ▷ (
+      Double ↦ Fraction (float_of_bits (n mod Long));
+      Float ↦ Fraction (double (single_of_bits (n mod Word)));
+      Int32 ↦ Number (as_signed n (2^32));
+      Int64 ↦ Number (as_signed n (2^64));
+      Uint32 ↦ Number (n mod 2^32);
+      Fixed32 ↦ Number (n mod 2^32);
+      Sint32 ↦ Number (from_zigzag (n mod 2^32));
+      Sint64 ↦ Number (from_zigzag n);
+      Sfixed32 ↦ Number (as_signed n (2^32));
+      Sfixed64 ↦ Number (as_signed n (2^64));
+      Boolean ↦ Truth (n ≠ 0);
+      Chosen w ↦ as_signed n (2^32) ▷ (n ↦ find s.choices w ▷ (Some c ↦ maps.find c.names n ▷ (Some w ↦ Words w; None ↦ Number n); None ↦ Number n));
+      _ ↦ Number n)
+
+each_entry : Schema × Kind × Kind × Array Byte × List Wire × ℤ × Table 𝟙 × List Plain → List Plain ✗ BadData
+  trust finishes
+  s, k, v, src, wires, depth, _, found  ↦ wires ▷ (
+      [] ↦ latest found empty [];
+      wire ∷ rest ↦ entry_of s k v src (span_of wire) depth ▷ (entry ↦ each_entry s k v src rest depth empty (entry ▷ (Some p ↦ p ∷ found; None ↦ found))))
+
+latest : List Plain × Table 𝟙 × List Plain → List Plain
+  [], _, kept           ↦ kept
+  p ∷ rest, seen, kept  ↦ (p ▷ (Row (key ∷ _) ↦ key_text key; _ ↦ "")) ▷ (key ↦ has seen key ▷ (True ↦ latest rest seen kept; False ↦ latest rest (put seen key ()) (p ∷ kept)))
+
+key_text : Plain → Text
+  Number n  ↦ decimal n
+  Words t   ↦ t
+  Truth b   ↦ b ▷ (True ↦ "true"; False ↦ "false")
+  _         ↦ ""
+
+entry_of : Schema × Kind × Kind × Array Byte × (ℤ × ℤ) × ℤ → Maybe Plain ✗ BadData
+  trust finishes
+  s, k, v, src, span, depth  ↦ Field {name = "key", number = 1, kind = k, presence = Implicit, packed = False, one_of = "", fallback = None, at = 0} ▷ (key ↦
+      key {name = "value", number = 2, kind = v} ▷ (inner ↦ Message {name = "", fields = maps.map_from [(1, key), (2, inner)]} ▷ (m ↦
+      has_strange_choice s v src [span] ▷ (
+      True ↦ None;
+      False ↦ read_message s m src [span] (depth + 1) ▷ (
+      Fields [(_, a), (_, b)] ↦ Some (Row [a, b]);
+      Fields [(_, a)] ↦ Some (Row [a, v ▷ (Inside w ↦ inner_message s w src [] depth; _ ↦ NoValue)]);
+      _ ↦ None)))))
+
+has_strange_choice : Schema × Kind × Array Byte × List (ℤ × ℤ) → Bool ✗ BadData
+  trust finishes
+  s, Chosen w, src, (at, end) ∷ rest  ↦ at ≥ end ▷ (
+      True ↦ False;
+      False ↦ wire_at src at end ▷ (number, wire, after ↦ wire ▷ (
+          Varint n ↦ number = 2 ∧ ¬ is_choice s w n ∨ has_strange_choice s (Chosen w) src ((after, end) ∷ rest);
+          _ ↦ has_strange_choice s (Chosen w) src ((after, end) ∷ rest))))
+  _, _, _, _                          ↦ False
+
+missing_field : Schema × Field × ℤ → List (Text × Plain) ✗ BadData
+  s, f, end ↦ f.presence ▷ (
+      Many ↦ [(f.name, Row [])];
+      Required ✗ BadData end ("the field `" ⧺ f.name ⧺ "` is required");
+      Explicit ↦ f.one_of = "" ▷ (True ↦ (f.fallback ▷ (Some c ↦ [(f.name, constant_plain f.kind c)]; None ↦ [])); False ↦ []);
+      Implicit ↦ zero_of s f.kind ▷ (Some p ↦ [(f.name, p)]; None ↦ []))
+
+zero_of : Schema × Kind → Maybe Plain
+  s, kind ↦ kind ▷ (
+      Inside _ ↦ None;
+      Grouped _ ↦ None;
+      Mapped _ _ ↦ None;
+      Typed _ _ ↦ None;
+      Str ↦ Some (Words "");
+      Octets ↦ Some (Blob []);
+      _ ↦ Some (number_plain s kind 0))
+
+constant_plain : Kind × Constant → Plain
+  kind, constant ↦ (kind, constant) ▷ (
+      Str, Quote b ↦ Words (text_between b 0 (#b));
+      Octets, Quote b ↦ Blob b;
+      Boolean, Bare t ↦ Truth (t = "true");
+      Chosen _, Bare t ↦ Words t;
+      Double, Bare t ↦ Fraction (float_named t);
+      Float, Bare t ↦ Fraction (double (single (float_named t)));
+      _, Bare t ↦ Number (whole_named (bytes t));
+      _, _ ↦ NoValue)
+
+float_named : Text → F64
+  "inf"   ↦ infinity
+  "-inf"  ↦ -infinity
+  "nan"   ↦ not_a_number
+  "-nan"  ↦ not_a_number
+  t       ↦ read_float (tidy_float (bytes t)) ▷ (x ↦ x; ✗ _ ↦ 0.0)
+
+tidy_float : Array Byte → Text
+  b ↦ (byte_at b (#b - 1) = 102 ▷ (True ↦ #b - 1; False ↦ #b)) ▷ (end ↦ first_place b 46 0 ▷ (dot ↦ dot ≥ end ▷ (
+      True ↦ text_between b 0 end;
+      False ↦ text_between b 0 dot ⧺ (dot = 0 ∨ byte_at b (dot - 1) = 45 ▷ (True ↦ "0"; False ↦ "")) ⧺ "." ⧺ (byte_at b (dot + 1) ∈ 48‥57 ▷ (True ↦ ""; False ↦ "0")) ⧺ text_between b (dot + 1) end)))
+
+whole_named : Array Byte → ℤ
+  b ↦ byte_at b 0 = 45 ▷ (True ↦ -(whole_from b 1); False ↦ whole_from b 0)
+
+whole_from : Array Byte × ℤ → ℤ
+  b, at ↦ byte_at b at = 48 ▷ (False ↦ digits_from b at 10 0; True ↦ byte_at b (at + 1) mod 32 = 24 ▷ (True ↦ digits_from b (at + 2) 16 0; False ↦ digits_from b at 8 0))
+
+digits_from : Array Byte × ℤ × ℤ × ℤ → ℤ
+  b, at, _, n     ↦ n   when at ≥ #b ∨ at > 100
+  b, at, base, n  ↦ digits_from b (at + 1) base (n * base + digit_of (byte_at b at))
+
+digit_of : Byte → ℤ
+  b  ↦ b mod 16   when b ≤ 57
+  b  ↦ b mod 32 + 9
+
+message_bytes : Schema × Text × Plain → Array Byte ✗ UnknownType ⊎ Unfit
+  s, name, p ↦ find s.messages name ▷ (Some m ↦ written_message s m p; None ✗ UnknownType name)
+
+written_message : Schema × Message × Plain → Array Byte ✗ Unfit
+  trust finishes
+  s, m, Fields ms  ↦ fold ms empty (all, (w, p) ↦ put all w p) ▷ (members ↦ each_known ms (fold (maps.values m.fields) empty (all, f ↦ put all f.name ())) ▷ (_ ↦ each_written s (maps.values m.fields) members empty []))
+  _, _, _          ✗ Unfit [] "a message needs fields with names"
+
+each_known : List (Text × Plain) × Table 𝟙 → 𝟙 ✗ Unfit
+  trust finishes
+  [], _                 ↦ ()
+  (w, _) ∷ rest, names  ↦ has names w ▷ (True ↦ each_known rest names; False ✗ Unfit [w] "the message has no field of this name")
+
+each_written : Schema × List Field × Table Plain × Table 𝟙 × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  _, [], _, _, out                  ↦ out
+  s, f ∷ rest, members, taken, out  ↦ (find members f.name ▷ (Some p ↦ p; None ↦ NoValue)) ▷ (
+      NoValue ↦ f.presence ▷ (Required ✗ Unfit [f.name] "this field is required"; _ ↦ each_written s rest members taken out);
+      p ↦ f.one_of ≠ "" ∧ has taken f.one_of ▷ (
+          True ✗ Unfit [f.name] ("only one field of `" ⧺ f.one_of ⧺ "` can be given");
+          False ↦ (written_field s f p out ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (f.name ∷ path) why)) ▷ (out ↦
+          each_written s rest members (f.one_of = "" ▷ (True ↦ taken; False ↦ put taken f.one_of ())) out)))
+
+written_field : Schema × Field × Plain × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  s, f, p, out  ↦ (f.kind, f.presence, p) ▷ (
+      Mapped k v, _, Row ps ↦ each_pair s f.number k v ps 0 out;
+      Mapped Str v, _, Fields ms ↦ each_pair s f.number Str v (map ms (w, p ↦ Row [Words w, p])) 0 out;
+      _, Many, Row [] ↦ out;
+      kind, Many, Row ps ↦ f.packed ∧ is_number_kind kind ▷ (
+          True ↦ out ⧺ bytes_field f.number (each_packed s kind ps 0 []);
+          False ↦ each_tagged s f.number kind ps 0 out);
+      _, Many, _ ✗ Unfit [] "a list is needed here";
+      kind, Implicit, _ ↦ is_zero s kind p ▷ (True ↦ out; False ↦ tagged_onto s f.number kind p out);
+      kind, _, _ ↦ tagged_onto s f.number kind p out)
+
+is_number_kind : Kind → Bool
+  kind ↦ wire_kind kind ▷ (n ↦ n ≠ 2 ∧ n ≠ 3)
+
+is_zero : Schema × Kind × Plain → Bool
+  s, kind, p ↦ (kind, p) ▷ (
+      Inside _, _ ↦ False;
+      Grouped _, _ ↦ False;
+      _, Number n ↦ n = 0;
+      _, Fraction x ↦ float_bits x = float_bits 0.0;
+      _, Truth b ↦ ¬ b;
+      _, Blob b ↦ #b = 0;
+      Str, Words t ↦ t = "";
+      Chosen w, Words t ↦ (choice_number s w t ▷ (n ↦ n = 0; ✗ _ ↦ False));
+      _, _ ↦ False)
+
+choice_number : Schema × Text × Text → ℤ ✗ Unfit
+  s, w, t ↦ (find s.choices w ▷ (Some c ↦ find c.numbers t; None ↦ None)) ▷ (Some n ↦ n; None ✗ Unfit [] ("`" ⧺ t ⧺ "` is not a name of this enum"))
+
+each_packed : Schema × Kind × List Plain × ℤ × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  _, _, [], _, out          ↦ out
+  s, kind, p ∷ ps, at, out  ↦ (value_onto s kind p out ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ▷ (out ↦ each_packed s kind ps (at + 1) out)
+
+each_tagged : Schema × ℤ × Kind × List Plain × ℤ × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  _, _, _, [], _, out               ↦ out
+  s, number, kind, p ∷ ps, at, out  ↦ (tagged_onto s number kind p out ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ▷ (out ↦ each_tagged s number kind ps (at + 1) out)
+
+each_pair : Schema × ℤ × Kind × Kind × List Plain × ℤ × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  _, _, _, _, [], _, out            ↦ out
+  s, number, k, v, p ∷ ps, at, out  ↦ p ▷ (
+      Row [a, b] ↦ (tagged_onto s 2 v b (tagged_onto s 1 k a []) ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ▷ (entry ↦ each_pair s number k v ps (at + 1) (out ⧺ bytes_field number entry));
+      _ ✗ Unfit [decimal at] "a name and a value are needed here")
+
+tagged_onto : Schema × ℤ × Kind × Plain × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  s, number, kind, p, out  ↦ value_onto s kind p (out ⧺ to_varint (number * 8 + wire_kind kind)) ▷ (out ↦ kind ▷ (Grouped _ ↦ out ⧺ to_varint (number * 8 + 4); _ ↦ out))
+
+value_onto : Schema × Kind × Plain × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  s, kind, p, out  ↦ (kind, p) ▷ (
+      Double, Fraction x ↦ out ⧺ little_bytes (residue (float_bits x)) 8;
+      Double, Number n ↦ out ⧺ little_bytes (residue (float_bits (float_named (decimal n)))) 8;
+      Float, Fraction x ↦ out ⧺ little_bytes (residue (single_bits (single x))) 4;
+      Float, Number n ↦ out ⧺ little_bytes (residue (single_bits (single (float_named (decimal n))))) 4;
+      Boolean, Truth b ↦ out ⧺ [b ▷ (True ↦ 1; False ↦ 0)];
+      Str, Words t ↦ out ⧺ delimited (bytes t);
+      Octets, Blob b ↦ out ⧺ delimited b;
+      Chosen w, Words t ↦ out ⧺ to_varint (choice_number s w t mod 2^64);
+      Inside w, _ ↦ find s.messages w ▷ (Some m ↦ out ⧺ delimited (written_message s m p); None ↦ out);
+      Grouped w, _ ↦ find s.messages w ▷ (Some m ↦ out ⧺ written_message s m p; None ↦ out);
+      _, Number n ↦ whole_onto kind n out;
+      _, _ ✗ Unfit [] "this is not what the field holds")
+
+whole_onto : Kind × ℤ × Array Byte → Array Byte ✗ Unfit
+  kind, n, out ↦ kind ▷ (
+      Int32 ↦ out ⧺ to_varint (ranged n (-(2^31)) (2^31) mod 2^64);
+      Int64 ↦ out ⧺ to_varint (ranged n (-(2^63)) (2^63) mod 2^64);
+      Uint32 ↦ out ⧺ to_varint (ranged n 0 (2^32));
+      Uint64 ↦ out ⧺ to_varint (ranged n 0 (2^64));
+      Sint32 ↦ out ⧺ to_varint (zigzag (ranged n (-(2^31)) (2^31)));
+      Sint64 ↦ out ⧺ to_varint (zigzag (ranged n (-(2^63)) (2^63)));
+      Fixed32 ↦ out ⧺ little_bytes (ranged n 0 (2^32)) 4;
+      Fixed64 ↦ out ⧺ little_bytes (ranged n 0 (2^64)) 8;
+      Sfixed32 ↦ out ⧺ little_bytes (ranged n (-(2^31)) (2^31) mod 2^32) 4;
+      Sfixed64 ↦ out ⧺ little_bytes (ranged n (-(2^63)) (2^63) mod 2^64) 8;
+      Chosen _ ↦ out ⧺ to_varint (ranged n (-(2^31)) (2^31) mod 2^64);
+      _ ✗ Unfit [] "this is not what the field holds")
+
+ranged : ℤ × ℤ × ℤ → ℤ ✗ Unfit
+  n, low, end ↦ n ≥ low ∧ n < end ▷ (True ↦ n; False ✗ Unfit [] (decimal n ⧺ " does not fit into this field"))
