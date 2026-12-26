@@ -17,7 +17,7 @@ describe("the compiler", () => {
     const wrong = join(root, "a.heron");
     expect(run(compiler(), "", "check", wrong)).toMatchObject({
       status: 1,
-      stderr: `[NAME_UNKNOWN]: there is no value called \`missing\`\n\n  ${wrong}:2:7\n  2 |   n ↦ missing\n    |       ^\n`,
+      stderr: `[NAME_UNKNOWN]: there is no value called \`missing\`\n\n  ${wrong}:2:7\n  2 |   n ↦ missing\n    |       ^\n\n  means: Nothing with this name can be seen from here.\n`,
     });
     expect(run(compiler(), "", "check", join(root, "b.heron")).stderr).toContain("[SYNTAX]: expected an expression");
     expect(run(compiler(), "", "check", join(root, "c.heron"))).toMatchObject({ status: 1, stderr: expect.stringContaining("[FILE_MISSING]") });

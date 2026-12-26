@@ -1,6 +1,6 @@
 # Heron errors
 
-Every error has the same shape. The compiler prints the sentence, the place and the marked source. It reports one problem for each definition. The `why`, `means` and `fix` lines, `heron explain`, `--json` and traces of running programs are designed and not built.
+Every error has the same shape. The compiler reports one problem for each definition.
 
 ```text
 [CODE]: one technical sentence, precise enough to act on
@@ -13,52 +13,58 @@ Every error has the same shape. The compiler prints the sentence, the place and 
   fix:   a change that would resolve it, only when there is one clear choice
 ```
 
-A code is a name, not a number, so it can be read, searched and remembered. A code never changes meaning. `heron explain CODE` prints its rule from the core and a small example.
+A code is a name, not a number, so it can be read, searched and remembered. A code never changes meaning. `heron explain CODE` prints its part of `codes.md`: what it means, how to solve it, and a small program with the problem and one without. The tests check that every code has such a part, and that the examples do what they say.
+
+The parts below the source are left out when there is nothing useful to say. The reasons are found only after a check has failed, so a correct program pays nothing for them.
 
 ## A missing transition
 
 ```text
-[TRANSITION_UNDEFINED]: δ is not total for `door`: no rule covers (Shut 2, Lock 0)
+[TRANSITION_UNDEFINED]: `door` has no rule for `Shut _ ? Lock _`
 
-  door.heron:7:3
-  7 |   Shut 1 ? Lock _   ⇒ Open
-    |        ^ covers Shut 1 only
+  door.heron:4:1
+  4 | door : Key ⇝ ℤ
+    | ^
 
-  why:   Open ─ Lock 2 → Shut 2      door.heron:5
-         Shut 2 ─ Lock 0 → nothing
-  means: once `door` is shut with anything but 1, a Lock has nowhere to go
+  why:   the machine starts in `Open`          door.heron:5
+         in `Open`, `Lock _` leads to `Shut`   door.heron:7
+  means: The machine can be in this state when this input comes, and no rule says what happens.
+  fix:   add a rule for it, or a last rule `_ ? _`.
 ```
 
-Each line of the chain starts in the state where the line before it ended. It is the shortest sequence the search found that leads from the starting state to the problem. When the search finds none, the error shows the state and input alone and says so. A rule that is only not shown to hold gets a different code from one with a counterexample.
+The chain is the shortest way through the rules from the starting state to the problem. Guards are not looked at, so a chain can pass a rule whose guard never holds.
 
 ## A type mismatch
 
 ```text
-[TYPE_MISMATCH]: cannot unify List ℤ with List Text in the result of `names`
+[TYPE_MISMATCH]: this is List ℤ, but List Text is needed here
 
-  users.heron:12:9
-  12 |   us ↦ map us age
-     |        ^^^^^^^^^^ List ℤ
+  names.heron:2:8
+  2 |   us ↦ map us age
+    |        ^
 
-  why:   `age` gives ℤ                      users.heron:4
-         `map` gives a List of what `age` gives
-         `names` promises List Text         users.heron:11
+  why:   `map` takes (List A × (A → B)) and gives List B   prelude.heron:23
+         `age` takes ℤ and gives ℤ                         names.heron:4
+         `names` promises List Text                        names.heron:1
+  means: A value of one type stands where another type is needed.
 ```
 
-## While running
+## Other reasons
 
-```text
-[FAILURE_UNHANDLED]: `load` failed with NotFound "config.json" and `main` does not handle it
-
-  load ? p                 config.heron:8    p = "config.json"
-  main                     app.heron:3
-  2 calls inside std.disk hidden, --full shows them
-```
-
-A trace shows the program's own code only. Runs of library calls and repeated recursion fold into one line that says how many were hidden. For a machine, the trace is the last inputs it received and the states it went through, because those explain its state and a call stack does not. The number of inputs kept is fixed, and `heron dev` keeps more than a release build.
+- A failure that no type mentions names the function it comes from.
+- A port that is missing in `needs` names the call that needs it.
+- A `¹` value that is used twice shows every place that uses it.
+- An unknown name, type or tag suggests the nearest one that can be seen, or the module of the standard library that gives it.
+- A flaw in a guest language points into its text, also when that is a file of its own.
 
 ## For people and for agents
 
-The terminal shows the form above. `--json` gives the same error with every step of the chain, each with its place and type, and nothing folded.
+The terminal shows the form above. With `--json` a command prints a list of the same problems, one object for each, and an empty list when `check` or `lint` finds nothing:
+
+```text
+{"code", "sentence", "file", "line", "column", "source", "why": [{"text", "file", "line", "column", "source"}], "means", "fix"}
+```
+
+A problem that has no place, such as a missing file, leaves out the place.
 
 This split follows Krishnamurthi and Flatt, *Type-Error Ablation and AI Coding Agents*, 2026. In their main experiment agents fixed 47.8% of type errors when shown one location and 52.8% when shown the whole chain. They call the result very preliminary.
