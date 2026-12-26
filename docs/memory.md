@@ -1,6 +1,20 @@
 # Heron memory
 
-Heron has no tracing collector, no `free` and no lifetimes in types. Memory is released at points the compiler chooses from the program text. This is the design. The compiler implements none of it yet and never frees memory.
+Heron has no `free` and no lifetimes in types. This document has two parts: what the compiler does now, and the ledger, which is a design that is not built.
+
+## What is built
+
+A script gives memory back between two turns. When it has taken as much new memory as it kept last time, and at least 4 MB, everything it can still reach is copied to an empty space, and the old space is returned as a whole.
+
+This is a copying collector, in the family of Cheney's from 1970. It differs from the usual ones in when it runs, and that makes it small:
+
+- It never runs inside a computation, so compiled functions need no stack maps, barriers or checks. There is exactly one root: the state of the scripts.
+- Dead values cost nothing. The time of a pause depends only on what is kept. Keeping under a megabyte takes well under a millisecond.
+- Data has no cycles through a mutable value except the state of started machines, which is copied once like everything else.
+
+It also has a clear limit. One long computation between two arrows cannot give anything back until it ends, and a program that is only a function never does. Such a program stops with `[MEMORY_EXHAUSTED]` when it needs more than half of the computer's memory.
+
+The rest of this document is the design that would remove both the pause and that limit.
 
 ## Why it can work
 

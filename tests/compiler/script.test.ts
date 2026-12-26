@@ -53,6 +53,24 @@ counted : Text ⇝¹ 𝟙 ✗ Text needs line, print
 `, `a\n\n${long}\nbc`).stdout,
     ).toBe("1\n0\n50000\n2\n");
   });
+
+  test("keeps only what it still needs in memory", () => {
+    const program = build_text(`main : List Text ⇝¹ 𝟙 needs print
+  _ ⇒ ⇒ loop 400000 ["a", "b"] (n ↦ n)
+
+loop : ℤ × List Text × (ℤ → ℤ) ⇝¹ 𝟙 needs print
+  0, words, f ⇒ ⇒ fold words "" (a, b ↦ a ⧺ b) ⧺ decimal (f 1) ⧺ "\\n" @ print
+  n, words, f ⇒
+    ← answer ()
+    used = #(numbers 40 [])
+    ⇒ loop (n - 1) (words ▷ (a ∷ b ∷ _ ↦ ["" ⧺ b, "" ⧺ a]; _ ↦ [])) (n mod 1000 = 0 ▷ (True ↦ (k ↦ f k + used); False ↦ f))
+
+numbers : ℤ × List ℤ → List ℤ
+  n, ns  ↦ ns   when n ≤ 0
+  n, ns  ↦ numbers (n - 1) (n ∷ ns)
+`, "build");
+    expect(run("prlimit", "", "--as=268435456", program)).toMatchObject({ status: 0, stdout: "ab16001\n", stderr: "" });
+  });
 });
 
 describe("what a script starts", () => {
