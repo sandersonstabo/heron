@@ -9,15 +9,23 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | Module | What it is for |
 |---|---|
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
+| `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |
 | `data/map` | A map from any keys that can be compared to values, with its entries in order |
 | `data/set` | A set of any values that can be compared, in order |
 | `data/table` | A table from text to values. `entries` gives them in no useful order |
+| `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order |
 | `encoding/base64` | Bytes to Base64 and back, also the form for URLs |
+| `encoding/hex` | Bytes to hexadecimal and back |
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `format/layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
-| `hash/sha2` | SHA-256 and HMAC of bytes |
+| `hash/sha256`, `hash/sha512`, `hash/sha224`, `hash/sha384`, `hash/sha512_256`, `hash/sha1`, `hash/md5` | The SHA-2 family, and SHA-1 and MD5 for formats that still ask for them |
+| `hash/sha3_224` to `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |
+| `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
+| `hash/crc16`, `hash/crc32`, `hash/crc32c`, `hash/crc64`, `hash/crc`, `hash/adler32` | Checksums. `hash/crc` makes the table for any other polynomial |
+| `hash/xxh32`, `hash/xxh64`, `hash/siphash` | Fast hashes for tables, SipHash with a secret key |
+| `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/guest` | Helpers for writing a reader for a language of your own |
 | `language/html` | `html⟦ … ⟧` and pages from files |
@@ -33,6 +41,21 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `time/date` | Moments, dates and ISO 8601 |
 
 The first line of each file in `src/std` lists what it gives, and the tests in it show how each function is used.
+
+## Hashes and keys
+
+Every hash has the same shape. `digest` takes all the bytes at once, and `start`, `add` and `finish` take them in pieces of any size:
+
+```
+use std/hash/sha256 as sha256
+use std/crypto/hmac
+
+whole    = sha256.digest (bytes "abc")
+pieces   = sha256.finish (sha256.add (sha256.add sha256.start (bytes "a")) (bytes "bc"))
+answer   = hmac sha256.method (bytes "key") (bytes "content")
+```
+
+`method` is the hash as a value, for everything that works over any hash. `add_secret` and `finish_secret` do the same with secret bytes. SHAKE and BLAKE3 also take the size of the answer, and a CRC, xxHash or SipHash gives a number.
 
 ## Languages inside Heron
 
