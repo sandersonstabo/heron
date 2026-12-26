@@ -8,6 +8,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 
 | Module | What it is for |
 |---|---|
+| `algorithm/search` | Places in a sorted array, and the first or last number for which something holds |
+| `algorithm/select` | The nth smallest, the smallest or largest few and the median, without sorting everything |
+| `algorithm/sort` | `merge_sorted` keeps equal items in their order, `radix_sorted` sorts by a key of 64 bits, `order_of` gives the places instead of the items |
 | `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size |
 | `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
 | `compress/brotli` | Brotli: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
@@ -16,7 +19,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
-| `data/array` | Arrays from lists and from a function, and back to a list |
+| `data/array` | Arrays from lists and functions, `mapped`, `folded`, `kept`, `sorted`, `windows`, `chunks` and the rest |
+| `data/bits` | Counting, finding, turning around, spreading and gathering the bits of a number, and Gray codes |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |
 | `data/map` | A map from any keys that can be compared to values, with its entries in order |
 | `data/set` | A set of any values that can be compared, in order |
