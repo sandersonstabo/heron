@@ -1,0 +1,269 @@
+gives Html, Attribute, html, html_text, page_text
+
+use guest
+use list as lists
+use text as texts
+
+Html      = Element Text (List Attribute) (List Html) ⊎ Words Text ⊎ Digits ℤ ⊎ Group (List Html) ⊎ Markup Text
+Attribute = Attribute Text (List Html) ⊎ LinkTo Text (List Html) ⊎ Present Text Bool
+Token     = Opened ℤ Text (List Attribute) Bool ⊎ Closed ℤ Text ⊎ Content ℤ Html
+Draft     = Draft ℤ Text (List Attribute)
+Value     = Value Text (List Html) Bool
+Frame     = Frame ℤ Text (List Attribute) (List Html)
+Wrong     = Wrong ℤ Text
+
+space      = " \t\r\n"
+name_start = 'a'‥'z' ∪ 'A'‥'Z'
+name_part  = name_start ∪ '0'‥'9' ∪ "-_:."
+
+html : List Part → Html ✗ Flaw
+  parts ↦ bits_of parts ▷ cut ⨟ build ▷ (found ↦ found; ✗ Wrong at sentence ✗ flaw_at parts at sentence)
+
+cut : Bit ⇝ Token ✗ Wrong
+  Read 0 ""
+  Read _ "" ? ⊣               ⇒ ⊣
+  Read p w  ? ⊣               ! Content p (Markup w)          ⇒ ⊣
+  Read _ "" ? Sign p '<'      ⇒ Open p
+  Read p w  ? Sign at '<'     ! Content p (Markup w)          ⇒ Open at
+  Read _ "" ? Sign at c       ⇒ Read at (text c)
+  Read p w  ? Sign _ c        ⇒ Read p (w ⧺ text c)
+  Read _ "" ? Slot at n kind  ! Content at (child at n kind)  ⇒ Read at ""
+  Read p w  ? Slot at n kind  ! Content p (Markup w)  ! Content at (child at n kind)  ⇒ Read at ""
+
+  Open p ? Sign _ '/'               ⇒ Close p ""
+  Open p ? Sign _ '!'               ⇒ Bang p "<!"
+  Open p ? Sign _ (c ∈ name_start)  ⇒ Tag p (text c)
+  Open p ? _                        ✗ Wrong p "`<` starts a tag, so write `&lt;` when the sign itself is meant"
+
+  Close p w ? Sign _ (c ∈ name_part)  ⇒ Close p (w ⧺ text c)
+  Close p w ? Sign _ (_ ∈ space)      ⇒ Close p w
+  Close p w ? Sign _ '>'              ! Closed p (texts.lower w)  ⇒ Read p ""
+  Close p _ ? _                       ✗ Wrong p "a closing tag has only a name, as in `</p>`"
+
+  Bang p "<!--" ? Sign _ c     ⇒ Comment p (c = '-' ▷ (True ↦ 1; False ↦ 0))
+  Bang p w      ? Sign _ '>'   ! Content p (Markup (w ⧺ ">"))  ⇒ Read p ""   when texts.starts_with (texts.lower w) "<!doctype"
+  Bang p w      ? Sign _ c     ⇒ Bang p (w ⧺ text c)
+  Bang p _      ? _            ✗ Wrong p "this is neither a comment nor a doctype"
+  Comment _ n   ? Sign p '>'   ⇒ Read p ""   when n ≥ 2
+  Comment p n   ? Sign _ '-'   ⇒ Comment p (n + 1)
+  Comment p _   ? Sign _ _     ⇒ Comment p 0
+  Comment p _   ? ⊣            ✗ Wrong p "this comment is never closed with `-->`"
+  Comment _ _   ? Slot at _ _  ✗ Wrong at "a hole cannot be inside a comment"
+
+  Tag p w ? Sign _ (c ∈ name_part)  ⇒ Tag p (w ⧺ text c)
+  Tag p w ? _                       ⇒ Inside (Draft p (texts.lower w) []) ↩
+
+  Inside d ? Sign _ (_ ∈ space)               ⇒ Inside d
+  Inside d ? Sign _ '>'                       ! opened d False  ⇒ Script (place_of d) (name_of d) "" ""   when is_code d
+  Inside d ? Sign p '>'                       ! opened d False  ⇒ Read p ""
+  Inside d ? Sign _ '/'                       ⇒ Slash d
+  Inside d ? Sign p (c ∈ name_start ∪ "@:_")  ⇒ Label d p (text c)
+  Inside _ ? Sign p c                         ✗ Wrong p ("`" ⧺ text c ⧺ "` cannot start the name of an attribute")
+  Inside _ ? Slot at _ _                      ✗ Wrong at "a hole can be the value of an attribute, but not a whole attribute"
+  Slash d  ? Sign _ '>'                       ! opened d True   ⇒ Read (place_of d) ""
+  Slash _  ? Sign p _                         ✗ Wrong p "`>` is needed after `/`"
+
+  Label d p w ? Sign _ (c ∈ name_part)  ⇒ Label d p (w ⧺ text c)
+  Label d p w ? _                       ⇒ Equals (fresh_label d p (texts.lower w)) (texts.lower w) ↩
+  Equals d w  ? Sign _ (_ ∈ space)      ⇒ Equals d w
+  Equals d w  ? Sign _ '='              ⇒ Quote d w
+  Equals d w  ? _                       ⇒ Inside (with_attribute d (Attribute w [])) ↩
+  Quote d w   ? Sign _ (_ ∈ space)      ⇒ Quote d w
+  Quote d w   ? Sign _ '"'              ⇒ Held d (Value w [] False) "" '"'
+  Quote d w   ? Sign _ '\''             ⇒ Held d (Value w [] False) "" '\''
+  Quote d w   ? Slot at n kind          ⇒ Inside (with_attribute d (alone at w n kind))
+  Quote _ _   ? Sign p (_ ∈ "<>=`")     ✗ Wrong p "the value of an attribute is needed here"
+  Quote d w   ? Sign _ c                ⇒ Bare d w (text c)
+  Bare d w t  ? Sign _ (_ ∈ space)      ⇒ Inside (with_attribute d (Attribute w [Markup t]))
+  Bare d w t  ? Sign _ '>'              ⇒ Inside (with_attribute d (Attribute w [Markup t])) ↩
+  Bare _ _ _  ? Sign p (_ ∈ "\"'<=`")   ✗ Wrong p "put quotes around a value that has this character"
+  Bare d w t  ? Sign _ c                ⇒ Bare d w (t ⧺ text c)
+  Bare _ _ _  ? Slot at _ _             ✗ Wrong at "put quotes around a value that has both text and a hole"
+
+  Held d v t mark ? Sign _ c        ⇒ Inside (with_attribute d (attribute_of (with_text v t)))   when c = mark
+  Held d v t mark ? Sign _ c        ⇒ Held d v (t ⧺ text c) mark
+  Held d v t mark ? Slot at n kind  ⇒ Held d (with_slot (with_text v t) at n kind) "" mark
+
+  Script p w t end ? Sign at '>'  ! Content p (Markup t)  ! Closed at w  ⇒ Read p ""   when texts.lower end = "</" ⧺ w
+  Script p w t ""  ? Sign _ c     ⇒ Script p w (t ⧺ text c) ""                         when c ≠ '<'
+  Script p w t end ? Sign _ '<'   ⇒ Script p w (t ⧺ end) "<"
+  Script p w t end ? Sign _ c     ⇒ Script p w t (end ⧺ text c)                        when scalars end < scalars w + 2
+  Script p w t end ? Sign _ c     ⇒ Script p w (t ⧺ end ⧺ text c) ""
+  Script p w _ _   ? ⊣            ✗ Wrong p ("`<" ⧺ w ⧺ ">` is never closed")
+  Script _ w _ _   ? Slot at _ _  ✗ Wrong at ("a value cannot go into `<" ⧺ w ⧺ ">`, because it would be read as code, so put it into a `data-` attribute")
+
+  _ ? ⊣            ✗ Wrong (-1) "the text ends inside a tag"
+  _ ? Slot at _ _  ✗ Wrong at "a hole cannot be part of a tag"
+
+place_of : Draft → ℤ
+  Draft p _ _ ↦ p
+
+name_of : Draft → Text
+  Draft _ w _ ↦ w
+
+is_code : Draft → Bool
+  Draft _ w _ ↦ w = "script" ∨ w = "style"
+
+opened : Draft × Bool → Token
+  Draft p w attributes, whole ↦ Opened p w (reverse attributes) whole
+
+fresh_label : Draft × ℤ × Text → Draft ✗ Wrong
+  Draft _ _ attributes, p, w  ✗ Wrong p ("this tag already has the attribute `" ⧺ w ⧺ "`")   when lists.any attributes (a ↦ label_of a = w)
+  d, _, _                     ↦ d
+
+label_of : Attribute → Text
+  Attribute w _  ↦ w
+  LinkTo w _     ↦ w
+  Present w _    ↦ w
+
+with_attribute : Draft × Attribute → Draft
+  Draft p w attributes, a ↦ Draft p w (a ∷ attributes)
+
+with_text : Value × Text → Value
+  v, ""                   ↦ v
+  Value w pieces held, t  ↦ Value w (Markup (texts.replace t "\"" "&quot;") ∷ pieces) held
+
+with_slot : Value × ℤ × ℤ × Text → Value ✗ Wrong
+  Value w pieces _, at, n, kind ↦ Value w (value_in at w n kind ∷ pieces) True
+
+value_in : ℤ × Text × ℤ × Text → Html ✗ Wrong
+  at, w, _, _             ✗ Wrong at ("a value cannot go into `" ⧺ w ⧺ "`, because it would run as JavaScript")   when texts.starts_with w "on"
+  at, "srcdoc", _, _      ✗ Wrong at "a value cannot go into `srcdoc`, because it would be read as a whole page"
+  at, "style", _, "Text"  ✗ Wrong at "a Text cannot go into `style`, because it could add rules of its own, but an ℤ can"
+  _, _, n, "Text"         ↦ Words (hole n)
+  _, _, n, "ℤ"            ↦ Digits (hole n)
+  at, _, _, kind          ✗ Wrong at ("this hole holds " ⧺ kind ⧺ ", but the value of an attribute is Text or ℤ, or Bool without quotes")
+
+alone : ℤ × Text × ℤ × Text → Attribute ✗ Wrong
+  _, w, n, "Bool"  ↦ Present w (hole n)
+  at, w, n, kind   ↦ attribute_of (with_slot (Value w [] False) at n kind)
+
+attribute_of : Value → Attribute
+  Value w pieces True  ↦ LinkTo w (reverse pieces)   when is_link w
+  Value w pieces _     ↦ Attribute w (reverse pieces)
+
+is_link : Text → Bool
+  w ↦ lists.any ["href", "src", "action", "formaction", "poster", "data", "cite", "xlink:href", "ping"] (other ↦ other = w)
+
+child : ℤ × ℤ × Text → Html ✗ Wrong
+  _, n, "Text"       ↦ Words (hole n)
+  _, n, "ℤ"          ↦ Digits (hole n)
+  _, n, "Html"       ↦ hole n
+  _, n, "List Html"  ↦ Group (hole n)
+  at, _, kind        ✗ Wrong at ("this hole holds " ⧺ kind ⧺ ", but HTML can only show Text, ℤ, Html or List Html")
+
+build : Token ⇝¹ Html ✗ Wrong
+  Within [] []
+  Within fs done               ? Content _ found               ⇒ Within fs (found ∷ done)
+  Within fs done               ? Opened _ w attributes whole   ⇒ Within fs (Element w attributes [] ∷ done)                 when is_void w ∨ whole ∧ is_drawing fs w
+  Within _ _                   ? Opened p w _ True             ✗ Wrong p ("`<" ⧺ w ⧺ ">` cannot close itself, so write `</" ⧺ w ⧺ ">`")
+  Within fs _                  ? Opened p w _ _                ✗ Wrong p ("there is no HTML element `<" ⧺ w ⧺ ">`")         when ¬ is_drawing fs w ∧ ¬ is_known w
+  Within fs done               ? Opened p w attributes _       ⇒ Within (Frame p w attributes done ∷ fs) []
+  Within (Frame _ w attributes before ∷ fs) done ? Closed _ v  ⇒ Within fs (Element w attributes (reverse done) ∷ before)   when v = w
+  Within _ _                   ? Closed p v                    ✗ Wrong p ("`<" ⧺ v ⧺ ">` has no closing tag, because nothing can be inside it")   when is_void v
+  Within (Frame _ w _ _ ∷ _) _ ? Closed p v                    ✗ Wrong p ("`</" ⧺ v ⧺ ">` cannot stand here, because `<" ⧺ w ⧺ ">` is still open")
+  Within [] _                  ? Closed p v                    ✗ Wrong p ("`</" ⧺ v ⧺ ">` closes nothing")
+  Within (Frame p w _ _ ∷ _) _ ? ⊣                             ✗ Wrong p ("`<" ⧺ w ⧺ ">` is never closed")
+  Within [] done               ? ⊣                             ! as_one (without_blank (reverse (without_blank done)))
+
+as_one : List Html → Html
+  [found]  ↦ found
+  all      ↦ Group all
+
+without_blank : List Html → List Html
+  Markup t ∷ rest  ↦ rest   when texts.trim t = ""
+  all              ↦ all
+
+is_drawing : List Frame × Text → Bool
+  fs, w ↦ w = "svg" ∨ w = "math" ∨ lists.any fs (Frame _ v _ _ ↦ v = "svg" ∨ v = "math")
+
+is_void : Text → Bool
+  w ↦ lists.any ["br", "img", "input", "meta", "link", "hr", "area", "base", "col", "embed", "source", "track", "wbr"] (other ↦ other = w)
+
+known = [
+    "div", "span", "p", "a", "li", "ul", "td", "tr", "h1", "h2", "h3", "button", "label", "script", "html", "head", "body", "title", "style",
+    "section", "article", "header", "footer", "main", "nav", "aside", "form", "table", "thead", "tbody", "tfoot", "th", "caption", "colgroup",
+    "ol", "dl", "dt", "dd", "strong", "em", "b", "i", "u", "s", "small", "code", "pre", "blockquote", "q", "cite", "abbr", "time", "h4", "h5", "h6",
+    "hgroup", "figure", "figcaption", "picture", "video", "audio", "canvas", "iframe", "object", "map", "select", "option", "optgroup", "textarea",
+    "fieldset", "legend", "datalist", "output", "progress", "meter", "details", "summary", "dialog", "menu", "search", "template", "slot", "noscript",
+    "address", "data", "dfn", "kbd", "samp", "var", "sub", "sup", "mark", "ruby", "rt", "rp", "bdi", "bdo", "ins", "del"]
+
+is_known : Text → Bool
+  w ↦ lists.any known (other ↦ other = w) ∨ texts.holds w "-"
+
+html_text : Html → Text
+  found ↦ onto "" found
+
+page_text : Html → Text
+  found ↦ texts.starts_with (texts.lower (texts.take shown 9)) "<!doctype" ▷ (True ↦ shown; False ↦ "<!doctype html>" ⧺ shown)   where shown = html_text found
+
+onto : Text × Html → Text
+  t, Markup s                    ↦ t ⧺ s
+  t, Words s                     ↦ t ⧺ (s ▷ escaped)
+  t, Digits n                    ↦ t ⧺ decimal n
+  t, Group inner                 ↦ all_onto t inner
+  t, Element w attributes inner  ↦ is_void w ▷ (
+      True ↦ attributes_onto (t ⧺ "<" ⧺ w) attributes ⧺ ">";
+      False ↦ all_onto (attributes_onto (t ⧺ "<" ⧺ w) attributes ⧺ ">") inner ⧺ "</" ⧺ w ⧺ ">")
+
+all_onto : Text × List Html → Text
+  t, []            ↦ t
+  t, found ∷ rest  ↦ all_onto (onto t found) rest
+
+attributes_onto : Text × List Attribute → Text
+  t, []                         ↦ t
+  t, Present _ False ∷ rest     ↦ attributes_onto t rest
+  t, Present w True ∷ rest      ↦ attributes_onto (t ⧺ " " ⧺ w) rest
+  t, Attribute w [] ∷ rest      ↦ attributes_onto (t ⧺ " " ⧺ w) rest
+  t, Attribute w pieces ∷ rest  ↦ attributes_onto (all_onto (t ⧺ " " ⧺ w ⧺ "=\"") pieces ⧺ "\"") rest
+  t, LinkTo w pieces ∷ rest     ↦ attributes_onto (t ⧺ " " ⧺ w ⧺ "=\"" ⧺ safe_link (all_onto "" pieces) ⧺ "\"") rest
+
+safe_link : Text → Text
+  link ↦ is_safe (texts.lower (link ▷ scheme_of)) ▷ (True ↦ link; False ↦ "about:blank")
+
+is_safe : Text → Bool
+  scheme ↦ lists.any ["", "http", "https", "mailto", "tel"] (other ↦ other = scheme)
+
+scheme_of : Char ⇝¹ Text
+  Scheme ""
+  Scheme _ ? ⊣          ! ""
+  Scheme _ ? _ ∈ "/?#"  ! ""
+  Scheme w ? ':'        ! w
+  Scheme w ? c          ⇒ Scheme w   when code c ≤ 32
+  Scheme w ? c          ⇒ Scheme (w ⧺ text c)
+
+escaped : Char ⇝¹ Text
+  Done ""
+  Done t ? ⊣     ! t
+  Done t ? '&'   ⇒ Done (t ⧺ "&amp;")
+  Done t ? '<'   ⇒ Done (t ⧺ "&lt;")
+  Done t ? '>'   ⇒ Done (t ⧺ "&gt;")
+  Done t ? '"'   ⇒ Done (t ⧺ "&quot;")
+  Done t ? '\''  ⇒ Done (t ⧺ "&#39;")
+  Done t ? c     ⇒ Done (t ⧺ text c)
+
+test page_text
+  Element "p" [] []                 ↦ "<!doctype html><p></p>"
+  Group [Markup "<!DOCTYPE html>"]  ↦ "<!DOCTYPE html>"
+
+shown : Text → Text ✗ Flaw
+  t ↦ html_text (html [Raw t])
+
+test shown
+  "\n <p class=\"a b\" hidden>1 &lt; 2<br>x</p> "  ↦ "<p class=\"a b\" hidden>1 &lt; 2<br>x</p>"
+  "<IMG src=a.png alt='x\"y'/>"   ↦ "<img src=\"a.png\" alt=\"x&quot;y\">"
+  "<!-- <b> --><script>if (a < b) \"</b>\"</script>"  ↦ "<script>if (a < b) \"</b>\"</script>"
+  "<svg viewbox=\"0 0 1 1\"><path d=\"M0\"/></svg>"  ↦ "<svg viewbox=\"0 0 1 1\"><path d=\"M0\"></path></svg>"
+  "<!doctype html><html></html>"  ↦ "<!doctype html><html></html>"
+  "<p><b>x</p>"                   ✗ Flaw 0 7 "`</p>` cannot stand here, because `<b>` is still open"
+  "<p>"                           ✗ Flaw 0 0 "`<p>` is never closed"
+  "a</p>"                         ✗ Flaw 0 1 "`</p>` closes nothing"
+  "<dvi></dvi>"                   ✗ Flaw 0 0 "there is no HTML element `<dvi>`"
+  "<p id=a id=b></p>"             ✗ Flaw 0 8 "this tag already has the attribute `id`"
+  "<div/>"                        ✗ Flaw 0 0 "`<div>` cannot close itself, so write `</div>`"
+  "1 < 2"                         ✗ Flaw 0 2 "`<` starts a tag, so write `&lt;` when the sign itself is meant"
+  "<p a"                          ✗ Flaw 0 4 "the text ends inside a tag"
+
+test html_text
+  Element "a" [LinkTo "href" [Words " JAVA\tscript:x"], Present "b" False, Present "c" True] [Words "<&\"'", Group [Digits 5]]  ↦ "<a href=\"about:blank\" c>&lt;&amp;&quot;&#39;5</a>"
+  Element "a" [LinkTo "href" [Words "/x?a=1&b"]] []  ↦ "<a href=\"/x?a=1&amp;b\"></a>"

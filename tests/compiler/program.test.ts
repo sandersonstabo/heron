@@ -33,8 +33,8 @@ describe("the compiler", () => {
 });
 
 describe("compiled programs", () => {
-  test.each([["tests/compiler/language.heron", 44], ["examples/json.heron", 8]] as const)("%s passes", (source, count) => {
-    expect(run(build(source, "test"))).toMatchObject({ status: 0, stdout: `${count} passed\n` });
+  test("the language tests pass", () => {
+    expect(run(build("tests/compiler/language.heron", "test"))).toMatchObject({ status: 0, stdout: "44 passed\n" });
   });
 
   test("a wrong expectation fails", () => {
@@ -137,7 +137,7 @@ counted : Text × Text ⇝¹ 𝟙 ✗ FileError needs write_bytes, print
     const root = write_files({ "good.json": JSON.stringify(value), "bad.json": "[01]" });
     const program = build("examples/show-json.heron", "build");
     expect(run(program, "", join(root, "good.json"))).toMatchObject({ status: 0, stdout: `${JSON.stringify(value, undefined, 2)}\n` });
-    expect(run(program, "", join(root, "bad.json"))).toMatchObject({ status: 1, stderr: `${join(root, "bad.json")}: \`01\` is not a number\n` });
+    expect(run(program, "", join(root, "bad.json"))).toMatchObject({ status: 1, stderr: expect.stringContaining(`bad.json:1:2\n  1 | [01]\n    |  ^`) });
   });
 
   test("a file that cannot be written is reported", () => {

@@ -1,0 +1,267 @@
+gives Request, Response, HttpWrong, respond, serve, serving, fetch, ask_for, header, text_response, html_response, json_response, not_found, request_from, response_text, url_decoded, url_encoded, query_from, explain_http
+
+use base64 (bytes_of, text_of_bytes)
+use html (Html, page_text)
+use json (Json, json_text)
+use list as lists
+use number as numbers (NotNumber)
+use text as texts
+
+Request   = Request {method : Text, path : Text, query : List (Text × Text), headers : List (Text × Text), body : Text}
+Response  = Response {status : ℤ, headers : List (Text × Text), body : Text}
+HttpWrong = HttpWrong ℤ Text
+Coming    = Whole Request Text ⊎ Partial
+Address   = Address Text ℤ Text
+
+most_head = 65536
+most_body = 10485760
+
+port respond : Request → Response
+
+serve : Text × ℤ ⇝¹ 𝟙 ✗ NetError needs listen, accept, receive, send, close, respond
+  host, number ⇒
+    door ← (host, number) @ listen
+    ⇒ serving door
+
+serving : Listener ⇝¹ 𝟙 ✗ NetError needs accept, receive, send, close, respond
+  door ⇒
+    guest ← door @ accept
+    _     ← start (attended guest)
+    ⇒ serving door
+
+attended : Connection ⇝¹ 𝟙 needs receive, send, close, respond
+  guest ⇒
+    ← answered guest "" ▷ (✗ _ ↦ ())
+    ← guest @ close
+
+answered : Connection × Text ⇝¹ 𝟙 ✗ NetError needs receive, send, respond
+  guest, start ⇒
+    coming = request_from start ▷ (found ↦ Ready found; ✗ HttpWrong status sentence ↦ Refused (text_response status sentence))
+    ⇒ coming ▷ (
+        Ready (Whole request rest) ↦ given_answer guest request rest;
+        Ready Partial ↦ more_from guest start;
+        Refused response ↦ (guest, response_text response True) @ send)
+
+Heard = Ready Coming ⊎ Refused Response
+
+more_from : Connection × Text ⇝¹ 𝟙 ✗ NetError needs receive, send, respond
+  guest, start ⇒
+    found ← guest @ receive
+    ⇒ found ▷ (Some t ↦ answered guest (start ⧺ t); None ↦ answer ())
+
+given_answer : Connection × Request × Text ⇝¹ 𝟙 ✗ NetError needs receive, send, respond
+  guest, request, rest ⇒
+    response ← request @ respond
+    last     = header request.headers "connection" ▷ (Some w ↦ texts.lower w = "close"; None ↦ False)
+    ← (guest, response_text (request.method = "HEAD" ▷ (True ↦ response {body = ""}; False ↦ response)) last) @ send
+    ⇒ last ▷ (True ↦ answer (); False ↦ answered guest rest)
+
+header : List (Text × Text) × Text → Maybe Text
+  headers, name ↦ lists.find_first headers (key, _ ↦ texts.lower key = texts.lower name) ▷ (Some (_, value) ↦ Some value; None ↦ None)
+
+request_from : Text → Coming ✗ HttpWrong
+  t ↦ texts.split_once t "\r\n\r\n" ▷ (
+      Some (head, rest) ↦ texts.lines head ▷ (
+      first ∷ others ↦ texts.split first " " ▷ (
+          [method, target, version] ↦ is_version version ▷ (
+          True ↦ with_body method target (map others header_line) rest;
+          False ✗ HttpWrong 505 "only HTTP/1.0 and HTTP/1.1 are spoken here");
+          _ ✗ HttpWrong 400 "the first line of a request has a method, a target and a version");
+      [] ✗ HttpWrong 400 "the request is empty");
+      None ↦ scalars t > most_head ▷ (True ✗ HttpWrong 431 "the headers are too long"; False ↦ Partial))
+
+is_version : Text → Bool
+  w ↦ w = "HTTP/1.1" ∨ w = "HTTP/1.0"
+
+header_line : Text → Text × Text
+  row ↦ texts.split_once row ":" ▷ (Some (name, value) ↦ (texts.lower name, texts.trim value); None ↦ (texts.lower row, ""))
+
+with_body : Text × Text × List (Text × Text) × Text → Coming ✗ HttpWrong
+  method, target, headers, rest ↦ header headers "transfer-encoding" ▷ (
+      Some _ ✗ HttpWrong 501 "a request has to say the length of its body";
+      None ↦ body_length headers ▷ (length ↦ cut_bytes (texts.characters rest) length "") ▷ (
+      Some (body, after) ↦ parts_of target ▷ (path, query ↦ Whole (Request {method, path, query, headers, body}) (texts.from_characters after));
+      None ↦ Partial))
+
+body_length : List (Text × Text) → ℤ ✗ HttpWrong
+  headers ↦ header headers "content-length" ▷ (
+      None ↦ 0;
+      Some w ↦ numbers.whole w ▷ (
+          n ↦ n > most_body ▷ (True ✗ HttpWrong 413 "the body is too long"; False ↦ n);
+          ✗ NotNumber _ ✗ HttpWrong 400 "the length of the body is not a number"))
+
+size_of : Char → ℤ
+  c ↦ code c < 0x80 ▷ (True ↦ 1; False ↦ code c < 0x800 ▷ (True ↦ 2; False ↦ code c < 0x10000 ▷ (True ↦ 3; False ↦ 4)))
+
+byte_size : Text → ℤ
+  t ↦ fold (texts.characters t) 0 (n, c ↦ n + size_of c)
+
+cut_bytes : List Char × ℤ × Text → Maybe (Text × List Char)
+  cs, n, t      ↦ Some (t, cs)   when n ≤ 0
+  c ∷ cs, n, t  ↦ cut_bytes cs (n - size_of c) (t ⧺ text c)
+  [], _, _      ↦ None
+
+parts_of : Text → Text × List (Text × Text)
+  target ↦ texts.split_once target "?" ▷ (Some (path, query) ↦ (url_decoded path, query_from query); None ↦ (url_decoded target, []))
+
+query_from : Text → List (Text × Text)
+  ""  ↦ []
+  t   ↦ map (texts.split t "&") (pair ↦ texts.split_once pair "=" ▷ (Some (name, value) ↦ (plus_decoded name, plus_decoded value); None ↦ (plus_decoded pair, "")))
+
+plus_decoded : Text → Text
+  t ↦ url_decoded (texts.replace t "+" " ")
+
+url_decoded : Text → Text
+  t ↦ text_of_bytes (percent_bytes (bytes_of t)) ▷ (Some found ↦ found; None ↦ t)
+
+percent_bytes : List ℤ → List ℤ
+  37 ∷ a ∷ b ∷ rest  ↦ hex_digit a ≥ 0 ∧ hex_digit b ≥ 0 ▷ (True ↦ (hex_digit a * 16 + hex_digit b) ∷ percent_bytes rest; False ↦ 37 ∷ percent_bytes (a ∷ b ∷ rest))
+  n ∷ rest           ↦ n ∷ percent_bytes rest
+  []                 ↦ []
+
+hex_digit : ℤ → ℤ
+  n  ↦ n - 48   when n ∈ 48‥57
+  n  ↦ n - 55   when n ∈ 65‥70
+  n  ↦ n - 87   when n ∈ 97‥102
+  _  ↦ -1
+
+url_encoded : Text → Text
+  t ↦ fold (bytes_of t) "" (found, n ↦ found ⧺ (is_plain n ▷ (True ↦ text (scalar n); False ↦ "%" ⧺ texts.upper (texts.pad_start (numbers.hex n) 2 '0'))))
+
+is_plain : ℤ → Bool
+  n ↦ n ∈ 48‥57 ∨ n ∈ 65‥90 ∨ n ∈ 97‥122 ∨ n = 45 ∨ n = 46 ∨ n = 95 ∨ n = 126
+
+reason : ℤ → Text
+  200  ↦ "OK"
+  201  ↦ "Created"
+  204  ↦ "No Content"
+  301  ↦ "Moved Permanently"
+  302  ↦ "Found"
+  303  ↦ "See Other"
+  304  ↦ "Not Modified"
+  400  ↦ "Bad Request"
+  401  ↦ "Unauthorized"
+  403  ↦ "Forbidden"
+  404  ↦ "Not Found"
+  405  ↦ "Method Not Allowed"
+  409  ↦ "Conflict"
+  413  ↦ "Content Too Large"
+  422  ↦ "Unprocessable Content"
+  429  ↦ "Too Many Requests"
+  431  ↦ "Request Header Fields Too Large"
+  500  ↦ "Internal Server Error"
+  501  ↦ "Not Implemented"
+  503  ↦ "Service Unavailable"
+  505  ↦ "HTTP Version Not Supported"
+  _    ↦ "Status"
+
+response_text : Response × Bool → Text
+  Response {status, headers, body}, last ↦ "HTTP/1.1 " ⧺ decimal status ⧺ " " ⧺ reason status ⧺ "\r\n" ⧺ header_text headers ⧺ "content-length: " ⧺ decimal (byte_size body) ⧺ "\r\n"
+      ⧺ (last ▷ (True ↦ "connection: close\r\n"; False ↦ "")) ⧺ "\r\n" ⧺ body
+
+header_text : List (Text × Text) → Text
+  headers ↦ fold headers "" (t, (name, value) ↦ t ⧺ on_one_line name ⧺ ": " ⧺ on_one_line value ⧺ "\r\n")
+
+on_one_line : Text → Text
+  t ↦ texts.replace (texts.replace t "\r" " ") "\n" " "
+
+text_response : ℤ × Text → Response
+  status, body ↦ typed status "text/plain; charset=utf-8" body
+
+html_response : ℤ × Html → Response
+  status, page ↦ typed status "text/html; charset=utf-8" (page_text page)
+
+json_response : ℤ × Json → Response
+  status, value ↦ typed status "application/json" (json_text value)
+
+typed : ℤ × Text × Text → Response
+  status, kind, body ↦ Response {status, headers = [("content-type", kind)], body}
+
+not_found = text_response 404 "there is nothing here\n"
+
+fetch : Text ⇝¹ Response ✗ HttpWrong needs connect, send, receive, close
+  url ⇒ ⇒ ask_for "GET" url [] ""
+
+ask_for : Text × Text × List (Text × Text) × Text ⇝¹ Response ✗ HttpWrong needs connect, send, receive, close
+  method, url, headers, body ⇒
+    Address host number target = address_from url
+    line                       ← (host, number) @ connect ▷ (✗ e ✗ net_wrong e)
+    asked                      = method ⧺ " " ⧺ target ⧺ " HTTP/1.1\r\n" ⧺ header_text (("host", host ⧺ ":" ⧺ decimal number) ∷ ("connection", "close") ∷ headers) ⧺ "content-length: " ⧺ decimal (byte_size body) ⧺ "\r\n\r\n" ⧺ body
+    ← (line, asked) @ send ▷ (✗ e ✗ net_wrong e)
+    found                      ← everything line "" ▷ (✗ e ✗ net_wrong e)
+    ← line @ close
+    ! response_from found
+
+everything : Connection × Text ⇝¹ Text ✗ NetError needs receive
+  line, start ⇒
+    found ← line @ receive
+    ⇒ found ▷ (Some t ↦ everything line (start ⧺ t); None ↦ answer start)
+
+net_wrong : NetError → HttpWrong
+  e ↦ HttpWrong 0 (net_explained e)
+
+address_from : Text → Address ✗ HttpWrong
+  url ↦ texts.without_start url "http://" ▷ (
+      Some rest ↦ split_target rest ▷ (place, target ↦ texts.split_once place ":" ▷ (
+          Some (host, number) ↦ Address host (numbers.whole number ▷ (n ↦ n; ✗ NotNumber _ ✗ HttpWrong 0 ("`" ⧺ number ⧺ "` is not the number of a port"))) target;
+          None ↦ Address place 80 target));
+      None ✗ HttpWrong 0 ("only addresses that start with `http://` can be fetched, and `" ⧺ url ⧺ "` does not"))
+
+split_target : Text → Text × Text
+  t ↦ texts.split_once t "/" ▷ (Some (place, path) ↦ (place, "/" ⧺ path); None ↦ (t, "/"))
+
+response_from : Text → Response ✗ HttpWrong
+  t ↦ texts.split_once t "\r\n\r\n" ▷ (
+      Some (head, rest) ↦ texts.lines head ▷ (
+      first ∷ others ↦ Response {status = status_in first, headers = map others header_line, body = body_in (map others header_line) rest};
+      [] ✗ HttpWrong 0 "the answer is empty");
+      None ✗ HttpWrong 0 "the answer ends before its headers do")
+
+status_in : Text → ℤ ✗ HttpWrong
+  first ↦ texts.split first " " ▷ (
+      version ∷ number ∷ _ ↦ numbers.whole number ▷ (n ↦ n; ✗ NotNumber _ ✗ HttpWrong 0 "the answer has no status") when is_version version;
+      _ ✗ HttpWrong 0 "this is not an answer in HTTP/1.1")
+
+body_in : List (Text × Text) × Text → Text ✗ HttpWrong
+  headers, rest ↦ header headers "transfer-encoding" ▷ (
+      Some _ ↦ chunks (texts.characters rest) "";
+      None ↦ header headers "content-length" ▷ (
+          Some w ↦ cut_bytes (texts.characters rest) (numbers.whole w ▷ (n ↦ n; ✗ NotNumber _ ✗ HttpWrong 0 "the length of the answer is not a number")) "" ▷ (Some (body, _) ↦ body; None ✗ HttpWrong 0 "the answer is cut short");
+          None ↦ rest))
+
+chunks : List Char × Text → Text ✗ HttpWrong
+  trust finishes
+  cs, body  ↦ chunk_size cs 0 ▷ (
+      0, _ ↦ body;
+      n, rest ↦ cut_bytes rest n body ▷ (Some (more, after) ↦ chunks (lists.drop after 2) more; None ✗ HttpWrong 0 "the answer is cut short"))
+
+chunk_size : List Char × ℤ → ℤ × List Char
+  '\r' ∷ '\n' ∷ rest, n  ↦ (n, rest)
+  ';' ∷ rest, n          ↦ (n, line_after rest)
+  c ∷ rest, n            ↦ chunk_size rest (hex_digit (code c) ≥ 0 ▷ (True ↦ n * 16 + hex_digit (code c); False ↦ n))
+  [], n                  ↦ (n, [])
+
+line_after : List Char → List Char
+  '\n' ∷ rest  ↦ rest
+  _ ∷ rest     ↦ line_after rest
+  []           ↦ []
+
+explain_http : HttpWrong → Text
+  HttpWrong _ sentence ↦ "[HTTP_WRONG]: " ⧺ sentence ⧺ "\n"
+
+test request_from
+  "GET /a%20b?x=1+2&y HTTP/1.1\r\nHost: h\r\n\r\nrest"  ↦ Whole (Request {method = "GET", path = "/a b", query = [("x", "1 2"), ("y", "")], headers = [("host", "h")], body = ""}) "rest"
+  "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\né!GET"  ↦ Whole (Request {method = "POST", path = "/", query = [], headers = [("content-length", "3")], body = "é!"}) "GET"
+  "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\né"  ↦ Partial
+  "GET / HTTP/1.1\r\nHost"  ↦ Partial
+  "GET /\r\n\r\n"           ✗ HttpWrong 400 "the first line of a request has a method, a target and a version"
+
+test response_from
+  "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\né!\r\nA;b=c\r\n0123456789\r\n0\r\n\r\n"  ↦ Response {status = 200, headers = [("transfer-encoding", "chunked")], body = "é!0123456789"}
+  "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nshort"  ✗ HttpWrong 0 "the answer is cut short"
+
+test url_encoded
+  "a b/é~" ↦ "a%20b%2F%C3%A9~"
+
+test response_text
+  (Response {status = 200, headers = [("x", "a\r\nb: c")], body = "é"}, True) ↦ "HTTP/1.1 200 OK\r\nx: a  b: c\r\ncontent-length: 2\r\nconnection: close\r\n\r\né"

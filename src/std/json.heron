@@ -1,0 +1,296 @@
+gives Json, JsonWrong, JsonUnfit, parse_json, json, json_text, json_pretty, explain_json, explain_unfit, member, text_in, whole_in, flag_in, list_in, json_in
+
+use guest
+use list (find_first)
+use text (line_and_column, lines, repeat)
+
+Json      = Null ⊎ Flag Bool ⊎ Whole ℤ ⊎ Num Text ⊎ Str Text ⊎ Arr (List Json) ⊎ Obj (List (Text × Json))
+JsonWrong = JsonWrong {at : ℤ, line : ℤ, column : ℤ, reason : Text}
+JsonUnfit = JsonUnfit {name : Text, wanted : Text}
+Token     = Sym ℤ Char ⊎ Lit ℤ Json
+Frame     = Seq (List Json) ⊎ Map Text (List (Text × Json))
+Wrong     = Wrong ℤ Text
+
+digit = '0'‥'9'
+hex   = digit ∪ 'a'‥'f' ∪ 'A'‥'F'
+
+parse_json : Text → Json ✗ JsonWrong
+  t ↦ t ▷ signs ⨟ lex ⨟ build ▷ (json ↦ json; ✗ Wrong at reason ✗ (JsonWrong {at = place, line = row, column, reason}) where place = at < 0 ▷ (True ↦ scalars t; False ↦ at), (row, column) = line_and_column t place)
+
+json : List Part → Json ✗ Flaw
+  parts ↦ bits_of parts ▷ lex ⨟ build ▷ (json ↦ json; ✗ Wrong at reason ✗ flaw_at parts at reason)
+
+signs : Char ⇝ Bit
+  At 0
+  At _ ? ⊣  ⇒ ⊣
+  At n ? c  ! Sign n c  ⇒ At (n + 1)
+
+lex : Bit ⇝ Token ✗ Wrong
+  Start
+  Start ? ⊣                         ⇒ ⊣
+  Start ? Sign _ (_ ∈ " \t\r\n")    ⇒ Start
+  Start ? Sign p (c ∈ "[]{},:")     ! Sym p c                  ⇒ Start
+  Start ? Sign p '"'                ⇒ Inside p ""
+  Start ? Sign p (c ∈ digit ∪ "-")  ⇒ Digits p (text c)
+  Start ? Sign p (c ∈ 'a'‥'z')      ⇒ Name p (text c)
+  Start ? Slot p n kind             ! Lit p (filled p n kind)  ⇒ Start
+  Start ? Sign p c                  ✗ Wrong p ("`" ⧺ text c ⧺ "` cannot start a JSON value")
+
+  Name p w ? Sign _ (c ∈ 'a'‥'z')  ⇒ Name p (w ⧺ text c)
+  Name p w ? _                     ! Lit p (word p w)  ⇒ Start ↩
+
+  Digits p d ? Sign _ (c ∈ digit ∪ "+-.eE")  ⇒ Digits p (d ⧺ text c)
+  Digits p d ? _                             ! Lit p (number p d)  ⇒ Start ↩
+
+  Inside p s ? Sign _ '"'                     ! Lit p (Str s)  ⇒ Start
+  Inside p s ? Sign _ '\\'                    ⇒ Escape p s
+  Inside p s ? Sign _ (c ∈ ' '‥'\u{10FFFF}')  ⇒ Inside p (s ⧺ text c)
+  Inside _ _ ? Sign at _                      ✗ Wrong at "a line break or control character inside a string has to be written as an escape"
+  Inside _ _ ? Slot at _ _                    ✗ Wrong at "a hole stands for a whole JSON value, so it cannot be inside a string"
+
+  Escape p s ? Sign _ 'u'                 ⇒ Hex p s 0 1
+  Escape p s ? Sign _ (c ∈ "\"\\/bfnrt")  ⇒ Inside p (s ⧺ text (escape c))
+
+  Hex p s n k      ? Sign _ (c ∈ hex)   ⇒ Hex p s (n * 16 + hex_value c) (k + 1)        when k < 4
+  Hex p s n _      ? Sign _ (c ∈ hex)   ⇒ Pair p s (n * 16 + hex_value c)               when n / 64 = 0x36
+  Hex p s n _      ? Sign at (c ∈ hex)  ⇒ Inside p (s ⧺ text (unicode at (n * 16 + hex_value c)))
+  Pair p s high    ? Sign _ '\\'        ⇒ Second p s high
+  Second p s high  ? Sign _ 'u'         ⇒ Low p s high 0 1
+  Low p s high n k ? Sign _ (c ∈ hex)   ⇒ Low p s high (n * 16 + hex_value c) (k + 1)   when k < 4
+  Low p s high n _ ? Sign at (c ∈ hex)  ⇒ Inside p (s ⧺ text (joined at high (n * 16 + hex_value c)))
+
+  Escape _ _    ? Sign at _    ✗ Wrong at "this is not an escape that JSON has"
+  Hex _ _ _ _   ? Sign at _    ✗ Wrong at "an escape `\\u` needs four hexadecimal digits"
+  Low _ _ _ _ _ ? Sign at _    ✗ Wrong at "an escape `\\u` needs four hexadecimal digits"
+  Pair _ _ _    ? Sign at _    ✗ Wrong at "this escape is half a character, and the other half has to follow"
+  Second _ _ _  ? Sign at _    ✗ Wrong at "this escape is half a character, and the other half has to follow"
+  _             ? ⊣            ✗ Wrong (-1) "the text ends inside a string"
+  _             ? Slot at _ _  ✗ Wrong at "a hole cannot be inside an escape"
+
+build : Token ⇝¹ Json ✗ Wrong
+  Want []
+  Want fs ? Lit _ v    ⇒ Have v fs
+  Want fs ? Sym _ '['  ⇒ Open fs
+  Want fs ? Sym _ '{'  ⇒ Fields fs
+  Want _  ? Sym p c    ✗ Wrong p ("a JSON value is needed here, not `" ⧺ text c ⧺ "`")
+
+  Open fs ? Sym _ ']'  ⇒ Have (Arr []) fs
+  Open fs ? _          ⇒ Want (Seq [] ∷ fs) ↩
+
+  Fields fs ? Sym _ '}'  ⇒ Have (Obj []) fs
+  Fields fs ? _          ⇒ Key [] fs ↩
+
+  Key ms fs     ? Lit _ (Str k)  ⇒ Colon k ms fs
+  Key _ _       ? Lit p _        ✗ Wrong p "the name of a member is a string in quotes"
+  Key _ _       ? Sym p _        ✗ Wrong p "the name of a member is needed here"
+  Colon k ms fs ? Sym _ ':'      ⇒ Want (Map k ms ∷ fs)
+  Colon _ _ _   ? Sym p _        ✗ Wrong p "`:` is needed after the name of a member"
+  Colon _ _ _   ? Lit p _        ✗ Wrong p "`:` is needed after the name of a member"
+
+  Have v (Seq xs ∷ fs)   ? Sym _ ','  ⇒ Want (Seq (v ∷ xs) ∷ fs)
+  Have v (Seq xs ∷ fs)   ? Sym _ ']'  ⇒ Have (Arr (reverse (v ∷ xs))) fs
+  Have v (Map k ms ∷ fs) ? Sym _ ','  ⇒ Key ((k, v) ∷ ms) fs
+  Have v (Map k ms ∷ fs) ? Sym _ '}'  ⇒ Have (Obj (reverse ((k, v) ∷ ms))) fs
+  Have v []              ? ⊣          ! v
+  Have _ (Seq _ ∷ _)     ? Sym p _    ✗ Wrong p "`,` or `]` is needed after an item"
+  Have _ (Seq _ ∷ _)     ? Lit p _    ✗ Wrong p "`,` or `]` is needed after an item"
+  Have _ (Map _ _ ∷ _)   ? Sym p _    ✗ Wrong p "`,` or `}` is needed after a member"
+  Have _ (Map _ _ ∷ _)   ? Lit p _    ✗ Wrong p "`,` or `}` is needed after a member"
+  Have _ []              ? Sym p _    ✗ Wrong p "nothing can follow the whole JSON value"
+  Have _ []              ? Lit p _    ✗ Wrong p "nothing can follow the whole JSON value"
+
+  _ ? ⊣  ✗ Wrong (-1) "the text ends before the JSON value does"
+
+filled : ℤ × ℤ × Text → Json ✗ Wrong
+  _, n, "Text"       ↦ Str (hole n)
+  _, n, "ℤ"          ↦ Whole (hole n)
+  _, n, "Bool"       ↦ Flag (hole n)
+  _, n, "Json"       ↦ hole n
+  _, n, "List Json"  ↦ Arr (hole n)
+  at, _, kind        ✗ Wrong at ("this hole holds " ⧺ kind ⧺ ", but a JSON value is Text, ℤ, Bool, Json or List Json")
+
+word : ℤ × Text → Json ✗ Wrong
+  _, "null"   ↦ Null
+  _, "true"   ↦ Flag True
+  _, "false"  ↦ Flag False
+  at, w       ✗ Wrong at ("`" ⧺ w ⧺ "` is not null, true or false")
+
+number : ℤ × Text → Json ✗ Wrong
+  at, d ↦ d ▷ shape ▷ (
+      Exact n ↦ Whole n;
+      Long ↦ Num d;
+      ✗ Bad ✗ Wrong at ("`" ⧺ d ⧺ "` is not a JSON number"))
+
+Bad    = Bad
+Number = Exact ℤ ⊎ Long
+
+largest = 2305843009213693951
+
+shape : Char ⇝¹ Number ✗ Bad
+  Minus 1
+  Minus _    ? '-'          ⇒ First (-1)
+  Minus s    ? _            ⇒ First s ↩
+  First s    ? '0'          ⇒ Zero s
+  First s    ? c ∈ '1'‥'9'  ⇒ Digits s (code c - code '0')
+  Zero 1     ? ⊣            ! Exact 0
+  Zero _     ? ⊣            ! Long
+  Zero _     ? _            ⇒ Point ↩
+  Digits s n ? c ∈ digit    ⇒ Digits s (n * 10 + code c - code '0')   when n ≤ (largest - 9) / 10
+  Digits _ _ ? _ ∈ digit    ⇒ Many
+  Digits s n ? ⊣            ! Exact (s * n)
+  Digits _ _ ? _            ⇒ Point ↩
+  Many       ? _ ∈ digit    ⇒ Many
+  Many       ? ⊣            ! Long
+  Many       ? _            ⇒ Point ↩
+  Point      ? '.'          ⇒ Tenth
+  Point      ? _ ∈ "eE"     ⇒ Plus
+  Tenth      ? _ ∈ digit    ⇒ Decimals
+  Decimals   ? _ ∈ digit    ⇒ Decimals
+  Decimals   ? _ ∈ "eE"     ⇒ Plus
+  Decimals   ? ⊣            ! Long
+  Plus       ? _ ∈ "+-"     ⇒ Power
+  Plus       ? _            ⇒ Power ↩
+  Power      ? _ ∈ digit    ⇒ Last
+  Last       ? _ ∈ digit    ⇒ Last
+  Last       ? ⊣            ! Long
+  _          ? _            ✗ Bad
+
+escape : Char → Char
+  'b'  ↦ '\b'
+  'f'  ↦ '\f'
+  'n'  ↦ '\n'
+  'r'  ↦ '\r'
+  't'  ↦ '\t'
+  c    ↦ c
+
+hex_value : Char → ℤ
+  c  ↦ code c - code '0'        when c ∈ digit
+  c  ↦ code c - code 'a' + 10   when c ∈ 'a'‥'f'
+  c  ↦ code c - code 'A' + 10
+
+unicode : ℤ × ℤ → Char ✗ Wrong
+  at, n  ✗ Wrong at "this escape is half a character on its own"   when n ∈ 0xD800‥0xDFFF
+  _, n   ↦ scalar n
+
+joined : ℤ × ℤ × ℤ → Char ✗ Wrong
+  _, high, low  ↦ scalar ((high - 0xD800) * 1024 + low - 0xDC00 + 0x10000)   when low ∈ 0xDC00‥0xDFFF
+  at, _, _      ✗ Wrong at "this escape is not the other half of the character before it"
+
+explain_json : Text × Text × JsonWrong → Text
+  name, source, JsonWrong {at = _, line, column, reason} ↦
+      "[JSON_WRONG]: " ⧺ reason ⧺ "\n\n  " ⧺ name ⧺ ":" ⧺ decimal line ⧺ ":" ⧺ decimal column ⧺ "\n  " ⧺ decimal line ⧺ " | " ⧺ content ⧺ "\n  "
+      ⧺ repeat " " (scalars (decimal line)) ⧺ " | " ⧺ repeat " " (column - 1) ⧺ "^\n"
+      where content = row_of (lines source) line
+
+row_of : List Text × ℤ → Text
+  [], _        ↦ ""
+  row ∷ _, 1   ↦ row
+  _ ∷ rows, n  ↦ row_of rows (n - 1)
+
+member : Json × Text → Maybe Json
+  Obj ms, name  ↦ find_first ms (k, _ ↦ k = name) ▷ (Some (_, v) ↦ Some v; None ↦ None)
+  _, _          ↦ None
+
+unfit : Text × Text → JsonUnfit
+  name, wanted ↦ JsonUnfit {name, wanted}
+
+json_in : Json × Text → Json ✗ JsonUnfit
+  json, name ↦ member json name ▷ (Some v ↦ v; None ✗ unfit name "there")
+
+text_in : Json × Text → Text ✗ JsonUnfit
+  json, name ↦ json_in json name ▷ (Str t ↦ t; _ ✗ unfit name "a string")
+
+whole_in : Json × Text → ℤ ✗ JsonUnfit
+  json, name ↦ json_in json name ▷ (Whole n ↦ n; _ ✗ unfit name "a whole number")
+
+flag_in : Json × Text → Bool ✗ JsonUnfit
+  json, name ↦ json_in json name ▷ (Flag b ↦ b; _ ✗ unfit name "true or false")
+
+list_in : Json × Text → List Json ✗ JsonUnfit
+  json, name ↦ json_in json name ▷ (Arr vs ↦ vs; _ ✗ unfit name "a list")
+
+explain_unfit : JsonUnfit → Text
+  JsonUnfit {name, wanted} ↦ "[JSON_UNFIT]: the member `" ⧺ name ⧺ "` is not " ⧺ wanted ⧺ "\n"
+
+json_text : Json → Text
+  v ↦ onto "" v
+
+onto : Text × Json → Text
+  t, Null        ↦ t ⧺ "null"
+  t, Flag True   ↦ t ⧺ "true"
+  t, Flag False  ↦ t ⧺ "false"
+  t, Whole n     ↦ t ⧺ decimal n
+  t, Num d       ↦ t ⧺ d
+  t, Str s       ↦ t ⧺ quoted s
+  t, Arr vs      ↦ listed (t ⧺ "[") vs "" ⧺ "]"
+  t, Obj ms      ↦ membered (t ⧺ "{") ms "" ⧺ "}"
+
+listed : Text × List Json × Text → Text
+  t, [], _           ↦ t
+  t, v ∷ vs, before  ↦ listed (onto (t ⧺ before) v) vs ","
+
+membered : Text × List (Text × Json) × Text → Text
+  t, [], _                ↦ t
+  t, (k, v) ∷ ms, before  ↦ membered (onto (t ⧺ before ⧺ quoted k ⧺ ":") v) ms ","
+
+json_pretty : Json → Text
+  v ↦ laid_out "" v "\n"
+
+laid_out : Text × Json × Text → Text
+  t, Arr [], _     ↦ t ⧺ "[]"
+  t, Obj [], _     ↦ t ⧺ "{}"
+  t, Arr vs, line  ↦ rows_after (t ⧺ "[") vs (line ⧺ "  ") "" ⧺ line ⧺ "]"
+  t, Obj ms, line  ↦ members_after (t ⧺ "{") ms (line ⧺ "  ") "" ⧺ line ⧺ "}"
+  t, v, _          ↦ onto t v
+
+rows_after : Text × List Json × Text × Text → Text
+  t, [], _, _              ↦ t
+  t, v ∷ vs, line, before  ↦ rows_after (laid_out (t ⧺ before ⧺ line) v line) vs line ","
+
+members_after : Text × List (Text × Json) × Text × Text → Text
+  t, [], _, _                   ↦ t
+  t, (k, v) ∷ ms, line, before  ↦ members_after (laid_out (t ⧺ before ⧺ line ⧺ quoted k ⧺ ": ") v line) ms line ","
+
+quoted : Text → Text
+  s ↦ "\"" ⧺ (s ▷ escaped) ⧺ "\""
+
+escaped : Char ⇝¹ Text
+  Done ""
+  Done s ? ⊣           ! s
+  Done s ? c ∈ "\"\\"  ⇒ Done (s ⧺ "\\" ⧺ text c)
+  Done s ? '\n'        ⇒ Done (s ⧺ "\\n")
+  Done s ? '\t'        ⇒ Done (s ⧺ "\\t")
+  Done s ? '\r'        ⇒ Done (s ⧺ "\\r")
+  Done s ? c           ⇒ Done (s ⧺ "\\u00" ⧺ hex_digit (code c / 16) ⧺ hex_digit (code c mod 16))   when code c < 32
+  Done s ? c           ⇒ Done (s ⧺ text c)
+
+hex_digit : ℤ → Text
+  n  ↦ text (scalar (n + code '0'))   when n < 10
+  n  ↦ text (scalar (n - 10 + code 'a'))
+
+test parse_json
+  "[1, {}, -0.5e+10, 12345678901234567890]"  ↦ Arr [Whole 1, Obj [], Num "-0.5e+10", Num "12345678901234567890"]
+  "{\"a\":true}"                  ↦ Obj [("a", Flag True)]
+  "\"\\u0041\\n\\ud83d\\ude00\""  ↦ Str "A\n😀"
+  "-0"                            ↦ Num "-0"
+  "[1,\n  ]"                      ✗ JsonWrong {at = 6, line = 2, column = 3, reason = "a JSON value is needed here, not `]`"}
+  "[1"                            ✗ JsonWrong {at = 2, line = 1, column = 3, reason = "the text ends before the JSON value does"}
+  "01"                            ✗ JsonWrong {at = 0, line = 1, column = 1, reason = "`01` is not a JSON number"}
+  "\"\\uD800x\""                  ✗ JsonWrong {at = 7, line = 1, column = 8, reason = "this escape is half a character, and the other half has to follow"}
+
+written : Json → Text × Text
+  v ↦ (json_text v, json_pretty v)
+
+test written
+  Obj [("a\"", Arr [Null, Whole (-3)]), ("b", Obj [])]  ↦ ("{\"a\\\"\":[null,-3],\"b\":{}}", "{\n  \"a\\\"\": [\n    null,\n    -3\n  ],\n  \"b\": {}\n}")
+  Str "\u{1f}é"  ↦ ("\"\\u001fé\"", "\"\\u001fé\"")
+
+wrong_in : Text → Text
+  t ↦ parse_json t ▷ (_ ↦ ""; ✗ wrong ↦ explain_json "a.json" t wrong)
+
+test wrong_in
+  "{\n  \"a\" 1\n}" ↦ "[JSON_WRONG]: `:` is needed after the name of a member\n\n  a.json:2:7\n  2 |   \"a\" 1\n    |       ^\n"
+
+test json
+  [Raw "{\"a\": ", Hole 0 "Float", Raw "}"]  ✗ Flaw 1 0 "this hole holds Float, but a JSON value is Text, ℤ, Bool, Json or List Json"
+  [Raw "[1,", Raw " "]                       ✗ Flaw 1 1 "the text ends before the JSON value does"

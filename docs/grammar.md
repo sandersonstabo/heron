@@ -66,4 +66,4 @@ A whole file can be read the same way:
 use html "page.html" as page
 ```
 
-A hole `⟨title : Text⟩` in the file names a parameter with its type, and every other hole is an expression that may use the parameters. Here `page` is a function of the typed holes in the order they are written, or a plain value when there are none.
+A hole `⟨title : Text⟩` in the file names a parameter with its type and shows it. `⟨users : List User ↦ map users row⟩` names one and shows something made from it. Every other hole is an expression that may use the parameters. Here `page` is a function of the typed holes in the order they are written, or a plain value when there are none.
