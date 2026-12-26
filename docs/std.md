@@ -16,6 +16,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
+| `crypto/scram` | SCRAM for both sides: proving a password without sending it, over any hash |
 | `data/array` | Arrays from lists and from a function, and back to a list |
 | `data/arriving` | Bytes that come in pieces, put together once enough are there |
 | `data/bytes` | Finding, joining and comparing bytes, and bytes as text or as a number |
