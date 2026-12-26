@@ -36,6 +36,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
 | `format/png` | `decode` with a largest number of pixels, and `encode`. Reads every kind, depth and interlacing, and `chunks` gives the rest of the file |
 | `format/tar` | `unpack` and `pack` for ustar, pax and GNU archives |
+| `format/vp8` | The lossy picture inside a WebP file, read |
+| `format/vp8l` | The lossless picture inside a WebP file, read and written |
+| `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss, and `chunks` for the rest of the file |
 | `format/zip` | `members` lists the files, `content` unpacks one up to a largest size, and `pack` writes an archive with stored, DEFLATE or Zstandard files. Reads and writes zip64 |
 | `hash/sha256`, `hash/sha512`, `hash/sha224`, `hash/sha384`, `hash/sha512_256`, `hash/sha1`, `hash/md5` | The SHA-2 family, and SHA-1 and MD5 for formats that still ask for them |
 | `hash/sha3_224` to `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |

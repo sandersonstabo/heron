@@ -1,0 +1,154 @@
+gives decode, decode_all, encode, encode_all, chunks
+
+use std/compress/output (BadPack)
+use std/data/array
+use std/data/list as lists
+use std/data/words
+use std/format/binary
+use std/format/picture
+use std/format/vp8 as vp8
+use std/format/vp8l as vp8l
+
+Chunk = Chunk {name : Text, content : Array Byte}
+Sheet = Sheet {width : 0‥, height : 0‥, moving : Bool, parts : List Chunk}
+Piece = Piece {picture : Picture, x : ℤ, y : ℤ, delay : ℤ, blended : Bool, cleared : Bool}
+
+chunks : Array Byte → List (Text × Array Byte) ✗ BadPack
+  src ↦ map (chunks_of src) (c ↦ (c.name, c.content))
+
+chunks_of : Array Byte → List Chunk ✗ BadPack
+  src ↦ ensure (#src ≥ 20 ∧ part src 0 4 = bytes "RIFF" ∧ part src 8 4 = bytes "WEBP") 0 "this is not a WebP" ▷ (_ ↦ each_chunk src 12 (inside src 8 (low_number src 4 4) + low_number src 4 4) [])
+
+each_chunk : Array Byte × ℤ × ℤ × List Chunk → List Chunk ✗ BadPack
+  trust finishes
+  src, at, end, found  ↦ at + 8 > end ▷ (
+      True ↦ reverse found;
+      False ↦ low_number src (at + 4) 4 ▷ (size ↦ each_chunk src (at + 8 + size + size mod 2) end (Chunk {name = text_in src at 4, content = piece src (at + 8) size} ∷ found)))
+
+named : List Chunk × Text → Maybe (Array Byte)
+  parts, name ↦ lists.find_first parts (c ↦ c.name = name) ▷ (Some c ↦ Some c.content; None ↦ None)
+
+sheet_of : Array Byte × ℤ → Sheet ✗ BadPack
+  src, limit ↦ chunks_of src ▷ (parts ↦ named parts "VP8X" ▷ (
+      Some b ↦ ensure (#b ≥ 10) 20 "the head is too short" ▷ (_ ↦ sized (low_number b 4 3 + 1) (low_number b 7 3 + 1) (item_at b 0 / 2 mod 2 = 1) parts limit);
+      None ↦ still_size parts ▷ (width, height ↦ sized width height False parts limit)))
+
+sized : ℤ × ℤ × Bool × List Chunk × ℤ → Sheet ✗ BadPack
+  width, height, moving, parts, limit ↦ fits_limit width height limit ▷ (_ ↦ Sheet {width = positive width, height = positive height, moving, parts})
+
+positive : ℤ → 0‥
+  n  ↦ n   when n ≥ 0
+  _  ↦ 0
+
+still_size : List Chunk → ℤ × ℤ ✗ BadPack
+  parts ↦ named parts "VP8 " ▷ (
+      Some b ↦ vp8.size_of b;
+      None ↦ named parts "VP8L" ▷ (Some b ↦ low_number b 1 4 ▷ (head ↦ (head mod 16384 + 1, head / 16384 mod 16384 + 1)); None ✗ BadPack 12 "the file has no picture"))
+
+decode : Array Byte × ℤ → Picture ✗ BadPack
+  src, limit ↦ sheet_of src limit ▷ (sheet ↦ sheet.moving ▷ (
+      True ↦ named sheet.parts "ANMF" ▷ (Some b ↦ first_canvas sheet (piece_in b sheet); None ✗ BadPack 12 "the file has no picture");
+      False ↦ picture_in sheet.parts sheet.width sheet.height))
+
+first_canvas : Sheet × Piece → Picture
+  sheet, now ↦ Picture {width = sheet.width, height = sheet.height, channels = 4, sample_size = 1, pixels = freeze (placed (array (sheet.width * sheet.height * 4) 0) sheet now 0 False)}
+
+picture_in : List Chunk × ℤ × ℤ → Picture ✗ BadPack
+  parts, width, height ↦ still_size parts ▷ (wide, high ↦ ensure (wide = width ∧ high = height) 12 "the picture does not have its size" ▷ (_ ↦ named parts "VP8 " ▷ (
+      Some b ↦ vp8.decode b (width * height) ▷ (p ↦ named parts "ALPH" ▷ (Some c ↦ with_clearness p (clearness_in c width height); None ↦ p));
+      None ↦ named parts "VP8L" ▷ (Some b ↦ vp8l.decode b (width * height); None ✗ BadPack 12 "the file has no picture"))))
+
+with_clearness : Picture × Array Byte → Picture
+  p, clearness ↦ with_channels p 4 ▷ (p ↦ p {pixels = freeze (each_clear clearness 0 (thaw p.pixels))})
+
+each_clear : Array Byte × ℤ × (Array Byte)¹ → (Array Byte)¹
+  clearness, at, made  ↦ made   when at ≥ #clearness
+  clearness, at, made  ↦ each_clear clearness (at + 1) (put_at made (at * 4 + 3) (item_at clearness at))
+
+clearness_in : Array Byte × ℤ × ℤ → Array Byte ✗ BadPack
+  b, width, height ↦ high_number b 0 1 ▷ (head ↦ head mod 4 ▷ (
+      0 ↦ piece b 1 (width * height);
+      1 ↦ greens (vp8l.decode_image b 1 width height);
+      _ ✗ BadPack 0 "the clearness is packed in an unknown way") ▷ (packed ↦ head / 4 mod 4 ▷ (
+          0 ↦ packed;
+          kind ↦ freeze (each_filtered (thaw packed) kind width 0 (width * height)))))
+
+greens : Array (0‥0xffffffff) → Array Byte
+  dots ↦ array_by (#dots) (n ↦ item_at dots n / 256 mod 256)
+
+each_filtered : (Array Byte)¹ × ℤ × ℤ × ℤ × ℤ → (Array Byte)¹
+  made, _, _, at, end         ↦ made   when at ≥ end
+  made, kind, width, at, end  ↦ look_at made at ▷ (made, n ↦ guessed made kind width at ▷ (made, guess ↦ each_filtered (put_at made at ((n + guess) mod 256)) kind width (at + 1) end))
+
+guessed : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹ × ℤ
+  made, _, _, 0          ↦ (made, 0)
+  made, kind, width, at  ↦ at < width ∨ kind = 1 ∧ at mod width > 0 ▷ (
+      True ↦ look_at made (at - 1);
+      False ↦ kind < 3 ∨ at mod width = 0 ▷ (
+          True ↦ look_at made (at - width);
+          False ↦ look_at made (at - 1) ▷ (made, a ↦ look_at made (at - width) ▷ (made, b ↦ look_at made (at - width - 1) ▷ (made, c ↦ (made, in_byte (a + b - c)))))))
+
+in_byte : ℤ → Byte
+  n  ↦ n   when n ∈ 0‥255
+  n  ↦ n < 0 ▷ (True ↦ 0; False ↦ 255)
+
+piece_in : Array Byte × Sheet → Piece ✗ BadPack
+  b, sheet ↦ ensure (#b ≥ 16) 12 "a frame has no head" ▷ (_ ↦ (low_number b 0 3 * 2, low_number b 3 3 * 2, low_number b 6 3 + 1, low_number b 9 3 + 1) ▷ (x, y, width, height ↦
+      ensure (x + width ≤ sheet.width ∧ y + height ≤ sheet.height) 12 "a frame is outside of the picture" ▷ (_ ↦
+      Piece {picture = picture_in (each_chunk b 16 (#b) []) width height, x, y, delay = low_number b 12 3, blended = item_at b 15 / 2 mod 2 = 0, cleared = item_at b 15 mod 2 = 1})))
+
+decode_all : Array Byte × ℤ → Animation ✗ BadPack
+  src, limit ↦ sheet_of src limit ▷ (sheet ↦ sheet.moving ▷ (
+      True ↦ keep sheet.parts (c ↦ c.name = "ANMF") ▷ (pieces ↦ sheet.width * sheet.height * #pieces > limit ▷ (
+      True ✗ TooLarge limit;
+      False ↦ Animation {width = sheet.width, height = sheet.height, loops = Some (named sheet.parts "ANIM" ▷ (Some b ↦ low_number b 4 2; None ↦ 0)), frames = each_piece pieces sheet (zeros (sheet.width * sheet.height * 4)) True}));
+      False ↦ Animation {width = sheet.width, height = sheet.height, loops = None, frames = [Frame {picture = picture_in sheet.parts sheet.width sheet.height, delay = 0}]}))
+
+each_piece : List Chunk × Sheet × Array Byte × Bool → List Frame ✗ BadPack
+  [], _, _, _                         ↦ []
+  c ∷ rest, sheet, before, untouched  ↦ piece_in c.content sheet ▷ (now ↦ is_whole now sheet ▷ (whole ↦ untouched ∨ whole ∧ (¬ now.blended ∨ now.picture.channels = 3) ▷ (fresh ↦
+      freeze (placed (thaw before) sheet now 0 (now.blended ∧ ¬ fresh)) ▷ (pixels ↦
+      Frame {picture = Picture {width = sheet.width, height = sheet.height, channels = 4, sample_size = 1, pixels}, delay = now.delay} ∷ each_piece rest sheet (now.cleared ▷ (True ↦ freeze (each_cleared (thaw pixels) sheet now 0); False ↦ pixels)) (now.cleared ∧ (whole ∨ fresh))))))
+
+is_whole : Piece × Sheet → Bool
+  now, sheet ↦ now.picture.width = sheet.width ∧ now.picture.height = sheet.height
+
+each_cleared : (Array Byte)¹ × Sheet × Piece × ℤ → (Array Byte)¹
+  trust finishes
+  made, sheet, now, y  ↦ y ≥ now.picture.height ▷ (True ↦ made; False ↦ each_cleared (copied_in made (((now.y + y) * sheet.width + now.x) * 4) (zeros (now.picture.width * 4)) 0 (now.picture.width * 4)) sheet now (y + 1))
+
+placed : (Array Byte)¹ × Sheet × Piece × ℤ × Bool → (Array Byte)¹
+  made, sheet, now, _, blended ↦ with_channels now.picture 4 ▷ (p ↦ each_placed made p.pixels (p.width * 4) (sheet.width * 4) ((now.y * sheet.width + now.x) * 4) 0 p.height blended)
+
+each_placed : (Array Byte)¹ × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × Bool → (Array Byte)¹
+  made, _, _, _, _, y, end, _                   ↦ made   when y ≥ end
+  made, src, wide, stride, to, y, end, blended  ↦ each_placed (blended ▷ (True ↦ each_blend made src (y * wide) (to + y * stride) 0 wide; False ↦ copied_in made (to + y * stride) src (y * wide) wide)) src wide stride to (y + 1) end blended
+
+each_blend : (Array Byte)¹ × Array Byte × ℤ × ℤ × ℤ × ℤ → (Array Byte)¹
+  made, _, _, _, x, end        ↦ made   when x ≥ end
+  made, src, from, to, x, end  ↦ item_at src (from + x + 3) ▷ (
+      0 ↦ each_blend made src from to (x + 4) end;
+      255 ↦ each_blend (copied_in made (to + x) src (from + x) 4) src from to (x + 4) end;
+      alpha ↦ look_at made (to + x + 3) ▷ (made, under ↦ under * (256 - alpha) / 256 ▷ (share ↦ 0x1000000 / (alpha + share) ▷ (scale ↦
+      each_blend (put_at (each_mixed made src (from + x) (to + x) 0 alpha share scale) (to + x + 3) ((alpha + share) mod 256)) src from to (x + 4) end))))
+
+each_mixed : (Array Byte)¹ × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → (Array Byte)¹
+  made, _, _, _, i, _, _, _                    ↦ made   when i ≥ 3
+  made, src, from, to, i, alpha, share, scale  ↦ look_at made (to + i) ▷ (made, n ↦ each_mixed (put_at made (to + i) ((item_at src (from + i) * alpha + n * share) * scale / 0x1000000 mod 256)) src from to (i + 1) alpha share scale)
+
+packed : Text × Array Byte → Array Byte
+  name, b ↦ joined [bytes name, low_bytes (#b) 4, b, zeros (#b mod 2)]
+
+whole_file : List (Array Byte) → Array Byte
+  parts ↦ joined parts ▷ (b ↦ joined [bytes "RIFF", low_bytes (#b + 4) 4, bytes "WEBP", b])
+
+encode : Picture → Array Byte ✗ BadPack
+  p ↦ whole_file [packed "VP8L" (vp8l.encode p)]
+
+encode_all : Animation → Array Byte ✗ BadPack
+  all ↦ whole_file (packed "VP8X" (joined [these [0x12, 0, 0, 0], low_bytes (all.width - 1) 3, low_bytes (all.height - 1) 3]) ∷ packed "ANIM" (joined [these [0, 0, 0, 0], low_bytes (all.loops ▷ (Some n ↦ n; None ↦ 1)) 2]) ∷ each_frame all.frames all)
+
+each_frame : List Frame × Animation → List (Array Byte) ✗ BadPack
+  [], _              ↦ []
+  frame ∷ rest, all  ↦ ensure (frame.picture.width = all.width ∧ frame.picture.height = all.height) 0 "a frame does not have the size of the animation" ▷ (_ ↦
+      packed "ANMF" (joined [zeros 6, low_bytes (all.width - 1) 3, low_bytes (all.height - 1) 3, low_bytes frame.delay 3, [2], packed "VP8L" (vp8l.encode frame.picture)]) ∷ each_frame rest all)
