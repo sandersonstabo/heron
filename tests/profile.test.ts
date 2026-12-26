@@ -29,7 +29,7 @@ describe("a release build", () => {
   });
 
   test("computes constants to what a debug build computes at run time", () => {
-    const [debug, release] = both(`numbers = [-7 / 2, -7 mod 2, 7 / -2, 7 mod -2, bits_and 12 10, bits_or 12 10, bits_xor 12 10, 2305843009213693951 * 2 + 1, -2305843009213693951 * 2 - 2]
+    const [debug, release] = both(`numbers = [-7 / 2, -7 mod 2, 7 / -2, 7 mod -2, 12 ∧ 10, 12 ∨ 10, 12 ⊕ 10, 2305843009213693951 * 2 + 1, -2305843009213693951 * 2 - 2]
 
 primes = sieve (up 2 60)
 

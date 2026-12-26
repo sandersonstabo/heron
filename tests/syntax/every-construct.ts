@@ -13,6 +13,11 @@ Pairs = List (ℤ × 0‥9) × ℕ → Text ✗ E
 
 Below = ‥-1
 
+Word = ℤ mod (2^8 * 4 - 1 + 2)
+
+mix : Word → (ℤ mod 7)¹
+  x ↦ x ⊕ -x^2 ⋘ 7 ≪ 1 + x ≫ 3 ⊕ y ⋙ 2
+
 h : P A → B
   P {x, y = Q {x = [z]}}, Q  ↦ (y.x {x = 1}).y Q {x, y = 2}.x (1).a
 

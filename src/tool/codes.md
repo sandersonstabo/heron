@@ -786,6 +786,22 @@ f : ℤ → 0‥255
   n ↦ (n + 1) mod 256
 ```
 
+## NOT_MODULAR
+
+`ℤ mod n` has `+`, `-`, `*` and `^`, and also the operators on bits when n is a power of 2. Only such a number has a fixed count of bits that `⋘` and `⋙` can turn.
+
+Fix: divide the number that `residue` gives, or use a type such as `ℤ mod 2^32`.
+
+```wrong
+f : ℤ mod 2^32 → ℤ
+  x ↦ residue (x / 2)
+```
+
+```right
+f : ℤ mod 2^32 → ℤ
+  x ↦ residue x / 2
+```
+
 ## NOT_JOINABLE
 
 `⧺` joins two texts or two lists.

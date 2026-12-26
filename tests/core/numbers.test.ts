@@ -24,7 +24,7 @@ read : Text → ℤ
   t ↦ whole t ▷ (n ↦ n; ✗ _ ↦ 0)
 
 results : ℤ × ℤ → Text
-  a, b ↦ join (map [a + b, a - b, a * b, a / b, a mod b, order a b, bits_and a b, bits_or a b, bits_xor a b] decimal) " "
+  a, b ↦ join (map [a + b, a - b, a * b, a / b, a mod b, order a b, a ∧ b, a ∨ b, a ⊕ b] decimal) " "
 
 order : ℤ × ℤ → ℤ
   a, b  ↦ -1   when a < b

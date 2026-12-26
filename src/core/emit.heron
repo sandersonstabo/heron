@@ -138,14 +138,14 @@ likely : List Held × Atom → List ℤ
   _, _         ↦ []
 
 operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
-  _, held, v, Math p a b, live, w               ↦ (Ready (then spill (math p held a b to)) after, w)                 where (to, after, spill) = placed held v live (likely held a)
-  _, held, v, Read a at _, live, w              ↦ (Ready (sequence [spill, code, load to from (at * 8)]) after, w)   where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
+  _, held, v, Math p a b, live, w               ↦ (Ready (then spill (math p held a b to (is_pointer v))) after, w)                            where (to, after, spill) = placed held v live (likely held a)
+  _, held, v, Read a at _, live, w              ↦ (Ready (sequence [spill, code, load to from (at * 8)]) after, w)                             where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
   _, held, v, Truth (Equal a b), live, w        ↦ (Ready (sequence [keeping, moves_code [(rdi, source_of held a), (rsi, source_of held b)], Call "%equal", truth_byte equal rax, spill, doubled to rax 1]) after, with_top w kept)
       where (kept, keeping) = saved (only_live held live) (slots_used held), (to, after, spill) = placed kept v live []
   _, held, v, Truth (Shaped a kind n), live, w  ↦ (Ready (sequence [spill, code, constant rcx 0, low_bits from 7, skip not_equal (then (compare_half from 4 (shape_of kind n)) (truth_byte equal rcx)), doubled to rcx 1]) after, w)
       where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
   _, held, v, Truth (Compare c a b), live, w    ↦ (Ready (sequence [spill, compared held a b, truth_byte c rax, doubled to rax 1]) after, w)   where (to, after, spill) = placed held v live []
-  _, held, v, Truth (Ordered c a b), live, w    ↦ (Ready (sequence [spill, ordered held a b, truth_byte c rax, doubled to rax 1]) after, w)   where (to, after, spill) = placed held v live []
+  _, held, v, Truth (Ordered c a b), live, w    ↦ (Ready (sequence [spill, ordered held a b, truth_byte c rax, doubled to rax 1]) after, w)    where (to, after, spill) = placed held v live []
   env, held, v, Make kind atoms cell, live, w   ↦ (Ready (sequence [spill, built env held (shape_of kind (#atoms)) atoms cell, move to rax]) after, w)   where (to, after, spill) = placed held v live []
   env, held, v, Lambda p n atoms, live, w       ↦ (Ready (sequence [spill, built env held (shape_of (closure_kind + n) (#atoms + 1)) (Fixed p ∷ atoms) (-1), move to rax]) after, w)   where (to, after, spill) = placed held v live []
   env, held, v, Prim p atoms, live, w           ↦ is_inline p ▷ (
@@ -155,12 +155,13 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
 is_inline : Text → Bool
   p ↦ contains ["%place", "%fill", "%text_start", "%text_end", "%item_at", "%put_at", "%size", "%set_state", "%taken_state", "%system_byte", "%system_size", "%system_address"] p
 
-math : Text × List Held × Atom × Atom × ℤ → Code
-  "^", held, a, Word n, to  ↦ then (brought held a to) (xor_constant to n)
-  "~", held, a, Word n, to  ↦ then (brought held a to) (subtract_constant to n)   when fits_word n
-  "~", held, a, b, to       ↦ sequence [brought held a rax, second, subtract rax y, move to rax]   where (second, y) = in_register held b rcx
-  w, held, a, b, to         ↦ sequence [first, second, guarded (unsure [(a, x), (b, y)]) (quick_math w held (a, x) (b, y)) (may_overflow w) slow, move to rax]
-      where (first, x) = in_register held a rax, (second, y) = b ▷ (Word n ↦ fits_word n ▷ (True ↦ (Nothing, rcx); False ↦ in_register held b rcx); _ ↦ in_register held b rcx), slow = then (moves_code [(rax, source_of held a), (rcx, source_of held b)]) (Call ("%slow:" ⧺ w))
+math : Text × List Held × Atom × Atom × ℤ × Bool → Code
+  "^", held, a, Word n, to, _  ↦ then (brought held a to) (xor_constant to n)
+  "~", held, a, Word n, to, _  ↦ then (brought held a to) (subtract_constant to n)   when fits_word n
+  "~", held, a, b, to, _       ↦ sequence [brought held a rax, second, subtract rax y, move to rax]   where (second, y) = in_register held b rcx
+  w, held, a, b, to, grows     ↦ sequence [first, second, guarded (unsure pairs) (quick_math w held (a, x) (b, y)) (grows ∧ may_overflow w) slow, move to rax]
+      where (first, x) = in_register held a rax, (second, y) = b ▷ (Word n ↦ fits_word n ▷ (True ↦ (Nothing, rcx); False ↦ in_register held b rcx); _ ↦ in_register held b rcx),
+            pairs = w = "≫" ∨ w = "≪" ▷ (True ↦ [(a, x)]; False ↦ [(a, x), (b, y)]), slow = then (moves_code [(rax, source_of held a), (rcx, source_of held b)]) (Call ("%slow:" ⧺ w))
 
 may_overflow : Text → Bool
   w ↦ contains ["+", "-", "*", "/"] w
@@ -182,6 +183,13 @@ quick_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) → Code
   "and", held, (_, x), (b, _)       ↦ sequence [move rax x, second, both_bits rax z]     where (second, z) = in_register held b rcx
   "or", held, (_, x), (b, _)        ↦ sequence [move rax x, second, either_bits rax z]   where (second, z) = in_register held b rcx
   "xor", held, (_, x), (b, _)       ↦ sequence [move rax x, second, differing_bits rax z, offset_address rax rax 1]   where (second, z) = in_register held b rcx
+  "≪", _, (_, x), (Word n, _)       ↦ n > 125 ▷ (True ↦ constant rax 1; False ↦ sequence [offset_address rax x (-1), shift_left rax (n / 2), add_constant rax 1])
+  "≪", _, (_, x), (_, y)            ↦ sequence [move rcx y, offset_address rax x (-1), compare_constant rcx 125, skip below_equal (constant rax 0), shift_right rcx 1, shift_left_by_count, add_constant rax 1]
+  "≫", _, (_, x), (Word n, _)       ↦ sequence [move rax x, shift_right_signed rax (n > 125 ▷ (True ↦ 63; False ↦ n / 2)), or_constant rax 1]
+  "≫", _, (_, x), (_, y)            ↦ sequence [move rcx y, move rax x, compare_constant rcx 125, skip below_equal (constant rcx 127), shift_right rcx 1, shift_right_by_count, or_constant rax 1]
+  "⋘8", _, (_, x), (b, y)           ↦ turned 8 x b y
+  "⋘16", _, (_, x), (b, y)          ↦ turned 16 x b y
+  "⋘32", _, (_, x), (b, y)          ↦ turned 32 x b y
   "/", _, (_, x), (Word n, _)       ↦ sequence [move rax x, shift_right_signed rax (power_of (n / 2)), or_constant rax 1, test_bits rax rax]   when power_of (n / 2) > 0
   "mod", _, (_, x), (Word n, _)     ↦ then (move rax x) (and_constant rax (n - 2))                     when power_of (n / 2) > 0 ∧ n < 0x7FFFFFFF
   "mod", _, (_, x), (Word n, _)     ↦ sequence [move rax x, constant rcx (n - 2), both_bits rax rcx]   when power_of (n / 2) > 0
@@ -189,6 +197,10 @@ quick_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) → Code
   "mod", held, (a, _), (Word n, _)  ↦ divided_by held a (n / 2) rax (differing_bits rcx rcx) rcx       when n > 6
   "/", held, (a, _), (b, _)         ↦ divided held a b rax (then (add rax rax) (offset_address rax rax 1))
   _, held, (a, _), (b, _)           ↦ divided held a b rax (doubled rax rdx 1)
+
+turned : ℤ × ℤ × Atom × ℤ → Code
+  size, x, Word n, _  ↦ sequence [move rax x, shift_right_signed rax 1, turn_left size (n / 2), doubled rax rax 1]
+  size, x, _, y       ↦ sequence [move rcx y, move rax x, shift_right rcx 1, shift_right_signed rax 1, turn_left_by_count size, doubled rax rax 1]
 
 power_of : ℤ → ℤ
   n  ↦ power_from n 0   when n > 0
@@ -208,7 +220,7 @@ around_rdx : ℤ → Code × Code
   to ↦ to = rdx ▷ (True ↦ (Nothing, Nothing); False ↦ (store r14 scratch_place rdx, load rdx r14 scratch_place))
 
 divided : List Held × Atom × Atom × ℤ × Code → Code
-  held, a, b, to, finish ↦ sequence [moves_code [(rax, source_of held a), (rcx, source_of held b)], kept, shift_right_signed rax 1, shift_right_signed rcx 1, test_bits rcx rcx, TailIf equal "%zero", divide_rax rcx, test_bits rdx rdx,
+  held, a, b, to, finish ↦ sequence [moves_code [(rax, source_of held a), (rcx, source_of held b)], kept, shift_right_signed rax 1, shift_right_signed rcx 1, test_bits rcx rcx, skip not_equal (Call "%zero"), divide_rax rcx, test_bits rdx rdx,
       skip equal_after (sequence [differing_bits rcx rdx, skip greater_equal_sign (sequence [differing_bits rcx rdx, subtract_constant rax 1, add rdx rcx])]), finish, given_back, move to rax]
       where (kept, given_back) = around_rdx to
 

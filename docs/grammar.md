@@ -43,6 +43,8 @@ pages/cart.html        use html "pages/cart.html" as cart
 - A parenthesis holds a choice when `↦` or `✗` appears in it outside any inner bracket. Otherwise it holds a value or a tuple.
 - `.` and `{` bind tightest, so `f p.name` gives `f` the name, and `f p {age = 1}` gives it the changed `p`.
 - `¬` covers a whole comparison, so `¬ x = y` is `¬ (x = y)`.
+- `^` binds tighter than `-` before it, so `-x^2` is `-(x^2)`. It groups to the right.
+- `⊕` is looser than the shifts, and the shifts are looser than `+`, so `x ⋙ 7 ⊕ x ≫ 3` needs no parentheses and `x + y ⋘ 7` turns the sum.
 - `‥` is looser than arithmetic, so `0‥n - 1` ends at `n - 1`.
 - `∈` in a pattern applies to the whole pattern before it.
 - `▷` and `@` have the same strength, so `x ▷ f @ print` asks `print` with `f x`.
@@ -67,7 +69,9 @@ The formatter rewrites the plain spelling to the symbol.
 | `++` | `⧺` | `..` | `‥` |
 | `/=` | `≠` | `<=`, `>=` | `≤`, `≥` |
 | `~>1` | `⇝¹` | `-\|` | `⊣` |
-| `^1` | `¹` | | |
+| `~1` | `¹` | `<+>` | `⊕` |
+| `<<` | `≪` | `~>>` | `≫` |
+| `<<<` | `⋘` | `>>>` | `⋙` |
 
 A name may end in `∥`, also written `||`, as in `map∥`. In a path the symbol `‥` still means the folder above.
 

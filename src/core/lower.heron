@@ -5,9 +5,11 @@ use check/machine (states_of)
 use check/type
 use data/list
 use data/table
+use std/number (power)
 use machine/encode (equal, not_equal, less, less_equal, greater, greater_equal, below, below_equal)
 use names/resolve
 use syntax/tree
+use core/bounds
 use core/script
 use core/names
 use core/term
@@ -57,6 +59,7 @@ tags_in : Item → List Text
 
 is_flat : Known × Type → Bool
   _, Range (Some low) (Some high)  ↦ low ≥ -largest_word ∧ high ≤ largest_word
+  _, Modulo n                      ↦ n ≤ largest_word + 1
   _, Con "Char" _                  ↦ True
   _, Con "𝟙" _                     ↦ True
   known, Con w []                  ↦ find known.data w ≠ None ∧ #tagged > 1 ∧ every tagged (_, ts ↦ ts = [])   where tagged = tags_with_fields known w
@@ -154,13 +157,16 @@ lower : Ctx × Expr × ℤ × Work → Value × Type × Work
   ctx, Apply _ (Name _ ["%start"]) [e], _, s      ↦ lower_start ctx e "Begin@" s
   ctx, Apply _ (Name _ ["%forget"]) [e], _, s     ↦ lower_start ctx e "Forget@" s
   ctx, Apply _ (Name _ [w]) es, _, s              ↦ (v, t, s2)   when task_named w ≠ ""              where (a, s1) = lower_boxed ctx es s, (v, t, s2) = made_task ctx (task_named w) [a] s1
+  ctx, Apply _ (Name _ ["%worked"]) [e, Constant _ (Whole n)], _, s  ↦ (v, n = 0 ▷ (True ↦ t; False ↦ Modulo n), s1)   where (v, t, s1) = lower ctx e 1 s
+  ctx, Apply at (Name _ ["%into"]) [e, Constant b (Whole n)], _, s  ↦ (v, Modulo n, s1)              where (v, _, s1) = lower_binary ctx at "mod" e (Constant b (Whole n)) 1 s
+  ctx, Apply _ (Name _ ["%residue"]) [e], _, s    ↦ (v, residues t, s1)                              where (v, t, s1) = lower ctx e 1 s
   ctx, Apply _ (Tag _ w) es, _, s                 ↦ (v, owner_of ctx w ts, s2)
       where (atoms, ts, s1) = lower_atoms ctx es s, (v, _, s2) = done_op ctx (Make (tag_number ctx.g w) atoms (-1)) unknown s1
   ctx, Apply at (Choice b cs) es, want, s         ↦ lower_joined ctx (Binary at "▷" (es ▷ ([e] ↦ e; _ ↦ Tuple at es)) (Choice b cs)) want s
   ctx, Apply _ f es, _, s                         ↦ lower_apply ctx f es s
   ctx, Unary _ "¬" e, _, s                        ↦ done_op ctx (Math "^" a (Word 2)) truth s2       where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
   ctx, Unary _ "#" e, _, s                        ↦ done_op ctx (Prim "%length" [a]) word_sized s2   where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
-  ctx, Unary _ _ e, _, s                          ↦ done_op ctx (Math "-" (Word 1) a) integer s2     where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
+  ctx, Unary _ _ e, _, s                          ↦ done_op ctx (Math "-" (Word 1) a) (bounded "-" (Word 1) integer a t) s2   where (v, t, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
   _, Tuple _ [], _, s                             ↦ one (Word unit_word) nothing s
   ctx, Tuple _ es, _, s                           ↦ (Many atoms, Con "×" ts, s1)                     where (atoms, ts, s1) = lower_atoms ctx es s
   _, Items _ [], _, s                             ↦ one (Word nil_word) (list_of unknown) s
@@ -171,27 +177,29 @@ lower : Ctx × Expr × ℤ × Work → Value × Type × Work
   ctx, Binary _ "given" e (Unary _ w with), _, s  ↦ made_task ctx "With@" [Quoted w, f, task] s2     where (f, s1) = lower_boxed ctx [with] s, (task, s2) = lower_boxed ctx [e] s1
   ctx, Binary at "▷" e (Choice b cs), want, s     ↦ lower_joined ctx (Binary at "▷" e (Choice b cs)) want s
   ctx, Binary _ "∷" a b, _, s                     ↦ (v, list_of t, s2)
-      where (atoms, ts, s1) = lower_atoms ctx [a, b] s, t = ts ▷ (u ∷ Con "List" [Open 0] ∷ _ ↦ u; _ ∷ Con "List" [u] ∷ _ ↦ u; u ∷ _ ↦ u; [] ↦ unknown), (v, _, s2) = done_op ctx (Make cons_kind atoms (-1)) unknown s1
-  ctx, Binary _ "⧺" a b, _, s                     ↦ (v, joined_type ts, s2)                          where (atoms, ts, s1) = lower_atoms ctx [a, b] s, (v, _, s2) = done_op ctx (Prim "%append" atoms) unknown s1
+      where (atoms, ts, s1) = lower_atoms ctx [a, b] s, t = ts ▷ (u ∷ Con "List" [w] ∷ _ ↦ either u w; u ∷ _ ↦ u; [] ↦ unknown), (v, _, s2) = done_op ctx (Make cons_kind atoms (-1)) unknown s1
+  ctx, Binary _ "⧺" a b, _, s                     ↦ (v, fold ts unknown either, s2)                  where (atoms, ts, s1) = lower_atoms ctx [a, b] s, (v, _, s2) = done_op ctx (Prim "%append" atoms) unknown s1
   ctx, Binary at w a b, want, s                   ↦ lower_binary ctx at w a b want s
   _, Name _ [], _, s                              ↦ one (Word unit_word) nothing s
 
-joined_type : List Type → Type
-  Con "List" [Open 0] ∷ t ∷ _  ↦ t
-  Open 0 ∷ t ∷ _               ↦ t
-  t ∷ _                        ↦ t
-  []                           ↦ unknown
-
 lower_binary : Ctx × ℤ × Text × Expr × Expr × ℤ × Work → Value × Type × Work
   trust finishes
-  ctx, _, w, a, b, _, s      ↦ (v, integer, s2)   when is_arithmetic w
-      where (atoms, _, s1) = lower_atoms ctx [a, b] s, (v, _, s2) = done_op ctx (Math w (first_atom atoms) (second_atom atoms)) integer s1
+  ctx, _, "mod", Binary _ w a b, Constant _ (Whole n), _, s  ↦ done_op ctx (Math "mod" v (Word (small n))) (Range (Some 0) (Some (n - 1))) s2
+      when is_ring w ∧ is_mask n
+      where (x, tx, y, ty, s1) = lower_two ctx a b s, kept = is_flat_atom x ∧ is_flat_atom y ▷ (True ↦ word_sized; False ↦ bounded w x tx y ty), (v, s2) = bound_op ctx (Math w x y) kept s1
+  ctx, _, w, a, b, _, s      ↦ done_op ctx (Math w x y) (bounded w x tx y ty) s1   when is_arithmetic w   where (x, tx, y, ty, s1) = lower_two ctx a b s
   ctx, _, w, a, b, _, s      ↦ asked_test ▷ (
       Equal _ _ ↦ (v, truth, s3) when w = "≠" where (same, s2) = bound_op ctx (Truth asked_test) truth s1, (v, _, s3) = done_op ctx (Math "^" same (Word 2)) truth s2;
       _ ↦ done_op ctx (Truth asked_test) truth s1)
       when condition_of w ≥ 0
       where (x, tx, y, ty, s1) = lower_two ctx a b s, asked_test = compared (condition_of w) x tx y ty (known_in ctx)
   ctx, at, w, a, b, want, s  ↦ lower_joined ctx (Binary at w a b) want s
+
+is_ring : Text → Bool
+  w ↦ w = "+" ∨ w = "-" ∨ w = "*"
+
+is_mask : ℤ → Bool
+  n ↦ n > 1 ∧ n ≤ largest_word + 1 ∧ bits_in n 0 ≠ None
 
 is_arithmetic : Text → Bool
   w ↦ contains ["+", "-", "*", "/", "mod"] w
@@ -240,7 +248,7 @@ lower_boxed : Ctx × List Expr × Work → Atom × Work
   ctx, es, s   ↦ bound_op ctx (Make tuple_kind atoms (-1)) unknown s1   where (atoms, _, s1) = lower_atoms ctx es s
 
 lower_items : Ctx × List Expr × Work → Value × Type × Work
-  ctx, es, s ↦ (One list, list_of (ts ▷ (t ∷ _ ↦ t; [] ↦ unknown)), s2)
+  ctx, es, s ↦ (One list, list_of (fold ts unknown either), s2)
       where (atoms, ts, s1) = lower_atoms ctx es s, (list, s2) = fold (reverse atoms) (Word nil_word, s1) ((rest, work), a ↦ bound_op ctx (Make cons_kind [a, rest] (-1)) unknown work)
 
 owner_of : Ctx × Text × List Type → Type
@@ -253,9 +261,9 @@ matched_all : List Type × List Type × Table Type → Table Type
   _, _, table             ↦ table
 
 matched : Type × Type × Table Type → Table Type
-  Rigid w, t, table                ↦ find table w ▷ (Some (Open _) ↦ put table w t; Some _ ↦ table; None ↦ put table w t)
+  Rigid w, t, table                ↦ put table w (find table w ▷ (Some u ↦ either u t; None ↦ t))
   Con a as_, Con b bs, table       ↦ matched_all as_ bs table   when a = b
-  Fun a b _ _, Fun c d _ _, table  ↦ matched b d (matched a c table)
+  Fun _ b _ _, Fun _ d _ _, table  ↦ matched b d table
   _, _, table                      ↦ table
 
 filled_in : Type × Table Type → Type
@@ -318,12 +326,27 @@ lower_apply : Ctx × Expr × List Expr × Work → Value × Type × Work
   ctx, f, es, s                 ↦ chain_of ctx f ▷ ([] ↦ lower_through ctx f es s; machines ↦ lower_run ctx machines es s)
 
 lower_arguments : Ctx × List Expr × List Type × Table Type × Work → List Atom × Table Type × Work
+  ctx, es, ts, table, s ↦ lower_each ctx es ts (repeated_in ts) table s
+
+lower_each : Ctx × List Expr × List Type × List Text × Table Type × Work → List Atom × Table Type × Work
   trust finishes
-  _, [], _, table, s                       ↦ ([], table, s)
-  ctx, Choice _ cs ∷ es, t ∷ ts, table, s  ↦ (a ∷ atoms, table2, s3)
-      where (v, found, s1) = lower_lambda ctx cs (Some (filled_in t table)) s, (a, s2) = atom_of ctx v s1, (atoms, table2, s3) = lower_arguments ctx es ts (matched t found table) s2
-  ctx, e ∷ es, ts, table, s                ↦ (a ∷ atoms, table2, s3)
-      where (v, found, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (t, rest) = ts ▷ (t ∷ rest ↦ (t, rest); [] ↦ (unknown, [])), (atoms, table2, s3) = lower_arguments ctx es rest (matched t found table) s2
+  _, [], _, _, table, s                           ↦ ([], table, s)
+  ctx, Choice _ cs ∷ es, t ∷ ts, twice, table, s  ↦ (a ∷ atoms, table2, s3)
+      where (v, found, s1) = lower_lambda ctx cs (Some (filled_in t (widened twice table))) s, (a, s2) = atom_of ctx v s1, (atoms, table2, s3) = lower_each ctx es ts twice (matched t found table) s2
+  ctx, e ∷ es, ts, twice, table, s                ↦ (a ∷ atoms, table2, s3)
+      where (v, found, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (t, rest) = ts ▷ (t ∷ rest ↦ (t, rest); [] ↦ (unknown, [])), (atoms, table2, s3) = lower_each ctx es rest twice (matched t found table) s2
+
+widened : List Text × Table Type → Table Type
+  ws, table ↦ fold ws table (found, w ↦ find found w ▷ (Some t ↦ put found w (loosened t); None ↦ found))
+
+repeated_in : List Type → List Text
+  ts ↦ keep names (w ↦ #(keep names (other ↦ other = w)) > 1)   where names = flatten (map ts given_in)
+
+given_in : Type → List Text
+  Rigid w      ↦ [w]
+  Con _ ts     ↦ flatten (map ts given_in)
+  Fun _ b _ _  ↦ given_in b
+  _            ↦ []
 
 lower_all_arguments : Ctx × List Expr × Type × Work → List Atom × Table Type × Work
   trust finishes
@@ -364,9 +387,12 @@ primitive_done : Ctx × Text × List Atom × List Type × Work → Value × Type
   _, "%code", a ∷ _, _, s                  ↦ one a integer s
   _, "%system_as", [a], _, s               ↦ one a unknown s
   ctx, "%system_as", atoms, _, s           ↦ done_op ctx (Make tuple_kind atoms (-1)) unknown s
-  ctx, "%bits_and", [a, b], _, s           ↦ done_op ctx (Math "and" a b) integer s
-  ctx, "%bits_or", [a, b], _, s            ↦ done_op ctx (Math "or" a b) integer s
-  ctx, "%bits_xor", [a, b], _, s           ↦ done_op ctx (Math "xor" a b) integer s
+  ctx, "%bits_and", [a, b], [t, u], s      ↦ done_op ctx (Math "and" a b) (bounded "and" a t b u) s
+  ctx, "%bits_or", [a, b], [t, u], s       ↦ done_op ctx (Math "or" a b) (bounded "or" a t b u) s
+  ctx, "%bits_xor", [a, b], [t, u], s      ↦ done_op ctx (Math "xor" a b) (bounded "xor" a t b u) s
+  ctx, "%left", [a, k], _, s               ↦ done_op ctx (Math "≪" a k) word_sized s
+  ctx, "%right", [a, k], [t, _], s         ↦ done_op ctx (Math "≫" a k) (bounded "≫" a t k integer) s
+  ctx, "%turn", [a, k, Word size], _, s    ↦ turned ctx a k (size / 2) s
   _, "%once", a ∷ _, t ∷ _, s              ↦ one a (Con "¹" [t]) s
   _, "%spent", a ∷ _, Con "¹" [t] ∷ _, s   ↦ one a t s
   _, "%freeze", a ∷ _, Con "¹" [t] ∷ _, s  ↦ one a t s
@@ -374,6 +400,12 @@ primitive_done : Ctx × Text × List Atom × List Type × Work → Value × Type
   _, "%freeze", a ∷ _, _, s                ↦ one a unknown s
   ctx, "%look_at", [a, i], t ∷ _, s        ↦ (Many [a, x], Con "×" [t, item], s1)   where item = item_of t, (x, s1) = bound_op ctx (Prim "%item_at" [a, i]) item s
   ctx, w, atoms, ts, s                     ↦ done_op ctx (Prim w atoms) (primitive_type w ts) s
+
+turned : Ctx × Atom × Atom × ℤ × Work → Value × Type × Work
+  ctx, a, k, size, s  ↦ done_op ctx (Math ("⋘" ⧺ decimal size) a k) (Modulo (power 2 size)) s   when size = 8 ∨ size = 16 ∨ size = 32
+  ctx, a, k, size, s  ↦ done_op ctx (Math "mod" both (Word (small whole))) (Modulo whole) s4
+      where whole = power 2 size, (up, s1) = bound_op ctx (Math "≪" a k) word_sized s, (left, s2) = bound_op ctx (Math "-" (Word (small size)) k) word_sized s1, (down, s3) = bound_op ctx (Math "≫" a left) word_sized s2,
+            (both, s4) = bound_op ctx (Math "or" up down) word_sized s3
 
 item_of : Type → Type
   Con "¹" [t]      ↦ item_of t
@@ -456,7 +488,7 @@ lower_joined : Ctx × Expr × ℤ × Work → Value × Type × Work
 
 type_reached : List (ℤ × Type) × ℤ → Type
   [], _                 ↦ unknown
-  (l, t) ∷ rest, label  ↦ l = label ∧ t ≠ unknown ▷ (True ↦ t; False ↦ type_reached rest label)
+  (l, t) ∷ rest, label  ↦ l = label ▷ (True ↦ either t (type_reached rest label); False ↦ type_reached rest label)
 
 deliver : Ctx × Aim × Value × Type × Work → Term × Work
   ctx, Final, v, t, s            ↦ (closed s1.wraps (Give atoms), s1)   where (atoms, s1) = spread ctx v t ctx.width s

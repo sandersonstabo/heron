@@ -34,7 +34,20 @@ Row  = List Byte
 
 A definition names a type when it starts with a number, a range, a parenthesis or one of `ℤ`, `Text`, `Char`, `List` and `Array`. Every other definition makes a data type. A name for a type is only short for it, so it cannot stand for itself.
 
-A value of a range can be used wherever a wider range or `ℤ` is wanted. In the other direction the compiler must show that the value is in the range. It uses the types of the parts, the patterns with `∈`, the guard, the guards of earlier rules that were not chosen, the names in `where`, and what `mod`, `/` and `bits_and` with a constant can give. When it cannot show it, that is an error, and nothing is checked while the program runs. Arithmetic itself gives `ℤ`.
+A value of a range can be used wherever a wider range or `ℤ` is wanted. In the other direction the compiler must show that the value is in the range. It uses the types of the parts, the patterns with `∈`, the guard, the guards of earlier rules that were not chosen, the names in `where`, and what `mod`, `/`, `≫` and `∧` with a constant can give. When it cannot show it, that is an error, and nothing is checked while the program runs. Arithmetic itself gives `ℤ`.
+
+### Numbers modulo n
+
+`ℤ mod n` is the type of the numbers from 0 to n - 1 in which arithmetic goes round:
+
+```
+W32   = ℤ mod 2^32
+Field = ℤ mod (2^255 - 19)
+```
+
+`+`, `-`, `*` and `^` stay inside the type, so `x - 1` is the largest member when `x` is 0. When n is a power of 2, `∧`, `∨`, `⊕`, `¬`, `≪` and `≫` work on the bits, and `⋘` and `⋙` turn them. `/` and `mod` have no meaning here. Comparisons compare the numbers from 0 to n - 1.
+
+Two such types never mix, with each other or with `ℤ`, unless n is the same. A number that is written out takes the type it needs, and must be in it. `k mod W32` brings any number into `W32`, and `residue x` gives the number from 0 to n - 1.
 
 ### Named fields
 
@@ -66,6 +79,7 @@ Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘
 - `ℤ` is unbounded. It is stored in a machine word between -2⁶² and 2⁶² - 1, and as a list of digits outside that.
 - `ℕ` is the range `0‥`. `a‥b` is the set of integers from `a` to `b` inclusive.
 - `ℤ64` is the range from -2⁶³ to 2⁶³ - 1. Its arithmetic must be proved to stay in range. That includes dividing the smallest value by -1.
+- `∧`, `∨`, `⊕` and `¬` on `ℤ` work on the bits of two's complement without an end, so `¬ x` is `-x - 1`. `x ≪ k` is `x * 2^k` and `x ≫ k` is `x / 2^k`. `x^k` needs k to be at least 0.
 - `/` rounds down and `mod` takes the sign of the divisor, so `(a / b) * b + a mod b = a`. The divisor must be proved not to be zero.
 - `scalar n` must be given a proof that `n` is a Unicode scalar value.
 - `F64` is IEEE 754 binary64. It has no `=`, because IEEE equality is not reflexive. Programs name the comparison they want.
