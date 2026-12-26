@@ -127,7 +127,7 @@ ticking : (Order ⇝ ℤ) × ℤ ⇝¹ 𝟙 needs print, sleep
     writeFileSync(word, shown("two", ")"));
     await dev.until("[SYNTAX]");
     await dev.until("two on far\n");
-    writeFileSync(word, shown("three").replaceAll("ℤ × ℤ", "ℤ × ℤ64"));
+    writeFileSync(word, shown("three").replace("ℤ × ℤ", "Count × Count").replace("\n\n", "\n\nCount = ℤ\n\n"));
     await dev.until("changed shown\nthree on far\n");
     writeFileSync(main, program("k", '"x"', "0"));
     await dev.until("started again, because the states of `counter` changed\nthree new\n");

@@ -47,15 +47,13 @@ describe("compiled programs", () => {
   });
 
   test.each([
-    ["n * 4611686018427387903", "2", "range"],
-    ["n + 4611686018427387903", "1", "range"],
-    ["(n - 1) / -1", "-4611686018427387903", "range"],
     ["1 / n", "0", "divided by zero"],
     ["code (scalar n)", "0xD800", "Unicode scalar"],
     ["code (scalar n)", "0x110000", "Unicode scalar"],
     ["code (scalar n)", "-1", "Unicode scalar"],
+    ["code (scalar n)", "36893488147419103297", "Unicode scalar"],
   ])("%s for %s stops the program", (body, input, message) => {
-    const source = `f : ℤ → ℤ\n  n ↦ ${body.replaceAll("4611686018427387903", "(2305843009213693951 * 2 + 1)")}\n\ntest f\n  ${input.replaceAll("4611686018427387903", "(2305843009213693951 * 2 + 1)")} ↦ 0\n`;
+    const source = `f : ℤ → ℤ\n  n ↦ ${body}\n\ntest f\n  ${input} ↦ 0\n`;
     expect(tested(source)).toMatchObject({ status: 70, stderr: expect.stringContaining(message) });
   });
 

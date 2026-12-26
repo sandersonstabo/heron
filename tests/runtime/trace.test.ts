@@ -13,14 +13,9 @@ endless : ℤ → ℤ
   trust finishes
   n ↦ 1 + endless (n + 1)
 
-grown : ℤ → ℤ
-  trust finishes
-  n ↦ 1 + grown (n * n)
-
 chosen : Text → ℤ
   "deep"     ↦ deep 30
   "endless"  ↦ endless 0
-  "grown"    ↦ 1 + grown 3
   "cores"    ↦ #(map∥ [1, 2, 3, 0] (n ↦ share 10 n))
   "fold"     ↦ fold [3, 0] 100 share + 1
   _          ↦ 0
@@ -40,15 +35,11 @@ describe("a fault in a debug build", () => {
   const seen = (word: string) => lines(run(program, "", word).stderr);
 
   test("shows the functions that were running, and how often each one was", () => {
-    expect(seen("deep")).toEqual([["[DIVISION_BY_ZERO]: a number was divided by zero"], [""], ["share", "a.heron:1"], ["deep", "a.heron:4", "30 times"], ["main", "a.heron:25"]]);
-  });
-
-  test("names the function that a number grew too large in", () => {
-    expect(seen("grown").slice(2)).toEqual([["grown", "a.heron:13", "6 times"], ["chosen", "a.heron:17"], ["main", "a.heron:25"]]);
+    expect(seen("deep")).toEqual([["[DIVISION_BY_ZERO]: a number was divided by zero"], [""], ["share", "a.heron:1"], ["deep", "a.heron:4", "30 times"], ["main", "a.heron:20"]]);
   });
 
   test("leaves out the functions of the library", () => {
-    expect(seen("fold").slice(2)).toEqual([["share", "a.heron:1"], ["chosen", "a.heron:17"], ["main", "a.heron:25"]]);
+    expect(seen("fold").slice(2)).toEqual([["share", "a.heron:1"], ["chosen", "a.heron:13"], ["main", "a.heron:20"]]);
   });
 
   test("shows the innermost functions when the stack is full", () => {

@@ -63,9 +63,9 @@ Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘
 
 ## Numbers
 
-- `ℤ` is unbounded. An implementation stores it in a machine word when the value fits.
+- `ℤ` is unbounded. It is stored in a machine word between -2⁶² and 2⁶² - 1, and as a list of digits outside that.
 - `ℕ` is the range `0‥`. `a‥b` is the set of integers from `a` to `b` inclusive.
-- `ℤ64` is the subset from -2⁶³ to 2⁶³ - 1. Its arithmetic must be proved to stay in range, or the program must name how it overflows. That includes dividing the smallest value by -1.
+- `ℤ64` is the range from -2⁶³ to 2⁶³ - 1. Its arithmetic must be proved to stay in range. That includes dividing the smallest value by -1.
 - `/` rounds down and `mod` takes the sign of the divisor, so `(a / b) * b + a mod b = a`. The divisor must be proved not to be zero.
 - `scalar n` must be given a proof that `n` is a Unicode scalar value.
 - `F64` is IEEE 754 binary64. It has no `=`, because IEEE equality is not reflexive. Programs name the comparison they want.
@@ -298,6 +298,4 @@ A script whose steps are waiting finishes the rule it is in with the old steps. 
 - That the termination check is right. It follows a known method, but the version here, with the two measures and the use of polymorphic types, has no written proof
 - That scripts taking turns give the same results for every order in which the outside answers. They do not, and nothing warns about it
 - `F64` is not in the compiler
-- `ℤ` stops the program outside -2⁶² to 2⁶² - 1 instead of growing
-- `ℤ64` can be written and means `ℤ`. Nothing checks yet that a value is in its range
 - A compiled program stops where the core asks for a proof: a zero divisor and a `scalar` out of range

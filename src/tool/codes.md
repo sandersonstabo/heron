@@ -843,20 +843,6 @@ m : ℤ ⇝ ℤ
   Go ? _  ⇒ Go
 ```
 
-## NUMBER_TOO_LARGE
-
-A number has 62 bits and a sign.
-
-Fix: split the number, or keep it as text or as a list of digits.
-
-```wrong
-x = 9999999999999999999
-```
-
-```right
-x = 999999999999999999
-```
-
 ## ONCE_IN_GENERAL
 
 A general function may use its input twice or not at all, and this value must be used once.
