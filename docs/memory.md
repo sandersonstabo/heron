@@ -16,7 +16,7 @@ Every function is an account. Taking a value apart earns its cells, and building
 4. **Debt.** A value that dies is not taken apart. It goes on a list of debts, which takes the same time for one cell and for ten million. An allocation that finds no free cell of its size pays up to 16 debts: it frees those cells and puts their children on the list. Only when that gives nothing does it take fresh memory.
 5. **Core.** Each core has a heap of its own, so no count is ever atomic. What `map∥` computes on another core is moved to the caller's heap when all are done.
 
-Constants and quoted text live in the program itself and are never counted.
+Constants and quoted text live in the program itself and are never counted. A constant that is only known when the program runs is kept in the heap from its first use until the program ends. Each core looks at the constants of the first core, and computes one that is not there yet for itself.
 
 A text and an array of small items are a short cell that points into a buffer. A part of one is another short cell on the same buffer, so taking a part never copies, and the buffer stays for as long as any part of it is used. `⧺` writes into the free end of the buffer if nobody else has, and otherwise into a new one twice as large.
 

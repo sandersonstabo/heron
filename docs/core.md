@@ -365,7 +365,7 @@ A file can be used as data: `use "page.html" as page` makes `page` the `Text` th
 
 Both reuse memory, compile loops as loops and keep values in registers. The tests build the compiler in both profiles and check that each builds the same compiler.
 
-A constant is computed by running its definition inside the compiler, for at most 100,000 steps. One that takes longer, has a fault or gets larger than 2⁶¹ is computed when the program runs, as in a debug build.
+A constant is computed by running its definition inside the compiler, for at most 100,000 steps. One that takes longer, has a fault or gets larger than 2⁶¹ is computed when the program first uses it, as in a debug build, and kept from then on. Under `heron dev` it is computed at every use, because the program can change while it runs.
 
 ## Replacing code while it runs
 
