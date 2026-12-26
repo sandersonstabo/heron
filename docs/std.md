@@ -21,6 +21,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/aes` | The cipher by itself without tables, and counter mode |
 | `crypto/x25519` | `public_key`, and `shared` for the secret two keys agree on |
 | `crypto/ed25519` | `public_key`, `sign` and `verify` |
+| `crypto/p256`, `crypto/p384` | `public_key`, `shared`, `sign` with a nonce made from the key and content, `sign_with` that mixes in random bytes, `verify`, and signatures to and from DER |
+| `crypto/weierstrass` | The curves below them, for any curve of the same shape |
 | `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value |
 | `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
