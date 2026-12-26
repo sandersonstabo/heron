@@ -181,7 +181,6 @@ A field has to hold exactly what its form can. `n : u16` for a field of type `By
 ## What is missing
 
 - `sql` checks the form of a statement, not whether its tables and columns exist.
-- No TLS, so the client cannot fetch `https://`, and a server needs something in front of it that can.
-- The client wants an IP address or `localhost`, because names are not looked up yet. It has no time limit of its own.
-- No fractions. JSON keeps a number that is not whole as the text it was written as.
 - `protocol/http` does not use `tls/connection` yet, so it fetches only `http://`.
+- `protocol/http` wants an IP address or `localhost`; looking a name up is `protocol/dns` in the hands of the program.
+- JSON keeps a number that is not whole as the text it was written as.
