@@ -26,9 +26,12 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `encoding/hex`, `encoding/base32`, `encoding/base58` | Bytes to text and back |
 | `encoding/percent`, `encoding/punycode`, `encoding/utf16` | Text in addresses and forms, in domain names, and in two-byte units |
 | `encoding/varint` | LEB128 numbers of any size, with and without a sign, and zigzag |
+| `format/arrow` | Apache Arrow: `read` for files and streams with a largest size, `batches` for the parts one by one, `write_file` and `write_stream`, packed with LZ4 or Zstandard and with dictionaries |
 | `format/binary` | What a reader of a binary format of your own needs: numbers in either byte order, pieces and texts, all checked against the end |
+| `format/columns` | The table that `format/arrow` and `format/parquet` share: fields with their kinds, cells with gaps, rows inside rows, and `cut`, `picked` and `together` |
 | `format/elf` | `read` gives the segments, sections, symbols and relocations of a program or library in either width and byte order, and `write` puts them back. `object_file` and `executable` make new ones |
 | `format/flac` | `decode` for samples of up to 32 bits, `encode` and `encode_with` names and values, and `tags` |
+| `format/flatbuffers` | Reading the parts of a FlatBuffers table, and writing one |
 | `format/gif` | `decode` for the first picture and `decode_all` for an animation, `encode` and `encode_all`. More than 256 colours are brought down to the nearest 256 |
 | `format/high_bits` | Bits in a row that start with the highest one, read and written |
 | `format/jpeg` | `decode` for baseline and stepwise pictures, `encode`, and `encode_with` for the quality from 1 to 100 and halved colours |
@@ -61,6 +64,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `language/html` | `html⟦ … ⟧` and pages from files |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
+| `number/half` | Numbers with 16 bits: `half_bits` and `float_of_half` |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |
 | `protocol/http` | A server, and a client for `http://` |
