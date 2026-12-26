@@ -61,9 +61,11 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `language/guest` | Helpers for writing a reader for a language of your own |
 | `language/html` | `html⟦ … ⟧` and pages from files |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
+| `number/decimal` | Exact decimals with seven ways of rounding, division and roots to as many places as asked, sharing an amount out, and money-like output |
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |
+| `number/rational` | Fractions in lowest terms, continued fractions, and the nearest fraction with a small bottom |
 | `protocol/http` | A server, and a client for `http://` |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/path` | File paths as text |
