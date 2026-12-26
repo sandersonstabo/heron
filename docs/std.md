@@ -9,6 +9,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | Module | What it is for |
 |---|---|
 | `algorithm/components` | Connected and strongly connected parts, bridges, cut points, and groups that grow together |
+| `algorithm/edit_distance` | Edit distances with your own costs, the longest common part, and the fewest edits (Myers) |
 | `algorithm/flow` | The largest flow, the smallest cut, and the cheapest flow of an amount |
 | `algorithm/matching` | The most pairs between two sides or in any graph, the cheapest assignment, and stable pairs |
 | `algorithm/search` | Places in a sorted array, and the first or last number for which something holds |
@@ -16,6 +17,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `algorithm/shortest_path` | The cheapest ways: Dijkstra, Bellman-Ford with negative costs, A* over a graph or over states of your own, and between all pairs |
 | `algorithm/sort` | `merge_sorted` keeps equal items in their order, `radix_sorted` sorts by a key of 64 bits, `order_of` gives the places instead of the items |
 | `algorithm/spanning_tree` | The cheapest and the dearest tree that joins all points |
+| `algorithm/string_search` | One pattern (KMP) or many at once (Aho-Corasick) in any array, borders and Z sizes |
+| `algorithm/suffix_array` | Every ending of an array in order, what neighbours share, where a pattern stands and the longest repeat |
 | `algorithm/topological` | An order, or layers, for things that wait for each other, or the circle that stops it |
 | `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size |
 | `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
