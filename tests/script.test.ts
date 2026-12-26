@@ -206,8 +206,8 @@ ${steps}
 
   test("is reported when it fails and nothing waits for it", () => {
     const report = "[SCRIPT_FAILED]: a started script failed, and nothing was waiting for it\n";
-    expect(started("    _ ← start (divided 7 1)\n    ← 9 @ sleep")).toMatchObject({ status: 0, stderr: report });
-    expect(started("    r ← start (forgets ())\n    ← wait r ▷ (✗ _ ↦ ())\n\nforgets : 𝟙 ⇝¹ 𝟙 needs sleep\n  () ⇒\n    r ← start (divided 7 1)\n    ← 9 @ sleep")).toMatchObject({ status: 0, stderr: report });
+    expect(started("    _ ← start (divided 7 1)\n    ← 200 @ sleep")).toMatchObject({ status: 0, stderr: report });
+    expect(started("    r ← start (forgets ())\n    ← wait r ▷ (✗ _ ↦ ())\n\nforgets : 𝟙 ⇝¹ 𝟙 needs sleep\n  () ⇒\n    r ← start (divided 7 1)\n    ← 200 @ sleep")).toMatchObject({ status: 0, stderr: report });
   });
 });
 
