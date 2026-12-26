@@ -69,6 +69,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `number/integer` | Reading numbers, other bases, powers and roots |
 | `number/modular` | Inverses, powers and square roots modulo a number, remainders together, primes, factors, orders and logarithms |
 | `number/precise` | Whole-number arithmetic with a known error, for π, roots, exponentials, logarithms and angles to as many bits as asked |
+| `number/random` | xoshiro256++, PCG and ChaCha20 behind one type, from a seed: whole numbers without bias, floats, nine distributions, shuffles, samples and weighted choices |
 | `number/rational` | Fractions in lowest terms, continued fractions, and the nearest fraction with a small bottom |
 | `number/special` | The error function, the normal distribution, gamma and beta, and the shares of gamma and beta that tests in statistics need |
 | `number/tables` | Constants in two floats each, for the functions above |
