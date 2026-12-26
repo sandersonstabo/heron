@@ -6,6 +6,7 @@ use ../machine/code
 use ../machine/encode
 use ./alive
 use ./place
+use ./reciprocal
 use ./rename (larger)
 use ./term
 
@@ -153,21 +154,24 @@ is_inline : Text → Bool
   p ↦ contains ["%place", "%fill", "%text_start", "%text_end", "%item_at", "%put_at", "%size", "%set_state", "%taken_state", "%system_byte", "%system_size", "%system_address"] p
 
 math : Text × List Held × Atom × Atom × ℤ → Code
-  "+", held, a, Word n, to    ↦ sequence [brought held a to, add_constant to (n - 1), checked]        when fits_word n
-  "+", held, Word n, b, to    ↦ sequence [brought held b to, add_constant to (n - 1), checked]        when fits_word n
+  "+", held, a, Word n, to    ↦ sequence [brought held a to, add_constant to (n - 1), checked]         when fits_word n
+  "+", held, Word n, b, to    ↦ sequence [brought held b to, add_constant to (n - 1), checked]         when fits_word n
   "+", held, a, b, to         ↦ sequence [first, second, offset_address rax x (-1), add rax y, checked, move to rax]      where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
-  "-", held, a, Word n, to    ↦ sequence [brought held a to, subtract_constant to (n - 1), checked]   when fits_word n
+  "-", held, a, Word n, to    ↦ sequence [brought held a to, subtract_constant to (n - 1), checked]    when fits_word n
   "-", held, a, b, to         ↦ sequence [brought held a rax, second, subtract rax y, checked, offset_address to rax 1]   where (second, y) = in_register held b rcx
   "*", held, a, Word n, to    ↦ sequence [first, offset_address rax x (-1), multiply_constant rax rax (n / 2), checked, offset_address to rax 1]   when fits_word n   where (first, x) = in_register held a rax
   "*", held, a, b, to         ↦ sequence [brought held b rcx, shift_right_signed rcx 1, first, offset_address rax x (-1), multiply rax rcx, checked, offset_address to rax 1]   where (first, x) = in_register held a rax
   "^", held, a, Word n, to    ↦ then (brought held a to) (xor_constant to n)
-  "~", held, a, Word n, to    ↦ then (brought held a to) (subtract_constant to n)                     when fits_word n
+  "~", held, a, Word n, to    ↦ then (brought held a to) (subtract_constant to n)                      when fits_word n
   "~", held, a, b, to         ↦ sequence [brought held a rax, second, subtract rax y, move to rax]                        where (second, y) = in_register held b rcx
   "and", held, a, b, to       ↦ sequence [brought held a rax, second, both_bits rax y, move to rax]                       where (second, y) = in_register held b rcx
   "or", held, a, b, to        ↦ sequence [brought held a rax, second, either_bits rax y, move to rax]                     where (second, y) = in_register held b rcx
   "xor", held, a, b, to       ↦ sequence [brought held a rax, second, differing_bits rax y, offset_address to rax 1]      where (second, y) = in_register held b rcx
   "/", held, a, Word n, to    ↦ sequence [brought held a to, shift_right_signed to (power_of (n / 2)), or_constant to 1]   when power_of (n / 2) > 0
-  "mod", held, a, Word n, to  ↦ then (brought held a to) (and_constant to (n - 2))                    when power_of (n / 2) > 0 ∧ n < 0x7FFFFFFF
+  "mod", held, a, Word n, to  ↦ then (brought held a to) (and_constant to (n - 2))                     when power_of (n / 2) > 0 ∧ n < 0x7FFFFFFF
+  "mod", held, a, Word n, to  ↦ sequence [brought held a to, constant rcx (n - 2), both_bits to rcx]   when power_of (n / 2) > 0
+  "/", held, a, Word n, to    ↦ divided_by held a (n / 2) to (add_constant rdx 1) rdx                  when n > 6
+  "mod", held, a, Word n, to  ↦ divided_by held a (n / 2) to (differing_bits rcx rcx) rcx              when n > 6
   "/", held, a, b, to         ↦ divided held a b to (sequence [add rax rax, checked, doubled_quotient])
   _, held, a, b, to           ↦ divided held a b to (doubled rax rdx 1)
 
@@ -184,10 +188,18 @@ power_from : ℤ × ℤ → ℤ
   1, k  ↦ k
   n, k  ↦ n mod 2 = 1 ▷ (True ↦ 0; False ↦ power_from (n / 2) (k + 1))
 
+divided_by : List Held × Atom × ℤ × ℤ × Code × ℤ → Code
+  held, a, d, to, corrected, result ↦ sequence [brought held a rcx, kept, shift_right_signed rcx 1, wide_constant rax found.high found.low, multiply_rax rcx, shift_right_signed rdx found.shift, constant rax d, multiply rax rdx, subtract rcx rax, constant rax d,
+      compare rcx rax, skip not_equal corrected, doubled rax result 1, given_back, move to rax]
+      where found = reciprocal d, (kept, given_back) = around_rdx to
+
+around_rdx : ℤ → Code × Code
+  to ↦ to = rdx ▷ (True ↦ (Nothing, Nothing); False ↦ (store r14 scratch_place rdx, load rdx r14 scratch_place))
+
 divided : List Held × Atom × Atom × ℤ × Code → Code
   held, a, b, to, finish ↦ sequence [moves_code [(rax, source_of held a), (rcx, source_of held b)], kept, shift_right_signed rax 1, shift_right_signed rcx 1, test_bits rcx rcx, TailIf equal "%zero", divide_rax rcx, test_bits rdx rdx,
       skip equal_after (sequence [differing_bits rcx rdx, skip greater_equal_sign (sequence [differing_bits rcx rdx, subtract_constant rax 1, add rdx rcx])]), finish, given_back, move to rax]
-      where kept = to = rdx ▷ (True ↦ Nothing; False ↦ store r14 scratch_place rdx), given_back = to = rdx ▷ (True ↦ Nothing; False ↦ load rdx r14 scratch_place)
+      where (kept, given_back) = around_rdx to
 
 equal_after        = 4
 greater_equal_sign = 9

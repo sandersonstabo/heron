@@ -20,7 +20,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
 | `sha256` | SHA-256 and HMAC |
 | `sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
-| `table` | A sorted table from text to values |
+| `table` | A table from text to values. `entries` gives them in no useful order |
 | `text` | Splitting, trimming, padding, replacing and cases |
 | `time` | Moments, dates and ISO 8601 |
 
