@@ -72,6 +72,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `number/random` | xoshiro256++, PCG and ChaCha20 behind one type, from a seed: whole numbers without bias, floats, nine distributions, shuffles, samples and weighted choices |
 | `number/rational` | Fractions in lowest terms, continued fractions, and the nearest fraction with a small bottom |
 | `number/special` | The error function, the normal distribution, gamma and beta, and the shares of gamma and beta that tests in statistics need |
+| `number/statistics` | Sums and means that round once, spread, quantiles, ranks, correlation, a fitted line, running summaries that can be joined, and the shares below a value for five distributions |
 | `number/tables` | Constants in two floats each, for the functions above |
 | `number/twofold` | A number as the sum of two floats, about 32 digits |
 | `protocol/http` | A server, and a client for `http://` |
