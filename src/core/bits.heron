@@ -1,0 +1,115 @@
+gives trimmed, power_of
+
+use data/list
+use core/term
+
+all_bits = 64
+
+trimmed : Def → Def
+  d ↦ d {body = without_masks d.body Bare (needed d.body Bare)}
+
+power_of : ℤ → Maybe ℤ
+  n  ↦ power_from n 0   when n > 0
+  _  ↦ None
+
+power_from : ℤ × ℤ → Maybe ℤ
+  trust finishes
+  1, k  ↦ Some k
+  n, k  ↦ n mod 2 = 1 ▷ (True ↦ None; False ↦ power_from (n / 2) (k + 1))
+
+bits_kept : Op → Maybe ℤ
+  Math "mod" _ (Word n)  ↦ power_of (n / 2)
+  Math "and" _ (Word n)  ↦ power_of ((n + 1) / 2)
+  _                      ↦ None
+
+need_of : Numbered ℤ × ℤ → ℤ
+  table, v ↦ find_number table v ▷ (Some n ↦ n; None ↦ 0)
+
+needs_bits : Numbered ℤ × Atom × ℤ → Numbered ℤ
+  table, Var v, n  ↦ n > need_of table v ▷ (True ↦ put_number table v n; False ↦ table)
+  table, _, _      ↦ table
+
+needs_all : Numbered ℤ × List Atom → Numbered ℤ
+  table, atoms ↦ fold atoms table (found, a ↦ needs_bits found a all_bits)
+
+smaller : ℤ × ℤ → ℤ
+  a, b  ↦ a   when a < b
+  _, b  ↦ b
+
+needed_by : Op × ℤ × Bool × Numbered ℤ → Numbered ℤ
+  Math w a b, wanted, True, table  ↦ (bits_kept (Math w a b), w) ▷ (
+      Some kept, _ ↦ needs_bits table a (smaller wanted kept) when is_flat_atom a;
+      _, "⋘8" ↦ needs_bits (needs_bits table a 8) b all_bits;
+      _, "⋘16" ↦ needs_bits (needs_bits table a 16) b all_bits;
+      _, "⋘32" ↦ needs_bits (needs_bits table a 32) b all_bits;
+      _, _ ↦ works_in_low_bits w ∧ is_flat_atom a ∧ is_flat_atom b ▷ (True ↦ needs_bits (needs_bits table a wanted) b wanted; False ↦ needs_all table [a, b]))
+  op, _, _, table                  ↦ needs_all table (atoms_of op)
+
+works_in_low_bits : Text → Bool
+  w ↦ contains ["+", "-", "*", "and", "or", "xor"] w
+
+atoms_of : Op → List Atom
+  Math _ a b        ↦ [a, b]
+  Read a _ _        ↦ [a]
+  Make _ atoms _    ↦ atoms
+  Lambda _ _ atoms  ↦ atoms
+  Truth asked       ↦ atoms_asked asked
+  Prim _ atoms      ↦ atoms
+
+atoms_asked : Test → List Atom
+  Compare _ a b  ↦ [a, b]
+  Shaped a _ _   ↦ [a]
+  Equal a b      ↦ [a, b]
+  Ordered _ a b  ↦ [a, b]
+
+needed : Term × Numbered ℤ → Numbered ℤ
+  Give atoms, table                  ↦ needs_all table atoms
+  Throw a, table                     ↦ needs_all table [a]
+  Set v op t, table                  ↦ needed_by op (need_of after v) (¬ is_pointer v) after   where after = needed t table
+  Invoke _ f atoms failing t, table  ↦ needs_all (needed t (failing ▷ (Some (_, other) ↦ needed other table; None ↦ table))) (f ▷ (Direct _ ↦ atoms; Through a ↦ a ∷ atoms; Feeding a ↦ a ∷ atoms))
+  Branch asked a b, table            ↦ needs_all (needed a (needed b table)) (atoms_asked asked)
+  Join _ _ a b, table                ↦ needed b (needed a table)
+  Loops blocks t, table              ↦ needed t (fold blocks table (found, Stage _ _ body ↦ needed body found))
+  Goto _ atoms, table                ↦ needs_all table atoms
+  Mind _ t, table                    ↦ needed t table
+  Alive _ t, table                   ↦ needed t table
+  Stop _, table                      ↦ table
+
+atom : Numbered Atom × Atom → Atom
+  same, Var v  ↦ find_number same v ▷ (Some a ↦ a; None ↦ Var v)
+  _, a         ↦ a
+
+atoms_in : Numbered Atom × List Atom → List Atom
+  same, atoms ↦ map atoms (a ↦ atom same a)
+
+in_test : Numbered Atom × Test → Test
+  same, Compare c a b    ↦ Compare c (atom same a) (atom same b)
+  same, Shaped a kind n  ↦ Shaped (atom same a) kind n
+  same, Equal a b        ↦ Equal (atom same a) (atom same b)
+  same, Ordered c a b    ↦ Ordered c (atom same a) (atom same b)
+
+in_op : Numbered Atom × Op → Op
+  same, Math w a b         ↦ Math w (atom same a) (atom same b)
+  same, Read a at shape    ↦ Read (atom same a) at shape
+  same, Make kind atoms v  ↦ Make kind (atoms_in same atoms) v
+  same, Lambda w n atoms   ↦ Lambda w n (atoms_in same atoms)
+  same, Truth asked        ↦ Truth (in_test same asked)
+  same, Prim w atoms       ↦ Prim w (atoms_in same atoms)
+
+unmasked : ℤ × Op × Numbered ℤ → Maybe Atom
+  v, Math w (Var a) b, table  ↦ bits_kept (Math w (Var a) b) ▷ (Some kept ↦ is_pointer a ∨ is_pointer v ∨ need_of table v > kept ▷ (True ↦ None; False ↦ Some (Var a)); None ↦ None)
+  _, _, _                     ↦ None
+
+without_masks : Term × Numbered Atom × Numbered ℤ → Term
+  Set v op t, same, table                   ↦ unmasked v op table ▷ (Some a ↦ without_masks t (put_number same v (atom same a)) table; None ↦ Set v (in_op same op) (without_masks t same table))
+  Give atoms, same, _                       ↦ Give (atoms_in same atoms)
+  Throw a, same, _                          ↦ Throw (atom same a)
+  Invoke vs f atoms failing t, same, table  ↦ Invoke vs (f ▷ (Direct w ↦ Direct w; Through a ↦ Through (atom same a); Feeding a ↦ Feeding (atom same a))) (atoms_in same atoms)
+      (failing ▷ (Some (v, other) ↦ Some (v, without_masks other same table); None ↦ None)) (without_masks t same table)
+  Branch asked a b, same, table             ↦ Branch (in_test same asked) (without_masks a same table) (without_masks b same table)
+  Join l vs a b, same, table                ↦ Join l vs (without_masks a same table) (without_masks b same table)
+  Loops blocks t, same, table               ↦ Loops (map blocks (Stage l vs body ↦ Stage l vs (without_masks body same table))) (without_masks t same table)
+  Goto l atoms, same, _                     ↦ Goto l (atoms_in same atoms)
+  Mind care t, same, table                  ↦ Mind care (without_masks t same table)
+  Alive live t, same, table                 ↦ Alive live (without_masks t same table)
+  Stop t, _, _                              ↦ Stop t
