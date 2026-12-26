@@ -5,6 +5,11 @@ use tool/command
 use names/path (ancestors, folder_of, named_from_root, shown_from, text_file)
 use data/table
 use tool/project
+use fuzz/breaking (Breaker)
+use fuzz/saved
+use fuzz/trials
+use fuzz/world (World)
+use std/text/text (holds, starts_with)
 use tool/show (Style, in_style)
 use tool/standard
 
@@ -99,7 +104,7 @@ is_words : Need → Bool
   Words _   ↦ True
   Module _  ↦ False
 
-reached : Goal × Project ⇝¹ ℤ ✗ Text needs write_program, print, run, scratch
+reached : Goal × Project ⇝¹ ℤ ✗ Text needs read, write, write_program, print, run, scratch
   Checking, project ⇒
     _ = check_project project
     ← (is_plain project ▷ (True ↦ "no problems\n"; False ↦ "[]\n")) @ print
@@ -107,12 +112,82 @@ reached : Goal × Project ⇝¹ ℤ ✗ Text needs write_program, print, run, sc
   Building output profile, project       ⇒ ⇒ written output (build_program project profile)
   BuildingTests output profile, project  ⇒ ⇒ written output (build_tests project profile)
   Proving, project                       ⇒
-    ← prove_project project @ print
-    ! 0
+    (world, _) = world_of project
+    ⇒ proved project world
+  Fuzzing rounds, project  ⇒ ⇒ fuzzed project (just_world (world_of project)) 1 rounds
+  Breaking, project        ⇒
+    (world, breaker) = world_of project
+    ⇒ told True (break_project project world breaker)
   Linting, project                ⇒ ⇒ told (lint_project project)
   Running words profile, project  ⇒ ⇒ executed (build_program project profile) words
-  Testing profile, project        ⇒ ⇒ executed (build_tests project profile) []
+  Testing profile, project        ⇒ ⇒ begun_test project profile
   _, project                      ⇒ ⇒ executed (build_tests project Debug) []
+
+proved : Project × World ⇝¹ ℤ ✗ Text needs read, print
+  project, world ⇒
+    saved  ← cases_at (found_places project) no_cases
+    trials = try_project project world 100 1 saved
+    ⇒ is_good trials ▷ (True ↦ told True (prove_project project world trials); False ↦ told False (show_trials project trials))
+
+just_world : World × Breaker → World
+  world, _ ↦ world
+
+tested : Project × World × Breaker × Profile ⇝¹ ℤ ✗ Text needs read, write_program, print, run, scratch
+  project, world, breaker, profile ⇒
+    saved  ← cases_at (found_places project) no_cases
+    trials = try_project project world 100 1 saved
+    ⇒ is_good trials ▷ (True ↦ judged project world breaker trials profile; False ↦ told False (show_trials project trials))
+
+judged : Project × World × Breaker × Trials × Profile ⇝¹ ℤ ✗ Text needs write_program, print, run, scratch
+  project, world, breaker, trials, profile ⇒ ⇒ weak_in project world breaker trials ▷ ([] ↦ agreed project world trials [profile] (show_doubts project trials ⧺ summary_of trials); weak ↦ told False (show_weak project weak))
+
+begun_test : Project × Profile ⇝¹ ℤ ✗ Text needs read, write_program, print, run, scratch
+  project, profile ⇒
+    (world, breaker) = world_of project
+    ⇒ tested project world breaker profile
+
+agreed : Project × World × Trials × List Profile × Text ⇝¹ ℤ ✗ Text needs write_program, print, run, scratch
+  _, _, _, [], _  ⇒ ! 0
+  project, world, trials, profile ∷ profiles, t  ⇒
+    ← t @ print
+    status ← executed (build_replays project world trials profile) []
+    ⇒ status = 0 ▷ (True ↦ agreed project world trials profiles ""; False ↦ answer status)
+
+cases_at : List Text × Saved ⇝¹ Saved ✗ Text needs read
+  [], saved            ⇒ ! saved
+  place ∷ rest, saved  ⇒
+    t ← place @ read ▷ (✗ NoFile _ ↦ ""; ✗ e ✗ explained e)
+    ⇒ cases_at rest (saved_from saved t)
+
+fuzzed : Project × World × ℤ × Maybe ℤ ⇝¹ ℤ ✗ Text needs read, write, write_program, print, run, scratch
+  _, _, seed, Some last   when seed > last ⇒ ! 0
+  project, world, seed, last  ⇒
+    saved  ← cases_at (found_places project) no_cases
+    trials = try_project project world 1000 seed saved
+    ← "round " ⧺ decimal seed ⧺ ", " ⧺ decimal trials.tried ⧺ " inputs\n" @ print
+    ⇒ is_good trials ▷ (True ↦ next_round project world trials seed last; False ↦ kept_cases project trials)
+
+next_round : Project × World × Trials × ℤ × Maybe ℤ ⇝¹ ℤ ✗ Text needs read, write, write_program, print, run, scratch
+  project, world, trials, seed, last ⇒
+    status ← agreed project world trials [Debug, Release] ""
+    ⇒ status = 0 ▷ (True ↦ fuzzed project world (seed + 1) last; False ↦ answer status)
+
+kept_cases : Project × Trials ⇝¹ ℤ ✗ Text needs read, write, print
+  project, trials ⇒
+    ← add_cases (cases_to_save project trials)
+    ⇒ told False (show_trials project trials)
+
+add_cases : List (Text × Text) ⇝¹ 𝟙 ✗ Text needs read, write
+  []                    ⇒ ! ()
+  (place, line) ∷ rest  ⇒
+    old ← place @ read ▷ (✗ NoFile _ ↦ ""; ✗ e ✗ explained e)
+    ← starts_with old line ∨ holds old ("\n" ⧺ line) ▷ (True ↦ answer (); False ↦ saved_at place (old ⧺ line))
+    ⇒ add_cases rest
+
+saved_at : Text × Text ⇝¹ 𝟙 ✗ Text needs write
+  place, t ⇒
+    ← (place, t) @ write ▷ (✗ e ✗ explained e)
+    ! ()
 
 written : Text × List ℤ ⇝¹ ℤ ✗ Text needs write_program
   path, code ⇒

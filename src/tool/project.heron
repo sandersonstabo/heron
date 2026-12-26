@@ -1,9 +1,11 @@
-gives is_plain, Project ⊎, Need ⊎, project_from, needs_of, path_of, with_words, with_module, module_files, with_module_file, is_loaded, missing_file, check_project, prove_project, build_program, build_live, is_script, build_tests, lint_project, format_file, files_of
+gives is_plain, Project ⊎, Need ⊎, project_from, needs_of, path_of, with_words, with_module, module_files, with_module_file, is_loaded, missing_file, check_project, prove_project, build_program, build_live, is_script, build_tests, lint_project, world_of, weak_in, show_weak, show_doubts, break_project, try_project, show_trials, build_replays, found_places, cases_to_save, format_file, files_of
 
 use "prelude/prelude.heron" as prelude
 
+use check/claim (claim_problem)
 use check/finishing
 use check/known
+use check/worth (check_laws)
 use check/program
 use check/why (quoted_in)
 use data/list
@@ -11,6 +13,13 @@ use data/table
 use format
 use generate/profile
 use generate/program
+use fuzz/breaking
+use fuzz/explore
+use fuzz/replay
+use fuzz/saved
+use fuzz/trials
+use fuzz/verdict
+use fuzz/world
 use guest/readers
 use lint
 use names/module
@@ -24,8 +33,9 @@ use syntax/tree
 use tool/report
 use tool/show
 use tool/standard (modules_giving)
-use std/text/text (starts_with, trim_end)
+use std/text/text (split_once, starts_with, trim_end)
 
+Checked = Checked {known : Known, breaker : Breaker, sound : List Item}
 Need    = Module Text ⊎ Words Text
 Project = Project {style : Style, here : Text, roots : List Text, wanted : List Need, files : List File, texts : Table Text, homes : Table Text, modules : Table Bool}
 
@@ -168,11 +178,22 @@ with_text : Style × Table Text × Definition → Definition ✗ Text
   _, _, d  ↦ d
 
 checked : Project → Known × List Item ✗ Text
-  project ↦ (known, passed style shown (check_finishing known sound) sound)
+  project ↦ (found.known, found.sound)   where found = fully_checked project
+
+fully_checked : Project → Checked ✗ Text
+  project ↦ Checked {known, breaker = Breaker {items, rechecked = (item ↦ check_item known items item project.roots sees ▷ (found, wrong ↦ wrong = [] ▷ (True ↦ Some found; False ↦ None)))}, sound = passed style shown (check_finishing known sound ⧺ check_laws sound project.roots) (passed style shown (false_claims known sound (all_files standard project)) sound)}
       where (style, files, texts) = (project.style, project.files, project.texts), standard = module project prelude_name (standard_source files), all = standard ∷ try_map (keep files (File name _ _ ↦ ¬ is_standard name)) (file ↦ with_texts style texts file),
             shown = all ⧺ map (entries texts) (path, t ↦ File path t []), modules = modules_in project, (found, wrong) = resolve all,
             items = passed style shown (map wrong (reported ↦ with_hidden_hint all reported) ⧺ module_problems (links_in project) modules) found, known = with_readers (known_from items) items,
-            opens = opened_in project all, (settled, unsound) = check known items project.roots (file, owner ↦ sees_tags (placed_in project file) (placed_in project (file_in owner)) (shown_name owner) opens modules), sound = passed style shown unsound settled
+            opens = opened_in project all, sees = (file, owner ↦ sees_tags (placed_in project file) (placed_in project (file_in owner)) (shown_name owner) opens modules), (settled, unsound) = check known items project.roots sees, sound = passed style shown unsound settled
+
+all_files : File × Project → List File
+  standard, project ↦ standard ∷ keep project.files (File name _ _ ↦ ¬ is_standard name)
+
+false_claims : Known × List Item × List File → List Reported
+  known, items, files ↦ flatten (map items (item ↦ claim_problem item ▷ (Some problem ↦ [(item, problem)]; None ↦ []))) ▷ (
+      [] ↦ [];
+      unshown ↦ world_from known items files ▷ (world ↦ flatten (map∥ unshown (item, problem ↦ explored_claims world item problem))))
 
 links_in : Project → List Link
   project ↦ flatten (map (keep project.files (File name _ _ ↦ ¬ is_standard_path name)) (File name _ ds ↦ map (keep (flatten (map ds paths_used)) (_, path ↦ ¬ is_standard_path path)) (at, path ↦ Link {user = placed_in project name, at, used = placed_in project path})))
@@ -207,8 +228,12 @@ closed_by : Definition → List Text
   Exports _ ws  ↦ map (keep ws (Given _ opened ↦ ¬ opened)) (Given w _ ↦ w)
   _             ↦ []
 
-prove_project : Project → Text ✗ Text
-  project ↦ proof_report (keep items (Item file _ ↦ contains project.roots file)) (at, file ↦ place_shown project.files at file ▷ (place, _ ↦ place))   where (_, items) = checked project
+prove_project : Project × World × Trials → Text
+  project, world, trials ↦ proof_report (keep world.sound (Item file _ ↦ contains project.roots file)) placed ⧺ law_report trials.laws (keep trials.functions (ruling ↦ find reached ruling.name = None)) placed
+      where reached = reached_by_laws world, placed = (at, file ↦ place_shown project.files at file ▷ (place, _ ↦ place))
+
+show_doubts : Project × Trials → Text
+  project, trials ↦ trials.doubts = [] ▷ (True ↦ ""; False ↦ show_reports project.style project.files trials.doubts ⧺ "\n")
 
 standard_source : List File → Text
   files ↦ keep files (File name _ _ ↦ is_standard name) ▷ (File _ source _ ∷ _ ↦ source; [] ↦ prelude)
@@ -268,6 +293,43 @@ lint_project : Project → Bool × Text ✗ Text
   project ↦ (found = [], found = [] ∧ project.style = Plain ▷ (True ↦ "nothing to improve\n"; False ↦ show_reports project.style project.files found))
       where _ = checked project, whole = try_map project.files (file ↦ with_texts project.style project.texts file),
             found = flatten (map (keep whole (File name _ _ ↦ ¬ is_standard name ∧ contains project.roots name)) (file ↦ map (lint whole file) (problem ↦ Reported (name_of file) problem)))
+
+world_of : Project → World × Breaker ✗ Text
+  project ↦ (world_from found.known found.sound (all_files (module project prelude_name (standard_source project.files)) project), found.breaker)   where found = fully_checked project
+
+weak_in : Project × World × Breaker × Trials → List Reported
+  project, world, breaker, trials ↦ weak_laws world breaker (keep world.trials (t ↦ contains project.roots t.file ∧ any trials.laws (ruling ↦ ruling.at = t.at ∧ ruling.file = t.file ∧ is_judged ruling)))
+
+show_weak : Project × List Reported → Text
+  project, found ↦ show_reports project.style project.files found
+
+break_project : Project × World × Breaker → Text
+  project, world, breaker ↦ broken_everywhere world breaker project.roots ▷ (found ↦ project.style ▷ (
+      InJson ↦ show_reports InJson project.files (found.unnoticed ⧺ idle ⧺ found.unjudged);
+      Plain ↦ join (flatten [flatten [found.unnoticed, idle, found.unjudged] ▷ ([] ↦ []; reports ↦ [show_reports Plain project.files reports]), [decimal found.changes ⧺ " changes, " ⧺ decimal found.noticed ⧺ " noticed\n"]]) "\n"))
+      where idle = idle_laws world breaker (keep world.trials (t ↦ contains project.roots t.file))
+
+try_project : Project × World × ℤ × ℤ × Saved → Trials
+  project, world, cases, seed, saved ↦ trials_of world project.roots cases seed (w ↦ saved_for saved (saved_name project w))
+
+saved_name : Project × Text → Text
+  project, w ↦ place_below project.here (home_of project file) file ⧺ " " ⧺ shown_name w ⧺ (split_once w "!" ▷ (Some (_, part) ↦ " " ⧺ part; None ↦ ""))   where file = without_part (file_in w)
+
+without_part : Text → Text
+  file ↦ split_once file "!" ▷ (Some (before, _) ↦ before; None ↦ file)
+
+show_trials : Project × Trials → Text
+  project, trials ↦ show_reports project.style project.files (problems_in trials.rulings)
+
+build_replays : Project × World × Trials × Profile → List ℤ ✗ Text
+  project, world, trials, profile ↦ build world.known (world.items ⧺ items) (Examples (at, file ↦ find_number shown (-at) ▷ (Some found ↦ found; None ↦ place_shown project.files at file))) profile project.files ▷ (code ↦ code; ✗ problem ✗ show_reports project.style project.files [Reported "" problem])
+      where (items, shown) = replay_items trials.replays 1
+
+cases_to_save : Project × Trials → List (Text × Text)
+  project, trials ↦ map trials.cases (w, tape ↦ (text_file (home_of project (without_part (file_in w))) "found.cases", saved_text (saved_name project w) tape))
+
+found_places : Project → List Text
+  project ↦ without_seen (map project.roots (path ↦ text_file (home_of project path) "found.cases")) Empty
 
 format_file : Style × Text × Text → Text ✗ Text
   style, path, t ↦ format t ▷ (new ↦ new; ✗ mistake ✗ show_mistake style path t mistake)

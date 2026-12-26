@@ -1,0 +1,135 @@
+gives explored_claims
+
+use check/claim
+use check/known
+use check/machine (states_of)
+use check/type
+use core/evaluate
+use core/lower (state_names, with_tag)
+use core/term
+use data/list
+use data/table (Table, find)
+use fuzz/every
+use fuzz/tape
+use fuzz/value
+use fuzz/world
+use names/resolve
+use names/scope (shown_name)
+use problem
+use shape/shown
+use std/data/set (Set, has, put, size, empty)
+use syntax/tree
+
+Next   = Into Data ⊎ Ended ⊎ Unsure
+Node   = Node {state : Data, path : List Data}
+Moving = Moving {name : Text, tags : Table ℤ, from : Type, states : List (Text × List Type), claims : List Claimed, inputs : List Data}
+Walk   = Walk {seen : Set Data, sure : Bool, found : List Node, broken : Maybe (Claimed × Node)}
+
+most_steps   = 20000
+most_states  = 5000
+most_moves   = 200000
+most_inputs  = 300
+drawn_inputs = 160
+
+explored_claims : World × Item × Problem → List Reported
+  world, Item file (Signature _ w _ rules), unshown  ↦ find_sign world.known w ▷ (
+      Some (Signed kind _ (Fun from to fails partial)) ↦ inputs_for setting from ▷ (inputs, all ↦
+      Moving {name = w, tags = fold (state_names rules) setting.tags with_tag, from, states = states_of world.known w kind (Fun from to fails partial) rules, claims = claims_in rules, inputs} ▷ (m ↦
+      map (verdict_on setting m unshown (walked_from setting m (all ∧ ¬ any rules hands_back))) (problem ↦ Reported file problem)));
+      _ ↦ [Reported file unshown])
+      where setting = setting_for world file
+  _, Item file _, unshown                            ↦ [Reported file unshown]
+
+hands_back : Rule → Bool
+  Transition _ _ _ actions _ _  ↦ any actions (Return ↦ True; _ ↦ False)
+  _                             ↦ False
+
+inputs_for : Setting × Type → List Data × Bool
+  setting, from ↦ every_input setting [from] most_inputs ▷ (
+      Some rows ↦ (flatten rows, True);
+      None ↦ (reverse (fold (numbered 0 drawn_inputs) ([], empty) ((xs, seen), n ↦ drawn_input setting from n ▷ (
+          Some x ↦ has seen x ▷ (True ↦ (xs, seen); False ↦ (x ∷ xs, put seen x));
+          None ↦ (xs, seen))) ▷ (xs, _ ↦ xs)), False))
+
+numbered : ℤ × ℤ → List ℤ
+  n, most  ↦ []   when n ≥ most
+  n, most  ↦ n ∷ numbered (n + 1) most
+
+drawn_input : Setting × Type × ℤ → Maybe Data
+  setting, from, seed ↦ value_of setting from 2 (new_tape seed) ▷ (x, _ ↦ Some x; ✗ _ ↦ None)
+
+walked_from : Setting × Moving × Bool → Walk
+  setting, m, all ↦ called_with setting (m.name ⧺ ":start") [] most_steps ▷ (
+      Some state ↦ entered setting m (Node {state, path = []}) (Walk {seen = empty, sure = all, found = [], broken = None}) ▷ (walk ↦ layered setting m most_layers (walk.found) (walk {found = []}));
+      None ↦ Walk {seen = empty, sure = False, found = [], broken = None})
+      where most_layers = most_moves / (#m.inputs + 1)
+
+entered : Setting × Moving × Node × Walk → Walk
+  setting, m, node, walk ↦ has walk.seen node.state ▷ (
+      True ↦ walk;
+      False ↦ judged_state setting m node (walk {seen = put walk.seen node.state} {found = node ∷ walk.found}))
+
+judged_state : Setting × Moving × Node × Walk → Walk
+  setting, m, node, walk ↦ fold (with_numbers m.claims 0) walk (so_far, (claim, number) ↦ fields_in m.tags node.state claim ▷ (
+      None ↦ so_far;
+      Some fields ↦ called_with setting (claim_name m.name number) fields most_steps ▷ (
+      Some (Number 3) ↦ so_far;
+      Some (Number 1) ↦ so_far.broken ▷ (None ↦ so_far {broken = Some (claim, node)}; _ ↦ so_far);
+      _ ↦ so_far {sure = False})))
+
+with_numbers : List Claimed × ℤ → List (Claimed × ℤ)
+  [], _          ↦ []
+  claim ∷ cs, n  ↦ (claim, n) ∷ with_numbers cs (n + 1)
+
+fields_in : Table ℤ × Data × Claimed → Maybe (List Data)
+  tags, state, Claimed _ w _ _ ↦ (state, find tags w) ▷ (
+      Cell kind xs, Some id ↦ kind = id ▷ (True ↦ Some xs; False ↦ None);
+      Number n, Some id ↦ n = small id ▷ (True ↦ Some [Number unit_word]; False ↦ None);
+      _, _ ↦ None)
+
+layered : Setting × Moving × ℤ × List Node × Walk → Walk
+  _, _, _, _, walk                     ↦ walk                  when walk.broken ≠ None
+  _, _, left, _, walk                  ↦ walk {sure = False}   when left ≤ 0 ∨ size walk.seen > most_states
+  setting, m, left, [], walk           ↦ walk.found ▷ ([] ↦ walk; found ↦ layered setting m (left - 1) (reverse found) (walk {found = []}))
+  setting, m, left, node ∷ rest, walk  ↦ layered setting m (left - 1) rest (fold m.inputs walk (so_far, x ↦ so_far.broken ▷ (None ↦ followed setting m node x so_far; _ ↦ so_far)))
+
+followed : Setting × Moving × Node × Data × Walk → Walk
+  setting, m, node, x, walk ↦ next_state setting m.name node.state x ▷ (
+      Into state ↦ entered setting m (Node {state, path = x ∷ node.path}) walk;
+      Ended ↦ walk;
+      Unsure ↦ walk {sure = False})
+
+next_state : Setting × Text × Data × Data → Next
+  setting, w, state, x ↦ evaluated setting.defs (w ⧺ ":step") [Machine 1, x] (started w state) ▷ (
+      _, after ↦ state_of 1 after ▷ (Number 0 ↦ Ended; next ↦ holds_machine next ▷ (True ↦ Unsure; False ↦ Into next); ✗ _ ↦ Unsure);
+      ✗ Raised _ _ ↦ Ended;
+      ✗ _ ↦ Unsure)
+
+started : Text × Data → Run
+  w, state ↦ (new_run most_steps) {next = 2} {machines = put_number (put_number Bare 0 [Code "%collect_many" [], Number nil_word, Number 1]) 1 [Code (w ⧺ ":step") [], state, Machine 0]}
+
+holds_machine : Data → Bool
+  trust finishes
+  Machine _  ↦ True
+  Cell _ xs  ↦ any xs holds_machine
+  Code _ xs  ↦ any xs holds_machine
+  _          ↦ False
+
+verdict_on : Setting × Moving × Problem × Walk → List Problem
+  setting, m, unshown, walk ↦ walk.broken ▷ (
+      Some (Claimed at w _ _, node) ↦ [because (Problem at "CLAIM_FALSE" ("`" ⧺ shown_name m.name ⧺ "` claims something about `" ⧺ shown_name w ⧺ "` that is not true")) [Why (reached_by setting m node ⧺ "`" ⧺ join (shown_name w ∷ fields_shown setting m w node.state) " " ⧺ "`") Nowhere]];
+      None ↦ walk.sure ▷ (True ↦ []; False ↦ [because unshown [Why ("nothing breaks it in the first " ⧺ decimal (size walk.seen) ⧺ " states, but there are more") Nowhere]]))
+
+reached_by : Setting × Moving × Node → Text
+  setting, m, node ↦ node.path ▷ (
+      [] ↦ "it starts in ";
+      path ↦ "after `" ⧺ join (map (reverse path) (x ↦ shown_value setting.known setting.tags m.from x)) ", " ⧺ "` it is in ")
+
+fields_shown : Setting × Moving × Text × Data → List Text
+  setting, m, w, state ↦ state ▷ (
+      Cell _ xs ↦ shown_fields setting (flatten (map (keep m.states (v, _ ↦ v = w)) (_, ts ↦ ts))) xs;
+      _ ↦ [])
+
+shown_fields : Setting × List Type × List Data → List Text
+  setting, t ∷ ts, x ∷ xs  ↦ shown_value setting.known setting.tags t x ∷ shown_fields setting ts xs
+  _, _, _                  ↦ []

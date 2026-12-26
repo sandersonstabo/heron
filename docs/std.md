@@ -32,7 +32,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `text/text` | Splitting, trimming, padding, replacing and cases |
 | `time/date` | Moments, dates and ISO 8601 |
 
-The first line of each file in `src/std` lists what it gives, and the tests in it show how each function is used.
+The first line of each file in `src/std` lists what it gives, and the laws in it say what each function does.
 
 ## Languages inside Heron
 

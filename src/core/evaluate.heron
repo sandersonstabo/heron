@@ -1,5 +1,6 @@
-gives Data ⊎, items_from, items_in, Halt ⊎, Run, evaluated, new_run
+gives Data ⊎, state_of, items_from, items_in, listed, Halt ⊎, Run ⊎, evaluated, new_run, made_up, poured, filled_row
 
+use data/list (try_fold)
 use data/table
 use std/number/integer (power)
 use machine/encode (not_equal)
@@ -10,14 +11,16 @@ use core/float
 use check/type
 use check/float (float_step)
 
+Bits64 = ℤ mod 2^64
+
 Data  = Number ℤ ⊎ Letters Text ⊎ Cell ℤ (List Data) ⊎ Code Text (List Data) ⊎ Machine ℤ ⊎ Rest (List Char) ⊎ Row ℤ ℤ (Numbered Data) ⊎ Hole ℤ
 Halt  = Raised Data Run ⊎ Stuck Text ⊎ Tired
-Run   = Run {fuel : ℤ, machines : Numbered (List Data), next : ℤ, depth : ℤ}
+Run   = Run {fuel : ℤ, machines : Numbered (List Data), next : ℤ, depth : ℤ, seen : Numbered 𝟙, is_new : Bool, largest : ℤ}
 Label = Label (List ℤ) Term
 Frame = Frame {table : Table Def, values : Numbered Data, labels : Numbered Label}
 
 new_run : ℤ → Run
-  fuel ↦ Run {fuel, machines = Bare, next = 0, depth = 0}
+  fuel ↦ Run {fuel, machines = Bare, next = 0, depth = 0, seen = Bare, is_new = False, largest = 2^2048}
 
 evaluated : Table Def × Text × List Data × Run → List Data × Run ✗ Halt
   trust finishes
@@ -40,6 +43,7 @@ atoms : Frame × List Atom → List Data ✗ Halt
   frame, a ∷ rest  ↦ atom frame a ∷ atoms frame rest
 
 deepest = 100000
+made_up = "%made_up"
 
 term : Frame × Term × Run → List Data × Run ✗ Halt
   trust finishes
@@ -78,10 +82,24 @@ first_of : List Data → Data
 
 closure_called : Table Def × Data × List Data × Run → List Data × Run ✗ Halt
   trust finishes
-  table, Code w held, xs, run  ↦ find table (def_name table w) ▷ (
+  _, Code w (other ∷ rows), xs, run  ↦ outcome_of (row_for rows (as_fields xs) other) run   when w = made_up
+  table, Code w held, xs, run        ↦ find table (def_name table w) ▷ (
       Some d ↦ evaluated table d.name (Code w held ∷ fitted xs (#d.params - 1)) run;
       None ✗ Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built"))
-  _, _, _, _                   ✗ Stuck "this is not a function"
+  _, _, _, _                         ✗ Stuck "this is not a function"
+
+as_fields : List Data → List Data
+  [Cell kind xs]  ↦ xs   when kind = tuple_kind
+  xs              ↦ xs
+
+row_for : List Data × List Data × Data → Data
+  Cell _ [keys, x] ∷ rows, xs, other  ↦ keys = Cell tuple_kind xs ▷ (True ↦ x; False ↦ row_for rows xs other)
+  _, _, other                         ↦ other
+
+outcome_of : Data × Run → List Data × Run ✗ Halt
+  Cell 1 [e], run  ✗ Raised e run
+  Cell _ xs, run   ↦ (xs, run)
+  x, run           ↦ ([x], run)
 
 fitted : List Data × ℤ → List Data
   [Cell _ xs], n  ↦ xs                     when n > 1 ∧ #xs = n
@@ -107,7 +125,7 @@ field_at : List Data × ℤ → Data ✗ Halt
   [], _      ✗ Stuck "a field is missing"
 
 operation : Frame × Op × Run → Data × Run ✗ Halt
-  frame, Math w a b, run                ↦ (math w (atom frame a) (atom frame b), run)
+  frame, Math w a b, run                ↦ (limited run.largest w x y, run {fuel = run.fuel - weight_of x - weight_of y})   where x = atom frame a, y = atom frame b
   frame, Read a at _, run               ↦ atom frame a ▷ (
       Cell _ xs ↦ (field_at xs at, run);
       Code _ held ↦ (field_at held (at - 1), run);
@@ -118,13 +136,43 @@ operation : Frame × Op × Run → Data × Run ✗ Halt
       False ↦ (Cell kind (atoms frame found), run))
   frame, Lambda w _ found, run          ↦ (Code w (atoms frame found), run)
   frame, Truth asked, run               ↦ (truth (answer_of frame asked), run)
+  _, Prim "%seen" [Word n], run         ↦ (Number unit_word, find_number run.seen n ▷ (Some _ ↦ run; None ↦ run {seen = put_number run.seen n (), is_new = True}))
   frame, Prim "%set_state" [m, x], run  ↦ atom frame m ▷ (Machine id ↦ (Number unit_word, with_state id (atom frame x) run); _ ✗ Stuck "this is not a machine")
   frame, Prim "%taken_state" [m], run   ↦ atom frame m ▷ (Machine id ↦ (state_of id run, run); _ ✗ Stuck "this is not a machine")
-  frame, Prim w found, run              ↦ (primitive w (atoms frame found), run)
+  frame, Prim w found, run              ↦ (primitive w xs, run {fuel = run.fuel - cost_of w xs})                           where xs = atoms frame found
+
+weight_of : Data → ℤ
+  Number n  ↦ 0   when n < 2305843009213693952 ∧ n > -2305843009213693952
+  Number n  ↦ 4   when n < 2^256 ∧ n > -2^256
+  _         ↦ 60
+
+cost_of : Text × List Data → ℤ
+  "%append", Cell k xs ∷ _            ↦ length_from (Cell k xs) 0
+  "%append", Letters t ∷ _            ↦ #(bytes t) / 256
+  "%reverse", x ∷ _                   ↦ length_from x 0
+  "%length", x ∷ _                    ↦ length_from x 0
+  "%join", Row _ _ _ ∷ Row _ n _ ∷ _  ↦ n
+  "%part", [_, _, Number n]           ↦ n / 2
+  "%shelf", Number n ∷ _              ↦ n / 2
+  _, _                                ↦ 0
+
+length_from : Data × ℤ → ℤ
+  Cell _ [_, rest], n  ↦ length_from rest (n + 1)
+  _, n                 ↦ n
 
 truth : Bool → Data
   True   ↦ Number 3
   False  ↦ Number 1
+
+limited : ℤ × Text × Data × Data → Data ✗ Halt
+  most, "*", a, b             ↦ within_reach most (math "*" a b)
+  most, "≪", a, Number b      ↦ b / 2 > 2048 ▷ (True ✗ too_large; False ↦ within_reach most (math "≪" a (Number b)))
+  _, "≫", Number a, Number b  ↦ Number (small (a < 0 ▷ (True ↦ -1; False ↦ 0)))   when b / 2 > 4096
+  _, w, a, b                  ↦ math w a b
+
+within_reach : ℤ × Data → Data ✗ Halt
+  most, Number n  ↦ Number n   when n < most ∧ n > -most
+  _, _            ✗ too_large
 
 math : Text × Data × Data → Data ✗ Halt
   "^", Number a, _           ↦ Number (a = 3 ▷ (True ↦ 1; False ↦ 3))
@@ -168,6 +216,21 @@ answer_of : Frame × Test → Bool ✗ Halt
   frame, Equal a b        ↦ is_same (atom frame a) (atom frame b)
   frame, Ordered c a b    ↦ compared c (atom frame a) (atom frame b)
 
+hash_from : ℤ × Data → ℤ ✗ Halt
+  trust finishes
+  found, Number n      ↦ hash_mixed found (n mod 2^64)   when n < 2^63 ∧ n ≥ -(2^63)
+  found, Letters t     ↦ hash_mixed found (small (hash_text t))
+  found, Cell kind xs  ↦ try_fold xs (hash_mixed found (shape_of kind (#xs))) hash_from
+  found, Row _ n xs    ↦ try_fold (items_from xs 0 n) (hash_mixed found n) hash_from
+  _, Hole _            ✗ no_value
+  _, _                 ✗ Stuck "this is worked out while the program runs"
+
+hash_mixed : ℤ × ℤ → ℤ
+  a, b ↦ residue (mixed ⊕ (mixed ≫ 32))   where mixed = (as_bits a ⊕ as_bits b) * 0x9E3779B97F4A7C15
+
+as_bits : ℤ → Bits64
+  n ↦ n mod Bits64
+
 order_of : Data × Data → ℤ ✗ Halt
   trust finishes
   Hole _, _                    ✗ no_value
@@ -201,8 +264,15 @@ side : ℤ × ℤ → ℤ
   _, _  ↦ 0
 
 is_same : Data × Data → Bool
-  Row _ n xs, Row _ m ys  ↦ n = m ∧ items_from xs 0 n = items_from ys 0 m
-  a, b                    ↦ a = b
+  a, b ↦ a = b ∨ all_same [a] [b]
+
+all_same : List Data × List Data → Bool
+  trust finishes
+  [], []                ↦ True
+  Row _ n xs ∷ rest, Row _ m ys ∷ others  ↦ n = m ∧ all_same (items_from xs 0 n) (items_from ys 0 m) ∧ all_same rest others
+  Cell k xs ∷ rest, Cell j ys ∷ others  ↦ k = j ∧ all_same (xs ⧺ rest) (ys ⧺ others)
+  a ∷ rest, b ∷ others  ↦ a = b ∧ all_same rest others
+  _, _                  ↦ False
 
 no_value = Stuck "a hole has no value while the program is built"
 
@@ -262,20 +332,27 @@ built_in : Table Def × Text × List Data × Run → List Data × Run ✗ Halt
   _, "%decode", Rest (c ∷ cs) ∷ _, run   ↦ ([Number (small (code c)), Rest cs], run)
   table, "%feed", [Machine id, xs], run  ↦ ([], fed table id (items_in xs) run)
   _, "hole@", [Number n], run            ↦ ([Hole (n / 2)], run)
+  _, "new_cell@", [x], run               ↦ ([Machine run.next], run {next = run.next + 1, machines = put_number run.machines run.next [Number unit_word, x]})
+  _, "look_in@", [Machine id], run       ↦ ([state_of id run], run)
+  _, "set_cell@", [Machine id, x], run   ↦ ([Number unit_word], with_state id x run)
+  table, "called@", [f, x], run          ↦ evaluated table "stepped@" [Cell tuple_kind [f, x]] run
   _, w, _, _                             ✗ Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built")
 
 primitive : Text × List Data → Data ✗ Halt
   "%text", [Number c]                     ↦ Letters (text (scalar (c / 2)))
-  "%scalar", [Number c]                   ↦ Number c   when c / 2 ≥ 0 ∧ c / 2 < 0xD800 ∨ c / 2 > 0xDFFF ∧ c / 2 ≤ 0x10FFFF
+  "%scalar", [Number c]                   ↦ Number c          when c / 2 ≥ 0 ∧ c / 2 < 0xD800 ∨ c / 2 > 0xDFFF ∧ c / 2 ≤ 0x10FFFF
+  "%scalar", [Number _]                   ✗ Stuck "[NOT_A_SCALAR]: a number is not a Unicode scalar value\n"
   "%system_tag", [Number n]               ↦ Number n
   "%system_tag", [Cell kind _]            ↦ Number (small kind)
   "%system_field", [Cell _ xs, Number n]  ↦ field_at xs (n / 2)
   "%system_made", [Number n, Number _]    ↦ Number n
   "%system_made", [Number n, Cell _ xs]   ↦ Cell (n / 2) (items_in (Cell cons_kind xs))
   "%system_order", [a, b]                 ↦ Number (small (order_of a b))
+  "%system_hash", [x]                     ↦ Number (small (hash_from 1 x / 16))
   "%hash_text", [Letters t]               ↦ Number (small (hash_text t))
   "%scalars", [Letters t]                 ↦ Number (small (scalars t))
-  "%append", [Letters a, Letters b]       ↦ Letters (a ⧺ b)
+  "%append", [Letters a, Letters b]       ↦ Letters (a ⧺ b)   when scalars_under a b
+  "%append", [Letters _, Letters _]       ✗ too_large
   "%append", [Letters _, _]               ✗ no_value
   "%append", [Hole _, _]                  ✗ no_value
   "%append", [_, Hole _]                  ✗ no_value
@@ -292,6 +369,9 @@ primitive : Text × List Data → Data ✗ Halt
   "%shelf", [Number n, x, Number layout]  ↦ Row (layout / 2) (n / 2) (filled_row Bare (n / 2) x)   when n > 0 ∧ n / 2 ≤ largest_row
   "%size", [Row _ n _, _]            ↦ Number (small n)
   "%relabel", [Letters t, _]         ↦ row_of_bytes (bytes_of t)
+  "%relabel", [Row layout n xs, _]   ↦ text_of_bytes (bytes_in xs 0 n (array n 0)) ▷ (Some t ↦ Letters t; None ↦ Row layout n xs)
+  "%system_is_unicode", [Letters _]  ↦ Number 3
+  "%system_is_unicode", [Row _ _ _]  ↦ Number 1
   "%thaw", [Row layout n xs]         ↦ Row layout n xs
   "%raw_word", [Number n]            ↦ Number (signed_word (n / 2))
   "%box_word", [Number n]            ↦ Number (small (n mod 2^64))
@@ -309,10 +389,24 @@ primitive : Text × List Data → Data ✗ Halt
   "%item_at", [Row _ n xs, Number i, Number 25]  ↦ (item_in xs (i / 2) ▷ (Number x ↦ Number (signed_word (x / 2)); x ↦ x))   when i > 0 ∧ i / 2 < n
   "%item_at", [Row _ n xs, Number i, _]  ↦ item_in xs (i / 2)   when i > 0 ∧ i / 2 < n
   "%part", [Row layout n xs, Number from, Number count]  ↦ Row layout (count / 2) (poured Bare 0 (items_from xs (from / 2) (count / 2)))   when from > 0 ∧ count > 0 ∧ from / 2 + count / 2 ≤ n
+  "%shelf", [Number n, _, _]         ✗ Stuck "[SIZE_NEGATIVE]: an array cannot have a negative size\n"   when n < 0
+  "%put_at", [Row _ _ _, Number _, _, _]  ✗ outside
+  "%item_at", [Row _ _ _, Number _, _]  ✗ outside
+  "%part", [Row _ _ _, Number _, Number _]  ✗ outside
   "%join", [Row a n xs, Row b m ys]  ↦ Row (a = b ▷ (True ↦ a; False ↦ 0)) (n + m) (poured xs n (items_from ys 0 m))   when n + m ≤ largest_row
   w, _                               ✗ Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built")
 
-largest_row = 65536
+too_large    = Stuck "a value got too large"
+largest_text = 1000000
+outside      = Stuck "[INDEX_OUTSIDE]: an index is outside the array\n"
+largest_row  = 65536
+
+scalars_under : Text × Text → Bool
+  a, b ↦ #(bytes a) + #(bytes b) < largest_text
+
+bytes_in : Numbered Data × ℤ × ℤ × (Array Byte)¹ → Array Byte
+  _, at, n, made   ↦ freeze made   when at ≥ n
+  xs, at, n, made  ↦ bytes_in xs (at + 1) n (put_at made at (item_in xs at ▷ (Number k ↦ k / 2 mod 256; _ ↦ 0)))
 
 row_of_bytes : List ℤ → Data ✗ Halt
   bytes  ↦ Row 4 (#bytes) (poured Bare 0 (map bytes (n ↦ Number (small n))))   when #bytes ≤ largest_row

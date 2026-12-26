@@ -52,15 +52,44 @@ A program read bytes that do not follow the layout they were read with, or wrote
 
 Fix: correct the bytes or the value, or change the layout to match the format.
 
+## CHANGE_UNNOTICED
+
+The code was changed in this small way, and every law and test that reaches it still held. A mistake like it would not be noticed.
+
+Fix: write a law that gives another answer for the input that is shown. If the difference does not matter, leave it.
+
+## CLAIM_FALSE
+
+The machine can reach a state in which the claim does not hold. The input that is shown is the shortest one that leads there.
+
+Fix: change the rule that takes the last step, or claim less.
+
+```wrong
+m : Bool ⇝ ℤ
+  □ Go n ⊃ n ≤ 2
+  Go 0
+  Go _ ? ⊣  ⇒ ⊣
+  Go n ? _  ⇒ Go (n + 1)
+```
+
+```right
+m : Bool ⇝ ℤ
+  □ Go n ⊃ n ≤ 2
+  Go 0
+  Go _ ? ⊣  ⇒ ⊣
+  Go n ? _  ⇒ Go (n + 1)   when n < 2
+  Go n ? _  ⇒ Go n
+```
+
 ## CLAIM_NOT_SHOWN
 
-The claim may be true, but it does not follow from one step of the machine to the next.
+The claim may be true, but it does not follow from one step of the machine to the next, and there are too many states to try them all.
 
 Fix: claim something stronger that every step keeps, or put a guard on the rule that breaks it.
 
 ```wrong
 m : ℤ ⇝ ℤ
-  □ Go n ⊃ n ≤ 9
+  □ Go n ⊃ n * n ≥ 0
   Go 0
   Go _ ? ⊣  ⇒ ⊣
   Go n ? _  ⇒ Go (n + 1)
@@ -68,11 +97,10 @@ m : ℤ ⇝ ℤ
 
 ```right
 m : ℤ ⇝ ℤ
-  □ Go n ⊃ n ≤ 9
+  □ Go n ⊃ n ≥ 0
   Go 0
   Go _ ? ⊣  ⇒ ⊣
-  Go n ? _  ⇒ Go (n + 1)   when n < 9
-  Go n ? _  ⇒ Go n
+  Go n ? _  ⇒ Go (n + 1)
 ```
 
 ## CLAIM_UNCLEAR
@@ -227,6 +255,22 @@ f : Text → ℤ
 ```right
 f : Text → ℤ
   t ↦ from_hex t ▷ (n ↦ n; ✗ _ ↦ 0)
+```
+
+## FAULT_FOUND
+
+The function stops the whole program for the input that is shown, and its type does not say so.
+
+Fix: let the type of the input leave out that value, or give a failure with `✗` for it.
+
+```wrong in heron test
+share : ℤ × ℤ → ℤ
+  all, people ↦ all / people
+```
+
+```right in heron test
+share : ℤ × 1‥ → ℤ
+  all, people ↦ all / people
 ```
 
 ## FIELD_COUNT
@@ -522,6 +566,147 @@ The JSON is correct, but a member is missing or is of another kind.
 ## JSON_WRONG
 
 The text is not JSON at this place.
+
+## LAW_BROKEN
+
+The law does not hold for the input that is shown. Either the function or the law is wrong.
+
+Fix: decide which of the two is right, and change the other.
+
+```wrong in heron test
+twice : ℤ → ℤ
+  n ↦ n * n
+
+law twice
+  ∀ n. twice n = n + n
+```
+
+```right in heron test
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n = n + n
+```
+
+## LAW_EMPTY
+
+The law is true for every function, so it says nothing about this one.
+
+Fix: compare the result with something that the function does not decide.
+
+```wrong
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n = twice n
+```
+
+```right
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n = n + n
+```
+
+## LAW_REPEATS
+
+The law is the only rule of the function, written once more. A mistake in the rule would be in the law too.
+
+Fix: say what is true of the result, or work it out in another way.
+
+```wrong
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n = n * 2
+```
+
+```right
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n - n = n
+```
+
+## LAW_UNREACHED
+
+No input meets the condition after `when`, so the law was never tried.
+
+Fix: make the condition easier to meet, or build an input that meets it inside the law.
+
+```wrong
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n > n   when n > 0 ∧ n < 0
+```
+
+```right
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n > n   when n > 0
+```
+
+## LAW_UNRELATED
+
+A law stands under the name of the function it is about, and this one does not use that function.
+
+Fix: use the function in the law, or put the law under the name of the function it does use.
+
+```wrong
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. n + n = n * 2
+```
+
+```right
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n = n + n
+```
+
+## LAW_UNTRIED
+
+The law was not tried for any input, because no input can be made or each one takes too long.
+
+Fix: use types that a law can make values of, or limit the law to smaller inputs.
+
+## LAW_WEAK
+
+The function was changed in several small ways, and the laws about it noticed none of them. They would hold for a wrong function too.
+
+Fix: say what the result is. If the law only says how large the result is, give the function that type, and the compiler proves it for every input.
+
+```wrong in heron test
+length : List ℤ → ℤ
+  []      ↦ 0
+  _ ∷ xs  ↦ 1 + length xs
+
+law length
+  ∀ xs. length xs = length (reverse xs)
+```
+
+```right in heron test
+length : List ℤ → ℤ
+  []      ↦ 0
+  _ ∷ xs  ↦ 1 + length xs
+
+law length
+  ∀ xs, x. length (x ∷ xs) = length xs + 1
+  ∀ x. length [x] = 1
+```
 
 ## MAIN_MISSING
 
@@ -871,6 +1056,12 @@ m : ℤ ⇝ ℤ
   Go ? _  ⇒ Go
 ```
 
+## NO_LAW
+
+No law and no test uses this function, also not through another function, so nothing notices when it changes.
+
+Fix: write a law about it, or about a function that uses it.
+
 ## ONCE_IN_GENERAL
 
 A general function may use its input twice or not at all, and this value must be used once.
@@ -959,6 +1150,34 @@ f : H¹ → H
   h ↦ spent h
 ```
 
+## ORACLE_SHARED
+
+The two sides of `=` are meant to find the answer in two ways, but one of them calls the function that is judged.
+
+Fix: work out the other side without that function.
+
+```wrong
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+other : ℤ → ℤ
+  n ↦ twice n + 0
+
+law twice
+  ∀ n. twice n = other n
+```
+
+```right
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+other : ℤ → ℤ
+  n ↦ n + n
+
+law twice
+  ∀ n. twice n = other n
+```
+
 ## PATH_WRONG
 
 Every path starts at the folder of `main.heron`, so it means the same in every file.
@@ -1003,7 +1222,7 @@ Fix: write `given port = function` after the call.
 f : ℤ ⇝¹ 𝟙 needs print
   n ⇒ ⇒ decimal n @ print
 
-test f
+test f from "docs/core.md"
   1 ↦ ()
 ```
 
@@ -1011,7 +1230,7 @@ test f
 f : ℤ ⇝¹ 𝟙 needs print
   n ⇒ ⇒ decimal n @ print
 
-test f
+test f from "docs/core.md"
   1 given print = (_ ↦ answer ()) ↦ ()
 ```
 
@@ -1389,6 +1608,28 @@ x = Som 1
 x = Some 1
 ```
 
+## TEST_UNSOURCED
+
+A test holds answers that were decided somewhere else, and has to say where.
+
+Fix: write a law instead, or name the standard, book or page that decides, as in `test f from "RFC 4648"`.
+
+```wrong
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+test twice
+  2 ↦ 4
+```
+
+```right
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n = n + n
+```
+
 ## TRANSITION_UNDEFINED
 
 The machine can be in this state when this input comes, and no rule says what happens.
@@ -1419,6 +1660,12 @@ door : Key ⇝ ℤ
   Shut _ ? Turn    ⇒ Open
   Shut n ? Lock _  ⇒ Shut n
 ```
+
+## TRUST_DOUBTED
+
+The function has `trust finishes`, and was still working after very many steps. It may never finish.
+
+Fix: look at the input that is shown. If it can happen, give the function a rule that ends it. If it only takes long, nothing has to change.
 
 ## TRUST_UNKNOWN
 

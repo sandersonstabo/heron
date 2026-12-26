@@ -1,0 +1,149 @@
+gives Breaker ⊎, Broken ⊎, broken_everywhere, weak_laws, idle_laws, reached_by_laws
+
+use check/calls (called)
+use check/claim (claim_problem)
+use check/type
+use data/list
+use data/table
+use fuzz/change
+use fuzz/differ
+use fuzz/hunt (law_search)
+use fuzz/search
+use fuzz/sentence
+use fuzz/value (Maker)
+use fuzz/world
+use names/resolve
+use names/scope (shown_name)
+use problem
+use syntax/mention
+use syntax/tree
+
+Breaker = Breaker {items : List Item, rechecked : Item → Maybe Item}
+Broken  = Broken {changes : ℤ, noticed : ℤ, unnoticed : List Reported, unjudged : List Reported}
+Judge   = Judge {trial : Trialed, slow : ℤ}
+Outcome = Refused ⊎ Harmless ⊎ Noticed ⊎ Unnoticed (Maybe Text)
+
+most_cases   = 100
+most_changes = 60
+least_sure   = 3
+
+broken_everywhere : World × Breaker × List Text → Broken
+  world, breaker, roots ↦ Broken {changes = #judged, noticed = #(keep judged (_, _, outcome ↦ outcome = Noticed)), unnoticed = flatten (map judged (file, reported, outcome ↦ outcome ▷ (Unnoticed (Some t) ↦ [Reported file (because reported [Why t Nowhere])]; Unnoticed None ↦ [Reported file reported]; _ ↦ []))), unjudged = flatten (map parts (part ↦ part.unjudged))}
+      where calls = calls_in_world world, judges = map∥ (world.trials ⧺ world.examples) (t ↦ (Judge {trial = t, slow = (looked (setting_for world t.file) (law_search t most_cases 1 [])).slow}, reached_from calls (used_by world t) Empty)),
+            parts = map∥ (keep breaker.items (Item file d ↦ contains roots file ∧ changes_of d ≠ [])) (item ↦ broken_item world breaker judges item), judged = flatten (map parts (part ↦ part.outcomes))
+
+Part = Part {outcomes : List (Text × Problem × Outcome), unjudged : List Reported}
+
+broken_item : World × Breaker × List (Judge × Table 𝟙) × Item → Part
+  world, breaker, judges, Item file d ↦ named d ▷ (
+      None ↦ Part {outcomes = [], unjudged = []};
+      Some (at, w) ↦ keep judges (_, reached ↦ find reached w ≠ None) ▷ (found ↦ found = [] ∧ ¬ has_claims d ▷ (
+      True ↦ Part {outcomes = [], unjudged = [Reported file (Problem at "NO_LAW" ("no law reaches `" ⧺ shown_name w ⧺ "`"))]};
+      False ↦ Part {outcomes = keep (map∥ (changes_of d) (change ↦ (file, unnoticed_problem w change, outcome_of world breaker (map found (judge, _ ↦ judge)) file change))) (_, _, outcome ↦ outcome ≠ Refused ∧ outcome ≠ Harmless), unjudged = []})))
+
+unnoticed_problem : Text × Change → Problem
+  w, change ↦ Problem change.at "CHANGE_UNNOTICED" ("the laws of `" ⧺ shown_name w ⧺ "` still hold when " ⧺ change.said)
+
+named : Definition → Maybe (ℤ × Text)
+  Signature at w _ _  ↦ Some (at, w)
+  Value at w _ _      ↦ Some (at, w)
+  _                   ↦ None
+
+has_claims : Definition → Bool
+  Signature _ _ _ rules  ↦ any rules (Claim _ ↦ True; _ ↦ False)
+  _                      ↦ False
+
+outcome_of : World × Breaker × List Judge × Text × Change → Outcome
+  world, breaker, judges, file, change ↦ breaker.rechecked (Item file change.definition) ▷ (
+      None ↦ Refused;
+      Some item ↦ claim_problem item ≠ None ▷ (
+          True ↦ Noticed;
+          False ↦ changed_world world item ▷ (changed ↦ any judges (judge ↦ notices changed judge) ▷ (True ↦ Noticed; False ↦ difference world changed item ▷ (Alike ↦ Harmless; Seen t ↦ Unnoticed (Some t); Unknown ↦ Unnoticed None)))))
+
+changed_world : World × Item → World
+  world, item ↦ world {setting = world.setting {defs = fold (world.lowered item) world.setting.defs (table, d ↦ put table d.name d)}}
+
+notices : World × Judge → Bool
+  world, judge ↦ looked (setting_for world judge.trial.file) (law_search judge.trial most_cases 1 []) ▷ (found ↦ found.broken ≠ None ∨ found.slow > judge.slow)
+
+reached_by_laws : World → Table 𝟙
+  world ↦ reached_from (calls_in_world world) (flatten (map (world.trials ⧺ world.examples) (t ↦ used_by world t))) Empty
+
+used_by : World × Trialed → List Text
+  world, t ↦ t.sentence ▷ (Sentence _ _ e guard ls _ ↦ t.about ∷ mentioned_in e ⧺ mentioned_after guard ls ⧺ flatten (map t.types (type ↦ makers_of world.setting.makers type)))
+
+makers_of : Table (List Maker) × Type → List Text
+  trust finishes
+  makers, Con w ts         ↦ (find makers w ▷ (Some ms ↦ map ms (m ↦ m.name); None ↦ [])) ⧺ flatten (map ts (t ↦ makers_of makers t))
+  makers, Fun from to _ _  ↦ makers_of makers from ⧺ makers_of makers to
+  _, _                     ↦ []
+
+calls_in_world : World → Table (List Text)
+  world ↦ fold world.items Empty (table, Item _ d ↦ named d ▷ (Some (_, w) ↦ put table w (called d); None ↦ table))
+
+reached_from : Table (List Text) × List Text × Table 𝟙 → Table 𝟙
+  trust finishes
+  _, [], seen            ↦ seen
+  calls, w ∷ rest, seen  ↦ find seen w ▷ (Some _ ↦ reached_from calls rest seen; None ↦ reached_from calls ((find calls w ▷ (Some ws ↦ ws; None ↦ [])) ⧺ rest) (put seen w ()))
+
+weak_laws : World × Breaker × List Trialed → List Reported
+  world, breaker, trials ↦ flatten (map judged (t, weak ↦ weak ▷ (
+      Some problem ↦ [Reported t.file problem] when every judged (other, found ↦ found ≠ None ∨ other.about ≠ t.about ∨ other.file ≠ t.file);
+      _ ↦ [])))
+      where judged = weaknesses world breaker trials
+
+idle_laws : World × Breaker × List Trialed → List Reported
+  world, breaker, trials ↦ flatten (map (weaknesses world breaker trials) (t, weak ↦ weak ▷ (Some problem ↦ [Reported t.file problem]; None ↦ [])))
+
+weaknesses : World × Breaker × List Trialed → List (Trialed × Maybe Problem)
+  world, breaker, trials ↦ map∥ trials (t ↦ (t, weakness world breaker calls t))   where calls = calls_in_world world
+
+weakness : World × Breaker × Table (List Text) × Trialed → Maybe Problem
+  world, breaker, calls, t ↦ tried_until world breaker (Judge {trial = t, slow = (looked (setting_for world t.file) (law_search t most_cases 1 [])).slow}) (first_changes breaker calls t) [] ▷ (
+      Some missed ↦ #missed ≥ least_sure ▷ (True ↦ Some (weak_problem t (reverse missed)); False ↦ None);
+      None ↦ None)
+
+first_changes : Breaker × Table (List Text) × Trialed → List (Text × Change)
+  breaker, calls, t ↦ up_to most_changes (own ⧺ others)
+      where near = reached_from calls [t.about] Empty, in_file = keep breaker.items (Item file d ↦ file = t.file ∧ (named d ▷ (Some (_, w) ↦ find near w ≠ None; None ↦ False))),
+            own = placed_changes (keep in_file (Item _ d ↦ is_named d t.about)), others = placed_changes (keep in_file (Item _ d ↦ ¬ is_named d t.about))
+
+is_named : Definition × Text → Bool
+  d, w ↦ named d ▷ (Some (_, v) ↦ v = w; None ↦ False)
+
+placed_changes : List Item → List (Text × Change)
+  items ↦ flatten (map items (Item file d ↦ map (changes_of d) (change ↦ (file, change))))
+
+up_to : ∀ A. ℤ × List A → List A
+  0, _       ↦ []
+  _, []      ↦ []
+  n, x ∷ xs  ↦ x ∷ up_to (n - 1) xs
+
+tried_until : World × Breaker × Judge × List (Text × Change) × List Change → Maybe (List Change)
+  _, _, _, [], missed  ↦ Some missed
+  world, breaker, judge, (file, change) ∷ rest, missed  ↦ outcome_of world breaker [judge] file change ▷ (
+      Noticed ↦ None;
+      Unnoticed _ ↦ tried_until world breaker judge rest (change ∷ missed);
+      _ ↦ tried_until world breaker judge rest missed)
+
+weak_problem : Trialed × List Change → Problem
+  t, missed ↦ because (fixed (Problem t.at "LAW_WEAK" ("this law still holds when `" ⧺ shown_name t.about ⧺ "` is changed, in each of the " ⧺ decimal (#missed) ⧺ " ways that were tried")) (as_type t)) (map (up_to 3 missed) (change ↦ Why ("it holds when " ⧺ change.said) (SameFile change.at)))
+
+as_type : Trialed → Text
+  t ↦ t.sentence ▷ (
+      Sentence _ _ (Binary _ w (Apply _ (Name _ [f]) _) (Constant _ (Whole n))) None _ _ ↦ bound_type w n ▷ (
+      Some type ↦ "give `" ⧺ shown_name f ⧺ "` the result `" ⧺ type ⧺ "`, and the compiler proves this for every input";
+      None ↦ usual_way);
+      _ ↦ usual_way)
+
+usual_way = "say what the result is, and not only something that is nearly always true"
+
+bound_type : Text × ℤ → Maybe Text
+  "≥", 0  ↦ Some "ℕ"
+  "≥", n  ↦ Some (decimal n ⧺ "‥")
+  ">", n  ↦ Some (bound_type_from (n + 1))
+  _, _    ↦ None
+
+bound_type_from : ℤ → Text
+  0  ↦ "ℕ"
+  n  ↦ decimal n ⧺ "‥"

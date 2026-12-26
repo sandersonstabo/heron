@@ -134,7 +134,7 @@ Functions and machines have no shape. A type whose tags a file does not give has
 - `scalar n` must be given a proof that `n` is a Unicode scalar value.
 - `F64` is IEEE 754 binary64 and `F32` is binary32. `1.5` and `2.5e-3` are fractions, which are an `F64` unless an `F32` is asked for. A whole number such as `2` is a float where one is asked for. Every literal is rounded once, to the nearest float.
 - `+`, `-`, `*`, `/`, `<`, `≤`, `>` and `≥` on floats follow IEEE 754, so dividing by zero gives an infinity or no number at all, and never stops the program. ℤ, `F32` and `F64` do not mix by themselves: `float n`, `single x` and `double x` go from one to another, and `whole_part x` gives the whole number if there is one.
-- Floats have no `=`, because IEEE equality is not reflexive. Programs name the comparison they want, such as `same` or `equal` in `std/number/float`. A `test` compares the bits.
+- Floats have no `=`, because IEEE equality is not reflexive. Programs name the comparison they want, such as `same` or `equal` in `std/number/float`. A law or a test uses one of those, or compares the bits.
 - A float that gets smaller proves nothing about finishing, because `x - 1` can be `x`.
 
 ## Text
@@ -300,7 +300,7 @@ port price : Text → ℤ ✗ Unknown
 
 `needs` lists every port that what is written can reach, also through the scripts it mentions. The compiler checks that the list is complete. A signature without `needs` therefore promises that nothing outside is touched.
 
-`task given p = f` does `task` with `f` answering every question to `p`, where `f` is a script. Inside `f` the old answer applies again. A port with rules has an answer of its own, and one without rules must be given an answer before `main` needs it. A test must give every port the script needs, so no test reaches the outside.
+`task given p = f` does `task` with `f` answering every question to `p`, where `f` is a script. Inside `f` the old answer applies again. A port with rules has an answer of its own, and one without rules must be given an answer before `main` needs it. A law or a test must give every port the script needs, so none of them reaches the outside.
 
 This is the deep handler of algebraic effects, restricted so that every question is answered exactly once.
 
@@ -330,9 +330,60 @@ A fault is a defect that no type mentions: a number divided by zero, an index ou
 
 `P` is a proposition, not an expression. It is built from comparisons of total functions that cannot fail, `∧`, `∨`, `¬` and `⊃`. A state pattern in it, such as `Go n`, is the proposition that the machine is in that state, and it binds `n` in what follows `⊃`.
 
-The compiler checks that `P` holds in the initial state and that each transition preserves it. A true claim that is not preserved step by step is rejected until it is strengthened. The compiler reads claims of the form `□ Go n ⊃ P`, joined with `∧`, and `□ Bad ⊃ False` says that a state is never entered. It may use the guard of the rule, the guards of earlier rules that were not chosen, ranges of input and the names in `where`. `heron proof` lists what is proved, what is trusted, and what is checked while running. Claims cover safety only. They do not say that anything eventually happens.
+The compiler checks that `P` holds in the initial state and that each transition preserves it. A true claim that is not preserved step by step is rejected until it is strengthened. The compiler reads claims of the form `□ Go n ⊃ P`, joined with `∧`, and `□ Bad ⊃ False` says that a state is never entered. It may use the guard of the rule, the guards of earlier rules that were not chosen, ranges of input and the names in `where`. `heron proof` lists what is proved, what was only tried, what is trusted, and what is checked while running. Claims cover safety only. They do not say that anything eventually happens.
 
-Checking claims and guards is undecidable in general. The compiler decides a fixed fragment: patterns, and linear arithmetic over integers with constant bounds. Outside it the answer is "not shown". The compiler does not tell "not shown" from "false" yet, and gives no counterexample. A guard never counts towards covering a case, so a rule without one must follow.
+When a claim does not follow step by step, the compiler starts the machine and walks through its states, those reached with the fewest inputs first. There are three outcomes:
+
+- A state breaks the claim. The error shows the shortest input that leads there, as in "after `Set 11, Tick` it is in `Go 12`".
+- Every state was visited, and none breaks the claim. This happens only when the inputs and the states are few enough to try them all, and then the claim is proved.
+- Nothing was found, but there are more states. The claim is still not shown, and the error says how many states were tried.
+
+Checking claims and guards is undecidable in general. The compiler decides a fixed fragment: patterns, and linear arithmetic over integers with constant bounds. Outside it, only the walk above can settle a claim. A guard never counts towards covering a case, so a rule without one must follow.
+
+## Laws
+
+A law says something about a function that holds for every input:
+
+```
+clamp : ℤ × ℤ × ℤ → ℤ
+  low, high, n  ↦ low    when n < low
+  low, high, n  ↦ high   when n > high
+  _, _, n       ↦ n
+
+law clamp
+  ∀ low, high, n. low ≤ clamp low high n ∧ clamp low high n ≤ high   when low ≤ high
+  ∀ low, high, n. clamp low high n = n                               when low ≤ n ∧ n ≤ high
+```
+
+The names after `∀` are the inputs. Their types are inferred, or written as in `∀ n : 0‥9.`. `when` limits the law to some inputs, and `where` names values. There is no generator to write and nothing to set up.
+
+`heron test` settles each law in one of three ways, and `heron proof` tells which:
+
+| Outcome | What it means |
+|---|---|
+| proved | It follows from the rules of the functions, for every input |
+| all tried | There are at most 2000 inputs, and it holds for all of them |
+| tried | It holds for the inputs that were tried. That is evidence and not a proof |
+
+### Where inputs come from
+
+Inputs are made from the types: the ends of a range, small numbers, numbers around 2⁶¹ and other sizes where machine code changes, every tag, numbers and texts that stand in the same file, and functions as small tables. A type that is given without its tags is built only with the functions its file gives, so a law never sees a value that a program could not make. An input that reaches a rule no earlier input reached is kept and changed further. When a condition is linear, the numbers are moved until it holds.
+
+A failing input is made as small as possible before it is shown. The same seed is used every time, so `heron test` gives the same answer for the same program. `heron fuzz` goes on with new seeds until it is stopped or finds something, and then adds the input to `found.cases` in the folder of `main.heron`. `heron test` tries the inputs in that file first.
+
+### Checks without a law
+
+`heron test` also runs every function a file gives, and every script with made-up answers from its ports, failures included. An input that causes a fault is an error. The most interesting inputs are run again in the compiled program, so the compiler is checked against the evaluator inside it. A function with `trust finishes` that does not seem to finish gives a warning.
+
+### Laws that say nothing
+
+A law is an error when it cannot tell a right function from a wrong one: when it holds whatever the function does, when it is the function's rule once more, when no input meets its condition, or when the other side of `=` calls the function itself. The compiler also changes the function in small ways, such as `<` to `≤`, and a law block that notices none of the changes is an error.
+
+`heron break` does this for all code. It shows each change that no law notices, with an input that would get another answer. It also names functions that no law reaches, which is not an error.
+
+### Tests
+
+`test f from "RFC 4648"` gives inputs with their answers. It is for answers that are decided elsewhere, so it has to name the standard, book or page that decides. Everything else is a law.
 
 ## Separate checking
 
