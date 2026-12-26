@@ -8,9 +8,15 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 
 | Module | What it is for |
 |---|---|
+| `algorithm/components` | Connected and strongly connected parts, bridges, cut points, and groups that grow together |
+| `algorithm/flow` | The largest flow, the smallest cut, and the cheapest flow of an amount |
+| `algorithm/matching` | The most pairs between two sides or in any graph, the cheapest assignment, and stable pairs |
 | `algorithm/search` | Places in a sorted array, and the first or last number for which something holds |
 | `algorithm/select` | The nth smallest, the smallest or largest few and the median, without sorting everything |
+| `algorithm/shortest_path` | The cheapest ways: Dijkstra, Bellman-Ford with negative costs, A* over a graph or over states of your own, and between all pairs |
 | `algorithm/sort` | `merge_sorted` keeps equal items in their order, `radix_sorted` sorts by a key of 64 bits, `order_of` gives the places instead of the items |
+| `algorithm/spanning_tree` | The cheapest and the dearest tree that joins all points |
+| `algorithm/topological` | An order, or layers, for things that wait for each other, or the circle that stops it |
 | `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size |
 | `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
 | `compress/brotli` | Brotli: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
@@ -24,6 +30,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `data/bitset` | A set of small whole numbers, one bit each, with counts and the next member |
 | `data/bloom` | A Bloom filter: "certainly not" or "probably", in about 10 bits for each value |
 | `data/deque` | A queue that takes and gives at both ends |
+| `data/graph` | Points and edges with costs in packed arrays: the ways from a point, the steps to every other, and what can be reached |
 | `data/heap` | The smallest first: `put`, `first`, `rest`, and two heaps `united` |
 | `data/interval` | Ranges with a value each, found by a place inside them or by what they touch |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |
