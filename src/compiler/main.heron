@@ -1,104 +1,77 @@
-use "../prelude/prelude.heron" as prelude
-
-use ./check/known
-use ./check/program
 use ./data/list
-use ./data/table
-use ./generate/program
-use ./names/path
-use ./names/resolve
-use ./names/scope
-use ./problem
-use ./syntax/parser
-use ./syntax/token
-use ./syntax/tree
-
-Job  = Job Text Text Text
-Need = Module Text ⊎ Words Text
-
-usage = "usage: heron build|test source.heron output\n       heron check source.heron\n"
+use ./data/order
+use ./tool/command
+use ./tool/project
 
 main : Event ⇝ Request ✗ Text
   Begin
-  _     ? ⊣                               ⇒ ⊣
-  Begin ? Arguments ws                    ⇒ Next job [Module (source_of job)] [] Empty ↩   where job = job_from ws
-  Next job (need ∷ rest) files texts ? _  ! Read (path_of need)       ⇒ Wait job need rest files texts
-  Next (Job "check" _ _) [] files texts ? _  ! Print "no problems\n"  ⇒ ⊣                  where _ = checked files texts
-  Next (Job goal source output) [] files texts ? _  ! WriteProgram output (compiled goal source files texts)  ⇒ Written
-  Wait job (Words path) rest files texts ? Found _ t  ⇒ Next job rest files (put texts path t) ↩
-  Wait job (Module path) rest files texts ? Found _ t  ⇒ Next job (rest ⧺ new_needs file rest files texts) (files ⧺ [file]) texts ↩   where file = module path t
-  _     ? Missing path                    ✗ "[FILE_MISSING]: cannot find `" ⧺ path ⧺ "`\n"
-  _     ? NotText path                    ✗ "[FILE_NOT_TEXT]: `" ⧺ path ⧺ "` is not UTF-8\n"
-  _     ? Refused path                    ✗ "[FILE_REFUSED]: cannot write `" ⧺ path ⧺ "`\n"
-  _     ? _                               ⇒ Written
+  _                          ? ⊣             ⇒ ⊣
+  Begin                      ? Arguments ws  ⇒ Asked (command_from ws) ↩
+  Asked (Command goal paths) ? _             ⇒ Expand goal (keep paths (path ↦ ¬ is_heron_file path)) (keep paths is_heron_file) ↩
 
-job_from : List Text → Job ✗ Text
-  "check" ∷ source ∷ []           ↦ Job "check" (used_path "" source) ""
-  "build" ∷ source ∷ output ∷ []  ↦ Job "build" (used_path "" source) output
-  "test" ∷ source ∷ output ∷ []   ↦ Job "test" (used_path "" source) output
-  _                               ✗ usage
+  Expand goal (folder ∷ rest) files         ? _                    ! Folder folder                  ⇒ Look goal rest files
+  Look goal rest files                      ? Listed folder names  ⇒ Expand goal (inner_folders folder names ⧺ rest) (heron_files folder names ⧺ files) ↩
+  Expand (Developing words) [] (source ∷ _) ? _                    ! Watch (-1) [folder_of source]  ⇒ Follow source words
+  Expand (Formatting looks) [] files        ? _                    ⇒ Tidy looks (sorted files) 0 ↩
+  Expand goal [] files                      ? _                    ⇒ Load goal (project_from (sorted files)) ↩
 
-source_of : Job → Text
-  Job _ source _ ↦ source
+  Load goal project ? _             ! Read (path_of (first_need project))  ⇒ Wait goal project   when needs_of project ≠ []
+  Load goal project ? _             ⇒ Loaded goal project ↩
+  Wait goal project ? Found path t  ⇒ Load goal (is_words (first_need project) ▷ (True ↦ with_words project path t; False ↦ with_module project path t)) ↩
 
-path_of : Need → Text
-  Module path  ↦ path
-  Words path   ↦ path
+  Loaded Checking project          ? _             ! Print "no problems\n"              ⇒ ⊣   where _ = check_project project
+  Loaded (Building output) project ? _             ! WriteProgram output (build_program project)  ⇒ Done
+  Loaded (BuildingTests output) project ? _        ! WriteProgram output (build_tests project)  ⇒ Done
+  Loaded (BuildingListed output list) project ? _  ! WriteProgram output (build_program project)  ! WriteText list (joined_lines (files_of project))  ⇒ Done
+  Loaded Linting project           ? _             ⇒ Linted (lint_project project) ↩
+  Loaded goal project              ? _             ! NewFile                            ⇒ Place goal project
+  Place (Running words) project    ? Made file     ! WriteProgram (path_to file) (build_program project)  ! Run (path_to file ∷ words)  ⇒ Ending
+  Place _ project                  ? Made file     ! WriteProgram (path_to file) (build_tests project)  ! Run [path_to file]  ⇒ Ending
+  Ending                           ? Ended status  ! Exit status                        ⇒ ⊣
+  Linted []                        ? _             ! Print "nothing to improve\n"       ⇒ ⊣
+  Linted found                     ? _             ! Print (join found "\n")  ! Exit 1  ⇒ ⊣
 
-module : Text × Text → File ✗ Text
-  path, t ↦ parse t ▷ (ds ↦ File path t ds; ✗ Mistake at expected ✗ show_problem path t (Problem at "SYNTAX" ("expected " ⧺ expected)))
+  Tidy looks (path ∷ rest) n       ? _             ! Read path  ⇒ Tidying looks rest n
+  Tidying looks rest n             ? Found path t  ⇒ Compared looks rest n path (format_file path t = t) (format_file path t) ↩
+  Compared looks rest n _ True _   ? _             ⇒ Tidy looks rest n ↩
+  Compared True rest n path _ _    ? _             ! Print (path ⧺ " is not in the standard layout\n")  ⇒ Tidy True rest (n + 1) ↩
+  Compared False rest n path _ new ? _             ! WriteText path new  ! Print (path ⧺ "\n")  ⇒ Tidy False rest (n + 1) ↩
+  Tidy True [] n                   ? _             ! Exit 1     ⇒ ⊣   when n > 0
+  Tidy _ [] 0                      ? _             ! Print "already in the standard layout\n"  ⇒ ⊣
+  Tidy _ [] _                      ? _             ⇒ ⊣
 
-new_needs : File × List Need × List File × Table Text → List Need
-  File path _ ds, waiting, files, texts ↦
-      without_needs (needs_in path ds) (map waiting path_of ⧺ map files name_of ⧺ map (entries texts) (w, _ ↦ w) ⧺ [path])
+  Follow source words                        ? Watching watcher  ! NewFile  ! NewFile                          ⇒ Output source words watcher 0
+  Output source words watcher old            ? Made output       ⇒ List source words watcher old output
+  List source words watcher old output       ? Made list         ! Run ["/proc/self/exe", "build", "--files", path_to list, source, path_to output]  ⇒ Built source words watcher old output list
+  Built source words watcher old output list ? Ended 0           ! Stop old  ! Start (path_to output ∷ words)  ⇒ Going source words watcher output list
+  Built source words watcher old output list ? Ended _           ! Close output  ! Close list  ! Await watcher (-1)  ⇒ Idle source words watcher old
+  Going source words watcher output list     ? Started new       ! Close output  ! Read (path_to list)         ⇒ Known source words watcher new list
+  Known source words watcher new list        ? Found _ t         ! Close list  ! Watch watcher (map (t ▷ lines) folder_of)  ! Await watcher (-1)  ⇒ Idle source words watcher new
+  Idle source words watcher old              ? Watching _        ⇒ Idle source words watcher old
+  Idle source words watcher old              ? _                 ! Await watcher 20                            ⇒ Settle source words watcher old
+  Settle source words watcher old            ? Changed           ! Await watcher 20                            ⇒ Settle source words watcher old
+  Settle source words watcher old            ? _                 ! NewFile  ! NewFile                          ⇒ Output source words watcher old
 
-name_of : File → Text
-  File name _ _ ↦ name
+  _ ? Refused path  ✗ "[FILE_REFUSED]: cannot write `" ⧺ path ⧺ "`\n"
+  _ ? Missing path  ✗ "[FILE_MISSING]: cannot find `" ⧺ path ⧺ "`\n"
+  _ ? NotText path  ✗ "[FILE_NOT_TEXT]: `" ⧺ path ⧺ "` is not UTF-8\n"
+  _ ? _             ⇒ ⊣
 
-without_needs : List Need × List Text → List Need
-  [], _               ↦ []
-  need ∷ rest, known  ↦ contains known (path_of need) ▷ (True ↦ without_needs rest known; False ↦ need ∷ without_needs rest (path_of need ∷ known))
+first_need : Project → Need
+  project ↦ needs_of project ▷ (need ∷ _ ↦ need; [] ↦ Words "")
 
-needs_in : Text × List Definition → List Need
-  path, ds ↦ flatten (map ds (
-      Use _ True source _ _ ↦ [Words (used_path path source)];
-      Use _ False source _ _ ↦ [Module (used_path path (source ⧺ ".heron"))];
-      _ ↦ []))
+is_words : Need → Bool
+  Words _   ↦ True
+  Module _  ↦ False
 
-with_texts : Table Text × File → File
-  texts, File path source ds ↦ File path source (map ds (d ↦ with_text texts path d))
+path_to : ℤ → Text
+  file ↦ "/proc/self/fd/" ⧺ decimal file
 
-with_text : Table Text × Text × Definition → Definition
-  texts, path, Use at True source (Some w) ws  ↦ find texts (used_path path source) ▷ (
-      Some t ↦ Value at w (Constant at (Phrase t));
-      None ↦ Use at True source (Some w) ws)
-  _, _, d  ↦ d
+joined_lines : List Text → Text
+  ws ↦ fold ws "" (t, w ↦ t ⧺ w ⧺ "\n")
 
-checked : List File × Table Text → Known × List Item ✗ Text
-  files, texts ↦ (known, passed all (check known items (root_of files)) items)
-      where standard = module prelude_name prelude, all = standard ∷ map files (file ↦ with_texts texts file),
-            (found, wrong) = resolve all, items = passed all wrong found, known = known_from items
-
-root_of : List File → Text
-  File name _ _ ∷ _  ↦ name
-  []                 ↦ ""
-
-passed : List File × List Reported × List Item → List Item ✗ Text
-  _, [], items     ↦ items
-  files, wrong, _  ✗ join (map wrong (report ↦ show_report files report)) "\n"
-
-show_report : List File × Reported → Text
-  files, Reported file problem ↦ show_problem file (source_named files file) problem
-
-source_named : List File × Text → Text
-  [], _                         ↦ ""
-  File name source _ ∷ rest, w  ↦ name = w ▷ (True ↦ source; False ↦ source_named rest w)
-
-compiled : Text × Text × List File × Table Text → List ℤ ✗ Text
-  goal, source, files, texts ↦ build known items (goal = "test" ▷ (True ↦ Examples (at, file ↦ place_shown files at file); False ↦ Program source)) ▷ (
-      code ↦ code;
-      ✗ problem ✗ show_problem source (source_named files source) problem)
-      where (known, items) = checked files texts
-
-place_shown : List File × ℤ × Text → Text
-  files, at, file ↦ file ⧺ ":" ⧺ decimal line ⧺ ":" ⧺ decimal column   where (line, column, _) = line_at at (source_named files file)
+lines : Char ⇝ Text
+  Line ""
+  Line _ ? ⊣     ⇒ ⊣
+  Line w ? '\n'  ! w  ⇒ Line ""
+  Line w ? c     ⇒ Line (w ⧺ text c)

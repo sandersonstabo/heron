@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { build, build_text, build_with, compiler, new_path, problems, run, write_files } from "../heron.ts";
 
-const lines_of = (program: string) => run(program).stdout.trim().split("\n");
 const tested = (rules: string) => run(build_text(rules, "test"));
 
 describe("the compiler", () => {
@@ -22,7 +21,7 @@ describe("the compiler", () => {
     });
     expect(run(compiler(), "", "check", join(root, "b.heron")).stderr).toContain("[SYNTAX]: expected an expression");
     expect(run(compiler(), "", "check", join(root, "c.heron"))).toMatchObject({ status: 1, stderr: expect.stringContaining("[FILE_MISSING]") });
-    expect(run(compiler(), "", "build", wrong).stderr).toContain("usage");
+    expect(run(compiler(), "", "bake", wrong).stderr).toContain("heron build");
   });
 
   test("reports one problem for each definition", () => {
@@ -35,15 +34,15 @@ describe("the compiler", () => {
 
 describe("compiled programs", () => {
   test.each([["tests/compiler/language.heron", 44], ["examples/json.heron", 8]] as const)("%s passes", (source, count) => {
-    const lines = lines_of(build(source, "test"));
-    expect(lines.filter((line) => !line.startsWith("passed"))).toEqual([]);
-    expect(lines).toHaveLength(count);
+    expect(run(build(source, "test"))).toMatchObject({ status: 0, stdout: `${count} passed\n` });
   });
 
   test("a wrong expectation fails", () => {
     const { status, stdout } = tested("same : ℤ → ℤ ✗ Text\n  0 ✗ \"zero\"\n  n ↦ n\n\ntest same\n  1 ↦ 2\n  1 ✗ \"zero\"\n  0 ✗ \"one\"\n  0 ↦ 0\n  1 ↦ 1\n  0 ✗ \"zero\"\n");
     expect(status).toBe(1);
-    expect(stdout.trim().split("\n").map((line) => line.split(" ")[0])).toEqual(["failed", "failed", "failed", "failed", "passed", "passed"]);
+    expect(stdout.match(/^failed .*$/gmu)).toHaveLength(4);
+    expect(stdout).toContain(":6:3\n  1 ↦ 2\n");
+    expect(stdout).toContain("2 passed, 4 failed\n");
     expect(tested("f : ℤ → ℤ ✗ NotHex\n  n ↦ n\n\ntest f\n  0 ↦ from_hex \"z\"\n")).toMatchObject({ status: 1, stdout: expect.stringContaining("failed") });
   });
 

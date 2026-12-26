@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,9 +19,27 @@ export const run = (program: string, input: string | Buffer = "", ...words: Read
 
 export const build_with = (compiler: string, source: string, goal: Goal): string => {
   const path = new_path(goal);
-  const { status, stderr } = run(compiler, "", goal, source, path);
+  const { status, stderr } = run(compiler, "", ...(goal === "test" ? ["build", "--tests"] : ["build"]), source, path);
   if (status !== 0) throw new Error(`${source} does not build:\n${stderr}`);
   return path;
+};
+
+export const watched = (program: string, words: ReadonlyArray<string>) => {
+  const child = spawn(program, words, { stdio: ["ignore", "pipe", "pipe"] });
+  const seen = { text: "", place: 0 };
+  const collect = (part: Buffer) => (seen.text += part.toString());
+  child.stdout.on("data", collect);
+  child.stderr.on("data", collect);
+  const until = async (wanted: string, patience = 5000): Promise<void> => {
+    const at = seen.text.indexOf(wanted, seen.place);
+    if (at >= 0) seen.place = at + wanted.length;
+    else if (patience <= 0) throw new Error(`never saw ${wanted} in:\n${seen.text}`);
+    else {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await until(wanted, patience - 10);
+    }
+  };
+  return { until, stop: () => child.kill("SIGTERM") };
 };
 
 const built: { compiler?: string } = {};

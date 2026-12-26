@@ -1,0 +1,131 @@
+gives Project, Need, no_project, project_from, needs_of, path_of, with_words, with_module, check_project, build_program, build_tests, lint_project, format_file, files_of
+
+use "../../prelude/prelude.heron" as prelude
+
+use ../check/known
+use ../check/program
+use ../data/list
+use ../data/table
+use ../format/format
+use ../generate/program
+use ../lint/lint
+use ../names/path
+use ../names/resolve
+use ../names/scope
+use ../problem
+use ../syntax/parser
+use ../syntax/token
+use ../syntax/tree
+
+Need    = Module Text ⊎ Words Text
+Project = Project (List Text) (List Need) (List File) (Table Text)
+
+no_project = Project [] [] [] Empty
+
+project_from : List Text → Project
+  paths ↦ Project roots (map roots (path ↦ Module path)) [] Empty   where roots = map paths (path ↦ used_path "" path)
+
+needs_of : Project → List Need
+  Project _ wanted _ _ ↦ wanted
+
+files_of : Project → List Text
+  Project _ _ files texts ↦ map files name_of ⧺ map (entries texts) (w, _ ↦ w)
+
+path_of : Need → Text
+  Module path  ↦ path
+  Words path   ↦ path
+
+key_of : Need → Text
+  Module path  ↦ path
+  Words path   ↦ path ⧺ "\n"
+
+name_of : File → Text
+  File name _ _ ↦ name
+
+with_words : Project × Text × Text → Project
+  Project roots wanted files texts, path, t ↦ Project roots (without_first wanted) files (put texts path t)
+
+with_module : Project × Text × Text → Project ✗ Text
+  Project roots wanted files texts, path, t ↦ Project roots (rest ⧺ new_needs file rest files texts) (files ⧺ [file]) texts   where rest = without_first wanted, file = module path t
+
+without_first : List Need → List Need
+  _ ∷ rest  ↦ rest
+  []        ↦ []
+
+module : Text × Text → File ✗ Text
+  path, t ↦ parse t ▷ (ds ↦ File path t ds; ✗ Mistake at expected ✗ show_problem path t (Problem at "SYNTAX" ("expected " ⧺ expected)))
+
+new_needs : File × List Need × List File × Table Text → List Need
+  File path _ ds, waiting, files, texts ↦
+      without_needs (needs_in path ds) (map waiting key_of ⧺ map files (other ↦ key_of (Module (name_of other))) ⧺ map (entries texts) (w, _ ↦ key_of (Words w)) ⧺ [key_of (Module path)])
+
+without_needs : List Need × List Text → List Need
+  [], _               ↦ []
+  need ∷ rest, known  ↦ contains known (key_of need) ▷ (True ↦ without_needs rest known; False ↦ need ∷ without_needs rest (key_of need ∷ known))
+
+needs_in : Text × List Definition → List Need
+  path, ds ↦ flatten (map ds (
+      Use _ True source _ _ ↦ [Words (used_path path source)];
+      Use _ False source _ _ ↦ [Module (used_path path (source ⧺ ".heron"))];
+      _ ↦ []))
+
+with_texts : Table Text × File → File
+  texts, File path source ds ↦ File path source (map ds (d ↦ with_text texts path d))
+
+with_text : Table Text × Text × Definition → Definition
+  texts, path, Use at True source (Some w) ws  ↦ find texts (used_path path source) ▷ (
+      Some t ↦ Value at w (Constant at (Phrase t));
+      None ↦ Use at True source (Some w) ws)
+  _, _, d  ↦ d
+
+checked : Project → Known × List Item ✗ Text
+  Project roots _ files texts ↦ (known, passed all (check known items roots) items)
+      where standard = module prelude_name (standard_source files), all = standard ∷ map (keep files (File name _ _ ↦ ¬ is_standard name)) (file ↦ with_texts texts file),
+            (found, wrong) = resolve all, items = passed all wrong found, known = known_from items
+
+standard_source : List File → Text
+  files ↦ keep files (File name _ _ ↦ is_standard name) ▷ (File _ source _ ∷ _ ↦ source; [] ↦ prelude)
+
+is_standard : Text → Bool
+  path ↦ reverse (path ▷ steps_in) ▷ ("prelude.heron" ∷ "prelude" ∷ _ ↦ True; _ ↦ False)
+
+steps_in : Char ⇝ Text
+  Step ""
+  Step w ? ⊣    ! w  ⇒ ⊣
+  Step w ? '/'  ! w  ⇒ Step ""
+  Step w ? c    ⇒ Step (w ⧺ text c)
+
+check_project : Project → 𝟙 ✗ Text
+  project ↦ ()   where _ = checked project
+
+passed : List File × List Reported × List Item → List Item ✗ Text
+  _, [], items     ↦ items
+  files, wrong, _  ✗ show_reports files wrong
+
+show_reports : List File × List Reported → Text
+  files, reports ↦ join (map reports (Reported file problem ↦ show_problem file (source_named files file) problem)) "\n"
+
+source_named : List File × Text → Text
+  [], _                         ↦ ""
+  File name source _ ∷ rest, w  ↦ name = w ▷ (True ↦ source; False ↦ source_named rest w)
+
+build_program : Project → List ℤ ✗ Text
+  Project roots wanted files texts ↦ built (Project roots wanted files texts) (Program (roots ▷ (root ∷ _ ↦ root; [] ↦ "")))
+
+build_tests : Project → List ℤ ✗ Text
+  Project roots wanted files texts ↦ built (Project roots wanted files texts) (Examples (at, file ↦ place_shown files at file))
+
+built : Project × Goal → List ℤ ✗ Text
+  Project roots wanted files texts, goal ↦ build known items goal ▷ (code ↦ code; ✗ Problem _ w sentence ✗ "[" ⧺ w ⧺ "]: " ⧺ sentence ⧺ "\n")
+      where (known, items) = checked (Project roots wanted files texts)
+
+place_shown : List File × ℤ × Text → Text × Text
+  files, at, file ↦ (file ⧺ ":" ⧺ decimal line ⧺ ":" ⧺ decimal column, content)   where (line, column, content) = line_at at (source_named files file)
+
+lint_project : Project → List Text ✗ Text
+  Project roots wanted files texts ↦ map (flatten (map (keep files (File name _ _ ↦ ¬ is_standard name ∧ contains roots name)) (file ↦ map (lint files file) (problem ↦ Reported (name_of file) problem))))
+      (Reported file problem ↦ show_problem file (source_named files file) problem)
+      where _ = checked (Project roots wanted files texts)
+
+format_file : Text × Text → Text ✗ Text
+  path, t ↦ format t ▷ (new ↦ new; ✗ Mistake at expected ✗ show_problem path t (Problem at "SYNTAX" ("expected " ⧺ expected)))
