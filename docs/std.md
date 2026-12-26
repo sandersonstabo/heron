@@ -19,6 +19,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/chacha20_poly1305` | `sealed` and `opened` with a nonce of 12 bytes, `sealed_long` and `opened_long` with one of 24 bytes that may be picked at random |
 | `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
 | `crypto/aes` | The cipher by itself without tables, and counter mode |
+| `crypto/x25519` | `public_key`, and `shared` for the secret two keys agree on |
+| `crypto/ed25519` | `public_key`, `sign` and `verify` |
+| `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value |
 | `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
 | `data/array` | Arrays from lists and from a function, and back to a list |
