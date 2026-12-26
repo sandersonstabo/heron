@@ -2,6 +2,7 @@ gives Socket, Limits ⊎, Packing ⊎, Wanted ⊎, Event ⊎, Frame ⊎, NotWebS
 
 use std/compress/deflate
 use std/compress/output
+use std/data/arriving
 use std/data/bytes (big_bytes, big_number, joined)
 use std/data/words
 use std/encoding/base64
@@ -22,7 +23,7 @@ NotNow       = NotNow Text
 Wrong        = Wrong ℤ Text
 Phase        = Talking ⊎ Leaving ⊎ Over
 Message      = Message {kind : ℤ, packed : Bool, parts : List (Array Byte), size : ℤ}
-Socket       = Socket {limits : Limits, seed : Maybe (Array Byte), count : ℤ, packing : Maybe Packing, phase : Phase, kept : Array Byte, message : Maybe Message, heard : Array Byte, said : Array Byte, events : List Event, out : List (Array Byte)}
+Socket       = Socket {limits : Limits, seed : Maybe (Array Byte), count : ℤ, packing : Maybe Packing, phase : Phase, arriving : Arriving, message : Maybe Message, heard : Array Byte, said : Array Byte, events : List Event, out : List (Array Byte)}
 
 nothing : Array Byte = []
 
@@ -118,22 +119,22 @@ web_client : Limits × Maybe Packing × Array Byte → Socket
   limits, packing, seed ↦ opened limits (Some seed) packing
 
 opened : Limits × Maybe (Array Byte) × Maybe Packing → Socket
-  limits, seed, packing ↦ Socket {limits, seed, count = 0, packing, phase = Talking, kept = [], message = None, heard = [], said = [], events = [], out = []}
+  limits, seed, packing ↦ Socket {limits, seed, count = 0, packing, phase = Talking, arriving = nothing_yet, message = None, heard = [], said = [], events = [], out = []}
 
 read_more : Socket × Array Byte → Socket × List Event × Array Byte
-  s, more ↦ each_frame s (s.kept = [] ▷ (True ↦ more; False ↦ s.kept ⧺ more)) 0 ▷ (s ↦ (s {events = [], out = []}, reverse s.events, joined (reverse s.out)))
+  s, more ↦ arrived s.arriving more ▷ (arriving, b ↦ b ▷ (Some b ↦ each_frame (s {arriving}) b 0; None ↦ s {arriving})) ▷ (s ↦ (s {events = [], out = []}, reverse s.events, joined (reverse s.out)))
 
 each_frame : Socket × Array Byte × ℤ → Socket
   trust finishes
   s, b, at  ↦ s.phase = Over ▷ (
-      True ↦ s {kept = []};
+      True ↦ s {arriving = nothing_yet};
       False ↦ next_frame s b at ▷ (
-          None ↦ s {kept = part b at (#b - at)};
+          None ↦ s {arriving = kept_from b at (frame_size b at)};
           Some (frame, after) ↦ (on_frame s frame ▷ (s ↦ s; ✗ Wrong code why ↦ broken s code why)) ▷ (s ↦ each_frame s b after);
           ✗ Wrong code why ↦ broken s code why))
 
 broken : Socket × ℤ × Text → Socket
-  s, code, why ↦ (s.phase = Talking ▷ (True ↦ put_frame s True False 8 (big_bytes code 2 ⧺ bytes why); False ↦ s)) ▷ (s ↦ s {phase = Over, kept = [], message = None, events = Broken code why ∷ s.events})
+  s, code, why ↦ (s.phase = Talking ▷ (True ↦ put_frame s True False 8 (big_bytes code 2 ⧺ bytes why); False ↦ s)) ▷ (s ↦ s {phase = Over, arriving = nothing_yet, message = None, events = Broken code why ∷ s.events})
 
 next_frame : Socket × Array Byte × ℤ → Maybe (Frame × ℤ) ✗ Wrong
   s, b, at ↦ #b - at < 2 ▷ (
@@ -149,6 +150,9 @@ right_head : Socket × Byte × Byte → 𝟙 ✗ Wrong
   _, a, b  ✗ Wrong 1002 "a control frame is short and whole"             when a mod 16 > 7 ∧ (a < 128 ∨ b mod 128 > 125)
   s, _, b  ✗ Wrong 1002 "only a client hides its frames, and always"     when (b ≥ 128) ≠ (s.seed = None)
   _, _, _  ↦ ()
+
+frame_size : Array Byte × ℤ → ℤ
+  b, at ↦ #b - at < 10 ▷ (True ↦ 2; False ↦ item_at b (at + 1) ▷ (n ↦ (n < 128 ▷ (True ↦ 0; False ↦ 4)) + (n mod 128 ▷ (126 ↦ 4 + big_number b (at + 2) 2; 127 ↦ 10 + big_number b (at + 2) 8; n ↦ 2 + n))))
 
 size_in : Array Byte × ℤ → Maybe ℤ ✗ Wrong
   b, at ↦ item_at b (at + 1) mod 128 ▷ (

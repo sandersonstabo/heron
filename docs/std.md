@@ -17,6 +17,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
 | `data/array` | Arrays from lists and from a function, and back to a list |
+| `data/arriving` | Bytes that come in pieces, put together once enough are there |
 | `data/bytes` | Finding, joining and comparing bytes, and bytes as text or as a number |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |
 | `data/map` | A map from any keys that can be compared to values, with its entries in order |

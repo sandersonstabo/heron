@@ -1,5 +1,6 @@
 gives H2, Settings ⊎, Event ⊎, NotNow ⊎, usual_settings, h2_client, h2_server, read_more, open_request, promise, send_head, send_content, send_trailers, unsent, consumed, reset, ping, change_settings, shut_down, peer_settings, open_streams, code_name
 
+use std/data/arriving
 use std/data/bytes (big_bytes, big_number, joined, same_at)
 use std/data/map (Map)
 use std/data/map as m
@@ -19,7 +20,7 @@ Stream   = Stream {hears : Bool, says : Bool, heard : Bool, said : Bool, send : 
 Purpose  = Head Bool ⊎ Promise ℤ
 Block    = Block {id : ℤ, purpose : Purpose, parts : List (Array Byte), size : ℤ}
 Frame    = Frame {kind : ℤ, flags : ℤ, id : ℤ, content : Array Byte}
-H2       = H2 {client : Bool, phase : Phase, kept : Array Byte, own : Settings, asked : List Settings, peer : Settings, coder : HeaderTable, reader : HeaderTable, streams : Map ℤ Stream, resets : List ℤ, last_peer : ℤ, next_own : ℤ, send : ℤ, receive : ℤ, credit : ℤ, block : Maybe Block, stops : Maybe ℤ, leaving : Bool, events : List Event, out : List (Array Byte)}
+H2       = H2 {client : Bool, phase : Phase, arriving : Arriving, own : Settings, asked : List Settings, peer : Settings, coder : HeaderTable, reader : HeaderTable, streams : Map ℤ Stream, resets : List ℤ, last_peer : ℤ, next_own : ℤ, send : ℤ, receive : ℤ, credit : ℤ, block : Maybe Block, stops : Maybe ℤ, leaving : Bool, events : List Event, out : List (Array Byte)}
 
 greeting : Array Byte = [80, 82, 73, 32, 42, 32, 72, 84, 84, 80, 47, 50, 46, 48, 13, 10, 13, 10, 83, 77, 13, 10, 13, 10]
 
@@ -38,7 +39,7 @@ h2_server : Settings → H2 × Array Byte
   settings ↦ sent (greeted (started False Greeting settings) nothing settings)
 
 started : Bool × Phase × Settings → H2
-  client, phase, settings ↦ H2 {client, phase, kept = [], own = first_settings {fields = settings.fields, total = larger settings.total 65535}, asked = [], peer = first_settings, coder = header_table 4096, reader = header_table 4096, streams = m.empty, resets = [], last_peer = 0, next_own = client ▷ (True ↦ 1; False ↦ 2), send = 65535, receive = 65535, credit = 0, block = None, stops = None, leaving = False, events = [], out = []}
+  client, phase, settings ↦ H2 {client, phase, arriving = nothing_yet, own = first_settings {fields = settings.fields, total = larger settings.total 65535}, asked = [], peer = first_settings, coder = header_table 4096, reader = header_table 4096, streams = m.empty, resets = [], last_peer = 0, next_own = client ▷ (True ↦ 1; False ↦ 2), send = 65535, receive = 65535, credit = 0, block = None, stops = None, leaving = False, events = [], out = []}
 
 greeted : H2 × Array Byte × Settings → H2
   h, first, settings ↦ topped_up (with_settings (h {out = [first]}) settings) (h.own.total - 65535)
@@ -76,23 +77,23 @@ told : H2 × Event → H2
   h, event ↦ h {events = event ∷ h.events}
 
 read_more : H2 × Array Byte → H2 × List Event × Array Byte
-  h, more ↦ each_frame h (h.kept = [] ▷ (True ↦ more; False ↦ h.kept ⧺ more)) 0 ▷ (h ↦ (h {events = [], out = []}, reverse h.events, joined (reverse h.out)))
+  h, more ↦ arrived h.arriving more ▷ (arriving, b ↦ b ▷ (Some b ↦ each_frame (h {arriving}) b 0; None ↦ h {arriving})) ▷ (h ↦ (h {events = [], out = []}, reverse h.events, joined (reverse h.out)))
 
 each_frame : H2 × Array Byte × ℤ → H2
   trust finishes
   h, b, at  ↦ h.phase ▷ (
-      Over ↦ h {kept = []};
+      Over ↦ h {arriving = nothing_yet};
       Greeting ↦ same_at b at (part greeting 0 (smaller 24 (#b - at))) ▷ (
-      True ↦ #b - at < 24 ▷ (True ↦ h {kept = part b at (#b - at)}; False ↦ each_frame (h {phase = Settling}) b (at + 24));
+      True ↦ #b - at < 24 ▷ (True ↦ h {arriving = kept_from b at 0}; False ↦ each_frame (h {phase = Settling}) b (at + 24));
       False ↦ broken h 1 "this is not the beginning of HTTP/2");
       _ ↦ next_frame h b at)
 
 next_frame : H2 × Array Byte × ℤ → H2
-  h, b, at  ↦ h {kept = part b at (#b - at)}   when #b - at < 9
+  h, b, at  ↦ h {arriving = kept_from b at 9}   when #b - at < 9
   h, b, at  ↦ big_number b at 3 ▷ (size ↦ size > largest_frame h ▷ (
       True ↦ broken h 6 "a frame is larger than allowed";
       False ↦ #b - at - 9 < size ▷ (
-          True ↦ h {kept = part b at (#b - at)};
+          True ↦ h {arriving = kept_from b at (size + 9)};
           False ↦ each_frame (h ▷ (h ↦ one_frame h (Frame {kind = item_at b (at + 3), flags = item_at b (at + 4), id = big_number b (at + 5) 4 mod 2147483648, content = part b (at + 9) size}))) b (at + 9 + size))))
 
 largest_frame : H2 → ℤ
@@ -102,7 +103,7 @@ one_frame : H2 × Frame → H2
   h, frame ↦ frame_step h frame ▷ (h ↦ h; ✗ Wrong code why ↦ broken h code why; ✗ WrongStream id code ↦ dropped h id code)
 
 broken : H2 × ℤ × Text → H2
-  h, code, why ↦ told (put_frame (h {phase = Over, kept = [], streams = m.empty, block = None}) 7 0 0 (big_bytes h.last_peer 4 ⧺ big_bytes code 4 ⧺ bytes why)) (Broken code why)
+  h, code, why ↦ told (put_frame (h {phase = Over, arriving = nothing_yet, streams = m.empty, block = None}) 7 0 0 (big_bytes h.last_peer 4 ⧺ big_bytes code 4 ⧺ bytes why)) (Broken code why)
 
 dropped : H2 × ℤ × ℤ → H2
   h, id, code ↦ (m.find h.streams id ▷ (Some stream ↦ told (forgotten h id stream) (Reset id code); None ↦ h)) ▷ (h ↦ put_reset h id code)
