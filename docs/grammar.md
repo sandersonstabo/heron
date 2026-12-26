@@ -6,7 +6,7 @@ The grammar is `heron.ebnf`, in Extended Backus-Naur Form. The tests read that f
 
 Source is UTF-8. A definition starts in column one and continues over every following indented or blank line. A file can therefore be split into definitions by looking at line starts alone. No token contains a line break.
 
-Inside a definition, a line indented by two spaces starts a rule, unless a bracket is still open. Every other indented line continues the one before it.
+Inside a definition, a line indented by two spaces starts a rule, and a line under a rule indented by four spaces starts a step, unless a bracket is still open. Every other indented line continues the one before it.
 
 ## Names
 
@@ -20,11 +20,13 @@ A name is private to its file unless `gives` lists it. A type is given together 
 - `¬` covers a whole comparison, so `¬ x = y` is `¬ (x = y)`.
 - `‥` is looser than arithmetic, so `0‥n - 1` ends at `n - 1`.
 - `∈` in a pattern applies to the whole pattern before it.
-- `+`, `*`, `∧`, `∨`, `⨟`, `∥`, `∪` and `▷` group to the left. `∷`, `⧺`, `⊃` and `¬` group to the right. Comparisons and `‥` do not chain.
+- `▷` and `@` have the same strength, so `x ▷ f @ print` asks `print` with `f x`.
+- `given` is looser than everything, and `a given p = f given q = g` gives both.
+- `+`, `*`, `∧`, `∨`, `⨟`, `∪`, `▷` and `@` group to the left. `∷`, `⧺`, `⊃` and `¬` group to the right. Comparisons and `‥` do not chain.
 
 ## One mark, several places
 
-`✗` always concerns failure: in a type the failures that can happen, at the end of a rule the failure it makes, and at the start of a rule in a choice the failure it handles. `=` defines, names or compares, depending on where it stands. `⊣` is the end of input, and `⇒ ⊣` goes to that end.
+`✗` always concerns failure: in a type the failures that can happen, at the end of a rule the failure it makes, and at the start of a rule in a choice the failure it handles. `=` defines, names or compares, depending on where it stands. `⊣` is the end of input, and `⇒ ⊣` goes to that end. `⇒` always leads on: to the next state, to the steps of a rule, or to the task that ends a script.
 
 ## Plain spellings
 
@@ -36,13 +38,13 @@ The formatter rewrites the plain spelling to the symbol.
 | `~>` | `⇝` | `\|->` | `↦` |
 | `=>` | `⇒` | `<~` | `↩` |
 | `\|>` | `▷` | `>>` | `⨟` |
-| `\|\|` | `∥` | `::` | `∷` |
+| `\|<` | `←` | `::` | `∷` |
 | `++` | `⧺` | `..` | `‥` |
 | `/=` | `≠` | `<=`, `>=` | `≤`, `≥` |
 | `~>1` | `⇝¹` | `-\|` | `⊣` |
 | `^1` | `¹` | | |
 
-In a path the symbol `‥` still means the folder above.
+A name may end in `∥`, also written `||`, as in `map∥`. In a path the symbol `‥` still means the folder above.
 
 ## Planned, not in the grammar
 

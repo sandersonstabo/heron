@@ -75,6 +75,7 @@ const token_rules: Readonly<Record<string, string>> = {
   character: "Character",
   "column one": "Definition",
   "rule line": "Line",
+  "step line": "Step",
 };
 
 const read_token = (line: string) => {
@@ -111,7 +112,7 @@ export const accepts = (grammar: Grammar, lines: ReadonlyArray<string>): boolean
     Form.$match(form, {
       Terminal: ({ text }) => {
         const token = tokens[start];
-        return new Set(token?.kind === "Symbol" && token.text === text ? [start + 1] : []);
+        return new Set((token?.kind === "Symbol" || token?.kind === "Name") && token.text === text ? [start + 1] : []);
       },
       Rule: ({ name }) => rule_ends(name, start),
       Sequence: ({ parts }) => parts.reduce<ReadonlySet<number>>(step, new Set([start])),

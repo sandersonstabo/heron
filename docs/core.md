@@ -1,6 +1,6 @@
 # Heron core
 
-Heron has three kinds of runtime value: data, functions and machines. Every construct in the surface language translates into the core described here. A feature that cannot be translated does not belong in the language.
+Heron has four kinds of runtime value: data, functions, machines and tasks. Every construct in the surface language translates into the core described here. A feature that cannot be translated does not belong in the language.
 
 Nothing here is proved yet. Statements that still need a proof, or that the compiler does not check yet, are listed at the end.
 
@@ -14,11 +14,11 @@ Nothing here is proved yet. Statements that still need a proof, or that the comp
 | `List A` | Finite sequence |
 | `A → B` | Total function |
 | `A ⇀ B` | Partial function, which may not return |
-| `A ⇝ B` | Machine that receives values of `A` and sends values of `B` |
-| `A ⇝¹ B` | Machine that sends exactly one `B` over its whole run and then halts, unless it fails |
+| `A ⇝ B` | Machine that receives values of `A` and sends values of `B`. As a value, one that has been started |
+| `A ⇝¹ B` | Machine that sends exactly one `B` over its whole run and then halts, unless it fails. Written with steps, a script |
 | `T ✗ E` | The result may fail with an `E` |
 | `T¹` | A `T` that must be used exactly once |
-| `T needs R` | The machine uses the ports in `R` |
+| `T needs R` | What has this type can reach the outside through the ports in `R`, and no others |
 | `∀ A. T` | Polymorphic type. `∀` stands only at the start of a signature |
 
 `∪` is for sets, and `∅` is the empty set. The empty list is `[]`. A set is not a value. It stands only to the right of `∈`, `∉` or a definition's `=`. Its members come from ranges of integers or characters, and a text there means the set of its characters.
@@ -101,12 +101,11 @@ A failure that passes through a function abandons the values it held.
 
 ## Machines
 
-A machine is a tuple `(S, s₀, δ)`. The states `S` are tagged data and may be infinite. This extends Mealy's machines, which are finite and send exactly one output per input. For a machine of type `A ⇝ B ✗ E needs R`:
+A machine is a tuple `(S, s₀, δ)`. The states `S` are tagged data and may be infinite. This extends Mealy's machines, which are finite and send exactly one output per input. For a machine of type `A ⇝ B ✗ E`:
 
 ```
 Input  = A ⊎ {⊣}
-Event  = B ⊎ {(p, v) | p ∈ R, v a value p accepts}
-δ      : S × Input → List Event × Ending
+δ      : S × Input → List B × Ending
 Ending = continue s ⊎ again s ⊎ halt ⊎ fail e
 ```
 
@@ -114,44 +113,91 @@ Ending = continue s ⊎ again s ⊎ halt ⊎ fail e
 
 | Marks, in this order | Meaning |
 |---|---|
-| `! v` and `! v @ p`, any number | The events, in order |
+| `! v`, any number | What the step sends, in order |
 | `⇒ s` | `continue s`: wait for the next input in state `s` |
 | `⇒ s ↩` | `again s`: handle the same input again in state `s` |
 | `⇒ ⊣`, or no ending after a `!` | `halt` |
-| `✗ e` | `fail e`. The events before it have already happened |
+| `✗ e` | `fail e`. What was sent before it stays sent |
 
 - Every input sequence is followed by `⊣`, once. `⊣` is not a value, so a variable never matches it. `⊣` and `_` do.
 - Every pair of state and input must have a rule. A missing pair is a compile error that names the pair, and so is a rule that can never apply.
 - A step on `⊣` must halt, fail or go again. No machine waits for input after `⊣`.
 - Going again must make progress. The compiler rejects a cycle of state tags joined by `↩`. That also rejects some machines that would finish, and those need a measure.
 
-Together these mean that a machine given finite input stops. A machine that uses no ports can then be applied like a function. Applying `A ⇝ B` to a `List A` gives a `List B`, and applying `A ⇝¹ B` gives a `B`.
+Together these mean that a machine given finite input stops. A machine can therefore be applied like a function. Applying `A ⇝ B` to a `List A` gives a `List B`, and applying `A ⇝¹ B` gives a `B`.
 
-A machine is `⇝¹` when every ending that halts follows exactly one `B`, and no rule that continues, goes again or fails sends a `B`. Port traffic does not count. On endless input it may never send. `⇝¹` counts over the whole run. It does not mean one output per input.
+A machine is `⇝¹` when every ending that halts follows exactly one `B`, and no rule that continues, goes again or fails sends a `B`. On endless input it may never send. `⇝¹` counts over the whole run. It does not mean one output per input.
 
 ### In sequence
 
-`m ⨟ n` is driven by its events. Each `B` that `m` sends is handled by `n` completely before `m` does anything else.
+`m ⨟ n` is driven by what `m` sends. Each `B` that `m` sends is handled by `n` completely before `m` does anything else.
 
 - When `m` halts, `n` receives `⊣`.
 - When `n` halts, `m` is stopped at once and does nothing more. The composition has halted.
 - When either fails first, the composition fails with that failure. `n` does not receive `⊣`.
 
-The three rules only mention neighbours, so the grouping in `a ⨟ b ⨟ c` does not matter: both ways give the same events in the same order. `m ⨟ n` is `⇝¹` when `n` is.
+The three rules only mention neighbours, so the grouping in `a ⨟ b ⨟ c` does not matter: both ways send the same values in the same order. `m ⨟ n` is `⇝¹` when `n` is.
 
-`t ▷ (m ⨟ n)` and `(t ▷ m) ▷ n` are different programs. The second runs `m` to its end first. They agree when `m` does not fail and has no ports.
-
-### In parallel
-
-`m ∥ n` takes two `⇝¹` machines with the same input and is `⇝¹` itself. Each receives every input until it halts. When both have halted, the pair of their results is sent. For one input `m` goes first, so its failure wins. Machines that send many values have no such pairing, and need an operator that says how their outputs are matched.
+`t ▷ (m ⨟ n)` and `(t ▷ m) ▷ n` are different programs. The second runs `m` to its end first. They agree when `m` does not fail.
 
 ### Equality of machines
 
-Two machines are equal when every input sequence gives the same events, requests for input, halt or failure, in the same order. Machines are deterministic, so this is equality of what they do and no branching needs to be compared. Halting is part of it, because `⨟` can observe it. This is a law for reasoning, not something `=` can compute.
+Two machines are equal when every input sequence gives the same sent values, requests for input, halt or failure, in the same order. Machines are deterministic, so this is equality of what they do and no branching needs to be compared. Halting is part of it, because `⨟` can observe it. This is a law for reasoning, not something `=` can compute.
 
-### Ownership
+## Scripts
 
-A state owns the machines it starts, and leaving the state cancels them. A state is left when its tag changes. A field that names a running machine keeps that machine, and replacing the field cancels it. How machines are started, how several event sources join into one input, and how cancellation is confirmed are not designed yet.
+A machine reacts to its input. A script does things in order. It is a `⇝¹` whose rules are written as steps:
+
+```
+copy : Text × Text ⇝¹ ℤ ✗ FileError needs read, write
+  from, to ⇒
+    t ← from @ read
+    ← (to, t) @ write
+    ! scalars t
+```
+
+| Step | Meaning |
+|---|---|
+| `p ← task` | Do the task and match what it gives with `p` |
+| `← task` | The same for a task that gives `()` |
+| `p = e` | Name a value |
+| `! e` | End, and give `e` |
+| `⇒ task` | End by doing `task`, and give what it gives |
+| `✗ e` | End with a failure |
+
+A script that has no ending gives `()`. A failure of a task is a failure of the script, unless the step handles it with a choice after `▷`. A step that gives something else than `()` must name it or drop it with `_`.
+
+Doing `f x` for a script `f` computes a **task**: a value that says what to do. Nothing happens until a script takes it with `←`. A script is therefore a function to tasks, `A ⇝¹ B ✗ E` and `A → Task B E` are the same type, and tasks can be chosen, passed and returned like other values. `answer x` is the task that does nothing and gives `x`.
+
+A script does not promise to finish. It promises that each step does, so every call of itself must stand after a step that hands over control with `←`.
+
+### Ports
+
+A port is a typed question to the outside, and `x @ p` is the task that asks it:
+
+```
+port price : Text → ℤ ✗ Unknown
+```
+
+`needs` lists every port that what is written can reach, also through the scripts it mentions. The compiler checks that the list is complete. A signature without `needs` therefore promises that nothing outside is touched.
+
+`task given p = f` does `task` with `f` answering every question to `p`, where `f` is a script. Inside `f` the old answer applies again. A port with rules has an answer of its own, and one without rules must be given an answer before `main` needs it. A test must give every port the script needs, so no test reaches the outside.
+
+This is the deep handler of algebraic effects, restricted so that every question is answered exactly once.
+
+The prelude has the ports `print`, `report`, `line`, `read`, `write`, `remove`, `folder`, `run`, `now`, `sleep`, `listen`, `accept`, `connect`, `receive`, `send` and `close`. They are written in Heron over the system calls of Linux, which only the prelude can use.
+
+### Starting
+
+`start task` does a task beside the script, and gives a `Running B`. `wait` is the task that gives its result, and `stop` ends it. Everything started belongs to the script that started it and ends with it, together with the files and connections it holds. An open file or connection belongs to the script that used it last.
+
+`start m` starts a machine and gives a value of type `A ⇝ B`. `x @ m` sends it `x` and gives what it answers. Every rule of such a machine must send exactly one value and go on, or fail. A failure leaves the state as it was. This is how scripts share something that changes: the machine takes one question at a time, so nobody sees a state in between.
+
+Scripts take turns. A turn ends at a `←`, and never inside an expression, so what runs between two arrows is never interrupted.
+
+### Faults
+
+A fault is a defect that no type mentions: a number divided by zero, an index outside an array, a stack or memory that is used up. A fault ends the script it happens in, and no handler in that script sees it. Whoever waits for the script gets `✗ Fault message`. A fault in `main` ends the program with status 70. If a started script fails and nobody waits for it, that is reported when its owner ends, or at once if the owner dropped it with `_ ←`.
 
 ## Claims
 
@@ -198,6 +244,7 @@ Replacement swaps a whole set of definitions between two inputs, never one at a 
 - That a well typed program never reaches a state in which no rule applies, and that replacement preserves this
 - That grouping does not matter for `⨟`
 - That the termination check is right. It follows a known method, but the version here, with the two measures and the use of polymorphic types, has no written proof
-- Ports, `∥` and `F64` are not in the compiler
+- That scripts taking turns give the same results for every order in which the outside answers. They do not, and nothing warns about it
+- `F64` is not in the compiler
 - `ℤ` stops the program past 63 bits instead of growing
 - A compiled program stops where the core asks for a proof: a zero divisor and a `scalar` out of range

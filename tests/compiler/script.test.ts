@@ -1,0 +1,245 @@
+import { readFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+import { build_text, run, watched, write_files } from "../heron.ts";
+
+const ran = (source: string, input = "", ...words: ReadonlyArray<string>) => run(build_text(source, "build"), input, ...words);
+const tested = (source: string) => run(build_text(source, "test"));
+
+describe("a script", () => {
+  test("does its steps in order and gives its exit status", () => {
+    expect(
+      ran(`main : List Text ⇝¹ ℤ needs print
+  words ⇒ ⇒ shown words 0
+
+shown : List Text × ℤ ⇝¹ ℤ needs print
+  [], n ⇒ ! n
+  w ∷ words, n when w ≠ "skip" ⇒
+    ← decimal n ⧺ w ⧺ "\\n" @ print
+    ⇒ shown words (n + 1)
+  _ ∷ words, n ⇒ ⇒ shown words n
+`, "", "a", "skip", "b"),
+    ).toEqual({ status: 2, stdout: "0a\n1b\n", stderr: "", bytes: Buffer.from("0a\n1b\n") });
+  });
+
+  test("reads and writes files and says what is wrong with them", () => {
+    const root = write_files({ "a.txt": "één" });
+    const program = `main : List Text ⇝¹ 𝟙 ✗ Text needs read, write, print
+  [from, to] ⇒
+    t ← from @ read ▷ (✗ e ✗ explained e)
+    ← (to, t ⧺ t) @ write ▷ (✗ e ✗ explained e)
+  _ ⇒ ✗ "two names\\n"
+`;
+    expect(ran(program, "", join(root, "a.txt"), join(root, "b.txt"))).toMatchObject({ status: 0, stderr: "" });
+    expect(readFileSync(join(root, "b.txt"), "utf8")).toBe("éénéén");
+    expect(ran(program, "", "/none", "/b")).toMatchObject({ status: 1, stderr: "[FILE_MISSING]: there is no `/none`\n" });
+    expect(ran(program, "", process.execPath, "/b")).toMatchObject({ status: 1, stderr: expect.stringContaining("[FILE_NOT_TEXT]") });
+    expect(ran(program)).toMatchObject({ status: 1, stderr: "two names\n" });
+  });
+
+  test("reads its input line by line", () => {
+    const long = "é".repeat(50_000);
+    expect(
+      ran(`main : List Text ⇝¹ 𝟙 ✗ Text needs line, print
+  _ ⇒
+    found ← () @ line ▷ (✗ e ✗ explained e)
+    ⇒ found ▷ (Some t ↦ counted t; None ↦ answer ())
+
+counted : Text ⇝¹ 𝟙 ✗ Text needs line, print
+  t ⇒
+    ← decimal (scalars t) ⧺ "\\n" @ print
+    ⇒ main []
+`, `a\n\n${long}\nbc`).stdout,
+    ).toBe("1\n0\n50000\n2\n");
+  });
+});
+
+describe("what a script starts", () => {
+  test("runs beside it, and a machine keeps its state when a question fails", () => {
+    expect(
+      ran(`Asked = Add ℤ ⊎ Bad
+Wrong = Wrong ℤ
+
+counter : Asked ⇝ ℤ ✗ Wrong
+  Count 0
+  Count n ? Add k  ! n + k  ⇒ Count (n + k)
+  Count n ? Bad    ✗ Wrong n
+  _       ? ⊣      ⇒ ⊣
+
+adds : (Asked ⇝ ℤ ✗ Wrong) × ℤ × ℤ ⇝¹ ℤ ✗ Wrong needs sleep
+  c, k, 0 ⇒ ⇒ Add k @ c
+  c, k, times ⇒
+    _ ← Add k @ c
+    ← 1 @ sleep
+    ⇒ adds c k (times - 1)
+
+main : List Text ⇝¹ ℤ needs sleep
+  _ ⇒
+    c ← start counter
+    a ← start (adds c 1 9)
+    b ← start (adds c 10 4)
+    _ ← wait a ▷ (✗ _ ↦ 0)
+    _ ← wait b ▷ (✗ _ ↦ 0)
+    n ← Bad @ c ▷ (✗ Wrong n ↦ n)
+    m ← Add 1 @ c ▷ (✗ _ ↦ 0)
+    ! n * 2 + m
+`),
+    ).toMatchObject({ status: 181, stderr: "" });
+  });
+
+  const started = (steps: string) =>
+    ran(`Odd = Odd ℤ
+
+divided : ℤ × ℤ ⇝¹ ℤ ✗ Odd needs sleep
+  by, time ⇒
+    ← time @ sleep
+    ⇒ by = 7 ▷ (True ↦ odd by; False ↦ answer (100 / by))
+
+odd : ℤ ⇝¹ ℤ ✗ Odd
+  n ⇒ ✗ Odd n
+
+deep : ℤ → ℤ
+  trust finishes
+  n ↦ 1 + deep (n + 1)
+
+outer : 𝟙 ⇝¹ 𝟙 needs sleep, print
+  () ⇒
+    _ ← start (late ())
+    ← 5 @ sleep
+
+late : 𝟙 ⇝¹ 𝟙 needs sleep, print
+  () ⇒
+    ← 20 @ sleep
+    ← "too late\\n" @ print
+
+sunk : 𝟙 ⇝¹ ℤ
+  () ⇒
+    ← answer ()
+    ! deep 0
+
+main : List Text ⇝¹ 𝟙 needs sleep, print
+  _ ⇒
+${steps}
+`);
+
+  test("can give, fail, or break without breaking its owner", () => {
+    expect(
+      started(`    a ← start (divided 5 3)
+    b ← start (divided 7 1)
+    c ← start (divided 0 1)
+    d ← start (sunk ())
+    x ← wait a ▷ (✗ _ ↦ 0)
+    y ← wait b ▷ (✗ Odd n ↦ n; ✗ Fault _ ↦ 0)
+    z ← wait c ▷ (✗ Odd _ ↦ ""; ✗ Fault t ↦ t; n ↦ decimal n)
+    w ← wait d ▷ (✗ Fault t ↦ t; n ↦ decimal n)
+    ← decimal x ⧺ " " ⧺ decimal y ⧺ "\\n" ⧺ z ⧺ w @ print`),
+    ).toMatchObject({
+      status: 0,
+      stdout: "20 7\n[DIVISION_BY_ZERO]: a number was divided by zero\n[STACK_EXHAUSTED]: a function called itself too many times before finishing\n",
+      stderr: "",
+    });
+  });
+
+  test("ends with its owner or when it is stopped", () => {
+    expect(
+      started(`    a ← start (outer ())
+    ← wait a ▷ (✗ _ ↦ ())
+    b ← start (late ())
+    ← stop b
+    t ← wait b ▷ (✗ Fault t ↦ t; () ↦ "")
+    ← 30 @ sleep
+    ← t @ print`),
+    ).toMatchObject({ status: 0, stdout: "[SCRIPT_STOPPED]: this script was stopped before it finished\n" });
+  });
+
+  test("is reported when it fails and nothing waits for it", () => {
+    const report = "[SCRIPT_FAILED]: a started script failed, and nothing was waiting for it\n";
+    expect(started("    _ ← start (divided 7 1)\n    ← 9 @ sleep")).toMatchObject({ status: 0, stderr: report });
+    expect(started("    r ← start (forgets ())\n    ← wait r ▷ (✗ _ ↦ ())\n\nforgets : 𝟙 ⇝¹ 𝟙 needs sleep\n  () ⇒\n    r ← start (divided 7 1)\n    ← 9 @ sleep")).toMatchObject({ status: 0, stderr: report });
+  });
+});
+
+describe("a port", () => {
+  test("is answered by what `given` says, only inside it", () => {
+    expect(
+      tested(`port price : Text → ℤ ✗ Unknown
+Unknown = Unknown Text
+
+total : List Text × ℤ ⇝¹ ℤ ✗ Unknown needs price
+  [], sum ⇒ ! sum
+  w ∷ words, sum ⇒
+    n ← w @ price
+    ⇒ total words (sum + n)
+
+twice : List Text ⇝¹ ℤ ✗ Unknown needs price
+  words ⇒
+    a ← total words 0 given price = (w ↦ doubled w)
+    b ← total words 0
+    ! a * 100 + b
+
+doubled : Text ⇝¹ ℤ ✗ Unknown needs price
+  w ⇒
+    n ← w @ price
+    ! n * 2
+
+test twice
+  ["a", "b"] given price = ("a" ↦ answer 1; _ ↦ answer 2)  ↦ 603
+  ["a", "b"] given price = ("a" ↦ answer 1; w ✗ Unknown w)  ✗ Unknown "b"
+`),
+    ).toMatchObject({ status: 0, stdout: "2 passed\n" });
+  });
+
+  test("answers many network guests at the same time", async () => {
+    const server = watched(build_text(`main : List Text ⇝¹ 𝟙 ✗ Text needs listen, accept, receive, send, print
+  _ ⇒
+    door ← ("127.0.0.1", 18231) @ listen ▷ (✗ e ✗ net_explained e)
+    ← "open\\n" @ print
+    ⇒ serving door
+
+serving : Listener ⇝¹ 𝟙 ✗ Text needs accept, receive, send
+  door ⇒
+    guest ← door @ accept ▷ (✗ e ✗ net_explained e)
+    _ ← start (echoed guest)
+    ⇒ serving door
+
+echoed : Connection ⇝¹ 𝟙 ✗ NetError needs receive, send
+  guest ⇒
+    found ← guest @ receive
+    ⇒ found ▷ (Some t ↦ replied guest t; None ↦ answer ())
+
+replied : Connection × Text ⇝¹ 𝟙 ✗ NetError needs receive, send
+  guest, t ⇒
+    ← (guest, "<" ⧺ t ⧺ ">") @ send
+    ⇒ echoed guest
+`, "build"), []);
+    await server.until("open");
+    const talk = (words: string) =>
+      new Promise<string>((resolve, reject) => {
+        const socket = createConnection({ host: "127.0.0.1", port: 18231 }, () => socket.write(words));
+        const seen = { text: "" };
+        socket.setTimeout(4000, () => reject(new Error(`no answer to ${words}`)));
+        socket.on("error", reject);
+        socket.on("end", () => resolve(seen.text));
+        socket.on("data", (part) => {
+          seen.text += part.toString();
+          if (seen.text.endsWith(">")) socket.end();
+        });
+      });
+    const guests = Array.from({ length: 60 }, (_, n) => `guest é ${n}`);
+    expect(await Promise.all(guests.map(talk))).toEqual(guests.map((words) => `<${words}>`));
+    server.stop();
+  });
+
+  test("runs another program without stopping the rest", () => {
+    expect(
+      ran(`main : List Text ⇝¹ ℤ needs run, sleep, print
+  _ ⇒
+    r ← start (["/bin/sh", "-c", "sleep 0.05; exit 3"] @ run)
+    ← 5 @ sleep
+    ← "first\\n" @ print
+    ⇒ wait r ▷ (n ↦ n; ✗ _ ↦ 9)
+`),
+    ).toMatchObject({ status: 3, stdout: "first\n" });
+  });
+});

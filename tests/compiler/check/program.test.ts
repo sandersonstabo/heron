@@ -17,7 +17,7 @@ describe("types", () => {
   });
 
   test("a hidden failure is reported, even inside a pipeline", () => {
-    expect(mistakes("f : Text → ℤ\n  t ↦ t ▷ hex_digits\n")).toEqual([
+    expect(mistakes("f : Text → ℤ\n  t ↦ t ▷ digits\n\ndigits : Char ⇝¹ ℤ ✗ NotHex\n  Go\n  Go ? ⊣  ! 0\n  Go ? c  ✗ NotHex c\n")).toEqual([
       "this can fail with NotHex, which the type of `f` does not say",
     ]);
   });

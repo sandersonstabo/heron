@@ -1,0 +1,63 @@
+gives check_script
+
+use ../data/list
+use ../data/table
+use ../problem
+use ../syntax/tree
+use ./infer
+use ./known
+use ./settled
+use ./type
+use ./usage
+
+check_script : Known × Text × ℤ × Type × List Rule → 𝟙 ✗ Problem
+  known, name, at, Fun from (Con "Task" [to, Con "✗" fails]) _ _, rules  ↦ check_rules known name at from to fails rules
+  known, name, at, Fun from to fails _, rules  ↦ check_rules known name at from to fails rules   when rules ≠ []
+  _, _, _, _, _                                ↦ ()
+
+check_rules : Known × Text × ℤ × Type × Type × List Type × List Rule → 𝟙 ✗ Problem
+  known, name, at, from, to, fails, rules ↦ finish known name fails False (try_fold rules (covered_rules at name rules from fresh_state) (s, r ↦ check_steps_of (Env known Empty []) name from to r s))
+
+covered_rules : ℤ × Text × List Rule × Type × State → State
+  at, name, rules, from, State n m fails partial asks ↦ State n m fails partial (Covered at name (flatten (map rules as_clause)) from ∷ asks)
+
+as_clause : Rule → List Clause
+  Script at ps guard _  ↦ [Clause at False ps (Gives (Tuple at [])) guard []]
+  _                     ↦ []
+
+check_steps_of : Env × Text × Type × Type × Rule × State → State ✗ Problem
+  env, name, from, to, Script at ps guard steps, s  ↦ note_uses inner (flatten (map ps bound_names)) (locals_of steps) (Scope guard (locals_of steps) (ending_of steps)) s2
+      where (bound, s1) = bind_all env ps (argument_types at name (#ps) (whole_in from s)) s, (inner, s2) = check_steps bound to steps (safe_guard at s1 (check_guard bound guard s1))
+  _, _, _, _, _, s  ↦ s
+
+safe_guard : ℤ × State × State → State ✗ Problem
+  at, State _ _ before _ _, State _ _ after _ _  ✗ Problem at "GUARD_MAY_FAIL" "a condition after `when` cannot fail in a script, so handle the failure in a step"   when #before ≠ #after
+  _, _, s  ↦ s
+
+check_steps : Env × Type × List Step × State → Env × State ✗ Problem
+  env, _, [], s                          ↦ (env, s)
+  env, to, Hold (Let at p e) ∷ steps, s  ↦ check_steps inner to steps s2   where (t, s1) = infer env e s, (inner, s2) = bound_step env at p t s1
+  env, to, Take at p e cs ∷ steps, s     ↦ check_steps inner to steps s2   where (t, s1) = taken env at e cs s, _ = nothing_dropped at p (whole_in t s1), (inner, s2) = bound_step env at p t s1
+  env, to, Last _ a ∷ _, s               ↦ (env, check_ending env to a s)
+
+nothing_dropped : ℤ × Pattern × Type → 𝟙 ✗ Problem
+  _, Pair _ [], Con "𝟙" _  ↦ ()
+  _, Pair _ [], Open _     ↦ ()
+  at, Pair _ [], t         ✗ Problem at "RESULT_DROPPED" ("this step gives " ⧺ show_type t ⧺ ", so name it before `←`, or write `_ ←` to drop it")
+  _, _, _                  ↦ ()
+
+bound_step : Env × ℤ × Pattern × Type × State → Env × State ✗ Problem
+  env, at, p, t, s ↦ (inner, State n m fails partial (Fitted at p t ∷ asks))   where (inner, State n m fails partial asks) = bind env p t s
+
+taken : Env × ℤ × Expr × List Clause × State → Type × State ✗ Problem
+  env, at, e, [], s  ↦ (t, failing at fails s1)             where (t, fails, s1) = infer_task env e s
+  env, at, e, cs, s  ↦ handle_result env at cs t fails s1   where (t, fails, s1) = infer_task env e s
+
+failing : ℤ × List Type × State → State
+  at, fails, s ↦ fold fails s (found, t ↦ add_fail at t found)
+
+check_ending : Env × Type × Action × State → State ✗ Problem
+  env, to, Send e, s    ↦ need env e to s
+  env, to, Become e, s  ↦ failing (place_of e) fails (require (place_of e) t to s1)   where (t, fails, s1) = infer_task env e s
+  env, _, Fail e, s     ↦ add_fail (place_of e) t s1   where (t, s1) = infer env e s
+  _, _, _, s            ↦ s

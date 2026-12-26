@@ -1,6 +1,6 @@
 gives parse
 
-use ../data/list (join)
+use ../data/list (join, any)
 use ./token
 use ./lexer
 use ./tree
@@ -48,6 +48,7 @@ holds : Text × ℤ × List Placed → Bool
   _, _, []                   ↦ False
   _, _, At _ Top ∷ _         ↦ False
   _, _, At _ Line ∷ _        ↦ False
+  _, _, At _ Step ∷ _        ↦ False
   _, _, At _ End ∷ _         ↦ False
   _, 0, At _ (Mark ")") ∷ _  ↦ False
   _, 0, At _ (Mark "]") ∷ _  ↦ False
@@ -171,7 +172,12 @@ starts_pattern : List Placed → Bool
 
 expression : List Placed → Expr × List Placed ✗ Mistake
   trust finishes
-  ts  ↦ binary 0 ts
+  ts  ↦ binary 0 ts ▷ replacements
+
+replacements : Expr × List Placed → Expr × List Placed ✗ Mistake
+  trust finishes
+  e, At at (Mark "given") ∷ ts  ↦ replacements (Binary at "given" e (Unary (place ts) name with)) rest   where (name, a) = lower_name ts, (with, rest) = binary 1 (expect "=" a)
+  e, ts                         ↦ (e, ts)
 
 binary : ℤ × List Placed → Expr × List Placed ✗ Mistake
   trust finishes
@@ -191,8 +197,8 @@ operand : ℤ × ℤ × Text × Expr × List Placed → Expr × List Placed ✗ 
 
 level_of : Text → ℤ
   "▷"    ↦ 0
+  "@"    ↦ 0
   "⨟"    ↦ 1
-  "∥"    ↦ 1
   "⊃"    ↦ 2
   "∨"    ↦ 3
   "∧"    ↦ 4
@@ -270,7 +276,7 @@ local : List Placed → Local × List Placed ✗ Mistake
   ts ↦ (Let (place ts) p e, rest)   where (p, a) = pattern ts, (e, rest) = expression (expect "=" a)
 
 action : List Placed → Action × List Placed ✗ Mistake
-  At _ (Mark "!") ∷ ts  ↦ expression ts ▷ (e, rest ↦ after_mark "@" lower_name rest ▷ (port, after ↦ (Send e port, after)))
+  At _ (Mark "!") ∷ ts  ↦ expression ts ▷ (e, rest ↦ (Send e, rest))
   At _ (Mark "⇒") ∷ At _ (Mark "⊣") ∷ ts  ↦ (Halt, ts)
   At _ (Mark "⇒") ∷ ts  ↦ expression ts ▷ (e, rest ↦ (Become e, rest))
   At _ (Mark "↩") ∷ ts  ↦ (Return, ts)
@@ -284,10 +290,41 @@ starts_action : List Placed → Bool
 rule : List Placed → Rule × List Placed ✗ Mistake
   At _ Line ∷ At at (Mark "trust") ∷ ts  ↦ lower_name ts ▷ (w, rest ↦ (Trust at w, rest))
   At _ Line ∷ At _ (Mark "□") ∷ ts  ↦ expression ts ▷ (e, rest ↦ (Claim e, rest))
-  At _ Line ∷ ts                    ↦ transition ts                                when holds "?" 0 ts
+  At _ Line ∷ ts                    ↦ transition ts   when holds "?" 0 ts
+  At _ Line ∷ ts                    ↦ script ts       when holds "⇒" 0 ts
   At _ Line ∷ ts                    ↦ clause ts ▷ (c, rest ↦ (Function c, rest))   when holds "↦" 0 ts ∨ holds "✗" 0 ts
   At _ Line ∷ ts                    ↦ expression ts ▷ (e, rest ↦ (Start e, rest))
   ts                                ✗ Mistake (place ts) "a rule"
+
+script : List Placed → Rule × List Placed ✗ Mistake
+  ts ↦ (Script (place ts) ps guard steps, rest)
+      where (ps, a) = patterns ts, (guard, b) = after_mark "when" expression a, (steps, rest) = steps_after (expect "⇒" b)
+
+steps_after : List Placed → List Step × List Placed ✗ Mistake
+  At p Step ∷ ts  ↦ many starts_step next_step [] (At p Step ∷ ts)
+  ts              ↦ step ts ▷ (first, rest ↦ many starts_step next_step [first] rest)
+
+starts_step : List Placed → Bool
+  At _ Step ∷ _  ↦ True
+  _              ↦ False
+
+next_step : List Placed → Step × List Placed ✗ Mistake
+  At _ Step ∷ ts  ↦ step ts
+  ts              ✗ Mistake (place ts) "a step"
+
+step : List Placed → Step × List Placed ✗ Mistake
+  At at (Mark "←") ∷ ts  ↦ taken at (Pair at []) ts
+  At at (Mark "!") ∷ ts  ↦ expression ts ▷ (e, rest ↦ (Last at (Send e), rest))
+  At at (Mark "⇒") ∷ ts  ↦ expression ts ▷ (e, rest ↦ (Last at (Become e), rest))
+  At at (Mark "✗") ∷ ts  ↦ expression ts ▷ (e, rest ↦ (Last at (Fail e), rest))
+  ts                     ↦ pattern ts ▷ (p, rest ↦ rest ▷ (
+      At at (Mark "←") ∷ more ↦ taken at p more;
+      _ ↦ expression (expect "=" rest) ▷ (e, after ↦ (Hold (Let (place ts) p e), after))))
+
+taken : ℤ × Pattern × List Placed → Step × List Placed ✗ Mistake
+  at, p, ts ↦ expression ts ▷ (e, rest ↦ (e ▷ (
+      Binary _ "▷" source (Choice _ cs) ↦ Take at p source cs when any cs (Clause _ handles _ _ _ _ ↦ handles);
+      _ ↦ Take at p e []), rest))
 
 transition : List Placed → Rule × List Placed ✗ Mistake
   ts ↦ (Transition (place ts) from input actions guard names, rest)
@@ -307,6 +344,8 @@ definition : List Placed → Definition × List Placed ✗ Mistake
       where (name, a) = lower_name ts, (examples, rest) = many starts_line example [] a
   At _ Top ∷ At at (Capital w) ∷ ts  ↦ (DataType at w names summands, rest)
       where (names, a) = many starts_capital capital_name [] ts, (summands, rest) = separated "⊎" summand (expect "=" a)
+  At _ Top ∷ At _ (Word "port") ∷ At at (Word w) ∷ ts  ↦ (Signature at w type rules, rest)
+      where (from, a) = product (expect ":" ts), (to, b) = product (expect "→" a), (type, c) = rows "port" from to b, (rules, rest) = many starts_line rule [] c
   At _ Top ∷ At at (Word w) ∷ At _ (Mark "=") ∷ ts  ↦ (Value at w e, rest)
       where (e, rest) = expression ts
   At _ Top ∷ At at (Word w) ∷ ts  ↦ (Signature at w type rules, rest)

@@ -10,15 +10,29 @@ f : ∀ A B. (List A)¹ × (A → B ✗ E ⊎ F) → 𝟙 ✗ E ⊎ F
   [], g        ↦ ¬(a ∧ b) ∨ #c ≥ 2 ⊃ d ⊃ e where a = 1, (b, [c]) = g a
   [x, y], _    ✗ E (x, -y) when x ∈ 'a'‥'z' ∪ "_"
   (-1, ()) ∷ _, _  ↦ ¬ a = -#-b ∧ ¬ ¬ () when ¬ c
-  (x, z) ∷ xs, g  ↦ a.b.C ▷ m ⨟ n ∥ o ▷ (True ↦ 1; False ✗ "\\u{1F600}\\n"; ✗ E c ↦ d; ✗ _ ✗ F)
+  (x, z) ∷ xs, g  ↦ a.b.C ▷ m ⨟ n ▷ (True ↦ 1; False ✗ "\\u{1F600}\\n"; ✗ E c ↦ d; ✗ _ ✗ F)
 
 m : A ⇝¹ B needs db, disk
   trust finishes
   □ Go n ⊃ n ≤ 100 * 2 - 3 mod 4
   Go 0
-  Go n ? c ∈ 0x1F‥99 - 1 ∪ s  ! n @ db  ! c  ⇒ Go (n + 1) ↩  when n ≠ 1 where d = n
+  Go n ? c ∈ 0x1F‥99 - 1 ∪ s  ! n @ db ▷ e  ! c  ⇒ Go (n + 1) ↩  when n ≠ 1 where d = n
   ? ⊣  ⇒ ⊣
+
+port ask : A × B → C ✗ E needs db
+  a, b when a ⇒ ! c
+
+s : A ⇝¹ B ✗ E needs ask
+  A x, _ when x = 1 ⇒
+    (y, z) = x
+    ← (x, y) @ ask given db = (_ ↦ map∥ c d) given ask = f
+    Some [w] ← s x ▷ (✗ E e ↦ e; f ↦ f)
+    v ← start m ▷ wait
+    ⇒ s (
+        w)
+  _ ⇒ ✗ E
 
 test f
   [] ↦ [1, 2]
+  1 given db = f ✗ E
 `;

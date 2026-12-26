@@ -50,7 +50,7 @@ describe("compiled programs", () => {
     ["n * 4611686018427387903", "2", "range"],
     ["n + 4611686018427387903", "1", "range"],
     ["(n - 1) / -1", "-4611686018427387903", "range"],
-    ["1 / n", "0", "division by zero"],
+    ["1 / n", "0", "divided by zero"],
     ["code (scalar n)", "0xD800", "Unicode scalar"],
     ["code (scalar n)", "0x110000", "Unicode scalar"],
     ["code (scalar n)", "-1", "Unicode scalar"],
