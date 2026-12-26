@@ -32,6 +32,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `data/bytes` | Finding, joining and comparing bytes, and bytes as text or as a number |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |
 | `data/map` | A map from any keys that can be compared to values, with its entries in order |
+| `data/ranges` | Whole numbers kept as ranges, for what has arrived out of many |
 | `data/set` | A set of any values that can be compared, in order |
 | `data/table` | A table from text to values. `entries` gives them in no useful order |
 | `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order |
