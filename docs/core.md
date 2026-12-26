@@ -220,7 +220,7 @@ The caller starts alone and only gets help when the work has lasted 0.1 ms, so a
 
 ### Faults
 
-A fault is a defect that no type mentions: a number divided by zero, an index outside an array, a stack or memory that is used up. A fault ends the script it happens in, and no handler in that script sees it. Whoever waits for the script gets `✗ Fault message`. A fault in `main` ends the program with status 70. If a started script fails and nobody waits for it, that is reported when its owner ends, or at once if the owner dropped it with `_ ←`.
+A fault is a defect that no type mentions: a number divided by zero, an index outside an array, a stack or memory that is used up. A fault ends the script it happens in, and no handler in that script sees it. Whoever waits for the script gets `✗ Fault message`. A fault in `main` ends the program with status 70, and a debug build then shows which functions were running (`errors.md`). If a started script fails and nobody waits for it, that is reported when its owner ends, or at once if the owner dropped it with `_ ←`.
 
 ## Claims
 
@@ -234,7 +234,7 @@ Checking claims and guards is undecidable in general. The compiler decides a fix
 
 ## Separate checking
 
-A definition is checked against the signatures of what it uses, never their bodies. Anything a caller may rely on, including totality, borrowing and facts used to remove a check, is part of the signature. A definition is checked again when a signature it uses changes. Definitions that call each other in a circle are checked for termination together.
+A definition is checked against the signatures of what it uses, never their bodies. Anything a caller may rely on when it is checked, such as totality, is part of the signature. What the compiler finds out on its own, such as which arguments are only looked at, changes the machine code and never whether a program is correct. A definition is checked again when a signature it uses changes. Definitions that call each other in a circle are checked for termination together.
 
 ## Programs
 
@@ -248,7 +248,22 @@ What it gives is the exit status, or `𝟙` for status 0. A failure is written t
 
 A program that only transforms its input can be a function from `Text` to `Text`, or to `List ℤ` for raw bytes.
 
-A file can be used as data: `use "page.html" as page` makes `page` the `Text` the file held when the program was compiled.
+`use ./file` brings in another file of the program, and `use json` a module of the standard library (`std.md`).
+
+A file can be used as data: `use "page.html" as page` makes `page` the `Text` the file held when the program was compiled. `use html "page.html" as page` has it read by the guest language `html`, and `page` is then a function from the values of its holes, or the data itself when it has none. Guest languages are described in `grammar.md`.
+
+## Building
+
+`heron build` checks a program and writes one executable for Linux on x86-64, with no other tool and no library. There are two profiles, and they differ only in speed and size, never in what a program does:
+
+| `--profile=` | What it does |
+|---|---|
+| `debug`, the default | Translates each function by itself, and adds names for debuggers and for faults |
+| `release` | Also computes constants while compiling, puts small functions into their callers, makes a copy of a function for each function it is given, removes tests whose answer is known, and writes memory operations out in place |
+
+Both reuse memory, compile loops as loops and keep values in registers. The tests build the compiler in both profiles and check that each builds the same compiler.
+
+A constant is computed by running its definition inside the compiler, for at most 100,000 steps. One that takes longer, has a fault or gets larger than 2⁶¹ is computed when the program runs, as in a debug build.
 
 ## Replacing code while it runs
 
@@ -270,5 +285,6 @@ A script whose steps are waiting finishes the rule it is in with the old steps. 
 - That the termination check is right. It follows a known method, but the version here, with the two measures and the use of polymorphic types, has no written proof
 - That scripts taking turns give the same results for every order in which the outside answers. They do not, and nothing warns about it
 - `F64` is not in the compiler
-- `ℤ` stops the program past 63 bits instead of growing
+- `ℤ` stops the program outside -2⁶² to 2⁶² - 1 instead of growing
+- `ℕ` and `ℤ64` can be written and mean `ℤ`. Nothing checks yet that a value is in their range
 - A compiled program stops where the core asks for a proof: a zero divisor and a `scalar` out of range

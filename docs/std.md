@@ -62,5 +62,5 @@ A reader is an ordinary function, so a program can have its own. `grammar.md` sa
 - No database client. `sql_text` gives the text and the parameters, and nothing here can send them yet.
 - `sql` checks the form of a statement, not whether its tables and columns exist.
 - No TLS, so the client cannot fetch `https://`, and a server needs something in front of it that can.
-- The client wants an IP address, because names are not looked up yet.
+- The client wants an IP address or `localhost`, because names are not looked up yet. It has no time limit of its own.
 - No fractions. JSON keeps a number that is not whole as the text it was written as.
