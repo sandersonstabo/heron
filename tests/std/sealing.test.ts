@@ -5,6 +5,7 @@ import { compiler, run, write_files } from "../heron.ts";
 const program = `use std/encoding/hex
 use std/text/text (split)
 use std/crypto/chacha20_poly1305 as chacha
+use std/crypto/aes_gcm as gcm
 
 main : Text → Text
   t ↦ join (map (split t "\\n") answered) "\\n"
@@ -19,6 +20,8 @@ asked : Text × Array (Secret (ℤ mod 2^8)) × Array Byte × Array Byte × Arra
   "seal-chacha", k, n, e, c  ↦ chacha.sealed k n e (secret_bytes c) ▷ (s ↦ to_hex s; ✗ _ ↦ "refused")
   "open-chacha", k, n, e, c  ↦ chacha.opened k n e c ▷ (s ↦ to_hex (revealed_bytes s); ✗ _ ↦ "refused")
   "open-long", k, n, e, c    ↦ chacha.opened_long k n e c ▷ (s ↦ to_hex (revealed_bytes s); ✗ _ ↦ "refused")
+  "seal-aes", k, n, e, c     ↦ gcm.sealed k n e (secret_bytes c) ▷ (s ↦ to_hex s; ✗ _ ↦ "refused")
+  "open-aes", k, n, e, c     ↦ gcm.opened k n e c ▷ (s ↦ to_hex (revealed_bytes s); ✗ _ ↦ "refused")
   _, _, _, _, _              ↦ "?"
 `;
 
@@ -35,6 +38,9 @@ const sealed_by_node = (name: string, key: Buffer, nonce: Buffer, extra: Buffer,
 
 const ciphers = [
   ["chacha", "chacha20-poly1305", 32],
+  ["aes", "aes-128-gcm", 16],
+  ["aes", "aes-192-gcm", 24],
+  ["aes", "aes-256-gcm", 32],
 ] as const;
 
 const agreed = ciphers.flatMap(([name, node, key_size]) =>
@@ -62,7 +68,7 @@ const xchacha_draft: ReadonlyArray<Case> = [
 const cases = [...agreed, ...xchacha_draft];
 
 describe.each(["debug", "release"])("sealing in a %s build", (profile) => {
-  test("ChaCha20-Poly1305 agrees with OpenSSL and refuses what was changed", () => {
+  test("ChaCha20-Poly1305 and AES-GCM agree with OpenSSL and refuse what was changed", () => {
     const root = write_files({ "main.heron": program });
     expect(run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`)).toMatchObject({ status: 0, stderr: "" });
     expect(run(`${root}/program`, cases.map(([question]) => question).join("\n")).stdout.split("\n")).toEqual(cases.map(([, answer]) => answer));

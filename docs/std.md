@@ -17,6 +17,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
 | `crypto/chacha20_poly1305` | `sealed` and `opened` with a nonce of 12 bytes, `sealed_long` and `opened_long` with one of 24 bytes that may be picked at random |
+| `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
+| `crypto/aes` | The cipher by itself without tables, and counter mode |
 | `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
 | `data/array` | Arrays from lists and from a function, and back to a list |
