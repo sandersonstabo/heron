@@ -1,0 +1,200 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test } from "vitest";
+import { compiler, run, write_files } from "../heron.ts";
+
+const network = `use std/protocol/ip
+use std/system/tcp
+use std/system/udp
+use std/system/unix
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs listen_at, connect_to, listening_place, peer_place, own_place, accept, receive_within, receive_bytes, send_bytes, finish_sending, send_without_delay, close, open_udp, socket_place, send_to, receive_from, receive_from_within, close_socket, listen_unix, connect_unix, print
+  [folder] ⇒
+    ← in_order folder ▷ (✗ e ✗ net_explained e)
+  _ ⇒ ! ()
+
+in_order : Text ⇝¹ 𝟙 ✗ NetError needs listen_at, connect_to, listening_place, peer_place, own_place, accept, receive_within, receive_bytes, send_bytes, finish_sending, send_without_delay, close, open_udp, socket_place, send_to, receive_from, receive_from_within, close_socket, listen_unix, connect_unix, print
+  folder ⇒
+    ← over_tcp loopback_v4
+    ← over_tcp loopback_v6
+    door ← folder ⧺ "/door" @ listen_unix
+    near ← (folder ⧺ "/door", 1000) @ connect_unix
+    far  ← door @ accept
+    ← (near, bytes "unix") @ send_bytes
+    said ← far @ receive_bytes
+    ← shown said @ print
+    one  ← Place loopback_v4 0 @ open_udp
+    two  ← Place loopback_v6 0 @ open_udp
+    three ← Place loopback_v4 0 @ open_udp
+    to   ← one @ socket_place
+    ← (three, to ▷ (Some place ↦ place; None ↦ Place any_v4 0), bytes "parcel") @ send_to
+    Parcel from content ← one @ receive_from
+    back ← three @ socket_place
+    ← (shown (Some content) ⧺ (Some from = back ▷ (True ↦ "from there\\n"; False ↦ "from elsewhere\\n"))) @ print
+    late ← (two, 30) @ receive_from_within
+    ← (late ▷ (Some _ ↦ "heard\\n"; None ↦ "nothing came\\n")) @ print
+    ← one @ close_socket
+
+over_tcp : Address ⇝¹ 𝟙 ✗ NetError needs listen_at, connect_to, listening_place, peer_place, own_place, accept, receive_within, receive_bytes, send_bytes, finish_sending, send_without_delay, close, print
+  address ⇒
+    door  ← Place address 0 @ listen_at
+    place ← door @ listening_place
+    near  ← (place ▷ (Some p ↦ p; None ↦ Place any_v4 0), 1000) @ connect_to
+    far   ← door @ accept
+    a     ← near @ own_place
+    b     ← far @ peer_place
+    ← (a = b ▷ (True ↦ "same place\\n"; False ↦ "other place\\n")) @ print
+    ← near @ send_without_delay
+    quiet ← (far, 30) @ receive_within
+    ← heard_text quiet @ print
+    ← (near, bytes "tcp") @ send_bytes
+    ← near @ finish_sending
+    said  ← (far, 1000) @ receive_within
+    ← heard_text said @ print
+    end   ← (far, 1000) @ receive_within
+    ← heard_text end @ print
+    ← near @ close
+
+heard_text : Heard → Text
+  Heard b  ↦ shown (Some b)
+  Closed   ↦ "closed\\n"
+  Quiet    ↦ "quiet\\n"
+
+shown : Maybe (Array Byte) → Text
+  Some b  ↦ (text_of_bytes b ▷ (Some t ↦ t; None ↦ "?")) ⧺ "\\n"
+  None    ↦ "end\\n"
+`;
+
+const files = `use std/system/file
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs open_at, write_at, read_at, file_size, set_size, sync, lock_file, unlock_file, close_file, append_to, file_facts, link_facts, rename, make_folder, remove_folder, link, link_target, hard_link, set_mode, copy_file, folder_entries, print
+  [folder] ⇒
+    ← steps folder ▷ (✗ e ✗ explained e)
+  _ ⇒ ! ()
+
+steps : Text ⇝¹ 𝟙 ✗ FileError needs open_at, write_at, read_at, file_size, set_size, sync, lock_file, unlock_file, close_file, append_to, file_facts, link_facts, rename, make_folder, remove_folder, link, link_target, hard_link, set_mode, copy_file, folder_entries, print
+  folder ⇒
+    a = folder ⧺ "/a"
+    file  ← (a, Only) @ open_at
+    ← (file, 5, bytes "world") @ write_at
+    ← (file, 0, bytes "hello") @ write_at
+    other ← (a, Reading) @ open_at
+    alone ← (file, True) @ lock_file
+    again ← (other, True) @ lock_file
+    ← file @ unlock_file
+    part_ ← (other, 3, 100) @ read_at
+    ← (file, 7) @ set_size
+    ← file @ sync
+    size  ← file @ file_size
+    ← file @ close_file
+    ← (a, bytes "!") @ append_to
+    ← (a, folder ⧺ "/b") @ rename
+    ← (folder ⧺ "/b", folder ⧺ "/c") @ copy_file
+    ← ("b", folder ⧺ "/d") @ link
+    ← (folder ⧺ "/b", folder ⧺ "/e") @ hard_link
+    ← folder ⧺ "/f" @ make_folder
+    ← (folder ⧺ "/c", 0x180) @ set_mode
+    to    ← folder ⧺ "/d" @ link_target
+    facts ← folder ⧺ "/d" @ file_facts
+    same  ← folder ⧺ "/d" @ link_facts
+    mode  ← folder ⧺ "/c" @ file_facts
+    names ← folder @ folder_entries
+    ← folder ⧺ "/f" @ remove_folder
+    ← join [flag alone, flag again, text_in part_, decimal size, to, decimal facts.size, decimal facts.links, kind_text facts.kind, kind_text same.kind, decimal mode.mode, decimal (#names), "\\n"] " " @ print
+    gone  ← (folder ⧺ "/none/x") @ file_facts ▷ (_ ↦ "there"; ✗ NoFile _ ↦ "missing"; ✗ _ ↦ "other")
+    ← gone @ print
+
+flag : Bool → Text
+  True   ↦ "yes"
+  False  ↦ "no"
+
+text_in : Array Byte → Text
+  b ↦ text_of_bytes b ▷ (Some t ↦ t; None ↦ "?")
+
+kind_text : Kind → Text
+  Plain   ↦ "plain"
+  Link    ↦ "link"
+  Folder  ↦ "folder"
+  _       ↦ "other"
+`;
+
+const processes = `use std/system/process
+use std/system/pipe
+use std/system/signal
+use std/system/environment
+use std/system/entropy
+use std/system/clock
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs start_process, process_ended, signal_process, read_pipe, write_pipe, close_pipe, signals, next_signal, send_signal, own_number, environment, entropy, steady_time, sleep, print
+  _ ⇒
+    ← steps () ▷ (✗ Fault t ✗ t; ✗ _ ✗ "a file failed")
+
+steps : 𝟙 ⇝¹ 𝟙 ✗ FileError ⊎ Fault needs start_process, process_ended, signal_process, read_pipe, write_pipe, close_pipe, signals, next_signal, send_signal, own_number, environment, entropy, steady_time, sleep, print
+  () ⇒
+    all   ← () @ environment
+    caught ← [User1, Terminate] @ signals
+    made  ← output_of ((command ["sh", "-c", "tr a-z A-Z; echo $WORD >&2; pwd; exit 3"]) {folder = Some "/", environment = Some [("WORD", "given"), ("PATH", "/usr/bin:/bin")]}) (freeze (array 200000 97))
+    ← (decimal (#made.output) ⧺ " " ⧺ text_in (part made.output 199998 4) ⧺ text_in made.errors ⧺ ended_text made.ended) @ print
+    gone  ← start_it ["no-such-program"] ▷ (_ ↦ "started"; ✗ NoFile w ↦ "no " ⧺ w ⧺ "\\n"; ✗ _ ↦ "other")
+    ← gone @ print
+    long  ← command ["sleep", "20"] @ start_process
+    ← (long, 15) @ signal_process
+    end   ← long @ process_ended
+    ← ended_text end @ print
+    me    ← () @ own_number
+    ← (me, User1) @ send_signal
+    what  ← caught @ next_signal
+    ← (what = User1 ▷ (True ↦ "user signal\\n"; False ↦ "other signal\\n")) @ print
+    a     ← 40 @ entropy
+    b     ← 40 @ entropy
+    before ← () @ steady_time
+    slow  ← start (pause 5000)
+    quick ← start (pause 1)
+    late  ← ended_within slow 30
+    soon  ← ended_within quick 3000
+    after ← () @ steady_time
+    ← stop slow
+    ← join [flag (a ≠ b ∧ #a = 40), flag late, flag soon, flag (after - before ∈ 20000000‥2000000000), variable all "MARK" ▷ (Some w ↦ w; None ↦ "none"), "\\n"] " " @ print
+
+start_it : List Text ⇝¹ 𝟙 ✗ FileError needs start_process
+  words ⇒
+    _ ← command words @ start_process
+    ! ()
+
+pause : ℤ ⇝¹ 𝟙 needs sleep
+  time ⇒ ⇒ time @ sleep
+
+flag : Bool → Text
+  True   ↦ "yes"
+  False  ↦ "no"
+
+text_in : Array Byte → Text
+  b ↦ text_of_bytes b ▷ (Some t ↦ t; None ↦ "?")
+
+ended_text : Ended → Text
+  Exited n  ↦ "exited " ⧺ decimal n ⧺ "\\n"
+  Killed n  ↦ "killed " ⧺ decimal n ⧺ "\\n"
+`;
+
+const output = (profile: string, source: string): string => {
+  const root = write_files({ "main.heron": source });
+  const built = run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`);
+  expect(built.stderr).toBe("");
+  const { stdout, stderr } = run("env", "", "MARK=kept", `${root}/program`, mkdtempSync(join(tmpdir(), "heron-system-")));
+  return stdout + stderr;
+};
+
+describe.each(["debug", "release"])("the system in a %s build", (profile) => {
+  test("connections and parcels over IPv4, IPv6 and Unix sockets, with and without a time to wait", () => {
+    expect(output(profile, network)).toBe(`${"same place\nquiet\ntcp\nclosed\n".repeat(2)}unix\nparcel\nfrom there\nnothing came\n`);
+  });
+
+  test("open files are read, written, locked and described at any place", () => {
+    expect(output(profile, files)).toBe("yes no loworld 7 b 8 2 plain link 384 5 \nmissing");
+  });
+
+  test("programs get their input, folder and environment, and signals and waits arrive in time", () => {
+    expect(output(profile, processes)).toBe("200002 AA/\ngiven\nexited 3\nno no-such-program\nkilled 15\nuser signal\nyes no yes yes kept \n");
+  });
+});

@@ -1,0 +1,142 @@
+gives Stream ⊎, Command ⊎, Child ⊎, Ended ⊎, Output ⊎, command, start_process, process_ended, signal_process, own_number, output_of
+
+use std/system/pipe
+use std/text/text (split)
+
+Stream  = Same ⊎ Nowhere ⊎ Piped
+Command = Command {words : List Text, folder : Maybe Text, environment : Maybe (List (Text × Text)), input : Stream, output : Stream, errors : Stream}
+Child   = Child {number : ℤ, held : Held, input : Maybe Pipe, output : Maybe Pipe, errors : Maybe Pipe}
+Ended   = Exited ℤ ⊎ Killed ℤ
+Output  = Output {ended : Ended, output : Array Byte, errors : Array Byte}
+Ends    = Ends ℤ ℤ
+
+command : List Text → Command
+  words ↦ Command {words, folder = None, environment = None, input = Same, output = Same, errors = Same}
+
+port start_process : Command → Child ✗ FileError
+  c ⇒
+    name    = c.words ▷ (w ∷ _ ↦ w; [] ✗ NoFile "")
+    input   = ends_for c.input False
+    output  = ends_for c.output True
+    errors  = ends_for c.errors True
+    trouble = ends_pair (new_pipe ())
+    process = forked c name input output errors trouble (paths_for name) (environment_rows c.environment) (system_call 57 [])
+    _       = map [inner_end input, inner_end output, inner_end errors, inner_end trouble] closed
+    problem = system_number_in (first_four (outer_end trouble)) 0 4
+    _       = closed (outer_end trouble)
+    file    = system_call 434 [process, 0]
+    held    ← system_hold_process process file
+    _       = problem = 0 ▷ (True ↦ 0; False ↦ system_file_error name (0 - problem) where _ = map [outer_end input, outer_end output, outer_end errors] closed)
+    a       ← kept_end (outer_end input)
+    b       ← kept_end (outer_end output)
+    d       ← kept_end (outer_end errors)
+    ! Child {number = process, held, input = a, output = b, errors = d}
+
+ends_pair : ℤ × ℤ → Ends
+  a, b ↦ Ends b a
+
+first_four : ℤ → Text
+  file ↦ system_call 0 [file, system_as space, 4] ▷ (4 ↦ space; _ ↦ "\0\0\0\0")   where space = system_space 4
+
+ends_for : Stream × Bool → Ends ✗ FileError
+  Same, _       ↦ Ends (-1) (-1)
+  Nowhere, _    ↦ Ends (system_call 2 [system_as "/dev/null\0", 0x80002, 0]) (-1)
+  Piped, True   ↦ new_pipe () ▷ (reads, writes ↦ Ends writes reads)
+  Piped, False  ↦ new_pipe () ▷ (reads, writes ↦ Ends reads writes)
+
+inner_end : Ends → ℤ
+  Ends a _ ↦ a
+
+outer_end : Ends → ℤ
+  Ends _ b ↦ b
+
+closed : ℤ → ℤ
+  file  ↦ 0   when file < 0
+  file  ↦ system_call 3 [file]
+
+kept_end : ℤ ⇝¹ Maybe Pipe
+  -1    ⇒ ! None
+  file  ⇒
+    pipe ← held_pipe file
+    ! Some pipe
+
+paths_for : Text → List Text
+  name ↦ split name "/" ▷ (
+      [_] ↦ map (search_path (split (system_read (system_call 2 [system_as "/proc/self/environ\0", 0x80000, 0])) "\0")) (folder ↦ folder ⧺ "/" ⧺ name);
+      _ ↦ [name])
+
+search_path : List Text → List Text
+  row ∷ rest  ↦ split row "PATH=" ▷ (["", path] ↦ split path ":"; _ ↦ search_path rest)
+  []          ↦ ["/usr/local/bin", "/usr/bin", "/bin"]
+
+environment_rows : Maybe (List (Text × Text)) → Maybe (List Text)
+  Some rows  ↦ Some (map rows (name, value ↦ name ⧺ "=" ⧺ value ⧺ "\0"))
+  None       ↦ None
+
+forked : Command × Text × Ends × Ends × Ends × Ends × List Text × Maybe (List Text) × ℤ → ℤ ✗ FileError
+  c, _, input, output, errors, trouble, paths, rows, 0  ↦ system_exit 127
+      where _ = system_call 157 [1, 15], _ = system_call 14 [2, system_as (system_pack (system_little_bytes 0 8)), 0, 8], _ = in_place input 0, _ = in_place output 1, _ = in_place errors 2,
+            moved = c.folder ▷ (Some folder ↦ system_call 80 [system_as (folder ⧺ "\0")]; None ↦ 0),
+            failure = moved < 0 ▷ (True ↦ moved; False ↦ each_tried paths (map c.words (w ↦ w ⧺ "\0")) rows (-2)), _ = system_write (inner_end trouble) (system_pack (system_little_bytes (0 - failure) 4))
+  _, name, _, _, _, _, _, _, n                          ↦ n < 0 ▷ (True ↦ system_file_error name n; False ↦ n)
+
+in_place : Ends × ℤ → ℤ
+  Ends file _, _  ↦ 0   when file < 0
+  Ends file _, n  ↦ system_call 33 [file, n]
+
+each_tried : List Text × List Text × Maybe (List Text) × ℤ → ℤ
+  [], _, _, found                  ↦ found
+  path ∷ rest, words, rows, found  ↦ replaced (path ⧺ "\0") words rows ▷ (-2 ↦ each_tried rest words rows found; -20 ↦ each_tried rest words rows found; -13 ↦ each_tried rest words rows (-13); n ↦ n)
+
+replaced : Text × List Text × Maybe (List Text) → ℤ
+  path, words, Some rows  ↦ system_call 59 [system_as path, system_as (system_pack (addresses words)), system_as (system_pack (addresses rows)), system_as words, system_as rows]
+  path, words, None       ↦ system_call 59 [system_as path, system_as (system_pack (addresses words)), system_environment 0, system_as words]
+
+addresses : List Text → List ℤ
+  []         ↦ system_little_bytes 0 8
+  w ∷ words  ↦ system_little_bytes (system_address w) 8 ⧺ addresses words
+
+port process_ended : Child → Ended ✗ FileError
+  child ⇒
+    found  ← system_file_behind child.held
+    file   = found ▷ (Some n ↦ n; None ✗ FileTrouble "a process" 10)
+    ← system_ready file 1
+    status = system_space 8
+    _      = system_call 61 [child.number, system_as status, 0x40000000, 0]
+    ← system_release child.held
+    ! end_in (system_number_in status 0 4)
+
+end_in : ℤ → Ended
+  n  ↦ Exited (n / 256 mod 256)   when n mod 128 = 0
+  n  ↦ Killed (n mod 128)
+
+port signal_process : Child × ℤ → 𝟙
+  child, signal ⇒
+    _ = system_call 62 [child.number, signal]
+
+port own_number : 𝟙 → ℤ
+  () ⇒ ! system_call 39 []
+
+output_of : Command × Array Byte ⇝¹ Output ✗ FileError ⊎ Fault needs start_process, process_ended, read_pipe, write_pipe, close_pipe
+  c, content ⇒
+    child  ← (c {input = Piped, output = Piped, errors = Piped}) @ start_process
+    feeder ← start (fed child.input content)
+    output ← start (all_from child.output [])
+    errors ← start (all_from child.errors [])
+    a      ← wait output
+    b      ← wait errors
+    ← stop feeder
+    ended  ← child @ process_ended
+    ! Output {ended, output = a, errors = b}
+
+fed : Maybe Pipe × Array Byte ⇝¹ 𝟙 needs write_pipe, close_pipe
+  None, _             ⇒ ! ()
+  Some pipe, content  ⇒
+    ← (pipe, content) @ write_pipe ▷ (✗ _ ↦ ())
+    ← pipe @ close_pipe
+
+all_from : Maybe Pipe × Array Byte ⇝¹ Array Byte ✗ FileError needs read_pipe
+  None, found       ⇒ ! found
+  Some pipe, found  ⇒
+    more ← pipe @ read_pipe
+    ⇒ more ▷ (Some b ↦ all_from (Some pipe) (found ⧺ b); None ↦ answer found)

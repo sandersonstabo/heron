@@ -1,0 +1,190 @@
+gives Address ⊎, Place ⊎, Network ⊎, BadAddress ⊎, address_from, address_text, address_bytes, address_of_bytes, place_from, place_text, network_from, network_text, is_inside, any_v4, any_v6, loopback_v4, loopback_v6, is_loopback, is_private, is_link_local, is_multicast, unmapped
+
+use std/number/integer (whole, in_base)
+use std/text/text (split, split_once, characters)
+
+Octets     = 0‥0xffffffff
+Wide       = 0‥0xffffffffffffffffffffffffffffffff
+Address    = V4 Octets ⊎ V6 Wide
+Place      = Place {address : Address, port : 0‥0xffff}
+Network    = Network {address : Address, size : 0‥128}
+BadAddress = BadAddress Text
+
+any_v4      = V4 0
+any_v6      = V6 0
+loopback_v4 = V4 0x7f000001
+loopback_v6 = V6 1
+
+address_from : Text → Address ✗ BadAddress
+  t ↦ split t ":" ▷ ([_] ↦ V4 (four_parts t); _ ↦ V6 (wide_from t))
+
+four_parts : Text → Octets ✗ BadAddress
+  t ↦ split t "." ▷ ([a, b, c, d] ↦ octet t a * 0x1000000 + octet t b * 0x10000 + octet t c * 256 + octet t d; _ ✗ BadAddress t)
+
+octet : Text × Text → Byte ✗ BadAddress
+  all, part ↦ is_decimal (characters part) ▷ (True ↦ whole part ▷ (n ↦ n when n ∈ 0‥255; _ ✗ BadAddress all; ✗ _ ✗ BadAddress all); False ✗ BadAddress all)
+
+is_decimal : List Char → Bool
+  ['0']    ↦ True
+  '0' ∷ _  ↦ False
+  cs       ↦ #cs ∈ 1‥3 ∧ keep cs (c ↦ ¬ c ∈ '0'‥'9') = []
+
+wide_from : Text → Wide ✗ BadAddress
+  t ↦ split t "::" ▷ (
+      [all] ↦ groups t (split all ":") ▷ (found ↦ #found = 8 ▷ (True ↦ joined found 0; False ✗ BadAddress t));
+      [start, end] ↦ (some_groups t start, some_groups t end) ▷ (a, b ↦ #a + #b < 8 ▷ (True ↦ joined (a ⧺ blank (8 - #a - #b) ⧺ b) 0; False ✗ BadAddress t));
+      _ ✗ BadAddress t)
+
+some_groups : Text × Text → List (0‥0xffff) ✗ BadAddress
+  _, ""      ↦ []
+  all, part  ↦ groups all (split part ":")
+
+groups : Text × List Text → List (0‥0xffff) ✗ BadAddress
+  _, []             ↦ []
+  all, [last]       ↦ split last "." ▷ ([_] ↦ [group all last]; _ ↦ four_parts last ▷ (n ↦ [n / 0x10000, n mod 0x10000]))
+  all, part ∷ rest  ↦ group all part ∷ groups all rest
+
+group : Text × Text → 0‥0xffff ✗ BadAddress
+  all, part ↦ scalars part ∈ 1‥4 ∧ keep (characters part) (c ↦ ¬ is_hex c) = [] ▷ (True ↦ fold (characters part) 0 (n, c ↦ n * 16 + hex_value c) mod 0x10000; False ✗ BadAddress all)
+
+is_hex : Char → Bool
+  c ↦ c ∈ '0'‥'9' ∨ c ∈ 'a'‥'f' ∨ c ∈ 'A'‥'F'
+
+hex_value : Char → ℤ
+  c ↦ c ∈ '0'‥'9' ▷ (True ↦ code c - code '0'; False ↦ c ∈ 'a'‥'f' ▷ (True ↦ code c - 87; False ↦ code c - 55))
+
+blank : ℤ → List (0‥0xffff)
+  n  ↦ 0 ∷ blank (n - 1)   when n > 0
+  _  ↦ []
+
+joined : List (0‥0xffff) × ℤ → Wide
+  [], n        ↦ n mod 0x100000000000000000000000000000000
+  a ∷ rest, n  ↦ joined rest (n * 0x10000 + a)
+
+address_text : Address → Text
+  V4 n  ↦ four_text n
+  V6 n  ↦ "::ffff:" ⧺ four_text (n mod 2^32)   when n / 2^32 = 0xffff
+  V6 n  ↦ groups_in n 8 [] ▷ (found ↦ longest_blank found 0 0 0 ▷ (at, size ↦ size < 2 ▷ (True ↦ group_text found; False ↦ group_text (first found at) ⧺ "::" ⧺ group_text (after found (at + size)))))
+
+four_text : ℤ → Text
+  n ↦ join (map [n / 0x1000000, n / 0x10000 mod 256, n / 256 mod 256, n mod 256] decimal) "."
+
+groups_in : ℤ × ℤ × List ℤ → List ℤ
+  _, 0, found     ↦ found
+  n, left, found  ↦ groups_in (n / 0x10000) (left - 1) (n mod 0x10000 ∷ found)   when left > 0
+  _, _, found     ↦ found
+
+group_text : List ℤ → Text
+  found ↦ join (map found (n ↦ in_base n 16)) ":"
+
+longest_blank : List ℤ × ℤ × ℤ × ℤ → ℤ × ℤ
+  trust finishes
+  [], _, at, size        ↦ (at, size)
+  0 ∷ rest, n, at, size  ↦ blanks (0 ∷ rest) ▷ (count ↦ count > size ▷ (True ↦ longest_blank (after (0 ∷ rest) count) (n + count) n count; False ↦ longest_blank (after (0 ∷ rest) count) (n + count) at size))
+  _ ∷ rest, n, at, size  ↦ longest_blank rest (n + 1) at size
+
+blanks : List ℤ → ℤ
+  0 ∷ rest  ↦ 1 + blanks rest
+  _         ↦ 0
+
+first : List ℤ × ℤ → List ℤ
+  a ∷ rest, n  ↦ a ∷ first rest (n - 1)   when n > 0
+  _, _         ↦ []
+
+after : List ℤ × ℤ → List ℤ
+  _ ∷ rest, n  ↦ after rest (n - 1)   when n > 0
+  found, _     ↦ found
+
+address_bytes : Address → Array Byte
+  V4 n  ↦ big_bytes n 4
+  V6 n  ↦ big_bytes n 16
+
+big_bytes : ℤ × ℤ → Array Byte
+  n, count  ↦ big_bytes (n / 256) (count - 1) ⧺ [n mod 256]   when count > 0
+  _, _      ↦ []
+
+address_of_bytes : Array Byte → Address ✗ BadAddress
+  b  ↦ V4 (big_number b 0 0 mod 0x100000000)                           when #b = 4
+  b  ↦ V6 (big_number b 0 0 mod 0x100000000000000000000000000000000)   when #b = 16
+  _  ✗ BadAddress "an address has 4 or 16 bytes"
+
+big_number : Array Byte × ℤ × ℤ → ℤ
+  b, at, n  ↦ n   when at ≥ #b
+  b, at, n  ↦ big_number b (at + 1) (n * 256 + item_at b at)
+
+place_from : Text → Place ✗ BadAddress
+  t ↦ split_once t "]:" ▷ (
+      Some (start, port) ↦ split_once start "[" ▷ (Some ("", inner) ↦ address_from inner ▷ (V6 n ↦ Place (V6 n) (port_from t port); _ ✗ BadAddress t); _ ✗ BadAddress t);
+      None ↦ split t ":" ▷ ([host, port] ↦ Place (address_from host) (port_from t port); _ ✗ BadAddress t))
+
+port_from : Text × Text → 0‥0xffff ✗ BadAddress
+  all, t ↦ keep (characters t) (c ↦ ¬ c ∈ '0'‥'9') = [] ▷ (True ↦ whole t ▷ (n ↦ n when n ∈ 0‥0xffff; _ ✗ BadAddress all; ✗ _ ✗ BadAddress all); False ✗ BadAddress all)
+
+place_text : Place → Text
+  Place (V6 n) port  ↦ "[" ⧺ address_text (V6 n) ⧺ "]:" ⧺ decimal port
+  Place a port       ↦ address_text a ⧺ ":" ⧺ decimal port
+
+network_from : Text → Network ✗ BadAddress
+  t ↦ split t "/" ▷ (
+      [a, size] ↦ (address_from a, octet t size) ▷ (address, n ↦ known_size n (widest address) t ▷ (n ↦ Network {address = start_of address n, size = n}));
+      _ ✗ BadAddress t)
+
+known_size : ℤ × ℤ × Text → 0‥128 ✗ BadAddress
+  n, most, _  ↦ n   when n ∈ 0‥128 ∧ n ≤ most
+  _, _, t     ✗ BadAddress t
+
+widest : Address → ℤ
+  V4 _  ↦ 32
+  V6 _  ↦ 128
+
+start_of : Address × (0‥128) → Address
+  V4 n, size  ↦ V4 (without_end n (32 - size) mod 0x100000000)
+  V6 n, size  ↦ V6 (without_end n (128 - size) mod 0x100000000000000000000000000000000)
+
+without_end : ℤ × ℤ → ℤ
+  n, count  ↦ n - n mod 2^count   when count > 0
+  n, _      ↦ n
+
+network_text : Network → Text
+  Network address size ↦ address_text address ⧺ "/" ⧺ decimal size
+
+is_inside : Address × Network → Bool
+  a, Network start size ↦ widest a = widest start ∧ size ≤ widest a ∧ start_of a size = start_of start size
+
+unmapped : Address → Address
+  V6 n  ↦ V4 (n mod 0x100000000)   when n / 2^32 = 0xffff
+  a     ↦ a
+
+is_loopback : Address → Bool
+  a ↦ unmapped a ▷ (V4 n ↦ n / 0x1000000 = 127; V6 n ↦ n = 1)
+
+is_private : Address → Bool
+  a ↦ unmapped a ▷ (V4 n ↦ n / 0x1000000 = 10 ∨ n / 0x100000 = 0xac1 ∨ n / 0x10000 = 0xc0a8; V6 n ↦ n / 2^121 = 0x7e)
+
+is_link_local : Address → Bool
+  a ↦ unmapped a ▷ (V4 n ↦ n / 0x10000 = 0xa9fe; V6 n ↦ n / 2^118 = 0x3fa)
+
+is_multicast : Address → Bool
+  a ↦ unmapped a ▷ (V4 n ↦ n / 0x10000000 = 14; V6 n ↦ n / 2^120 = 255)
+
+round_trip : Text → Text ✗ BadAddress
+  t ↦ address_text (address_from t)
+
+test round_trip
+  "127.0.0.1"             ↦ "127.0.0.1"
+  "2001:DB8:0:0:1:0:0:1"  ↦ "2001:db8::1:0:0:1"
+  "::"                    ↦ "::"
+  "::ffff:10.1.2.3"       ↦ "::ffff:10.1.2.3"
+  "1:2:3:4:5:6:7:8"       ↦ "1:2:3:4:5:6:7:8"
+  "01.2.3.4"              ✗ BadAddress "01.2.3.4"
+  "1::2::3"               ✗ BadAddress "1::2::3"
+  "1:2:3:4:5:6:7::8"      ✗ BadAddress "1:2:3:4:5:6:7::8"
+
+inside : Text × Text → Bool ✗ BadAddress
+  a, b ↦ is_inside (address_from a) (network_from b)
+
+test inside
+  ("10.2.3.4", "10.0.0.0/8")        ↦ True
+  ("11.2.3.4", "10.0.0.0/8")        ↦ False
+  ("2001:db8::5", "2001:db8::/32")  ↦ True
+  ("10.2.3.4", "::/0")              ↦ False

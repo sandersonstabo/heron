@@ -44,7 +44,14 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `number/integer` | Reading numbers, other bases, powers and roots |
 | `protocol/http` | A server, and a client for `http://` |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
+| `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
+| `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
+| `system/file` | Open files that are read and written at any place, locks, links, modes, and what the system knows about a path |
 | `system/path` | File paths as text |
+| `system/process`, `system/pipe` | Other programs with their input, output, folder and environment |
+| `system/signal` | Waiting for signals and sending them |
+| `system/tcp`, `system/udp`, `system/unix`, `system/socket` | Connections and parcels over IPv4, IPv6 and Unix sockets, with a time to wait |
+| `system/terminal` | Keys, sizes, colours and raw input |
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
 | `text/text` | Splitting, trimming, padding, replacing and cases |
 | `time/date` | Moments, dates and ISO 8601 |
