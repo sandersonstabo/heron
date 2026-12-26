@@ -36,6 +36,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `hash/crc16`, `hash/crc32`, `hash/crc32c`, `hash/crc64`, `hash/crc`, `hash/adler32` | Checksums. `hash/crc` makes the table for any other polynomial |
 | `hash/xxh32`, `hash/xxh64`, `hash/siphash` | Fast hashes for tables, SipHash with a secret key |
 | `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
+| `http/cookie` | Reading and writing cookies, which ones a client keeps, and where it sends them |
 | `http/h1` | HTTP/1.0 and 1.1 as a state machine for both sides: bytes in, heads, content and trailers out |
 | `http/h2` | HTTP/2 as a state machine for both sides: many streams, room for content in both directions, trailers, promises and resets |
 | `http/fields` | Requests and answers as the fields HTTP/2 and HTTP/3 send, with their rules |
