@@ -25,6 +25,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/p256`, `crypto/p384` | `public_key`, `shared`, `sign` with a nonce made from the key and content, `sign_with` that mixes in random bytes, `verify`, and signatures to and from DER |
 | `crypto/weierstrass` | The curves below them, for any curve of the same shape |
 | `crypto/rsa` | Signatures in the PKCS#1 v1.5 and PSS forms, and `sealed_oaep` and `opened_oaep`, with keys from 1,024 to 16,384 bits |
+| `crypto/ml_kem` | A shared secret that also withstands quantum computers: `keys` from a seed, `wrapped` for the other side and `unwrapped`, in the sizes 512, 768 and 1024 |
+| `crypto/lattice` | Packing of the polynomials that the lattice schemes send |
 | `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value |
 | `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
