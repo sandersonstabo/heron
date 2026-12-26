@@ -28,6 +28,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/ml_kem` | A shared secret that also withstands quantum computers: `keys` from a seed, `wrapped` for the other side and `unwrapped`, in the sizes 512, 768 and 1024 |
 | `crypto/ml_dsa` | Signatures that also withstand quantum computers: `keys` from a seed, `sign` and `verify` with a context, in the sizes 44, 65 and 87 |
 | `crypto/lattice` | Packing of the polynomials that the lattice schemes send |
+| `crypto/signing` | One type for the keys and one for the schemes of RSA, ECDSA, Ed25519 and ML-DSA, with `sign`, `verify` and `public_of` |
+| `crypto/x509` | Certificates and PEM: `certificate` reads one, `trusted` finds a path to a root and checks times, host, purpose and limits on names, and `private_key_from` and `public_key_from` read keys |
 | `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value |
 | `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
