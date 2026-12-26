@@ -1,0 +1,210 @@
+gives Data, Halt, Run, evaluated, new_run
+
+use ../data/table
+use ../machine/encode (not_equal)
+use ./term
+
+Data  = Number ℤ ⊎ Letters Text ⊎ Cell ℤ (List Data) ⊎ Code Text (List Data) ⊎ Machine ℤ ⊎ Rest (List Char) ⊎ Row ℤ (Numbered Data) ⊎ Hole ℤ
+Halt  = Raised Data Run ⊎ Stuck Text ⊎ Tired
+Run   = Run {fuel : ℤ, machines : Numbered (List Data), next : ℤ}
+Label = Label (List ℤ) Term
+Frame = Frame {table : Table Def, values : Numbered Data, labels : Numbered Label}
+
+new_run : ℤ → Run
+  fuel ↦ Run {fuel, machines = Bare, next = 0}
+
+evaluated : Table Def × Text × List Data × Run → List Data × Run ✗ Halt
+  trust finishes
+  table, w, given_data, run  ↦ find table w ▷ (
+      Some d ↦ term (Frame {table, values = bound Bare d.params given_data, labels = Bare}) d.body run;
+      None ↦ built_in table w given_data run)
+
+bound : Numbered Data × List ℤ × List Data → Numbered Data
+  values, v ∷ vs, x ∷ xs  ↦ bound (put_number values v x) vs xs
+  values, _, _            ↦ values
+
+atom : Frame × Atom → Data ✗ Halt
+  frame, Var v  ↦ find_number frame.values v ▷ (Some x ↦ x; None ✗ Stuck "a value is missing")
+  _, Word n     ↦ Number n
+  _, Quoted t   ↦ Letters t
+  _, Fixed w    ↦ Code w []
+
+atoms : Frame × List Atom → List Data ✗ Halt
+  _, []            ↦ []
+  frame, a ∷ rest  ↦ atom frame a ∷ atoms frame rest
+
+term : Frame × Term × Run → List Data × Run ✗ Halt
+  trust finishes
+  _, _, run                                ✗ Tired   when run.fuel ≤ 0
+  frame, Give found, run                   ↦ (atoms frame found, run)
+  frame, Throw a, run                      ✗ Raised (atom frame a) run
+  _, Stop t, _                             ✗ Stuck t
+  frame, Alive _ t, run                    ↦ term frame t run
+  frame, Mind _ t, run                     ↦ term frame t run
+  frame, Set v op t, run                   ↦ operation frame op (run {fuel = run.fuel - 1}) ▷ (x, after ↦ term (frame {values = put_number frame.values v x}) t after)
+  frame, Branch asked a b, run             ↦ answer_of frame asked ▷ (True ↦ term frame a run; False ↦ term frame b run)
+  frame, Join l vs a b, run                ↦ term (frame {labels = put_number frame.labels l (Label vs a)}) b run
+  frame, Loops blocks t, run               ↦ term (frame {labels = fold blocks frame.labels (table, Stage l vs body ↦ put_number table l (Label vs body))}) t run
+  frame, Goto l found, run                 ↦ find_number frame.labels l ▷ (Some (Label vs body) ↦ term (frame {values = bound frame.values vs (atoms frame found)}) body (run {fuel = run.fuel - 1}); None ✗ Stuck "a label is missing")
+  frame, Invoke vs f found failing t, run  ↦ tried frame f (atoms frame found) failing (run {fuel = run.fuel - 1}) ▷ (
+      Landed xs after ↦ term (frame {values = bound frame.values vs xs}) t after;
+      Caught v other e after ↦ term (frame {values = put_number frame.values v e}) other after)
+
+Landing = Landed (List Data) Run ⊎ Caught ℤ Term Data Run
+
+tried : Frame × Callee × List Data × Maybe (ℤ × Term) × Run → Landing ✗ Halt
+  trust finishes
+  frame, f, xs, None, run             ↦ called frame f xs run ▷ (found, after ↦ Landed found after)
+  frame, f, xs, Some (v, other), run  ↦ called frame f xs run ▷ (found, after ↦ Landed found after; ✗ Raised e after ↦ Caught v other e after; ✗ halt ✗ halt)
+
+called : Frame × Callee × List Data × Run → List Data × Run ✗ Halt
+  trust finishes
+  frame, Direct w, xs, run   ↦ evaluated frame.table w xs run
+  frame, Through a, xs, run  ↦ closure_called frame.table (atom frame a) xs run
+  frame, Feeding a, xs, run  ↦ atom frame a ▷ (Machine id ↦ (first_of xs ▷ (x ↦ stepped frame.table id x run)) ▷ (after ↦ ([], after)); _ ✗ Stuck "this is not a machine")
+
+first_of : List Data → Data
+  x ∷ _  ↦ x
+  []     ↦ Number unit_word
+
+closure_called : Table Def × Data × List Data × Run → List Data × Run ✗ Halt
+  trust finishes
+  table, Code w held, xs, run  ↦ find table (def_name table w) ▷ (
+      Some d ↦ evaluated table d.name (Code w held ∷ fitted xs (#d.params - 1)) run;
+      None ✗ Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built"))
+  _, _, _, _                   ✗ Stuck "this is not a function"
+
+fitted : List Data × ℤ → List Data
+  [Cell _ xs], n  ↦ xs                     when n > 1 ∧ #xs = n
+  xs, 1           ↦ [Cell tuple_kind xs]   when #xs > 1
+  xs, _           ↦ xs
+
+def_name : Table Def × Text → Text
+  table, w ↦ find table w ▷ (Some _ ↦ w; None ↦ base_name w ▷ (base ↦ find table base ▷ (Some d ↦ d.closed ▷ (True ↦ base; False ↦ base ⧺ ":boxed"); None ↦ base ⧺ ":boxed")))
+
+base_name : Text → Text
+  w ↦ w ▷ until_value
+
+until_value : Char ⇝¹ Text
+  Kept "" ""
+  Kept w p  ? ⊣    ! p ▷ (":value" ↦ w; _ ↦ w ⧺ p)
+  Kept w p  ? ':'  ⇒ Kept (w ⧺ p) ":"
+  Kept w "" ? c    ⇒ Kept (w ⧺ text c) ""
+  Kept w p  ? c    ⇒ Kept w (p ⧺ text c)
+
+field_at : List Data × ℤ → Data ✗ Halt
+  x ∷ _, 1   ↦ x
+  _ ∷ xs, n  ↦ field_at xs (n - 1)
+  [], _      ✗ Stuck "a field is missing"
+
+operation : Frame × Op × Run → Data × Run ✗ Halt
+  frame, Math w a b, run                ↦ (math w (atom frame a) (atom frame b), run)
+  frame, Read a at _, run               ↦ atom frame a ▷ (
+      Cell _ xs ↦ (field_at xs at, run);
+      Code _ held ↦ (field_at held (at - 1), run);
+      Machine id ↦ find_number run.machines id ▷ (Some xs ↦ (field_at xs at, run); None ✗ Stuck "a machine is missing");
+      _ ✗ Stuck "this has no fields")
+  frame, Make kind found _, run         ↦ kind = instance_kind ▷ (
+      True ↦ (Machine run.next, run {next = run.next + 1, machines = put_number run.machines run.next (atoms frame found)});
+      False ↦ (Cell kind (atoms frame found), run))
+  frame, Lambda w _ found, run          ↦ (Code w (atoms frame found), run)
+  frame, Truth asked, run               ↦ (truth (answer_of frame asked), run)
+  frame, Prim "%set_state" [m, x], run  ↦ atom frame m ▷ (Machine id ↦ (Number unit_word, with_state id (atom frame x) run); _ ✗ Stuck "this is not a machine")
+  frame, Prim "%taken_state" [m], run   ↦ atom frame m ▷ (Machine id ↦ (state_of id run, run); _ ✗ Stuck "this is not a machine")
+  frame, Prim w found, run              ↦ (primitive w (atoms frame found), run)
+
+truth : Bool → Data
+  True   ↦ Number 3
+  False  ↦ Number 1
+
+math : Text × Data × Data → Data ✗ Halt
+  "^", Number a, _           ↦ Number (a = 3 ▷ (True ↦ 1; False ↦ 3))
+  "~", Number a, Number b    ↦ Number (a - b)
+  "+", Number a, Number b    ↦ Number (small (a / 2 + b / 2))
+  "-", Number a, Number b    ↦ Number (small (a / 2 - b / 2))
+  "*", Number a, Number b    ↦ Number (small (a / 2 * (b / 2)))
+  "/", Number a, Number b    ↦ Number (small (a / 2 / (b / 2)))     when b ≠ 1
+  "mod", Number a, Number b  ↦ Number (small (a / 2 mod (b / 2)))   when b ≠ 1
+  _, _, _                    ✗ Stuck "[DIVISION_BY_ZERO]: a number was divided by zero\n"
+
+answer_of : Frame × Test → Bool ✗ Halt
+  frame, Compare c a b    ↦ compared c (atom frame a) (atom frame b)
+  frame, Shaped a kind n  ↦ atom frame a ▷ (Cell k xs ↦ k = kind ∧ #xs = n; Letters _ ↦ kind = text_kind; _ ↦ False)
+  frame, Equal a b        ↦ atom frame a = atom frame b
+
+compared : ℤ × Data × Data → Bool
+  c, Number a, Number b  ↦ c ▷ (
+      4 ↦ a = b;
+      5 ↦ a ≠ b;
+      12 ↦ a < b;
+      14 ↦ a ≤ b;
+      15 ↦ a > b;
+      13 ↦ a ≥ b;
+      2 ↦ a ≥ 0 ∧ a < b;
+      _ ↦ a ≥ 0 ∧ a ≤ b)
+  _, Rest cs, _          ↦ cs ≠ []
+  c, a, b                ↦ c = not_equal ▷ (True ↦ a ≠ b; False ↦ a = b)
+
+with_state : ℤ × Data × Run → Run
+  id, x, run ↦ find_number run.machines id ▷ (Some (step ∷ _ ∷ rest) ↦ run {machines = put_number run.machines id (step ∷ x ∷ rest)}; _ ↦ run)
+
+state_of : ℤ × Run → Data ✗ Halt
+  id, run ↦ find_number run.machines id ▷ (Some (_ ∷ x ∷ _) ↦ x; _ ✗ Stuck "a machine is missing")
+
+stepped : Table Def × ℤ × Data × Run → Run ✗ Halt
+  trust finishes
+  table, id, x, run  ↦ find_number run.machines id ▷ (
+      Some (Code "%collect_one" _ ∷ _) ↦ x = Number finish_word ▷ (True ↦ run; False ↦ with_state id x run);
+      Some (Code "%collect_many" _ ∷ before ∷ _) ↦ x = Number finish_word ▷ (True ↦ run; False ↦ with_state id (Cell cons_kind [x, before]) run);
+      Some (Code w _ ∷ _) ↦ evaluated table w [Machine id, x] run ▷ (_, after ↦ after);
+      _ ✗ Stuck "a machine is missing")
+
+items_in : Data → List Data
+  Letters t         ↦ map (t ▷ characters) (c ↦ Number (small (code c)))
+  Cell _ [x, rest]  ↦ x ∷ items_in rest
+  _                 ↦ []
+
+listed : List Data → Data
+  []      ↦ Number nil_word
+  x ∷ xs  ↦ Cell cons_kind [x, listed xs]
+
+fed : Table Def × ℤ × List Data × Run → Run ✗ Halt
+  trust finishes
+  table, id, xs, run  ↦ state_of id run = Number 0 ▷ (
+      True ↦ run;
+      False ↦ xs ▷ ([] ↦ stepped table id (Number finish_word) run; x ∷ rest ↦ fed table id rest (stepped table id x run)))
+
+characters : Char ⇝ Char
+  Go
+  Go ? ⊣  ⇒ ⊣
+  Go ? c  ! c  ⇒ Go
+
+built_in : Table Def × Text × List Data × Run → List Data × Run ✗ Halt
+  trust finishes
+  _, "%decode", Rest (c ∷ cs) ∷ _, run   ↦ ([Number (small (code c)), Rest cs], run)
+  table, "%feed", [Machine id, xs], run  ↦ ([], fed table id (items_in xs) run)
+  _, w, _, _                             ✗ Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built")
+
+primitive : Text × List Data → Data ✗ Halt
+  "%text", [Number c]                 ↦ Letters (text (scalar (c / 2)))
+  "%scalar", [Number c]               ↦ Number c                          when c / 2 ≥ 0 ∧ c / 2 < 0xD800 ∨ c / 2 > 0xDFFF ∧ c / 2 ≤ 0x10FFFF
+  "%scalars", [Letters t]             ↦ Number (small (scalars t))
+  "%append", [Letters a, Letters b]   ↦ Letters (a ⧺ b)
+  "%append", [a, b]                   ↦ fold (reverse (items_in a)) b (rest, x ↦ Cell cons_kind [x, rest])
+  "%reverse", [xs]                    ↦ listed (reverse (items_in xs))
+  "%length", [xs]                     ↦ Number (small (#(items_in xs)))
+  "%text_start", [Letters t]          ↦ Rest (t ▷ characters)
+  "%text_end", _                      ↦ Number 0
+  "%checked_one", [Number 2]          ✗ Stuck "[NOTHING_SENT]: a machine `⇝¹` got to the end of its input without sending\n"
+  "%checked_one", [x]                 ↦ x
+  "%system_busy", _                   ↦ Number 3
+  "%hole", [Number n]                 ↦ Hole (n / 2)
+  "%array", [Number n, x]             ↦ Row (n / 2) (filled_row Bare (n / 2) x)   when n > 0
+  "%size", [Row n _]                  ↦ Number (small n)
+  "%put_at", [Row n xs, Number i, x]  ↦ Row n (put_number xs (i / 2) x)   when i > 0 ∧ i / 2 < n
+  "%item_at", [Row n xs, Number i]    ↦ (find_number xs (i / 2) ▷ (Some x ↦ x; None ↦ Number unit_word))   when i > 0 ∧ i / 2 < n
+  w, _                                ✗ Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built")
+
+filled_row : Numbered Data × ℤ × Data → Numbered Data
+  row, n, _  ↦ row   when n ≤ 0
+  row, n, x  ↦ filled_row (put_number row (n - 1) x) (n - 1) x
