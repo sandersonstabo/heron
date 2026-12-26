@@ -1,107 +1,71 @@
 # Heron memory
 
-Heron has no `free` and no lifetimes in types. This document has two parts: what the compiler does now, and the ledger, which is a design that is not built.
+Heron has no garbage collector that searches the heap, no `free`, and no lifetimes in types. A value is given back at the moment its last user is done with it, and the compiler writes the code for that. This is reference counting, and in the broad sense that is automatic memory management. What the design removes is the pause, the scan, the second copy of the heap, and most of the counting.
 
-## What is built
+## Why counts are enough
 
-A script gives memory back between two turns. When it has taken as much new memory as it kept last time, and at least 4 MB, everything it can still reach is copied to an empty space, and the old space is returned as a whole.
-
-This is a copying collector, in the family of Cheney's from 1970. It differs from the usual ones in when it runs, and that makes it small:
-
-- It never runs inside a computation, so compiled functions need no stack maps, barriers or checks. There is exactly one root: the state of the scripts.
-- Dead values cost nothing. The time of a pause depends only on what is kept. Keeping under a megabyte takes well under a millisecond.
-- Data has no cycles through a mutable value except the state of started machines, which is copied once like everything else.
-
-It also has a clear limit. One long computation between two arrows cannot give anything back until it ends, and a program that is only a function never does. Such a program stops with `[MEMORY_EXHAUSTED]` when it needs more than half of the computer's memory, or more than 16 GB.
-
-The rest of this document is the design that would remove both the pause and that limit.
-
-## Why it can work
-
-- Data is immutable and built strictly, so a finished value can only point at values that were finished before it. Data has no cycles, and a count that reaches zero is always right.
-- A machine's state is its only long-lived memory, and transitions are the only points where that state changes.
+Data is immutable and built strictly, so a finished value can only point at values that were finished before it. Data has no cycles, and a count that reaches zero is always right. The state of a started machine is the one exception, described under limits.
 
 ## The ledger
 
-Every rule is an entry in a ledger. Taking a value apart earns its cells, and building one spends them.
+Every function is an account. Taking a value apart earns its cells, and building one spends them.
 
-1. **Balance.** For each rule the compiler knows how many cells of each size its own patterns earn and its own constructors spend. What the functions it calls allocate is not part of this. Where nobody else holds the value, earned cells are spent directly. A rule that balances takes nothing from the allocator itself.
-2. **Frame.** A value that does not outlive the function that made it lives in the stack frame and never enters the ledger.
-3. **Count.** Naming a value twice shares it, and a shared value carries a plain count. Values used once have no count operations beyond the check that nobody else holds them.
-4. **Debt.** A value that dies is not taken apart. It is added to a list of debts in constant time. An allocation pays one debt: it takes one dead cell, adds that cell's children to the list if nobody else holds them, and uses the cell. Fresh memory is used only when there is no debt.
-5. **Region.** A machine that is started, and not just applied, has a region, which it shares with the machines joined to it by `⨟`. Values pass between them by moving a pointer. A region runs on one core at a time, so its counts are never atomic. When the machines end, the region's pages are returned at once and its debts are forgotten. A machine applied like a function runs in its caller's region, so its result can stay there.
+1. **Balance.** When a rule takes a value apart and nobody else holds it, its cells are used for what the rule builds. `map` over a list that nobody else holds writes the new list into the old one.
+2. **Count.** Each cell carries one count. A value that is used once is handed on, without touching its count. Naming it twice adds one.
+3. **Loan.** An argument that a function only looks at is lent to it. The caller keeps it, and the function does no counting. The compiler finds these arguments itself, over the whole program.
+4. **Debt.** A value that dies is not taken apart. It goes on a list of debts, which takes the same time for one cell and for ten million. An allocation that finds no free cell of its size pays up to 16 debts: it frees those cells and puts their children on the list. Only when that gives nothing does it take fresh memory.
+5. **Core.** Each core has a heap of its own, so no count is ever atomic. What `map∥` computes on another core is moved to the caller's heap when all are done.
 
-Values cross between regions only at ports and between machines that run at the same time. A value built to be sent is built in pages of its own, which then become the receiver's. A value that already exists is copied. A frozen value is copied once, with everything it points at, into storage that belongs to no region. It has atomic counts there and lives until they reach zero, so no region can end too early for it. `heron check --cost` lists each copy, freeze and count.
+Constants and quoted text live in the program itself and are never counted.
 
-### What follows from debt
+A cell has a header of 8 bytes: a count of 32 bits, and a kind and number of fields. A number, a character, `()` and a tag without fields take no cell at all. The list of debts is threaded through the counts of the dead cells, so it takes no memory.
 
-With cells of one size, a region never holds more cells than were reachable at its largest moment, counting a cell being built as reachable. The argument assumes that counts are exact, that every dead cell with a zero count is on the list, and that an allocation always takes from the list first:
+## Bounds
 
-- Suppose some cell is dead. Data has no cycles, so among the dead cells there is one that no dead cell points at. Nothing reachable points at it either, so its count is zero and it is on the list.
-- So the list is empty only when no cell is dead. Fresh memory is taken only then, when every cell held is reachable.
+With cells of one size, the heap never holds more cells than were reachable at its largest moment. Suppose some cell is dead. Data has no cycles, so there is a dead cell that no dead cell points at. Nothing reachable points at it either, so its count is zero and it is on the list. The list is therefore empty only when no cell is dead, and fresh memory is taken only then.
 
-This bounds cells against the same sequence of allocations. Debt can itself cause extra copies, as described under limits, and those are extra allocations.
+Heron has many sizes: one list for each up to 40 words, and four for every doubling above that. The exact bound no longer holds. In the tests, 100 rounds that each build and map a list of 100,000 items stay under 16 MB.
 
-A dead cell no longer needs its count, so the list is threaded through the counts and takes no memory of its own. Dropping any structure takes constant time, however large it is.
-
-With several sizes, each size has its own list. An allocation that finds its list empty pays a small fixed number of debts from the others before taking fresh memory. The exact bound no longer holds, and how far it is exceeded has not been measured. A region that lives as long as a server also has to give empty pages back after a peak, which is not designed yet.
-
-Files, sockets and other resources are never debts. They belong to a state and close when the machine leaves it.
-
-### Bounds as claims
-
-A claim about a state is a claim about memory only when it bounds everything the state holds. `□ (Cart xs ∨ Paying xs ⊃ #xs ≤ 100)` bounds the length of a list and says nothing about the size of its elements, which may be text or unbounded integers.
-
-A ceiling on memory therefore needs three things: a bound on the size of every field, the largest amount a transition allocates before it ends, and the largest amount waiting to be received. With those the compiler can add up a ceiling in bytes. The notation is not decided.
-
-### What was tried
-
-A prototype in C inserted keys into an immutable binary tree while keeping up to 16 old versions, with one cell size on one core. Times are medians of 7 runs for 1,000,000 inserts over 200,000 keys.
-
-| Old version kept | Counts, eager freeing | Counts, debt | Counts only after sharing, debt |
-|---|---|---|---|
-| Never | 229 ms | 238 ms | 241 ms |
-| Every 10,000 inserts | 674 ms | 490 ms | 470 ms |
-| Every 100 inserts | 513 ms | 345 ms | 388 ms |
-| Every insert | 460 ms | 336 ms | 400 ms |
-| Longest time to drop everything | 73 ms | under 0.001 ms | under 0.001 ms |
-
-All three gave the same results, used the same number of cells and returned every cell.
-
-The third column marked each pointer as shared or not, so that unshared values had no count at all. It removed every count operation when nothing was shared and was still no faster, because the cell has to be read anyway. It was dropped.
-
-## Guarantees a program can ask for
-
-These are contracts of a function, not `□` claims. Their notation is not decided.
-
-- *In place* states that a function neither allocates nor frees and uses constant stack, given unique arguments. The compiler rejects the function if it cannot show this.
-- *Unique* means that a value, and everything it points at, has never been shared since it was built. It does not mean that nobody shares it now, because a dead value in debt may still hold a count.
-- When an argument is not known to be unique, the function checks the count and copies when it has to.
+A program may use half of the computer's memory, and at most 16 GB. After that it stops with `[MEMORY_EXHAUSTED]`. A block of a megabyte or more is given back to the system when it is freed. Smaller cells are kept for the next allocation.
 
 ## Building data front to back
 
-A recursive call whose result only becomes a field of new data is compiled as a loop that fills the field in later. `map` therefore uses constant stack of its own without reversing its result. The unfinished value cannot be read, shared or sent until its last field is filled, so finished data still has no cycles.
+A call of itself whose result only becomes the last field of new data is compiled as a loop that fills the field in later. `map` therefore uses constant stack without reversing its result. Nothing can read, share or send the unfinished value, so finished data still has no cycles.
 
-## Separate checking
+## What it cost and gave
 
-A parameter is owned unless its signature says that it is borrowed. The compiler suggests borrowing and never decides it silently. Changing a body therefore never changes what its callers compiled against. A function passed as a value always owns its parameters.
+| Program | Copying collector, before | Ledger |
+|---|---|---|
+| Checking the compiler | 0.25 s, 379 MB | 0.16 s, 31 MB |
+| Building the compiler | 560 MB | 0.43 s, 129 MB |
+| 3 million turns of a script | | 264 KB |
+| A program that mostly makes garbage | 290 ms | 520 to 570 ms |
+
+The compiler grew between the two columns, so the first two rows are not a pure comparison. The last row is the honest price: throwing memory away in bulk is faster than giving it back cell by cell, as long as there is enough of it.
 
 ## Limits
 
-- Counting is automatic memory management, and in the broad sense it is garbage collection. There is no tracing and no pause to scan the heap. Counting is not free, and the design goal is to remove most of it, not to claim it is absent.
-- A dead value in debt still counts as a holder of its children. A child that could have been updated in place may be copied once instead.
+- What a function held when it had a fault is not given back. A server whose scripts have faults all the time therefore grows.
+- A started machine whose state holds itself, directly or through another machine, is never given back.
+- A dead value in debt still counts as a holder of its children. A child that could have been changed in place may be copied once instead.
 - Debt moves the work of freeing into later allocations. It does not remove it.
-- `F64` arrays and other large flat values need their own treatment, which is not designed yet.
+- Memory freed in small cells is not returned to the system after a peak.
+
+## Not built
+
+- Values that live in the stack frame and never enter the heap.
+- A heap for each group of scripts, returned at once when they end. This would also solve the first limit.
+- Contracts such as *in place*, where the compiler rejects a function that allocates, and a ceiling in bytes that follows from the claims of a machine.
 
 ## Sources
 
-The ledger combines known parts. Paying for frees at allocation goes back to Weizenbaum's list processor of 1963. Joining it with one region per pipeline and with claims about a machine's state is Heron's own arrangement, and no search has been made for earlier work that does the same.
+Paying for frees at allocation goes back to Weizenbaum's list processor of 1963. No search has been made for earlier work that combines these parts in the same way.
 
 | Idea | Paper |
 |---|---|
 | Exact counts and reuse | Reinking, Xie, de Moura, Leijen, *Perceus: Garbage Free Reference Counting with Reuse*, PLDI 2021 |
 | Bounded reuse | Lorenzen, Leijen, *Reference Counting with Frame Limited Reuse*, ICFP 2022 |
-| `in_place` | Lorenzen, Leijen, Swierstra, *FP²: Fully in-Place Functional Programming*, ICFP 2023 |
-| Frame allocation and uniqueness by inference | Lorenzen, White, Dolan, Eisenberg, Lindley, *Oxidizing OCaml with Modal Memory Management*, ICFP 2024 |
-| One region per machine, no atomic counts | Arvidsson and others, *Reference Capabilities for Flexible Memory Management*, OOPSLA 2023 |
+| Changing in place | Lorenzen, Leijen, Swierstra, *FP²: Fully in-Place Functional Programming*, ICFP 2023 |
+| Uniqueness by inference | Lorenzen, White, Dolan, Eisenberg, Lindley, *Oxidizing OCaml with Modal Memory Management*, ICFP 2024 |
+| One heap for each core, no atomic counts | Arvidsson and others, *Reference Capabilities for Flexible Memory Management*, OOPSLA 2023 |
 | Building front to back | Bagrel, *Formalization and Implementation of Safe Destination Passing in Pure Functional Programming Settings*, 2026 |

@@ -57,6 +57,28 @@ The chain is the shortest way through the rules from the starting state to the p
 - An unknown name, type or tag suggests the nearest one that can be seen, or the module of the standard library that gives it.
 - A flaw in a guest language points into its text, also when that is a file of its own.
 
+## While running
+
+A program that stops on a fault was built correctly, so the compiler cannot explain it beforehand. A debug build says which functions were running, the innermost first:
+
+```text
+[DIVISION_BY_ZERO]: a number was divided by zero
+
+  share  a.heron:1
+  deep   a.heron:4   30 times
+  main   a.heron:25
+```
+
+- The line is where the function is defined, not the place inside it.
+- A function that ended by calling another one had already left, and is not shown.
+- Functions of the standard library are left out.
+- When the stack is full, only the innermost part is read, and the list ends with `and more`.
+- A fault on another core shows what ran there, followed by what waited for it.
+
+It costs nothing until there is a fault: the functions are found by reading the stack, with a table of names inside the program. Values are not shown. A release build has no such table and prints only the first line.
+
+A script that gets `✗ Fault message` from another one gets only the first line, in both profiles, so a program does the same in both.
+
 ## For people and for agents
 
 The terminal shows the form above. With `--json` a command prints a list of the same problems, one object for each, and an empty list when `check` or `lint` finds nothing:

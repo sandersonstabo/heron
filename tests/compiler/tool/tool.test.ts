@@ -43,6 +43,14 @@ describe("heron lint", () => {
     expect(heron("lint", join(root, "a.heron"))).toMatchObject({ status: 0, stdout: "nothing to improve\n" });
   });
 
+  test("a definition is used when a page of another language uses it", () => {
+    const root = write_files({
+      "page.html": "<p>⟨name : Text ↦ html⟦<b>⟨shown name⟩</b>⟧⟩</p>",
+      "a.heron": 'use html\nuse html "page.html" as page\n\nshown : Text → Text\n  name ↦ name ⧺ "!"\n\nmain : Text → Text\n  t ↦ html_text (page t)\n',
+    });
+    expect(heron("lint", join(root, "a.heron"))).toMatchObject({ status: 0, stdout: "nothing to improve\n" });
+  });
+
   test("a type is used when one of its tags is", () => {
     const root = write_files({ "a.heron": "gives A, B\n\nA = X ⊎ Y\nB = Z\n", "b.heron": "use ./a (A, B)\n\nmain : Text → Text\n  t ↦ X ▷ (X ↦ t; Y ↦ t)\n" });
     expect(heron("lint", join(root, "b.heron")).stdout).toContain("nothing uses `B`");
