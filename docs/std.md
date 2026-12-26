@@ -46,6 +46,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `format/tar` | `unpack` and `pack` for ustar, pax and GNU archives |
 | `format/vp8` | The lossy picture inside a WebP file, read |
 | `format/vp8l` | The lossless picture inside a WebP file, read and written |
+| `format/wasm` | WebAssembly modules: `read` and `write` with types, imports, functions as lists of instructions, tables, memories, globals, tags, elements, data and custom sections, and the names of functions |
 | `format/wav` | `decode` for whole and fractional samples, both byte orders, the A and mu laws and RF64, and `encode` |
 | `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss, and `chunks` for the rest of the file |
 | `format/zip` | `members` lists the files, `content` unpacks one up to a largest size, and `pack` writes an archive with stored, DEFLATE or Zstandard files. Reads and writes zip64 |
