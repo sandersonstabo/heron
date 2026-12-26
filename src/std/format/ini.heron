@@ -1,0 +1,111 @@
+gives decode, encode, Section ⊎, read_ini, ini_text, value_in, ini_plain
+
+use std/encoding/base64 (to_base64)
+use std/format/plain
+use std/format/scan
+use std/number/float (show_float)
+use std/text/text (trim, lines)
+
+Section = Section Text (List (Text × Text))
+Reading = Reading {found : List Section, name : Text, values : List (Text × Text), deeper : ℤ}
+
+far_right = 2^60
+
+decode : ∀ A. Text × Shape A → A ✗ BadText ⊎ Unfit
+  t, wanted ↦ from_words (ini_plain (read_ini t)) wanted
+
+encode : ∀ A. A × Shape A → Text ✗ Unfit
+  x, given_shape ↦ ini_text (sections_of (to_plain x given_shape))
+
+ini_plain : List Section → Plain
+  found ↦ Fields (fold found [] (ms, Section name values ↦ name = "" ▷ (True ↦ ms ⧺ words_in values; False ↦ ms ⧺ [(name, Fields (words_in values))])))
+
+words_in : List (Text × Text) → List (Text × Plain)
+  values ↦ map values (k, v ↦ (k, Words v))
+
+sections_of : Plain → List Section ✗ Unfit
+  Fields ms  ↦ loose_values ms [] ▷ (loose ↦ (loose = [] ▷ (True ↦ []; False ↦ [Section "" loose])) ⧺ named_sections ms)
+  _          ✗ Unfit [] "settings are a record"
+
+loose_values : List (Text × Plain) × List (Text × Text) → List (Text × Text) ✗ Unfit
+  [], found                    ↦ reverse found
+  (_, Fields _) ∷ rest, found  ↦ loose_values rest found
+  (_, NoValue) ∷ rest, found   ↦ loose_values rest found
+  (name, v) ∷ rest, found      ↦ loose_values rest ((name, word_of name v) ∷ found)
+
+named_sections : List (Text × Plain) → List Section ✗ Unfit
+  []                        ↦ []
+  (name, Fields ms) ∷ rest  ↦ (loose_values ms [] ▷ (values ↦ Section name values; ✗ Unfit path why ✗ Unfit (name ∷ path) why)) ∷ named_sections rest
+  _ ∷ rest                  ↦ named_sections rest
+
+word_of : Text × Plain → Text ✗ Unfit
+  _, Truth yes   ↦ yes ▷ (True ↦ "true"; False ↦ "false")
+  _, Number n    ↦ decimal n
+  _, Fraction x  ↦ show_float x
+  _, Words t     ↦ t
+  _, Blob b      ↦ to_base64 b
+  name, _        ✗ Unfit [name] "one setting cannot hold a list or a record"
+
+read_ini : Text → List Section ✗ BadText
+  t ↦ bytes t ▷ (src ↦ each_line src 0 (Reading {found = [], name = "", values = [], deeper = far_right}) ▷ (found ↦ found; ✗ slip ✗ bad_text src slip))
+
+each_line : Array Byte × ℤ × Reading → List Section ✗ Slip
+  trust finishes
+  src, at, reading  ↦ at ≥ #src ▷ (
+      True ↦ reverse (closed reading);
+      False ↦ first_place src 10 at ▷ (end ↦ skipped src at is_gap ▷ (from ↦ trim (text_between src from end) ▷ (line ↦ (from ≥ end, byte_at src from, from - at > reading.deeper, reading.values) ▷ (
+          True, _, _, _ ↦ each_line src (end + 1) (reading {deeper = far_right});
+          _, 35, _, _ ↦ each_line src (end + 1) reading;
+          _, 59, _, _ ↦ each_line src (end + 1) reading;
+          _, _, True, (name, value) ∷ rest ↦ each_line src (end + 1) (reading {values = (name, joined value line) ∷ rest});
+          _, 91, _, _ ↦ first_place src 93 from ▷ (close ↦ close < end ∧ skipped src (close + 1) is_gap = end ▷ (
+              True ↦ each_line src (end + 1) (Reading {found = closed reading, name = text_part src (from + 1) close, values = [], deeper = far_right});
+              False ✗ Slip from "a section is a name between `[` and `]`, alone on its line"));
+          _, _, _, _ ↦ skipped src from (b ↦ b ≠ 61 ∧ b ≠ 58 ∧ b ≠ 10) ▷ (mark ↦ mark < end ∧ mark > from ▷ (
+          True ↦ each_line src (end + 1) (reading {values = (trim (text_part src from mark), trim (text_part src (mark + 1) end)) ∷ reading.values, deeper = from - at});
+          False ✗ Slip from "a setting is a name, then `=` or `:`, then its value")))))))
+
+joined : Text × Text → Text
+  "", line     ↦ line
+  value, line  ↦ value ⧺ "\n" ⧺ line
+
+is_gap : Byte → Bool
+  b ↦ b = 32 ∨ b = 9 ∨ b = 13
+
+closed : Reading → List Section
+  Reading {found, name, values} ↦ name = "" ∧ values = [] ▷ (True ↦ found; False ↦ Section name (reverse values) ∷ found)
+
+value_in : List Section × Text × Text → Maybe Text
+  [], _, _  ↦ None
+  Section name values ∷ rest, wanted, key  ↦ name = wanted ▷ (True ↦ last_value values key None ▷ (Some v ↦ Some v; None ↦ value_in rest wanted key); False ↦ value_in rest wanted key)
+
+last_value : List (Text × Text) × Text × Maybe Text → Maybe Text
+  [], _, found               ↦ found
+  (k, v) ∷ rest, key, found  ↦ last_value rest key (k = key ▷ (True ↦ Some v; False ↦ found))
+
+ini_text : List Section → Text
+  found ↦ join (map found (Section name values ↦ (name = "" ▷ (True ↦ ""; False ↦ "[" ⧺ name ⧺ "]\n")) ⧺ join (map values (k, v ↦ k ⧺ " = " ⧺ replace_breaks v ⧺ "\n")) "")) "\n"
+
+replace_breaks : Text → Text
+  t ↦ join (lines t) "\n  "
+
+Server = Server {host : Text, port : 0‥65535, secure : Bool, note : Maybe Text}
+Setup  = Setup {name : Text, server : Server}
+
+setup : Text → Text ✗ BadText ⊎ Unfit
+  t ↦ encode (setup_in t) shape
+
+setup_in : Text → Setup ✗ BadText ⊎ Unfit
+  t ↦ decode t shape
+
+test setup
+  "; note\nname: x = y\n\n[server]\r\nhost =  a.b \r\n# no\nport=80\nsecure=true"  ↦ "name = x = y\n\n[server]\nhost = a.b\nport = 80\nsecure = true\n"
+  "name=1\n[server]\nhost=a\nport=99999\nsecure=true\n"  ✗ Unfit ["server", "port"] "99999 is not in 0‥65535"
+  "name=1\n[server"  ✗ BadText {at = 7, line = 2, column = 1, reason = "a section is a name between `[` and `]`, alone on its line"}
+  "name"             ✗ BadText {at = 0, line = 1, column = 1, reason = "a setting is a name, then `=` or `:`, then its value"}
+
+again : Text → Text ✗ BadText
+  t ↦ ini_text (read_ini t)
+
+test again
+  "[core]\n\tname = 1\n\tb = 2\n\t  3\n" ↦ "[core]\nname = 1\nb = 2\n  3\n"
