@@ -1,0 +1,184 @@
+gives Argon2 ⊎, Argon2Kind ⊎, argon2, argon2_with
+
+use std/crypto/refused
+use std/data/words (hidden64, store_hidden32, store_hidden64)
+use std/hash/blake2b as blake2b
+use std/hash/blake2b (Blake2b)
+use std/hash/blocks (Hidden, Private64)
+
+Word       = ℤ mod 2^32
+Long       = ℤ mod 2^64
+Argon2Kind = Argon2d ⊎ Argon2i ⊎ Argon2id
+Argon2     = Argon2 {kind : Argon2Kind, memory : ℤ, passes : ℤ, lanes : ℤ, size : ℤ, key : Array Hidden, more : Array Byte}
+Spot       = 0‥1099511627775
+Count      = 0‥128
+Plan       = Plan {kind : Argon2Kind, blocks : ℤ, passes : ℤ, lanes : ℤ, lane : ℤ, segment : ℤ}
+Place      = Place {pass : ℤ, slice : ℤ, lane : ℤ}
+
+low32 = 0xffffffff
+
+argon2 : Argon2 × Array Hidden × Array Byte → Array Hidden ✗ Refused
+  settings, password, salt ↦ argon2_with settings password (secret_bytes salt)
+
+argon2_with : Argon2 × Array Hidden × Array Hidden → Array Hidden ✗ Refused
+  Argon2 _ memory passes lanes size _ _, _, salt                 ✗ BadChoice   when passes < 1 ∨ passes ≥ 2^32 ∨ lanes < 1 ∨ lanes ≥ 2^24 ∨ size < 4 ∨ size ≥ 2^32 ∨ memory < 8 * lanes ∨ memory ≥ 2^32 ∨ #salt < 8
+  Argon2 kind memory passes lanes size key more, password, salt  ↦ memory / (4 * lanes) ▷ (segment ↦ Plan {kind, blocks = segment * 4 * lanes, passes, lanes, lane = segment * 4, segment} ▷ (plan ↦
+      seed_of [lanes, size, memory, passes, 0x13, number_of kind] [password, salt, key, secret_bytes more] ▷ (seed ↦
+      each_slice plan 0 (passes * 4) (each_start plan seed 0 (array (plan.blocks * 128) 0)) (array 128 0) ▷ (memory, room ↦ closed plan (freeze memory) room size))))
+
+number_of : Argon2Kind → ℤ
+  Argon2d   ↦ 0
+  Argon2i   ↦ 1
+  Argon2id  ↦ 2
+
+word : ℤ → Array Hidden
+  n ↦ freeze (store_hidden32 (array 4 0) 0 (secret (n mod Word)))
+
+seed_of : List ℤ × List (Array Hidden) → Array Hidden
+  numbers, parts ↦ blake2b.finish_secret (each_seed_part (each_seed_number blake2b.start numbers) parts)
+
+each_seed_number : Blake2b × List ℤ → Blake2b
+  held, []        ↦ held
+  held, n ∷ rest  ↦ each_seed_number (blake2b.add_secret held (word n)) rest
+
+each_seed_part : Blake2b × List (Array Hidden) → Blake2b
+  held, []          ↦ held
+  held, one ∷ rest  ↦ each_seed_part (blake2b.add_secret (blake2b.add_secret held (word (#one))) one) rest
+
+hashed : ℤ × Array Hidden → Array Hidden
+  size, content ↦ blake2b.finish_secret (blake2b.add_secret (blake2b.start_with blake2b.settings {size}) content)
+
+stretched : ℤ × Array Hidden → Array Hidden
+  size, content  ↦ hashed size (word size ⧺ content)   when size ≤ 64
+  size, content  ↦ hashed 64 (word size ⧺ content) ▷ (first ↦ each_stretch first (part first 0 32) (size - 32))
+
+each_stretch : Array Hidden × Array Hidden × ℤ → Array Hidden
+  last, made, left  ↦ made ⧺ hashed left last   when left ≤ 64
+  last, made, left  ↦ hashed 64 last ▷ (next ↦ each_stretch next (made ⧺ part next 0 32) (left - 32))
+
+each_start : Plan × Array Hidden × ℤ × (Array Private64)¹ → (Array Private64)¹
+  trust finishes
+  plan, _, lane, memory     ↦ memory   when lane ≥ plan.lanes
+  plan, seed, lane, memory  ↦ each_start plan seed (lane + 1) (written (written memory (lane * plan.lane * 128) (stretched 1024 (seed ⧺ word 0 ⧺ word lane)) 0) ((lane * plan.lane + 1) * 128) (stretched 1024 (seed ⧺ word 1 ⧺ word lane)) 0)
+
+written : (Array Private64)¹ × ℤ × Array Hidden × ℤ → (Array Private64)¹
+  memory, _, _, at     ↦ memory   when at ≥ 128
+  memory, to, src, at  ↦ written (put_at memory (to + at) (hidden64 src (at * 8))) to src (at + 1)
+
+each_slice : Plan × ℤ × ℤ × (Array Private64)¹ × (Private64^128)¹ → (Array Private64)¹ × (Private64^128)¹
+  _, at, end, memory, room     ↦ (memory, room)   when at ≥ end
+  plan, at, end, memory, room  ↦ each_lane plan (at / 4) (at mod 4) 0 memory room ▷ (memory, room ↦ each_slice plan (at + 1) end memory room)
+
+each_lane : Plan × ℤ × ℤ × ℤ × (Array Private64)¹ × (Private64^128)¹ → (Array Private64)¹ × (Private64^128)¹
+  trust finishes
+  plan, _, _, lane, memory, room         ↦ (memory, room)   when lane ≥ plan.lanes
+  plan, pass, slice, lane, memory, room  ↦ each_block plan (Place {pass, slice, lane}) (first_block pass slice) (fixed_addresses plan.kind pass slice) [] memory room ▷ (memory, room ↦ each_lane plan pass slice (lane + 1) memory room)
+
+first_block : ℤ × ℤ → ℤ
+  0, 0  ↦ 2
+  _, _  ↦ 0
+
+fixed_addresses : Argon2Kind × ℤ × ℤ → Bool
+  Argon2d, _, _          ↦ False
+  Argon2i, _, _          ↦ True
+  Argon2id, pass, slice  ↦ pass = 0 ∧ slice < 2
+
+each_block : Plan × Place × ℤ × Bool × Array Private64 × (Array Private64)¹ × (Private64^128)¹ → (Array Private64)¹ × (Private64^128)¹
+  trust finishes
+  plan, place, at, fixed, addresses, memory, room  ↦ at ≥ plan.segment ▷ (
+      True ↦ (memory, room);
+      False ↦ fixed ∧ #addresses = 0 ▷ (
+          True ↦ each_block plan place at fixed (addresses_of plan place (at / 128 + 1)) memory room;
+          False ↦ place.lane * plan.lane + place.slice * plan.segment + at ▷ (to ↦ (place.slice = 0 ∧ at = 0 ▷ (True ↦ to + plan.lane - 1; False ↦ to - 1)) ▷ (last ↦
+              pick fixed addresses at memory (last * 128) ▷ (memory, number ↦ filled memory room (spot last) (spot (other_block plan place at number)) (spot to) (place.pass > 0) ▷ (memory, room ↦
+              each_next plan place at fixed addresses memory room))))))
+
+each_next : Plan × Place × ℤ × Bool × Array Private64 × (Array Private64)¹ × (Private64^128)¹ → (Array Private64)¹ × (Private64^128)¹
+  trust finishes
+  plan, place, at, fixed, addresses, memory, room  ↦ (at + 1) mod 128 = 0 ▷ (True ↦ each_block plan place (at + 1) fixed [] memory room; False ↦ each_block plan place (at + 1) fixed addresses memory room)
+
+pick : Bool × Array Private64 × ℤ × (Array Private64)¹ × ℤ → (Array Private64)¹ × ℤ
+  True, addresses, at, memory, _  ↦ (memory, residue (revealed (item_at addresses (at mod 128))))
+  False, _, _, memory, last       ↦ look_at memory last ▷ (memory, n ↦ (memory, residue (revealed n)))
+
+other_block : Plan × Place × ℤ × ℤ → ℤ
+  plan, place, at, number ↦ (place.pass = 0 ∧ place.slice = 0 ▷ (True ↦ place.lane; False ↦ number / 2^32 mod plan.lanes)) ▷ (lane ↦
+      reach plan place at (lane = place.lane) ▷ (size ↦ number mod 2^32 ▷ (low ↦ size - 1 - size * (low * low / 2^32) / 2^32) ▷ (back ↦
+      lane * plan.lane + ((place.pass = 0 ▷ (True ↦ 0; False ↦ (place.slice + 1) mod 4 * plan.segment)) + back) mod plan.lane)))
+
+reach : Plan × Place × ℤ × Bool → ℤ
+  plan, place, at, same ↦ (place.pass = 0 ▷ (True ↦ place.slice * plan.segment; False ↦ plan.lane - plan.segment)) ▷ (done ↦ same ▷ (
+      True ↦ done + at - 1;
+      False ↦ at = 0 ▷ (True ↦ done - 1; False ↦ done)))
+
+addresses_of : Plan × Place × ℤ → Private64^128
+  plan, place, count ↦ alone (alone (freeze (each_number (array 128 0) [place.pass, place.lane, place.slice, plan.blocks, plan.passes, number_of plan.kind, count] 0)))
+
+each_number : (Private64^128)¹ × List ℤ × Count → (Private64^128)¹
+  made, [], _         ↦ made
+  made, _, at         ↦ made   when at ≥ 128
+  made, n ∷ rest, at  ↦ each_number (put_at made at (secret (n mod Long))) rest (at + 1)
+
+alone : Private64^128 → Private64^128
+  block ↦ freeze (each_joined (each_row (each_copied (array 128 0) block 0) 0) block 0)
+
+each_copied : (Private64^128)¹ × Private64^128 × Count → (Private64^128)¹
+  made, _, at      ↦ made   when at ≥ 128
+  made, block, at  ↦ each_copied (put_at made at (item_at block at)) block (at + 1)
+
+each_joined : (Private64^128)¹ × Private64^128 × Count → (Private64^128)¹
+  made, _, at      ↦ made   when at ≥ 128
+  made, block, at  ↦ look_at made at ▷ (made, x ↦ each_joined (put_at made at (x ⊕ item_at block at)) block (at + 1))
+
+spot : ℤ → Spot
+  block ↦ block * 128 mod 2^40
+
+filled : (Array Private64)¹ × (Private64^128)¹ × Spot × Spot × Spot × Bool → (Array Private64)¹ × (Private64^128)¹
+  memory, room, a, b, to, keeps ↦ each_mixed memory room a b 0 ▷ (memory, room ↦ (keeps ▷ (True ↦ ¬ 0; False ↦ 0)) ▷ (mask ↦ each_written memory (each_row room 0) a b to mask 0))
+
+each_mixed : (Array Private64)¹ × (Private64^128)¹ × Spot × Spot × Count → (Array Private64)¹ × (Private64^128)¹
+  memory, room, _, _, at  ↦ (memory, room)   when at ≥ 128
+  memory, room, a, b, at  ↦ look_at memory (a + at) ▷ (memory, x ↦ look_at memory (b + at) ▷ (memory, y ↦ each_mixed memory (put_at room at (x ⊕ y)) a b (at + 1)))
+
+each_written : (Array Private64)¹ × (Private64^128)¹ × Spot × Spot × Spot × Private64 × Count → (Array Private64)¹ × (Private64^128)¹
+  memory, room, _, _, _, _, at      ↦ (memory, room)   when at ≥ 128
+  memory, room, a, b, to, mask, at  ↦ look_at memory (a + at) ▷ (memory, x ↦ look_at memory (b + at) ▷ (memory, y ↦ look_at memory (to + at) ▷ (memory, old ↦ look_at room at ▷ (room, z ↦
+      each_written (put_at memory (to + at) (x ⊕ y ⊕ z ⊕ (old ∧ mask))) room a b to mask (at + 1)))))
+
+each_row : (Private64^128)¹ × (0‥8) → (Private64^128)¹
+  made, at  ↦ each_column made 0   when at ≥ 8
+  made, at  ↦ each_row (row_stirred made at) (at + 1)
+
+each_column : (Private64^128)¹ × (0‥8) → (Private64^128)¹
+  made, at  ↦ made   when at ≥ 8
+  made, at  ↦ each_column (column_stirred made at) (at + 1)
+
+row_stirred : (Private64^128)¹ × (0‥7) → (Private64^128)¹
+  made, n ↦ look_at made (n * 16 + 0) ▷ (made, v0 ↦ look_at made (n * 16 + 1) ▷ (made, v1 ↦ look_at made (n * 16 + 2) ▷ (made, v2 ↦ look_at made (n * 16 + 3) ▷ (made, v3 ↦ look_at made (n * 16 + 4) ▷ (made, v4 ↦ look_at made (n * 16 + 5) ▷ (made, v5 ↦ look_at made (n * 16 + 6) ▷ (made, v6 ↦ look_at made (n * 16 + 7) ▷ (made, v7 ↦ look_at made (n * 16 + 8) ▷ (made, v8 ↦ look_at made (n * 16 + 9) ▷ (made, v9 ↦ look_at made (n * 16 + 10) ▷ (made, v10 ↦ look_at made (n * 16 + 11) ▷ (made, v11 ↦ look_at made (n * 16 + 12) ▷ (made, v12 ↦ look_at made (n * 16 + 13) ▷ (made, v13 ↦ look_at made (n * 16 + 14) ▷ (made, v14 ↦ look_at made (n * 16 + 15) ▷ (made, v15 ↦ row_stirred_done made n v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15))))))))))))))))
+
+row_stirred_done : (Private64^128)¹ × (0‥7) × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 → (Private64^128)¹
+  made, n, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15 ↦ put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at made (n * 16 + 0) w36) (n * 16 + 1) w44) (n * 16 + 2) w52) (n * 16 + 3) w60) (n * 16 + 4) w63) (n * 16 + 5) w39) (n * 16 + 6) w47) (n * 16 + 7) w55) (n * 16 + 8) w54) (n * 16 + 9) w62) (n * 16 + 10) w38) (n * 16 + 11) w46) (n * 16 + 12) w45) (n * 16 + 13) w53) (n * 16 + 14) w61) (n * 16 + 15) w37
+      where w0 = v0 + v4 + (((v0 ∧ low32) * (v4 ∧ low32)) ≪ 1), w1 = (v12 ⊕ w0) ⋙ 32, w2 = v8 + w1 + (((v8 ∧ low32) * (w1 ∧ low32)) ≪ 1), w3 = (v4 ⊕ w2) ⋙ 24, w4 = w0 + w3 + (((w0 ∧ low32) * (w3 ∧ low32)) ≪ 1), w5 = (w1 ⊕ w4) ⋙ 16, w6 = w2 + w5 + (((w2 ∧ low32) * (w5 ∧ low32)) ≪ 1), w7 = (w3 ⊕ w6) ⋙ 63, w8 = v1 + v5 + (((v1 ∧ low32) * (v5 ∧ low32)) ≪ 1), w9 = (v13 ⊕ w8) ⋙ 32, w10 = v9 + w9 + (((v9 ∧ low32) * (w9 ∧ low32)) ≪ 1), w11 = (v5 ⊕ w10) ⋙ 24, w12 = w8 + w11 + (((w8 ∧ low32) * (w11 ∧ low32)) ≪ 1), w13 = (w9 ⊕ w12) ⋙ 16, w14 = w10 + w13 + (((w10 ∧ low32) * (w13 ∧ low32)) ≪ 1), w15 = (w11 ⊕ w14) ⋙ 63, w16 = v2 + v6 + (((v2 ∧ low32) * (v6 ∧ low32)) ≪ 1), w17 = (v14 ⊕ w16) ⋙ 32, w18 = v10 + w17 + (((v10 ∧ low32) * (w17 ∧ low32)) ≪ 1), w19 = (v6 ⊕ w18) ⋙ 24, w20 = w16 + w19 + (((w16 ∧ low32) * (w19 ∧ low32)) ≪ 1), w21 = (w17 ⊕ w20) ⋙ 16, w22 = w18 + w21 + (((w18 ∧ low32) * (w21 ∧ low32)) ≪ 1), w23 = (w19 ⊕ w22) ⋙ 63, w24 = v3 + v7 + (((v3 ∧ low32) * (v7 ∧ low32)) ≪ 1), w25 = (v15 ⊕ w24) ⋙ 32, w26 = v11 + w25 + (((v11 ∧ low32) * (w25 ∧ low32)) ≪ 1), w27 = (v7 ⊕ w26) ⋙ 24, w28 = w24 + w27 + (((w24 ∧ low32) * (w27 ∧ low32)) ≪ 1), w29 = (w25 ⊕ w28) ⋙ 16, w30 = w26 + w29 + (((w26 ∧ low32) * (w29 ∧ low32)) ≪ 1), w31 = (w27 ⊕ w30) ⋙ 63, w32 = w4 + w15 + (((w4 ∧ low32) * (w15 ∧ low32)) ≪ 1), w33 = (w29 ⊕ w32) ⋙ 32, w34 = w22 + w33 + (((w22 ∧ low32) * (w33 ∧ low32)) ≪ 1), w35 = (w15 ⊕ w34) ⋙ 24, w36 = w32 + w35 + (((w32 ∧ low32) * (w35 ∧ low32)) ≪ 1), w37 = (w33 ⊕ w36) ⋙ 16, w38 = w34 + w37 + (((w34 ∧ low32) * (w37 ∧ low32)) ≪ 1), w39 = (w35 ⊕ w38) ⋙ 63, w40 = w12 + w23 + (((w12 ∧ low32) * (w23 ∧ low32)) ≪ 1), w41 = (w5 ⊕ w40) ⋙ 32, w42 = w30 + w41 + (((w30 ∧ low32) * (w41 ∧ low32)) ≪ 1), w43 = (w23 ⊕ w42) ⋙ 24, w44 = w40 + w43 + (((w40 ∧ low32) * (w43 ∧ low32)) ≪ 1), w45 = (w41 ⊕ w44) ⋙ 16, w46 = w42 + w45 + (((w42 ∧ low32) * (w45 ∧ low32)) ≪ 1), w47 = (w43 ⊕ w46) ⋙ 63, w48 = w20 + w31 + (((w20 ∧ low32) * (w31 ∧ low32)) ≪ 1), w49 = (w13 ⊕ w48) ⋙ 32, w50 = w6 + w49 + (((w6 ∧ low32) * (w49 ∧ low32)) ≪ 1), w51 = (w31 ⊕ w50) ⋙ 24, w52 = w48 + w51 + (((w48 ∧ low32) * (w51 ∧ low32)) ≪ 1), w53 = (w49 ⊕ w52) ⋙ 16, w54 = w50 + w53 + (((w50 ∧ low32) * (w53 ∧ low32)) ≪ 1), w55 = (w51 ⊕ w54) ⋙ 63, w56 = w28 + w7 + (((w28 ∧ low32) * (w7 ∧ low32)) ≪ 1), w57 = (w21 ⊕ w56) ⋙ 32, w58 = w14 + w57 + (((w14 ∧ low32) * (w57 ∧ low32)) ≪ 1), w59 = (w7 ⊕ w58) ⋙ 24, w60 = w56 + w59 + (((w56 ∧ low32) * (w59 ∧ low32)) ≪ 1), w61 = (w57 ⊕ w60) ⋙ 16, w62 = w58 + w61 + (((w58 ∧ low32) * (w61 ∧ low32)) ≪ 1), w63 = (w59 ⊕ w62) ⋙ 63
+
+column_stirred : (Private64^128)¹ × (0‥7) → (Private64^128)¹
+  made, n ↦ look_at made (n * 2 + 0) ▷ (made, v0 ↦ look_at made (n * 2 + 1) ▷ (made, v1 ↦ look_at made (n * 2 + 16) ▷ (made, v2 ↦ look_at made (n * 2 + 17) ▷ (made, v3 ↦ look_at made (n * 2 + 32) ▷ (made, v4 ↦ look_at made (n * 2 + 33) ▷ (made, v5 ↦ look_at made (n * 2 + 48) ▷ (made, v6 ↦ look_at made (n * 2 + 49) ▷ (made, v7 ↦ look_at made (n * 2 + 64) ▷ (made, v8 ↦ look_at made (n * 2 + 65) ▷ (made, v9 ↦ look_at made (n * 2 + 80) ▷ (made, v10 ↦ look_at made (n * 2 + 81) ▷ (made, v11 ↦ look_at made (n * 2 + 96) ▷ (made, v12 ↦ look_at made (n * 2 + 97) ▷ (made, v13 ↦ look_at made (n * 2 + 112) ▷ (made, v14 ↦ look_at made (n * 2 + 113) ▷ (made, v15 ↦ column_stirred_done made n v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15))))))))))))))))
+
+column_stirred_done : (Private64^128)¹ × (0‥7) × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 × Private64 → (Private64^128)¹
+  made, n, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15 ↦ put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at (put_at made (n * 2 + 0) w36) (n * 2 + 1) w44) (n * 2 + 16) w52) (n * 2 + 17) w60) (n * 2 + 32) w63) (n * 2 + 33) w39) (n * 2 + 48) w47) (n * 2 + 49) w55) (n * 2 + 64) w54) (n * 2 + 65) w62) (n * 2 + 80) w38) (n * 2 + 81) w46) (n * 2 + 96) w45) (n * 2 + 97) w53) (n * 2 + 112) w61) (n * 2 + 113) w37
+      where w0 = v0 + v4 + (((v0 ∧ low32) * (v4 ∧ low32)) ≪ 1), w1 = (v12 ⊕ w0) ⋙ 32, w2 = v8 + w1 + (((v8 ∧ low32) * (w1 ∧ low32)) ≪ 1), w3 = (v4 ⊕ w2) ⋙ 24, w4 = w0 + w3 + (((w0 ∧ low32) * (w3 ∧ low32)) ≪ 1), w5 = (w1 ⊕ w4) ⋙ 16, w6 = w2 + w5 + (((w2 ∧ low32) * (w5 ∧ low32)) ≪ 1), w7 = (w3 ⊕ w6) ⋙ 63, w8 = v1 + v5 + (((v1 ∧ low32) * (v5 ∧ low32)) ≪ 1), w9 = (v13 ⊕ w8) ⋙ 32, w10 = v9 + w9 + (((v9 ∧ low32) * (w9 ∧ low32)) ≪ 1), w11 = (v5 ⊕ w10) ⋙ 24, w12 = w8 + w11 + (((w8 ∧ low32) * (w11 ∧ low32)) ≪ 1), w13 = (w9 ⊕ w12) ⋙ 16, w14 = w10 + w13 + (((w10 ∧ low32) * (w13 ∧ low32)) ≪ 1), w15 = (w11 ⊕ w14) ⋙ 63, w16 = v2 + v6 + (((v2 ∧ low32) * (v6 ∧ low32)) ≪ 1), w17 = (v14 ⊕ w16) ⋙ 32, w18 = v10 + w17 + (((v10 ∧ low32) * (w17 ∧ low32)) ≪ 1), w19 = (v6 ⊕ w18) ⋙ 24, w20 = w16 + w19 + (((w16 ∧ low32) * (w19 ∧ low32)) ≪ 1), w21 = (w17 ⊕ w20) ⋙ 16, w22 = w18 + w21 + (((w18 ∧ low32) * (w21 ∧ low32)) ≪ 1), w23 = (w19 ⊕ w22) ⋙ 63, w24 = v3 + v7 + (((v3 ∧ low32) * (v7 ∧ low32)) ≪ 1), w25 = (v15 ⊕ w24) ⋙ 32, w26 = v11 + w25 + (((v11 ∧ low32) * (w25 ∧ low32)) ≪ 1), w27 = (v7 ⊕ w26) ⋙ 24, w28 = w24 + w27 + (((w24 ∧ low32) * (w27 ∧ low32)) ≪ 1), w29 = (w25 ⊕ w28) ⋙ 16, w30 = w26 + w29 + (((w26 ∧ low32) * (w29 ∧ low32)) ≪ 1), w31 = (w27 ⊕ w30) ⋙ 63, w32 = w4 + w15 + (((w4 ∧ low32) * (w15 ∧ low32)) ≪ 1), w33 = (w29 ⊕ w32) ⋙ 32, w34 = w22 + w33 + (((w22 ∧ low32) * (w33 ∧ low32)) ≪ 1), w35 = (w15 ⊕ w34) ⋙ 24, w36 = w32 + w35 + (((w32 ∧ low32) * (w35 ∧ low32)) ≪ 1), w37 = (w33 ⊕ w36) ⋙ 16, w38 = w34 + w37 + (((w34 ∧ low32) * (w37 ∧ low32)) ≪ 1), w39 = (w35 ⊕ w38) ⋙ 63, w40 = w12 + w23 + (((w12 ∧ low32) * (w23 ∧ low32)) ≪ 1), w41 = (w5 ⊕ w40) ⋙ 32, w42 = w30 + w41 + (((w30 ∧ low32) * (w41 ∧ low32)) ≪ 1), w43 = (w23 ⊕ w42) ⋙ 24, w44 = w40 + w43 + (((w40 ∧ low32) * (w43 ∧ low32)) ≪ 1), w45 = (w41 ⊕ w44) ⋙ 16, w46 = w42 + w45 + (((w42 ∧ low32) * (w45 ∧ low32)) ≪ 1), w47 = (w43 ⊕ w46) ⋙ 63, w48 = w20 + w31 + (((w20 ∧ low32) * (w31 ∧ low32)) ≪ 1), w49 = (w13 ⊕ w48) ⋙ 32, w50 = w6 + w49 + (((w6 ∧ low32) * (w49 ∧ low32)) ≪ 1), w51 = (w31 ⊕ w50) ⋙ 24, w52 = w48 + w51 + (((w48 ∧ low32) * (w51 ∧ low32)) ≪ 1), w53 = (w49 ⊕ w52) ⋙ 16, w54 = w50 + w53 + (((w50 ∧ low32) * (w53 ∧ low32)) ≪ 1), w55 = (w51 ⊕ w54) ⋙ 63, w56 = w28 + w7 + (((w28 ∧ low32) * (w7 ∧ low32)) ≪ 1), w57 = (w21 ⊕ w56) ⋙ 32, w58 = w14 + w57 + (((w14 ∧ low32) * (w57 ∧ low32)) ≪ 1), w59 = (w7 ⊕ w58) ⋙ 24, w60 = w56 + w59 + (((w56 ∧ low32) * (w59 ∧ low32)) ≪ 1), w61 = (w57 ⊕ w60) ⋙ 16, w62 = w58 + w61 + (((w58 ∧ low32) * (w61 ∧ low32)) ≪ 1), w63 = (w59 ⊕ w62) ⋙ 63
+
+closed : Plan × Array Private64 × (Private64^128)¹ × ℤ → Array Hidden
+  plan, memory, room, size ↦ stretched size (freeze (each_byte8 (freeze (each_last plan memory room 0)) (array 1024 0) 0))
+
+each_last : Plan × Array Private64 × (Private64^128)¹ × ℤ → (Private64^128)¹
+  trust finishes
+  plan, _, room, lane       ↦ room   when lane ≥ plan.lanes
+  plan, memory, room, lane  ↦ each_last plan memory (last_joined room memory (spot ((lane + 1) * plan.lane - 1)) lane 0) (lane + 1)
+
+last_joined : (Private64^128)¹ × Array Private64 × Spot × ℤ × Count → (Private64^128)¹
+  room, _, _, _, at             ↦ room   when at ≥ 128
+  room, memory, from, lane, at  ↦ look_at room at ▷ (room, x ↦ last_joined (put_at room at ((lane = 0 ▷ (True ↦ 0; False ↦ x)) ⊕ item_at memory (from + at))) memory from lane (at + 1))
+
+each_byte8 : Private64^128 × (Array Hidden)¹ × Count → (Array Hidden)¹
+  _, made, at    ↦ made   when at ≥ 128
+  src, made, at  ↦ each_byte8 src (store_hidden64 made (at * 8) (item_at src at)) (at + 1)

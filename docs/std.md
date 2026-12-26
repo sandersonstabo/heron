@@ -16,6 +16,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
+| `crypto/argon2`, `crypto/scrypt` | Keys from passwords that also cost memory, with the cost as an argument |
 | `crypto/chacha20_poly1305` | `sealed` and `opened` with a nonce of 12 bytes, `sealed_long` and `opened_long` with one of 24 bytes that may be picked at random |
 | `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
 | `crypto/aes` | The cipher by itself without tables, and counter mode |
