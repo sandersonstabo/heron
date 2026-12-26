@@ -26,8 +26,8 @@ Wrap    = BindW ℤ Op ⊎ CallW (List ℤ) Callee (List Atom) (Maybe (ℤ × Te
 Aim     = Final ⊎ Into ℤ ℤ
 Seen    = Seen ℤ ℤ ℤ
 Arrival = Arrival {row : ℤ, label : ℤ, params : List ℤ, names : List (Text × Held)}
-Work    = Work {next : ℤ, wraps : List Wrap, defs : List Def, arrivals : List Arrival, types : List (ℤ × Type)}
-Ctx     = Ctx {g : Global, names : Table Held, seen : List Seen, fail : ℤ, self : Text, width : ℤ}
+Work    = Work {next : ℤ, wraps : List Wrap, defs : List Def, arrivals : List Arrival, types : List (ℤ × Type), raws : Numbered Atom}
+Ctx     = Ctx {g : Global, names : Table Held, seen : List Seen, fail : ℤ, self : Text, width : ℤ, out : List Text}
 State   = State {name : Text, types : List Type, fetch : ℤ, value : ℤ, end : ℤ}
 Loop    = Loop {states : List State, single : Bool, text : Atom, stop : Atom, is_text : Bool}
 Turn    = Turn {input : Atom, at : List Atom, out : List Atom}
@@ -111,7 +111,7 @@ can_fail : Signed → Bool
   _                               ↦ False
 
 new_work : ℤ → Work
-  next ↦ Work {next, wraps = [], defs = [], arrivals = [], types = []}
+  next ↦ Work {next, wraps = [], defs = [], arrivals = [], types = [], raws = Bare}
 
 fresh_label : Work → ℤ × Work
   s ↦ (s.next * 2, s {next = s.next + 1})
@@ -142,7 +142,42 @@ known_in : Ctx → Known
   ctx ↦ ctx.g.known
 
 bound_op : Ctx × Op × Type × Work → Atom × Work
-  ctx, op, t, s ↦ (Var v, with_wrap s1 (BindW v op))   where (v, s1) = fresh_of (known_in ctx) t s
+  ctx, op, t, s ↦ (Var v, with_raw (with_wrap s1 (BindW v op)) v op)   where (v, s1) = fresh_of (known_in ctx) t s
+
+with_raw : Work × ℤ × Op → Work
+  s, v, Prim w [a]  ↦ s {raws = put_number s.raws v a}   when is_box w
+  s, _, _           ↦ s
+
+is_box : Text → Bool
+  w ↦ w = "%box_word" ∨ w = "%box_secret" ∨ w = "%box_float"
+
+box_of : Type → Text
+  Secret n     ↦ n = word_modulus ▷ (True ↦ "%box_secret"; False ↦ "")
+  Con "F64" _  ↦ "%box_float"
+  t            ↦ residues t ▷ (Range (Some low) (Some high) ↦ is_word_range low high ∧ high > largest_word ▷ (True ↦ "%box_word"; False ↦ ""); _ ↦ "")
+
+boxes_in : Type → List Text
+  t ↦ map (types_in (filled_in t Empty)) box_of
+
+boxes_given : Type → List Text
+  t ↦ width_of to = #(types_in to) ▷ (True ↦ map (types_in to) box_of; False ↦ [""])   where to = filled_in t Empty
+
+passing_var : Known × Type × Work → ℤ × Work
+  known, t, s ↦ box_of t = "" ▷ (True ↦ fresh_of known t s; False ↦ (s.next * 2 + 1, s {next = s.next + 1}))
+
+passing_vars : Known × List Type × Work → List ℤ × Work
+  _, [], s          ↦ ([], s)
+  known, t ∷ ts, s  ↦ (v ∷ vs, s2)   where (v, s1) = passing_var known t s, (vs, s2) = passing_vars known ts s1
+
+received : Ctx × List ℤ × List Type × List Text × Work → List Atom × Work
+  ctx, v ∷ vs, t ∷ ts, box ∷ boxes, s  ↦ (a ∷ atoms, s2)
+      where (a, s1) = box = "" ▷ (True ↦ (Var v, s); False ↦ bound_op ctx (Prim box [Var v]) t s), (atoms, s2) = received ctx vs ts boxes s1
+  _, vs, _, _, s                       ↦ (map vs (v ↦ Var v), s)
+
+sent : Ctx × List Atom × List Text × Work → List Atom × Work
+  ctx, a ∷ atoms, box ∷ boxes, s  ↦ (x ∷ xs, s2)
+      where (x, s1) = box ▷ ("" ↦ (a, s); "%box_float" ↦ raw_float_atom ctx a s; "%box_secret" ↦ raw_atom ctx a (Secret word_modulus) s; _ ↦ raw_atom ctx a integer s), (xs, s2) = sent ctx atoms boxes s1
+  _, atoms, _, s                  ↦ (atoms, s)
 
 one : Atom × Type × Work → Value × Type × Work
   a, t, s ↦ (One a, t, s)
@@ -308,11 +343,15 @@ is_step_to : FloatKind × Text → Bool
 
 raw_float_atom : Ctx × Atom × Work → Atom × Work
   _, Word n, s  ↦ (Word (signed_word (float_kept (n / 2))), s)
-  ctx, a, s     ↦ raw_bound ctx (Prim "%raw_float" [a]) s
+  ctx, a, s     ↦ raw_known a s ▷ (Some raw ↦ (raw, s); None ↦ raw_bound ctx (Prim "%raw_float" [a]) s)
+
+raw_known : Atom × Work → Maybe Atom
+  Var v, s  ↦ find_number s.raws v
+  _, _      ↦ None
 
 raw_atom : Ctx × Atom × Type × Work → Atom × Work
   _, Word n, _, s  ↦ (Word (n / 2), s)
-  ctx, a, t, s     ↦ raw_bound ctx (Prim (t = Secret word_modulus ▷ (True ↦ "%raw_secret"; False ↦ "%raw_word")) [a]) s
+  ctx, a, t, s     ↦ raw_known a s ▷ (Some raw ↦ (raw, s); None ↦ raw_bound ctx (Prim (t = Secret word_modulus ▷ (True ↦ "%raw_secret"; False ↦ "%raw_word")) [a]) s)
 
 cut_of : ℤ × Text → Maybe (Text × ℤ)
   n, "mod"  ↦ bits_in n 0 ▷ (Some _ ↦ Some ("∧", n - 1); None ↦ None)
@@ -512,10 +551,15 @@ results_for : Ctx × Type × ℤ × Work → List ℤ × Value × Work
 
 lower_direct : Ctx × Text × Signed × List Expr × Work → Value × Type × Work
   trust finishes
-  ctx, w, Signed kind params t, es, s  ↦ (v, to, s4 {wraps = CallW vs (Direct w) atoms failing ∷ s4.wraps})
-      where (from, written_to) = t ▷ (Fun a b _ _ ↦ (a, b); _ ↦ (unknown, unknown)), (atoms, table, s1) = lower_all_arguments ctx es from s, to = filled_in written_to table,
-            (vs, v, s2) = results_for ctx to (result_count (Signed kind params t)) s1,
-            (failing, s4) = can_fail (Signed kind params t) ▷ (True ↦ failure_in ctx s2; False ↦ (never, s2))
+  ctx, w, Signed kind params t, es, s  ↦ (found ▷ ([a] ↦ One a; _ ↦ Many found), to, s5)
+      where (from, written_to) = t ▷ (Fun a b _ _ ↦ (a, b); _ ↦ (unknown, unknown)), (given_atoms, table, s0) = lower_all_arguments ctx es from s, (atoms, s1) = sent ctx given_atoms (boxes_in from) s0, to = filled_in written_to table,
+            width = result_count (Signed kind params t), boxes = boxes_given written_to, types = part_types_or to width, (vs, s2) = taken_results ctx types boxes s1,
+            (failing, s4) = can_fail (Signed kind params t) ▷ (True ↦ failure_in ctx s2; False ↦ (never, s2)),
+            (found, s5) = received ctx vs types boxes (s4 {wraps = CallW vs (Direct w) atoms failing ∷ s4.wraps})
+
+taken_results : Ctx × List Type × List Text × Work → List ℤ × Work
+  ctx, t ∷ ts, box ∷ boxes, s  ↦ (v ∷ vs, s2)   where (v, s1) = box = "" ▷ (True ↦ fresh_of (known_in ctx) t s; False ↦ passing_var (known_in ctx) t s), (vs, s2) = taken_results ctx ts boxes s1
+  _, _, _, s                   ↦ ([], s)
 
 lower_through : Ctx × Expr × List Expr × Work → Value × Type × Work
   trust finishes
@@ -533,35 +577,35 @@ spread_out : Text × List Expr → List Expr
   _, es                        ↦ es
 
 primitive_done : Ctx × Text × List Atom × List Type × Work → Value × Type × Work
-  _, "%code", a ∷ _, _, s                           ↦ one a (Range (Some 0) (Some 0x10FFFF)) s
-  ctx, "%row", Word layout ∷ atoms, _ ∷ ts, s       ↦ row_built ctx atoms layout (array_of (item_type (layout / 2) (fold ts unknown either)) (exactly (#atoms))) s
-  ctx, "%shelf", [Word layout, n, x], [_, _, t], s  ↦ done_op ctx (Prim "%shelf" [n, x, Word layout]) (Con "¹" [array_of (item_type (layout / 2) t) natural]) s
-  ctx, "%item_at", [a, i], t ∷ _, s                 ↦ item_read ctx a i (item_of t) s
-  ctx, "%put_at", [a, i, x], t ∷ _, s               ↦ item_put ctx a i x (layout_of (item_of t)) t s
-  ctx, "%size", [a], t ∷ _, s                       ↦ done_op ctx (Prim "%size" [a, layout_word t]) word_sized s
-  ctx, "%part", [a, from, n], t ∷ _, s              ↦ done_op ctx (Prim "%part" [a, from, n]) (resized t) s
-  ctx, "%bytes", [a], _, s                          ↦ done_op ctx (Prim "%relabel" [a, Word (packed_shape 4)]) (array_of (Range (Some 0) (Some 255)) natural) s
-  ctx, "%system_text", [a], _, s                    ↦ done_op ctx (Prim "%relabel" [a, Word (shape_of text_kind 3)]) words s
-  ctx, "%join", atoms, ts, s                        ↦ done_op ctx (Prim "%join" atoms) (resized (fold ts unknown either)) s
-  ctx, "%thaw", [a], t ∷ _, s                       ↦ done_op ctx (Prim "%thaw" [a]) (Con "¹" [t]) s
-  _, "%system_as", [a], _, s                        ↦ one a unknown s
-  ctx, "%system_as", atoms, _, s                    ↦ done_op ctx (Make tuple_kind atoms (-1)) unknown s
-  ctx, "%bits_and", [a, b], [t, u], s               ↦ done_op ctx (Math "and" a b) (bounded "and" a t b u) s
-  ctx, "%bits_or", [a, b], [t, u], s                ↦ done_op ctx (Math "or" a b) (bounded "or" a t b u) s
-  ctx, "%bits_xor", [a, b], [t, u], s               ↦ done_op ctx (Math "xor" a b) (bounded "xor" a t b u) s
-  ctx, "%left", [a, k], _, s                        ↦ done_op ctx (Math "≪" a k) word_sized s
-  ctx, "%right", [a, k], [t, _], s                  ↦ done_op ctx (Math "≫" a k) (bounded "≫" a t k integer) s
-  ctx, "%turn", [a, k, Word size], _, s             ↦ turned ctx a k (size / 2) s
-  _, "%once", a ∷ _, t ∷ _, s                       ↦ one a (Con "¹" [t]) s
-  _, "%spent", a ∷ _, Con "¹" [t] ∷ _, s            ↦ one a t s
-  _, "%freeze", a ∷ _, Con "¹" [t] ∷ _, s           ↦ one a t s
+  _, "%code", a ∷ _, _, s                             ↦ one a (Range (Some 0) (Some 0x10FFFF)) s
+  ctx, "%row", Word layout ∷ atoms, _ ∷ ts, s         ↦ row_built ctx atoms layout (array_of (item_type (layout / 2) (fold ts unknown either)) (exactly (#atoms))) s
+  ctx, "%shelf", [Word layout, n, x], [_, _, t], s    ↦ done_op ctx (Prim "%shelf" [n, x, Word layout]) (Con "¹" [array_of (item_type (layout / 2) t) natural]) s
+  ctx, "%item_at", [a, i], t ∷ _, s                   ↦ item_read ctx a i (item_of t) s
+  ctx, "%put_at", [a, i, x], t ∷ _, s                 ↦ item_put ctx a i x (layout_of (item_of t)) t s
+  ctx, "%size", [a], t ∷ _, s                         ↦ done_op ctx (Prim "%size" [a, layout_word t]) word_sized s
+  ctx, "%part", [a, from, n], t ∷ _, s                ↦ done_op ctx (Prim "%part" [a, from, n]) (resized t) s
+  ctx, "%bytes", [a], _, s                            ↦ done_op ctx (Prim "%relabel" [a, Word (packed_shape 4)]) (array_of (Range (Some 0) (Some 255)) natural) s
+  ctx, "%system_text", [a], _, s                      ↦ done_op ctx (Prim "%relabel" [a, Word (shape_of text_kind 3)]) words s
+  ctx, "%join", atoms, ts, s                          ↦ done_op ctx (Prim "%join" atoms) (resized (fold ts unknown either)) s
+  ctx, "%thaw", [a], t ∷ _, s                         ↦ done_op ctx (Prim "%thaw" [a]) (Con "¹" [t]) s
+  _, "%system_as", [a], _, s                          ↦ one a unknown s
+  ctx, "%system_as", atoms, _, s                      ↦ done_op ctx (Make tuple_kind atoms (-1)) unknown s
+  ctx, "%bits_and", [a, b], [t, u], s                 ↦ done_op ctx (Math "and" a b) (bounded "and" a t b u) s
+  ctx, "%bits_or", [a, b], [t, u], s                  ↦ done_op ctx (Math "or" a b) (bounded "or" a t b u) s
+  ctx, "%bits_xor", [a, b], [t, u], s                 ↦ done_op ctx (Math "xor" a b) (bounded "xor" a t b u) s
+  ctx, "%left", [a, k], _, s                          ↦ done_op ctx (Math "≪" a k) word_sized s
+  ctx, "%right", [a, k], [t, _], s                    ↦ done_op ctx (Math "≫" a k) (bounded "≫" a t k integer) s
+  ctx, "%turn", [a, k, Word size], _, s               ↦ turned ctx a k (size / 2) s
+  _, "%once", a ∷ _, t ∷ _, s                         ↦ one a (Con "¹" [t]) s
+  _, "%spent", a ∷ _, Con "¹" [t] ∷ _, s              ↦ one a t s
+  _, "%freeze", a ∷ _, Con "¹" [t] ∷ _, s             ↦ one a t s
   _, "%secret_bytes", a ∷ _, Con "Array" [_, n] ∷ _, s  ↦ one a (Con "Array" [Secret 256, n]) s
-  _, "%secret_bytes", a ∷ _, _, s                   ↦ one a (array_of (Secret 256) natural) s
-  _, "%revealed_bytes", a ∷ _, _, s                 ↦ one a (array_of (Range (Some 0) (Some 255)) natural) s
-  _, "%spent", a ∷ _, _, s                          ↦ one a unknown s
-  _, "%freeze", a ∷ _, _, s                         ↦ one a unknown s
-  ctx, "%look_at", [a, i], t ∷ _, s                 ↦ (Many [a, x], Con "×" [t, item], s2)   where item = item_of t, (v, _, s1) = item_read ctx a i item s, (x, s2) = atom_of ctx v s1
-  ctx, w, atoms, ts, s                              ↦ done_op ctx (Prim w atoms) (primitive_type w ts) s
+  _, "%secret_bytes", a ∷ _, _, s                     ↦ one a (array_of (Secret 256) natural) s
+  _, "%revealed_bytes", a ∷ _, _, s                   ↦ one a (array_of (Range (Some 0) (Some 255)) natural) s
+  _, "%spent", a ∷ _, _, s                            ↦ one a unknown s
+  _, "%freeze", a ∷ _, _, s                           ↦ one a unknown s
+  ctx, "%look_at", [a, i], t ∷ _, s                   ↦ (Many [a, x], Con "×" [t, item], s2)                         where item = item_of t, (v, _, s1) = item_read ctx a i item s, (x, s2) = atom_of ctx v s1
+  ctx, w, atoms, ts, s                                ↦ done_op ctx (Prim w atoms) (primitive_type w ts) s
 
 turned : Ctx × Atom × Atom × ℤ × Work → Value × Type × Work
   ctx, a, k, size, s  ↦ done_op ctx (Math ("⋘" ⧺ decimal size) a k) (Modulo (power 2 size)) s   when size = 8 ∨ size = 16 ∨ size = 32
@@ -640,7 +684,7 @@ lower_lambda : Ctx × List Clause × Maybe Type × Work → Value × Type × Wor
             (id, s0) = fresh_label s, name = ctx.self ⧺ "\\" ⧺ decimal id, arity = widest cs, from = hint ▷ (Some (Fun a _ _ _) ↦ a; _ ↦ unknown), types = part_types_or from arity,
             shown = hint ▷ (Some t ↦ t; None ↦ unknown),
             (self, s1) = fresh_of (known_in ctx) unknown (inside s0), (held, s2) = capture_names ctx names (Var self) 2 (shape_of closure_kind (#kept + 1)) s1, (params, s3) = fresh_all (known_in ctx) types s2,
-            inner = ctx {names = held, seen = [], fail = -1, self = name, width = 1},
+            inner = ctx {names = held, seen = [], fail = -1, self = name, width = 1, out = []},
             s4 = finished_lambda inner name (self ∷ params) (Held (Many (map params (p ↦ Var p))) (product_of types)) cs s3 s0
 
 part_types_or : Type × ℤ → List Type
@@ -649,7 +693,7 @@ part_types_or : Type × ℤ → List Type
 
 finished_lambda : Ctx × Text × List ℤ × Held × List Clause × Work × Work → Work
   trust finishes
-  ctx, name, params, subject, cs, s, outer  ↦ (outside s2 outer) {defs = Def {name, params, results = 1, fails = True, closed = True, body = closed s.wraps body} ∷ s2.defs}
+  ctx, name, params, subject, cs, s, outer  ↦ (outside s2 outer) {defs = Def {name, params, results = 1, fails = True, closed = True, raw = False, body = closed s.wraps body} ∷ s2.defs}
       where (body, s2) = lower_match ctx (single_held subject) cs Final (Stop wrong) (inside s)
 
 single_held : Held → Held
@@ -682,15 +726,15 @@ type_reached : List (ℤ × Type) × ℤ → Type
   (l, t) ∷ rest, label  ↦ l = label ▷ (True ↦ either t (type_reached rest label); False ↦ type_reached rest label)
 
 deliver : Ctx × Aim × Value × Type × Work → Term × Work
-  ctx, Final, v, t, s            ↦ (closed s1.wraps (Give atoms), s1)   where (atoms, s1) = spread ctx v t ctx.width s
+  ctx, Final, v, t, s            ↦ (closed s2.wraps (Give raws), s2)   where (atoms, s1) = spread ctx v t ctx.width s, (raws, s2) = sent ctx atoms ctx.out s1
   ctx, Into label want, v, t, s  ↦ (closed s1.wraps (Goto label atoms), s1 {types = (label, t) ∷ s1.types})   where (atoms, s1) = spread ctx v t want s
 
 lower_to : Ctx × Expr × Aim × Work → Term × Work
   trust finishes
   ctx, Binary _ "▷" e (Choice _ cs), aim, s  ↦ lower_choice ctx e cs aim s
   ctx, Apply at (Choice b cs) es, aim, s     ↦ lower_to ctx (Binary at "▷" (es ▷ ([e] ↦ e; _ ↦ Tuple at es)) (Choice b cs)) aim s
-  ctx, Apply _ (Name _ [w]) es, Final, s     ↦ (closed s1.wraps (Goto 0 atoms), s1)      when w = ctx.self ∧ ctx.fail < 0
-      where (atoms, _, s1) = lower_all_arguments ctx es (find_sign (known_in ctx) w ▷ (Some (Signed _ _ (Fun from _ _ _)) ↦ from; _ ↦ unknown)) s
+  ctx, Apply _ (Name _ [w]) es, Final, s     ↦ (closed s2.wraps (Goto 0 raws), s2)       when w = ctx.self ∧ ctx.fail < 0
+      where from = find_sign (known_in ctx) w ▷ (Some (Signed _ _ (Fun from _ _ _)) ↦ from; _ ↦ unknown), (atoms, _, s1) = lower_all_arguments ctx es from s, (raws, s2) = sent ctx atoms (boxes_in from) s1
   ctx, Binary at w a b, aim, s               ↦ lower_truth ctx (Binary at w a b) aim s   when contains ["∧", "∨", "⊃", "∈", "∉"] w
   ctx, e, aim, s                             ↦ deliver ctx aim v t s1   where (v, t, s1) = lower ctx e (aim ▷ (Final ↦ ctx.width; Into _ want ↦ want)) s
 
@@ -1036,23 +1080,37 @@ test_of : Atom × Key → Test
   a, Spelled t     ↦ Equal a (Quoted t)
 
 lower_function : Global × Text × Signed × List Clause → List Def
-  g, w, Signed kind generic t, cs ↦ Def {name = w, params, results = ctx.width, fails = can_fail (Signed kind generic t), closed = False, body = Loops [Stage 0 inner body] (Goto 0 (map params (p ↦ Var p)))} ∷ s3.defs
-      where (from, to) = t ▷ (Fun a b _ _ ↦ (a, b); _ ↦ (unknown, unknown)), types = types_in (filled_in from Empty), _ = to, (params, s1) = fresh_all g.known types (new_work 1), (inner, s2) = fresh_all g.known types s1,
-            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w, width = result_count (Signed kind generic t)},
-            (body, s3) = lower_match ctx (single_held (Held (Many (map inner (p ↦ Var p))) (product_of types))) cs Final (Stop wrong) s2
+  g, w, Signed kind generic t, cs ↦ Def {name = w, params, results = ctx.width, fails = can_fail (Signed kind generic t), closed = False, raw = any (boxes ⧺ ctx.out) (box ↦ box ≠ ""), body = Loops [Stage 0 inner (closed s3.wraps body)] (Goto 0 (map params (p ↦ Var p)))} ∷ s4.defs
+      where (from, to) = t ▷ (Fun a b _ _ ↦ (a, b); _ ↦ (unknown, unknown)), types = types_in (filled_in from Empty), boxes = map types box_of, (params, s1) = passing_vars g.known types (new_work 1), (inner, s2) = passing_vars g.known types s1,
+            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w, width = result_count (Signed kind generic t), out = boxes_given to}, (held, s3) = received ctx inner types boxes s2,
+            (body, s4) = lower_match ctx (single_held (Held (Many held) (product_of types))) cs Final (Stop wrong) (inside s3)
 
 lower_constant : Global × Text × Expr → List Def
-  g, w, e ↦ Def {name = w, params = [], results = 1, fails = False, closed = False, body} ∷ s.defs
-      where ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w, width = 1}, (body, s) = lower_to ctx e Final (new_work 1)
+  g, w, e ↦ Def {name = w, params = [], results = 1, fails = False, closed = False, raw = False, body} ∷ s.defs
+      where ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w, width = 1, out = []}, (body, s) = lower_to ctx e Final (new_work 1)
 
 wrapper_of : Known × Text × Signed → Def
-  known, w, sign  ↦ boxed_call known w (w ⧺ ":any") [unknown] (loop_results sign) (can_fail sign)   when is_machine_named known w
-  known, w, sign  ↦ boxed_call known w w (sign ▷ (Signed _ _ (Fun from _ _ _) ↦ types_in (filled_in from Empty); _ ↦ [])) (result_count sign) (can_fail sign)
+  known, w, sign  ↦ boxed_call known w (w ⧺ ":any") [unknown] (several unknown (loop_results sign)) (can_fail sign)   when is_machine_named known w
+  known, w, sign  ↦ boxed_call known w w (sign ▷ (Signed _ _ (Fun from _ _ _) ↦ types_in (filled_in from Empty); _ ↦ [])) (sign ▷ (Signed _ _ (Fun _ to _ _) ↦ part_types_or (filled_in to Empty) (result_count sign); _ ↦ [unknown])) (can_fail sign)
 
-boxed_call : Known × Text × Text × List Type × ℤ × Bool → Def
-  known, w, inner, types, n, fails ↦ Def {name = w ⧺ ":boxed", params = 0 ∷ params, results = 1, fails = True, closed = True, body}
-      where (params, s1) = fresh_all known types (new_work 1), (vs, s2) = fresh_all known (several unknown n) s1, (made, s3) = fresh_of known unknown s2, (e, _) = fresh_of known unknown s3, failing = fails ▷ (True ↦ Some (e, Throw (Var e)); False ↦ never),
-            body = Invoke vs (Direct inner) (map params (p ↦ Var p)) failing (n = 1 ▷ (True ↦ Give (map vs (v ↦ Var v)); False ↦ Set made (Make tuple_kind (map vs (v ↦ Var v)) (-1)) (Give [Var made])))
+boxed_call : Known × Text × Text × List Type × List Type × Bool → Def
+  known, w, inner, types, outs, fails ↦ Def {name = w ⧺ ":boxed", params = 0 ∷ params, results = 1, fails = True, closed = True, raw = False, body}
+      where (params, s1) = fresh_all known types (new_work 1), boxes = map outs box_of, (vs, s2) = passing_vars known outs s1, (raws, s3) = opened_vars params (map types box_of) s2, (found, s4) = boxed_vars vs boxes s3,
+            (made, s5) = fresh_of known unknown s4, (e, _) = fresh_of known unknown s5, failing = fails ▷ (True ↦ Some (e, Throw (Var e)); False ↦ never),
+            body = closed raws.wraps (Invoke vs (Direct inner) raws.atoms failing (closed found.wraps (found.atoms ▷ ([a] ↦ Give [a]; atoms ↦ Set made (Make tuple_kind atoms (-1)) (Give [Var made])))))
+
+Changed = Changed {atoms : List Atom, wraps : List Wrap}
+
+opened_vars : List ℤ × List Text × Work → Changed × Work
+  vs, boxes, s ↦ changed_vars vs (map boxes (box ↦ box ▷ ("" ↦ ""; "%box_float" ↦ "%raw_float"; "%box_secret" ↦ "%raw_secret"; _ ↦ "%raw_word"))) 1 s
+
+boxed_vars : List ℤ × List Text × Work → Changed × Work
+  vs, boxes, s ↦ changed_vars vs boxes 0 s
+
+changed_vars : List ℤ × List Text × ℤ × Work → Changed × Work
+  v ∷ vs, step ∷ steps, odd, s  ↦ (step = "" ▷ (True ↦ rest {atoms = Var v ∷ rest.atoms}; False ↦ Changed {atoms = Var made ∷ rest.atoms, wraps = BindW made (Prim step [Var v]) ∷ rest.wraps}), last)
+      where made = s.next * 2 + odd, (rest, last) = changed_vars vs steps odd (s {next = s.next + 1})
+  _, _, _, s                    ↦ (Changed {atoms = [], wraps = []}, s)
 
 lower_run : Ctx × List Text × List Expr × Work → Value × Type × Work
   trust finishes
@@ -1145,10 +1203,10 @@ rule_at : List Rule × ℤ → Maybe Rule
 nothing_sent = "[NOTHING_SENT]: a machine `⇝¹` got to the end of its input without sending\n"
 
 lower_step : Global × Text × List Rule → List Def
-  g, w, rules ↦ Def {name = w ⧺ ":step", params = [self, input], results = 0, fails = True, closed = False,
+  g, w, rules ↦ Def {name = w ⧺ ":step", params = [self, input], results = 0, fails = True, closed = False, raw = False,
       body = Loops [Stage 0 [taken] (Set state (Read (Var self) 2 instance_shape) (Branch (Compare equal (Var state) (Word 0)) (Give []) (fold bodies (Branch (Compare equal (Var taken) (Word finish_word)) at_end at_value) (inner, (label, params, body) ↦ Join label params body inner))))] (Goto 0 [Var input])} ∷ s6.defs
       where (self, s1) = fresh_of g.known unknown (new_work 1), (input, s2) = fresh_of g.known unknown s1, (taken, s3) = fresh_of g.known unknown s2, (state, s4) = fresh_of g.known unknown s3,
-            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w ⧺ ":step", width = 0}, held = [("", [Held (One (Var state)) unknown])], moves = transitions rules,
+            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w ⧺ ":step", width = 0, out = []}, held = [("", [Held (One (Var state)) unknown])], moves = transitions rules,
             (at_end, e1) = decide ctx (rule_rows moves True (Held (One (Word finish_word)) unknown) held 0) (Stop wrong) (inside s4),
             (at_value, e2) = decide ctx (rule_rows moves False (Held (One (Var taken)) unknown) held 0) (Stop wrong) (inside e1),
             (bodies, s6) = step_bodies ctx (reverse e2.arrivals) moves self taken (inside e2)
@@ -1179,7 +1237,7 @@ become : Ctx × Expr × ℤ × Work → Work
   ctx, e, self, s ↦ s3   where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (_, s3) = bound_op ctx (Prim "%set_state" [Var self, a]) nothing s2
 
 either_input : Text × Signed → Def
-  w, sign ↦ Def {name = w ⧺ ":any", params = [2], results = n, fails = can_fail sign, closed = False, body = Branch (Shaped (Var 2) text_kind 3) (passed (w ⧺ ":text")) (passed (w ⧺ ":list"))}
+  w, sign ↦ Def {name = w ⧺ ":any", params = [2], results = n, fails = can_fail sign, closed = False, raw = False, body = Branch (Shaped (Var 2) text_kind 3) (passed (w ⧺ ":text")) (passed (w ⧺ ":list"))}
       where n = loop_results sign, vs = numbered 4 n, failing = can_fail sign ▷ (True ↦ Some (100, Throw (Var 100)); False ↦ never), passed = (name ↦ Invoke vs (Direct name) [Var 2] failing (Give (map vs (v ↦ Var v))))
 
 numbered : ℤ × ℤ → List ℤ
@@ -1191,11 +1249,11 @@ loop_results : Signed → ℤ
   _                             ↦ 1
 
 lower_loop : Global × Text × Signed × List Rule × List (Text × List Type) × Bool → List Def
-  g, w, Signed kind generic t, rules, types, is_text ↦ Def {name = w ⧺ (is_text ▷ (True ↦ ":text"; False ↦ ":list")), params = [source], results = ctx.width, fails = can_fail (Signed kind generic t), closed = False,
+  g, w, Signed kind generic t, rules, types, is_text ↦ Def {name = w ⧺ (is_text ▷ (True ↦ ":text"; False ↦ ":list")), params = [source], results = ctx.width, fails = can_fail (Signed kind generic t), closed = False, raw = False,
       body = is_text ▷ (True ↦ Set at (Prim "%text_start" [Var source]) (Set stop (Prim "%text_end" [Var source]) running); False ↦ running)} ∷ s6.defs
       where from = t ▷ (Fun a _ _ _ ↦ filled_in a Empty; _ ↦ unknown), (source, s1) = fresh_of g.known unknown (new_work 1), (at, s2) = fresh_of g.known nothing s1, (stop, s3) = fresh_of g.known nothing s2,
             (states, s4) = labelled_states (state_names rules) types s3, single = kind = "⇝¹", loop = Loop {states, single, text = Var source, stop = Var stop, is_text},
-            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w ⧺ (is_text ▷ (True ↦ ":text"; False ↦ ":list")), width = loop_results (Signed kind generic t)},
+            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w ⧺ (is_text ▷ (True ↦ ":text"; False ↦ ":list")), width = loop_results (Signed kind generic t), out = []},
             first = Turn {input = Word finish_word, at = [Var (is_text ▷ (True ↦ at; False ↦ source))], out = single ▷ (True ↦ []; False ↦ [Word nil_word])},
             (start, s5) = loop_become ctx loop (start_of rules) False first (inside s4), (blocks, s6) = loop_states ctx loop states (transitions rules) (is_text ▷ (True ↦ character; False ↦ from)) ((inside s5) {arrivals = []}),
             running = Loops blocks start
