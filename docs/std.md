@@ -50,6 +50,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `number/integer` | Reading numbers, other bases, powers and roots |
 | `protocol/http` | A server, and a client for `http://` |
 | `protocol/url` | Addresses on the web by RFC 3986: reading, writing, and following one from another |
+| `protocol/websocket` | WebSocket for both sides over HTTP/1 and HTTP/2, with compression, and its frames by themselves |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
