@@ -1,0 +1,496 @@
+gives Name, Message ⊎, Question ⊎, Record ⊎, Data ⊎, Param ⊎, Extra ⊎, BadDns ⊎, asking, decode, encode, encode_within, name_from, name_text, same_name, is_under, reverse_name, type_number, type_name, code_name, answers_for, signed_bytes, key_tag, stream_bytes, stream_parts
+
+use std/data/bytes (big_bytes, big_number, compare_bytes, joined, lower_bytes)
+use std/data/list (sorted_by)
+use std/data/table (Table)
+use std/data/table as t
+use std/number/integer (hex, whole)
+use std/protocol/ip (Address, address_bytes, address_from, address_of_bytes)
+use std/text/text (characters, drop, starts_with, upper)
+
+Name     = List (Array Byte)
+Message  = Message {id : 0‥0xffff, is_answer : Bool, purpose : 0‥15, authoritative : Bool, cut : Bool, wants_recursion : Bool, has_recursion : Bool, verified : Bool, unchecked : Bool, code : ℤ, questions : List Question, answers : List Record, authorities : List Record, others : List Record, extra : Maybe Extra}
+Question = Question {name : Name, type : ℤ, class : ℤ}
+Record   = Record {name : Name, class : ℤ, lasts : ℤ, data : Data}
+Extra    = Extra {size : ℤ, version : ℤ, wants_signatures : Bool, options : List (ℤ × Array Byte)}
+Param    = Needs (List ℤ) ⊎ Speaks (List (Array Byte)) ⊎ OnlyThese ⊎ AtPort ℤ ⊎ Near (List Address) ⊎ Hello (Array Byte) ⊎ Param ℤ (Array Byte)
+Data     = Host Address
+    ⊎ NameServer Name ⊎ Alias Name ⊎ Pointer Name ⊎ Redirect Name
+    ⊎ Mail {preference : ℤ, exchange : Name}
+    ⊎ Start {server : Name, person : Name, serial : ℤ, refresh : ℤ, retry : ℤ, expire : ℤ, negative : ℤ}
+    ⊎ Words (List (Array Byte))
+    ⊎ Service {priority : ℤ, weight : ℤ, port : ℤ, target : Name}
+    ⊎ Rule {order : ℤ, preference : ℤ, flags : Array Byte, services : Array Byte, pattern : Array Byte, replacement : Name}
+    ⊎ Binding {secure_web : Bool, priority : ℤ, target : Name, params : List Param}
+    ⊎ Authority {flags : ℤ, tag : Array Byte, value : Array Byte}
+    ⊎ Signer {tag : ℤ, algorithm : ℤ, digest_kind : ℤ, digest : Array Byte}
+    ⊎ Key {flags : ℤ, protocol : ℤ, algorithm : ℤ, key : Array Byte}
+    ⊎ Signature {covers : ℤ, algorithm : ℤ, labels : ℤ, lasted : ℤ, expires : ℤ, began : ℤ, tag : ℤ, signer : Name, signature : Array Byte}
+    ⊎ NextName {next : Name, types : List ℤ}
+    ⊎ NextHash {algorithm : ℤ, flags : ℤ, rounds : ℤ, salt : Array Byte, next : Array Byte, types : List ℤ}
+    ⊎ HashRule {algorithm : ℤ, flags : ℤ, rounds : ℤ, salt : Array Byte}
+    ⊎ Certificate {usage : ℤ, selector : ℤ, matching : ℤ, value : Array Byte}
+    ⊎ Fingerprint {algorithm : ℤ, kind : ℤ, value : Array Byte}
+    ⊎ Other ℤ (Array Byte)
+BadDns   = BadDns ℤ Text
+Out      = Out {parts : List (Array Byte), size : ℤ, places : Table ℤ}
+
+largest_name = 255
+
+asking : Name × ℤ × (0‥0xffff) → Message
+  name, type, id ↦ Message {id, is_answer = False, purpose = 0, authoritative = False, cut = False, wants_recursion = True, has_recursion = False, verified = False, unchecked = False, code = 0, questions = [Question {name, type, class = 1}], answers = [], authorities = [], others = [], extra = Some (Extra {size = 1232, version = 0, wants_signatures = False, options = []})}
+
+name_from : Text → Name ✗ BadDns
+  w  ↦ []   when w = "." ∨ w = ""
+  w  ↦ each_label (characters w) [] [] ▷ (name ↦ name_size name > largest_name ▷ (True ✗ BadDns 0 "a name is longer than 255 bytes"; False ↦ name))
+
+each_label : List Char × List Byte × List (Array Byte) → Name ✗ BadDns
+  [], [], found                          ↦ reverse found
+  [], label, found                       ↦ reverse (whole_label label ∷ found)
+  '.' ∷ rest, label, found               ↦ each_label rest [] (whole_label label ∷ found)
+  '\\' ∷ a ∷ b ∷ c ∷ rest, label, found  ↦ (code a - 48) * 100 + (code b - 48) * 10 + code c - 48 ▷ (n ↦ n ∈ 0‥255 ▷ (True ↦ each_label rest (n ∷ label) found; False ✗ BadDns 0 "`\\` before three digits needs a number up to 255"))   when a ∈ '0'‥'9' ∧ b ∈ '0'‥'9' ∧ c ∈ '0'‥'9'
+  '\\' ∷ c ∷ rest, label, found          ↦ each_label rest (reversed_onto (bytes (text c)) label) found   when ¬ c ∈ '0'‥'9'
+  '\\' ∷ _, _, _                         ✗ BadDns 0 "`\\` stands before a sign or three digits"
+  c ∷ rest, label, found                 ↦ each_label rest (reversed_onto (bytes (text c)) label) found
+
+reversed_onto : Array Byte × List Byte → List Byte
+  b, label ↦ fold (numbers b 0) label (found, n ↦ n ∷ found)
+
+whole_label : List Byte → Array Byte ✗ BadDns
+  label ↦ #label ∈ 1‥63 ▷ (True ↦ packed (reverse label); False ✗ BadDns 0 "a label has 1 to 63 bytes")
+
+packed : List Byte → Array Byte
+  ns ↦ freeze (each_put (array (#ns) 0) ns 0)
+
+each_put : (Array Byte)¹ × List Byte × ℤ → (Array Byte)¹
+  made, [], _         ↦ made
+  made, n ∷ rest, at  ↦ each_put (put_at made at n) rest (at + 1)
+
+name_size : Name → ℤ
+  name ↦ fold name 1 (n, label ↦ n + #label + 1)
+
+name_text : Name → Text
+  []    ↦ "."
+  name  ↦ join (map name label_text) "."
+
+label_text : Array Byte → Text
+  label ↦ fold (numbers label 0) "" (made, n ↦ made ⧺ byte_text n)
+
+byte_text : Byte → Text
+  n ↦ n ≤ 32 ∨ n ≥ 127 ▷ (True ↦ "\\" ⧺ decimal (n / 100) ⧺ decimal ((n / 10) mod 10) ⧺ decimal (n mod 10); False ↦ (n = 46 ∨ n = 92 ▷ (True ↦ "\\"; False ↦ "")) ⧺ (text_of_bytes [n] ▷ (Some w ↦ w; None ↦ "")))
+
+lower_name : Name → Name
+  name ↦ map name lower_bytes
+
+same_name : Name × Name → Bool
+  a, b ↦ lower_name a = lower_name b
+
+is_under : Name × Name → Bool
+  name, zone ↦ #name ≥ #zone ∧ same_name (without_first name (#name - #zone)) zone
+
+without_first : Name × ℤ → Name
+  _ ∷ rest, n  ↦ without_first rest (n - 1)   when n > 0
+  name, _      ↦ name
+
+reverse_name : Address → Name
+  address ↦ address_bytes address ▷ (b ↦ #b = 4 ▷ (
+      True ↦ map (reverse (numbers b 0)) (n ↦ bytes (decimal n)) ⧺ [bytes "in-addr", bytes "arpa"];
+      False ↦ fold (numbers b 0) [bytes "ip6", bytes "arpa"] (name, n ↦ bytes (hex (n mod 16)) ∷ bytes (hex (n / 16)) ∷ name)))
+
+numbers : Array Byte × ℤ → List Byte
+  b, at ↦ at ≥ #b ▷ (True ↦ []; False ↦ item_at b at ∷ numbers b (at + 1))
+
+known_types = [("A", 1), ("NS", 2), ("CNAME", 5), ("SOA", 6), ("PTR", 12), ("MX", 15), ("TXT", 16), ("AAAA", 28), ("SRV", 33), ("NAPTR", 35), ("DNAME", 39), ("OPT", 41), ("DS", 43), ("SSHFP", 44), ("RRSIG", 46), ("NSEC", 47), ("DNSKEY", 48), ("NSEC3", 50), ("NSEC3PARAM", 51), ("TLSA", 52), ("SMIMEA", 53), ("CDS", 59), ("CDNSKEY", 60), ("OPENPGPKEY", 61), ("SVCB", 64), ("HTTPS", 65), ("SPF", 99), ("IXFR", 251), ("AXFR", 252), ("ANY", 255), ("CAA", 257)]
+
+type_number : Text → Maybe ℤ
+  w ↦ keep known_types (name, _ ↦ name = upper w) ▷ ((_, n) ∷ _ ↦ Some n; [] ↦ starts_with (upper w) "TYPE" ▷ (True ↦ whole (drop w 4) ▷ (n ↦ n ∈ 0‥0xffff ▷ (True ↦ Some n; False ↦ None); ✗ _ ↦ None); False ↦ None))
+
+type_name : ℤ → Text
+  n ↦ keep known_types (_, k ↦ k = n) ▷ ((name, _) ∷ _ ↦ name; [] ↦ "TYPE" ⧺ decimal n)
+
+code_name : ℤ → Text
+  0   ↦ "NOERROR"
+  1   ↦ "FORMERR"
+  2   ↦ "SERVFAIL"
+  3   ↦ "NXDOMAIN"
+  4   ↦ "NOTIMP"
+  5   ↦ "REFUSED"
+  6   ↦ "YXDOMAIN"
+  7   ↦ "YXRRSET"
+  8   ↦ "NXRRSET"
+  9   ↦ "NOTAUTH"
+  10  ↦ "NOTZONE"
+  16  ↦ "BADVERS"
+  n   ↦ "RCODE" ⧺ decimal n
+
+type_of : Data → ℤ
+  Host address                 ↦ #address_bytes address = 4 ▷ (True ↦ 1; False ↦ 28)
+  NameServer _                 ↦ 2
+  Alias _                      ↦ 5
+  Start _ _ _ _ _ _ _          ↦ 6
+  Pointer _                    ↦ 12
+  Mail _ _                     ↦ 15
+  Words _                      ↦ 16
+  Service _ _ _ _              ↦ 33
+  Rule _ _ _ _ _ _             ↦ 35
+  Redirect _                   ↦ 39
+  Signer _ _ _ _               ↦ 43
+  Fingerprint _ _ _            ↦ 44
+  Signature _ _ _ _ _ _ _ _ _  ↦ 46
+  NextName _ _                 ↦ 47
+  Key _ _ _ _                  ↦ 48
+  NextHash _ _ _ _ _ _         ↦ 50
+  HashRule _ _ _ _             ↦ 51
+  Certificate _ _ _ _          ↦ 52
+  Binding secure_web _ _ _     ↦ secure_web ▷ (True ↦ 65; False ↦ 64)
+  Authority _ _ _              ↦ 257
+  Other type _                 ↦ type
+
+number_at : Array Byte × ℤ × ℤ × ℤ → ℤ ✗ BadDns
+  b, at, size, end ↦ at + size > end ∨ end > #b ▷ (True ✗ BadDns at "the message ends too early"; False ↦ big_number b at size)
+
+bytes_at : Array Byte × ℤ × ℤ × ℤ → Array Byte ✗ BadDns
+  b, at, size, end ↦ size < 0 ∨ at + size > end ∨ end > #b ▷ (True ✗ BadDns at "the message ends too early"; False ↦ part b at size)
+
+string_at : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadDns
+  b, at, end ↦ number_at b at 1 end ▷ (n ↦ (bytes_at b (at + 1) n end, at + 1 + n))
+
+name_at : Array Byte × ℤ × ℤ → Name × ℤ ✗ BadDns
+  b, at, end ↦ each_part b at at end 0 [] None
+
+each_part : Array Byte × ℤ × ℤ × ℤ × ℤ × List (Array Byte) × Maybe ℤ → Name × ℤ ✗ BadDns
+  trust finishes
+  b, at, lowest, end, size, found, after  ↦ number_at b at 1 end ▷ (
+      0 ↦ (reverse found, after ▷ (Some place ↦ place; None ↦ at + 1));
+      n ↦ n < 64 ▷ (
+          True ↦ size + n + 2 > largest_name ▷ (True ✗ BadDns at "a name is longer than 255 bytes"; False ↦ each_part b (at + 1 + n) lowest end (size + n + 1) (bytes_at b (at + 1) n end ∷ found) after);
+          False ↦ n < 192 ▷ (
+              True ✗ BadDns at "this kind of label does not exist";
+              False ↦ number_at b at 2 end - 49152 ▷ (to ↦ to ≥ lowest ▷ (
+                  True ✗ BadDns at "a name points forward";
+                  False ↦ each_part b to to (#b) size found (after ▷ (Some place ↦ Some place; None ↦ Some (at + 2))))))))
+
+decode : Array Byte → Message ✗ BadDns
+  b ↦ each_question b 12 (number_at b 4 2 (#b)) [] ▷ (questions, at ↦ each_record b at (number_at b 6 2 (#b)) [] ▷ (answers, at ↦ each_record b at (number_at b 8 2 (#b)) [] ▷ (authorities, at ↦ each_record b at (number_at b 10 2 (#b)) [] ▷ (others, at ↦
+      ended at (#b) ▷ (_ ↦ with_extra (with_flags (big_number b 0 2) (big_number b 2 2) questions (map answers (_, r ↦ r)) (map authorities (_, r ↦ r))) others)))))
+
+with_flags : ℤ × ℤ × List Question × List Record × List Record → Message
+  id, flags, questions, answers, authorities ↦ Message {id = id mod 65536, is_answer = has_bit flags 32768, purpose = (flags / 2048) mod 16, authoritative = has_bit flags 1024, cut = has_bit flags 512, wants_recursion = has_bit flags 256, has_recursion = has_bit flags 128, verified = has_bit flags 32, unchecked = has_bit flags 16, code = flags mod 16, questions, answers, authorities, others = [], extra = None}
+
+with_extra : Message × List (ℤ × Record) → Message ✗ BadDns
+  m, others ↦ extra_in others ▷ (extra, high ↦ m {code = high * 16 + m.code, others = map (keep others (type, _ ↦ type ≠ 41)) (_, r ↦ r), extra})
+
+has_bit : ℤ × (1‥32768) → Bool
+  flags, bit ↦ (flags / bit) mod 2 = 1
+
+each_question : Array Byte × ℤ × ℤ × List Question → List Question × ℤ ✗ BadDns
+  _, at, 0, found  ↦ (reverse found, at)
+  b, at, n, found  ↦ n < 0 ▷ (True ↦ (reverse found, at); False ↦ name_at b at (#b) ▷ (name, at ↦ each_question b (at + 4) (n - 1) (Question {name, type = number_at b at 2 (#b), class = number_at b (at + 2) 2 (#b)} ∷ found)))
+
+each_record : Array Byte × ℤ × ℤ × List (ℤ × Record) → List (ℤ × Record) × ℤ ✗ BadDns
+  b, at, n, found ↦ n ≤ 0 ▷ (
+      True ↦ (reverse found, at);
+      False ↦ name_at b at (#b) ▷ (name, at ↦ (number_at b at 2 (#b), number_at b (at + 8) 2 (#b)) ▷ (type, size ↦
+      at + 10 + size > #b ▷ (
+          True ✗ BadDns at "the message ends too early";
+          False ↦ each_record b (at + 10 + size) (n - 1) ((type, Record {name, class = number_at b (at + 2) 2 (#b), lasts = number_at b (at + 4) 4 (#b), data = data_at b (at + 10) (at + 10 + size) type}) ∷ found)))))
+
+extra_in : List (ℤ × Record) → Maybe Extra × ℤ ✗ BadDns
+  others ↦ keep others (type, _ ↦ type = 41) ▷ (
+      [] ↦ (None, 0);
+      [(_, r)] ↦ r.name ≠ [] ▷ (True ✗ BadDns 0 "`OPT` has the root as its name"; False ↦ (Some (Extra {size = r.class, version = (r.lasts / 65536) mod 256, wants_signatures = (r.lasts / 32768) mod 2 = 1, options = r.data ▷ (Other _ b ↦ each_option b 0 []; _ ↦ [])}), r.lasts / 16777216));
+      _ ✗ BadDns 0 "a message has at most one `OPT`")
+
+each_option : Array Byte × ℤ × List (ℤ × Array Byte) → List (ℤ × Array Byte) ✗ BadDns
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ reverse found; False ↦ number_at b (at + 2) 2 (#b) ▷ (n ↦ each_option b (at + 4 + n) ((number_at b at 2 (#b), bytes_at b (at + 4) n (#b)) ∷ found)))
+
+data_at : Array Byte × ℤ × ℤ × ℤ → Data ✗ BadDns
+  b, at, end, type ↦ type ▷ (
+      1 ↦ Host (address_in b at 4 end);
+      2 ↦ NameServer (only_name b at end);
+      5 ↦ Alias (only_name b at end);
+      6 ↦ name_at b at end ▷ (server, at ↦ name_at b at end ▷ (person, at ↦ ended (at + 20) end ▷ (_ ↦ Start {server, person, serial = big_number b at 4, refresh = big_number b (at + 4) 4, retry = big_number b (at + 8) 4, expire = big_number b (at + 12) 4, negative = big_number b (at + 16) 4})));
+      12 ↦ Pointer (only_name b at end);
+      15 ↦ Mail {preference = number_at b at 2 end, exchange = only_name b (at + 2) end};
+      16 ↦ Words (each_string b at end []);
+      28 ↦ Host (address_in b at 16 end);
+      33 ↦ Service {priority = number_at b at 2 end, weight = number_at b (at + 2) 2 end, port = number_at b (at + 4) 2 end, target = only_name b (at + 6) end};
+      35 ↦ string_at b (at + 4) end ▷ (flags, next ↦ string_at b next end ▷ (services, next ↦ string_at b next end ▷ (pattern, next ↦ Rule {order = number_at b at 2 end, preference = number_at b (at + 2) 2 end, flags, services, pattern, replacement = only_name b next end})));
+      39 ↦ Redirect (only_name b at end);
+      43 ↦ Signer {tag = number_at b at 2 end, algorithm = number_at b (at + 2) 1 end, digest_kind = number_at b (at + 3) 1 end, digest = bytes_at b (at + 4) (end - at - 4) end};
+      44 ↦ Fingerprint {algorithm = number_at b at 1 end, kind = number_at b (at + 1) 1 end, value = bytes_at b (at + 2) (end - at - 2) end};
+      46 ↦ name_at b (at + 18) end ▷ (signer, next ↦ Signature {covers = number_at b at 2 end, algorithm = number_at b (at + 2) 1 end, labels = number_at b (at + 3) 1 end, lasted = number_at b (at + 4) 4 end, expires = number_at b (at + 8) 4 end, began = number_at b (at + 12) 4 end, tag = number_at b (at + 16) 2 end, signer, signature = bytes_at b next (end - next) end});
+      47 ↦ name_at b at end ▷ (next, at ↦ NextName {next, types = each_window b at end (-1) []});
+      48 ↦ Key {flags = number_at b at 2 end, protocol = number_at b (at + 2) 1 end, algorithm = number_at b (at + 3) 1 end, key = bytes_at b (at + 4) (end - at - 4) end};
+      50 ↦ string_at b (at + 4) end ▷ (salt, next ↦ string_at b next end ▷ (hash, next ↦ NextHash {algorithm = number_at b at 1 end, flags = number_at b (at + 1) 1 end, rounds = number_at b (at + 2) 2 end, salt, next = hash, types = each_window b next end (-1) []}));
+      51 ↦ string_at b (at + 4) end ▷ (salt, next ↦ ended next end ▷ (_ ↦ HashRule {algorithm = number_at b at 1 end, flags = number_at b (at + 1) 1 end, rounds = number_at b (at + 2) 2 end, salt}));
+      52 ↦ Certificate {usage = number_at b at 1 end, selector = number_at b (at + 1) 1 end, matching = number_at b (at + 2) 1 end, value = bytes_at b (at + 3) (end - at - 3) end};
+      64 ↦ binding_at b at end False;
+      65 ↦ binding_at b at end True;
+      257 ↦ string_at b (at + 1) end ▷ (tag, next ↦ Authority {flags = number_at b at 1 end, tag, value = bytes_at b next (end - next) end});
+      _ ↦ Other type (bytes_at b at (end - at) end))
+
+ended : ℤ × ℤ → 𝟙 ✗ BadDns
+  at, end ↦ at = end ▷ (True ↦ (); False ✗ BadDns at "a record has the wrong size")
+
+address_in : Array Byte × ℤ × ℤ × ℤ → Address ✗ BadDns
+  b, at, size, end ↦ ended (at + size) end ▷ (_ ↦ address_of_bytes (part b at size) ▷ (address ↦ address; ✗ _ ✗ BadDns at "a record has the wrong size"))
+
+only_name : Array Byte × ℤ × ℤ → Name ✗ BadDns
+  b, at, end ↦ name_at b at end ▷ (name, next ↦ ended next end ▷ (_ ↦ name))
+
+each_string : Array Byte × ℤ × ℤ × List (Array Byte) → List (Array Byte) ✗ BadDns
+  trust finishes
+  b, at, end, found  ↦ at ≥ end ▷ (True ↦ reverse found; False ↦ string_at b at end ▷ (s, next ↦ each_string b next end (s ∷ found)))
+
+each_window : Array Byte × ℤ × ℤ × ℤ × List ℤ → List ℤ ✗ BadDns
+  trust finishes
+  b, at, end, before, found  ↦ at ≥ end ▷ (
+      True ↦ reverse found;
+      False ↦ (number_at b at 1 end, number_at b (at + 1) 1 end) ▷ (window, size ↦ window ≤ before ∨ ¬ size ∈ 1‥32 ▷ (
+      True ✗ BadDns at "the list of types is wrong";
+      False ↦ each_window b (at + 2 + size) end window (types_in (bytes_at b (at + 2) size end) window 0 found))))
+
+types_in : Array Byte × ℤ × ℤ × List ℤ → List ℤ
+  trust finishes
+  b, window, n, found  ↦ n ≥ #b * 8 ▷ (True ↦ found; False ↦ types_in b window (n + 1) ((item_at b (n / 8) / 2^(7 - n mod 8)) mod 2 = 1 ▷ (True ↦ window * 256 + n ∷ found; False ↦ found)))
+
+binding_at : Array Byte × ℤ × ℤ × Bool → Data ✗ BadDns
+  b, at, end, secure_web ↦ name_at b (at + 2) end ▷ (target, next ↦ Binding {secure_web, priority = number_at b at 2 end, target, params = each_param b next end (-1) []})
+
+each_param : Array Byte × ℤ × ℤ × ℤ × List Param → List Param ✗ BadDns
+  trust finishes
+  b, at, end, before, found  ↦ at ≥ end ▷ (
+      True ↦ reverse found;
+      False ↦ (number_at b at 2 end, number_at b (at + 2) 2 end) ▷ (key, size ↦ key ≤ before ▷ (
+      True ✗ BadDns at "the parameters are out of order";
+      False ↦ each_param b (at + 4 + size) end key (param_from key (bytes_at b (at + 4) size end) at ∷ found))))
+
+param_from : ℤ × Array Byte × ℤ → Param ✗ BadDns
+  0, b, at  ↦ #b mod 2 = 0 ∧ #b > 0 ▷ (True ↦ Needs (map (every b 0 2) (piece ↦ big_number piece 0 2)); False ✗ BadDns at "a parameter has the wrong size")
+  1, b, _   ↦ Speaks (each_string b 0 (#b) [])
+  2, b, at  ↦ #b = 0 ▷ (True ↦ OnlyThese; False ✗ BadDns at "a parameter has the wrong size")
+  3, b, at  ↦ #b = 2 ▷ (True ↦ AtPort (big_number b 0 2); False ✗ BadDns at "a parameter has the wrong size")
+  4, b, at  ↦ Near (addresses_in b 4 at)
+  5, b, _   ↦ Hello b
+  6, b, at  ↦ Near (addresses_in b 16 at)
+  n, b, _   ↦ Param n b
+
+addresses_in : Array Byte × (1‥16) × ℤ → List Address ✗ BadDns
+  b, size, at ↦ #b = 0 ∨ #b mod size ≠ 0 ▷ (True ✗ BadDns at "a parameter has the wrong size"; False ↦ each_address (every b 0 size) at [])
+
+each_address : List (Array Byte) × ℤ × List Address → List Address ✗ BadDns
+  [], _, found         ↦ reverse found
+  b ∷ rest, at, found  ↦ address_of_bytes b ▷ (address ↦ each_address rest at (address ∷ found); ✗ _ ✗ BadDns at "a parameter has the wrong size")
+
+every : Array Byte × ℤ × (1‥16) → List (Array Byte)
+  trust finishes
+  b, at, size  ↦ at + size > #b ▷ (True ↦ []; False ↦ part b at size ∷ every b (at + size) size)
+
+no_out : Out = Out {parts = [], size = 0, places = t.empty}
+
+plus : Out × Array Byte → Out
+  o, b ↦ o {parts = b ∷ o.parts, size = o.size + #b}
+
+plus_name : Out × Name × Bool → Out
+  o, [], _                   ↦ plus o [0]
+  o, label ∷ rest, shortens  ↦ name_key (label ∷ rest) ▷ (key ↦ (shortens ▷ (True ↦ t.find o.places key; False ↦ None)) ▷ (
+      Some place ↦ plus o (big_bytes (49152 + place) 2);
+      None ↦ plus_name (plus (o.size < 16384 ▷ (True ↦ o {places = t.put o.places key o.size}; False ↦ o)) ([(#label) mod 256] ⧺ label)) rest shortens))
+
+name_key : Name → Text
+  name ↦ name_text (lower_name name)
+
+string_bytes : Array Byte → Array Byte ✗ BadDns
+  s ↦ #s > 255 ▷ (True ✗ BadDns 0 "a string is longer than 255 bytes"; False ↦ [(#s) mod 256] ⧺ s)
+
+encode : Message → Array Byte ✗ BadDns
+  m ↦ whole_message m ▷ (o ↦ joined (reverse o.parts))
+
+encode_within : Message × ℤ → Array Byte ✗ BadDns
+  m, most ↦ encode m ▷ (b ↦ #b ≤ most ▷ (True ↦ b; False ↦ encode (m {cut = True, answers = [], authorities = [], others = []})))
+
+whole_message : Message → Out ✗ BadDns
+  m ↦ (extra_records m) ▷ (extra ↦
+      joined [big_bytes m.id 2, big_bytes (bit m.is_answer 32768 + m.purpose * 2048 + bit m.authoritative 1024 + bit m.cut 512 + bit m.wants_recursion 256 + bit m.has_recursion 128 + bit m.verified 32 + bit m.unchecked 16 + m.code mod 16) 2, big_bytes (#m.questions) 2, big_bytes (#m.answers) 2, big_bytes (#m.authorities) 2, big_bytes (#m.others + #extra) 2] ▷ (head ↦
+      each_put_record (fold m.questions (plus no_out head) (o, q ↦ plus (plus_name o q.name True) (big_bytes q.type 2 ⧺ big_bytes q.class 2))) (m.answers ⧺ m.authorities ⧺ m.others ⧺ extra)))
+
+bit : Bool × ℤ → ℤ
+  True, n   ↦ n
+  False, _  ↦ 0
+
+extra_records : Message → List Record ✗ BadDns
+  m ↦ m.extra ▷ (
+      Some e ↦ [Record {name = [], class = e.size, lasts = (m.code / 16) * 16777216 + e.version * 65536 + bit e.wants_signatures 32768, data = Other 41 (joined (map e.options (n, b ↦ big_bytes n 2 ⧺ big_bytes (#b) 2 ⧺ b)))}];
+      None ↦ m.code > 15 ▷ (True ✗ BadDns 0 "this code needs `extra`"; False ↦ []))
+
+each_put_record : Out × List Record → Out ✗ BadDns
+  o, []        ↦ o
+  o, r ∷ rest  ↦ plus (plus_name o r.name True) (big_bytes (type_of r.data) 2 ⧺ big_bytes r.class 2 ⧺ big_bytes r.lasts 4) ▷ (o ↦ put_data (o {parts = [], size = o.size + 2}) r.data True ▷ (made ↦ made.size - o.size - 2 ▷ (size ↦
+      size > 65535 ▷ (True ✗ BadDns 0 "a record is too large"; False ↦ each_put_record (made {parts = made.parts ⧺ (big_bytes size 2 ∷ o.parts)}) rest))))
+
+put_data : Out × Data × Bool → Out ✗ BadDns
+  o, data, shortens ↦ data ▷ (
+      Host address ↦ plus o (address_bytes address);
+      NameServer name ↦ plus_name o name shortens;
+      Alias name ↦ plus_name o name shortens;
+      Pointer name ↦ plus_name o name shortens;
+      Redirect name ↦ plus_name o name False;
+      Mail preference exchange ↦ plus_name (plus o (big_bytes preference 2)) exchange shortens;
+      Start server person serial refresh retry expire negative ↦ plus (plus_name (plus_name o server shortens) person shortens) (joined (map [serial, refresh, retry, expire, negative] (n ↦ big_bytes n 4)));
+      Words strings ↦ plus o (strings_bytes strings);
+      Service priority weight port target ↦ plus_name (plus o (big_bytes priority 2 ⧺ big_bytes weight 2 ⧺ big_bytes port 2)) target False;
+      Rule order preference flags services pattern replacement ↦ plus_name (plus o (big_bytes order 2 ⧺ big_bytes preference 2 ⧺ strings_bytes [flags, services, pattern])) replacement False;
+      Binding _ priority target params ↦ plus (plus_name (plus o (big_bytes priority 2)) target False) (params_bytes params);
+      Authority flags tag value ↦ plus o (big_bytes flags 1 ⧺ string_bytes tag ⧺ value);
+      Signer tag algorithm digest_kind digest ↦ plus o (big_bytes tag 2 ⧺ big_bytes algorithm 1 ⧺ big_bytes digest_kind 1 ⧺ digest);
+      Key flags protocol algorithm key ↦ plus o (big_bytes flags 2 ⧺ big_bytes protocol 1 ⧺ big_bytes algorithm 1 ⧺ key);
+      Signature covers algorithm labels lasted expires began tag signer signature ↦ plus (plus_name (plus o (big_bytes covers 2 ⧺ big_bytes algorithm 1 ⧺ big_bytes labels 1 ⧺ big_bytes lasted 4 ⧺ big_bytes expires 4 ⧺ big_bytes began 4 ⧺ big_bytes tag 2)) signer False) signature;
+      NextName next types ↦ plus (plus_name o next False) (types_bytes types);
+      NextHash algorithm flags rounds salt next types ↦ plus o (big_bytes algorithm 1 ⧺ big_bytes flags 1 ⧺ big_bytes rounds 2 ⧺ string_bytes salt ⧺ string_bytes next ⧺ types_bytes types);
+      HashRule algorithm flags rounds salt ↦ plus o (big_bytes algorithm 1 ⧺ big_bytes flags 1 ⧺ big_bytes rounds 2 ⧺ string_bytes salt);
+      Certificate usage selector matching value ↦ plus o (big_bytes usage 1 ⧺ big_bytes selector 1 ⧺ big_bytes matching 1 ⧺ value);
+      Fingerprint algorithm kind value ↦ plus o (big_bytes algorithm 1 ⧺ big_bytes kind 1 ⧺ value);
+      Other _ b ↦ plus o b)
+
+strings_bytes : List (Array Byte) → Array Byte ✗ BadDns
+  []        ↦ []
+  s ∷ rest  ↦ string_bytes s ⧺ strings_bytes rest
+
+types_bytes : List ℤ → Array Byte
+  types ↦ each_types (sorted_by types (a, b ↦ a ≤ b))
+
+each_types : List ℤ → Array Byte
+  trust finishes
+  []           ↦ []
+  type ∷ rest  ↦ type / 256 ▷ (window ↦ keep (type ∷ rest) (n ↦ n / 256 = window) ▷ (own ↦ fold own 0 (most, n ↦ n mod 256 > most ▷ (True ↦ n mod 256; False ↦ most)) / 8 + 1 ▷ (size ↦
+      big_bytes window 1 ⧺ big_bytes size 1 ⧺ freeze (each_bit (array size 0) own) ⧺ each_types (keep rest (n ↦ n / 256 ≠ window)))))
+
+each_bit : (Array Byte)¹ × List ℤ → (Array Byte)¹
+  made, []        ↦ made
+  made, n ∷ rest  ↦ look_at made ((n mod 256) / 8) ▷ (made, old ↦ each_bit (put_at made ((n mod 256) / 8) ((old / 2^(7 - n mod 8)) mod 2 = 1 ▷ (True ↦ old; False ↦ (old + 2^(7 - n mod 8)) mod 256))) rest)
+
+params_bytes : List Param → Array Byte ✗ BadDns
+  params ↦ each_param_bytes (sorted_by params (a, b ↦ param_key a ≤ param_key b)) (-1)
+
+param_key : Param → ℤ
+  Needs _         ↦ 0
+  Speaks _        ↦ 1
+  OnlyThese       ↦ 2
+  AtPort _        ↦ 3
+  Near addresses  ↦ addresses ▷ (a ∷ _ ↦ #address_bytes a = 4 ▷ (True ↦ 4; False ↦ 6); [] ↦ 4)
+  Hello _         ↦ 5
+  Param n _       ↦ n
+
+each_param_bytes : List Param × ℤ → Array Byte ✗ BadDns
+  [], _             ↦ []
+  p ∷ rest, before  ↦ param_key p = before ▷ (True ✗ BadDns 0 "a parameter stands twice"; False ↦ param_bytes p ▷ (b ↦ big_bytes (param_key p) 2 ⧺ big_bytes (#b) 2 ⧺ b ⧺ each_param_bytes rest (param_key p)))
+
+param_bytes : Param → Array Byte ✗ BadDns
+  Needs keys      ↦ joined (map (sorted_by keys (a, b ↦ a ≤ b)) (n ↦ big_bytes n 2))
+  Speaks names    ↦ strings_bytes names
+  OnlyThese       ↦ []
+  AtPort n        ↦ big_bytes n 2
+  Near addresses  ↦ joined (map addresses address_bytes)
+  Hello b         ↦ b
+  Param _ b       ↦ b
+
+answers_for : Message × Name × ℤ → List Data
+  m, name, type ↦ each_answer m name type 16
+
+each_answer : Message × Name × ℤ × ℤ → List Data
+  m, name, type, left ↦ map (keep m.answers (r ↦ type_of r.data = type ∧ same_name r.name name)) (r ↦ r.data) ▷ (
+      [] ↦ left ≤ 0 ▷ (True ↦ []; False ↦ keep m.answers (r ↦ same_name r.name name ∧ (r.data ▷ (Alias _ ↦ True; _ ↦ False))) ▷ (r ∷ _ ↦ (r.data ▷ (Alias to ↦ each_answer m to type (left - 1); _ ↦ [])); [] ↦ []));
+      found ↦ found)
+
+signed_bytes : Record × List Record → Array Byte ✗ BadDns
+  signature, records ↦ signature.data ▷ (
+      Signature covers algorithm labels lasted expires began tag signer _ ↦ records_sorted records ▷ (all ↦
+          (joined (reverse ((put_data no_out (Signature {covers, algorithm, labels, lasted, expires, began, tag, signer = lower_name signer, signature = []}) False).parts))) ⧺ joined (map all (r, b ↦
+          (joined (reverse ((plus_name no_out (covered_name (lower_name r.name) labels) False).parts))) ⧺ big_bytes covers 2 ⧺ big_bytes r.class 2 ⧺ big_bytes lasted 4 ⧺ big_bytes (#b) 2 ⧺ b)));
+      _ ✗ BadDns 0 "this record is no signature")
+
+covered_name : Name × ℤ → Name
+  name, labels ↦ #name > labels ▷ (True ↦ bytes "*" ∷ without_first name (#name - labels); False ↦ name)
+
+records_sorted : List Record → List (Record × Array Byte) ✗ BadDns
+  records ↦ each_plain records [] ▷ (found ↦ without_twins (sorted_by found ((_, a), (_, b) ↦ compare_bytes a b ≤ 0)))
+
+without_twins : List (Record × Array Byte) → List (Record × Array Byte)
+  trust finishes
+  (r, a) ∷ (s, b) ∷ rest  ↦ a = b ▷ (True ↦ without_twins ((s, b) ∷ rest); False ↦ (r, a) ∷ without_twins ((s, b) ∷ rest))
+  found                   ↦ found
+
+each_plain : List Record × List (Record × Array Byte) → List (Record × Array Byte) ✗ BadDns
+  [], found        ↦ found
+  r ∷ rest, found  ↦ put_data no_out (lowered r.data) False ▷ (o ↦ each_plain rest ((r, joined (reverse o.parts)) ∷ found))
+
+lowered : Data → Data
+  NameServer name           ↦ NameServer (lower_name name)
+  Alias name                ↦ Alias (lower_name name)
+  Pointer name              ↦ Pointer (lower_name name)
+  Redirect name             ↦ Redirect (lower_name name)
+  Mail preference exchange  ↦ Mail preference (lower_name exchange)
+  Start server person serial refresh retry expire negative  ↦ Start (lower_name server) (lower_name person) serial refresh retry expire negative
+  Service priority weight port target  ↦ Service priority weight port (lower_name target)
+  Rule order preference flags services pattern replacement  ↦ Rule order preference flags services pattern (lower_name replacement)
+  data                      ↦ data
+
+key_tag : Data → Maybe ℤ
+  data ↦ data ▷ (Key flags protocol algorithm key ↦ tag_sum (big_bytes flags 2 ⧺ big_bytes protocol 1 ⧺ big_bytes algorithm 1 ⧺ key) 0 0 ▷ (n ↦ Some ((n + (n / 65536) mod 65536) mod 65536)); _ ↦ None)
+
+tag_sum : Array Byte × ℤ × ℤ → ℤ
+  b, at, sum ↦ at ≥ #b ▷ (True ↦ sum; False ↦ tag_sum b (at + 1) (sum + (at mod 2 = 0 ▷ (True ↦ item_at b at * 256; False ↦ item_at b at))))
+
+stream_bytes : Array Byte → Array Byte
+  b ↦ big_bytes (#b) 2 ⧺ b
+
+stream_parts : Array Byte → List (Array Byte) × Array Byte
+  b ↦ each_stream_part b 0 []
+
+each_stream_part : Array Byte × ℤ × List (Array Byte) → List (Array Byte) × Array Byte
+  trust finishes
+  b, at, found  ↦ at + 2 > #b ∨ at + 2 + big_or_zero b at > #b ▷ (True ↦ (reverse found, part b at (#b - at)); False ↦ big_number b at 2 ▷ (n ↦ each_stream_part b (at + 2 + n) (part b (at + 2) n ∷ found)))
+
+big_or_zero : Array Byte × ℤ → ℤ
+  b, at ↦ at + 2 > #b ▷ (True ↦ 0; False ↦ big_number b at 2)
+
+name_again : Text → Text ✗ BadDns
+  w ↦ name_text (name_from w)
+
+test name_again
+  "www.example.com."    ↦ "www.example.com"
+  "."                   ↦ "."
+  "a\\.b.c\\032d\\\\e"  ↦ "a\\.b.c\\032d\\\\e"
+  "a..b"                ✗ BadDns 0 "a label has 1 to 63 bytes"
+  "a.b\\"               ✗ BadDns 0 "`\\` stands before a sign or three digits"
+
+looked_for : Text → List Text ✗ BadDns
+  w ↦ [name_from "x.org", name_from "Y.org", name_from "z.org"] ▷ (
+      [x, y, z] ↦ (asking x 1 7) {answers = [Record {name = y, class = 1, lasts = 9, data = Alias z}, Record {name = x, class = 1, lasts = 9, data = Alias (lower_name y)}, Record {name = z, class = 1, lasts = 9, data = Words [bytes "x"]}]} ▷ (m ↦
+      map (answers_for (decode (encode m)) (name_from w) 16) (d ↦ d ▷ (Words _ ↦ "words"; _ ↦ "other")));
+      _ ↦ [])
+
+test looked_for
+  "X.ORG"  ↦ ["words"]
+  "z.org"  ↦ ["words"]
+  "a.org"  ↦ []
+
+turned_around : Text → Text
+  w ↦ address_from w ▷ (address ↦ name_text (reverse_name address); ✗ _ ↦ "?")
+
+test turned_around
+  "192.0.2.7"    ↦ "7.2.0.192.in-addr.arpa"
+  "2001:db8::1"  ↦ "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa"
+
+decoded_wrong : List Byte → 𝟙 ✗ BadDns
+  ns ↦ decode (packed ([0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0] ⧺ ns)) ▷ (_ ↦ ())
+
+test decoded_wrong
+  [0, 0, 1, 0, 1]               ↦ ()
+  [192, 12, 0, 1, 0, 1]         ✗ BadDns 12 "a name points forward"
+  [1, 97, 192, 12, 0, 1, 0, 1]  ✗ BadDns 14 "a name points forward"
+  [64, 0, 0, 1, 0, 1]           ✗ BadDns 12 "this kind of label does not exist"
+  [0, 0, 1, 0]                  ✗ BadDns 15 "the message ends too early"
+  [0, 0, 1, 0, 1, 9]            ✗ BadDns 17 "a record has the wrong size"

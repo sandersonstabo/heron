@@ -51,6 +51,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |
+| `protocol/dns` | DNS messages with every common kind of record, names, EDNS, and what a DNSSEC signature covers |
 | `protocol/http` | A server, and a client for `http://` |
 | `protocol/sse` | Server-sent events in both directions |
 | `protocol/url` | Addresses on the web by RFC 3986: reading, writing, and following one from another |
