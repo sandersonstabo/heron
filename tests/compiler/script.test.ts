@@ -23,6 +23,40 @@ shown : List Text × ℤ ⇝¹ ℤ needs print
     ).toEqual({ status: 2, stdout: "0a\n1b\n", stderr: "", bytes: Buffer.from("0a\n1b\n") });
   });
 
+  test("does the first work of a started script in that script", () => {
+    const divided = "[DIVISION_BY_ZERO]: a number was divided by zero\n";
+    expect(
+      ran(`main : List Text ⇝¹ 𝟙 needs print
+  _ ⇒
+    a ← start (shared (12, 0) 1)
+    b ← start (shared (12, 3) 1)
+    c ← start (asked 0 given limit = (() ↦ answer 0))
+    _ ← start (shared (1, 0) 1)
+    ← answer ()
+    ← shown a
+    ← shown b
+    ← shown c
+
+shown : Running ℤ ⇝¹ 𝟙 needs print
+  r ⇒
+    t ← wait r ▷ (n ↦ decimal n ⧺ "\\n"; ✗ Fault t ↦ t)
+    ← t @ print
+
+port limit : 𝟙 → ℤ
+  _ ⇒ ! 4
+
+shared : (ℤ × ℤ) × ℤ ⇝¹ ℤ
+  (a, b), c when a / b > c ⇒ ! a / b
+  _, _ ⇒ ! 0
+
+asked : ℤ ⇝¹ ℤ needs limit
+  n ⇒
+    m ← () @ limit
+    ! 8 / (n + m)
+`),
+    ).toMatchObject({ status: 0, stdout: `${divided}4\n${divided}`, stderr: divided });
+  });
+
   test("reads and writes files and says what is wrong with them", () => {
     const root = write_files({ "a.txt": "één" });
     const program = `main : List Text ⇝¹ 𝟙 ✗ Text needs read, write, print
