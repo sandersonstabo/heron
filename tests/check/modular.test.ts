@@ -28,7 +28,7 @@ describe("a number modulo n", () => {
 total : List W32 → W32
   ws ↦ fold ws 0 (a, b ↦ a * 31 + b)
 
-test total
+test total from "docs/core.md"
   table  ↦ 3735929582
   []     ↦ 0
 `;
@@ -40,7 +40,7 @@ test("a total that starts in a small range can outgrow it", () => {
   const rules = `product : List ℤ × 0‥255 → ℤ
   ns, b ↦ fold ns b (t, n ↦ t * n)
 
-test product
+test product from "docs/core.md"
   ([4611686018427387904, 3], 3)  ↦ 41505174165846491136
 `;
   expect(tested(rules)).toMatchObject({ status: 0, stdout: "1 passed\n" });

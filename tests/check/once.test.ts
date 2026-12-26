@@ -36,18 +36,18 @@ describe("arrays", () => {
 
   test("change in place and are read after", () => {
     expect(
-      tested("f : ℤ → List ℤ\n  n ↦ [item_at a 0, item_at a 1, item_at a 2, size a, seen]\n      where (b, seen) = look_at (put_at (array 3 n) 1 7) 1, a = freeze (put_at b 2 9)\n\ntest f\n  5  ↦ [5, 7, 9, 3, 7]\n"),
+      tested("f : ℤ → List ℤ\n  n ↦ [item_at a 0, item_at a 1, item_at a 2, size a, seen]\n      where (b, seen) = look_at (put_at (array 3 n) 1 7) 1, a = freeze (put_at b 2 9)\n\ntest f from \"docs/core.md\"\n  5  ↦ [5, 7, 9, 3, 7]\n"),
     ).toMatchObject({ status: 0 });
-    expect(tested("f : ℤ → Array Text\n  n ↦ freeze (array n \"a\")\n\ntest f\n  2  ↦ freeze (put_at (array 2 \"b\") 0 \"a\" ▷ (a ↦ put_at a 1 \"a\"))\n")).toMatchObject({ status: 0 });
+    expect(tested("f : ℤ → Array Text\n  n ↦ freeze (array n \"a\")\n\ntest f from \"docs/core.md\"\n  2  ↦ freeze (put_at (array 2 \"b\") 0 \"a\" ▷ (a ↦ put_at a 1 \"a\"))\n")).toMatchObject({ status: 0 });
   });
 
   test.each(["-1", "3"])("index %s is outside", (index) => {
-    expect(tested(`f : ℤ → ℤ\n  n ↦ item_at (freeze (array 3 0)) n\n\ntest f\n  ${index}  ↦ 0\n`)).toMatchObject({ status: 70, stderr: expect.stringMatching(/^\[INDEX_OUTSIDE\]: an index is outside the array\n\n {2}f {2}\S+:1\n$/) });
+    expect(tested(`f : ℤ → ℤ\n  n ↦ item_at (freeze (array 3 0)) n\n\ntest f from "docs/core.md"\n  ${index}  ↦ 0\n`)).toMatchObject({ status: 70, stderr: expect.stringMatching(/^\[INDEX_OUTSIDE\]: an index is outside the array\n\n {2}f {2}\S+:1\n$/) });
   });
 
   test("refuses an array that cannot fit before filling any memory", () => {
     const started = performance.now();
-    expect(tested("f : ℤ → ℤ\n  n ↦ size (freeze (array n 0))\n\ntest f\n  200000000000  ↦ 0\n")).toMatchObject({ status: 70, stderr: expect.stringContaining("[MEMORY_EXHAUSTED]") });
+    expect(tested("f : ℤ → ℤ\n  n ↦ size (freeze (array n 0))\n\ntest f from \"docs/core.md\"\n  200000000000  ↦ 0\n")).toMatchObject({ status: 70, stderr: expect.stringContaining("[MEMORY_EXHAUSTED]") });
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });

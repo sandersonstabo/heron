@@ -17,6 +17,29 @@ export const run = (program: string, input: string | Buffer = "", ...words: Read
   return { status, stdout: stdout.toString(), stderr: stderr.toString(), bytes: stdout };
 };
 
+export const run_beside = (program: string, ...words: ReadonlyArray<string>) =>
+  new Promise<{ status: number | null; text: string }>((resolve) => {
+    const child = spawn(program, words, { stdio: ["ignore", "pipe", "pipe"], timeout: 100_000 });
+    const seen = { text: "" };
+    const collect = (part: string) => (seen.text += part);
+    child.stdout.setEncoding("utf8").on("data", collect);
+    child.stderr.setEncoding("utf8").on("data", collect);
+    child.on("close", (status) => resolve({ status, text: seen.text }));
+  });
+
+export const in_lanes = async <A, B>(count: number, items: ReadonlyArray<A>, work: (item: A, index: number) => Promise<B>): Promise<ReadonlyArray<B>> => {
+  const waiting = [...items.entries()];
+  const done: Array<B> = [];
+  const lane = async (): Promise<void> => {
+    const next = waiting.shift();
+    if (next === undefined) return;
+    done[next[0]] = await work(next[1], next[0]);
+    await lane();
+  };
+  await Promise.all(Array.from({ length: count }, lane));
+  return done;
+};
+
 export const build_with = (compiler: string, source: string, goal: Goal): string => {
   const path = new_path(goal);
   const { status, stderr } = run(compiler, "", ...(goal === "test" ? ["build", "--tests"] : ["build"]), source, path);

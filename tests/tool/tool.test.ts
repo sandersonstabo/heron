@@ -24,12 +24,12 @@ describe("heron run", () => {
 describe("heron test", () => {
   test("runs the tests of every file in a folder", () => {
     const root = write_files({
-      "a.heron": "gives f\n\nf : ℤ → ℤ\n  n ↦ n\n\ntest f\n  1 ↦ 1\n  2 ↦ 3\n",
+      "a.heron": "gives f\n\nf : ℤ → ℤ\n  n ↦ n\n\ntest f from \"docs/core.md\"\n  1 ↦ 1\n  2 ↦ 3\n",
       "main.heron": "main : Text → Text\n  t ↦ t\n",
-      "b/c.heron": "use a\n\ng : ℤ → ℤ\n  n ↦ f n\n\ntest g\n  1 ↦ 1\n",
+      "b/c.heron": "use a\n\ng : ℤ → ℤ\n  n ↦ f n\n\ntest g from \"docs/core.md\"\n  1 ↦ 1\n",
       "node_modules/d.heron": "not heron",
     });
-    expect(heron("test", root)).toMatchObject({ status: 1, stdout: `failed  ${root}/a.heron:8:3\n  2 ↦ 3\n2 passed, 1 failed\n` });
+    expect(heron("test", root)).toMatchObject({ status: 1, stdout: expect.stringMatching(/^3 functions have no faults\nfailed {2}\S+a\.heron:8:3\n {2}2 ↦ 3\n\d+ passed, 1 failed\n$/u) });
   });
 });
 

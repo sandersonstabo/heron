@@ -38,12 +38,12 @@ describe("compiled programs", () => {
   });
 
   test("a wrong expectation fails", () => {
-    const { status, stdout } = tested("same : ℤ → ℤ ✗ Text\n  0 ✗ \"zero\"\n  n ↦ n\n\ntest same\n  1 ↦ 2\n  1 ✗ \"zero\"\n  0 ✗ \"one\"\n  0 ↦ 0\n  1 ↦ 1\n  0 ✗ \"zero\"\n");
+    const { status, stdout } = tested("same : ℤ → ℤ ✗ Text\n  0 ✗ \"zero\"\n  n ↦ n\n\ntest same from \"docs/core.md\"\n  1 ↦ 2\n  1 ✗ \"zero\"\n  0 ✗ \"one\"\n  0 ↦ 0\n  1 ↦ 1\n  0 ✗ \"zero\"\n");
     expect(status).toBe(1);
     expect(stdout.match(/^failed .*$/gmu)).toHaveLength(4);
     expect(stdout).toContain(":6:3\n  1 ↦ 2\n");
     expect(stdout).toContain("2 passed, 4 failed\n");
-    expect(tested("f : ℤ → ℤ ✗ NotHex\n  n ↦ n\n\ntest f\n  0 ↦ from_hex \"z\"\n")).toMatchObject({ status: 1, stdout: expect.stringContaining("failed") });
+    expect(tested("f : ℤ → ℤ ✗ NotHex\n  n ↦ n\n\ntest f from \"docs/core.md\"\n  0 ↦ from_hex \"z\"\n")).toMatchObject({ status: 1, stdout: expect.stringContaining("failed") });
   });
 
   test.each([
@@ -53,7 +53,7 @@ describe("compiled programs", () => {
     ["code (scalar n)", "-1", "Unicode scalar"],
     ["code (scalar n)", "36893488147419103297", "Unicode scalar"],
   ])("%s for %s stops the program", (body, input, message) => {
-    const source = `f : ℤ → ℤ\n  n ↦ ${body}\n\ntest f\n  ${input} ↦ 0\n`;
+    const source = `f : ℤ → ℤ\n  n ↦ ${body}\n\ntest f from "docs/core.md"\n  ${input} ↦ 0\n`;
     expect(tested(source)).toMatchObject({ status: 70, stderr: expect.stringContaining(message) });
   });
 
@@ -86,7 +86,7 @@ describe("compiled programs", () => {
   });
 
   test("a long loop does not use up the stack", () => {
-    expect(tested("sum : ℤ × ℤ → ℤ\n  n, total ↦ total   when n ≤ 0\n  n, total ↦ sum (n - 1) (total + n)\n\ntest sum\n  (20000000, 0) ↦ 200000010000000\n").status).toBe(0);
+    expect(tested("sum : ℤ × ℤ → ℤ\n  n, total ↦ total   when n ≤ 0\n  n, total ↦ sum (n - 1) (total + n)\n\ntest sum from \"docs/core.md\"\n  (20000000, 0) ↦ 200000010000000\n").status).toBe(0);
   });
 });
 

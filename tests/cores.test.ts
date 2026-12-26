@@ -24,7 +24,7 @@ same : ℤ × ℤ → Bool
   count, k ↦ map∥ ns work = map ns work ∧ map∥ ns inner = map ns inner ∧ map (map∥ ns (n ↦ (x ↦ x + busy k n))) (f ↦ f 1) = map ns (n ↦ 1 + busy k n)
       where ns = numbers count [], start = "a" ⧺ decimal count, work = (n ↦ grown (start ⧺ decimal (busy k n)) 6), inner = (n ↦ map∥ (numbers (n mod 9) []) (m ↦ busy k m))
 
-test same
+test same from "docs/core.md"
   (0, 1)      ↦ True
   (1, 1)      ↦ True
   (700, 1)    ↦ True

@@ -1,11 +1,11 @@
 import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { compiler, run, write_files } from "../heron.ts";
+import { compiler, in_lanes, run_beside, write_files } from "../heron.ts";
 
 const sections = readFileSync("src/tool/codes.md", "utf8").split("\n## ").slice(1).map((text) => ({ code: text.slice(0, text.indexOf("\n")), text }));
 const examples = sections.flatMap(({ code, text }) =>
-  [...text.matchAll(/```(wrong|right)\n(.*?)```/gsu)].map(([, kind = "", source = ""]) => ({ code, kind, source })),
+  [...text.matchAll(/```(wrong|right)( in heron test)?\n(.*?)```/gsu)].map(([, kind = "", tried, source = ""]) => ({ code, kind, command: tried === undefined ? "check" : "test", source })),
 );
 
 describe("the page of error codes", () => {
@@ -16,12 +16,12 @@ describe("the page of error codes", () => {
     expect(new Set(sections.map(({ code }) => code))).toEqual(new Set(printed.filter((code) => code !== undefined && !unnamed.has(code))));
   });
 
-  test("has wrong examples that give their code, and right ones that pass", () => {
+  test("has wrong examples that give their code, and right ones that pass", async () => {
     const root = write_files(Object.fromEntries(examples.map(({ source }, index) => [`example_${index}.heron`, source])));
-    const outcomes = examples.map(({ code, kind }, index) => {
-      const { stderr } = run(compiler(), "", "check", join(root, `example_${index}.heron`));
-      return { code, kind, found: [...new Set([...stderr.matchAll(/^\[([A-Z_]+)\]/gmu)].map(([, found]) => found))] };
+    const outcomes = await in_lanes(4, examples, async ({ code, kind, command }, index) => {
+      const { text } = await run_beside(compiler(), command, join(root, `example_${index}.heron`));
+      return { code, kind, found: [...new Set([...text.matchAll(/^\[([A-Z_]+)\]/gmu)].map(([, found]) => found))] };
     });
     expect(outcomes).toEqual(outcomes.map(({ code, kind }) => ({ code, kind, found: kind === "wrong" ? [code] : [] })));
-  });
+  }, 60_000);
 });

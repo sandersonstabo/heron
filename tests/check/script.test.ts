@@ -106,7 +106,7 @@ describe("a port", () => {
   });
 
   test("never reaches the outside from a test", () => {
-    const tested = (more: string) => problems(`f : Text ⇝¹ 𝟙 needs print\n  t ⇒ ⇒ t @ print\n\ntest f\n  "a"${more} ↦ ()\n`);
+    const tested = (more: string) => problems(`f : Text ⇝¹ 𝟙 needs print\n  t ⇒ ⇒ t @ print\n\ntest f from "docs/core.md"\n  "a"${more} ↦ ()\n`);
     expect(tested("")).toEqual(["a test never reaches the outside, so say what answers `print` with `given`"]);
     expect(tested(" given print = (_ ↦ answer ())")).toEqual([]);
   });

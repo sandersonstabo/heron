@@ -234,7 +234,7 @@ doubled : Text ⇝¹ ℤ ✗ Unknown needs price
     n ← w @ price
     ! n * 2
 
-test twice
+test twice from "docs/core.md"
   ["a", "b"] given price = ("a" ↦ answer 1; _ ↦ answer 2)  ↦ 603
   ["a", "b"] given price = ("a" ↦ answer 1; w ✗ Unknown w)  ✗ Unknown "b"
 `),

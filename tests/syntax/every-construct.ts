@@ -50,7 +50,13 @@ s : A ⇝¹ B ✗ E needs ask
         w)
   _ ⇒ ✗ E
 
+law f
+  ∀ x, y : List (0‥9). f x y = y   when x > 1 where z = x
+  ∀ x. f x
+
 test f
   [] ↦ [1, 2]
+
+test f from "RFC 1"
   1 given db = f ✗ E
 `;
