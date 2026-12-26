@@ -1,0 +1,241 @@
+gives Chunk ⊎, decode, encode, encode_with, chunks, chunk
+
+use std/compress/output (BadPack)
+use std/compress/zlib as zlib
+use std/data/words (copied_in)
+use std/format/binary
+use std/format/picture
+use std/hash/crc32 as crc32
+
+Chunk = Chunk {name : Text, content : Array Byte}
+Head  = Head {width : ℤ, height : ℤ, depth : 1‥16, kind : ℤ, woven : Bool}
+Look  = Look {head : Head, palette : Array Byte, clear : Array Byte, parts : 1‥4, channels : 1‥4, sample_size : 1‥2}
+Pass  = Pass {x : 0‥7, y : 0‥7, across : 1‥8, down : 1‥8}
+Told  = Told {head : Maybe Head, palette : Array Byte, clear : Array Byte, packed : List (Array Byte)}
+
+beginning : Array Byte = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+woven_passes : List Pass = [Pass 0 0 8 8, Pass 4 0 8 8, Pass 0 4 4 8, Pass 2 0 4 4, Pass 0 2 2 4, Pass 1 0 2 2, Pass 0 1 1 2]
+
+chunks : Array Byte → List Chunk ✗ BadPack
+  src ↦ ensure (#src ≥ 8 ∧ part src 0 8 = beginning) 0 "this is not a PNG" ▷ (_ ↦ each_chunk src 8 [])
+
+each_chunk : Array Byte × ℤ × List Chunk → List Chunk ✗ BadPack
+  trust finishes
+  src, at, found  ↦ high_number src at 4 ▷ (size ↦ piece src (at + 8) size ▷ (content ↦ ensure (high_number src (at + 8 + size) 4 = residue (crc32.digest (part src (at + 4) (size + 4)))) at "the checksum of a chunk is not right" ▷ (_ ↦
+      letters_of (part src (at + 4) 4) ▷ (name ↦ name = "IEND" ▷ (True ↦ reverse (Chunk {name, content} ∷ found); False ↦ each_chunk src (at + 12 + size) (Chunk {name, content} ∷ found))))))
+
+decode : Array Byte × ℤ → Picture ✗ BadPack
+  src, limit ↦ told (chunks src) (Told {head = None, palette = [], clear = [], packed = []}) ▷ (all ↦ all.head ▷ (
+      None ✗ BadPack 8 "the picture has no head";
+      Some head ↦ fits_limit head.width head.height limit ▷ (_ ↦ look_of head all.palette all.clear ▷ (look ↦ picture_of look (zlib.unpack_from (joined (reverse all.packed)) 0 (raw_size look passes 0) ▷ (made, _ ↦ made)) passes where passes = passes_for head))))
+
+passes_for : Head → List Pass
+  head ↦ head.woven ▷ (True ↦ woven_passes; False ↦ [Pass 0 0 1 1])
+
+told : List Chunk × Told → Told ✗ BadPack
+  [], all                         ↦ all
+  Chunk name content ∷ rest, all  ↦ told rest (name ▷ (
+      "IHDR" ↦ ensure (all.head = None) 8 "the picture has two heads" ▷ (_ ↦ all {head = Some (head_of content)});
+      "PLTE" ↦ ensure (#content mod 3 = 0 ∧ #content ≤ 768) 8 "the palette is not whole" ▷ (_ ↦ all {palette = content});
+      "tRNS" ↦ all {clear = content};
+      "IDAT" ↦ all {packed = content ∷ all.packed};
+      "IEND" ↦ all;
+      _ ↦ ensure (item_at (bytes name ⧺ [97]) 0 ≥ 97) 8 ("the chunk `" ⧺ name ⧺ "` is not known") ▷ (_ ↦ all)))
+
+head_of : Array Byte → Head ✗ BadPack
+  b ↦ ensure (#b = 13) 16 "the head has a wrong size" ▷ (_ ↦ ensure (item_at b 10 = 0 ∧ item_at b 11 = 0 ∧ item_at b 12 < 2) 26 "the head has an unknown method" ▷ (_ ↦
+      Head {width = high_number b 0 4, height = high_number b 4 4, depth = right_depth (item_at b 8) (item_at b 9), kind = item_at b 9, woven = item_at b 12 = 1}))
+
+right_depth : Byte × Byte → 1‥16 ✗ BadPack
+  8, kind   ↦ 8    when kind ∈ 0‥6 ∧ kind ≠ 1 ∧ kind ≠ 5
+  16, kind  ↦ 16   when kind ∈ 0‥6 ∧ kind ≠ 1 ∧ kind ≠ 5 ∧ kind ≠ 3
+  n, kind   ↦ n    when (n = 1 ∨ n = 2 ∨ n = 4) ∧ (kind = 0 ∨ kind = 3) ∧ n ∈ 1‥4
+  _, _      ✗ BadPack 24 "there is no such kind of pixel"
+
+look_of : Head × Array Byte × Array Byte → Look ✗ BadPack
+  head, palette, clear ↦ head.kind ▷ (
+      0 ↦ Look {head, palette, clear = known_clear clear 2, parts = 1, channels = with_clear 1 clear, sample_size};
+      2 ↦ Look {head, palette, clear = known_clear clear 6, parts = 3, channels = with_clear 3 clear, sample_size};
+      3 ↦ ensure (palette ≠ [] ∧ #clear * 3 ≤ #palette) 8 "the palette is missing or too small" ▷ (_ ↦ Look {head, palette, clear, parts = 1, channels = with_clear 3 clear, sample_size});
+      4 ↦ Look {head, palette, clear = [], parts = 2, channels = 2, sample_size};
+      _ ↦ Look {head, palette, clear = [], parts = 4, channels = 4, sample_size})
+      where sample_size = head.depth = 16 ▷ (True ↦ 2; False ↦ 1)
+
+known_clear : Array Byte × ℤ → Array Byte ✗ BadPack
+  clear, size  ↦ clear   when #clear = 0 ∨ #clear = size
+  _, _         ✗ BadPack 8 "the clear colour has a wrong size"
+
+with_clear : (1‥3) × Array Byte → 1‥4
+  n, clear ↦ #clear = 0 ▷ (True ↦ n; False ↦ n + 1)
+
+pass_width : Look × Pass → ℤ
+  look, pass ↦ (look.head.width - pass.x + pass.across - 1) / pass.across
+
+pass_height : Look × Pass → ℤ
+  look, pass ↦ (look.head.height - pass.y + pass.down - 1) / pass.down
+
+row_size : Look × ℤ → ℤ
+  look, width ↦ (width * look.parts * look.head.depth + 7) / 8
+
+raw_size : Look × List Pass × ℤ → ℤ
+  _, [], sum              ↦ sum
+  look, pass ∷ rest, sum  ↦ raw_size look rest (sum + pass_bytes look pass)
+
+pass_bytes : Look × Pass → ℤ
+  look, pass ↦ pass_width look pass ▷ (width ↦ width ≤ 0 ∨ pass_height look pass ≤ 0 ▷ (True ↦ 0; False ↦ pass_height look pass * (row_size look width + 1)))
+
+picture_of : Look × Array Byte × List Pass → Picture ✗ BadPack
+  look, raw, passes ↦ ensure (#raw = raw_size look passes 0) 8 "there are too few pixels" ▷ (_ ↦ (larger 0 look.head.width, larger 0 look.head.height) ▷ (width, height ↦
+      Picture {width, height, channels = look.channels, sample_size = look.sample_size, pixels = is_direct look ▷ (True ↦ plain_rows look raw 0 height; False ↦ freeze (each_pass look raw 0 passes (array (width * height * look.channels * look.sample_size) 0)))}))
+
+larger : (0‥) × ℤ → 0‥
+  a, b  ↦ b   when b > a
+  a, _  ↦ a
+
+is_direct : Look → Bool
+  look ↦ look.head.depth ≥ 8 ∧ look.head.kind ≠ 3 ∧ look.clear = [] ∧ ¬ look.head.woven
+
+plain_rows : Look × Array Byte × ℤ × ℤ → Array Byte ✗ BadPack
+  look, raw, at, height ↦ row_size look look.head.width ▷ (size ↦ freeze (each_row raw at size (step_of look) 0 height (array (size * height) 0)))
+
+step_of : Look → ℤ
+  look ↦ (look.parts * look.head.depth + 7) / 8
+
+each_row : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ BadPack
+  _, _, _, _, y, height, made           ↦ made   when y ≥ height
+  raw, at, size, step, y, height, made  ↦ at + y * (size + 1) ▷ (from ↦ each_row raw at size step (y + 1) height (unfiltered (known_filter (item_at raw from) from) raw (from + 1) size step (y * size) y made))
+
+known_filter : Byte × ℤ → 0‥4 ✗ BadPack
+  n, _   ↦ n   when n ≤ 4
+  _, at  ✗ BadPack at "there is no such filter"
+
+unfiltered : (0‥4) × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  0, raw, from, size, _, to, _, made     ↦ copied_in made to raw from size
+  1, raw, from, size, step, to, _, made  ↦ each_left raw from size step to 0 made
+  2, raw, from, size, _, to, y, made     ↦ y = 0 ▷ (True ↦ copied_in made to raw from size; False ↦ each_above raw from size to 0 made)
+  3, raw, from, size, step, to, y, made  ↦ each_middle raw from size step to y 0 made
+  _, raw, from, size, step, to, y, made  ↦ y = 0 ▷ (True ↦ each_left raw from size step to 0 made; False ↦ each_nearest raw from size step to 0 made)
+
+each_left : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, size, _, _, x, made           ↦ made   when x ≥ size
+  raw, from, size, step, to, x, made  ↦ before made (to + x - step) (x ≥ step) ▷ (made, a ↦ each_left raw from size step to (x + 1) (put_at made (to + x) ((item_at raw (from + x) + a) mod 256)))
+
+before : (Array Byte)¹ × ℤ × Bool → (Array Byte)¹ × Byte
+  made, at, True  ↦ look_at made at
+  made, _, _      ↦ (made, 0)
+
+each_above : Array Byte × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, size, _, x, made        ↦ made   when x ≥ size
+  raw, from, size, to, x, made  ↦ look_at made (to + x - size) ▷ (made, b ↦ each_above raw from size to (x + 1) (put_at made (to + x) ((item_at raw (from + x) + b) mod 256)))
+
+each_middle : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, size, _, _, _, x, made           ↦ made   when x ≥ size
+  raw, from, size, step, to, y, x, made  ↦ before made (to + x - step) (x ≥ step) ▷ (made, a ↦ before made (to + x - size) (y > 0) ▷ (made, b ↦ each_middle raw from size step to y (x + 1) (put_at made (to + x) ((item_at raw (from + x) + (a + b) / 2) mod 256))))
+
+each_nearest : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, size, _, _, x, made           ↦ made   when x ≥ size
+  raw, from, size, step, to, x, made  ↦ before made (to + x - step) (x ≥ step) ▷ (made, a ↦ look_at made (to + x - size) ▷ (made, b ↦ before made (to + x - size - step) (x ≥ step) ▷ (made, c ↦
+      each_nearest raw from size step to (x + 1) (put_at made (to + x) ((item_at raw (from + x) + nearest_of a b c) mod 256)))))
+
+nearest_of : Byte × Byte × Byte → Byte
+  a, b, c ↦ (size_of (b - c), size_of (a - c), size_of (a + b - c - c)) ▷ (from_a, from_b, from_c ↦ from_a ≤ from_b ∧ from_a ≤ from_c ▷ (True ↦ a; False ↦ from_b ≤ from_c ▷ (True ↦ b; False ↦ c)))
+
+size_of : ℤ → ℤ
+  n ↦ n < 0 ▷ (True ↦ -n; False ↦ n)
+
+each_pass : Look × Array Byte × ℤ × List Pass × (Array Byte)¹ → (Array Byte)¹ ✗ BadPack
+  _, _, _, [], made                 ↦ made
+  look, raw, at, pass ∷ rest, made  ↦ pass_bytes look pass ▷ (size ↦ each_pass look raw (at + size) rest (one_pass look raw at pass size made))
+
+one_pass : Look × Array Byte × ℤ × Pass × ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ BadPack
+  _, _, _, _, 0, made           ↦ made
+  look, raw, at, pass, _, made  ↦ pass_width look pass ▷ (width ↦ row_size look width ▷ (size ↦ pass_height look pass ▷ (height ↦ freeze (each_row raw at size (step_of look) 0 height (array (size * height) 0)) ▷ (rows ↦
+      each_spread look rows pass width size height 0 0 made))))
+
+each_spread : Look × Array Byte × Pass × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ BadPack
+  trust finishes
+  look, rows, pass, width, size, height, x, y, made  ↦ y ≥ height ▷ (
+      True ↦ made;
+      False ↦ x ≥ width ▷ (
+          True ↦ each_spread look rows pass width size height 0 (y + 1) made;
+          False ↦ each_spread look rows pass width size height (x + 1) y (put_pixel look rows (y * size) x (((pass.y + y * pass.down) * look.head.width + pass.x + x * pass.across) * look.channels * look.sample_size) made)))
+
+put_pixel : Look × Array Byte × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ BadPack
+  look, rows, from, x, to, made ↦ look.head.kind = 3 ▷ (
+      True ↦ small_sample rows from x look.head.depth ▷ (n ↦ known_colour look n ▷ (_ ↦ copied_in made to look.palette (n * 3) 3 ▷ (made ↦ look.channels = 4 ▷ (True ↦ put_at made (to + 3) (n < #look.clear ▷ (True ↦ item_at look.clear n; False ↦ 255)); False ↦ made))));
+      False ↦ look.head.depth < 8 ▷ (
+          True ↦ small_sample rows from x look.head.depth ▷ (n ↦ put_at made to (n * 255 / (2^look.head.depth - 1) mod 256) ▷ (made ↦ #look.clear = 0 ▷ (True ↦ made; False ↦ put_at made (to + 1) (n = item_at look.clear 1 ▷ (True ↦ 0; False ↦ 255)))));
+          False ↦ look.parts * look.sample_size ▷ (size ↦ copied_in made to rows (from + x * size) size ▷ (made ↦ #look.clear = 0 ▷ (True ↦ made; False ↦ put_clear made (to + size) look.sample_size (is_clear look rows (from + x * size)))))))
+
+known_colour : Look × ℤ → 𝟙 ✗ BadPack
+  look, n ↦ ensure (n * 3 + 3 ≤ #look.palette) 8 "a pixel has a colour outside of the palette"
+
+small_sample : Array Byte × ℤ × ℤ × (1‥16) → Byte
+  rows, from, x, 8      ↦ item_at rows (from + x)
+  rows, from, x, depth  ↦ item_at rows (from + x * depth / 8) / 2^((8 - depth - x * depth mod 8) mod 8) mod 2^depth mod 256
+
+is_clear : Look × Array Byte × ℤ → Bool
+  look, rows, at ↦ look.sample_size = 2 ▷ (True ↦ part rows at (#look.clear) = look.clear; False ↦ is_clear_small look.clear rows at 0 (#look.clear / 2))
+
+is_clear_small : Array Byte × Array Byte × ℤ × ℤ × ℤ → Bool
+  _, _, _, n, end          ↦ True   when n ≥ end
+  clear, rows, at, n, end  ↦ item_at clear (n * 2 + 1) = item_at rows (at + n) ∧ is_clear_small clear rows at (n + 1) end
+
+put_clear : (Array Byte)¹ × ℤ × (1‥2) × Bool → (Array Byte)¹
+  made, at, 1, clear  ↦ put_at made at (seen clear)
+  made, at, _, clear  ↦ put_at (put_at made at (seen clear)) (at + 1) (seen clear)
+
+seen : Bool → Byte
+  True   ↦ 0
+  False  ↦ 255
+
+chunk : Text × Array Byte → Array Byte
+  name, content ↦ bytes name ⧺ content ▷ (named ↦ joined [high_bytes (#content) 4, named, high_bytes (residue (crc32.digest named)) 4])
+
+encode : Picture → Array Byte
+  p ↦ encode_with p 6 []
+
+encode_with : Picture × ℤ × List Chunk → Array Byte
+  p, effort, more ↦ joined ([beginning, chunk "IHDR" (joined [high_bytes p.width 4, high_bytes p.height 4, [p.sample_size * 8, kind_number p.channels, 0, 0, 0]])] ⧺ map more (c ↦ chunk c.name c.content) ⧺ [chunk "IDAT" (zlib.pack_with (filtered p) effort), chunk "IEND" []])
+
+kind_number : (1‥4) → Byte
+  1  ↦ 0
+  2  ↦ 4
+  3  ↦ 2
+  _  ↦ 6
+
+filtered : Picture → Array Byte
+  p ↦ p.channels * p.sample_size ▷ (step ↦ p.width * step ▷ (size ↦ freeze (each_filtered p.pixels size step 0 p.height (array ((size + 1) * p.height) 0))))
+
+each_filtered : Array Byte × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, _, y, height, made          ↦ made   when y ≥ height
+  src, size, step, y, height, made  ↦ best_filter src size step y ▷ (kind ↦ each_filtered src size step (y + 1) height (each_put src (y * size) size step kind y 0 (y * (size + 1) + 1) (put_at made (y * (size + 1)) kind)))
+
+best_filter : Array Byte × ℤ × ℤ × ℤ → 0‥4
+  src, size, step, y ↦ least [(cost src (y * size) size step 0 y 0 0, 0), (cost src (y * size) size step 1 y 0 0, 1), (cost src (y * size) size step 2 y 0 0, 2), (cost src (y * size) size step 3 y 0 0, 3), (cost src (y * size) size step 4 y 0 0, 4)] 0 (-1)
+
+least : List (ℤ × (0‥4)) × (0‥4) × ℤ → 0‥4
+  [], kind, _                   ↦ kind
+  (cost, n) ∷ rest, kind, best  ↦ best < 0 ∨ cost < best ▷ (True ↦ least rest n cost; False ↦ least rest kind best)
+
+cost : Array Byte × ℤ × ℤ × ℤ × (0‥4) × ℤ × ℤ × ℤ → ℤ
+  _, _, size, _, _, _, x, sum           ↦ sum   when x ≥ size
+  src, at, size, step, kind, y, x, sum  ↦ cost src at size step kind y (x + 1) (sum + distance (filter_byte src (at + x) size step kind y x))
+
+distance : Byte → ℤ
+  n ↦ n < 128 ▷ (True ↦ n; False ↦ 256 - n)
+
+each_put : Array Byte × ℤ × ℤ × ℤ × (0‥4) × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, size, _, _, _, x, _, made            ↦ made   when x ≥ size
+  src, at, size, step, kind, y, x, to, made  ↦ each_put src at size step kind y (x + 1) to (put_at made (to + x) (filter_byte src (at + x) size step kind y x))
+
+filter_byte : Array Byte × ℤ × ℤ × ℤ × (0‥4) × ℤ × ℤ → Byte
+  src, at, _, _, 0, _, _        ↦ item_at src at
+  src, at, _, step, 1, _, x     ↦ (item_at src at - beside src (at - step) (x ≥ step)) mod 256
+  src, at, size, _, 2, y, _     ↦ (item_at src at - beside src (at - size) (y > 0)) mod 256
+  src, at, size, step, 3, y, x  ↦ (item_at src at - (beside src (at - step) (x ≥ step) + beside src (at - size) (y > 0)) / 2) mod 256
+  src, at, size, step, _, y, x  ↦ (item_at src at - nearest_of (beside src (at - step) (x ≥ step)) (beside src (at - size) (y > 0)) (beside src (at - size - step) (x ≥ step ∧ y > 0))) mod 256
+
+beside : Array Byte × ℤ × Bool → Byte
+  src, at, True  ↦ item_at src at
+  _, _, _        ↦ 0
