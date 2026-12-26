@@ -59,6 +59,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `protocol/websocket` | WebSocket for both sides over HTTP/1 and HTTP/2, with compression, and its frames by themselves |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
+| `protocol/postgres` | PostgreSQL: login, simple and prepared queries, copying, notices, and values as text and as bytes |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
 | `system/file` | Open files that are read and written at any place, locks, links, modes, and what the system knows about a path |
 | `system/path` | File paths as text |

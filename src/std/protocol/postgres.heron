@@ -1,0 +1,421 @@
+gives Column ⊎, Format ⊎, Said ⊎, BadMessage ⊎, Reader, reader, read_more, Login, LoginStep ⊎, Refused ⊎, login, logged, startup, tls_request, cancel, query, parse, bind, describe_statement, describe_portal, execute, close_statement, close_portal, sync, flush, copy_data, copy_done, copy_fail, terminate, field_of, Value ⊎, value_from, value_type, value_bytes, rows_changed
+
+use std/crypto/scram
+use std/data/arriving
+use std/data/bytes (big_bytes, big_number, joined, lossy_text, place_of)
+use std/encoding/hex
+use std/hash/blocks (Hidden)
+use std/hash/md5 as md5
+use std/hash/sha256 as sha256
+use std/number/float (infinity, not_a_number, read_float)
+use std/number/integer (whole)
+use std/text/text (characters, split_once, without_start, words)
+
+Bits       = ℤ mod 2^64
+Narrow     = ℤ mod 2^32
+Format     = Textual ⊎ Binary
+Column     = Column {name : Text, table : ℤ, place : ℤ, type : ℤ, size : ℤ, modifier : ℤ, format : Format}
+Said       = LoggedIn ⊎ WantsPlain ⊎ WantsMd5 (Array Byte) ⊎ WantsProof (List Text) ⊎ ProofGoesOn (Array Byte) ⊎ ProofEnds (Array Byte) ⊎ WantsOther ℤ
+    ⊎ CancelKey ℤ (Array Byte) ⊎ Setting Text Text ⊎ Ready Char ⊎ Shape (List Column) ⊎ Row (List (Maybe (Array Byte))) ⊎ Completed Text ⊎ NothingAsked
+    ⊎ Failure (List (Char × Text)) ⊎ Notice (List (Char × Text)) ⊎ Parsed ⊎ BoundTo ⊎ ClosedOne ⊎ NoRows ⊎ Parameters (List ℤ) ⊎ Suspended
+    ⊎ CopyIn (List Format) ⊎ CopyOut (List Format) ⊎ CopyBoth (List Format) ⊎ CopyData (Array Byte) ⊎ CopyDone ⊎ Notified ℤ Text Text ⊎ OlderVersion ℤ (List Text)
+BadMessage = BadMessage Text
+Reader     = Reader {arriving : Arriving, largest : ℤ}
+Refused    = Refused Text
+Login      = Login {user : Text, password : Array Hidden, nonce : Text, binding : Binding, plain : Bool, client : Maybe Client, proven : Bool}
+LoginStep  = Answer Login (Array Byte) ⊎ Entered
+Value      = Null ⊎ Truth Bool ⊎ Whole ℤ ⊎ Fraction F64 ⊎ Decimal ℤ ℤ ⊎ Words Text ⊎ Raw (Array Byte) ⊎ Unique (Array Byte) ⊎ Instant ℤ ⊎ Day ℤ ⊎ Clock ℤ ⊎ Spell ℤ ℤ ℤ ⊎ Items ℤ (List Value)
+
+nothing : Array Byte = []
+
+zero : Array Byte = [0]
+
+one : Array Byte = [1]
+
+reader : ℤ → Reader
+  largest ↦ Reader {arriving = nothing_yet, largest}
+
+read_more : Reader × Array Byte → Reader × List Said ✗ BadMessage
+  r, more ↦ arrived r.arriving more ▷ (arriving, b ↦ b ▷ (None ↦ (r {arriving}, []); Some b ↦ each_message r b 0 []))
+
+each_message : Reader × Array Byte × ℤ × List Said → Reader × List Said ✗ BadMessage
+  trust finishes
+  r, b, at, found  ↦ #b - at < 5 ▷ (
+      True ↦ (r {arriving = kept_from b at 5}, reverse found);
+      False ↦ big_number b (at + 1) 4 ▷ (size ↦ size < 4 ∨ size > r.largest ▷ (
+      True ✗ BadMessage "a message has a size that is not allowed";
+      False ↦ at + 1 + size > #b ▷ (True ↦ (r {arriving = kept_from b at (size + 1)}, reverse found); False ↦ each_message r b (at + 1 + size) (message (item_at b at) (part b (at + 5) (size - 4)) ∷ found)))))
+
+number : Array Byte × ℤ × ℤ → ℤ ✗ BadMessage
+  b, at, size ↦ at < 0 ∨ at + size > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ big_number b at size)
+
+signed_number : Array Byte × ℤ × ℤ → ℤ ✗ BadMessage
+  b, at, size ↦ number b at size ▷ (n ↦ n ≥ 1 ≪ (size * 8 - 1) mod 128 ▷ (True ↦ n - (1 ≪ (size * 8) mod 128); False ↦ n))
+
+string : Array Byte × ℤ → Text × ℤ ✗ BadMessage
+  b, at ↦ at > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ place_of b 0 at ▷ (Some end ↦ (lossy_text (part b at (end - at)), end + 1); None ✗ BadMessage "a text has no end"))
+
+strings : Array Byte × ℤ × List Text → List Text ✗ BadMessage
+  trust finishes
+  b, at, found  ↦ at ≥ #b ∨ item_at b at = 0 ▷ (True ↦ reverse found; False ↦ string b at ▷ (t, next ↦ strings b next (t ∷ found)))
+
+message : Byte × Array Byte → Said ✗ BadMessage
+  kind, b ↦ kind ▷ (
+      82 ↦ asked_for b (number b 0 4);
+      75 ↦ CancelKey (number b 0 4) (part b 4 (#b - 4));
+      83 ↦ string b 0 ▷ (name, at ↦ string b at ▷ (value, _ ↦ Setting name value));
+      90 ↦ number b 0 1 ▷ (73 ↦ Ready 'I'; 84 ↦ Ready 'T'; 69 ↦ Ready 'E'; _ ✗ BadMessage "a transaction has no such state");
+      84 ↦ Shape (each_column b 2 (number b 0 2) []);
+      68 ↦ Row (each_cell b 2 (number b 0 2) []);
+      67 ↦ string b 0 ▷ (t, _ ↦ Completed t);
+      73 ↦ NothingAsked;
+      69 ↦ Failure (each_field b 0 []);
+      78 ↦ Notice (each_field b 0 []);
+      49 ↦ Parsed;
+      50 ↦ BoundTo;
+      51 ↦ ClosedOne;
+      110 ↦ NoRows;
+      116 ↦ Parameters (each_type b 2 (number b 0 2) []);
+      115 ↦ Suspended;
+      71 ↦ CopyIn (each_format b 3 (number b 1 2) []);
+      72 ↦ CopyOut (each_format b 3 (number b 1 2) []);
+      87 ↦ CopyBoth (each_format b 3 (number b 1 2) []);
+      100 ↦ CopyData b;
+      99 ↦ CopyDone;
+      65 ↦ string b 4 ▷ (channel, at ↦ string b at ▷ (content, _ ↦ Notified (number b 0 4) channel content));
+      118 ↦ OlderVersion (number b 0 4) (strings b 8 []);
+      _ ✗ BadMessage "this kind of message does not exist")
+
+asked_for : Array Byte × ℤ → Said ✗ BadMessage
+  b, kind ↦ kind ▷ (
+      0 ↦ LoggedIn;
+      3 ↦ WantsPlain;
+      5 ↦ #b = 8 ▷ (True ↦ WantsMd5 (part b 4 4); False ✗ BadMessage "a salt has four bytes");
+      10 ↦ WantsProof (strings b 4 []);
+      11 ↦ ProofGoesOn (part b 4 (#b - 4));
+      12 ↦ ProofEnds (part b 4 (#b - 4));
+      n ↦ WantsOther n)
+
+each_column : Array Byte × ℤ × ℤ × List Column → List Column ✗ BadMessage
+  b, at, n, found ↦ n ≤ 0 ▷ (
+      True ↦ reverse found;
+      False ↦ string b at ▷ (name, at ↦ each_column b (at + 18) (n - 1) (Column {name, table = number b at 4, place = number b (at + 4) 2, type = number b (at + 6) 4, size = signed_number b (at + 10) 2, modifier = signed_number b (at + 12) 4, format = format_of (number b (at + 16) 2)} ∷ found)))
+
+format_of : ℤ → Format
+  0  ↦ Textual
+  _  ↦ Binary
+
+each_cell : Array Byte × ℤ × ℤ × List (Maybe (Array Byte)) → List (Maybe (Array Byte)) ✗ BadMessage
+  b, at, n, found ↦ n ≤ 0 ▷ (
+      True ↦ reverse found;
+      False ↦ signed_number b at 4 ▷ (size ↦ size < 0 ▷ (
+          True ↦ each_cell b (at + 4) (n - 1) (None ∷ found);
+          False ↦ at + 4 + size > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ each_cell b (at + 4 + size) (n - 1) (Some (part b (at + 4) size) ∷ found)))))
+
+each_type : Array Byte × ℤ × ℤ × List ℤ → List ℤ ✗ BadMessage
+  b, at, n, found ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_type b (at + 4) (n - 1) (number b at 4 ∷ found))
+
+each_format : Array Byte × ℤ × ℤ × List Format → List Format ✗ BadMessage
+  b, at, n, found ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_format b (at + 2) (n - 1) (format_of (number b at 2) ∷ found))
+
+each_field : Array Byte × ℤ × List (Char × Text) → List (Char × Text) ✗ BadMessage
+  trust finishes
+  b, at, found  ↦ number b at 1 ▷ (0 ↦ reverse found; n ↦ string b (at + 1) ▷ (t, next ↦ each_field b next (((text_of_bytes [n mod 256] ▷ (Some w ↦ characters w ▷ (c ∷ _ ↦ c; [] ↦ '?'); None ↦ '?')), t) ∷ found)))
+
+field_of : List (Char × Text) × Char → Text
+  fields, kind ↦ keep fields (k, _ ↦ k = kind) ▷ ((_, t) ∷ _ ↦ t; [] ↦ "")
+
+rows_changed : Text → Maybe ℤ
+  tag ↦ reverse (words tag) ▷ (w ∷ _ ↦ whole w ▷ (n ↦ Some n; ✗ _ ↦ None); [] ↦ None)
+
+ended : Text → Array Byte
+  t ↦ bytes t ⧺ [0]
+
+sized : Array Byte → Array Byte
+  b ↦ big_bytes (#b + 4) 4 ⧺ b
+
+tagged : Text × List (Array Byte) → Array Byte
+  kind, parts ↦ bytes kind ⧺ sized (joined parts)
+
+startup : List (Text × Text) → Array Byte
+  settings ↦ sized (joined ([big_bytes 196608 4] ⧺ map settings (name, value ↦ ended name ⧺ ended value) ⧺ [zero]))
+
+tls_request : Array Byte = sized (big_bytes 80877103 4)
+
+cancel : ℤ × Array Byte → Array Byte
+  process, secret_key ↦ sized (big_bytes 80877102 4 ⧺ big_bytes process 4 ⧺ secret_key)
+
+query : Text → Array Byte
+  t ↦ tagged "Q" [ended t]
+
+parse : Text × Text × List ℤ → Array Byte
+  name, statement, types ↦ tagged "P" ([ended name, ended statement, big_bytes (#types) 2] ⧺ map types (n ↦ big_bytes n 4))
+
+bind : Text × Text × List (Maybe (Array Byte) × Format) × List Format → Array Byte
+  portal, statement, values, results ↦ tagged "B" ([ended portal, ended statement, big_bytes (#values) 2] ⧺ map values (_, format ↦ format_bytes format) ⧺ [big_bytes (#values) 2] ⧺ map values (value, _ ↦ cell_bytes value) ⧺ [big_bytes (#results) 2] ⧺ map results format_bytes)
+
+format_bytes : Format → Array Byte
+  Textual  ↦ [0, 0]
+  Binary   ↦ [0, 1]
+
+cell_bytes : Maybe (Array Byte) → Array Byte
+  None    ↦ [255, 255, 255, 255]
+  Some b  ↦ big_bytes (#b) 4 ⧺ b
+
+describe_statement : Text → Array Byte
+  name ↦ tagged "D" [bytes "S", ended name]
+
+describe_portal : Text → Array Byte
+  name ↦ tagged "D" [bytes "P", ended name]
+
+execute : Text × ℤ → Array Byte
+  portal, most ↦ tagged "E" [ended portal, big_bytes most 4]
+
+close_statement : Text → Array Byte
+  name ↦ tagged "C" [bytes "S", ended name]
+
+close_portal : Text → Array Byte
+  name ↦ tagged "C" [bytes "P", ended name]
+
+sync : Array Byte = tagged "S" []
+flush : Array Byte = tagged "H" []
+copy_done : Array Byte = tagged "c" []
+terminate : Array Byte = tagged "X" []
+
+copy_data : Array Byte → Array Byte
+  b ↦ tagged "d" [b]
+
+copy_fail : Text → Array Byte
+  why ↦ tagged "f" [ended why]
+
+login : Text × Array Hidden × Text × Binding × Bool → Login
+  user, password, nonce, binding, plain ↦ Login {user, password, nonce, binding, plain, client = None, proven = True}
+
+logged : Login × Said → LoginStep ✗ Refused
+  l, said ↦ said ▷ (
+      LoggedIn ↦ l.proven ▷ (True ↦ Entered; False ✗ Refused "the server never proved that it knows the password");
+      WantsPlain ↦ l.plain ▷ (True ↦ Answer l (tagged "p" [revealed_bytes l.password, zero]); False ✗ Refused "the server wants the password in the open");
+      WantsMd5 salt ↦ Answer l (tagged "p" [ended ("md5" ⧺ to_hex (md5.digest (bytes (to_hex (md5.digest (revealed_bytes l.password ⧺ bytes l.user))) ⧺ salt)))]);
+      WantsProof ways ↦ way_for l ways ▷ (way, binding ↦ client_first "" l.nonce binding ▷ (client, first ↦ Answer (l {client = Some client, proven = False}) (tagged "p" [ended way, big_bytes (#bytes first) 4, bytes first])));
+      ProofGoesOn b ↦ l.client ▷ (
+          Some client ↦ client_final sha256.method client l.password (lossy_text b) ▷ (client, final ↦ Answer (l {client = Some client}) (tagged "p" [bytes final]); ✗ NotProven why ✗ Refused why);
+          None ✗ Refused "the server answers a question nobody asked");
+      ProofEnds b ↦ l.client ▷ (
+          Some client ↦ client_done client (lossy_text b) ▷ (_ ↦ Answer (l {proven = True}) nothing; ✗ NotProven why ✗ Refused why);
+          None ✗ Refused "the server answers a question nobody asked");
+      Failure fields ✗ Refused (field_of fields 'M');
+      WantsOther n ✗ Refused ("the server wants a way to log in that is not spoken here: " ⧺ decimal n);
+      _ ↦ Answer l nothing)
+
+way_for : Login × List Text → Text × Binding ✗ Refused
+  l, ways ↦ (holds_way ways "SCRAM-SHA-256-PLUS", l.binding) ▷ (
+      True, Bound kind b ↦ ("SCRAM-SHA-256-PLUS", Bound kind b);
+      _, binding ↦ holds_way ways "SCRAM-SHA-256" ▷ (True ↦ ("SCRAM-SHA-256", binding ▷ (Bound _ _ ↦ CouldBind; other ↦ other)); False ✗ Refused "the server knows no way to log in that is spoken here"))
+
+holds_way : List Text × Text → Bool
+  ways, way ↦ keep ways (w ↦ w = way) ≠ []
+
+array_types = [(16, 1000), (17, 1001), (19, 1003), (20, 1016), (21, 1005), (23, 1007), (25, 1009), (26, 1028), (114, 199), (700, 1021), (701, 1022), (1042, 1014), (1043, 1015), (1082, 1182), (1083, 1183), (1114, 1115), (1184, 1185), (1186, 1187), (1700, 1231), (2950, 2951), (3802, 3807)]
+
+value_type : Value → ℤ
+  Null          ↦ 0
+  Truth _       ↦ 16
+  Whole n       ↦ n ∈ -9223372036854775808‥9223372036854775807 ▷ (True ↦ 20; False ↦ 1700)
+  Fraction _    ↦ 701
+  Decimal _ _   ↦ 1700
+  Words _       ↦ 25
+  Raw _         ↦ 17
+  Unique _      ↦ 2950
+  Instant _     ↦ 1184
+  Day _         ↦ 1082
+  Clock _       ↦ 1083
+  Spell _ _ _   ↦ 1186
+  Items type _  ↦ keep array_types (n, _ ↦ n = type) ▷ ((_, n) ∷ _ ↦ n; [] ↦ 0)
+
+value_from : ℤ × Format × Maybe (Array Byte) → Value ✗ BadMessage
+  _, _, None             ↦ Null
+  type, Textual, Some b  ↦ textual type (lossy_text b)
+  type, Binary, Some b   ↦ binary type b
+
+textual : ℤ × Text → Value ✗ BadMessage
+  16, t    ↦ Truth (t = "t")
+  type, t  ↦ whole t ▷ (n ↦ Whole n; ✗ _ ✗ BadMessage "a number is wrong")   when is_whole type
+  type, t  ↦ fraction_in t   when type = 700 ∨ type = 701
+  1700, t  ↦ decimal_in t
+  17, t    ↦ without_start t "\\x" ▷ (Some digits ↦ from_hex digits ▷ (b ↦ Raw b; ✗ _ ✗ BadMessage "these bytes are wrong"); None ↦ Raw (bytes t))
+  _, t     ↦ Words t
+
+is_whole : ℤ → Bool
+  type ↦ type = 20 ∨ type = 21 ∨ type = 23 ∨ type = 26
+
+fraction_in : Text → Value ✗ BadMessage
+  "NaN"        ↦ Fraction not_a_number
+  "Infinity"   ↦ Fraction infinity
+  "-Infinity"  ↦ Fraction (-infinity)
+  t            ↦ read_float t ▷ (x ↦ Fraction x; ✗ _ ✗ BadMessage "a fraction is wrong")
+
+decimal_in : Text → Value ✗ BadMessage
+  t ↦ t = "NaN" ∨ t = "Infinity" ∨ t = "-Infinity" ▷ (
+      True ↦ Words t;
+      False ↦ split_once t "." ▷ (
+          None ↦ whole t ▷ (n ↦ Decimal n 0; ✗ _ ✗ BadMessage "a number is wrong");
+          Some (front, after) ↦ whole (front ⧺ after) ▷ (n ↦ Decimal n (scalars after); ✗ _ ✗ BadMessage "a number is wrong")))
+
+epoch_days = 10957
+
+epoch_moment = 946684800000000
+
+binary : ℤ × Array Byte → Value ✗ BadMessage
+  trust finishes
+  type, b  ↦ type ▷ (
+      16 ↦ Truth (number b 0 1 ≠ 0);
+      17 ↦ Raw b;
+      20 ↦ Whole (signed_number b 0 8);
+      21 ↦ Whole (signed_number b 0 2);
+      23 ↦ Whole (signed_number b 0 4);
+      26 ↦ Whole (number b 0 4);
+      700 ↦ Fraction (wide_of (number b 0 4));
+      701 ↦ Fraction (float_of_bits (number b 0 8 mod Bits));
+      1082 ↦ Day (signed_number b 0 4 + epoch_days);
+      1083 ↦ Clock (signed_number b 0 8);
+      1114 ↦ Instant (signed_number b 0 8 + epoch_moment);
+      1184 ↦ Instant (signed_number b 0 8 + epoch_moment);
+      1186 ↦ Spell (signed_number b 12 4) (signed_number b 8 4) (signed_number b 0 8);
+      1700 ↦ numeric b;
+      2950 ↦ Unique b;
+      3802 ↦ Words (lossy_text (part b 1 (#b - 1)));
+      n ↦ keep array_types (_, a ↦ a = n) ≠ [] ▷ (True ↦ items_in b; False ↦ text_of_bytes b ▷ (Some t ↦ Words t; None ↦ Raw b)))
+
+wide_of : ℤ → F64
+  n ↦ double (single_of_bits (n mod Narrow))
+
+numeric : Array Byte → Value ✗ BadMessage
+  b ↦ (number b 0 2, signed_number b 2 2, number b 4 2, number b 6 2) ▷ (count, weight, sign, places ↦ sign ▷ (
+      0xc000 ↦ Words "NaN";
+      0xd000 ↦ Words "Infinity";
+      0xf000 ↦ Words "-Infinity";
+      _ ↦ digits_in b 8 count 0 ▷ (n ↦ (weight + 1 - count) * 4 + places ▷ (shift ↦ (shift ≥ 0 ▷ (True ↦ n * 10^(shift mod 200000); False ↦ n / 10^((-shift) mod 200000))) ▷ (n ↦ Decimal (sign = 0 ▷ (True ↦ n; False ↦ -n)) places)))))
+
+digits_in : Array Byte × ℤ × ℤ × ℤ → ℤ ✗ BadMessage
+  b, at, left, n ↦ left ≤ 0 ▷ (True ↦ n; False ↦ digits_in b (at + 2) (left - 1) (n * 10000 + number b at 2))
+
+items_in : Array Byte → Value ✗ BadMessage
+  b ↦ (number b 0 4, number b 8 4) ▷ (dimensions, type ↦ dimensions > 6 ▷ (
+      True ✗ BadMessage "an array has too many dimensions";
+      False ↦ each_type_pair b 12 dimensions [] ▷ (sizes ↦ sizes = [] ▷ (True ↦ Items type []; False ↦ nested b type (12 + 8 * dimensions) sizes ▷ (value, _ ↦ value)))))
+
+each_type_pair : Array Byte × ℤ × ℤ × List ℤ → List ℤ ✗ BadMessage
+  b, at, n, found ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_type_pair b (at + 8) (n - 1) (number b at 4 ∷ found))
+
+nested : Array Byte × ℤ × ℤ × List ℤ → Value × ℤ ✗ BadMessage
+  trust finishes
+  b, type, at, []            ↦ signed_number b at 4 ▷ (size ↦ size < 0 ▷ (True ↦ (Null, at + 4); False ↦ at + 4 + size > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ (binary type (part b (at + 4) size), at + 4 + size))))
+  b, type, at, size ∷ sizes  ↦ each_item b type at sizes size [] ▷ (values, at ↦ (Items type values, at))
+
+each_item : Array Byte × ℤ × ℤ × List ℤ × ℤ × List Value → List Value × ℤ ✗ BadMessage
+  trust finishes
+  b, type, at, sizes, left, found  ↦ left ≤ 0 ▷ (True ↦ (reverse found, at); False ↦ nested b type at sizes ▷ (value, next ↦ each_item b type next sizes (left - 1) (value ∷ found)))
+
+value_bytes : ℤ × Value → Maybe (Array Byte) ✗ BadMessage
+  trust finishes
+  _, Null      ↦ None
+  type, value  ↦ value ▷ (
+      Truth yes ↦ right_type type [16] ▷ (_ ↦ Some (yes ▷ (True ↦ one; False ↦ zero)));
+      Whole n ↦ type ▷ (21 ↦ Some (fitted n 2); 23 ↦ Some (fitted n 4); 20 ↦ Some (fitted n 8); 26 ↦ Some (big_bytes n 4); 1700 ↦ Some (numeric_bytes n 0); _ ✗ BadMessage "a value does not fit its type");
+      Fraction x ↦ type ▷ (700 ↦ Some (big_bytes (residue (single_bits (single x))) 4); 701 ↦ Some (big_bytes (residue (float_bits x)) 8); _ ✗ BadMessage "a value does not fit its type");
+      Decimal n places ↦ right_type type [1700] ▷ (_ ↦ Some (numeric_bytes n places));
+      Words t ↦ type ▷ (3802 ↦ Some (one ⧺ bytes t); 1700 ↦ Some (endless_numeric t); _ ↦ Some (bytes t));
+      Raw b ↦ Some b;
+      Unique b ↦ right_type type [2950] ▷ (_ ↦ Some b);
+      Instant n ↦ right_type type [1114, 1184] ▷ (_ ↦ Some (fitted (n - epoch_moment) 8));
+      Day n ↦ right_type type [1082] ▷ (_ ↦ Some (fitted (n - epoch_days) 4));
+      Clock n ↦ right_type type [1083] ▷ (_ ↦ Some (fitted n 8));
+      Spell months days micros ↦ right_type type [1186] ▷ (_ ↦ Some (fitted micros 8 ⧺ fitted days 4 ⧺ fitted months 4));
+      Items inner values ↦ Some (array_bytes inner values);
+      Null ↦ None)
+
+right_type : ℤ × List ℤ → 𝟙 ✗ BadMessage
+  type, known ↦ keep known (n ↦ n = type) ≠ [] ▷ (True ↦ (); False ✗ BadMessage "a value does not fit its type")
+
+fitted : ℤ × (1‥8) → Array Byte ✗ BadMessage
+  n, size ↦ 1 ≪ (size * 8 - 1) ▷ (limit ↦ n ≥ limit ∨ n < -limit ▷ (True ✗ BadMessage "a value does not fit its type"; False ↦ big_bytes (n < 0 ▷ (True ↦ n + 2 * limit; False ↦ n)) size))
+
+endless_numeric : Text → Array Byte ✗ BadMessage
+  "NaN"        ↦ [0, 0, 0, 0, 0xc0, 0, 0, 0]
+  "Infinity"   ↦ [0, 0, 0, 0, 0xd0, 0, 0, 0]
+  "-Infinity"  ↦ [0, 0, 0, 0, 0xf0, 0, 0, 0]
+  _            ✗ BadMessage "a value does not fit its type"
+
+numeric_bytes : ℤ × ℤ → Array Byte
+  n, places  ↦ numeric_bytes (n * 10^((-places) mod 200000)) 0   when places < 0
+  n, places  ↦ joined ([big_bytes (#kept) 2, big_bytes ((#groups - 1 - (places + pad) / 4) mod 65536) 2, n < 0 ▷ (True ↦ [64, 0]; False ↦ [0, 0]), big_bytes places 2] ⧺ map kept (g ↦ big_bytes g 2))
+      where pad = (-places) mod 4, groups = groups_of ((n < 0 ▷ (True ↦ -n; False ↦ n)) * 10^pad) [], kept = without_zeros groups
+
+groups_of : ℤ × List ℤ → List ℤ
+  trust finishes
+  n, found  ↦ n ≤ 0 ▷ (True ↦ found; False ↦ groups_of (n / 10000) (n mod 10000 ∷ found))
+
+without_zeros : List ℤ → List ℤ
+  groups ↦ reverse (dropped_zeros (reverse groups))
+
+dropped_zeros : List ℤ → List ℤ
+  0 ∷ rest  ↦ dropped_zeros rest
+  groups    ↦ groups
+
+array_bytes : ℤ × List Value → Array Byte ✗ BadMessage
+  type, values ↦ sizes_of values ▷ (sizes ↦ #values = 0 ▷ (
+      True ↦ big_bytes 0 4 ⧺ big_bytes 0 4 ⧺ big_bytes type 4;
+      False ↦ joined ([big_bytes (#sizes) 4, big_bytes 1 4, big_bytes type 4] ⧺ map sizes (n ↦ big_bytes n 4 ⧺ big_bytes 1 4)) ⧺ cells_of type values sizes))
+
+sizes_of : List Value → List ℤ
+  trust finishes
+  values  ↦ #values ∷ (values ▷ (Items _ inner ∷ _ ↦ sizes_of inner; _ ↦ []))
+
+cells_of : ℤ × List Value × List ℤ → Array Byte ✗ BadMessage
+  trust finishes
+  type, values, sizes  ↦ sizes ▷ (
+      size ∷ deeper ↦ #values ≠ size ▷ (True ✗ BadMessage "the rows of an array have different sizes"; False ↦ each_cell_of type values deeper []);
+      [] ✗ BadMessage "the rows of an array have different sizes")
+
+each_cell_of : ℤ × List Value × List ℤ × List (Array Byte) → Array Byte ✗ BadMessage
+  trust finishes
+  _, [], _, found                    ↦ joined (reverse found)
+  type, value ∷ rest, deeper, found  ↦ (deeper ▷ (
+      [] ↦ cell_bytes (value_bytes type value);
+      _ ↦ value ▷ (Items _ inner ↦ cells_of type inner deeper; _ ✗ BadMessage "the rows of an array have different sizes"))) ▷ (b ↦ each_cell_of type rest deeper (b ∷ found))
+
+sent_and_read : Value → Text ✗ BadMessage
+  value ↦ value_bytes (value_type value) value ▷ (b ↦ textual_form (value_from (value_type value) Binary b))
+
+textual_form : Value → Text
+  value ↦ value ▷ (
+      Null ↦ "null";
+      Whole n ↦ decimal n;
+      Decimal n places ↦ decimal n ⧺ "e-" ⧺ decimal places;
+      Items type values ↦ decimal type ⧺ "[" ⧺ join (map values textual_form) "," ⧺ "]";
+      Instant n ↦ "at " ⧺ decimal n;
+      Words t ↦ t;
+      _ ↦ "other")
+
+test sent_and_read
+  Decimal (-1234500) 5                  ↦ "-1234500e-5"
+  Decimal 7 0                           ↦ "7e-0"
+  Decimal 0 3                           ↦ "0e-3"
+  Whole 123456789012345678901234567890  ↦ "123456789012345678901234567890e-0"
+  Whole (-5)                            ↦ "-5"
+  Instant (-1)                          ↦ "at -1"
+  Items 20 [Items 20 [Whole 1, Null], Items 20 [Whole 3, Whole 4]]  ↦ "20[20[1,null],20[3,4]]"
+  Items 20 [Items 20 [Whole 1], Items 20 []]  ✗ BadMessage "the rows of an array have different sizes"
+
+cut_anywhere : ℤ → List Text ✗ BadMessage
+  n ↦ joined [tagged "T" [big_bytes 1 2, ended "a", big_bytes 0 4, big_bytes 0 2, big_bytes 23 4, big_bytes 4 2, big_bytes 4294967295 4, big_bytes 1 2], tagged "D" [big_bytes 2 2, big_bytes 4 4, big_bytes 9 4, big_bytes 4294967295 4], tagged "C" [ended "SELECT 1"], tagged "Z" [bytes "I"]] ▷ (b ↦
+      n < 0 ∨ n > #b ▷ (True ↦ []; False ↦ read_more (reader 1000) (part b 0 n) ▷ (r, first ↦ read_more r (part b n (#b - n)) ▷ (_, rest ↦ map (first ⧺ rest) said_text))))
+
+said_text : Said → Text
+  said ↦ said ▷ (Shape columns ↦ join (map columns (c ↦ c.name ⧺ " " ⧺ decimal c.type ⧺ " " ⧺ decimal c.modifier)) ","; Row cells ↦ join (map cells (c ↦ c ▷ (Some b ↦ to_hex b; None ↦ "null"))) ","; Completed t ↦ t; Ready _ ↦ "ready"; _ ↦ "other")
+
+test cut_anywhere
+  0   ↦ ["a 23 -1", "00000009,null", "SELECT 1", "ready"]
+  3   ↦ ["a 23 -1", "00000009,null", "SELECT 1", "ready"]
+  31  ↦ ["a 23 -1", "00000009,null", "SELECT 1", "ready"]
+  50  ↦ ["a 23 -1", "00000009,null", "SELECT 1", "ready"]
