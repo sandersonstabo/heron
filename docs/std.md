@@ -63,10 +63,15 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `language/html` | `html⟦ … ⟧` and pages from files |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
 | `number/decimal` | Exact decimals with seven ways of rounding, division and roots to as many places as asked, sharing an amount out, and money-like output |
+| `number/elementary` | `exp`, `log`, `sin`, `cos`, `tan`, `pow`, `hypotenuse` and their relatives, rounded to the nearest float |
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |
+| `number/precise` | Whole-number arithmetic with a known error, for π, roots, exponentials, logarithms and angles to as many bits as asked |
 | `number/rational` | Fractions in lowest terms, continued fractions, and the nearest fraction with a small bottom |
+| `number/special` | The error function, the normal distribution, gamma and beta, and the shares of gamma and beta that tests in statistics need |
+| `number/tables` | Constants in two floats each, for the functions above |
+| `number/twofold` | A number as the sum of two floats, about 32 digits |
 | `protocol/http` | A server, and a client for `http://` |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/path` | File paths as text |
