@@ -156,12 +156,13 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
       False ↦ (Ready (sequence [keeping, moves_code (zipped_places argument_registers atoms held), Call p, to = rax ▷ (True ↦ Nothing; False ↦ move to rax)]) after, with_top w kept) where (kept, keeping) = saved (only_live held live) (slots_used held), (to, after, _) = placed kept v live [])
 
 is_array_use : Text → Bool
-  p ↦ contains ["%item_at", "%put_at", "%size"] p
+  p ↦ contains ["%item_at", "%put_at", "%size", "%raw_word", "%box_word"] p
 
 byte_offset : ℤ → Code
   layout ↦ step_of layout ▷ (
       0 ↦ shift_right rcx 1;
       1 ↦ subtract_constant rcx 1;
+      3 ↦ sequence [subtract_constant rcx 1, add rcx rcx, TailIf below "%outside", add rcx rcx, TailIf below "%outside"];
       _ ↦ sequence [subtract_constant rcx 1, add rcx rcx, TailIf below "%outside"])
 
 in_bounds : ℤ × ℤ × ℤ → Code
@@ -173,23 +174,29 @@ shape_for : ℤ → ℤ
   layout  ↦ packed_shape layout
 
 array_use : Env × List Held × Text × List Atom × ℤ × Bool × Bool × ℤ → Code × Code
+  _, held, "%raw_word", [a], to, _, _, other      ↦ is_flat_atom a ▷ (
+      True ↦ (sequence [first, move rax from, shift_right_signed rax 1, move to rax], Nothing);
+      False ↦ (sequence [first, move rax from, low_bits rax 1, GoIf equal other, shift_right_signed rax 1, move to rax], sequence [Call "%raw_any", move to rax]))
+      where (first, from) = in_register held a rax
+  _, held, "%box_word", [a], to, _, _, other      ↦ (sequence [first, move rax from, move rcx rax, shift_right rcx 62, GoIf not_equal other, doubled to rax 1], sequence [Call "%box_any", move to rax])
+      where (first, from) = in_register held a rax
   _, held, "%size", [a, Word n], to, _, _, other  ↦ (sequence [first, compare_half from 4 (shape_for layout), GoIf not_equal other, layout = 0 ▷ (True ↦ load to from 16; False ↦ sequence [load rax from 16, shift_right rax (step_of layout), doubled to rax 1])],
       sequence [move rax from, Call "%size_any", move to rax])
       where (first, from) = in_register held a rax, layout = n / 2
   env, held, "%item_at", [a, i, Word n], to, live, counts, other  ↦ (sequence [first, second, compare_half from 4 (shape_for layout), GoIf not_equal other, in_bounds layout from index, layout = 0 ▷ (
       True ↦ sequence [load_scaled rax from index 2 20, live ∧ counts ▷ (True ↦ shared env rax; False ↦ Nothing), move to rax];
-      False ↦ sequence [load rax from 8, load_sized (step_of layout) (is_signed layout) rax rax rcx, doubled to rax 1])],
-      sequence [moves_code [(rax, Loc from), (rcx, Loc index)], Call "%item_any", live ∨ ¬ counts ▷ (True ↦ move to rax; False ↦ dropped (env {quick = False}) rax)])
+      False ↦ sequence [load rax from 8, load_sized (step_of layout) (is_signed layout) rax rax rcx, layout = word_layout ▷ (True ↦ move to rax; False ↦ doubled to rax 1)])],
+      sequence [moves_code [(rax, Loc from), (rcx, Loc index)], Call (layout = word_layout ▷ (True ↦ "%item_raw"; False ↦ "%item_any")), live ∨ ¬ counts ▷ (True ↦ move to rax; False ↦ dropped (env {quick = False}) rax)])
       where (first, from) = in_register held a rax, (second, index) = in_register held i rcx, layout = n / 2
   env, held, "%put_at", [a, i, x, Word n], to, _, _, other  ↦ (sequence [moves_code [(rax, source_of held a), (rcx, source_of held i)], compare_half rax 4 (shape_for layout), GoIf not_equal other, in_bounds layout rax rcx, layout = 0 ▷ (
       True ↦ sequence [scaled_address rax rax rcx 2 20, load rcx rax 0, store r14 scratch_place rcx, second, store rax 0 value, load rax r14 scratch_place, dropped env rax];
-      False ↦ sequence [load rax rax 8, add rcx rax, brought held x rax, shift_right rax 1, store_plain (step_of layout) rcx rax]), to = rax ▷ (True ↦ Nothing; False ↦ brought held a to)],
-      sequence [brought held x rcx, store r14 scratch_place rcx, moves_code [(rax, source_of held a), (rcx, source_of held i)], Call "%put_any", move to rax])
+      False ↦ sequence [load rax rax 8, add rcx rax, brought held x rax, layout = word_layout ▷ (True ↦ Nothing; False ↦ shift_right rax 1), store_plain (step_of layout) rcx rax]), to = rax ▷ (True ↦ Nothing; False ↦ brought held a to)],
+      sequence [layout = word_layout ▷ (True ↦ sequence [brought held x rax, Call "%box_kept", store r14 scratch_place rax]; False ↦ then (brought held x rcx) (store r14 scratch_place rcx)), moves_code [(rax, source_of held a), (rcx, source_of held i)], Call "%put_any", move to rax])
       where (second, value) = in_register held x rcx, layout = n / 2
   _, _, _, _, _, _, _, _                          ↦ (Nothing, Nothing)
 
 is_inline : Text → Bool
-  p ↦ contains ["%place", "%fill", "%text_start", "%text_end", "%set_state", "%taken_state", "%system_byte", "%system_size", "%system_address"] p
+  p ↦ contains ["%tag_word", "%place", "%fill", "%text_start", "%text_end", "%set_state", "%taken_state", "%system_byte", "%system_size", "%system_address"] p
 
 math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   "^", held, a, Word n, to, _  ↦ then (brought held a to) (xor_constant to n)
@@ -197,11 +204,19 @@ math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   "~", held, a, b, to, _       ↦ sequence [brought held a rax, second, subtract rax y, move to rax]   where (second, y) = in_register held b rcx
   w, held, a, b, to, grows     ↦ sequence [first, second, guarded (unsure pairs) (quick_math w held (a, x) (b, y)) (grows ∧ may_overflow w) slow, move to rax]
       where (first, x) = in_register held a rax, (second, y) = b ▷ (Word n ↦ fits_word n ∨ takes_constant w n ▷ (True ↦ (Nothing, rcx); False ↦ in_register held b rcx); _ ↦ in_register held b rcx),
-            pairs = w = "≫" ∨ w = "≪" ▷ (True ↦ [(a, x)]; False ↦ [(a, x), (b, y)]), slow = then (moves_code [(rax, source_of held a), (rcx, source_of held b)]) (Call ("%slow:" ⧺ w))
+            pairs = is_raw w ▷ (True ↦ []; False ↦ w = "≫" ∨ w = "≪" ▷ (True ↦ [(a, x)]; False ↦ [(a, x), (b, y)])), slow = then (moves_code [(rax, source_of held a), (rcx, source_of held b)]) (Call ("%slow:" ⧺ w))
 
 takes_constant : Text × ℤ → Bool
   "mod", n  ↦ power_of (n / 2) > 0
   w, _      ↦ w = "and" ∨ w = "or" ∨ w = "xor"
+
+is_raw : Text → Bool
+  w ↦ w ▷ starts_raw
+
+starts_raw : Char ⇝¹ Bool
+  First
+  First ? '%'  ! True
+  First ? _    ! False
 
 may_overflow : Text → Bool
   w ↦ contains ["+", "-", "*", "/"] w
@@ -214,15 +229,35 @@ guarded : List ℤ × Code × Bool × Code → Code
   regs, quick, overflows, slow  ↦ then (fold regs (then quick (bytes [overflows ▷ (True ↦ 0x71; False ↦ 0xEB), size slow])) (code, reg ↦ then (low_bits reg 1) (skip equal code))) slow
 
 quick_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) → Code
-  "+", _, (_, x), (Word n, _)       ↦ then (move rax x) (add_constant rax (n - 1))                     when fits_word n
+  "+", _, (_, x), (Word n, _)       ↦ then (move rax x) (add_constant rax (n - 1))        when fits_word n
   "+", _, (_, x), (_, y)            ↦ then (offset_address rax x (-1)) (add rax y)
-  "-", _, (_, x), (Word n, _)       ↦ then (move rax x) (subtract_constant rax (n - 1))                when fits_word n
+  "-", _, (_, x), (Word n, _)       ↦ then (move rax x) (subtract_constant rax (n - 1))   when fits_word n
   "-", _, (_, x), (_, y)            ↦ sequence [move rax x, subtract rax y, offset_address rax rax 1]
   "*", _, (_, x), (Word n, _)       ↦ sequence [offset_address rax x (-1), multiply_constant rax rax (n / 2), offset_address rax rax 1]   when fits_word n
   "*", _, (_, x), (_, y)            ↦ sequence [move rcx y, shift_right_signed rcx 1, offset_address rax x (-1), multiply rax rcx, offset_address rax rax 1]
-  "and", _, (_, x), (Word n, _)     ↦ then (move rax x) (and_constant rax n)                           when fits_word n
-  "or", _, (_, x), (Word n, _)      ↦ then (move rax x) (or_constant rax n)                            when fits_word n
-  "xor", _, (_, x), (Word n, _)     ↦ then (move rax x) (xor_constant rax (n - 1))                     when fits_word n
+  "%+", _, (_, x), (Word n, _)      ↦ then (move rax x) (add_constant rax n)              when fits_word n
+  "%+", _, (_, x), (_, y)           ↦ then (move rax x) (add rax y)
+  "%-", _, (_, x), (Word n, _)      ↦ then (move rax x) (subtract_constant rax n)         when fits_word n
+  "%-", _, (_, x), (_, y)           ↦ then (move rax x) (subtract rax y)
+  "%*", _, (_, x), (Word n, _)      ↦ then (move rax x) (shift_left rax (power_of n))     when power_of n > 0
+  "%*", _, (_, x), (Word n, _)      ↦ multiply_constant rax x n                           when fits_word n
+  "%*", _, (_, x), (_, y)           ↦ then (move rax x) (multiply rax y)
+  "%∧", _, (_, x), (Word n, _)      ↦ then (move rax x) (and_constant rax n)              when fits_word n
+  "%∧", _, (_, x), (_, y)           ↦ then (move rax x) (both_bits rax y)
+  "%∨", _, (_, x), (Word n, _)      ↦ then (move rax x) (or_constant rax n)               when fits_word n
+  "%∨", _, (_, x), (_, y)           ↦ then (move rax x) (either_bits rax y)
+  "%⊕", _, (_, x), (Word n, _)      ↦ then (move rax x) (xor_constant rax n)              when fits_word n
+  "%⊕", _, (_, x), (_, y)           ↦ then (move rax x) (differing_bits rax y)
+  "%≪", _, (_, x), (Word k, _)      ↦ k > 127 ▷ (True ↦ constant rax 0; False ↦ then (move rax x) (shift_left rax (k / 2)))
+  "%≫", _, (_, x), (Word k, _)      ↦ k > 127 ▷ (True ↦ constant rax 0; False ↦ then (move rax x) (shift_right rax (k / 2)))
+  "%⋘", _, (_, x), (Word k, _)      ↦ then (move rax x) (turn_word rax (k / 2 mod 64))
+  "%≪", _, (_, x), (_, y)           ↦ sequence [move rcx y, move rax x, compare_constant rcx 127, skip below_equal (constant rax 0), shift_right rcx 1, shift_left_by_count]
+  "%≫", _, (_, x), (_, y)           ↦ sequence [move rcx y, move rax x, compare_constant rcx 127, skip below_equal (constant rax 0), shift_right rcx 1, shift_word_by_count]
+  "%⋘", _, (_, x), (_, y)           ↦ sequence [move rcx y, move rax x, shift_right rcx 1, turn_word_by_count]
+  "%⊠", _, (_, x), (_, y)           ↦ sequence [move rcx y, move rax x, store r14 scratch_place rdx, high_times rcx, move rax rdx, load rdx r14 scratch_place]
+  "and", _, (_, x), (Word n, _)     ↦ then (move rax x) (and_constant rax n)              when fits_word n
+  "or", _, (_, x), (Word n, _)      ↦ then (move rax x) (or_constant rax n)               when fits_word n
+  "xor", _, (_, x), (Word n, _)     ↦ then (move rax x) (xor_constant rax (n - 1))        when fits_word n
   "and", held, (_, x), (b, _)       ↦ sequence [move rax x, second, both_bits rax z]     where (second, z) = in_register held b rcx
   "or", held, (_, x), (b, _)        ↦ sequence [move rax x, second, either_bits rax z]   where (second, z) = in_register held b rcx
   "xor", held, (_, x), (b, _)       ↦ sequence [move rax x, second, differing_bits rax z, offset_address rax rax 1]   where (second, z) = in_register held b rcx
@@ -234,10 +269,10 @@ quick_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) → Code
   "⋘16", _, (_, x), (b, y)          ↦ turned 16 x b y
   "⋘32", _, (_, x), (b, y)          ↦ turned 32 x b y
   "/", _, (_, x), (Word n, _)       ↦ sequence [move rax x, shift_right_signed rax (power_of (n / 2)), or_constant rax 1, test_bits rax rax]   when power_of (n / 2) > 0
-  "mod", _, (_, x), (Word n, _)     ↦ then (move rax x) (and_constant rax (n - 2))                     when power_of (n / 2) > 0 ∧ n < 0x7FFFFFFF
+  "mod", _, (_, x), (Word n, _)     ↦ then (move rax x) (and_constant rax (n - 2))        when power_of (n / 2) > 0 ∧ n < 0x7FFFFFFF
   "mod", _, (_, x), (Word n, _)     ↦ sequence [move rax x, constant rcx (n - 2), both_bits rax rcx]   when power_of (n / 2) > 0
   "/", held, (a, _), (Word n, _)    ↦ then (divided_by held a (n / 2) rax (add_constant rdx 1) rdx) (test_bits rax rax)   when n > 6
-  "mod", held, (a, _), (Word n, _)  ↦ divided_by held a (n / 2) rax (differing_bits rcx rcx) rcx       when n > 6
+  "mod", held, (a, _), (Word n, _)  ↦ divided_by held a (n / 2) rax (differing_bits rcx rcx) rcx   when n > 6
   "/", held, (a, _), (b, _)         ↦ divided held a b rax (then (add rax rax) (offset_address rax rax 1))
   _, held, (a, _), (b, _)           ↦ divided held a b rax (doubled rax rdx 1)
 
@@ -321,12 +356,13 @@ shared : Env × ℤ → Code
   _, reg    ↦ then (is_own reg) (skip above_equal (more_by_one reg 0))
 
 inlined : Env × List Held × Text × List Atom × ℤ × Bool → Code
-  _, held, "%place", a ∷ Word n ∷ _, to, _  ↦ then code (offset_address to from (n * 8))                           where (code, from) = in_register held a rax
-  _, held, "%fill", [place, x], _, _        ↦ sequence [code, second, store from 0 value]                          where (code, from) = in_register held place rax, (second, value) = in_register held x rcx
-  _, held, "%text_start", a ∷ _, to, _      ↦ sequence [code, load rax from 8, doubled to rax 1]                   where (code, from) = in_register held a rax
+  _, held, "%place", a ∷ Word n ∷ _, to, _  ↦ then code (offset_address to from (n * 8))            where (code, from) = in_register held a rax
+  _, held, "%tag_word", [a], to, _          ↦ then code (doubled to from 1)                         where (code, from) = in_register held a rax
+  _, held, "%fill", [place, x], _, _        ↦ sequence [code, second, store from 0 value]           where (code, from) = in_register held place rax, (second, value) = in_register held x rcx
+  _, held, "%text_start", a ∷ _, to, _      ↦ sequence [code, load rax from 8, doubled to rax 1]    where (code, from) = in_register held a rax
   _, held, "%text_end", a ∷ _, to, _        ↦ sequence [code, load rcx from 8, load rax from 16, add rax rcx, doubled to rax 1]   where (code, from) = in_register held a rax
-  _, held, "%system_address", a ∷ _, to, _  ↦ sequence [code, load rax from 8, doubled to rax 1]                   where (code, from) = in_register held a rax
-  _, held, "%system_size", a ∷ _, to, _     ↦ sequence [code, load rax from 16, doubled to rax 1]                  where (code, from) = in_register held a rax
+  _, held, "%system_address", a ∷ _, to, _  ↦ sequence [code, load rax from 8, doubled to rax 1]    where (code, from) = in_register held a rax
+  _, held, "%system_size", a ∷ _, to, _     ↦ sequence [code, load rax from 16, doubled to rax 1]   where (code, from) = in_register held a rax
   _, held, "%taken_state", a ∷ _, to, _     ↦ sequence [code, load rcx from 16, set_word from 16 1, move to rcx]   where (code, from) = in_register held a rax
   _, held, "%system_byte", [a, i], to, _    ↦ sequence [brought held i rcx, shift_right_signed rcx 1, code, load rax from 8, add rax rcx, load_byte rax rax 0, doubled to rax 1]   where (code, from) = in_register held a rax
   env, held, "%set_state", [a, x], _, _     ↦ sequence [code, second, push_memory from 16, store from 16 value, pop rax, dropped env rax]   where (code, from) = in_register held a rax, (second, value) = in_register held x rcx

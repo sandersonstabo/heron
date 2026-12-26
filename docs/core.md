@@ -91,7 +91,7 @@ Data may refer to itself, but not to the left of an arrow. `D = Pack (D → 𝟘
 
 ## Arrays
 
-An `Array A` has its items side by side in memory. Items of a type with at most 32 bits take 1, 2 or 4 bytes each, so an `Array Byte` is as small as a text. Other items take a word each.
+An `Array A` has its items side by side in memory. Items of a type with at most 32 bits take 1, 2 or 4 bytes each, so an `Array Byte` is as small as a text. Items modulo 2⁶⁴ take 8 bytes, and other items take a word each.
 
 | Form | Meaning |
 |---|---|

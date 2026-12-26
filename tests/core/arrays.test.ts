@@ -151,3 +151,77 @@ test.each(["debug", "release"])("arrays of every layout read, change, join and c
   const root = write_files({ "arrays.heron": source });
   expect(run(compiler(), "", "run", `--profile=${profile}`, `${root}/arrays.heron`)).toMatchObject({ status: 0, stdout: "" });
 });
+
+const words = `W64 = ℤ mod 2^64
+Long = 0‥18446744073709551615
+
+table : W64^4 = [1, 0x9e3779b97f4a7c15, 0xFFFFFFFFFFFFFFFF, 4]
+
+main : Text → Text
+  _ ↦ join (map checks (w, ok ↦ ok ▷ (True ↦ ""; False ↦ w ⧺ " "))) ""
+
+big = 2^64 - 1
+
+checks = [
+    ("table", list_of_words table = [1, 0x9e3779b97f4a7c15, big, 4]), ("sum", residue (total table 0 0) = (1 + 0x9e3779b97f4a7c15 + big + 4) mod 2^64), ("longs", numbers longs = [1, 2^63, big]),
+    ("generic", numbers (freeze (put_at (wide (thaw longs)) 1 (2^63 + 1))) = [1, 2^63 + 1, big]), ("small in", numbers (freeze (put_at (wide (thaw longs)) 1 7)) = [1, 7, big]),
+    ("outgrown", numbers (freeze (put_at (wide (thaw longs)) 1 (2^64))) = [1, 2^64, big]), ("negative", numbers (freeze (put_at (wide (thaw longs)) 1 (-1))) = [1, -1, big]), ("negative big", numbers (freeze (put_at (wide (thaw longs)) 1 (-(2^63)))) = [1, -(2^63), big]),
+    ("much", numbers (freeze (put_at (wide (thaw longs)) 1 (2^100))) = [1, 2^100, big]), ("part", numbers (part longs 1 2) = [2^63, big]), ("joined", numbers (longs ⧺ longs) = [1, 2^63, big, 1, 2^63, big]),
+    ("equal", freeze (put_at (thaw longs) 0 (2^63)) = [2^63, 2^63, big]), ("unequal", longs ≠ [1, 2^63, big - 1]), ("mixed", boxes longs = [1, 2^63, big]), ("filled", list_of_words (freeze (filled (array 5 ((big - 1) mod W64)) 5)) = [2^64 - 2, 2^64 - 1, 0, 1, 2]),
+    ("pattern", first longs = 2^63 + 1), ("many", residue (total (freeze (filled (array 100000 0) 100000)) 0 0) = 4999950000)]
+
+longs : Array Long = [1, 2^63, big]
+
+first : Array Long → ℤ
+  a ↦ part a 0 2 ▷ ([x, y] ↦ x + y)
+
+boxes : Array ℤ → Array ℤ
+  a ↦ [item_at a 0, item_at a 1, item_at a 2]
+
+wide : (Array ℤ)¹ → (Array ℤ)¹
+  a ↦ a
+
+filled : (Array W64)¹ × ℤ → (Array W64)¹
+  a, n ↦ look_at a 0 ▷ (b, x ↦ fill b x 0 n)
+
+fill : (Array W64)¹ × W64 × ℤ × ℤ → (Array W64)¹
+  a, _, i, n  ↦ a   when i ≥ n
+  a, x, i, n  ↦ fill (put_at a i (x + i mod W64)) x (i + 1) n
+
+total : Array W64 × ℤ × W64 → W64
+  a, i, t  ↦ t   when i ≥ #a
+  a, i, t  ↦ total a (i + 1) (t + item_at a i)
+
+list_of_words : Array W64 → List ℤ
+  a ↦ words_from a 0
+
+words_from : Array W64 × ℤ → List ℤ
+  a, i  ↦ []   when i ≥ #a
+  a, i  ↦ residue (item_at a i) ∷ words_from a (i + 1)
+
+numbers : Array ℤ → List ℤ
+  a ↦ from a 0
+
+from : Array ℤ × ℤ → List ℤ
+  a, i  ↦ []   when i ≥ #a
+  a, i  ↦ item_at a i ∷ from a (i + 1)
+`;
+
+test.each(["debug", "release"])("arrays of 64-bit words keep every bit in a %s build", (profile) => {
+  const root = write_files({ "words.heron": words });
+  expect(run(compiler(), "", "run", `--profile=${profile}`, `${root}/words.heron`)).toMatchObject({ status: 0, stdout: "" });
+});
+
+const constants = `big = [1, 2^80, -(2^90), 2^62, -(2^62), 2^62 - 1, -(2^62) - 1]
+one = 2^70 + 3
+table : Array ℤ = [2^100, 5]
+
+main : Text → Text
+  _ ↦ join (map big decimal) " " ⧺ " " ⧺ decimal (one * 2) ⧺ " " ⧺ decimal (item_at table 0 - 1) ⧺ "\\n"
+`;
+
+test.each(["debug", "release"])("numbers too large for a word can be constants in a %s build", (profile) => {
+  const root = write_files({ "constants.heron": constants });
+  const shown = [1n, 2n ** 80n, -(2n ** 90n), 2n ** 62n, -(2n ** 62n), 2n ** 62n - 1n, -(2n ** 62n) - 1n, 2n ** 71n + 6n, 2n ** 100n - 1n].join(" ");
+  expect(run(compiler(), "", "run", `--profile=${profile}`, `${root}/constants.heron`)).toMatchObject({ status: 0, stdout: `${shown}\n` });
+});

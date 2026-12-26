@@ -3,10 +3,11 @@ gives Global ⊎, lower_function, lower_constant, lower_machine, tag_table, with
 use check/known
 use check/machine (states_of)
 use check/type
+use check/infer (worked_type)
 use data/list
 use data/table
 use std/number (power)
-use machine/encode (equal, not_equal, less, less_equal, greater, greater_equal, below, below_equal)
+use machine/encode (equal, not_equal, less, less_equal, greater, greater_equal, below, below_equal, below, above_equal, below_equal, above)
 use names/resolve
 use syntax/tree
 use core/bounds
@@ -37,7 +38,7 @@ word_sized = Range (Some (-largest_word)) (Some largest_word)
 instance_shape = shape_of instance_kind 3
 
 tag_table : List Item → Table ℤ
-  items ↦ fold (flatten (map items tags_in)) (put (put Empty "False@" 0) "True@" 1) with_tag
+  items ↦ fold (flatten (map items tags_in)) (put (put (put Empty "False@" 0) "True@" 1) "Large@" grown_kind) with_tag
 
 with_tag : Table ℤ × Text → Table ℤ
   table, w ↦ find table w ▷ (
@@ -157,8 +158,11 @@ lower : Ctx × Expr × ℤ × Work → Value × Type × Work
   ctx, Tag _ w, _, s                              ↦ one (Word (small (tag_number ctx.g w))) (owner_of ctx w []) s
   ctx, Apply _ (Name _ ["%start"]) [e], _, s      ↦ lower_start ctx e "Begin@" s
   ctx, Apply _ (Name _ ["%forget"]) [e], _, s     ↦ lower_start ctx e "Forget@" s
-  ctx, Apply _ (Name _ [w]) es, _, s              ↦ (v, t, s2)   when task_named w ≠ ""              where (a, s1) = lower_boxed ctx es s, (v, t, s2) = made_task ctx (task_named w) [a] s1
-  ctx, Apply _ (Name _ ["%worked"]) [e, Constant _ (Whole n)], _, s  ↦ (v, n = 0 ▷ (True ↦ t; False ↦ Modulo n), s1)   where (v, t, s1) = lower ctx e 1 s
+  ctx, Apply _ (Name _ [w]) es, _, s              ↦ (v, t, s2)                            when task_named w ≠ ""   where (a, s1) = lower_boxed ctx es s, (v, t, s2) = made_task ctx (task_named w) [a] s1
+  ctx, Apply _ (Name _ ["%worked"]) [e, Constant _ (Whole n)], _, s  ↦ (v, worked_type n t, s1)      where (v, t, s1) = lower ctx e 1 s
+  ctx, Apply _ (Name _ ["%into"]) [e, Constant _ (Whole n)], _, s  ↦ boxed_word ctx (raw_of ctx e s) (Modulo n)   when n = word_modulus
+  ctx, Binary _ "mod" (Binary b w x y) (Constant _ (Whole n)), _, s  ↦ boxed_word ctx (raw_of ctx (Binary b w x y) s) (Range (Some 0) (Some (n - 1)))   when n = word_modulus ∧ is_ring w
+  ctx, Apply _ (Name _ [w]) es, _, s              ↦ word_done ctx (word_step_of w) es s   when word_step_of w ≠ ""
   ctx, Apply at (Name _ ["%into"]) [e, Constant b (Whole n)], _, s  ↦ (v, Modulo n, s1)              where (v, _, s1) = lower_binary ctx at "mod" e (Constant b (Whole n)) 1 s
   ctx, Apply _ (Name _ ["%residue"]) [e], _, s    ↦ (v, residues t, s1)                              where (v, t, s1) = lower ctx e 1 s
   ctx, Apply _ (Tag _ w) es, _, s                 ↦ (v, owner_of ctx w ts, s2)
@@ -183,12 +187,80 @@ lower : Ctx × Expr × ℤ × Work → Value × Type × Work
   ctx, Binary at w a b, want, s                   ↦ lower_binary ctx at w a b want s
   _, Name _ [], _, s                              ↦ one (Word unit_word) nothing s
 
+word_modulus = 2^64
+
+word_step_of : Text → Text
+  w ↦ w ▷ after_word
+
+after_word : Char ⇝¹ Text
+  Kept "" ""
+  Kept w p ? ⊣  ! w ▷ ("%word:" ↦ p; _ ↦ "")
+  Kept w p ? c  ⇒ Kept (w ⧺ text c) p   when w ≠ "%word:"
+  Kept w p ? c  ⇒ Kept w (p ⧺ text c)
+
+word_done : Ctx × Text × List Expr × Work → Value × Type × Work
+  trust finishes
+  ctx, w, [a, b], s  ↦ word_order w ▷ (
+      -1 ↦ boxed_word ctx (raw_step ctx w a b s) (Modulo word_modulus);
+      condition ↦ done_op ctx (Truth (Compare condition x y)) truth s2 where (x, s1) = raw_of ctx a s, (y, s2) = raw_of ctx b s1)
+  ctx, _, es, s      ↦ lower ctx (Tuple 0 es) 1 s
+
+word_order : Text → ℤ
+  "="  ↦ equal
+  "≠"  ↦ not_equal
+  "<"  ↦ below
+  "≥"  ↦ above_equal
+  "≤"  ↦ below_equal
+  ">"  ↦ above
+  _    ↦ -1
+
+boxed_word : Ctx × (Atom × Work) × Type → Value × Type × Work
+  ctx, (a, s), t ↦ done_op ctx (Prim (is_flat (known_in ctx) t ▷ (True ↦ "%tag_word"; False ↦ "%box_word")) [a]) t s
+
+raw_bound : Ctx × Op × Work → Atom × Work
+  ctx, op, s ↦ bound_op ctx op word_sized s
+
+raw_step : Ctx × Text × Expr × Expr × Work → Atom × Work
+  trust finishes
+  ctx, w, a, k, s  ↦ (count ▷ (Word n ↦ raw_bound ctx (Math ("%" ⧺ w) x (Word n)) s2; _ ↦ raw_bound ctx (Math ("%" ⧺ w) x count) s2))   when w = "≪" ∨ w = "≫" ∨ w = "⋘"
+      where (x, s1) = raw_of ctx a s, (v, _, s0) = lower ctx k 1 s1, (count, s2) = atom_of ctx v s0
+  ctx, w, a, b, s  ↦ raw_bound ctx (Math ("%" ⧺ w) x y) s2   where (x, s1) = raw_of ctx a s, (y, s2) = raw_of ctx b s1
+
+raw_of : Ctx × Expr × Work → Atom × Work
+  trust finishes
+  _, Constant _ (Whole n), s  ↦ (Word (signed_word n), s)
+  ctx, Binary _ w a b, s      ↦ raw_step ctx w a b s                               when is_ring w
+  ctx, Apply _ (Name _ ["%residue"]) [e], s  ↦ raw_of ctx e s
+  ctx, Apply _ (Name _ ["%into"]) [e, Constant _ (Whole n)], s  ↦ raw_of ctx e s   when n = word_modulus
+  ctx, Apply _ (Name _ ["%worked"]) [Apply _ (Name _ [w]) [x, y], Constant _ (Whole n)], s  ↦ raw_step ctx (word_step_of w) x y s   when word_step_of w ≠ "" ∧ n = word_modulus
+  ctx, Apply _ (Name _ ["%worked"]) [e, Constant _ (Whole 0)], s  ↦ raw_of ctx e s
+  ctx, e, s                   ↦ raw_atom ctx a s2   where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
+
+raw_atom : Ctx × Atom × Work → Atom × Work
+  _, Word n, s  ↦ (Word (n / 2), s)
+  ctx, a, s     ↦ raw_bound ctx (Prim "%raw_word" [a]) s
+
+cut_of : ℤ × Text → Maybe (Text × ℤ)
+  n, "mod"  ↦ bits_in n 0 ▷ (Some _ ↦ Some ("∧", n - 1); None ↦ None)
+  n, "/"    ↦ bits_in n 0 ▷ (Some k ↦ Some ("≫", small k); None ↦ None)
+  _, _      ↦ None
+
+is_word_type : Ctx × Type → Bool
+  ctx, t ↦ ¬ is_flat (known_in ctx) t ∧ (residues t ▷ (Range (Some low) (Some high) ↦ is_word_range low high; _ ↦ False))
+
+lower_cut : Ctx × Atom × Type × Text × ℤ × Text × ℤ × Work → Value × Type × Work
+  ctx, x, tx, step, k, w, n, s ↦ boxed_word ctx (raw_bound ctx (Math ("%" ⧺ step) r (Word k)) s1) (bounded w x tx (Word (small n)) integer)   where (r, s1) = raw_atom ctx x s
+
 lower_binary : Ctx × ℤ × Text × Expr × Expr × ℤ × Work → Value × Type × Work
   trust finishes
   ctx, _, "mod", Binary _ w a b, Constant _ (Whole n), _, s  ↦ done_op ctx (Math "mod" v (Word (small n))) (Range (Some 0) (Some (n - 1))) s2
       when is_ring w ∧ is_mask n
       where (x, tx, y, ty, s1) = lower_two ctx a b s, kept = is_flat_atom x ∧ is_flat_atom y ▷ (True ↦ word_sized; False ↦ bounded w x tx y ty), (v, s2) = bound_op ctx (Math w x y) kept s1
-  ctx, _, w, a, b, _, s      ↦ done_op ctx (Math w x y) (bounded w x tx y ty) s1   when is_arithmetic w   where (x, tx, y, ty, s1) = lower_two ctx a b s
+  ctx, _, w, a, b, _, s      ↦ (y, is_word_type ctx tx) ▷ (
+      Word n, True ↦ cut_of (n / 2) w ▷ (Some (step, k) ↦ lower_cut ctx x tx step k w (n / 2) s1; None ↦ done_op ctx (Math w x y) (bounded w x tx y ty) s1);
+      _, _ ↦ done_op ctx (Math w x y) (bounded w x tx y ty) s1)
+      when is_arithmetic w
+      where (x, tx, y, ty, s1) = lower_two ctx a b s
   ctx, _, w, a, b, _, s      ↦ asked_test ▷ (
       Equal _ _ ↦ (v, truth, s3) when w = "≠" where (same, s2) = bound_op ctx (Truth asked_test) truth s1, (v, _, s3) = done_op ctx (Math "^" same (Word 2)) truth s2;
       _ ↦ done_op ctx (Truth asked_test) truth s1)
@@ -391,7 +463,7 @@ primitive_done : Ctx × Text × List Atom × List Type × Work → Value × Type
   ctx, "%row", Word layout ∷ atoms, _ ∷ ts, s       ↦ row_built ctx atoms layout (array_of (item_type (layout / 2) (fold ts unknown either)) (exactly (#atoms))) s
   ctx, "%shelf", [Word layout, n, x], [_, _, t], s  ↦ done_op ctx (Prim "%shelf" [n, x, Word layout]) (Con "¹" [array_of (item_type (layout / 2) t) natural]) s
   ctx, "%item_at", [a, i], t ∷ _, s                 ↦ item_read ctx a i (item_of t) s
-  ctx, "%put_at", [a, i, x], t ∷ _, s               ↦ done_op ctx (Prim "%put_at" [a, i, x, layout_word t]) t s
+  ctx, "%put_at", [a, i, x], t ∷ _, s               ↦ item_put ctx a i x (layout_of (item_of t)) t s
   ctx, "%size", [a], t ∷ _, s                       ↦ done_op ctx (Prim "%size" [a, layout_word t]) word_sized s
   ctx, "%part", [a, from, n], t ∷ _, s              ↦ done_op ctx (Prim "%part" [a, from, n]) (resized t) s
   ctx, "%bytes", [a], _, s                          ↦ done_op ctx (Prim "%relabel" [a, Word (packed_shape 4)]) (array_of (Range (Some 0) (Some 255)) natural) s
@@ -411,7 +483,7 @@ primitive_done : Ctx × Text × List Atom × List Type × Work → Value × Type
   _, "%freeze", a ∷ _, Con "¹" [t] ∷ _, s           ↦ one a t s
   _, "%spent", a ∷ _, _, s                          ↦ one a unknown s
   _, "%freeze", a ∷ _, _, s                         ↦ one a unknown s
-  ctx, "%look_at", [a, i], t ∷ _, s                 ↦ (Many [a, x], Con "×" [t, item], s1)   where item = item_of t, (x, s1) = bound_op ctx (Prim "%item_at" [a, i, layout_word t]) item s
+  ctx, "%look_at", [a, i], t ∷ _, s                 ↦ (Many [a, x], Con "×" [t, item], s2)   where item = item_of t, (v, _, s1) = item_read ctx a i item s, (x, s2) = atom_of ctx v s1
   ctx, w, atoms, ts, s                              ↦ done_op ctx (Prim w atoms) (primitive_type w ts) s
 
 turned : Ctx × Atom × Atom × ℤ × Work → Value × Type × Work
@@ -421,7 +493,12 @@ turned : Ctx × Atom × Atom × ℤ × Work → Value × Type × Work
             (both, s4) = bound_op ctx (Math "or" up down) word_sized s3
 
 item_read : Ctx × Atom × Atom × Type × Work → Value × Type × Work
-  ctx, a, i, item, s ↦ done_op ctx (Prim "%item_at" [a, i, Word (small (layout_of item))]) item s
+  ctx, a, i, item, s  ↦ boxed_word ctx (raw_bound ctx (Prim "%item_at" [a, i, Word (small word_layout)]) s) item   when layout_of item = word_layout
+  ctx, a, i, item, s  ↦ done_op ctx (Prim "%item_at" [a, i, Word (small (layout_of item))]) item s
+
+item_put : Ctx × Atom × Atom × Atom × ℤ × Type × Work → Value × Type × Work
+  ctx, a, i, x, layout, t, s  ↦ done_op ctx (Prim "%put_at" [a, i, r, Word (small layout)]) t s1   when layout = word_layout   where (r, s1) = raw_atom ctx x s
+  ctx, a, i, x, layout, t, s  ↦ done_op ctx (Prim "%put_at" [a, i, x, Word (small layout)]) t s
 
 layout_word : Type → Atom
   t ↦ Word (small (layout_of (item_of t)))
@@ -439,9 +516,12 @@ row_built : Ctx × List Atom × ℤ × Type × Work → Value × Type × Work
   ctx, [], layout, t, s            ↦ done_op ctx (Prim "%shelf" [Word 1, Word unit_word, Word layout]) t s
   ctx, first ∷ rest, layout, t, s  ↦ row_filled ctx (bound_op ctx (Prim "%shelf" [Word (small (#rest + 1)), first, Word layout]) t s) rest 1 layout t
 
+atom_after : Ctx × (Value × Type × Work) → Atom × Work
+  ctx, (v, _, s) ↦ atom_of ctx v s
+
 row_filled : Ctx × (Atom × Work) × List Atom × ℤ × ℤ × Type → Value × Type × Work
   _, (row, s), [], _, _, t                ↦ one row t s
-  ctx, (row, s), x ∷ rest, at, layout, t  ↦ row_filled ctx (bound_op ctx (Prim "%put_at" [row, Word (small at), x, Word layout]) t s) rest (at + 1) layout t
+  ctx, (row, s), x ∷ rest, at, layout, t  ↦ row_filled ctx (atom_after ctx (item_put ctx row (Word (small at)) x (layout / 2) t s)) rest (at + 1) layout t
 
 primitive_type : Text × List Type → Type
   "%text", _                       ↦ words
