@@ -37,6 +37,9 @@ m : A ⇝¹ B needs db, disk
   Go n ? c ∈ 0x1F‥99 - 1 ∪ s  ! n @ db ▷ e  ! c  ⇒ Go (n + 1) ↩  when n ≠ 1 where d = n
   ? ⊣  ⇒ ⊣
 
+k : o.A (List o.B) × o.C^2 → o.D ✗ o.E
+  o.B x ∷ _, o.C {a} ↦ o.D (o.B {a} {a = 1}) ▷ (✗ o.E e ↦ e)
+
 port ask : A × B → C ✗ E needs db
   a, b when a ⇒ ! c
 

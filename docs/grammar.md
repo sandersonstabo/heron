@@ -14,7 +14,7 @@ Names that start with a capital are types or tags. All other names are values. I
 
 Casing is part of the grammar. A type or tag is written `PascalCase` and has no `_`. A value, a field, a file and a folder are written `snake_case`.
 
-A name is private to its file unless `gives` lists it. `use orders` brings in everything the file gives, `use orders (total, Order)` only the names listed, and `use orders as o` puts the values behind a name, as in `o.total`. A file's own names win over used ones, and used ones win over the prelude. Two used files that give the same name are an error.
+A name is private to its file unless `gives` lists it. `use orders` brings in everything the file gives, `use orders (total, Order)` only the names listed, and `use orders as o` puts everything behind a name, as in `o.total`, `o.Order` and `✗ o.Unpaid why`. Two modules with the same names, such as two protocols, are used side by side that way. A file's own names win over used ones, and used ones win over the prelude. Two used files that give the same name are an error.
 
 `gives Email` gives the type without its tags: others can hold an `Email`, pass it on and compare it, and only this file can build one or look inside. `gives Shape ⊎` gives the tags and fields too.
 

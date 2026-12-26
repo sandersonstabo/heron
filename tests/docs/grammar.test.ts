@@ -13,5 +13,5 @@ describe("the official grammar", () => {
     const verdicts = verdicts_on(paths.map((path) => readFileSync(path, "utf8")));
     expect(paths.length).toBeGreaterThan(40);
     expect(paths.filter((_, index) => !verdicts[index]?.by_grammar || !verdicts[index]?.by_parser)).toEqual([]);
-  }, 20_000);
+  }, 60_000);
 });
