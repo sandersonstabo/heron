@@ -48,6 +48,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
 | `format/png` | `decode` with a largest number of pixels, and `encode`. Reads every kind, depth and interlacing, and `chunks` gives the rest of the file |
 | `format/sound` | The sound all sound formats read and write, with whole or fractional samples, changing their size, and taking channels apart and together |
+| `format/sqlite_file` | Reading an SQLite database file without SQLite: `open`, `open_with_log` for a file with its write-ahead log, `schema`, `rows` and `fold_rows` for the rows of a table, `row_at` for one row, and `records` for the content of an index |
 | `format/tar` | `unpack` and `pack` for ustar, pax and GNU archives |
 | `format/thrift` | Values in the compact form of Apache Thrift, read and written |
 | `format/vp8` | The lossy picture inside a WebP file, read |
