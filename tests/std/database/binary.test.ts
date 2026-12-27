@@ -4,7 +4,7 @@ import { build, compiler, run, write_files } from "../../heron.ts";
 
 const types = [
   ["boolean", "Bool", "True"],
-  ["bytea", "Array Byte", "octets"],
+  ["bytea", "Array Byte", "[0, 255, 1]"],
   ["int8", "ℤ", "9223372036854775807"],
   ["int2", "ℤ", "-32768"],
   ["int4", "ℤ", "-2147483648"],
@@ -41,8 +41,6 @@ pg : List Part → Code ✗ Flaw
 Sample = Sample {${columns.map(([, host], i) => `v${i} : ${host}`).join(", ")}}
 
 use pg "sample.sql" as insert
-
-octets : Array Byte = [0, 255, 1]
 
 sample : Sample = Sample {${columns.map(([, , value], i) => `v${i} = ${value}`).join(", ")}}
 
