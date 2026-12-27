@@ -82,6 +82,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/path` | File paths as text |
 | `text/collate` | The order people expect of words, by the Unicode algorithm: sorting, comparing on fewer levels, and keys to store |
+| `text/diff` | The fewest changed lines between two texts, as hunks or a unified patch, and patches read, applied and turned back |
+| `text/distance` | How far or how alike two words are, and the closest of the known ones for "did you mean" |
+| `text/glob` | Patterns for paths: `*`, `?`, `[a-z]`, `{a,b}` and `**`, which also stands for no folder at all |
 | `text/graphemes` | What a reader sees as one character, how many there are, and the columns a terminal needs for a text |
 | `text/line_breaks` | Where a line may or must break, and text wrapped to a width |
 | `text/normalize` | The four normal forms of Unicode, and whether two texts are the same however they are written, with or without case |
