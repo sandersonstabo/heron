@@ -311,3 +311,24 @@ test("a changed import can add and remove data and move the first debug line", (
   change("msg.heron", msg);
   expect(build("release").status).toBe(0);
 });
+
+test("checks drop stale lowered definitions and the next build fills only the current record", () => {
+  const main = "main : Text → Text\n  s ↦ left s\n";
+  const left = 'left : Text → Text\n  t ↦ t ⧺ "left"\n\n';
+  const right = 'right : Text → Text\n  t ↦ t ⧺ "right"\n\n';
+  const { change, build, check, record } = project({ "main.heron": left + right + main });
+  for (const profile of ["debug", "release"]) {
+    expect(build(profile).status).toBe(0);
+    const path = record();
+    change("main.heron", left + right + main.replace("left s", "right s"));
+    expect(check().status).toBe(0);
+    const pending = readFileSync(path);
+    expect(build(profile).status).toBe(0);
+    expect(readFileSync(path).equals(pending)).toBe(false);
+    const stamp = statSync(path).ino;
+    expect(build(profile).status).toBe(0);
+    expect(statSync(path).ino).toBe(stamp);
+    change("main.heron", left + right + main);
+    expect(build(profile).status).toBe(0);
+  }
+});
