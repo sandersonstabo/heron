@@ -9,7 +9,7 @@ const client = `#include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
 
-static _Thread_local int x __attribute__((aligned(64))) = 17;
+_Thread_local int x __attribute__((aligned(64))) = 17;
 static _Thread_local unsigned char zero[129] __attribute__((aligned(128)));
 static int value;
 static int (*const write_line)(const char *) = puts;
@@ -50,11 +50,11 @@ beforeAll(() => {
   tools.start = run("cc", "", "-print-file-name=crt1.o").stdout.trim();
 });
 
-const compiled = (pic: boolean) => {
+const compiled = (pic: boolean, compiler = "cc", tls = "initial-exec") => {
   const object = new_path("client.o");
   expect(
     run(
-      "cc",
+      compiler,
       client,
       "-xc",
       "-c",
@@ -63,7 +63,7 @@ const compiled = (pic: boolean) => {
       "-Werror",
       "-fstack-protector-strong",
       pic ? "-fPIC" : "-fno-pie",
-      "-ftls-model=initial-exec",
+      "-ftls-model=" + tls,
       "-o",
       object,
       "-",
@@ -102,6 +102,13 @@ test.each([true, false])(
     expect(headers.stdout).not.toContain("TEXTREL");
   },
 );
+
+test.each(["gcc", "clang"])("%s can address local and global TLS through the executable's module index", (cc) => {
+  const file = new_path("tls");
+  const obj = compiled(true, cc, "global-dynamic");
+  expect(run(tools.link, "", file, "GLIBC_2.34", tools.start, obj)).toMatchObject({ status: 0, stderr: "" });
+  expect(run(file, "", "libm.so.6", "cos")).toMatchObject({ status: 0, stdout: "worked\nexit\n", stderr: "" });
+});
 
 test("the loader enters the startup and shutdown code between crti and crtn", () => {
   const fragments = assemble(`.section .rodata

@@ -13,19 +13,23 @@ Targets = Targets {globals : Table Target, plan : Layout}
 Slots   = Slots {slots : Table ℤ, next : ℤ, patches : List Patch}
 
 slot_count : Selection → ℤ ✗ Text
-  selection ↦ #(entries (try_fold selection.units Empty (known, unit ↦ try_fold unit.file.relocations known (table, r ↦ count table unit r))))
+  selection ↦ fold (entries widths) 0 (total, (_, n) ↦ total + n)
+      where widths = try_fold selection.units Empty (known, unit ↦ try_fold unit.file.relocations known (table, r ↦ count table unit r))
 
-count : Table Bool × Unit × Relocation → Table Bool ✗ Text
-  seen, unit, r  ↦ put seen (slot_name unit.index (checked unit.file.symbols r.symbol "symbol") r.method) True   when via_slot r.method ∧ present unit r.section
+count : Table ℤ × Unit × Relocation → Table ℤ ✗ Text
+  seen, unit, r  ↦ put seen (slot_name unit.index (checked unit.file.symbols r.symbol "symbol") r.method) (slot_words r.method)   when slot_words r.method > 0 ∧ present unit r.section
   seen, _, _     ↦ seen
 
-via_slot : Method → Bool
-  ViaGot     ↦ True
-  ThreadGot  ↦ True
-  _          ↦ False
+slot_words : Method → ℤ
+  ViaGot         ↦ 1
+  ThreadGot      ↦ 1
+  ThreadGeneral  ↦ 2
+  ThreadModule   ↦ 2
+  _              ↦ 0
 
 slot_name : ℤ × Symbol × Method → Text
-  id, s, method ↦ (method = ThreadGot ▷ (True ↦ "t"; False ↦ "v")) ⧺ key
+  _, _, ThreadModule  ↦ "m"
+  id, s, method       ↦ (method ▷ (ThreadGot ↦ "t"; ThreadGeneral ↦ "g"; _ ↦ "v")) ⧺ key
       where key = s.binding = Local ▷ (True ↦ decimal id ⧺ "." ⧺ decimal s.index; False ↦ ":" ⧺ s.name)
 
 addresses : Selection × Layout × Table ℤ → Targets ✗ Text
@@ -78,18 +82,31 @@ changed : Unit × Targets × Slots × Relocation → Slots ✗ Text
 
 patched : Targets × ℤ × Slots × ℤ × Relocation × Symbol × Target → Slots ✗ Text
   targets, id, slots, at, r, sym, t ↦ next {patches = Patch at (little_bytes checked_value (width r.method)) ∷ next.patches}
-      where thread = r.method = ThreadOffset ∨ r.method = ThreadGot,
+      where (thread, base) = thread_base targets.plan.thread r.method,
             _ = required (thread = t.thread) "the relocation and symbol disagree on thread-local storage",
-            value = thread ▷ (True ↦ t.value - targets.plan.thread.end; False ↦ t.value),
-            (n, next) = via_slot r.method ▷ (
+            value = t.value - base,
+            (n, next) = slot_words r.method > 0 ▷ (
             True ↦ slotted slots sym id r.method value;
             False ↦ (value, slots)),
             checked_value = adjusted r.method (n + r.addend) at
 
+thread_base : Tls × Method → Bool × ℤ
+  t, ThreadGot      ↦ (True, t.end)
+  t, ThreadOffset   ↦ (True, t.end)
+  t, ThreadGeneral  ↦ (True, t.start)
+  t, ThreadModule   ↦ (True, t.start)
+  t, ModuleOffset   ↦ (True, t.start)
+  _, _              ↦ (False, 0)
+
+slot_contents : Method × ℤ → Bin
+  ThreadModule, _        ↦ little_bytes 1 16
+  ThreadGeneral, offset  ↦ little_bytes 1 8 ⧺ little_bytes offset 8
+  _, value               ↦ little_bytes value 8
+
 slotted : Slots × Symbol × ℤ × Method × ℤ → ℤ × Slots
   slots, sym, id, method, value ↦ find slots.slots key ▷ (
       Some n ↦ (n, slots);
-      None ↦ (slots.next, Slots {slots = put slots.slots key slots.next, next = slots.next + 8, patches = Patch slots.next (little_bytes value 8) ∷ slots.patches}))
+      None ↦ (slots.next, Slots {slots = put slots.slots key slots.next, next = slots.next + #content, patches = Patch slots.next content ∷ slots.patches}) where content = slot_contents method value)
       where key = slot_name id sym method
 
 adjusted : Method × ℤ × ℤ → ℤ ✗ Text
@@ -99,6 +116,7 @@ adjusted : Method × ℤ × ℤ → ℤ ✗ Text
   Absolute32, _, _    ✗ "unsigned 32-bit address overflow"
   Signed32, n, _      ↦ signed_offset n 32
   ThreadOffset, n, _  ↦ signed_offset n 32
+  ModuleOffset, n, _  ↦ signed_offset n 32
   Relative64, n, at   ↦ signed_offset (n - at) 64
   _, n, at            ↦ signed_offset (n - at) 32
 
