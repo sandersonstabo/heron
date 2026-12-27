@@ -292,6 +292,12 @@ guests_named : Maybe Text × List ℤ → Query
 
 A reader is an ordinary function, so a program can have its own. `grammar.md` says how one works.
 
+## HTTP bodies
+
+`bytes_response 200 "image/png" image` sends the exact bytes of an `Array Byte`. `typed_json_response 200 notes shape` sends a list of records as JSON, encoded once. Use `json_response` for a `Json` value. The server computes the length in bytes, also on a `HEAD` request, which has no response body.
+
+A `Response` is either `Response status headers text` or `ByteResponse status headers content`. Both have `.status` and `.headers`. Use `body_text response` in place of `response.body` for a text view of either. It replaces invalid UTF-8. For a wire message with its headers, `response_bytes response last` preserves all bytes and `response_text response last` serializes the text view. For a binary HTTP client, `ask_bytes` returns the original bytes in `.content`.
+
 ## PostgreSQL
 
 Start with [the notes service](../examples/postgres/main.heron). It uses the PostgreSQL wire protocol directly. The schema and queries are ordinary project files. Checking and building never open a socket.
