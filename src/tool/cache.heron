@@ -5,19 +5,30 @@ use std/text/text (split_once)
 use std/system/environment
 use std/system/file
 
-ports CacheFiles = environment, make_folder, file_facts, link_facts, read, open_at, lock_file, close_file, set_mode, write_at, rename, remove
+ports CacheFiles = report, environment, make_folder, file_facts, link_facts, read, open_at, lock_file, close_file, set_mode, write_at, rename, remove
 
-Cache = Cache {folder : Text, name : Text, stamp : Text, owner : ℤ}
+Location = Automatic Text ⊎ Explicit
+Cache    = Cache {location : Location, folder : Text, name : Text, stamp : Text, owner : ℤ}
 
 available_cache : Text ⇝¹ Maybe Cache needs CacheFiles
   root ⇒
     env ← () @ environment
-    ⇒ chosen root env (variable env "HERON_CACHE") ▷ (✗ _ ↦ None)
+    ⇒ variable env "HERON_CACHE" ▷ (
+        Some "" ↦ answer None;
+        Some folder ↦ requested folder;
+        None ↦ cache_home env ▷ (None ↦ answer None; Some home ↦ preferred home root))
 
-chosen : Text × List (Text × Text) × Maybe Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file_facts, link_facts, set_mode
-  _, _, Some ""      ⇒ ! None
-  _, _, Some folder  ⇒ ⇒ cache_at folder
-  root, env, None    ⇒ ⇒ cache_home env ▷ (None ↦ answer None; Some home ↦ automatic home root)
+preferred : Text × Text ⇝¹ Maybe Cache needs CacheFiles
+  home, root ⇒ ⇒ automatic home root ▷ (✗ _ ↦ None)
+
+requested : Text ⇝¹ Maybe Cache needs CacheFiles
+  folder ⇒
+    found ← cache_at Explicit folder ▷ (✗ _ ↦ None)
+    ← found ▷ (Some _ ↦ answer (); None ↦ unavailable folder)
+    ! found
+
+unavailable : Text ⇝¹ 𝟙 needs report
+  folder ⇒ ⇒ ("Cannot use HERON_CACHE at `" ⧺ folder ⧺ "`. Choose a writable folder you own with no group or other write access.\n") @ report
 
 cache_home : List (Text × Text) → Maybe Text
   env ↦ variable env "XDG_CACHE_HOME" ▷ (
@@ -29,7 +40,7 @@ automatic : Text × Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file
     parent = join_path home "heron"
     ← home @ make_folder ▷ (✗ FileTrouble _ 17 ↦ (); ✗ e ✗ e)
     _      ← ensure_folder parent
-    ⇒ cache_at (join_path parent (decimal (hash_text root)))
+    ⇒ cache_at (Automatic parent) (join_path parent (decimal (hash_text root)))
 
 ensure_folder : Text ⇝¹ ℤ ✗ FileError needs make_folder, link_facts, file_facts, set_mode
   path ⇒
@@ -37,13 +48,13 @@ ensure_folder : Text ⇝¹ ℤ ✗ FileError needs make_folder, link_facts, file
     ← made ▷ (True ↦ (path, 448) @ set_mode; False ↦ answer ())
     info ← path @ link_facts
     me   ← "/proc/self" @ file_facts
-    ! (info.kind = Folder ∧ info.owner = me.owner ∧ info.mode / 16 mod 2 = 0 ∧ info.mode / 2 mod 2 = 0) ▷ (True ↦ me.owner; False ✗ NoAccess path)
+    ! (info.kind = Folder ∧ info.owner = me.owner ∧ info.mode / 64 mod 8 = 7 ∧ info.mode / 16 mod 2 = 0 ∧ info.mode / 2 mod 2 = 0) ▷ (True ↦ me.owner; False ✗ NoAccess path)
 
-cache_at : Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file_facts, link_facts, set_mode
-  folder ⇒
+cache_at : Location × Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file_facts, link_facts, set_mode
+  location, folder ⇒
     owner ← ensure_folder folder
     info  ← "/proc/self/exe" @ file_facts
-    ! Some (Cache {folder, owner, name = join_path folder "heron.checked", stamp = "Heron 1 " ⧺ join (map [info.device, info.number, info.changed, info.modified, info.size] decimal) " "})
+    ! Some (Cache {location, folder, owner, name = join_path folder "heron.checked", stamp = "Heron 1 " ⧺ join (map [info.device, info.number, info.changed, info.modified, info.size] decimal) " "})
 
 fingerprint : Text → Text
   t ↦ decimal (#(bytes t)) ⧺ " " ⧺ decimal (hash_text t)
@@ -62,7 +73,9 @@ read_record : Cache ⇝¹ Maybe Text ✗ FileError needs read
     ! split_once t "\n" ▷ (Some (line, payload) ↦ Some payload when line = cache.stamp ⧺ " " ⧺ fingerprint payload; _ ↦ None)
 
 publish : Cache × Text ⇝¹ 𝟙 needs CacheFiles
-  cache, payload ⇒ ⇒ written cache payload ▷ (✗ _ ↦ ())
+  cache, payload ⇒
+    published ← written cache payload ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ cache.location ▷ (Explicit ↦ unavailable cache.folder when ¬ published; _ ↦ answer ())
 
 written : Cache × Text ⇝¹ 𝟙 ✗ FileError needs CacheFiles
   cache, payload ⇒
