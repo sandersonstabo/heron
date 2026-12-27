@@ -1,5 +1,6 @@
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { build_text, problems, run } from "../heron.ts";
+import { build_text, compiler, problems, run, write_files } from "../heron.ts";
 
 describe("the size of an array", () => {
   test.each([
@@ -115,4 +116,21 @@ test("array hints do not hide incompatible sizes, elements or lists", () => {
     expect(problems(`${pair}check : Byte^2 × Byte^2 = ${expr}\n`)).toHaveLength(1);
   }
   expect(problems(`${pair}check : Byte^2 × Byte^2 = pair [1, 2] [3]\n`)).toHaveLength(1);
+});
+
+test.each(["pair", "Name"])("a postponed literal in %s reports the leftmost independent error", (name) => {
+  const prefix = "Name A B = Name A B\n\npair : ∀ A B. A × B → A × B\n  a, b ↦ (a, b)\n\n";
+  for (const [args, wrong] of [
+    ['[1, "a"] (2 + "b")', '"a"'],
+    ['[1, "a"] [2, "b"]', '"a"'],
+    ['[1, 2] (2 + "b")', '"b"'],
+    ['(2 + "b") [1, "a"]', '"b"'],
+  ] as const) {
+    const line = `bad = ${name} ${args}`;
+    const file = join(write_files({ "main.heron": prefix + line + "\n" }), "main.heron");
+    const { status, stderr } = run(compiler(), "", "check", file);
+    expect(status).toBe(1);
+    expect(stderr.match(/\[TYPE_MISMATCH\]/gu)).toHaveLength(1);
+    expect(stderr).toContain(`main.heron:6:${line.indexOf(wrong) + 1}\n`);
+  }
 });
