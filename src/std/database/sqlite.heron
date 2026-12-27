@@ -1,0 +1,87 @@
+gives checked_query, Plan, Request ⊎, request, decoded
+
+use std/data/list (item)
+use std/database/check (against)
+use std/database/reader
+use std/database/sql
+use std/database/sqlite_schema
+use std/format/sqlite_file as file
+use std/language/code
+use std/language/guest (flaw_at)
+
+Request = Request {sql : Text, args : List file.Value, columns : List Text}
+Plan A  = Plan Request (List file.Value → A ✗ Text)
+Codec A = Codec (A → file.Value) (file.Value → A ✗ Text)
+
+request : ∀ A. Plan A → Request
+  Plan r _ ↦ r
+
+decoded : ∀ A. Plan A × List file.Value → A ✗ Text
+  Plan r get, cells ↦ #cells = #r.columns ▷ (True ↦ get cells; False ✗ "the row has the wrong number of columns")
+
+made : ∀ A. Text × List file.Value × List Text × (List file.Value → A ✗ Text) → Plan A
+  sql, args, columns, read ↦ Plan (Request {sql, args, columns}) read
+
+checked_query : Text × List Part → Code ✗ Flaw
+  schema, parts ↦ compiled schema parts ▷ (
+      code ↦ code;
+      ✗ Untyped at ✗ flaw_at parts at "compare this parameter with a column or give it a target column";
+      ✗ Mistake at why ✗ flaw_at parts at why;
+      ✗ Outside at why ✗ flaw_at parts at why)
+
+compiled : Text × List Part → Code ✗ Problem
+  schema, parts ↦ source parts ▷ (q ↦ built (builder ()) q (against (tables_of schema) q (query_tokens parts q.start) normalized))
+
+normalized : Text → Text
+  "int8"  ↦ "int4"
+  w       ↦ w
+
+builder : 𝟙 → Builder
+  () ↦ Builder "SQLite" label (carried made) (carried parameter) (carried field) column codec
+
+column : Field → Code
+  f ↦ Letters f.name
+
+codec : Text × Bool → Code ✗ Problem
+  kind, nullable ↦ Call (Known (scalar kind)) [Group []] ▷ (base ↦
+      nullable ▷ (True ↦ Call (Known (carried optional)) [base]; False ↦ base))
+
+scalar : Text → Carried ✗ Problem
+  "boolean"  ↦ carried boolean
+  "bytea"    ↦ carried blob
+  "int8"     ↦ carried integer
+  "int4"     ↦ carried integer
+  "text"     ↦ carried string
+  "float8"   ↦ carried real
+  "numeric"  ↦ carried real
+  kind       ✗ Mistake 0 ("there is no SQLite codec for " ⧺ kind)
+
+parameter : ∀ A. Codec A × A → file.Value
+  Codec put _, x ↦ put x
+
+field : ∀ A. Codec A × List file.Value × ℤ → A ✗ Text
+  Codec _ get, cells, n ↦ item cells n ▷ (None ✗ "missing column"; Some value ↦ get value)
+
+optional : ∀ A. Codec A → Codec (Maybe A)
+  Codec put get ↦ Codec (None ↦ file.Null; Some x ↦ put x) (file.Null ↦ None; x ↦ Some (get x))
+
+boolean : 𝟙 → Codec Bool
+  () ↦ Codec (True ↦ file.Whole 1; False ↦ file.Whole 0) (file.Whole 1 ↦ True; file.Whole 0 ↦ False; _ ✗ "expected 0 or 1")
+
+blob : 𝟙 → Codec (Array Byte)
+  () ↦ Codec (x ↦ file.Blob x) (file.Blob x ↦ x; _ ✗ "expected a non-null SQLite blob")
+
+integer : 𝟙 → Codec ℤ
+  () ↦ Codec (x ↦ file.Whole x) (file.Whole x ↦ x; _ ✗ "expected a non-null SQLite integer")
+
+string : 𝟙 → Codec Text
+  () ↦ Codec (x ↦ file.Letters x) (file.Letters x ↦ x; _ ✗ "expected non-null SQLite text")
+
+real : 𝟙 → Codec F64
+  () ↦ Codec (x ↦ file.Real x) (file.Real x ↦ x; file.Whole n ↦ float n; _ ✗ "expected a non-null SQLite number")
+
+law field
+  ∀ n. field (integer ()) [parameter (integer ()) n] 0 = n
+  ∀ b. field (optional (blob ())) [parameter (optional (blob ())) b] 0 = b
+  ∀ s. field (optional (string ())) [parameter (optional (string ())) s] 0 = s
+  ∀ x. field (boolean ()) [parameter (boolean ()) x] 0 = x

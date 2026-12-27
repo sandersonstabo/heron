@@ -113,6 +113,7 @@ Use `decode` to handle the failures separately. `explain_misfit` from `std/forma
 | `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order |
 | `database/pg` | Check queries against a project schema and build typed plans |
 | `database/postgres` | Connect, execute plans and manage transactions and pools |
+| `database/sqlite` | Check SQLite queries against a project schema and decode typed rows |
 | `database/binary` | PostgreSQL parameter and row codecs |
 | `encoding/base64` | Bytes to Base64 and back, also the form for URLs |
 | `encoding/hex`, `encoding/base32`, `encoding/base58` | Bytes to text and back |
@@ -329,6 +330,32 @@ A reader is an ordinary function, so a program can have its own. `grammar.md` sa
 
 A `Response` is either `Response status headers text` or `ByteResponse status headers content`. Both have `.status` and `.headers`. Use `body_text response` in place of `response.body` for a text view of either. It replaces invalid UTF-8. For a wire message with its headers, `response_bytes response last` preserves all bytes and `response_text response last` serializes the text view. For a binary HTTP client, `ask_bytes` returns the original bytes in `.content`.
 
+## SQLite
+
+Use `std/database/sqlite` to check a query against a file while compiling. A plan contains SQL, separate argument values and a row decoder. Constructing or testing one needs no database or native package.
+
+```sql
+create table notes(id integer primary key, title text not null, body blob) strict;
+```
+
+```heron
+use std/database/sqlite
+use "schema.sql" as schema
+
+reader sqlite = checked_query schema
+
+Note = Note {id : ℤ, title : Text, body : Maybe (Array Byte)}
+
+insert : Text × Maybe (Array Byte) → Plan Note
+  title, body ↦ sqlite⟦Note | insert into notes (title, body) values (⟨title⟩, ⟨body⟩) returning id, title, body⟧
+```
+
+For a separate query file write `Note | select id, title, body from notes where id > ?1 order by id`. Then `use sqlite "notes.sql" as notes` gives `notes : ℤ → Plan Note`. Parameter numbers start at 1. Reuse and reorder them freely. Use only one of `?1`, `$1` and holes per statement. For a mutation without returned rows, use `Command |` and expect `Plan 𝟙`.
+
+The reader shares selection, joins, grouping, aggregates and mutations with the PostgreSQL reader below. Give each column a name, using `AS` for calculated fields. For tables it accepts `IF NOT EXISTS`, `STRICT` and `WITHOUT ROWID`. It skips index definitions. The schema describes tables and their columns. SQLite checks the remaining SQL constraints when it executes the statement. A single `INTEGER PRIMARY KEY` usually supplies its own value through the rowid. This does not apply to `INT`, an inline `PRIMARY KEY DESC` or a table without rowids. In ordinary tables other primary keys can still be null.
+
+Use ℤ for SQLite integers, F64 for real values, Text for text and `Array Byte` for blobs. Use `Maybe` for nullable results, including the optional side of a join. A non-strict `BOOLEAN` column maps to Bool and accepts 0 or 1. `request plan` exposes SQL, arguments and column names. `decoded plan cells` checks row width, storage classes and nulls using the same five values as `std/format/sqlite_file`. SQLite can store a value of a different type in a non-strict column. A mismatch fails the decoder.
+
 ## PostgreSQL
 
 Start with [the notes service](../examples/postgres/main.heron). It uses the PostgreSQL wire protocol directly. The schema and queries are ordinary project files. Checking and building never open a socket.
@@ -421,5 +448,5 @@ A field has to hold exactly what its form can. `n : u16` for a field of type `By
 
 ## What is missing
 
-- `sql` checks the form of a statement, not whether its tables and columns exist. Use `database/pg` to check a PostgreSQL query against schema.sql.
+- `sql` checks the form of a statement, not whether its tables and columns exist. Use `database/pg` or `database/sqlite` to check a query against schema.sql.
 - JSON keeps a number that is not whole as the text it was written as. `number/decimal` and `number/rational` read it without loss.
