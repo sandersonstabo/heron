@@ -80,7 +80,7 @@ term : Env × List Held × Term × Work → Code × Work
   env, held, Set v op t, w                   ↦ (sequence [warm, code, rest], w3)
       where (warm, held0) = warmed held (operands op) (later_live t), (Ready code after, w1) = operation env held0 v op (later_live t) (with_top w held0), (rest, w3) = term env after (past_live t) (with_top w1 after)
   env, held, Mind care t, w                  ↦ (then code rest, w3)
-      where (Ready code after, w1) = cared env held care (later_live t) w, (rest, w3) = term env after t (with_top w1 after)
+      where (Ready code after, w1) = cared env held care (later_live t) w, (rest, w3) = term env after (care ▷ (Dup _ ↦ t; _ ↦ past_live t)) (with_top w1 after)
   env, held, Invoke vs f atoms failing t, w  ↦ is_tail env vs failing t ▷ (True ↦ (tail_call held f atoms, w); False ↦ called env held vs f atoms failing t w)
   env, held, Branch asked a b, w             ↦ branched env held asked a b w
   env, held, Join l params body t, w         ↦ (then code inner, w2)
@@ -142,9 +142,12 @@ in_register : List Held × Atom × ℤ → Code × ℤ
   held, a, scratch ↦ source_of held a ▷ (Loc from ↦ from < 16 ▷ (True ↦ (Nothing, from); False ↦ (load scratch rsp (slot_at (from - 16)), scratch)); Fix other ↦ (loaded scratch other, scratch))
 
 placed : List Held × ℤ × List ℤ × List ℤ → ℤ × List Held × Code
-  held, v, live, liked ↦ is_live live v ▷ (
-      True ↦ (reg, Held {var = v, reg = reg, slot = -1} ∷ rest, code) where (reg, rest, code) = register_for (only_live held live) liked held;
-      False ↦ (rax, only_live held live, Nothing))
+  held, v, live, liked ↦ placed_with held (only_live held live) v live liked
+
+placed_with : List Held × List Held × ℤ × List ℤ × List ℤ → ℤ × List Held × Code
+  before, kept, v, live, liked ↦ is_live live v ▷ (
+      True ↦ (reg, Held {var = v, reg = reg, slot = -1} ∷ rest, code) where (reg, rest, code) = register_for kept liked before;
+      False ↦ (rax, kept, Nothing))
 
 likely : List Held × Atom → List ℤ
   held, Var v  ↦ held_for held v ▷ (h ↦ h.reg ≥ 0 ▷ (True ↦ [h.reg]; False ↦ []))
@@ -154,7 +157,7 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
   _, held, v, Math p a b, live, w               ↦ (Ready (then spill (math p held a b to (is_pointer v))) after, w)                            where (to, after, spill) = placed held v live (likely held a)
   _, held, v, Read a at _, live, w              ↦ (Ready (sequence [spill, code, load to from (at * 8)]) after, w)                             where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
   _, held, v, Truth (Equal a b), live, w        ↦ (Ready (sequence [keeping, moves_code [(rdi, source_of held a), (rsi, source_of held b)], Call "%equal", truth_byte equal rax, spill, doubled to rax 1]) after, with_top w kept)
-      where (kept, keeping) = saved held live, (to, after, spill) = placed kept v live []
+      where (kept, keeping) = saved held live, (to, after, spill) = placed_with kept kept v live []
   _, held, v, Truth (Shaped a kind n), live, w  ↦ (Ready (sequence [spill, code, constant rcx 0, low_bits from 7, skip not_equal (then (compare_half from 4 (shape_of kind n)) (truth_byte equal rcx)), doubled to rcx 1]) after, w)
       where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
   _, held, v, Truth (Compare c a b), live, w    ↦ (Ready (sequence [spill, compared held a b, truth_byte c rax, doubled to rax 1]) after, w)   where (to, after, spill) = placed held v live []
@@ -165,7 +168,7 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
       where (to, after, spill) = placed held v live [], (other, w1) = fresh w, (end, w2) = fresh w1, (quick, slow) = array_use env held p atoms to (is_live live v) (is_pointer v) other
   env, held, v, Prim p atoms, live, w           ↦ is_inline p ▷ (
       True ↦ (Ready (sequence [spill, inlined env held p atoms to (is_live live v ∧ is_pointer v)]) after, w) where (to, after, spill) = placed held v live [];
-      False ↦ (Ready (sequence [keeping, moves_code (zipped_places argument_registers atoms held), Call p, to = rax ▷ (True ↦ Nothing; False ↦ move to rax)]) after, with_top w kept) where (kept, keeping) = saved held live, (to, after, _) = placed kept v live [])
+      False ↦ (Ready (sequence [keeping, moves_code (zipped_places argument_registers atoms held), Call p, to = rax ▷ (True ↦ Nothing; False ↦ move to rax)]) after, with_top w kept) where (kept, keeping) = saved held live, (to, after, _) = placed_with kept kept v live [])
 
 is_array_use : Text → Bool
   p ↦ contains ["%item_at", "%put_at", "%size", "%raw_word", "%box_word", "%raw_float", "%box_float", "%raw_secret", "%box_secret", "%system_word_at", "%system_put_word"] p
@@ -546,7 +549,7 @@ tail_call : List Held × Callee × List Atom → Code
 called : Env × List Held × List ℤ × Callee × List Atom × Maybe (ℤ × Term) × Term × Work → Code × Work
   trust finishes
   env, held, [c, next], Direct "%decode", at ∷ _, _, t, w  ↦ (sequence [spill, late, brought held at rax, shift_right_signed rax 1, load_byte rcx rax 0, compare_constant rcx 0x80, skip below (Call "%decode"), doubled to_next rax 3, doubled to_c rcx 1, rest], w1)
-      where live = later_live t, (to_next, held1, spill) = placed held next live [], (to_c, held2, late) = placed held1 c live [], (rest, w1) = term env held2 t (with_top w held2)
+      where live = later_live t, (to_next, held1, spill) = placed held next live [], (to_c, held2, late) = placed_with held1 held1 c live [], (rest, w1) = term env held2 (past_live t) (with_top w held2)
   env, held, vs, f, atoms, failing, t, w                   ↦ (sequence [keeping, passed held (closure_arguments f atoms), entered f (#atoms) (name ↦ Call name) (call_register rax), jump, rest], w2)
       where after = failing ▷ (Some (_, other) ↦ joined_live (later_live t) (later_live other); None ↦ later_live t), (kept, keeping) = saved held after,
             (jump, w1) = failure_jump env kept failing (with_top w kept), (rest, w2) = term env (named_results vs argument_registers ⧺ kept) t w1
