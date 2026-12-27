@@ -80,6 +80,18 @@ test("reopen only the same project inputs, including same-size edits, embeds and
   expect(record()).toBe(saved);
 });
 
+test("a line continuing a signature can add a failure to an unchanged callee", () => {
+  const main = "use leaf\n\nmain : Text → Text\n  t ↦ ";
+  const { change, check, build } = project({
+    "main.heron": main + "t\n",
+    "leaf.heron": "gives leaf\n\nleaf : Text → Text\n    ✗ Text\n  t ↦ t\n",
+  });
+  expect(check().status).toBe(0);
+  change("main.heron", main + "leaf t\n");
+  expect(check().stderr).toContain("FAILURE_UNDECLARED");
+  expect(build("debug").stderr).toContain("FAILURE_UNDECLARED");
+});
+
 test("a module absent from the standard library can still be read from disk", () => {
   const source = "gives f\n\nf : Text → Text\n  t ↦ t\n";
   const { check, change, record } = project({
