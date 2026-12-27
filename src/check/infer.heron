@@ -86,7 +86,13 @@ constrained : ℤ × Maybe Expr × Type × Type × State → State
 need : Env × Expr × Type × State → State ✗ Problem
   env, Binary at "▷" e (Choice b cs), wanted, s  ↦ s1                            when is_whole (settled wanted s) ∨ has_layout (settled wanted s) s   where (_, s1) = handle_into env at e b cs (Some wanted) s
   env, Apply at (Choice b cs) es, wanted, s      ↦ s1                            when has_layout (settled wanted s) s   where (_, s1) = apply_choice env at b cs es (Some wanted) (infer_product env es s)
-  env, Tuple _ es, wanted, s                     ↦ need_fields env es (parts_wanted (settled wanted s)) s   when has_layout (settled wanted s) s ∧ #es = #(parts_wanted (settled wanted s))
+  env, Tuple _ es, wanted, s                     ↦ need_fields env es (parts_wanted (settled wanted s)) s   when es ≠ [] ∧ has_layout (settled wanted s) s ∧ #es = #(parts_wanted (settled wanted s))
+  env, Apply at (Tag b w) es, wanted, s          ↦ require_of (Some (Apply at (Tag b w) es)) at t wanted s1
+      when has_layout (settled wanted s) s
+      where (t, s1) = construct env at w es (Some wanted) s
+  env, Items _ es, wanted, s                     ↦ need_all env es (item_wanted (settled wanted s)) s   when list_with_arrays (settled wanted s) s
+  env, Binary _ "∷" a b, wanted, s               ↦ need env b wanted (need env a (item_wanted (settled wanted s)) s)   when list_with_arrays (settled wanted s) s
+  env, Binary at "⧺" a b, wanted, s              ↦ later (Compared at "⧺" wanted) (both env a b wanted s)   when list_with_arrays (settled wanted s) s
   env, Items at es, wanted, s                    ↦ need_row env at es t size s   when is_array (settled wanted s)       where (t, size) = row_parts (settled wanted s)
   env, e, wanted, s                              ↦ require_of (Some e) (place_of e) t wanted s1                         where (t, s1) = infer env e s
 
@@ -96,8 +102,17 @@ is_array : Type → Bool
 
 has_layout : Type × State → Bool
   trust finishes
-  Con "×" ts, s  ↦ any ts (t ↦ has_layout (settled t s) s)
-  t, _           ↦ is_array t
+  Con "Array" _, _  ↦ True
+  Con _ ts, s       ↦ any ts (t ↦ has_layout (settled t s) s)
+  _, _              ↦ False
+
+list_with_arrays : Type × State → Bool
+  Con "List" [t], s  ↦ has_layout (settled t s) s
+  _, _               ↦ False
+
+item_wanted : Type → Type
+  Con "List" [t]  ↦ t
+  t               ↦ t
 
 parts_wanted : Type → List Type
   Con "×" ts  ↦ ts
@@ -154,8 +169,8 @@ infer_plain : Env × Expr × State → Type × State ✗ Problem
   _, Constant at c, s                            ↦ constant at c s
   env, Name at (w ∷ _), s                        ↦ infer_name env at w s
   _, Name at [], _                               ✗ Problem at "NAME_UNKNOWN" "a name is missing"
-  env, Tag at w, s                               ↦ construct env at w [] s
-  env, Apply at (Tag _ w) es, s                  ↦ construct env at w es s
+  env, Tag at w, s                               ↦ construct env at w [] None s
+  env, Apply at (Tag _ w) es, s                  ↦ construct env at w es None s
   env, Apply _ (Name _ ["%within"]) [e, Constant _ (Whole low), Constant _ (Whole high)], s  ↦ (within, need env e within s)   where within = Range (Some low) (Some high)
   env, Apply at (Name _ ["%into"]) [e, Constant _ (Whole n)], s  ↦ into_modulo at n e (infer env e s)
   env, Apply at (Name _ ["%secret"]) [e], s      ↦ hidden_from at (settled t s1) s1                     where (t, s1) = infer env e s
@@ -205,9 +220,15 @@ product_expr : ℤ × List Expr → Expr
   at, es  ↦ Tuple at es
 
 is_laid_out : Expr → Bool
-  Choice _ _  ↦ True
-  Items _ _   ↦ True
-  _           ↦ False
+  Choice _ _                    ↦ True
+  Items _ _                     ↦ True
+  Tuple _ es                    ↦ any es is_laid_out
+  Apply _ (Tag _ _) es          ↦ any es is_laid_out
+  Binary _ "∷" a b              ↦ is_laid_out a ∨ is_laid_out b
+  Binary _ "⧺" a b              ↦ is_laid_out a ∨ is_laid_out b
+  Apply _ (Choice _ cs) _       ↦ any cs (Clause _ _ _ (Gives e) _ _ ↦ is_laid_out e; _ ↦ False)
+  Binary _ "▷" _ (Choice _ cs)  ↦ any cs (Clause _ _ _ (Gives e) _ _ ↦ is_laid_out e; _ ↦ False)
+  _                             ↦ False
 
 is_access : Char ⇝¹ Bool
   First
@@ -279,14 +300,13 @@ infer_hinted : Env × List Expr × List (Maybe Type) × State → List Type × S
   env, es, hints, s ↦ infer_choices env es hints firsts s1   where (firsts, s1) = infer_others env es hints s
 
 infer_others : Env × List Expr × List (Maybe Type) × State → List Type × State ✗ Problem
-  _, [], _, s                        ↦ ([], s)
-  env, Choice _ _ ∷ es, hints, s     ↦ (nothing ∷ ts, s1)   where (ts, s1) = infer_others env es (rest_of hints) s
-  env, Items at es ∷ rest, hints, s  ↦ (t ∷ ts, s2)         where (t, s1) = infer_items env at es (settled_hint (first_of hints) s) s, (ts, s2) = infer_others env rest (rest_of hints) s1
-  env, e ∷ es, hints, s              ↦ (t ∷ ts, s2)         where (t, s1) = infer env e s, (ts, s2) = infer_others env es (rest_of hints) (hinted t (first_of hints) s1)
+  _, [], _, s                     ↦ ([], s)
+  env, Choice _ _ ∷ es, hints, s  ↦ (nothing ∷ ts, s1)   where (ts, s1) = infer_others env es (rest_of hints) s
+  env, e ∷ es, hints, s           ↦ (t ∷ ts, s2)         where (t, s1) = infer_argument env e (first_of hints) s, (ts, s2) = infer_others env es (rest_of hints) s1
 
-infer_items : Env × ℤ × List Expr × Maybe Type × State → Type × State ✗ Problem
-  env, at, es, Some (Con "Array" ts), s  ↦ (Con "Array" ts, need env (Items at es) (Con "Array" ts) s)
-  env, at, es, hint, s                   ↦ (t, hinted t hint s1)   where (t, s1) = infer env (Items at es) s
+infer_argument : Env × Expr × Maybe Type × State → Type × State ✗ Problem
+  env, e, Some wanted, s  ↦ (wanted, need env e wanted s)   when is_laid_out e ∧ has_layout (settled wanted s) s
+  env, e, hint, s         ↦ (t, hinted t hint s1)   where (t, s1) = infer env e s
 
 infer_choices : Env × List Expr × List (Maybe Type) × List Type × State → List Type × State ✗ Problem
   env, Choice at cs ∷ es, hints, _ ∷ firsts, s  ↦ (t ∷ ts, s2)   where (t, s1) = infer_choice env at cs [] (settled_hint (first_of hints) s) None s, (ts, s2) = infer_choices env es (rest_of hints) firsts s1
@@ -457,8 +477,8 @@ tag_type : Env × ℤ × Text × State → List Type × Type × State ✗ Proble
       Some (TagFacts owner params fields _) ↦ (map fields (t ↦ replaced t types), Con owner (map params (p ↦ replaced (Rigid p) types)), s1) where (types, s1) = instance_of params s;
       None ✗ Problem at "TAG_UNKNOWN" ("there is no tag `" ⧺ shown_name w ⧺ "`"))
 
-construct : Env × ℤ × Text × List Expr × State → Type × State ✗ Problem
-  env, at, w, es, s ↦ need_fields env es fields s1 ▷ (
+construct : Env × ℤ × Text × List Expr × Maybe Type × State → Type × State ✗ Problem
+  env, at, w, es, hint, s ↦ need_fields env es fields (hinted owner hint s1) ▷ (
       updated ↦ (owner, updated);
       ✗ problem ✗ field_context env w es problem)
       where (fields, owner, s1) = tag_type env at w s, _ = right_count at w "needs" (#fields) (#es)
