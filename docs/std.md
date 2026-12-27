@@ -18,6 +18,27 @@ Use the library’s port groups to name those effects. With `use std/protocol/ht
 | `system/stream.StreamIo` | Sending bytes and receiving with a deadline |
 | `system/stream.SecureStream` | Stream I/O, the wall clock, secret randomness, environment variables and certificate files |
 
+## Starting a program
+
+Use `map`, `keep`, `fold`, `reverse` and `join` directly. Import `sorted` and `sorted_by` from `std/data/list`. A type annotation on a decoding function tells `shape` which record to build.
+
+| Run from the repository | Input and result |
+|---|---|
+| [`heron run examples/index.heron examples`](../examples/index.heron) | List regular files in name order with byte counts and SHA-256 hashes as JSON. `folder_entries` includes hidden names and distinguishes directories and links. The prelude port `folder` skips hidden names and puts a slash after directory names. |
+| [`heron run examples/client.heron http://127.0.0.1:8080/notes`](../examples/client.heron) | Fetch the notes served by the PostgreSQL example. Check the status before decoding the body as a list. |
+| [`heron run examples/chat.heron`](../examples/chat.heron) | Send `{"author":"Bo","text":"Hi"}` to `POST /messages` on 127.0.0.1 port 8081. `GET /messages` reads the history held by one running machine. |
+| [`heron run examples/config.heron server.toml`](../examples/config.heron) | Check `workers` and the `host` and `port` fields in the `[server]` table. Integer ranges in the type reject invalid settings. |
+| [`heron run examples/report.heron sales.csv`](../examples/report.heron) | Read `region,quantity,cents` columns and write one CSV row per region with total units and revenue in cents. |
+
+When TOML or CSV fails to decode, `explain_misfit` from `std/format/plain` gives the field path. For a syntax error, `explain_text` from `std/format/scan` takes the file name, the source and the error. The first handler covers `Unfit`, so the last rule can bind the remaining `BadText` to a name.
+
+```heron
+checked : Text × Text → Settings ✗ Text
+  path, source ↦ decode source shape ▷ (
+      ✗ Unfit at why ✗ explain_misfit (Unfit at why);
+      ✗ error ✗ explain_text path source error)
+```
+
 ## Modules
 
 | Module | What it is for |
