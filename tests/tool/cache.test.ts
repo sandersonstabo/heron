@@ -186,3 +186,42 @@ test("an unusable explicit folder warns once and never changes the result", () =
   expect(run(requested).stderr).toBe("");
   expect(readdirSync(requested)).toEqual(["heron.checked"]);
 });
+
+test("only a publication collects missing projects and records idle for thirty days", () => {
+  const files = { "main.heron": "main : Text → Text\n  t ↦ t\n" };
+  const { change, check, env, home } = project(files);
+  const parent = join(home, "heron");
+  const add = () => {
+    const root = write_files(files);
+    const before = new Set(readdirSync(parent));
+    const run = () => spawnSync(compiler(), ["check", "main.heron"], { cwd: root, env });
+    expect(run().status).toBe(0);
+    const name = readdirSync(parent).find((entry) => !before.has(entry));
+    if (!name) throw new Error("missing project folder");
+    const folder = join(parent, name);
+    return { root, folder, path: join(folder, "heron.checked"), run };
+  };
+  expect(check().status).toBe(0);
+  const missing = add();
+  const expired = add();
+  const active = add();
+  const recent = add();
+  const old = new Date(Date.now() - 31 * 86400000);
+  const earlier = new Date(Date.now() - 29 * 86400000);
+  utimesSync(recent.path, earlier, earlier);
+  const bytes = readFileSync(active.path);
+  utimesSync(active.path, old, old);
+  utimesSync(expired.path, old, old);
+  rmSync(missing.root, { recursive: true });
+  expect(active.run().status).toBe(0);
+  expect(readFileSync(active.path)).toEqual(bytes);
+  expect(check().status).toBe(0);
+  expect(existsSync(missing.path)).toBe(true);
+  expect(existsSync(expired.path)).toBe(true);
+  change("main.heron", "\n" + files["main.heron"]);
+  expect(check().status).toBe(0);
+  expect(existsSync(missing.folder)).toBe(false);
+  expect(existsSync(expired.folder)).toBe(false);
+  expect(existsSync(active.path)).toBe(true);
+  expect(existsSync(recent.path)).toBe(true);
+});
