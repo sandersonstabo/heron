@@ -152,7 +152,7 @@ number : Text → 0‥0xffff
   dead.bind(0, "127.0.0.1");
   await Promise.all([once(live, "listening"), once(dead, "listening")]);
   const streams = tcp_server((socket) =>
-    socket.once("data", (part) => {
+    socket.once("data", (part: Buffer) => {
       const reply = answer(part.subarray(2), true);
       const size = Buffer.alloc(2);
       size.writeUInt16BE(reply.length);
@@ -172,9 +172,9 @@ number : Text → 0‥0xffff
     "fd00::1 10.0.0.1",
     "fd00::1 10.0.0.1",
     "10.9.8.7",
-    "[NAME_UNKNOWN]: `nowhere.test` has no address\n",
-    "[NAME_UNANSWERED]: no name server answered about `silent.test`\n",
-    "[NAME_UNKNOWN]: `aliased.test` has no address\n",
+    "[HOST_UNKNOWN]: `nowhere.test` has no address\n",
+    "[HOST_UNANSWERED]: no name server answered about `silent.test`\n",
+    "[HOST_UNKNOWN]: `aliased.test` has no address\n",
     "::1",
     "fd00::1 10.0.0.1",
   ]);
