@@ -9,9 +9,9 @@ use data/list (flatten)
 use data/table
 use machine/encode (less, less_equal, greater, greater_equal, equal, not_equal)
 
-Span  = Unseen ⊎ Wide ⊎ Between ℤ ℤ
+Span  = Unseen ⊎ Wide ⊎ Between ℤ ℤ ⊎ Packed ℤ ℤ
 Input = Known Span ⊎ From ℤ ⊎ Under Input ℤ Input
-Rule  = Send ℤ Input ⊎ Calculate ℤ Text Input Input
+Rule  = Send ℤ Input ⊎ Calculate ℤ Text Input Input ⊎ Shelf ℤ ℤ Input ⊎ Stored ℤ ℤ Input
 Cell  = Cell Span (List Rule)
 Place = Place {base : ℤ, top : ℤ, params : List ℤ, results : List ℤ}
 Env   = Env {known : Table Place, place : Place, labels : Slots (List ℤ), tests : List (ℤ × Input)}
@@ -40,11 +40,26 @@ position : Place × ℤ → ℤ
   place, _  ↦ place.base
 
 sharper : Def × Place × Array Cell → Def
-  d, place, facts ↦ d {params = map d.params name, body = renamed d.body name (l ↦ l)}
+  d, place, facts ↦ d {params = map d.params name, body = rewritten d.body name (l ↦ l) (op ↦ moved_op name (direct place facts op))}
       where name = (v ↦ is_pointer v ∧ small_at facts (position place v) ▷ (True ↦ v + 1; False ↦ v))
 
 small_at : Array Cell × ℤ → Bool
   cells, i ↦ item_at cells i ▷ (Cell (Between _ _) _ ↦ True; _ ↦ False)
+
+span : Place × Array Cell × Atom → Span
+  place, facts, Var v  ↦ item_at facts (position place v) ▷ (Cell r _ ↦ r)   when v ≥ 0 ∧ v < place.top
+  _, _, Word n         ↦ Between (n / 2) (n / 2)                             when n mod 2 = 1
+  _, _, _              ↦ Wide
+
+inside : Place × Array Cell × Atom × Atom × ℤ → Bool
+  place, facts, a, i, n ↦ (span place facts a, span place facts i) ▷ (
+      Packed layout count, Between x y ↦ layout = n ∧ x ≥ 0 ∧ y < count;
+      _ ↦ False)
+
+direct : Place × Array Cell × Op → Op
+  p, f, Prim "%item_at" [a, i, Word n]    ↦ Prim "%inside" [a, i, Word n]     when inside p f a i n
+  p, f, Prim "%put_at" [a, i, x, Word n]  ↦ Prim "%store" [a, i, x, Word n]   when inside p f a i n
+  _, _, op                                ↦ op
 
 rules_of : Def × Place × Table Place → List Rule
   d, place, known ↦ collected (Env {known, place, labels = Vacant, tests = []}) d.body implicit
@@ -107,6 +122,8 @@ from_layout : ℤ → Span
 calculation : Env × ℤ × Op → Rule
   env, v, Math w a b                      ↦ Calculate (index env v) w (source env a) (source env b)   when w = "+" ∨ w = "-" ∨ w = "*" ∨ w = "/"
   env, v, Math "mod" _ (Word n)           ↦ Send (index env v) (Known (Between 0 (n / 2 - 1)))        when n > 1 ∧ n ≤ small high ∧ n mod 2 = 1
+  env, v, Prim "%shelf" [count, _, Word n]  ↦ Shelf (index env v) n (source env count)                when n ≥ 9 ∧ n ≤ 19
+  env, v, Prim "%put_at" [a, _, _, Word n]  ↦ Stored (index env v) n (source env a)                   when n ≥ 9 ∧ n ≤ 19
   env, v, Prim "%item_at" [_, _, Word n]  ↦ Send (index env v) (Known (from_layout (n / 2)))          when n ≥ small 4 ∧ n ≤ small 9
   env, v, Prim "%system_byte" _           ↦ Send (index env v) (Known (Between 0 255))
   env, v, Prim w _                        ↦ Send (index env v) (Known sized)                          when w = "%size" ∨ w = "%system_size" ∨ w = "%length"
@@ -168,6 +185,7 @@ limits : List Rule → List ℤ
   []                        ↦ []
   Send _ a ∷ rest           ↦ boundaries a (limits rest)
   Calculate _ _ a b ∷ rest  ↦ boundaries a (boundaries b (limits rest))
+  _ ∷ rest                  ↦ limits rest
 
 widen_high : ℤ × ℤ × List ℤ → ℤ
   b, y, _       ↦ b   when y ≤ b
@@ -180,8 +198,9 @@ widen_low : ℤ × ℤ × List ℤ → ℤ
 combined : Span × Span × Rule × List Rule → Span
   Unseen, r, _, _                        ↦ r
   r, Unseen, _, _                        ↦ r
+  Packed n size, Packed m length, _, _   ↦ Packed n (lesser size length)   when n = m
   Between a b, Between x y, Calculate _ _ _ _, _  ↦ Between (lesser a x) (larger b y)
-  Between a b, Between x y, _, _         ↦ Between a b   when x ≥ a ∧ y ≤ b
+  Between a b, Between x y, _, _         ↦ Between a b                     when x ≥ a ∧ y ≤ b
   Between a b, Between x y, _, affected  ↦ Between (widen_low a x cuts) (widen_high b y cuts)   where cuts = 0 ∷ largest_word ∷ (-largest_word) ∷ limits affected
   _, _, _, _                             ↦ Wide
 
@@ -190,6 +209,8 @@ solved : List Rule × (Array Cell)¹ → Array Cell
 
 watching : (Array Cell)¹ × Rule → (Array Cell)¹
   cells, Send k x           ↦ watch cells x (Send k x)
+  cells, Shelf k n x        ↦ watch cells x (Shelf k n x)
+  cells, Stored k n x       ↦ watch cells x (Stored k n x)
   cells, Calculate k w x y  ↦ watch (watch cells x rule) y rule   where rule = Calculate k w x y
 
 watch : (Array Cell)¹ × Input × Rule → (Array Cell)¹
@@ -204,6 +225,8 @@ read : (Array Cell)¹ × Input → (Array Cell)¹ × Span
 
 evaluated : (Array Cell)¹ × Rule → (Array Cell)¹ × ℤ × Span
   cells, Send k x           ↦ read cells x ▷ (next, r ↦ (next, k, r))
+  cells, Shelf k n x        ↦ read cells x ▷ (next, r ↦ (next, k, r ▷ (Unseen ↦ Unseen; Between size _ ↦ Packed n (larger 0 size); _ ↦ Packed n 0)))
+  cells, Stored k n x       ↦ read cells x ▷ (next, r ↦ (next, k, r ▷ (Unseen ↦ Unseen; Packed m _ ↦ r when n = m; _ ↦ Wide)))
   cells, Calculate k w x y  ↦ read cells x ▷ (next, a ↦ read next y ▷ (after, b ↦ (after, k, calculated w a b)))
 
 propagated : List Rule × (Array Cell)¹ → Array Cell

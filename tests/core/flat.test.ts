@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { answers_of } from "../heron.ts";
+import { answers_of, compiler, run, write_files } from "../heron.ts";
 
 const program = String.raw`use std/text/text (lines)
 
@@ -53,4 +53,47 @@ test.each(["debug", "release"])("division preserves floor rounding and promotion
     return [floor(a), floor(-a), floor(b), floor(-b), b - a, floor(b) * 11n].join(" ");
   });
   expect(answers_of(quotients, profile)(inputs)).toEqual(expected);
+});
+
+const shelves = String.raw`Cell = -32768‥32767
+
+change : (Array Cell)¹ × ℤ × ℤ → (Array Cell)¹ × ℤ
+  a, i, n ↦ look_at a i ▷ (b, x ↦ (put_at b i (-(n * 499 mod 32768)), x))
+
+fill : (Array Cell)¹ × ℤ × ℤ → Array Cell × ℤ
+  a, n, s ↦ change a (n mod 17) n ▷ (b, x ↦ fill b (n - 1) (s + x)) when n > 0
+  a, _, s ↦ (freeze a, s)
+
+choose : ℤ → (Array Cell)¹
+  n ↦ array 17 7 when n mod 2 = 0
+  _ ↦ array 16 (-3)
+
+main : Text → Text
+  t ↦ fill (array 17 5) n 0 ▷ (a, s ↦ fill (choose n) n 0 ▷ (b, u ↦
+      join (map [item_at a (n mod 17), s, item_at b (n mod 17), u] decimal) " "))
+      where n = scalars t
+`;
+
+test.each(["debug", "release"])("the shortest possible array bounds every access across calls in %s", (profile) => {
+  const root = write_files({ "main.heron": shelves });
+  const binary = root + "/main";
+  const built = run(compiler(), "", "build", "--profile=" + profile, root + "/main.heron", binary);
+  expect(built.stderr).toBe("");
+  for (const n of [0, 1, 8, 15, 16, 17, 18, 34, 35, 120, 151]) {
+    const result = run(binary, "a".repeat(n));
+    if (n % 2 === 1 && n >= 16) {
+      expect(result.stderr).toContain("INDEX_OUTSIDE");
+      continue;
+    }
+    const filled = (initial: number) => {
+      const values = Array.from({ length: 17 }, () => initial);
+      let sum = 0;
+      for (let k = n; k > 0; k--) {
+        sum += values[k % 17]!;
+        values[k % 17] = -((k * 499) % 32768);
+      }
+      return [values[n % 17], sum];
+    };
+    expect(result.stdout).toBe([...filled(5), ...filled(n % 2 === 0 ? 7 : -3)].join(" "));
+  }
 });
