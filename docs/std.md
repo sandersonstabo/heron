@@ -211,7 +211,7 @@ Use the library’s port groups to name those effects. With `use std/protocol/ht
 | `system/file` | Read and write at an offset. Handle `FileError` from `write_at`, `sync` and `close_file`. Use `map_file` and `map_at` to view bytes without a copy. `write_executable` follows links and replaces a regular file after writing and closing a temporary file in the same folder. It keeps the old access bits and adds execute permission where reading is allowed, subject to the umask. Other hard links keep their old contents. In a protected folder it may have to write the existing file in place. Use `sync` when you need to wait for storage. The module also has locks, links, modes and facts about paths. |
 | `system/names` | The addresses of a name, asked as `/etc/resolv.conf` and `/etc/hosts` say, or with settings of your own |
 | `system/path` | File paths as text |
-| `system/process`, `system/pipe` | Other programs with their input, output, folder and environment |
+| `system/process`, `system/pipe` | Run other programs with a chosen folder, environment and streams. `output_of` drains both outputs while feeding the input. It reports `FileError` if the reader closes its pipe before the write finishes. `write_pipe`, `close_pipe` and `signal_process` also report failures. |
 | `system/roots` | The certificates the system trusts |
 | `system/signal` | Waiting for signals and sending them |
 | `system/stream` | A connection that may be sealed with TLS: `reach` a host by name, `sealed` and `sealed_guest`, then `say`, `hear` and `leave` |
