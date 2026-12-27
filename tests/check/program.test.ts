@@ -245,6 +245,25 @@ recover : ℤ → ℤ
   });
 });
 
+test.each(["Other ⊎ Lost", "Lost ⊎ Other"])("a wildcard in %s cannot drop a reachable once failure", (failures) => {
+  const source = (arms: string) => `Ticket = Ticket ℤ
+Lost = Lost (Ticket¹)
+Other = Other
+
+risky : ℤ → ℤ ✗ ${failures}
+  0 ✗ Other
+  1 ✗ Lost (once (Ticket 1))
+  n ↦ n
+
+recover : ℤ → ℤ
+  n ↦ risky n ▷ (${arms})
+`;
+  const message = "this is Lost, which must be used exactly once, so `_` cannot drop it";
+  expect(mistakes(source("✗ _ ↦ 0"))).toEqual([message]);
+  expect(mistakes(source("✗ Lost x ↦ spent x ▷ (Ticket v ↦ v) when n > 0; ✗ _ ↦ 0"))).toEqual([message]);
+  expect(mistakes(source("✗ Lost x ↦ spent x ▷ (Ticket v ↦ v); ✗ _ ↦ 0"))).toEqual([]);
+});
+
 test("a single wildcard can ignore failures whose runtime representations overlap", () => {
   const source = (arms: string) => `Bad = Bad
 
