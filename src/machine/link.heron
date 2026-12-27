@@ -2,7 +2,7 @@ gives Piece ⊎, text_code, Unlinked ⊎, link, place_of, bytes_of, executable, 
 
 use core/term (shape_of, text_kind)
 use data/table
-use machine/code
+use machine/code as m (Code, sequence, size, block, loop)
 use machine/encode
 
 Piece    = Piece Text Code
@@ -14,8 +14,8 @@ code_start = 0x401000
 aligned : ℤ → ℤ
   n ↦ (n + 7) / 8 * 8
 
-places : List Piece × ℤ × Table ℤ → Table ℤ
-  [], _, table                       ↦ table
+places : List Piece × ℤ × Table ℤ → Table ℤ × ℤ
+  [], at, table                      ↦ (table, at)
   Piece name code ∷ rest, at, table  ↦ places rest (aligned (at + size code)) (put table name at)
 
 quote_name : Text → Text
@@ -32,21 +32,14 @@ quote_piece : Text × Text → Piece
   name, t ↦ Piece name (text_code t)
 
 text_code : Text → Code
-  t ↦ sequence [bytes (quad (shape_of text_kind 3 * 4294967296 + 1)), Here 24, bytes (quad (#xs)), bytes (quad 0), bytes xs]   where xs = bytes_of t
+  t ↦ sequence [m.bytes (quad (shape_of text_kind 3 * 4294967296 + 1)), Here 24, m.bytes (quad (#xs)), m.bytes (quad 0), Packed xs]   where xs = bytes t
 
 bytes_of : Text → List ℤ
-  t ↦ t ▷ encoded
+  t ↦ unpacked (bytes t) 0 []
 
-encoded : Char ⇝ ℤ
-  Go
-  Go ? ⊣                         ⇒ ⊣
-  Go ? c ∈ '\u{0}'‥'\u{7F}'      ! code c                          ⇒ Go
-  Go ? c ∈ '\u{80}'‥'\u{7FF}'    ! 0xC0 + code c / 64  ! tail c 1  ⇒ Go
-  Go ? c ∈ '\u{800}'‥'\u{FFFF}'  ! 0xE0 + code c / 4096  ! tail c 64  ! tail c 1  ⇒ Go
-  Go ? c                         ! 0xF0 + code c / 262144  ! tail c 4096  ! tail c 64  ! tail c 1  ⇒ Go
-
-tail : Char × ℤ → ℤ
-  c, unit ↦ 0x80 + code c / unit mod 64
+unpacked : Array Byte × ℤ × List ℤ → List ℤ
+  xs, at, rest  ↦ rest   when at ≥ #xs
+  xs, at, rest  ↦ item_at xs at ∷ unpacked xs (at + 1) rest
 
 place_of : Table ℤ × Text → ℤ ✗ Unlinked
   table, name ↦ find table name ▷ (Some at ↦ at; None ✗ NoPiece name)
@@ -58,6 +51,7 @@ outer : List ℤ × ℤ → ℤ ✗ Unlinked
 
 emit : Code × ℤ × List ℤ × Table ℤ × List ℤ → List ℤ ✗ Unlinked
   Nothing, _, _, _, rest                     ↦ rest
+  Packed xs, _, _, _, rest                   ↦ unpacked xs 0 rest
   Bytes _ xs, _, _, _, rest                  ↦ xs ⧺ rest
   Then _ a b, at, targets, table, rest       ↦ emit a at targets table later                         where later = emit b (at + size a) targets table rest
   Block n c, at, targets, table, rest        ↦ emit c at (at + n ∷ targets) table rest
@@ -76,14 +70,17 @@ emit : Code × ℤ × List ℤ × Table ℤ × List ℤ → List ℤ ✗ Unlinke
 address_code : ℤ × Text × ℤ × Table ℤ × List ℤ → List ℤ ✗ Unlinked
   reg, name, at, table, rest ↦ [0x48 + reg / 8 * 4, 0x8D, reg mod 8 * 8 + 5] ⧺ word (target - at - 7) ⧺ rest   where target = place_of table name
 
-emit_all : List Piece × ℤ × Table ℤ → List ℤ ✗ Unlinked
-  [], _, _                        ↦ []
-  Piece _ code ∷ rest, at, table  ↦ emit code at [] table (repeat (next - at - size code) 0xCC later)
-      where next = aligned (at + size code), later = emit_all rest next table
+emit_all : List Piece × ℤ × Table ℤ × List ℤ → List ℤ ✗ Unlinked
+  [], _, _, tail                        ↦ tail
+  Piece _ code ∷ rest, at, table, tail  ↦ emit code at [] table (repeat (next - at - size code) 0xCC later)
+      where next = aligned (at + size code), later = emit_all rest next table tail
+
+laid_out : List Piece × ℤ → List Piece × Table ℤ × ℤ
+  pieces, base ↦ (all, table, end - base)
+      where found = fold pieces Empty (table, Piece _ c ↦ quotes c table), all = pieces ⧺ map (entries found) quote_piece, (table, end) = places all base Empty
 
 link : List Piece × ℤ → List ℤ × Table ℤ ✗ Unlinked
-  pieces, base ↦ (emit_all all base table, table)
-      where found = fold pieces Empty (table, Piece _ c ↦ quotes c table), all = pieces ⧺ map (entries found) quote_piece, table = places all base Empty
+  pieces, base ↦ (emit_all all base table [], table)   where (all, table, _) = laid_out pieces base
 
 repeat : ℤ × ℤ × List ℤ → List ℤ
   n, _, rest  ↦ rest   when n ≤ 0
@@ -98,15 +95,21 @@ segment : ℤ × ℤ × ℤ × ℤ × ℤ → List ℤ
 header : ℤ × ℤ × ℤ → List ℤ
   entry, sections, count ↦ [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0] ⧺ quad 0 ⧺ [2, 0, 0x3E, 0] ⧺ word 1 ⧺ quad entry ⧺ quad 64 ⧺ quad sections ⧺ word 0 ⧺ [64, 0, 56, 0, 2, 0, 64, 0, count, 0, (count = 0 ▷ (True ↦ 0; False ↦ 3)), 0]
 
-executable : List ℤ × ℤ × ℤ × ℤ × List (Text × ℤ) → List ℤ
-  code, base, entry, flags, []     ↦ start ⧺ zeros (page - #start) code   where start = file_start code base entry flags 0 0
-  code, base, entry, flags, names  ↦ start ⧺ zeros (page - #start) (code ⧺ symbols ⧺ letters ⧺ sections)
-      where size = #code, symbols = little_zeros 24 ⧺ symbol_entries names (base + size) 1, letters = 0 ∷ flatten_names names (section_names []), names_at = page + size, letters_at = names_at + #symbols, sections_at = letters_at + #letters,
-            start = file_start code base entry flags sections_at 4, words_at = #letters - #(section_names []),
+executable : List Piece × ℤ × Text × ℤ × Bool → List ℤ ✗ Unlinked
+  pieces, base, name, flags, debug ↦ start ⧺ zeros (page - #start) (emit_all all base table tail)
+      where (all, table, length) = laid_out pieces base, entry = place_of table name,
+            names = debug ▷ (True ↦ map pieces (Piece w _ ↦ (w, place_of table w ▷ (at ↦ at; ✗ _ ↦ 0))); False ↦ []),
+            (start, tail) = ends length base entry flags names
+
+ends : ℤ × ℤ × ℤ × ℤ × List (Text × ℤ) → List ℤ × List ℤ
+  size, base, entry, flags, []     ↦ (file_start size base entry flags 0 0, [])
+  size, base, entry, flags, names  ↦ (start, symbols ⧺ letters ⧺ sections)
+      where symbols = little_zeros 24 ⧺ symbol_entries names (base + size) 1, letters = 0 ∷ flatten_names names (section_names []), names_at = page + size, letters_at = names_at + #symbols, sections_at = letters_at + #letters,
+            start = file_start size base entry flags sections_at 4, words_at = #letters - #(section_names []),
             sections = little_zeros 64 ⧺ section words_at 1 6 base page size 0 0 0 ⧺ section (words_at + 6) 2 0 0 names_at (#symbols) 3 1 24 ⧺ section (words_at + 14) 3 0 0 letters_at (#letters) 0 0 0
 
-file_start : List ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → List ℤ
-  code, base, entry, flags, sections, count ↦ header entry sections count ⧺ segment 1 flags page base (#code) ⧺ segment 0x6474E551 6 0 0 0
+file_start : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → List ℤ
+  size, base, entry, flags, sections, count ↦ header entry sections count ⧺ segment 1 flags page base size ⧺ segment 0x6474E551 6 0 0 0
 
 little_zeros : ℤ → List ℤ
   n ↦ zeros n []
@@ -119,11 +122,11 @@ section : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → List �
 
 symbol_entries : List (Text × ℤ) × ℤ × ℤ → List ℤ
   [], _, _                     ↦ []
-  (w, at) ∷ rest, end, letter  ↦ word letter ⧺ [0x12, 0, 1, 0] ⧺ quad at ⧺ quad ((rest ▷ ((_, next) ∷ _ ↦ next; [] ↦ end)) - at) ⧺ symbol_entries rest end (letter + #(bytes_of w) + 1)
+  (w, at) ∷ rest, end, letter  ↦ word letter ⧺ [0x12, 0, 1, 0] ⧺ quad at ⧺ quad ((rest ▷ ((_, next) ∷ _ ↦ next; [] ↦ end)) - at) ⧺ symbol_entries rest end (letter + #(bytes w) + 1)
 
 flatten_names : List (Text × ℤ) × List ℤ → List ℤ
   [], rest              ↦ rest
-  (w, _) ∷ names, rest  ↦ bytes_of w ⧺ (0 ∷ flatten_names names rest)
+  (w, _) ∷ names, rest  ↦ unpacked (bytes w) 0 (0 ∷ flatten_names names rest)
 
 linked : List Piece → List ℤ ✗ Unlinked
   pieces ↦ code   where (code, _) = link pieces 0
