@@ -1,6 +1,7 @@
 #include "heron.h"
 
 #define LIMIT UINT64_MAX
+#define NEG (-3)
 
 typedef struct gate gate;
 typedef struct {
