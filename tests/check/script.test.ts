@@ -111,3 +111,36 @@ describe("a port", () => {
     expect(tested(" given print = (_ ↦ answer ())")).toEqual([]);
   });
 });
+
+describe("running a task in a handler", () => {
+  const recovery = (arm: string, type = "ℤ", effects = "") => problems(`Retry = Retry
+Gone = Gone
+Token = Token Text
+
+work : 𝟙 ⇝¹ ℤ ✗ Retry
+  () ⇒ ✗ Retry
+
+close_it : Token¹ ⇝¹ ℤ ✗ Gone needs print
+  t ⇒
+    Token name = spent t
+    ← name @ print
+    ✗ Gone
+
+checked : Token¹ ⇝¹ ${type} ${effects}
+  t ⇒ ⇒ work () ▷ (${arm})
+`);
+
+  test("the handler contributes its ports, result and failures and consumes ownership only on its own path", () => {
+    const arms = "n ⇒ close_it t; ✗ e ⇒ close_it t";
+    expect(recovery(arms, "ℤ", "✗ Gone needs print")).toEqual([]);
+    expect(recovery(arms, "ℤ", "needs print").join()).toContain("can fail with Gone");
+    expect(recovery(arms, "ℤ", "✗ Gone").join()).toContain("print");
+    expect(recovery(arms, "Text", "✗ Gone needs print").join()).toContain("Text");
+    expect(recovery("✗ e ⇒ close_it t", "ℤ", "✗ Gone needs print").join()).toContain("exactly once");
+    expect(recovery("✗ e ⇒ 5").join()).toContain("script");
+  });
+
+  test("a pure handler cannot run a task", () => {
+    expect(problems("f : ℤ → ℤ ✗ Text\n  n ✗ decimal n\n\ng : ℤ → ℤ\n  n ↦ f n ▷ (✗ e ⇒ answer 5)\n").join()).toContain("only a step");
+  });
+});

@@ -208,7 +208,7 @@ A choice directly after `▷` can handle failures:
 from_hex t ▷ (n ↦ n; ✗ NotHex _ ↦ 0)
 ```
 
-A rule that starts with `✗` receives a failure of the expression to the left of `▷`. The other rules receive its value. The rules for one failure type must cover it, and that type then leaves the row. A type that no rule names stays in the row. `✗ _` handles everything. A failure raised inside the choice itself is not caught by it.
+A rule that starts with `✗` receives a failure of the expression to the left of `▷`. The other rules receive its value. The rules for one failure type must cover it, and that type then leaves the row. A type that no rule names stays in the row. `✗ _` handles everything. A failure raised inside the choice itself is not caught by it. If the choice has only failure rules, a success passes through unchanged. Once the rules have covered every failure type but one, the last rule may bind the remaining failure by name.
 
 ## Values used exactly once
 
@@ -287,6 +287,14 @@ copy : Text × Text ⇝¹ ℤ ✗ FileError needs read, write
 | `✗ e` | End with a failure |
 
 A script that has no ending gives `()`. A failure of a task is a failure of the script, unless the step handles it with a choice after `▷`. A step that gives something else than `()` must name it or drop it with `_`.
+
+A choice handling a task can give a value with `↦`, fail with `✗`, or run another task with `⇒`. All the successful paths give the same kind of value. It can differ from the original result. For example, this step turns a number into text on success and runs a cleanup script returning text on failure.
+
+```
+result ← work item ▷ (n ↦ decimal n; ✗ e ⇒ cleanup e)
+```
+
+Only the selected rule runs. A failure of `cleanup` reaches the surrounding script. The same choice works at the end of a script in `⇒ work item ▷ (✗ e ⇒ cleanup e)` when both tasks give the same type. A script that is stopped does not enter a failure rule.
 
 Doing `f x` for a script `f` computes a **task**: a value that says what to do. Nothing happens until a script takes it with `←`. A script is therefore a function to tasks, `A ⇝¹ B ✗ E` and `A → Task B E` are the same type, and tasks can be chosen, passed and returned like other values. `answer x` is the task that does nothing and gives `x`.
 

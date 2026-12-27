@@ -42,7 +42,7 @@ pages/cart.html        use html "pages/cart.html" as cart
 
 ## Reading order
 
-- A parenthesis holds a choice when `↦` or `✗` appears in it outside any inner bracket. Otherwise it holds a value or a tuple.
+- A parenthesis holds a choice when `↦` or `✗` appears in it outside any inner bracket. When a step handles a task, a rule in its choice may use `⇒` to run another task. Otherwise it holds a value or a tuple.
 - `.` and `{` bind tightest, so `f p.name` gives `f` the name, and `f p {age = 1}` gives it the changed `p`.
 - `¬` covers a whole comparison, so `¬ x = y` is `¬ (x = y)`.
 - `^` binds tighter than `-` before it, so `-x^2` is `-(x^2)`. It groups to the right.

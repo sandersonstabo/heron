@@ -1,4 +1,4 @@
-gives worked_type, raise, surrounded, agree, matched, asks_in, argument_types, State ⊎, Env ⊎, Later ⊎, Raised ⊎, fresh_state, infer, need, require, bind_all, check_clauses, check_locals, check_guard, add_fail, later, fresh, chain_type, is_chain, fresh_many, note_uses, instance_of, whole_in, infer_task, handle_result, bind
+gives worked_type, raise, surrounded, agree, matched, asks_in, argument_types, State ⊎, Env ⊎, Later ⊎, Raised ⊎, fresh_state, infer, need, require, bind_all, check_clauses, check_locals, check_guard, add_fail, later, fresh, chain_type, is_chain, fresh_many, note_uses, instance_of, whole_in, infer_task, handle_result, bind, finish_task
 
 use data/list
 use data/table
@@ -715,14 +715,19 @@ check_guard : Env × Maybe Expr × State → State ✗ Problem
   _, None, s      ↦ s
   env, Some e, s  ↦ need env e truth s
 
+finish_task : Env × Expr × Type × State → State ✗ Problem
+  env, e, to, s ↦ fold fails (require at t to s1) (found, kind ↦ add_fail at kind found)
+      where (t, fails, s1) = infer_task env e s, at = place_of e
+
 check_outcome : Env × Outcome × Type × State → State ✗ Problem
-  env, Gives e, to, s  ↦ need env e to s   when is_whole (settled to s) ∨ has_layout (settled to s) s
-  env, Gives e, to, s  ↦ settled to s ▷ (
+  env, Gives (Unary _ "⇒" e), to, s  ↦ finish_task env e to s
+  env, Gives e, to, s                ↦ need env e to s   when is_whole (settled to s) ∨ has_layout (settled to s) s
+  env, Gives e, to, s                ↦ settled to s ▷ (
       Open n ↦ traced_in t s1 ▷ (Con "Task" ts ↦ first_result (place_of e) (Con "Task" ts) n s1; _ ↦ require_of (Some e) (place_of e) t to s1);
       Con "Task" [wanted, Open row] ↦ next_result (place_of e) (traced_in t s1) wanted row s1;
       _ ↦ require_of (Some e) (place_of e) t to s1)
       where (t, s1) = infer env e s
-  env, Fails e, _, s   ↦ raise env e s
+  env, Fails e, _, s                 ↦ raise env e s
 
 raise : Env × Expr × State → State ✗ Problem
   env, e, s ↦ add_fail (place_of e) raised (require_of (Some e) (place_of e) t raised s2)   where (t, s1) = infer env e s, (raised, s2) = fresh s1
@@ -862,14 +867,25 @@ handled_by : Known × Clause × List Type → List Type
   known, Clause _ _ (Tagged _ w _ ∷ _) _ _ _, row  ↦ find_facts known w ▷ (Some (TagFacts owner _ _ _) ↦ keep row (t ↦ head t = owner); None ↦ [])
   _, _, _                               ↦ []
 
-settle_failures : Env × ℤ × List Clause × List Type × Type × State → State ✗ Problem
-  Env known locals seen, at, handlers, row, to, s ↦ fold row (try_fold handlers s (found, c ↦ check_handler (Env known locals seen) c row to found)) (found, t ↦ settle_failure known at handlers row t found)
+final_failure : Known × List Clause × List Type → Maybe (ℤ × Type)
+  _, _, [_]       ↦ None
+  known, cs, row  ↦ reverse cs ▷ (
+      Clause at _ [Bind _ _] _ _ _ ∷ others ↦ keep row (t ↦ ¬ any others (c ↦ any (handled_by known c row) (named ↦ named = t))) ▷ ([left] ↦ Some (at, left); _ ↦ None);
+      _ ↦ None)
 
-check_handler : Env × Clause × List Type × Type × State → State ✗ Problem
-  Env known locals seen, Clause at h ps out guard ls, row, to, s ↦ handled_by known (Clause at h ps out guard ls) row ▷ (
+handled_here : Known × Clause × List Type × Maybe (ℤ × Type) → List Type
+  _, Clause at _ [Bind _ _] _ _ _, _, Some (b, t)  ↦ [t]   when at = b
+  known, c, row, _  ↦ handled_by known c row
+
+settle_failures : Env × ℤ × List Clause × List Type × Type × State → State ✗ Problem
+  Env known locals seen, at, handlers, row, to, s ↦ fold row (try_fold handlers s (found, c ↦ check_handler (Env known locals seen) c row last to found)) (found, t ↦ settle_failure known at handlers row last t found)
+      where last = final_failure known handlers row
+
+check_handler : Env × Clause × List Type × Maybe (ℤ × Type) × Type × State → State ✗ Problem
+  Env known locals seen, Clause at h ps out guard ls, row, last, to, s ↦ handled_here known (Clause at h ps out guard ls) row last ▷ (
       [] ✗ Problem at "HANDLER_UNCLEAR" "this pattern must name one of the failures or use `_`";
       t ∷ _ ↦ check_clause (Env known locals seen) "a failure" (Clause at h ps out guard ls) [] t to s)
 
-settle_failure : Known × ℤ × List Clause × List Type × Type × State → State
-  known, at, handlers, row, t, s ↦ mine = [] ▷ (True ↦ add_fail at t s; False ↦ later (row ▷ ([_] ↦ Covered at "this choice" mine t; _ ↦ Handled at mine t)) s)
-      where mine = keep handlers (c ↦ any (handled_by known c row) (other ↦ show_type other = show_type t))
+settle_failure : Known × ℤ × List Clause × List Type × Maybe (ℤ × Type) × Type × State → State
+  known, at, handlers, row, last, t, s ↦ mine = [] ▷ (True ↦ add_fail at t s; False ↦ later (row ▷ ([_] ↦ Covered at "this choice" mine t; _ ↦ Handled at mine t)) s)
+      where mine = keep handlers (c ↦ any (handled_here known c row last) (other ↦ other = t))
