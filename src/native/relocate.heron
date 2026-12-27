@@ -1,0 +1,107 @@
+gives Targets ⊎, slot_count, addresses, relocations, lookup
+
+use native/binary
+use native/layout
+use native/object
+use native/select
+use data/table
+use std/data/bytes (little_bytes)
+use std/data/list (try_fold)
+
+Target  = Target {value : ℤ, thread : Bool}
+Targets = Targets {globals : Table Target, plan : Layout}
+Slots   = Slots {slots : Table ℤ, next : ℤ, patches : List Patch}
+
+slot_count : Selection → ℤ ✗ Text
+  selection ↦ #(entries (try_fold selection.units Empty (known, unit ↦ try_fold unit.file.relocations known (table, r ↦ count table unit r))))
+
+count : Table Bool × Unit × Relocation → Table Bool ✗ Text
+  seen, unit, r  ↦ put seen (slot_name unit.index (checked unit.file.symbols r.symbol "symbol") r.method) True   when via_slot r.method ∧ present unit r.section
+  seen, _, _     ↦ seen
+
+via_slot : Method → Bool
+  ViaGot     ↦ True
+  ThreadGot  ↦ True
+  _          ↦ False
+
+slot_name : ℤ × Symbol × Method → Text
+  id, s, method ↦ (method = ThreadGot ▷ (True ↦ "t"; False ↦ "v")) ⧺ key
+      where key = s.binding = Local ▷ (True ↦ decimal id ⧺ "." ⧺ decimal s.index; False ↦ ":" ⧺ s.name)
+
+addresses : Selection × Layout × Table ℤ → Targets ✗ Text
+  selection, plan, externals ↦ Targets {globals, plan}
+      where base = fold (entries externals) plan.placed.names (names, (w, n) ↦ put names w n),
+            globals = try_fold (entries selection.symbols) Empty (table, (name, d) ↦ put table name (address plan.placed base name d))
+
+address : SectionMap × Table ℤ × Text × Definition → Target ✗ Text
+  placed, _, _, InObject id path symbol  ↦ local placed id symbol ▷ (value ↦ value; ✗ why ✗ path ⧺ ": " ⧺ why)
+  _, names, name, _                      ↦ Target (supplied names name) False
+
+local : SectionMap × ℤ × Symbol → Target ✗ Text
+  placed, id, sym ↦ sym.location ▷ (
+      Defined i offset ↦ Target (position placed id i + offset) (sym.kind = 6);
+      Absolute n ↦ Target n False;
+      Undefined ↦ Target 0 False when sym.index = 0;
+      _ ✗ "no location for " ⧺ sym.name)
+
+lookup : Targets × Text → ℤ ✗ Text
+  targets, w ↦ find targets.globals w ▷ (
+      Some (Target n False) ↦ n;
+      Some _ ✗ "expected an address, but " ⧺ w ⧺ " is thread local";
+      None ✗ "undefined native symbol " ⧺ w)
+
+target : Targets × Unit × Symbol → Target ✗ Text
+  targets, u, sym  ↦ local targets.plan.placed u.index sym   when sym.binding = Local
+  targets, _, sym  ↦ find targets.globals sym.name ▷ (
+      Some t ↦ t;
+      None ↦ Target 0 False when sym.binding = Weak;
+      None ✗ "undefined native symbol " ⧺ sym.name)
+
+relocations : Selection × Targets → List Patch ✗ Text
+  selection, targets ↦ done.patches
+      where first = Slots {slots = Empty, next = targets.plan.got, patches = []},
+            done = try_fold selection.units first (slots, unit ↦ unit_patches unit targets slots),
+            _ = required (done.next ≤ targets.plan.reserved.metadata) "native GOT is too small"
+
+unit_patches : Unit × Targets × Slots → Slots ✗ Text
+  unit, targets, first ↦ try_fold unit.file.relocations first (slots, r ↦ changed unit targets slots r) ▷ (
+      done ↦ done;
+      ✗ why ✗ unit.file.name ⧺ ": " ⧺ why)
+
+changed : Unit × Targets × Slots × Relocation → Slots ✗ Text
+  u, _, slots, r        ↦ slots   when ¬ present u r.section
+  u, targets, slots, r  ↦ patched targets u.index slots at r sym (target targets u sym) ▷ (
+      next ↦ next;
+      ✗ why ✗ section.name ⧺ "+" ⧺ decimal r.offset ⧺ " for " ⧺ sym.name ⧺ ": " ⧺ why)
+      where section = checked u.file.sections r.section "relocated section", sym = checked u.file.symbols r.symbol "symbol",
+            at = position targets.plan.placed u.index r.section + r.offset
+
+patched : Targets × ℤ × Slots × ℤ × Relocation × Symbol × Target → Slots ✗ Text
+  targets, id, slots, at, r, sym, t ↦ next {patches = Patch at (little_bytes checked_value (width r.method)) ∷ next.patches}
+      where thread = r.method = ThreadOffset ∨ r.method = ThreadGot,
+            _ = required (thread = t.thread) "the relocation and symbol disagree on thread-local storage",
+            value = thread ▷ (True ↦ t.value - targets.plan.thread.end; False ↦ t.value),
+            (n, next) = via_slot r.method ▷ (
+            True ↦ slotted slots sym id r.method value;
+            False ↦ (value, slots)),
+            checked_value = adjusted r.method (n + r.addend) at
+
+slotted : Slots × Symbol × ℤ × Method × ℤ → ℤ × Slots
+  slots, sym, id, method, value ↦ find slots.slots key ▷ (
+      Some n ↦ (n, slots);
+      None ↦ (slots.next, Slots {slots = put slots.slots key slots.next, next = slots.next + 8, patches = Patch slots.next (little_bytes value 8) ∷ slots.patches}))
+      where key = slot_name id sym method
+
+adjusted : Method × ℤ × ℤ → ℤ ✗ Text
+  Absolute64, n, _    ↦ n   when n ≥ -(2^63) ∧ n < 2^64
+  Absolute64, _, _    ✗ "64-bit address overflow"
+  Absolute32, n, _    ↦ n   when n ≥ 0 ∧ n < 2^32
+  Absolute32, _, _    ✗ "unsigned 32-bit address overflow"
+  Signed32, n, _      ↦ signed_offset n 32
+  ThreadOffset, n, _  ↦ signed_offset n 32
+  Relative64, n, at   ↦ signed_offset (n - at) 64
+  _, n, at            ↦ signed_offset (n - at) 32
+
+signed_offset : ℤ × 32‥64 → ℤ ✗ Text
+  n, size  ↦ n   when n ≥ -(2^(size - 1)) ∧ n < 2^(size - 1)
+  _, size  ✗ "signed " ⧺ decimal size ⧺ "-bit offset overflow"
