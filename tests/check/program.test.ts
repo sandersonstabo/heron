@@ -244,3 +244,22 @@ recover : ℤ → ℤ
     expect(mistakes(source("✗ Up ↦ 1; ✗ e ↦ decode e; ✗ Down ↦ 2"))).toEqual(["this pattern must name one of the failures or use `_`"]);
   });
 });
+
+test("a single wildcard can ignore failures whose runtime representations overlap", () => {
+  const source = (arms: string) => `Bad = Bad
+
+number : Text → ℤ ✗ Text
+  "bad" ✗ "bad"
+  name ↦ scalars name
+
+checked : ℤ → ℤ ✗ Bad
+  0 ✗ Bad
+  n ↦ n
+
+total : Text → ℤ
+  name ↦ checked (number name) ▷ (${arms})
+`;
+  expect(mistakes(source("✗ _ ↦ 0"))).toEqual([]);
+  expect(mistakes(source("✗ Bad ↦ 1; ✗ _ ↦ 0"))).toEqual(["these failures cannot be told apart, because they are not different data types"]);
+  expect(mistakes(source("✗ e ↦ 0"))).toEqual(["these failures cannot be told apart, because they are not different data types"]);
+});

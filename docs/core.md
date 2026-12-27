@@ -208,7 +208,7 @@ A choice directly after `▷` can handle failures:
 from_hex t ▷ (n ↦ n; ✗ NotHex _ ↦ 0)
 ```
 
-A rule that starts with `✗` receives a failure of the expression to the left of `▷`. The other rules receive its value. The rules for one failure type must cover it, and that type then leaves the row. A type that no rule names stays in the row. `✗ _` handles everything. A failure raised inside the choice itself is not caught by it. If the choice has only failure rules, a success passes through unchanged. Once the rules have covered every failure type but one, the last rule may bind the remaining failure by name.
+A rule that starts with `✗` receives a failure of the expression to the left of `▷`. The other rules receive its value. The rules for one failure type must cover it, and that type then leaves the row. A type that no rule names stays in the row. A single `✗ _` rule handles everything, even failures that cannot otherwise be told apart, such as `Text` and a data type. A failure raised inside the choice itself is not caught by it. If the choice has only failure rules, a success passes through unchanged. Once the rules have covered every failure type but one, the last rule may bind the remaining failure by name.
 
 ## Values used exactly once
 

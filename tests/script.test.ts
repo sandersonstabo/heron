@@ -402,3 +402,22 @@ main : List Text ⇝¹ 𝟙 ✗ Text needs print
   expect(run(program, "", "one")).toMatchObject({ status: 0, stdout: "5", stderr: "" });
   expect(run(program)).toMatchObject({ status: 1, stdout: "", stderr: expect.stringContaining("zero") });
 });
+
+test("a wildcard handles either a text or tagged failure without trying to read the failure as a tag", () => {
+  const program = build_text(`Missing = Missing
+
+selected : Text → Text ✗ Text
+  "" ✗ "empty"
+  other ↦ other
+
+named : Text → Text ✗ Missing
+  "?" ✗ Missing
+  name ↦ name
+
+main : Text → Text
+  input ↦ named (selected input) ▷ (✗ _ ↦ "absent")
+`, "build");
+  for (const [input, expected] of [["", "absent"], ["?", "absent"], ["name", "name"]] as const) {
+    expect(run(program, input)).toMatchObject({ status: 0, stdout: expected });
+  }
+});
