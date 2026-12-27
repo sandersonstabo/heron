@@ -1,0 +1,247 @@
+gives Stamp ⊎, Span ⊎, NotIso ⊎, read_stamp, read_day, read_period, read_span, show_day, show_week_day, show_year_day, show_civil, show_stamp, show_period, show_offset, show_in_utc, show_in_zone, instant_of
+
+use std/text/text (characters, pad_start, split_once, starts_with)
+use std/time/calendar (Civil, Day, Period, civil_from, civil_number, day_in_week, day_in_year, day_of_year, is_day, midnight, week_of)
+use std/time/duration (Duration)
+use std/time/instant (Instant)
+use std/time/zone (Zone, civil_at, offset_at)
+
+Stamp  = Stamp {civil : Civil, offset : Maybe ℤ}
+Span   = FromTo Stamp Stamp ⊎ FromFor Stamp Period ⊎ ForTo Period Stamp ⊎ Again (Maybe ℤ) Span
+NotIso = NotIso Text
+
+second_size = 1000000000
+
+read_day : Text → Day ✗ NotIso
+  t ↦ day_in (characters t) t ▷ (day, rest ↦ rest ▷ ([] ↦ day; _ ✗ NotIso t))
+
+read_stamp : Text → Stamp ✗ NotIso
+  t ↦ day_in (characters t) t ▷ (day, rest ↦ rest ▷ (
+      [] ↦ Stamp (midnight day) None;
+      'T' ∷ rest ↦ stamp_from day rest t;
+      't' ∷ rest ↦ stamp_from day rest t;
+      ' ' ∷ rest ↦ stamp_from day rest t;
+      _ ✗ NotIso t))
+
+stamp_from : Day × List Char × Text → Stamp ✗ NotIso
+  day, cs, t ↦ clock_in cs True t ▷ (time, rest ↦ offset_in rest t ▷ (offset ↦ Stamp (civil_from (civil_number (midnight day) + time)) offset))
+
+taken : List Char × ℤ → Maybe (ℤ × List Char)
+  cs, size ↦ taken_from cs size 0
+
+taken_from : List Char × ℤ × ℤ → Maybe (ℤ × List Char)
+  cs, 0, n           ↦ Some (n, cs)
+  c ∷ rest, size, n  ↦ taken_from rest (size - 1) (n * 10 + code c - code '0')   when c ∈ '0'‥'9'
+  _, _, _            ↦ None
+
+day_in : List Char × Text → Day × List Char ✗ NotIso
+  '+' ∷ rest, t  ↦ taken rest 6 ▷ (Some (year, rest) ↦ after_year year rest t; None ✗ NotIso t)
+  '-' ∷ rest, t  ↦ taken rest 6 ▷ (Some (0, _) ✗ NotIso t; Some (year, rest) ↦ after_year (-year) rest t; None ✗ NotIso t)
+  cs, t          ↦ taken cs 4 ▷ (Some (year, rest) ↦ after_year year rest t; None ✗ NotIso t)
+
+after_year : ℤ × List Char × Text → Day × List Char ✗ NotIso
+  year, '-' ∷ 'W' ∷ rest, t  ↦ taken rest 2 ▷ (
+      Some (week, '-' ∷ rest) ↦ taken rest 1 ▷ (Some (on, rest) ↦ (known (day_in_week year week on) t, rest); None ✗ NotIso t);
+      Some (week, rest) ↦ (known (day_in_week year week 1) t, rest);
+      None ✗ NotIso t)
+  year, 'W' ∷ rest, t        ↦ taken rest 2 ▷ (
+      Some (week, rest) ↦ taken rest 1 ▷ (Some (on, rest) ↦ (known (day_in_week year week on) t, rest); None ↦ (known (day_in_week year week 1) t, rest));
+      None ✗ NotIso t)
+  year, '-' ∷ rest, t        ↦ digits_ahead rest 0 ▷ (
+      3 ↦ taken rest 3 ▷ (Some (n, rest) ↦ (known (day_in_year year n) t, rest); None ✗ NotIso t);
+      2 ↦ taken rest 2 ▷ (
+          Some (month, '-' ∷ rest) ↦ taken rest 2 ▷ (Some (day, rest) ↦ (real (Day year month day) t, rest); None ✗ NotIso t);
+          _ ✗ NotIso t);
+      _ ✗ NotIso t)
+  year, cs, t                ↦ digits_ahead cs 0 ▷ (
+      3 ↦ taken cs 3 ▷ (Some (n, rest) ↦ (known (day_in_year year n) t, rest); None ✗ NotIso t);
+      4 ↦ taken cs 4 ▷ (Some (n, rest) ↦ (real (Day year (n / 100) (n mod 100)) t, rest); None ✗ NotIso t);
+      _ ✗ NotIso t)
+
+digits_ahead : List Char × ℤ → ℤ
+  c ∷ rest, n  ↦ digits_ahead rest (n + 1)   when c ∈ '0'‥'9'
+  _, n         ↦ n
+
+known : Maybe Day × Text → Day ✗ NotIso
+  Some day, _  ↦ day
+  None, t      ✗ NotIso t
+
+real : Day × Text → Day ✗ NotIso
+  day, t ↦ is_day day ▷ (True ↦ day; False ✗ NotIso t)
+
+clock_in : List Char × Bool × Text → ℤ × List Char ✗ NotIso
+  cs, may_leap, t ↦ taken cs 2 ▷ (
+      None ✗ NotIso t;
+      Some (hour, ':' ∷ rest) ↦ taken rest 2 ▷ (
+      None ✗ NotIso t;
+      Some (minute, ':' ∷ rest) ↦ taken rest 2 ▷ (Some (second, rest) ↦ with_part hour minute second may_leap second_size rest t; None ✗ NotIso t);
+      Some (minute, rest) ↦ with_part hour minute 0 may_leap (60 * second_size) rest t);
+      Some (hour, rest) ↦ digits_ahead rest 0 ▷ (
+      0 ↦ with_part hour 0 0 may_leap (3600 * second_size) rest t;
+      2 ↦ taken rest 2 ▷ (Some (minute, rest) ↦ with_part hour minute 0 may_leap (60 * second_size) rest t; None ✗ NotIso t);
+      4 ↦ taken rest 4 ▷ (Some (n, rest) ↦ with_part hour (n / 100) (n mod 100) may_leap second_size rest t; None ✗ NotIso t);
+      _ ✗ NotIso t))
+
+with_part : ℤ × ℤ × ℤ × Bool × ℤ × List Char × Text → ℤ × List Char ✗ NotIso
+  hour, minute, second, may_leap, unit, cs, t ↦ part_in cs unit t ▷ (part, rest ↦ ((hour * 60 + minute) * 60 + second) * second_size + part ▷ (time ↦ minute < 60 ∧ (second < 60 ∨ may_leap ∧ second = 60 ∧ minute mod 15 = 14) ∧ time ≤ 86400 * second_size ▷ (
+      True ↦ (time, rest);
+      False ✗ NotIso t)))
+
+part_in : List Char × ℤ × Text → ℤ × List Char ✗ NotIso
+  '.' ∷ rest, unit, t  ↦ part_of rest unit t
+  ',' ∷ rest, unit, t  ↦ part_of rest unit t
+  cs, _, _             ↦ (0, cs)
+
+part_of : List Char × ℤ × Text → ℤ × List Char ✗ NotIso
+  cs, unit, t ↦ fraction_in cs 0 1 ▷ (_, 1, _ ✗ NotIso t; n, under, rest ↦ (n * unit / under, rest))
+
+fraction_in : List Char × ℤ × ℤ → ℤ × ℤ × List Char
+  c ∷ rest, n, under  ↦ fraction_in rest (n * 10 + code c - code '0') (under * 10)   when c ∈ '0'‥'9'
+  cs, n, under        ↦ (n, under, cs)
+
+offset_in : List Char × Text → Maybe ℤ ✗ NotIso
+  [], _          ↦ None
+  ['Z'], _       ↦ Some 0
+  ['z'], _       ↦ Some 0
+  '+' ∷ rest, t  ↦ Some (offset_size rest t)
+  '-' ∷ rest, t  ↦ Some (-(offset_size rest t))
+  _, t           ✗ NotIso t
+
+offset_size : List Char × Text → ℤ ✗ NotIso
+  cs, t ↦ clock_in cs False t ▷ (time, [] ↦ time < 86400 * second_size ∧ time mod second_size = 0 ▷ (True ↦ time / second_size; False ✗ NotIso t); _, _ ✗ NotIso t)
+
+read_period : Text → Period ✗ NotIso
+  t ↦ characters t ▷ (
+      '-' ∷ 'P' ∷ rest ↦ period_in rest t ▷ (Period months days (Duration n) ↦ Period (-months) (-days) (Duration (-n)));
+      '+' ∷ 'P' ∷ rest ↦ period_in rest t;
+      'P' ∷ rest ↦ period_in rest t;
+      _ ✗ NotIso t)
+
+period_in : List Char × Text → Period ✗ NotIso
+  [], t  ✗ NotIso t
+  cs, t  ↦ dates_in cs 0 0 0 t
+
+dates_in : List Char × ℤ × ℤ × ℤ × Text → Period ✗ NotIso
+  trust finishes
+  [], _, months, days, _          ↦ Period months days (Duration 0)
+  ['T'], _, _, _, t               ✗ NotIso t
+  'T' ∷ rest, _, months, days, t  ↦ times_in rest 0 0 t ▷ (n ↦ Period months days (Duration n))
+  cs, stage, months, days, t      ↦ signed_number cs ▷ (
+      Some (sign, n, unit ∷ rest) ↦ (unit, stage, sign * n) ▷ (
+      'Y', 0, n ↦ dates_in rest 1 (months + n * 12) days t;
+      'M', stage, n ↦ stage < 2 ▷ (True ↦ dates_in rest 2 (months + n) days t; False ✗ NotIso t);
+      'W', stage, n ↦ stage < 3 ▷ (True ↦ dates_in rest 3 months (days + n * 7) t; False ✗ NotIso t);
+      'D', stage, n ↦ stage < 4 ▷ (True ↦ dates_in rest 4 months (days + n) t; False ✗ NotIso t);
+      _, _, _ ✗ NotIso t);
+      _ ✗ NotIso t)
+
+signed_number : List Char → Maybe (ℤ × ℤ × List Char)
+  '-' ∷ rest  ↦ whole_number rest (-1)
+  cs          ↦ whole_number cs 1
+
+whole_number : List Char × ℤ → Maybe (ℤ × ℤ × List Char)
+  cs, sign ↦ digits_ahead cs 0 ▷ (0 ↦ None; size ↦ taken cs size ▷ (Some (n, rest) ↦ Some (sign, n, rest); None ↦ None))
+
+times_in : List Char × ℤ × ℤ × Text → ℤ ✗ NotIso
+  trust finishes
+  [], _, total, _      ↦ total
+  cs, stage, total, t  ↦ signed_number cs ▷ (
+      Some (sign, n, rest) ↦ fraction_after rest t ▷ (part, under, rest ↦ rest ▷ (
+      unit ∷ rest ↦ unit_size unit stage t ▷ (size, next ↦ under > 1 ∧ rest ≠ [] ▷ (True ✗ NotIso t; False ↦ times_in rest next (total + sign * (n * size + part * size / under)) t));
+      [] ✗ NotIso t));
+      None ✗ NotIso t)
+
+fraction_after : List Char × Text → ℤ × ℤ × List Char ✗ NotIso
+  '.' ∷ rest, t  ↦ whole_fraction rest t
+  ',' ∷ rest, t  ↦ whole_fraction rest t
+  cs, _          ↦ (0, 1, cs)
+
+whole_fraction : List Char × Text → ℤ × ℤ × List Char ✗ NotIso
+  cs, t ↦ fraction_in cs 0 1 ▷ (_, 1, _ ✗ NotIso t; found ↦ found)
+
+unit_size : Char × ℤ × Text → ℤ × ℤ ✗ NotIso
+  'H', 0, _      ↦ (3600 * second_size, 1)
+  'M', stage, t  ↦ stage < 2 ▷ (True ↦ (60 * second_size, 2); False ✗ NotIso t)
+  'S', stage, t  ↦ stage < 3 ▷ (True ↦ (second_size, 3); False ✗ NotIso t)
+  _, _, t        ✗ NotIso t
+
+read_span : Text → Span ✗ NotIso
+  t ↦ split_once t "/" ▷ (
+      Some (first, rest) ↦ starts_with first "R" ▷ (
+      True ↦ characters first ▷ (
+          ['R'] ↦ Again None (plain_span rest t);
+          _ ∷ cs ↦ taken cs (#cs) ▷ (Some (n, []) ↦ Again (Some n) (plain_span rest t); _ ✗ NotIso t);
+          [] ✗ NotIso t);
+      False ↦ plain_span t t);
+      None ✗ NotIso t)
+
+plain_span : Text × Text → Span ✗ NotIso
+  t, whole ↦ split_once t "/" ▷ (
+      Some (a, b) ↦ (is_period a, is_period b) ▷ (
+      True, False ↦ ForTo (read_period a) (read_stamp b);
+      False, True ↦ FromFor (read_stamp a) (read_period b);
+      False, False ↦ FromTo (read_stamp a) (read_stamp b);
+      True, True ✗ NotIso whole);
+      None ✗ NotIso whole)
+
+is_period : Text → Bool
+  t ↦ starts_with t "P" ∨ starts_with t "-P" ∨ starts_with t "+P"
+
+two : ℤ → Text
+  n ↦ pad_start (decimal n) 2 '0'
+
+show_year : ℤ → Text
+  year  ↦ "-" ⧺ pad_start (decimal (-year)) 6 '0'   when year < 0
+  year  ↦ "+" ⧺ pad_start (decimal year) 6 '0'      when year > 9999
+  year  ↦ pad_start (decimal year) 4 '0'
+
+show_day : Day → Text
+  Day {year, month, day} ↦ show_year year ⧺ "-" ⧺ two month ⧺ "-" ⧺ two day
+
+show_week_day : Day → Text
+  day ↦ week_of day ▷ (year, week, on ↦ show_year year ⧺ "-W" ⧺ two week ⧺ "-" ⧺ decimal on)
+
+show_year_day : Day → Text
+  day ↦ show_year day.year ⧺ "-" ⧺ pad_start (decimal (day_of_year day)) 3 '0'
+
+show_civil : Civil → Text
+  Civil {date, hour, minute, second, nanosecond} ↦ show_day date ⧺ "T" ⧺ two hour ⧺ ":" ⧺ two minute ⧺ ":" ⧺ two second ⧺ point nanosecond
+
+point : ℤ → Text
+  0  ↦ ""
+  n  ↦ "." ⧺ (n mod 1000000 = 0 ▷ (True ↦ pad_start (decimal (n / 1000000)) 3 '0'; False ↦ n mod 1000 = 0 ▷ (True ↦ pad_start (decimal (n / 1000)) 6 '0'; False ↦ pad_start (decimal n) 9 '0')))
+
+show_offset : ℤ → Text
+  0        ↦ "Z"
+  seconds  ↦ (seconds < 0 ▷ (True ↦ ("-", -seconds); False ↦ ("+", seconds))) ▷ (sign, n ↦ sign ⧺ two (n / 3600) ⧺ ":" ⧺ two (n / 60 mod 60) ⧺ (n mod 60 = 0 ▷ (True ↦ ""; False ↦ ":" ⧺ two (n mod 60))))
+
+show_stamp : Stamp → Text
+  Stamp civil offset ↦ show_civil civil ⧺ (offset ▷ (Some n ↦ show_offset n; None ↦ ""))
+
+show_in_utc : Instant → Text
+  Instant n ↦ show_civil (civil_from n) ⧺ "Z"
+
+show_in_zone : Zone × Instant → Text
+  zone, at ↦ show_civil (civil_at zone at) ⧺ show_offset (offset_at zone at).seconds
+
+instant_of : Stamp → Maybe Instant
+  Stamp civil offset ↦ offset ▷ (Some seconds ↦ Some (Instant (civil_number civil - seconds * second_size)); None ↦ None)
+
+show_period : Period → Text
+  Period 0 0 (Duration 0)          ↦ "PT0S"
+  Period months days (Duration n)  ↦ (months < 0 ∨ days < 0 ∨ n < 0) ∧ months ≤ 0 ∧ days ≤ 0 ∧ n ≤ 0 ▷ (
+      True ↦ "-" ⧺ parts_text (-months) (-days) (-n);
+      False ↦ parts_text months days n)
+
+parts_text : ℤ × ℤ × ℤ → Text
+  months, days, n ↦ "P" ⧺ unit_text (months / 12) "Y" ⧺ unit_text (months mod 12) "M" ⧺ unit_text days "D" ⧺ (n = 0 ▷ (
+      True ↦ "";
+      False ↦ "T" ⧺ unit_text (n / 3600000000000) "H" ⧺ unit_text (n / 60000000000 mod 60) "M" ⧺ seconds_text (n / second_size mod 60) (n mod second_size)))
+
+seconds_text : ℤ × ℤ → Text
+  0, 0         ↦ ""
+  whole, part  ↦ decimal whole ⧺ point part ⧺ "S"
+
+unit_text : ℤ × Text → Text
+  0, _     ↦ ""
+  n, unit  ↦ decimal n ⧺ unit

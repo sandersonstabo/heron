@@ -8,40 +8,64 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 
 | Module | What it is for |
 |---|---|
-| `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size. `pack_part` and `unpack_part` of `deflate` do one part of a longer stream |
-| `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
+| `algorithm/components` | Connected and strongly connected parts, bridges, cut points, and groups that grow together |
+| `algorithm/edit_distance` | Edit distances with your own costs, the longest common part, and the fewest edits (Myers) |
+| `algorithm/flow` | The largest flow, the smallest cut, and the cheapest flow of an amount |
+| `algorithm/geometry` | Points with whole coordinates and answers without rounding: hulls, crossings, inside or outside, closest and farthest pairs, and simpler lines |
+| `algorithm/matching` | The most pairs between two sides or in any graph, the cheapest assignment, and stable pairs |
+| `algorithm/search` | Places in a sorted array, and the first or last number for which something holds |
+| `algorithm/select` | The nth smallest, the smallest or largest few and the median, without sorting everything |
+| `algorithm/shortest_path` | The cheapest ways: Dijkstra, Bellman-Ford with negative costs, A* over a graph or over states of your own, and between all pairs |
+| `algorithm/sort` | `merge_sorted` keeps equal items in their order, `radix_sorted` sorts by a key of 64 bits, `order_of` gives the places instead of the items |
+| `algorithm/spanning_tree` | The cheapest and the dearest tree that joins all points |
+| `algorithm/string_search` | One pattern (KMP) or many at once (Aho-Corasick) in any array, borders and Z sizes |
+| `algorithm/suffix_array` | Every ending of an array in order, what neighbours share, where a pattern stands and the longest repeat |
+| `algorithm/topological` | An order, or layers, for things that wait for each other, or the circle that stops it |
+| `check/bench` | How long a piece of work takes, measured until it is certain, and how the time grows with the size of the input |
 | `compress/brotli` | Brotli: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
+| `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
+| `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size. `pack_part` and `unpack_part` of `deflate` do one part of a longer stream |
 | `compress/lz4`, `compress/snappy` | The framed forms with `pack` and `unpack`, and single blocks |
 | `compress/matches`, `compress/huffman`, `compress/fse`, `compress/bits`, `compress/output` | What a compressor of your own needs: repeats in the content, Huffman and FSE codes, bits in a row, and output that grows |
-| `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
-| `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
-| `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
-| `crypto/scram` | SCRAM for both sides: proving a password without sending it, over any hash |
-| `crypto/argon2`, `crypto/scrypt` | Keys from passwords that also cost memory, with the cost as an argument |
-| `crypto/chacha20_poly1305` | `sealed` and `opened` with a nonce of 12 bytes, `sealed_long` and `opened_long` with one of 24 bytes that may be picked at random |
-| `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
+| `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
 | `crypto/aes` | The cipher by itself without tables, and counter mode |
-| `crypto/x25519` | `public_key`, and `shared` for the secret two keys agree on |
-| `crypto/ed25519` | `public_key`, `sign` and `verify` |
-| `crypto/p256`, `crypto/p384` | `public_key`, `shared`, `sign` with a nonce made from the key and content, `sign_with` that mixes in random bytes, `verify`, and signatures to and from DER |
-| `crypto/weierstrass` | The curves below them, for any curve of the same shape |
-| `crypto/rsa` | Signatures in the PKCS#1 v1.5 and PSS forms, and `sealed_oaep` and `opened_oaep`, with keys from 1,024 to 16,384 bits |
-| `crypto/ml_kem` | A shared secret that also withstands quantum computers: `keys` from a seed, `wrapped` for the other side and `unwrapped`, in the sizes 512, 768 and 1024 |
-| `crypto/ml_dsa` | Signatures that also withstand quantum computers: `keys` from a seed, `sign` and `verify` with a context, in the sizes 44, 65 and 87 |
-| `crypto/lattice` | Packing of the polynomials that the lattice schemes send |
-| `crypto/signing` | One type for the keys and one for the schemes of RSA, ECDSA, Ed25519 and ML-DSA, with `sign`, `verify` and `public_of` |
-| `crypto/x509` | Certificates and PEM: `certificate` reads one, `trusted` finds a path to a root and checks times, host, purpose and limits on names, and `private_key_from` and `public_key_from` read keys |
-| `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value |
+| `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
+| `crypto/argon2`, `crypto/scrypt` | Keys from passwords that also cost memory, with the cost as an argument |
 | `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them |
+| `crypto/chacha20_poly1305` | `sealed` and `opened` with a nonce of 12 bytes, `sealed_long` and `opened_long` with one of 24 bytes that may be picked at random |
+| `crypto/ed25519` | `public_key`, `sign` and `verify` |
+| `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value |
+| `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
+| `crypto/lattice` | Packing of the polynomials that the lattice schemes send |
+| `crypto/ml_dsa` | Signatures that also withstand quantum computers: `keys` from a seed, `sign` and `verify` with a context, in the sizes 44, 65 and 87 |
+| `crypto/ml_kem` | A shared secret that also withstands quantum computers: `keys` from a seed, `wrapped` for the other side and `unwrapped`, in the sizes 512, 768 and 1024 |
+| `crypto/p256`, `crypto/p384` | `public_key`, `shared`, `sign` with a nonce made from the key and content, `sign_with` that mixes in random bytes, `verify`, and signatures to and from DER |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
-| `data/array` | Arrays from lists and from a function, and back to a list |
+| `crypto/rsa` | Signatures in the PKCS#1 v1.5 and PSS forms, and `sealed_oaep` and `opened_oaep`, with keys from 1,024 to 16,384 bits |
+| `crypto/scram` | SCRAM for both sides: proving a password without sending it, over any hash |
+| `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
+| `crypto/signing` | One type for the keys and one for the schemes of RSA, ECDSA, Ed25519 and ML-DSA, with `sign`, `verify` and `public_of` |
+| `crypto/weierstrass` | The curves below them, for any curve of the same shape |
+| `crypto/x25519` | `public_key`, and `shared` for the secret two keys agree on |
+| `crypto/x509` | Certificates and PEM: `certificate` reads one, `trusted` finds a path to a root and checks times, host, purpose and limits on names, and `private_key_from` and `public_key_from` read keys |
+| `data/array` | Arrays from lists and functions, `mapped`, `folded`, `kept`, `sorted`, `windows`, `chunks` and the rest |
 | `data/arriving` | Bytes that come in pieces, put together once enough are there |
+| `data/bits` | Counting, finding, turning around, spreading and gathering the bits of a number, and Gray codes |
+| `data/bitset` | A set of small whole numbers, one bit each, with counts and the next member |
+| `data/bloom` | A Bloom filter: "certainly not" or "probably", in about 10 bits for each value |
 | `data/bytes` | Finding, joining and comparing bytes, and bytes as text or as a number |
+| `data/deque` | A queue that takes and gives at both ends |
+| `data/graph` | Points and edges with costs in packed arrays: the ways from a point, the steps to every other, and what can be reached |
+| `data/heap` | The smallest first: `put`, `first`, `rest`, and two heaps `united` |
+| `data/interval` | Ranges with a value each, found by a place inside them or by what they touch |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |
-| `data/map` | A map from any keys that can be compared to values, with its entries in order |
+| `data/map` | A map from any keys that can be compared to values, with its entries in order, the nth entry and the nearest one `above` or `below` a key |
 | `data/ranges` | Whole numbers kept as ranges, for what has arrived out of many |
-| `data/set` | A set of any values that can be compared, in order |
+| `data/ring` | The newest so many items |
+| `data/rope` | Long text that is cut, joined and changed in the middle, by character or by line |
+| `data/set` | A set of any values that can be compared, in order, with the nth and the nearest |
 | `data/table` | A table from text to values. `entries` gives them in no useful order |
+| `data/trie` | Keys that are lists: everything that starts alike, and the longest key at the start of a list |
 | `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order |
 | `encoding/base64` | Bytes to Base64 and back, also the form for URLs |
 | `encoding/hex`, `encoding/base32`, `encoding/base58` | Bytes to text and back |
@@ -78,48 +102,64 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `format/wav` | `decode` for whole and fractional samples, both byte orders, the A and mu laws and RF64, and `encode` |
 | `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss, and `chunks` for the rest of the file |
 | `format/zip` | `members` lists the files, `content` unpacks one up to a largest size, and `pack` writes an archive with stored, DEFLATE or Zstandard files. Reads and writes zip64 |
+| `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
+| `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
+| `hash/crc16`, `hash/crc32`, `hash/crc32c`, `hash/crc64`, `hash/crc`, `hash/adler32` | Checksums. `hash/crc` makes the table for any other polynomial |
 | `hash/sha256`, `hash/sha512`, `hash/sha224`, `hash/sha384`, `hash/sha512_256`, `hash/sha1`, `hash/md5` | The SHA-2 family, and SHA-1 and MD5 for formats that still ask for them |
 | `hash/sha3_224` to `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |
-| `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
-| `hash/crc16`, `hash/crc32`, `hash/crc32c`, `hash/crc64`, `hash/crc`, `hash/adler32` | Checksums. `hash/crc` makes the table for any other polynomial |
 | `hash/xxh32`, `hash/xxh64`, `hash/siphash` | Fast hashes for tables, SipHash with a secret key |
-| `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
 | `http/cache` | Which answers may be kept, how old they are, when to ask again, and what a new answer changes |
 | `http/cookie` | Reading and writing cookies, which ones a client keeps, and where it sends them |
+| `http/fields` | Requests and answers as the fields HTTP/2 and HTTP/3 send, with their rules |
 | `http/h1` | HTTP/1.0 and 1.1 as a state machine for both sides: bytes in, heads, content and trailers out |
 | `http/h2` | HTTP/2 as a state machine for both sides: many streams, room for content in both directions, trailers, promises and resets |
 | `http/h3` | HTTP/3 for both sides as a state machine over streams: requests, answers, trailers, pushes, messages and shutting down. `hear` and `carry` tie it to `quic/connection` |
-| `http/fields` | Requests and answers as the fields HTTP/2 and HTTP/3 send, with their rules |
 | `http/hpack`, `http/huffman` | The packed fields of HTTP/2, with their table, and the Huffman code below them |
 | `http/message` | What every version of HTTP shares: requests, responses, fields, media types, preferences, ranges, tags and dates |
 | `http/qpack` | The packed fields of HTTP/3, with a table that both sides fill and streams that wait for it |
+| `id/snowflake` | Ids of 64 bits from the time, a machine and a sequence, in any layout |
+| `id/ulid` | ULIDs, also in strict order within a millisecond |
+| `id/uuid` | UUIDs from chance (4), from names (3 and 5), from the time and in order (7) and of your own (8), and the time inside one |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/guest` | Helpers for writing a reader for a language of your own |
 | `language/html` | `html⟦ … ⟧` and pages from files |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
-| `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
+| `number/decimal` | Exact decimals with seven ways of rounding, division and roots to as many places as asked, sharing an amount out, and money-like output |
+| `number/elementary` | `exp`, `log`, `sin`, `cos`, `tan`, `pow`, `hypotenuse` and their relatives, rounded to the nearest float |
+| `number/exact_matrix` | Matrices of fractions and whole numbers without rounding: determinants, reduced rows, equations, null spaces, characteristic polynomials and the Hermite form |
+| `number/float` | Reading and writing floats in the fewest digits that read back the same, the comparisons IEEE 754 leaves open, the next float up or down, powers of two and exact remainders |
+| `number/fourier` | Fourier transforms of any length, over floats and modulo a prime, and exact products of long rows of whole numbers |
 | `number/half` | Numbers with 16 bits: `half_bits` and `float_of_half` |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |
+| `number/matrix` | Matrices of floats: products, equations, inverses, Cholesky, QR, least squares, eigenvalues and singular values |
+| `number/modular` | Inverses, powers and square roots modulo a number, remainders together, primes, factors, orders and logarithms |
+| `number/precise` | Whole-number arithmetic with a known error, for π, roots, exponentials, logarithms and angles to as many bits as asked |
+| `number/random` | xoshiro256++, PCG and ChaCha20 behind one type, from a seed: whole numbers without bias, floats, nine distributions, shuffles, samples and weighted choices |
+| `number/rational` | Fractions in lowest terms, continued fractions, and the nearest fraction with a small bottom |
+| `number/special` | The error function, the normal distribution, gamma and beta, and the shares of gamma and beta that tests in statistics need |
+| `number/statistics` | Sums and means that round once, spread, quantiles, ranks, correlation, a fitted line, running summaries that can be joined, and the shares below a value for five distributions |
+| `number/tables` | Constants in two floats each, for the functions above |
+| `number/twofold` | A number as the sum of two floats, about 32 digits |
 | `protocol/dns` | DNS messages with every common kind of record, names, EDNS, and what a DNSSEC signature covers |
 | `protocol/http` | A server, and a client for `http://` |
-| `protocol/sse` | Server-sent events in both directions |
-| `protocol/url` | Addresses on the web by RFC 3986: reading, writing, and following one from another |
-| `protocol/websocket` | WebSocket for both sides over HTTP/1 and HTTP/2, with compression, and its frames by themselves |
-| `quic/connection` | QUIC 1 and 2 for both sides without sockets or clocks: datagrams and the time go in, and events, datagrams and the next deadline come out. Streams, messages, early content, new keys, and moving to another address |
-| `quic/packet`, `quic/frame`, `quic/varint` | The bytes of QUIC: protected packets, retry and version answers, frames and transport parameters |
-| `quic/recovery`, `quic/stream` | What was lost, how fast to send with Reno or Cubic, and streams put together from pieces |
-| `system/arguments` | The words after a program's name: options, flags and the rest |
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
 | `protocol/mqtt` | MQTT 3.1.1 and 5: packets, topics, and delivery at each level |
 | `protocol/mysql` | MySQL as a state machine: login, queries, prepared statements, and values as text and as bytes |
 | `protocol/postgres` | PostgreSQL: login, simple and prepared queries, copying, notices, and values as text and as bytes |
 | `protocol/redis` | Redis: commands, and replies in RESP2 and RESP3 |
 | `protocol/smtp` | SMTP for both sides: commands, replies and the content of mail |
+| `protocol/sse` | Server-sent events in both directions |
+| `protocol/url` | Addresses on the web by RFC 3986: reading, writing, and following one from another |
+| `protocol/websocket` | WebSocket for both sides over HTTP/1 and HTTP/2, with compression, and its frames by themselves |
+| `quic/connection` | QUIC 1 and 2 for both sides without sockets or clocks: datagrams and the time go in, and events, datagrams and the next deadline come out. Streams, messages, early content, new keys, and moving to another address |
+| `quic/packet`, `quic/frame`, `quic/varint` | The bytes of QUIC: protected packets, retry and version answers, frames and transport parameters |
+| `quic/recovery`, `quic/stream` | What was lost, how fast to send with Reno or Cubic, and streams put together from pieces |
+| `ssh/cipher`, `ssh/wire` | The parts below: sealed packets, and fields as bytes |
 | `ssh/connection` | SSH 2 for both sides over any stream: `connect`, `serve`, `read_more`, logging in with keys, passwords and questions, channels with windows, requests, tunnels and new keys. Whom to trust and whom to let in is up to you |
 | `ssh/keys` | OpenSSH keys: reading and writing the files, lines and fingerprints, signing and checking |
 | `ssh/sftp` | The messages of SFTP 3 for both sides, as values and as bytes |
-| `ssh/cipher`, `ssh/wire` | The parts below: sealed packets, and fields as bytes |
+| `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
 | `system/file` | Open files that are read and written at any place, locks, links, modes, and what the system knows about a path |
 | `system/path` | File paths as text |
@@ -127,13 +167,31 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `system/signal` | Waiting for signals and sending them |
 | `system/tcp`, `system/udp`, `system/unix`, `system/socket` | Connections and parcels over IPv4, IPv6 and Unix sockets, with a time to wait |
 | `system/terminal` | Keys, sizes, colours and raw input |
+| `text/collate` | The order people expect of words, by the Unicode algorithm: sorting, comparing on fewer levels, and keys to store |
+| `text/diff` | The fewest changed lines between two texts, as hunks or a unified patch, and patches read, applied and turned back |
+| `text/distance` | How far or how alike two words are, and the closest of the known ones for "did you mean" |
+| `text/glob` | Patterns for paths: `*`, `?`, `[a-z]`, `{a,b}` and `**`, which also stands for no folder at all |
+| `text/graphemes` | What a reader sees as one character, how many there are, and the columns a terminal needs for a text |
+| `text/line_breaks` | Where a line may or must break, and text wrapped to a width |
+| `text/normalize` | The four normal forms of Unicode, and whether two texts are the same however they are written, with or without case |
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
+| `text/sentences` | The sentences of a text |
+| `text/tables/breaks`, `text/tables/cases`, `text/tables/collation`, `text/tables/normal`, `text/tables/properties`, `text/tables/stages` | The tables of Unicode 18.0, packed, and how to look in them |
+| `text/template` | Mustache templates over JSON values, with partials, other delimiters and parents with blocks |
 | `text/text` | Splitting, trimming, padding, replacing and cases |
+| `text/unicode` | Category, script, width, number and other properties of a character, and upper, lower, title and folded case of a text, also for Turkic languages |
+| `text/words` | The words of a text by the rules of Unicode, with or without what stands between them |
+| `time/calendar` | Days as numbers and back, weekdays, ISO weeks, the nth weekday of a month, Easter, and adding months, days and time |
+| `time/cron` | Schedules of five fields and the next time they are due, also when the clocks change |
+| `time/date` | Moments, dates and ISO 8601 |
+| `time/duration` | Exact lengths of time in nanoseconds, written like `1h30m` |
+| `time/instant` | Moments that are the same everywhere, in nanoseconds from 1970, and the seconds added to the clocks of the world |
+| `time/iso8601` | Days, moments, periods and spans read and written by ISO 8601 and RFC 3339 |
+| `time/zone` | Time zones from the files of the system or from a rule: the offset at a moment, local times that come twice or never, and the next change |
 | `tls/certified` | Usual settings for TLS, judging the other side by X.509 certificates, and your own identity from PEM |
 | `tls/connection` | TLS 1.3 and 1.2 for both sides over any stream: `connect`, `serve`, `read_more`, `send`, `close`, new keys, and keys to `export` |
 | `tls/handshake` | The TLS 1.3 handshake without records, as QUIC needs it: certificates of both sides, ALPN, tickets and early content. Who is trusted is a function you give |
 | `tls/older`, `tls/message`, `tls/schedule` | The parts below: the TLS 1.2 handshake, the messages as bytes, and how keys come from one another |
-| `time/date` | Moments, dates and ISO 8601 |
 
 The first line of each file in `src/std` lists what it gives, and the tests in it show how each function is used.
 
@@ -229,4 +287,4 @@ A field has to hold exactly what its form can. `n : u16` for a field of type `By
 - `sql` checks the form of a statement, not whether its tables and columns exist.
 - `protocol/http` does not use `tls/connection` yet, so it fetches only `http://`.
 - `protocol/http` wants an IP address or `localhost`; looking a name up is `protocol/dns` in the hands of the program.
-- JSON keeps a number that is not whole as the text it was written as.
+- JSON keeps a number that is not whole as the text it was written as. `number/decimal` and `number/rational` read it without loss.

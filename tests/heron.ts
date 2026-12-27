@@ -74,3 +74,19 @@ export const failed_tests = (source: string): ReadonlyArray<string> => {
   const lines = stdout.split("\n").filter((line) => line.startsWith("failed"));
   return [...lines, ...stderr.split("\n").filter(Boolean), ...(status === 0 || lines.length > 0 ? [] : [`exit ${status}`])];
 };
+
+export const answers_of = (program: string, profile: string): ((questions: ReadonlyArray<string>) => ReadonlyArray<string>) => {
+  const made: { path?: string } = {};
+  const path = (): string => {
+    if (made.path) return made.path;
+    const root = write_files({ "main.heron": program });
+    const { status, stderr } = run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`);
+    if (status !== 0) throw new Error(stderr);
+    return (made.path = `${root}/program`);
+  };
+  return (questions) => {
+    const { status, stdout, stderr } = run(path(), questions.join("\n"));
+    if (status !== 0) throw new Error(stderr);
+    return stdout.replace(/\n$/, "").split("\n");
+  };
+};

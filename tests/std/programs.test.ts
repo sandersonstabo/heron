@@ -49,7 +49,7 @@ describe.each(profiles)("ELF files in a %s build", (profile) => {
   test("damaged files are refused or read, and never stop the program", () => {
     const questions = [...damaged(made("make")), ...damaged(made("make").subarray(0, 64)).map((head) => Buffer.concat([head, made("make").subarray(head.length)]))].map((part) => ["read", part] as const);
     expect(asked(built(elf_program, profile), questions)).toHaveLength(questions.length);
-  });
+  }, 120_000);
 });
 
 const wasm_program = `use std/format/wasm

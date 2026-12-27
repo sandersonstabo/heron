@@ -4,6 +4,7 @@ import { asked, built, damaged, profiles } from "./built.ts";
 const program = `use std/format/wav as wav
 use std/format/flac as flac
 use std/format/sound
+use std/data/bytes (joined)
 use std/format/binary
 use std/hash/crc32 as crc32
 use std/compress/output
