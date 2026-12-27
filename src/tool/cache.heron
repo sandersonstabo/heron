@@ -1,7 +1,7 @@
 gives Cache, CacheFiles, available_cache, saved, publish
 
 use tool/expiry
-use std/system/path (join_path, is_absolute)
+use std/system/path (join_path, is_absolute, folder_of)
 use std/text/text (split_once)
 use std/system/environment
 use std/system/file
@@ -20,7 +20,9 @@ available_cache : Text ⇝¹ Maybe Cache needs CacheFiles
         None ↦ cache_home env ▷ (None ↦ answer None; Some home ↦ preferred home root))
 
 preferred : Text × Text ⇝¹ Maybe Cache needs CacheFiles
-  home, root ⇒ ⇒ automatic home root ▷ (✗ _ ↦ None)
+  home, root ⇒
+    parent = join_path home "heron"
+    ⇒ cache_at (Automatic parent) (join_path parent (decimal (hash_text root))) ▷ (✗ _ ↦ None)
 
 requested : Text ⇝¹ Maybe Cache needs CacheFiles
   folder ⇒
@@ -36,26 +38,30 @@ cache_home : List (Text × Text) → Maybe Text
       Some folder ↦ Some folder when is_absolute folder;
       _ ↦ variable env "HOME" ▷ (Some home ↦ Some (join_path home ".cache") when is_absolute home; _ ↦ None))
 
-automatic : Text × Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file_facts, link_facts, set_mode
-  home, root ⇒
-    parent = join_path home "heron"
-    ← home @ make_folder ▷ (✗ FileTrouble _ 17 ↦ (); ✗ e ✗ e)
-    _      ← ensure_folder parent
-    ⇒ cache_at (Automatic parent) (join_path parent (decimal (hash_text root)))
+available_folder : Text × ℤ ⇝¹ 𝟙 ✗ FileError needs link_facts
+  path, owner ⇒
+    valid ← path @ link_facts ▷ (info ↦ private_folder info owner; ✗ NoFile _ ↦ True; ✗ e ✗ e)
+    ! valid ▷ (True ↦ (); False ✗ NoAccess path)
 
-ensure_folder : Text ⇝¹ ℤ ✗ FileError needs make_folder, link_facts, file_facts, set_mode
-  path ⇒
+cache_at : Location × Text ⇝¹ Maybe Cache ✗ FileError needs file_facts, link_facts
+  location, folder ⇒
+    me   ← "/proc/self" @ file_facts
+    ← location ▷ (Automatic parent ↦ available_folder parent me.owner; Explicit ↦ answer ())
+    ← available_folder folder me.owner
+    info ← "/proc/self/exe" @ file_facts
+    ! Some (Cache {location, folder, owner = me.owner, name = join_path folder "heron.checked", stamp = "Heron 1 " ⧺ join (map [info.device, info.number, info.changed, info.modified, info.size] decimal) " "})
+
+prepare : Text × ℤ ⇝¹ 𝟙 ✗ FileError needs make_folder, link_facts, set_mode
+  parent, owner ⇒
+    ← folder_of parent @ make_folder ▷ (✗ FileTrouble _ 17 ↦ (); ✗ e ✗ e)
+    ⇒ ensure_folder parent owner
+
+ensure_folder : Text × ℤ ⇝¹ 𝟙 ✗ FileError needs make_folder, link_facts, set_mode
+  path, owner ⇒
     made ← path @ make_folder ▷ (_ ↦ True; ✗ FileTrouble _ 17 ↦ False; ✗ e ✗ e)
     ← made ▷ (True ↦ (path, 448) @ set_mode; False ↦ answer ())
     info ← path @ link_facts
-    me   ← "/proc/self" @ file_facts
-    ! (private_folder info me.owner) ▷ (True ↦ me.owner; False ✗ NoAccess path)
-
-cache_at : Location × Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file_facts, link_facts, set_mode
-  location, folder ⇒
-    owner ← ensure_folder folder
-    info  ← "/proc/self/exe" @ file_facts
-    ! Some (Cache {location, folder, owner, name = join_path folder "heron.checked", stamp = "Heron 1 " ⧺ join (map [info.device, info.number, info.changed, info.modified, info.size] decimal) " "})
+    ! private_folder info owner ▷ (True ↦ (); False ✗ NoAccess path)
 
 fingerprint : Text → Text
   t ↦ decimal (#(bytes t)) ⧺ " " ⧺ decimal (hash_text t)
@@ -82,6 +88,8 @@ publish : Cache × Text ⇝¹ 𝟙 needs CacheFiles
 
 written : Cache × Text ⇝¹ Bool ✗ FileError needs CacheFiles
   cache, payload ⇒
+    ← cache.location ▷ (Automatic parent ↦ prepare parent cache.owner; Explicit ↦ answer ())
+    ← ensure_folder cache.folder cache.owner
     directory ← (cache.folder, Reading) @ open_at
     locked    ← (directory, True) @ lock_file
     ← locked ▷ (True ↦ committed cache payload; False ↦ answer ())

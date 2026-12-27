@@ -187,6 +187,46 @@ test("an unusable explicit folder warns once and never changes the result", () =
   expect(readdirSync(requested)).toEqual(["heron.checked"]);
 });
 
+test("failed checks leave no directory and publication collects only empty private project folders", () => {
+  const main = "main : Text → Text\n  t ↦ t\n";
+  const { change, check, home, root, env } = project({ "main.heron": main.replace("↦ t", "↦ missing") });
+  const requested = join(root, "requested");
+  const broken = check();
+  expect(broken.stderr).toContain("NAME_UNKNOWN");
+  expect(existsSync(home)).toBe(false);
+  const explicit = spawnSync(compiler(), ["check", "main.heron"], {
+    cwd: root,
+    env: { ...env, HERON_CACHE: requested },
+    encoding: "utf8",
+  });
+  expect(explicit.stderr).toBe(broken.stderr);
+  expect(existsSync(requested)).toBe(false);
+  const parent = join(home, "heron");
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const folder = (name: string) => {
+    const path = join(parent, name);
+    mkdirSync(path, { mode: 0o700 });
+    return path;
+  };
+  const empty = folder("123");
+  const unrelated = folder("45other");
+  const shared = folder("47");
+  chmodSync(shared, 0o775);
+  const occupied = folder("78");
+  writeFileSync(join(occupied, "keep"), "untouched");
+  const link = join(parent, "90");
+  symlinkSync(unrelated, link);
+  expect(check()).toEqual(broken);
+  expect(existsSync(empty)).toBe(true);
+  change("main.heron", main);
+  expect(check().status).toBe(0);
+  expect(existsSync(empty)).toBe(false);
+  expect(existsSync(unrelated)).toBe(true);
+  expect(existsSync(shared)).toBe(true);
+  expect(existsSync(link)).toBe(true);
+  expect(readFileSync(join(occupied, "keep"), "utf8")).toBe("untouched");
+});
+
 test("only a publication collects missing projects and records idle for thirty days", () => {
   const files = { "main.heron": "main : Text → Text\n  t ↦ t\n" };
   const { change, check, env, home } = project(files);
