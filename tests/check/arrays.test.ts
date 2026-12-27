@@ -61,3 +61,58 @@ test("expected array lengths and byte ranges are enforced at every depth", () =>
     }
   }
 });
+
+test("generic calls choose the same layout in either argument order and use a declared result for two literals", () => {
+  const source = `Together A = Together A A
+
+id : ∀ A. A → A
+  a ↦ a
+
+pair : ∀ A. A × A → A × A
+  a, b ↦ (a, b)
+
+both : ∀ A. List A × List A → List A
+  xs, ys ↦ xs ⧺ ys
+
+as_pair : Array Byte → Array Byte × Array Byte
+  x ↦ pair [1, 2] x
+
+xs : List (Array Byte) = [[3, 4]]
+x : Array Byte = [5, 6]
+
+literal_first = both [[1, 2]] xs
+literal_last = both xs [[1, 2]]
+a = pair [1, 2] x
+b = pair x [1, 2]
+both_literals : Array Byte × Array Byte = pair [1, 2] [7, 8]
+tag_first = Together [1, 2] x
+tag_last = Together x [1, 2]
+nested : Array Byte × Array Byte = id (pair [1, 2] [5, 6])
+wide_first = pair [256, 3] x
+wide_last = pair x [256, 3]
+
+widened : Array ℤ × Array ℤ → Text
+  left, right ↦ decimal (item_at left 0 + item_at right 0)
+
+values : Array Byte × Array Byte → Text
+  left, right ↦ decimal (item_at left 0) ⧺ decimal (item_at right 1)
+
+rows : List (Array Byte) → Text
+  [left, right] ↦ values left right
+  _ ↦ ""
+
+main : Text → Text
+  _ ↦ join [rows literal_first, rows literal_last, values a, values b, values both_literals, values (as_pair x),
+            widened wide_first, widened wide_last, values nested, values (pair (id [1, 2]) x), values (pair x (id [1, 2])),
+            tag_first ▷ (Together l r ↦ values l r), tag_last ▷ (Together l r ↦ values l r)] "/"
+`;
+  expect(run(build_text(source, "build"))).toMatchObject({ status: 0, stdout: "14/32/16/52/18/16/261/261/16/16/52/16/52" });
+});
+
+test("array hints do not hide incompatible sizes, elements or lists", () => {
+  const pair = "pair : ∀ A. A × A → A × A\n  a, b ↦ (a, b)\n\nx : Byte^2 = [0, 255]\nys : List Byte = [0, 255]\n";
+  for (const expr of ["pair [0, 256] x", "pair x [256, 0]", "pair [1] x", "pair x [0, 1, 2]", "pair x ys", "pair ys x"]) {
+    expect(problems(`${pair}check : Byte^2 × Byte^2 = ${expr}\n`)).toHaveLength(1);
+  }
+  expect(problems(`${pair}check : Byte^2 × Byte^2 = pair [1, 2] [3]\n`)).toHaveLength(1);
+});
