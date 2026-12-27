@@ -235,6 +235,20 @@ HERON_SQLITE="$dest" npx vp test run --project tests tests/native/sqlite.test.ts
 
 Without a package the suite still checks the driver, row codecs, declarations and ownership. The tests requiring SQLite objects are skipped.
 
+## Use a driver entry point
+
+Some drivers expose one public resolver that returns device-specific operations. A linked wrapper can receive that resolver as its first C argument.
+
+```text
+package drawing
+resource Renderer renderer close_renderer -> void
+status open_renderer through:vkGetInstanceProcAddr -> new:Renderer
+```
+
+Freeze with `--load libvulkan.so.1` and a wrapper object. The header includes the Vulkan declarations and gives `int open_renderer(PFN_vkGetInstanceProcAddr, renderer **)`. The generated adapter checks that type against the header, resolves the named entry on the first call that needs it and passes it directly to the wrapper. The Heron port takes unit and returns a handle. A missing library or entry is a port failure.
+
+When any operation uses `through:`, only the named entry points come from the shared library. The operations, release and interrupt functions belong to the linked package. Place `through:` first, before any `use:` receiver. With no `through:`, `--load` resolves the operations themselves.
+
 ## Resource lifetime
 
 A resource belongs to one pthread. Opening it, using it, running its release function and reporting errors all happen on that thread. A successful open transfers a new handle to the caller. A failed open releases any partially created value. A close consumes the handle even if release reports an error.
