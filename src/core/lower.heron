@@ -7,6 +7,7 @@ use check/float
 use check/infer (worked_type)
 use data/list
 use data/table
+use std/data/map as maps (Map)
 use std/number/ieee (bits_of_decimal, wide)
 use std/number/integer (power)
 use machine/encode (equal, not_equal, less, less_equal, greater, greater_equal, below, below_equal, below, above_equal, below_equal, above)
@@ -33,7 +34,8 @@ Loop      = Loop {states : List State, single : Bool, text : Atom, stop : Atom, 
 Turn      = Turn {input : Atom, at : List Atom, out : List Atom}
 Row       = Row {todo : List (Pattern × Held), found : List (Text × Held), number : ℤ, wanted : List Text, guard : Maybe Expr}
 Key       = Exactly ℤ ⊎ Shape ℤ ℤ ⊎ Listed ⊎ Spelled Text
-Arm       = Arm Key (List Type)
+Arm       = Arm {position : ℤ, pattern : Pattern, before : List (Pattern × Held), row : Row}
+Cases     = Cases {keys : List (Pattern × Key), arms : Map Key (List Arm), rest : List (ℤ × Row)}
 Arguments = Concrete ⊎ Inferred (List Text) (Table Type)
 
 unknown    = Open 0
@@ -1041,31 +1043,40 @@ same_place : Held × Held → Bool
   Held (One (Var a)) _, Held (One (Var b)) _  ↦ a = b
   Held a _, Held b _                          ↦ a = b
 
-asked_of : Ctx × Held × Row → Maybe (Pattern × Key)
-  ctx, held, row ↦ asked_in ctx held row.todo
+asked_in : Ctx × Held × Row × ℤ × List (Pattern × Held) × List (Pattern × Held) → Maybe (Key × Arm)
+  _, _, _, _, [], _                             ↦ None
+  ctx, held, row, i, (p, other) ∷ rest, before  ↦ (same_place held other ▷ (True ↦ key_of ctx p; False ↦ None)) ▷ (
+      Some k ↦ Some (k, Arm i p (reverse before) (row {todo = rest}));
+      None ↦ asked_in ctx held row i rest ((p, other) ∷ before))
 
-asked_in : Ctx × Held × List (Pattern × Held) → Maybe (Pattern × Key)
-  _, _, []                      ↦ None
-  ctx, held, (p, other) ∷ rest  ↦ same_place held other ▷ (True ↦ key_of ctx p ▷ (Some k ↦ Some (p, k); None ↦ asked_in ctx held rest); False ↦ asked_in ctx held rest)
+cases_for : Ctx × Held × List Row × ℤ × Cases → Cases
+  _, _, [], _, cases               ↦ cases
+  ctx, held, row ∷ rest, i, cases  ↦ cases_for ctx held rest (i + 1) (asked_in ctx held row i row.todo [] ▷ (
+      None ↦ cases {rest = (i, row) ∷ cases.rest};
+      Some (k, arm) ↦ maps.find cases.arms k ▷ (
+      None ↦ cases {keys = (arm.pattern, k) ∷ cases.keys, arms = maps.put cases.arms k [arm]};
+      Some old ↦ cases {arms = maps.put cases.arms k (arm ∷ old)})))
 
 decide_key : Ctx × List Row × Held × Term × Work → Term × Work
   trust finishes
-  ctx, rows, held, fallback, s  ↦ (closed s1.wraps (chosen_by (Held (One a) t) arms other ▷ (term ↦ term)), s4)
-      where Held v t = held, (a, s1) = atom_of ctx v s, keys = keys_in (flatten (map rows (row ↦ asked_of ctx held row ▷ (Some (p, k) ↦ [(p, k)]; None ↦ [])))) [],
-            (arms, s2) = decide_arms ctx rows (Held v t) keys fallback (inside s1), others = keep rows (row ↦ asked_of ctx held row = None),
-            (rest, s3) = decide_settled ctx others fallback (inside s2), other = others = [] ▷ (True ↦ fallback; False ↦ rest), s4 = s3
+  ctx, rows, held, fallback, s  ↦ (closed s1.wraps (chosen a arms other), s3)
+      where Held v _ = held, (a, s1) = atom_of ctx v s, cases = cases_for ctx held rows 0 (Cases [] maps.empty []),
+            (arms, s2) = decide_arms ctx cases held (reverse cases.keys) fallback (inside s1),
+            (other, s3) = decide_settled ctx (map (reverse cases.rest) (_, row ↦ row)) fallback (inside s2)
 
-keys_in : List (Pattern × Key) × List (Pattern × Key) → List (Pattern × Key)
-  [], found             ↦ reverse found
-  (p, k) ∷ rest, found  ↦ keys_in rest (any found (_, other ↦ other = k) ▷ (True ↦ found; False ↦ (p, k) ∷ found))
-
-decide_arms : Ctx × List Row × Held × List (Pattern × Key) × Term × Work → List (Key × Term) × Work
+decide_arms : Ctx × Cases × Held × List (Pattern × Key) × Term × Work → List (Key × Term) × Work
   trust finishes
-  _, _, _, [], _, s                            ↦ ([], s)
-  ctx, rows, held, (p, k) ∷ keys, fallback, s  ↦ ((k, closed s1.wraps term) ∷ others, s3)
-      where asked = keep rows (row ↦ asked_of ctx held row ▷ (Some (_, other) ↦ other = k; None ↦ True)), types = key_types ctx p held,
-            ignored = ignored_fields ctx held asked (#types), (parts, inner, s1) = fields_read ctx held (k ▷ (Shape kind _ ↦ kind; _ ↦ cons_kind)) types ignored (inside s),
-            (term, s2) = decide inner (map asked (row ↦ row {todo = opened_todo ctx held parts row.todo})) fallback (inside s1), (others, s3) = decide_arms ctx rows held keys fallback (inside s2)
+  _, _, _, [], _, s                             ↦ ([], s)
+  ctx, cases, held, (p, k) ∷ keys, fallback, s  ↦ ((k, closed s1.wraps term) ∷ others, s3)
+      where asked = maps.find cases.arms k ▷ (Some found ↦ found; None ↦ []), types = key_types ctx p held,
+            ignored = ignored_fields asked (#types), (parts, inner, s1) = fields_read ctx held (k ▷ (Shape kind _ ↦ kind; _ ↦ cons_kind)) types ignored (inside s),
+            (term, s2) = decide inner (merged_rows asked cases.rest parts []) fallback (inside s1), (others, s3) = decide_arms ctx cases held keys fallback (inside s2)
+
+merged_rows : List Arm × List (ℤ × Row) × List Held × List Row → List Row
+  [], [], _, done                               ↦ done
+  [], (_, row) ∷ rest, parts, done              ↦ merged_rows [] rest parts (row ∷ done)
+  arm ∷ arms, (j, row) ∷ rest, parts, done      ↦ merged_rows (arm ∷ arms) rest parts (row ∷ done)   when arm.position < j
+  Arm _ p before row ∷ arms, rest, parts, done  ↦ merged_rows arms rest parts ((row {todo = before ⧺ zipped (parts_in p) parts ⧺ row.todo}) ∷ done)
 
 key_types : Ctx × Pattern × Held → List Type
   ctx, Tagged _ w ps, held    ↦ field_types ctx w held ▷ ([] ↦ several unknown (#ps); ts ↦ ts)
@@ -1079,16 +1090,8 @@ parts_in : Pattern → List Pattern
   Prepend _ a b        ↦ [a, b]
   _                    ↦ []
 
-ignored_fields : Ctx × Held × List Row × ℤ → List Bool
-  ctx, held, rows, n ↦ fold rows (several True n) (found, row ↦ asked_of ctx held row ▷ (Some (p, _) ↦ map (zipped found (map (parts_in p) is_ignored)) (a, b ↦ a ∧ b); None ↦ found))
-
-opened_todo : Ctx × Held × List Held × List (Pattern × Held) → List (Pattern × Held)
-  _, _, _, []                          ↦ []
-  ctx, held, parts, (p, other) ∷ rest  ↦ same_place held other ∧ key_of ctx p ≠ None ▷ (True ↦ zipped (parts_in p) parts ⧺ rest; False ↦ (p, other) ∷ opened_todo ctx held parts rest)
-
-chosen_by : Held × List (Key × Term) × Term → Term
-  Held (One a) _, arms, other  ↦ chosen a arms other
-  _, _, other                  ↦ other
+ignored_fields : List Arm × ℤ → List Bool
+  arms, n ↦ fold arms (several True n) (found, Arm _ p _ _ ↦ map (zipped found (map (parts_in p) is_ignored)) (a, b ↦ a ∧ b))
 
 chosen : Atom × List (Key × Term) × Term → Term
   _, [], other                ↦ other
