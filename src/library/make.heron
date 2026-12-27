@@ -1,0 +1,167 @@
+use "prelude/prelude.heron" as prelude
+use check/claim (claim_problem)
+use check/fields
+use check/finishing
+use check/known
+use check/program
+use check/reach
+use data/list
+use data/table
+use guest/readers
+use generate/program (trace_of)
+use library/trace
+use library/index
+use library/sources
+use library/read (Book, book, full_text, loaded_body, signature_of)
+use names/resolve
+use names/scope
+use problem
+use syntax/mention (mentioned_in)
+use syntax/parser
+use syntax/token
+use syntax/tree
+use std/compress/deflate (pack)
+use std/encoding/base64 (to_base64)
+
+Dictionary = Dictionary {offsets : Table ℤ, words : Text}
+Entry      = Entry Text Text Text
+Checked    = Checked Item (List Chosen) ⊎ Bad Reported
+
+main : List Text ⇝¹ ℤ ✗ Text needs write
+  [sources, image] ⇒
+    files          = try_map ((prelude_name, prelude) ∷ modules) parsed
+    (items, wrong) = resolve files
+    _              = valid wrong
+    known          = with_readers (known_from items) items
+    opens          = fold files Empty opened
+    checked        = map∥ items (item ↦ checked_item known opens item)
+    sound          = try_map checked (Checked item _ ↦ item; Bad (Reported path problem) ✗ path ⧺ " " ⧺ reason problem ⧺ "\n")
+    _              = valid (check_reach items [] ⧺ check_finishing known sound ⧺ flatten (map sound (Item path d ↦ claim_problem (Item path d) ▷ (Some problem ↦ [Reported path problem]; None ↦ []))))
+    notes          = fold checked Empty remembered
+    entries        = try_map (map∥ files (file ↦ entry_for known notes file ▷ (entry ↦ Some entry; ✗ _ ↦ None))) (Some entry ↦ entry; None ✗ "cannot make the library index\n")
+    _              = verified_entries entries files sound
+    (first, rest)  = entries ▷ (Entry _ _ index ∷ rest ↦ (index, rest); [] ✗ "missing prelude\n")
+    core           = keep sound (Item path _ ↦ path = prelude_name)
+    trace          = stored_trace (trace_of (known_from core) core) ▷ (t ↦ t; ✗ _ ✗ "cannot prepare debug traces\n")
+    text           = archive (map rest (Entry path t _ ↦ (path, t)))
+    stamp          = field (decimal (hash_text text))
+    ← (sources, stamp ⧺ text) @ write ▷ (✗ e ✗ explained e)
+    ← (image, stamp ⧺ field first ⧺ field trace ⧺ archive (map rest (Entry path _ index ↦ (path, index)))) @ write ▷ (✗ e ✗ explained e)
+    ! 0
+  _ ⇒ ✗ "expected output paths for the library sources and index\n"
+
+verified_entries : List Entry × List File × List Item → 𝟙 ✗ Text
+  entries, files, sound ↦ restored = keep sound (Item _ d ↦ d ▷ (Test _ _ _ _ ↦ False; Law _ _ _ ↦ False; _ ↦ True)) ▷ (True ↦ (); False ✗ "the library index changed a checked declaration\n")
+      where originals = fold files Empty (table, File path source _ ↦ put table path source),
+            unpacked = try_map (map∥ entries (entry ↦ restored_book originals entry ▷ (found ↦ Some found; ✗ _ ↦ None))) (Some found ↦ found; None ✗ "the library sources did not round trip\n"),
+            books = fold unpacked Empty (table, (path, found) ↦ put table path found), (headers, wrong, resolve_one) = resolving (map unpacked (_, found ↦ found.file)), _ = valid wrong,
+            known = known_with headers (item ↦ signature_of books resolve_one item), restored = map∥ headers (item ↦ loaded_body books resolve_one known item)
+
+restored_book : Table Text × Entry → Text × Book ✗ Invalid
+  sources, Entry path source index ↦ find sources path = Some original ▷ (True ↦ (path, book path content index); False ✗ Invalid)
+      where content = path = prelude_name ▷ (True ↦ bytes prelude; False ↦ bytes source), original = path = prelude_name ▷ (True ↦ prelude; False ↦ full_text content 0)
+
+parsed : Text × Text → File ✗ Text
+  path, source ↦ parse source ▷ (ds ↦ File path source ds; ✗ Mistake at why ✗ path ⧺ " at " ⧺ decimal at ⧺ " expected " ⧺ why ⧺ "\n")
+
+valid : List Reported → 𝟙 ✗ Text
+  []                         ↦ ()
+  Reported path problem ∷ _  ✗ path ⧺ " " ⧺ reason problem ⧺ "\n"
+
+reason : Problem → Text
+  Problem at _ t         ↦ decimal at ⧺ " " ⧺ t
+  Explained problem _ _  ↦ reason problem
+
+opened : Table 𝟙 × File → Table 𝟙
+  table, File path _ ds ↦ fold ds table (found, d ↦ d ▷ (Exports _ names ↦ fold names found (so_far, Given w opened ↦ opened ▷ (True ↦ put so_far (w ⧺ "@" ⧺ path) (); False ↦ so_far)); _ ↦ found))
+
+checked_item : Known × Table 𝟙 × Item → Checked
+  known, opens, Item path d ↦ checked_notes known (Item path d) [] (file, owner ↦ file = file_in owner ∨ find opens (shown_name owner ⧺ "@" ⧺ file_in owner) ≠ None) ▷ (
+      notes ↦ Checked (Item path (without_labels known notes d)) notes;
+      ✗ problem ↦ Bad (Reported path problem))
+
+remembered : Table (Numbered (List Chosen)) × Checked → Table (Numbered (List Chosen))
+  table, Checked (Item path d) notes  ↦ put table path (put_number (in_file table path) (place d) notes)
+  table, _                            ↦ table
+
+in_file : Table (Numbered (List Chosen)) × Text → Numbered (List Chosen)
+  table, path ↦ find table path ▷ (Some found ↦ found; None ↦ Bare)
+
+place : Definition → ℤ
+  Deferred p _       ↦ p
+  Signature p _ _ _  ↦ p
+  Value p _ _ _      ↦ p
+  DataType p _ _ _   ↦ p
+  Alias p _ _        ↦ p
+  Use p _ _ _ _      ↦ p
+  Exports p _        ↦ p
+  Embed p _ _ _      ↦ p
+  Page _ _ _ _ _     ↦ 0
+  Law p _ _          ↦ p
+  Test p _ _ _       ↦ p
+
+entry_for : Known × Table (Numbered (List Chosen)) × File → Entry ✗ Invalid
+  known, notes, File path t ds ↦ Entry path source (field version ⧺ field (decimal (hash_text content)) ⧺ field (decimal (hash_text index)) ⧺ index)
+      where (heads, tails, records, dict) = rows known path (in_file notes path) (bytes t) ds (t ▷ starts) "" "" "" (Dictionary Empty ""), index = field dict.words ⧺ records, source = field heads ⧺ tails, content = path = prelude_name ▷ (True ↦ t; False ↦ heads)
+
+starts : Char ⇝ (ℤ × ℤ)
+  AtLine 0 0
+  AtLine _ _ ? ⊣     ⇒ ⊣
+  AtLine p i ? '\n'  ⇒ AtLine (p + 1) (i + 1)
+  AtLine p i ? ' '   ⇒ Inside (p + 1) (i + 1)
+  AtLine p i ? c     ! (p, i)  ⇒ Inside (p + 1) (i + width c)
+  Inside _ _ ? ⊣     ⇒ ⊣
+  Inside p i ? '\n'  ⇒ AtLine (p + 1) (i + 1)
+  Inside p i ? c     ⇒ Inside (p + 1) (i + width c)
+
+width : Char → ℤ
+  c ↦ code c < 128 ▷ (True ↦ 1; False ↦ code c < 2048 ▷ (True ↦ 2; False ↦ code c < 65536 ▷ (True ↦ 3; False ↦ 4)))
+
+rows : Known × Text × Numbered (List Chosen) × Array Byte × List Definition × List (ℤ × ℤ) × Text × Text × Text × Dictionary → Text × Text × Text × Dictionary ✗ Invalid
+  _, _, _, _, [], [], heads, tails, index, dict  ↦ (heads, tails, index, dict)
+  known, path, notes, src, d ∷ ds, (p, i) ∷ rest, heads, tails, index, dict  ↦ rows known path notes src ds rest (heads ⧺ block) (tails ⧺ tail) (index ⧺ row) updated
+      where end = rest ▷ ((_, at) ∷ _ ↦ at; [] ↦ #src), kind = kind_of known path d, mid = kind ▷ ("d" ↦ end; "t" ↦ i; "a" ↦ before_array src i; _ ↦ line_end src i),
+            (block, tail) = path = prelude_name ▷ (True ↦ ("", ""); False ↦ (field (packed (slice src i (mid - i))) ⧺ natural (#(bytes encoded)), encoded) where encoded = packed (slice src mid (end - mid))),
+            extent = path = prelude_name ▷ (True ↦ natural i ⧺ natural (mid - i) ⧺ natural (end - mid); False ↦ ""),
+            (proof, updated) = evidence notes (place d) dict, row = natural p ⧺ extent ⧺ kind ⧺ proof
+  _, _, _, _, _, _, _, _, _, _                   ✗ Invalid
+
+packed : Text → Text
+  ""  ↦ ""
+  t   ↦ to_base64 (pack b) ▷ (s ↦ #(bytes s) < #b ▷ (True ↦ "*" ⧺ s; False ↦ "." ⧺ t))   where b = bytes t
+
+before_array : Array Byte × ℤ → ℤ
+  b, at  ↦ at   when at < 0 ∨ at ≥ #b ∨ item_at b at = 91
+  b, at  ↦ before_array b (at + 1)
+
+kind_of : Known × Text × Definition → Text
+  _, _, Value _ _ (Some _) (Items at es)  ↦ "a"   when mentioned_in (Items at es) = []
+  _, _, Signature _ _ t _             ↦ "u"       when ordinary t
+  known, path, Signature _ w _ rules  ↦ any rules (Script _ _ _ _ ↦ True; _ ↦ False) ▷ (True ↦ "s"; False ↦ is_steady known key ▷ (True ↦ "f"; False ↦ "m"))
+      where key = w ⧺ "@" ⧺ (path = prelude_name ▷ (True ↦ ""; False ↦ path))
+  _, _, Test _ _ _ _                  ↦ "t"
+  _, _, Law _ _ _                     ↦ "t"
+  _, _, _                             ↦ "d"
+
+ordinary : Written → Bool
+  Every _ t           ↦ ordinary t
+  Arrow _ (Named "List" [Named "Part" []]) _ _ _  ↦ False
+  Arrow "→" _ _ _ []  ↦ True
+  _                   ↦ False
+
+line_end : Array Byte × ℤ → ℤ
+  b, at  ↦ at   when at < 0 ∨ at ≥ #b ∨ item_at b at = 10
+  b, at  ↦ line_end b (at + 1)
+
+evidence : Numbered (List Chosen) × ℤ × Dictionary → Text × Dictionary
+  notes, at, dict ↦ find_number notes at ▷ (
+      Some ns ↦ try_map ns described ▷ (parts ↦ fold parts ("+", dict) recorded ▷ (proof, updated ↦ (field proof, updated)); ✗ _ ↦ (field "", dict));
+      None ↦ (field "", dict))
+
+recorded : (Text × Dictionary) × (Text × Text) → Text × Dictionary
+  (proof, dict), (key, value) ↦ find dict.offsets value ▷ (
+      Some i ↦ (proof ⧺ key ⧺ natural i, dict);
+      None ↦ (proof ⧺ key ⧺ natural at, Dictionary (put dict.offsets value at) (dict.words ⧺ field value)) where at = #(bytes dict.words))
+
+archive : List (Text × Text) → Text
+  records ↦ field (join (map records (path, t ↦ field path ⧺ natural (#(bytes t)))) "") ⧺ join (map records (_, t ↦ t)) ""

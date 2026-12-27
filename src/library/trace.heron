@@ -1,0 +1,65 @@
+gives Trace ⊎, stored_trace, read_trace, empty_trace
+
+use data/list
+use library/index
+use machine/code (Code, sequence)
+use machine/link (Piece)
+use std/data/array (array_of)
+use std/encoding/base64 (to_base64, from_base64)
+
+Trace  = Trace {functions : List (Piece × ℤ), values : List Piece}
+Stream = Stream (List ℤ) (List Text)
+
+empty_trace = Trace [] []
+
+stored_trace : Trace → Text ✗ Invalid
+  trace ↦ field (decimal (hash_text contents)) ⧺ contents
+      where contents = natural (#trace.functions) ⧺ join (try_map (trace.functions ⧺ map trace.values (piece ↦ (piece, 0))) stored_piece) ""
+
+stored_piece : Piece × ℤ → Text ✗ Invalid
+  Piece name code, frame ↦ field name ⧺ natural frame ⧺ field (join (flush (stored_code code (Stream [] []))) "")
+
+flush : Stream → List Text
+  Stream [] rest  ↦ rest
+  Stream ns rest  ↦ ("b" ⧺ field (to_base64 (array_of (map ns (n ↦ n mod 256))))) ∷ rest
+
+stored_code : Code × Stream → Stream ✗ Invalid
+  Nothing, rest                 ↦ rest
+  Then _ a b, rest              ↦ stored_code a (stored_code b rest)
+  Bytes _ ns, Stream kept rest  ↦ Stream (ns ⧺ kept) rest
+  code, rest                    ↦ Stream [] (fixup code ∷ flush rest)
+
+fixup : Code → Text ✗ Invalid
+  Call w       ↦ "c" ⧺ field w
+  Tail w       ↦ "t" ⧺ field w
+  TailIf n w   ↦ "i" ⧺ natural n ⧺ field w
+  Address n w  ↦ "a" ⧺ natural n ⧺ field w
+  Quote n w    ↦ "q" ⧺ natural n ⧺ field w
+  Place w      ↦ "p" ⧺ field w
+  _            ✗ Invalid
+
+read_trace : Text → Trace ✗ Invalid
+  t ↦ stamp = decimal (hash_text (slice b i (#b - i))) ▷ (True ↦ pieces b j count [] []; False ✗ Invalid)
+      where b = bytes t, (stamp, i) = read_field b 0, (count, j) = number b i
+
+pieces : Array Byte × ℤ × ℤ × List (Piece × ℤ) × List Piece → Trace ✗ Invalid
+  trust finishes
+  b, at, _, fs, vs  ↦ Trace (reverse fs) (reverse vs)   when at = #b
+  b, at, n, fs, vs  ↦ n > 0 ▷ (True ↦ pieces b next (n - 1) ((piece, frame) ∷ fs) vs; False ↦ pieces b next 0 fs (piece ∷ vs))
+      where (w, i) = read_field b at, (frame, j) = number b i, (t, next) = read_field b j, piece = Piece w (code_from (bytes t) 0 [])
+
+code_from : Array Byte × ℤ × List Code → Code ✗ Invalid
+  trust finishes
+  b, at, found  ↦ sequence (reverse found)   when at = #b
+  b, at, found  ↦ code_from b next (part_of tag n w ∷ found)
+      where tag = scalar (item_at b at), (n, start) = tag ∈ "iaq" ▷ (True ↦ number b (at + 1); False ↦ (0, at + 1)), (w, next) = read_field b start
+
+part_of : Char × ℤ × Text → Code ✗ Invalid
+  'c', _, w  ↦ Call w
+  't', _, w  ↦ Tail w
+  'i', n, w  ↦ TailIf n w
+  'a', n, w  ↦ Address n w
+  'q', n, w  ↦ Quote n w
+  'p', _, w  ↦ Place w
+  'b', _, t  ↦ from_base64 t ▷ (b ↦ Packed b; ✗ _ ✗ Invalid)
+  _, _, _    ✗ Invalid

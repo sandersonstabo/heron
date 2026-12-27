@@ -11,6 +11,9 @@ declare module "vitest" {
 }
 
 export default ({ provide }: TestProject) => {
+  const library = spawnSync("pnpm", ["run", "library"]);
+  if (library.status !== 0)
+    throw new Error(`Could not prepare the standard library\n${library.stderr}`);
   const folder = mkdtempSync(join(tmpdir(), "heron-"));
   const path = join(folder, "heron");
   const { status, stderr } = spawnSync("bootstrap/heron", ["build", "src/main.heron", path]);

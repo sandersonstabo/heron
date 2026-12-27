@@ -1,0 +1,138 @@
+gives signature_of, Span ⊎, spans, unpacked, block, full_text, Book ⊎, book, loaded_body, original_body, verified, selected
+
+use check/fields
+use check/known
+use check/program
+use data/table
+use library/index
+use names/resolve
+use names/scope
+use syntax/parser
+use syntax/tree
+use std/compress/deflate (unpack)
+use std/encoding/base64 (from_base64)
+
+Span   = Span ℤ ℤ
+Book   = Book {file : File, rows : Numbered Row, source : Array Byte, index : Array Byte, words : Array Byte}
+Row    = Row {start : ℤ, head : Text, tail : Span, notes : Span}
+Source = Plain (Array Byte) ⊎ Packed (Array Byte)
+
+spans : Text × ℤ → List (Text × Span) ✗ Invalid
+  t, start ↦ number (bytes t) start ▷ (n, i ↦ directory (bytes t) i (i + n) (i + n))
+
+directory : Array Byte × ℤ × ℤ × ℤ → List (Text × Span) ✗ Invalid
+  trust finishes
+  b, at, end, base  ↦ []   when at = end ∧ base = #b
+  b, at, end, base  ↦ read_field b at ▷ (path, start ↦ number b start ▷ (n, next ↦ (path, Span base n) ∷ directory b next end (base + n)))   when at < end
+  _, _, _, _        ✗ Invalid
+
+block : Array Byte × ℤ → Span × ℤ ✗ Invalid
+  b, at ↦ number b at ▷ (n, i ↦ (Span i n, i + n))
+
+unpacked : Array Byte × Span → Text ✗ Invalid
+  _, Span _ 0  ↦ ""
+  b, Span i n  ↦ item_at b i ▷ (
+      46 ↦ slice b (i + 1) (n - 1);
+      42 ↦ from_base64 (slice b (i + 1) (n - 1)) ▷ (src ↦ unpack src ▷ (content ↦ slice content 0 (#content); ✗ _ ✗ Invalid); ✗ _ ✗ Invalid);
+      _ ✗ Invalid)   when i ≥ 0 ∧ n > 0 ∧ i + n ≤ #b
+  _, _         ✗ Invalid
+
+full_text : Array Byte × ℤ → Text ✗ Invalid
+  b, at ↦ restored_text b start end end ""   where (Span start _, end) = block b at
+
+restored_text : Array Byte × ℤ × ℤ × ℤ × Text → Text ✗ Invalid
+  trust finishes
+  _, at, end, _, t    ↦ t   when at = end
+  b, at, end, pos, t  ↦ restored_text b next end (pos + n) (t ⧺ unpacked b head ⧺ unpacked b (Span pos n))
+      where (head, i) = block b at, (n, next) = number b i
+
+book : Text × Array Byte × Text → Book ✗ Invalid
+  path, source, contents ↦ Book {file = File path "" ds, rows, source, index = b, words = part b start size}
+      where b = bytes contents, (stamp, i) = read_field b 0, (original, j) = read_field b i, (proof, k) = read_field b j,
+            (headers, pos) = path = prelude_name ▷ (True ↦ (slice source 0 (#source), 0); False ↦ read_field source 0),
+            _ = valid (version = stamp ∧ original = decimal (hash_text headers) ∧ proof = decimal (hash_text (slice b k (#b - k)))),
+            (Span start size, after) = block b k, _ = valid (size ≥ 0 ∧ after ≤ #b),
+            (ds, rows) = opened (path = prelude_name ▷ (True ↦ Plain source; False ↦ Packed (bytes headers))) 0 pos b after [] Bare
+
+valid : Bool → 𝟙 ✗ Invalid
+  True   ↦ ()
+  False  ✗ Invalid
+
+opened : Source × ℤ × ℤ × Array Byte × ℤ × List Definition × Numbered Row → List Definition × Numbered Row ✗ Invalid
+  trust finishes
+  _, _, _, b, i, ds, rows       ↦ (reverse ds, rows)   when i = #b
+  src, at, pos, b, i, ds, rows  ↦ opened src next end b after found stored
+      where (p, a) = number b i, (head, tail, next, end, j) = extent src at pos b a, (notes, after) = block b (j + 1), _ = valid (j ≥ 0 ∧ j < #b ∧ after > j ∧ after ≤ #b), kind = scalar (item_at b j),
+            (found, stored) = kind = 't' ▷ (True ↦ (ds, rows); False ↦ header (Row {start = p, head, tail, notes}) kind ds rows)
+
+extent : Source × ℤ × ℤ × Array Byte × ℤ → Text × Span × ℤ × ℤ × ℤ ✗ Invalid
+  Plain t, _, _, b, i      ↦ (slice t at n, Span (at + n) size, 0, 0, next)    where (at, a) = number b i, (n, c) = number b a, (size, next) = number b c
+  Packed t, at, pos, _, i  ↦ (unpacked t head, Span pos n, next, pos + n, i)   where (head, after) = block t at, (n, next) = number t after
+
+header : Row × Char × List Definition × Numbered Row → List Definition × Numbered Row ✗ Invalid
+  row, 'u', ds, rows   ↦ (Deferred row.start (row.head ▷ name) ∷ ds, put_number rows row.start row)
+  row, kind, ds, rows  ↦ parse_at (kind = 'a' ▷ (True ↦ row.head ⧺ "[]"; False ↦ row.head)) row.start ▷ (
+      [Signature at w t []] ↦ (Signature at w t (evidence kind at) ∷ ds, put_number rows at row);
+      [Value at w t e] ↦ (Value at w t e ∷ ds, put_number rows at row);
+      [d] ↦ (d ∷ ds, rows);
+      _ ✗ Invalid;
+      ✗ _ ✗ Invalid)
+
+name : Char ⇝¹ Text
+  Kept ""
+  Kept w ? ⊣    ! w
+  Kept w ? ' '  ! w
+  Kept w ? ':'  ! w
+  Kept w ? c    ⇒ Kept (w ⧺ text c)
+
+signature_of : Table Book × (Text × Definition → Maybe Item) × Item → Maybe Written
+  books, resolve, Item path (Deferred at _)  ↦ find books path ▷ (
+      Some book ↦ find_number book.rows at ▷ (Some row ↦ parse_at row.head row.start ▷ (
+          [d] ↦ resolve path d ▷ (Some (Item _ (Signature _ _ t _)) ↦ Some t; _ ↦ None);
+          _ ↦ None;
+          ✗ _ ↦ None); None ↦ None);
+      None ↦ None)
+  _, _, _  ↦ None
+
+evidence : Char × ℤ → List Rule ✗ Invalid
+  'f', _  ↦ []
+  's', p  ↦ [Script p [] None []]
+  'm', p  ↦ [Transition p None (Any p) [] None []]
+  _, _    ✗ Invalid
+
+selected : Table Book × Item → Bool
+  books, Item file _ ↦ find books file ▷ (None ↦ True; Some _ ↦ False)
+
+verified : Table Book × Known × Item → Item
+  books, known, Item file (Signature p w t rules)  ↦ restored books known (Item file (Signature p w t rules)) p
+  books, known, Item file (Value p w t e)  ↦ restored books known (Item file (Value p w t e)) p
+  _, _, item                               ↦ item
+
+restored : Table Book × Known × Item × ℤ → Item
+  books, known, Item path d, at ↦ find books path ▷ (
+      Some book ↦ find_number book.rows at ▷ (Some row ↦ settled known (Item path d) book row.notes; None ↦ Item path d);
+      None ↦ Item path d)
+
+settled : Known × Item × Book × Span → Item
+  known, Item path d, book, Span i n ↦ notes_at book.words (part book.index i n) 1 ▷ (notes ↦ Item path (without_labels known notes d); ✗ _ ↦ check_item known [] (Item path d) [] (_, _ ↦ True) ▷ (item, _ ↦ item))
+
+loaded_body : Table Book × (Text × Definition → Maybe Item) × Known × Item → Item
+  books, resolve, known, item ↦ original_body books resolve item ▷ (found ↦ verified books known found)
+
+original_body : Table Book × (Text × Definition → Maybe Item) × Item → Item
+  books, resolve, Item path (Value at w t e)  ↦ found_body books resolve path at (Item path (Value at w t e))
+  books, resolve, Item path (Deferred at w)  ↦ found_body books resolve path at (Item path (Deferred at w))
+  books, resolve, Item path (Signature at w t rules)  ↦ found_body books resolve path at (Item path (Signature at w t rules))
+  _, _, item  ↦ item
+
+found_body : Table Book × (Text × Definition → Maybe Item) × Text × ℤ × Item → Item
+  books, resolve, path, at, original ↦ find books path ▷ (
+      Some book ↦ find_number book.rows at ▷ (Some row ↦ body path book.source row resolve ▷ (item ↦ item; ✗ _ ↦ original); None ↦ original);
+      None ↦ original)
+
+body : Text × Array Byte × Row × (Text × Definition → Maybe Item) → Item ✗ Invalid
+  path, source, row, resolve ↦ parse_at (row.head ⧺ tail) row.start ▷ (
+      [d] ↦ resolve path d ▷ (Some item ↦ item; None ✗ Invalid);
+      _ ✗ Invalid;
+      ✗ _ ✗ Invalid)
+      where tail = path = prelude_name ▷ (True ↦ row.tail ▷ (Span i n ↦ slice source i n); False ↦ unpacked source row.tail)
