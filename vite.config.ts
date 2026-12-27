@@ -1,5 +1,13 @@
 import { defineConfig } from "vite-plus";
 
+const laws = "tests/laws.test.ts";
+const shared = { environment: "node", testTimeout: 30_000, globalSetup: "tests/compiler.ts" } as const;
+
 export default defineConfig({
-  test: { environment: "node", testTimeout: 30_000, include: ["tests/**/*.test.ts"], globalSetup: "tests/compiler.ts" },
+  test: {
+    projects: [
+      { test: { ...shared, name: "tests", include: ["tests/**/*.test.ts"], exclude: [laws], sequence: { groupOrder: 0 } } },
+      { test: { ...shared, name: "laws", include: [laws], sequence: { groupOrder: 1 } } },
+    ],
+  },
 });
