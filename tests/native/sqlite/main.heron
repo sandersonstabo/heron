@@ -5,6 +5,11 @@ use "many.sql" as many
 use "writer.sql" as writer
 use "slow.sql" as slow
 use "rollback.sql" as rollback
+use "begin.sql" as begin_sql
+use "syntax.sql" as syntax
+use "unreadable.sql" as unreadable
+use "repair.sql" as repair
+use "commit.sql" as commit
 
 reader sqlite = checked_query schema
 
@@ -13,6 +18,7 @@ Count = Count {n : ℤ, total : Maybe ℤ}
 
 use sqlite "find.sql" as found_after
 use sqlite "filtered.sql" as matching
+use sqlite "duplicate.sql" as duplicate
 
 main : List Text ⇝¹ 𝟙 ✗ Text needs SQLite, print, line
   [path, "cancel"] ⇒
@@ -28,9 +34,14 @@ main : List Text ⇝¹ 𝟙 ✗ Text needs SQLite, print, line
 query : Text × List Text ⇝¹ Text ✗ DbError needs SQLite, print, line
   path, args ⇒
     db           ← db_open path
-    (db, result) ← action db args
+    (db, result) ← action db args ▷ (✗ QueryError live e ⇒ stopped live e)
     ← db_close db
     ! result
+
+stopped : Db × DbError ⇝¹ Db × Text ✗ DbError needs SQLite
+  db, e ⇒
+    ← db_close db
+    ✗ e
 
 insert : Text × Maybe (Array Byte) × F64 → Plan Note
   title, body, x ↦ sqlite⟦Note | insert into notes (title, body, price) values (⟨title⟩, ⟨body⟩, ⟨x⟩) returning id, title, body, price⟧
@@ -41,10 +52,37 @@ replace_at : ℤ → Plan 𝟙
 all : Plan Note = sqlite⟦Note | select id, title, body, price from notes order by id⟧
 count : Plan Count = sqlite⟦Count | select count(*) as n, sum(id) as total from notes⟧
 
-action : Db × List Text ⇝¹ Db × Text ✗ DbError needs SQLite, print, line
+action : Db × List Text ⇝¹ Db × Text ✗ DbError ⊎ QueryError needs SQLite, print, line
   db, ["initialize"] ⇒
     db ← batch db schema
     ! (db, "ready")
+  db, ["recover"] ⇒
+    db      ← batch db begin_sql
+    (db, _) ← execute db (insert "before" None 0.0)
+    db      ← batch db syntax ▷ (
+        live ✗ QueryError live (Invalid "missed syntax error");
+        ✗ QueryError live (Sqlite 1 _ _) ↦ live;
+        ✗ QueryError other e ✗ QueryError other e)
+    db      ← execute db (duplicate 1 0.0) ▷ (
+        live, _ ✗ QueryError live (Invalid "missed key error");
+        ✗ QueryError live (Sqlite 19 1555 _) ↦ live;
+        ✗ QueryError other e ✗ QueryError other e)
+    db      ← execute db (replace_at (2^63)) ▷ (
+        live, _ ✗ QueryError live (Invalid "missed range error");
+        ✗ QueryError live (Invalid _) ↦ live;
+        ✗ QueryError other e ✗ QueryError other e)
+    db      ← batch db unreadable
+    db      ← execute db all ▷ (
+        live, _ ✗ QueryError live (Invalid "missed UTF-8 error");
+        ✗ QueryError live (Invalid "SQLite text is not UTF-8") ↦ live;
+        ✗ QueryError other e ✗ QueryError other e)
+    db      ← batch db repair
+    (db, _) ← execute db (insert "after" None 0.0)
+    db      ← batch db commit
+    ⇒ action db ["count"]
+  db, ["retry"] ⇒
+    (db, _) ← execute db (replace_at 1) ▷ (✗ QueryError live (Busy 5 _) ⇒ delayed live; ✗ QueryError other e ✗ QueryError other e)
+    ! (db, "retried")
   db, ["writer"] ⇒
     db ← batch db writer
     ← "holding\n" @ print
@@ -89,16 +127,22 @@ action : Db × List Text ⇝¹ Db × Text ✗ DbError needs SQLite, print, line
     (db, numbered) ← execute db (matching 1 title)
     ! (db, join (map (inserted ⧺ named ⧺ numbered) shown) "\n")
 
-each : Stmt Note × ℤ ⇝¹ Db × Text ✗ DbError needs SQLite
+delayed : Db ⇝¹ Db × List 𝟙 ✗ DbError ⊎ QueryError needs SQLite, print, line
+  db ⇒
+    ← "busy\n" @ print
+    _ ← () @ line ▷ (✗ e ✗ Invalid (explained e))
+    ⇒ execute db (replace_at 1)
+
+each : Stmt Note × ℤ ⇝¹ Db × Text ✗ DbError ⊎ QueryError needs SQLite
   st, n ⇒
     result ← step st
     ⇒ further result n
 
-further : Progress Note × ℤ ⇝¹ Db × Text ✗ DbError needs SQLite
+further : Progress Note × ℤ ⇝¹ Db × Text ✗ DbError ⊎ QueryError needs SQLite
   Done db, n    ⇒ ! (db, decimal n)
   More st _, n  ⇒ ⇒ each st (n + 1)
 
-first : Progress Note ⇝¹ Db × Text ✗ DbError needs SQLite
+first : Progress Note ⇝¹ Db × Text ✗ DbError ⊎ QueryError needs SQLite
   Done db      ⇒ ! (db, "none")
   More st row  ⇒
     db ← finish st
