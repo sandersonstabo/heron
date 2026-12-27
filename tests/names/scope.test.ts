@@ -31,6 +31,24 @@ describe("names in files", () => {
     expect(mistakes("use a\nuse b\n", files)).toEqual(["`x` comes from more than one file"]);
   });
 
+  test("an invalid export is reported once at its definition and at each import in discovery order", () => {
+    for (const [first, second] of [["left", "right"], ["right", "left"]] as const) {
+      const files = write_files({
+        "main.heron": `use ${first}\nuse ${second}\n`,
+        "left.heron": "use broken\n",
+        "right.heron": "\nuse broken as b\n",
+        "broken.heron": "gives missing\n",
+      });
+      const result = run(compiler(), "", "check", join(files, "main.heron"), "--json");
+      const importer = (name: string) => ({ code: "FILE_WRONG", file: join(files, `${name}.heron`), line: name === "left" ? 1 : 2 });
+      expect(JSON.parse(result.stderr)).toMatchObject([
+        importer(first),
+        importer(second),
+        { code: "NAME_UNKNOWN", file: join(files, "broken.heron"), line: 1 },
+      ]);
+    }
+  });
+
   test("a file can only give what it defines", () => {
     expect(mistakes("gives missing\n")).toEqual(["there is no `missing` here to give"]);
   });
