@@ -103,6 +103,16 @@ test("a plain project keeps the compiler's existing bytes", () => {
   expect(run("cmp", "", build(path, "build"), linked("debug", folder, path, "plain"))).toMatchObject({ status: 0 });
 });
 
+test.each(["debug", "release"])("cached %s code links the current objects", (profile) => {
+  const folder = write_files({ "app.heron": source });
+  const path = join(folder, "app.heron");
+  const exe = new_path("relinked");
+  const changed = assemble(".globl heron_drain\nheron_drain:\n  ret");
+  const result = run(tools.link, "", "cached", profile, exe, path, folder, changed, tools.observer, tools.start, tools.host);
+  expect(result).toMatchObject({ status: 0, stderr: "" });
+  expect(run("cmp", "", exe, linked(profile, folder, path, "dynamic"))).toMatchObject({ status: 0 });
+});
+
 test("a musl build refuses preinit entries its startup would skip", () => {
   const folder = write_files({ "app.heron": source });
   const symbols = ["_start", "heron_close", "heron_exit", "heron_attach", "heron_boot", "heron_launch", "heron_join", "heron_detach"];
