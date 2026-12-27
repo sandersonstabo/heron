@@ -12,12 +12,15 @@ use core/reciprocal
 use core/rename (larger)
 use core/term
 
-Goal  = Goal {live : List ℤ, params : List ℤ, loops : Bool}
-Entry = Entry {held : List Held, spots : List ℤ}
-Asked = Asked Code (Maybe Code) ℤ (List Held)
-Work  = Work {top : ℤ, next : ℤ, goals : Slots Goal, entries : Slots Entry, cold : Code}
-Env   = Env {results : ℤ, fails : Bool, quick : Bool, rethrow : ℤ}
-Ready = Ready Code (List Held)
+Goal        = Goal {live : List ℤ, params : List ℤ, loops : Bool}
+Entry       = Entry {held : List Held, spots : List ℤ}
+Asked       = Asked Code (Maybe Code) ℤ (List Held)
+Work        = Work {top : ℤ, next : ℤ, goals : Slots Goal, entries : Slots Entry, cold : Code}
+Env         = Env {results : ℤ, fails : Bool, quick : Bool, rethrow : ℤ}
+Ready       = Ready Code (List Held)
+Form        = Tagged ⊎ Doubled
+Calculation = Calculation {setup : Code, step : Code, form : Form, tests : List ℤ, overflow : Bool, slow : Code}
+Chain       = Chain Code Code ℤ Term
 
 plain = Env {results = 0, fails = False, quick = True, rethrow = 0}
 
@@ -77,13 +80,13 @@ term : Env × List Held × Term × Work → Code × Work
   env, held, Set u (Math "*" x (Word a)) (Alive _ (Set v (Math "+" (Var y) (Word b)) t)), w  ↦ (sequence [spill, first, multiply_constant to from scale, offset_address to to offset, rest], done)
       when env.quick ∧ u = y ∧ ¬ is_pointer u ∧ ¬ is_pointer v ∧ is_flat_atom x ∧ fits_word (a / 2) ∧ fits_word (b - a / 2) ∧ ¬ is_live (later_live t) u
       where scale = a / 2, offset = b - scale, (first, from) = in_register held x rax, (to, after, spill) = placed held v (later_live t) [], (rest, done) = term env after (past_live t) (with_top w after)
-  env, held, Set v (Math p a b) (Alive live t), w  ↦ double_block env held [] (Set v (Math p a b) (Alive live t)) w   when env.quick ∧ is_double_math p
-  env, held, Set v (Math p a b) (Alive _ (Mind (Drop i) t)), w  ↦ (sequence [warm, spill, code, rest], done)
+  env, held, Set v (Math p a b) (Alive live t), w  ↦ double_block env held [] (Set v (Math p a b) (Alive live t)) w         when env.quick ∧ is_double_math p
+  env, held, Set v (Math p a b) (Alive _ (Mind (Drop i) t)), w  ↦ (sequence [warm, spill, code, move to rax, rest], done)
       when env.quick ∧ slow_function p ≠ None ∧ tested_operand p a b i
-      where (drops, cont) = last_uses p a b t [i], live = later_live cont, (warm, ready) = warmed held [a, b] live,
-            (to, after, spill) = placed ready v live (likely ready a), top = with_top w ready,
+      where (drops, cont) = last_uses p a b t [i], (warm, ready) = warmed held [a, b] (later_live cont),
             cleanup = sequence [push rax, sequence (map drops (u ↦ released ready u)), pop rax],
-            code = arithmetic p ready a b to (is_pointer v) cleanup, (rest, done) = term env after (past_live cont) (with_top top after)
+            (code, out, next, w1) = calculation ready v p a b cont cleanup w,
+            (to, after, spill) = placed ready out (later_live next) (likely ready a), (rest, done) = term env after (past_live next) (with_top (with_top w1 ready) after)
   env, held, Set v (Prim "%item_at" [Var a, i, Word 1]) (Alive between (Set b (Prim "%put_at" [Var c, j, x, Word 1]) t)), w  ↦
       (sequence [spill, first, second, compare_half from 4 boxed_shape, GoIf not_equal other, in_bounds 0 from index, scaled_address rax from index 2 20, load old rax 0, save, value, store rax 0 reg, brought middle (Var a) to, Mark end, rest], done)
       when env.quick ∧ a = c ∧ i = j ∧ x ≠ Var v ∧ is_live between v
@@ -276,6 +279,46 @@ released : List Held × ℤ → Code
       False ↦ then (load rax rsp (slot_at (h.slot + 1))) (Call (stub_register "%drop" rax)))
       where h = held_for held v
 
+can_chain : Text → Bool
+  p ↦ p = "+" ∨ p = "-" ∨ p = "*"
+
+as_doubled : Form × ℤ → Code
+  Tagged, x   ↦ offset_address rax x (-1)
+  Doubled, x  ↦ copied rax x
+
+as_tagged : Form × ℤ → Code
+  Tagged, x   ↦ copied rax x
+  Doubled, x  ↦ offset_address rax x 1
+
+whole_step : Text × Form × ℤ × Atom × ℤ → Code × Form
+  "+", form, x, Word n, _  ↦ (then (copied rax x) (add_constant rax (form ▷ (Tagged ↦ n - 1; Doubled ↦ n))), Tagged)   when fits_word n
+  "+", form, x, _, y       ↦ (then (as_doubled form x) (add rax y), Tagged)
+  "-", form, x, Word n, _  ↦ (then (copied rax x) (subtract_constant rax (n - 1)), form)                               when fits_word n
+  "-", form, x, _, y       ↦ (then (as_tagged form x) (subtract rax y), Doubled)
+  _, form, x, Word n, _    ↦ (then (as_doubled form x) (multiply_constant rax rax (n / 2)), Doubled)                   when fits_word n
+  _, form, x, _, y         ↦ (sequence [copied rcx y, shift_right_signed rcx 1, as_doubled form x, multiply rax rcx], Doubled)
+
+more_steps : List Held × ℤ × Term × ℤ × Form → Maybe Chain
+  held, v, Alive _ (Set u (Math p (Var x) b) (Alive _ (Mind (Drop d) t))), other, form  ↦ slow_function p ▷ (
+      None ↦ None;
+      Some name ↦ Some (Chain (sequence [second, work, GoIf overflow other, fast]) (then call slow) out next)
+      where (second, y) = right_operand held p b, (work, result) = whole_step p form rax b y,
+      call = sequence [brought held b rcx, push rax, Call (slow_name name), pop rcx, push rax, move rax rcx, Call (stub_register "%drop" rax), pop rax],
+      Chain fast slow out next = more_steps held u t other result ▷ (Some rest ↦ rest; None ↦ Chain (as_tagged result rax) Nothing u t))
+      when v = x ∧ v = d ∧ is_flat_atom b ∧ can_chain p ∧ ¬ is_live (later_live t) v
+  _, _, _, _, _  ↦ None
+
+calculation : List Held × ℤ × Text × Atom × Atom × Term × Code × Work → Code × ℤ × Term × Work
+  held, v, p, a, b, t, cleanup, w ↦ (c.overflow ∧ can_chain p ▷ (True ↦ more_steps held v t w.next c.form; False ↦ None)) ▷ (
+      None ↦ (single c, v, t, w);
+      Some (Chain fast slow out next) ↦ (sequence [c.setup, tests, c.step, GoIf overflow w.next, fast, Mark end], out, next, w {next = end + 1, cold})
+      where tests = sequence (map c.tests (r ↦ then (low_bits r 1) (GoIf equal w.next))), end = w.next + 1,
+      cold = sequence [w.cold, Mark w.next, c.slow, slow, Go end])
+      where c = arithmetic p held a b (is_pointer v) cleanup
+
+single : Calculation → Code
+  c ↦ then c.setup (guarded c.tests (then c.step (as_tagged c.form rax)) c.overflow c.slow)
+
 math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   w, held, a, b, to, _             ↦ sequence [moves_code [(rax, source_of held a), (rcx, source_of held b)], float_code w, move to rax]   when is_float_code w
   "^", held, a, Word n, to, _      ↦ then (brought held a to) (xor_constant to n)
@@ -290,18 +333,19 @@ math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   "%≫", held, a, Word n, to, _     ↦ then (brought held a to) (shift_right to (n / 2))        when n ≤ 127
   "%⊕", held, a, b, to, _          ↦ sequence [first, second, to = y ▷ (True ↦ differing_bits to x; False ↦ then (copied to x) (differing_bits to y))]   where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
   "mod", held, a, Word n, to, _    ↦ then (brought held a to) (fits_word (n - 2) ▷ (True ↦ and_constant to (n - 2); False ↦ then (constant rcx (n - 2)) (both_bits to rcx)))   when is_flat_atom a ∧ power_of (n / 2) > 0
-  w, held, a, b, to, grows         ↦ arithmetic w held a b to grows Nothing
+  w, held, a, b, to, grows         ↦ then (single (arithmetic w held a b grows Nothing)) (move to rax)
 
-arithmetic : Text × List Held × Atom × Atom × ℤ × Bool × Code → Code
-  w, held, a, b, to, grows, cleanup ↦ sequence [first, second, checked_math w held (a, x) (b, y) grows cleanup, move to rax]
-      where (first, x) = in_register held a rax, (second, y) = b ▷ (Word n ↦ fits_word n ∨ takes_constant w n ▷ (True ↦ (Nothing, rcx); False ↦ in_register held b rcx); _ ↦ in_register held b rcx)
+right_operand : List Held × Text × Atom → Code × ℤ
+  _, w, Word n  ↦ (Nothing, rcx)   when fits_word n ∨ takes_constant w n
+  held, _, b    ↦ in_register held b rcx
 
-checked_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) × Bool × Code → Code
-  w, held, (a, x), (b, y), grows, cleanup ↦ slow_function w ▷ (
-      None ↦ quick;
-      Some name ↦ guarded (unsure pairs) quick (grows ∧ may_overflow w) (sequence [arguments held a b, Call (slow_name name), cleanup])
-      where pairs = checked_inputs w (a, x) (b, y))
-      where quick = quick_math w held (a, x) (b, y)
+arithmetic : Text × List Held × Atom × Atom × Bool × Code → Calculation
+  w, held, a, b, grows, cleanup ↦ Calculation {setup = then first second, step, form, tests, overflow = check, slow}
+      where (first, x) = in_register held a rax, (second, y) = right_operand held w b,
+            (step, form) = can_chain w ▷ (True ↦ whole_step w Tagged x b y; False ↦ (quick_math w held (a, x) (b, y), Tagged)),
+            (tests, check, slow) = slow_function w ▷ (
+            None ↦ ([], False, Nothing);
+            Some name ↦ (unsure (checked_inputs w (a, x) (b, y)), grows ∧ may_overflow w, sequence [arguments held a b, Call (slow_name name), cleanup]))
 
 is_double_math : Text → Bool
   w ↦ w = "%f64:+" ∨ w = "%f64:-" ∨ w = "%f64:*" ∨ w = "%f64:/"
@@ -409,24 +453,18 @@ guarded : List ℤ × Code × Bool × Code → Code
   regs, quick, overflows, slow  ↦ then (fold regs (then quick (bytes [overflows ▷ (True ↦ 0x71; False ↦ 0xEB), size slow])) (code, reg ↦ then (low_bits reg 1) (skip equal code))) slow
 
 quick_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) → Code
-  "+", _, (_, x), (Word n, _)       ↦ then (copied rax x) (add_constant rax (n - 1))        when fits_word n
-  "+", _, (_, x), (_, y)            ↦ then (offset_address rax x (-1)) (add rax y)
-  "-", _, (_, x), (Word n, _)       ↦ then (copied rax x) (subtract_constant rax (n - 1))   when fits_word n
-  "-", _, (_, x), (_, y)            ↦ sequence [copied rax x, subtract rax y, offset_address rax rax 1]
-  "*", _, (_, x), (Word n, _)       ↦ sequence [offset_address rax x (-1), multiply_constant rax rax (n / 2), offset_address rax rax 1]   when fits_word n
-  "*", _, (_, x), (_, y)            ↦ sequence [copied rcx y, shift_right_signed rcx 1, offset_address rax x (-1), multiply rax rcx, offset_address rax rax 1]
-  "%+", _, (_, x), (Word n, _)      ↦ then (copied rax x) (add_constant rax n)              when fits_word n
+  "%+", _, (_, x), (Word n, _)      ↦ then (copied rax x) (add_constant rax n)            when fits_word n
   "%+", _, (_, x), (_, y)           ↦ then (copied rax x) (add rax y)
-  "%-", _, (_, x), (Word n, _)      ↦ then (copied rax x) (subtract_constant rax n)         when fits_word n
+  "%-", _, (_, x), (Word n, _)      ↦ then (copied rax x) (subtract_constant rax n)       when fits_word n
   "%-", _, (_, x), (_, y)           ↦ then (copied rax x) (subtract rax y)
-  "%*", _, (_, x), (Word n, _)      ↦ then (copied rax x) (shift_left rax (power_of n))     when power_of n > 0
-  "%*", _, (_, x), (Word n, _)      ↦ multiply_constant rax x n                             when fits_word n
+  "%*", _, (_, x), (Word n, _)      ↦ then (copied rax x) (shift_left rax (power_of n))   when power_of n > 0
+  "%*", _, (_, x), (Word n, _)      ↦ multiply_constant rax x n                           when fits_word n
   "%*", _, (_, x), (_, y)           ↦ then (copied rax x) (multiply rax y)
-  "%∧", _, (_, x), (Word n, _)      ↦ then (copied rax x) (and_constant rax n)              when fits_word n
+  "%∧", _, (_, x), (Word n, _)      ↦ then (copied rax x) (and_constant rax n)            when fits_word n
   "%∧", _, (_, x), (_, y)           ↦ then (copied rax x) (both_bits rax y)
-  "%∨", _, (_, x), (Word n, _)      ↦ then (copied rax x) (or_constant rax n)               when fits_word n
+  "%∨", _, (_, x), (Word n, _)      ↦ then (copied rax x) (or_constant rax n)             when fits_word n
   "%∨", _, (_, x), (_, y)           ↦ then (copied rax x) (either_bits rax y)
-  "%⊕", _, (_, x), (Word n, _)      ↦ then (copied rax x) (xor_constant rax n)              when fits_word n
+  "%⊕", _, (_, x), (Word n, _)      ↦ then (copied rax x) (xor_constant rax n)            when fits_word n
   "%⊕", _, (_, x), (_, y)           ↦ then (copied rax x) (differing_bits rax y)
   "%≪", _, (_, x), (Word k, _)      ↦ k > 127 ▷ (True ↦ constant rax 0; False ↦ then (copied rax x) (shift_left rax (k / 2)))
   "%≫", _, (_, x), (Word k, _)      ↦ k > 127 ▷ (True ↦ constant rax 0; False ↦ then (copied rax x) (shift_right rax (k / 2)))
@@ -435,9 +473,9 @@ quick_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) → Code
   "%≫", _, (_, x), (_, y)           ↦ sequence [copied rcx y, copied rax x, compare_constant rcx 127, skip below_equal (constant rax 0), shift_right rcx 1, shift_word_by_count]
   "%⋘", _, (_, x), (_, y)           ↦ sequence [copied rcx y, copied rax x, shift_right rcx 1, turn_word_by_count]
   "%⊠", _, (_, x), (_, y)           ↦ sequence [copied rcx y, copied rax x, store r14 scratch_place rdx, high_times rcx, move rax rdx, load rdx r14 scratch_place]
-  "and", _, (_, x), (Word n, _)     ↦ then (copied rax x) (and_constant rax n)              when fits_word n
-  "or", _, (_, x), (Word n, _)      ↦ then (copied rax x) (or_constant rax n)               when fits_word n
-  "xor", _, (_, x), (Word n, _)     ↦ then (copied rax x) (xor_constant rax (n - 1))        when fits_word n
+  "and", _, (_, x), (Word n, _)     ↦ then (copied rax x) (and_constant rax n)            when fits_word n
+  "or", _, (_, x), (Word n, _)      ↦ then (copied rax x) (or_constant rax n)             when fits_word n
+  "xor", _, (_, x), (Word n, _)     ↦ then (copied rax x) (xor_constant rax (n - 1))      when fits_word n
   "and", held, (_, x), (b, _)       ↦ sequence [copied rax x, second, both_bits rax z]     where (second, z) = in_register held b rcx
   "or", held, (_, x), (b, _)        ↦ sequence [copied rax x, second, either_bits rax z]   where (second, z) = in_register held b rcx
   "xor", held, (_, x), (b, _)       ↦ sequence [copied rax x, second, differing_bits rax z, offset_address rax rax 1]   where (second, z) = in_register held b rcx
@@ -449,7 +487,7 @@ quick_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) → Code
   "⋘16", _, (_, x), (b, y)          ↦ turned 16 x b y
   "⋘32", _, (_, x), (b, y)          ↦ turned 32 x b y
   "/", _, (_, x), (Word n, _)       ↦ sequence [copied rax x, shift_right_signed rax (power_of (n / 2)), or_constant rax 1, test_bits rax rax]   when power_of (n / 2) > 0
-  "mod", _, (_, x), (Word n, _)     ↦ then (copied rax x) (and_constant rax (n - 2))        when power_of (n / 2) > 0 ∧ n < 0x7FFFFFFF
+  "mod", _, (_, x), (Word n, _)     ↦ then (copied rax x) (and_constant rax (n - 2))      when power_of (n / 2) > 0 ∧ n < 0x7FFFFFFF
   "mod", _, (_, x), (Word n, _)     ↦ sequence [copied rax x, constant rcx (n - 2), both_bits rax rcx]   when power_of (n / 2) > 0
   "/", held, (a, _), (Word n, _)    ↦ then (divided_by held a (n / 2) rax (add_constant rdx 1) rdx) (test_bits rax rax)   when n > 6
   "mod", held, (a, _), (Word n, _)  ↦ divided_by held a (n / 2) rax (differing_bits rcx rcx) rcx   when n > 6
