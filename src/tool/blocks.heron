@@ -1,0 +1,80 @@
+gives Block, stored_blocks, reopened_blocks
+
+use data/list
+use library/index
+use std/compress/lz4 (unpack_block)
+use std/compress/matches (common_size)
+use std/data/words (store16, load32, copied_in)
+use std/data/bytes (joined)
+use tool/record (agrees)
+
+Block  = Block {plain : Array Byte, saved : Array Byte}
+window = 65536
+
+stored_blocks : List (Array Byte) × List Block → Text × Array Byte
+  rows, earlier ↦ (join (map made (block ↦ natural (#block.plain) ⧺ natural (#block.saved))) "", joined (map made (block ↦ block.saved)))
+      where made = map∥ (groups rows [] 0 earlier) (plain, old ↦ compressed plain old)
+
+groups : List (Array Byte) × List (Array Byte) × ℤ × List Block → List (Array Byte × Maybe Block)
+  [], [], _, _                    ↦ []
+  [], parts, _, earlier           ↦ [(joined (reverse parts), previous earlier)]
+  b ∷ rest, parts, size, earlier  ↦ (joined (reverse parts), previous earlier) ∷ groups rest [b] (#b) (earlier ▷ (_ ∷ later ↦ later; [] ↦ []))   when size ≥ window
+  b ∷ rest, parts, size, earlier  ↦ groups rest (b ∷ parts) (size + #b) earlier
+
+previous : List Block → Maybe Block
+  []     ↦ None
+  b ∷ _  ↦ Some b
+
+compressed : Array Byte × Maybe Block → Block
+  plain, Some block  ↦ block   when plain = block.plain
+  plain, _           ↦ Block {plain, saved = fast_block plain}
+
+fast_block : Array Byte → Array Byte
+  src ↦ searching src 0 0 (array slots 0) slots (array (#src + #src / 255 + 32) 0) 0
+      where slots = #src < window ▷ (True ↦ #src; False ↦ window)
+
+law fast_block
+  ∀ b : Array Byte. unpack_block (fast_block src) (#src) ▷ (plain ↦ plain = src; ✗ _ ↦ False)
+      where src = b ⧺ b ⧺ b
+
+searching : Array Byte × ℤ × ℤ × (Array (0‥65535))¹ × ℤ × (Array Byte)¹ × ℤ → Array Byte
+  trust finishes
+  src, at, from, table, _, out, used      ↦ put_run src from (#src - from) 0 out used ▷ (out, n ↦ complete (freeze table) (part (freeze out) 0 n))   when at + 12 > #src
+  src, at, from, table, slots, out, used  ↦ look_at table key ▷ (table, recent ↦ (at - recent) mod window ▷ (distance ↦ (distance > 0 ∧ load32 src (at - distance) = word) ▷ (
+      True ↦ matched src at from distance (put_at table key (at mod 65536)) slots out used (common_size src (at - distance) at (#src - at - 5) 4);
+      False ↦ searching src (at + 1) from (put_at table key (at mod 65536)) slots out used)))
+      where word = load32 src at, key = residue ((word * 2654435761) ≫ 16) mod slots
+
+matched : Array Byte × ℤ × ℤ × ℤ × (Array (0‥65535))¹ × ℤ × (Array Byte)¹ × ℤ × ℤ → Array Byte
+  trust finishes
+  src, at, from, distance, table, slots, out, used, size  ↦ put_run src from (at - from) (size - 4) out used ▷ (out, next ↦ put_size (store16 out next (distance mod Short)) (next + 2) (size - 4) ▷ (out, n ↦ searching src (at + size) (at + size) table slots out n))
+
+complete : Array (0‥65535) × Array Byte → Array Byte
+  _, result ↦ result
+
+Short = ℤ mod 2^16
+
+put_run : Array Byte × ℤ × ℤ × ℤ × (Array Byte)¹ × ℤ → (Array Byte)¹ × ℤ
+  src, at, run, rest, out, used ↦ put_size (put_at out used (nibble run * 16 + nibble rest)) (used + 1) run ▷ (out, used ↦ (copied_in out used src at run, used + run))
+
+nibble : ℤ → 0‥15
+  n  ↦ n   when n ∈ 0‥14
+  _  ↦ 15
+
+put_size : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹ × ℤ
+  out, used, size  ↦ (out, used)   when size < 15
+  out, used, size  ↦ put_rest out used (size - 15)
+
+put_rest : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹ × ℤ
+  trust finishes
+  out, used, size  ↦ size ≥ 255 ▷ (True ↦ put_rest (put_at out used 255) (used + 1) (size - 255); False ↦ (put_at out used (size mod 256), used + 1))
+
+reopened_blocks : Text × Array Byte → List Block × Array Byte ✗ Invalid
+  index, data ↦ (blocks, joined (map blocks (block ↦ block.plain)))
+      where blocks = try_map (map∥ (loaded (bytes index) 0 data 0) (n, b ↦ unpack_block b n ▷ (plain ↦ Some (Block plain b) when #plain = n; _ ↦ None; ✗ _ ↦ None))) (Some block ↦ block; None ✗ Invalid)
+
+loaded : Array Byte × ℤ × Array Byte × ℤ → List (ℤ × Array Byte) ✗ Invalid
+  trust finishes
+  b, i, data, at  ↦ []   when i = #b ∧ at = #data
+  b, i, data, at  ↦ (n, part data at size) ∷ loaded b k data (at + size)
+      where (n, j) = number b i, (size, k) = number b j, _ = agrees (size ≤ #data - at)

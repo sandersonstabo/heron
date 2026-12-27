@@ -1,0 +1,141 @@
+gives stored_functions, read_functions, stored_loans, read_loans, symbol, read_symbol
+
+use core/borrow
+use core/term (whole_operations)
+use data/list
+use data/lookup as lookup (Index)
+use data/table
+use generate/compiled (Function)
+use generate/once (once_name)
+use library/index
+use machine/code (Code)
+use machine/link (Piece)
+use runtime (runtime_names)
+use std/data/array (array_of)
+use std/text/text (without_end)
+use std/data/bytes (joined)
+use tool/record (encoded, decoded, agrees)
+use tool/terms as terms
+
+first_symbol = 7
+
+builtins = runtime_names ⧺ map whole_operations (_, w ↦ w ⧺ ":value")
+
+stored_loans : Lent × List Text → Text × Index Text
+  Lent table, extra ↦ (loan_text pairs, lookup.from (numbered (builtins ⧺ map pairs (w, _ ↦ w)) first_symbol))
+      where pairs = map (root_first table []) (w, flags ↦ (w, mask flags)) ⧺ map extra (w ↦ (w, 0))
+
+loan_text : List (Text × ℤ) → Text
+  pairs ↦ join (map pairs (w, flags ↦ field w ⧺ natural flags)) ""
+
+law loan_text
+  ∀ names : List (Text × List Bool), extra : List Text. loans (bytes text) 0 Empty [] ▷ (again, seen ↦ table = again ∧ reverse seen = map pairs (w, _ ↦ w); ✗ _ ↦ False)
+      where table = fold names Empty (table, (w, flags) ↦ put table w flags), pairs = map names (w, flags ↦ (w, mask flags)) ⧺ map extra (w ↦ (w, 0)), text = loan_text pairs
+
+numbered : List Text × ℤ → List (Text × Text)
+  [], _        ↦ []
+  w ∷ rest, i  ↦ (w, natural i) ∷ numbered rest (i + 1)
+
+symbol : Index Text × Text → Text
+  table, w ↦ lookup.get table w ▷ (Some index ↦ index; None ↦ without_end w ":value" ▷ (
+      Some base ↦ lookup.get table base ▷ (Some index ↦ natural 6 ⧺ index; None ↦ natural 0 ⧺ field w);
+      None ↦ natural 0 ⧺ field w))
+
+read_symbol : Array Text × Array Byte × ℤ → Text × ℤ ✗ Invalid
+  names, b, at ↦ number b at ▷ (n, i ↦ targeted names b n i)
+
+targeted : Array Text × Array Byte × ℤ × ℤ → Text × ℤ ✗ Invalid
+  _, b, 0, i      ↦ read_field b i
+  names, b, 6, i  ↦ number b i ▷ (n, end ↦ (name_at names n ⧺ ":value", end))
+  names, _, n, i  ↦ (name_at names n, i)
+
+name_at : Array Text × ℤ → Text ✗ Invalid
+  names, n  ↦ item_at names (n - first_symbol)   when n ≥ first_symbol ∧ n - first_symbol < #names
+  _, _      ✗ Invalid
+
+mask : List Bool → ℤ
+  []          ↦ 1
+  yes ∷ rest  ↦ mask rest * 2 + (yes ▷ (True ↦ 1; False ↦ 0))
+
+flags : ℤ → List Bool
+  n  ↦ (n mod 2 = 1) ∷ flags (n / 2)   when n > 1
+  _  ↦ []
+
+read_loans : Text → Lent × Array Text ✗ Invalid
+  t ↦ (Lent table, array_of (builtins ⧺ reverse names))   where (table, names) = loans (bytes t) 0 Empty []
+
+loans : Array Byte × ℤ × Table (List Bool) × List Text → Table (List Bool) × List Text ✗ Invalid
+  trust finishes
+  b, at, table, names  ↦ (table, names)   when at = #b
+  b, at, table, names  ↦ loans b end (n = 0 ▷ (True ↦ table; False ↦ put table w (flags n))) (w ∷ names)   where (w, i) = read_field b at, (n, end) = number b i
+
+stored_functions : Index Text × List Function → Text × Array Byte ✗ Invalid
+  names, functions ↦ (join (map pairs (s, _ ↦ s)) "", joined (map pairs (_, b ↦ b)))   where pairs = try_map functions (f ↦ stored names f)
+
+law stored_functions
+  ∀ w : Text, uses : List Text, demands : List Demand, data : Array Byte. stored_functions symbols [f] ▷ (s, b ↦ read_functions [w] s b ▷ (fs ↦ fs = [f]; ✗ _ ↦ False); ✗ _ ↦ False)
+      where symbols = lookup.from (numbered [w] first_symbol), fixes = [(0, Call w), (5, Tail w), (10, Address 0 (w ⧺ ":value")), (17, TailIf 1 w), (23, Place w), (31, Quote 7 w)],
+            f = Function {name = w, closed = False, arity = #uses, references = uses, demands = [Facts w (#uses) demands], output = (Piece w (Chunk data fixes), #data)}
+
+stored : Index Text × Function → Text × Array Byte ✗ Invalid
+  names, f ↦ f.output ▷ (
+      Piece w (Chunk data fixes), frame ↦ (symbol names f.name ⧺ natural (4 * f.arity + (w = f.name ▷ (True ↦ 0; False ↦ 2)) + (f.closed ▷ (True ↦ 1; False ↦ 0))) ⧺ items f.references (w ↦ symbol names w) ⧺ items f.demands (ds ↦ facts names ds) ⧺ natural frame ⧺ natural (#data) ⧺ natural (#fixes) ⧺ join (fixups names fixes 0) "", data);
+      _, _ ✗ Invalid)
+
+items : ∀ A. List A × (A → Text) → Text
+  xs, encode ↦ natural (#xs) ⧺ join (map xs encode) ""
+
+facts : Index Text × Facts → Text
+  names, Facts _ n ds ↦ natural n ⧺ items ds (d ↦ demand names d)
+
+demand : Index Text × Demand → Text
+  _, Must i                 ↦ natural (4 * i)
+  names, Passed w j i       ↦ natural (4 * i + 1) ⧺ natural j ⧺ symbol names w
+  names, TailTo w pointers  ↦ natural (4 * mask pointers + 2) ⧺ symbol names w
+
+fixups : Index Text × List (ℤ × Code) × ℤ → List Text ✗ Invalid
+  _, [], _                       ↦ []
+  names, (at, c) ∷ rest, before  ↦ natural (at - before) ∷ fixup names c ∷ fixups names rest at   when at ≥ before
+  _, _, _                        ✗ Invalid
+
+fixup : Index Text × Code → Text ✗ Invalid
+  names, Call w       ↦ symbol names w
+  names, Tail w       ↦ natural 1 ⧺ symbol names w
+  names, Place w      ↦ natural 2 ⧺ symbol names w
+  names, TailIf n w   ↦ natural 3 ⧺ natural n ⧺ symbol names w
+  names, Address n w  ↦ natural 4 ⧺ natural n ⧺ symbol names w
+  _, Quote n t        ↦ natural 5 ⧺ natural n ⧺ encoded t
+  _, _                ✗ Invalid
+
+read_functions : Array Text × Text × Array Byte → List Function ✗ Invalid
+  names, s, data ↦ functions names (bytes s) 0 data 0
+
+functions : Array Text × Array Byte × ℤ × Array Byte × ℤ → List Function ✗ Invalid
+  trust finishes
+  _, b, at, raw, pos      ↦ []   when at = #b ∧ pos = #raw
+  names, b, at, raw, pos  ↦ Function {name, closed = arity mod 2 = 1, arity = arity / 4, references, demands, output = (Piece (arity mod 4 ≥ 2 ▷ (True ↦ once_name name; False ↦ name)) (Chunk (part raw pos size) fixes), frame)} ∷ functions names b end raw (pos + size)
+      where (name, i) = read_symbol names b at, (arity, j) = number b i, (references, k) = terms.list b j (data, p ↦ read_symbol names data p), (demands, l) = terms.list b k (data, p ↦ read_facts names name data p), (frame, m) = number b l, (size, n) = number b m, _ = agrees (size ≤ #raw - pos), (count, start) = number b n, (fixes, end) = read_fixups names b start count 0
+
+read_facts : Array Text × Text × Array Byte × ℤ → Facts × ℤ ✗ Invalid
+  names, w, b, at ↦ (Facts w n ds, end)   where (n, i) = number b at, (ds, end) = terms.list b i (data, p ↦ read_demand names data p)
+
+read_demand : Array Text × Array Byte × ℤ → Demand × ℤ ✗ Invalid
+  names, b, at ↦ number b at ▷ (
+      n, j ↦ n mod 4 ▷ (
+          0 ↦ (Must (n / 4), j);
+          1 ↦ (Passed w k (n / 4), end) where (k, l) = number b j, (w, end) = read_symbol names b l;
+          2 ↦ (TailTo w (flags (n / 4)), end) where (w, end) = read_symbol names b j;
+          _ ✗ Invalid))
+
+read_fixups : Array Text × Array Byte × ℤ × ℤ × ℤ → List (ℤ × Code) × ℤ ✗ Invalid
+  _, _, at, count, _           ↦ ([], at)   when count ≤ 0
+  names, b, at, count, before  ↦ ((pos, code) ∷ rest, end)
+      where (gap, i) = number b at, pos = before + gap, (tag, j) = number b i, (code, next) = read_fixup names b tag j, (rest, end) = read_fixups names b next (count - 1) pos
+
+read_fixup : Array Text × Array Byte × ℤ × ℤ → Code × ℤ ✗ Invalid
+  names, b, 1, at  ↦ read_symbol names b at ▷ (w, end ↦ (Tail w, end))
+  names, b, 2, at  ↦ read_symbol names b at ▷ (w, end ↦ (Place w, end))
+  names, b, 3, at  ↦ (TailIf n w, end)    where (n, i) = number b at, (w, end) = read_symbol names b i
+  names, b, 4, at  ↦ (Address n w, end)   where (n, i) = number b at, (w, end) = read_symbol names b i
+  _, b, 5, at      ↦ (Quote n t, end)     where (n, i) = number b at, (t, end) = decoded b i
+  names, b, n, at  ↦ targeted names b n at ▷ (w, end ↦ (Call w, end))
