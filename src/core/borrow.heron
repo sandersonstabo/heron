@@ -9,6 +9,7 @@ Lent   = Lent (Table (List Bool))
 Root   = Root ℤ Bool
 Demand = Must ℤ ⊎ Passed Text ℤ ℤ ⊎ Opened ℤ ℤ ⊎ Rebuilt ℤ
 Facts  = Facts Text ℤ (List Demand)
+Group  = Group {name : Text, start : ℤ, count : ℤ, demands : List Demand}
 
 takes : Text → List Bool
   "%reverse"          ↦ [True]
@@ -31,53 +32,54 @@ takes : Text → List Bool
   "%checked_one"      ↦ [True]
   _                   ↦ []
 
-all_owned = Lent Empty
+primitives = [Facts "%decode" 2 [], Facts "%feed" 2 []]
+
+all_owned = lending primitives
 
 lent_for : Lent × Text → List Bool
-  Lent table, w ↦ find table w ▷ (Some flags ↦ flags; None ↦ fixed_lent w)
-
-fixed_lent : Text → List Bool
-  "%decode"  ↦ [True, True]
-  "%feed"    ↦ [True, True]
-  _          ↦ []
+  Lent table, w ↦ find table w ▷ (Some flags ↦ flags; None ↦ [])
 
 lent_table : List Def → Lent
-  defs ↦ Lent (fold facts Empty (table, Facts w n _ ↦ put table w (flags_of owned w 0 n)))
-      where facts = map∥ (keep defs may_lend) facts_of, owned = spread_owned (flatten (map facts musts)) (fold facts Empty with_edges) Empty
+  defs ↦ lending (primitives ⧺ map∥ (keep defs may_lend) facts_of)
+
+lending : List Facts → Lent
+  facts ↦ Lent (fold groups Empty (table, g ↦ put table g.name (flags_of owned g.start g.count)))
+      where (groups, size) = numbered facts 0,
+            positions = fold groups Empty (table, g ↦ put table g.name (g.start, g.count)),
+            (edges, seeds) = connect groups positions (array size []) [],
+            owned = spread_owned seeds edges (array size False) size
 
 may_lend : Def → Bool
-  d ↦ ¬ d.closed ∧ d.params ≠ [] ∧ ¬ is_step d.name
+  d ↦ ¬ d.closed ∧ d.params ≠ [] ∧ d.results ≠ 0
 
-is_step : Text → Bool
-  w ↦ w ▷ ends_in_step
+numbered : List Facts × ℤ → List Group × ℤ
+  [], i                   ↦ ([], i)
+  Facts w n ds ∷ rest, i  ↦ (Group {name = w, start = i, count = n, demands = ds} ∷ groups, size)   where (groups, size) = numbered rest (i + n)
 
-ends_in_step : Char ⇝¹ Bool
-  Look
-  Look    ? ':'  ⇒ After ""
-  Look    ? ⊣    ! False
-  Look    ? _    ⇒ Look
-  After w ? ⊣    ! w = "step"
-  After w ? c    ⇒ After (w ⧺ text c)
+flags_of : Array Bool × ℤ × ℤ → List Bool
+  _, _, n      ↦ []   when n ≤ 0
+  owned, v, n  ↦ (¬ item_at owned v) ∷ flags_of owned (v + 1) (n - 1)
 
-key : Text × ℤ → Text
-  w, i ↦ w ⧺ "#" ⧺ decimal i
+connect : List Group × Table (ℤ × ℤ) × (Array (List ℤ))¹ × List ℤ → Array (List ℤ) × List ℤ
+  [], _, edges, seeds                ↦ (freeze edges, seeds)
+  g ∷ rest, positions, edges, seeds  ↦
+      links g g.demands positions edges seeds ▷ (after, pending ↦ connect rest positions after pending)
 
-flags_of : Table 𝟙 × Text × ℤ × ℤ → List Bool
-  _, _, i, n      ↦ []   when i ≥ n
-  owned, w, i, n  ↦ (find owned (key w i) = None) ∷ flags_of owned w (i + 1) n
+links : Group × List Demand × Table (ℤ × ℤ) × (Array (List ℤ))¹ × List ℤ → (Array (List ℤ))¹ × List ℤ
+  _, [], _, edges, seeds                  ↦ (edges, seeds)
+  group, d ∷ ds, positions, edges, seeds  ↦ d ▷ (
+      Must i ↦ links group ds positions edges ((group.start + i) ∷ seeds) when i < group.count;
+      Opened i shape ↦ links group ds positions edges ((group.start + i) ∷ seeds) when i < group.count ∧ any group.demands (other ↦ other = Rebuilt shape);
+      Passed g j i ↦ find positions g ▷ (
+          Some (at, count) ↦ look_at edges (at + j) ▷ (current, xs ↦ links group ds positions (put_at current (at + j) ((group.start + i) ∷ xs)) seeds) when j < count;
+          _ ↦ links group ds positions edges seeds) when i < group.count;
+      _ ↦ links group ds positions edges seeds)
 
-musts : Facts → List Text
-  Facts w _ demands ↦ flatten (map demands (Must i ↦ [key w i]; Opened i shape ↦ any demands (d ↦ d = Rebuilt shape) ▷ (True ↦ [key w i]; False ↦ []); _ ↦ []))
-
-with_edges : Table (List Text) × Facts → Table (List Text)
-  table, Facts w _ demands ↦ fold demands table (found, d ↦ d ▷ (Passed g j i ↦ put found (key g j) (key w i ∷ (find found (key g j) ▷ (Some ks ↦ ks; None ↦ []))); _ ↦ found))
-
-spread_owned : List Text × Table (List Text) × Table 𝟙 → Table 𝟙
-  trust finishes
-  [], _, owned          ↦ owned
-  k ∷ ks, edges, owned  ↦ find owned k ▷ (
-      Some _ ↦ spread_owned ks edges owned;
-      None ↦ spread_owned ((find edges k ▷ (Some next ↦ next; None ↦ [])) ⧺ ks) edges (put owned k ()))
+spread_owned : List ℤ × Array (List ℤ) × (Array Bool)¹ × ℤ → Array Bool
+  k ∷ ks, edges, owned, left  ↦ look_at owned k ▷ (
+      after, True ↦ spread_owned ks edges after left;
+      after, False ↦ spread_owned (item_at edges k ⧺ ks) edges (put_at after k True) (left - 1))   when left > 0
+  _, _, owned, _              ↦ freeze owned
 
 facts_of : Def → Facts
   d ↦ Facts d.name (#d.params) (demands_in d.name (rooted d.params 0 Vacant) d.body [])
@@ -110,7 +112,6 @@ looped : Slots Root × Text × List Atom × ℤ × List Demand → List Demand
       _, None ↦ found))
 
 demands_in : Text × Slots Root × Term × List Demand → List Demand
-  trust finishes
   _, roots, Give atoms, found                   ↦ taken roots atoms found
   _, roots, Throw a, found                      ↦ taken roots [a] found
   _, _, Stop _, found                           ↦ found
