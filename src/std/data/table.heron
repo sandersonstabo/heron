@@ -5,91 +5,86 @@ Table A = Empty ⊎ Entry Hash Text A (Table A) ⊎ Fork ℤ (Array (Table A))
 
 empty = Empty
 
-run_size = 8
+run_size    = 13
+first_shift = 56
+digit_bits  = 4
+width       = 16
 
 hash_of : Text → Hash
   key ↦ hash_text key mod 0x1000000000000000
 
 slot : Hash × ℤ → ℤ
-  h, n ↦ (h ≫ (n > 0 ▷ (True ↦ n; False ↦ 0))) mod 32
+  h, n ↦ (h ≫ (n mod 64)) mod width
 
 find : ∀ A. Table A × Text → Maybe A
-  table, key ↦ search table key (hash_of key) 55
+  table, key ↦ search table key (hash_of key) first_shift
 
 search : ∀ A. Table A × Text × Hash × ℤ → Maybe A
   trust finishes
   Empty, _, _, _                    ↦ None
   Entry h k x _, key, hashed, _     ↦ Some x   when h = hashed ∧ k = key
   Entry _ _ _ rest, key, hashed, n  ↦ search rest key hashed n
-  Fork _ nodes, key, hashed, n      ↦ search (item_at nodes (slot hashed n)) key hashed (n - 5)
+  Fork _ nodes, key, hashed, n      ↦ search (item_at nodes (slot hashed n)) key hashed (n - digit_bits)
 
 has : ∀ A. Table A × Text → Bool
   table, key ↦ find table key ▷ (Some _ ↦ True; None ↦ False)
 
 put : ∀ A. Table A × Text × A → Table A
-  table, key, x ↦ grown (inserted table key (hash_of key) x)
-
-inserted : ∀ A. Table A × Text × Hash × A → Table A
-  Empty, key, hashed, x               ↦ Entry hashed key x Empty
-  Entry h k old more, key, hashed, x  ↦ Entry hashed key x (Entry h k old more)   when hashed < h
-  Entry h k _ more, key, hashed, x    ↦ Entry h k x more                          when hashed = h ∧ key = k
-  Entry h k old more, key, hashed, x  ↦ Entry h k old (inserted more key hashed x)
-  table, key, hashed, x               ↦ updated table key hashed 55 x (_ ↦ x) ▷ (result, _ ↦ result)
+  table, key, x ↦ changed table key x (_ ↦ x)
 
 changed : ∀ A. Table A × Text × A × (A → A) → Table A
-  table, key, start, f ↦ table ▷ (
-      Entry _ _ _ _ ↦ grown (inserted table key hashed (f (search table key hashed 55 ▷ (Some was ↦ was; None ↦ start))));
-      _ ↦ updated table key hashed 55 start f ▷ (result, _ ↦ result))
-      where hashed = hash_of key
+  table, key, start, f ↦ updated table key (hash_of key) first_shift start f ▷ (result, _ ↦ result)
 
-grown : ∀ A. Table A → Table A
-  table ↦ table ▷ (
-      Entry h _ _ more ↦ expanded table Empty when size more ≥ run_size ∧ different h more;
-      _ ↦ table)
-
-different : ∀ A. Hash × Table A → Bool
-  h, Entry k _ _ more  ↦ h ≠ k ∨ different h more
-  _, _                 ↦ False
-
-expanded : ∀ A. Table A × Table A → Table A
-  Entry h k x more, table  ↦ expanded more (updated table k h 55 x (_ ↦ x) ▷ (result, _ ↦ result))
-  _, table                 ↦ table
-
-updated : ∀ A. Table A × Text × Hash × ℤ × A × (A → A) → Table A × Bool
+updated : ∀ A. Table A × Text × Hash × ℤ × A × (A → A) → Table A × ℤ
   trust finishes
-  Empty, key, hashed, _, start, f             ↦ (Entry hashed key (f start) Empty, True)
-  Entry h k x rest, key, hashed, _, _, f      ↦ (Entry h k (f x) rest, False)   when h = hashed ∧ k = key
-  Entry h k x rest, key, hashed, n, start, f  ↦ updated rest key hashed n start f ▷ (next, added ↦ (Entry h k x next, added))   when h = hashed
-  Entry h k x rest, key, hashed, n, start, f  ↦ (divided a h (Entry hashed key (f start) Empty) hashed n (size a + 1), True)   where a = Entry h k x rest
-  Fork count nodes, key, hashed, n, start, f  ↦ removed nodes at ▷ (made, child ↦ updated child key hashed (n - 5) start f ▷ (
-      next, added ↦ (Fork (added ▷ (True ↦ count + 1; False ↦ count)) (freeze (put_at made at next)), added)))   where at = slot hashed n
+  Empty, key, hashed, _, start, f             ↦ (Entry hashed key (f start) Empty, 1)
+  Entry h k x more, key, hashed, _, _, f      ↦ (Entry h k (f x) more, 0)   when h = hashed ∧ key = k
+  Entry h k x more, key, hashed, n, start, f  ↦ grown (Entry hashed key (f start) (Entry h k x more)) (size more + 2) n   when hashed < h
+  Entry h k x more, key, hashed, n, start, f  ↦ updated more key hashed n start f ▷ (
+      next, count ↦ count = 0 ▷ (True ↦ (Entry h k x next, 0); False ↦ grown (Entry h k x next) (count + 1) n))
+  Fork count nodes, key, hashed, n, start, f  ↦ removed (thaw nodes) at ▷ (made, child ↦ updated child key hashed (n - digit_bits) start f ▷ (
+      next, extra ↦ (Fork (extra = 0 ▷ (True ↦ count; False ↦ count + 1)) (freeze (put_at made at next)), extra)))   where at = slot hashed n
 
-removed : ∀ A. Array (Table A) × ℤ → (Array (Table A))¹ × Table A
-  nodes, i ↦ look_at (thaw nodes) i ▷ (made, child ↦ (put_at made i Empty, child))
+grown : ∀ A. Table A × ℤ × ℤ → Table A × ℤ
+  trust finishes
+  table, count, n  ↦ (Fork count (freeze (distributed table n (array width Empty))), count)   when count > run_size ∧ n ≥ 0
+  table, count, _  ↦ (table, count)
 
-divided : ∀ A. Table A × Hash × Table A × Hash × ℤ × ℤ → Table A
-  a, h, b, k, n, count  ↦ Fork count (freeze (put_at (array 32 Empty) i (divided a h b k (n - 5) count)))   when n > 0 ∧ slot h n = slot k n   where i = slot h n
-  a, h, b, k, n, count  ↦ Fork count (freeze (put_at (put_at (array 32 Empty) (slot h n) a) (slot k n) b))
+distributed : ∀ A. Table A × ℤ × (Array (Table A))¹ → (Array (Table A))¹
+  trust finishes
+  Entry h k x more, n, nodes  ↦ same_slot (Entry h k x more) n i ▷ (
+      chunk, count, rest ↦ distributed rest n (put_at nodes i (grown chunk count (n - digit_bits) ▷ (node, _ ↦ node))))   where i = slot h n
+  _, _, nodes                 ↦ nodes
+
+same_slot : ∀ A. Table A × ℤ × ℤ → Table A × ℤ × Table A
+  Entry h k x more, n, i  ↦ same_slot more n i ▷ (chunk, count, rest ↦ (Entry h k x chunk, count + 1, rest))   when slot h n = i
+  table, _, _             ↦ (Empty, 0, table)
+
+removed : ∀ A. (Array (Table A))¹ × ℤ → (Array (Table A))¹ × Table A
+  nodes, i ↦ look_at nodes i ▷ (made, child ↦ (put_at made i Empty, child))
 
 drop : ∀ A. Table A × Text → Table A
-  table, key ↦ without table key (hash_of key) 55 ▷ (result ↦ result ▷ (
-      Fork count _ ↦ table_from (entries result) when count ≤ run_size;
-      _ ↦ result))
+  table, key ↦ without table key (hash_of key) first_shift
 
 without : ∀ A. Table A × Text × Hash × ℤ → Table A
   trust finishes
   Empty, _, _, _                    ↦ Empty
   Entry h k _ rest, key, hashed, _  ↦ rest   when h = hashed ∧ k = key
   Entry h k x rest, key, hashed, n  ↦ Entry h k x (without rest key hashed n)
-  Fork count nodes, key, hashed, n  ↦ removed nodes at ▷ (made, child ↦ size child ▷ (was ↦ without child key hashed (n - 5) ▷ (
-      next ↦ compact (count - was + size next) (freeze (put_at made at next)) 0)))   where at = slot hashed n
+  Fork count nodes, key, hashed, n  ↦ removed (thaw nodes) at ▷ (made, child ↦ size child ▷ (was ↦ without child key hashed (n - digit_bits) ▷ (
+      next ↦ compact (count - was + size next) (freeze (put_at made at next)))))   where at = slot hashed n
 
-compact : ∀ A. ℤ × Array (Table A) × ℤ → Table A
-  _, nodes, i      ↦ Empty   when i ≥ #nodes
-  count, nodes, i  ↦ item_at nodes i ▷ (
-      Empty ↦ compact count nodes (i + 1);
-      Entry h k x more ↦ Entry h k x more when 1 + size more = count;
-      _ ↦ Fork count nodes)
+compact : ∀ A. ℤ × Array (Table A) → Table A
+  count, nodes  ↦ flattened nodes (#nodes) Empty   when count ≤ run_size
+  count, nodes  ↦ Fork count nodes
+
+flattened : ∀ A. Array (Table A) × ℤ × Table A → Table A
+  _, n, rest      ↦ rest   when n ≤ 0
+  nodes, n, rest  ↦ flattened nodes (n - 1) (followed (item_at nodes (n - 1)) rest)
+
+followed : ∀ A. Table A × Table A → Table A
+  Entry h k x more, rest  ↦ Entry h k x (followed more rest)
+  _, rest                 ↦ rest
 
 entries : ∀ A. Table A → List (Text × A)
   table ↦ gather table []
@@ -120,11 +115,24 @@ table_from : ∀ A. List (Text × A) → Table A
   []                  ↦ Empty
   [(k, x)]            ↦ Entry (hash_of k) k x Empty
   (k, first) ∷ pairs  ↦ stored pairs (Entry (hash_of k) k first Empty)   when #pairs < run_size
-  pairs               ↦ fold pairs Empty (table, (key, x) ↦ put table key x)
+  pairs               ↦ built pairs (array width Empty) 0
+
+built : ∀ A. List (Text × A) × (Array (Table A))¹ × ℤ → Table A
+  [], nodes, count              ↦ compact count (freeze nodes)
+  (k, x) ∷ pairs, nodes, count  ↦ removed nodes i ▷ (made, child ↦ updated child k h (first_shift - digit_bits) x (_ ↦ x) ▷ (
+      next, extra ↦ built pairs (put_at made i next) (extra = 0 ▷ (True ↦ count; False ↦ count + 1))))
+      where h = hash_of k, i = slot h first_shift
 
 stored : ∀ A. List (Text × A) × Table A → Table A
   [], table                ↦ table
   (key, x) ∷ pairs, table  ↦ stored pairs (inserted table key (hash_of key) x)
+
+inserted : ∀ A. Table A × Text × Hash × A → Table A
+  Empty, key, hashed, x               ↦ Entry hashed key x Empty
+  Entry h k old more, key, hashed, x  ↦ Entry hashed key x (Entry h k old more)   when hashed < h
+  Entry h k _ more, key, hashed, x    ↦ Entry h k x more                          when hashed = h ∧ key = k
+  Entry h k old more, key, hashed, x  ↦ Entry h k old (inserted more key hashed x)
+  table, key, hashed, x               ↦ updated table key hashed first_shift x (_ ↦ x) ▷ (result, _ ↦ result)
 
 law put
   ∀ table : Table ℤ, key, x. find (put table key x) key = Some x
