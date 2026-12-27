@@ -98,6 +98,15 @@ test("an unsupported query needs a matching description, schema, parameters and 
   const saved = `postgres-1\t${hex(schema)}\n${entry}`;
   expect(check(text, body).stderr).toMatch(/outside.*refresh/u);
   expect(check(text, body, saved).status).toBe(0);
+  for (const nested of [
+    "select id from (select id from person where id >= $1) as x",
+    "select distinct on (id) id from person where id >= $1",
+    "select id from public.person where id >= $1",
+  ]) {
+    const statement = "BadgeRow | " + nested;
+    expect(check(statement, body).stderr, nested).toMatch(/outside.*refresh/u);
+    expect(check(statement, body, saved.replace(hex(sql), hex(nested))).status, nested).toBe(0);
+  }
   expect(check(text, body, saved, schema + " ").stderr).toMatch(/schema.sql changed/u);
   expect(check(text.replace(">=", ">"), body, saved).status).toBe(1);
   expect(check(text, body, saved.replace("id:23", "id:999999")).stderr).toMatch(/no binary codec/u);
