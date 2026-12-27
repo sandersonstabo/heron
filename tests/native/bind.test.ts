@@ -1,0 +1,146 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { beforeAll, expect, onTestFinished, test } from "vitest";
+import { build, compiler, new_path, run, write_files } from "../heron.ts";
+
+const target = "x86_64-linux-gnu";
+const invoke = (program: string, ...args: string[]) => {
+  const result = run(program, "", ...args);
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout;
+};
+const tools = { freeze: "", root: "", pins: "" };
+const path = (name: string) => join(tools.root, name);
+const save = (name: string, text: string) => Effect.runSync(Effect.try(() => writeFileSync(path(name), text)));
+const read = (name: string) => Effect.runSync(Effect.try(() => readFileSync(name, "utf8")));
+const flags = ["-Isrc/native", "-fPIC", "-std=c11", "-O2"];
+const freeze = (manifest: string, ...args: string[]) =>
+  invoke(tools.freeze, target, path(manifest), ...args, "--", "cc", "-Isrc/native");
+
+beforeAll(() => {
+  tools.root = write_files({ "main.heron": read("tests/native/bind.heron"), "library.heron": read("tests/native/atlas.heron") });
+  tools.freeze = Effect.runSync(Effect.try(() => build("src/native/freeze.heron", "build")));
+  const crt = invoke("cc", "-print-file-name=crt1.o").trim();
+  Effect.runSync(Effect.try(() => copyFileSync(crt, path("crt1.o"))));
+  invoke("cc", ...flags, "-shared", "tests/native/adapter.c", "-o", path("libheronfixture.so"));
+  invoke("cc", ...flags, "-c", "tests/native/bind.c", "-o", path("gates.o"));
+  tools.pins = freeze("runtime.hni", "runtime", "crt1.o")
+    + freeze("gates.hni", "tests/native/bind.api", "tests/native/bind.h", "gates.o")
+    + freeze("atlas.hni", "tests/native/adapter.api", "tests/native/adapter.h", "--load", "libheronfixture.so");
+  save("heron.native", tools.pins);
+});
+
+const linked = (name: string, profile: string) => {
+  const exe = new_path("program");
+  invoke("env", "PATH=", compiler(), "build", "--profile=" + profile, path(name), exe);
+  return exe;
+};
+
+test.each(["debug", "release"])("a %s native call can be stopped while it owns its input and resource", (profile) => {
+  const bin = linked("main.heron", profile);
+  expect(run(bin)).toMatchObject({ status: 0, stdout: "released 44\n", stderr: "" });
+  expect(run(bin, "", "refused")).toMatchObject({ status: 1, stdout: "released 41\n", stderr: "28 out of room" });
+  expect(run(bin, "", "record")).toMatchObject({ status: 0, stdout: "right", stderr: "" });
+});
+
+test.each(["debug", "release"])("a %s library is loaded only when called, with binary buffers, a callback, and full-width records", (profile) => {
+  const bin = linked("library.heron", profile);
+  const call = (...args: string[]) => run("env", "", "LD_LIBRARY_PATH=" + tools.root, bin, ...args);
+  expect(run(bin, "", "replace")).toMatchObject({ status: 0, stdout: "fake ok", stderr: "" });
+  expect(run(bin)).toMatchObject({ status: 1, stderr: expect.stringContaining("libheronfixture.so") });
+  expect(call()).toMatchObject({ status: 0, bytes: Buffer.from([2, 0, 0]), stderr: "" });
+  expect(call("copy").bytes).toEqual(Buffer.concat([Buffer.from("naïve\0∞"), Buffer.from([0, 9, 255, 0])]));
+  expect(call("combine")).toMatchObject({ status: 0, stdout: "-9223372036854775808 18446744073709551615 4614500768194494464" });
+  expect(call("nul")).toMatchObject({ status: 1, stderr: expect.stringContaining("invalid native string") });
+});
+
+test("bindings are checked at their declarations before any native code runs", () => {
+  const src = read(path("library.heron"));
+  for (const [before, after, problem] of [
+    ["use atlas", "use absent", "NATIVE_PACKAGE"],
+    ["echo = mirrored", "echo = mirorr", "NATIVE_SYMBOL"],
+    ["echo = mirrored", "echo = mirrored\n  echo = mirrored", "NATIVE_BINDING"],
+    ["echo = mirrored", "missing = mirrored", "NATIVE_PORT"],
+    ["echo = mirrored", "echo = ⟨1⟩", "NATIVE_BINDING"],
+    ["port echo : Text", "port echo : Array Byte", "NATIVE_TYPE"],
+    ["    ← db2 @ finish ▷ (✗ e ✗ e.message)\n", "", "ONCE_UNUSED"],
+    ["    (db2, result)", "    _ = spent db\n    (db2, result)", "TYPE_MISMATCH"],
+    [", scan, finish, print_bytes", ", finish, print_bytes", "PORT_UNDECLARED"],
+    ["    ← result @ print_bytes", "    ← result @ print_bytes\n\nreflected : 𝟙 → Shape (Handle Cursor)\n  () ↦ shape", "SHAPE_UNKNOWN"],
+    ["    ← result @ print_bytes", "    ← db @ finish ▷ (✗ e ✗ e.message)\n    ← result @ print_bytes", "ONCE_REPEATED"],
+  ] as const) {
+    save("bad.heron", src.replace(before, after));
+    const result = run(compiler(), "", "check", path("bad.heron"));
+    expect(result, result.stderr).toMatchObject({ status: 1, stderr: expect.stringContaining("[" + problem + "]") });
+    expect(result.stderr).toContain("bad.heron:");
+  }
+  const wrong = join(write_files({ "main.heron": src }), "main.heron");
+  expect(run(compiler(), "", "check", wrong)).toMatchObject({ status: 1, stderr: expect.stringContaining("heron.native") });
+});
+
+test("frozen constants are available in plain programs while layout facts remain private", () => {
+  const source = `use std/language/c (c)
+
+limit = c⟦
+  use gates
+  constant LIMIT
+⟧
+
+main : Text → Text
+  _ ↦ decimal limit
+`;
+  save("pure.heron", source);
+  const bin = linked("pure.heron", "release");
+  expect(invoke(bin)).toBe("18446744073709551615");
+  expect(invoke("readelf", "-l", bin)).not.toContain("INTERP");
+  save("pure.heron", source.replace("LIMIT", "pointer"));
+  expect(run(compiler(), "", "check", path("pure.heron"))).toMatchObject({ status: 1, stderr: expect.stringContaining("[NATIVE_CONSTANT]") });
+});
+
+test("the suggested declaration parses and the corrected binding checks", () => {
+  const source = read(path("library.heron"));
+  for (const name of ["scan", "combine", "echo"]) {
+    const broken = source.replace(new RegExp("port " + name + " : .*"), "port " + name + " : Text → Text ✗ NativeError");
+    const invalid = broken.replace("port " + name + " : Text → Text", "port " + name + " : Text → Byte");
+    save("suggestion.heron", invalid);
+    const { stderr } = run(compiler(), "", "check", path("suggestion.heron"));
+    const declaration = stderr.match(/needs .(port .+).$/mu)?.[1];
+    expect(declaration, stderr).toBeDefined();
+    save("suggestion.heron", invalid.replace(new RegExp("port " + name + " : .*"), declaration!));
+    invoke(compiler(), "check", path("suggestion.heron"));
+  }
+});
+
+test("a session rechecks the review pin and given tests run without any native objects", async () => {
+  const source = read(path("library.heron")) + `
+test query from "library.heron"
+  "Ada" given echo = (x ↦ answer ("via " ⧺ x)) ↦ "via Ada"
+`;
+  const folder = write_files({
+    "library.heron": source,
+    "heron.native": tools.pins,
+    "runtime.hni": read(path("runtime.hni")),
+    "atlas.hni": read(path("atlas.hni")),
+    "gates.hni": read(path("gates.hni")),
+  });
+  const program = join(folder, "library.heron");
+  const bin = new_path("test");
+  invoke(compiler(), "build", "--tests", program, bin);
+  expect(invoke(bin)).toBe("1 passed\n");
+  expect(invoke("readelf", "-l", bin)).not.toContain("INTERP");
+  const session = spawn(compiler(), ["session"]);
+  onTestFinished(() => void session.kill());
+  const replies = createInterface({ input: session.stdout })[Symbol.asyncIterator]();
+  const ask = (...args: string[]) => Effect.runPromise(Effect.tryPromise(async () => {
+    session.stdin.write(JSON.stringify(args) + "\n");
+    const result = await replies.next();
+    return JSON.parse(result.value!) as { status: number; stderr: string };
+  }));
+  expect(await ask("check", program)).toMatchObject({ status: 0 });
+  expect(await ask("build", program, bin)).toMatchObject({ status: 1, stderr: expect.stringContaining("runtime.hni.o") });
+  Effect.runSync(Effect.try(() => writeFileSync(join(folder, "atlas.hni"), read(path("atlas.hni")) + "\n")));
+  expect(await ask("check", program)).toMatchObject({ status: 1, stderr: expect.stringContaining("changed since review") });
+});
