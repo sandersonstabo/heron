@@ -87,6 +87,10 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `protocol/postgres` | PostgreSQL: login, simple and prepared queries, copying, notices, and values as text and as bytes |
 | `protocol/redis` | Redis: commands, and replies in RESP2 and RESP3 |
 | `protocol/smtp` | SMTP for both sides: commands, replies and the content of mail |
+| `ssh/connection` | SSH 2 for both sides over any stream: `connect`, `serve`, `read_more`, logging in with keys, passwords and questions, channels with windows, requests, tunnels and new keys. Whom to trust and whom to let in is up to you |
+| `ssh/keys` | OpenSSH keys: reading and writing the files, lines and fingerprints, signing and checking |
+| `ssh/sftp` | The messages of SFTP 3 for both sides, as values and as bytes |
+| `ssh/cipher`, `ssh/wire` | The parts below: sealed packets, and fields as bytes |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
 | `system/file` | Open files that are read and written at any place, locks, links, modes, and what the system knows about a path |
 | `system/path` | File paths as text |
