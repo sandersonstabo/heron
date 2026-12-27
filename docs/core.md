@@ -300,6 +300,23 @@ port price : Text → ℤ ✗ Unknown
 
 `needs` lists every port that what is written can reach, also through the scripts it mentions. The compiler checks that the list is complete. A signature without `needs` therefore promises that nothing outside is touched.
 
+A name can stand for several ports. Give it a capital letter and list the ports once, in the file that knows them.
+
+```heron
+gives FileCopy, copy
+
+ports FileCopy = read, write
+
+copy : Text × Text ⇝¹ 𝟙 ✗ FileError needs FileCopy
+  from, to ⇒
+    t ← from @ read
+    ← (to, t) @ write
+```
+
+With `use files as f`, a caller can say `needs f.FileCopy, print` or name its own group with `ports Report = f.FileCopy, print`. Groups can overlap. Each name in a group means what it meant where the group was defined. A group cannot include itself. Changing the group changes every signature that names it. A caller that wants to keep a narrower promise can list individual ports.
+
+A handler replaces one port at a time. For example, `http.serving door given http.respond = route` needs the ports of `http.Server` and whatever `route` needs.
+
 `task given p = f` does `task` with `f` answering every question to `p`, where `f` is a script. Inside `f` the old answer applies again. A port with rules has an answer of its own, and one without rules must be given an answer before `main` needs it. A law or a test must give every port the script needs, so none of them reaches the outside.
 
 This is the deep handler of algebraic effects, restricted so that every question is answered exactly once.

@@ -10,7 +10,7 @@ Inside a definition, a line indented by two spaces starts a rule, and a line und
 
 ## Names
 
-Names that start with a capital are types or tags. All other names are values. In type position a capital name is a type, and elsewhere it is a tag.
+Names that start with a capital are types, tags or groups of ports. A group is declared with `ports Files = read, write` and used after `needs` or in another group. Both `needs` and `given` accept qualified port names such as `http.respond`. All other names are values. In type position a capital name is a type, and elsewhere it is a tag.
 
 Casing is part of the grammar. A type or tag is written `PascalCase` and has no `_`. A value, a field, a file and a folder are written `snake_case`.
 
