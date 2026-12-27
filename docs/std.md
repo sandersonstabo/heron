@@ -53,9 +53,14 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/css` | CSS: `read_css` and `css_text` for a tree of rules, `read_contents` for a `style` attribute, `css_values` for a value, `token_at` for tokens one by one, and `nth` and `character_ranges` for the two notations that need care |
+| `language/entities` | `named_character` for the names in `&name;` |
 | `language/graphql` | GraphQL: `read_graphql` and `graphql_text` for documents of either kind, requests and schemas, with the place of every part for messages of your own, and `value_plain` for a value with its variables filled in |
 | `language/guest` | Helpers for writing a reader for a language of your own |
 | `language/html` | `html⟦ … ⟧` and pages from files |
+| `language/markdown/html` | `markdown_html`, and `safe_markdown_html` for text from others, which leaves out raw HTML and links that run code |
+| `language/markdown/letters`, `language/markdown/parts` | What the reader is made of: marks, gaps and folded letters of Unicode, and the ends of links, tags and labels |
+| `language/markdown/text` | `markdown_text` writes the tree as Markdown again |
+| `language/markdown/tree` | Markdown as a tree: `read_markdown` with GitHub's tables, strikethrough, task lists and bare links, `read_commonmark` without them, and `plain_words` |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
