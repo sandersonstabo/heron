@@ -249,6 +249,68 @@ Freeze with `--load libvulkan.so.1` and a wrapper object. The header includes th
 
 When any operation uses `through:`, only the named entry points come from the shared library. The operations, release and interrupt functions belong to the linked package. Place `through:` first, before any `use:` receiver. With no `through:`, `--load` resolves the operations themselves.
 
+## Draw a triangle without a window
+
+The [Heron program](../packages/vulkan/src/main.heron) supplies the three positions and colours as single-precision records. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write.
+
+The [39,956-byte package](https://github.com/sandersonstabo/heron/blob/0206ea65cf6f1e623e63ad169348d1242386c592/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
+
+```sh
+git -C "$HERON" fetch origin native-packages
+git -C "$HERON" show 0206ea65cf6f1e623e63ad169348d1242386c592:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
+echo '097c932c6871e238080c69c77893a4bad1357f372b3b48927815dafb83e71917  drawing.tar.xz' | sha256sum -c -
+tar -xJf drawing.tar.xz
+```
+
+Review the files before building. The driver's manifest can have a different name on your distribution. Point `VK_DRIVER_FILES` at the installed lavapipe JSON file.
+
+```sh
+PATH= "$HERON/build/heron" build --profile=release main.heron triangle
+unset DISPLAY WAYLAND_DISPLAY
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+./triangle triangle.png
+```
+
+The program prints the device name and writes a 768 by 640 PNG. The tested driver reports `llvmpipe`. Only libc appears in the executable's needed libraries. The package loads `libvulkan.so.1` on the first call. A missing driver, oversized image or failed file write ends with a message and a nonzero status.
+
+### Rebuild and test the renderer
+
+Run from the repository root with the Vulkan development headers, GCC, glslang and SPIR-V Tools installed. This also works with Clang.
+
+```sh
+root="$PWD"
+src="$root/packages/vulkan/src"
+dest="$root/build/drawing"
+tool="$root/build/freeze"
+mkdir -p "$dest/vendor"
+build/heron build --profile=release src/native/freeze.heron "$tool"
+for stage in vert frag
+do
+    glslangValidator -V "$src/triangle.$stage" -o "$dest/$stage.spv"
+    spirv-val --target-env vulkan1.0 "$dest/$stage.spv"
+    glslangValidator -V "$src/triangle.$stage" --vn "$stage" -o "$dest/vendor/$stage.h"
+done
+cc -std=c11 -O2 -Wall -Wextra -Werror -I"$src" -I"$root/src/native" -I"$dest/vendor" \
+    -fno-asynchronous-unwind-tables -fno-stack-protector -fno-pie -fno-pic \
+    -c "$src/renderer.c" -o "$dest/vendor/renderer.o"
+cp "$src/main.heron" "$dest/"
+cp "$(cc -print-file-name=crt1.o)" "$dest/vendor/"
+(
+    cd "$dest"
+    target=x86_64-linux-gnu
+    "$tool" "$target" vendor/runtime.hni runtime crt1.o -- cc > proposed
+    "$tool" "$target" vendor/drawing.hni "$src/drawing.api" renderer.h --load libvulkan.so.1 \
+        renderer.o -- cc -I"$src" -I"$root/src/native" >> proposed
+)
+```
+
+After reviewing the package, test both profiles. The tests use ImageMagick to decode the PNG independently and check the colours against interpolation at the pixel centres. They also check a second draw on the same device, a missing driver and a failed open.
+
+```sh
+mv "$dest/proposed" "$dest/heron.native"
+HERON_VULKAN="$dest" npx vp test run --project tests tests/native/vulkan.test.ts
+```
+
 ## Resource lifetime
 
 A resource belongs to one pthread. Opening it, using it, running its release function and reporting errors all happen on that thread. A successful open transfers a new handle to the caller. A failed open releases any partially created value. A close consumes the handle even if release reports an error.
