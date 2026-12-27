@@ -27,6 +27,7 @@ use names/resolve
 use names/scope (File)
 use problem
 use runtime
+use syntax/mention (mentioned_after, mentioned_by)
 use syntax/tree (Expr, Rule, Definition, Example, Outcome, Constant, Clause, Pattern)
 use generate/constant
 use generate/caller
@@ -45,7 +46,7 @@ trace_of : Known × List Item → Trace
 
 build_from : Known × List Item × (Item → Item) × Trace × Goal × Profile × List File → Array Byte ✗ Problem
   known, items, body, trace, goal, profile, files ↦ linked pieces base (is_live goal ▷ (True ↦ 7; False ↦ 5)) (profile = Debug)
-      where named = fold items Empty add_item, base_context = global_of known items, g = profile = Release ∧ ¬ is_live goal ▷ (True ↦ base_context {channels = (w ↦ rules_for named body w)}; False ↦ base_context), examples = examples_for g items goal, groups = grouped_names (map examples (w, _ ↦ w)) 0, wider = g {values = fold (examples ⧺ groups) g.values (table, (w, e) ↦ put table w e)}, all = flatten (map∥ examples (w, e ↦ lower_constant g w e)) ⧺ flatten (map∥ groups (w, e ↦ lower_constant wider w e)) ⧺ lower_constant wider "%entry" (entry_of g goal (map groups (w, _ ↦ w))),
+      where named = fold items Empty add_item, base_context = global_of known items, g = profile = Release ∧ ¬ is_live goal ▷ (True ↦ base_context {channels = (w ↦ rules_for named body w)}; False ↦ base_context), examples = examples_for g items goal, groups = grouped_names (map examples (w, _ ↦ w)) 0, wider = g {values = fold (examples ⧺ groups) g.values (table, (w, e) ↦ put table w e)}, all = flatten (map∥ examples (w, e ↦ lower_constant g w e)) ⧺ flatten (map∥ groups (w, e ↦ lower_constant wider w e)) ⧺ lower_constant wider "%entry" (entry_of known (w ↦ rules_for named body w) goal (map groups (w, _ ↦ w))),
             (all_first, used_trace) = with_suffix (table_of all) (w ↦ wrapper_for known w) (w ↦ find named w ▷ (Some item ↦ defs_in g (body item); None ↦ [])) ["%entry"] (profile = Debug ▷ (True ↦ ["with_trace@"]; False ↦ [])) (map trace.functions (Piece w _, _ ↦ w)), (settled_first, constants) = profile = Release ▷ (True ↦ settled_constants profile all_first (w ↦ find g.values w ≠ None); False ↦ is_live goal ▷ (True ↦ (all_first, []); False ↦ settled_constants profile all_first (w ↦ find g.values w ▷ (Some e ↦ is_table e; None ↦ False)))), (first, cells) = is_live goal ▷ (True ↦ (settled_first, []); False ↦ with_cells settled_first g.values), wanted = map∥ (profile = Release ▷ (True ↦ map∥ (sharpened (map∥ (reached_again (improved first (map first (d ↦ d.name)))) unboxed)) trimmed; False ↦ first)) forward,
             lent = is_live goal ▷ (True ↦ all_owned; False ↦ lent_table wanted),
             shaped = map∥ wanted (d ↦ piece_of lent profile d) ⧺ (used_trace ▷ (True ↦ trace.functions; False ↦ [])), made = map shaped (piece, _ ↦ piece), values = flatten (map wanted static_values) ⧺ (used_trace ▷ (True ↦ trace.values; False ↦ [])), base = base_of goal,
@@ -133,16 +134,23 @@ names_after : List Text × ℤ → List Text
   _ ∷ ws, n  ↦ names_after ws (n - 1)   when n > 0
   ws, _      ↦ ws
 
-entry_of : Global × Goal × List Text → Expr ✗ Problem
-  g, Program root, _         ↦ main_entry ("main@" ⧺ root) (find_sign g.known ("main@" ⧺ root))
-  _, Live root _ channel, _  ↦ (call "run_live@" [Name 0 ["main@" ⧺ root], Constant 0 (Whole channel)])
-  _, Examples _, names       ↦ (call "finish_examples@" [fold names (Items 0 []) (e, w ↦ Binary 0 "⧺" (Name 0 [w]) e)])
+entry_of : Known × (Text → List Rule) × Goal × List Text → Expr ✗ Problem
+  known, rules, Program root, _  ↦ main_entry w (find_sign known w) rules   where w = "main@" ⧺ root
+  _, _, Live root _ channel, _   ↦ (call "run_live@" [Name 0 ["main@" ⧺ root], Constant 0 (Whole channel)])
+  _, _, Examples _, names        ↦ (call "finish_examples@" [fold names (Items 0 []) (e, w ↦ Binary 0 "⧺" (Name 0 [w]) e)])
 
-main_entry : Text × Maybe Signed → Expr ✗ Problem
-  w, Some (Signed "script" _ _)  ↦ call "run_main@" [Name 0 [w]]
-  w, Some (Signed _ _ (Fun _ to fails _))  ↦ Binary 0 "▷" (call w [call "input_text@" [Constant 0 (Whole 0)]]) (Choice 0 [
+main_entry : Text × Maybe Signed × (Text → List Rule) → Expr ✗ Problem
+  w, Some (Signed "script" _ _), _  ↦ call "run_main@" [Name 0 [w]]
+  w, Some (Signed _ _ (Fun _ to fails _)), rules  ↦ Binary 0 "▷" (call w [input]) (Choice 0 [
       clause_for False (Bind 0 "result") (call "finish_output@" [output_of to]), clause_for True (Bind 0 "result") (failure_of fails)])
-  _, _                           ✗ Problem 0 "MAIN_MISSING" "there is no `main` to build"
+      where input = any (rules w) reads_input ▷ (True ↦ call "input_text@" [Constant 0 (Whole 0)]; False ↦ Constant 0 (Phrase ""))
+  _, _, _                           ✗ Problem 0 "MAIN_MISSING" "there is no `main` to build"
+
+reads_input : Rule → Bool
+  Function (Clause _ _ [Any _] _ _ _)  ↦ False
+  Function (Clause _ _ [Bind _ w] out guard locals)  ↦ contains (mentioned_by out) w ∨ contains (mentioned_after guard locals) w
+  Function _  ↦ True
+  _           ↦ False
 
 output_of : Type → Expr
   Con "List" _  ↦ call "%system_pack" [result]
