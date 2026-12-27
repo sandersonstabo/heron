@@ -1,0 +1,125 @@
+gives feeds_fold, streamed
+
+use core/alive (is_live, mentioned)
+use core/rename (shifted, top_number)
+use core/term
+use data/list
+use data/table
+
+Fold     = Fold {start : Atom, step : Atom, done : ℤ}
+Producer = Producer {name : Text, label : ℤ, total : ℤ, fold : Fold}
+Failure  = NotAStream
+Mode     = Recursive ⊎ Machine (List ℤ) ℤ ℤ
+
+feeds_fold : ℤ × Term → Bool
+  v, Set _ (Make _ _ _) t    ↦ feeds_fold v t
+  v, Set _ (Lambda _ _ _) t  ↦ feeds_fold v t
+  v, Invoke [_] (Direct "fold@") [Var x, _, _] None _  ↦ v = x
+  _, _                       ↦ False
+
+streamed : Table Def × Text × List Atom × ℤ × Term × ℤ → Maybe (Term × ℤ)
+  defs, w, args, v, t, by ↦ into_fold defs w args t by ▷ (
+      body, next ↦ is_live (mentioned body []) v ∨ ¬ safe defs w ▷ (True ↦ None; False ↦ Some (body, next));
+      ✗ _ ↦ None)
+
+into_fold : Table Def × Text × List Atom × Term × ℤ → Term × ℤ ✗ Failure
+  defs, w, args, Set v op t, by  ↦ into_fold defs w args t by ▷ (body, next ↦ (Set v op body, next))
+  defs, w, args, Invoke [result] _ [_, start, step] None after, by  ↦
+      produced defs w args (Fold {start, step, done = by}) (by + 2) [] ▷ (body, next ↦ (Join by [result] after body, next))
+  _, _, _, _, _                  ✗ NotAStream
+
+produced : Table Def × Text × List Atom × Fold × ℤ × List Text → Term × ℤ ✗ Failure
+  trust finishes
+  defs, w, args, use_of, by, seen  ↦ find defs w ▷ (
+      Some d ↦ unfolded defs (shifted d.body by) (Producer {name = w, label, total = label + 2, fold = use_of}) (map d.params (v ↦ v + by)) args seen
+      when ¬ contains seen w
+      where label = by + top_number d;
+      _ ✗ NotAStream)
+
+unfolded : Table Def × Term × Producer × List ℤ × List Atom × List Text → Term × ℤ ✗ Failure
+  trust finishes
+  defs, body, p, params, args, seen  ↦ staged body ▷ (
+      True ↦ forwarded defs body p seen ▷ (inner, next ↦ (Join p.label params inner (Goto p.label args), next));
+      False ↦ (Loops [Stage p.label (params ⧺ [p.total]) (written body p Recursive)] (Goto p.label (args ⧺ [p.fold.start])), p.total + 2))
+
+staged : Term → Bool
+  Set _ _ t              ↦ staged t
+  Invoke [v] (Direct _) _ None (Give [Var x])  ↦ v = x
+  Loops _ (Goto _ args)  ↦ reverse args ▷ (Word n ∷ _ ↦ n = nil_word; _ ↦ False)
+  _                      ↦ False
+
+forwarded : Table Def × Term × Producer × List Text → Term × ℤ ✗ Failure
+  trust finishes
+  defs, Set v op t, p, seen            ↦ forwarded defs t p seen ▷ (inner, next ↦ (Set v op inner, next))
+  defs, Invoke _ (Direct w) args None _, p, seen  ↦ produced defs w args p.fold (p.total + 2) (p.name ∷ seen)
+  _, Loops blocks (Goto l args), p, _  ↦ (Loops (try_map blocks (stage ↦ sending stage p labels)) (Goto l (started args p.fold.start)), p.total + 2)
+      where labels = map blocks (Stage k _ _ ↦ k)
+  _, _, _, _                           ✗ NotAStream
+
+sending : Stage × Producer × List ℤ → Stage ✗ Failure
+  Stage l vs body, p, labels ↦ reverse vs ▷ (
+      v ∷ _ ↦ Stage l vs (written body p (Machine labels v v));
+      [] ✗ NotAStream)
+
+started : List Atom × Atom → List Atom ✗ Failure
+  [Word n], start  ↦ [start]   when n = nil_word
+  x ∷ xs, start    ↦ x ∷ started xs start
+  [], _            ✗ NotAStream
+
+last_only : ℤ × List Atom → Bool
+  v, [Var x]  ↦ v = x
+  v, x ∷ xs   ↦ x ≠ Var v ∧ last_only v xs
+  _, []       ↦ False
+
+unused : Mode × Term → Bool
+  Recursive, _            ↦ True
+  Machine _ _ current, t  ↦ ¬ is_live (mentioned t []) current
+
+written : Term × Producer × Mode → Term ✗ Failure
+  Give [Word n], p, Recursive   ↦ Goto p.fold.done [Var p.total]                       when n = nil_word
+  Invoke [v] (Direct w) args None (Set cell (Make k [head, Var tail] _) (Give [Var x])), p, Recursive  ↦
+      Invoke [cell] (Through p.fold.step) [Var p.total, head] None (Goto p.label (args ⧺ [Var cell]))
+      when w = p.name ∧ k = cons_kind ∧ v = tail ∧ cell = x ∧ head ≠ Var v
+  Set v (Prim "%reverse" [Var x]) (Give [Var y]), p, Machine _ _ current  ↦ Goto p.fold.done [Var current]   when v = y ∧ x = current
+  Set cell (Make k [head, Var tail] _) t, p, Machine labels first current  ↦
+      Invoke [cell] (Through p.fold.step) [Var current, head] None (written t p (Machine labels first cell))
+      when k = cons_kind ∧ current = tail ∧ head ≠ Var current ∧ ¬ is_live (mentioned t []) current
+  Goto l args, _, Machine labels _ current  ↦ Goto l args
+      when any labels (v ↦ v = l) ∧ last_only current args
+  Goto l args, _, Machine labels first current  ↦ Goto l args
+      when first = current ∧ ¬ any labels (v ↦ v = l) ∧ ¬ any args (a ↦ a = Var current)
+  Goto l args, _, Recursive     ↦ Goto l args
+  Set v op t, p, mode           ↦ Set v op (written t p mode)                          when unused mode (Set v op (Give []))
+  Invoke vs (Direct w) args None t, p, mode  ↦ Invoke vs (Direct w) args None (written t p mode)
+      when w ≠ p.name ∧ unused mode (Give args)
+  Branch asked a b, p, mode     ↦ Branch asked (written a p mode) (written b p mode)   when unused mode (Branch asked (Give []) (Give []))
+  Join l vs a b, p, mode        ↦ Join l vs (written a p mode) (written b p mode)
+  Loops stages t, p, Recursive  ↦ Loops (try_map stages (Stage l vs body ↦ Stage l vs (written body p Recursive))) (written t p Recursive)
+  _, _, _                       ✗ NotAStream
+
+harmless : Op → Bool
+  Prim w _           ↦ contains ["%system_size", "%system_byte", "%system_part", "%text_start", "%text_end", "%reverse"] w
+  Math w _ (Word n)  ↦ n ≠ 1   when w = "mod" ∨ w = "/"
+  Math w _ _         ↦ contains ["+", "-", "*", "~"] w
+  _                  ↦ True
+
+safe : Table Def × Text → Bool
+  defs, w ↦ checked_call defs Empty w ▷ (_ ↦ True; ✗ _ ↦ False)
+
+checked_call : Table Def × Table 𝟙 × Text → Table 𝟙 ✗ Failure
+  trust finishes
+  _, seen, w     ↦ seen   when w = "%decode" ∨ find seen w ≠ None
+  defs, seen, w  ↦ find defs w ▷ (
+      Some d ↦ checked_body defs (put seen w ()) d.body;
+      None ✗ NotAStream)
+
+checked_body : Table Def × Table 𝟙 × Term → Table 𝟙 ✗ Failure
+  trust finishes
+  _, seen, Give _             ↦ seen
+  _, seen, Goto _ _           ↦ seen
+  defs, seen, Set _ op t      ↦ checked_body defs seen t   when harmless op
+  defs, seen, Invoke _ (Direct w) _ None t  ↦ checked_body defs (checked_call defs seen w) t
+  defs, seen, Branch _ a b    ↦ checked_body defs (checked_body defs seen a) b
+  defs, seen, Join _ _ a b    ↦ checked_body defs (checked_body defs seen a) b
+  defs, seen, Loops stages t  ↦ try_fold stages (checked_body defs seen t) (found, Stage _ _ body ↦ checked_body defs found body)
+  _, _, _                     ✗ NotAStream
