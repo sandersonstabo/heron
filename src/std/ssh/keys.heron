@@ -1,5 +1,7 @@
-gives BadKeyFile ⊎, NamedKey ⊎, schemes_for, key_kind, public_blob, public_from, signature_blob, is_signed, fingerprint, public_line, line_key, private_keys_in, private_text
+gives BadKeyFile ⊎, NamedKey ⊎, schemes_for, key_kind, public_blob, public_from, signature_blob, is_signed, fingerprint, public_line, line_key, private_keys_in, locked_keys_in, private_text, locked_text
 
+use std/crypto/aes_gcm as gcm
+use std/crypto/bcrypt
 use std/crypto/montgomery as m
 use std/crypto/p256 as p256
 use std/crypto/p384 as p384
@@ -12,6 +14,7 @@ use std/data/bytes (big_bytes, big_number, joined)
 use std/encoding/base64
 use std/hash/blocks (Hidden)
 use std/hash/sha256 as sha256
+use std/ssh/cipher (crossed_ctr)
 use std/ssh/wire
 use std/text/text (split, without_end)
 
@@ -104,17 +107,35 @@ line_key : Text → PublicKey × Text ✗ BadKeyFile
       _ ✗ BadKeyFile "a line has a kind and a key")
 
 private_keys_in : Text → List NamedKey ✗ BadKeyFile
-  content ↦ keep (pem_blocks content) (b ↦ b.label = "OPENSSH PRIVATE KEY") ▷ (b ∷ _ ↦ keys_file b.content; [] ✗ BadKeyFile "there is no OpenSSH key here")
+  content ↦ keys_file (file_in content) None
 
-keys_file : Array Byte → List NamedKey ✗ BadKeyFile
-  b ↦ #b < 15 ∨ part b 0 15 ≠ file_mark ▷ (
+locked_keys_in : Text × Array Hidden → List NamedKey ✗ BadKeyFile
+  content, password ↦ keys_file (file_in content) (Some password)
+
+file_in : Text → Array Byte ✗ BadKeyFile
+  content ↦ keep (pem_blocks content) (b ↦ b.label = "OPENSSH PRIVATE KEY") ▷ (b ∷ _ ↦ b.content; [] ✗ BadKeyFile "there is no OpenSSH key here")
+
+keys_file : Array Byte × Maybe (Array Hidden) → List NamedKey ✗ BadKeyFile
+  b, password ↦ #b < 15 ∨ part b 0 15 ≠ file_mark ▷ (
       True ✗ BadKeyFile "this is not an OpenSSH key";
-      False ↦ cut (_ ↦ head_of b) ▷ (cipher, count, at ↦ cipher ≠ "none" ▷ (
-      True ✗ BadKeyFile "the key is locked with a password";
-      False ↦ each_skipped b at count ▷ (at ↦ cut (_ ↦ field_at b at) ▷ (inner, _ ↦ #inner < 8 ∨ part inner 0 4 ≠ part inner 4 4 ▷ (True ✗ BadKeyFile "the key is damaged"; False ↦ each_private inner 8 count))))))
+      False ↦ cut (_ ↦ head_of b) ▷ (cipher, method, count, at ↦ each_skipped b at count ▷ (at ↦ cut (_ ↦ field_at b at) ▷ (inner, at ↦ opened cipher method password inner (part b at (#b - at)) ▷ (inner ↦
+      #inner < 8 ∨ part inner 0 4 ≠ part inner 4 4 ▷ (True ✗ BadKeyFile (cipher = "none" ▷ (True ↦ "the key is damaged"; False ↦ "the password is wrong")); False ↦ each_private inner 8 count))))))
 
-head_of : Array Byte → Text × ℤ × ℤ ✗ CutShort
-  b ↦ text_at b 15 ▷ (cipher, at ↦ text_at b at ▷ (_, at ↦ field_at b at ▷ (_, at ↦ word_at b at ▷ (count, at ↦ (cipher, count, at)))))
+opened : Text × Array Byte × Maybe (Array Hidden) × Array Byte × Array Byte → Array Byte ✗ BadKeyFile
+  "none", _, _, inner, _                 ↦ inner
+  _, _, None, _, _                       ✗ BadKeyFile "the key is locked with a password"
+  cipher, method, Some password, b, tag  ↦ lock_for cipher method password ▷ (key, start ↦ crossed_lock cipher key start b tag ▷ (inner ↦ inner; ✗ _ ✗ BadKeyFile "the password is wrong"))
+
+crossed_lock : Text × Array Hidden × Array Byte × Array Byte × Array Byte → Array Byte ✗ Refused
+  "aes256-gcm@openssh.com", key, start, b, tag  ↦ revealed_bytes (gcm.opened key (part start 0 12) [] (b ⧺ tag))
+  _, key, start, b, _                           ↦ revealed_bytes (crossed_ctr key (big_number start 0 16) (secret_bytes b))
+
+lock_for : Text × Array Byte × Array Hidden → Array Hidden × Array Byte ✗ BadKeyFile
+  cipher, method, password ↦ (cipher ▷ ("aes256-ctr" ↦ (32, 16); "aes128-ctr" ↦ (16, 16); "aes256-gcm@openssh.com" ↦ (32, 12); _ ✗ BadKeyFile ("the key is locked in an unknown way: " ⧺ cipher))) ▷ (size, start ↦
+      cut (_ ↦ field_at method 0 ▷ (salt, at ↦ word_at method at ▷ (rounds, _ ↦ (salt, rounds)))) ▷ (salt, rounds ↦ bcrypt_key password salt rounds (size + start) ▷ (made ↦ (part made 0 size, revealed_bytes (part made size start)); ✗ BadBcrypt why ✗ BadKeyFile why)))
+
+head_of : Array Byte → Text × Array Byte × ℤ × ℤ ✗ CutShort
+  b ↦ text_at b 15 ▷ (cipher, at ↦ text_at b at ▷ (_, at ↦ field_at b at ▷ (method, at ↦ word_at b at ▷ (count, at ↦ (cipher, method, count, at)))))
 
 each_skipped : Array Byte × ℤ × ℤ → ℤ ✗ BadKeyFile
   b, at, left ↦ left ≤ 0 ▷ (True ↦ at; False ↦ cut (_ ↦ field_at b at) ▷ (_, at ↦ each_skipped b at (left - 1)))
@@ -146,18 +167,16 @@ less_one : Array Byte × Array Byte → Array Hidden
   d, p ↦ big_number p 0 (#p) - 1 ▷ (n ↦ secret_bytes (big_bytes (big_number d 0 (#d) mod n) (#(unfilled p))) when n > 0; _ ↦ secret_bytes [])
 
 private_text : PrivateKey × Text × Array Byte → Text ✗ Refused
-  key, name, noise ↦ public_of key ▷ (public ↦ private_fields key public ▷ (fields ↦ joined [noise, noise, fields, name_field name] ▷ (inner ↦ inner ⧺ filling ((0 - #inner) mod 8) ▷ (inner ↦
-      pem_text (Pem {label = "OPENSSH PRIVATE KEY", content = joined [file_mark, name_field "none", name_field "none", field [], word 1, field (public_blob public), field inner]})))))
+  key, name, noise ↦ file_text key name noise 8 "none" "none" [] (inner ↦ inner)
 
-filling : ℤ → Array Byte
-  0  ↦ []
-  1  ↦ [1]
-  2  ↦ [1, 2]
-  3  ↦ [1, 2, 3]
-  4  ↦ [1, 2, 3, 4]
-  5  ↦ [1, 2, 3, 4, 5]
-  6  ↦ [1, 2, 3, 4, 5, 6]
-  _  ↦ [1, 2, 3, 4, 5, 6, 7]
+locked_text : PrivateKey × Text × Array Byte × Array Hidden × Array Byte × ℤ → Text ✗ Refused ⊎ BadKeyFile
+  key, name, noise, password, salt, rounds ↦ field salt ⧺ word rounds ▷ (method ↦ lock_for "aes256-ctr" method password ▷ (lock, start ↦ file_text key name noise 16 "aes256-ctr" "bcrypt" method (inner ↦ revealed_bytes (crossed_ctr lock (big_number start 0 16) (secret_bytes inner)))))
+
+file_text : PrivateKey × Text × Array Byte × (8‥16) × Text × Text × Array Byte × (Array Byte → Array Byte ✗ Refused) → Text ✗ Refused
+  key, name, noise, block, cipher, kind, method, sealed ↦ #noise ≠ 4 ▷ (True ✗ BadLength; False ↦ public_of key ▷ (public ↦ private_fields key public ▷ (fields ↦ joined [noise, noise, fields, name_field name] ▷ (inner ↦ inner ⧺ part filling 0 ((0 - #inner) mod block) ▷ (inner ↦
+      pem_text (Pem {label = "OPENSSH PRIVATE KEY", content = joined [file_mark, name_field cipher, name_field kind, field method, word 1, field (public_blob public), field (sealed inner)]}))))))
+
+filling : Array Byte = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 
 private_fields : PrivateKey × PublicKey → Array Byte ✗ Refused
   Ed25519Secret seed, Ed25519Key public  ↦ joined [name_field "ssh-ed25519", field public, field (revealed_bytes seed ⧺ public)]

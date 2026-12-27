@@ -81,10 +81,20 @@ oCqWlBb8kkFvEna9AAAADGtleSByc2FiMjA0OAECAwQFBg==
   },
 ];
 
+const locked = `-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABCc/+I5fM
+FYjYO1BpRQ+705AAAAAwAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAILkvJjYJHSo3EaZP
+z1ZshixoSRa50mTJxNc5VV4aFenUAAAAkH1eIrg0LDniXn6OgSTB0KI7F4g+Tz88QHBjXd
+5/74PA1v/IDvmDvMEfBoqM/+1CxVqdz6NnDMVIMcMPfixjif3PH8NR+nYHFcU9AfcFN+g3
+e1QMKEqYDZyxtwV41vDvICq1mJlOrwFudFljXcvHHmyEfQA/ffmPwejwW/YLPOzHgT9WBK
+4USBTZtRMsvRzV6A==
+-----END OPENSSH PRIVATE KEY-----
+`;
+
 const program = `use std/crypto/signing
 use std/data/arriving
 use std/data/bytes (joined)
-use std/hash/sha256 as sha256
+use std/hash/blocks (Hidden)
 use std/encoding/hex
 use std/number/integer (whole)
 use std/ssh/cipher
@@ -108,10 +118,21 @@ main : List Text ⇝¹ 𝟙 needs print
   ["flips", file] ⇒
     ← join (flips (key_in file) 0 []) "\\n" @ print
     ! ()
+  ["locked", file, password] ⇒
+    ← locked_shown file (secret_bytes (raw password)) @ print
+    ! ()
   ["files"] ⇒
     ← (files_shown () ▷ (t ↦ t; ✗ _ ↦ "bad")) @ print
     ! ()
   _ ⇒ ! ()
+
+locked_shown : Text × Array Hidden → Text
+  t, password ↦ text_of_bytes (raw t) ▷ (None ↦ "?"; Some t ↦ locked_keys_in t password ▷ (
+      found ∷ _ ↦ join [found.name, public_of found.key ▷ (p ↦ fingerprint p; ✗ _ ↦ "?"), locked_text found.key "again" [1, 2, 3, 4] password (bytes "sixteen of salt!") 2 ▷ (
+          again ↦ locked_keys_in again password ▷ (k ∷ _ ↦ k.name; [] ↦ "none"; ✗ BadKeyFile why ↦ why);
+          ✗ _ ↦ "refused")] " ";
+      [] ↦ "none";
+      ✗ BadKeyFile why ↦ why))
 
 raw : Text → Array Byte
   t ↦ from_hex t ▷ (b ↦ b; ✗ _ ↦ [])
@@ -248,6 +269,12 @@ const answers = (...words: ReadonlyArray<string>): ReadonlyArray<string> => {
 
 test("keys that ssh-keygen made are read, named and sign", () => {
   expect(answers("keys", ...files)).toEqual(keys.map(({ schemes, print, line }) => `${print} ${line} me ${schemes} same`));
+});
+
+test("a key locked with a password opens with it alone, and can be locked again", () => {
+  const file = Buffer.from(locked).toString("hex");
+  expect(answers("locked", file, Buffer.from("hemmelig").toString("hex"))).toEqual([`key ed25519 ${keys[0]?.print} again`]);
+  expect(answers("locked", file, Buffer.from("hemmeleg").toString("hex"))).toEqual(["the password is wrong"]);
 });
 
 test("both sides talk with every exchange of keys, cipher and seal, and change keys on the way", () => {

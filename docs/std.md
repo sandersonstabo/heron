@@ -158,7 +158,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `quic/recovery`, `quic/stream` | What was lost, how fast to send with Reno or Cubic, and streams put together from pieces |
 | `ssh/cipher`, `ssh/wire` | The parts below: sealed packets, and fields as bytes |
 | `ssh/connection` | SSH 2 for both sides over any stream: `connect`, `serve`, `read_more`, logging in with keys, passwords and questions, channels with windows, requests, tunnels and new keys. Whom to trust and whom to let in is up to you |
-| `ssh/keys` | OpenSSH keys: reading and writing the files, lines and fingerprints, signing and checking |
+| `ssh/keys` | OpenSSH keys: reading and writing the files, also locked with a password, lines and fingerprints, signing and checking |
 | `ssh/sftp` | The messages of SFTP 3 for both sides, as values and as bytes |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
