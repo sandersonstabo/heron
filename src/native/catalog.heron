@@ -1,0 +1,66 @@
+gives Catalog ⊎, catalog, reviewed, contents
+
+use data/table
+use native/binary
+use native/declarations (Api)
+use native/dynamic (Import, imports)
+use native/package
+use std/data/list (try_fold, unique_by)
+use std/text/text (split)
+
+Catalog = Catalog {target : Target, packages : Table Api, facts : Table ℤ, objects : List File, imports : List Import}
+
+catalog : List (Text × Manifest) → Catalog ✗ Text
+  []                ✗ "choose a runtime and packages in heron.native"
+  (path, m) ∷ rest  ↦ complete (try_fold ((path, m) ∷ rest) (Catalog m.target Empty Empty [] []) included)
+
+complete : Catalog → Catalog ✗ Text
+  c ↦ c {objects = reverse c.objects, imports = symbols}
+      where _ = find c.packages "runtime" ▷ (Some _ ↦ (); None ✗ "include a runtime package in heron.native"),
+            symbols = unique_by c.imports (i ↦ i.name),
+            _ = c.target ▷ (Musl ↦ (); Glibc ↦ imports symbols ▷ (_ ↦ ()))
+
+included : Catalog × (Text × Manifest) → Catalog ✗ Text
+  c, (path, m) ↦ try_fold m.entries (c {packages = put c.packages name m.api}) (known, entry ↦ added known (base path) name entry)
+      where name = m.api.name,
+            _ = required (m.target = c.target) ("expected " ⧺ target_name c.target ⧺ " in `" ⧺ path ⧺ "`, found " ⧺ target_name m.target),
+            _ = find c.packages name ▷ (None ↦ (); Some _ ✗ "the package `" ⧺ name ⧺ "` is listed twice")
+
+added : Catalog × Text × Text × Entry → Catalog ✗ Text
+  c, dir, _, Object file      ↦ c {objects = file {path = dir ⧺ file.path} ∷ c.objects}
+  c, _, _, Libc symbol        ↦ c {imports = symbol ∷ c.imports}   where _ = required (compatible c.imports symbol) ("incompatible versions for `" ⧺ symbol.name ⧺ "`")
+  c, _, package, Fact name n  ↦ c {facts = put c.facts (package ⧺ "." ⧺ name) n}
+  c, _, _, Load _             ↦ c
+
+compatible : List Import × Import → Bool
+  [], _      ↦ True
+  x ∷ _, y   ↦ x.version = y.version   when x.name = y.name
+  _ ∷ xs, y  ↦ compatible xs y
+
+base : Text → Text
+  path ↦ reverse (split path "/") ▷ (_ ∷ rest ↦ join (reverse rest) "/" ⧺ "/" when rest ≠ []; _ ↦ "")
+
+reviewed : Text ⇝¹ Catalog ✗ Text needs read
+  root ⇒
+    path     = root ⧺ "/heron.native"
+    source   ← path @ read ▷ (✗ e ✗ explained e)
+    packages ← imports_at root (chosen source)
+    ! catalog packages
+
+imports_at : Text × List File ⇝¹ List (Text × Manifest) ✗ Text needs read
+  _, []              ⇒ ! []
+  root, file ∷ rest  ⇒
+    path   = root ⧺ "/" ⧺ file.path
+    source ← path @ read ▷ (✗ e ✗ explained e)
+    _      = verified file (bytes source)
+    m      = frozen source ▷ (x ↦ x; ✗ why ✗ path ⧺ " " ⧺ why)
+    more   ← imports_at root rest
+    ! (path, m) ∷ more
+
+contents : List File ⇝¹ List (Text × Bin) ✗ Text needs read_bytes
+  []           ⇒ ! []
+  file ∷ rest  ⇒
+    content ← file.path @ read_bytes ▷ (✗ e ✗ explained e)
+    checked = verified file content
+    more    ← contents rest
+    ! (file.path, checked) ∷ more
