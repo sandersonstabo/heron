@@ -1,4 +1,4 @@
-gives names_in_code, names_in_term, with_suffix, reached_defs, reached_from, kept_pieces, value_name
+gives names_in_code, names_in_term, with_suffix, Graph ⊎, walk, reached_defs, reached_from, kept_pieces, value_name
 
 use core/term
 use data/table
@@ -9,8 +9,9 @@ use machine/code
 use machine/link (Piece)
 use std/text/text (without_end, holds)
 
-Named = Named Text Text
-Ready = Ready {defs : Table Def, groups : List (Text × List Def)}
+Named   = Named Text Text
+Ready A = Ready {defs : Table A, groups : List (Text × List A)}
+Graph A = Graph {wrap : Text → Maybe A, lower : Text → List A, name : A → Text, closed : A → Bool, references : A × List Text → List Text}
 
 value_name : Text → Text
   w ↦ without_end w ":boxed" ▷ (Some base ↦ base ⧺ ":value" when ¬ holds base ":"; _ ↦ w ⧺ ":value")
@@ -27,42 +28,45 @@ split_at_colon : Char ⇝¹ Named
   Part w p ? c    ⇒ Part w (p ⧺ text c)
 
 reached_defs : Table Def × (Text → Maybe Def) × List Text → List Def
-  table, wrap, roots ↦ defs_from (Ready table []) wrap (_ ↦ []) roots Empty [] ▷ (_, _, found ↦ reverse found)
+  table, wrap, roots ↦ reached_from table wrap (_ ↦ []) roots
 
 reached_from : Table Def × (Text → Maybe Def) × (Text → List Def) × List Text → List Def
-  table, wrap, lower, roots ↦ defs_from (Ready table []) wrap lower roots Empty [] ▷ (_, _, found ↦ reverse found)
+  table, wrap, lower, roots ↦ with_suffix table wrap lower roots [] [] ▷ (ds, _, _ ↦ ds)
 
 with_suffix : Table Def × (Text → Maybe Def) × (Text → List Def) × List Text × List Text × List Text → List Def × Bool × List (Text × List Def)
-  table, wrap, lower, roots, suffix, cached ↦ (cached ≠ [] ∧ every cached (w ↦ find seen w = None)) ▷ (
+  table, wrap, lower, roots, suffix, cached ↦ walk (definitions wrap lower) table roots suffix cached
+
+definitions : (Text → Maybe Def) × (Text → List Def) → Graph Def
+  wrap, lower ↦ Graph {wrap, lower, name = (Def w _ _ _ _ _ _ ↦ w), closed = (Def _ _ _ _ yes _ _ ↦ yes), references = (Def _ _ _ _ _ _ t, rest ↦ names_in_term t rest)}
+
+walk : ∀ A. Graph A × Table A × List Text × List Text × List Text → List A × Bool × List (Text × List A)
+  graph, table, roots, suffix, cached ↦ (cached ≠ [] ∧ every cached (w ↦ find seen w = None)) ▷ (
       True ↦ (reverse found, True, ready.groups);
-      False ↦ defs_from ready wrap lower suffix seen found ▷ (last, _, all ↦ (reverse all, False, last.groups)))
-      where (ready, seen, found) = defs_from (Ready table []) wrap lower roots Empty []
+      False ↦ defs_from graph ready suffix seen found ▷ (last, _, all ↦ (reverse all, False, last.groups)))
+      where (ready, seen, found) = defs_from graph (Ready table []) roots Empty []
 
-defs_from : Ready × (Text → Maybe Def) × (Text → List Def) × List Text × Table 𝟙 × List Def → Ready × Table 𝟙 × List Def
+defs_from : ∀ A. Graph A × Ready A × List Text × Table 𝟙 × List A → Ready A × Table 𝟙 × List A
   trust finishes
-  table, _, _, [], seen, found             ↦ (table, seen, found)
-  table, wrap, lower, w ∷ ws, seen, found  ↦ find seen w ▷ (
-      Some _ ↦ defs_from table wrap lower ws seen found;
-      None ↦ prepared table lower w ▷ (ready ↦ def_named ready.defs wrap w ▷ (Some d ↦ defs_from ready wrap lower (names_in_term d.body ws) (put seen w ()) (d ∷ found); None ↦ defs_from ready wrap lower ws (put seen w ()) found)))
+  _, table, [], seen, found          ↦ (table, seen, found)
+  graph, table, w ∷ ws, seen, found  ↦ find seen w ▷ (
+      Some _ ↦ defs_from graph table ws seen found;
+      None ↦ prepared graph table w ▷ (ready ↦ def_named graph ready.defs w ▷ (Some d ↦ defs_from graph ready (graph.references d ws) (put seen w ()) (d ∷ found); None ↦ defs_from graph ready ws (put seen w ()) found)))
 
-prepared : Ready × (Text → List Def) × Text → Ready
-  ready, lower, w ↦ find ready.defs w ▷ (
+prepared : ∀ A. Graph A × Ready A × Text → Ready A
+  graph, ready, w ↦ find ready.defs w ▷ (
       Some _ ↦ ready;
-      None ↦ lower w ▷ (
-          [] ↦ split_name w ▷ (Named _ "" ↦ ready; Named base _ ↦ find ready.defs base ▷ (Some _ ↦ ready; None ↦ included ready base (lower base)));
-          ds ↦ included ready w ds))
+      None ↦ graph.lower w ▷ (
+          [] ↦ split_name w ▷ (Named _ "" ↦ ready; Named base _ ↦ find ready.defs base ▷ (Some _ ↦ ready; None ↦ included graph ready base (graph.lower base)));
+          ds ↦ included graph ready w ds))
 
-included : Ready × Text × List Def → Ready
-  ready, _, []  ↦ ready
-  ready, w, ds  ↦ Ready {defs = fold ds ready.defs add_def, groups = (w, ds) ∷ ready.groups}
+included : ∀ A. Graph A × Ready A × Text × List A → Ready A
+  _, ready, _, []      ↦ ready
+  graph, ready, w, ds  ↦ Ready {defs = fold ds ready.defs (table, d ↦ put table (graph.name d) d), groups = (w, ds) ∷ ready.groups}
 
-add_def : Table Def × Def → Table Def
-  table, d ↦ put table d.name d
-
-def_named : Table Def × (Text → Maybe Def) × Text → Maybe Def
-  table, wrap, w ↦ find table w ▷ (
+def_named : ∀ A. Graph A × Table A × Text → Maybe A
+  graph, table, w ↦ find table w ▷ (
       Some d ↦ Some d;
-      None ↦ split_name w ▷ (Named base "value" ↦ find table base ▷ (Some d ↦ d.closed ▷ (True ↦ Some d; False ↦ wrap base); None ↦ wrap base); _ ↦ find table (once_name w)))
+      None ↦ split_name w ▷ (Named base "value" ↦ find table base ▷ (Some d ↦ graph.closed d ▷ (True ↦ Some d; False ↦ graph.wrap base); None ↦ graph.wrap base); _ ↦ find table (once_name w)))
 
 names_in_atoms : List Atom × List Text → List Text
   atoms, found ↦ fold atoms found (so_far, a ↦ a ▷ (Fixed w ↦ w ∷ so_far; _ ↦ so_far))

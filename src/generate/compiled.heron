@@ -1,0 +1,76 @@
+gives Function ⊎, Compiled ⊎, compile_again, empty
+
+use core/borrow
+use core/forward
+use core/term
+use data/list
+use data/table
+use generate/constant (settled_using)
+use generate/once
+use generate/output (piece_of)
+use generate/profile
+use generate/reach
+use machine/link (Piece)
+
+Function = Function {name : Text, closed : Bool, arity : ℤ, references : List Text, demands : List Facts, output : Piece × ℤ}
+Compiled = Compiled {lent : Lent, groups : Table (List Function)}
+Source   = Lowered Def ⊎ CompiledIn Text Function
+Job      = Fresh Text Def (List Text) (List Facts) ⊎ Reuse Text Function
+Missing  = Missing
+
+empty = Compiled {lent = all_owned, groups = Empty}
+
+compile_again : ∀ A. Compiled × Table Def × (Text → Maybe Def) × (Text → List Def) × List Text × Table A × (Text → Bool) → Maybe (List Function × Bool × List (Text × Text) × List Piece × Compiled)
+  before, initial, wrap, lower, trace, values, selected ↦ checked before initial wrap lower trace values selected ▷ (result ↦ Some result; ✗ _ ↦ None)
+
+checked : ∀ A. Compiled × Table Def × (Text → Maybe Def) × (Text → List Def) × List Text × Table A × (Text → Bool) → List Function × Bool × List (Text × Text) × List Piece × Compiled ✗ Missing
+  before, initial, wrap, lower, trace, values, selected ↦ (functions, used, cells, constants, Compiled {lent, groups = fold families Empty (table, (name, group) ↦ collected table name group selected named)})
+      where graph = Graph {name = name_of, closed = is_closed, references = references_of, wrap = (w ↦ wrap w ▷ (Some d ↦ Some (Lowered d); None ↦ None)), lower = (w ↦ group_for before.groups lower w)},
+            (sources, used, families) = walk graph (mapped_values initial (d ↦ Lowered d)) ["%entry"] ["with_trace@"] trace,
+            raw = flatten (map sources (Lowered d ↦ [d]; _ ↦ [])), (settled, constants) = settled_using Debug raw selected (roots ↦ reached_from initial wrap lower roots),
+            (fresh, _) = with_cells settled values,
+            jobs = jobs_for sources fresh, lent = borrowed (flatten (map jobs demands)), same = before.lent = lent,
+            functions = try_map (map∥ jobs (job ↦ final lower before.lent lent same job ▷ (got ↦ Some got; ✗ _ ↦ None))) (Some f ↦ f; None ✗ Missing),
+            cells = flatten (map functions (f ↦ f.output ▷ (Piece w _, _ ↦ [(f.name, w)] when w ≠ f.name; _ ↦ []))),
+            _ = (#cells < most_cells) ▷ (True ↦ (); False ✗ Missing),
+            named = fold functions Empty (table, f ↦ put table f.name f)
+
+group_for : Table (List Function) × (Text → List Def) × Text → List Source
+  groups, lower, w ↦ find groups w ▷ (Some (f ∷ fs) ↦ map (f ∷ fs) (fn ↦ CompiledIn w fn); _ ↦ map (lower w) (d ↦ Lowered d))
+
+name_of : Source → Text
+  CompiledIn _ f  ↦ f.name
+  Lowered d       ↦ d.name
+
+is_closed : Source → Bool
+  CompiledIn _ f  ↦ f.closed
+  Lowered d       ↦ d.closed
+
+references_of : Source × List Text → List Text
+  CompiledIn _ f, rest  ↦ f.references ⧺ rest
+  Lowered d, rest       ↦ names_in_term d.body rest
+
+jobs_for : List Source × List Def → List Job ✗ Missing
+  [], []                           ↦ []
+  CompiledIn w f ∷ rest, ds        ↦ Reuse w f ∷ jobs_for rest ds
+  Lowered original ∷ rest, d ∷ ds  ↦ Fresh original.name wanted (names_in_term original.body []) (requirements wanted) ∷ jobs_for rest ds   where wanted = forward d
+  _, _                             ✗ Missing
+
+demands : Job → List Facts
+  Reuse _ f       ↦ f.demands
+  Fresh _ _ _ ds  ↦ ds
+
+final : (Text → List Def) × Lent × Lent × Bool × Job → Function ✗ Missing
+  _, _, lent, _, Fresh name d references demands  ↦ Function {name, closed = d.closed, arity = #d.params, references, demands, output = piece_of lent Debug d}
+  _, before, lent, same, Reuse _ f                ↦ f   when same ∨ every (f.name ∷ f.references) (w ↦ lent_for before w = lent_for lent w)
+  lower, _, lent, _, Reuse w f                    ↦ f {output = piece_of lent Debug (forward (original {name = name}))}   where original = required f.name (lower w), (Piece name _, _) = f.output
+
+required : Text × List Def → Def ✗ Missing
+  w, d ∷ _     ↦ d   when w = d.name
+  w, _ ∷ rest  ↦ required w rest
+  _, []        ✗ Missing
+
+collected : Table (List Function) × Text × List Source × (Text → Bool) × Table Function → Table (List Function)
+  table, name, group, selected, named ↦ selected name ▷ (
+      True ↦ table;
+      False ↦ try_map group (d ↦ find named (name_of d) ▷ (Some f ↦ f; None ✗ Missing)) ▷ (fs ↦ put table name fs; ✗ _ ↦ table))
