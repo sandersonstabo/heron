@@ -1,4 +1,4 @@
-gives Endpoint ⊎, Config ⊎, Error ⊎, explain, Pool, pool, open_database, shutdown, execute, transaction, Transaction, rows, and_then, finish, abort, refresh
+gives Postgres, Endpoint ⊎, Config ⊎, Error ⊎, explain, Pool, pool, open_database, shutdown, execute, transaction, Transaction, rows, and_then, finish, abort, refresh
 
 use std/crypto/scram (Binding)
 use std/crypto/x509 (certificate)
@@ -16,13 +16,14 @@ use std/protocol/ip (Place)
 use std/protocol/postgres as wire
 use std/system/clock (wall_time)
 use std/system/entropy
-use std/system/environment (environment)
 use std/system/roots (trusted_roots)
 use std/system/stream
 use std/system/tcp (connect_to, receive_within, Heard)
 use std/system/unix (connect_unix)
 use std/tls/certified (usual_config)
 use std/data/bytes (place_of)
+
+ports Postgres = connect_unix, connect_to, SecureStream, close, entropy
 
 Endpoint      = UnixSocket Text ⊎ Tcp Place ⊎ Verified Place Text
 Config        = Config {endpoint : Endpoint, database : Text, user : Text, password : Array Hidden, milliseconds : ℤ}
@@ -52,7 +53,7 @@ server_error : List wire.Said → Maybe Error
   wire.Failure fs ∷ _  ↦ Some (failure fs)
   _ ∷ rest             ↦ server_error rest
 
-connected : Config ⇝¹ Session ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+connected : Config ⇝¹ Session ✗ Error needs Postgres
   c ⇒
     _      = valid_config c
     line   ← (c.endpoint ▷ (UnixSocket path ↦ (path, c.milliseconds) @ connect_unix; Tcp place ↦ (place, c.milliseconds) @ connect_to; Verified place _ ↦ (place, c.milliseconds) @ connect_to)) ▷ (✗ e ✗ Network (NotReached e))
@@ -67,7 +68,7 @@ broken : ∀ A. Connection × Error ⇝¹ A ✗ Error needs close
     ← line @ close
     ✗ e
 
-started : Connection × Config ⇝¹ Attempt Session ✗ Error needs send_bytes, receive_within, entropy, wall_time, secret_entropy, environment, read_bytes
+started : Connection × Config ⇝¹ Attempt Session ✗ Error needs SecureStream, entropy
   line, c ⇒
     stream ← c.endpoint ▷ (Verified _ host ↦ secured line host c.milliseconds; _ ↦ answer (Plain line))
     random ← 18 @ entropy
@@ -76,7 +77,7 @@ started : Connection × Config ⇝¹ Attempt Session ✗ Error needs send_bytes,
     s      ← sent s (wire.startup [("user", c.user), ("database", c.database), ("client_encoding", "UTF8")])
     ⇒ greeting s login Starting []
 
-secured : Connection × Text × ℤ ⇝¹ Stream ✗ Error needs send_bytes, receive_within, wall_time, secret_entropy, environment, read_bytes
+secured : Connection × Text × ℤ ⇝¹ Stream ✗ Error needs SecureStream
   line, host, time ⇒
     ← (line, wire.tls_request) @ send_bytes ▷ (✗ e ✗ Network (NotReached e))
     reply ← (line, time) @ receive_within ▷ (✗ e ✗ Network (NotReached e))
@@ -107,7 +108,7 @@ sent : Session × Array Byte ⇝¹ Session ✗ Error needs send_bytes
     stream ← say s.stream b ▷ (✗ e ✗ Network e)
     ! s {stream}
 
-received : Session ⇝¹ Session × List wire.Said ✗ Error needs send_bytes, receive_within
+received : Session ⇝¹ Session × List wire.Said ✗ Error needs StreamIo
   s ⇒
     (stream, heard)    ← hear s.stream s.time ▷ (✗ e ✗ Network e)
     more               = heard ▷ (Heard b ↦ b; Closed ✗ Network CutShort; Quiet ✗ Network Late)
@@ -122,7 +123,7 @@ relevant : wire.Said → Bool
   wire.CancelKey _ _   ↦ False
   _                    ↦ True
 
-greeting : Session × wire.Login × Phase × List wire.Said ⇝¹ Attempt Session ✗ Error needs send_bytes, receive_within
+greeting : Session × wire.Login × Phase × List wire.Said ⇝¹ Attempt Session ✗ Error needs StreamIo
   s, login, phase, [] ⇒
     (s, messages) ← received s
     ⇒ greeting s login phase messages
@@ -143,17 +144,17 @@ next_phase : Phase × wire.Said → Phase ✗ Error
   Proven, wire.LoggedIn          ↦ Accepted
   _, _                           ✗ Authentication "expected SCRAM-SHA-256 or an authenticated connection"
 
-replied : Session × wire.Login × Phase × List wire.Said × Array Byte ⇝¹ Attempt Session ✗ Error needs send_bytes, receive_within
+replied : Session × wire.Login × Phase × List wire.Said × Array Byte ⇝¹ Attempt Session ✗ Error needs StreamIo
   s, login, phase, rest, b ⇒
     s ← sent s b
     ⇒ greeting s login phase rest
 
-exchange : Session × Array Byte ⇝¹ Session × List wire.Said ✗ Error needs send_bytes, receive_within
+exchange : Session × Array Byte ⇝¹ Session × List wire.Said ✗ Error needs StreamIo
   s, b ⇒
     s ← sent s b
     ⇒ collected s []
 
-collected : Session × List wire.Said ⇝¹ Session × List wire.Said ✗ Error needs send_bytes, receive_within
+collected : Session × List wire.Said ⇝¹ Session × List wire.Said ✗ Error needs StreamIo
   s, found ⇒
     (s, messages) ← received s
     all           = reverse messages ⧺ found
@@ -176,7 +177,7 @@ pool : Config × ℤ ⇝¹ Pool ✗ Error
     store ← reservoir size
     ! Pool config store
 
-open_database : Config ⇝¹ Pool ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+open_database : Config ⇝¹ Pool ✗ Error needs Postgres
   config ⇒
     p      ← pool config 1
     opened ← transaction p (finish (Success p)) ▷ (✗ e ↦ Rejected e)
@@ -210,10 +211,10 @@ rows : ∀ A. Plan A → Transaction (List A)
 and_then : ∀ A B. Plan A × (List A → Transaction B) → Transaction B
   plan, next ↦ Step (request plan) (values ↦ next (try_map values (cells ↦ decoded plan cells)))
 
-execute : ∀ A. Pool × Plan A ⇝¹ List A ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+execute : ∀ A. Pool × Plan A ⇝¹ List A ✗ Error needs Postgres
   p, plan ⇒ ⇒ transaction p (rows plan)
 
-transaction : ∀ A. Pool × Transaction A ⇝¹ A ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+transaction : ∀ A. Pool × Transaction A ⇝¹ A ✗ Error needs Postgres
   Pool config store, job ⇒
     found          ← borrow_connection store
     (ticket, idle) = found ▷ (Some x ↦ x; None ✗ ClosedPool)
@@ -233,13 +234,13 @@ discarded : ∀ A. Checkout Session × Error ⇝¹ A ✗ Error
     _ ← return_connection ticket None
     ✗ e
 
-borrowed : ∀ A. Config × Maybe Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+borrowed : ∀ A. Config × Maybe Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error needs Postgres
   config, idle, job ⇒
     s       ← idle ▷ (Some s ↦ answer s; None ↦ connected config)
     outcome ← begun s job ▷ (✗ e ↦ Rejected e)
     ⇒ outcome ▷ (Rejected e ↦ broken s.line e; _ ↦ answer outcome)
 
-begun : ∀ A. Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error needs send_bytes, receive_within
+begun : ∀ A. Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error needs StreamIo
   s, job ⇒
     (s, messages) ← exchange s (wire.query "BEGIN")
     _             = control messages "BEGIN" 'T'
@@ -249,7 +250,7 @@ control : List wire.Said × Text × Char → 𝟙 ✗ Error
   [wire.Completed actual, wire.Ready status], expected, state  ↦ ()   when actual = expected ∧ status = state
   messages, expected, _  ✗ server_error messages ▷ (Some e ↦ e; None ↦ Protocol ("expected " ⧺ expected ⧺ " followed by ReadyForQuery"))
 
-running : ∀ A. Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error needs send_bytes, receive_within
+running : ∀ A. Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error needs StreamIo
   s, Finish value ⇒
     (s, messages) ← exchange s (wire.query "COMMIT") ▷ (✗ _ ✗ CommitUnknown)
     _             = control messages "COMMIT" 'I' ▷ (x ↦ x; ✗ Protocol _ ✗ CommitUnknown; ✗ e ✗ e)
@@ -259,20 +260,20 @@ running : ∀ A. Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error
     (s, prepared) ← prepare s r
     ⇒ prepared ▷ (Success name ↦ applied s r name next; Rejected e ↦ rollback s e)
 
-rollback : ∀ A. Session × Error ⇝¹ A ✗ Error needs send_bytes, receive_within
+rollback : ∀ A. Session × Error ⇝¹ A ✗ Error needs StreamIo
   s, e ⇒
     (_, messages) ← exchange s (wire.query "ROLLBACK") ▷ (✗ _ ✗ e)
     _             = control messages "ROLLBACK" 'I' ▷ (_ ↦ (); ✗ _ ✗ e)
     ✗ e
 
-prepare : Session × Request ⇝¹ Session × Attempt Text ✗ Error needs send_bytes, receive_within
+prepare : Session × Request ⇝¹ Session × Attempt Text ✗ Error needs StreamIo
   s, r ⇒
     types = map r.args oid
     ⇒ find_first s.prepared (sql, args, _ ↦ sql = r.sql ∧ args = types) ▷ (
         Some (_, _, name) ↦ answer (s, Success name);
         None ↦ prepared_statement s r types)
 
-prepared_statement : Session × Request × List ℤ ⇝¹ Session × Attempt Text ✗ Error needs send_bytes, receive_within
+prepared_statement : Session × Request × List ℤ ⇝¹ Session × Attempt Text ✗ Error needs StreamIo
   s, r, types ⇒
     name          = "s" ⧺ decimal (#s.prepared)
     (s, messages) ← exchange s (wire.parse name r.sql types ⧺ wire.describe_statement name ⧺ wire.sync)
@@ -293,7 +294,7 @@ checked_fields : Request × wire.Said × wire.Format → 𝟙 ✗ Error
   r, wire.Shape columns, format  ↦ ()   when r.columns = map columns (c ↦ (c.name, c.type)) ∧ ¬ any columns (c ↦ c.format ≠ format)
   _, _, _                        ✗ Changed "the result columns, order, binary formats or types differ from the checked query"
 
-applied : ∀ A. Session × Request × Text × (List Cells → Transaction A ✗ Text) ⇝¹ Attempt (Session × A) ✗ Error needs send_bytes, receive_within
+applied : ∀ A. Session × Request × Text × (List Cells → Transaction A ✗ Text) ⇝¹ Attempt (Session × A) ✗ Error needs StreamIo
   s, r, name, next ⇒
     parameters = packed r ▷ (xs ↦ xs; ✗ e ↦ Rejected e)
     ⇒ parameters ▷ (Rejected e ↦ rollback s e; Success args ↦ executed s r name args next)
@@ -301,7 +302,7 @@ applied : ∀ A. Session × Request × Text × (List Cells → Transaction A ✗
 packed : Request → Attempt (List (Maybe (Array Byte) × wire.Format)) ✗ Error
   r ↦ try_map r.args encoded ▷ (args ↦ Success args; ✗ why ✗ InvalidValue why)
 
-executed : ∀ A. Session × Request × Text × List (Maybe (Array Byte) × wire.Format) × (List Cells → Transaction A ✗ Text) ⇝¹ Attempt (Session × A) ✗ Error needs send_bytes, receive_within
+executed : ∀ A. Session × Request × Text × List (Maybe (Array Byte) × wire.Format) × (List Cells → Transaction A ✗ Text) ⇝¹ Attempt (Session × A) ✗ Error needs StreamIo
   s, r, name, args, next ⇒
     (s, messages) ← exchange s (wire.bind "" name args [wire.Binary] ⧺ wire.describe_portal "" ⧺ wire.execute "" 0 ⧺ wire.sync)
     result        = advanced r messages next ▷ (work ↦ work; ✗ e ↦ Rejected e)
@@ -317,7 +318,7 @@ values_of : List wire.Said × List Cells → List Cells ✗ Error
   [wire.Completed _, wire.Ready 'T'], found  ↦ reverse found
   messages, _                                ✗ unexpected messages "rows followed by command completion in the transaction"
 
-refresh : Config × Text × List Text ⇝¹ Text ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+refresh : Config × Text × List Text ⇝¹ Text ✗ Error needs Postgres
   admin, schema, queries ⇒
     random       ← 16 @ entropy
     name         = "describe_" ⧺ to_hex random
@@ -330,20 +331,20 @@ refresh : Config × Text × List Text ⇝¹ Text ✗ Error needs connect_unix, c
     _            = control dropped "DROP DATABASE" 'I'
     ! result ▷ (Success t ↦ t; Rejected e ✗ e)
 
-described_in : Config × Text × List Text ⇝¹ Attempt Text ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+described_in : Config × Text × List Text ⇝¹ Attempt Text ✗ Error needs Postgres
   config, schema, queries ⇒
     s      ← connected config
     result ← installed s schema queries ▷ (✗ e ↦ Rejected e)
     ⇒ result ▷ (Rejected e ↦ broken s.line e; _ ↦ answer result)
 
-installed : Session × Text × List Text ⇝¹ Attempt Text ✗ Error needs send_bytes, receive_within, close
+installed : Session × Text × List Text ⇝¹ Attempt Text ✗ Error needs StreamIo, close
   s, schema, queries ⇒
     (s, applied) ← exchange s (wire.query schema)
     _            = server_error applied ▷ (Some e ✗ e; None ↦ ())
     _            = reverse applied ▷ (wire.Ready 'I' ∷ _ ↦ (); _ ✗ Protocol "schema.sql left an open transaction")
     ⇒ descriptions s queries [header schema]
 
-descriptions : Session × List Text × List Text ⇝¹ Attempt Text ✗ Error needs send_bytes, receive_within, close
+descriptions : Session × List Text × List Text ⇝¹ Attempt Text ✗ Error needs StreamIo, close
   s, [], found ⇒
     ← orderly s
     ! Success (join (reverse found) "\n" ⧺ "\n")
