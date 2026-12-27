@@ -2,6 +2,7 @@ gives improved, gotos
 
 use check/float (float_step)
 use core/float
+use core/alive (mentioned, is_live)
 use data/list
 use data/table
 use machine/encode (equal, not_equal, less, less_equal, greater, greater_equal)
@@ -107,10 +108,45 @@ better : Env × Term × Shop → Term × Shop
       where given_atoms = atoms_in env atoms, steady = steady_params l vs body, start = blanked given_atoms steady,
             (inner, after) = better (fold (steady_pairs vs given_atoms steady) env (e, (v, a) ↦ known_as e v a)) (with_blanks body l steady) shop
   env, Loops blocks t, shop               ↦ (Loops found start, s2)        where (found, s1) = better_blocks env blocks shop, (start, s2) = better env t s1
+  env, Invoke [v] (Direct w) [xs, f] None t, shop  ↦ consumed env shop xs v [(w = "map@", f)] t ▷ (
+      Some (loop, next) ↦ better env loop (shop {next = next});
+      None ↦ direct env [v] w (atoms_in env [xs, f]) None t shop)
+      when (w = "map@" ∨ w = "keep@") ∧ movable env f shop
   env, Invoke vs f atoms failing t, shop  ↦ target_of env f (atoms_in env atoms) shop ▷ (
       Target "" _ _ ↦ (Invoke vs callee (atoms_in env atoms) handler inner, s2) where callee = f ▷ (Direct w ↦ Direct w; Through a ↦ Through (atom env a); Feeding a ↦ Feeding (atom env a)), (handler, s1) = better_handler env failing shop, (inner, s2) = better env t s1;
       Target w given_atoms (Some parts) ↦ invoked env (vs ▷ (v ∷ _ ↦ v; [] ↦ 0)) parts w given_atoms failing t shop;
       Target w given_atoms None ↦ direct env vs w given_atoms failing t shop)
+
+harmless : Term → Bool
+  Give _                ↦ True
+  Set _ (Read _ _ _) t  ↦ harmless t
+  Set _ (Truth _) t     ↦ harmless t
+  Set _ (Math p _ a) t  ↦ (contains ["+", "-", "*"] p ∨ ((p = "mod" ∨ p = "/") ∧ (a ▷ (Word n ↦ n ≠ 1; _ ↦ False)))) ∧ harmless t
+  Branch _ a b          ↦ harmless a ∧ harmless b
+  _                     ↦ False
+
+movable : Env × Atom × Shop → Bool
+  env, f, shop ↦ function_named env (atom env f) shop ▷ (Some (_, _, d) ↦ harmless d.body; None ↦ False)
+
+consumed : Env × Shop × Atom × ℤ × List (Bool × Atom) × Term → Maybe (Term × ℤ)
+  env, shop, xs, v, steps, Set fn (Lambda name arity args) t  ↦
+      consumed (recorded env fn (Lambda name arity args)) shop xs v steps t ▷ (Some (body, n) ↦ Some (Set fn (Lambda name arity args) body, n); None ↦ None)
+      when ¬ any args (a ↦ a = Var v)
+  env, shop, xs, v, steps, Invoke [y] (Direct p) [Var w, f] None t  ↦
+      consumed env shop xs y ((p = "map@", f) ∷ steps) t
+      when v = w ∧ (p = "map@" ∨ p = "keep@") ∧ movable env f shop ∧ f ≠ Var v ∧ ¬ is_live (mentioned t []) v
+  _, shop, xs, v, steps, Invoke [result] (Direct "fold@") [Var w, init, f] None t  ↦
+      Some (Join done [result] t (Loops [Stage l [list, total] body] (Goto l [xs, init])), next)
+      when v = w ∧ init ≠ Var v ∧ f ≠ Var v ∧ ¬ is_live (mentioned t []) v
+      where l = shop.next, list = l + 2, total = l + 4, head = l + 6, tail = l + 8, done = l + 10, shape = shape_of cons_kind 2,
+            (work, next) = applied_steps (reverse steps) f l (Var total) (Var tail) (Var head) (l + 12),
+            body = Branch (Compare equal (Var list) (Word nil_word)) (Goto done [Var total]) (Set head (Read (Var list) 1 shape) (Set tail (Read (Var list) 2 shape) work))
+  _, _, _, _, _, _  ↦ None
+
+applied_steps : List (Bool × Atom) × Atom × ℤ × Atom × Atom × Atom × ℤ → Term × ℤ
+  [], f, l, total, tail, x, v                 ↦ (Invoke [v] (Through f) [total, x] None (Goto l [tail, Var v]), v + 2)
+  (maps, g) ∷ steps, f, l, total, tail, x, v  ↦ (Invoke [v] (Through g) [x] None (maps ▷ (True ↦ rest; False ↦ Branch (Compare equal (Var v) (Word 3)) rest (Goto l [tail, total]))), next)
+      where (rest, next) = applied_steps steps f l total tail (maps ▷ (True ↦ Var v; False ↦ x)) (v + 2)
 
 invoked : Env × ℤ × List ℤ × Text × List Atom × Maybe (ℤ × Term) × Term × Shop → Term × Shop
   trust finishes
