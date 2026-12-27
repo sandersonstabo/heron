@@ -10,15 +10,18 @@ test("a server answers with pages, JSON and queries that keep values apart from 
 use std/language/html
 use html "page.html" as page
 use std/protocol/http
+use std/protocol/ip
+use std/system/tcp
 use std/format/json
 use std/language/sql
 
 Post = Post {title : Text, size : ℤ}
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs listen, Server, print
+main : List Text ⇝¹ 𝟙 ✗ Text needs listen_at, listening_place, Server, print
   _ ⇒
-    door ← ("127.0.0.1", 18241) @ listen ▷ (✗ e ✗ net_explained e)
-    ← "open\\n" @ print
+    door  ← Place loopback_v4 0 @ listen_at ▷ (✗ e ✗ net_explained e)
+    place ← door @ listening_place
+    ← ((place ▷ (Some p ↦ decimal p.port; None ↦ "?")) ⧺ "\\n") @ print
     ← (serving_within door 1500 given respond = answered) ▷ (✗ e ✗ net_explained e)
 
 answered : Request ⇝¹ Response
@@ -42,9 +45,9 @@ row : Text → Html
   name ↦ html⟦<li>⟨name⟩</li>⟧
 `,
   });
-  const server = watched(build(join(root, "app.heron"), "build"), []);
-  await server.until("open");
-  const get = (path: string, body?: string) => fetch(`http://127.0.0.1:18241${path}`, body === undefined ? {} : { method: "POST", body }).then(async (answer) => [answer.status, await answer.text()]);
+  const port = Number(await watched(build(join(root, "app.heron"), "build"), []).until("\n"));
+  const base = `http://127.0.0.1:${port}`;
+  const get = (path: string, body?: string) => fetch(base + path, body === undefined ? {} : { method: "POST", body }).then(async (answer) => [answer.status, await answer.text()]);
   expect(await get("/")).toEqual([200, "<!doctype html><html><body><h1>Guests</h1><ul><li>Ada &lt;3</li><li>Bo</li></ul></body></html>"]);
   const long = "é".repeat(40_000);
   expect(await get("/echo?a=1&b=%C3%A9+x", long)).toEqual([200, JSON.stringify({ query: [["a", "1"], ["b", "é x"]], body: long })]);
@@ -54,20 +57,20 @@ row : Text → Html
   const body = Buffer.from(Array.from({ length: 256 }, (_, n) => n));
   const title = 'NUL \0 é 🦀 "quoted"';
   expect(await get("/json", title)).toEqual([201, JSON.stringify([{ title, size: Buffer.byteLength(title) }])]);
-  const raw = await fetch("http://127.0.0.1:18241/raw", { method: "POST", body });
+  const raw = await fetch(base + "/raw", { method: "POST", body });
   expect(raw.headers.get("content-type")).toBe("application/octet-stream");
   expect(raw.headers.get("content-length")).toBe("256");
   expect(Buffer.from(await raw.arrayBuffer())).toEqual(body);
-  const text = await fetch("http://127.0.0.1:18241/json", { method: "POST", body });
+  const text = await fetch(base + "/json", { method: "POST", body });
   expect(await text.json()).toEqual([{ title: body.toString(), size: body.length }]);
   const response = "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 256\r\n";
   const request = (method: string, last: boolean) =>
     Buffer.from(`${method} /raw HTTP/1.1\r\nHost: localhost\r\nContent-Length: 256\r\n${last ? "Connection: close\r\n" : ""}\r\n`);
-  const pipeline = await exchange([request("HEAD", false), body, request("POST", false), body, request("POST", true), body]);
+  const pipeline = await exchange(port, [request("HEAD", false), body, request("POST", false), body, request("POST", true), body]);
   expect(pipeline).toBe(response + "\r\n" + response + "\r\n" + body.toString("latin1") + response + "connection: close\r\n\r\n" + body.toString("latin1"));
   for (const method of ["GET", "HEAD"]) {
     const first = (path: string) => Buffer.from(`${method} /${path} HTTP/1.1\r\nHost: localhost\r\n\r\n`);
-    const three = await exchange([first("empty"), first("cached"), request("POST", true), body]);
+    const three = await exchange(port, [first("empty"), first("cached"), request("POST", true), body]);
     expect(three).toBe(
       "HTTP/1.1 204 No Content\r\ncontent-type: text/plain; charset=utf-8\r\n\r\nHTTP/1.1 304 Not Modified\r\n\r\n" +
         response + "connection: close\r\n\r\n" + body.toString("latin1"),
@@ -75,19 +78,19 @@ row : Text → Html
   }
   const head = Buffer.from("POST /bytes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 256\r\n\r\n");
   const last = Buffer.from("POST /bytes HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n");
-  const stalled = exchange([head, body.subarray(0, 1)]);
+  const stalled = exchange(port, [head, body.subarray(0, 1)]);
   for (const n of [0, 1, 127, 255, 256]) {
-    const result = await exchange([head, body.subarray(0, n), body.subarray(n), last]);
+    const result = await exchange(port, [head, body.subarray(0, n), body.subarray(n), last]);
     expect(result).toContain("\r\n\r\n" + body.toString("hex") + "HTTP/1.1 200");
     expect(result.endsWith("\r\n\r\n6162")).toBe(true);
   }
   expect(await stalled).toMatch(/^HTTP\/1.1 408/u);
 });
 
-const exchange = async (fragments: readonly Buffer[]) =>
+const exchange = async (port: number, fragments: readonly Buffer[]) =>
   new Promise<string>((resolve, reject) => {
     const parts: Buffer[] = [];
-    const socket = connect(18241, "127.0.0.1", () => fragments.forEach((part) => socket.write(part)));
+    const socket = connect(port, "127.0.0.1", () => fragments.forEach((part) => socket.write(part)));
     socket.on("data", (chunk: Buffer) => parts.push(chunk));
     socket.once("error", reject);
     socket.once("end", () => resolve(Buffer.concat(parts).toString("latin1")));
