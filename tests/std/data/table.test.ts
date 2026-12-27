@@ -20,7 +20,7 @@ report : Table ℤ → Text
   table ↦ decimal (size table) ⧺ ":" ⧺ join (map (entries table) (key, value ↦ find table key = Some value ▷ (True ↦ key ⧺ "=" ⧺ decimal value; False ↦ "!"))) ","
 `;
 
-const keys = ["", "a", "a\0", "🐦", "中文", "å", "a\u030a", ...Array.from({ length: 90 }, (_, i) => `key${i}`)];
+const keys = ["", "a", "a\0", "🐦", "中文", "å", "a\u030a", ...Array.from({ length: 272 }, (_, i) => `key${i}`)];
 const edits = [
   ...keys.map((k) => `+:${k}`),
   ...Array.from({ length: 300 }, (_, i) => `${["+", "=", "-", "+"][i % 4]}:${keys[i * 37 % keys.length]}`),
@@ -63,7 +63,8 @@ report : Table ℤ → Text
 `;
 
 test.each(["debug", "release"])("tables keep the last value through growth and shrinking in %s", (profile) => {
-  const inputs = Array.from({ length: 24 }, (_, i) => "abcdefghijklabcdefghijkl".slice(0, i));
+  const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const inputs = Array.from({ length: 64 }, (_, i) => (letters + letters).slice(0, i));
   const expected = inputs.map((s) => {
     const t = { ...Object.fromEntries([...s].map((c) => [c, c.charCodeAt(0)])), a: -1 };
     return [t, { ...t, "!": 1 }, t, { ...t, a: 7 }].map((version) => {
