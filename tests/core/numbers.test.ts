@@ -38,3 +38,36 @@ test.each(["debug", "release"])("arithmetic is right for numbers of any size in 
   const shown = run(`${folder}/a`, pairs.map((pair) => pair.join(" ")).join("\n")).stdout.split("\n");
   expect(shown).toEqual(pairs.map(results));
 });
+
+const guards = `use std/number/integer (whole)
+use std/text/text (lines)
+
+Wide = -0x1000000000000000‥0x1000000000000000
+
+main : Text → Text
+  t ↦ join (map (lines t) shown) "\\n"
+
+shown : Text → Text
+  t ↦ whole t ▷ (n ↦ join (map [wide (n * 0x7000000000000000 - 5), kind (n * 2^70 - 5), near (n * 2^70 - 5)] decimal) " "; ✗ _ ↦ "not read")
+
+wide : ℤ → Wide
+  n  ↦ n   when n ∈ -0x1000000000000000‥0x1000000000000000
+  _  ↦ 0
+
+kind : ℤ → ℤ
+  n  ↦ 1   when n ∈ -5‥10
+  n  ↦ 2   when n > 20
+  _  ↦ 3
+
+near : ℤ → ℤ
+  n  ↦ n + 1   when n ∈ -5‥10
+  n  ↦ n - 1
+`;
+
+test.each(["debug", "release"])("a guard may let through less than a number holds in a %s build", (profile) => {
+  const folder = write_files({ "a.heron": guards });
+  expect(run(compiler(), "", "build", `${folder}/a.heron`, `${folder}/a`, `--profile=${profile}`).status).toBe(0);
+  const steps = [-3n, 0n, 3n];
+  const wanted = steps.map((n) => [n === 0n ? -5n : 0n, n === 0n ? 1n : n > 0n ? 2n : 3n, n === 0n ? -4n : n * 2n ** 70n - 6n].join(" "));
+  expect(run(`${folder}/a`, steps.join("\n")).stdout.split("\n")).toEqual(wanted);
+});
