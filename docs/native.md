@@ -92,15 +92,15 @@ status scan use:Cursor Visit -> bytes
 function mirrored text -> text
 ```
 
-`function` returns its result directly. A `status` function returns an integer, zero for success, and writes a non-void result through a final output pointer. The shim can return `heron_error(code, message)` to preserve a more useful message. The port fails with `NativeError {code, message}`. The release function takes the resource pointer, consumes it even on error and returns either void or an integer status.
+`function` returns its result directly. A `status` function returns an integer, zero for success, and writes a non-void result through a final output pointer. The shim can return `heron_error(code, message)` to preserve a more useful message. Opening, closing and independent calls report `NativeError {code, message}`. The release function takes the resource pointer, consumes it even on error and returns either void or an integer status.
 
 ```heron
-use std/language/c (c, Handle, NativeError)
+use std/language/c (c, Handle, NativeError, Refused)
 
 Cursor = Cursor
 
 port begin : Text → Handle Cursor ✗ NativeError
-port scan : Handle Cursor × (ℤ64 × F32 × Byte → F64) → Handle Cursor × Array Byte ✗ NativeError
+port scan : Handle Cursor × (ℤ64 × F32 × Byte → F64) → Handle Cursor × Array Byte ✗ NativeError ⊎ Refused Cursor
 port finish : Handle Cursor → 𝟙 ✗ NativeError
 
 binding = c⟦
@@ -111,7 +111,18 @@ binding = c⟦
 ⟧
 ```
 
-`new:Cursor` acquires a `cursor *`. `use:Cursor` takes the handle once and returns its successor on success. A private ticket identifies the resource and its generation. The C pointer stays on a serial owner thread from open through release. On failure or abandonment the owner finishes any active call and runs the release function. For prompt cancellation give an optional interrupt function. It must be quick, thread-safe, safe during the call and must leave destruction to the owner. Without an interrupt the caller can move on, but shutdown waits for the C call to return.
+`new:Cursor` acquires a `cursor *`. A `use:Cursor` port returns its successor on success. On a C error, a refused callback or a failure to decode a result it raises `Refused live error`. Use `live` to try another call, roll back or close. Failure of the transport itself raises a plain `NativeError` and retires the handle. A private ticket identifies the resource and its generation.
+
+For example, this caller keeps the cursor after a failed scan and returns the error alongside it. On success the second field holds the bytes.
+
+```heron
+Page = Content (Array Byte) ⊎ Problem NativeError
+
+read_page : Handle Cursor × (ℤ64 × F32 × Byte → F64) ⇝¹ Handle Cursor × Page ✗ NativeError needs scan
+  db, visit ⇒ ⇒ (db, visit) @ scan ▷ (
+      next, data ↦ (next, Content data);
+      ✗ Refused live e ↦ (live, Problem e))
+```
 
 A callback in the declaration above expands to a `Visit` function pointer and a `void *` context. The C signature of `Visit` takes the context first, then `int64_t, float, uint8_t`, and returns `double`. The adapter sends arguments to the waiting Heron script, runs a pure Heron function and returns the scalar answer to C. A foreign pthread may call it. The context is scoped to the call. Do not retain it. The adapter returns zero if the call was cancelled or the context has expired. One callback per call is supported. There is no asynchronous subscription contract.
 

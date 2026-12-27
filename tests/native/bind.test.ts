@@ -42,7 +42,8 @@ const linked = (name: string, profile: string) => {
 test.each(["debug", "release"])("a %s native call can be stopped while it owns its input and resource", (profile) => {
   const bin = linked("main.heron", profile);
   expect(run(bin)).toMatchObject({ status: 0, stdout: "released 44\n", stderr: "" });
-  expect(run(bin, "", "refused")).toMatchObject({ status: 1, stdout: "released 41\n", stderr: "28 out of room" });
+  expect(run(bin, "", "refused")).toMatchObject({ status: 1, stdout: "released 43\n", stderr: "28 out of room" });
+  expect(run(bin, "", "decode")).toMatchObject({ status: 0, stdout: "released 43\n-84 ready", stderr: "" });
   expect(run(bin, "", "record")).toMatchObject({ status: 0, stdout: "right", stderr: "" });
 });
 
@@ -67,6 +68,7 @@ test("bindings are checked at their declarations before any native code runs", (
     ["echo = mirrored", "echo = ⟨1⟩", "NATIVE_BINDING"],
     ["port echo : Text", "port echo : Array Byte", "NATIVE_TYPE"],
     ["    ← db2 @ finish ▷ (✗ e ✗ e.message)\n", "", "ONCE_UNUSED"],
+    ["✗ Refused live e ⇒ cancelled live e; ✗ e ✗ e.message", '✗ _ ✗ "dropped"', "ONCE_UNUSED"],
     ["    (db2, result)", "    _ = spent db\n    (db2, result)", "TYPE_MISMATCH"],
     [", scan, finish, print_bytes", ", finish, print_bytes", "PORT_UNDECLARED"],
     ["    ← result @ print_bytes", "    ← result @ print_bytes\n\nreflected : 𝟙 → Shape (Handle Cursor)\n  () ↦ shape", "SHAPE_UNKNOWN"],
@@ -77,6 +79,8 @@ test("bindings are checked at their declarations before any native code runs", (
     expect(result, result.stderr).toMatchObject({ status: 1, stderr: expect.stringContaining("[" + problem + "]") });
     expect(result.stderr).toContain("bad.heron:");
   }
+  save("reversed.heron", src.replace("NativeError ⊎ Refused Cursor", "Refused Cursor ⊎ NativeError"));
+  invoke(compiler(), "check", path("reversed.heron"));
   const wrong = join(write_files({ "main.heron": src }), "main.heron");
   expect(run(compiler(), "", "check", wrong)).toMatchObject({ status: 1, stderr: expect.stringContaining("heron.native") });
 });

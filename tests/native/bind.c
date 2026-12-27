@@ -27,6 +27,7 @@ int open_gate(gate **out) {
 int close_gate(gate *g) {
     if (!pthread_equal(pthread_self(), g->owner)) abort();
     printf("released %d\n", g->phase);
+    fflush(NULL);
     free(g);
     return 0;
 }
@@ -58,8 +59,15 @@ void started(void) {
 }
 
 int denied(gate *g) {
-    if (g->phase != 41) abort();
-    return heron_error(28, "out of room");
+    if (!pthread_equal(pthread_self(), g->owner) || g->phase != calls) abort();
+    g->phase = ++calls;
+    return g->phase == 42 ? heron_error(28, "out of room") : 0;
+}
+
+heron_text received(gate *g) {
+    if (!pthread_equal(pthread_self(), g->owner) || g->phase != calls) abort();
+    g->phase = ++calls;
+    return g->phase == 42 ? (heron_text){"\xff", 1} : (heron_text){"ready", 5};
 }
 
 shape moved(shape s) {
