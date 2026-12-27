@@ -31,3 +31,26 @@ test.each(["release", "debug"])("calls, returns and back edges keep both signs w
   });
   expect(answers_of(program, profile)(inputs)).toEqual(expected);
 });
+
+const quotients = String.raw`use std/text/text (lines)
+
+line : Text → Text
+  s ↦ join (map [a / d, a / (-d), b / d, b / (-d), a / (-1) + b, (b / d) * 11] decimal) " "
+      where n = scalars s, d = 1 + n mod 7, a = -4611686018427387904 + n, b = 4611686018427387903 - n
+
+main : Text → Text
+  t ↦ join (map (lines t) line) "\n"
+`;
+
+test.each(["debug", "release"])("division preserves floor rounding and promotion at both bounds in %s", (profile) => {
+  const inputs = Array.from({ length: 113 }, (_, n) => "a".repeat(n));
+  const expected = inputs.map((s) => {
+    const n = BigInt(s.length);
+    const d = 1n + (n % 7n);
+    const a = -(1n << 62n) + n;
+    const b = (1n << 62n) - 1n - n;
+    const floor = (x: bigint) => x / d - (x % d < 0n ? 1n : 0n);
+    return [floor(a), floor(-a), floor(b), floor(-b), b - a, floor(b) * 11n].join(" ");
+  });
+  expect(answers_of(quotients, profile)(inputs)).toEqual(expected);
+});
