@@ -1,4 +1,4 @@
-gives Server, Client, Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within, Answer ⊎, fetch, ask_for, ask_bytes, header, text_response, html_response, json_response, not_found, request_from, response_text, url_decoded, url_encoded, query_from, explain_http
+gives Server, Client, Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within, Answer ⊎, fetch, ask_for, ask_bytes, header, text_response, bytes_response, html_response, json_response, typed_json_response, not_found, request_from, response_text, response_bytes, body_text, url_decoded, url_encoded, query_from, explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
@@ -12,13 +12,13 @@ use std/system/stream
 use std/system/tcp
 use std/tls/certified (usual_config)
 use std/language/html (Html, page_text)
-use std/format/json (Json, json_text)
+use std/format/json (Json, json_text, encode)
 use std/data/list as lists
 use std/number/integer as numbers (NotNumber)
 use std/text/text as texts
 
 Request   = Request {method : Text, path : Text, query : List (Text × Text), headers : List (Text × Text), body : Text, content : Array Byte}
-Response  = Response {status : ℤ, headers : List (Text × Text), body : Text}
+Response  = Response {status : ℤ, headers : List (Text × Text), body : Text} ⊎ ByteResponse {status : ℤ, headers : List (Text × Text), content : Array Byte}
 HttpWrong = HttpWrong ℤ Text
 Coming    = Whole Request Text ⊎ Partial
 Answer    = Answer {status : ℤ, headers : List (Text × Text), content : Array Byte}
@@ -28,7 +28,7 @@ Hearing   = Hearing {reader : h1.Reader, head : Maybe message.Response, parts : 
 most_head = 65536
 most_body = 10485760
 
-ports RequestIo = receive_within, steady_time, send
+ports RequestIo = receive_within, steady_time, send_bytes
 ports Server    = accept, RequestIo, close
 ports Client    = read, Lookup, SecureStream
 
@@ -69,7 +69,7 @@ incoming : Peer × List h1.Event ⇝¹ 𝟙 ✗ NetError needs RequestIo, respon
   client, h1.Broken status reason ∷ _         ⇒ ⇒ refused client status reason
   client, h1.RequestHead _ (message.Sized n) _ ∷ _   when n > most_body ⇒ ⇒ refused client 413 "the body is too long"
   client, h1.RequestHead head _ minor ∷ rest  ⇒
-    ← (message.has_word head.fields "expect" "100-continue" ▷ (True ↦ (client.guest, "HTTP/1.1 100 Continue\r\n\r\n") @ send; False ↦ answer ()))
+    ← (message.has_word head.fields "expect" "100-continue" ▷ (True ↦ (client.guest, bytes "HTTP/1.1 100 Continue\r\n\r\n") @ send_bytes; False ↦ answer ()))
     ⇒ incoming (client {incoming = Reading head minor 0 []}) rest
   client, h1.Content b ∷ rest  ⇒ ⇒ client.incoming ▷ (
       Reading head minor n parts ↦ incoming (client {incoming = Reading head minor (n + #b) (b ∷ parts)}) rest when n + #b ≤ most_body;
@@ -81,15 +81,15 @@ incoming : Peer × List h1.Event ⇝¹ 𝟙 ✗ NetError needs RequestIo, respon
     ← answer ()
     ⇒ incoming client rest
 
-refused : Peer × ℤ × Text ⇝¹ 𝟙 ✗ NetError needs send
-  client, status, why ⇒ ⇒ (client.guest, response_text (text_response status why) True) @ send
+refused : Peer × ℤ × Text ⇝¹ 𝟙 ✗ NetError needs send_bytes
+  client, status, why ⇒ ⇒ (client.guest, response_bytes (text_response status why) True) @ send_bytes
 
 responded : Peer × message.Request × ℤ × Array Byte × List h1.Event ⇝¹ 𝟙 ✗ NetError needs RequestIo, respond
   client, head, minor, content, rest ⇒
     (path, query) = parts_of head.target
     response      ← Request {method = head.method, path, query, headers = head.fields, content, body = lossy_text content} @ respond
     last          = ¬ h1.keeps_open minor head.fields ∨ message.has_word response.headers "connection" "close" ∨ head.method = "CONNECT" ∨ message.has_word head.fields "connection" "upgrade"
-    ← (client.guest, written_response response last (head.method = "HEAD")) @ send
+    ← (client.guest, written_response response last (head.method = "HEAD")) @ send_bytes
     now           ← () @ steady_time
     ⇒ last ▷ (True ↦ answer (); False ↦ incoming (client {incoming = WaitingForHead, end = now + client.time * 1000000}) rest)
 
@@ -201,15 +201,33 @@ reason : ℤ → Text
   505  ↦ "HTTP Version Not Supported"
   _    ↦ "Status"
 
+body_text : Response → Text
+  Response _ _ t            ↦ t
+  ByteResponse _ _ content  ↦ lossy_text content
+
+body_bytes : Response → Array Byte
+  Response _ _ t            ↦ bytes t
+  ByteResponse _ _ content  ↦ content
+
 response_text : Response × Bool → Text
+  response, last ↦ response_head response last (#bytes body) ⧺ body   where body = body_text response
+
+response_bytes : Response × Bool → Array Byte
   response, last ↦ written_response response last False
 
-written_response : Response × Bool × Bool → Text
-  Response {status, headers, body}, last, head ↦ "HTTP/1.1 " ⧺ decimal status ⧺ " " ⧺ reason status ⧺ "\r\n" ⧺ header_text headers ⧺ "content-length: " ⧺ decimal (#bytes body) ⧺ "\r\n"
-      ⧺ (last ▷ (True ↦ "connection: close\r\n"; False ↦ "")) ⧺ "\r\n" ⧺ (head ▷ (True ↦ ""; False ↦ body))
+written_response : Response × Bool × Bool → Array Byte
+  response, last, head ↦ head ▷ (True ↦ first; False ↦ first ⧺ body)
+      where body = body_bytes response, first = bytes (response_head response last (#body))
+
+response_head : Response × Bool × ℤ → Text
+  response, last, count ↦ "HTTP/1.1 " ⧺ decimal response.status ⧺ " " ⧺ reason response.status ⧺ "\r\n" ⧺ header_text response.headers ⧺ "content-length: " ⧺ decimal count ⧺ "\r\n"
+      ⧺ (last ▷ (True ↦ "connection: close\r\n"; False ↦ "")) ⧺ "\r\n"
 
 header_text : List (Text × Text) → Text
-  headers ↦ fold headers "" (t, (name, value) ↦ t ⧺ on_one_line name ⧺ ": " ⧺ on_one_line value ⧺ "\r\n")
+  headers ↦ fold headers "" (t, (name, value) ↦ texts.lower (texts.trim name) ▷ (
+      "content-length" ↦ t;
+      "transfer-encoding" ↦ t;
+      _ ↦ t ⧺ on_one_line name ⧺ ": " ⧺ on_one_line value ⧺ "\r\n"))
 
 on_one_line : Text → Text
   t ↦ texts.replace (texts.replace t "\r" " ") "\n" " "
@@ -217,11 +235,17 @@ on_one_line : Text → Text
 text_response : ℤ × Text → Response
   status, body ↦ typed status "text/plain; charset=utf-8" body
 
+bytes_response : ℤ × Text × Array Byte → Response
+  status, kind, content ↦ ByteResponse {status, headers = [("content-type", kind)], content}
+
 html_response : ℤ × Html → Response
   status, page ↦ typed status "text/html; charset=utf-8" (page_text page)
 
 json_response : ℤ × Json → Response
   status, value ↦ typed status "application/json" (json_text value)
+
+typed_json_response : ∀ A. ℤ × A × Shape A → Response
+  status, value, kind ↦ typed status "application/json" (encode value kind)
 
 typed : ℤ × Text × Text → Response
   status, kind, body ↦ Response {status, headers = [("content-type", kind)], body}
@@ -332,8 +356,14 @@ test asked_from from "RFC 9112, 3. Request Line"
 law response_text
   ∀ status : 200‥599, body. (read_back (response_text (Response {status, headers = [], body}) True) ▷ (found ↦ found.status = status ∧ found.content = bytes body))   when status ≠ 204 ∧ status ≠ 304
 
+law response_bytes
+  ∀ body : Array Byte. (read_bytes_back (response_bytes (bytes_response 200 "application/octet-stream" body) True) ▷ (found ↦ found.status = 200 ∧ found.content = body))
+
 read_back : Text → Answer ✗ HttpWrong
-  t ↦ h1.read_more (h1.expecting (h1.response_reader h1.usual_limits) "GET") (bytes t) ▷ (reader, events ↦ with_events (Hearing {reader, head = None, parts = [], whole = False}) (events ⧺ h1.read_end reader)) ▷ (
+  t ↦ read_bytes_back (bytes t)
+
+read_bytes_back : Array Byte → Answer ✗ HttpWrong
+  content ↦ h1.read_more (h1.expecting (h1.response_reader h1.usual_limits) "GET") content ▷ (reader, events ↦ with_events (Hearing {reader, head = None, parts = [], whole = False}) (events ⧺ h1.read_end reader)) ▷ (
       found ↦ Answer {status = found.head ▷ (Some head ↦ head.status; None ↦ 0), headers = [], content = joined (reverse found.parts)})
 
 test url_encoded from "RFC 3986, 2.1 Percent-Encoding"
@@ -342,6 +372,9 @@ test url_encoded from "RFC 3986, 2.1 Percent-Encoding"
 law url_encoded
   ∀ t. url_decoded (url_encoded t) = t
   ∀ a, b. url_encoded (a ⧺ b) = url_encoded a ⧺ url_encoded b
+
+test response_bytes from "RFC 9112"
+  (ByteResponse 200 [("Content-Length", "1"), ("TRANSFER-ENCODING", "chunked")] [0, 128, 255], True) ↦ bytes "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n" ⧺ [0, 128, 255]
 
 test response_text from "RFC 9112"
   (Response {status = 200, headers = [("x", "a\r\nb: c")], body = "é"}, True) ↦ "HTTP/1.1 200 OK\r\nx: a  b: c\r\ncontent-length: 2\r\nconnection: close\r\n\r\né"
