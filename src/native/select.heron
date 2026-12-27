@@ -1,0 +1,88 @@
+gives Selection ⊎, Unit ⊎, Definition ⊎, select, present, symbol_key
+
+use data/table
+use data/list (try_fold)
+use native/archive
+use native/binary
+use native/object
+use std/data/array (list_of)
+use std/data/bytes (same_at)
+use std/data/list (numbered)
+use std/number/integer (larger)
+
+Unit       = Unit {index : ℤ, file : Object, omitted : Numbered Bool}
+Definition = Provided ⊎ InObject ℤ Text Symbol ⊎ Storage ℤ ℤ
+Selection  = Selection {units : List Unit, symbols : Table Definition}
+Search     = Search {units : List Unit, next : ℤ, symbols : Table Definition, groups : Table Bool, todo : List (Text × Text), archives : List (ℤ × Archive), pulled : Numbered Bool}
+
+symbol_key : ℤ × ℤ → ℤ
+  id, slot ↦ id * 2^32 + slot
+
+present : Unit × ℤ → Bool
+  unit, section ↦ find_number unit.omitted section = None
+
+select : List (Text × Bin) × List Text × List Text → Selection ✗ Text
+  files, provided, roots ↦ Selection (reverse result.units) result.symbols
+      where initial = Search {units = [], next = 0, symbols = fold provided Empty (table, w ↦ put table w Provided),
+                groups = Empty, todo = map roots (w ↦ ("entry", w)), archives = [], pulled = Bare},
+            loaded = try_fold (numbered files) initial load,
+            result = complete (loaded {archives = reverse loaded.archives})
+
+load : Search × (ℤ × (Text × Bin)) → Search ✗ Text
+  search, (i, (path, b))  ↦ search {archives = (i, archive path b) ∷ search.archives}   when same_at b 0 (bytes "!<arch>\n") ∨ same_at b 0 (bytes "!<thin>\n")
+  search, (_, (path, b))  ↦ added search (object path b)
+
+added : Search × Object → Search ✗ Text
+  search, file ↦ try_fold (list_of file.symbols) next (s, sym ↦ include s unit sym)
+      where (groups, omitted) = fold file.groups (search.groups, Bare) combine, unit = Unit search.next file omitted,
+            next = search {groups = groups, units = unit ∷ search.units, next = search.next + 1}
+
+combine : (Table Bool × Numbered Bool) × Group → Table Bool × Numbered Bool
+  (seen, omitted), Group name members ↦ find seen name ▷ (
+      None ↦ (put seen name True, omitted);
+      Some _ ↦ (seen, fold members omitted (skipped, i ↦ put_number skipped i True)))
+
+include : Search × Unit × Symbol → Search ✗ Text
+  search, _, sym     ↦ search   when sym.binding = Local
+  search, unit, sym  ↦ sym.location ▷ (
+      Undefined ↦ search {todo = (unit.file.name, sym.name) ∷ search.todo} when sym.binding = Global;
+      Undefined ↦ search;
+      Defined i _ ↦ search when ¬ present unit i;
+      _ ↦ search {symbols = put search.symbols sym.name (choose unit sym (find search.symbols sym.name))})
+
+choose : Unit × Symbol × Maybe Definition → Definition ✗ Text
+  unit, sym, Some Provided                  ✗ unit.file.name ⧺ ": duplicate definition of " ⧺ sym.name
+  unit, sym, Some (InObject id first old)   ↦ sym.binding = Weak ▷ (
+      True ↦ InObject id first old;
+      False ↦ definition unit sym when old.binding = Weak;
+      False ↦ InObject id first old when tentative sym;
+      False ✗ unit.file.name ⧺ ": duplicate strong symbol " ⧺ sym.name ⧺ " from " ⧺ first)
+  unit, sym, Some (Storage size alignment)  ↦ sym.location ▷ (
+      Common a ↦ Storage (larger size sym.size) (larger a alignment);
+      _ ↦ Storage size alignment when sym.binding = Weak;
+      _ ↦ definition unit sym)
+  unit, sym, None                           ↦ definition unit sym
+
+tentative : Symbol → Bool
+  sym ↦ sym.location ▷ (Common _ ↦ True; _ ↦ False)
+
+definition : Unit × Symbol → Definition
+  unit, sym ↦ sym.location ▷ (
+      Common alignment ↦ Storage sym.size alignment;
+      _ ↦ InObject unit.index unit.file.name sym)
+
+complete : Search → Search ✗ Text
+  trust finishes
+  search  ↦ search.todo ▷ (
+      [] ↦ search;
+      (path, name) ∷ rest ↦ find search.symbols name ▷ (
+      Some _ ↦ complete (search {todo = rest});
+      None ↦ pull search.archives search.pulled name ▷ (
+          None ✗ path ⧺ ": undefined native symbol " ⧺ name;
+          Some (key, file) ↦ complete (added (search {pulled = put_number search.pulled key True}) file))))
+
+pull : List (ℤ × Archive) × Numbered Bool × Text → Maybe (ℤ × Object) ✗ Text
+  [], _, _                 ↦ None
+  (id, a) ∷ rest, seen, w  ↦ keep (providers a w) (m ↦ find_number seen (id * 2^64 + m.key) = None) ▷ (
+      [] ↦ pull rest seen w;
+      m ∷ _ ↦ Some (id * 2^64 + m.key, member_object a m))

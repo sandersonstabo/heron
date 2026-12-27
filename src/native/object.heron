@@ -1,0 +1,151 @@
+gives Object ⊎, Section ⊎, Symbol ⊎, Binding ⊎, Location ⊎, Relocation ⊎, Method ⊎, Group ⊎, object, allocated, tls, writable, executable, width
+
+use native/binary
+use std/data/array (array_of)
+use std/data/list (range, try_map, try_fold, flatten)
+use std/text/text (starts_with)
+
+Section    = Section {index : ℤ, name : Text, kind : ℤ, flags : ℤ, size : ℤ, alignment : ℤ, content : Bin, link : ℤ, info : ℤ, stride : ℤ}
+Binding    = Local ⊎ Global ⊎ Weak
+Location   = Undefined ⊎ Absolute ℤ ⊎ Common ℤ ⊎ Defined ℤ ℤ
+Symbol     = Symbol {index : ℤ, name : Text, binding : Binding, kind : ℤ, visibility : ℤ, location : Location, size : ℤ}
+Method     = Absolute64 ⊎ Absolute32 ⊎ Signed32 ⊎ Relative32 ⊎ Relative64 ⊎ ViaGot ⊎ ThreadOffset ⊎ ThreadGot
+Relocation = Relocation {section : ℤ, offset : ℤ, method : Method, symbol : ℤ, addend : ℤ}
+Group      = Group Text (List ℤ)
+Object     = Object {name : Text, sections : Array Section, symbols : Array Symbol, relocations : List Relocation, groups : List Group}
+
+allocated : Section → Bool
+  s ↦ (s.flags ∧ 2) ≠ 0
+
+tls : Section → Bool
+  s ↦ (s.flags ∧ 1024) ≠ 0
+
+writable : Section → Bool
+  s ↦ (s.flags ∧ 1) ≠ 0
+
+executable : Section → Bool
+  s ↦ (s.flags ∧ 4) ≠ 0
+
+object : Text × Bin → Object ✗ Text
+  name, input ↦ read_object name input ▷ (value ↦ value; ✗ why ✗ name ⧺ ": " ⧺ why)
+
+read_object : Text × Bin → Object ✗ Text
+  name, b ↦ Object {name, sections, symbols, relocations, groups}
+      where _ = validate b, offset = long b 40, first = slice b offset 64, count = extended (short b 60) 0 (long first 32),
+            _ = required (count > 0 ∧ long first 0 = 0 ∧ long first 8 = 0 ∧ long first 16 = 0 ∧ long first 24 = 0) "invalid null section",
+            table = slice b offset (count * 64), strings = extended (short b 62) 65535 (word first 40),
+            names = string_table b table strings, headers = try_map (range 0 (count - 1)) (i ↦ read_section b table names i),
+            sections = array_of headers, symtab = symbol_table headers, symbols = read_symbols sections symtab,
+            relocations = flatten (try_map (keep headers (s ↦ s.kind = 4 ∨ s.kind = 9)) (s ↦ read_relocations sections symbols symtab.index s)),
+            groups = try_map (keep headers (s ↦ s.kind = 17)) (s ↦ read_group sections symbols symtab.index s)
+
+validate : Bin → 𝟙 ✗ Text
+  b ↦ ()
+      where _ = required (#b ≥ 64) "truncated ELF header",
+            _ = required (word b 0 = 0x464C457F ∧ short b 4 = 258 ∧ item_at b 6 = 1 ∧ (item_at b 7 = 0 ∨ item_at b 7 = 3)) "expected little-endian ELF64 for Linux",
+            _ = required (short b 16 = 1 ∧ short b 18 = 62 ∧ word b 20 = 1 ∧ word b 48 = 0) "expected a relocatable x86-64 object",
+            _ = required (short b 52 = 64 ∧ short b 58 = 64 ∧ long b 40 ≥ 64) "invalid ELF section table"
+
+extended : ℤ × ℤ × ℤ → ℤ
+  n, marker, value ↦ n = marker ▷ (True ↦ value; False ↦ n)
+
+string_table : Bin × Bin × ℤ → Bin ✗ Text
+  b, table, index ↦ strings (slice b (long h 24) (long h 32))
+      where h = slice table (64 * index) 64, _ = required (word h 4 = 3) "expected a section name table"
+
+strings : Bin → Bin ✗ Text
+  b  ↦ b   when #b > 0 ∧ item_at b 0 = 0 ∧ item_at b (#b - 1) = 0
+  _  ✗ "invalid ELF string table"
+
+read_section : Bin × Bin × Bin × ℤ → Section ✗ Text
+  b, table, names, i ↦ section_checked (Section {index = i, name, kind, flags = long h 8, size, alignment, content, link = word h 40, info = word h 44, stride = long h 56})
+      where h = slice table (64 * i) 64, name = text_at names (word h 0), kind = word h 4, size = long h 32, alignment = extended (long h 48) 0 1,
+            content = (kind = 8 ∨ kind = 0) ▷ (True ↦ part b 0 0; False ↦ slice b (long h 24) size)
+
+section_checked : Section → Section ✗ Text
+  s  ✗ "invalid alignment in " ⧺ s.name                      when ¬ valid_alignment s.alignment
+  s  ✗ "LTO is not a native object. Compile without -flto"   when starts_with s.name ".gnu.lto_" ∨ s.name = ".llvmbc"
+  s  ✗ "executable stack requested by " ⧺ s.name             when s.name = ".note.GNU-stack" ∧ executable s
+  s  ✗ "invalid permission flags in " ⧺ s.name               when allocated s ∧ writable s ∧ executable s
+  s  ✗ "unsupported flags in " ⧺ s.name                      when allocated s ∧ (s.flags ∧ 0x90000980) ≠ 0
+  s  ✗ "invalid TLS section " ⧺ s.name                       when tls s ∧ (¬ allocated s ∨ ¬ writable s ∨ (s.kind ≠ 1 ∧ s.kind ≠ 8))
+  s  ✗ "unsupported section " ⧺ s.name ⧺ " of type " ⧺ decimal s.kind   when allocated s ∧ ¬ loadable s.kind
+  s  ↦ s
+
+loadable : ℤ → Bool
+  kind ↦ kind = 1 ∨ kind = 7 ∨ kind = 8 ∨ kind = 14 ∨ kind = 15 ∨ kind = 16 ∨ kind = 0x70000001
+
+symbol_table : List Section → Section ✗ Text
+  sections ↦ keep sections (s ↦ s.kind = 2) ▷ (
+      [s] ↦ s when s.stride = 24 ∧ s.size ≥ 24 ∧ s.size mod 24 = 0 ∧ s.info ≥ 1 ∧ s.info ≤ s.size / 24;
+      [] ✗ "missing ELF symbol table";
+      _ ✗ "expected a single valid ELF symbol table")
+
+read_symbols : Array Section × Section → Array Symbol ✗ Text
+  sections, table ↦ array_of (try_map (range 0 (table.size / 24 - 1)) (i ↦ read_symbol sections table names i))
+      where s = checked sections table.link "string table", _ = required (s.kind = 3) "invalid symbol name table", names = strings s.content,
+            _ = required (long table.content 0 = 0 ∧ long table.content 8 = 0 ∧ long table.content 16 = 0) "invalid null symbol"
+
+read_symbol : Array Section × Section × Bin × ℤ → Symbol ✗ Text
+  sections, table, names, i ↦ Symbol {index = i, name, binding, kind, visibility, location, size}
+      where s = slice table.content (24 * i) 24, info = item_at s 4, name = text_at names (word s 0),
+            binding = info / 16 ▷ (0 ↦ Local; 1 ↦ Global; 2 ↦ Weak; _ ✗ "unsupported binding of " ⧺ name),
+            kind = info mod 16, visibility = item_at s 5, size = long s 16,
+            _ = required (kind ≤ 6 ∧ visibility ≤ 3) ("unsupported symbol " ⧺ name),
+            _ = required ((binding = Local) = (i < table.info) ∧ (binding = Local ∨ name ≠ "")) ("invalid symbol binding at " ⧺ decimal i),
+            location = located sections (short s 6) (long s 8) size kind name,
+            _ = required (i = 0 ∨ binding ≠ Local ∨ location ≠ Undefined) "undefined local symbol"
+
+located : Array Section × ℤ × ℤ × ℤ × ℤ × Text → Location ✗ Text
+  _, 0, _, _, _, _                       ↦ Undefined
+  _, 65521, value, _, _, _               ↦ Absolute value
+  _, 65522, value, _, _, _               ↦ Common value                              when valid_alignment value
+  _, i, _, _, _, name                    ✗ "unsupported section index for " ⧺ name   when i ≥ 65280
+  sections, i, offset, size, kind, name  ↦ Defined i offset
+      where s = checked sections i "symbol section",
+            _ = required (offset + size ≤ s.size) ("symbol " ⧺ name ⧺ " extends beyond " ⧺ s.name),
+            _ = required (kind ≠ 6 ∨ tls s) ("TLS symbol " ⧺ name ⧺ " outside a TLS section")
+
+read_group : Array Section × Array Symbol × ℤ × Section → Group ✗ Text
+  sections, symbols, tab, s ↦ Group signature.name members
+      where _ = required (s.link = tab ∧ s.stride = 4 ∧ s.size ≥ 8 ∧ s.size mod 4 = 0 ∧ word s.content 0 = 1) ("unsupported group " ⧺ s.name),
+            signature = checked symbols s.info "group signature", _ = required (signature.name ≠ "") "unnamed section group",
+            members = try_map (range 1 (s.size / 4 - 1)) (i ↦ member sections (word s.content (4 * i)))
+
+member : Array Section × ℤ → ℤ ✗ Text
+  sections, i ↦ i   where s = checked sections i "group member", _ = required ((s.flags ∧ 512) ≠ 0) ("invalid group member " ⧺ s.name)
+
+read_relocations : Array Section × Array Symbol × ℤ × Section → List Relocation ✗ Text
+  sections, symbols, tab, s ↦ allocated target ▷ (
+      False ↦ [];
+      True ↦ reverse (try_fold (range 0 (s.size / 24 - 1)) [] (found, i ↦ relocation target symbols (slice s.content (i * 24) 24) found)) when s.kind = 4 ∧ s.stride = 24 ∧ s.size mod 24 = 0 ∧ s.link = tab;
+      True ✗ "invalid or unsupported relocation table " ⧺ s.name)
+      where target = checked sections s.info "relocation target"
+
+relocation : Section × Array Symbol × Bin × List Relocation → List Relocation ✗ Text
+  target, symbols, r, found ↦ kind = 0 ▷ (
+      True ↦ found;
+      False ↦ relocate target (long r 0) kind (checked symbols (word r 12) "relocation symbol") (signed (long r 16)) ∷ found)
+      where kind = word r 8
+
+relocate : Section × ℤ × ℤ × Symbol × ℤ → Relocation ✗ Text
+  target, offset, code, sym, addend ↦ Relocation {section = target.index, offset, method, symbol = sym.index, addend}
+      where method = code ▷ (
+                1 ↦ Absolute64;
+                2 ↦ Relative32;
+                4 ↦ Relative32;
+                9 ↦ ViaGot;
+                10 ↦ Absolute32;
+                11 ↦ Signed32;
+                22 ↦ ThreadGot;
+                23 ↦ ThreadOffset;
+                24 ↦ Relative64;
+                41 ↦ ViaGot;
+                42 ↦ ViaGot;
+                _ ✗ "unsupported relocation " ⧺ decimal code ⧺ " in " ⧺ target.name ⧺ " for " ⧺ sym.name),
+            _ = required (target.kind ≠ 8 ∧ offset + width method ≤ target.size) ("relocation outside " ⧺ target.name ⧺ " for " ⧺ sym.name)
+
+width : Method → ℤ
+  Absolute64  ↦ 8
+  Relative64  ↦ 8
+  _           ↦ 4
