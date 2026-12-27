@@ -1,5 +1,6 @@
 gives saved_graph, updated_graph
 
+use check/calls (called)
 use check/finishing (Certificates, vertices, examined_group, name_of, called_from, helpers, same_calls, same_results_for)
 use check/known (Known)
 use data/graph (circles)
@@ -11,15 +12,14 @@ use std/data/array as rows
 use tool/history
 use tool/record (agrees)
 
-Nodes = Nodes {names : Table ℤ, found : Numbered Item, dirty : Numbered 𝟙}
-Work  = Work {known : Known, nodes : Nodes, arcs : Array (List ℤ), body : Item → Item ✗ Invalid, before : Item → Item ✗ Invalid}
-Group = Group (List ℤ) Text
+Work  = Work {known : Known, items : List (ℤ × Item), dirty : Numbered (Item × Item), body : Item → Item ✗ Invalid}
+Group = Group (List ℤ) (List ℤ) Text
 
 saved_graph : Certificates → Text
-  Certificates arcs proofs ↦ recorded (map proofs (group, evidence ↦ Group group (encoded evidence))) arcs
+  Certificates arcs proofs ↦ recorded (map proofs (group, evidence ↦ Group group (helpers arcs group) (encoded evidence))) arcs
 
 recorded : List Group × Array (List ℤ) → Text
-  groups, arcs ↦ field (join (map groups (Group group proof ↦ row group ⧺ field proof)) "") ⧺ join (map (rows.list_of arcs) row) ""
+  groups, arcs ↦ field (join (map groups (Group group used proof ↦ row group ⧺ row used ⧺ field proof)) "") ⧺ join (map (rows.list_of arcs) row) ""
 
 row : List ℤ → Text
   ns ↦ natural (#ns) ⧺ join (map ns natural) ""
@@ -27,8 +27,8 @@ row : List ℤ → Text
 groups_in : Array Byte × ℤ → List Group ✗ Invalid
   trust finishes
   b, at  ↦ []   when at = #b
-  b, at  ↦ Group group proof ∷ groups_in b next
-      where (n, i) = number b at, (group, j) = row_in b i n, (proof, next) = read_field b j
+  b, at  ↦ Group group used proof ∷ groups_in b next
+      where (n, i) = number b at, (group, j) = row_in b i n, (k, pos) = number b j, (used, end) = row_in b pos k, (proof, next) = read_field b end
 
 edges_in : Array Byte × ℤ → List (List ℤ) ✗ Invalid
   trust finishes
@@ -40,53 +40,50 @@ row_in : Array Byte × ℤ × ℤ → List ℤ × ℤ ✗ Invalid
   b, at, n  ↦ (first ∷ rest, next)   where (first, i) = number b at, (rest, next) = row_in b i (n - 1)
 
 updated_graph : Text × Known × Table ℤ × List Item × (Item → Bool) × (Item → Item ✗ Invalid) × (Item → Item ✗ Invalid) → Text ✗ Invalid
-  saved, known, starts, items, changed, body, before ↦ same ∧ prior = proofs ▷ (True ↦ saved; False ↦ recorded proofs arcs)
-      where b = bytes saved, (history, start) = read_field b 0, prior = groups_in (bytes history) 0, old = edges_in b start,
-            nodes = located (vertices items) starts changed (Nodes Empty Bare Bare),
-            next = updated_rows old nodes 0, same = old = next, arcs = rows.array_of next, work = Work {known, nodes, arcs, body, before},
-            proofs = same ▷ (
-                True ↦ try_map prior (Group group earlier ↦ reconsider work group (Some earlier));
-                False ↦ regrouped work (rows.array_of old) prior)
+  saved, known, starts, items, changed, body, before ↦ same ∧ every prior (group ↦ reusable work group) ▷ (
+      True ↦ saved;
+      False ↦ regrouped work prior (edges_in b start))
+      where b = bytes saved, (history, start) = read_field b 0, prior = groups_in (bytes history) 0,
+            placed = numbered (vertices items) starts "" 0, edits = keep placed (_, item ↦ changed item),
+            (dirty, same) = try_fold edits (Bare, True) ((table, same), (n, item) ↦ (put_number table n (old, item), same ∧ calls old = calls item) where old = before item),
+            work = Work {known, items = placed, dirty, body}
 
-regrouped : Work × Array (List ℤ) × List Group → List Group ✗ Invalid
-  work, old, prior ↦ try_map (circles work.arcs) (group ↦ reconsider work group (previous by_first old work.arcs group))
-      where by_first = fold prior Bare (table, entry ↦ entry ▷ (Group (n ∷ _) _ ↦ put_number table n entry; _ ↦ table))
+calls : Item → List Text
+  Item _ d ↦ called d
 
-previous : Numbered Group × Array (List ℤ) × Array (List ℤ) × List ℤ → Maybe Text
-  table, old, next, n ∷ ns  ↦ find_number table n ▷ (
-      Some (Group group earlier) ↦ Some earlier when group = n ∷ ns ∧ helpers old group = helpers next group;
-      _ ↦ None)
-  _, _, _, []               ↦ None
+numbered : List Item × Table ℤ × Text × ℤ → List (ℤ × Item) ✗ Invalid
+  [], _, _, _                             ↦ []
+  Item path d ∷ rest, starts, last, next  ↦ (n, Item path d) ∷ numbered rest starts path (n + 1)
+      where n = path = last ▷ (True ↦ next; False ↦ find starts path ▷ (Some i ↦ i; None ✗ Invalid))
 
-located : List Item × Table ℤ × (Item → Bool) × Nodes → Nodes ✗ Invalid
-  [], _, _, nodes                             ↦ nodes
-  Item path d ∷ rest, starts, changed, nodes  ↦ located rest (put starts path (n + 1)) changed next
-      where item = Item path d, n = find starts path ▷ (Some i ↦ i; None ✗ Invalid), w = name_of item ▷ (Some name ↦ name; None ✗ Invalid),
-            next = Nodes (put nodes.names w n) (put_number nodes.found n item) (changed item ▷ (True ↦ put_number nodes.dirty n (); False ↦ nodes.dirty))
+regrouped : Work × List Group × List (List ℤ) → Text ✗ Invalid
+  work, prior, old ↦ recorded proofs arcs
+      where names = fold work.items Empty (table, (n, item) ↦ name_of item ▷ (Some w ↦ put table w n; None ↦ table)),
+            next = updated_rows old names work.dirty 0, arcs = rows.array_of next,
+            found = fold work.items Bare (table, (n, item) ↦ put_number table n item),
+            earlier = fold prior Bare (table, entry ↦ entry ▷ (Group (n ∷ _) _ _ ↦ put_number table n entry; _ ↦ table)),
+            groups = old = next ▷ (True ↦ map prior (Group group _ _ ↦ group); False ↦ circles arcs),
+            proofs = try_map groups (group ↦ reconsider work found earlier group (helpers arcs group))
 
-updated_rows : List (List ℤ) × Nodes × ℤ → List (List ℤ)
-  [], _, _              ↦ []
-  row ∷ rest, nodes, n  ↦ next ∷ updated_rows rest nodes (n + 1)
-      where next = find_number nodes.dirty n ▷ (Some _ ↦ find_number nodes.found n ▷ (Some item ↦ called_from nodes.names item; None ↦ row); None ↦ row)
+updated_rows : List (List ℤ) × Table ℤ × Numbered (Item × Item) × ℤ → List (List ℤ)
+  [], _, _, _                  ↦ []
+  row ∷ rest, names, dirty, n  ↦ next ∷ updated_rows rest names dirty (n + 1)
+      where next = find_number dirty n ▷ (Some (_, item) ↦ called_from names item; None ↦ row)
 
-reconsider : Work × List ℤ × Maybe Text → Group ✗ Invalid
-  work, group, earlier ↦ earlier ▷ (
-      Some text ↦ Group group text when reusable work group others text;
-      _ ↦ refreshed work group others)
-      where others = helpers work.arcs group
+reconsider : Work × Numbered Item × Numbered Group × List ℤ × List ℤ → Group ✗ Invalid
+  work, found, earlier, n ∷ rest, others  ↦ find_number earlier n ▷ (
+      Some (Group group used text) ↦ Group group used text when group = n ∷ rest ∧ used = others ∧ reusable work (Group group used text);
+      _ ↦ refreshed work found (n ∷ rest) others)
+  _, _, _, [], _                          ✗ Invalid
 
-reusable : Work × List ℤ × List ℤ × Text → Bool
-  work, group, others, text ↦ (members = [] ∧ used = []) ∨ (matches work members used text ▷ (ok ↦ ok; ✗ _ ↦ False))
-      where changed = (n ↦ find_number work.nodes.dirty n ≠ None), members = keep group changed, used = keep others changed
+reusable : Work × Group → Bool
+  work, Group group others text ↦ (members = [] ∧ used = []) ∨ (decoded text ▷ (
+      proof ↦ same_results_for work.known proof (map (members ⧺ used) (_, item ↦ item)) ∧ every members (old, item ↦ same_calls work.known proof old item);
+      ✗ _ ↦ False))
+      where changed = (n ↦ find_number work.dirty n ▷ (Some pair ↦ [pair]; None ↦ [])),
+            members = flatten (map group changed), used = flatten (map others changed)
 
-matches : Work × List ℤ × List ℤ × Text → Bool ✗ Invalid
-  work, members, used, text ↦ same_results_for work.known proof (items ⧺ helpers) ∧ every items (item ↦ work.before item ▷ (old ↦ same_calls work.known proof old item; ✗ _ ↦ False))
-      where proof = decoded text, items = try_map members (n ↦ required work.nodes n), helpers = try_map used (n ↦ required work.nodes n)
-
-required : Nodes × ℤ → Item ✗ Invalid
-  nodes, n ↦ find_number nodes.found n ▷ (Some item ↦ item; None ✗ Invalid)
-
-refreshed : Work × List ℤ × List ℤ → Group ✗ Invalid
-  work, group, others ↦ Group group (encoded evidence)
-      where restored = (n ↦ work.body (required work.nodes n)),
+refreshed : Work × Numbered Item × List ℤ × List ℤ → Group ✗ Invalid
+  work, found, group, others ↦ Group group others (encoded evidence)
+      where restored = (n ↦ find_number found n ▷ (Some item ↦ work.body item; None ✗ Invalid)),
             (evidence, wrong) = examined_group work.known (try_map group restored) (try_map others restored), _ = agrees (wrong = [])
