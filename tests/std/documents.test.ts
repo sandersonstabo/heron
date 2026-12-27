@@ -1,10 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { asked, built, damaged, profiles } from "./built.ts";
 
-const program = `use std/format/pdf/document
-use std/format/pdf/text
-use std/format/pdf/draw as draw
-use std/format/pdf/draw (Mark, Page, Font, Family, Colour)
+const program = `use std/format/pdf
+use std/format/pdf_text
+use std/format/pdf_draw as draw
+use std/format/pdf_draw (Mark, Page, Font, Family, Colour)
 use std/compress/output
 use std/encoding/hex
 use std/text/text (split, replace)

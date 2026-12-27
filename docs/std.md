@@ -39,11 +39,11 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `format/layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
 | `format/parquet` | Apache Parquet: `read` with a largest size, `open`, `group` and `group_columns` for a part of a file, `write`, and `write_with` for the packing, the size of the groups and the way each column is written |
-| `format/pdf/document` | `open` reads the objects of a file, however they are kept, and finds them again when its table is broken. `pages`, `field` and `stream_content` go through them, and `pdf_file` writes objects |
-| `format/pdf/draw` | `document` makes pages of words, boxes, lines, pictures and photos with the standard fonts, `text_width` and `broken_lines` fit text |
-| `format/pdf/letters` | The letters and widths of the standard fonts, and the names of letters |
-| `format/pdf/objects` | One PDF object, read and written |
-| `format/pdf/text` | `file_text` and `page_text`, and `page_runs` with the place and size of each piece of text |
+| `format/pdf` | `open` reads the objects of a file, however they are kept, and finds them again when its table is broken. `pages`, `field` and `stream_content` go through them, and `pdf_file` writes objects |
+| `format/pdf_draw` | `document` makes pages of words, boxes, lines, pictures and photos with the standard fonts, `text_width` and `broken_lines` fit text |
+| `format/pdf_letters` | The letters and widths of the standard fonts, and the names of letters |
+| `format/pdf_objects` | One PDF object, read and written |
+| `format/pdf_text` | `file_text` and `page_text`, and `page_runs` with the place and size of each piece of text |
 | `format/picture` | The picture all picture formats read and write, and changing its channels |
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
 | `format/png` | `decode` with a largest number of pixels, and `encode`. Reads every kind, depth and interlacing, and `chunks` gives the rest of the file |
