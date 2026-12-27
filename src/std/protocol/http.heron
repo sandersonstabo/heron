@@ -89,7 +89,7 @@ responded : Peer × message.Request × ℤ × Array Byte × List h1.Event ⇝¹ 
     (path, query) = parts_of head.target
     response      ← Request {method = head.method, path, query, headers = head.fields, content, body = lossy_text content} @ respond
     last          = ¬ h1.keeps_open minor head.fields ∨ message.has_word response.headers "connection" "close" ∨ head.method = "CONNECT" ∨ message.has_word head.fields "connection" "upgrade"
-    ← (client.guest, written_response response last (head.method = "HEAD")) @ send_bytes
+    ← (client.guest, written_response response last head.method) @ send_bytes
     now           ← () @ steady_time
     ⇒ last ▷ (True ↦ answer (); False ↦ incoming (client {incoming = WaitingForHead, end = now + client.time * 1000000}) rest)
 
@@ -210,17 +210,20 @@ body_bytes : Response → Array Byte
   ByteResponse _ _ content  ↦ content
 
 response_text : Response × Bool → Text
-  response, last ↦ response_head response last (#bytes body) ⧺ body   where body = body_text response
+  response, last  ↦ response_head response last None   when message.has_no_body "GET" response.status
+  response, last  ↦ response_head response last (Some (#bytes body)) ⧺ body   where body = body_text response
 
 response_bytes : Response × Bool → Array Byte
-  response, last ↦ written_response response last False
+  response, last ↦ written_response response last "GET"
 
-written_response : Response × Bool × Bool → Array Byte
-  response, last, head ↦ head ▷ (True ↦ first; False ↦ first ⧺ body)
-      where body = body_bytes response, first = bytes (response_head response last (#body))
+written_response : Response × Bool × Text → Array Byte
+  response, last, method  ↦ bytes (response_head response last None)   when message.has_no_body (method = "HEAD" ▷ (True ↦ "GET"; False ↦ method)) response.status
+  response, last, method  ↦ method = "HEAD" ▷ (True ↦ first; False ↦ first ⧺ body)
+      where body = body_bytes response, first = bytes (response_head response last (Some (#body)))
 
-response_head : Response × Bool × ℤ → Text
-  response, last, count ↦ "HTTP/1.1 " ⧺ decimal response.status ⧺ " " ⧺ reason response.status ⧺ "\r\n" ⧺ header_text response.headers ⧺ "content-length: " ⧺ decimal count ⧺ "\r\n"
+response_head : Response × Bool × Maybe ℤ → Text
+  response, last, count ↦ "HTTP/1.1 " ⧺ decimal response.status ⧺ " " ⧺ reason response.status ⧺ "\r\n" ⧺ header_text response.headers
+      ⧺ (count ▷ (Some n ↦ "content-length: " ⧺ decimal n ⧺ "\r\n"; None ↦ ""))
       ⧺ (last ▷ (True ↦ "connection: close\r\n"; False ↦ "")) ⧺ "\r\n"
 
 header_text : List (Text × Text) → Text
@@ -354,17 +357,26 @@ test asked_from from "RFC 9112, 3. Request Line"
   ("GET", "http://a/", [("x", "a\r\nb: c")], [])             ✗ HttpWrong 0 "the field `x` is not allowed"
 
 law response_text
-  ∀ status : 200‥599, body. (read_back (response_text (Response {status, headers = [], body}) True) ▷ (found ↦ found.status = status ∧ found.content = bytes body))   when status ≠ 204 ∧ status ≠ 304
+  ∀ status : 200‥599, body. read_back (bytes (response_text (Response status [] body) False)) status (bytes body)
+  ∀ body. read_back (bytes (response_text (text_response 204 body) False)) 204 []
 
 law response_bytes
-  ∀ body : Array Byte. (read_bytes_back (response_bytes (bytes_response 200 "application/octet-stream" body) True) ▷ (found ↦ found.status = 200 ∧ found.content = body))
+  ∀ status : 200‥599, body : Array Byte. read_back (response_bytes (ByteResponse status [] body) False) status body
+  ∀ body : Array Byte. read_back (response_bytes (bytes_response 304 "image/png" body) False) 304 []
 
-read_back : Text → Answer ✗ HttpWrong
-  t ↦ read_bytes_back (bytes t)
+read_back : Array Byte × ℤ × Array Byte → Bool
+  first, status, body ↦ h1.read_more reader (first ⧺ response_bytes (text_response 200 "next") True) ▷ (
+      rest, h1.ResponseHead head _ _ ∷ events ↦ head.status = status ∧ h1.read_end rest = [] ∧
+      (status = 204 ∨ status = 304 ▷ (
+          True ↦ header head.fields "content-length" = None ∧ next_response events;
+          False ↦ header head.fields "content-length" = Some (decimal (#body)) ∧
+          (#body = 0 ▷ (True ↦ next_response events; False ↦ events ▷ (h1.Content found ∷ more ↦ found = body ∧ next_response more; _ ↦ False)))));
+      _, _ ↦ False)
+      where reader = h1.expecting (h1.expecting (h1.response_reader h1.usual_limits) "GET") "GET"
 
-read_bytes_back : Array Byte → Answer ✗ HttpWrong
-  content ↦ h1.read_more (h1.expecting (h1.response_reader h1.usual_limits) "GET") content ▷ (reader, events ↦ with_events (Hearing {reader, head = None, parts = [], whole = False}) (events ⧺ h1.read_end reader)) ▷ (
-      found ↦ Answer {status = found.head ▷ (Some head ↦ head.status; None ↦ 0), headers = [], content = joined (reverse found.parts)})
+next_response : List h1.Event → Bool
+  [h1.Done, h1.ResponseHead head _ _, h1.Content body, h1.Done]  ↦ head.status = 200 ∧ body = bytes "next"
+  _  ↦ False
 
 test url_encoded from "RFC 3986, 2.1 Percent-Encoding"
   "a b/é~" ↦ "a%20b%2F%C3%A9~"
@@ -374,7 +386,10 @@ law url_encoded
   ∀ a, b. url_encoded (a ⧺ b) = url_encoded a ⧺ url_encoded b
 
 test response_bytes from "RFC 9112"
-  (ByteResponse 200 [("Content-Length", "1"), ("TRANSFER-ENCODING", "chunked")] [0, 128, 255], True) ↦ bytes "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n" ⧺ [0, 128, 255]
+  (ByteResponse 103 [("Content-Length", "2")] [128, 255], False)      ↦ bytes "HTTP/1.1 103 Status\r\n\r\n"
+  (ByteResponse 204 [("Transfer-Encoding", "chunked")] [255], False)  ↦ bytes "HTTP/1.1 204 No Content\r\n\r\n"
+  (ByteResponse 200 [("Content-Length", "1"), ("TRANSFER-ENCODING", "chunked")] [0, 128, 255], True)  ↦ bytes "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n" ⧺ [0, 128, 255]
 
 test response_text from "RFC 9112"
-  (Response {status = 200, headers = [("x", "a\r\nb: c")], body = "é"}, True) ↦ "HTTP/1.1 200 OK\r\nx: a  b: c\r\ncontent-length: 2\r\nconnection: close\r\n\r\né"
+  (Response 304 [("Content-Length", "8"), ("etag", "x")] "leftover", True)     ↦ "HTTP/1.1 304 Not Modified\r\netag: x\r\nconnection: close\r\n\r\n"
+  (Response {status = 200, headers = [("x", "a\r\nb: c")], body = "é"}, True)  ↦ "HTTP/1.1 200 OK\r\nx: a  b: c\r\ncontent-length: 2\r\nconnection: close\r\n\r\né"
