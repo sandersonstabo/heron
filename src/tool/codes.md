@@ -244,7 +244,7 @@ f : List ℤ → ℤ
 
 Whoever handles a failure tells it apart by its data type, so two failures need two different ones.
 
-Fix: join them into one data type with a tag for each.
+Fix: join them into one data type with a tag for each. To handle every failure of an expression the same way, write one `✗ _` rule.
 
 ```wrong
 f : ℤ → ℤ ✗ Text ⊎ Text
