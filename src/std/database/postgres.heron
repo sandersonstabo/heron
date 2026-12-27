@@ -1,4 +1,4 @@
-gives Endpoint ⊎, Config ⊎, Error ⊎, explain, Pool, pool, open_database, shutdown, execute, transaction, Transaction, rows, and_then, finish, abort
+gives Endpoint ⊎, Config ⊎, Error ⊎, explain, Pool, pool, open_database, shutdown, execute, transaction, Transaction, rows, and_then, finish, abort, refresh
 
 use std/crypto/scram (Binding)
 use std/crypto/x509 (certificate)
@@ -7,6 +7,9 @@ use std/crypto/rsa (RsaHash, digest)
 use std/data/list (try_map, find_first, any)
 use std/database/pg (Plan, Request, Cells, request, decoded)
 use std/database/binary (oid, encoded)
+use std/database/description (header, entry)
+use std/database/sql (Problem, source, one_of)
+use std/encoding/hex (to_hex)
 use std/encoding/base64 (to_base64)
 use std/hash/blocks (Hidden)
 use std/protocol/ip (Place)
@@ -308,3 +311,48 @@ values_of : List wire.Said × List Cells → List Cells ✗ Error
   wire.Row cells ∷ rest, found               ↦ values_of rest (cells ∷ found)
   [wire.Completed _, wire.Ready 'T'], found  ↦ reverse found
   messages, _                                ✗ unexpected messages "rows followed by command completion in the transaction"
+
+refresh : Config × Text × List Text ⇝¹ Text ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+  admin, schema, queries ⇒
+    random       ← 16 @ entropy
+    name         = "describe_" ⧺ to_hex random
+    s            ← connected admin
+    (s, created) ← exchange s (wire.query ("CREATE DATABASE " ⧺ name ⧺ " TEMPLATE template0"))
+    _            = control created "CREATE DATABASE" 'I'
+    result       ← described_in (admin {database = name}) schema queries ▷ (✗ e ↦ Rejected e)
+    (s, dropped) ← exchange s (wire.query ("DROP DATABASE " ⧺ name ⧺ " WITH (FORCE)"))
+    ← orderly s
+    _            = control dropped "DROP DATABASE" 'I'
+    ! result ▷ (Success t ↦ t; Rejected e ✗ e)
+
+described_in : Config × Text × List Text ⇝¹ Attempt Text ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+  config, schema, queries ⇒
+    s      ← connected config
+    result ← installed s schema queries ▷ (✗ e ↦ Rejected e)
+    ⇒ result ▷ (Rejected e ↦ broken s.line e; _ ↦ answer result)
+
+installed : Session × Text × List Text ⇝¹ Attempt Text ✗ Error needs send_bytes, receive_within, close
+  s, schema, queries ⇒
+    (s, applied) ← exchange s (wire.query schema)
+    _            = server_error applied ▷ (Some e ✗ e; None ↦ ())
+    _            = reverse applied ▷ (wire.Ready 'I' ∷ _ ↦ (); _ ✗ Protocol "schema.sql left an open transaction")
+    ⇒ descriptions s queries [header schema]
+
+descriptions : Session × List Text × List Text ⇝¹ Attempt Text ✗ Error needs send_bytes, receive_within, close
+  s, [], found ⇒
+    ← orderly s
+    ! Success (join (reverse found) "\n" ⧺ "\n")
+  s, statement ∷ rest, found ⇒
+    query         = source [Raw statement] ▷ (q ↦ q; ✗ Mistake _ why ✗ InvalidValue why; ✗ Outside _ why ✗ InvalidValue why)
+    (s, messages) ← exchange s (wire.parse "" query.sql [] ⧺ wire.describe_statement "" ⧺ wire.sync)
+    line          = described_statement query.sql messages
+    _             = one_of line found ▷ (True ✗ InvalidValue "give each statement only once"; False ↦ ())
+    ⇒ descriptions s rest (line ∷ found)
+
+described_statement : Text × List wire.Said → Text ✗ Error
+  sql, [wire.Parsed, wire.Parameters types, wire.Shape columns, wire.Ready 'I']  ↦ description_of sql types (map columns (c ↦ (c.name, c.type)))
+  sql, [wire.Parsed, wire.Parameters types, wire.NoRows, wire.Ready 'I']  ↦ description_of sql types []
+  _, messages  ✗ unexpected messages "a description"
+
+description_of : Text × List ℤ × List (Text × ℤ) → Text ✗ Error
+  sql, types, columns ↦ entry sql types columns ▷ (t ↦ t; ✗ Mistake _ why ✗ InvalidValue why; ✗ Outside _ why ✗ InvalidValue why)
