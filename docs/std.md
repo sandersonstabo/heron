@@ -91,6 +91,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
 | `text/sentences` | The sentences of a text |
 | `text/tables/breaks`, `text/tables/cases`, `text/tables/collation`, `text/tables/normal`, `text/tables/properties`, `text/tables/stages` | The tables of Unicode 18.0, packed, and how to look in them |
+| `text/template` | Mustache templates over JSON values, with partials, other delimiters and parents with blocks |
 | `text/text` | Splitting, trimming, padding, replacing and cases |
 | `text/unicode` | Category, script, width, number and other properties of a character, and upper, lower, title and folded case of a text, also for Turkic languages |
 | `text/words` | The words of a text by the rules of Unicode, with or without what stands between them |
