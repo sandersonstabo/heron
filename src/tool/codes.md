@@ -517,7 +517,7 @@ Fix: split the text, or look for a loop in the reader.
 
 Only a function that reads parts can stand before `⟦`.
 
-Fix: give the function the type `List Part → … ✗ Flaw`.
+Fix: give the function the type `List Part → … ✗ Flaw`. For a function with other inputs before `List Part`, bind them first with `reader pg = checked_query schema ""`.
 
 ```wrong
 f : Text → Text

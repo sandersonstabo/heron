@@ -296,11 +296,9 @@ Start with [the notes service](../examples/postgres/main.heron). It uses the Pos
 
 ```heron
 use std/database/pg
-use std/language/code
 use "schema.sql" as schema
 
-pg : List Part → Code ✗ Flaw
-  parts ↦ checked_query schema "" parts
+reader pg = checked_query schema ""
 
 BadgeRow = BadgeRow {id : ℤ, label : Maybe Text}
 
@@ -320,7 +318,7 @@ For an expression outside this subset, save the numbered query with its row name
 heron run tools/refresh_postgres.heron /run/postgresql/.s.PGSQL.5432 postgres schema.sql queries.pg picked.sql
 ```
 
-Check in `queries.pg` and add `use "queries.pg" as saved`. Change the reader body to `parts ↦ checked_query schema saved parts`. The file identifies the schema and statement text byte for byte after trimming the statement's outer whitespace. Changed SQL or a changed schema needs another refresh. Server descriptions give column names and types, but cannot prove non-nullability. Use `Maybe` for every described field. The driver verifies names, order and type numbers before execution and checks the binary portal before decoding. A changed database can still reject a statement, or send a null where the checked schema promised a value.
+Check in `queries.pg` and add `use "queries.pg" as saved`. Change the binding to `reader pg = checked_query schema saved`. The file identifies the schema and statement text byte for byte after trimming the statement's outer whitespace. Changed SQL or a changed schema needs another refresh. Server descriptions give column names and types, but cannot prove non-nullability. Use `Maybe` for every described field. The driver verifies names, order and type numbers before execution and checks the binary portal before decoding. A changed database can still reject a statement, or send a null where the checked schema promised a value.
 
 ### Connections and transactions
 

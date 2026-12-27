@@ -86,7 +86,21 @@ Flaw = Flaw ℤ ℤ Text
 
 The compiler runs the reader while it checks the program. `Raw` is the text as written. `Hole` has a number and the name of the type of the hole, never the code in it. The reader puts `hole n` where the value of hole `n` belongs, and the data it gives is checked again as an ordinary expression, so a reader can make neither an ill-typed program nor one that hides a call. A `Flaw` has the index of a part, a place in it and a sentence, and the error points at exactly that place.
 
+Return holes inside data, for example `[prefix, hole n, suffix]`. Use `join` on that list at run time. Concatenating `prefix ⧺ hole n` inside the reader asks for a value before it exists.
+
 The holes are evaluated once each, from left to right. `⟨`, `⟩` and `⟧` cannot be written in raw text; use a hole that holds a text. Because the reader is an ordinary function, a program can define its own languages, and laws can check them. The function a reader uses may not use a guest language itself.
+
+Give a reader ordinary inputs before its final `List Part` argument with a `reader` declaration.
+
+```heron
+use std/database/pg (checked_query)
+use "schema.sql" as schema
+
+reader pg = checked_query schema ""
+use pg "notes.sql" as notes
+```
+
+The compiler checks the inputs as it would for a function call. Literals, files, data constructors and calls of total functions all work. The compiler supplies the last argument from the file or from `pg⟦…⟧`. The reader can be given to other files. After `use queries as q`, both `q.pg⟦…⟧` and `use q.pg "notes.sql" as notes` use that same schema.
 
 A reader whose type is `List Part → Code` writes code. `std/language/code` has the pieces: names, calls, cases and tags, and `At` says which place in the raw text an error in a piece belongs to. A function of the reader's own file goes in as `Known (carried f)`. The code is checked where it is placed, like code written by hand, and a tag in it means the tag that can be seen from there.
 
