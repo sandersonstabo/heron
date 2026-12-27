@@ -37,12 +37,12 @@ use std/text/text (split_once, starts_with, trim_end)
 
 Checked = Checked {known : Known, breaker : Breaker, sound : List Item}
 Need    = Module Text ⊎ Words Text
-Project = Project {style : Style, here : Text, roots : List Text, wanted : List Need, files : List File, texts : Table Text, homes : Table Text, modules : Table Bool}
+Project = Project {style : Style, here : Text, roots : List Text, wanted : List Need, later : List Need, scheduled : Table 𝟙, files : List File, texts : Table Text, homes : Table Text, modules : Table Bool}
 
-no_project = Project {style = Plain, here = "/", roots = [], wanted = [], files = [], texts = Empty, homes = Empty, modules = Empty}
+no_project = Project {style = Plain, here = "/", roots = [], wanted = [], later = [], scheduled = Empty, files = [], texts = Empty, homes = Empty, modules = Empty}
 
 project_from : Style × Text × List (Text × Text) → Project
-  style, here, placed ↦ no_project {style = style, here = here, roots = map placed (path, _ ↦ path), wanted = map placed (path, _ ↦ Module path), homes = fold placed Empty (table, (path, root) ↦ put table path root)}
+  style, here, placed ↦ no_project {style = style, here = here, roots = map placed (path, _ ↦ path), wanted = map placed (path, _ ↦ Module path), scheduled = fold placed Empty (seen, (path, _) ↦ put seen path ()), homes = fold placed Empty (table, (path, root) ↦ put table path root)}
 
 is_plain : Project → Bool
   project ↦ project.style = Plain
@@ -92,12 +92,24 @@ modules_in : Project → List Text
 module_names : Project × Text × List Text → List Text
   project, home, folders ↦ map (keep folders (folder ↦ find project.modules (module_file home folder) = Some True)) (folder ↦ home ⧺ ":" ⧺ folder)
 
+advanced : Project → Project
+  project ↦ without_first project.wanted ▷ (
+      [] ↦ project.later ▷ ([] ↦ project {wanted = [], files = reverse project.files}; later ↦ project {wanted = reverse later, later = []});
+      rest ↦ project {wanted = rest})
+
 with_words : Project × Text × Text → Project
-  project, path, t ↦ project {wanted = without_first project.wanted, texts = put project.texts path t}
+  project, path, t ↦ advanced (project {texts = put project.texts path t})
 
 with_module : Project × Text × Text → Project ✗ Text
-  project, path, t ↦ project {wanted = rest ⧺ found, files = project.files ⧺ [file], homes = fold found project.homes (table, need ↦ put_missing table (path_of need) home)}
-      where home = home_of project path, _ = well_named project path t, rest = without_first project.wanted, file = module project path t, found = new_needs file rest project.files project.texts
+  project, path, t ↦ advanced (project {later = later, scheduled = scheduled, files = file ∷ project.files, homes = homes})
+      where home = home_of project path, _ = well_named project path t, file = module project path t,
+            (later, scheduled, homes) = fold (needs_of_file file) (project.later, project.scheduled, project.homes) (state, need ↦ queued state home need)
+
+needs_of_file : File → List Need
+  File _ _ ds ↦ needs_in ds
+
+queued : (List Need × Table 𝟙 × Table Text) × Text × Need → List Need × Table 𝟙 × Table Text
+  (later, seen, homes), home, need ↦ find seen key ▷ (Some _ ↦ (later, seen, homes); None ↦ (need ∷ later, put seen key (), put_missing homes (path_of need) home))   where key = key_of need
 
 well_named : Project × Text × Text → 𝟙 ✗ Text
   project, path, t ↦ (is_standard_path path ▷ (True ↦ None; False ↦ file_flaw (place_below project.here (home_of project path) path))) ▷ (
@@ -125,7 +137,7 @@ right_source : ℤ × Text × Bool → 𝟙 ✗ Problem
   at, source, quoted ↦ source_flaw source quoted ▷ (None ↦ (); Some sentence ✗ Problem at "PATH_WRONG" sentence)
 
 missing_file : Project × Text × Text → Text
-  project, path, reason ↦ first_user (keep project.files (File name _ _ ↦ ¬ is_standard_path name)) path ▷ (
+  project, path, reason ↦ first_user (keep (reverse project.files) (File name _ _ ↦ ¬ is_standard_path name)) path ▷ (
       Some (File name source _, at) ↦ show_reports project.style [File name source []] [Reported name (fixed (Problem at (is_standard ▷ (True ↦ "MODULE_UNKNOWN"; False ↦ "FILE_MISSING")) (is_standard ▷ (True ↦ "the standard library has no module `" ⧺ path ⧺ "`"; False ↦ "there is no `" ⧺ path ⧺ "`"))) (is_standard ▷ (
       True ↦ "look in `std.md` for the modules there are"; False ↦ "write the path from " ⧺ folder_shown (home_of project name) ⧺ ", where this program starts")))];
       None ↦ reason)
@@ -149,14 +161,6 @@ place_used : Definition × Text → List ℤ
 
 show_mistake : Style × Text × Text × Mistake → Text
   style, path, t, Mistake at expected ↦ show_reports style [File path t []] [Reported path (Problem (at < 0 ▷ (True ↦ scalars (trim_end t); False ↦ at)) "SYNTAX" ("expected " ⧺ expected))]
-
-new_needs : File × List Need × List File × Table Text → List Need
-  File path _ ds, waiting, files, texts ↦
-      without_needs (needs_in ds) (map waiting key_of ⧺ map files (other ↦ key_of (Module (name_of other))) ⧺ map (entries texts) (w, _ ↦ key_of (Words w)) ⧺ [key_of (Module path)])
-
-without_needs : List Need × List Text → List Need
-  [], _               ↦ []
-  need ∷ rest, known  ↦ contains known (key_of need) ▷ (True ↦ without_needs rest known; False ↦ need ∷ without_needs rest (key_of need ∷ known))
 
 needs_in : List Definition → List Need
   ds ↦ flatten (map ds (
