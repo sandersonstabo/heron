@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { build, compiler, run, write_files } from "../../heron.ts";
 
 const schema = "create table person(id integer primary key, name text not null); create table badge(owner integer primary key references person(id), label text not null);";
@@ -89,29 +89,40 @@ test("the missing side of an outer join always needs Maybe and diagnostics point
   }
 });
 
-test("an unsupported query needs a matching description, schema, parameters and supported codecs", () => {
+describe("an unsupported query needs a matching description, schema, parameters and supported codecs", () => {
   const sql = "with chosen as (select id from person where id >= $1) select id from chosen";
   const text = "BadgeRow | " + sql;
   const body = badge.replace("id : ℤ, label : Maybe Text", "id : Maybe ℤ");
   const hex = (value: string) => Buffer.from(value).toString("hex");
   const entry = `${hex(sql)}\t23\tid:23\n`;
   const saved = `postgres-1\t${hex(schema)}\n${entry}`;
-  expect(check(text, body).stderr).toMatch(/outside.*refresh/u);
-  expect(check(text, body, saved).status).toBe(0);
-  for (const nested of [
+
+  test.each([
+    sql,
     "select id from (select id from person where id >= $1) as x",
     "select distinct on (id) id from person where id >= $1",
     "select id from public.person where id >= $1",
-  ]) {
-    const statement = "BadgeRow | " + nested;
-    expect(check(statement, body).stderr, nested).toMatch(/outside.*refresh/u);
-    expect(check(statement, body, saved.replace(hex(sql), hex(nested))).status, nested).toBe(0);
-  }
-  expect(check(text, body, saved, schema + " ").stderr).toMatch(/schema.sql changed/u);
-  expect(check(text.replace(">=", ">"), body, saved).status).toBe(1);
-  expect(check(text, body, saved.replace("id:23", "id:999999")).stderr).toMatch(/no binary codec/u);
-  expect(check(text, body, saved + entry).status).toBe(1);
-  expect(check(text, body.replace("Maybe ℤ", "ℤ"), saved).status).toBe(1);
+  ])("requires the saved description for %s", (statement) => {
+    const source = "BadgeRow | " + statement;
+    expect(check(source, body).stderr).toMatch(/outside.*refresh/u);
+    expect(check(source, body, saved.replace(hex(sql), hex(statement))).status).toBe(0);
+  });
+
+  test("rejects a changed schema", () => {
+    expect(check(text, body, saved, schema + " ").stderr).toMatch(/schema.sql changed/u);
+  });
+
+  test("rejects a missing codec", () => {
+    expect(check(text, body, saved.replace("id:23", "id:999999")).stderr).toMatch(/no binary codec/u);
+  });
+
+  test.each([
+    ["a changed query", text.replace(">=", ">"), body, saved],
+    ["a repeated description", text, body, saved + entry],
+    ["a required field", text, body.replace("Maybe ℤ", "ℤ"), saved],
+  ] as const)("rejects %s", (_, source, program, descriptions) => {
+    expect(check(source, program, descriptions).status).toBe(1);
+  });
 });
 
 test("holes keep their own position and type in expressions and do not merge with SQL tokens", () => {
