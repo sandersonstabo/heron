@@ -141,6 +141,8 @@ echo '945f351ea7c433d7bc730ac454904f14ddb7d8012f4ff515293a784d0baca216  sqlite.t
 tar -xJf sqlite.tar.xz
 ```
 
+Copy [the notes example](../packages/sqlite/example) into the same directory as `heron.native` or follow the two files below.
+
 Put this table in `schema.sql`.
 
 ```sql
