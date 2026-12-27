@@ -107,17 +107,27 @@ done:
   mov $60,%eax
   syscall`);
   const init = (priority: string, digit: number) =>
-    assemble(`f:
+    `f:
   imul $10,%edi,%edi
   add $${digit},%edi
   ret
 .section .init_array${priority},"aw",@init_array
-.quad f`);
-  const a = init(".00200", 2);
-  const b = init(".00100", 1);
-  const c = init(".00200", 3);
+.quad f
+`;
+  const a = assemble(init(".00200", 2));
+  const b = new_path("clang.o");
+  expect(run("clang", init(".00100", 1), "-x", "assembler", "-c", "-", "-o", b)).toMatchObject({
+    status: 0,
+    stderr: "",
+  });
+  const c = assemble(init(".00200", 3));
   expect(run(linked(entry, a, b, c)).status).toBe(123);
   expect(run(linked(entry, c, b, a)).status).toBe(132);
+  const broken = assemble('.section .init_array,"aw",@init_array\n.long 0');
+  expect(run(tools.link, "", new_path("bad"), entry, broken)).toMatchObject({
+    status: 1,
+    stderr: expect.stringContaining("invalid initializer array .init_array"),
+  });
 });
 
 test("the thread image and thread offsets include initialized bytes, zero fill and alignment padding", () => {
