@@ -21,6 +21,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `algorithm/string_search` | One pattern (KMP) or many at once (Aho-Corasick) in any array, borders and Z sizes |
 | `algorithm/suffix_array` | Every ending of an array in order, what neighbours share, where a pattern stands and the longest repeat |
 | `algorithm/topological` | An order, or layers, for things that wait for each other, or the circle that stops it |
+| `check/bench` | How long a piece of work takes, measured until it is certain, and how the time grows with the size of the input |
 | `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size |
 | `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
 | `compress/brotli` | Brotli: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
@@ -58,6 +59,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `hash/crc16`, `hash/crc32`, `hash/crc32c`, `hash/crc64`, `hash/crc`, `hash/adler32` | Checksums. `hash/crc` makes the table for any other polynomial |
 | `hash/xxh32`, `hash/xxh64`, `hash/siphash` | Fast hashes for tables, SipHash with a secret key |
 | `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
+| `id/snowflake` | Ids of 64 bits from the time, a machine and a sequence, in any layout |
+| `id/ulid` | ULIDs, also in strict order within a millisecond |
+| `id/uuid` | UUIDs from chance (4), from names (3 and 5), from the time and in order (7) and of your own (8), and the time inside one |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/guest` | Helpers for writing a reader for a language of your own |
 | `language/html` | `html⟦ … ⟧` and pages from files |
