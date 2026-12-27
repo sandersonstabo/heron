@@ -5,7 +5,7 @@ use native/binary
 use native/object
 use native/select
 use std/data/array (list_of)
-use std/data/list (flat_map, sorted_by, try_map)
+use std/data/list (flat_map, sorted_by, try_map, every, grouped_by)
 use std/number/integer (larger, whole)
 use std/text/text (starts_with, drop)
 
@@ -20,9 +20,10 @@ Space      = Space {stubs : ℤ, metadata : ℤ, bindings : ℤ}
 SectionMap = SectionMap {at : ℤ, positions : Numbered ℤ, names : Table ℤ, parts : List Patch}
 Layout     = Layout {placed : SectionMap, code : Span, constants : Span, data : Span, file_end : ℤ, thread : Tls, got : ℤ, reserved : Space}
 
-Area  = Code ⊎ Constant ⊎ Value ⊎ Zero ⊎ LocalData ⊎ LocalZero ⊎ Initializer Text
-Part  = Part {id : ℤ, section : Section, area : Area}
-Parts = List Part
+Area   = Code ⊎ Constant ⊎ Value ⊎ Zero ⊎ LocalData ⊎ LocalZero ⊎ Initializer Text
+Part   = Part {id : ℤ, section : Section, area : Area}
+Parts  = List Part
+Output = Output {name : Text, area : Area, alignment : ℤ, pieces : Parts}
 
 reserved = ["__ehdr_start", "_GLOBAL_OFFSET_TABLE_", "__preinit_array_start", "__preinit_array_end", "__init_array_start", "__init_array_end", "__fini_array_start", "__fini_array_end"]
 
@@ -30,16 +31,17 @@ layout : Selection × ℤ × ℤ × Space → Layout ✗ Text
   selection, after_code, count, extras ↦ Layout {placed = done, code = Span code_base code.end, constants = Span ro.at constants.end,
       data = Span rw.at done.at, file_end = initialized.at, thread, got, reserved = Space stubs constants.start rw.at}
       where parts = flat_map selection.units sections,
+            outputs = try_map (grouped_by (keep parts ordinary) (p ↦ p.section.name)) output,
             first = SectionMap {at = after_code, positions = Bare, names = put Empty "__ehdr_start" image_base, parts = []},
-            functions = place first parts Code, stubs = aligned functions.at 16, code = Span code_base (stubs + extras.stubs),
+            functions = place first outputs Code, stubs = aligned functions.at 16, code = Span code_base (stubs + extras.stubs),
             ro = functions {at = aligned code.end page},
-            read = place ro parts Constant, pre = actions read parts "preinit", init = actions pre parts "init", fini = actions init parts "fini",
+            read = place ro outputs Constant, pre = actions read parts "preinit", init = actions pre parts "init", fini = actions init parts "fini",
             got = aligned fini.at 8, constants = Span (got + count * 8) (got + count * 8 + extras.metadata),
             rw = fini {at = aligned constants.end page, names = put fini.names "_GLOBAL_OFFSET_TABLE_" got},
-            values = place (rw {at = rw.at + extras.bindings}) parts Value, alignment = fold parts 1 largest_tls,
-            start = aligned values.at alignment, initialized = place (values {at = start}) parts LocalData,
-            zeros = place initialized parts LocalZero, thread = Tls {start, initialized = initialized.at, end = aligned zeros.at alignment, alignment},
-            bss = place (zeros {at = thread.end}) parts Zero, done = fold (entries selection.symbols) bss storage,
+            values = place (rw {at = rw.at + extras.bindings}) outputs Value, alignment = fold parts 1 largest_tls,
+            start = aligned values.at alignment, initialized = place (values {at = start}) outputs LocalData,
+            zeros = place initialized outputs LocalZero, thread = Tls {start, initialized = initialized.at, end = aligned zeros.at alignment, alignment},
+            bss = place (zeros {at = thread.end}) outputs Zero, done = fold (entries selection.symbols) bss storage,
             _ = required (after_code ≥ code_base ∧ done.at < 2^31) "the program does not fit the x86-64 small code model"
 
 sections : Unit → Parts
@@ -47,12 +49,15 @@ sections : Unit → Parts
       where active = keep (list_of u.file.sections) (s ↦ allocated s ∧ present u s.index)
 
 area : Section → Area
-  s  ↦ LocalZero               when tls s ∧ s.kind = 8
-  s  ↦ LocalData               when tls s
-  s  ↦ Zero                    when s.kind = 8
   s  ↦ Initializer "init"      when s.kind = 14
   s  ↦ Initializer "fini"      when s.kind = 15
   s  ↦ Initializer "preinit"   when s.kind = 16
+  s  ↦ Initializer "init"      when family s.name ".init_array"
+  s  ↦ Initializer "fini"      when family s.name ".fini_array"
+  s  ↦ Initializer "preinit"   when family s.name ".preinit_array"
+  s  ↦ LocalZero               when tls s ∧ s.kind = 8
+  s  ↦ LocalData               when tls s
+  s  ↦ Zero                    when s.kind = 8
   s  ↦ Code                    when executable s
   s  ↦ Constant                when ¬ writable s ∨ s.name = ".data.rel.ro" ∨ starts_with s.name ".data.rel.ro."
   _  ↦ Value
@@ -61,13 +66,31 @@ largest_tls : ℤ × Part → ℤ
   a, p  ↦ larger a p.section.alignment   when tls p.section
   a, _  ↦ a
 
-place : SectionMap × Parts × Area → SectionMap
-  current, parts, area ↦ fold (keep parts (p ↦ p.area = area)) current added
+ordinary : Part → Bool
+  p ↦ p.area ▷ (Initializer _ ↦ False; _ ↦ True)
+
+output : Text × Parts → Output ✗ Text
+  name, first ∷ rest  ↦ Output {name, area = first.area, alignment, pieces = first ∷ rest}
+      where _ = required (every rest (p ↦ p.area = first.area)) ("incompatible storage or permissions for sections named " ⧺ name),
+            _ = required (¬ family name ".ctors" ∧ ¬ family name ".dtors") ("unsupported legacy section " ⧺ name ⧺ ". Use .init_array or .fini_array"),
+            _ = required ((name ≠ ".init" ∧ name ≠ ".fini") ∨ first.area = Code) ("expected executable code in " ⧺ name),
+            alignment = fold rest first.section.alignment (n, p ↦ larger n p.section.alignment)
+  name, []            ✗ "empty section group " ⧺ name
+
+family : Text × Text → Bool
+  name, base ↦ name = base ∨ starts_with name (base ⧺ ".")
+
+place : SectionMap × List Output × Area → SectionMap
+  current, outputs, area ↦ fold (keep outputs (o ↦ o.area = area)) current placed_output
+
+placed_output : SectionMap × Output → SectionMap
+  placed, o ↦ fold o.pieces (placed {at = aligned placed.at o.alignment}) added
 
 added : SectionMap × Part → SectionMap
   placed, p ↦ placed {at = at + s.size, positions = put_number placed.positions (symbol_key p.id s.index) at,
-      parts = (#s.content = 0 ▷ (True ↦ placed.parts; False ↦ Patch at s.content ∷ placed.parts))}
-      where s = p.section, at = aligned placed.at s.alignment
+      parts = (#s.content = 0 ▷ (True ↦ before; False ↦ Patch at s.content ∷ before))}
+      where s = p.section, at = aligned placed.at s.alignment,
+            before = p.area = Code ∧ at > placed.at ∧ at < 2^31 ▷ (True ↦ Patch placed.at (freeze (array (at - placed.at) 0x90)) ∷ placed.parts; False ↦ placed.parts)
 
 storage : SectionMap × (Text × Definition) → SectionMap
   placed, (w, Storage size alignment)  ↦ placed {at = at + size, names = put placed.names w at}
@@ -81,10 +104,11 @@ actions : SectionMap × Parts × Text → SectionMap ✗ Text
             done = fold (sorted_by numbered ((a, _), (b, _) ↦ a ≤ b)) (current {at = first}) (placed, (_, p) ↦ added placed p)
 
 priority : Text × Section → ℤ ✗ Text
-  _, s     ✗ "invalid initializer array " ⧺ s.name   when s.alignment > 8 ∨ s.size mod 8 ≠ 0 ∨ (s.stride ≠ 0 ∧ s.stride ≠ 8)
+  _, s     ✗ "invalid initializer array " ⧺ s.name   when (s.kind ≠ 1 ∧ (s.kind < 14 ∨ s.kind > 16)) ∨ executable s ∨ tls s ∨ s.alignment > 8 ∨ s.size mod 8 ≠ 0 ∨ (s.stride ≠ 0 ∧ s.stride ≠ 8)
+  name, s  ↦ 65536   when s.name = "." ⧺ name ⧺ "_array"
   name, s  ↦ whole (drop s.name (scalars name + 8)) ▷ (n ↦ n when n ≥ 0 ∧ n ≤ 65535; _ ✗ "invalid priority in " ⧺ s.name; ✗ _ ✗ "invalid priority in " ⧺ s.name)
-      when starts_with s.name ("." ⧺ name ⧺ "_array.")
-  _, _     ↦ 65535
+      when name ≠ "preinit" ∧ starts_with s.name ("." ⧺ name ⧺ "_array.")
+  _, s     ✗ "unsupported initializer section " ⧺ s.name
 
 position : SectionMap × ℤ × ℤ → ℤ ✗ Text
   placed, id, index ↦ find_number placed.positions (symbol_key id index) ▷ (
