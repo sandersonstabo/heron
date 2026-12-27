@@ -30,14 +30,18 @@ Use `map`, `keep`, `fold`, `reverse` and `join` directly. Import `sorted` and `s
 | [`heron run examples/config.heron server.toml`](../examples/config.heron) | Check `workers` and the `host` and `port` fields in the `[server]` table. Integer ranges in the type reject invalid settings. |
 | [`heron run examples/report.heron sales.csv`](../examples/report.heron) | Read `region,quantity,cents` columns and write one CSV row per region with total units and revenue in cents. |
 
-When TOML or CSV fails to decode, `explain_misfit` from `std/format/plain` gives the field path. For a syntax error, `explain_text` from `std/format/scan` takes the file name, the source and the error. The first handler covers `Unfit`, so the last rule can bind the remaining `BadText` to a name.
+When a script reports errors as text, use `decode_at` from `std/format/toml`, `std/format/csv` or `std/format/json`. Give the file name or a label such as `"response"`. A syntax error points into the source. A value of the wrong type gives the path to the field and the expected type.
 
 ```heron
+use std/format/toml (decode_at)
+
+Settings = Settings {workers : 1‥}
+
 checked : Text × Text → Settings ✗ Text
-  path, source ↦ decode source shape ▷ (
-      ✗ Unfit at why ✗ explain_misfit (Unfit at why);
-      ✗ error ✗ explain_text path source error)
+  path, source ↦ decode_at path source shape
 ```
+
+Use `decode` to handle the failures separately. `explain_misfit` from `std/format/plain` explains an `Unfit`. For syntax errors, use `explain_text` from `std/format/scan` for TOML and CSV, or `explain_json` for JSON.
 
 ## Modules
 
