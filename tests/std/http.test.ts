@@ -27,6 +27,8 @@ answered : Request ⇝¹ Response
 routed : Text × Request → Response
   "/", _           ↦ html_response 200 (page "Guests" ["Ada <3", "Bo"])
   "/bytes", request ↦ text_response 200 (to_hex request.content)
+  "/empty", _  ↦ text_response 204 "body"
+  "/cached", _ ↦ ByteResponse 304 [("Content-Length", "3")] [0, 128, 255]
   "/raw", request ↦ bytes_response 200 "application/octet-stream" request.content
   "/json", request ↦ typed_json_response 201 [Post request.body (#request.content)] shape
   "/echo", request  ↦ json_response 200 json⟦{"query": ⟨map request.query (k, v ↦ json⟦[⟨k⟩, ⟨v⟩]⟧)⟩, "body": ⟨request.body⟩}⟧
@@ -61,6 +63,14 @@ row : Text → Html
     Buffer.from(`${method} /raw HTTP/1.1\r\nHost: localhost\r\nContent-Length: 256\r\n${last ? "Connection: close\r\n" : ""}\r\n`);
   const pipeline = await exchange([request("HEAD", false), body, request("POST", false), body, request("POST", true), body]);
   expect(pipeline).toBe(response + "\r\n" + response + "\r\n" + body.toString("latin1") + response + "connection: close\r\n\r\n" + body.toString("latin1"));
+  for (const method of ["GET", "HEAD"]) {
+    const first = (path: string) => Buffer.from(`${method} /${path} HTTP/1.1\r\nHost: localhost\r\n\r\n`);
+    const three = await exchange([first("empty"), first("cached"), request("POST", true), body]);
+    expect(three).toBe(
+      "HTTP/1.1 204 No Content\r\ncontent-type: text/plain; charset=utf-8\r\n\r\nHTTP/1.1 304 Not Modified\r\n\r\n" +
+        response + "connection: close\r\n\r\n" + body.toString("latin1"),
+    );
+  }
   const head = Buffer.from("POST /bytes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 256\r\n\r\n");
   const last = Buffer.from("POST /bytes HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n");
   const stalled = exchange([head, body.subarray(0, 1)]);

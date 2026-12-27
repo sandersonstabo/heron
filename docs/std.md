@@ -294,7 +294,7 @@ A reader is an ordinary function, so a program can have its own. `grammar.md` sa
 
 ## HTTP bodies
 
-`bytes_response 200 "image/png" image` sends the exact bytes of an `Array Byte`. `typed_json_response 200 notes shape` sends a list of records as JSON, encoded once. Use `json_response` for a `Json` value. The server computes the length in bytes, also on a `HEAD` request, which has no response body.
+`bytes_response 200 "image/png" image` sends the exact bytes of an `Array Byte`. `typed_json_response 200 notes shape` sends a list of records as JSON, encoded once. Use `json_response` for a `Json` value. The server computes the length in bytes. A `HEAD` request gets the same length as a `GET` and no body. For 1xx, 204, 304 and successful `CONNECT` replies the server omits both the body and the length, following [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) and [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6).
 
 A `Response` is either `Response status headers text` or `ByteResponse status headers content`. Both have `.status` and `.headers`. Use `body_text response` in place of `response.body` for a text view of either. It replaces invalid UTF-8. For a wire message with its headers, `response_bytes response last` preserves all bytes and `response_text response last` serializes the text view. For a binary HTTP client, `ask_bytes` returns the original bytes in `.content`.
 
