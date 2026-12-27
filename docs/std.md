@@ -186,7 +186,7 @@ Use `decode` to handle the failures separately. `explain_misfit` from `std/forma
 | `id/snowflake` | Ids of 64 bits from the time, a machine and a sequence, in any layout |
 | `id/ulid` | ULIDs, also in strict order within a millisecond |
 | `id/uuid` | UUIDs from chance (4), from names (3 and 5), from the time and in order (7) and of your own (8), and the time inside one |
-| `language/c` | Bind [reviewed C packages](native.md) to ports with `c⟦…⟧`, `Handle` and `NativeError` |
+| `language/c` | Bind [reviewed C packages](native.md) to ports with `c⟦…⟧`, `Handle`, `NativeError` and `Refused` |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/css` | CSS: `read_css` and `css_text` for a tree of rules, `read_contents` for a `style` attribute, `css_values` for a value, `token_at` for tokens one by one, and `nth` and `character_ranges` for the two notations that need care |
 | `language/entities` | `named_character` for the names in `&name;` |
