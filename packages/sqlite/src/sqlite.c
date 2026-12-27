@@ -195,9 +195,13 @@ static int column(sqlite_session *s, int i) {
     return code ? code : append(s, data, length);
 }
 
-int read_rows(sqlite_session *s, uint8_t one, heron_bytes *out) {
-    if (!s->statement) return heron_error(SQLITE_MISUSE, "no active SQLite statement");
+static int rows(sqlite_session *s, uint8_t one) {
     s->size = 0;
+    if (!one) {
+        uint8_t more = 0;
+        int code = append(s, &more, 1);
+        if (code) return reported(s, code);
+    }
     while (!s->done) {
         if (stopping(s)) return reported(s, SQLITE_INTERRUPT);
         int code = sqlite3_step(s->statement);
@@ -214,6 +218,24 @@ int read_rows(sqlite_session *s, uint8_t one, heron_bytes *out) {
         }
         if (one || s->size >= 65536) break;
     }
-    *out = (heron_bytes){s->bytes, s->size};
     return 0;
+}
+
+int read_rows(sqlite_session *s, uint8_t one, heron_bytes *out) {
+    if (!s->statement) return heron_error(SQLITE_MISUSE, "no active SQLite statement");
+    int code = rows(s, one);
+    if (!one) {
+        if (!code) s->bytes[0] = !s->done;
+        if (code || s->done) {
+            int finished = end_query(s);
+            if (!code) code = finished;
+        }
+    }
+    if (!code) *out = (heron_bytes){s->bytes, s->size};
+    return code;
+}
+
+int execute_query(sqlite_session *s, const char *sql, size_t length, const uint8_t *data, size_t size, heron_bytes *out) {
+    int code = plan_query(s, sql, length, data, size);
+    return code ? code : read_rows(s, 0, out);
 }
