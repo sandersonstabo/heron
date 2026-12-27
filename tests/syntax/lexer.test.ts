@@ -12,6 +12,11 @@ describe("the lexer", () => {
     (source) => expect(tokens_of(source)).toBeUndefined(),
   );
 
+  test.each(['"🦆é"', '"é\\u{10ffff}日"', "'🦆'", "h⟦é⟨v⟩日⟧", "ℤ64", "f∥", "a-/=b"])("counts scalar positions through %s", (prefix) => {
+    const positions = tokens_of(`${prefix} trailer`);
+    expect(positions?.at(-2)).toBe(`${[...prefix].length + 1} Name trailer`);
+  });
+
   test.each([
     ["a -/ b", ["Name a", "Symbol -", "Symbol /", "Name b"]],
     ["a -/> b", ["Name a", "Symbol ⇀", "Name b"]],
