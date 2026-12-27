@@ -2,8 +2,10 @@ gives laid_out, filled, plain_code, Piece ⊎, text_code, Unlinked ⊎, link, pl
 
 use core/term (shape_of, text_kind)
 use data/table
+use data/lookup as lookup (Index)
 use machine/code as m (Code, sequence, size, block, loop)
 use machine/encode
+use std/data/array (array_of)
 use std/data/words (copied_in, look64, store32, store64)
 
 Piece    = Piece Text Code
@@ -15,9 +17,9 @@ code_start = 0x401000
 aligned : ℤ → ℤ
   n ↦ (n + 7) / 8 * 8
 
-places : List Piece × ℤ × Table ℤ → Table ℤ × ℤ
-  [], at, table                      ↦ (table, at)
-  Piece name code ∷ rest, at, table  ↦ places rest (aligned (at + size code)) (put table name at)
+places : List Piece × ℤ → List (Text × ℤ) × ℤ
+  [], at                      ↦ ([], at)
+  Piece name code ∷ rest, at  ↦ ((name, at) ∷ more, end)   where (more, end) = places rest (aligned (at + size code))
 
 quote_name : Text → Text
   t ↦ "\"" ⧺ t
@@ -43,7 +45,7 @@ plain_code : Code → Code
 
 unrolled : Array Byte × ℤ × List (ℤ × Code) → Code
   xs, at, []               ↦ m.bytes (unpacked xs at [])
-  xs, at, (pos, c) ∷ rest  ↦ unrolled xs at rest   when pos < at ∨ pos > #xs ∨ size c < 0
+  xs, at, (pos, _) ∷ rest  ↦ unrolled xs at rest   when pos < at ∨ pos > #xs
   xs, at, (pos, c) ∷ rest  ↦ sequence [m.bytes (portion xs at pos []), c, unrolled xs (pos + size c) rest]
 
 text_code : Text → Code
@@ -90,10 +92,16 @@ put_if : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
   out, i, condition, offset ↦ put_jump (put_at out i 0x0F) (i + 1) ((0x80 + condition) mod 256) (offset - 1)
 
 filled : List Piece × ℤ × ℤ × Table ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ Unlinked
-  [], _, _, _, out                            ↦ out
-  Piece _ code ∷ rest, at, delta, table, out  ↦ put_code code at (at + delta) [] table (filled rest (aligned (at + size code)) delta table out)
+  pieces, at, delta, table, out ↦ written pieces at delta (lookup.from (entries table)) out
 
-put_code : Code × ℤ × ℤ × List ℤ × Table ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ Unlinked
+address : Index ℤ × Text → ℤ ✗ Unlinked
+  table, name ↦ lookup.get table name ▷ (Some at ↦ at; None ✗ NoPiece name)
+
+written : List Piece × ℤ × ℤ × Index ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ Unlinked
+  [], _, _, _, out                            ↦ out
+  Piece _ code ∷ rest, at, delta, table, out  ↦ put_code code at (at + delta) [] table (written rest (aligned (at + size code)) delta table out)
+
+put_code : Code × ℤ × ℤ × List ℤ × Index ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ Unlinked
   Packed xs, _, i, _, _, out                  ↦ copied_in out i xs 0 (#xs)
   Chunk xs fixes, at, i, targets, table, out  ↦ put_fixes fixes 0 (#xs) at i targets table (copied_in out i xs 0 (#xs))
   Relative xs fixes, at, i, _, _, out         ↦ based (copied_in out i xs 0 (#xs)) fixes i (#xs) (at mod Absolute)
@@ -104,23 +112,27 @@ put_code : Code × ℤ × ℤ × List ℤ × Table ℤ × (Array Byte)¹ → (Ar
   Octets n v, _, i, _, _, out                 ↦ put_bytes out i (little v n)
   Leave depth, at, i, targets, _, out         ↦ put_jump out i 0xE9 (outer targets depth - at)
   LeaveIf c depth, at, i, targets, _, out     ↦ put_if out i c (outer targets depth - at)
-  Call name, at, i, _, table, out             ↦ put_jump out i 0xE8 (place_of table name - at)
-  Tail name, at, i, _, table, out             ↦ put_jump out i 0xE9 (place_of table name - at)
-  TailIf c name, at, i, _, table, out         ↦ put_if out i c (place_of table name - at)
-  Quote reg t, at, i, _, table, out           ↦ put_address out i reg (place_of table (quote_name t) - at)
-  Address reg name, at, i, _, table, out      ↦ put_address out i reg (place_of table name - at)
+  Call name, at, i, _, table, out             ↦ put_jump out i 0xE8 (address table name - at)
+  Tail name, at, i, _, table, out             ↦ put_jump out i 0xE9 (address table name - at)
+  TailIf c name, at, i, _, table, out         ↦ put_if out i c (address table name - at)
+  Quote reg t, at, i, _, table, out           ↦ put_address out i reg (address table (quote_name t) - at)
+  Address reg name, at, i, _, table, out      ↦ put_address out i reg (address table name - at)
   Here n, at, i, _, _, out                    ↦ store64 out i ((at + n) mod Absolute)
-  Place name, _, i, _, table, out             ↦ store64 out i (place_of table name mod Absolute)
+  Place name, _, i, _, table, out             ↦ store64 out i (address table name mod Absolute)
   _, _, _, _, _, out                          ↦ out
 
-put_fixes : List (ℤ × Code) × ℤ × ℤ × ℤ × ℤ × List ℤ × Table ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ Unlinked
+put_fixes : List (ℤ × Code) × ℤ × ℤ × ℤ × ℤ × List ℤ × Index ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ Unlinked
   [], _, _, _, _, _, _, out                              ↦ out
-  (pos, c) ∷ rest, from, width, at, i, targets, table, out  ↦ put_fixes rest from width at i targets table out   when pos < from ∨ pos + size c > width ∨ size c < 0
+  (pos, Call name) ∷ rest, from, width, at, i, targets, table, out  ↦ put_jump (put_fixes rest (pos + 5) width at i targets table out) (i + pos) 0xE8 (address table name - (at + pos))   when pos ≥ from ∧ pos + 5 ≤ width
+  (pos, c) ∷ rest, from, width, at, i, targets, table, out  ↦ put_fixes rest from width at i targets table out   when pos < from ∨ pos + size c > width
   (pos, c) ∷ rest, _, width, at, i, targets, table, out  ↦ put_code c (at + pos) (i + pos) targets table (put_fixes rest (pos + size c) width at i targets table out)
 
 laid_out : List Piece × ℤ → List Piece × Table ℤ × ℤ
-  pieces, base ↦ (all, table, end - base)
-      where found = fold pieces Empty (table, Piece _ c ↦ quotes c table), all = pieces ⧺ map (entries found) quote_piece, (table, end) = places all base Empty
+  pieces, base ↦ (all, fold pairs Empty (table, (name, at) ↦ put table name at), size)   where (all, pairs, size) = positioned pieces base
+
+positioned : List Piece × ℤ → List Piece × List (Text × ℤ) × ℤ
+  pieces, base ↦ (all, pairs, end - base)
+      where found = fold pieces Empty (table, Piece _ c ↦ quotes c table), all = pieces ⧺ map (entries found) quote_piece, (pairs, end) = places all base
 
 link : List Piece × ℤ → List ℤ × Table ℤ ✗ Unlinked
   pieces, base ↦ (unpacked (freeze (filled all base (-base) table (array length 0xCC))) 0 [], table)   where (all, table, length) = laid_out pieces base
@@ -137,9 +149,9 @@ executable : List Piece × ℤ × Text × ℤ × Bool → List ℤ ✗ Unlinked
 blank_page = freeze (array page 0)
 
 binary : List Piece × ℤ × Text × ℤ × Bool → Array Byte ✗ Unlinked
-  pieces, base, name, flags, debug ↦ freeze (filled all base (page - base) table (image length base entry flags names))
-      where (all, table, length) = laid_out pieces base, entry = place_of table name,
-            names = debug ▷ (True ↦ map pieces (Piece w _ ↦ (bytes w, place_of table w ▷ (at ↦ at; ✗ _ ↦ 0))); False ↦ [])
+  pieces, base, name, flags, debug ↦ freeze (written all base (page - base) table (image length base entry flags names))
+      where (all, pairs, length) = positioned pieces base, table = lookup.from pairs, entry = address table name,
+            names = debug ▷ (True ↦ map pieces (Piece w _ ↦ (bytes w, address table w ▷ (at ↦ at; ✗ _ ↦ 0))); False ↦ [])
 
 image : ℤ × ℤ × ℤ × ℤ × List (Array Byte × ℤ) → (Array Byte)¹
   size, base, entry, flags, []     ↦ started (page + size) (file_start size base entry flags 0 0)
@@ -169,6 +181,10 @@ section : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → List �
 
 linked : List Piece → List ℤ ✗ Unlinked
   pieces ↦ code   where (code, _) = link pieces 0
+
+law linked
+  ∀ w : Text, xs : List Byte. linked [Piece w chunk] ▷ (out ↦ linked [Piece w plain] ▷ (expected ↦ out = expected; ✗ _ ↦ False); ✗ _ ↦ False)
+      where raw = array_of xs, plain = sequence [m.bytes xs, Call w, Tail w], chunk = Chunk (raw ⧺ freeze (array 10 0)) [(#raw, Call w), (#raw + 5, Tail w)]
 
 test linked from "Intel 64 and IA-32 manual, volume 2, JMP, Jcc, CALL and LEA"
   [Piece "a" (block (loop (sequence [LeaveIf 4 1, Leave 0]))), Piece "b" (Call "a")]  ↦ [0x0F, 0x84, 5, 0, 0, 0, 0xE9, 245, 255, 255, 255, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xE8, 235, 255, 255, 255, 0xCC, 0xCC, 0xCC]
