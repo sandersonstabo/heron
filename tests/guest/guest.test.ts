@@ -118,7 +118,16 @@ main : Text → Text
     expect(problems(`f : Text → Text\n  t ↦ t\n\nx = f⟦a⟧\n`)).toEqual([expect.stringContaining("`f` does not read a guest language")]);
     expect(problems(`f : List Part → ℤ\n  ps ↦ 1 / (#ps - 1)\n\nx = f⟦a⟧\n`)).toEqual([expect.stringContaining("stopped while it read this")]);
     expect(problems(`f : List Part → ℤ\n  trust finishes\n  ps  ↦ f (f ps ▷ (_ ↦ ps))\n\nx = f⟦a⟧\n`)).toEqual([expect.stringContaining("called itself too many times")]);
-    expect(problems(`f : List Part → ℤ\n  trust finishes\n  ps  ↦ f ps\n\nx = f⟦a⟧\n`)).toEqual([expect.stringContaining("did not finish reading this")]);
+    const repeating = `use std/text/text (trim_start)
+
+f : List Part → ℤ
+  trust finishes
+  [Raw t] ↦ f [Raw (trim_start (" " ⧺ t))]
+  _ ↦ 0
+
+x = f⟦${"a".repeat(8192)}⟧
+`;
+    expect(problems(repeating)).toEqual([expect.stringContaining("did not finish reading this")]);
     expect(problems(`f : List Part → ℤ\n  _ ↦ 1\n\ng : List Part → ℤ\n  _ ↦ f⟦a⟧\n\nx = g⟦b⟧\n`)).toContainEqual(expect.stringContaining("uses a guest language itself"));
     expect(problems(`f : List Part → Text\n  [Raw _, Hole n _, Raw _]  ↦ hole n ⧺ "!"\n  _  ↦ ""\n\nx = f⟦a⟨"b"⟩⟧\n`)).toEqual([expect.stringContaining("a hole has no value while the program is built")]);
   });
