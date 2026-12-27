@@ -148,6 +148,84 @@ one: mov $4,%edi; ret
   }
 });
 
+test("start and stop delimit the selected contributions to an identifier section", () => {
+  const read = (name: string, weak: boolean) =>
+    assemble(`.globl _start
+${weak ? ".weak __start_" + name + ",__stop_" + name : ""}
+_start:
+  mov $__start_${name},%rbx
+  xor %edi,%edi
+loop:
+  cmp $__stop_${name},%rbx
+  je done
+  imul $10,%edi,%edi
+  add (%rbx),%edi
+  add $4,%rbx
+  jmp loop
+done:
+  mov $60,%eax
+  syscall
+.data
+.byte 0`);
+  const piece = (name: string, digit: number) =>
+    assemble(`.data
+.long 44
+.section ${name},"aw"
+.balign 4
+.long ${digit}
+.section unrelated,"aw"
+.long 77`);
+  for (const name of ["callbacks", "_items_2"]) {
+    const first = piece(name, 1);
+    const last = piece(name, 2);
+    expect(run(linked(read(name, false), first, last)).status).toBe(12);
+    expect(run(linked(read(name, true), last, first)).status).toBe(21);
+    expect(run(linked(read(name, true))).status).toBe(0);
+  }
+  for (const name of ["missing", ".invalid", "9starts_with_a_digit"]) {
+    const files = name === "missing" ? [] : [piece(name, 1)];
+    expect(run(tools.link, "", new_path("bad"), read(name, false), ...files)).toMatchObject({
+      status: 1,
+      stderr: expect.stringContaining("undefined native symbol __"),
+    });
+  }
+});
+
+test("image boundaries include BSS and respect a program's definition of end", () => {
+  const bounds = assemble(`.globl _start
+_start:
+  mov $1,%edi
+  mov $_etext,%rax
+  cmp $code_end,%rax
+  jne exit
+  mov $_edata,%rax
+  cmp $values_end,%rax
+  jne exit
+  cmp $__bss_start,%rax
+  jne exit
+  mov $_end,%rax
+  cmp $after_zero,%rax
+  jne exit
+  mov $end,%edi
+  cmp %eax,%edi
+  jne exit
+  xor %edi,%edi
+exit:
+  mov $60,%eax
+  syscall
+code_end:
+.data
+.quad 8
+values_end:
+.bss
+.space 96
+.globl after_zero
+after_zero:`);
+  expect(run(linked(bounds)).status).toBe(0);
+  const own = assemble(".bss\n.globl end\n.set end, 42");
+  expect(run(linked(bounds, own)).status).toBe(42);
+});
+
 test("the linker orders initializers by priority, keeps equal priorities stable and exposes both ends", () => {
   const entry = assemble(`.globl _start
 _start:

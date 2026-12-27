@@ -1,13 +1,13 @@
-gives Layout ⊎, SectionMap ⊎, Span ⊎, Tls ⊎, Space ⊎, Patch ⊎, layout, reserved, supplied, position, image_base, page, code_base
+gives Layout ⊎, SectionMap ⊎, Span ⊎, Tls ⊎, Space ⊎, Patch ⊎, layout, selected_for_image, supplied, position, image_base, page, code_base
 
 use data/table
 use native/binary
 use native/object
 use native/select
 use std/data/array (list_of)
-use std/data/list (flat_map, sorted_by, try_map, every, grouped_by)
+use std/data/list (flat_map, sorted_by, try_map, every, grouped_by, any)
 use std/number/integer (larger, whole)
-use std/text/text (starts_with, drop)
+use std/text/text (starts_with, drop, characters, is_letter, is_digit, without_start)
 
 page       = 4096
 image_base = 0x400000
@@ -27,6 +27,20 @@ Output = Output {name : Text, area : Area, alignment : ℤ, pieces : Parts}
 
 reserved = ["__ehdr_start", "_GLOBAL_OFFSET_TABLE_", "__preinit_array_start", "__preinit_array_end", "__init_array_start", "__init_array_end", "__fini_array_start", "__fini_array_end"]
 
+selected_for_image : List (Text × Bin) × List Text × List Text → Selection ✗ Text
+  files, provided, roots ↦ selected_with files (provided ⧺ reserved) roots available
+
+available : List Unit × Text → Bool
+  units, w ↦ any (limits 0 0 0 0) (name, _ ↦ name = w) ∨
+      any ["__start_", "__stop_"] (prefix ↦ without_start w prefix ▷ (
+      Some name ↦ identifier name ∧ any units (u ↦ any (list_of u.file.sections) (s ↦ s.name = name ∧ allocated s ∧ present u s.index));
+      None ↦ False))
+
+identifier : Text → Bool
+  w ↦ ¬ starts_with w "." ∧ (characters w ▷ (
+      c ∷ rest ↦ (is_letter c ∨ c = '_') ∧ every rest (x ↦ is_letter x ∨ is_digit x ∨ x = '_');
+      [] ↦ False))
+
 layout : Selection × ℤ × ℤ × Space → Layout ✗ Text
   selection, after_code, count, extras ↦ Layout {placed = done, code = Span code_base code.end, constants = Span ro.at constants.end,
       data = Span rw.at done.at, file_end = initialized.at, thread, got, reserved = Space stubs constants.start rw.at}
@@ -41,7 +55,8 @@ layout : Selection × ℤ × ℤ × Space → Layout ✗ Text
             values = place (rw {at = rw.at + extras.bindings}) outputs Value, alignment = fold parts 1 largest_tls,
             start = aligned values.at alignment, initialized = place (values {at = start}) outputs LocalData,
             zeros = place initialized outputs LocalZero, thread = Tls {start, initialized = initialized.at, end = aligned zeros.at alignment, alignment},
-            bss = place (zeros {at = thread.end}) outputs Zero, done = fold (entries selection.symbols) bss storage,
+            bss = place (zeros {at = thread.end}) outputs Zero, occupied = fold (entries selection.symbols) bss storage,
+            done = with_limits occupied (extras.stubs = 0 ▷ (True ↦ functions.at; False ↦ code.end)) initialized.at thread.end,
             _ = required (after_code ≥ code_base ∧ done.at < 2^31) "the program does not fit the x86-64 small code model"
 
 sections : Unit → Parts
@@ -84,7 +99,19 @@ place : SectionMap × List Output × Area → SectionMap
   current, outputs, area ↦ fold (keep outputs (o ↦ o.area = area)) current placed_output
 
 placed_output : SectionMap × Output → SectionMap
-  placed, o ↦ fold o.pieces (placed {at = aligned placed.at o.alignment}) added
+  placed, o ↦ identifier o.name ▷ (
+      True ↦ done {names = put (put done.names ("__start_" ⧺ o.name) first) ("__stop_" ⧺ o.name) done.at};
+      False ↦ done)
+      where first = aligned placed.at o.alignment, done = fold o.pieces (placed {at = first}) added
+
+limits : ℤ × ℤ × ℤ × ℤ → List (Text × ℤ)
+  text, data, bss, end ↦ [("_etext", text), ("__etext", text), ("etext", text), ("_edata", data), ("edata", data),
+      ("__bss_start", bss), ("_end", end), ("end", end)]
+
+with_limits : SectionMap × ℤ × ℤ × ℤ → SectionMap
+  placed, text, data, bss ↦ placed {names = fold (limits text data bss placed.at) placed.names (table, (name, at) ↦ find table name ▷ (
+      Some _ ↦ table;
+      None ↦ put table name at))}
 
 added : SectionMap × Part → SectionMap
   placed, p ↦ placed {at = at + s.size, positions = put_number placed.positions (symbol_key p.id s.index) at,
