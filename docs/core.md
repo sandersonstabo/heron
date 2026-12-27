@@ -294,7 +294,7 @@ A choice handling a task can give a value with `↦`, fail with `✗`, or run an
 result ← work item ▷ (n ↦ decimal n; ✗ e ⇒ cleanup e)
 ```
 
-Only the selected rule runs. A failure of `cleanup` reaches the surrounding script. The same choice works at the end of a script in `⇒ work item ▷ (✗ e ⇒ cleanup e)` when both tasks give the same type. A script that is stopped does not enter a failure rule.
+Only the selected rule runs. A success rule can also continue with a task, as in `value ← work item ▷ (n ⇒ store n)`. A failure of `cleanup` reaches the surrounding script. The same choice works at the end of a script in `⇒ work item ▷ (✗ e ⇒ cleanup e)` when both tasks give the same type. A script that is stopped does not enter a failure rule.
 
 Doing `f x` for a script `f` computes a **task**: a value that says what to do. Nothing happens until a script takes it with `←`. A script is therefore a function to tasks, `A ⇝¹ B ✗ E` and `A → Task B E` are the same type, and tasks can be chosen, passed and returned like other values. `answer x` is the task that does nothing and gives `x`.
 
