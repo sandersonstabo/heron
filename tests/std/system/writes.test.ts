@@ -1,4 +1,4 @@
-import { linkSync, readFileSync, readlinkSync, symlinkSync } from "node:fs";
+import { chmodSync, linkSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, expect, test } from "vitest";
 import { build_text, new_path, run, write_files } from "../../heron.ts";
@@ -58,6 +58,33 @@ test.each([...writers, "size"])("%s reports a file size limit even when the firs
   expect(result.stderr).toContain(target);
   expect(result.stderr).toContain("too large");
   if (["write", "write_bytes", "append", "at"].includes(writer)) expect(readFileSync(target, "utf8")).toBe("0123");
+});
+
+test("programs follow links, retain permissions, and replace the old target only after a complete write", () => {
+  const root = write_files({ "bin/saved": "original" });
+  const saved = join(root, "bin/saved");
+  const destination = join(root, "program");
+  const relative = join(root, "bin/relative");
+  chmodSync(saved, 0o751);
+  symlinkSync("saved", relative);
+  symlinkSync(relative, destination);
+  expect(run("prlimit", "", "--fsize=4:4", "--", program, "executable", destination)).toMatchObject({
+    status: 1,
+    stderr: expect.stringContaining(destination),
+  });
+  expect(readFileSync(saved, "utf8")).toBe("original");
+  expect(statSync(saved).mode & 0o777).toBe(0o751);
+  expect(run(program, "", "executable", destination).status).toBe(0);
+  expect(readFileSync(saved, "utf8")).toBe("0123456789");
+  expect(readlinkSync(destination)).toBe(relative);
+  expect(readlinkSync(relative)).toBe("saved");
+  expect(statSync(saved).mode & 0o777).toBe(0o751);
+  symlinkSync("fresh", join(root, "bin/link"));
+  expect(run("prlimit", "", "--fsize=4:4", "--", program, "program", join(root, "bin/link")).status).toBe(1);
+  expect(readdirSync(join(root, "bin")).sort()).toEqual(["link", "relative", "saved"]);
+  expect(run(program, "", "program", join(root, "bin/link")).status).toBe(0);
+  expect(readFileSync(join(root, "bin/fresh"), "utf8")).toBe("0123456789");
+  expect(readlinkSync(join(root, "bin/link"))).toBe("fresh");
 });
 
 test("failed sync and rename reach the caller with the relevant path", () => {

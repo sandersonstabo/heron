@@ -1,4 +1,4 @@
-import { globSync, readFileSync } from "node:fs";
+import { globSync, readFileSync, readlinkSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { compiler, new_path, run, run_beside, write_files } from "./heron.ts";
@@ -33,6 +33,13 @@ describe("a release build", () => {
     for (const build of builds) expect(build).toEqual({ status: 0, text: "" });
     expect(await run_beside(release, "build", "src/main.heron", by_release)).toEqual({ status: 0, text: "" });
     expect(readFileSync(by_release).equals(readFileSync(by_debug))).toBe(true);
+    const source = join(write_files({ "main.heron": 'main : Text → Text\n  _ ↦ "rebuilt"\n' }), "main.heron");
+    const full = new_path("full");
+    symlinkSync("/dev/full", full);
+    expect(run(release, "", "build", source, full)).toMatchObject({ status: 1, stderr: expect.stringContaining(full) });
+    expect(readlinkSync(full)).toBe("/dev/full");
+    expect(run(by_debug, "", "build", source, by_debug)).toMatchObject({ status: 0, stderr: "" });
+    expect(run(by_debug)).toMatchObject({ status: 0, stdout: "rebuilt" });
   }, 400_000);
 
   test("computes constants to what a debug build computes at run time", () => {
