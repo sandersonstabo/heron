@@ -4,7 +4,7 @@ use std/database/sql
 use std/database/catalog
 use std/data/list (any, find_first, flat_map, try_map)
 use std/number/integer (whole)
-use std/text/text (starts_with, drop)
+use std/text/text (starts_with, drop, holds, characters, is_digit)
 
 Info = Info {kind : Text, nullable : Bool, slots : List SlotType, keys : List Text, aggregate : Bool}
 
@@ -65,7 +65,19 @@ atom : Tables × Token × Text × Bool → Info ✗ Problem
       "''" ↦ value_of (expected ▷ ("" ↦ "text"; w ↦ w)) False;
       w ↦ parameter t expected optional when marker w;
       w ↦ reference tables "" t when is_name w;
-      w ↦ whole w ▷ (n ↦ value_of (n ≤ 2147483647 ▷ (True ↦ "int4"; False ↦ n ≤ 9223372036854775807 ▷ (True ↦ "int8"; False ↦ "numeric"))) False; ✗ _ ✗ unsupported t.at ("`" ⧺ w ⧺ "`")))
+      _ ↦ literal t expected)
+
+literal : Token × Text → Info ✗ Problem
+  t, expected  ↦ value_of (expected ▷ ("float8" ↦ "float8"; _ ↦ "numeric")) False   when t.w ≠ "." ∧ holds t.w "."
+  t, expected  ↦ whole t.w ▷ (
+      _ ↦ value_of "float8" False when expected = "float8";
+      n ↦ value_of "int4" False when -2147483648 ≤ n ∧ n ≤ 2147483647;
+      n ↦ value_of "int8" False when -9223372036854775808 ≤ n ∧ n ≤ 9223372036854775807;
+      _ ↦ value_of "numeric" False;
+      ✗ _ ✗ unsupported t.at ("`" ⧺ t.w ⧺ "`"))
+
+signed_number : Token × Token → Bool
+  sign, t ↦ one_of sign.w ["+", "-"] ∧ (characters t.w ▷ (c ∷ _ ↦ is_digit c; [] ↦ False))
 
 parameter : Token × Text × Bool → Info ✗ Problem
   t, "", _           ✗ Untyped t.at
@@ -85,8 +97,9 @@ expression : Tables × Tokens × Text × Bool → Info ✗ Problem
   _, [], _, _                           ✗ Mistake (-1) "expected an expression"
   tables, [Token _ "()" body], expected, nullable  ↦ expression tables body expected nullable
   tables, [t], expected, nullable       ↦ atom tables t expected nullable
-  tables, [a, Token _ "." _, t], _, _   ↦ reference tables a.w t      when is_name a.w ∧ is_name t.w
-  tables, [f, Token _ "()" args], _, _  ↦ function_of tables f args   when f.w ≠ "not"
+  _, [sign, t], expected, _             ↦ literal (t {w = sign.w ⧺ t.w}) expected   when signed_number sign t
+  tables, [a, Token _ "." _, t], _, _   ↦ reference tables a.w t                    when is_name a.w ∧ is_name t.w
+  tables, [f, Token _ "()" args], _, _  ↦ function_of tables f args                 when f.w ≠ "not"
   tables, ts, expected, nullable        ↦ split_op ts [["or"], ["and"]] ▷ (
       Some (left, op, right) ↦ binary tables left op right expected;
       None ↦ compared tables ts expected nullable)
@@ -120,9 +133,14 @@ binary : Tables × Tokens × Token × Tokens × Text → Info ✗ Problem
   _, left, op, right, _                   ✗ unsupported op.at "an operator with two untyped operands"                       when needs_context left ∧ needs_context right
   tables, left, op, right, _              ↦ operands tables left right ▷ (a, b ↦ result_type op a.kind b.kind ▷ (kind ↦ combined [a, b] kind (a.nullable ∨ b.nullable)))
 
+number_literal : Tokens → Bool
+  [t]        ↦ characters t.w ▷ (c ∷ _ ↦ is_digit c; [] ↦ False)
+  [sign, t]  ↦ signed_number sign t
+  _          ↦ False
+
 operands : Tables × Tokens × Tokens → Info × Info ✗ Problem
   trust finishes
-  tables, left, right  ↦ expression tables right "" False ▷ (b ↦ (expression tables left b.kind False, b))   when needs_context left
+  tables, left, right  ↦ expression tables right "" False ▷ (b ↦ (expression tables left b.kind False, b))   when needs_context left ∨ (number_literal left ∧ ¬ needs_context right ∧ ¬ number_literal right)
   tables, left, right  ↦ expression tables left "" False ▷ (a ↦ (a, expression tables right a.kind False))
 
 result_type : Token × Text × Text → Text ✗ Problem

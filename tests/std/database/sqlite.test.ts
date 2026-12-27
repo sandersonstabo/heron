@@ -1,11 +1,12 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { expect, test } from "vitest";
 import { build, compiler, run, write_files } from "../../heron.ts";
 
-const schema = `create table if not exists notes(id integer primary key, title text not null, body blob, price real not null default 0) strict;
-create table edits(note integer references notes(id), tag text primary key);
-create index edited on edits(note);`;
-const select = "Note | select id, title, body, price from notes where id > ?2 and title <> ?1 limit ?2";
+const query_file = (name: string) => Effect.runSync(Effect.try(() => readFileSync(join("tests/std/database/sqlite", name + ".sql"), "utf8").trim()));
+const schema = query_file("schema");
+const select = query_file("select");
 const reader = `use std/database/sqlite
 use std/format/sqlite_file (Value)
 use "schema.sql" as schema
@@ -48,6 +49,20 @@ main : Text → Text
   }
 });
 
+test("decimal literals work as values and on either side of a real column", () => {
+  const query = query_file("discount");
+  const body = `prices : Plan Note = sqlite⟦${query_file("prices")}⟧
+
+main : Text → Text
+  title ↦ (request (notes title)).sql ⧺ "\\n" ⧺ (request prices).sql
+`;
+  const program = build(source(body, query), "build");
+  expect(run(program, "buy")).toMatchObject({
+    status: 0,
+    stdout: "insert into notes (title, price) values (?1, -12.50)\nselect id, title, body, price from notes where -1.25 < price and price <= 1.50",
+  });
+});
+
 test("dynamic cells never pass a row decoder with the wrong width or storage class", () => {
   const main = source(`read : List Value → Text
   cells ↦ decoded (notes "name" 9) cells ▷ (_ ↦ "ok"; ✗ why ↦ why)
@@ -63,14 +78,15 @@ const use_notes = `main : Text → Text
 `;
 
 test.each([
+  [select + " offset 1 . 5", /outside the checked/u],
   [select.replace("title,", "titel,"), /titel.*notes.*title/u],
   [select.replace("?1", "$1"), /either .*1 or .*1/u],
   [select.replace("?1", "?2"), /both .* and/u],
   [select.replace("?2", "?0"), /number parameters/u],
   [select.replace("price", "price::int4"), /outside the checked/u],
   [select + "; delete from notes", /one statement/u],
-  ["Command | insert into notes (body) values (?1)", /needs column .title/u],
-  ["Note | select ?1 as id from notes", /compare this parameter/u],
+  [query_file("missing"), /needs column .title/u],
+  [query_file("unknown"), /compare this parameter/u],
 ] as const)("SQLite errors point once into the query in %s", (sql, message) => {
   const error = run(compiler(), "", "check", source(use_notes, sql)).stderr;
   expect(error).toMatch(message);
@@ -86,7 +102,7 @@ test.each([
   ["integer", ", primary key(id, title)", false],
 ] as const)("only a rowid alias supplies a missing %s %s", (key, constraint, automatic) => {
   const ddl = `create table notes(id ${key}, title text not null${constraint}) strict;`;
-  const sql = "Command | insert into notes (title) values (?1)";
+  const sql = query_file("insert");
   const result = run(compiler(), "", "check", source(use_notes.replace("title 2", "title"), sql, ddl));
   expect(result.stderr).toMatch(automatic ? /^$/u : /needs column `id`/u);
 });
