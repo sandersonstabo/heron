@@ -36,6 +36,45 @@ const place = (source: string, files: Readonly<Record<string, string>> = {}) => 
 };
 
 describe("guest languages", () => {
+  test("binding ordinary inputs agrees with a wrapper for inline text, files and typed holes", () => {
+    const decorator = `gives decorate
+
+decorate : Text × ℤ × List Part → List Text ✗ Flaw
+  prefix, size, [Raw t] ↦ [prefix, decimal size, t]
+  prefix, size, [Raw t, Hole n "Text", Raw end] ↦ [prefix, decimal size, t, hole n, end]
+  _, _, _ ✗ Flaw 0 0 "give one word"
+`;
+    const inputs = `(heading ⧺ ":") (2 * 3)`;
+    const declarations = [
+      `reader special = f.decorate ${inputs}`,
+      `special : List Part → List Text ✗ Flaw\n  parts ↦ f.decorate ${inputs} parts`,
+    ];
+    for (const declaration of declarations) {
+      const root = write_files({
+        "format.heron": decorator,
+        "prefix.txt": "hello",
+        "book.heron": `gives special\nuse format as f\nuse "prefix.txt" as heading\n${declaration}\n`,
+        "fixed.txt": "!",
+        "slot.txt": "⟨name : Text⟩.",
+        "app.heron": `use book as b
+use b.special "fixed.txt" as greeting
+use b.special "slot.txt" as slot
+
+main : Text → Text
+  t ↦ join (greeting ⧺ b.special⟦?⟧ ⧺ slot t ⧺ b.special⟦[⟨t⟩]⟧) ""
+`,
+      });
+      expect(run(build(join(root, "app.heron"), "build"), "x")).toMatchObject({ status: 0, stdout: "hello:6!hello:6?hello:6x.hello:6[x]" });
+    }
+  });
+
+  test("reader input errors point to the declaration, and effectful or partial functions cannot become readers", () => {
+    const source = (arrow: string, argument: string) => `wrap : Text × List Part ${arrow} Text\n  t, _ ↦ t\nreader wrapped = wrap ${argument}\n`;
+    expect(place(source("→", "4") + 'use wrapped "p.txt" as value\n', { "p.txt": "ok" })).toEqual(["TYPE_MISMATCH app.heron:3:8"]);
+    expect(problems(source("⇀", '"ok"'))).toContainEqual(expect.stringContaining("must be a total function"));
+    expect(problems('port wrap : Text × List Part → Text\nreader wrapped = wrap "ok"\n')).toContainEqual(expect.stringContaining("must be a total function"));
+  });
+
   test("a reader written in the program turns raw text and typed holes into data", () => {
     const root = write_files({
       "loud.heron": `gives Loud, loud, show\n\n${loud}${showing}`,

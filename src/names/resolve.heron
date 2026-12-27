@@ -1,4 +1,4 @@
-gives Item ⊎, resolve, resolving, names_in, is_primitive
+gives Item ⊎, takes_parts, resolve, resolving, names_in, is_primitive
 
 use data/list
 use data/table
@@ -13,7 +13,7 @@ Kind      = OfFunction ⊎ OfMachine ⊎ OfScript ⊎ OfPort
 Declared  = Arity ℤ ⊎ Group Visible (List Text)
 Expansion = Expansion {ports : List Text, groups : Table 𝟙}
 Facts     = Facts (Table Home) (Table Kind) (Table Declared) (Table (List Text)) (Table Reader)
-Reader    = Reader Visible Written
+Reader    = Reader Visible Written ⊎ WithInputs Visible Text
 Names     = Names Visible Facts (List Text)
 
 passed = "⨟"
@@ -56,7 +56,8 @@ add_facts : Facts × Visible × File → Facts
 add_fact : Facts × Visible × Definition → Facts
   Facts homes machines sizes labels readers, v, Value _ w _ e  ↦ Facts (put homes (value_key v w) (Home v e)) machines sizes labels readers
   Facts homes machines sizes labels readers, v, Deferred _ w  ↦ Facts homes (put machines (value_key v w) OfFunction) sizes labels readers
-  Facts homes machines sizes labels readers, v, Signature _ w t rules  ↦ Facts homes (put machines (value_key v w) (kind_from t rules)) sizes labels (reader_from t ▷ (Some to ↦ put readers (value_key v w) (Reader v to); None ↦ readers))
+  Facts homes machines sizes labels readers, v, ReadWith _ w f _  ↦ Facts homes (put machines (value_key v w) OfFunction) sizes labels (put readers (value_key v w) (WithInputs v f))
+  Facts homes machines sizes labels readers, v, Signature _ w t rules  ↦ Facts homes (put machines (value_key v w) (kind_from t rules)) sizes labels (is_reader t ▷ (True ↦ put readers (value_key v w) (Reader v t); False ↦ readers))
   Facts homes machines sizes labels readers, v, Page _ w _ [] e  ↦ Facts (put homes (value_key v w) (Home v e)) machines sizes labels readers
   Facts homes machines sizes labels readers, v, Page _ w _ _ _  ↦ Facts homes (put machines (value_key v w) OfFunction) sizes labels readers
   Facts homes machines sizes labels readers, v, DataType _ w params ss  ↦ Facts homes machines (put sizes (type_key v w) (Arity (#params))) (fold ss labels (table, Summand tag names _ ↦ find_tag v tag ▷ (Some k ↦ put table k names; None ↦ table))) readers
@@ -64,9 +65,14 @@ add_fact : Facts × Visible × Definition → Facts
   Facts homes machines sizes labels readers, v, Alias _ w t  ↦ Facts homes machines (put sizes (type_key v w) (Arity 0)) labels (put readers (type_key v w) (Reader v t))
   facts, _, _  ↦ facts
 
-reader_from : Written → Maybe Written
-  Arrow "→" (Named "List" [Named "Part" []]) to _ _  ↦ Some to
-  _  ↦ None
+is_reader : Written → Bool
+  Arrow "→" from _ fails []  ↦ takes_parts from ∧ (fails = [] ∨ fails = [Named "Flaw" []])
+  _                          ↦ False
+
+takes_parts : Written → Bool
+  Named "List" [Named "Part" []]  ↦ True
+  Times ts                        ↦ reverse ts ▷ (Named "List" [Named "Part" []] ∷ _ ↦ True; _ ↦ False)
+  _                               ↦ False
 
 kind_from : Written × List Rule → Kind
   Every _ t, rules           ↦ kind_from t rules
@@ -95,6 +101,7 @@ resolve_definition : Names × Definition → Maybe Definition ✗ Problem
   _, Use at True _ None _      ✗ Problem at "NAME_MISSING" "a used text needs a name after `as`"
   _, Use _ _ _ _ _             ↦ None
   _, Embed at _ path _         ✗ Problem at "FILE_MISSING" ("cannot find `" ⧺ path ⧺ "`")
+  n, ReadWith at w f args      ↦ Some (Signature at (own_value n w) (bound_signature n at f) [Function (Clause at False [Bind at "$parts"] (Gives (Apply at (global_name n at f) (resolve_many n args ⧺ [Name at ["$parts"]]))) None [])])
   n, Page _ w reader params e  ↦ Some (page_definition (own_value n w) (read_type n reader) (try_map params (v, t ↦ (v, resolve_type n 0 [] t))) (resolve_expr (with_names n (map params (v, _ ↦ v))) e))
   n, DataType at w params ss   ↦ Some (DataType at (own_type n w) params (try_map ss (s ↦ resolve_summand n at params s)))
   n, Ports at _ ws             ↦ None   where _ = resolved_ports n at ws
@@ -108,9 +115,22 @@ resolve_definition : Names × Definition → Maybe Definition ✗ Problem
   n, Test at w from examples   ↦ Some (Test at (tested n at w) from (try_map examples (x ↦ resolve_example n x)))
 
 read_type : Names × Text → Written ✗ Problem
-  Names v (Facts homes kinds sizes labels readers) _, w ↦ find readers (value_key v w) ▷ (
-      Some (Reader home t) ↦ resolve_type (Names home (Facts homes kinds sizes labels readers) []) 0 [] t;
-      None ✗ not_a_reader 0 w)
+  n, w ↦ reader_type n 0 w ▷ (Arrow _ _ to _ _ ↦ to; _ ✗ not_a_reader 0 w)
+
+reader_type : Names × ℤ × Text → Written ✗ Problem
+  Names v (Facts homes kinds sizes labels readers) _, at, w ↦ find readers (value_key v w) ▷ (
+      Some (Reader home (Arrow "→" (Named "List" _) to fails [])) ↦ resolve_arrow (Names home facts []) at [] (Arrow "→" parts_type to fails []);
+      Some (WithInputs home f) ↦ bound_signature (Names home facts []) at f;
+      Some _ ✗ fixed (not_a_reader at w) ("give its other arguments in `reader name = " ⧺ w ⧺ " …`");
+      None ✗ not_a_reader at w)
+      where facts = Facts homes kinds sizes labels readers
+
+parts_type = Named "List" [Named "Part" []]
+
+bound_signature : Names × ℤ × Text → Written ✗ Problem
+  Names v (Facts homes kinds sizes labels readers) _, at, f ↦ find readers (value_key v f) ▷ (
+      Some (Reader home (Arrow "→" (Times _) to fails [])) ↦ resolve_arrow (Names home (Facts homes kinds sizes labels readers) []) at [] (Arrow "→" parts_type to fails []);
+      _ ✗ Problem at "GUEST_UNKNOWN" ("`" ⧺ f ⧺ "` must be a total function whose last argument is `List Part` and whose only possible failure is `Flaw`"))
 
 not_a_reader : ℤ × Text → Problem
   at, w ↦ Problem at "GUEST_UNKNOWN" ("`" ⧺ w ⧺ "` does not read a guest language, because its type is not `List Part → … ✗ Flaw`")
@@ -253,6 +273,7 @@ meant : Names × ℤ × Text × Written → Written ✗ Problem
   trust finishes
   Names _ (Facts homes kinds sizes labels readers) seen, at, k, t  ↦ find readers k ▷ (
       None ↦ t;
+      Some (WithInputs _ _) ↦ t;
       Some _ ✗ Problem at "TYPE_CIRCULAR" ("the type `" ⧺ shown_name k ⧺ "` is defined by itself") when contains seen k;
       Some (Reader home inner) ↦ resolve_type (Names home (Facts homes kinds sizes labels readers) (k ∷ seen)) at [] inner)
 
@@ -573,8 +594,7 @@ tags_written : Names × ℤ × List Text → List Expr
   Names v facts locals, at, w ∷ ws  ↦ find_tag v w ▷ (Some k ↦ Tag at k ∷ rest; None ↦ rest)   where rest = tags_written (Names v facts locals) at ws
 
 resolve_reader : Names × Expr → Expr ✗ Problem
-  Names v (Facts _ _ _ _ readers) _, Name at [w]  ↦ Name at [value_key v w]   when find readers (value_key v w) ≠ None
-  _, Name at [w]  ✗ not_a_reader at w
+  n, Name at [w]  ↦ Name at [own_value n w]   where _ = reader_type n at w
   n, e            ↦ resolve_expr n e
 
 is_machine : Names × Expr → Bool

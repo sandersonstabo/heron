@@ -4,12 +4,10 @@ import { build, compiler, run, write_files } from "../../heron.ts";
 
 const schema = "create table person(id integer primary key, name text not null); create table badge(owner integer primary key references person(id), label text not null);";
 const reader = `use std/database/pg
-use std/language/code
 use "schema.sql" as schema
 use "queries.pg" as saved
 
-pg : List Part → Code ✗ Flaw
-  parts ↦ checked_query schema saved parts
+reader pg = checked_query schema saved
 
 `;
 
