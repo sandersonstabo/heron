@@ -1,0 +1,504 @@
+gives Certificate ⊎, AltName ⊎, Constraints ⊎, KeyUse ⊎, Purpose ⊎, Host ⊎, Check ⊎, NotDer ⊎, Untrusted ⊎, Pem ⊎, certificate, certificates_in, trusted, is_signed_by, is_for, common_name, public_key_from, private_key_from, pem_blocks, pem_text, explain_untrusted
+
+use std/crypto/ml_dsa (MlDsa)
+use std/crypto/p256 as p256
+use std/crypto/p384 as p384
+use std/crypto/refused
+use std/crypto/rsa as rsa
+use std/crypto/rsa (RsaHash, RsaParts)
+use std/crypto/signing
+use std/data/list (any, every, find_first, is_empty)
+use std/encoding/base64
+use std/encoding/utf16 (from_utf16_big)
+use std/hash/blocks (Hidden)
+use std/text/text as t
+use std/time/date
+
+Node        = Node {tag : ℤ, start : ℤ, from : ℤ, end : ℤ}
+NotDer      = NotDer {at : ℤ, reason : Text}
+AltName     = DomainName Text ⊎ AddressName (Array Byte) ⊎ MailName Text ⊎ LinkName Text ⊎ DirectoryName (List (Array Byte)) ⊎ OtherName ℤ
+Constraints = Constraints {permitted : List AltName, excluded : List AltName}
+KeyUse      = Signing ⊎ Committing ⊎ KeyWrapping ⊎ DataSealing ⊎ KeyAgreeing ⊎ CertificateSigning ⊎ ListSigning
+Purpose     = ServerPurpose ⊎ ClientPurpose ⊎ AnyPurpose ⊎ PurposeNamed Text
+Host        = Domain Text ⊎ Address (Array Byte)
+Check       = Check {time : ℤ, host : Maybe Host, purpose : Purpose}
+Pem         = Pem {label : Text, content : Array Byte}
+Untrusted   = NoIssuer ⊎ NotYetValid ⊎ Expired ⊎ WrongHost ⊎ WrongPurpose ⊎ NotAuthority ⊎ PathTooLong ⊎ NameNotAllowed ⊎ UnknownCritical Text ⊎ BadIssuerSignature ⊎ TooMuchWork
+Extension   = Extension {name : Text, critical : Bool, content : Node}
+Certificate = Certificate {content : Array Byte, signed : Array Byte, version : ℤ, serial : Array Byte, issuer : List (Text × Text), issuer_parts : List (Array Byte), subject : List (Text × Text), subject_parts : List (Array Byte), from : ℤ, until : ℤ, key : Maybe PublicKey, scheme : Maybe Scheme, signature : Array Byte, authority : Bool, path_limit : Maybe ℤ, uses : Maybe (List KeyUse), purposes : Maybe (List Text), names : List AltName, constraints : Constraints, unknown : List Text}
+Searched    = Found (List Certificate) ⊎ Missed ℤ Untrusted
+
+node_at : Array Byte × ℤ × ℤ → Node ✗ NotDer
+  _, at, end    ✗ NotDer {at, reason = "a value is cut short"}          when at + 2 > end
+  src, at, _    ✗ NotDer {at, reason = "a tag of more than one byte"}   when item_at src at mod 32 = 31
+  src, at, end  ↦ item_at src (at + 1) ▷ (first ↦ (first < 128 ▷ (True ↦ (first + 0, at + 2); False ↦ long_size src at (first - 128) end)) ▷ (size, from ↦
+      from + size > end ▷ (True ✗ NotDer {at, reason = "a value is cut short"}; False ↦ Node {tag = item_at src at, start = at, from, end = from + size})))
+
+long_size : Array Byte × ℤ × ℤ × ℤ → ℤ × ℤ ✗ NotDer
+  _, at, count, end  ✗ NotDer {at, reason = "a size that DER does not allow"}   when count < 1 ∨ count > 4 ∨ at + 2 + count > end
+  src, at, count, _  ↦ whole src (at + 2) (at + 2 + count) 0 ▷ (size ↦ size < 128 ∨ item_at src (at + 2) = 0 ▷ (True ✗ NotDer {at, reason = "a size that is not the shortest"}; False ↦ (size, at + 2 + count)))
+
+whole : Array Byte × ℤ × ℤ × ℤ → ℤ
+  _, at, end, found    ↦ found   when at ≥ end
+  src, at, end, found  ↦ whole src (at + 1) end (found * 256 + item_at src at)
+
+within : Array Byte × Node → List Node ✗ NotDer
+  src, node ↦ nodes_from src node.from node.end []
+
+nodes_from : Array Byte × ℤ × ℤ × List Node → List Node ✗ NotDer
+  trust finishes
+  src, at, end, found  ↦ at ≥ end ▷ (True ↦ reverse found; False ↦ node_at src at end ▷ (node ↦ nodes_from src node.end end (node ∷ found)))
+
+sequence : Array Byte × Node → List Node ✗ NotDer
+  src, node ↦ node.tag = 0x30 ▷ (True ↦ within src node; False ✗ NotDer {at = node.start, reason = "a sequence is expected here"})
+
+outermost : Array Byte → Node ✗ NotDer
+  src ↦ node_at src 0 (#src) ▷ (node ↦ node.end = #src ▷ (True ↦ node; False ✗ NotDer {at = node.end, reason = "something follows the end"}))
+
+content_of : Array Byte × Node → Array Byte
+  src, node ↦ part src node.from (node.end - node.from)
+
+all_of : Array Byte × Node → Array Byte
+  src, node ↦ part src node.start (node.end - node.start)
+
+object_name : Array Byte × Node → Text ✗ NotDer
+  src, node  ✗ NotDer {at = node.start, reason = "an object identifier is expected here"}   when node.tag ≠ 6 ∨ node.end = node.from ∨ item_at src (node.end - 1) ≥ 128
+  src, node  ↦ each_arc src node.from node.end 0 [] ▷ (
+      first ∷ rest ↦ (first < 80 ▷ (True ↦ [first / 40, first mod 40]; False ↦ [2, first - 80])) ▷ (start ↦ join (map (start ⧺ rest) (n ↦ decimal n)) ".");
+      [] ↦ "")
+
+each_arc : Array Byte × ℤ × ℤ × ℤ × List ℤ → List ℤ ✗ NotDer
+  _, at, end, _, found       ↦ reverse found   when at ≥ end
+  src, at, _, held, _        ✗ NotDer {at, reason = "an object identifier is not in its shortest form"}   when held = 0 ∧ item_at src at = 128
+  src, at, end, held, found  ↦ each_arc src (at + 1) end (held * 128 + item_at src at mod 128) found   when item_at src at ≥ 128
+  src, at, end, held, found  ↦ each_arc src (at + 1) end 0 (held * 128 + item_at src at ∷ found)
+
+integer_bytes : Array Byte × Node → Array Byte ✗ NotDer
+  _, node    ✗ NotDer {at = node.start, reason = "a whole number is expected here"}        when node.tag ≠ 2 ∨ node.end = node.from
+  src, node  ✗ NotDer {at = node.start, reason = "a number is not in its shortest form"}   when node.end - node.from > 1 ∧ (item_at src node.from = 0 ∧ item_at src (node.from + 1) < 128 ∨ item_at src node.from = 255 ∧ item_at src (node.from + 1) ≥ 128)
+  src, node  ↦ content_of src node
+
+small_integer : Array Byte × Node → ℤ ✗ NotDer
+  src, node ↦ integer_bytes src node ▷ (n ↦ #n > 6 ∨ item_at n 0 ≥ 128 ▷ (True ✗ NotDer {at = node.start, reason = "a number is out of its range"}; False ↦ whole n 0 (#n) 0))
+
+positive_bytes : Array Byte × Node → Array Byte ✗ NotDer
+  src, node ↦ integer_bytes src node ▷ (n ↦ item_at n 0 ≥ 128 ▷ (True ✗ NotDer {at = node.start, reason = "a number is below zero"}; False ↦ item_at n 0 = 0 ∧ #n > 1 ▷ (True ↦ part n 1 (#n - 1); False ↦ n)))
+
+flag_at : Array Byte × Node → Bool ✗ NotDer
+  _, node    ✗ NotDer {at = node.start, reason = "a truth value is expected here"}   when node.tag ≠ 1 ∨ node.end - node.from ≠ 1
+  src, node  ↦ item_at src node.from ▷ (0 ↦ False; 255 ↦ True; _ ✗ NotDer {at = node.start, reason = "a truth value is neither true nor false"})
+
+bits_at : Array Byte × Node → Array Byte ✗ NotDer
+  src, node  ✗ NotDer {at = node.start, reason = "a row of whole bytes is expected here"}   when node.tag ≠ 3 ∨ node.end = node.from ∨ item_at src node.from ≠ 0
+  src, node  ↦ part src (node.from + 1) (node.end - node.from - 1)
+
+certificate : Array Byte → Certificate ✗ NotDer
+  src ↦ outermost src ▷ (whole ↦ sequence src whole ▷ (
+      [body, scheme, signature] ↦ bits_at src signature ▷ (signature ↦ sequence src body ▷ (fields ↦ without_version src fields ▷ (version, fields ↦ certificate_of src body scheme signature version fields)));
+      _ ✗ NotDer {at = 0, reason = "a certificate has three parts"}))
+
+without_version : Array Byte × List Node → ℤ × List Node ✗ NotDer
+  _, []              ✗ NotDer {at = 0, reason = "a certificate has more fields"}
+  src, first ∷ rest  ↦ first.tag = 0xa0 ▷ (
+      True ↦ within src first ▷ ([one] ↦ small_integer src one ▷ (n ↦ n = 1 ∨ n = 2 ▷ (True ↦ (n + 1, rest); False ✗ NotDer {at = first.start, reason = "the version is unknown"})); _ ✗ NotDer {at = first.start, reason = "the version is unknown"});
+      False ↦ (1, first ∷ rest))
+
+certificate_of : Array Byte × Node × Node × Array Byte × ℤ × List Node → Certificate ✗ NotDer
+  src, body, scheme, signature, version, serial ∷ inner ∷ issuer ∷ validity ∷ subject ∷ key ∷ rest  ↦ all_of src inner = all_of src scheme ▷ (
+      False ✗ NotDer {at = inner.start, reason = "the two signature schemes differ"};
+      True ↦ integer_bytes src serial ▷ (serial ↦ sequence src validity ▷ (
+          [from, until] ↦ (time_at src from, time_at src until, key_found src key, scheme_at src scheme, extensions_in src version rest) ▷ (from, until, key, scheme, extensions ↦
+          with_extensions src extensions (Certificate {content = src, signed = all_of src body, version, serial, issuer = name_values src issuer, issuer_parts = name_parts src issuer, subject = name_values src subject, subject_parts = name_parts src subject, from, until, key, scheme, signature,
+              authority = False, path_limit = None, uses = None, purposes = None, names = [], constraints = Constraints {permitted = [], excluded = []}, unknown = []}));
+          _ ✗ NotDer {at = body.start, reason = "the validity has two times"})))
+  _, body, _, _, _, _  ✗ NotDer {at = body.start, reason = "a certificate has more fields"}
+
+name_parts : Array Byte × Node → List (Array Byte) ✗ NotDer
+  src, node ↦ sequence src node ▷ (sets ↦ map sets (one ↦ all_of src one))
+
+name_values : Array Byte × Node → List (Text × Text) ✗ NotDer
+  src, node ↦ sequence src node ▷ (sets ↦ each_set src sets [])
+
+each_set : Array Byte × List Node × List (Text × Text) → List (Text × Text) ✗ NotDer
+  _, [], found            ↦ reverse found
+  src, one ∷ rest, found  ↦ one.tag = 0x31 ∧ one.end > one.from ▷ (True ↦ within src one ▷ (pairs ↦ each_pair src pairs found ▷ (found ↦ each_set src rest found)); False ✗ NotDer {at = one.start, reason = "a name has a part that is not a set"})
+
+each_pair : Array Byte × List Node × List (Text × Text) → List (Text × Text) ✗ NotDer
+  _, [], found            ↦ found
+  src, one ∷ rest, found  ↦ sequence src one ▷ ([name, value] ↦ object_name src name ▷ (name ↦ each_pair src rest ((name, words_at src value) ∷ found)); _ ✗ NotDer {at = one.start, reason = "a part of a name has a kind and a value"})
+
+words_at : Array Byte × Node → Text
+  src, node ↦ content_of src node ▷ (content ↦ node.tag = 30 ▷ (True ↦ from_utf16_big content ▷ (found ↦ found; ✗ _ ↦ ""); False ↦ text_of_bytes content ▷ (Some found ↦ found; None ↦ "")))
+
+common_name : Certificate → Maybe Text
+  one ↦ find_first one.subject (kind, _ ↦ kind = "2.5.4.3") ▷ (Some (_, value) ↦ Some value; None ↦ None)
+
+time_at : Array Byte × Node → ℤ ✗ NotDer
+  src, node ↦ content_of src node ▷ (digits ↦ (node.tag, #digits) ▷ (
+      0x17, 13 ↦ digits_at digits 0 2 ▷ (year ↦ (year < 50 ▷ (True ↦ 2000 + year; False ↦ 1900 + year)) ▷ (year ↦ moment_at digits 2 year node));
+      0x18, 15 ↦ digits_at digits 0 4 ▷ (year ↦ moment_at digits 4 year node);
+      _, _ ✗ NotDer {at = node.start, reason = "a time is expected here"}))
+
+moment_at : Array Byte × ℤ × ℤ × Node → ℤ ✗ NotDer
+  digits, at, year, node ↦ Moment {year, month = digits_at digits at 2, day = digits_at digits (at + 2) 2, hour = digits_at digits (at + 4) 2, minute = digits_at digits (at + 6) 2, second = digits_at digits (at + 8) 2, millisecond = 0} ▷ (moment ↦
+      milliseconds_at moment ▷ (time ↦ item_at digits (at + 10) = code 'Z' ∧ moment_from time = moment ▷ (True ↦ time; False ✗ NotDer {at = node.start, reason = "a time that does not exist"})))
+
+digits_at : Array Byte × ℤ × ℤ → ℤ ✗ NotDer
+  digits, at, count ↦ each_digit digits at (at + count) 0
+
+each_digit : Array Byte × ℤ × ℤ × ℤ → ℤ ✗ NotDer
+  _, at, end, found       ↦ found   when at ≥ end
+  digits, at, end, found  ↦ each_digit digits (at + 1) end (found * 10 + item_at digits at - code '0')   when item_at digits at ≥ code '0' ∧ item_at digits at ≤ code '9'
+  _, at, _, _             ✗ NotDer {at, reason = "a digit is expected in a time"}
+
+public_key_from : Array Byte → PublicKey ✗ NotDer
+  src ↦ outermost src ▷ (node ↦ key_found src node ▷ (Some key ↦ key; None ✗ NotDer {at = 0, reason = "a key of a kind that is not supported"}))
+
+key_found : Array Byte × Node → Maybe PublicKey ✗ NotDer
+  src, node ↦ sequence src node ▷ ([scheme, key] ↦ bits_at src key ▷ (key ↦ kind_at src scheme ▷ (kind, more ↦ key_by kind more key)); _ ✗ NotDer {at = node.start, reason = "a public key has two parts"})
+
+kind_at : Array Byte × Node → Text × Text ✗ NotDer
+  src, node ↦ sequence src node ▷ (
+      [name] ↦ (object_name src name, "");
+      [name, more] ↦ (object_name src name, more.tag = 6 ▷ (True ↦ object_name src more; False ↦ more.tag = 5 ∧ more.end = more.from ▷ (True ↦ "null"; False ↦ "other")));
+      _ ✗ NotDer {at = node.start, reason = "a scheme has a name and at most one setting"})
+
+key_by : Text × Text × Array Byte → Maybe PublicKey
+  "1.2.840.113549.1.1.1", "null", key  ↦ rsa_key key ▷ (made ↦ Some made; ✗ _ ↦ None)
+  "1.2.840.10045.2.1", "1.2.840.10045.3.1.7", key  ↦ p256.is_point key ▷ (True ↦ Some (P256Key key); False ↦ None)
+  "1.2.840.10045.2.1", "1.3.132.0.34", key  ↦ p384.is_point key ▷ (True ↦ Some (P384Key key); False ↦ None)
+  "1.3.101.112", "", key               ↦ Some (Ed25519Key key)         when #key = 32
+  "2.16.840.1.101.3.4.3.17", "", key   ↦ Some (MlDsaKey MlDsa44 key)   when #key = 1312
+  "2.16.840.1.101.3.4.3.18", "", key   ↦ Some (MlDsaKey MlDsa65 key)   when #key = 1952
+  "2.16.840.1.101.3.4.3.19", "", key   ↦ Some (MlDsaKey MlDsa87 key)   when #key = 2592
+  _, _, _                              ↦ None
+
+rsa_key : Array Byte → PublicKey ✗ NotDer ⊎ Refused
+  src ↦ outermost src ▷ (node ↦ sequence src node ▷ ([n, e] ↦ rsa.public_key (positive_bytes src n) (positive_bytes src e) ▷ (key ↦ RsaKey key); _ ✗ NotDer {at = 0, reason = "an RSA key has two parts"}))
+
+scheme_at : Array Byte × Node → Maybe Scheme ✗ NotDer
+  src, node ↦ kind_at src node ▷ (
+      "1.2.840.113549.1.1.10", _ ↦ sequence src node ▷ ([_, settings] ↦ pss_at src settings; _ ↦ None);
+      "1.2.840.113549.1.1.14", "null" ↦ Some (Pkcs1 WithSha224);
+      "1.2.840.113549.1.1.11", "null" ↦ Some (Pkcs1 WithSha256);
+      "1.2.840.113549.1.1.12", "null" ↦ Some (Pkcs1 WithSha384);
+      "1.2.840.113549.1.1.13", "null" ↦ Some (Pkcs1 WithSha512);
+      "1.2.840.10045.4.3.2", "" ↦ Some (Ecdsa WithSha256);
+      "1.2.840.10045.4.3.3", "" ↦ Some (Ecdsa WithSha384);
+      "1.2.840.10045.4.3.4", "" ↦ Some (Ecdsa WithSha512);
+      "1.3.101.112", "" ↦ Some Whole;
+      "2.16.840.1.101.3.4.3.17", "" ↦ Some Whole;
+      "2.16.840.1.101.3.4.3.18", "" ↦ Some Whole;
+      "2.16.840.1.101.3.4.3.19", "" ↦ Some Whole;
+      _, _ ↦ None)
+
+pss_at : Array Byte × Node → Maybe Scheme ✗ NotDer
+  src, node ↦ sequence src node ▷ (
+      [digest, mask, salt] ↦ digest.tag = 0xa0 ∧ mask.tag = 0xa1 ∧ salt.tag = 0xa2 ▷ (
+      True ↦ (within src digest, within src mask, within src salt) ▷ (
+      [digest], [mask], [salt] ↦ sequence src mask ▷ (
+      [name, inner] ↦ (kind_at src digest, kind_at src inner, object_name src name, small_integer src salt) ▷ ((digest, _), (inner, _), name, salt ↦ digest = inner ∧ name = "1.2.840.113549.1.1.8" ▷ (True ↦ pss_by digest salt; False ↦ None));
+      _ ↦ None);
+      _, _, _ ↦ None);
+      False ↦ None);
+      _ ↦ None)
+
+pss_by : Text × ℤ → Maybe Scheme
+  "2.16.840.1.101.3.4.2.1", salt  ↦ Some (Pss WithSha256 salt)
+  "2.16.840.1.101.3.4.2.2", salt  ↦ Some (Pss WithSha384 salt)
+  "2.16.840.1.101.3.4.2.3", salt  ↦ Some (Pss WithSha512 salt)
+  _, _                            ↦ None
+
+extensions_in : Array Byte × ℤ × List Node → List Extension ✗ NotDer
+  _, _, []                  ↦ []
+  src, version, one ∷ rest  ↦ one.tag ▷ (
+      0x81 ↦ extensions_in src version rest;
+      0x82 ↦ extensions_in src version rest;
+      0xa3 ↦ version = 3 ∧ is_empty rest ▷ (
+          False ✗ NotDer {at = one.start, reason = "extensions are not allowed here"};
+          True ↦ within src one ▷ ([all] ↦ sequence src all ▷ (nodes ↦ is_empty nodes ▷ (True ✗ NotDer {at = one.start, reason = "the extensions are empty"}; False ↦ each_extension src nodes [])); _ ✗ NotDer {at = one.start, reason = "extensions are one sequence"}));
+      _ ✗ NotDer {at = one.start, reason = "an unknown field in a certificate"})
+
+each_extension : Array Byte × List Node × List Extension → List Extension ✗ NotDer
+  _, [], found            ↦ reverse found
+  src, one ∷ rest, found  ↦ sequence src one ▷ (
+      [name, content] ↦ (object_name src name, False, content);
+      [name, critical, content] ↦ (object_name src name, flag_at src critical, content);
+      _ ✗ NotDer {at = one.start, reason = "an extension has two or three parts"}) ▷ (name, critical, content ↦
+      content.tag ≠ 4 ∨ any found (before ↦ before.name = name) ▷ (
+      True ✗ NotDer {at = one.start, reason = "an extension that is broken or there twice"};
+      False ↦ each_extension src rest (Extension {name, critical, content} ∷ found)))
+
+inside : Array Byte × Node → Node ✗ NotDer
+  src, node ↦ node_at src node.from node.end ▷ (inner ↦ inner.end = node.end ▷ (True ↦ inner; False ✗ NotDer {at = inner.end, reason = "something follows the end"}))
+
+with_extensions : Array Byte × List Extension × Certificate → Certificate ✗ NotDer
+  _, [], made  ↦ made
+  src, Extension name critical node ∷ rest, made  ↦ (name ▷ (
+      "2.5.29.15" ↦ made {uses = Some (uses_at src (inside src node))};
+      "2.5.29.17" ↦ sequence src (inside src node) ▷ (nodes ↦ is_empty nodes ▷ (True ✗ NotDer {at = node.start, reason = "the list of names is empty"}; False ↦ made {names = names_at src nodes}));
+      "2.5.29.19" ↦ sequence src (inside src node) ▷ (parts ↦ limits_at src node parts ▷ (authority, path_limit ↦ made {authority, path_limit}));
+      "2.5.29.30" ↦ sequence src (inside src node) ▷ ([] ✗ NotDer {at = node.start, reason = "the limits on names are empty"}; parts ↦ made {constraints = constraints_at src node parts (Constraints {permitted = [], excluded = []})});
+      "2.5.29.37" ↦ sequence src (inside src node) ▷ (nodes ↦ made {purposes = Some (purposes_at src nodes)});
+      _ ↦ critical ▷ (True ↦ made {unknown = name ∷ made.unknown}; False ↦ made))) ▷ (made ↦ with_extensions src rest made)
+
+purposes_at : Array Byte × List Node → List Text ✗ NotDer
+  _, []            ↦ []
+  src, one ∷ rest  ↦ object_name src one ∷ purposes_at src rest
+
+limits_at : Array Byte × Node × List Node → Bool × Maybe ℤ ✗ NotDer
+  _, _, []                ↦ (False, None)
+  src, _, [authority]     ↦ (flag_at src authority, None)
+  src, _, [authority, n]  ↦ (flag_at src authority, Some (small_integer src n))
+  _, node, _              ✗ NotDer {at = node.start, reason = "the limits have at most two parts"}
+
+uses_at : Array Byte × Node → List KeyUse ✗ NotDer
+  _, node    ✗ NotDer {at = node.start, reason = "a row of bits is expected here"}   when node.tag ≠ 3 ∨ node.end < node.from + 2
+  src, node  ↦ uses_in (item_at src (node.from + 1)) [(128, Signing), (64, Committing), (32, KeyWrapping), (16, DataSealing), (8, KeyAgreeing), (4, CertificateSigning), (2, ListSigning)]
+
+uses_in : ℤ × List (ℤ × KeyUse) → List KeyUse
+  _, []                      ↦ []
+  bits, (one, meant) ∷ rest  ↦ bits / one mod 2 = 1 ▷ (True ↦ meant ∷ uses_in bits rest; False ↦ uses_in bits rest)
+
+names_at : Array Byte × List Node → List AltName ✗ NotDer
+  _, []            ↦ []
+  src, one ∷ rest  ↦ alt_name src one ∷ names_at src rest
+
+alt_name : Array Byte × Node → AltName ✗ NotDer
+  src, node ↦ node.tag ▷ (
+      0x81 ↦ MailName (plain_words src node);
+      0x82 ↦ DomainName (t.lower (plain_words src node));
+      0x86 ↦ LinkName (plain_words src node);
+      0x87 ↦ AddressName (content_of src node);
+      0xa4 ↦ within src node ▷ ([name] ↦ DirectoryName (name_parts src name); _ ✗ NotDer {at = node.start, reason = "a name in a directory is one sequence"});
+      other ↦ OtherName (other + 0))
+
+plain_words : Array Byte × Node → Text ✗ NotDer
+  src, node ↦ content_of src node ▷ (content ↦ is_ascii content 0 ▷ (True ↦ text_of_bytes content ▷ (Some found ↦ found; None ↦ ""); False ✗ NotDer {at = node.start, reason = "a name with letters outside ASCII"}))
+
+is_ascii : Array Byte × ℤ → Bool
+  src, at  ↦ True   when at ≥ #src
+  src, at  ↦ item_at src at < 128 ∧ item_at src at > 0 ∧ is_ascii src (at + 1)
+
+constraints_at : Array Byte × Node × List Node × Constraints → Constraints ✗ NotDer
+  _, _, [], made               ↦ made
+  src, node, one ∷ rest, made  ↦ within src one ▷ (trees ↦ bases_at src trees ▷ (bases ↦ (one.tag, is_empty bases) ▷ (
+      0xa0, False ↦ constraints_at src node rest (made {permitted = bases});
+      0xa1, False ↦ constraints_at src node rest (made {excluded = bases});
+      _, _ ✗ NotDer {at = one.start, reason = "a limit on names is broken"})))
+
+bases_at : Array Byte × List Node → List AltName ✗ NotDer
+  _, []            ↦ []
+  src, one ∷ rest  ↦ sequence src one ▷ ([base] ↦ alt_name src base ∷ bases_at src rest; _ ✗ NotDer {at = one.start, reason = "a limit on names with a smallest or largest depth"})
+
+certificates_in : Text → List Certificate ✗ NotDer
+  content ↦ each_certificate (pem_blocks content)
+
+each_certificate : List Pem → List Certificate ✗ NotDer
+  []                        ↦ []
+  Pem label content ∷ rest  ↦ label = "CERTIFICATE" ▷ (True ↦ certificate content ∷ each_certificate rest; False ↦ each_certificate rest)
+
+pem_blocks : Text → List Pem
+  content ↦ each_line (map (t.lines content) t.trim) None ""
+
+each_line : List Text × Maybe Text × Text → List Pem
+  [], _, _                       ↦ []
+  line ∷ rest, None, _           ↦ each_line rest (marked line "-----BEGIN ") ""
+  line ∷ rest, Some label, held  ↦ marked line "-----END " ▷ (
+      None ↦ each_line rest (Some label) (held ⧺ line);
+      Some end ↦ end = label ▷ (True ↦ from_base64 held ▷ (content ↦ Pem {label, content} ∷ each_line rest None ""; ✗ _ ↦ each_line rest None ""); False ↦ each_line rest None ""))
+
+marked : Text × Text → Maybe Text
+  line, start ↦ t.without_start line start ▷ (Some rest ↦ t.without_end rest "-----"; None ↦ None)
+
+pem_text : Pem → Text
+  Pem label content ↦ "-----BEGIN " ⧺ label ⧺ "-----\n" ⧺ each_row (to_base64 content) ⧺ "-----END " ⧺ label ⧺ "-----\n"
+
+each_row : Text → Text
+  trust finishes
+  letters  ↦ t.is_empty letters ▷ (True ↦ ""; False ↦ t.take letters 64 ⧺ "\n" ⧺ each_row (t.drop letters 64))
+
+private_key_from : Array Byte → PrivateKey ✗ NotDer ⊎ Refused
+  src ↦ outermost src ▷ (whole ↦ sequence src whole ▷ (
+      [_, _, _, _, _, _, _, _, _] ↦ rsa_secret src;
+      version ∷ next ∷ rest ↦ next.tag = 4 ▷ (
+          True ↦ curve_in src rest ▷ (curve ↦ curve_secret curve (content_of src next));
+          False ↦ rest ▷ (key ∷ _ ↦ key.tag = 4 ▷ (True ↦ kind_at src next ▷ (kind, more ↦ secret_by kind more (content_of src key)); False ✗ NotDer {at = key.start, reason = "a private key is expected here"}); [] ✗ NotDer {at = version.start, reason = "a private key is expected here"}));
+      _ ✗ NotDer {at = 0, reason = "a private key is expected here"}))
+
+curve_in : Array Byte × List Node → Text ✗ NotDer
+  _, []            ✗ NotDer {at = 0, reason = "the curve is not named"}
+  src, one ∷ rest  ↦ one.tag = 0xa0 ▷ (True ↦ within src one ▷ ([name] ↦ object_name src name; _ ✗ NotDer {at = one.start, reason = "the curve is not named"}); False ↦ curve_in src rest)
+
+curve_secret : Text × Array Byte → PrivateKey ✗ NotDer ⊎ Refused
+  "1.2.840.10045.3.1.7", key  ↦ P256Secret (secret_bytes key)   when #key = 32
+  "1.3.132.0.34", key         ↦ P384Secret (secret_bytes key)   when #key = 48
+  _, _                        ✗ NotDer {at = 0, reason = "a key of a kind that is not supported"}
+
+secret_by : Text × Text × Array Byte → PrivateKey ✗ NotDer ⊎ Refused
+  "1.2.840.113549.1.1.1", _, key     ↦ rsa_secret key
+  "1.2.840.10045.2.1", curve, key    ↦ outermost key ▷ (node ↦ sequence key node ▷ (_ ∷ inner ∷ _ ↦ curve_secret curve (content_of key inner); _ ✗ NotDer {at = 0, reason = "a private key is expected here"}))
+  "1.3.101.112", _, key              ↦ Ed25519Secret (secret_bytes (part key 2 32))   when #key = 34 ∧ item_at key 0 = 4 ∧ item_at key 1 = 32
+  "2.16.840.1.101.3.4.3.17", _, key  ↦ MlDsaSecret MlDsa44 (seed_in key)
+  "2.16.840.1.101.3.4.3.18", _, key  ↦ MlDsaSecret MlDsa65 (seed_in key)
+  "2.16.840.1.101.3.4.3.19", _, key  ↦ MlDsaSecret MlDsa87 (seed_in key)
+  _, _, _                            ✗ NotDer {at = 0, reason = "a key of a kind that is not supported"}
+
+seed_in : Array Byte → Array Hidden ✗ NotDer
+  src ↦ outermost src ▷ (node ↦ (node.tag, node.end - node.from) ▷ (
+      0x80, 32 ↦ secret_bytes (content_of src node);
+      0x30, _ ↦ within src node ▷ (first ∷ _ ↦ first.tag = 4 ∧ first.end - first.from = 32 ▷ (True ↦ secret_bytes (content_of src first); False ✗ NotDer {at = 0, reason = "the key has no seed"}); [] ✗ NotDer {at = 0, reason = "the key has no seed"});
+      _, _ ✗ NotDer {at = 0, reason = "the key has no seed"}))
+
+rsa_secret : Array Byte → PrivateKey ✗ NotDer ⊎ Refused
+  src ↦ outermost src ▷ (whole ↦ sequence src whole ▷ (
+      [_, n, e, d, p, q, dp, dq, inverse] ↦ rsa.private_key (RsaParts {n = positive_bytes src n, e = positive_bytes src e, d = hidden src d, p = hidden src p, q = hidden src q, dp = hidden src dp, dq = hidden src dq, inverse = hidden src inverse}) ▷ (key ↦ RsaSecret key);
+      _ ✗ NotDer {at = 0, reason = "an RSA key has nine numbers"}))
+
+hidden : Array Byte × Node → Array Hidden ✗ NotDer
+  src, node ↦ secret_bytes (positive_bytes src node)
+
+is_signed_by : Certificate × Certificate → Bool
+  one, issuer ↦ (one.scheme, issuer.key) ▷ (
+      Some (Ecdsa hash), Some (P256Key key) ↦ p256.raw_of one.signature ▷ (raw ↦ verify (P256Key key) (Ecdsa hash) one.signed raw; ✗ _ ↦ False);
+      Some (Ecdsa hash), Some (P384Key key) ↦ p384.raw_of one.signature ▷ (raw ↦ verify (P384Key key) (Ecdsa hash) one.signed raw; ✗ _ ↦ False);
+      Some scheme, Some key ↦ verify key scheme one.signed one.signature;
+      _, _ ↦ False)
+
+is_for : Certificate × Host → Bool
+  one, Address address  ↦ any one.names (name ↦ name ▷ (AddressName other ↦ other = address; _ ↦ False))
+  one, Domain domain    ↦ t.lower domain ▷ (domain ↦ any one.names (name ↦ name ▷ (DomainName pattern ↦ fits pattern domain; _ ↦ False)))
+
+fits : Text × Text → Bool
+  pattern, domain ↦ t.without_start pattern "*." ▷ (
+      Some rest ↦ t.split_once domain "." ▷ (Some (first, others) ↦ ¬ t.is_empty first ∧ others = rest ∧ ¬ t.holds rest "*" ∧ t.holds rest "."; None ↦ False);
+      None ↦ pattern = domain ∧ ¬ t.holds pattern "*" ∧ ¬ t.is_empty pattern)
+
+trusted : Certificate × List Certificate × List Certificate × Check → List Certificate ✗ Untrusted
+  leaf, others, roots, check ↦ flaw_in leaf check ▷ (
+      Some why ✗ why;
+      None ↦ check.host ▷ (None ↦ True; Some host ↦ is_for leaf host) ▷ (
+      False ✗ WrongHost;
+      True ↦ any roots (root ↦ root.content = leaf.content) ▷ (
+      True ↦ [leaf];
+      False ↦ searched [leaf] others roots check 200 ▷ (Found path ↦ path; Missed _ why ✗ why))))
+
+flaw_in : Certificate × Check → Maybe Untrusted
+  one, _      ↦ Some NameNotAllowed   when ¬ one.authority ∧ is_limiting one.constraints
+  one, check  ↦ one.unknown ▷ (
+      name ∷ _ ↦ Some (UnknownCritical name);
+      [] ↦ check.time < one.from ▷ (True ↦ Some NotYetValid; False ↦ check.time ≥ one.until + 1000 ▷ (True ↦ Some Expired; False ↦ serves one check.purpose ▷ (True ↦ None; False ↦ Some WrongPurpose))))
+
+is_limiting : Constraints → Bool
+  Constraints permitted excluded ↦ ¬ is_empty permitted ∨ ¬ is_empty excluded
+
+serves : Certificate × Purpose → Bool
+  one, purpose ↦ one.purposes ▷ (None ↦ True; Some all ↦ purpose_name purpose ▷ (None ↦ True; Some name ↦ any all (other ↦ other = name ∨ other = "2.5.29.37.0")))
+
+purpose_name : Purpose → Maybe Text
+  ServerPurpose      ↦ Some "1.3.6.1.5.5.7.3.1"
+  ClientPurpose      ↦ Some "1.3.6.1.5.5.7.3.2"
+  AnyPurpose         ↦ None
+  PurposeNamed name  ↦ Some name
+
+searched : List Certificate × List Certificate × List Certificate × Check × ℤ → Searched
+  path, others, roots, check, work ↦ path ▷ (
+      [] ↦ Missed work NoIssuer;
+      one ∷ _ ↦ #path > 10 ▷ (
+          True ↦ Missed work PathTooLong;
+          False ↦ each_issuer path (map (issuers_of one roots) (root ↦ (True, root)) ⧺ map (issuers_of one others) (other ↦ (False, other))) others roots check work NoIssuer))
+
+issuers_of : Certificate × List Certificate → List Certificate
+  one, all ↦ keep all (other ↦ other.subject_parts = one.issuer_parts)
+
+each_issuer : List Certificate × List (Bool × Certificate) × List Certificate × List Certificate × Check × ℤ × Untrusted → Searched
+  trust finishes
+  _, _, _, _, _, work, _     ↦ Missed 0 TooMuchWork   when work ≤ 0
+  _, [], _, _, _, work, why  ↦ Missed work why
+  path, (is_root, issuer) ∷ rest, others, roots, check, work, why  ↦ issuer_flaw path issuer check ▷ (
+      Some why ↦ each_issuer path rest others roots check work why;
+      None ↦ path ▷ (
+          one ∷ _ ↦ is_signed_by one issuer ▷ (
+              False ↦ each_issuer path rest others roots check (work - 1) BadIssuerSignature;
+              True ↦ is_root ▷ (
+                  True ↦ Found (reverse (issuer ∷ path));
+                  False ↦ searched (issuer ∷ path) others roots check (work - 1) ▷ (Found made ↦ Found made; Missed work deeper ↦ each_issuer path rest others roots check work (clearer deeper why))));
+          [] ↦ Missed work why))
+
+clearer : Untrusted × Untrusted → Untrusted
+  NoIssuer, why  ↦ why
+  why, _         ↦ why
+
+issuer_flaw : List Certificate × Certificate × Check → Maybe Untrusted
+  path, issuer, _   ↦ Some NoIssuer         when any path (one ↦ one.content = issuer.content)
+  _, issuer, _      ↦ Some NotAuthority     when ¬ issuer.authority ∨ ¬ may_sign issuer ∨ is_empty issuer.subject_parts ∨ is_weak issuer.key
+  path, issuer, _   ↦ Some TooMuchWork      when is_too_much issuer.constraints path
+  path, issuer, _   ↦ Some PathTooLong      when is_too_long path issuer
+  path, issuer, _   ↦ Some NameNotAllowed   when ¬ every (counted path) (one ↦ is_allowed issuer.constraints one)
+  _, issuer, check  ↦ flaw_in issuer check
+
+is_weak : Maybe PublicKey → Bool
+  Some (RsaKey key)  ↦ key.bits < 2048
+  _                  ↦ False
+
+is_too_much : Constraints × List Certificate → Bool
+  Constraints permitted excluded, path ↦ any path (one ↦ (#permitted + #excluded) * (#one.names + 1) > 250000)
+
+may_sign : Certificate → Bool
+  one ↦ one.uses ▷ (None ↦ True; Some uses ↦ any uses (meant ↦ meant ▷ (CertificateSigning ↦ True; _ ↦ False)))
+
+is_own_issuer : Certificate → Bool
+  one ↦ one.issuer_parts = one.subject_parts
+
+counted : List Certificate → List Certificate
+  []          ↦ []
+  [leaf]      ↦ [leaf]
+  one ∷ rest  ↦ is_own_issuer one ▷ (True ↦ counted rest; False ↦ one ∷ counted rest)
+
+is_too_long : List Certificate × Certificate → Bool
+  path, issuer ↦ issuer.path_limit ▷ (None ↦ False; Some limit ↦ #(counted path) - 1 > limit)
+
+is_allowed : Constraints × Certificate → Bool
+  Constraints permitted excluded, one ↦ (one.subject_parts ▷ ([] ↦ one.names; parts ↦ DirectoryName parts ∷ one.names)) ▷ (names ↦
+      every names (name ↦ ¬ any excluded (base ↦ is_same_kind base name ∧ covers base name True) ∧ (any permitted (base ↦ is_same_kind base name) ▷ (True ↦ any permitted (base ↦ covers base name False); False ↦ True))))
+
+is_same_kind : AltName × AltName → Bool
+  DomainName _, DomainName _        ↦ True
+  AddressName _, AddressName _      ↦ True
+  MailName _, MailName _            ↦ True
+  LinkName _, LinkName _            ↦ True
+  DirectoryName _, DirectoryName _  ↦ True
+  OtherName a, OtherName b          ↦ a = b
+  _, _                              ↦ False
+
+covers : AltName × AltName × Bool → Bool
+  DomainName base, DomainName name, in_doubt  ↦ covers_domain base name in_doubt
+  AddressName base, AddressName address, in_doubt  ↦ #base = 2 * #address ▷ (True ↦ same_net base address 0; False ↦ in_doubt ∧ #base ≠ 8 ∧ #base ≠ 32)
+  MailName base, MailName name, in_doubt      ↦ t.split_once name "@" ▷ (None ↦ in_doubt; Some (_, host) ↦ t.holds base "@" ▷ (True ↦ base = name; False ↦ (t.lower base, t.lower host) ▷ (base, host ↦ t.starts_with base "." ▷ (True ↦ t.ends_with host base; False ↦ base = host))))
+  DirectoryName base, DirectoryName name, _   ↦ starts_with_parts name base
+  _, _, in_doubt                              ↦ in_doubt
+
+covers_domain : Text × Text × Bool → Bool
+  base, name, in_doubt ↦ t.is_empty base ∨ name = base ∨ t.ends_with name ("." ⧺ base) ∨ (in_doubt ∧ (t.without_start name "*" ▷ (Some rest ↦ t.ends_with base rest; None ↦ False)))
+
+same_net : Array Byte × Array Byte × ℤ → Bool
+  _, address, at     ↦ True   when at ≥ #address
+  base, address, at  ↦ (item_at base at mod 2^8 ∧ item_at base (#address + at) mod 2^8) = (item_at address at mod 2^8 ∧ item_at base (#address + at) mod 2^8) ∧ same_net base address (at + 1)
+
+starts_with_parts : List (Array Byte) × List (Array Byte) → Bool
+  _, []                 ↦ True
+  a ∷ rest, b ∷ others  ↦ a = b ∧ starts_with_parts rest others
+  _, _                  ↦ False
+
+explain_untrusted : Untrusted → Text
+  NoIssuer              ↦ "no trusted issuer was found"
+  NotYetValid           ↦ "a certificate is not valid yet"
+  Expired               ↦ "a certificate has expired"
+  WrongHost             ↦ "the certificate is for another host"
+  WrongPurpose          ↦ "a certificate is not meant for this purpose"
+  NotAuthority          ↦ "a certificate was signed by one that may not sign certificates"
+  PathTooLong           ↦ "there are more certificates in between than allowed"
+  NameNotAllowed        ↦ "an issuer may not sign for this name"
+  UnknownCritical name  ↦ "a certificate demands something unknown: " ⧺ name
+  BadIssuerSignature    ↦ "a signature does not fit its issuer"
+  TooMuchWork           ↦ "the certificates allow too many paths to try"
