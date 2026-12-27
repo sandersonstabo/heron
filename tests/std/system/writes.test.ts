@@ -101,3 +101,30 @@ test("copying over another name for the same file preserves the source", () => {
   expect(run(program, "", "copy", from, to)).toMatchObject({ status: 1, stderr: expect.stringContaining(to) });
   expect(readFileSync(from, "utf8")).toBe("still here");
 });
+
+test.each([["0022", 0o750], ["0077", 0o740], ["0111", 0o640]] as const)("mode 0640 gains only readable, unmasked execute bits with umask %s", (mask, expected) => {
+  const destination = join(write_files({ destination: "old" }), "destination");
+  chmodSync(destination, 0o640);
+  expect(run("sh", "", "-c", 'umask "$1" && exec "$2" executable "$3"', "sh", mask, program, destination).status).toBe(0);
+  expect(statSync(destination).mode & 0o777).toBe(expected);
+});
+
+test("a writable executable can still be built in a protected folder", () => {
+  const folder = write_files({ output: "old" });
+  const path = join(folder, "output");
+  chmodSync(path, 0o640);
+  const before = statSync(path);
+  chmodSync(folder, 0o555);
+  const result = run("sh", "", "-c", 'umask 022 && exec "$@"', "sh", program, "executable", path);
+  const output = readFileSync(path, "utf8");
+  const failed = run("prlimit", "", "--fsize=4:4", "--", program, "executable", path);
+  chmodSync(folder, 0o755);
+  expect(failed).toMatchObject({ status: 1, stderr: expect.stringContaining(path) });
+  expect(result).toMatchObject({ status: 0, stderr: "" });
+  expect(output).toBe("0123456789");
+  expect(statSync(path).mode & 0o777).toBe(0o750);
+  if (process.getuid?.() !== 0) {
+    expect(statSync(path).ino).toBe(before.ino);
+    expect(statSync(path).size).toBe(0);
+  }
+});

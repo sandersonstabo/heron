@@ -69,7 +69,7 @@ describe.each(["debug", "release"])("a mapped file, %s", (profile) => {
   });
 });
 
-test("writing an executable preserves the bytes and uses the program creation mode only for new files", () => {
+test("writing an executable preserves the bytes and adds execute permission to readable files", () => {
   const copy = build_text(`use std/system/file (write_executable)
 
 main : List Text ⇝¹ ℤ ✗ Text needs read_bytes, write_executable
@@ -86,8 +86,8 @@ main : List Text ⇝¹ ℤ ✗ Text needs read_bytes, write_executable
   expect(statSync(path).mode).toBe(statSync(copy).mode);
   expect(run(path).status).toBe(7);
   chmodSync(path, 0o600);
-  expect(run(copy, "", join(root, "input"), path).status).toBe(0);
+  expect(run("sh", "", "-c", 'umask 022 && exec "$@"', "sh", copy, join(root, "input"), path).status).toBe(0);
   expect(readFileSync(path, "utf8")).toBe("other");
-  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(statSync(path).mode & 0o777).toBe(0o700);
   expect(run(copy, "", copy, join(root, "missing", "file")).stderr).toContain("[FOLDER_MISSING]");
 });
