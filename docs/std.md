@@ -53,6 +53,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/css` | CSS: `read_css` and `css_text` for a tree of rules, `read_contents` for a `style` attribute, `css_values` for a value, `token_at` for tokens one by one, and `nth` and `character_ranges` for the two notations that need care |
+| `language/graphql` | GraphQL: `read_graphql` and `graphql_text` for documents of either kind, requests and schemas, with the place of every part for messages of your own, and `value_plain` for a value with its variables filled in |
 | `language/guest` | Helpers for writing a reader for a language of your own |
 | `language/html` | `html⟦ … ⟧` and pages from files |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
