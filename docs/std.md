@@ -70,6 +70,9 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `data/table` | A table from text to values. `entries` gives them in no useful order |
 | `data/trie` | Keys that are lists: everything that starts alike, and the longest key at the start of a list |
 | `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order |
+| `database/pg` | Check queries against a project schema and build typed plans |
+| `database/postgres` | Connect, execute plans and manage transactions and pools |
+| `database/binary` | PostgreSQL parameter and row codecs |
 | `encoding/base64` | Bytes to Base64 and back, also the form for URLs |
 | `encoding/hex`, `encoding/base32`, `encoding/base58` | Bytes to text and back |
 | `encoding/percent`, `encoding/punycode`, `encoding/utf16` | Text in addresses and forms, in domain names, and in two-byte units |
@@ -276,6 +279,57 @@ guests_named : Maybe Text × List ℤ → Query
 
 A reader is an ordinary function, so a program can have its own. `grammar.md` says how one works.
 
+## PostgreSQL
+
+Start with [the notes service](../examples/postgres/main.heron). It uses the PostgreSQL wire protocol directly. The schema and queries are ordinary project files. Checking and building never open a socket.
+
+```heron
+use std/database/pg
+use std/language/code
+use "schema.sql" as schema
+
+pg : List Part → Code ✗ Flaw
+  parts ↦ checked_query schema "" parts
+
+BadgeRow = BadgeRow {id : ℤ, label : Maybe Text}
+
+badges : ℤ → Plan BadgeRow
+  minimum ↦ pg⟦BadgeRow | select p.id, b.label from person p left join badge b on b.owner = p.id where p.id >= ⟨minimum⟩ order by p.id⟧
+```
+
+A hole binds a value. For a separate file, put the same row name and bar in the file, replace the hole with `$1`, and write `use pg "badges.sql" as badges`. Consecutive parameter numbers give a function in parameter order. Use one style per statement. Add `as name` for calculated fields. For a mutation without returned rows, write `Command |` and expect `Plan 𝟙`.
+
+The reader understands `create table`, aliases, inner, outer and cross joins, projections, boolean and arithmetic expressions, comparisons, grouping by columns, ordering, limits, `count`, `min`, `max`, `avg`, `sum`, `coalesce`, `insert into … (…) values …`, `update`, `delete` and `returning`. A primary key or `not null` proves a required field until an outer join can remove its row. An aggregate over an empty input can give null, except for `count`. Use `Maybe` for nullable fields. SQL integer widths all use ℤ with range checking before binding. Use F64 for float8, Bool for boolean, Text for text and varchar, Array Byte for bytea, Uuid for uuid, Day for date, Instant for timestamptz at whole microseconds, Decimal for finite numeric and Json for jsonb. One-dimensional arrays use `List (Maybe A)`. Name each column explicitly.
+
+### Refresh a query
+
+For an expression outside this subset, save the numbered query with its row name in a file. Run the following from the repository, using the path to a local PostgreSQL Unix socket and the name of a role that can create databases. Use a disposable server you control. The command executes the supplied schema in a fresh database based on template0. It sends Parse and Describe for each query, then drops the database. It reads PGPASSWORD from the environment when needed.
+
+```sh
+heron run tools/refresh_postgres.heron /run/postgresql/.s.PGSQL.5432 postgres schema.sql queries.pg picked.sql
+```
+
+Check in `queries.pg` and add `use "queries.pg" as saved`. Change the reader body to `parts ↦ checked_query schema saved parts`. The file identifies the schema and statement text byte for byte after trimming the statement's outer whitespace. Changed SQL or a changed schema needs another refresh. Server descriptions give column names and types, but cannot prove non-nullability. Use `Maybe` for every described field. The driver verifies names, order and type numbers before execution and checks the binary portal before decoding. A changed database can still reject a statement, or send a null where the checked schema promised a value.
+
+### Connections and transactions
+
+`std/database/postgres` takes a Config with a UnixSocket path, a Tcp address or a Verified address and certificate hostname, followed by database, user, secret password bytes and a wait in milliseconds for connecting or receiving. Tcp is cleartext. Verified requires TLS, checks the chain and hostname, and uses the system trust store or SSL_CERT_FILE. A password challenge requires SCRAM. `open_database config` checks a single connection. `pool config size` opens connections on demand. Share the pool between scripts. Run `shutdown db` to stop new work and close idle sessions. Borrowers in progress finish and close their own sessions.
+
+```heron
+use std/database/postgres
+
+transfer : Plan Account × Plan Account → Transaction (List Account)
+  debit, credit ↦ and_then debit ([_] ↦ rows credit; _ ↦ abort "expected one debit")
+```
+
+Use `execute db plan` for a single statement and `transaction db work` for a sequence. A transaction is data, so its continuation cannot keep a connection. `finish value` commits and `abort why` rolls back. Match `Server state message detail constraint` for SQLSTATE. A broken socket is discarded. When the connection fails during commit, `CommitUnknown` means the write might have succeeded. Check the outcome before retrying. Stopping a script closes the checked-out socket. If the server has already received COMMIT, stopping the script cannot undo it.
+
+Apply [the example schema](../examples/postgres/schema.sql) to an empty database and run the service with the socket, database, role and connection count. GET lists notes. POST accepts a JSON object with a nonempty title and returns the inserted row in a JSON array.
+
+```sh
+heron run examples/postgres/main.heron /run/postgresql/.s.PGSQL.5432 notes postgres 2
+```
+
 ## Binary formats
 
 A layout says once how a value stands in bytes. The compiler turns it into an ordinary function that writes and one that reads, so both always agree, and nothing is interpreted while the program runs:
@@ -319,5 +373,5 @@ A field has to hold exactly what its form can. `n : u16` for a field of type `By
 
 ## What is missing
 
-- `sql` checks the form of a statement, not whether its tables and columns exist.
+- `sql` checks the form of a statement, not whether its tables and columns exist. Use `database/pg` to check a PostgreSQL query against schema.sql.
 - JSON keeps a number that is not whole as the text it was written as. `number/decimal` and `number/rational` read it without loss.

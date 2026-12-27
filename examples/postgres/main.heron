@@ -1,0 +1,55 @@
+use std/database/pg
+use std/database/postgres
+use std/language/code
+use std/format/json (json, decode, encode)
+use std/number/integer (whole)
+use std/protocol/http as http (respond)
+use std/system/tcp (connect_to, receive_within)
+use std/system/unix (connect_unix)
+use std/system/clock (wall_time, steady_time)
+use std/system/environment (environment, variable)
+use std/system/entropy
+use "schema.sql" as schema
+
+pg : List Part → Code ✗ Flaw
+  parts ↦ checked_query schema "" parts
+
+Note    = Note {id : ℤ, title : Text}
+NewNote = NewNote {title : Text}
+
+use pg"notes.sql" as notes
+use pg"add.sql" as add
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs listen, accept, receive, steady_time, send, print, connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+  [socket, database, user, size] ⇒
+    env      ← () @ environment
+    password = variable env "PGPASSWORD" ▷ (Some p ↦ p; None ↦ "")
+    config   = Config (UnixSocket socket) database user (secret_bytes (bytes password)) 30000
+    places   = whole size ▷ (n ↦ n; ✗ _ ✗ "give the number of database connections")
+    db       ← pool config places ▷ (✗ e ✗ explain e)
+    door     ← ("127.0.0.1", 8080) @ listen ▷ (✗ e ✗ net_explained e)
+    ← "http://127.0.0.1:8080/notes\n" @ print
+    ← (http.serving door given respond = (request ↦ route db request)) ▷ (✗ e ✗ net_explained e)
+    ⇒ shutdown db
+  _ ⇒ ✗ "give the socket path, database, user and number of connections"
+
+route : Pool × http.Request ⇝¹ http.Response needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+  db, request ⇒ ⇒ (request.method, request.path) ▷ (
+      "GET", "/notes" ↦ respond_with db notes 200;
+      "POST", "/notes" ↦ new_note request.body ▷ (
+          Some title ↦ respond_with db (add title) 201;
+          None ↦ answer (http.json_response 400 json⟦{"error":"provide a nonempty title"}⟧));
+      _, _ ↦ answer http.not_found)
+
+new_note : Text → Maybe Text
+  body ↦ decode body shape ▷ (NewNote title ↦ Some title when title ≠ ""; _ ↦ None; ✗ _ ↦ None)
+
+respond_with : Pool × Plan Note × ℤ ⇝¹ http.Response needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+  db, plan, status ⇒
+    result ← response db plan status ▷ (✗ _ ↦ http.json_response 503 json⟦{"error":"database unavailable"}⟧)
+    ! result
+
+response : Pool × Plan Note × ℤ ⇝¹ http.Response ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+  db, plan, status ⇒
+    found ← execute db plan
+    ! http.Response status [("content-type", "application/json")] (encode found shape)
