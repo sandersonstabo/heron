@@ -1,6 +1,8 @@
 import { execFile, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -152,4 +154,35 @@ test("checking still works when the default cache directory cannot be created", 
   change("main.heron", main.replace("t ↦ t", "t ↦ 0"));
   expect(check().status).not.toBe(0);
   expect(readFileSync(home, "utf8")).toBe("unavailable");
+});
+
+test("an unusable explicit folder warns once and never changes the result", () => {
+  const { root, env, home, change } = project({ "main.heron": "main : Text → Text\n  t ↦ t\n" });
+  const requested = join(root, "requested");
+  const run = (path: string) =>
+    spawnSync(compiler(), ["check", "main.heron"], {
+      cwd: root,
+      env: { ...env, HERON_CACHE: path },
+      encoding: "utf8",
+    });
+  mkdirSync(requested);
+  chmodSync(requested, 0o775);
+  const first = run(requested);
+  expect(first.status).toBe(0);
+  expect(first.stderr.trim().split("\n")).toHaveLength(1);
+  expect(first.stderr).toContain("HERON_CACHE");
+  expect(first.stderr).toContain(requested);
+  expect(readdirSync(requested)).toEqual([]);
+  expect(existsSync(home)).toBe(false);
+  change("main.heron", "main : Text → Text\n  t ↦ missing\n");
+  const broken = run(requested);
+  expect(broken.status).toBe(run("").status);
+  expect(broken.stderr).toBe(first.stderr + run("").stderr);
+  change("main.heron", "main : Text → Text\n  t ↦ t\n");
+  chmodSync(requested, 0o700);
+  symlinkSync(join(root, "main.heron"), join(requested, "heron.checked.next"));
+  expect(run(requested).stderr).toBe(first.stderr);
+  rmSync(join(requested, "heron.checked.next"));
+  expect(run(requested).stderr).toBe("");
+  expect(readdirSync(requested)).toEqual(["heron.checked"]);
 });
