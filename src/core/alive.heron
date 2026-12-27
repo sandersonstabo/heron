@@ -23,9 +23,6 @@ joined_live : List ℤ × List ℤ → List ℤ
 without_live : List ℤ × List ℤ → List ℤ
   live, vs ↦ keep live (v ↦ ¬ any vs (other ↦ other = v))
 
-with_atoms : List ℤ × List Atom → List ℤ
-  live, atoms ↦ fold atoms live (found, a ↦ a ▷ (Var v ↦ joined_live [v] found; _ ↦ found))
-
 atoms_of_test : Test → List Atom
   Compare _ a b  ↦ [a, b]
   Shaped a _ _   ↦ [a]
@@ -53,27 +50,21 @@ is_needless : Op → Bool
   Math w _ _    ↦ w ≠ "/" ∧ w ≠ "mod"
   Prim w _      ↦ contains ["%box_word", "%tag_word", "%raw_word", "%box_float", "%raw_float", "%box_secret", "%raw_secret"] w
 
-of_care : Care × List ℤ → List ℤ
-  Dup v, live                   ↦ joined_live [v] live
-  Drop v, live                  ↦ joined_live [v] live
-  Unpack v _ views token, live  ↦ joined_live [v] (fold views (without_live live [token]) (found, (w, _) ↦ is_pointer w ▷ (True ↦ joined_live [w] found; False ↦ found)))
-  Spare v _, live               ↦ joined_live [v] live
-
 seen_in : Numbered (List ℤ) × Term → Term × List ℤ
-  _, Give atoms                        ↦ (Give atoms, with_atoms [] atoms)
-  _, Throw a                           ↦ (Throw a, with_atoms [] [a])
+  _, Give atoms                        ↦ (Give atoms, with_atoms Bare [] atoms)
+  _, Throw a                           ↦ (Throw a, with_atoms Bare [] [a])
   _, Stop t                            ↦ (Stop t, [])
-  labels, Goto l atoms                 ↦ (Goto l atoms, with_atoms (find_number labels l ▷ (Some live ↦ live; None ↦ [])) atoms)
+  labels, Goto l atoms                 ↦ (Goto l atoms, with_atoms Bare (find_number labels l ▷ (Some live ↦ live; None ↦ [])) atoms)
   labels, Alive _ t                    ↦ seen_in labels t
   labels, Set v op t                   ↦ is_needless op ∧ ¬ is_live live v ▷ (
       True ↦ (next, live);
-      False ↦ (Set v op (Alive live next), with_atoms (without_live live [v]) (atoms_of_op op)))
+      False ↦ (Set v op (Alive live next), with_atoms Bare (without_live live [v]) (atoms_of_op op)))
       where (next, live) = seen_in labels t
-  labels, Mind care t                  ↦ (Mind care (Alive live next), of_care care live)      where (next, live) = seen_in labels t
-  labels, Invoke vs f atoms failing t  ↦ (Invoke vs f atoms failed (Alive live next), with_atoms (with_atoms (joined_live after (without_live live vs)) atoms) (atoms_of_callee f))
+  labels, Mind care t                  ↦ (Mind care (Alive live next), of_care Bare care live)   where (next, live) = seen_in labels t
+  labels, Invoke vs f atoms failing t  ↦ (Invoke vs f atoms failed (Alive live next), with_atoms Bare (with_atoms Bare (joined_live after (without_live live vs)) atoms) (atoms_of_callee f))
       where (next, live) = seen_in labels t,
             (failed, after) = failing ▷ (Some (v, other) ↦ seen_in labels other ▷ (marked, kept ↦ (Some (v, Alive kept marked), without_live kept [v])); None ↦ (None, []))
-  labels, Branch asked a b             ↦ (Branch asked (Alive live_a yes) (Alive live_b no), with_atoms (joined_live live_a live_b) (atoms_of_test asked))
+  labels, Branch asked a b             ↦ (Branch asked (Alive live_a yes) (Alive live_b no), with_atoms Bare (joined_live live_a live_b) (atoms_of_test asked))
       where (yes, live_a) = seen_in labels a, (no, live_b) = seen_in labels b
   labels, Join l params body t         ↦ (Join l params (Alive live inner) rest, after)
       where (inner, live) = seen_in labels body, (rest, after) = seen_in (put_number labels l (without_live live params)) t
@@ -82,21 +73,39 @@ seen_in : Numbered (List ℤ) × Term → Term × List ℤ
             marked = map blocks (Stage l params body ↦ seen_in inner body ▷ (term, live ↦ (Stage l params (Alive (joined_live live outer) term), live))), (rest, after) = seen_in inner t
 
 held_around : List Stage → List ℤ
-  blocks ↦ keep (fold blocks [] (found, Stage _ _ body ↦ joined_live found (mentioned body []))) (v ↦ find_number made v = None)
+  blocks ↦ fold blocks [] (found, Stage _ _ body ↦ joined_live found (free_in made body []))
       where made = fold blocks Bare (table, Stage _ params body ↦ made_in body (fold params table (t, v ↦ put_number t v ())))
 
 mentioned : Term × List ℤ → List ℤ
-  Give atoms, found                  ↦ with_atoms found atoms
-  Throw a, found                     ↦ with_atoms found [a]
-  Goto _ atoms, found                ↦ with_atoms found atoms
-  Stop _, found                      ↦ found
-  Set _ op t, found                  ↦ mentioned t (with_atoms found (atoms_of_op op))
-  Mind care t, found                 ↦ mentioned t (of_care care found)
-  Alive _ t, found                   ↦ mentioned t found
-  Invoke _ f atoms failing t, found  ↦ mentioned t (failing ▷ (Some (_, other) ↦ mentioned other so_far; None ↦ so_far))   where so_far = with_atoms (with_atoms found atoms) (atoms_of_callee f)
-  Branch asked a b, found            ↦ mentioned b (mentioned a (with_atoms found (atoms_of_test asked)))
-  Join _ _ a b, found                ↦ mentioned b (mentioned a found)
-  Loops blocks t, found              ↦ fold blocks (mentioned t found) (so_far, Stage _ _ body ↦ mentioned body so_far)
+  t, found ↦ free_in Bare t found
+
+with_atoms : Numbered 𝟙 × List ℤ × List Atom → List ℤ
+  _, found, []               ↦ found
+  made, found, Var v ∷ rest  ↦ with_atoms made (with_free made v found) rest
+  made, found, _ ∷ rest      ↦ with_atoms made found rest
+
+with_free : Numbered 𝟙 × ℤ × List ℤ → List ℤ
+  Bare, v, found  ↦ joined_live [v] found
+  made, v, found  ↦ find_number made v ▷ (Some _ ↦ found; None ↦ joined_live [v] found)
+
+of_care : Numbered 𝟙 × Care × List ℤ → List ℤ
+  made, Dup v, found                   ↦ with_free made v found
+  made, Drop v, found                  ↦ with_free made v found
+  made, Spare v _, found               ↦ with_free made v found
+  made, Unpack v _ views token, found  ↦ with_free made v (fold views (without_live found [token]) (xs, (w, _) ↦ is_pointer w ▷ (True ↦ with_free made w xs; False ↦ xs)))
+
+free_in : Numbered 𝟙 × Term × List ℤ → List ℤ
+  made, Give atoms, found                  ↦ with_atoms made found atoms
+  made, Throw a, found                     ↦ with_atoms made found [a]
+  made, Goto _ atoms, found                ↦ with_atoms made found atoms
+  _, Stop _, found                         ↦ found
+  made, Set _ op t, found                  ↦ free_in made t (with_atoms made found (atoms_of_op op))
+  made, Mind care t, found                 ↦ free_in made t (of_care made care found)
+  made, Alive _ t, found                   ↦ free_in made t found
+  made, Invoke _ f atoms failing t, found  ↦ free_in made t (failing ▷ (Some (_, other) ↦ free_in made other so_far; None ↦ so_far))   where so_far = with_atoms made (with_atoms made found atoms) (atoms_of_callee f)
+  made, Branch asked a b, found            ↦ free_in made b (free_in made a (with_atoms made found (atoms_of_test asked)))
+  made, Join _ _ a b, found                ↦ free_in made b (free_in made a found)
+  made, Loops blocks t, found              ↦ fold blocks (free_in made t found) (so_far, Stage _ _ body ↦ free_in made body so_far)
 
 made_in : Term × Numbered 𝟙 → Numbered 𝟙
   Set v _ t, found                ↦ made_in t (put_number found v ())
