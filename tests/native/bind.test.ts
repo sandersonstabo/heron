@@ -93,13 +93,20 @@ limit = c⟦
   constant LIMIT
 ⟧
 
+negative = c⟦
+  use gates
+  constant NEG
+⟧
+
 main : Text → Text
-  _ ↦ decimal limit
+  _ ↦ decimal negative ⧺ " " ⧺ decimal limit
 `;
   save("pure.heron", source);
-  const bin = linked("pure.heron", "release");
-  expect(invoke(bin)).toBe("18446744073709551615");
-  expect(invoke("readelf", "-l", bin)).not.toContain("INTERP");
+  for (const profile of ["debug", "release"]) {
+    const bin = linked("pure.heron", profile);
+    expect(invoke(bin)).toBe("-3 18446744073709551615");
+    expect(invoke("readelf", "-l", bin)).not.toContain("INTERP");
+  }
   save("pure.heron", source.replace("LIMIT", "pointer"));
   expect(run(compiler(), "", "check", path("pure.heron"))).toMatchObject({ status: 1, stderr: expect.stringContaining("[NATIVE_CONSTANT]") });
 });
