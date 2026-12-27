@@ -30,8 +30,8 @@ routed : Text × Request → Response
   "/empty", _  ↦ text_response 204 "body"
   "/cached", _ ↦ ByteResponse 304 [("Content-Length", "3")] [0, 128, 255]
   "/raw", request ↦ bytes_response 200 "application/octet-stream" request.content
-  "/json", request ↦ typed_json_response 201 [Post request.body (#request.content)] shape
-  "/echo", request  ↦ json_response 200 json⟦{"query": ⟨map request.query (k, v ↦ json⟦[⟨k⟩, ⟨v⟩]⟧)⟩, "body": ⟨request.body⟩}⟧
+  "/json", request ↦ typed_json_response 201 [Post (request_text request) (#request.content)] shape
+  "/echo", request  ↦ json_response 200 json⟦{"query": ⟨map request.query (k, v ↦ json⟦[⟨k⟩, ⟨v⟩]⟧)⟩, "body": ⟨request_text request⟩}⟧
   "/sql", request  ↦ text_response 200 (join [t, decimal (#values)] ";")   where (t, values) = sql_text (named (header request.query "name") [1, 2])
   _, _             ↦ not_found
 
@@ -58,6 +58,8 @@ row : Text → Html
   expect(raw.headers.get("content-type")).toBe("application/octet-stream");
   expect(raw.headers.get("content-length")).toBe("256");
   expect(Buffer.from(await raw.arrayBuffer())).toEqual(body);
+  const text = await fetch("http://127.0.0.1:18241/json", { method: "POST", body });
+  expect(await text.json()).toEqual([{ title: body.toString(), size: body.length }]);
   const response = "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: 256\r\n";
   const request = (method: string, last: boolean) =>
     Buffer.from(`${method} /raw HTTP/1.1\r\nHost: localhost\r\nContent-Length: 256\r\n${last ? "Connection: close\r\n" : ""}\r\n`);
