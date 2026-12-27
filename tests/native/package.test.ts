@@ -44,6 +44,9 @@ test("the project selects exact manifests, facts and objects by content and pack
 test("a correctly pinned package can still have inconsistent declarations or a different target", () => {
   for (const [source, reason] of [
     [demo.replace("pointer 8", "pointer 4"), "64-bit pointers"],
+    [demo.replace("constant LIMIT", "constant OTHER"), "header facts"],
+    [demo.replace("api\n", "fact EXTRA 5\napi\n"), "header facts"],
+    [demo + "record Pair x:i32 y:i32\n", "header facts"],
     [demo.replace("file.o ", "../file.o "), "relative path"],
     [demo.replace("file.o ", "/file.o "), "relative path"],
     [demo.replace(target, "x86_64-linux-gnu"), target],

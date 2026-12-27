@@ -45,10 +45,10 @@ test.each(["gcc", "clang"])("%s records offsets, widths and constants from the a
     expect(result.status, result.stderr).toBe(0);
     return run(tools.check, surface, path);
   };
-  expect(inspect(header)).toMatchObject({ status: 0, stdout: "pointer 8\nSCALE 17\nPoint.size 16\nPoint.align 8\nPoint.a 0\nPoint.b 4\nPoint.c 8" });
+  expect(inspect(header)).toMatchObject({ status: 0, stdout: "pointer 8\nSCALE 17\nPoint.size 16\nPoint.align 8\nPoint.field.a 0\nPoint.field.b 4\nPoint.field.c 8" });
   expect(inspect(header.replace("SCALE 17", "SCALE 19"), "-fpack-struct=1")).toMatchObject({
     status: 0,
-    stdout: "pointer 8\nSCALE 19\nPoint.size 13\nPoint.align 1\nPoint.a 0\nPoint.b 1\nPoint.c 5",
+    stdout: "pointer 8\nSCALE 19\nPoint.size 13\nPoint.align 1\nPoint.field.a 0\nPoint.field.b 1\nPoint.field.c 5",
   });
 });
 
