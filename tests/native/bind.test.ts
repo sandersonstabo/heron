@@ -131,6 +131,9 @@ test query from "library.heron"
   invoke(compiler(), "build", "--tests", program, bin);
   expect(invoke(bin)).toBe("1 passed\n");
   expect(invoke("readelf", "-l", bin)).not.toContain("INTERP");
+  const cached = () => run("env", "", "HERON_CACHE=" + join(folder, "cache"), compiler(), "check", program);
+  expect(cached()).toMatchObject({ status: 0 });
+  expect(cached()).toMatchObject({ status: 0 });
   const session = spawn(compiler(), ["session"]);
   onTestFinished(() => void session.kill());
   const replies = createInterface({ input: session.stdout })[Symbol.asyncIterator]();
@@ -142,5 +145,7 @@ test query from "library.heron"
   expect(await ask("check", program)).toMatchObject({ status: 0 });
   expect(await ask("build", program, bin)).toMatchObject({ status: 1, stderr: expect.stringContaining("runtime.hni.o") });
   Effect.runSync(Effect.try(() => writeFileSync(join(folder, "atlas.hni"), read(path("atlas.hni")) + "\n")));
-  expect(await ask("check", program)).toMatchObject({ status: 1, stderr: expect.stringContaining("changed since review") });
+  const refused = { status: 1, stderr: expect.stringContaining("changed since review") };
+  expect(await ask("check", program)).toMatchObject(refused);
+  expect(cached()).toMatchObject(refused);
 });
