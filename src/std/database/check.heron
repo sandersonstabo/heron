@@ -1,0 +1,179 @@
+gives checked
+
+use std/database/sql
+use std/database/catalog
+use std/database/expression
+use std/data/list (any, flat_map, try_map, try_fold, zip, find_first, sorted_by, numbered, drop)
+use std/language/guest (bits_of)
+use std/text/text (starts_with)
+
+Projection = Projection Field Info
+
+checked : Text × Source × List Part → Signature ✗ Problem
+  schema, query, parts ↦ schema_of schema ▷ (
+      tables ↦ tokens (drop (bits_of parts) query.start) ▷ (ts ↦ groups ts ";" ▷ (
+      [xs] ↦ statement tables xs query;
+      [xs, []] ↦ statement tables xs query;
+      _ ✗ Mistake query.start "give one statement at a time"));
+      ✗ Mistake _ why ✗ Mistake 0 ("in schema.sql, " ⧺ why);
+      ✗ Outside _ why ✗ Outside 0 ("in schema.sql, " ⧺ why))
+
+statement : Tables × Tokens × Source → Signature ✗ Problem
+  tables, ts, query ↦ (any ts numbered_marker ∧ query.holes ≠ []) ▷ (
+      True ✗ Mistake query.start "use either numbered parameters or holes throughout the query";
+      False ↦ body tables ts ▷ (s ↦ try_fold s.slots [] merged ▷ (slots ↦ try_map (numbered (sorted_by slots (a, b ↦ a.index < b.index))) consecutive ▷ (ordered ↦ s {slots = ordered}))))
+
+numbered_marker : Token → Bool
+  trust finishes
+  t  ↦ starts_with t.w "$" ∨ any t.inside numbered_marker
+
+merged : List SlotType × SlotType → List SlotType ✗ Problem
+  slots, s ↦ find_first slots (x ↦ x.index = s.index) ▷ (
+      None ↦ s ∷ slots;
+      Some x ↦ map slots (other ↦ other.index = x.index ▷ (True ↦ other {nullable = x.nullable ∧ s.nullable}; False ↦ other)) when x.kind = s.kind;
+      Some x ✗ Mistake s.at ("parameter $" ⧺ decimal (s.index + 1) ⧺ " is used as both " ⧺ x.kind ⧺ " and " ⧺ s.kind))
+
+consecutive : ℤ × SlotType → SlotType ✗ Problem
+  n, s  ↦ s   when n = s.index
+  n, s  ✗ Mistake s.at ("missing parameter $" ⧺ decimal (n + 1))
+
+body : Tables × Tokens → Signature ✗ Problem
+  tables, Token _ "select" _ ∷ ts  ↦ selection tables ts
+  tables, Token _ "insert" _ ∷ Token _ "into" _ ∷ t ∷ Token _ "()" columns ∷ Token _ "values" _ ∷ rest  ↦ find_table tables t ▷ (r ↦ inserted r columns rest)
+  tables, Token _ "update" _ ∷ t ∷ rest  ↦ relation tables t rest ▷ (r, tail ↦ tail ▷ (Token _ "set" _ ∷ ts ↦ before ts ["where", "returning"] ▷ (changes, after ↦ changed r changes after); _ ✗ unsupported (place tail) "this update"))
+  tables, Token _ "delete" _ ∷ Token _ "from" _ ∷ t ∷ rest  ↦ relation tables t rest ▷ (r, tail ↦ modified r [] tail)
+  _, ts                            ✗ unsupported (place ts) "this statement"
+
+clauses  = ["where", "group", "order", "limit", "offset", "having"]
+joins    = ["left", "right", "full", "inner", "cross", "join"]
+reserved = joins ⧺ clauses ⧺ ["set", "on", "returning", "union", "except", "intersect", "for", "from"]
+
+relation : Tables × Token × Tokens → Table × Tokens ✗ Problem
+  tables, t, ts ↦ find_table tables t ▷ (table ↦ ts ▷ (
+      Token _ "as" _ ∷ alias ∷ rest ↦ (table {alias = alias.w}, rest) when is_name alias.w;
+      alias ∷ rest ↦ (table {alias = alias.w}, rest) when is_name alias.w ∧ ¬ one_of alias.w reserved;
+      _ ↦ (table, ts)))
+
+selection : Tables × Tokens → Signature ✗ Problem
+  tables, Token _ "distinct" _ ∷ rest  ↦ selection tables rest
+  tables, ts                           ↦ before ts ("from" ∷ clauses) ▷ (fields, remaining ↦ remaining ▷ (
+      Token _ "from" _ ∷ t ∷ rest ↦ relation tables t rest ▷ (r, tail ↦ joined tables [r] [] tail ▷ (scope, checks, tail ↦ selected scope fields checks tail));
+      _ ↦ selected [] fields [] remaining))
+
+joined : Tables × Tables × List Info × Tokens → Tables × List Info × Tokens ✗ Problem
+  trust finishes
+  tables, scope, checks, Token _ "join" _ ∷ t ∷ rest  ↦ joined_with tables scope checks "inner" t rest
+  tables, scope, checks, j ∷ Token _ "outer" _ ∷ Token _ "join" _ ∷ t ∷ rest  ↦ joined_with tables scope checks j.w t rest   when one_of j.w ["left", "right", "full"]
+  tables, scope, checks, j ∷ Token _ "join" _ ∷ t ∷ rest  ↦ joined_with tables scope checks j.w t rest                       when one_of j.w joins
+  _, scope, checks, ts                                ↦ (scope, checks, ts)
+
+joined_with : Tables × Tables × List Info × Text × Token × Tokens → Tables × List Info × Tokens ✗ Problem
+  trust finishes
+  tables, scope, checks, kind, t, rest  ↦ relation tables t rest ▷ (r, tail ↦
+      any scope (table ↦ table.alias = r.alias) ▷ (
+      True ✗ Mistake t.at ("give `" ⧺ t.w ⧺ "` a distinct alias");
+      False ↦ tail ▷ (
+          _ ↦ joined tables visible checks tail when kind = "cross";
+          Token _ "on" _ ∷ ts ↦ before ts (joins ⧺ clauses) ▷ (predicate, after ↦ joined tables visible (condition (r ∷ scope) predicate ∷ checks) after);
+          _ ✗ unsupported t.at "a join without ON"))
+      where visible = (one_of kind ["right", "full"] ▷ (True ↦ map scope nullable_table; False ↦ scope)) ⧺ [one_of kind ["left", "full"] ▷ (True ↦ nullable_table r; False ↦ r)])
+
+partition : Tokens × Text → Tokens × Tokens ✗ Problem
+  t ∷ ts, name  ↦ before ts clauses ▷ (values, rest ↦ (values, rest) when values ≠ []; _, _ ✗ Mistake t.at ("give a value after " ⧺ name))   when t.w = name
+  ts, _         ↦ ([], ts)
+
+by : Tokens × Text → Tokens × Tokens ✗ Problem
+  t ∷ Token _ "by" _ ∷ rest, name  ↦ partition (t ∷ rest) name   when t.w = name
+  ts, _                            ↦ ([], ts)
+
+selected : Tables × Tokens × List Info × Tokens → Signature ✗ Problem
+  tables, fields, joins_checked, tail ↦ partition tail "where" ▷ (predicate, tail ↦ by tail "group" ▷ (keys, tail ↦ by tail "order" ▷ (order, tail ↦ partition tail "limit" ▷ (limit, tail ↦ partition tail "offset" ▷ (offset, tail ↦
+      tail ▷ (
+          [] ↦ projections tables fields ▷ (ps ↦ grouped tables ps keys ▷ (values ↦ try_map (terms order) (term ↦ sort_key tables ps term) ▷ (sorting ↦ finish ps (joins_checked ⧺ values ⧺ sorting ⧺ filter_by tables predicate ⧺ bound limit ⧺ bound offset))));
+          t ∷ _ ✗ unsupported t.at ("clause `" ⧺ t.w ⧺ "`")))))))
+
+terms : Tokens → List Tokens
+  []  ↦ []
+  ts  ↦ groups ts ","
+
+bound : Tokens → List Info ✗ Problem
+  []  ↦ []
+  ts  ↦ expression [] ts "int8" False ▷ (v ↦ [v] when integer_kind v.kind; _ ✗ Mistake (place ts) "limit and offset take an integer")
+
+integer_kind : Text → Bool
+  w ↦ one_of w ["int2", "int4", "int8"]
+
+filter_by : Tables × Tokens → List Info ✗ Problem
+  _, []       ↦ []
+  tables, ts  ↦ [condition tables ts]
+
+sort_key : Tables × List Projection × Tokens → Info ✗ Problem
+  tables, ps, ts ↦ reverse ts ▷ (
+      t ∷ rest ↦ ordered tables ps (reverse rest) when one_of t.w ["asc", "desc"];
+      _ ↦ ordered tables ps ts)
+
+ordered : Tables × List Projection × Tokens → Info ✗ Problem
+  _, ps, [t]     ↦ value_of "" False   when any ps (Projection f _ ↦ f.name = t.w)
+  tables, _, ts  ↦ expression tables ts "" False
+
+grouped : Tables × List Projection × Tokens → List Info ✗ Problem
+  tables, ps, ts ↦ try_map (terms ts) (xs ↦ grouping tables xs) ▷ (keys ↦
+      (ts ≠ [] ∨ contains_aggregate values) ▷ (
+      False ↦ keys;
+      True ↦ find_first ps (Projection _ v ↦ any v.keys (key ↦ ¬ one_of key (outputs keys))) ▷ (None ↦ keys; Some (Projection f _) ✗ Mistake f.at ("group `" ⧺ f.name ⧺ "` or use an aggregate")))
+      where values = map ps (Projection _ v ↦ v))
+
+grouping : Tables × Tokens → Info ✗ Problem
+  tables, ts ↦ expression tables ts "" False ▷ (v ↦ v when #v.keys = 1 ∧ (#ts = 1 ∨ (#ts = 3 ∧ one_of "." (names ts))); _ ✗ unsupported (place ts) "this grouping expression")
+
+projections : Tables × Tokens → List Projection ✗ Problem
+  tables, ts ↦ try_map (groups ts ",") (xs ↦ projection tables xs) ▷ (ps ↦ unique (map ps (Projection f _ ↦ f.name)) ▷ (True ↦ ps; False ✗ Mistake (place ts) "give columns with the same name distinct aliases with AS"))
+
+projection : Tables × Tokens → Projection ✗ Problem
+  tables, ts ↦ before ts ["as"] ▷ (body, tail ↦ expression tables body "" False ▷ (v ↦ label body tail ▷ (name ↦ Projection (Field (place body) name v.kind v.nullable) v)))
+
+label : Tokens × Tokens → Text ✗ Problem
+  _, [_, t]                  ↦ t.w   when is_name t.w
+  [t], []                    ↦ t.w   when is_name t.w
+  [_, Token _ "." _, t], []  ↦ t.w
+  [t, Token _ "()" _], []    ↦ t.w
+  ts, _                      ✗ Mistake (place ts) "give this expression a row field name with AS"
+
+finish : List Projection × List Info → Signature
+  ps, checks ↦ Signature (slots_in (checks ⧺ map ps (Projection _ v ↦ v))) (map ps (Projection f _ ↦ f))
+
+inserted : Table × Tokens × Tokens → Signature ✗ Problem
+  table, columns, ts ↦ try_map (groups columns ",") (xs ↦ target table xs) ▷ (fields ↦
+      validate_targets table fields True ▷ (_ ↦ before ts ["returning"] ▷ (rows, tail ↦ try_map (groups rows ",") (xs ↦ row_values fields xs) ▷ (values ↦ returned table (flat_map values (vs ↦ vs)) tail))))
+
+target : Table × Tokens → Field ✗ Problem
+  r, [t]  ↦ column [r] "" t
+  _, ts   ✗ unsupported (place ts) "this assignment target"
+
+validate_targets : Table × List Field × Bool → 𝟙 ✗ Problem
+  r, fields, insert ↦ unique labels ▷ (
+      False ✗ Mistake 0 "a target column is given twice";
+      True ↦ find_first r.columns (f ↦ insert ∧ ¬ f.nullable ∧ ¬ one_of f.name (labels ⧺ r.defaults)) ▷ (
+      None ↦ ();
+      Some f ✗ Mistake 0 ("insert into `" ⧺ r.name ⧺ "` needs column `" ⧺ f.name ⧺ "`")))
+      where labels = map fields (f ↦ f.name)
+
+row_values : List Field × Tokens → List Info ✗ Problem
+  fs, [Token p "()" contents]  ↦ groups contents "," ▷ (vs ↦ try_map (zip fs vs) (f, xs ↦ assignment [] f xs) when #fs = #vs; _ ✗ Mistake p "give one value per target column")
+  _, ts                        ✗ unsupported (place ts) "these insert values"
+
+changed : Table × Tokens × Tokens → Signature ✗ Problem
+  r, changes, tail ↦ try_map (groups changes ",") (ts ↦ change r ts) ▷ (pairs ↦ validate_targets r (map pairs (f, _ ↦ f)) False ▷ (_ ↦ modified r (map pairs (_, v ↦ v)) tail))
+
+change : Table × Tokens → Field × Info ✗ Problem
+  r, t ∷ Token _ "=" _ ∷ ts  ↦ column [r] "" t ▷ (f ↦ (f, assignment [r] f ts))
+  _, ts                      ✗ Mistake (place ts) "write `column = value` after SET"
+
+modified : Table × List Info × Tokens → Signature ✗ Problem
+  r, values, Token _ "where" _ ∷ rest  ↦ before rest ["returning"] ▷ (predicate, tail ↦ returned r (condition [r] predicate ∷ values) tail)
+  r, values, ts                        ↦ returned r values ts
+
+returned : Table × List Info × Tokens → Signature ✗ Problem
+  _, values, []                          ↦ finish [] values
+  r, values, Token _ "returning" _ ∷ ts  ↦ projections [r] ts ▷ (ps ↦ finish ps values when ¬ any ps (Projection _ v ↦ v.aggregate); _ ✗ Mistake (place ts) "RETURNING cannot contain aggregates")
+  _, _, ts                               ✗ unsupported (place ts) "this mutation clause"

@@ -1,0 +1,146 @@
+gives Info ⊎, expression, condition, assignment, value_of, contains_aggregate, outputs, slots_in, key_of
+
+use std/database/sql
+use std/database/catalog
+use std/data/list (any, find_first, flat_map, try_map)
+use std/number/integer (whole)
+use std/text/text (starts_with, drop)
+
+Info = Info {kind : Text, nullable : Bool, slots : List SlotType, keys : List Text, aggregate : Bool}
+
+value_of : Text × Bool → Info
+  kind, nullable ↦ Info kind nullable [] [] False
+
+slots_in : List Info → List SlotType
+  values ↦ flat_map values (v ↦ v.slots)
+
+contains_aggregate : List Info → Bool
+  values ↦ any values (v ↦ v.aggregate)
+
+outputs : List Info → List Text
+  values ↦ flat_map values (v ↦ v.keys)
+
+combined : List Info × Text × Bool → Info
+  values, kind, nullable ↦ Info kind nullable (slots_in values) (outputs values) (contains_aggregate values)
+
+assignment : Tables × Field × Tokens → Info ✗ Problem
+  tables, f, ts ↦ expression tables ts f.kind f.nullable ▷ (value ↦
+      value.aggregate ▷ (True ✗ Mistake (place ts) "an aggregate cannot be assigned here"; False ↦ compatible value.kind f.kind ▷ (
+          False ✗ Mistake (place ts) ("column `" ⧺ f.name ⧺ "` needs " ⧺ f.kind ⧺ ", found " ⧺ value.kind);
+          True ↦ value.nullable ∧ ¬ f.nullable ▷ (True ✗ Mistake (place ts) ("column `" ⧺ f.name ⧺ "` cannot be null"); False ↦ value))))
+
+condition : Tables × Tokens → Info ✗ Problem
+  tables, ts ↦ expression tables ts "boolean" True ▷ (v ↦ v when v.kind = "boolean" ∧ ¬ v.aggregate; _ ✗ Mistake (place ts) "this condition needs a boolean value without aggregates")
+
+compatible : Text × Text → Bool
+  a, b ↦ a = b ∨ (string_type a ∧ string_type b) ∨ (integer a ∧ integer b)
+
+integer : Text → Bool
+  w ↦ one_of w ["int2", "int4", "int8"]
+
+string_type : Text → Bool
+  w ↦ w = "text" ∨ w = "varchar"
+
+number_type : Text → Bool
+  w ↦ integer w ∨ w = "float8" ∨ w = "numeric"
+
+key_of : Tables × Text × Text → Text
+  tables, alias, w ↦ find_first tables (r ↦ (alias = "" ∨ r.alias = alias) ∧ any r.columns (f ↦ f.name = w)) ▷ (Some r ↦ r.alias ⧺ "." ⧺ w; None ↦ w)
+
+reference : Tables × Text × Token → Info ✗ Problem
+  tables, alias, t ↦ column tables alias t ▷ (f ↦ Info f.kind f.nullable [] [key_of tables alias f.name] False)
+
+marker : Text → Bool
+  w ↦ starts_with w "?" ∨ starts_with w "$"
+
+needs_context : Tokens → Bool
+  [t]  ↦ marker t.w ∨ t.w = "null" ∨ t.w = "''"
+  _    ↦ False
+
+atom : Tables × Token × Text × Bool → Info ✗ Problem
+  tables, t, expected, optional ↦ t.w ▷ (
+      "true" ↦ value_of "boolean" False;
+      "false" ↦ value_of "boolean" False;
+      "null" ↦ value_of (expected ▷ ("" ↦ "text"; w ↦ w)) True;
+      "''" ↦ value_of (expected ▷ ("" ↦ "text"; w ↦ w)) False;
+      w ↦ parameter t expected optional when marker w;
+      w ↦ reference tables "" t when is_name w;
+      w ↦ whole w ▷ (n ↦ value_of (n ≤ 2147483647 ▷ (True ↦ "int4"; False ↦ n ≤ 9223372036854775807 ▷ (True ↦ "int8"; False ↦ "numeric"))) False; ✗ _ ✗ unsupported t.at ("`" ⧺ w ⧺ "`")))
+
+parameter : Token × Text × Bool → Info ✗ Problem
+  t, "", _           ✗ Mistake t.at "give this parameter a type with a cast such as `::int4`"
+  t, kind, optional  ↦ whole (drop t.w 1) ▷ (
+      n ↦ Info kind optional [SlotType t.at (n - 1) kind optional] [] False when n > 0;
+      _ ✗ Mistake t.at "parameter numbers start at $1";
+      ✗ _ ✗ Mistake t.at "expected a parameter number")
+
+precedence = [["or"], ["and"], ["=", "<>", "!=", "<", ">", "<=", ">=", "is", "like", "ilike"], ["||"], ["+", "-"], ["*", "/", "%"]]
+
+split_op : Tokens × List (List Text) → Maybe (Tokens × Token × Tokens)
+  _, []           ↦ None
+  ts, ops ∷ rest  ↦ before (reverse ts) ops ▷ (right, back ↦ back ▷ (op ∷ left ↦ Some (reverse left, op, reverse right) when left ≠ [] ∧ right ≠ []; _ ↦ split_op ts rest))
+
+expression : Tables × Tokens × Text × Bool → Info ✗ Problem
+  trust finishes
+  _, [], _, _                           ✗ Mistake (-1) "expected an expression"
+  tables, [Token _ "()" body], expected, nullable  ↦ expression tables body expected nullable
+  tables, [t], expected, nullable       ↦ atom tables t expected nullable
+  tables, [a, Token _ "." _, t], _, _   ↦ reference tables a.w t
+  tables, [f, Token _ "()" args], _, _  ↦ function_of tables f args
+  tables, ts, expected, nullable        ↦ split_op ts precedence ▷ (
+      Some (left, op, right) ↦ binary tables left op right expected;
+      None ↦ special tables ts nullable)
+
+special : Tables × Tokens × Bool → Info ✗ Problem
+  trust finishes
+  tables, Token _ "not" _ ∷ rest, _  ↦ condition tables rest
+  tables, ts, optional               ↦ before ts ["::"] ▷ (body, tail ↦ tail ▷ (
+      _ ∷ target ↦ type_name target ▷ (kind, remain ↦ expression tables body kind optional ▷ (v ↦ v {kind} when v.kind = kind ∨ (number_type kind ∧ number_type v.kind) ∨ (string_type kind ∧ string_type v.kind); _ ✗ unsupported (place ts) "this cast") when remain = []; _, _ ✗ unsupported (place target) "this cast");
+      [] ✗ unsupported (place ts) ("the expression `" ⧺ join (names ts) " " ⧺ "`")))
+
+binary : Tables × Tokens × Token × Tokens × Text → Info ✗ Problem
+  trust finishes
+  tables, left, Token _ "is" _, right, _  ↦ expression tables left "" True ▷ (v ↦ v {kind = "boolean", nullable = False})   when names right = ["null"] ∨ names right = ["not", "null"]
+  tables, left, op, right, _              ↦ (expression tables left "boolean" True, expression tables right "boolean" True) ▷ (a, b ↦ combined [a, b] "boolean" (a.nullable ∨ b.nullable) when a.kind = "boolean" ∧ b.kind = "boolean"; _, _ ✗ Mistake op.at "both sides must be boolean")   when one_of op.w ["and", "or"]
+  tables, left, op, right, expected       ↦ operands tables left right expected ▷ (a, b ↦ result_type op a.kind b.kind ▷ (kind ↦ combined [a, b] kind (a.nullable ∨ b.nullable)))
+
+operands : Tables × Tokens × Tokens × Text → Info × Info ✗ Problem
+  trust finishes
+  tables, left, right, expected  ↦ expression tables right expected False ▷ (b ↦ (expression tables left b.kind False, b))   when needs_context left
+  tables, left, right, expected  ↦ expression tables left expected False ▷ (a ↦ (a, expression tables right a.kind False))
+
+result_type : Token × Text × Text → Text ✗ Problem
+  op, a, b  ↦ "boolean"      when compatible a b ∧ one_of op.w ["=", "!=", "<>", ">", "<", ">=", "<="]
+  op, a, b  ↦ "boolean"      when string_type a ∧ string_type b ∧ one_of op.w ["like", "ilike"]
+  op, a, b  ↦ "text"         when string_type a ∧ string_type b ∧ op.w = "||"
+  op, a, b  ↦ promoted a b   when number_type a ∧ number_type b ∧ one_of op.w ["+", "-", "*", "/", "%"] ∧ ¬ (op.w = "%" ∧ (a = "float8" ∨ b = "float8"))
+  op, a, b  ✗ unsupported op.at ("`" ⧺ a ⧺ " " ⧺ op.w ⧺ " " ⧺ b ⧺ "`")
+
+promoted : Text × Text → Text
+  a, b ↦ find_first ["float8", "numeric", "int8", "int4", "int2"] (w ↦ w = a ∨ w = b) ▷ (Some w ↦ w; None ↦ a)
+
+function_of : Tables × Token × Tokens → Info ✗ Problem
+  trust finishes
+  _, Token _ "count" _, [Token _ "*" _]  ↦ Info "int8" False [] [] True
+  tables, Token _ "coalesce" _, args     ↦ groups args "," ▷ (parts ↦ find_first parts (p ↦ ¬ needs_context p) ▷ (
+      Some p ↦ expression tables p "" True ▷ (first ↦ try_map parts (part ↦ expression tables part first.kind True) ▷ (vs ↦ combined vs first.kind (¬ any vs (v ↦ ¬ v.nullable)) when ¬ any vs (v ↦ v.kind ≠ first.kind); _ ✗ unsupported (place args) "mixed coalesce types"));
+      None ✗ unsupported (place args) "untyped coalesce"))
+  tables, f, args                        ↦ expression tables args "" True ▷ (v ↦ f.w ▷ (
+      "lower" ↦ v {kind = "text"} when string_type v.kind;
+      "upper" ↦ v {kind = "text"} when string_type v.kind;
+      "length" ↦ v {kind = "int4"} when string_type v.kind ∨ v.kind = "bytea";
+      _ ↦ aggregate f v))
+      when one_of f.w ["lower", "upper", "length", "count", "sum", "min", "max", "avg", "bool_and", "bool_or"]
+  _, f, _                                ✗ unsupported f.at ("function `" ⧺ f.w ⧺ "`")
+
+aggregate : Token × Info → Info ✗ Problem
+  f, v  ✗ Mistake f.at "aggregates cannot be nested"   when v.aggregate
+  f, v  ↦ f.w ▷ (
+      "count" ↦ "int8";
+      "sum" ↦ "int8" when v.kind = "int2" ∨ v.kind = "int4";
+      "sum" ↦ "numeric" when v.kind = "int8" ∨ v.kind = "numeric";
+      "avg" ↦ "numeric" when integer v.kind ∨ v.kind = "numeric";
+      w ↦ "float8" when one_of w ["sum", "avg"] ∧ v.kind = "float8";
+      w ↦ "boolean" when one_of w ["bool_and", "bool_or"] ∧ v.kind = "boolean";
+      w ↦ v.kind when one_of w ["min", "max"] ∧ (number_type v.kind ∨ one_of v.kind ["text", "date", "timestamptz"]);
+      _ ✗ unsupported f.at ("`" ⧺ f.w ⧺ "(" ⧺ v.kind ⧺ ")`")) ▷ (kind ↦ Info kind (f.w ≠ "count") v.slots [] True)
