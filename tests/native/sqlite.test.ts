@@ -44,7 +44,7 @@ test("an old database or statement cannot be used after handing it to the driver
   const source = read(join(root, "main.heron"));
   invoke(compiler(), "check", join(root, "main.heron"));
   for (const [before, after] of [
-    ["(db, result) ← action db args", "← db_close db\n    (db, result) ← action db args"],
+    ["db ← batch db schema", "← db_close db\n    db ← batch db schema"],
     ["result ← step stmt", "result ← step stmt\n    db2 ← finish stmt\n    ← db_close db2"],
   ] as const) {
     const bad = source.replace(before, after);

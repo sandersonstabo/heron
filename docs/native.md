@@ -163,17 +163,14 @@ insert : Text → Plan Note
 
 main : List Text ⇝¹ 𝟙 ✗ Text needs SQLite, print
   [path, title] ⇒
-    rows ← save path title ▷ (✗ Busy _ _ ✗ "database busy\n"; ✗ e ✗ explain e)
+    rows ← with_database path title save ▷ (✗ Busy _ _ ✗ "database busy\n"; ✗ e ✗ explain e)
     ⇒ join (map rows (row ↦ decimal row.id ⧺ " " ⧺ row.title ⧺ "\n")) "" @ print
   _ ⇒ ✗ "give the database file and note title\n"
 
-save : Text × Text ⇝¹ List Note ✗ DbError needs SQLite
-  path, title ⇒
-    db ← db_open path
+save : Db × Text ⇝¹ Db × List Note ✗ DbError ⊎ QueryError needs SQLite
+  db, title ⇒
     db ← batch db schema
-    (db, rows) ← execute db (insert title)
-    ← db_close db
-    ! rows
+    ⇒ execute db (insert title)
 ```
 
 ```sh
@@ -183,7 +180,9 @@ PATH= "$HERON/build/heron" build main.heron notes
 
 `batch` executes trusted setup or transaction SQL with no bound values. Use [the checked reader](std.md#sqlite) and `execute` for data. A successful call gives back the connection and a list of typed rows. A command without `RETURNING` gives an empty list. Use `prepare` and `step` to read one row at a time. `More statement row` carries the next statement ticket. `Done db` has finished the statement. Use `finish statement` to take back the database early.
 
-The connection belongs to one worker, including finalization and close. The default busy timeout is zero. A lock conflict returns `Busy extended_code message`. Other SQLite errors give `Sqlite primary_code extended_code message`. A conversion error gives `Invalid message`. Failures close the connection, rolling back an unfinished transaction. Retry with a fresh connection if the application can safely retry the operation. Stopping the task requests an interrupt. The owner waits for SQLite to return before releasing the statement and database.
+The connection belongs to one worker, including finalization and close. The default busy timeout is zero. A lock conflict returns `Busy extended_code message`. Other SQLite errors give `Sqlite primary_code extended_code message`. A conversion error gives `Invalid message`. A failed query finishes its statement and returns `QueryError db error`. This includes syntax, constraint, busy and row conversion errors. The connection remains open. You can handle the error inside the task and use `db` again, including in a transaction if SQLite kept it open. An error opening or closing a connection, or a lost connection, gives a plain `DbError`.
+
+`with_database` takes care of opening and closing, including on an unhandled `QueryError`. For a longer session use `db_open` and `db_close` directly. Stopping the task requests an interrupt. The owner waits for SQLite to return before releasing the statement and database.
 
 ### Rebuild and test the package
 
