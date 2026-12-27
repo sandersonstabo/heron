@@ -1,5 +1,18 @@
-gives Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, fetch, ask_for, header, text_response, html_response, json_response, not_found, request_from, response_text, url_decoded, url_encoded, query_from, explain_http
+gives Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, Answer ⊎, fetch, ask_for, ask_bytes, header, text_response, html_response, json_response, not_found, request_from, response_text, url_decoded, url_encoded, query_from, explain_http
 
+use std/data/bytes (joined, lossy_text)
+use std/http/h1 as h1
+use std/http/message as message
+use std/protocol/url (BadUrl, Url, url_from)
+use std/system/clock
+use std/system/entropy
+use std/system/environment
+use std/system/names (usual_resolving)
+use std/system/roots (trusted_roots)
+use std/system/stream
+use std/system/tcp
+use std/system/udp
+use std/tls/certified (usual_config)
 use std/language/html (Html, page_text)
 use std/format/json (Json, json_text)
 use std/data/list as lists
@@ -10,7 +23,9 @@ Request   = Request {method : Text, path : Text, query : List (Text × Text), he
 Response  = Response {status : ℤ, headers : List (Text × Text), body : Text}
 HttpWrong = HttpWrong ℤ Text
 Coming    = Whole Request Text ⊎ Partial
-Address   = Address Text ℤ Text
+Answer    = Answer {status : ℤ, headers : List (Text × Text), content : Array Byte}
+Asked     = Asked {host : Text, number : 0‥0xffff, is_sealed : Bool, content : Array Byte}
+Hearing   = Hearing {reader : h1.Reader, head : Maybe message.Response, parts : List (Array Byte), whole : Bool}
 
 most_head = 65536
 most_body = 10485760
@@ -189,72 +204,90 @@ typed : ℤ × Text × Text → Response
 
 not_found = text_response 404 "there is nothing here\n"
 
-fetch : Text ⇝¹ Response ✗ HttpWrong needs connect, send, receive, close
+fetch : Text ⇝¹ Response ✗ HttpWrong needs open_udp, send_to, receive_from_within, close_socket, connect_to, send_bytes, receive_within, close, steady_time, wall_time, entropy, secret_entropy, environment, read, read_bytes
   url ⇒ ⇒ ask_for "GET" url [] ""
 
-ask_for : Text × Text × List (Text × Text) × Text ⇝¹ Response ✗ HttpWrong needs connect, send, receive, close
+ask_for : Text × Text × List (Text × Text) × Text ⇝¹ Response ✗ HttpWrong needs open_udp, send_to, receive_from_within, close_socket, connect_to, send_bytes, receive_within, close, steady_time, wall_time, entropy, secret_entropy, environment, read, read_bytes
   method, url, headers, body ⇒
-    Address host number target = address_from url
-    line                       ← (host, number) @ connect ▷ (✗ e ✗ net_wrong e)
-    asked                      = method ⧺ " " ⧺ target ⧺ " HTTP/1.1\r\n" ⧺ header_text (("host", host ⧺ ":" ⧺ decimal number) ∷ ("connection", "close") ∷ headers) ⧺ "content-length: " ⧺ decimal (byte_size body) ⧺ "\r\n\r\n" ⧺ body
-    ← (line, asked) @ send ▷ (✗ e ✗ net_wrong e)
-    found                      ← everything line "" ▷ (✗ e ✗ net_wrong e)
-    ← line @ close
-    ! response_from found
+    Answer status headers content ← ask_bytes method url headers (bytes body)
+    ! Response {status, headers, body = lossy_text content}
 
-everything : Connection × Text ⇝¹ Text ✗ NetError needs receive
-  line, start ⇒
-    found ← line @ receive
-    ⇒ found ▷ (Some t ↦ everything line (start ⧺ t); None ↦ answer start)
+ask_bytes : Text × Text × List (Text × Text) × Array Byte ⇝¹ Answer ✗ HttpWrong needs open_udp, send_to, receive_from_within, close_socket, connect_to, send_bytes, receive_within, close, steady_time, wall_time, entropy, secret_entropy, environment, read, read_bytes
+  method, url, headers, body ⇒
+    Asked host number is_sealed content = asked_from method url headers body
+    resolving ← usual_resolving ()
+    line      ← reach resolving host number 30000 ▷ (✗ why ✗ stream_wrong why)
+    stream    ← (is_sealed ▷ (True ↦ sealed_for line host; False ↦ answer (Plain line))) ▷ (✗ why ✗ stream_wrong why)
+    stream    ← say stream content ▷ (✗ why ✗ stream_wrong why)
+    ⇒ all_heard stream (Hearing {reader = h1.expecting (h1.response_reader h1.usual_limits) method, head = None, parts = [], whole = False})
 
-net_wrong : NetError → HttpWrong
-  e ↦ HttpWrong 0 (net_explained e)
+sealed_for : Connection × Text ⇝¹ Stream ✗ StreamWrong needs send_bytes, receive_within, wall_time, secret_entropy, environment, read_bytes
+  line, host ⇒
+    roots ← trusted_roots ()
+    now   ← () @ wall_time
+    seed  ← 32 @ secret_entropy
+    ⇒ sealed line ((usual_config roots (now / 1000000) seed) {protocols = ["http/1.1"]}) (without_brackets host) 30000
 
-address_from : Text → Address ✗ HttpWrong
-  url ↦ texts.without_start url "http://" ▷ (
-      Some rest ↦ split_target rest ▷ (place, target ↦ texts.split_once place ":" ▷ (
-          Some (host, number) ↦ Address host (numbers.whole number ▷ (n ↦ n; ✗ NotNumber _ ✗ HttpWrong 0 ("`" ⧺ number ⧺ "` is not the number of a port"))) target;
-          None ↦ Address place 80 target));
-      None ✗ HttpWrong 0 ("only addresses that start with `http://` can be fetched, and `" ⧺ url ⧺ "` does not"))
+without_brackets : Text → Text
+  host ↦ texts.replace (texts.replace host "[" "") "]" ""
 
-split_target : Text → Text × Text
-  t ↦ texts.split_once t "/" ▷ (Some (place, path) ↦ (place, "/" ⧺ path); None ↦ (t, "/"))
+all_heard : Stream × Hearing ⇝¹ Answer ✗ HttpWrong needs send_bytes, receive_within, close
+  stream, hearing ⇒
+    (stream, got) ← hear stream 60000 ▷ (✗ why ✗ stream_wrong why)
+    hearing       = got ▷ (
+        Heard b ↦ h1.read_more hearing.reader b ▷ (reader, events ↦ with_events (hearing {reader}) events);
+        Closed ↦ with_events hearing (h1.read_end hearing.reader);
+        Quiet ↦ hearing)
+    ⇒ hearing.whole ▷ (
+        True ↦ left_with stream hearing;
+        False ↦ got = Closed ▷ (True ↦ unanswered (); False ↦ all_heard stream hearing))
 
-response_from : Text → Response ✗ HttpWrong
-  t ↦ texts.split_once t "\r\n\r\n" ▷ (
-      Some (head, rest) ↦ texts.lines head ▷ (
-      first ∷ others ↦ Response {status = status_in first, headers = map others header_line, body = body_in (map others header_line) rest};
-      [] ✗ HttpWrong 0 "the answer is empty");
-      None ✗ HttpWrong 0 "the answer ends before its headers do")
+unanswered : 𝟙 ⇝¹ Answer ✗ HttpWrong
+  () ⇒ ✗ HttpWrong 0 "the connection closed before the answer"
 
-status_in : Text → ℤ ✗ HttpWrong
-  first ↦ texts.split first " " ▷ (
-      version ∷ number ∷ _ ↦ numbers.whole number ▷ (n ↦ n; ✗ NotNumber _ ✗ HttpWrong 0 "the answer has no status") when is_version version;
-      _ ✗ HttpWrong 0 "this is not an answer in HTTP/1.1")
+left_with : Stream × Hearing ⇝¹ Answer ✗ HttpWrong needs send_bytes, close
+  stream, hearing ⇒
+    ← leave stream
+    ⇒ hearing.head ▷ (Some head ↦ answer (Answer {status = head.status, headers = head.fields, content = joined (reverse hearing.parts)}); None ↦ unanswered ())
 
-body_in : List (Text × Text) × Text → Text ✗ HttpWrong
-  headers, rest ↦ header headers "transfer-encoding" ▷ (
-      Some _ ↦ chunks (texts.characters rest) "";
-      None ↦ header headers "content-length" ▷ (
-          Some w ↦ cut_bytes (texts.characters rest) (numbers.whole w ▷ (n ↦ n; ✗ NotNumber _ ✗ HttpWrong 0 "the length of the answer is not a number")) "" ▷ (Some (body, _) ↦ body; None ✗ HttpWrong 0 "the answer is cut short");
-          None ↦ rest))
+with_events : Hearing × List h1.Event → Hearing ✗ HttpWrong
+  hearing, []            ↦ hearing
+  hearing, event ∷ rest  ↦ event ▷ (
+      h1.ResponseHead head _ _ ↦ with_events (hearing {head = Some head}) rest;
+      h1.Content b ↦ with_events (hearing {parts = b ∷ hearing.parts}) rest;
+      h1.Done ↦ with_events (is_final hearing.head ▷ (True ↦ hearing {whole = True}; False ↦ hearing {head = None})) rest;
+      h1.Broken _ why ✗ HttpWrong 0 why;
+      _ ↦ with_events hearing rest)
 
-chunks : List Char × Text → Text ✗ HttpWrong
-  trust finishes
-  cs, body  ↦ chunk_size cs 0 ▷ (
-      0, _ ↦ body;
-      n, rest ↦ cut_bytes rest n body ▷ (Some (more, after) ↦ chunks (lists.drop after 2) more; None ✗ HttpWrong 0 "the answer is cut short"))
+is_final : Maybe message.Response → Bool
+  Some head  ↦ head.status = 101 ∨ head.status ≥ 200
+  None       ↦ False
 
-chunk_size : List Char × ℤ → ℤ × List Char
-  '\r' ∷ '\n' ∷ rest, n  ↦ (n, rest)
-  ';' ∷ rest, n          ↦ (n, line_after rest)
-  c ∷ rest, n            ↦ chunk_size rest (hex_digit (code c) ▷ (Some k ↦ n * 16 + k; None ↦ n))
-  [], n                  ↦ (n, [])
+stream_wrong : StreamWrong → HttpWrong
+  why ↦ HttpWrong 0 (texts.trim (explain_stream why))
 
-line_after : List Char → List Char
-  '\n' ∷ rest  ↦ rest
-  _ ∷ rest     ↦ line_after rest
-  []           ↦ []
+asked_from : Text × Text × List (Text × Text) × Array Byte → Asked ✗ HttpWrong
+  method, url, headers, body ↦ url_from url ▷ (
+      ✗ BadUrl _ why ✗ HttpWrong 0 ("`" ⧺ url ⧺ "` is not an address: " ⧺ why);
+      parts ↦ (parts.scheme = "http" ∨ parts.scheme = "https", parts.host, parts.user) ▷ (
+      True, Some host, None ↦ sent_to host parts ▷ (named, number ↦
+          h1.request_bytes (message.Request {method, target = target_of parts, fields = with_usual headers [("host", named), ("connection", "close")] ⧺ sized headers method body}) ▷ (
+          head ↦ Asked {host, number, is_sealed = parts.scheme = "https", content = head ⧺ body};
+          ✗ h1.HttpWrong _ why ✗ HttpWrong 0 why));
+      True, _, Some _ ✗ HttpWrong 0 "a name and password go into an `authorization` header, not into the address";
+      _ ✗ HttpWrong 0 ("only addresses that start with `http://` or `https://` can be fetched, and `" ⧺ url ⧺ "` does not")))
+
+sent_to : Text × Url → Text × (0‥0xffff)
+  host, url ↦ (url.scheme = "https" ▷ (True ↦ 443; False ↦ 80)) ▷ (usual ↦ url.port ▷ (Some n ↦ (n = usual ▷ (True ↦ host; False ↦ host ⧺ ":" ⧺ decimal n), n); None ↦ (host, usual)))
+
+target_of : Url → Text
+  url ↦ (url.path = "" ▷ (True ↦ "/"; False ↦ url.path)) ⧺ (url.query ▷ (Some query ↦ "?" ⧺ query; None ↦ ""))
+
+with_usual : List (Text × Text) × List (Text × Text) → List (Text × Text)
+  headers, usual ↦ keep usual (name, _ ↦ header headers name = None) ⧺ headers
+
+sized : List (Text × Text) × Text × Array Byte → List (Text × Text)
+  headers, method, body ↦ header headers "content-length" ≠ None ∨ #body = 0 ∧ (method = "GET" ∨ method = "HEAD") ▷ (True ↦ []; False ↦ [("content-length", decimal (#body))])
 
 explain_http : HttpWrong → Text
   HttpWrong _ sentence ↦ "[HTTP_WRONG]: " ⧺ sentence ⧺ "\n"
@@ -266,9 +299,11 @@ test request_from
   "GET / HTTP/1.1\r\nHost"  ↦ Partial
   "GET /\r\n\r\n"           ✗ HttpWrong 400 "the first line of a request has a method, a target and a version"
 
-test response_from
-  "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\né!\r\nA;b=c\r\n0123456789\r\n0\r\n\r\n"  ↦ Response {status = 200, headers = [("transfer-encoding", "chunked")], body = "é!0123456789"}
-  "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nshort"  ✗ HttpWrong 0 "the answer is cut short"
+test asked_from
+  ("GET", "https://Host.example?q=1#part", [], [])           ↦ Asked {host = "host.example", number = 443, is_sealed = True, content = bytes "GET /?q=1 HTTP/1.1\r\nhost: host.example\r\nconnection: close\r\n\r\n"}
+  ("POST", "http://[::1]:81/a", [("Host", "b")], bytes "é")  ↦ Asked {host = "[::1]", number = 81, is_sealed = False, content = bytes "POST /a HTTP/1.1\r\nconnection: close\r\nHost: b\r\ncontent-length: 2\r\n\r\né"}
+  ("GET", "ftp://a/", [], [])                                ✗ HttpWrong 0 "only addresses that start with `http://` or `https://` can be fetched, and `ftp://a/` does not"
+  ("GET", "http://a/", [("x", "a\r\nb: c")], [])             ✗ HttpWrong 0 "the field `x` is not allowed"
 
 test url_encoded
   "a b/é~" ↦ "a%20b%2F%C3%A9~"

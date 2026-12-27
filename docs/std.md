@@ -170,7 +170,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `number/tables` | Constants in two floats each, for the functions above |
 | `number/twofold` | A number as the sum of two floats, about 32 digits |
 | `protocol/dns` | DNS messages with every common kind of record, names, EDNS, and what a DNSSEC signature covers |
-| `protocol/http` | A server, and a client for `http://` |
+| `protocol/http` | A small server, and a client for `http://` and `https://`: `fetch` and `ask_for` for text, `ask_bytes` for bytes |
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
 | `protocol/mqtt` | MQTT 3.1.1 and 5: packets, topics, and delivery at each level |
 | `protocol/mysql` | MySQL as a state machine: login, also with the password sealed by the server's key (`seal`), queries, prepared statements, and values as text and as bytes |
@@ -192,9 +192,12 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
 | `system/file` | Open files that are read and written at any place, locks, links, modes, and what the system knows about a path |
+| `system/names` | The addresses of a name, asked as `/etc/resolv.conf` and `/etc/hosts` say, or with settings of your own |
 | `system/path` | File paths as text |
 | `system/process`, `system/pipe` | Other programs with their input, output, folder and environment |
+| `system/roots` | The certificates the system trusts |
 | `system/signal` | Waiting for signals and sending them |
+| `system/stream` | A connection that may be sealed with TLS: `reach` a host by name, `sealed` and `sealed_guest`, then `say`, `hear` and `leave` |
 | `system/tcp`, `system/udp`, `system/unix`, `system/socket` | Connections and parcels over IPv4, IPv6 and Unix sockets, with a time to wait |
 | `system/terminal` | Keys, sizes, colours and raw input |
 | `text/collate` | The order people expect of words, by the Unicode algorithm: sorting, comparing on fewer levels, and keys to store |
@@ -316,6 +319,4 @@ A field has to hold exactly what its form can. `n : u16` for a field of type `By
 ## What is missing
 
 - `sql` checks the form of a statement, not whether its tables and columns exist.
-- `protocol/http` does not use `tls/connection` yet, so it fetches only `http://`.
-- `protocol/http` wants an IP address or `localhost`; looking a name up is `protocol/dns` in the hands of the program.
 - JSON keeps a number that is not whole as the text it was written as. `number/decimal` and `number/rational` read it without loss.
