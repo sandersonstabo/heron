@@ -174,6 +174,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
 | `protocol/mqtt` | MQTT 3.1.1 and 5: packets, topics, and delivery at each level |
 | `protocol/mysql` | MySQL as a state machine: login, queries, prepared statements, and values as text and as bytes |
+| `protocol/oauth` | OAuth 2 and OpenID Connect for both sides: asking with PKCE, every grant, tokens, devices, discovery and proofs of a key |
 | `protocol/postgres` | PostgreSQL: login, simple and prepared queries, copying, notices, and values as text and as bytes |
 | `protocol/redis` | Redis: commands, and replies in RESP2 and RESP3 |
 | `protocol/smtp` | SMTP for both sides: commands, replies and the content of mail |
