@@ -65,28 +65,47 @@ main : Text → Text
   }
 });
 
-test("the missing side of an outer join always needs Maybe and diagnostics point into SQL", () => {
-  for (const join of ["left", "right", "full", "inner"]) {
-    const body = badge.replace("id : ℤ", join === "right" || join === "full" ? "id : Maybe ℤ" : "id : ℤ").replace("label : Maybe Text", join === "right" || join === "inner" ? "label : Text" : "label : Maybe Text");
-    expect(check(query.replace("left", join), body).status, join).toBe(0);
-  }
+test.each([
+  ["left", "ℤ", "Maybe Text"],
+  ["right", "Maybe ℤ", "Text"],
+  ["full", "Maybe ℤ", "Maybe Text"],
+  ["inner", "ℤ", "Text"],
+] as const)("only the missing side of a %s join needs Maybe", (kind, id, label) => {
+  const body = badge.replace("id : ℤ", `id : ${id}`).replace("label : Maybe Text", `label : ${label}`);
+  expect(check(query.replace("left", kind), body).status).toBe(0);
+});
+
+test("unknown columns point into SQL and suggest a column from the same table", () => {
   const typo = check(query.replace("b.label", "b.lable")).stderr;
   expect(typo).toMatch(/lable.*badge.*label/u);
   expect(typo).toContain("badges.sql:1:27");
+});
+
+test("a required field on the missing side of a join names the field and explains its absence", () => {
   const absent = check(query, badge.replace("Maybe Text", "Text")).stderr;
   expect(absent).toMatch(/Maybe Text.*Text/u);
   expect(absent).toContain("field `label` of `BadgeRow`");
   expect(absent).toContain("can be absent");
+});
+
+test("a missing row field points to its selection and suggests the corresponding field", () => {
   const unknown = check(query, badge.replace("label :", "lable :")).stderr;
   expect(unknown).toContain("badges.sql:1:25");
   expect(unknown).toMatch(/did you mean .lable/u);
+});
+
+test("a row field missing from the selection is named", () => {
   expect(check(query, badge.replace("id : ℤ", "age : ℤ, id : ℤ")).stderr).toMatch(/FIELD_MISSING.*age/u);
+});
+
+test("file and inline queries both check parameter types", () => {
   expect(check(query, badge.replace("badges 7", 'badges "7"')).stderr).toMatch(/TYPE_MISMATCH/u);
   const inline = badge.replace('use pg "badges.sql" as badges', `badges : Text → Plan BadgeRow\n  n ↦ pg⟦${query.replace("$1", "⟨n⟩")}⟧`).replace("badges 7", 'badges "7"');
   expect(check(query, inline).stderr).toMatch(/parameter \$1.*int4.*ℤ.*Text/u);
-  for (const bad of ["p.id = $2", "p.id = $1 and p.name = $1", "p.id = $1; commit", "p.id = $1 and p.unknown = 3"]) {
-    expect(check(query.replace("p.id >= $1", bad)).status, bad).toBe(1);
-  }
+});
+
+test.each(["p.id = $2", "p.id = $1 and p.name = $1", "p.id = $1; commit", "p.id = $1 and p.unknown = 3"])("rejects an invalid condition or statement boundary in %s", (bad) => {
+  expect(check(query.replace("p.id >= $1", bad)).status).toBe(1);
 });
 
 describe("an unsupported query needs a matching description, schema, parameters and supported codecs", () => {
@@ -125,7 +144,7 @@ describe("an unsupported query needs a matching description, schema, parameters 
   });
 });
 
-test("holes keep their own position and type in expressions and do not merge with SQL tokens", () => {
+describe("SQL holes", () => {
   const body = `Person = Person {id : ℤ, name : Text}
 
 find : Maybe Text × List (Maybe ℤ) × ℤ → Plan Person
@@ -134,11 +153,17 @@ find : Maybe Text × List (Maybe ℤ) × ℤ → Plan Person
 main : Text → Text
   _ ↦ (request (find None [] 2)).sql
 `;
-  const result = check("", body);
-  expect(result.status, result.stderr).toBe(0);
-  for (const invalid of ["⟨fixed⟩1", "p.id⟨fixed⟩", "⟨fixed⟩⟨fixed⟩", "'⟨fixed⟩'", "$1"]) {
-    expect(check("", body.replace("⟨fixed⟩", invalid)).status, invalid).toBe(1);
-  }
+  test("holes keep their own position and type in expressions", () => {
+    const result = check("", body);
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  test.each(["⟨fixed⟩1", "p.id⟨fixed⟩", "⟨fixed⟩⟨fixed⟩", "'⟨fixed⟩'", "$1"])("rejects a hole merged with SQL tokens or mixed with a numbered parameter in %s", (invalid) => {
+    expect(check("", body.replace("⟨fixed⟩", invalid)).status).toBe(1);
+  });
+});
+
+test("a self join needs qualified columns", () => {
   const self = query.replace("badge b", "person b").replace("b.label", "b.name as label").replace("b.owner", "b.id");
   expect(check(self).status).toBe(0);
   expect(check(self.replace("p.id,", "id,")).stderr).toMatch(/more than one/u);
