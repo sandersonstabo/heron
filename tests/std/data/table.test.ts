@@ -46,3 +46,30 @@ test.each(["debug", "release"])("updates and removal preserve every previous tab
   });
   expect(actual).toEqual(expected());
 });
+
+const round_trip = String.raw`use std/data/table
+use std/text/text (lines, characters)
+use std/data/list (sorted)
+
+main : Text → Text
+  t ↦ join (map (lines t) rebuilt) "\n"
+
+rebuilt : Text → Text
+  t ↦ join (map [initial, more, less, put less "a" 7] report) "/"
+      where initial = table_from (map (characters t) (c ↦ (text c, code c)) ⧺ [("a", -1)]), more = changed initial "!" 0 (n ↦ n + 1), less = drop more "!"
+
+report : Table ℤ → Text
+  table ↦ decimal (size table) ⧺ ":" ⧺ join (sorted (map (entries table) (k, v ↦ k ⧺ decimal v))) ","
+`;
+
+test.each(["debug", "release"])("tables keep the last value through growth and shrinking in %s", (profile) => {
+  const inputs = Array.from({ length: 24 }, (_, i) => "abcdefghijklabcdefghijkl".slice(0, i));
+  const expected = inputs.map((s) => {
+    const t = { ...Object.fromEntries([...s].map((c) => [c, c.charCodeAt(0)])), a: -1 };
+    return [t, { ...t, "!": 1 }, t, { ...t, a: 7 }].map((version) => {
+      const pairs = Object.entries(version).map(([k, v]) => k + String(v)).sort();
+      return pairs.length + ":" + pairs.join(",");
+    }).join("/");
+  });
+  expect(answers_of(round_trip, profile)(inputs)).toEqual(expected);
+});
