@@ -383,3 +383,22 @@ main : List Text ⇝¹ 𝟙 needs print
     expect(run(program, "", input)).toMatchObject({ status: 0, stdout, stderr: "" });
   }
 });
+
+test("a success arm can continue a task without catching any of its failures", () => {
+  const program = build_text(`next : ℤ ⇝¹ ℤ ✗ Text
+  0 ⇒ ✗ "zero"
+  n ⇒ ! n + 1
+
+twice : ℤ ⇝¹ ℤ ✗ Text
+  n ⇒
+    a ← next n ▷ (x ⇒ next x)
+    ⇒ next a ▷ (x ⇒ next x)
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs print
+  args ⇒
+    value ← twice (#args)
+    ⇒ decimal value @ print
+`, "build");
+  expect(run(program, "", "one")).toMatchObject({ status: 0, stdout: "5", stderr: "" });
+  expect(run(program)).toMatchObject({ status: 1, stdout: "", stderr: expect.stringContaining("zero") });
+});
