@@ -1,0 +1,140 @@
+gives Api ⊎, Field ⊎, Record ⊎, Number ⊎, Scalar ⊎, Value ⊎, StringKind ⊎, Argument ⊎, Result ⊎, Passing ⊎, Resource ⊎, Ownership ⊎, Function ⊎, Callback ⊎, declarations, identifier, api_symbol, callback_in
+
+use data/table
+use native/binary (required)
+use std/data/list (try_map, try_fold, numbered, unique_by, any, every)
+use std/text/text (words, lines, is_letter, is_digit, characters, split_once)
+
+Number     = Signed ⊎ Unsigned ⊎ Floating
+Scalar     = Scalar Number ℤ
+Field      = Field {name : Text, kind : Scalar}
+Record     = Record {name : Text, fields : List Field}
+Callback   = Callback {name : Text, inputs : List Scalar, output : Scalar}
+Resource   = Resource {name : Text, type_name : Text, release : Text, checked : Bool, interrupt : Maybe Text}
+StringKind = Terminated ⊎ Counted ⊎ Binary
+Value      = Numeric Scalar ⊎ String StringKind ⊎ Struct Record
+Argument   = Copy Value ⊎ Invoke Callback
+Result     = Nothing ⊎ Return Value
+Ownership  = Independent ⊎ Open Resource ⊎ With Resource ⊎ Close Resource
+Passing    = Direct ⊎ Status
+Function   = Function {name : Text, inputs : List Argument, output : Result, passing : Passing, ownership : Ownership}
+Api        = Api {name : Text, constants : List Text, types : Table Record, callbacks : Table Callback, resources : Table Resource, functions : Table Function}
+
+empty = Api {name = "", constants = [], types = Empty, callbacks = Empty, resources = Empty, functions = Empty}
+
+identifier : Text → Bool
+  word ↦ characters word ▷ (c ∷ cs ↦ (is_letter c ∨ c = '_') ∧ every cs (x ↦ is_letter x ∨ x = '_' ∨ is_digit x); [] ↦ False)
+
+name_of : Text → Text ✗ Text
+  name  ↦ name   when identifier name
+  name  ✗ "expected a C name, found `" ⧺ name ⧺ "`"
+
+api_symbol : Api × Function → Text
+  api, f ↦ "heron_" ⧺ decimal (scalars api.name) ⧺ "_" ⧺ api.name ⧺ "_" ⧺ f.name
+
+callback_in : Function → Maybe Callback
+  f ↦ keep f.inputs (Invoke _ ↦ True; _ ↦ False) ▷ (Invoke cb ∷ _ ↦ Some cb; _ ↦ None)
+
+declarations : Text → Api ✗ Text
+  source ↦ try_fold (numbered (lines source)) empty (api, (row, line) ↦ extended api (words line) ▷ (
+      found ↦ found;
+      ✗ why ✗ "line " ⧺ decimal (row + 1) ⧺ " " ⧺ why)) ▷ (
+      api ✗ "expected `package` and a name" when api.name = "";
+      api ↦ api {constants = reverse api.constants})
+
+extended : Api × List Text → Api ✗ Text
+  api, []                  ↦ api
+  api, ["package", name]   ↦ api {name = name_of name}           when api.name = ""
+  api, _                   ✗ "start with `package` and a name"   when api.name = ""
+  api, kind ∷ name ∷ rest  ↦ added api kind (fresh api (name_of name)) rest
+  _, _                     ✗ "expected a declaration and a name"
+
+fresh : Api × Text → Text ✗ Text
+  _, name    ✗ "`" ⧺ name ⧺ "` is a built-in type"                 when builtin name
+  api, name  ✗ "another declaration already uses `" ⧺ name ⧺ "`"   when
+      any api.constants (w ↦ w = name) ∨ present api.types name ∨ present api.callbacks name ∨ present api.resources name ∨ present api.functions name
+  _, name    ↦ name
+
+builtin : Text → Bool
+  "void"    ↦ True
+  "string"  ↦ True
+  "text"    ↦ True
+  "bytes"   ↦ True
+  name      ↦ number name ▷ (_ ↦ True; ✗ _ ↦ False)
+
+present : ∀ A. Table A × Text → Bool
+  table, key ↦ find table key ▷ (Some _ ↦ True; None ↦ False)
+
+added : Api × Text × Text × List Text → Api ✗ Text
+  api, "constant", name, []     ↦ api {constants = name ∷ api.constants}
+  api, "record", name, fields   ↦ api {types = put api.types name (record name (try_map fields field))}
+  api, "callback", name, parts  ↦ api {callbacks = put api.callbacks name (callback name (signature parts))}
+  api, "resource", name, args   ↦ registered api (resource api name args)
+  api, kind, name, parts        ↦ api {functions = put api.functions name (operation api name (kind = "status" ▷ (True ↦ Status; False ↦ Direct)) (signature parts))}   when kind = "function" ∨ kind = "status"
+  _, kind, _, _                 ✗ "no C declaration has this form of `" ⧺ kind ⧺ "`"
+
+resource : Api × Text × List Text → Resource ✗ Text
+  api, name, kind ∷ close ∷ "->" ∷ result ∷ rest  ↦ Resource name (name_of kind) (fresh api (name_of close)) checked stop
+      where checked = result ▷ ("i32" ↦ True; "void" ↦ False; _ ✗ "a release returns i32 or void"),
+            stop = rest ▷ ([] ↦ None; ["interrupt", w] ↦ Some (name_of w); _ ✗ "expected `interrupt` and the name of a function")
+  _, _, _  ✗ "give a resource, a pointer type and a release function, like `resource Db sqlite3 sqlite3_close -> i32`"
+
+registered : Api × Resource → Api ✗ Text
+  api, r ↦ api {resources = put api.resources r.name r, functions = put api.functions r.release (Function r.release [] Nothing Direct (Close r))}
+      where _ = required (r.name ≠ r.release ∧ r.interrupt ≠ Some r.release) "a resource, its release and its interrupt need different names"
+
+record : Text × List Field → Record ✗ Text
+  _, []         ✗ "a record needs at least one field"
+  name, fields  ✗ "a field of `" ⧺ name ⧺ "` is repeated"   when #(unique_by fields (f ↦ f.name)) ≠ #fields
+  name, fields  ↦ Record name fields
+
+field : Text → Field ✗ Text
+  part ↦ split_once part ":" ▷ (Some (name, kind) ↦ Field (name_of name) (number kind); None ✗ "a field has a name and a type, like `x:i32`")
+
+signature : List Text → List Text × Text ✗ Text
+  parts ↦ reverse parts ▷ (output ∷ "->" ∷ inputs ↦ (reverse inputs, output); _ ✗ "a C signature ends with `->` and the result type")
+
+callback : Text × (List Text × Text) → Callback ✗ Text
+  name, (inputs, output) ↦ Callback name (try_map inputs number) (number output)
+
+operation : Api × Text × Passing × (List Text × Text) → Function ✗ Text
+  api, name, passing, (inputs, output) ↦ Function {name, passing, inputs = args, output = result, ownership}
+      where (owner, rest) = receiver api inputs, (ownership, result) = returned api owner output,
+            args = try_map rest (w ↦ argument api w),
+            _ = required (#(keep args (Invoke _ ↦ True; _ ↦ False)) ≤ 1) "a call takes at most one callback"
+
+receiver : Api × List Text → Ownership × List Text ✗ Text
+  api, head ∷ tail  ↦ split_once head ":" ▷ (Some ("use", name) ↦ (With (known_resource api name), tail); _ ↦ (Independent, head ∷ tail))
+  _, []             ↦ (Independent, [])
+
+known_resource : Api × Text → Resource ✗ Text
+  api, name ↦ find api.resources name ▷ (Some resource ↦ resource; None ✗ "unknown resource `" ⧺ name ⧺ "`")
+
+returned : Api × Ownership × Text → Ownership × Result ✗ Text
+  _, owner, "void"    ↦ (owner, Nothing)
+  api, owner, result  ↦ split_once result ":" ▷ (
+      Some ("new", _) ✗ "return a new resource from a call that takes no other resource" when owner ≠ Independent;
+      Some ("new", name) ↦ (Open (known_resource api name), Nothing);
+      _ ↦ (owner, Return (value api result)))
+
+argument : Api × Text → Argument ✗ Text
+  api, name ↦ find api.callbacks name ▷ (Some cb ↦ Invoke cb; None ↦ Copy (value api name))
+
+value : Api × Text → Value ✗ Text
+  _, "string"  ↦ String Terminated
+  _, "text"    ↦ String Counted
+  _, "bytes"   ↦ String Binary
+  api, name    ↦ find api.types name ▷ (Some t ↦ Struct t; None ↦ Numeric (number name))
+
+number : Text → Scalar ✗ Text
+  "i8"   ↦ Scalar Signed 8
+  "i16"  ↦ Scalar Signed 16
+  "i32"  ↦ Scalar Signed 32
+  "i64"  ↦ Scalar Signed 64
+  "u8"   ↦ Scalar Unsigned 8
+  "u16"  ↦ Scalar Unsigned 16
+  "u32"  ↦ Scalar Unsigned 32
+  "u64"  ↦ Scalar Unsigned 64
+  "f32"  ↦ Scalar Floating 32
+  "f64"  ↦ Scalar Floating 64
+  name   ✗ "unknown C type `" ⧺ name ⧺ "`"

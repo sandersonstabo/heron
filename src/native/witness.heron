@@ -1,0 +1,70 @@
+gives witness, facts, scalar_type, returned_type, pointer, prototype
+
+use data/table
+use native/binary
+use native/declarations
+use native/object
+use std/data/array (list_of)
+use std/data/list (flat_map, numbered)
+
+scalar_type : Scalar → Text
+  Scalar Floating 32  ↦ "float"
+  Scalar Floating _   ↦ "double"
+  Scalar Signed n     ↦ "int" ⧺ decimal n ⧺ "_t"
+  Scalar Unsigned n   ↦ "uint" ⧺ decimal n ⧺ "_t"
+
+pointer : Resource → Text
+  r ↦ r.type_name ⧺ " *"
+
+c_type : Value → Text
+  Numeric n          ↦ scalar_type n
+  Struct record      ↦ record.name
+  String Terminated  ↦ "const char *"
+  String Counted     ↦ "heron_text"
+  String Binary      ↦ "heron_bytes"
+
+c_arguments : Argument → List Text
+  Copy (String Binary)   ↦ ["const uint8_t *", "size_t"]
+  Copy (String Counted)  ↦ ["const char *", "size_t"]
+  Copy v                 ↦ [c_type v]
+  Invoke cb              ↦ [cb.name, "void *"]
+
+returned_type : Function → Text
+  f ↦ f.ownership ▷ (
+      Open r ↦ pointer r;
+      Close r ↦ r.checked ▷ (True ↦ "int"; False ↦ "void");
+      _ ↦ f.output ▷ (Nothing ↦ "void"; Return v ↦ c_type v))
+
+prototype : Function → Text
+  f ↦ result ⧺ " (*)(" ⧺ parameters (owner ⧺ flat_map f.inputs c_arguments ⧺ output) ⧺ ")"
+      where owner = f.ownership ▷ (With r ↦ [pointer r]; Close r ↦ [pointer r]; _ ↦ []),
+            actual = returned_type f,
+            result = f.passing ▷ (Direct ↦ actual; Status ↦ "int"),
+            output = f.passing = Status ∧ actual ≠ "void" ▷ (True ↦ [actual ⧺ " *"]; False ↦ [])
+
+parameters : List Text → Text
+  []  ↦ "void"
+  xs  ↦ join xs ", "
+
+check : Text × Text × Text → Text
+  name, expression, kind ↦ "_Static_assert(__builtin_types_compatible_p(__typeof__(" ⧺ expression ⧺ "), " ⧺ kind ⧺ "), \"" ⧺ name ⧺ " must have type " ⧺ kind ⧺ "\");\n"
+
+witness : Api → Text
+  api ↦ join (["#if !defined(__x86_64__) || !defined(__linux__)\n#error expected x86-64 Linux\n#endif\n",
+      "_Static_assert(sizeof(void *) == 8 && sizeof(long) == 8 && sizeof(int) == 4 && sizeof(double) == 8 && sizeof(float) == 4, \"expected LP64 and IEEE floats\");\n"] ⧺
+      flat_map (entries api.types) (w, t ↦ map t.fields (f ↦ check (w ⧺ "." ⧺ f.name) ("((" ⧺ w ⧺ " *)0)->" ⧺ f.name) (scalar_type f.kind))) ⧺
+      map (entries api.callbacks) (w, cb ↦ check w ("(" ⧺ w ⧺ ")0") (scalar_type cb.output ⧺ " (*)(void *" ⧺ join (map cb.inputs (x ↦ ", " ⧺ scalar_type x)) "" ⧺ ")")) ⧺
+      flat_map (entries api.resources) (_, r ↦ r.interrupt ▷ (Some name ↦ [check name ("&" ⧺ name) ("void (*)(" ⧺ pointer r ⧺ ")")]; None ↦ [])) ⧺
+      map (entries api.functions) (w, f ↦ check w ("&" ⧺ w) (prototype f)) ⧺
+      ["__attribute__((used, section(\".heron.facts\"))) static const uint64_t heron_facts[] = {\n", join (map (expressions api) (_, value ↦ "(uint64_t)(" ⧺ value ⧺ ")")) ",\n", "\n};\n"]) ""
+
+expressions : Api → List (Text × Text)
+  api ↦ [("pointer", "sizeof(void *)")] ⧺ map api.constants (w ↦ (w, w)) ⧺ flat_map (entries api.types) (name, t ↦
+      [(name ⧺ ".size", "sizeof(" ⧺ name ⧺ ")"), (name ⧺ ".align", "_Alignof(" ⧺ name ⧺ ")")] ⧺
+      map t.fields (f ↦ (name ⧺ "." ⧺ f.name, "offsetof(" ⧺ name ⧺ ", " ⧺ f.name ⧺ ")")))
+
+facts : Api × Bin → List (Text × ℤ) ✗ Text
+  api, content ↦ keep (list_of (object "header witness" content).sections) (s ↦ s.name = ".heron.facts") ▷ (
+      [s] ↦ map (numbered wanted) (i, (name, _) ↦ (name, long s.content (8 * i))) when #s.content = 8 * #wanted;
+      _ ✗ "the header witness is missing its layout facts")
+      where wanted = expressions api
