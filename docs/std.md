@@ -81,8 +81,13 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `protocol/http` | A server, and a client for `http://` |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/path` | File paths as text |
+| `text/graphemes` | What a reader sees as one character, how many there are, and the columns a terminal needs for a text |
+| `text/normalize` | The four normal forms of Unicode, and whether two texts are the same however they are written, with or without case |
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
+| `text/tables/breaks`, `text/tables/cases`, `text/tables/collation`, `text/tables/normal`, `text/tables/properties`, `text/tables/stages` | The tables of Unicode 18.0, packed, and how to look in them |
 | `text/text` | Splitting, trimming, padding, replacing and cases |
+| `text/unicode` | Category, script, width, number and other properties of a character, and upper, lower, title and folded case of a text, also for Turkic languages |
+| `text/words` | The words of a text by the rules of Unicode, with or without what stands between them |
 | `time/date` | Moments, dates and ISO 8601 |
 
 The first line of each file in `src/std` lists what it gives, and the tests in it show how each function is used.
