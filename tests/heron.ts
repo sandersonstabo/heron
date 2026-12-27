@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, onTestFinished } from "vitest";
+import { afterAll, inject, onTestFinished } from "vitest";
 
 export type Goal = "build" | "test";
 export type Files = Readonly<Record<string, string>>;
@@ -45,8 +45,7 @@ export const watched = (program: string, words: ReadonlyArray<string>) => {
   return { until };
 };
 
-const built: { compiler?: string } = {};
-export const compiler = (): string => (built.compiler ??= build_with("bootstrap/heron", "src/main.heron", "build"));
+export const compiler = (): string => inject("compiler");
 export const build = (source: string, goal: Goal): string => build_with(compiler(), source, goal);
 
 export const write_files = (files: Files): string => {
