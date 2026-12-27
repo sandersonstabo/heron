@@ -4,6 +4,17 @@ The library is written in Heron and lives inside the compiler, so there is nothi
 
 A program contains only the functions it reaches. The prelude, with lists, text, files, processes and connections, needs no `use`. The library asks for the outside through ports like any other code, so a signature shows what it can touch.
 
+Use the library’s port groups to name those effects. With `use std/protocol/http as http`, a client that fetches a document needs `http.Client`. To serve requests with `http.serve "127.0.0.1" 8080 given http.respond = route`, list `needs listen, http.Server` and the ports of `route`.
+
+| Group | What it allows |
+|---|---|
+| `protocol/http.Server` | Accepting connections, reading requests with a deadline, sending replies and closing connections |
+| `protocol/http.Client` | Reading resolver settings, looking up names and using a plain or secure stream |
+| `database/postgres.Postgres` | Connecting over Unix sockets or TCP, sending and receiving, using randomness and TLS, and closing connections |
+| `system/names.Lookup` | DNS over UDP and TCP, including time limits and random IDs |
+| `system/stream.StreamIo` | Sending bytes and receiving with a deadline |
+| `system/stream.SecureStream` | Stream I/O, the wall clock, secret randomness, environment variables and certificate files |
+
 ## Modules
 
 | Module | What it is for |

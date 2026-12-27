@@ -1,4 +1,4 @@
-gives Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within, Answer ⊎, fetch, ask_for, ask_bytes, header, text_response, html_response, json_response, not_found, request_from, response_text, url_decoded, url_encoded, query_from, explain_http
+gives Server, Client, Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within, Answer ⊎, fetch, ask_for, ask_bytes, header, text_response, html_response, json_response, not_found, request_from, response_text, url_decoded, url_encoded, query_from, explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
@@ -6,12 +6,10 @@ use std/http/message as message
 use std/protocol/url (BadUrl, Url, url_from)
 use std/system/clock
 use std/system/entropy
-use std/system/environment
-use std/system/names (usual_resolving)
+use std/system/names (Lookup, usual_resolving)
 use std/system/roots (trusted_roots)
 use std/system/stream
 use std/system/tcp
-use std/system/udp
 use std/tls/certified (usual_config)
 use std/language/html (Html, page_text)
 use std/format/json (Json, json_text)
@@ -30,32 +28,36 @@ Hearing   = Hearing {reader : h1.Reader, head : Maybe message.Response, parts : 
 most_head = 65536
 most_body = 10485760
 
+ports RequestIo = receive_within, steady_time, send
+ports Server    = accept, RequestIo, close
+ports Client    = read, Lookup, SecureStream
+
 port respond : Request → Response
 
-serve : Text × ℤ ⇝¹ 𝟙 ✗ NetError needs listen, accept, receive_within, steady_time, send, close, respond
+serve : Text × ℤ ⇝¹ 𝟙 ✗ NetError needs listen, Server, respond
   host, number ⇒
     door ← (host, number) @ listen
     ⇒ serving door
 
-serving : Listener ⇝¹ 𝟙 ✗ NetError needs accept, receive_within, steady_time, send, close, respond
+serving : Listener ⇝¹ 𝟙 ✗ NetError needs Server, respond
   door ⇒ ⇒ serving_within door 10000
 
-serving_within : Listener × ℤ ⇝¹ 𝟙 ✗ NetError needs accept, receive_within, steady_time, send, close, respond
+serving_within : Listener × ℤ ⇝¹ 𝟙 ✗ NetError needs Server, respond
   door, time ⇒
     guest ← door @ accept
     _     ← start (attended guest time)
     ⇒ serving_within door time
 
 Incoming = WaitingForHead ⊎ Reading message.Request ℤ ℤ (List (Array Byte))
-Client   = Client {guest : Connection, time : ℤ, end : ℤ, reader : h1.Reader, incoming : Incoming}
+Peer     = Peer {guest : Connection, time : ℤ, end : ℤ, reader : h1.Reader, incoming : Incoming}
 
-attended : Connection × ℤ ⇝¹ 𝟙 needs receive_within, steady_time, send, close, respond
+attended : Connection × ℤ ⇝¹ 𝟙 needs RequestIo, close, respond
   guest, time ⇒
     now ← () @ steady_time
-    ← incoming (Client {guest, time, end = now + time * 1000000, reader = h1.request_reader h1.usual_limits, incoming = WaitingForHead}) [] ▷ (✗ _ ↦ ())
+    ← incoming (Peer {guest, time, end = now + time * 1000000, reader = h1.request_reader h1.usual_limits, incoming = WaitingForHead}) [] ▷ (✗ _ ↦ ())
     ← guest @ close
 
-incoming : Client × List h1.Event ⇝¹ 𝟙 ✗ NetError needs receive_within, steady_time, send, respond
+incoming : Peer × List h1.Event ⇝¹ 𝟙 ✗ NetError needs RequestIo, respond
   client, [] ⇒
     now  ← () @ steady_time
     left = (client.end - now + 999999) / 1000000
@@ -79,10 +81,10 @@ incoming : Client × List h1.Event ⇝¹ 𝟙 ✗ NetError needs receive_within,
     ← answer ()
     ⇒ incoming client rest
 
-refused : Client × ℤ × Text ⇝¹ 𝟙 ✗ NetError needs send
+refused : Peer × ℤ × Text ⇝¹ 𝟙 ✗ NetError needs send
   client, status, why ⇒ ⇒ (client.guest, response_text (text_response status why) True) @ send
 
-responded : Client × message.Request × ℤ × Array Byte × List h1.Event ⇝¹ 𝟙 ✗ NetError needs receive_within, steady_time, send, respond
+responded : Peer × message.Request × ℤ × Array Byte × List h1.Event ⇝¹ 𝟙 ✗ NetError needs RequestIo, respond
   client, head, minor, content, rest ⇒
     (path, query) = parts_of head.target
     response      ← Request {method = head.method, path, query, headers = head.fields, content, body = lossy_text content} @ respond
@@ -226,15 +228,15 @@ typed : ℤ × Text × Text → Response
 
 not_found = text_response 404 "there is nothing here\n"
 
-fetch : Text ⇝¹ Response ✗ HttpWrong needs open_udp, send_to, receive_from_within, close_socket, connect_to, send_bytes, receive_within, close, steady_time, wall_time, entropy, secret_entropy, environment, read, read_bytes
+fetch : Text ⇝¹ Response ✗ HttpWrong needs Client
   url ⇒ ⇒ ask_for "GET" url [] ""
 
-ask_for : Text × Text × List (Text × Text) × Text ⇝¹ Response ✗ HttpWrong needs open_udp, send_to, receive_from_within, close_socket, connect_to, send_bytes, receive_within, close, steady_time, wall_time, entropy, secret_entropy, environment, read, read_bytes
+ask_for : Text × Text × List (Text × Text) × Text ⇝¹ Response ✗ HttpWrong needs Client
   method, url, headers, body ⇒
     Answer status headers content ← ask_bytes method url headers (bytes body)
     ! Response {status, headers, body = lossy_text content}
 
-ask_bytes : Text × Text × List (Text × Text) × Array Byte ⇝¹ Answer ✗ HttpWrong needs open_udp, send_to, receive_from_within, close_socket, connect_to, send_bytes, receive_within, close, steady_time, wall_time, entropy, secret_entropy, environment, read, read_bytes
+ask_bytes : Text × Text × List (Text × Text) × Array Byte ⇝¹ Answer ✗ HttpWrong needs Client
   method, url, headers, body ⇒
     Asked host number is_sealed content = asked_from method url headers body
     resolving ← usual_resolving ()
@@ -243,7 +245,7 @@ ask_bytes : Text × Text × List (Text × Text) × Array Byte ⇝¹ Answer ✗ H
     stream    ← say stream content ▷ (✗ why ✗ stream_wrong why)
     ⇒ all_heard stream (Hearing {reader = h1.expecting (h1.response_reader h1.usual_limits) method, head = None, parts = [], whole = False})
 
-sealed_for : Connection × Text ⇝¹ Stream ✗ StreamWrong needs send_bytes, receive_within, wall_time, secret_entropy, environment, read_bytes
+sealed_for : Connection × Text ⇝¹ Stream ✗ StreamWrong needs SecureStream
   line, host ⇒
     roots ← trusted_roots ()
     now   ← () @ wall_time
@@ -253,7 +255,7 @@ sealed_for : Connection × Text ⇝¹ Stream ✗ StreamWrong needs send_bytes, r
 without_brackets : Text → Text
   host ↦ texts.replace (texts.replace host "[" "") "]" ""
 
-all_heard : Stream × Hearing ⇝¹ Answer ✗ HttpWrong needs send_bytes, receive_within, close
+all_heard : Stream × Hearing ⇝¹ Answer ✗ HttpWrong needs StreamIo, close
   stream, hearing ⇒
     (stream, got) ← hear stream 60000 ▷ (✗ why ✗ stream_wrong why)
     hearing       = got ▷ (
