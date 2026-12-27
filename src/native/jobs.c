@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -10,6 +11,11 @@
 #include <unistd.h>
 
 typedef enum { Idle, Queued, Running, Calling, Waiting, Answered, Ready, Done } phase;
+
+typedef struct {
+    bool ready;
+    bool yield;
+} waiter;
 
 typedef struct job {
     struct job *next;
@@ -21,8 +27,9 @@ typedef struct job {
     bool accepting;
     bool failed_callback;
     bool signalled;
-    bool *owner;
-    bool *receiver;
+    unsigned shared_turns;
+    waiter *owner;
+    waiter *receiver;
     size_t observers;
     const uint64_t *arguments;
     size_t count;
@@ -69,17 +76,19 @@ static job *at_file(int file) {
     return NULL;
 }
 
-static void pause_until(bool *ready) {
+static void pause_until(waiter *w) {
     pthread_mutex_unlock(&lock);
-    for (int i = 0; i < 4096; ++i) {
-        if (__atomic_load_n(ready, __ATOMIC_RELAXED)) break;
-        __builtin_ia32_pause();
+    int attempts = w->yield ? 2 : 4096;
+    for (int i = 0; i < attempts; ++i) {
+        if (__atomic_load_n(&w->ready, __ATOMIC_RELAXED)) break;
+        if (w->yield) sched_yield();
+        else __builtin_ia32_pause();
     }
     pthread_mutex_lock(&lock);
 }
 
-static void signal_waiter(bool *ready) {
-    __atomic_store_n(ready, true, __ATOMIC_RELAXED);
+static void signal_waiter(waiter *w) {
+    __atomic_store_n(&w->ready, true, __ATOMIC_RELAXED);
 }
 
 static void cancel(job *j) {
@@ -193,9 +202,9 @@ static void *perform(void *arg) {
         }
         if (!j->cancelled) notify(j, Ready);
         if (!j->cancelled && j->call.value) {
-            bool ready = false;
-            j->owner = &ready;
-            pause_until(&ready);
+            waiter owner = {.yield = j->shared_turns != 0};
+            j->owner = &owner;
+            pause_until(&owner);
             j->owner = NULL;
         }
     }
@@ -261,7 +270,7 @@ static int launch(job *j) {
     return status;
 }
 
-static int submit(int file, const heron_operation *op, uint64_t ticket, void *data, size_t count, bool *receiver) {
+static int submit(int file, const heron_operation *op, uint64_t ticket, void *data, size_t count, waiter *receiver) {
     if (stopping) return -ECANCELED;
     if (next_context == UINTPTR_MAX) return -EOVERFLOW;
     job *j = at_file(file);
@@ -292,6 +301,7 @@ static int submit(int file, const heron_operation *op, uint64_t ticket, void *da
     j->call.context = ++next_context;
     j->failed_callback = false;
     j->operation = op;
+    if (receiver) receiver->yield = j->shared_turns != 0;
     j->receiver = receiver;
     j->state = Queued;
     if (j->owner) signal_waiter(j->owner);
@@ -314,8 +324,8 @@ static int64_t start(bool direct, int file, const void *name, size_t length, con
         if (!copy) return -ENOMEM;
         memcpy(copy, (const uint8_t *)data + sizeof ticket, size);
     }
-    bool ready = false;
-    bool *receiver = direct && op->transfer == HERON_USE ? &ready : NULL;
+    waiter caller = {0};
+    waiter *receiver = direct && op->transfer == HERON_USE ? &caller : NULL;
     pthread_mutex_lock(&lock);
     int status = submit(file, op, ticket, copy, size, receiver);
     int64_t result = status;
@@ -324,6 +334,8 @@ static int64_t start(bool direct, int file, const void *name, size_t length, con
         job *j = at_file(file);
         if (j && j->receiver == receiver) {
             j->receiver = NULL;
+            if (j->shared_turns) --j->shared_turns;
+            else if (j->state == Queued) j->shared_turns = 63;
             if (j->state == Ready || j->state == Calling) result = receive(j, 1, NULL, 0);
         } else result = -ECANCELED;
     }
