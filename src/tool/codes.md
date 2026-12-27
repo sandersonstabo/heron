@@ -469,7 +469,7 @@ Fix: let nothing shorten the file while it is mapped, or read it with `read_byte
 
 ## FILE_TROUBLE
 
-The system refused to work with the file, and gave a number that says why.
+A file operation failed. The message includes the reason or the error number from the system.
 
 ## FILE_WRONG
 
