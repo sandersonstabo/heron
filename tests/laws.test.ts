@@ -1,9 +1,8 @@
 import { globSync, readFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
 import { dirname } from "node:path";
-import { describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test } from "vitest";
 import { known_faults } from "./faults.ts";
-import { compiler, in_lanes, new_path, run_beside } from "./heron.ts";
+import { compiler, new_path, run_beside } from "./heron.ts";
 
 const most_files = 8;
 const heavy_first = ["src/std/tls", "src/std/number", "src/std/text", "src/std/crypto", "src/std/hash"];
@@ -31,16 +30,20 @@ const without_known = (text: string): string =>
     })
     .join("\n");
 
-test("every law of the compiler and the libraries holds in debug and in release, and no function has a new fault", async () => {
+describe("every law holds and no function has a new fault", () => {
   const fast = new_path("heron");
-  expect(await run_beside("bootstrap/heron", "build", "--profile=release", "src/main.heron", fast)).toEqual({ status: 0, text: "" });
-  const outcomes = await in_lanes(Math.max(2, availableParallelism() / 2), runs, async ({ part, profile }) => {
+
+  beforeAll(async () => {
+    expect(await run_beside("bootstrap/heron", "build", "--profile=release", "src/main.heron", fast)).toEqual({ status: 0, text: "" });
+  }, 400_000);
+
+  test.concurrent.each(runs)("$part, $profile", async ({ part, profile }) => {
     const { status, text } = await run_beside(fast, "test", `--profile=${profile}`, ...part);
     const has_known = part.some((file) => file in known_faults);
-    return { part, profile, status: has_known && status === 1 ? 0 : status, problems: status === 0 ? "" : has_known ? without_known(text) : text };
-  });
-  expect(outcomes.filter(({ status, problems }) => status !== 0 || problems !== "")).toEqual([]);
-}, 400_000);
+    const problems = status === 0 ? "" : has_known ? without_known(text) : text;
+    expect({ status: has_known && status === 1 ? 0 : status, problems }).toEqual({ status: 0, problems: "" });
+  }, 400_000);
+});
 
 const with_examples = faulty.filter((file) => /^test /mu.test(readFileSync(file, "utf8")));
 
