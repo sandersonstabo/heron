@@ -155,6 +155,8 @@ An `Array A` has its items side by side in memory. Items of a type with at most 
 | `array n x` | A new array of `n` times `x`, ready to be filled |
 | `bytes t`, `text_of_bytes b` | A text as UTF-8, and back if the bytes are valid UTF-8 |
 
+An expected array type reaches inside a list, tuple or tag. For example, `chunks : List (Maybe (Array Byte)) = [None, Some [0, 128, 255]]` stores three bytes in the inner array. With no expected type the same brackets make a list.
+
 `A^32` is the type of the arrays of exactly 32 items, and is accepted where an `Array A` is asked for. The other way needs a reason, such as `when #a = 32`. The compiler adds the sizes for `⧺` and takes the count from `part`. A pattern `[a, b, c]` matches every `A^3`. A function that works for any size and keeps it says so with `∀ N. A^N → A^N`.
 
 A value outside every function can be given a type, which decides what a literal means:

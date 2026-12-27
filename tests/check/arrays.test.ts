@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { problems } from "../heron.ts";
+import { build_text, problems, run } from "../heron.ts";
 
 describe("the size of an array", () => {
   test.each([
@@ -28,4 +28,36 @@ test.each([
   ["f : 0‥255 × 0‥256 → 0‥255\n  a, b ↦ a ⊕ b\n", ["this is ℤ, and nothing here shows that it is 0‥255"]],
 ])("bits of numbers in a range stay under the next power of 2", (source, messages) => {
   expect(problems(source)).toEqual(messages);
+});
+
+test("an expected array reaches lists, tuples, tagged fields, choices and calls without changing unannotated lists", () => {
+  const values = Array.from({ length: 256 }, (_, i) => i);
+  const literal = `[${values.join(", ")}]`;
+  const source = `Chunk A = Chunk {inside : Maybe A}
+
+stored : List (Maybe (Array Byte)) = [None, Some ${literal}]
+wrapped : List (Chunk (Byte^256) × Bool) = [(Chunk {inside = Some ${literal}}, True)]
+plain = [Some ${literal}]
+
+read_chunk : List (Maybe (Array Byte)) → Text
+  [None, Some b] ↦ join (map [0, 127, 128, 255] (i ↦ decimal (item_at b i))) ","
+  _ ↦ ""
+
+read_plain : List (Maybe (List ℤ)) → Text
+  [Some ns] ↦ decimal (#ns)
+  _ ↦ ""
+
+main : Text → Text
+  t ↦ join [read_chunk stored, read_chunk (None ∷ [Some ${literal}]), read_chunk ([None] ⧺ [Some ${literal}]), read_chunk (t = "" ▷ (True ↦ [None, Some ${literal}]; False ↦ [])), wrapped ▷ ([(Chunk (Some b), True)] ↦ decimal (item_at b 255); _ ↦ ""), read_plain plain] "/"
+`;
+  expect(run(build_text(source, "build"))).toMatchObject({ status: 0, stdout: [...Array(4).fill("0,127,128,255"), 255, 256].join("/") });
+});
+
+test("expected array lengths and byte ranges are enforced at every depth", () => {
+  for (const [type, item] of [["Array Byte", "[-1]"], ["Byte^2", "[1]"], ["Array Byte", "[256]"], ["Array Byte", "()"]] as const) {
+    for (const [expected, expression] of [[type, item], [`Maybe (${type})`, `Some ${item}`], [`List (Maybe (${type}))`, `[None, Some ${item}]`]]) {
+      expect(problems(`x : ${expected} = ${expression}\n`)).toHaveLength(1);
+      expect(problems(`take : ${expected} → 𝟙\n  _ ↦ ()\nx = take (${expression})\n`)).toHaveLength(1);
+    }
+  }
 });
