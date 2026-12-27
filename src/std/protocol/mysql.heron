@@ -1,5 +1,9 @@
 gives Greeting ⊎, Column ⊎, Said ⊎, Value ⊎, BadMessage ⊎, NotNow ⊎, Connection, connected, read_more, log_in, tls_request, seal, query, prepare, execute, close_statement, ping, use_database, reset, quit
 
+use std/crypto/refused
+use std/crypto/rsa (RsaHash, RsaPublic, sealed_oaep)
+use std/crypto/signing (PublicKey)
+use std/crypto/x509 (Pem, pem_blocks, public_key_from)
 use std/data/arriving
 use std/data/bytes (joined, little_bytes, little_number, lossy_text, place_of)
 use std/encoding/hex
@@ -126,13 +130,14 @@ log_in : Connection × Greeting × Text × Array Hidden × Text × Bool → Conn
   c, greeting, user, password, database, plain ↦ c.awaited ≠ Entry ▷ (
       True ✗ NotNow "the server has not greeted yet";
       False ↦ (is_way greeting.way ▷ (True ↦ greeting.way; False ↦ "caching_sha2_password")) ▷ (way ↦
-      flushed (put (c {password, plain}) (joined [little_bytes (abilities_wanted + (plain ▷ (True ↦ 2048; False ↦ 0)) - (database = "" ▷ (True ↦ 8; False ↦ 0))) 4, little_bytes 1073741824 4, [45], freeze (array 23 0), bytes user, zero, sized_bytes (proof way password c.salt), database = "" ▷ (True ↦ nothing; False ↦ bytes database ⧺ zero), bytes way, zero]))))
+      flushed (put (c {password, plain}) (joined [little_bytes (abilities_wanted + (plain ▷ (True ↦ 2048; False ↦ 0)) - (database = "" ▷ (True ↦ 8; False ↦ 0))) 4, little_bytes 1073741824 4, [45], freeze (array 23 0), bytes user, zero, sized_bytes (proof way password c.salt plain), database = "" ▷ (True ↦ nothing; False ↦ bytes database ⧺ zero), bytes way, zero]))))
 
 is_way : Text → Bool
-  way ↦ way = "caching_sha2_password" ∨ way = "mysql_native_password"
+  way ↦ way = "caching_sha2_password" ∨ way = "mysql_native_password" ∨ way = "sha256_password"
 
-proof : Text × Array Hidden × Array Byte → Array Byte
-  way, password, salt ↦ #password = 0 ▷ (
+proof : Text × Array Hidden × Array Byte × Bool → Array Byte
+  "sha256_password", password, _, plain  ↦ plain ∨ #password = 0 ▷ (True ↦ revealed_bytes password ⧺ zero; False ↦ one)
+  way, password, salt, _                 ↦ #password = 0 ▷ (
       True ↦ nothing;
       False ↦ way = "mysql_native_password" ▷ (
           True ↦ sha1.finish_secret (sha1.add_secret sha1.start password) ▷ (first ↦ revealed_bytes (either first (sha1.finish_secret (sha1.add_secret (sha1.add_secret sha1.start (secret_bytes salt)) (sha1.finish_secret (sha1.add_secret sha1.start first))))));
@@ -149,15 +154,20 @@ entry : Connection × Array Byte → Connection ✗ BadMessage
   c, b ↦ item_at b 0 ▷ (
       0 ↦ told (c {awaited = Calm}) LoggedIn;
       0xfe ↦ ended_text b 1 ▷ (way, at ↦ is_way way ▷ (
-          True ↦ part b at (#b - at) ▷ (salt ↦ (#salt > 20 ▷ (True ↦ part salt 0 20; False ↦ salt)) ▷ (salt ↦ put (c {salt}) (proof way c.password salt)));
+          True ↦ part b at (#b - at) ▷ (salt ↦ (#salt > 20 ▷ (True ↦ part salt 0 20; False ↦ salt)) ▷ (salt ↦ put (c {salt}) (proof way c.password salt c.plain)));
           False ✗ BadMessage ("the server wants a way to log in that is not spoken here: " ⧺ way)));
       1 ↦ #b = 2 ▷ (
           True ↦ item_at b 1 = 3 ▷ (True ↦ c; False ↦ c.plain ▷ (True ↦ put c (revealed_bytes c.password ⧺ zero); False ↦ put c [2]));
           False ↦ told c (WantsSealed (part b 1 (#b - 1))));
       _ ✗ BadMessage "the server's answer to the login is wrong")
 
-seal : Connection × (Array Hidden → Array Byte) → Connection × Array Byte
-  c, sealed ↦ flushed (put c (sealed (hidden_with (c.password ⧺ secret_bytes zero) c.salt)))
+seal : Connection × Array Byte × Array Byte → Connection × Array Byte ✗ BadMessage
+  c, key, seed ↦ (rsa_key (pem_blocks (lossy_text key)), hidden_with (c.password ⧺ secret_bytes zero) c.salt) ▷ (key, content ↦
+      sealed_oaep key WithSha1 [] (secret_bytes seed) content ▷ (sealed ↦ flushed (put c sealed); ✗ BadLength ✗ BadMessage "sealing takes 20 random bytes, and a password that fits the server's key"; ✗ _ ✗ BadMessage "the server's key is wrong"))
+
+rsa_key : List Pem → RsaPublic ✗ BadMessage
+  Pem _ content ∷ _  ↦ public_key_from content ▷ (RsaKey key ↦ key; _ ✗ BadMessage "the server's key is not for RSA"; ✗ _ ✗ BadMessage "the server's key is wrong")
+  []                 ✗ BadMessage "the server's key is missing"
 
 hidden_with : Array Hidden × Array Byte → Array Hidden
   password, salt ↦ freeze (each_hidden (thaw password) salt 0 (#password))
@@ -329,7 +339,7 @@ decimal_text : ℤ × ℤ → Text
   n, places ↦ (n < 0 ▷ (True ↦ ("-", -n); False ↦ ("", n))) ▷ (sign, n ↦ places ≤ 0 ▷ (True ↦ sign ⧺ decimal n; False ↦ larger 1 (10^(places mod 100000)) ▷ (scale ↦ sign ⧺ decimal (n / scale) ⧺ "." ⧺ pad_start (decimal (n mod scale)) places '0')))
 
 proven : Text → Text
-  way ↦ to_hex (proof way (secret_bytes (bytes "pencil")) [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
+  way ↦ to_hex (proof way (secret_bytes (bytes "pencil")) [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] False)
 
 test proven
   "mysql_native_password"  ↦ "cf61fc4b84338d2884baac2131c29caedc133246"
