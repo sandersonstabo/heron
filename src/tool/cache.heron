@@ -1,0 +1,75 @@
+gives Cache, CacheFiles, available_cache, saved, publish
+
+use library/index
+use std/system/environment
+use std/system/file
+
+ports CacheFiles = environment, file_facts, link_facts, read, open_at, lock_file, close_file, set_mode, write_at, sync, rename, remove
+
+Cache = Cache {folder : Text, name : Text, stamp : Text}
+
+available_cache : 𝟙 ⇝¹ Maybe Cache needs CacheFiles
+  () ⇒
+    env ← () @ environment
+    ⇒ chosen (variable env "HERON_CACHE") ▷ (✗ _ ↦ None)
+
+chosen : Maybe Text ⇝¹ Maybe Cache ✗ FileError needs file_facts
+  Some folder   when folder ≠ "" ⇒ ⇒ opened folder
+  _  ⇒ ! None
+
+opened : Text ⇝¹ Maybe Cache ✗ FileError needs file_facts
+  folder ⇒
+    info ← folder @ file_facts
+    ⇒ info.kind = Folder ▷ (True ↦ cache_at folder; False ↦ answer None)
+
+cache_at : Text ⇝¹ Maybe Cache ✗ FileError needs file_facts
+  folder ⇒
+    info ← "/proc/self/exe" @ file_facts
+    ! Some (Cache {folder, name = folder ⧺ "/heron.checked", stamp = "Heron 1 " ⧺ join (map [info.device, info.number, info.changed, info.modified, info.size] decimal) " "})
+
+fingerprint : Text → Text
+  t ↦ decimal (#(bytes t)) ⧺ " " ⧺ decimal (hash_text t)
+
+saved : Cache ⇝¹ Maybe Text needs link_facts, read
+  cache ⇒ ⇒ contents cache ▷ (✗ _ ↦ None)
+
+contents : Cache ⇝¹ Maybe Text ✗ FileError needs link_facts, read
+  cache ⇒
+    info ← cache.name @ link_facts
+    ⇒ info.kind = Plain ▷ (True ↦ read_record cache; False ↦ answer None)
+
+read_record : Cache ⇝¹ Maybe Text ✗ FileError needs read
+  cache ⇒
+    t ← cache.name @ read
+    ! opened_record cache.stamp (bytes t) ▷ (payload ↦ Some payload; ✗ _ ↦ None)
+
+opened_record : Text × Array Byte → Text ✗ Invalid
+  stamp, b ↦ signed = stamp ∧ proof = fingerprint payload ▷ (True ↦ payload; False ✗ Invalid)
+      where (signed, i) = read_field b 0, (proof, j) = read_field b i, payload = slice b j (#b - j)
+
+publish : Cache × Text ⇝¹ 𝟙 needs CacheFiles
+  cache, payload ⇒ ⇒ written cache payload ▷ (✗ _ ↦ ())
+
+written : Cache × Text ⇝¹ 𝟙 ✗ FileError needs CacheFiles
+  cache, payload ⇒
+    directory ← (cache.folder, Reading) @ open_at
+    locked    ← (directory, True) @ lock_file
+    ← locked ▷ (True ↦ committed cache directory payload; False ↦ answer ())
+    ⇒ directory @ close_file
+
+committed : Cache × OpenFile × Text ⇝¹ 𝟙 ✗ FileError needs CacheFiles
+  cache, directory, payload ⇒
+    path = cache.name ⧺ ".next"
+    ← stale path
+    file ← (path, Only) @ open_at
+    ← (path, 384) @ set_mode
+    ← (file, 0, bytes (field cache.stamp ⧺ field (fingerprint payload) ⧺ payload)) @ write_at
+    ← file @ sync
+    ← file @ close_file
+    ← (path, cache.name) @ rename
+    ⇒ directory @ sync
+
+stale : Text ⇝¹ 𝟙 ✗ FileError needs link_facts, remove
+  path ⇒
+    before ← path @ link_facts ▷ (f ↦ f.kind = Plain; ✗ NoFile _ ↦ False; ✗ e ✗ e)
+    ⇒ before ▷ (True ↦ path @ remove; False ↦ answer ())
