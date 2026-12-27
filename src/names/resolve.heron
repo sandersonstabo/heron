@@ -7,12 +7,14 @@ use syntax/tree
 use names/scope
 use names/similar
 
-Item   = Item Text Definition
-Home   = Home Visible Expr
-Kind   = OfFunction ⊎ OfMachine ⊎ OfScript ⊎ OfPort
-Facts  = Facts (Table Home) (Table Kind) (Table ℤ) (Table (List Text)) (Table Reader)
-Reader = Reader Visible Written
-Names  = Names Visible Facts (List Text)
+Item      = Item Text Definition
+Home      = Home Visible Expr
+Kind      = OfFunction ⊎ OfMachine ⊎ OfScript ⊎ OfPort
+Declared  = Arity ℤ ⊎ Group Visible (List Text)
+Expansion = Expansion {ports : List Text, groups : Table 𝟙}
+Facts     = Facts (Table Home) (Table Kind) (Table Declared) (Table (List Text)) (Table Reader)
+Reader    = Reader Visible Written
+Names     = Names Visible Facts (List Text)
 
 passed = "⨟"
 
@@ -57,8 +59,9 @@ add_fact : Facts × Visible × Definition → Facts
   Facts homes machines sizes labels readers, v, Signature _ w t rules  ↦ Facts homes (put machines (value_key v w) (kind_from t rules)) sizes labels (reader_from t ▷ (Some to ↦ put readers (value_key v w) (Reader v to); None ↦ readers))
   Facts homes machines sizes labels readers, v, Page _ w _ [] e  ↦ Facts (put homes (value_key v w) (Home v e)) machines sizes labels readers
   Facts homes machines sizes labels readers, v, Page _ w _ _ _  ↦ Facts homes (put machines (value_key v w) OfFunction) sizes labels readers
-  Facts homes machines sizes labels readers, v, DataType _ w params ss  ↦ Facts homes machines (put sizes (type_key v w) (#params)) (fold ss labels (table, Summand tag names _ ↦ find_tag v tag ▷ (Some k ↦ put table k names; None ↦ table))) readers
-  Facts homes machines sizes labels readers, v, Alias _ w t  ↦ Facts homes machines (put sizes (type_key v w) 0) labels (put readers (type_key v w) (Reader v t))
+  Facts homes machines sizes labels readers, v, DataType _ w params ss  ↦ Facts homes machines (put sizes (type_key v w) (Arity (#params))) (fold ss labels (table, Summand tag names _ ↦ find_tag v tag ▷ (Some k ↦ put table k names; None ↦ table))) readers
+  Facts homes machines sizes labels readers, v, Ports _ w ws  ↦ Facts homes machines (put sizes (type_key v w) (Group v ws)) labels readers
+  Facts homes machines sizes labels readers, v, Alias _ w t  ↦ Facts homes machines (put sizes (type_key v w) (Arity 0)) labels (put readers (type_key v w) (Reader v t))
   facts, _, _  ↦ facts
 
 reader_from : Written → Maybe Written
@@ -94,6 +97,7 @@ resolve_definition : Names × Definition → Maybe Definition ✗ Problem
   _, Embed at _ path _         ✗ Problem at "FILE_MISSING" ("cannot find `" ⧺ path ⧺ "`")
   n, Page _ w reader params e  ↦ Some (page_definition (own_value n w) (read_type n reader) (try_map params (v, t ↦ (v, resolve_type n 0 [] t))) (resolve_expr (with_names n (map params (v, _ ↦ v))) e))
   n, DataType at w params ss   ↦ Some (DataType at (own_type n w) params (try_map ss (s ↦ resolve_summand n at params s)))
+  n, Ports at _ ws             ↦ None   where _ = resolved_ports n at ws
   n, Alias at _ t              ↦ None   where _ = resolve_type n at [] t
   n, Value at w (Some t) e     ↦ Some (Value at (own_value n w) (Some (resolve_type n at [] t)) (resolve_expr n e))
   n, Value at w None e         ↦ is_set n e [] ▷ (True ↦ no_set (resolve_set n e [own_value n w]); False ↦ Some (Value at (own_value n w) None (resolve_expr n e)))
@@ -187,13 +191,30 @@ new_variable : Names × ℤ × Text → Text ✗ Problem
       _, _ ✗ Problem at "VARIABLE_IS_TYPE" ("the type variable `" ⧺ w ⧺ "` is also the name of a type"))
 
 resolve_arrow : Names × ℤ × List Text × Written → Written ✗ Problem
-  n, at, params, Arrow kind from to fails ports  ↦ Arrow kind (inner from) (inner to) (resolve_failures n at params fails) (try_map ports (w ↦ port_key n at w))
+  n, at, params, Arrow kind from to fails ports  ↦ Arrow kind (inner from) (inner to) (resolve_failures n at params fails) (resolved_ports n at ports)
       where inner = (t ↦ resolve_type n at params t)
   _, at, _, _  ✗ Problem at "ARROW_MISSING" "a signature needs an arrow in its type"
 
+resolved_ports : Names × ℤ × List Text → List Text ✗ Problem
+  _, _, []                 ↦ []
+  Names v facts _, at, ws  ↦ reverse (expanded_ports facts v at [] ws (Expansion [] Empty)).ports
+
+expanded_ports : Facts × Visible × ℤ × List Text × List Text × Expansion → Expansion ✗ Problem
+  trust finishes
+  facts, v, at, seen, ws, found  ↦ try_fold ws found (so_far, w ↦ expanded_port facts v at seen w so_far)
+
+expanded_port : Facts × Visible × ℤ × List Text × Text × Expansion → Expansion ✗ Problem
+  trust finishes
+  Facts homes kinds sizes labels readers, v, at, seen, w, found  ↦ find sizes key ▷ (
+      Some (Group _ _) ✗ Problem at "PORT_CIRCULAR" ("the port group `" ⧺ w ⧺ "` includes itself") when contains seen key;
+      Some (Group _ _) ↦ found when has found.groups key;
+      Some (Group home members) ↦ expanded_ports facts home at (key ∷ seen) members (found {groups = put found.groups key ()});
+      _ ↦ contains found.ports port ▷ (True ↦ found; False ↦ found {ports = port ∷ found.ports}) where port = port_key (Names v facts []) at w)
+      where key = type_key v w, facts = Facts homes kinds sizes labels readers
+
 port_key : Names × ℤ × Text → Text ✗ Problem
   Names v (Facts _ kinds _ _ _) _, _, w  ↦ value_key v w   when find kinds (value_key v w) = Some OfPort
-  _, at, w                               ✗ Problem at "PORT_UNKNOWN" ("there is no port `" ⧺ w ⧺ "`")
+  Names v _ _, at, w                     ✗ with_nearest v [] w (Problem at "PORT_UNKNOWN" ("there is no port `" ⧺ w ⧺ "`"))
 
 resolve_failures : Names × ℤ × List Text × List Written → List Written ✗ Problem
   n, at, params, t ∷ []  ↦ [resolve_type n at params t]
@@ -221,7 +242,7 @@ resolve_type : Names × ℤ × List Text × Written → Written ✗ Problem
   _, _, _, Residues n                            ↦ Residues n   when n > 0
   _, at, _, Residues n                           ✗ Problem at "RANGE_EMPTY" ("no number is in `ℤ mod " ⧺ decimal n ⧺ "`")
   _, at, _, Every _ _                            ✗ Problem at "QUANTIFIER_INSIDE" "`∀` can only stand at the start of a signature"
-  n, at, params, Arrow kind from to fails ports  ↦ Arrow kind (inner from) (inner to) (resolve_failures n at params fails) (try_map ports (w ↦ port_key n at w))
+  n, at, params, Arrow kind from to fails ports  ↦ Arrow kind (inner from) (inner to) (resolve_failures n at params fails) (resolved_ports n at ports)
       where inner = (t ↦ resolve_type n at params t)
 
 secret_type : ℤ × Written → Written ✗ Problem
@@ -242,7 +263,10 @@ has_members : ℤ × Maybe ℤ × Maybe ℤ → 𝟙 ✗ Problem
 type_named : Names × ℤ × Text → Text × ℤ ✗ Problem
   Names v (Facts _ _ sizes _ _) _, at, w ↦ (built_in w, find_type v w) ▷ (
       Some size, _ ↦ (w, size);
-      None, Some k ↦ (k, find sizes k ▷ (Some size ↦ size; None ↦ 0));
+      None, Some k ↦ find sizes k ▷ (
+          Some (Arity size) ↦ (k, size);
+          Some (Group _ _) ✗ Problem at "TYPE_UNKNOWN" ("`" ⧺ w ⧺ "` is a port group, so it belongs after `needs`");
+          None ↦ (k, 0));
       None, None ✗ with_nearest v ["Text", "List", "Char", "Array", "Running", "F64", "F32", "Secret"] w (Problem at "TYPE_UNKNOWN" ("there is no type `" ⧺ w ⧺ "`")))
 
 right_size : ℤ × Text × ℤ × ℤ → 𝟙 ✗ Problem

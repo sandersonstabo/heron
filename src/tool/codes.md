@@ -1292,9 +1292,23 @@ f : ℤ ⇝¹ 𝟙 needs print
   n ⇒ ⇒ decimal n @ print
 ```
 
+## PORT_CIRCULAR
+
+A port group includes itself, directly or through another group. List the underlying ports once.
+
+```wrong
+ports Files = read, Files
+```
+
+```right
+ports Files = read, write
+```
+
 ## PORT_UNKNOWN
 
-There is no port with this name.
+There is no port or group of ports with this name.
+
+Fix: check the spelling and the names given by the module. With `use std/protocol/http as http`, write `needs http.Server` to use a group or `given http.respond = route` to replace one port.
 
 ## PROFILE_UNKNOWN
 
