@@ -333,6 +333,8 @@ This is the deep handler of algebraic effects, restricted so that every question
 
 The prelude has ports for the terminal (`print`, `report`, `line`, `input_bytes`, `print_bytes`), files (`read`, `write`, `read_bytes`, `write_bytes`, `write_program`, `remove`, `folder`, `scratch`, `discard`, `watcher`, `watch`, `changed`), other programs (`run`), time (`now`, `sleep`) and the network (`listen`, `accept`, `connect`, `receive`, `send`, `receive_bytes`, `send_bytes`, `close`). They are written in Heron over the system calls of Linux, which only the prelude and the standard library can use. `std/system` has the ports for everything else.
 
+A file write can fail after some bytes have arrived, even on close. Handle `FileError` on `write`, `write_bytes`, and `write_program`. Use `explained` to get a sentence naming the path. A program that cannot write its answer, `print`, or `print_bytes` stops with a non-zero status. It tells you why on standard error unless the reader closed the pipe.
+
 ### Starting
 
 `start task` does a task beside the script, and gives a `Running B`. In `start (f a)` the owner works out `a`, and the started script does everything `f` does, also what comes before its first `←`. `wait` is the task that gives its result, and `stop` ends it. `ended_within r time` waits at most `time` milliseconds and says whether `r` has ended, so `stop` or `wait` can follow. Everything started belongs to the script that started it and ends with it, together with the files and connections it holds. An open file or connection belongs to the script that used it last. When that script ends, what its result still holds passes to its owner, and the rest is closed.

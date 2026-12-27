@@ -14,8 +14,8 @@ flags_of : Access → ℤ
 
 port open_at : Text × Access → OpenFile ✗ FileError
   path, access ⇒
-    file = usable path (system_call 2 [with_end path, flags_of access + 0x80000, 420])
-    held ← system_hold file
+    file = usable path (system_restarted 2 [with_end path, flags_of access + 0x80000, 420])
+    held ← access ▷ (Reading ↦ system_hold file; _ ↦ system_hold_output path file)
     ! OpenFile held path
 
 with_end : Text → ℤ
@@ -42,7 +42,7 @@ read_whole : Text × ℤ × ℤ × ℤ × Text × ℤ → Text ✗ FileError
   trust finishes
   path, file, at, count, space, done  ↦ done ≥ count ▷ (
       True ↦ system_part space 0 done;
-      False ↦ usable path (system_call 17 [file, system_address space + done, count - done, at + done]) ▷ (0 ↦ system_part space 0 done; n ↦ read_whole path file at count space (done + n)))
+      False ↦ usable path (system_restarted 17 [file, system_address space + done, count - done, at + done]) ▷ (0 ↦ system_part space 0 done; n ↦ read_whole path file at count space (done + n)))
 
 larger : ℤ × ℤ → ℤ
   a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
@@ -54,7 +54,7 @@ port map_at : OpenFile × ℤ × ℤ → Array Byte ✗ FileError
 
 port map_file : Text → Array Byte ✗ FileError
   path ⇒
-    file  = usable path (system_call 2 [with_end path, 0x80000, 0])
+    file  = usable path (system_restarted 2 [with_end path, 0x80000, 0])
     size  = (facts_at path file "" 0x1000).size
     found = mapped file size 0 size
     _     = system_call 3 [file]
@@ -73,21 +73,20 @@ smaller : ℤ × ℤ → ℤ
 port write_at : OpenFile × ℤ × Array Byte → 𝟙 ✗ FileError
   OpenFile held path, at, content ⇒
     file ← number_of (OpenFile held path)
-    ! write_whole path file at (system_text content) (#content) 0
+    ! done_with path (system_writing (_ ↦ write_whole file at (system_text content) (#content) 0))
 
-write_whole : Text × ℤ × ℤ × Text × ℤ × ℤ → 𝟙 ✗ FileError
+write_whole : ℤ × ℤ × Text × ℤ × ℤ → ℤ
   trust finishes
-  path, file, at, content, count, done  ↦ done ≥ count ▷ (True ↦ (); False ↦ write_whole path file at content count (done + usable path (system_call 18 [file, system_address content + done, count - done, at + done])))
+  _, _, _, count, done            ↦ 0   when done ≥ count
+  file, at, content, count, done  ↦ system_restarted 18 [file, system_address content + done, count - done, at + done] ▷ (
+      0 ↦ -5;
+      n ↦ n when n < 0;
+      n ↦ write_whole file at content count (done + n))
 
 port append_to : Text × Array Byte → 𝟙 ✗ FileError
   path, content ⇒
-    file = usable path (system_call 2 [with_end path, 0x80441, 420])
-    _    = appended path file (system_text content) (#content) 0
-    _    = system_call 3 [file]
-
-appended : Text × ℤ × Text × ℤ × ℤ → 𝟙 ✗ FileError
-  trust finishes
-  path, file, content, count, done  ↦ done ≥ count ▷ (True ↦ (); False ↦ appended path file content count (done + usable path (system_call 1 [file, system_address content + done, count - done])))
+    file = usable path (system_restarted 2 [with_end path, 0x80441, 420])
+    ! system_written path file (system_text content)
 
 port file_size : OpenFile → ℤ ✗ FileError
   OpenFile held path ⇒
@@ -97,12 +96,12 @@ port file_size : OpenFile → ℤ ✗ FileError
 port set_size : OpenFile × ℤ → 𝟙 ✗ FileError
   OpenFile held path, size ⇒
     file ← number_of (OpenFile held path)
-    ! done_with path (system_call 77 [file, size])
+    ! done_with path (system_writing (_ ↦ system_restarted 77 [file, size]))
 
 port sync : OpenFile → 𝟙 ✗ FileError
   OpenFile held path ⇒
     file ← number_of (OpenFile held path)
-    ! done_with path (system_call 74 [file])
+    ! done_with path (system_restarted 74 [file])
 
 port lock_file : OpenFile × Bool → Bool ✗ FileError
   OpenFile held path, alone ⇒
@@ -114,8 +113,10 @@ port unlock_file : OpenFile → 𝟙 ✗ FileError
     file ← number_of (OpenFile held path)
     ! done_with path (system_call 73 [file, 8])
 
-port close_file : OpenFile → 𝟙
-  OpenFile held _ ⇒ ⇒ system_release held
+port close_file : OpenFile → 𝟙 ✗ FileError
+  OpenFile held path ⇒
+    status ← system_close held
+    ! done_with path status
 
 port file_facts : Text → FileFacts ✗ FileError
   path ⇒ ! facts_at path (-100) path 0
@@ -125,7 +126,7 @@ port link_facts : Text → FileFacts ✗ FileError
 
 facts_at : Text × ℤ × Text × ℤ → FileFacts ✗ FileError
   shown, file, path, flags ↦ known_facts space
-      where space = system_space 256, _ = usable shown (system_call 332 [file, with_end path, flags, 0x7ff, system_as space])
+      where space = system_space 256, _ = usable shown (system_restarted 332 [file, with_end path, flags, 0x7ff, system_as space])
 
 known_facts : Text → FileFacts
   t ↦ FileFacts {kind = kind_of (mode / 4096), size = system_number_in t 40 8, mode = mode mod 4096, modified = nanoseconds t 112, changed = nanoseconds t 96, owner = system_number_in t 20 4, group = system_number_in t 24 4,
@@ -147,7 +148,9 @@ kind_of : ℤ → Kind
   _   ↦ Device
 
 port rename : Text × Text → 𝟙 ✗ FileError
-  from, to ⇒ ! done_with from (system_call 82 [with_end from, with_end to])
+  from, to ⇒ ! system_restarted 82 [with_end from, with_end to] ▷ (
+      -2 ✗ NoFolder to where _ = facts_at from (-100) from 0x100;
+      n ↦ done_with to n)
 
 port make_folder : Text → 𝟙 ✗ FileError
   path ⇒ ! done_with path (system_call 83 [with_end path, 493])
@@ -171,20 +174,36 @@ port set_mode : Text × (0‥0xfff) → 𝟙 ✗ FileError
 
 port copy_file : Text × Text → 𝟙 ✗ FileError
   from, to ⇒
-    source = usable from (system_call 2 [with_end from, 0x80000, 0])
-    target = system_call 2 [with_end to, 0x80241, 420] ▷ (n ↦ n < 0 ▷ (True ↦ system_file_error to n where _ = system_call 3 [source]; False ↦ n))
-    end    = each_copied source target
-    _      = system_call 3 [source]
-    _      = system_call 3 [target]
-    ! done_with to end
+    source  = usable from (system_restarted 2 [with_end from, 0x80000, 0])
+    target  = system_restarted 2 [with_end to, 0x80041, 420] ▷ (n ↦ n < 0 ▷ (True ↦ system_file_error to n where _ = system_call 3 [source]; False ↦ n))
+    problem = copied from source to target ▷ (_ ↦ None; ✗ e ↦ Some e)
+    saved   = system_call 3 [target]
+    closed  = system_call 3 [source]
+    _       = problem ▷ (Some e ✗ e; None ↦ done_with to saved)
+    ! done_with from closed
+
+copied : Text × ℤ × Text × ℤ → 𝟙 ✗ FileError
+  from, source, to, target ↦ done_with to (system_writing (_ ↦ each_copied source target))
+      where a = facts_at from source "" 0x1000, b = facts_at to target "" 0x1000,
+            _ = a.device = b.device ∧ a.number = b.number ▷ (True ✗ FileTrouble to 22; False ↦ ()),
+            _ = b.kind ▷ (Plain ↦ done_with to (system_restarted 77 [target, 0]); _ ↦ ())
 
 each_copied : ℤ × ℤ → ℤ
   trust finishes
-  source, target  ↦ system_call 40 [target, source, 0, 0x7ffff000] ▷ (n ↦ n > 0 ▷ (True ↦ each_copied source target; False ↦ n))
+  source, target  ↦ system_restarted 40 [target, source, 0, 0x7ffff000] ▷ (
+      n ↦ each_copied source target when n > 0;
+      n ↦ copied_by_hand source target (system_space 65536) when n = -22 ∨ n = -38 ∨ n = -95;
+      n ↦ n)
+
+copied_by_hand : ℤ × ℤ × Text → ℤ
+  trust finishes
+  source, target, space  ↦ system_restarted 0 [source, system_as space, 65536] ▷ (
+      n ↦ n when n ≤ 0;
+      n ↦ system_write target (system_part space 0 n) ▷ (0 ↦ copied_by_hand source target space; result ↦ result))
 
 port folder_entries : Text → List (Text × Kind) ✗ FileError
   path ⇒
-    file  = usable path (system_call 2 [with_end path, 0x90000, 0])
+    file  = usable path (system_restarted 2 [with_end path, 0x90000, 0])
     found = each_entries path file []
     _     = system_call 3 [file]
     ! found
@@ -205,6 +224,5 @@ name_at : Text × ℤ × ℤ → Text
 
 port write_executable : Text × Array Byte → 𝟙 ✗ FileError
   path, content ⇒
-    file = system_call 2 [with_end path, 0x80241, 493] ▷ (-2 ✗ NoFolder path; n ↦ usable path n)
-    _    = system_write file (system_text content)
-    _    = system_call 3 [file]
+    file = system_restarted 2 [with_end path, 0x80241, 493] ▷ (-2 ✗ NoFolder path; n ↦ usable path n)
+    ! system_written path file (system_text content)
