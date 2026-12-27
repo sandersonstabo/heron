@@ -333,6 +333,8 @@ This is the deep handler of algebraic effects, restricted so that every question
 
 The prelude has ports for the terminal (`print`, `report`, `line`, `input_bytes`, `print_bytes`), files (`read`, `write`, `read_bytes`, `write_bytes`, `write_program`, `remove`, `folder`, `scratch`, `discard`, `watcher`, `watch`, `changed`), other programs (`run`), time (`now`, `sleep`) and the network (`listen`, `accept`, `connect`, `receive`, `send`, `receive_bytes`, `send_bytes`, `close`). They are written in Heron over the system calls of Linux, which only the prelude and the standard library can use. `std/system` has the ports for everything else.
 
+A pure `main` and the `input_bytes` port read standard input to the end. If a read fails, the program reports it on standard error and stops with a non-zero status. To handle a read failure in a script, use `line`. It returns `None` at the end of input and fails with `FileError` on a read error.
+
 A file write can fail after some bytes have arrived, even on close. Handle `FileError` on `write`, `write_bytes`, and `write_program`. Use `explained` to get a sentence naming the path. A program that cannot write its answer, `print`, or `print_bytes` stops with a non-zero status. It tells you why on standard error unless the reader closed the pipe.
 
 ### Starting
