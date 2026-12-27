@@ -1,0 +1,225 @@
+gives BadText ⊎, BadData ⊎, Slip ⊎, bad_text, bad_letter, explain_text, explain_data, byte_at, starts_at, text_between, text_part, first_place, place_of, skipped, content_part, big_at, big_bytes, bytes_in, hex_at, letter_of, little_at, little_bytes, need, varint_from, most_bytes, loose_float, entry_in
+
+use std/data/words
+use std/number/float (read_float, not_a_number)
+use std/number/integer (power)
+use std/text/text (repeat, line_and_column)
+
+BadText = BadText {at : ℤ, line : ℤ, column : ℤ, reason : Text}
+BadData = BadData ℤ Text
+Slip    = Slip ℤ Text
+Word    = ℤ mod 2^32
+Long    = ℤ mod 2^64
+Place   = Place ℤ ℤ ℤ
+
+most_bytes = 16384
+
+bad_text : Array Byte × Slip → BadText
+  src, Slip at reason ↦ place_in src (smaller at (#src)) 0 1 1 0 ▷ (Place line column letters ↦ BadText {at = letters, line, column, reason})
+
+place_in : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → Place
+  _, end, at, line, column, letters    ↦ Place line column letters   when at ≥ end
+  src, end, at, line, column, letters  ↦ item_at src at ▷ (
+      10 ↦ place_in src end (at + 1) (line + 1) 1 (letters + 1);
+      b ↦ place_in src end (at + 1) line column letters when b ∈ 128‥191;
+      _ ↦ place_in src end (at + 1) line (column + 1) (letters + 1))
+
+bad_letter : Text × Slip → BadText
+  t, Slip at reason ↦ line_and_column t place ▷ (line, column ↦ BadText {at = place, line, column, reason})   where place = at < 0 ▷ (True ↦ scalars t; False ↦ at)
+
+explain_text : Text × Text × BadText → Text
+  name, source, BadText {line, column, reason} ↦
+      "[BAD_TEXT]: " ⧺ reason ⧺ "\n\n  " ⧺ name ⧺ ":" ⧺ decimal line ⧺ ":" ⧺ decimal column ⧺ "\n  " ⧺ decimal line ⧺ " | " ⧺ row_at (bytes source) line ⧺ "\n  "
+      ⧺ repeat " " (scalars (decimal line)) ⧺ " | " ⧺ repeat " " (column - 1) ⧺ "^\n"
+
+row_at : Array Byte × ℤ → Text
+  src, line ↦ row_start src line 0 ▷ (at ↦ text_between src at (first_place src 10 at))
+
+row_start : Array Byte × ℤ × ℤ → ℤ
+  _, line, at    ↦ at   when line ≤ 1
+  src, line, at  ↦ row_start src (line - 1) (first_place src 10 at + 1)
+
+explain_data : BadData → Text
+  BadData at reason ↦ "[BAD_DATA]: " ⧺ reason ⧺ ", at byte " ⧺ decimal at ⧺ "\n"
+
+byte_at : Array Byte × ℤ → Byte
+  src, at  ↦ item_at src at   when 0 ≤ at ∧ at < #src
+  _, _     ↦ 0
+
+starts_at : Array Byte × ℤ × Array Byte → Bool
+  src, at, wanted ↦ at + #wanted ≤ #src ∧ same_from src at wanted 0
+
+same_from : Array Byte × ℤ × Array Byte × ℤ → Bool
+  _, _, wanted, n     ↦ True   when n ≥ #wanted
+  src, at, wanted, n  ↦ item_at src (at + n) = item_at wanted n ∧ same_from src at wanted (n + 1)
+
+text_part : Array Byte × ℤ × ℤ → Text ✗ Slip
+  src, from, end ↦ text_of_bytes (part src from (end - from)) ▷ (Some t ↦ t; None ✗ Slip from "these bytes are not UTF-8")
+
+text_between : Array Byte × ℤ × ℤ → Text
+  src, from, end ↦ text_part src from (larger from end) ▷ (t ↦ t; ✗ _ ↦ "")
+
+first_place : Array Byte × Byte × ℤ → ℤ
+  src, wanted, at  ↦ first_place src wanted (at + 1)   when at < #src ∧ item_at src at ≠ wanted
+  _, _, at         ↦ at
+
+place_of : Array Byte × Array Byte × ℤ → ℤ
+  src, wanted, at  ↦ #src   when at + #wanted > #src
+  src, wanted, at  ↦ at     when starts_at src at wanted
+  src, wanted, at  ↦ place_of src wanted (at + 1)
+
+hex_at : Array Byte × ℤ × ℤ × ℤ → ℤ ✗ Slip
+  _, _, left, n     ↦ n   when left ≤ 0
+  src, at, left, n  ↦ hex_at src (at + 1) (left - 1) (n * 16 + (byte_at src at ▷ (
+      b ↦ b - 48 when b ∈ 48‥57;
+      b ↦ b - 87 when b ∈ 97‥102;
+      b ↦ b - 55 when b ∈ 65‥70;
+      _ ✗ Slip at "a hexadecimal digit is needed here")))
+
+letter_of : ℤ × ℤ → Text ✗ Slip
+  n, _   ↦ text (scalar n)   when n ∈ 0‥0xd7ff
+  n, _   ↦ text (scalar n)   when n ∈ 0xe000‥0x10ffff
+  _, at  ✗ Slip (at - 1) "there is no such character"
+
+skipped : Array Byte × ℤ × (Byte → Bool) → ℤ
+  src, at, f  ↦ skipped src (at + 1) f   when at < #src ∧ f (item_at src at)
+  _, at, _    ↦ at
+
+need : Array Byte × ℤ × ℤ → ℤ ✗ BadData
+  src, at, size  ↦ at + size   when 0 ≤ size ∧ at + size ≤ #src
+  _, at, _       ✗ BadData at "the content ends too early"
+
+content_part : Array Byte × ℤ × ℤ → Array Byte ✗ BadData
+  src, at, size ↦ need src at size ▷ (_ ↦ part src at size)
+
+loose_float : Text → F64
+  t ↦ bytes t ▷ (b ↦ first_place b 46 0 ▷ (dot ↦ read_float (dot ≥ #b ▷ (
+      True ↦ t;
+      False ↦ text_between b 0 dot ⧺ (byte_at b (dot - 1) ∈ 48‥57 ▷ (True ↦ ""; False ↦ "0")) ⧺ "." ⧺ (byte_at b (dot + 1) ∈ 48‥57 ▷ (True ↦ ""; False ↦ "0")) ⧺ text_between b (dot + 1) (#b))) ▷ (x ↦ x; ✗ _ ↦ not_a_number)))
+
+entry_in : Array Byte × Array Byte → Maybe Text
+  rows, name ↦ entry_between rows name 0 (#rows)
+
+entry_between : Array Byte × Array Byte × ℤ × ℤ → Maybe Text
+  trust finishes
+  rows, name, low, high  ↦ low ≥ high ▷ (
+      True ↦ None;
+      False ↦ row_begin rows ((low + high) / 2) low ▷ (start ↦ compared rows start name 0 ▷ (
+      0 ↦ start + #name + 1 ▷ (from ↦ Some (text_between rows from (first_place rows 10 from)));
+      1 ↦ entry_between rows name (first_place rows 10 start + 1) high;
+      _ ↦ entry_between rows name low start)))
+
+row_begin : Array Byte × ℤ × ℤ → ℤ
+  rows, at, low  ↦ row_begin rows (at - 1) low   when at > low ∧ byte_at rows (at - 1) ≠ 10
+  _, at, _       ↦ at
+
+compared : Array Byte × ℤ × Array Byte × ℤ → ℤ
+  trust finishes
+  rows, start, name, n  ↦ byte_at rows (start + n) ▷ (
+      9 ↦ n = #name ▷ (True ↦ 0; False ↦ 1);
+      b ↦ n ≥ #name ▷ (True ↦ -1; False ↦ item_at name n ▷ (c ↦ b = c ▷ (True ↦ compared rows start name (n + 1); False ↦ b < c ▷ (True ↦ 1; False ↦ -1)))))
+
+varint_from : Array Byte × ℤ × ℤ → ℤ × ℤ ✗ BadData
+  src, at, end ↦ each_seven src at end at 1 0
+
+each_seven : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ ✗ BadData
+  src, at, end, start, scale, held ↦ at ≥ end ▷ (
+      True ✗ BadData start "the content ends inside a number";
+      False ↦ at - start ≥ 10 ▷ (
+          True ✗ BadData start "this number is longer than ten bytes";
+          False ↦ byte_at src at ▷ (b ↦ b < 128 ▷ (True ↦ ((held + b * scale) mod 2^64, at + 1); False ↦ each_seven src (at + 1) end start (scale * 128) (held + (b - 128) * scale)))))
+
+big_at : Array Byte × ℤ × ℤ → ℤ ✗ BadData
+  src, at, size ↦ need src at size ▷ (_ ↦ size ▷ (
+      1 ↦ item_at src at;
+      2 ↦ residue (load16_big src at);
+      4 ↦ residue (load32_big src at);
+      8 ↦ residue (load64_big src at);
+      _ ↦ each_big src at (at + size) 0))
+
+each_big : Array Byte × ℤ × ℤ × ℤ → ℤ
+  trust finishes
+  _, at, end, n    ↦ n   when at ≥ end
+  src, at, end, n  ↦ end - at > 3 ▷ (
+      True ↦ (at + end) / 2 ▷ (middle ↦ each_big src at middle 0 * power 256 (end - middle) + each_big src middle end 0);
+      False ↦ each_big src (at + 1) end (n * 256 + item_at src at))
+
+big_bytes : ℤ × ℤ → Array Byte
+  n, 1     ↦ [n mod 256]
+  n, 2     ↦ [n / 256 mod 256, n mod 256]
+  n, 4     ↦ [n / 0x1000000 mod 256, n / 0x10000 mod 256, n / 256 mod 256, n mod 256]
+  n, 8     ↦ freeze (store64_big (array 8 0) 0 (n mod Long))
+  n, size  ↦ size ≤ 0 ▷ (True ↦ []; False ↦ freeze (each_big_put (array size 0) n size))
+
+each_big_put : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
+  trust finishes
+  made, n, left  ↦ left ≤ 0 ▷ (
+      True ↦ made;
+      False ↦ left < 3 ▷ (
+          True ↦ each_big_put (put_at made (left - 1) (n mod 256)) (n / 256) (left - 1);
+          False ↦ n mod 0x1000000 ▷ (low ↦ each_big_put (put_at (put_at (put_at made (left - 1) (low mod 256)) (left - 2) (low / 256 mod 256)) (left - 3) (low / 0x10000 mod 256)) (n / 0x1000000) (left - 3))))
+
+bytes_in : ℤ → ℤ
+  n ↦ each_three n 0
+
+each_three : ℤ × ℤ → ℤ
+  n, size  ↦ each_three (n / 0x1000000) (size + 3)   when n ≥ 0x1000000
+  n, size  ↦ each_three (n / 256) (size + 1)         when n > 0
+  _, size  ↦ size
+
+little_at : Array Byte × ℤ × ℤ → ℤ ✗ BadData
+  src, at, size ↦ need src at size ▷ (_ ↦ size ▷ (
+      4 ↦ residue (load32 src at);
+      8 ↦ residue (load64 src at);
+      _ ↦ each_little src at (at + size - 1) 0))
+
+each_little : Array Byte × ℤ × ℤ × ℤ → ℤ
+  _, from, at, n    ↦ n   when at < from
+  src, from, at, n  ↦ each_little src from (at - 1) (n * 256 + item_at src at)
+
+little_bytes : ℤ × ℤ → Array Byte
+  n, 4  ↦ freeze (store32 (array 4 0) 0 (n mod Word))
+  n, _  ↦ freeze (store64 (array 8 0) 0 (n mod Long))
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+explained : Text × ℤ → Text
+  t, at ↦ explain_text "a.txt" t (bad_text (bytes t) (Slip at "wrong"))
+
+test explained
+  ("ab\ncé!d", 6)  ↦ "[BAD_TEXT]: wrong\n\n  a.txt:2:3\n  2 | cé!d\n    |   ^\n"
+  ("", 5)          ↦ "[BAD_TEXT]: wrong\n\n  a.txt:1:1\n  1 | \n    | ^\n"
+
+big_both : ℤ × ℤ → ℤ ✗ BadData
+  n, size ↦ big_at (big_bytes n size) 0 size
+
+test big_both
+  (2^999 + 77, 130)  ↦ 2^999 + 77
+  (2^64, 9)          ↦ 2^64
+  (0x1234, 2)        ↦ 0x1234
+  (2^64 - 1, 8)      ↦ 2^64 - 1
+  (2^71 + 5, 9)      ↦ 2^71 + 5
+  (0x89abcdef, 4)    ↦ 0x89abcdef
+
+test bytes_in
+  0          ↦ 0
+  255        ↦ 1
+  256        ↦ 2
+  2^800 - 1  ↦ 100
+  2^800      ↦ 101
+
+looked_up : Text → Maybe Text
+  name ↦ entry_in (bytes "a\t1\nab\t\nb\t2 2\nd\t4\n") (bytes name)
+
+test looked_up
+  "a"   ↦ Some "1"
+  "ab"  ↦ Some ""
+  "b"   ↦ Some "2 2"
+  "d"   ↦ Some "4"
+  "c"   ↦ None
+  "e"   ↦ None
+  ""    ↦ None

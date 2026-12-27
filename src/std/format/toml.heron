@@ -1,0 +1,481 @@
+gives decode, encode, toml_plain, plain_toml, Toml ⊎, Day ⊎, Clock ⊎, read_toml, toml_text, member, time_text, day_from, clock_from
+
+use std/data/list (sorted_by)
+use std/data/table
+use std/encoding/base64 (to_base64)
+use std/format/plain
+use std/format/scan
+use std/number/float (read_float, show_float, infinity, not_a_number, is_finite, is_number)
+use std/number/integer (whole)
+use std/text/text (pad_start)
+
+Toml    = Str Text ⊎ Whole ℤ ⊎ Real F64 ⊎ Flag Bool ⊎ OnDay Day ⊎ AtClock Clock ⊎ Local Day Clock ⊎ Exact Day Clock ℤ ⊎ Arr (List Toml) ⊎ Obj (List (Text × Toml))
+Day     = Day ℤ ℤ ℤ
+Clock   = Clock {hour : ℤ, minute : ℤ, second : ℤ, nanosecond : ℤ}
+Kind    = Implied ⊎ Headed ⊎ Dotted ⊎ Inline
+Node    = Leaf Toml ⊎ Branch Kind ℤ (Table (ℤ × Node)) ⊎ Rows (List Node)
+Key     = Key ℤ Text
+Reading = Reading {root : Node, here : List Key}
+
+decode : ∀ A. Text × Shape A → A ✗ BadText ⊎ Unfit
+  t, wanted ↦ from_plain (toml_plain (read_toml t)) wanted
+
+encode : ∀ A. A × Shape A → Text ✗ Unfit
+  x, given_shape ↦ toml_text (plain_toml (to_plain x given_shape))
+
+toml_plain : Toml → Plain
+  Str t    ↦ Words t
+  Whole n  ↦ Number n
+  Real x   ↦ Fraction x
+  Flag b   ↦ Truth b
+  Arr vs   ↦ Row (map vs toml_plain)
+  Obj ms   ↦ Fields (map ms (w, v ↦ (w, toml_plain v)))
+  time     ↦ Words (time_text time)
+
+plain_toml : Plain → Toml ✗ Unfit
+  trust finishes
+  NoValue     ✗ Unfit [] "TOML has no way to write that nothing is here"
+  Truth b     ↦ Flag b
+  Number n    ↦ Whole n
+  Fraction x  ↦ Real x
+  Words t     ↦ Str t
+  Blob b      ↦ Str (to_base64 b)
+  Row vs      ↦ Arr (each_plain vs 0)
+  Fields ms   ↦ Obj (each_field (keep ms (_, v ↦ is_there v)))
+
+is_there : Plain → Bool
+  NoValue  ↦ False
+  _        ↦ True
+
+each_plain : List Plain × ℤ → List Toml ✗ Unfit
+  trust finishes
+  [], _         ↦ []
+  v ∷ rest, at  ↦ (plain_toml v ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ∷ each_plain rest (at + 1)
+
+each_field : List (Text × Plain) → List (Text × Toml) ✗ Unfit
+  trust finishes
+  []             ↦ []
+  (w, v) ∷ rest  ↦ (w, plain_toml v ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (w ∷ path) why)) ∷ each_field rest
+
+member : Toml × Text → Maybe Toml
+  Obj ms, name  ↦ member_in ms name
+  _, _          ↦ None
+
+member_in : List (Text × Toml) × Text → Maybe Toml
+  [], _                ↦ None
+  (k, v) ∷ rest, name  ↦ k = name ▷ (True ↦ Some v; False ↦ member_in rest name)
+
+read_toml : Text → Toml ✗ BadText
+  t ↦ bytes t ▷ (src ↦ each_line src (after_mark src) (Reading {root = Branch Headed 0 empty, here = []}) ▷ (root ↦ finished root; ✗ slip ✗ bad_text src slip))
+
+after_mark : Array Byte → ℤ
+  src ↦ starts_at src 0 [0xef, 0xbb, 0xbf] ▷ (True ↦ 3; False ↦ 0)
+
+finished : Node → Toml
+  trust finishes
+  Leaf v            ↦ v
+  Branch _ _ items  ↦ Obj (map (sorted_by (entries items) ((_, (a, _)), (_, (b, _)) ↦ a ≤ b)) (w, (_, node) ↦ (w, finished node)))
+  Rows nodes        ↦ Arr (reverse (map nodes finished))
+
+each_line : Array Byte × ℤ × Reading → Node ✗ Slip
+  trust finishes
+  src, from, reading  ↦ over_gaps src from ▷ (at ↦ at ≥ #src ▷ (
+      True ↦ reading.root;
+      False ↦ (byte_at src at, byte_at src (at + 1)) ▷ (
+      91, 91 ↦ keys_at src (at + 2) [] ▷ (path, end ↦ closes src end [93, 93] ▷ (after ↦ each_line src (line_over src after) (Reading {root = with_row reading.root path, here = path})));
+      91, _ ↦ keys_at src (at + 1) [] ▷ (path, end ↦ closes src end [93] ▷ (after ↦ each_line src (line_over src after) (Reading {root = with_header reading.root path, here = path})));
+      _, _ ↦ setting_at src at ▷ (path, v, end ↦ each_line src (line_over src end) (reading {root = with_setting reading.root reading.here path v})))))
+
+closes : Array Byte × ℤ × Array Byte → ℤ ✗ Slip
+  src, at, marks  ↦ at + #marks   when starts_at src at marks
+  _, at, _        ✗ Slip at "the name of this table is not closed"
+
+setting_at : Array Byte × ℤ → List Key × Toml × ℤ ✗ Slip
+  src, at ↦ keys_at src at [] ▷ (path, end ↦ byte_at src end = 61 ▷ (True ↦ value_at src (over_blanks src (end + 1)) ▷ (v, after ↦ (path, v, after)); False ✗ Slip end "`=` is needed after a name"))
+
+over_blanks : Array Byte × ℤ → ℤ
+  src, at ↦ skipped src at (b ↦ b = 32 ∨ b = 9)
+
+line_over : Array Byte × ℤ → ℤ ✗ Slip
+  src, from ↦ over_blanks src from ▷ (at ↦ at ≥ #src ▷ (True ↦ at; False ↦ (byte_at src at, byte_at src (at + 1)) ▷ (
+      10, _ ↦ at + 1;
+      13, 10 ↦ at + 2;
+      35, _ ↦ comment_end src (at + 1);
+      _, _ ✗ Slip at "nothing else can stand on this line")))
+
+comment_end : Array Byte × ℤ → ℤ ✗ Slip
+  src, at ↦ skipped src at (b ↦ b ≥ 32 ∧ b ≠ 127 ∨ b = 9) ▷ (end ↦ end ≥ #src ▷ (True ↦ end; False ↦ (byte_at src end, byte_at src (end + 1)) ▷ (10, _ ↦ end + 1; 13, 10 ↦ end + 2; _, _ ✗ Slip end "a control character cannot stand in a comment")))
+
+over_gaps : Array Byte × ℤ → ℤ ✗ Slip
+  trust finishes
+  src, from  ↦ over_blanks src from ▷ (at ↦ (byte_at src at, byte_at src (at + 1)) ▷ (
+      10, _ ↦ over_gaps src (at + 1);
+      13, 10 ↦ over_gaps src (at + 2);
+      35, _ ↦ over_gaps src (comment_end src (at + 1));
+      _, _ ↦ at))
+
+keys_at : Array Byte × ℤ × List Key → List Key × ℤ ✗ Slip
+  trust finishes
+  src, from, found  ↦ over_blanks src from ▷ (at ↦ key_at src at ▷ (w, end ↦ over_blanks src end ▷ (after ↦ byte_at src after = 46 ▷ (True ↦ keys_at src (after + 1) (Key at w ∷ found); False ↦ (reverse (Key at w ∷ found), after)))))
+
+key_at : Array Byte × ℤ → Text × ℤ ✗ Slip
+  src, at ↦ byte_at src at ▷ (
+      34 ↦ escaped_at src at (at + 1) (at + 1) "" False;
+      39 ↦ literal_at src at;
+      _ ↦ skipped src at is_bare ▷ (end ↦ end > at ▷ (True ↦ (text_part src at end, end); False ✗ Slip at "a name is needed here")))
+
+is_bare : Byte → Bool
+  b ↦ b ∈ 97‥122 ∨ b ∈ 65‥90 ∨ b ∈ 48‥57 ∨ b = 95 ∨ b = 45
+
+literal_at : Array Byte × ℤ → Text × ℤ ✗ Slip
+  src, at ↦ skipped src (at + 1) (b ↦ b ≥ 32 ∧ b ≠ 127 ∧ b ≠ 39 ∨ b = 9) ▷ (end ↦ end < #src ∧ byte_at src end = 39 ▷ (True ↦ (text_part src (at + 1) end, end + 1); False ✗ Slip end "this text is not closed on its line"))
+
+escaped_at : Array Byte × ℤ × ℤ × ℤ × Text × Bool → Text × ℤ ✗ Slip
+  trust finishes
+  src, start, from, at, found, many  ↦ skipped src at (b ↦ b ≥ 32 ∧ b ≠ 127 ∧ b ≠ 34 ∧ b ≠ 92 ∨ b = 9) ▷ (end ↦ end ≥ #src ▷ (
+      True ✗ Slip start "this text is never closed";
+      False ↦ (byte_at src end, many) ▷ (
+      34, False ↦ (found ⧺ text_part src from end, end + 1);
+      34, True ↦ quotes_at src end 34 0 ▷ (
+          n ↦ escaped_at src start from (end + n) found True when n < 3;
+          n ↦ (found ⧺ text_part src from (end + n - 3), end + n));
+      92, _ ↦ escape_at src (end + 1) many ▷ (made, after ↦ escaped_at src start after after (found ⧺ text_part src from end ⧺ made) many);
+      10, True ↦ escaped_at src start from (end + 1) found True;
+      13, True ↦ byte_at src (end + 1) = 10 ▷ (True ↦ escaped_at src start from (end + 2) found True; False ✗ Slip end "a control character has to be written as an escape");
+      _, _ ✗ Slip end "a line break or control character has to be written as an escape")))
+
+quotes_at : Array Byte × ℤ × Byte × ℤ → ℤ
+  src, at, b, n  ↦ quotes_at src at b (n + 1)   when n < 5 ∧ byte_at src (at + n) = b
+  _, _, _, n     ↦ n
+
+escape_at : Array Byte × ℤ × Bool → Text × ℤ ✗ Slip
+  src, at, many ↦ byte_at src at ▷ (
+      98 ↦ ("\b", at + 1);
+      116 ↦ ("\t", at + 1);
+      110 ↦ ("\n", at + 1);
+      102 ↦ ("\f", at + 1);
+      114 ↦ ("\r", at + 1);
+      101 ↦ ("\u{1b}", at + 1);
+      34 ↦ ("\"", at + 1);
+      92 ↦ ("\\", at + 1);
+      120 ↦ (letter_of (hex_at src (at + 1) 2 0) at, at + 3);
+      117 ↦ (letter_of (hex_at src (at + 1) 4 0) at, at + 5);
+      85 ↦ (letter_of (hex_at src (at + 1) 8 0) at, at + 9);
+      _ ↦ over_blanks src at ▷ (end ↦ many ∧ line_starts src end ▷ (True ↦ ("", skipped src end (b ↦ b ∈ 9‥10 ∨ b = 13 ∨ b = 32)); False ✗ Slip (at - 1) "this is not an escape that TOML has")))
+
+line_starts : Array Byte × ℤ → Bool
+  src, at ↦ byte_at src at = 10 ∨ byte_at src at = 13 ∧ byte_at src (at + 1) = 10
+
+value_at : Array Byte × ℤ → Toml × ℤ ✗ Slip
+  trust finishes
+  src, at  ↦ byte_at src at ▷ (
+      34 ↦ quotes_at src at 34 0 ≥ 3 ▷ (True ↦ after_break src (at + 3) ▷ (from ↦ escaped_at src at from from "" True); False ↦ escaped_at src at (at + 1) (at + 1) "" False) ▷ (t, end ↦ (Str t, end));
+      39 ↦ (quotes_at src at 39 0 ≥ 3 ▷ (True ↦ after_break src (at + 3) ▷ (from ↦ long_literal src at from from); False ↦ literal_at src at)) ▷ (t, end ↦ (Str t, end));
+      91 ↦ items_at src at (at + 1) [];
+      123 ↦ inline_at src at (over_gaps src (at + 1)) (Branch Dotted 0 empty);
+      _ ↦ word_end src at ▷ (end ↦ end = at ▷ (True ✗ Slip at "a value is needed here"; False ↦ (value_of (text_part src at end) at, end))))
+
+after_break : Array Byte × ℤ → ℤ
+  src, at ↦ byte_at src at ▷ (10 ↦ at + 1; 13 ↦ byte_at src (at + 1) = 10 ▷ (True ↦ at + 2; False ↦ at); _ ↦ at)
+
+long_literal : Array Byte × ℤ × ℤ × ℤ → Text × ℤ ✗ Slip
+  trust finishes
+  src, start, from, at  ↦ skipped src at (b ↦ b ≥ 32 ∧ b ≠ 127 ∧ b ≠ 39 ∨ b = 9 ∨ b = 10) ▷ (end ↦ end ≥ #src ▷ (
+      True ✗ Slip start "this text is never closed";
+      False ↦ (byte_at src end, byte_at src (end + 1)) ▷ (
+      39, _ ↦ quotes_at src end 39 0 ▷ (n ↦ long_literal src start from (end + n) when n < 3; n ↦ (text_part src from (end + n - 3), end + n));
+      13, 10 ↦ long_literal src start from (end + 2);
+      _, _ ✗ Slip end "a control character cannot stand here")))
+
+word_end : Array Byte × ℤ → ℤ
+  src, at ↦ skipped src at is_word ▷ (end ↦ end - at = 10 ∧ byte_at src (at + 4) = 45 ∧ byte_at src end = 32 ∧ byte_at src (end + 1) ∈ 48‥57 ▷ (True ↦ skipped src (end + 1) is_word; False ↦ end))
+
+is_word : Byte → Bool
+  b ↦ is_bare b ∨ b = 43 ∨ b = 46 ∨ b = 58
+
+items_at : Array Byte × ℤ × ℤ × List Toml → Toml × ℤ ✗ Slip
+  trust finishes
+  src, start, from, found  ↦ over_gaps src from ▷ (at ↦ at ≥ #src ▷ (
+      True ✗ Slip start "this list is never closed";
+      False ↦ byte_at src at = 93 ▷ (
+          True ↦ (Arr (reverse found), at + 1);
+          False ↦ value_at src at ▷ (v, end ↦ over_gaps src end ▷ (after ↦ byte_at src after ▷ (
+              44 ↦ items_at src start (after + 1) (v ∷ found);
+              93 ↦ (Arr (reverse (v ∷ found)), after + 1);
+              _ ✗ Slip after "`,` or `]` is needed after an item"))))))
+
+inline_at : Array Byte × ℤ × ℤ × Node → Toml × ℤ ✗ Slip
+  trust finishes
+  src, start, at, node  ↦ at ≥ #src ▷ (
+      True ✗ Slip start "this table is never closed";
+      False ↦ byte_at src at = 125 ▷ (
+          True ↦ (finished node, at + 1);
+          False ↦ setting_at src at ▷ (path, v, end ↦ with_setting node [] path v ▷ (node ↦ over_gaps src end ▷ (after ↦ byte_at src after ▷ (
+              44 ↦ inline_at src start (over_gaps src (after + 1)) node;
+              125 ↦ (finished node, after + 1);
+              _ ✗ Slip after "`,` or `}` is needed after a value"))))))
+
+value_of : Text × ℤ → Toml ✗ Slip
+  "true", _   ↦ Flag True
+  "false", _  ↦ Flag False
+  "inf", _    ↦ Real infinity
+  "+inf", _   ↦ Real infinity
+  "-inf", _   ↦ Real (-infinity)
+  "nan", _    ↦ Real not_a_number
+  "+nan", _   ↦ Real not_a_number
+  "-nan", _   ↦ Real not_a_number
+  w, at       ↦ w ▷ numeral ▷ (
+      Some (Decimal digits) ↦ whole digits ▷ (n ↦ Whole n; ✗ _ ✗ Slip at "this is not a number");
+      Some (Pointed digits) ↦ read_float digits ▷ (x ↦ Real x; ✗ _ ✗ Slip at "this is not a number");
+      Some (Based n) ↦ Whole n;
+      None ↦ time_of (bytes w) at)
+
+Numeral = Decimal Text ⊎ Pointed Text ⊎ Based ℤ
+
+numeral : Char ⇝¹ Maybe Numeral
+  Begin
+  Begin           ? c ∈ "+-"     ⇒ Signed (text c)
+  Begin           ? '0'          ⇒ Zero "0"
+  Begin           ? _            ⇒ Signed "" ↩
+  Signed s        ? '0'          ⇒ Zero (s ⧺ "0")
+  Signed s        ? c ∈ '1'‥'9'  ⇒ Digits (s ⧺ text c)
+  Signed _        ? _            ! None
+  Zero s          ? ⊣            ! Some (Decimal s)
+  Zero "0"        ? 'x'          ⇒ Based 16 0 True
+  Zero "0"        ? 'o'          ⇒ Based 8 0 True
+  Zero "0"        ? 'b'          ⇒ Based 2 0 True
+  Zero s          ? '.'          ⇒ Point (s ⧺ ".")
+  Zero s          ? _ ∈ "eE"     ⇒ Scale (s ⧺ "e")
+  Zero _          ? _            ! None
+  Digits s        ? ⊣            ! Some (Decimal s)
+  Digits s        ? c ∈ '0'‥'9'  ⇒ Digits (s ⧺ text c)
+  Digits s        ? '_'          ⇒ Gap s
+  Digits s        ? '.'          ⇒ Point (s ⧺ ".")
+  Digits s        ? _ ∈ "eE"     ⇒ Scale (s ⧺ "e")
+  Digits _        ? _            ! None
+  Gap s           ? c ∈ '0'‥'9'  ⇒ Digits (s ⧺ text c)
+  Gap _           ? _            ! None
+  Point s         ? c ∈ '0'‥'9'  ⇒ Decimals (s ⧺ text c)
+  Point _         ? _            ! None
+  Decimals s      ? ⊣            ! Some (Pointed s)
+  Decimals s      ? c ∈ '0'‥'9'  ⇒ Decimals (s ⧺ text c)
+  Decimals s      ? '_'          ⇒ Point s
+  Decimals s      ? _ ∈ "eE"     ⇒ Scale (s ⧺ "e")
+  Decimals _      ? _            ! None
+  Scale s         ? c ∈ "+-"     ⇒ Power (s ⧺ text c)
+  Scale s         ? _            ⇒ Power s ↩
+  Power s         ? c ∈ '0'‥'9'  ⇒ Powers (s ⧺ text c)
+  Power _         ? _            ! None
+  Powers s        ? ⊣            ! Some (Pointed s)
+  Powers s        ? c ∈ '0'‥'9'  ⇒ Powers (s ⧺ text c)
+  Powers s        ? '_'          ⇒ Power s
+  Powers _        ? _            ! None
+  Based _ _ True  ? ⊣            ! None
+  Based _ n False ? ⊣            ! Some (Based n)
+  Based b n False ? '_'          ⇒ Based b n True
+  Based b n _     ? c            ⇒ Based b (n * b + digit_value c) False   when digit_value c < b ∧ n < 2^256
+  Based _ _ _     ? _            ! None
+
+digit_value : Char → ℤ
+  c  ↦ code c - 48   when c ∈ '0'‥'9'
+  c  ↦ code c - 87   when c ∈ 'a'‥'f'
+  c  ↦ code c - 55   when c ∈ 'A'‥'F'
+  _  ↦ 99
+
+time_of : Array Byte × ℤ → Toml ✗ Slip
+  b, at ↦ byte_at b 2 = 58 ▷ (
+      True ↦ clock_at b 0 at ▷ (clock, end ↦ end = #b ▷ (True ↦ AtClock clock; False ↦ no_value at));
+      False ↦ day_at b at ▷ (day ↦ #b = 10 ▷ (
+          True ↦ OnDay day;
+          False ↦ byte_at b 10 = 84 ∨ byte_at b 10 = 116 ∨ byte_at b 10 = 32 ▷ (False ↦ no_value at; True ↦ clock_at b 11 at ▷ (clock, end ↦ end = #b ▷ (
+              True ↦ Local day clock;
+              False ↦ Exact day clock (offset_at b end at)))))))
+
+no_value : ∀ A. ℤ → A ✗ Slip
+  at ✗ Slip at "this is not a value: a text needs quotes"
+
+digits_at : Array Byte × ℤ × ℤ × ℤ → ℤ ✗ Slip
+  b, from, size, at ↦ each_digit b from (from + size) 0 at
+
+each_digit : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ ✗ Slip
+  _, from, end, n, _   ↦ n   when from ≥ end
+  b, from, end, n, at  ↦ byte_at b from ∈ 48‥57 ▷ (True ↦ each_digit b (from + 1) end (n * 10 + byte_at b from - 48) at; False ↦ no_value at)
+
+marked : Array Byte × ℤ × Byte × ℤ → 𝟙 ✗ Slip
+  b, from, wanted, at ↦ byte_at b from = wanted ▷ (True ↦ (); False ↦ no_value at)
+
+day_at : Array Byte × ℤ → Day ✗ Slip
+  b, at ↦ (digits_at b 0 4 at, marked b 4 45 at, digits_at b 5 2 at, marked b 7 45 at, digits_at b 8 2 at) ▷ (year, _, month, _, day ↦ month ∈ 1‥12 ∧ day ≥ 1 ∧ day ≤ days_in year month ▷ (True ↦ Day year month day; False ✗ Slip at "there is no such day"))
+
+days_in : ℤ × ℤ → ℤ
+  year, 2   ↦ year mod 4 = 0 ∧ (year mod 100 ≠ 0 ∨ year mod 400 = 0) ▷ (True ↦ 29; False ↦ 28)
+  _, month  ↦ month = 4 ∨ month = 6 ∨ month = 9 ∨ month = 11 ▷ (True ↦ 30; False ↦ 31)
+
+clock_at : Array Byte × ℤ × ℤ → Clock × ℤ ✗ Slip
+  b, from, at ↦ (digits_at b from 2 at, marked b (from + 2) 58 at, digits_at b (from + 3) 2 at) ▷ (hour, _, minute ↦ (byte_at b (from + 5) = 58 ▷ (
+      True ↦ digits_at b (from + 6) 2 at ▷ (second ↦ byte_at b (from + 8) = 46 ▷ (
+      True ↦ skipped b (from + 9) (c ↦ c ∈ 48‥57) ▷ (end ↦ end = from + 9 ▷ (True ↦ no_value at; False ↦ (second, nanoseconds b (from + 9) end 0 9, end)));
+      False ↦ (second, 0, from + 8)));
+      False ↦ (0, 0, from + 5))) ▷ (second, nanosecond, end ↦ hour < 24 ∧ minute < 60 ∧ second ≤ 60 ▷ (True ↦ (Clock {hour, minute, second, nanosecond}, end); False ✗ Slip at "there is no such time")))
+
+nanoseconds : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ
+  _, _, _, n, left       ↦ n   when left ≤ 0
+  b, from, end, n, left  ↦ nanoseconds b (from + 1) end (n * 10 + byte_at b from - 48) (left - 1)   when from < end
+  b, from, end, n, left  ↦ nanoseconds b from end (n * 10) (left - 1)
+
+offset_at : Array Byte × ℤ × ℤ → ℤ ✗ Slip
+  b, from, at ↦ byte_at b from ▷ (
+      90 ↦ from + 1 = #b ▷ (True ↦ 0; False ↦ no_value at);
+      122 ↦ from + 1 = #b ▷ (True ↦ 0; False ↦ no_value at);
+      sign ↦ (sign = 43 ∨ sign = 45) ∧ from + 6 = #b ▷ (
+      False ↦ no_value at;
+      True ↦ (digits_at b (from + 1) 2 at, marked b (from + 3) 58 at, digits_at b (from + 4) 2 at) ▷ (hours, _, minutes ↦ hours < 24 ∧ minutes < 60 ▷ (True ↦ (hours * 60 + minutes) * (sign = 45 ▷ (True ↦ -1; False ↦ 1)); False ✗ Slip at "there is no such distance from UTC"))))
+
+day_from : Text → Maybe Day
+  t ↦ time_of (bytes t) 0 ▷ (OnDay day ↦ Some day; _ ↦ None; ✗ _ ↦ None)
+
+clock_from : Text → Maybe Clock
+  t ↦ time_of (bytes t) 0 ▷ (AtClock clock ↦ Some clock; _ ↦ None; ✗ _ ↦ None)
+
+with_header : Node × List Key → Node ✗ Slip
+  trust finishes
+  Branch kind n items, [Key at w]       ↦ find items w ▷ (
+      None ↦ Branch kind (n + 1) (put items w (n, Branch Headed 0 empty));
+      Some (place, Branch Implied m inner) ↦ Branch kind n (put items w (place, Branch Headed m inner));
+      Some _ ✗ Slip at ("`" ⧺ w ⧺ "` is already given"))
+  Branch kind n items, Key at w ∷ rest  ↦ stepped kind n items at w Implied (inner ↦ with_header inner rest)
+  node, _                               ↦ node
+
+with_row : Node × List Key → Node ✗ Slip
+  trust finishes
+  Branch kind n items, [Key at w]       ↦ find items w ▷ (
+      None ↦ Branch kind (n + 1) (put items w (n, Rows [Branch Headed 0 empty]));
+      Some (place, Rows rows) ↦ Branch kind n (put items w (place, Rows (Branch Headed 0 empty ∷ rows)));
+      Some _ ✗ Slip at ("`" ⧺ w ⧺ "` is already given"))
+  Branch kind n items, Key at w ∷ rest  ↦ stepped kind n items at w Implied (inner ↦ with_row inner rest)
+  node, _                               ↦ node
+
+stepped : Kind × ℤ × Table (ℤ × Node) × ℤ × Text × Kind × (Node → Node ✗ Slip) → Node ✗ Slip
+  kind, n, items, at, w, new, f ↦ find items w ▷ (
+      None ↦ Branch kind (n + 1) (put items w (n, f (Branch new 0 empty)));
+      Some (place, Branch old m inner) ↦ (old, new) ▷ (
+      Headed, Dotted ✗ Slip at ("`" ⧺ w ⧺ "` is already given");
+      _, Dotted ↦ Branch kind n (put items w (place, f (Branch Dotted m inner)));
+      _, _ ↦ Branch kind n (put items w (place, f (Branch old m inner))));
+      Some (place, Rows (row ∷ rows)) ↦ new ▷ (Dotted ✗ Slip at ("`" ⧺ w ⧺ "` is already given"); _ ↦ Branch kind n (put items w (place, Rows (f row ∷ rows))));
+      Some _ ✗ Slip at ("`" ⧺ w ⧺ "` is already given, and is not a table"))
+
+with_setting : Node × List Key × List Key × Toml → Node ✗ Slip
+  trust finishes
+  Branch kind n items, Key at w ∷ rest, path, v  ↦ stepped kind n items at w Implied (inner ↦ with_setting inner rest path v)
+  Branch kind n items, [], [Key at w], v       ↦ find items w ▷ (None ↦ Branch kind (n + 1) (put items w (n, Leaf v)); Some _ ✗ Slip at ("`" ⧺ w ⧺ "` is already given"))
+  Branch kind n items, [], Key at w ∷ rest, v  ↦ stepped kind n items at w Dotted (inner ↦ with_setting inner [] rest v)
+  node, _, _, _                                ↦ node
+
+time_text : Toml → Text
+  OnDay day               ↦ day_text day
+  AtClock clock           ↦ clock_text clock
+  Local day clock         ↦ day_text day ⧺ "T" ⧺ clock_text clock
+  Exact day clock offset  ↦ day_text day ⧺ "T" ⧺ clock_text clock ⧺ offset_text offset
+  _                       ↦ ""
+
+day_text : Day → Text
+  Day year month day ↦ pad_start (decimal year) 4 '0' ⧺ "-" ⧺ two month ⧺ "-" ⧺ two day
+
+clock_text : Clock → Text
+  Clock {hour, minute, second, nanosecond} ↦ two hour ⧺ ":" ⧺ two minute ⧺ ":" ⧺ two second ⧺ (nanosecond = 0 ▷ (True ↦ ""; False ↦ "." ⧺ shorter nanosecond 9))
+
+shorter : ℤ × ℤ → Text
+  n, size  ↦ shorter (n / 10) (size - 1)   when size > 1 ∧ n mod 10 = 0
+  n, size  ↦ pad_start (decimal n) size '0'
+
+offset_text : ℤ → Text
+  0  ↦ "Z"
+  n  ↦ (n < 0 ▷ (True ↦ ("-", -n); False ↦ ("+", n))) ▷ (sign, n ↦ sign ⧺ two (n / 60) ⧺ ":" ⧺ two (n mod 60))
+
+two : ℤ → Text
+  n ↦ pad_start (decimal n) 2 '0'
+
+toml_text : Toml → Text ✗ Unfit
+  Obj ms  ↦ table_onto "" ms ""
+  _       ✗ Unfit [] "a TOML file is a table"
+
+table_onto : Text × List (Text × Toml) × Text → Text
+  trust finishes
+  out, ms, path  ↦ fold ms (fold ms out (out, (w, v) ↦ value_line out w v)) (out, (w, v) ↦ tables_onto out (path ⧺ (path = "" ▷ (True ↦ ""; False ↦ ".")) ⧺ key_text w) v)
+
+value_line : Text × Text × Toml → Text
+  out, w, v ↦ is_table v ▷ (True ↦ out; False ↦ out ⧺ key_text w ⧺ " = " ⧺ value_text v ⧺ "\n")
+
+is_table : Toml → Bool
+  Obj _         ↦ True
+  Arr (v ∷ vs)  ↦ every_object (v ∷ vs)
+  _             ↦ False
+
+every_object : List Toml → Bool
+  []            ↦ True
+  Obj _ ∷ rest  ↦ every_object rest
+  _             ↦ False
+
+tables_onto : Text × Text × Toml → Text
+  trust finishes
+  out, path, Obj ms  ↦ table_onto (needs_head ms ▷ (True ↦ gap out ⧺ "[" ⧺ path ⧺ "]\n"; False ↦ out)) ms path
+  out, path, Arr vs  ↦ is_table (Arr vs) ▷ (True ↦ fold vs out (out, v ↦ row_onto out path v); False ↦ out)
+  out, _, _          ↦ out
+
+row_onto : Text × Text × Toml → Text
+  trust finishes
+  out, path, Obj ms  ↦ table_onto (gap out ⧺ "[[" ⧺ path ⧺ "]]\n") ms path
+  out, _, _          ↦ out
+
+gap : Text → Text
+  ""   ↦ ""
+  out  ↦ out ⧺ "\n"
+
+needs_head : List (Text × Toml) → Bool
+  []  ↦ True
+  ms  ↦ has_value ms
+
+has_value : List (Text × Toml) → Bool
+  []             ↦ False
+  (_, v) ∷ rest  ↦ ¬ is_table v ∨ has_value rest
+
+key_text : Text → Text
+  w ↦ bytes w ▷ (b ↦ #b > 0 ∧ skipped b 0 is_bare = #b ▷ (True ↦ w; False ↦ quoted w))
+
+value_text : Toml → Text
+  trust finishes
+  Str t     ↦ quoted t
+  Whole n   ↦ decimal n
+  Real x    ↦ is_number x ▷ (False ↦ "nan"; True ↦ is_finite x ▷ (True ↦ show_float x; False ↦ x > 0 ▷ (True ↦ "inf"; False ↦ "-inf")))
+  Flag yes  ↦ yes ▷ (True ↦ "true"; False ↦ "false")
+  Arr vs    ↦ "[" ⧺ join (map vs value_text) ", " ⧺ "]"
+  Obj []    ↦ "{}"
+  Obj ms    ↦ "{ " ⧺ join (map ms (w, v ↦ key_text w ⧺ " = " ⧺ value_text v)) ", " ⧺ " }"
+  time      ↦ time_text time
+
+quoted : Text → Text
+  t ↦ "\"" ⧺ (t ▷ escaped) ⧺ "\""
+
+escaped : Char ⇝¹ Text
+  Done ""
+  Done s ? ⊣           ! s
+  Done s ? c ∈ "\"\\"  ⇒ Done (s ⧺ "\\" ⧺ text c)
+  Done s ? '\n'        ⇒ Done (s ⧺ "\\n")
+  Done s ? '\t'        ⇒ Done (s ⧺ "\\t")
+  Done s ? '\r'        ⇒ Done (s ⧺ "\\r")
+  Done s ? c           ⇒ Done (s ⧺ "\\u00" ⧺ hex_digit (code c / 16) ⧺ hex_digit (code c mod 16))   when code c < 32 ∨ code c = 127
+  Done s ? c           ⇒ Done (s ⧺ text c)
+
+hex_digit : ℤ → Text
+  n  ↦ text (scalar (n mod 16 + 48))   when n mod 16 < 10
+  n  ↦ text (scalar (n mod 16 + 87))
+
+again : Text → Text ✗ BadText ⊎ Unfit
+  t ↦ toml_text (read_toml t)
+
+test again
+  "a.b = 0x_1"     ✗ BadText {at = 6, line = 1, column = 7, reason = "this is not a value: a text needs quotes"}
+  "b = 1\n\"x y\" = [1.5, {c = 2024-02-29 10:00Z}]\n[t.u]\nd = '\\'\n[[r]]\n[[r]]\ne=\"\"\"\n1\\\n  2\"\"\""
+      ↦ "b = 1\n\"x y\" = [1.5, { c = 2024-02-29T10:00:00Z }]\n\n[t.u]\nd = \"\\\\\"\n\n[[r]]\n\n[[r]]\ne = \"12\"\n"
+  "[a]\nb=1\n[a]"  ✗ BadText {at = 9, line = 3, column = 2, reason = "`a` is already given"}

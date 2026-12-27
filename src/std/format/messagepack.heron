@@ -1,0 +1,206 @@
+gives decode, encode, pack_plain, plain_pack, Pack ⊎, PackToken ⊎, NumberTooWide ⊎, read_pack, pack_at, token_at, pack_bytes, field, timestamp, time_in
+
+use std/data/list (try_fold)
+use std/format/plain
+use std/format/scan
+use std/number/float (is_number)
+
+Pack          = Nil ⊎ Flag Bool ⊎ Whole ℤ ⊎ Real F64 ⊎ Str Text ⊎ Octets (Array Byte) ⊎ Arr (List Pack) ⊎ Dict (List (Pack × Pack)) ⊎ Extension (0‥255) (Array Byte)
+PackToken     = Item Pack ⊎ ArrStart ℤ ⊎ DictStart ℤ
+NumberTooWide = NumberTooWide ℤ
+Word          = ℤ mod 2^32
+Long          = ℤ mod 2^64
+Frame         = InArr ℤ (List Pack) ⊎ InDict ℤ (List (Pack × Pack)) ⊎ AfterKey ℤ (List (Pack × Pack)) Pack
+
+decode : ∀ A. Array Byte × Shape A → A ✗ BadData ⊎ Unfit
+  src, wanted ↦ from_plain (pack_plain (read_pack src)) wanted
+
+encode : ∀ A. A × Shape A → Array Byte ✗ NumberTooWide
+  x, given_shape ↦ pack_bytes (plain_pack (to_plain x given_shape))
+
+pack_plain : Pack → Plain
+  Nil            ↦ NoValue
+  Flag b         ↦ Truth b
+  Whole n        ↦ Number n
+  Real x         ↦ Fraction x
+  Str t          ↦ Words t
+  Octets b       ↦ Blob b
+  Arr vs         ↦ Row (map vs pack_plain)
+  Dict ms        ↦ Fields (map ms (k, v ↦ (key_text k, pack_plain v)))
+  Extension _ b  ↦ Blob b
+
+key_text : Pack → Text
+  Str t    ↦ t
+  Whole n  ↦ decimal n
+  _        ↦ ""
+
+plain_pack : Plain → Pack
+  NoValue     ↦ Nil
+  Truth b     ↦ Flag b
+  Number n    ↦ Whole n
+  Fraction x  ↦ Real x
+  Words t     ↦ Str t
+  Blob b      ↦ Octets b
+  Row vs      ↦ Arr (map vs plain_pack)
+  Fields ms   ↦ Dict (map ms (w, v ↦ (Str w, plain_pack v)))
+
+field : Pack × Text → Maybe Pack
+  Dict ms, name  ↦ member_named ms name
+  _, _           ↦ None
+
+member_named : List (Pack × Pack) × Text → Maybe Pack
+  [], _                    ↦ None
+  (Str k, v) ∷ rest, name  ↦ k = name ▷ (True ↦ Some v; False ↦ member_named rest name)
+  _ ∷ rest, name           ↦ member_named rest name
+
+read_pack : Array Byte → Pack ✗ BadData
+  src ↦ pack_at src 0 ▷ (v, at ↦ at = #src ▷ (True ↦ v; False ✗ BadData at "bytes are left over"))
+
+pack_at : Array Byte × ℤ → Pack × ℤ ✗ BadData
+  src, at ↦ value_from src at []
+
+value_from : Array Byte × ℤ × List Frame → Pack × ℤ ✗ BadData
+  trust finishes
+  src, at, frames  ↦ token_at src at ▷ (
+      Item v, after ↦ given_to src after v frames;
+      ArrStart n, after ↦ opened src after (InArr n []) frames;
+      DictStart n, after ↦ opened src after (InDict n []) frames)
+
+opened : Array Byte × ℤ × Frame × List Frame → Pack × ℤ ✗ BadData
+  trust finishes
+  src, at, InArr 0 vs, frames   ↦ given_to src at (Arr (reverse vs)) frames
+  src, at, InDict 0 ms, frames  ↦ given_to src at (Dict (reverse ms)) frames
+  src, at, frame, frames        ↦ value_from src at (frame ∷ frames)
+
+given_to : Array Byte × ℤ × Pack × List Frame → Pack × ℤ ✗ BadData
+  trust finishes
+  _, at, v, []                             ↦ (v, at)
+  src, at, v, InArr left vs ∷ frames       ↦ opened src at (InArr (left - 1) (v ∷ vs)) frames
+  src, at, v, InDict left ms ∷ frames      ↦ value_from src at (AfterKey left ms v ∷ frames)
+  src, at, v, AfterKey left ms k ∷ frames  ↦ opened src at (InDict (left - 1) ((k, v) ∷ ms)) frames
+
+token_at : Array Byte × ℤ → PackToken × ℤ ✗ BadData
+  src, at ↦ big_at src at 1 ▷ (
+      n ↦ (Item (Whole n), at + 1) when n < 0x80;
+      n ↦ (DictStart (n - 0x80), at + 1) when n < 0x90;
+      n ↦ (ArrStart (n - 0x90), at + 1) when n < 0xa0;
+      n ↦ text_token src (at + 1) (n - 0xa0) when n < 0xc0;
+      n ↦ (Item (Whole (n - 0x100)), at + 1) when n ≥ 0xe0;
+      0xc0 ↦ (Item Nil, at + 1);
+      0xc2 ↦ (Item (Flag False), at + 1);
+      0xc3 ↦ (Item (Flag True), at + 1);
+      0xc4 ↦ blob_token src (at + 2) (big_at src (at + 1) 1);
+      0xc5 ↦ blob_token src (at + 3) (big_at src (at + 1) 2);
+      0xc6 ↦ blob_token src (at + 5) (big_at src (at + 1) 4);
+      0xc7 ↦ extension_token src (at + 2) (big_at src (at + 1) 1);
+      0xc8 ↦ extension_token src (at + 3) (big_at src (at + 1) 2);
+      0xc9 ↦ extension_token src (at + 5) (big_at src (at + 1) 4);
+      0xca ↦ (Item (Real (double (single_of_bits (big_at src (at + 1) 4 mod Word)))), at + 5);
+      0xcb ↦ (Item (Real (float_of_bits (big_at src (at + 1) 8 mod Long))), at + 9);
+      0xcc ↦ (Item (Whole (big_at src (at + 1) 1)), at + 2);
+      0xcd ↦ (Item (Whole (big_at src (at + 1) 2)), at + 3);
+      0xce ↦ (Item (Whole (big_at src (at + 1) 4)), at + 5);
+      0xcf ↦ (Item (Whole (big_at src (at + 1) 8)), at + 9);
+      0xd0 ↦ (Item (Whole (below_zero (big_at src (at + 1) 1) 0x100)), at + 2);
+      0xd1 ↦ (Item (Whole (below_zero (big_at src (at + 1) 2) 0x10000)), at + 3);
+      0xd2 ↦ (Item (Whole (below_zero (big_at src (at + 1) 4) 0x100000000)), at + 5);
+      0xd3 ↦ (Item (Whole (below_zero (big_at src (at + 1) 8) 0x10000000000000000)), at + 9);
+      0xd4 ↦ extension_token src (at + 1) 1;
+      0xd5 ↦ extension_token src (at + 1) 2;
+      0xd6 ↦ extension_token src (at + 1) 4;
+      0xd7 ↦ extension_token src (at + 1) 8;
+      0xd8 ↦ extension_token src (at + 1) 16;
+      0xd9 ↦ text_token src (at + 2) (big_at src (at + 1) 1);
+      0xda ↦ text_token src (at + 3) (big_at src (at + 1) 2);
+      0xdb ↦ text_token src (at + 5) (big_at src (at + 1) 4);
+      0xdc ↦ (ArrStart (big_at src (at + 1) 2), at + 3);
+      0xdd ↦ (ArrStart (big_at src (at + 1) 4), at + 5);
+      0xde ↦ (DictStart (big_at src (at + 1) 2), at + 3);
+      0xdf ↦ (DictStart (big_at src (at + 1) 4), at + 5);
+      _ ✗ BadData at "no value starts like this")
+
+below_zero : ℤ × ℤ → ℤ
+  n, size ↦ n * 2 ≥ size ▷ (True ↦ n - size; False ↦ n)
+
+text_token : Array Byte × ℤ × ℤ → PackToken × ℤ ✗ BadData
+  src, at, size ↦ text_of_bytes (content_part src at size) ▷ (Some t ↦ (Item (Str t), at + size); None ✗ BadData at "these bytes are not UTF-8")
+
+blob_token : Array Byte × ℤ × ℤ → PackToken × ℤ ✗ BadData
+  src, at, size ↦ (Item (Octets (content_part src at size)), at + size)
+
+extension_token : Array Byte × ℤ × ℤ → PackToken × ℤ ✗ BadData
+  src, at, size ↦ need src at 1 ▷ (_ ↦ (Item (Extension (byte_at src at) (content_part src (at + 1) size)), at + 1 + size))
+
+pack_bytes : Pack → Array Byte ✗ NumberTooWide
+  v ↦ onto [] v
+
+onto : Array Byte × Pack → Array Byte ✗ NumberTooWide
+  trust finishes
+  out, Nil               ↦ out ⧺ [0xc0]
+  out, Flag False        ↦ out ⧺ [0xc2]
+  out, Flag True         ↦ out ⧺ [0xc3]
+  out, Whole n           ↦ whole_onto out n
+  out, Real x            ↦ out ⧺ real_bytes x
+  out, Str t             ↦ bytes t ▷ (b ↦ sized_onto out (#b) 0xa0 32 0xd9 0xda 0xdb ⧺ b)
+  out, Octets b          ↦ sized_onto out (#b) 0 0 0xc4 0xc5 0xc6 ⧺ b
+  out, Arr vs            ↦ try_fold vs (sized_onto out (#vs) 0x90 16 0 0xdc 0xdd) onto
+  out, Dict ms           ↦ try_fold ms (sized_onto out (#ms) 0x80 16 0 0xde 0xdf) (out, (k, v) ↦ onto (onto out k) v)
+  out, Extension kind b  ↦ #b ▷ (
+      1 ↦ out ⧺ [0xd4];
+      2 ↦ out ⧺ [0xd5];
+      4 ↦ out ⧺ [0xd6];
+      8 ↦ out ⧺ [0xd7];
+      16 ↦ out ⧺ [0xd8];
+      n ↦ sized_onto out n 0 0 0xc7 0xc8 0xc9) ▷ (out ↦ out ⧺ [kind] ⧺ b)
+
+sized_onto : Array Byte × ℤ × ℤ × ℤ × Byte × Byte × Byte → Array Byte ✗ NumberTooWide
+  out, n, first, room, _, _, _  ↦ out ⧺ [(first + n) mod 256]    when n < room
+  out, n, _, _, one, _, _       ↦ out ⧺ [one, n mod 256]         when one > 0 ∧ n < 256
+  out, n, _, _, _, two, _       ↦ out ⧺ [two] ⧺ big_bytes n 2    when n < 0x10000
+  out, n, _, _, _, _, four      ↦ out ⧺ [four] ⧺ big_bytes n 4   when n < 0x100000000
+  _, n, _, _, _, _, _           ✗ NumberTooWide n
+
+whole_onto : Array Byte × ℤ → Array Byte ✗ NumberTooWide
+  out, n  ↦ out ⧺ [n mod 256]   when -32 ≤ n ∧ n < 128
+  out, n  ↦ n ≥ 0 ▷ (
+      True ↦ width_of n 0x100 0x10000 0x100000000 0x10000000000000000 ▷ (0 ↦ out ⧺ [0xcc] ⧺ big_bytes n 1; 1 ↦ out ⧺ [0xcd] ⧺ big_bytes n 2; 2 ↦ out ⧺ [0xce] ⧺ big_bytes n 4; 3 ↦ out ⧺ [0xcf] ⧺ big_bytes n 8; _ ✗ NumberTooWide n);
+      False ↦ width_of (-1 - n) 0x80 0x8000 0x80000000 0x8000000000000000 ▷ (0 ↦ out ⧺ [0xd0] ⧺ big_bytes n 1; 1 ↦ out ⧺ [0xd1] ⧺ big_bytes n 2; 2 ↦ out ⧺ [0xd2] ⧺ big_bytes n 4; 3 ↦ out ⧺ [0xd3] ⧺ big_bytes n 8; _ ✗ NumberTooWide n))
+
+width_of : ℤ × ℤ × ℤ × ℤ × ℤ → ℤ
+  n, a, b, c, d ↦ n < a ▷ (True ↦ 0; False ↦ n < b ▷ (True ↦ 1; False ↦ n < c ▷ (True ↦ 2; False ↦ n < d ▷ (True ↦ 3; False ↦ 4))))
+
+real_bytes : F64 → Array Byte
+  x ↦ ¬ is_number x ∨ float_bits (double (single x)) = float_bits x ▷ (True ↦ [0xca] ⧺ big_bytes (residue (single_bits (single x))) 4; False ↦ [0xcb] ⧺ big_bytes (residue (float_bits x)) 8)
+
+timestamp : ℤ × (0‥999999999) → Pack
+  seconds, nanoseconds  ↦ Extension 255 (big_bytes seconds 4)                          when nanoseconds = 0 ∧ 0 ≤ seconds ∧ seconds < 2^32
+  seconds, nanoseconds  ↦ Extension 255 (big_bytes (nanoseconds * 2^34 + seconds) 8)   when 0 ≤ seconds ∧ seconds < 2^34
+  seconds, nanoseconds  ↦ Extension 255 (big_bytes nanoseconds 4 ⧺ big_bytes seconds 8)
+
+time_in : Pack → Maybe (ℤ × ℤ)
+  Extension 255 b  ↦ time_from b ▷ (seconds, nanoseconds ↦ nanoseconds < 1000000000 ▷ (True ↦ Some (seconds, nanoseconds); False ↦ None); ✗ _ ↦ None)
+  _                ↦ None
+
+time_from : Array Byte → ℤ × ℤ ✗ BadData
+  b ↦ #b ▷ (
+      4 ↦ (big_at b 0 4, 0);
+      8 ↦ big_at b 0 8 ▷ (n ↦ (n mod 2^34, n / 2^34));
+      12 ↦ (below_zero (big_at b 4 8) (2^64), big_at b 0 4);
+      _ ✗ BadData 0 "a time has 4, 8 or 12 bytes")
+
+times : ℤ × (0‥999999999) → Maybe (ℤ × ℤ)
+  a, b ↦ time_in (timestamp a b)
+
+test times
+  (5, 0)     ↦ Some (5, 0)
+  (2^33, 7)  ↦ Some (2^33, 7)
+  (-3, 999)  ↦ Some (-3, 999)
+  (2^40, 0)  ↦ Some (2^40, 0)
+
+wrong_in : Array Byte → Text
+  b ↦ read_pack b ▷ (_ ↦ ""; ✗ wrong ↦ explain_data wrong)
+
+test wrong_in
+  [0x92, 1]     ↦ "[BAD_DATA]: the content ends too early, at byte 2\n"
+  [0xc1]        ↦ "[BAD_DATA]: no value starts like this, at byte 0\n"
+  [0xa1, 0xff]  ↦ "[BAD_DATA]: these bytes are not UTF-8, at byte 1\n"

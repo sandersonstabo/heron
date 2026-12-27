@@ -1,0 +1,418 @@
+gives decode, encode, value_at, value_as, value_bytes, AvroFile ⊎, open_avro, open_avro_as, next_rows, read_avro, avro_bytes, marked_bytes, marked_mark
+
+use std/compress/deflate as deflate
+use std/compress/snappy as snappy
+use std/compress/zstd as zstd
+use std/data/table
+use std/encoding/varint (to_varint, zigzag, from_zigzag)
+use std/format/avro/schema
+use std/format/json (Json, json_text)
+use std/format/plain
+use std/format/scan
+use std/hash/crc32 as crc32
+use std/hash/md5 as md5
+
+Read     = Read {src : Array Byte, end : ℤ, written : Table AvroType, wanted : Table AvroType}
+AvroFile = AvroFile {schema : AvroSchema, wanted : Maybe AvroSchema, notes : List (Text × Array Byte), codec : Text, mark : Array Byte, src : Array Byte, at : ℤ}
+Long     = ℤ mod 2^64
+Word     = ℤ mod 2^32
+
+magic       = bytes "Obj\u{1}"
+most_opened = 0x10000000
+
+decode : ∀ A. AvroSchema × Array Byte × Shape A → A ✗ BadData ⊎ Unfit
+  s, src, wanted ↦ value_at s src 0 ▷ (p, after ↦ after = #src ▷ (True ↦ from_plain p wanted; False ✗ BadData after "nothing can follow the value"))
+
+encode : ∀ A. AvroSchema × A × Shape A → Array Byte ✗ Unfit
+  s, x, given_shape ↦ value_bytes s (to_plain x given_shape)
+
+value_at : AvroSchema × Array Byte × ℤ → Plain × ℤ ✗ BadData
+  s, src, at ↦ value_from (Read {src, end = #src, written = s.named, wanted = empty}) s.root None at 0
+
+value_as : AvroSchema × AvroSchema × Array Byte × ℤ → Plain × ℤ ✗ BadData
+  written, wanted, src, at ↦ value_from (Read {src, end = #src, written = written.named, wanted = wanted.named}) written.root (Some wanted.root) at 0
+
+long_from : Read × ℤ → ℤ × ℤ ✗ BadData
+  r, at ↦ varint_from r.src at r.end ▷ (n, after ↦ (from_zigzag n, after))
+
+value_from : Read × AvroType × Maybe AvroType × ℤ × ℤ → Plain × ℤ ✗ BadData
+  trust finishes
+  r, kind, wanted, at, depth  ↦ depth > 1000000 ▷ (
+      True ✗ BadData at "this is nested deeper than a million levels";
+      False ↦ (meant r.written kind, wanted) ▷ (
+      UnionType kinds, _ ↦ long_from r at ▷ (n, after ↦ branch_at kinds n ▷ (Some kind ↦ value_from r kind wanted after (depth + 1); None ✗ BadData at "this union has no such branch"));
+      kind, None ↦ value_with r kind None at depth;
+      kind, Some goal ↦ meant r.wanted goal ▷ (
+          UnionType goals ↦ first_agreeing r kind goals ▷ (Some goal ↦ value_with r kind (Some goal) at depth; None ✗ BadData at "no branch of the wanted union takes this value");
+          goal ↦ agrees r kind goal ▷ (True ↦ value_with r kind (Some goal) at depth; False ✗ BadData at "the wanted schema has another type here"))))
+
+branch_at : List AvroType × ℤ → Maybe AvroType
+  _, n            ↦ None   when n < 0
+  [], _           ↦ None
+  kind ∷ rest, n  ↦ n = 0 ▷ (True ↦ Some kind; False ↦ branch_at rest (n - 1))
+
+first_agreeing : Read × AvroType × List AvroType → Maybe AvroType
+  _, _, []              ↦ None
+  r, kind, goal ∷ rest  ↦ meant r.wanted goal ▷ (goal ↦ agrees r kind goal ▷ (True ↦ Some goal; False ↦ first_agreeing r kind rest))
+
+agrees : Read × AvroType × AvroType → Bool
+  trust finishes
+  r, kind, goal  ↦ (kind, goal) ▷ (
+      NullType, NullType ↦ True;
+      BooleanType, BooleanType ↦ True;
+      IntType, IntType ↦ True;
+      IntType, LongType ↦ True;
+      IntType, FloatType ↦ True;
+      IntType, DoubleType ↦ True;
+      LongType, LongType ↦ True;
+      LongType, FloatType ↦ True;
+      LongType, DoubleType ↦ True;
+      FloatType, FloatType ↦ True;
+      FloatType, DoubleType ↦ True;
+      DoubleType, DoubleType ↦ True;
+      StringType, StringType ↦ True;
+      StringType, BytesType ↦ True;
+      BytesType, BytesType ↦ True;
+      BytesType, StringType ↦ True;
+      ArrayType a, ArrayType b ↦ inner_agrees r a b;
+      MapType a, MapType b ↦ inner_agrees r a b;
+      RecordType a _ _, RecordType b others _ ↦ is_same_name a b others;
+      EnumType a _ _ _, EnumType b others _ _ ↦ is_same_name a b others;
+      FixedType a _ size, FixedType b others other ↦ size = other ∧ is_same_name a b others;
+      _, _ ↦ False)
+
+inner_agrees : Read × AvroType × AvroType → Bool
+  trust finishes
+  r, a, b  ↦ (meant r.written a, meant r.wanted b) ▷ (
+      UnionType _, _ ↦ True;
+      a, UnionType goals ↦ first_agreeing r a goals ▷ (Some _ ↦ True; None ↦ False);
+      a, b ↦ agrees r a b)
+
+is_same_name : Text × Text × List Text → Bool
+  a, b, others ↦ own_name a = own_name b ∨ is_among a others
+
+is_among : Text × List Text → Bool
+  _, []        ↦ False
+  a, b ∷ rest  ↦ a = b ∨ own_name a = own_name b ∨ is_among a rest
+
+value_with : Read × AvroType × Maybe AvroType × ℤ × ℤ → Plain × ℤ ✗ BadData
+  trust finishes
+  r, kind, goal, at, depth  ↦ kind ▷ (
+      NullType ↦ (NoValue, at);
+      BooleanType ↦ at ≥ r.end ∨ byte_at r.src at > 1 ▷ (True ✗ BadData at "this is not true or false"; False ↦ (Truth (byte_at r.src at = 1), at + 1));
+      IntType ↦ long_from r at ▷ (n, after ↦ n ∈ -0x80000000‥0x7fffffff ▷ (True ↦ (as_number n goal, after); False ✗ BadData at "this number does not fit into an int"));
+      LongType ↦ long_from r at ▷ (n, after ↦ (as_number n goal, after));
+      FloatType ↦ fixed_end r at 4 ▷ (after ↦ (Fraction (double (single_of_bits (little_at r.src at 4 mod Word))), after));
+      DoubleType ↦ fixed_end r at 8 ▷ (after ↦ (Fraction (float_of_bits (little_at r.src at 8 mod Long)), after));
+      BytesType ↦ sized_from r at ▷ (from, after ↦ (goal ▷ (Some StringType ↦ Words (text_in r from after); _ ↦ Blob (content_part r.src from (after - from))), after));
+      StringType ↦ sized_from r at ▷ (from, after ↦ (goal ▷ (Some BytesType ↦ Blob (content_part r.src from (after - from)); _ ↦ Words (text_in r from after)), after));
+      FixedType _ _ size ↦ fixed_end r at size ▷ (after ↦ (Blob (content_part r.src at size), after));
+      EnumType _ _ symbols _ ↦ long_from r at ▷ (n, after ↦ symbol_at symbols n ▷ (Some w ↦ (Words (wanted_symbol w goal at), after); None ✗ BadData at "this enum has no such name"));
+      ArrayType inner ↦ each_block r inner (goal ▷ (Some (ArrayType goal) ↦ Some goal; _ ↦ None)) at False (depth + 1) [] ▷ (found, after ↦ (Row (map found (_, p ↦ p)), after));
+      MapType inner ↦ each_block r inner (goal ▷ (Some (MapType goal) ↦ Some goal; _ ↦ None)) at True (depth + 1) [] ▷ (found, after ↦ (Fields found, after));
+      RecordType _ _ fields ↦ goal ▷ (
+          Some (RecordType _ _ goals) ↦ each_field r fields (Some goals) at (depth + 1) empty ▷ (found, after ↦ (Fields (each_goal r goals found at), after));
+          _ ↦ each_plain_field r fields at (depth + 1) [] ▷ (found, after ↦ (Fields found, after)));
+      UnionType _ ↦ (NoValue, at);
+      Named _ ↦ (NoValue, at))
+
+as_number : ℤ × Maybe AvroType → Plain
+  n, Some FloatType   ↦ Fraction (double (single (float_from n)))
+  n, Some DoubleType  ↦ Fraction (float_from n)
+  n, _                ↦ Number n
+
+float_from : ℤ → F64
+  n ↦ loose_float (decimal n)
+
+fixed_end : Read × ℤ × ℤ → ℤ ✗ BadData
+  r, at, size ↦ at + size > r.end ▷ (True ✗ BadData at "the content ends too early"; False ↦ at + size)
+
+sized_from : Read × ℤ → ℤ × ℤ ✗ BadData
+  r, at ↦ long_from r at ▷ (size, from ↦ size < 0 ∨ size > r.end - from ▷ (True ✗ BadData at "the content ends too early"; False ↦ (from, from + size)))
+
+text_in : Read × ℤ × ℤ → Text ✗ BadData
+  r, from, end ↦ text_of_bytes (content_part r.src from (end - from)) ▷ (Some t ↦ t; None ✗ BadData from "these bytes are not UTF-8")
+
+symbol_at : List Text × ℤ → Maybe Text
+  _, n         ↦ None   when n < 0
+  [], _        ↦ None
+  w ∷ rest, n  ↦ n = 0 ▷ (True ↦ Some w; False ↦ symbol_at rest (n - 1))
+
+wanted_symbol : Text × Maybe AvroType × ℤ → Text ✗ BadData
+  w, Some (EnumType _ _ symbols fallback), at  ↦ is_in w symbols ▷ (True ↦ w; False ↦ fallback ▷ (Some other ↦ other; None ✗ BadData at ("the wanted schema has no `" ⧺ w ⧺ "` here")))
+  w, _, _  ↦ w
+
+is_in : Text × List Text → Bool
+  _, []        ↦ False
+  a, b ∷ rest  ↦ a = b ∨ is_in a rest
+
+each_block : Read × AvroType × Maybe AvroType × ℤ × Bool × ℤ × List (Text × Plain) → List (Text × Plain) × ℤ ✗ BadData
+  trust finishes
+  r, kind, goal, at, keyed, depth, found  ↦ long_from r at ▷ (count, from ↦ count = 0 ▷ (
+      True ↦ (reverse found, from);
+      False ↦ (count < 0 ▷ (True ↦ long_from r from ▷ (_, after ↦ (-count, after)); False ↦ (count, from))) ▷ (count, from ↦ count > r.end - from ▷ (
+      True ✗ BadData at "this block says that it holds more than there are bytes";
+      False ↦ each_member r kind goal from keyed depth count found ▷ (found, after ↦ each_block r kind goal after keyed depth found)))))
+
+each_member : Read × AvroType × Maybe AvroType × ℤ × Bool × ℤ × ℤ × List (Text × Plain) → List (Text × Plain) × ℤ ✗ BadData
+  trust finishes
+  r, kind, goal, at, keyed, depth, left, found  ↦ left ≤ 0 ▷ (
+      True ↦ (found, at);
+      False ↦ (keyed ▷ (True ↦ sized_from r at ▷ (from, after ↦ (text_in r from after, after)); False ↦ ("", at))) ▷ (w, from ↦ value_from r kind goal from depth ▷ (p, after ↦
+      each_member r kind goal after keyed depth (left - 1) ((w, p) ∷ found))))
+
+each_plain_field : Read × List AvroField × ℤ × ℤ × List (Text × Plain) → List (Text × Plain) × ℤ ✗ BadData
+  trust finishes
+  _, [], at, _, found            ↦ (reverse found, at)
+  r, f ∷ rest, at, depth, found  ↦ value_from r f.kind None at depth ▷ (p, after ↦ each_plain_field r rest after depth ((f.name, p) ∷ found))
+
+each_field : Read × List AvroField × Maybe (List AvroField) × ℤ × ℤ × Table Plain → Table Plain × ℤ ✗ BadData
+  trust finishes
+  _, [], _, at, _, found                ↦ (found, at)
+  r, f ∷ rest, goals, at, depth, found  ↦ (goals ▷ (Some fields ↦ field_wanted fields f.name; None ↦ None)) ▷ (
+      Some goal ↦ value_from r f.kind (Some goal.kind) at depth ▷ (p, after ↦ each_field r rest goals after depth (put found goal.name p));
+      None ↦ value_from r f.kind None at depth ▷ (_, after ↦ each_field r rest goals after depth found))
+
+field_wanted : List AvroField × Text → Maybe AvroField
+  fields, w ↦ keep fields (f ↦ f.name = w) ▷ (f ∷ _ ↦ Some f; [] ↦ keep fields (f ↦ is_in w f.aliases) ▷ (f ∷ _ ↦ Some f; [] ↦ None))
+
+each_goal : Read × List AvroField × Table Plain × ℤ → List (Text × Plain) ✗ BadData
+  trust finishes
+  _, [], _, _             ↦ []
+  r, f ∷ rest, found, at  ↦ (f.name, find found f.name ▷ (
+      Some p ↦ p;
+      None ↦ f.fallback ▷ (Some v ↦ fallback_plain r.wanted f.kind v at; None ✗ BadData at ("the wanted schema needs `" ⧺ f.name ⧺ "`, which was not written")))) ∷ each_goal r rest found at
+
+fallback_plain : Table AvroType × AvroType × Json × ℤ → Plain ✗ BadData
+  trust finishes
+  named, kind, v, at  ↦ (meant named kind, v) ▷ (
+      UnionType kinds, _ ↦ first_fallback named kinds v at;
+      NullType, Null ↦ NoValue;
+      BooleanType, Flag b ↦ Truth b;
+      IntType, Whole n ↦ Number n;
+      LongType, Whole n ↦ Number n;
+      FloatType, Whole n ↦ as_number n (Some FloatType);
+      DoubleType, Whole n ↦ as_number n (Some DoubleType);
+      FloatType, Num t ↦ Fraction (double (single (loose_float t)));
+      DoubleType, Num t ↦ Fraction (loose_float t);
+      StringType, Str t ↦ Words t;
+      BytesType, Str t ↦ Blob (low_bytes (bytes t) 0 []);
+      FixedType _ _ _, Str t ↦ Blob (low_bytes (bytes t) 0 []);
+      EnumType _ _ _ _, Str t ↦ Words t;
+      ArrayType inner, Arr vs ↦ Row (each_fallback named inner vs at);
+      MapType inner, Obj ms ↦ Fields (each_named_fallback named inner ms at);
+      RecordType _ _ fields, Obj ms ↦ Fields (each_field_fallback named fields ms at);
+      _, _ ✗ BadData at ("the default " ⧺ json_text v ⧺ " is not of its type"))
+
+first_fallback : Table AvroType × List AvroType × Json × ℤ → Plain ✗ BadData
+  trust finishes
+  _, [], v, at               ✗ BadData at ("the default " ⧺ json_text v ⧺ " is not of its type")
+  named, kind ∷ rest, v, at  ↦ fallback_plain named kind v at ▷ (p ↦ p; ✗ _ ↦ first_fallback named rest v at)
+
+each_fallback : Table AvroType × AvroType × List Json × ℤ → List Plain ✗ BadData
+  trust finishes
+  _, _, [], _              ↦ []
+  named, kind, v ∷ vs, at  ↦ fallback_plain named kind v at ∷ each_fallback named kind vs at
+
+each_named_fallback : Table AvroType × AvroType × List (Text × Json) × ℤ → List (Text × Plain) ✗ BadData
+  trust finishes
+  _, _, [], _                   ↦ []
+  named, kind, (w, v) ∷ ms, at  ↦ (w, fallback_plain named kind v at) ∷ each_named_fallback named kind ms at
+
+each_field_fallback : Table AvroType × List AvroField × List (Text × Json) × ℤ → List (Text × Plain) ✗ BadData
+  trust finishes
+  _, [], _, _              ↦ []
+  named, f ∷ rest, ms, at  ↦ (keep ms (w, _ ↦ w = f.name) ▷ ((_, v) ∷ _ ↦ Some v; [] ↦ f.fallback)) ▷ (
+      Some v ↦ (f.name, fallback_plain named f.kind v at) ∷ each_field_fallback named rest ms at;
+      None ✗ BadData at ("a default has no `" ⧺ f.name ⧺ "`"))
+
+low_bytes : Array Byte × ℤ × Array Byte → Array Byte ✗ BadData
+  trust finishes
+  b, at, out  ↦ at ≥ #b ▷ (
+      True ↦ out;
+      False ↦ byte_at b at ▷ (
+          first ↦ low_bytes b (at + 1) (out ⧺ [first]) when first < 128;
+          first ↦ low_bytes b (at + 2) (out ⧺ [(first mod 4 * 64 + byte_at b (at + 1) mod 64) mod 256]) when first < 196;
+          _ ✗ BadData 0 "a default for bytes holds characters up to 255"))
+
+value_bytes : AvroSchema × Plain → Array Byte ✗ Unfit
+  s, p ↦ value_onto s.named s.root p []
+
+value_onto : Table AvroType × AvroType × Plain × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  named, kind, p, out  ↦ (meant named kind, p) ▷ (
+      UnionType kinds, _ ↦ branch_for named kinds p 0 ▷ (Some (at, kind) ↦ value_onto named kind p (out ⧺ long_bytes at); None ✗ Unfit [] "no branch of this union takes this value");
+      NullType, NoValue ↦ out;
+      BooleanType, Truth b ↦ out ⧺ [b ▷ (True ↦ 1; False ↦ 0)];
+      IntType, Number n ↦ n ∈ -0x80000000‥0x7fffffff ▷ (True ↦ out ⧺ long_bytes n; False ✗ Unfit [] (decimal n ⧺ " does not fit into an int"));
+      LongType, Number n ↦ n ∈ -0x8000000000000000‥0x7fffffffffffffff ▷ (True ↦ out ⧺ long_bytes n; False ✗ Unfit [] (decimal n ⧺ " does not fit into a long"));
+      FloatType, Number n ↦ value_onto named kind (Fraction (float_from n)) out;
+      DoubleType, Number n ↦ value_onto named kind (Fraction (float_from n)) out;
+      FloatType, Fraction x ↦ out ⧺ little_bytes (residue (single_bits (single x))) 4;
+      DoubleType, Fraction x ↦ out ⧺ little_bytes (residue (float_bits x)) 8;
+      BytesType, Blob b ↦ out ⧺ long_bytes (#b) ⧺ b;
+      StringType, Words t ↦ bytes t ▷ (b ↦ out ⧺ long_bytes (#b) ⧺ b);
+      FixedType _ _ size, Blob b ↦ #b = size ▷ (True ↦ out ⧺ b; False ✗ Unfit [] (decimal size ⧺ " bytes are needed here, not " ⧺ decimal (#b)));
+      EnumType _ _ symbols _, Words w ↦ symbol_place symbols w 0 ▷ (n ↦ n < 0 ▷ (True ✗ Unfit [] ("`" ⧺ w ⧺ "` is not a name of this enum"); False ↦ out ⧺ long_bytes n));
+      ArrayType _, Row [] ↦ out ⧺ [0];
+      ArrayType inner, Row ps ↦ each_item named inner ps 0 (out ⧺ long_bytes (#ps)) ⧺ [0];
+      MapType _, Fields [] ↦ out ⧺ [0];
+      MapType inner, Fields ms ↦ each_entry named inner ms (out ⧺ long_bytes (#ms)) ⧺ [0];
+      RecordType _ _ fields, Fields ms ↦ each_written named fields (fold ms empty (all, (w, p) ↦ put all w p)) out;
+      _, _ ✗ Unfit [] "this is not what the schema says")
+
+long_bytes : ℤ → Array Byte
+  n ↦ to_varint (zigzag n)
+
+symbol_place : List Text × Text × ℤ → ℤ
+  [], _, _           ↦ -1
+  w ∷ rest, name, n  ↦ w = name ▷ (True ↦ n; False ↦ symbol_place rest name (n + 1))
+
+each_item : Table AvroType × AvroType × List Plain × ℤ × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  _, _, [], _, out              ↦ out
+  named, kind, p ∷ ps, at, out  ↦ (value_onto named kind p out ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ▷ (out ↦ each_item named kind ps (at + 1) out)
+
+each_entry : Table AvroType × AvroType × List (Text × Plain) × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  _, _, [], out                  ↦ out
+  named, kind, (w, p) ∷ ms, out  ↦ bytes w ▷ (b ↦ (value_onto named kind p (out ⧺ long_bytes (#b) ⧺ b) ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (w ∷ path) why)) ▷ (out ↦ each_entry named kind ms out))
+
+each_written : Table AvroType × List AvroField × Table Plain × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  _, [], _, out                ↦ out
+  named, f ∷ rest, found, out  ↦ (find found f.name ▷ (
+      Some p ↦ p;
+      None ↦ f.fallback ▷ (Some v ↦ (fallback_plain named f.kind v 0 ▷ (p ↦ p; ✗ BadData _ why ✗ Unfit [f.name] why)); None ↦ NoValue))) ▷ (p ↦
+      (value_onto named f.kind p out ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (f.name ∷ path) why)) ▷ (out ↦ each_written named rest found out))
+
+branch_for : Table AvroType × List AvroType × Plain × ℤ → Maybe (ℤ × AvroType)
+  trust finishes
+  _, [], _, _                ↦ None
+  named, kind ∷ rest, p, at  ↦ takes named (meant named kind) p ▷ (True ↦ Some (at, kind); False ↦ branch_for named rest p (at + 1))
+
+takes : Table AvroType × AvroType × Plain → Bool
+  trust finishes
+  named, kind, p  ↦ (kind, p) ▷ (
+      NullType, NoValue ↦ True;
+      BooleanType, Truth _ ↦ True;
+      IntType, Number n ↦ n ∈ -0x80000000‥0x7fffffff;
+      LongType, Number n ↦ n ∈ -0x8000000000000000‥0x7fffffffffffffff;
+      FloatType, Number _ ↦ True;
+      DoubleType, Number _ ↦ True;
+      FloatType, Fraction _ ↦ True;
+      DoubleType, Fraction _ ↦ True;
+      BytesType, Blob _ ↦ True;
+      StringType, Words _ ↦ True;
+      FixedType _ _ size, Blob b ↦ #b = size;
+      EnumType _ _ symbols _, Words w ↦ is_in w symbols;
+      ArrayType _, Row [] ↦ True;
+      ArrayType inner, Row (p ∷ _) ↦ takes_inner named inner p;
+      MapType _, Fields [] ↦ True;
+      MapType inner, Fields ((_, p) ∷ _) ↦ takes_inner named inner p;
+      RecordType _ _ fields, Fields ms ↦ #(keep ms (w, _ ↦ is_in w (map fields (f ↦ f.name)))) = #ms ∧ #(keep fields (f ↦ is_missing named f ms)) = 0;
+      _, _ ↦ False)
+
+takes_inner : Table AvroType × AvroType × Plain → Bool
+  trust finishes
+  named, kind, p  ↦ meant named kind ▷ (UnionType kinds ↦ (branch_for named kinds p 0 ▷ (Some _ ↦ True; None ↦ False)); kind ↦ takes named kind p)
+
+is_missing : Table AvroType × AvroField × List (Text × Plain) → Bool
+  trust finishes
+  named, f, ms  ↦ keep ms (w, _ ↦ w = f.name) ▷ ([] ↦ (f.fallback ▷ (Some _ ↦ False; None ↦ ¬ takes_inner named f.kind NoValue)); (_, p) ∷ _ ↦ ¬ takes_inner named f.kind p)
+
+open_avro : Array Byte → AvroFile ✗ BadData ⊎ BadSchema
+  src ↦ starts_at src 0 magic ▷ (
+      False ✗ BadData 0 "this is not an Avro file";
+      True ↦ each_note (Read {src, end = #src, written = empty, wanted = empty}) 4 [] ▷ (notes, at ↦ at + 16 > #src ▷ (
+      True ✗ BadData at "the content ends too early";
+      False ↦ note_in notes "avro.schema" ▷ (
+          None ✗ BadData 4 "this file does not hold its schema";
+          Some b ↦ AvroFile {schema = avro_schema (text_between b 0 (#b)), wanted = None, notes, codec = known_codec notes, mark = content_part src at 16, src, at = at + 16}))))
+
+known_codec : List (Text × Array Byte) → Text ✗ BadData
+  notes ↦ (note_in notes "avro.codec" ▷ (Some b ↦ text_between b 0 (#b); None ↦ "null")) ▷ (codec ↦ is_codec codec ▷ (True ↦ codec; False ✗ BadData 4 ("the packing `" ⧺ codec ⧺ "` is not known here")))
+
+is_codec : Text → Bool
+  codec ↦ codec = "null" ∨ codec = "deflate" ∨ codec = "zstandard" ∨ codec = "snappy"
+
+open_avro_as : AvroSchema × Array Byte → AvroFile ✗ BadData ⊎ BadSchema
+  wanted, src ↦ (open_avro src) {wanted = Some wanted}
+
+note_in : List (Text × Array Byte) × Text → Maybe (Array Byte)
+  [], _                  ↦ None
+  (w, b) ∷ rest, wanted  ↦ w = wanted ▷ (True ↦ Some b; False ↦ note_in rest wanted)
+
+each_note : Read × ℤ × List (Text × Array Byte) → List (Text × Array Byte) × ℤ ✗ BadData
+  r, at, found ↦ each_block r BytesType None at True 0 [] ▷ (ms, after ↦ (found ⧺ map ms (w, p ↦ (w, p ▷ (Blob b ↦ b; _ ↦ []))), after))
+
+next_rows : AvroFile → Maybe (List Plain × AvroFile) ✗ BadData
+  file ↦ file.at ≥ #file.src ▷ (
+      True ↦ None;
+      False ↦ Read {src = file.src, end = #file.src, written = empty, wanted = empty} ▷ (r ↦ long_from r file.at ▷ (count, at ↦ sized_from r at ▷ (from, end ↦ count < 0 ∨ ¬ starts_at file.src end file.mark ▷ (
+      True ✗ BadData file.at "this block does not end with the mark of its file";
+      False ↦ unpacked file.codec (content_part file.src from (end - from)) from ▷ (content ↦ count > #content ∧ count > 1000 ▷ (
+      True ✗ BadData file.at "this block says that it holds more than there are bytes";
+      False ↦ Some (rows_in file content count from, file {at = end + 16}))))))))
+
+rows_in : AvroFile × Array Byte × ℤ × ℤ → List Plain ✗ BadData
+  file, content, count, place ↦ each_row (Read {src = content, end = #content, written = file.schema.named, wanted = (file.wanted ▷ (Some s ↦ s.named; None ↦ empty))}) file.schema.root (file.wanted ▷ (Some s ↦ Some s.root; None ↦ None)) 0 count place []
+
+each_row : Read × AvroType × Maybe AvroType × ℤ × ℤ × ℤ × List Plain → List Plain ✗ BadData
+  trust finishes
+  r, kind, goal, at, left, place, found  ↦ left ≤ 0 ▷ (
+      True ↦ at = r.end ▷ (True ↦ reverse found; False ✗ BadData place "this block holds more than its rows");
+      False ↦ (value_from r kind goal at 0 ▷ (made ↦ made; ✗ BadData _ why ✗ BadData place (why ⧺ ", in this block"))) ▷ (p, after ↦ each_row r kind goal after (left - 1) place (p ∷ found)))
+
+unpacked : Text × Array Byte × ℤ → Array Byte ✗ BadData
+  codec, b, at ↦ codec ▷ (
+      "null" ↦ b;
+      "deflate" ↦ deflate.unpack_from b 0 most_opened ▷ (made, _ ↦ made; ✗ _ ✗ BadData at "this block cannot be unpacked");
+      "zstandard" ↦ zstd.unpack_up_to b most_opened ▷ (made ↦ made; ✗ _ ✗ BadData at "this block cannot be unpacked");
+      "snappy" ↦ #b < 4 ▷ (
+          True ✗ BadData at "this block cannot be unpacked";
+          False ↦ snappy.unpack_block (content_part b 0 (#b - 4)) most_opened ▷ (
+          made ↦ residue (crc32.digest made) = big_at b (#b - 4) 4 ▷ (True ↦ made; False ✗ BadData at "the check sum of this block is wrong");
+          ✗ _ ✗ BadData at "this block cannot be unpacked"));
+      _ ✗ BadData at ("the packing `" ⧺ codec ⧺ "` is not known here"))
+
+read_avro : Array Byte → List Plain ✗ BadData ⊎ BadSchema
+  src ↦ each_rows (open_avro src) []
+
+each_rows : AvroFile × List (List Plain) → List Plain ✗ BadData
+  trust finishes
+  file, found  ↦ next_rows file ▷ (Some (rows, file) ↦ each_rows file (rows ∷ found); None ↦ fold found [] (all, rows ↦ rows ⧺ all))
+
+avro_bytes : AvroSchema × List Plain × Text → Array Byte ✗ Unfit
+  s, rows, codec ↦ is_codec codec ▷ (
+      False ✗ Unfit [] ("the packing `" ⧺ codec ⧺ "` is not known here");
+      True ↦ magic ⧺ long_bytes 2 ⧺ note_bytes "avro.codec" (bytes codec) ⧺ note_bytes "avro.schema" (bytes (json_text s.source)) ⧺ [0] ▷ (head ↦ file_mark head ▷ (mark ↦
+      each_packed s rows codec mark [] 0 0 (head ⧺ mark))))
+
+file_mark : Array Byte → Array Byte
+  b ↦ md5.digest b
+
+note_bytes : Text × Array Byte → Array Byte
+  w, b ↦ long_bytes (#(bytes w)) ⧺ bytes w ⧺ long_bytes (#b) ⧺ b
+
+each_packed : AvroSchema × List Plain × Text × Array Byte × Array Byte × ℤ × ℤ × Array Byte → Array Byte ✗ Unfit
+  trust finishes
+  s, rows, codec, mark, block, count, at, out  ↦ rows ▷ (
+      [] ↦ block_onto out block count codec mark;
+      p ∷ rest ↦ (value_onto s.named s.root p block ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ▷ (block ↦ #block ≥ 16000 ▷ (
+      True ↦ each_packed s rest codec mark [] 0 (at + 1) (block_onto out block (count + 1) codec mark);
+      False ↦ each_packed s rest codec mark block (count + 1) (at + 1) out)))
+
+block_onto : Array Byte × Array Byte × ℤ × Text × Array Byte → Array Byte
+  out, _, 0, _, _                 ↦ out
+  out, block, count, codec, mark  ↦ (codec ▷ (
+      "deflate" ↦ deflate.pack block;
+      "zstandard" ↦ zstd.pack block;
+      "snappy" ↦ snappy.pack_block block ⧺ big_bytes (residue (crc32.digest block)) 4;
+      _ ↦ block)) ▷ (packed ↦ out ⧺ long_bytes count ⧺ long_bytes (#packed) ⧺ packed ⧺ mark)
+
+marked_bytes : AvroSchema × Plain → Array Byte ✗ Unfit
+  s, p ↦ [0xc3, 0x01] ⧺ little_bytes (fingerprint s) 8 ⧺ value_bytes s p
+
+marked_mark : Array Byte → ℤ ✗ BadData
+  src ↦ starts_at src 0 [0xc3, 0x01] ▷ (True ↦ little_at src 2 8; False ✗ BadData 0 "this value does not say which schema it has")

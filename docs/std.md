@@ -73,35 +73,51 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `encoding/percent`, `encoding/punycode`, `encoding/utf16` | Text in addresses and forms, in domain names, and in two-byte units |
 | `encoding/varint` | LEB128 numbers of any size, with and without a sign, and zigzag |
 | `format/arrow` | Apache Arrow: `read` for files and streams with a largest size, `batches` for the parts one by one, `write_file` and `write_stream`, packed with LZ4 or Zstandard and with dictionaries |
+| `format/asn1` | ASN.1 as in certificates and keys: `read_der`, `read_ber` and `der_bytes`, `as_kind` for values with tags of their own, `moment_in` for times and `has_bit` for flags |
+| `format/avro` | Avro: `decode` and `encode` by a schema, `value_as` to read what another schema wrote, and files with `open_avro`, `next_rows` and `avro_bytes`, plain or packed |
+| `format/avro/schema` | `avro_schema` reads a schema, `canonical_text` and `fingerprint` tell two apart |
 | `format/binary` | What a reader of a binary format of your own needs: numbers in either byte order, pieces and texts, all checked against the end |
+| `format/cbor` | CBOR (RFC 8949): `decode` and `encode` for a type of your own, `read_cbor` and `cbor_bytes` for a tree, `ordered_cbor_bytes` for signing, and `token_at` for reading piece by piece |
 | `format/column_bytes`, `format/column_codes`, `format/decimal_fractions` | What the formats with columns are made of: numbers side by side, runs, differences between numbers, and fractions kept as whole numbers |
 | `format/columns` | The table that `format/arrow` and `format/parquet` share: fields with their kinds, cells with gaps, rows inside rows, and `cut`, `picked` and `together` |
+| `format/csv` | Tables: `decode` and `encode` for a list of records with a first line of names, `read_csv` and `csv_text` for rows of text, other separators, and `row_at` for one row at a time |
 | `format/elf` | `read` gives the segments, sections, symbols and relocations of a program or library in either width and byte order, and `write` puts them back. `object_file` and `executable` make new ones |
 | `format/flac` | `decode` for samples of up to 32 bits, `encode` and `encode_with` names and values, and `tags` |
 | `format/flatbuffers` | Reading the parts of a FlatBuffers table, and writing one |
 | `format/gif` | `decode` for the first picture and `decode_all` for an animation, `encode` and `encode_all`. More than 256 colours are brought down to the nearest 256 |
 | `format/high_bits` | Bits in a row that start with the highest one, read and written |
+| `format/ini` | Settings in sections: `decode` and `encode`, `read_ini` and `ini_text`, and `value_in` |
 | `format/jpeg` | `decode` for baseline and stepwise pictures, `encode`, and `encode_with` for the quality from 1 to 100 and halved colours |
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `format/layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
+| `format/messagepack` | MessagePack, with the same functions, and times |
 | `format/parquet` | Apache Parquet: `read` with a largest size, `open`, `group` and `group_columns` for a part of a file, `write`, and `write_with` for the packing, the size of the groups and the way each column is written |
 | `format/pdf` | `open` reads the objects of a file, however they are kept, and finds them again when its table is broken. `pages`, `field` and `stream_content` go through them, and `pdf_file` writes objects |
 | `format/pdf_draw` | `document` makes pages of words, boxes, lines, pictures and photos with the standard fonts, `text_width` and `broken_lines` fit text |
 | `format/pdf_letters` | The letters and widths of the standard fonts, and the names of letters |
 | `format/pdf_objects` | One PDF object, read and written |
 | `format/pdf_text` | `file_text` and `page_text`, and `page_runs` with the place and size of each piece of text |
+| `format/pem` | Keys and certificates as text: `read_pem`, `content_of` and `pem_text` |
 | `format/picture` | The picture all picture formats read and write, and changing its channels |
-| `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
+| `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it. `from_words` reads numbers and answers out of text, for formats that only have text, and `from_members` also takes fields of the same name as a list |
 | `format/png` | `decode` with a largest number of pixels, and `encode`. Reads every kind, depth and interlacing, and `chunks` gives the rest of the file |
+| `format/protobuf` | Protocol buffers: `schema` reads a `.proto` file, `decode` and `encode` read and write its messages, `message_plain` and `message_bytes` do so without a type, `delimited_at` for many in a row, and `wire_at` without a schema |
+| `format/protobuf/schema` | What a `.proto` file says, and `linked` for more than one file |
+| `format/scan` | What a reader of your own needs: numbers in either byte order, places in a text, and refusals that show the place |
 | `format/sound` | The sound all sound formats read and write, with whole or fractional samples, changing their size, and taking channels apart and together |
 | `format/sqlite_file` | Reading an SQLite database file without SQLite: `open`, `open_with_log` for a file with its write-ahead log, `schema`, `rows` and `fold_rows` for the rows of a table, `row_at` for one row, and `records` for the content of an index |
 | `format/tar` | `unpack` and `pack` for ustar, pax and GNU archives |
 | `format/thrift` | Values in the compact form of Apache Thrift, read and written |
+| `format/toml` | TOML 1.1: `decode` and `encode`, `read_toml` and `toml_text` for a tree with days and times in it |
 | `format/vp8` | The lossy picture inside a WebP file, read |
 | `format/vp8l` | The lossless picture inside a WebP file, read and written |
 | `format/wasm` | WebAssembly modules: `read` and `write` with types, imports, functions as lists of instructions, tables, memories, globals, tags, elements, data and custom sections, and the names of functions |
 | `format/wav` | `decode` for whole and fractional samples, both byte orders, the A and mu laws and RF64, and `encode` |
 | `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss, and `chunks` for the rest of the file |
+| `format/xml` | XML 1.0: `decode` and `encode`, `read_xml` and `xml_text` for a tree, `child`, `children`, `attribute` and `text_inside`, and `with_namespaces`. Other files are never read |
+| `format/xml/tokens` | XML piece by piece, for texts too large for a tree |
+| `format/yaml` | YAML 1.2: `decode` and `encode`, `read_yaml` and `yaml_text` for a tree, `read_documents` for more than one, and `merged` for `<<` |
+| `format/yaml/nodes` | YAML as it is written, with styles, names and tags, for tools |
 | `format/zip` | `members` lists the files, `content` unpacks one up to a largest size, and `pack` writes an archive with stored, DEFLATE or Zstandard files. Reads and writes zip64 |
 | `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
 | `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
@@ -122,8 +138,15 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `id/ulid` | ULIDs, also in strict order within a millisecond |
 | `id/uuid` | UUIDs from chance (4), from names (3 and 5), from the time and in order (7) and of your own (8), and the time inside one |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
+| `language/css` | CSS: `read_css` and `css_text` for a tree of rules, `read_contents` for a `style` attribute, `css_values` for a value, `token_at` for tokens one by one, and `nth` and `character_ranges` for the two notations that need care |
+| `language/entities` | `named_character` for the names in `&name;` |
+| `language/graphql` | GraphQL: `read_graphql` and `graphql_text` for documents of either kind, requests and schemas, with the place of every part for messages of your own, and `value_plain` for a value with its variables filled in |
 | `language/guest` | Helpers for writing a reader for a language of your own |
 | `language/html` | `html⟦ … ⟧` and pages from files |
+| `language/markdown/html` | `markdown_html`, and `safe_markdown_html` for text from others, which leaves out raw HTML and links that run code |
+| `language/markdown/letters`, `language/markdown/parts` | What the reader is made of: marks, gaps and folded letters of Unicode, and the ends of links, tags and labels |
+| `language/markdown/text` | `markdown_text` writes the tree as Markdown again |
+| `language/markdown/tree` | Markdown as a tree: `read_markdown` with GitHub's tables, strikethrough, task lists and bare links, `read_commonmark` without them, and `plain_words` |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
 | `number/decimal` | Exact decimals with seven ways of rounding, division and roots to as many places as asked, sharing an amount out, and money-like output |
 | `number/elementary` | `exp`, `log`, `sin`, `cos`, `tan`, `pow`, `hypotenuse` and their relatives, rounded to the nearest float |

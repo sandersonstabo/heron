@@ -1,0 +1,356 @@
+gives Definition ⊎, label_end, label_key, destination_at, title_at, definition_at, unescaped, entity_at, is_escapable, is_blank, is_alphanumeric, tag_end, link_mark_at, html_kind, html_ends, cells_in, delimiters_in, trimmed, web_at
+
+use std/data/list (any)
+use std/format/scan
+use std/language/entities
+use std/language/markdown/letters
+use std/text/text (split, lower)
+use std/text/unicode (folded)
+
+Definition = Definition {key : Text, destination : Text, title : Text, end : ℤ}
+
+is_blank : Byte → Bool
+  b ↦ b = 32 ∨ b ∈ 9‥13
+
+is_gap_or_tab : Byte → Bool
+  b ↦ b = 32 ∨ b = 9
+
+is_letter : Byte → Bool
+  b ↦ b ∈ 97‥122 ∨ b ∈ 65‥90
+
+is_digit : Byte → Bool
+  b ↦ b ∈ 48‥57
+
+is_alphanumeric : Byte → Bool
+  b ↦ is_letter b ∨ is_digit b
+
+is_escapable : Byte → Bool
+  b ↦ b ∈ 33‥47 ∨ b ∈ 58‥64 ∨ b ∈ 91‥96 ∨ b ∈ 123‥126
+
+trimmed : Text → Text
+  t ↦ bytes t ▷ (src ↦ skipped src 0 is_blank ▷ (from ↦ text_between src from (last_place src from (#src))))
+
+last_place : Array Byte × ℤ × ℤ → ℤ
+  src, from, end  ↦ last_place src from (end - 1)   when end > from ∧ is_blank (byte_at src (end - 1))
+  _, _, end       ↦ end
+
+label_end : Array Byte × ℤ → ℤ
+  src, at ↦ byte_at src at = 91 ▷ (True ↦ label_from src (at + 1) 0; False ↦ -1)
+
+label_from : Array Byte × ℤ × ℤ → ℤ
+  trust finishes
+  src, at, count  ↦ at ≥ #src ∨ count > 999 ▷ (
+      True ↦ -1;
+      False ↦ item_at src at ▷ (
+          93 ↦ at + 1;
+          91 ↦ -1;
+          92 ↦ label_from src (at + 2) (count + 2);
+          b ↦ label_from src (at + 1) (b ∈ 128‥191 ▷ (True ↦ count; False ↦ count + 1))))
+
+label_key : Array Byte × ℤ × ℤ → Text
+  src, from, end ↦ part src from (end - from) ▷ (label ↦ key_onto "" label (skipped label 0 is_blank) (#label))
+
+key_onto : Text × Array Byte × ℤ × ℤ → Text
+  trust finishes
+  out, src, from, end  ↦ from ≥ end ▷ (
+      True ↦ folded out;
+      False ↦ skipped src from (b ↦ ¬ is_blank b) ▷ (at ↦ at ≥ end ▷ (
+      True ↦ folded (out ⧺ text_between src from end);
+      False ↦ skipped src at is_blank ▷ (next ↦ key_onto (out ⧺ text_between src from at ⧺ (next ≥ end ▷ (True ↦ ""; False ↦ " "))) src next end))))
+
+unescaped : Array Byte × ℤ × ℤ → Text
+  src, from, end ↦ unescaped_onto "" (part src from (end - from)) 0
+
+unescaped_onto : Text × Array Byte × ℤ → Text
+  trust finishes
+  out, src, from  ↦ skipped src from (b ↦ b ≠ 92 ∧ b ≠ 38) ▷ (at ↦ out ⧺ text_between src from at ▷ (out ↦ at ≥ #src ▷ (
+      True ↦ out;
+      False ↦ item_at src at = 92 ▷ (
+          True ↦ is_escapable (byte_at src (at + 1)) ▷ (True ↦ unescaped_onto (out ⧺ text_between src (at + 1) (at + 2)) src (at + 2); False ↦ unescaped_onto (out ⧺ "\\") src (at + 1));
+          False ↦ entity_at src at ▷ (Some (t, after) ↦ unescaped_onto (out ⧺ t) src after; None ↦ unescaped_onto (out ⧺ "&") src (at + 1))))))
+
+entity_at : Array Byte × ℤ → Maybe (Text × ℤ)
+  src, at ↦ byte_at src (at + 1) = 35 ▷ (
+      False ↦ is_letter (byte_at src (at + 1)) ▷ (
+      False ↦ None;
+      True ↦ name_end src (at + 2) (at + 33) ▷ (end ↦ byte_at src end = 59 ▷ (False ↦ None; True ↦ named_character (text_between src (at + 1) end) ▷ (Some t ↦ Some (t, end + 1); None ↦ None))));
+      True ↦ byte_at src (at + 2) = 120 ∨ byte_at src (at + 2) = 88 ▷ (
+      True ↦ number_from src (at + 3) (at + 3) (at + 9) 16 0;
+      False ↦ number_from src (at + 2) (at + 2) (at + 9) 10 0))
+
+name_end : Array Byte × ℤ × ℤ → ℤ
+  src, at, most  ↦ name_end src (at + 1) most   when at < most ∧ is_alphanumeric (byte_at src at)
+  _, at, _       ↦ at
+
+number_from : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → Maybe (Text × ℤ)
+  trust finishes
+  src, start, at, most, base, n  ↦ byte_at src at ▷ (
+      59 ↦ at = start ▷ (True ↦ None; False ↦ Some (letter n, at + 1));
+      b ↦ digit_value b ▷ (d ↦ at < most ∧ d < base ▷ (True ↦ number_from src start (at + 1) most base (n * base + d); False ↦ None)))
+
+digit_value : Byte → ℤ
+  b  ↦ b - 48   when b ∈ 48‥57
+  b  ↦ b - 87   when b ∈ 97‥102
+  b  ↦ b - 55   when b ∈ 65‥70
+  _  ↦ 99
+
+letter : ℤ → Text
+  n  ↦ text (scalar n)   when n ∈ 1‥0xd7ff
+  n  ↦ text (scalar n)   when n ∈ 0xe000‥0x10ffff
+  _  ↦ "\u{fffd}"
+
+destination_at : Array Byte × ℤ → Maybe (Text × ℤ)
+  src, at ↦ byte_at src at = 60 ▷ (
+      True ↦ pointed_end src (at + 1) ▷ (end ↦ end < 0 ▷ (True ↦ None; False ↦ Some (unescaped src (at + 1) end, end + 1)));
+      False ↦ bare_end src at 0 ▷ (end ↦ end < 0 ∨ end = at ∧ byte_at src at ≠ 41 ▷ (True ↦ None; False ↦ Some (unescaped src at end, end))))
+
+pointed_end : Array Byte × ℤ → ℤ
+  trust finishes
+  src, from  ↦ skipped src from (b ↦ b ≠ 60 ∧ b ≠ 62 ∧ b ≠ 10 ∧ b ≠ 92) ▷ (at ↦ byte_at src at ▷ (
+      62 ↦ at;
+      92 ↦ byte_at src (at + 1) = 10 ▷ (True ↦ -1; False ↦ pointed_end src (at + 2));
+      _ ↦ -1))
+
+bare_end : Array Byte × ℤ × ℤ → ℤ
+  trust finishes
+  src, from, depth  ↦ skipped src from (b ↦ b > 32 ∧ b ≠ 40 ∧ b ≠ 41 ∧ b ≠ 92 ∧ b ≠ 127) ▷ (at ↦ byte_at src at ▷ (
+      40 ↦ depth ≥ 32 ▷ (True ↦ -1; False ↦ bare_end src (at + 1) (depth + 1));
+      41 ↦ depth = 0 ▷ (True ↦ at; False ↦ bare_end src (at + 1) (depth - 1));
+      92 ↦ bare_end src (is_escapable (byte_at src (at + 1)) ▷ (True ↦ at + 2; False ↦ at + 1)) depth;
+      _ ↦ depth = 0 ▷ (True ↦ at; False ↦ -1)))
+
+title_at : Array Byte × ℤ → Maybe (Text × ℤ)
+  src, at ↦ (byte_at src at ▷ (34 ↦ 34; 39 ↦ 39; 40 ↦ 41; _ ↦ 0)) ▷ (closer ↦ closer = 0 ▷ (
+      True ↦ None;
+      False ↦ title_end src (at + 1) closer ▷ (end ↦ end < 0 ▷ (True ↦ None; False ↦ Some (unescaped src (at + 1) end, end + 1)))))
+
+title_end : Array Byte × ℤ × Byte → ℤ
+  trust finishes
+  src, from, closer  ↦ skipped src from (b ↦ b ≠ closer ∧ b ≠ 92 ∧ (b ≠ 40 ∨ closer ≠ 41)) ▷ (at ↦ at ≥ #src ▷ (
+      True ↦ -1;
+      False ↦ item_at src at ▷ (92 ↦ title_end src (at + 2) closer; b ↦ b = closer ▷ (True ↦ at; False ↦ -1))))
+
+definition_at : Array Byte × ℤ → Maybe Definition
+  src, at ↦ label_end src at ▷ (end ↦ end < 0 ∨ byte_at src end ≠ 58 ▷ (
+      True ↦ None;
+      False ↦ label_key src (at + 1) (end - 1) ▷ (key ↦ key = "" ▷ (
+      True ↦ None;
+      False ↦ destination_at src (skipped src (end + 1) is_blank) ▷ (
+      None ↦ None;
+      Some (destination, after) ↦ skipped src after is_blank ▷ (start ↦ (start > after ▷ (True ↦ title_at src start; False ↦ None)) ▷ (
+      Some (title, last) ↦ line_end src last ▷ (
+      -1 ↦ without_title src key destination after;
+      end ↦ Some (Definition {key, destination, title, end}));
+      None ↦ without_title src key destination after)))))))
+
+without_title : Array Byte × Text × Text × ℤ → Maybe Definition
+  src, key, destination, after ↦ line_end src after ▷ (-1 ↦ None; end ↦ Some (Definition {key, destination, title = "", end}))
+
+line_end : Array Byte × ℤ → ℤ
+  src, from ↦ skipped src from is_gap_or_tab ▷ (at ↦ at ≥ #src ▷ (True ↦ #src; False ↦ item_at src at = 10 ▷ (True ↦ at + 1; False ↦ -1)))
+
+tag_end : Array Byte × ℤ → ℤ
+  src, at ↦ byte_at src (at + 1) = 47 ▷ (
+      True ↦ is_letter (byte_at src (at + 2)) ▷ (False ↦ -1; True ↦ skipped src (tag_name_end src (at + 2)) is_blank ▷ (end ↦ byte_at src end = 62 ▷ (True ↦ end + 1; False ↦ -1)));
+      False ↦ is_letter (byte_at src (at + 1)) ▷ (True ↦ attributes_end src (tag_name_end src (at + 1)); False ↦ -1))
+
+tag_name_end : Array Byte × ℤ → ℤ
+  src, at ↦ skipped src at (b ↦ is_alphanumeric b ∨ b = 45)
+
+attributes_end : Array Byte × ℤ → ℤ
+  trust finishes
+  src, from  ↦ skipped src from is_blank ▷ (at ↦ byte_at src at ▷ (
+      62 ↦ at + 1;
+      47 ↦ byte_at src (at + 1) = 62 ▷ (True ↦ at + 2; False ↦ -1);
+      b ↦ at > from ∧ (is_letter b ∨ b = 95 ∨ b = 58) ▷ (
+      False ↦ -1;
+      True ↦ skipped src at (b ↦ is_alphanumeric b ∨ b = 95 ∨ b = 58 ∨ b = 46 ∨ b = 45) ▷ (end ↦ skipped src end is_blank ▷ (equals ↦ byte_at src equals = 61 ▷ (
+      False ↦ attributes_end src end;
+      True ↦ attribute_value_end src (skipped src (equals + 1) is_blank) ▷ (-1 ↦ -1; after ↦ attributes_end src after)))))))
+
+attribute_value_end : Array Byte × ℤ → ℤ
+  src, at ↦ byte_at src at ▷ (
+      34 ↦ quoted_end src 34 (at + 1);
+      39 ↦ quoted_end src 39 (at + 1);
+      _ ↦ skipped src at (b ↦ b > 32 ∧ b ≠ 34 ∧ b ≠ 39 ∧ b ≠ 60 ∧ b ≠ 61 ∧ b ≠ 62 ∧ b ≠ 96) ▷ (end ↦ end = at ▷ (True ↦ -1; False ↦ end)))
+
+quoted_end : Array Byte × Byte × ℤ → ℤ
+  src, quote, from ↦ first_place src quote from ▷ (end ↦ end ≥ #src ▷ (True ↦ -1; False ↦ end + 1))
+
+link_mark_at : Array Byte × ℤ → Maybe (Text × Text × ℤ)
+  src, at ↦ is_letter (byte_at src (at + 1)) ▷ (scheme ↦ name_of_scheme src (at + 2) (at + 33) ▷ (colon ↦ scheme ∧ colon > at + 2 ∧ byte_at src colon = 58 ▷ (
+      True ↦ skipped src (colon + 1) (b ↦ b > 32 ∧ b ≠ 60 ∧ b ≠ 62) ▷ (end ↦ byte_at src end = 62 ▷ (True ↦ text_between src (at + 1) end ▷ (t ↦ Some (t, t, end + 1)); False ↦ None));
+      False ↦ mail_end src (at + 1) ▷ (end ↦ end < 0 ▷ (True ↦ None; False ↦ text_between src (at + 1) end ▷ (t ↦ Some ("mailto:" ⧺ t, t, end + 1)))))))
+
+name_of_scheme : Array Byte × ℤ × ℤ → ℤ
+  src, at, most  ↦ name_of_scheme src (at + 1) most   when at < most ∧ (is_alphanumeric (byte_at src at) ∨ byte_at src at = 46 ∨ byte_at src at = 43 ∨ byte_at src at = 45)
+  _, at, _       ↦ at
+
+mail_end : Array Byte × ℤ → ℤ
+  src, from ↦ skipped src from is_mail_letter ▷ (at ↦ at > from ∧ byte_at src at = 64 ▷ (True ↦ hosts_end src (at + 1); False ↦ -1))
+
+is_mail_letter : Byte → Bool
+  b ↦ is_alphanumeric b ∨ b = 33 ∨ b ∈ 35‥39 ∨ b = 42 ∨ b = 43 ∨ b ∈ 45‥47 ∨ b = 61 ∨ b = 63 ∨ b ∈ 94‥96 ∨ b ∈ 123‥126
+
+hosts_end : Array Byte × ℤ → ℤ
+  trust finishes
+  src, from  ↦ skipped src from (b ↦ is_alphanumeric b ∨ b = 45) ▷ (at ↦ at = from ∨ at - from > 63 ∨ byte_at src from = 45 ∨ byte_at src (at - 1) = 45 ▷ (
+      True ↦ -1;
+      False ↦ byte_at src at ▷ (62 ↦ at; 46 ↦ hosts_end src (at + 1); _ ↦ -1)))
+
+html_kind : Array Byte × ℤ → ℤ
+  src, at ↦ byte_at src (at + 1) ▷ (
+      33 ↦ starts_at src (at + 2) [45, 45] ▷ (True ↦ 2; False ↦ starts_at src (at + 2) (bytes "[CDATA[") ▷ (True ↦ 5; False ↦ is_letter (byte_at src (at + 2)) ▷ (True ↦ 4; False ↦ 0)));
+      63 ↦ 3;
+      b ↦ (b = 47 ▷ (True ↦ at + 2; False ↦ at + 1)) ▷ (start ↦ tag_name_end src start ▷ (end ↦ byte_at src end ▷ (next ↦ end ≥ #src ∨ is_blank next ∨ next = 62 ▷ (ends ↦
+      lower (text_between src start (end - start > 12 ▷ (True ↦ start; False ↦ end))) ▷ (name ↦ b ≠ 47 ∧ ends ∧ any raw_names (w ↦ w = name) ▷ (
+      True ↦ 1;
+      False ↦ (ends ∨ next = 47 ∧ byte_at src (end + 1) = 62) ∧ any block_names (w ↦ w = name) ▷ (
+      True ↦ 6;
+      False ↦ tag_end src at ▷ (after ↦ after > 0 ∧ skipped src after is_blank = #src ▷ (True ↦ 7; False ↦ 0))))))))))
+
+raw_names : List Text = ["script", "pre", "style", "textarea"]
+
+block_names : List Text = split "address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul" " "
+
+html_ends : ℤ × Array Byte × ℤ → Bool
+  kind, src, at ↦ kind ▷ (
+      1 ↦ raw_ends src at;
+      2 ↦ place_of src [45, 45, 62] at < #src;
+      3 ↦ place_of src [63, 62] at < #src;
+      4 ↦ first_place src 62 at < #src;
+      5 ↦ place_of src [93, 93, 62] at < #src;
+      _ ↦ False)
+
+raw_ends : Array Byte × ℤ → Bool
+  trust finishes
+  src, from  ↦ place_of src [60, 47] from ▷ (at ↦ at ≥ #src ▷ (
+      True ↦ False;
+      False ↦ skipped src (at + 2) is_letter ▷ (end ↦ byte_at src end = 62 ∧ end - at < 12 ∧ any raw_names (w ↦ w = lower (text_between src (at + 2) end)) ▷ (True ↦ True; False ↦ raw_ends src (at + 2)))))
+
+cells_in : Text → List Text
+  t ↦ bytes (trimmed t) ▷ (src ↦ each_cell src (byte_at src 0 = 124 ▷ (True ↦ 1; False ↦ 0)) (byte_at src 0 = 124 ▷ (True ↦ 1; False ↦ 0)) "" [])
+
+each_cell : Array Byte × ℤ × ℤ × Text × List Text → List Text
+  trust finishes
+  src, from, at, found, cells  ↦ skipped src at (b ↦ b ≠ 124 ∧ b ≠ 92) ▷ (at ↦ at ≥ #src ▷ (
+      True ↦ trimmed (found ⧺ text_between src from at) ▷ (last ↦ last = "" ∧ from = #src ∧ found = "" ▷ (True ↦ reverse cells; False ↦ reverse (last ∷ cells)));
+      False ↦ item_at src at = 124 ▷ (
+          True ↦ each_cell src (at + 1) (at + 1) "" (trimmed (found ⧺ text_between src from at) ∷ cells);
+          False ↦ byte_at src (at + 1) = 124 ▷ (
+          True ↦ each_cell src (at + 2) (at + 2) (found ⧺ text_between src from at ⧺ "|") cells;
+          False ↦ each_cell src from (is_escapable (byte_at src (at + 1)) ▷ (True ↦ at + 2; False ↦ at + 1)) found cells))))
+
+delimiters_in : Text → List (Bool × Bool)
+  t ↦ bytes (trimmed t) ▷ (src ↦ skipped src 0 (b ↦ b = 124 ∨ b = 45 ∨ b = 58 ∨ is_gap_or_tab b) = #src ∧ first_place src 45 0 < #src ▷ (
+      True ↦ each_delimiter (cells_in t) [];
+      False ↦ []))
+
+each_delimiter : List Text × List (Bool × Bool) → List (Bool × Bool)
+  [], found           ↦ reverse found
+  cell ∷ rest, found  ↦ bytes cell ▷ (src ↦ (byte_at src 0 = 58 ▷ (True ↦ 1; False ↦ 0)) ▷ (start ↦ skipped src start (b ↦ b = 45) ▷ (end ↦
+      end > start ∧ (end = #src ∨ end = #src - 1 ∧ item_at src end = 58) ▷ (True ↦ each_delimiter rest ((start = 1, end < #src) ∷ found); False ↦ []))))
+
+web_at : Array Byte × ℤ × ℤ × Bool → Maybe (ℤ × ℤ × Text)
+  src, from, at, closes ↦ byte_at src at ▷ (
+      119 ↦ starts_at src at (bytes "www.") ∧ is_edge src at ▷ (
+      False ↦ None;
+      True ↦ web_end src at at False closes ▷ (end ↦ end < 0 ▷ (True ↦ None; False ↦ Some (at, end, "http://" ⧺ text_between src at end))));
+      58 ↦ starts_at src at [58, 47, 47] ▷ (
+      False ↦ None;
+      True ↦ scheme_start src from at ▷ (start ↦ start < 0 ▷ (
+          True ↦ None;
+          False ↦ web_end src start (at + 3) True closes ▷ (end ↦ end < 0 ▷ (True ↦ None; False ↦ Some (start, end, text_between src start end))))));
+      _ ↦ mail_at src from at)
+
+is_edge : Array Byte × ℤ → Bool
+  src, at ↦ at = 0 ∨ (byte_at src (at - 1) ▷ (b ↦ is_blank b ∨ b = 42 ∨ b = 95 ∨ b = 126 ∨ b = 40))
+
+scheme_start : Array Byte × ℤ × ℤ → ℤ
+  src, from, at ↦ skipped_back src from at is_letter ▷ (start ↦ lower (text_between src (at - start > 5 ▷ (True ↦ at; False ↦ start)) at) ▷ (
+      "http" ↦ start;
+      "https" ↦ start;
+      "ftp" ↦ start;
+      _ ↦ -1))
+
+skipped_back : Array Byte × ℤ × ℤ × (Byte → Bool) → ℤ
+  src, from, at, f  ↦ skipped_back src from (at - 1) f   when at > from ∧ f (byte_at src (at - 1))
+  _, _, at, _       ↦ at
+
+web_end : Array Byte × ℤ × ℤ × Bool × Bool → ℤ
+  src, start, host, short, closes ↦ host_end src host (host + 255) 0 0 0 ▷ (end, dots ↦ end ≤ host ∨ dots = 0 ∧ ¬ short ▷ (
+      True ↦ -1;
+      False ↦ skipped src end (b ↦ ¬ is_blank b ∧ b ≠ 60 ∧ (b ≠ 93 ∨ ¬ closes)) ▷ (last ↦ without_tail src start last (count_of src start last 40 0) (count_of src start last 41 0))))
+
+host_end : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ
+  trust finishes
+  src, at, most, dots, before, here  ↦ at > most ▷ (
+      True ↦ (-1, 0);
+      False ↦ byte_at src at ▷ (
+          46 ↦ host_end src (at + 1) most (dots + 1) here 0;
+          95 ↦ skipped src at (b ↦ b = 95) ▷ (end ↦ byte_at src end ▷ (b ↦ is_alphanumeric b ∨ b = 45 ∨ b = 46 ∨ b ≥ 192) ▷ (True ↦ host_end src end most dots before (here + 1); False ↦ (before + here > 0 ▷ (True ↦ -1; False ↦ at), dots)));
+          b ↦ host_end src (at + 1) most dots before here when is_alphanumeric b ∨ b = 45;
+          b ↦ code_at src at ▷ (c ↦ b ≥ 192 ∧ ¬ is_gap c ∧ ¬ is_mark c ▷ (True ↦ host_end src (skipped src (at + 1) (b ↦ b ∈ 128‥191)) most dots before here; False ↦ (before + here > 0 ▷ (True ↦ -1; False ↦ at), dots)))))
+
+count_of : Array Byte × ℤ × ℤ × Byte × ℤ → ℤ
+  src, at, end, wanted, n  ↦ count_of src (at + 1) end wanted (byte_at src at = wanted ▷ (True ↦ n + 1; False ↦ n))   when at < end
+  _, _, _, _, n            ↦ n
+
+without_tail : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ
+  trust finishes
+  src, start, end, opened, closed  ↦ end ≤ start ▷ (
+      True ↦ -1;
+      False ↦ byte_at src (end - 1) ▷ (
+      41 ↦ closed > opened ▷ (True ↦ without_tail src start (end - 1) opened (closed - 1); False ↦ end);
+      59 ↦ skipped_back src start (end - 1) is_alphanumeric ▷ (name ↦ without_tail src start (name < end - 1 ∧ name > start ∧ byte_at src (name - 1) = 38 ▷ (True ↦ name - 1; False ↦ end - 1)) opened closed);
+      b ↦ b = 63 ∨ b = 33 ∨ b = 46 ∨ b = 44 ∨ b = 58 ∨ b = 42 ∨ b = 95 ∨ b = 126 ∨ b = 39 ∨ b = 34 ▷ (True ↦ without_tail src start (end - 1) opened closed; False ↦ end)))
+
+is_name_letter : Byte → Bool
+  b ↦ is_alphanumeric b ∨ b = 46 ∨ b = 43 ∨ b = 45 ∨ b = 95
+
+mail_at : Array Byte × ℤ × ℤ → Maybe (ℤ × ℤ × Text)
+  src, from, at ↦ skipped_back src from at is_name_letter ▷ (start ↦ mail_host_end src (at + 1) 0 ▷ (end, dots ↦ start = at ∨ dots = 0 ∨ ¬ is_letter (byte_at src (end - 1)) ▷ (
+      True ↦ None;
+      False ↦ starts_before src from start (bytes "mailto:") ▷ (
+      True ↦ Some (start - 7, end, text_between src (start - 7) end);
+      False ↦ starts_before src from start (bytes "xmpp:") ▷ (
+      True ↦ xmpp_end src end ▷ (end ↦ Some (start - 5, end, text_between src (start - 5) end));
+      False ↦ Some (start, end, "mailto:" ⧺ text_between src start end))))))
+
+xmpp_end : Array Byte × ℤ → ℤ
+  src, at ↦ byte_at src at = 47 ▷ (False ↦ at; True ↦ skipped src (at + 1) (b ↦ is_name_letter b ∨ b = 64) ▷ (last ↦ last > at + 1 ▷ (True ↦ last; False ↦ at)))
+
+starts_before : Array Byte × ℤ × ℤ × Array Byte → Bool
+  src, from, at, wanted ↦ at - #wanted ≥ from ∧ starts_at src (at - #wanted) wanted
+
+mail_host_end : Array Byte × ℤ × ℤ → ℤ × ℤ
+  trust finishes
+  src, from, dots  ↦ skipped src from (b ↦ is_alphanumeric b ∨ b = 45 ∨ b = 95) ▷ (at ↦ byte_at src at ▷ (
+      46 ↦ is_alphanumeric (byte_at src (at + 1)) ▷ (True ↦ mail_host_end src (at + 1) (dots + 1); False ↦ (at, dots));
+      64 ↦ (at, 0);
+      _ ↦ (at, dots)))
+
+read_definition : Text → Maybe Definition
+  t ↦ definition_at (bytes t) 0
+
+test read_definition
+  "[ A\n b]:\n<x y> 'c\\'d'\nz"  ↦ Some (Definition {key = "a b", destination = "x y", title = "c'd", end = 22})
+  "[a]: b 'c' d"                 ↦ None
+  "[a]: b\n'c' d"                ↦ Some (Definition {key = "a", destination = "b", title = "", end = 7})
+  "[]: b"                        ↦ None
+
+test cells_in
+  "| a | `b\\|c` | "  ↦ ["a", "`b|c`"]
+  "a||\\\\|b"         ↦ ["a", "", "\\\\", "b"]
+  "|"                 ↦ []
+
+kind_of : Text → ℤ
+  t ↦ html_kind (bytes t) 0
+
+test kind_of
+  "<PRE>"           ↦ 1
+  "<!-- a"          ↦ 2
+  "</div x"         ↦ 6
+  "<a b='c' d=e/>"  ↦ 7
+  "<a b='c' x"      ↦ 0
+  "<a>b"            ↦ 0

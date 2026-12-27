@@ -1,0 +1,100 @@
+gives decode, encode, read_csv, read_csv_with, row_at, csv_text, csv_text_with
+
+use std/data/list (any, zip, try_map)
+use std/encoding/base64 (to_base64)
+use std/format/plain
+use std/format/scan
+use std/number/float (show_float)
+use std/text/text (characters, replace)
+
+decode : ∀ A. Text × Shape A → A ✗ BadText ⊎ Unfit
+  t, wanted ↦ from_words (Row (named_rows (read_csv t))) wanted
+
+encode : ∀ A. A × Shape A → Text ✗ Unfit
+  x, given_shape ↦ csv_text (columns_of given_shape ∷ cell_rows (to_plain x given_shape))
+
+named_rows : List (List Text) → List Plain
+  []            ↦ []
+  names ∷ rest  ↦ map (keep rest (row ↦ row ≠ [""])) (row ↦ Fields (zip names (map row (w ↦ Words w))))
+
+cell_rows : Plain → List (List Text) ✗ Unfit
+  Row vs  ↦ try_map vs cells_of
+  _       ✗ Unfit [] "a table is a list of records"
+
+cells_of : Plain → List Text ✗ Unfit
+  Fields ms  ↦ try_map ms (w, v ↦ cell_of w v)
+  _          ✗ Unfit [] "a row is a record"
+
+cell_of : Text × Plain → Text ✗ Unfit
+  _, NoValue     ↦ ""
+  _, Truth yes   ↦ yes ▷ (True ↦ "true"; False ↦ "false")
+  _, Number n    ↦ decimal n
+  _, Fraction x  ↦ show_float x
+  _, Words t     ↦ t
+  _, Blob b      ↦ to_base64 b
+  w, _           ✗ Unfit [w] "one cell cannot hold a list or a record"
+
+read_csv : Text → List (List Text) ✗ BadText
+  t ↦ read_csv_with t ','
+
+read_csv_with : Text × Char → List (List Text) ✗ BadText
+  t, mark ↦ bytes t ▷ (src ↦ each_row src (bytes (text mark)) 0 [] ▷ (found ↦ found; ✗ slip ✗ bad_text src slip))
+
+each_row : Array Byte × Array Byte × ℤ × List (List Text) → List (List Text) ✗ Slip
+  trust finishes
+  src, _, at, found     ↦ reverse found   when at ≥ #src
+  src, mark, at, found  ↦ row_at src mark at ▷ (row, after ↦ each_row src mark after (row ∷ found))
+
+row_at : Array Byte × Array Byte × ℤ → List Text × ℤ ✗ Slip
+  src, mark, at ↦ each_cell src mark at []
+
+each_cell : Array Byte × Array Byte × ℤ × List Text → List Text × ℤ ✗ Slip
+  trust finishes
+  src, mark, at, found  ↦ (byte_at src at = 34 ▷ (True ↦ quoted_cell src (at + 1) (at + 1) ""; False ↦ plain_end src mark at ▷ (end ↦ (text_part src at end, end)))) ▷ (cell, end ↦ cell_ending src mark end ▷ (
+      Next after ↦ each_cell src mark after (cell ∷ found);
+      Over after ↦ (reverse (cell ∷ found), after)))
+
+Ending = Next ℤ ⊎ Over ℤ
+
+cell_ending : Array Byte × Array Byte × ℤ → Ending ✗ Slip
+  src, mark, at ↦ at ≥ #src ▷ (
+      True ↦ Over at;
+      False ↦ starts_at src at mark ▷ (
+          True ↦ Next (at + #mark);
+          False ↦ (byte_at src at, byte_at src (at + 1)) ▷ (10, _ ↦ Over (at + 1); 13, 10 ↦ Over (at + 2); 13, _ ↦ Over (at + 1); _, _ ✗ Slip at "a cell in quotes ends at its last quote")))
+
+plain_end : Array Byte × Array Byte × ℤ → ℤ
+  src, mark, at  ↦ plain_end src mark (at + 1)   when at < #src ∧ item_at src at ≠ 10 ∧ item_at src at ≠ 13 ∧ ¬ starts_at src at mark
+  _, _, at       ↦ at
+
+quoted_cell : Array Byte × ℤ × ℤ × Text → Text × ℤ ✗ Slip
+  trust finishes
+  src, start, at, found  ↦ first_place src 34 at ▷ (end ↦ end ≥ #src ▷ (
+      True ✗ Slip (start - 1) "the quote of this cell is never closed";
+      False ↦ byte_at src (end + 1) = 34 ▷ (True ↦ quoted_cell src start (end + 2) (found ⧺ text_part src at (end + 1)); False ↦ (found ⧺ text_part src at end, end + 1))))
+
+csv_text : List (List Text) → Text
+  rows ↦ csv_text_with rows ','
+
+csv_text_with : List (List Text) × Char → Text
+  rows, mark ↦ fold rows "" (out, row ↦ (row = [""] ▷ (True ↦ out ⧺ "\"\""; False ↦ row_onto out row mark "")) ⧺ "\r\n")
+
+row_onto : Text × List Text × Char × Text → Text
+  out, [], _, _                ↦ out
+  out, w ∷ rest, mark, before  ↦ row_onto (out ⧺ before ⧺ written_cell w mark) rest mark (text mark)
+
+written_cell : Text × Char → Text
+  w, mark ↦ any (characters w) (c ↦ c = mark ∨ c ∈ "\"\r\n") ▷ (True ↦ "\"" ⧺ replace w "\"" "\"\"" ⧺ "\""; False ↦ w)
+
+Guest = Guest {name : Text, age : Maybe (0‥150), vip : Bool}
+
+guests : Text → Text ✗ BadText ⊎ Unfit
+  t ↦ encode (guests_in t) shape
+
+guests_in : Text → List Guest ✗ BadText ⊎ Unfit
+  t ↦ decode t shape
+
+test guests
+  "vip,name,age\ntrue,\"Ada, \"\"A\"\"\",36\r\nfalse,Bo,\n"  ↦ "name,age,vip\r\n\"Ada, \"\"A\"\"\",36,true\r\nBo,,false\r\n"
+  "name,age,vip\nBo,x,true\n"  ✗ Unfit ["0", "age"] "a whole number is needed here"
+  "name\n\"Bo"                 ✗ BadText {at = 5, line = 2, column = 1, reason = "the quote of this cell is never closed"}

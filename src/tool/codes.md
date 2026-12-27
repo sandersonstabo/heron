@@ -52,11 +52,23 @@ A program read bytes that do not follow the layout they were read with, or wrote
 
 Fix: correct the bytes or the value, or change the layout to match the format.
 
+## BAD_DATA
+
+A program read data in a binary format, such as CBOR or Protocol Buffers, and the bytes are damaged, cut short, or in another format. The number is the place of the byte, counted from 0.
+
+Fix: get the data again, or check that it is in the format it is read as.
+
 ## BAD_PACK
 
 A program unpacked content that is damaged, cut short, or larger than the limit it was given.
 
 Fix: get the content again, check that it is in the format it is read as, or raise the limit.
+
+## BAD_TEXT
+
+A program read a text in a format such as TOML or YAML, and the text breaks a rule of that format at the place shown.
+
+Fix: change the text at that place.
 
 ## CLAIM_NOT_SHOWN
 
