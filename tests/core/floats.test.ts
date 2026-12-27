@@ -18,7 +18,11 @@ pieces : Char ⇝ Maybe ℤ
   Piece w ? c    ⇒ Piece (w ⧺ text c)
 
 row : F64 × Array F64 → Text
-  x, ys ↦ join ([shown (root x), shown (floor x), shown (ceiling x), shown (truncate x), shown (-x), shown (double (single x)), show_float x, back x] ⧺ pairs x ys 0) " "
+  x, ys ↦ join ([shown (root x), shown (floor x), shown (ceiling x), shown (truncate x), shown (-x), shown (double (single x)), shown (logistic 17 x), show_float x, back x] ⧺ pairs x ys 0) " "
+
+logistic : ℤ × F64 → F64
+  n, x  ↦ logistic (n - 1) (3.875 * x * (1.0 - x))   when n > 0
+  _, x  ↦ x
 
 pairs : F64 × Array F64 × ℤ → List Text
   _, ys, i  ↦ []   when i ≥ #ys
@@ -58,9 +62,12 @@ const written = (x: number): string => {
   return `${sign}${plain.includes(".") ? plain : `${plain}.0`}`;
 };
 
+const logistic = (n: number, x: number): number => (n === 0 ? x : logistic(n - 1, 3.875 * x * (1 - x)));
+
 const row = (x: number): string =>
   [
     ...[Math.sqrt(x), Math.floor(x), Math.ceil(x), Math.trunc(x), -x, Math.fround(x)].map(shown),
+    shown(logistic(17, x)),
     written(x),
     "1",
     ...others.map((y) => [x + y, x - y, x * y, x / y].map(shown).concat([x < y, x <= y, x > y, x >= y].map(bit).join("")).join(" ")),
