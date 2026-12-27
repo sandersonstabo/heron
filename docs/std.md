@@ -37,6 +37,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/ed25519` | `public_key`, `sign` and `verify` |
 | `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
+| `crypto/jose` | Signed tokens: `token` and `claims_in` for JWT, `signed` and `opened` for any content, and JWK keys with their thumbprints. The caller says which algorithms are allowed |
 | `crypto/lattice` | Packing of the polynomials that the lattice schemes send |
 | `crypto/ml_dsa` | Signatures that also withstand quantum computers: `keys` from a seed, `sign` and `verify` with a context, in the sizes 44, 65 and 87 |
 | `crypto/ml_kem` | A shared secret that also withstands quantum computers: `keys` from a seed, `wrapped` for the other side and `unwrapped`, in the sizes 512, 768 and 1024 |

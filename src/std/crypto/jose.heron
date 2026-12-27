@@ -1,0 +1,266 @@
+gives Jwa ⊎, Jwk ⊎, JoseKey ⊎, Opened ⊎, Expected ⊎, JoseWrong ⊎, signed, opened, token, claims_in, jwk_from, jwks_from, jwk_json, thumbprint, algorithm_name, explain_jose
+
+use std/crypto/hmac
+use std/crypto/p256 as p256
+use std/crypto/p384 as p384
+use std/crypto/refused
+use std/crypto/rsa as rsa
+use std/crypto/rsa (RsaHash, RsaParts)
+use std/crypto/secret (same_secrets)
+use std/crypto/signing
+use std/data/list (any, find_first)
+use std/encoding/base64
+use std/format/json
+use std/hash/blocks (Hidden)
+use std/hash/sha256 as sha256
+use std/hash/sha384 as sha384
+use std/hash/sha512 as sha512
+use std/number/float (read_float, is_finite)
+use std/text/text (split)
+
+Jwa       = Hs256 ⊎ Hs384 ⊎ Hs512 ⊎ Rs256 ⊎ Rs384 ⊎ Rs512 ⊎ Ps256 ⊎ Ps384 ⊎ Ps512 ⊎ Es256 ⊎ Es384 ⊎ EdDsa
+JoseKey   = Shared (Array Hidden) ⊎ Known PublicKey ⊎ Owned PrivateKey
+Jwk       = Jwk {key : JoseKey, id : Maybe Text, algorithm : Maybe Jwa}
+Opened    = Opened {header : Json, content : Array Byte}
+Expected  = Expected {issuer : Maybe Text, audience : Maybe Text, time : ℤ, slack : ℤ, endless : Bool}
+JoseWrong = TokenBroken ⊎ AlgorithmRefused ⊎ KeyUnknown ⊎ KeyUnfit Text ⊎ SignatureWrong ⊎ TokenExpired ⊎ TokenTooEarly ⊎ ClaimWrong Text
+
+algorithms = [Hs256, Hs384, Hs512, Rs256, Rs384, Rs512, Ps256, Ps384, Ps512, Es256, Es384, EdDsa]
+
+algorithm_name : Jwa → Text
+  Hs256  ↦ "HS256"
+  Hs384  ↦ "HS384"
+  Hs512  ↦ "HS512"
+  Rs256  ↦ "RS256"
+  Rs384  ↦ "RS384"
+  Rs512  ↦ "RS512"
+  Ps256  ↦ "PS256"
+  Ps384  ↦ "PS384"
+  Ps512  ↦ "PS512"
+  Es256  ↦ "ES256"
+  Es384  ↦ "ES384"
+  EdDsa  ↦ "EdDSA"
+
+algorithm_named : Text → Maybe Jwa
+  name ↦ find_first algorithms (one ↦ algorithm_name one = name)
+
+fits : JoseKey × Jwa → Bool
+  Shared key, Hs256               ↦ #key ≥ 32
+  Shared key, Hs384               ↦ #key ≥ 48
+  Shared key, Hs512               ↦ #key ≥ 64
+  Known (RsaKey key), one         ↦ key.bits ≥ 2048 ∧ is_rsa one
+  Owned (RsaSecret key), one      ↦ key.public.bits ≥ 2048 ∧ is_rsa one
+  Known (P256Key _), Es256        ↦ True
+  Owned (P256Secret _), Es256     ↦ True
+  Known (P384Key _), Es384        ↦ True
+  Owned (P384Secret _), Es384     ↦ True
+  Known (Ed25519Key _), EdDsa     ↦ True
+  Owned (Ed25519Secret _), EdDsa  ↦ True
+  _, _                            ↦ False
+
+is_rsa : Jwa → Bool
+  one ↦ any [Rs256, Rs384, Rs512, Ps256, Ps384, Ps512] (other ↦ other = one)
+
+scheme_of : Jwa → Scheme
+  Rs256  ↦ Pkcs1 WithSha256
+  Rs384  ↦ Pkcs1 WithSha384
+  Rs512  ↦ Pkcs1 WithSha512
+  Ps256  ↦ Pss WithSha256 32
+  Ps384  ↦ Pss WithSha384 48
+  Ps512  ↦ Pss WithSha512 64
+  Es256  ↦ Ecdsa WithSha256
+  Es384  ↦ Ecdsa WithSha384
+  _      ↦ Pure
+
+tag_of : Jwa × Array Hidden × Array Byte → Array Hidden
+  Hs384, key, content  ↦ hmac_secret sha384.method key (secret_bytes content)
+  Hs512, key, content  ↦ hmac_secret sha512.method key (secret_bytes content)
+  _, key, content      ↦ hmac_secret sha256.method key (secret_bytes content)
+
+signed : Jwa × Jwk × List (Text × Json) × Array Byte × Array Hidden → Text ✗ JoseWrong
+  one, key, more, content, random ↦ fits key.key one ∧ is_meant key one ▷ (
+      False ✗ KeyUnfit "the key does not fit the algorithm";
+      True ↦ to_base64_url (bytes (json_text (Obj ([("alg", Str (algorithm_name one))] ⧺ (key.id ▷ (Some id ↦ [("kid", Str id)]; None ↦ [])) ⧺ more)))) ⧺ "." ⧺ to_base64_url content ▷ (start ↦
+      signature_by one key.key (bytes start) random ▷ (signature ↦ start ⧺ "." ⧺ to_base64_url signature)))
+
+is_meant : Jwk × Jwa → Bool
+  key, one ↦ key.algorithm ▷ (Some meant ↦ meant = one; None ↦ True)
+
+signature_by : Jwa × JoseKey × Array Byte × Array Hidden → Array Byte ✗ JoseWrong
+  one, Shared key, content, _      ↦ revealed_bytes (tag_of one key content)
+  one, Owned key, content, random  ↦ (scheme_of one ▷ (Pss _ salt ↦ part random 0 (#random < salt ▷ (True ↦ #random; False ↦ salt)); _ ↦ random)) ▷ (random ↦ sign key (scheme_of one) content random ▷ (made ↦ made; ✗ why ✗ KeyUnfit (explain_refused why)))
+  _, Known _, _, _                 ✗ KeyUnfit "a public key cannot sign"
+
+is_signature : Jwa × JoseKey × Array Byte × Array Byte → Bool
+  one, Shared key, content, signature  ↦ same_secrets (tag_of one key content) (secret_bytes signature)
+  one, Known key, content, signature   ↦ verify key (scheme_of one) content signature
+  one, Owned key, content, signature   ↦ public_of key ▷ (key ↦ verify key (scheme_of one) content signature; ✗ _ ↦ False)
+
+opened : Text × List Jwa × List Jwk → Opened ✗ JoseWrong
+  whole, allowed, keys ↦ split whole "." ▷ (
+      [first, second, third] ↦ (decoded first, decoded second, decoded third) ▷ (header, content, signature ↦ header_from header ▷ (header ↦
+      algorithm_in header allowed ▷ (one ↦ fitting header one keys ▷ (
+          [] ✗ KeyUnknown;
+          keys ↦ bytes (first ⧺ "." ⧺ second) ▷ (start ↦ any keys (key ↦ is_signature one key.key start signature) ▷ (True ↦ Opened {header, content}; False ✗ SignatureWrong))))));
+      _ ✗ TokenBroken)
+
+decoded : Text → Array Byte ✗ JoseWrong
+  letters ↦ from_base64 letters ▷ (content ↦ to_base64_url content = letters ▷ (True ↦ content; False ✗ TokenBroken); ✗ _ ✗ TokenBroken)
+
+header_from : Array Byte → Json ✗ JoseWrong
+  content ↦ text_of_bytes content ▷ (
+      None ✗ TokenBroken;
+      Some words ↦ parse_json words ▷ (
+          ✗ _ ✗ TokenBroken;
+          header ↦ header ▷ (Obj members ↦ has_repeats members ∨ is_there header "crit" ▷ (True ✗ TokenBroken; False ↦ header); _ ✗ TokenBroken)))
+
+is_there : Json × Text → Bool
+  json, name ↦ member json name ▷ (Some _ ↦ True; None ↦ False)
+
+has_repeats : List (Text × Json) → Bool
+  []                ↦ False
+  (name, _) ∷ rest  ↦ any rest (other, _ ↦ other = name) ∨ has_repeats rest
+
+algorithm_in : Json × List Jwa → Jwa ✗ JoseWrong
+  header, allowed ↦ member header "alg" ▷ (
+      Some (Str name) ↦ algorithm_named name ▷ (Some one ↦ any allowed (other ↦ other = one) ▷ (True ↦ one; False ✗ AlgorithmRefused); None ✗ AlgorithmRefused);
+      _ ✗ AlgorithmRefused)
+
+fitting : Json × Jwa × List Jwk → List Jwk ✗ JoseWrong
+  header, one, keys ↦ keep keys (key ↦ fits key.key one ∧ is_meant key one) ▷ (keys ↦ member header "kid" ▷ (
+      None ↦ keys;
+      Some (Str id) ↦ keep keys (key ↦ key.id = Some id) ▷ (
+      [] ↦ keep keys (key ↦ key.id = None);
+      [key] ↦ [key];
+      _ ✗ KeyUnfit "several keys have the same name");
+      _ ✗ TokenBroken))
+
+token : Jwa × Jwk × Json × Array Hidden → Text ✗ JoseWrong
+  one, key, claims, random ↦ signed one key [("typ", Str "JWT")] (bytes (json_text claims)) random
+
+claims_in : Text × List Jwa × List Jwk × Expected → Json ✗ JoseWrong
+  whole, allowed, keys, expected ↦ opened whole allowed keys ▷ (found ↦ header_like found.content ▷ (claims ↦ claim_flaw claims expected ▷ (None ↦ claims; Some why ✗ why)))
+
+header_like : Array Byte → Json ✗ JoseWrong
+  content ↦ text_of_bytes content ▷ (
+      None ✗ TokenBroken;
+      Some words ↦ parse_json words ▷ (✗ _ ✗ TokenBroken; claims ↦ claims ▷ (Obj members ↦ has_repeats members ▷ (True ✗ TokenBroken; False ↦ claims); _ ✗ TokenBroken)))
+
+claim_flaw : Json × Expected → Maybe JoseWrong
+  claims, expected ↦ (time_in claims "exp", time_in claims "nbf", time_in claims "iat") ▷ (
+      NotTime, _, _ ↦ Some (ClaimWrong "exp");
+      _, NotTime, _ ↦ Some (ClaimWrong "nbf");
+      _, _, NotTime ↦ Some (ClaimWrong "iat");
+      NoTime, _, _ ↦ expected.endless ▷ (True ↦ start_flaw claims expected; False ↦ Some (ClaimWrong "exp"));
+      AtTime end, _, _ ↦ expected.time ≥ end + expected.slack ▷ (True ↦ Some TokenExpired; False ↦ start_flaw claims expected))
+
+start_flaw : Json × Expected → Maybe JoseWrong
+  claims, expected ↦ time_in claims "nbf" ▷ (
+      AtTime start ↦ expected.time < start - expected.slack ▷ (True ↦ Some TokenTooEarly; False ↦ name_flaw claims expected);
+      _ ↦ name_flaw claims expected)
+
+name_flaw : Json × Expected → Maybe JoseWrong
+  claims, expected ↦ is_issuer claims expected.issuer ▷ (False ↦ Some (ClaimWrong "iss"); True ↦ is_audience claims expected.audience ▷ (True ↦ None; False ↦ Some (ClaimWrong "aud")))
+
+is_issuer : Json × Maybe Text → Bool
+  _, None            ↦ True
+  claims, Some name  ↦ member claims "iss" ▷ (Some (Str other) ↦ other = name; _ ↦ False)
+
+is_audience : Json × Maybe Text → Bool
+  claims, None       ↦ ¬ is_there claims "aud"
+  claims, Some name  ↦ member claims "aud" ▷ (Some (Str other) ↦ other = name; Some (Arr all) ↦ any all (one ↦ one ▷ (Str other ↦ other = name; _ ↦ False)); _ ↦ False)
+
+TimeFound = AtTime ℤ ⊎ NoTime ⊎ NotTime
+
+time_in : Json × Text → TimeFound
+  claims, name ↦ member claims name ▷ (
+      None ↦ NoTime;
+      Some (Whole n) ↦ AtTime (n * 1000);
+      Some (Num digits) ↦ read_float digits ▷ (x ↦ is_finite x ▷ (True ↦ whole_part (floor (x * 1000.0)) ▷ (Some n ↦ AtTime n; None ↦ NotTime); False ↦ NotTime); ✗ _ ↦ NotTime);
+      Some _ ↦ NotTime)
+
+jwks_from : Json → List Jwk ✗ JsonUnfit
+  json ↦ readable (list_in json "keys")
+
+readable : List Json → List Jwk
+  []          ↦ []
+  one ∷ rest  ↦ jwk_from one ▷ (key ↦ key ∷ readable rest; ✗ _ ↦ readable rest)
+
+jwk_from : Json → Jwk ✗ JoseWrong
+  json ↦ ¬ is_for_signing json ▷ (
+      True ✗ KeyUnfit "the key is not for signatures";
+      False ↦ key_in json ▷ (key ↦ (member json "kid" ▷ (Some (Str id) ↦ Some id; _ ↦ None)) ▷ (id ↦ member json "alg" ▷ (
+          None ↦ Jwk {key, id, algorithm = None};
+          Some (Str name) ↦ algorithm_named name ▷ (Some one ↦ fits key one ▷ (True ↦ Jwk {key, id, algorithm = Some one}; False ✗ KeyUnfit "the key does not fit its algorithm"); None ✗ AlgorithmRefused);
+          _ ✗ KeyUnfit "the algorithm is not a name"))))
+
+is_for_signing : Json → Bool
+  json ↦ (member json "use" ▷ (None ↦ True; Some (Str name) ↦ name = "sig"; _ ↦ False)) ∧ (member json "key_ops" ▷ (None ↦ True; Some (Arr all) ↦ any all (one ↦ one = Str "sign" ∨ one = Str "verify"); _ ↦ False))
+
+field_in : Json × Text → Array Byte ✗ JoseWrong
+  json, name ↦ member json name ▷ (Some (Str letters) ↦ decoded letters ▷ (content ↦ content; ✗ _ ✗ KeyUnfit name); _ ✗ KeyUnfit name)
+
+sized_in : Json × Text × ℤ → Array Byte ✗ JoseWrong
+  json, name, size ↦ field_in json name ▷ (content ↦ #content = size ▷ (True ↦ content; False ✗ KeyUnfit name))
+
+key_in : Json → JoseKey ✗ JoseWrong
+  json ↦ member json "kty" ▷ (
+      Some (Str "oct") ↦ field_in json "k" ▷ (key ↦ Shared (secret_bytes key));
+      Some (Str "RSA") ↦ rsa_in json;
+      Some (Str "OKP") ↦ member json "crv" ▷ (Some (Str "Ed25519") ↦ matched json (Ed25519Key (sized_in json "x" 32)) 32 (d ↦ Ed25519Secret d); _ ✗ KeyUnfit "crv");
+      Some (Str "EC") ↦ member json "crv" ▷ (
+      Some (Str "P-256") ↦ point_in json 32 ▷ (point ↦ p256.is_point point ▷ (True ↦ matched json (P256Key point) 32 (d ↦ P256Secret d); False ✗ KeyUnfit "the point is not on the curve"));
+      Some (Str "P-384") ↦ point_in json 48 ▷ (point ↦ p384.is_point point ▷ (True ↦ matched json (P384Key point) 48 (d ↦ P384Secret d); False ✗ KeyUnfit "the point is not on the curve"));
+      _ ✗ KeyUnfit "crv");
+      _ ✗ KeyUnfit "kty")
+
+point_in : Json × ℤ → Array Byte ✗ JoseWrong
+  json, size ↦ [4] ⧺ sized_in json "x" size ⧺ sized_in json "y" size
+
+matched : Json × PublicKey × ℤ × (Array Hidden → PrivateKey) → JoseKey ✗ JoseWrong
+  json, known, size, owned ↦ is_there json "d" ▷ (
+      False ↦ Known known;
+      True ↦ owned (secret_bytes (sized_in json "d" size)) ▷ (key ↦ public_of key ▷ (made ↦ point_of made = point_of known ▷ (True ↦ Owned key; False ✗ KeyUnfit "the two halves of the key differ"); ✗ _ ✗ KeyUnfit "d")))
+
+point_of : PublicKey → Array Byte
+  P256Key point     ↦ point
+  P384Key point     ↦ point
+  Ed25519Key point  ↦ point
+  MlDsaKey _ point  ↦ point
+  RsaKey key        ↦ rsa.modulus_bytes key
+
+rsa_in : Json → JoseKey ✗ JoseWrong
+  json ↦ (field_in json "n", field_in json "e") ▷ (n, e ↦ is_there json "d" ▷ (
+      False ↦ rsa.public_key n e ▷ (key ↦ Known (RsaKey key); ✗ _ ✗ KeyUnfit "n");
+      True ↦ rsa.private_key (RsaParts {n, e, d = secret_bytes (field_in json "d"), p = secret_bytes (field_in json "p"), q = secret_bytes (field_in json "q"), dp = secret_bytes (field_in json "dp"), dq = secret_bytes (field_in json "dq"), inverse = secret_bytes (field_in json "qi")}) ▷ (key ↦ Owned (RsaSecret key); ✗ _ ✗ KeyUnfit "the parts of the key do not belong together")))
+
+jwk_json : Jwk → Json ✗ JoseWrong
+  key ↦ Obj (public_members key.key ⧺ (key.id ▷ (Some id ↦ [("kid", Str id)]; None ↦ [])) ⧺ (key.algorithm ▷ (Some one ↦ [("alg", Str (algorithm_name one))]; None ↦ [])))
+
+public_members : JoseKey → List (Text × Json) ✗ JoseWrong
+  Shared _   ✗ KeyUnfit "a shared key has no public half"
+  Owned key  ↦ public_of key ▷ (key ↦ members_of key; ✗ _ ✗ KeyUnfit "d")
+  Known key  ↦ members_of key
+
+members_of : PublicKey → List (Text × Json) ✗ JoseWrong
+  P256Key point     ↦ point_members "P-256" point 32
+  P384Key point     ↦ point_members "P-384" point 48
+  Ed25519Key point  ↦ [("crv", Str "Ed25519"), ("kty", Str "OKP"), ("x", Str (to_base64_url point))]
+  RsaKey key        ↦ [("e", Str (to_base64_url key.exponent)), ("kty", Str "RSA"), ("n", Str (to_base64_url (rsa.modulus_bytes key)))]
+  MlDsaKey _ _      ✗ KeyUnfit "this kind of key has no written form here"
+
+point_members : Text × Array Byte × ℤ → List (Text × Json)
+  curve, point, size ↦ [("crv", Str curve), ("kty", Str "EC"), ("x", Str (to_base64_url (part point 1 size))), ("y", Str (to_base64_url (part point (1 + size) size)))]
+
+thumbprint : Jwk → Text ✗ JoseWrong
+  key ↦ to_base64_url (sha256.digest (bytes (json_text (Obj (public_members key.key)))))
+
+explain_jose : JoseWrong → Text
+  TokenBroken       ↦ "the token is not written as it should be"
+  AlgorithmRefused  ↦ "the token asks for an algorithm that is not allowed here"
+  KeyUnknown        ↦ "no key fits the token"
+  KeyUnfit why      ↦ "the key cannot be used: " ⧺ why
+  SignatureWrong    ↦ "the signature is wrong"
+  TokenExpired      ↦ "the token has expired"
+  TokenTooEarly     ↦ "the token is not valid yet"
+  ClaimWrong name   ↦ "the claim `" ⧺ name ⧺ "` is missing or wrong"
