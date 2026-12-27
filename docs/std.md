@@ -31,6 +31,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/aes` | The cipher by itself without tables, and counter mode |
 | `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
 | `crypto/argon2`, `crypto/scrypt` | Keys from passwords that also cost memory, with the cost as an argument |
+| `crypto/bcrypt` | Password hashes as `$2b$` text, and the keys OpenSSH locks its files with |
 | `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them |
 | `crypto/chacha20_poly1305` | `sealed` and `opened` with a nonce of 12 bytes, `sealed_long` and `opened_long` with one of 24 bytes that may be picked at random |
 | `crypto/ed25519` | `public_key`, `sign` and `verify` |
