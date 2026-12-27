@@ -208,7 +208,7 @@ Use the library’s port groups to name those effects. With `use std/protocol/ht
 | `ssh/sftp` | The messages of SFTP 3 for both sides, as values and as bytes |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
-| `system/file` | Read and write at an offset. Handle `FileError` from `write_at`, `sync` and `close_file`. Use `map_file` and `map_at` to view bytes without a copy. `write_executable` follows links and replaces a regular file after writing, syncing and closing a temporary file in the same folder. It keeps the old access bits. Other hard links keep their old contents. The module also has locks, links, modes and facts about paths. |
+| `system/file` | Read and write at an offset. Handle `FileError` from `write_at`, `sync` and `close_file`. Use `map_file` and `map_at` to view bytes without a copy. `write_executable` follows links and replaces a regular file after writing and closing a temporary file in the same folder. It keeps the old access bits and adds execute permission where reading is allowed, subject to the umask. Other hard links keep their old contents. In a protected folder it may have to write the existing file in place. Use `sync` when you need to wait for storage. The module also has locks, links, modes and facts about paths. |
 | `system/names` | The addresses of a name, asked as `/etc/resolv.conf` and `/etc/hosts` say, or with settings of your own |
 | `system/path` | File paths as text |
 | `system/process`, `system/pipe` | Other programs with their input, output, folder and environment |
