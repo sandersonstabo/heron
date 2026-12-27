@@ -1,0 +1,89 @@
+gives Target ⊎, Manifest ⊎, File ⊎, Entry ⊎, fingerprint, pinned, verified, chosen, frozen, manifest_text, target_name, target_from, valid_path
+
+use native/binary
+use native/declarations
+use native/dynamic (Import)
+use std/data/list (every, any, unique_by, try_fold, try_map, numbered)
+use std/encoding/hex (to_hex, from_hex)
+use std/hash/sha256 (digest)
+use std/number/integer (whole)
+use std/text/text (lines, split_once, split, trim_end, words, holds)
+
+Target   = Musl ⊎ Glibc
+File     = File {path : Text, hash : Text}
+Entry    = Object File ⊎ Libc Import ⊎ Fact Text ℤ ⊎ Load Text
+Manifest = Manifest {target : Target, header : Text, source : Text, api : Api, entries : List Entry}
+
+target_name : Target → Text
+  Musl   ↦ "x86_64-linux-musl"
+  Glibc  ↦ "x86_64-linux-gnu"
+
+target_from : Text → Target ✗ Text
+  "x86_64-linux-musl"  ↦ Musl
+  "x86_64-linux-gnu"   ↦ Glibc
+  other                ✗ "unsupported native target `" ⧺ other ⧺ "`"
+
+fingerprint : Bin → Text
+  b ↦ to_hex (digest b)
+
+pinned : Text × Bin → File
+  path, b ↦ File path (fingerprint b)
+
+verified : File × Bin → Bin ✗ Text
+  file, b  ↦ b   when fingerprint b = file.hash
+  file, _  ✗ "the contents of `" ⧺ file.path ⧺ "` have changed since review"
+
+valid_path : Text → Bool
+  path ↦ every (split path "/") (name ↦ name ≠ "" ∧ name ≠ "." ∧ name ≠ "..") ∧ ¬ holds path "\0" ∧ words path = [path]
+
+file_from : Text × Text → File ✗ Text
+  path, hash ↦ File path (hash_of hash)   where _ = required (valid_path path) ("expected a relative path, found `" ⧺ path ⧺ "`")
+
+hash_of : Text → Text ✗ Text
+  hash ↦ from_hex hash ▷ (b ↦ hash when #b = 32 ∧ to_hex b = hash; _ ✗ "expected a SHA-256 digest in lower case"; ✗ _ ✗ "expected a SHA-256 digest in lower case")
+
+chosen : Text → List File ✗ Text
+  source ↦ reverse (try_fold (numbered (lines source)) [] (files, (i, line) ↦ words line ▷ (
+      [] ↦ files;
+      ["use", path, hash] ↦ file_from path hash ∷ files;
+      _ ✗ "expected `use file.hni sha256` on line " ⧺ decimal (i + 1) ⧺ " of heron.native")))
+
+entry_from : List Text → Entry ✗ Text
+  ["object", path, hash]   ↦ Object (file_from path hash)
+  ["libc", name, version]  ↦ Libc (Import name version)   when identifier name
+  ["load", library]        ↦ Load library                 when valid_path library ∧ ¬ holds library "/"
+  ["fact", name, value]    ↦ whole value ▷ (n ↦ Fact name n when n ≥ 0 ∧ n < 2^64; _ ✗ "a header fact exceeds 64 bits"; ✗ _ ✗ "a header fact needs a number")
+  parts                    ✗ "unknown entry `" ⧺ join parts " " ⧺ "` in a native package"
+
+entry_text : Entry → Text
+  Object file   ↦ "object " ⧺ file.path ⧺ " " ⧺ file.hash
+  Load library  ↦ "load " ⧺ library
+  Fact name n   ↦ "fact " ⧺ name ⧺ " " ⧺ decimal n
+  Libc symbol   ↦ "libc " ⧺ symbol.name ⧺ " " ⧺ symbol.version
+
+manifest_text : Manifest → Text
+  m ↦ "heron-abi 1 " ⧺ target_name m.target ⧺ " " ⧺ m.header ⧺ "\n" ⧺ join (map m.entries entry_text) "\n" ⧺ "\napi\n" ⧺ trim_end m.source ⧺ "\n"
+
+frozen : Text → Manifest ✗ Text
+  source ↦ split_once source "\napi\n" ▷ (
+      Some (head, rest) ↦ lines head ▷ (
+      title ∷ more ↦ with_title (words title) (try_map more (t ↦ entry_from (words t))) rest;
+      _ ✗ "expected a native target and version");
+      None ✗ "expected `api` and the reviewed C declarations")
+
+with_title : List Text × List Entry × Text → Manifest ✗ Text
+  ["heron-abi", "1", target, hash], entries, source  ↦ validated (Manifest (target_from target) (hash_of hash) source (declarations source) entries)
+  _, _, _  ✗ "expected version 1 of the Heron native package format"
+
+key : Entry → Text
+  Object file  ↦ "object " ⧺ file.path
+  Load _       ↦ "load"
+  Fact name _  ↦ "fact " ⧺ name
+  Libc symbol  ↦ "libc " ⧺ symbol.name
+
+validated : Manifest → Manifest ✗ Text
+  m ↦ m
+      where _ = required (#(unique_by m.entries key) = #m.entries) "a native package entry is repeated",
+            _ = required (any m.entries (Object _ ↦ True; _ ↦ False)) "a native package needs an object or archive",
+            _ = required (m.target = Glibc ∨ every m.entries (Load _ ↦ False; Libc _ ↦ False; _ ↦ True)) "a static package cannot load system libraries",
+            _ = required (any m.entries (Fact "pointer" 8 ↦ True; _ ↦ False)) "expected 64-bit pointers in the header facts"
