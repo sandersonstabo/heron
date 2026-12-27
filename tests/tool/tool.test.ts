@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { compiler, run, watched, write_files } from "../heron.ts";
+import { compiler, run, run_beside, watched, write_files } from "../heron.ts";
 
 const heron = (...words: ReadonlyArray<string>) => run(compiler(), "", ...words);
 const codes = (output: string) => [...output.matchAll(/^\[([A-Z_]+)\]/gmu)].map(([, code]) => code);
@@ -71,10 +71,16 @@ describe("heron fmt", () => {
     expect(heron("fmt", "--check", root).status).toBe(0);
   });
 
-  test("Heron's own files are in the standard layout and have nothing to improve", () => {
+  test("Heron's own files are in the standard layout", () => {
     expect(heron("fmt", "--check")).toMatchObject({ status: 0 });
-    expect(heron("lint", "src", "examples")).toMatchObject({ status: 0 });
   });
+});
+
+describe("heron lint", () => {
+  test("Heron's own files have nothing to improve", async () => {
+    const result = await run_beside(compiler(), "lint", "src", "examples");
+    expect(result.status, result.text).toBe(0);
+  }, 120_000);
 });
 
 describe("heron dev", () => {
