@@ -92,6 +92,62 @@ value:
   }
 });
 
+test.each([".init", ".fini", ".text.pieces", "steps"])("pieces of %s run together in link order", (section) => {
+  const first = assemble(`.section ${section},"ax",@progbits
+.globl _init
+_init: push %rbx; mov $1,%ebx
+.text
+.globl _start
+_start: call _init; mov %eax,%edi; mov $60,%eax; syscall
+.globl oops
+oops: mov $99,%edi; mov $60,%eax; syscall`);
+  const last = (align: number) =>
+    assemble(`.text
+call oops
+.section ${section},"ax",@progbits
+.balign ${align}
+add $6,%ebx; mov %ebx,%eax; pop %rbx; ret`);
+  const middle = archive(assemble(`.section ${section},"ax",@progbits
+.globl middle
+middle: imul $4,%ebx,%ebx`));
+  const pull = assemble(".quad middle");
+  for (const alignment of [1, 16]) {
+    const finish = last(alignment);
+    expect(run(linked(first, finish)).status).toBe(7);
+    expect(run(linked(first, middle, finish, pull)).status).toBe(10);
+  }
+});
+
+test("preinitializers keep link order across sections and legacy arrays fail by name", () => {
+  const first = assemble(`.globl _start
+_start:
+  mov $__preinit_array_start,%rbx
+  xor %edi,%edi
+  call *(%rbx)
+  call *8(%rbx)
+  mov $60,%eax
+  syscall
+one: mov $4,%edi; ret
+.section .preinit_array,"aw",@preinit_array
+.quad one
+.data
+.quad 0`);
+  const second = assemble(`two: add $3,%edi; ret
+.data
+.quad 0
+.section .preinit_array,"aw",@preinit_array
+.quad two`);
+  expect(run(linked(first, second)).status).toBe(7);
+  expect(run(linked(second, first)).status).toBe(4);
+  for (const name of [".ctors", ".dtors.123", ".preinit_array.2"]) {
+    const bad = assemble(`.section ${name},"aw"\n.quad 1`);
+    expect(run(tools.link, "", new_path("bad"), first, second, bad)).toMatchObject({
+      status: 1,
+      stderr: expect.stringContaining(name),
+    });
+  }
+});
+
 test("the linker orders initializers by priority, keeps equal priorities stable and exposes both ends", () => {
   const entry = assemble(`.globl _start
 _start:
