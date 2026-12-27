@@ -125,7 +125,7 @@ better : Env × Term × Shop → Term × Shop
   env, Invoke [v] (Direct w) [xs, f] None t, shop  ↦ consumed env shop xs v [(w = "map@", f)] t ▷ (
       Some (loop, next) ↦ better env loop (shop {next = next});
       None ↦ direct env [v] w (atoms_in env [xs, f]) None t shop)
-      when (w = "map@" ∨ w = "keep@") ∧ movable env f shop
+      when (w = "map@" ∨ w = "keep@") ∧ (joins v t ∨ movable env f shop)
   env, Invoke [v] (Direct w) args None t, shop  ↦ streamed ready.done w atoms v t ready.next ▷ (
       Some (body, next) ↦ better env (tidy body) (ready {next = next});
       None ↦ direct env [v] w atoms None t ready)
@@ -152,25 +152,40 @@ harmless : Term → Bool
 movable : Env × Atom × Shop → Bool
   env, f, shop ↦ function_named env (atom env f) shop ▷ (Some (_, _, d) ↦ harmless d.body; None ↦ False)
 
+Reduction = Reduce Atom Atom ⊎ Separate Atom
+
+joins : ℤ × Term → Bool
+  v, Invoke [_] (Direct "join@") [Var w, _] None _  ↦ v = w
+  _, _  ↦ False
+
 consumed : Env × Shop × Atom × ℤ × List (Bool × Atom) × Term → Maybe (Term × ℤ)
   env, shop, xs, v, steps, Set fn (Lambda name arity args) t  ↦
       consumed (recorded env fn (Lambda name arity args)) shop xs v steps t ▷ (Some (body, n) ↦ Some (Set fn (Lambda name arity args) body, n); None ↦ None)
       when ¬ any args (a ↦ a = Var v)
   env, shop, xs, v, steps, Invoke [y] (Direct p) [Var w, f] None t  ↦
       consumed env shop xs y ((p = "map@", f) ∷ steps) t
-      when v = w ∧ (p = "map@" ∨ p = "keep@") ∧ movable env f shop ∧ f ≠ Var v ∧ ¬ is_live (mentioned t []) v
-  _, shop, xs, v, steps, Invoke [result] (Direct "fold@") [Var w, init, f] None t  ↦
-      Some (Join done [result] t (Loops [Stage l [list, total] body] (Goto l [xs, init])), next)
+      when v = w ∧ (p = "map@" ∨ p = "keep@") ∧ (joins y t ∨ movable env f shop) ∧ f ≠ Var v ∧ ¬ is_live (mentioned t []) v
+  _, shop, xs, v, steps, Invoke [result] (Direct "fold@") [Var w, init, f] None t  ↦ Some (reduced shop.next xs steps (Reduce init f) result t)
       when v = w ∧ init ≠ Var v ∧ f ≠ Var v ∧ ¬ is_live (mentioned t []) v
-      where l = shop.next, list = l + 2, total = l + 4, head = l + 6, tail = l + 8, done = l + 10, shape = shape_of cons_kind 2,
-            (work, next) = applied_steps (reverse steps) f l (Var total) (Var tail) (Var head) (l + 12),
-            body = Branch (Compare equal (Var list) (Word nil_word)) (Goto done [Var total]) (Set head (Read (Var list) 1 shape) (Set tail (Read (Var list) 2 shape) work))
+  _, shop, xs, v, steps, Invoke [result] (Direct "join@") [Var w, middle] None t  ↦ Some (reduced shop.next xs steps (Separate middle) result t)
+      when v = w ∧ middle ≠ Var v ∧ ¬ is_live (mentioned t []) v
   _, _, _, _, _, _  ↦ None
 
-applied_steps : List (Bool × Atom) × Atom × ℤ × Atom × Atom × Atom × ℤ → Term × ℤ
-  [], f, l, total, tail, x, v                 ↦ (Invoke [v] (Through f) [total, x] None (Goto l [tail, Var v]), v + 2)
-  (maps, g) ∷ steps, f, l, total, tail, x, v  ↦ (Invoke [v] (Through g) [x] None (maps ▷ (True ↦ rest; False ↦ Branch (Compare equal (Var v) (Word 3)) rest (Goto l [tail, total]))), next)
-      where (rest, next) = applied_steps steps f l total tail (maps ▷ (True ↦ Var v; False ↦ x)) (v + 2)
+reduced : ℤ × Atom × List (Bool × Atom) × Reduction × ℤ × Term → Term × ℤ
+  l, xs, steps, how, result, t ↦ (Join done [result] t (Loops [Stage l fields body] (Goto l initial)), next)
+      where list = l + 2, total = l + 4, head = l + 6, tail = l + 8, done = l + 10, separator = l + 12, shape = shape_of cons_kind 2,
+            (fields, initial, skip, emit) = how ▷ (
+            Reduce init f ↦ ([list, total], [xs, init], Goto l [Var tail, Var total],
+                (x, v ↦ (Invoke [v] (Through f) [Var total, x] None (Goto l [Var tail, Var v]), v + 2)));
+            Separate middle ↦ ([list, total, separator], [xs, Quoted "", Quoted ""], Goto l [Var tail, Var total, Var separator],
+                (x, v ↦ (Set v (Prim "%spliced" [Var total, Var separator]) (Set (v + 2) (Prim "%spliced" [Var v, x]) (Goto l [Var tail, Var (v + 2), middle])), v + 4)))),
+            (work, next) = applied_steps (reverse steps) emit skip (Var head) (l + 14),
+            body = Branch (Compare equal (Var list) (Word nil_word)) (Goto done [Var total]) (Set head (Read (Var list) 1 shape) (Set tail (Read (Var list) 2 shape) work))
+
+applied_steps : List (Bool × Atom) × (Atom × ℤ → Term × ℤ) × Term × Atom × ℤ → Term × ℤ
+  [], emit, _, x, v                    ↦ emit x v
+  (maps, g) ∷ steps, emit, skip, x, v  ↦ (Invoke [v] (Through g) [x] None (maps ▷ (True ↦ rest; False ↦ Branch (Compare equal (Var v) (Word 3)) rest skip)), next)
+      where (rest, next) = applied_steps steps emit skip (maps ▷ (True ↦ Var v; False ↦ x)) (v + 2)
 
 invoked : Env × ℤ × List ℤ × Text × List Atom × Maybe (ℤ × Term) × Term × Shop → Term × Shop
   trust finishes
