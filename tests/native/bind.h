@@ -15,4 +15,5 @@ void cancel_gate(gate *);
 void block_at(gate *);
 void started(void);
 int denied(gate *);
+heron_text received(gate *);
 shape moved(shape);

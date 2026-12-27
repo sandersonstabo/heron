@@ -1,12 +1,13 @@
-use std/language/c (c, Handle, NativeError)
+use std/language/c (c, Handle, NativeError, Refused)
 
 Gate = Gate
 
 port open_gate : 𝟙 → Handle Gate ✗ NativeError
 port finish : Handle Gate → 𝟙 ✗ NativeError
-port block_at : Handle Gate → Handle Gate ✗ NativeError
+port block_at : Handle Gate → Handle Gate ✗ NativeError ⊎ Refused Gate
+port received : Handle Gate → Handle Gate × Text ✗ NativeError ⊎ Refused Gate
 port started : 𝟙 → 𝟙 ✗ NativeError
-port denied : Handle Gate → Handle Gate ✗ NativeError
+port denied : Handle Gate → Handle Gate ✗ NativeError ⊎ Refused Gate
 
 binding = c⟦
   use gates
@@ -15,12 +16,23 @@ binding = c⟦
   block_at
   started
   denied
+  received
 ⟧
+
+again : Handle Gate × NativeError ⇝¹ Handle Gate ✗ NativeError needs denied, finish
+  g, error ⇒
+    live ← g @ denied ▷ (✗ Refused next e ⇒ aborted next e)
+    ⇒ aborted live error
+
+aborted : Handle Gate × NativeError ⇝¹ Handle Gate ✗ NativeError needs finish
+  g, error ⇒
+    ← g @ finish
+    ✗ error
 
 blocked : Bool ⇝¹ 𝟙 ✗ NativeError needs open_gate, block_at, denied, finish
   first ⇒
     g    ← () @ open_gate
-    next ← first ▷ (True ↦ g @ block_at; False ↦ g @ denied)
+    next ← (first ▷ (True ↦ g @ block_at; False ↦ g @ denied)) ▷ (✗ Refused live e ⇒ again live e)
     ← next @ finish
 
 limit = c⟦
@@ -35,7 +47,30 @@ move = c⟦
   moved
 ⟧
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs open_gate, block_at, denied, finish, started, moved, print
+retry : Handle Gate × NativeError ⇝¹ Handle Gate × Text ✗ NativeError ⊎ Refused Gate needs received
+  g, e ⇒
+    (live, message) ← g @ received
+    ! (live, decimal e.code ⧺ " " ⧺ message)
+
+read_again : 𝟙 ⇝¹ Text ✗ NativeError needs open_gate, received, finish
+  () ⇒
+    g                   ← () @ open_gate
+    (live, answer_text) ← recovered g ▷ (✗ Refused other error ⇒ failed_read other error)
+    ← live @ finish
+    ! answer_text
+
+recovered : Handle Gate ⇝¹ Handle Gate × Text ✗ NativeError ⊎ Refused Gate needs received
+  g ⇒ ⇒ g @ received ▷ (✗ Refused next e ⇒ retry next e)
+
+failed_read : Handle Gate × NativeError ⇝¹ Handle Gate × Text ✗ NativeError needs finish
+  g, e ⇒
+    ← g @ finish
+    ✗ e
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs open_gate, block_at, denied, finish, started, moved, received, print
+  ["decode"] ⇒
+    result ← read_again () ▷ (✗ e ✗ e.message)
+    ⇒ result @ print
   ["record"] ⇒
     (a, b, t) ← (255, 18446744073709551615, 0.25) @ moved ▷ (✗ e ✗ e.message)
     ← (a = 255 ∧ b = limit ∧ float_bits t = float_bits 1.25 ▷ (True ↦ "right"; False ↦ "wrong")) @ print

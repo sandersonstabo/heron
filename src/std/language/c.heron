@@ -1,4 +1,4 @@
-gives c, Handle, NativeError ⊎
+gives c, Handle, NativeError ⊎, Refused ⊎
 
 use std/data/bytes (joined, little_bytes, little_number, lossy_text)
 use std/data/list (flat_map)
@@ -6,8 +6,10 @@ use std/data/list (flat_map)
 Handle A    = Handle (Ticket¹)
 Ticket      = Ticket Held ℤ
 NativeError = NativeError {code : ℤ, message : Text}
+Refused A   = Refused (Handle A) NativeError
 Handler     = Absent ⊎ Handler (Array Byte → Array Byte ✗ NativeError)
-Reply       = Reply ℤ (Array Byte)
+Reply       = Reply ℤ Result
+Result      = Returned (Array Byte) ⊎ Rejected NativeError
 Word        = ℤ mod 2^64
 
 c : List Part → 𝟙 ✗ Flaw
@@ -70,17 +72,23 @@ request : ℤ × ℤ × Text × Text → ℤ ✗ NativeError
 received : ℤ × ℤ → Array Byte ✗ NativeError
   file, size ↦ bytes space   where space = system_space size, _ = request 2 file "" space
 
+unwrapped : Result → Array Byte ✗ NativeError
+  Returned data  ↦ data
+  Rejected e     ✗ e
+
 awaited : ℤ × Handler ⇝¹ Reply ✗ NativeError
   file, handler ⇒
     ← system_ready file 1
     packet = received file (request 1 file "" "")
+    _      = #packet ≥ 16 ▷ (True ↦ (); False ✗ NativeError (-22) "incomplete native reply")
     kind   = little_number packet 0 8
     number = little_number packet 8 8
     body   = part packet 16 (#packet - 16)
     ⇒ kind ▷ (
-        0 ↦ answer (Reply number body);
-        1 ✗ NativeError (signed number) (lossy_text body);
-        _ ↦ resumed file handler (returned handler body ▷ (data ↦ (3, data); ✗ _ ↦ (4, little_bytes 0 8))))
+        0 ↦ answer (Reply number (Returned body));
+        1 ↦ answer (Reply number (Rejected (NativeError (signed (little_number body 0 8)) (lossy_text (part body 8 (#body - 8)))))) when #body ≥ 8;
+        2 ↦ resumed file handler (returned handler body ▷ (data ↦ (3, data); ✗ _ ↦ (4, little_bytes 0 8)));
+        _ ✗ NativeError (-22) "invalid native reply")
 
 resumed : ℤ × Handler × (ℤ × Array Byte) ⇝¹ Reply ✗ NativeError
   file, handler, (action, data) ⇒
@@ -120,27 +128,30 @@ guarded : Ticket × Text × Array Byte × Handler ⇝¹ Reply ✗ NativeError
 
 completed : ∀ A. Ticket × Text × Array Byte × Handler × Shape A ⇝¹ A ✗ NativeError
   Ticket held number, name, data, handler, output ⇒
-    Reply _ b ← guarded (Ticket held number) name data handler
+    Reply _ result ← guarded (Ticket held number) name data handler
     ← system_release held
-    ! decoded b output
+    ! decoded (unwrapped result) output
 
 acquire : ∀ A. Text × Array Byte × Handler ⇝¹ Handle A ✗ NativeError
   name, data, handler ⇒
-    held           ← fresh ()
-    Reply number _ ← guarded (Ticket held 0) name data handler
-    ! Handle (once (Ticket held number))
+    held                ← fresh ()
+    Reply number result ← guarded (Ticket held 0) name data handler
+    ⇒ opened held number result
 
-decoding : ∀ A. Array Byte × Shape A ⇝¹ A ✗ NativeError
-  b, output ⇒ ! decoded b output
+opened : ∀ A. Held × ℤ × Result ⇝¹ Handle A ✗ NativeError
+  held, _, Rejected e ⇒
+    ← system_release held
+    ✗ e
+  held, number, Returned _ ⇒ ! Handle (once (Ticket held number))
 
-change : ∀ A B. Handle A × Text × Array Byte × Handler × Shape B ⇝¹ Handle A × B ✗ NativeError
+change : ∀ A B. Handle A × Text × Array Byte × Handler × Shape B ⇝¹ Handle A × B ✗ NativeError ⊎ Refused A
   Handle token, name, data, handler, output ⇒
     Ticket held number = spent token
-    Reply next b       ← guarded (Ticket held number) name data handler
-    result             ← decoding b output ▷ (✗ e ⇒ failed held e)
+    Reply next reply   ← guarded (Ticket held number) name data handler
+    result             = decoded (unwrapped reply) output ▷ (✗ e ✗ Refused (Handle (once (Ticket held next))) e)
     ! (Handle (once (Ticket held next)), result)
 
-apply : ∀ A. Handle A × Text × Array Byte × Handler ⇝¹ Handle A ✗ NativeError
+apply : ∀ A. Handle A × Text × Array Byte × Handler ⇝¹ Handle A ✗ NativeError ⊎ Refused A
   handle, name, data, handler ⇒
     (next, ()) ← change handle name data handler shape
     ! next
