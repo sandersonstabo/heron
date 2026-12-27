@@ -32,6 +32,10 @@ describe("the parser", () => {
     expect(value_of(source)).toEqual(value_of(grouped));
   });
 
+  test.each(["a ≤ b = c", "¬a = b = c", "a ∷ b ‥ c ‥ d", "a ‥ b + c ‥ d"])("requires explicit grouping in %s", (source) => {
+    expect(value_of(source)).toBeUndefined();
+  });
+
   test("plain spellings give the same tree as symbols", () => {
     const plain = tree_of("f : A ~>1 B\n  S ? _ => T <~\n  S ? -| => -|\n");
     const symbols = tree_of("f : A ⇝¹ B\n  S ? _ ⇒ T ↩\n  S ? ⊣ ⇒ ⊣\n");
