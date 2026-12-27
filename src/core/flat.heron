@@ -1,78 +1,213 @@
 gives sharpened
 
 use data/slots
-use data/table
-use machine/encode (equal, not_equal)
+use core/induction (opposite)
+use core/layout (step_of, is_signed)
 use core/rename
 use core/term
+use data/list (flatten)
+use data/table
+use machine/encode (less, less_equal, greater, greater_equal, equal, not_equal)
 
-Seen = Seen {tested : Slots 𝟙, flat : Slots 𝟙, labels : Slots (List ℤ), known : Table (List ℤ)}
+Span  = Unseen ⊎ Wide ⊎ Between ℤ ℤ
+Input = Known Span ⊎ From ℤ ⊎ Under Input ℤ Input
+Rule  = Send ℤ Input ⊎ Calculate ℤ Text Input Input
+Cell  = Cell Span (List Rule)
+Place = Place {base : ℤ, top : ℤ, params : List ℤ, results : List ℤ}
+Env   = Env {known : Table Place, place : Place, labels : Slots (List ℤ), tests : List (ℤ × Input)}
+
+high   = 2^62 - 1
+low    = -(2^62)
+tagged = Between low high
+sized  = Between 0 largest_word
 
 sharpened : List Def → List Def
-  defs ↦ again defs 3
+  defs ↦ map∥ placed ((d, place) ↦ sharper d place facts)
+      where (placed, count) = located defs 0, known = fold placed Empty (table, (d, p) ↦ put table d.name p), rules = flatten (map∥ placed ((d, p) ↦ rules_of d p known)),
+            facts = solved rules (array count (Cell Unseen []))
 
-again : List Def × ℤ → List Def
+located : List Def × ℤ → List (Def × Place) × ℤ
+  [], n      ↦ ([], n)
+  d ∷ ds, n  ↦ ((d, place) ∷ rest, total)
+      where top = top_number d, start = n + top / 2, place = Place {base = n, top, params = map d.params (v ↦ n + larger 0 (v / 2)), results = indexes start d.results}, (rest, total) = located ds (start + #place.results)
+
+indexes : ℤ × ℤ → List ℤ
+  _, n  ↦ []   when n ≤ 0
+  k, n  ↦ k ∷ indexes (k + 1) (n - 1)
+
+position : Place × ℤ → ℤ
+  place, v  ↦ place.base + v / 2   when v ≥ 0 ∧ v < place.top
+  place, _  ↦ place.base
+
+sharper : Def × Place × Array Cell → Def
+  d, place, facts ↦ d {params = map d.params name, body = renamed d.body name (l ↦ l)}
+      where name = (v ↦ is_pointer v ∧ small_at facts (position place v) ▷ (True ↦ v + 1; False ↦ v))
+
+small_at : Array Cell × ℤ → Bool
+  cells, i ↦ item_at cells i ▷ (Cell (Between _ _) _ ↦ True; _ ↦ False)
+
+rules_of : Def × Place × Table Place → List Rule
+  d, place, known ↦ collected (Env {known, place, labels = Vacant, tests = []}) d.body implicit
+      where implicit = d.closed ∨ d.results = 0 ▷ (True ↦ unknowns place.params []; False ↦ [])
+
+unknowns : List ℤ × List Rule → List Rule
+  [], rules      ↦ rules
+  v ∷ vs, rules  ↦ unknowns vs (Send v (Known Wide) ∷ rules)
+
+index : Env × ℤ → ℤ
+  env, v ↦ position env.place v
+
+source : Env × Atom → Input
+  env, Var v  ↦ tested env.tests v (From (index env v))
+  _, Word n   ↦ Known (clipped (n / 2) (n / 2))
+  _, _        ↦ Known Wide
+
+tested : List (ℤ × Input) × ℤ × Input → Input
+  [], _, other             ↦ other
+  (v, x) ∷ rest, w, other  ↦ v = w ▷ (True ↦ x; False ↦ tested rest w other)
+
+passing : Env × List ℤ × List Atom × List Rule → List Rule
+  env, v ∷ vs, x ∷ xs, rules  ↦ passing env vs xs (Send v (source env x) ∷ rules)
+  _, vs, _, rules             ↦ unknowns vs rules
+
+returns : Env × List ℤ × List ℤ × List Rule → List Rule
+  env, v ∷ vs, x ∷ xs, rules  ↦ returns env vs xs (Send (index env v) (From x) ∷ rules)
+  env, vs, _, rules           ↦ unknowns (map vs (v ↦ index env v)) rules
+
+calls : Env × List ℤ × Callee × List Atom × List Rule → List Rule
+  env, vs, Direct w, xs, rules  ↦ find env.known w ▷ (
+      Some p ↦ returns env vs p.results (passing env p.params xs rules);
+      None ↦ unknowns (map vs (v ↦ index env v)) rules)
+  env, vs, _, _, rules          ↦ unknowns (map vs (v ↦ index env v)) rules
+
+labels_for : Env × ℤ × List ℤ → Env
+  env, l, vs ↦ env {labels = with_slot env.labels l (map vs (v ↦ index env v))}
+
+bounded : Env × Atom × ℤ × Atom → Env
+  env, Var v, c, b  ↦ env {tests = (v, Under (From (index env v)) c (source (env {tests = []}) b)) ∷ env.tests}
+  env, _, _, _      ↦ env
+
+condition : ℤ × Bool → ℤ
+  c, True   ↦ c
+  c, False  ↦ c + 1 - 2 * (c mod 2)
+
+guarded : Env × Test × Bool → Env
+  env, Ordered c a b, yes               ↦ bounded (bounded env a (condition c yes) b) b (condition (opposite c) yes) a
+  env, Compare c (Var v) (Word n), yes  ↦ bounded env (Var v) (condition c yes) (Word n)   when n mod 2 = 1 ∧ (c = equal ∨ c = not_equal)
+  env, _, _                             ↦ env
+
+after_op : Env × Op → Env
+  env, Prim w (_ ∷ Var v ∷ _)  ↦ bounded env (Var v) less (Word (small largest_word))   when w = "%item_at" ∨ w = "%put_at" ∨ w = "%system_word_at" ∨ w = "%system_put_word"
+  env, _                       ↦ env
+
+from_layout : ℤ → Span
+  n ↦ is_signed n ▷ (True ↦ Between (-(width / 2)) (width / 2 - 1); False ↦ Between 0 (width - 1))
+      where width = step_of n ▷ (0 ↦ 2^8; 1 ↦ 2^16; _ ↦ 2^32)
+
+calculation : Env × ℤ × Op → Rule
+  env, v, Math w a b                      ↦ Calculate (index env v) w (source env a) (source env b)   when w = "+" ∨ w = "-" ∨ w = "*"
+  env, v, Math "mod" _ (Word n)           ↦ Send (index env v) (Known (Between 0 (n / 2 - 1)))        when n > 1 ∧ n ≤ small high ∧ n mod 2 = 1
+  env, v, Prim "%item_at" [_, _, Word n]  ↦ Send (index env v) (Known (from_layout (n / 2)))          when n ≥ small 4 ∧ n ≤ small 9
+  env, v, Prim "%system_byte" _           ↦ Send (index env v) (Known (Between 0 255))
+  env, v, Prim w _                        ↦ Send (index env v) (Known sized)                          when w = "%size" ∨ w = "%system_size" ∨ w = "%length"
+  env, v, _                               ↦ Send (index env v) (Known (is_pointer v ▷ (True ↦ Wide; False ↦ tagged)))
+
+collected : Env × Term × List Rule → List Rule
+  env, Set v op t, rules                  ↦ collected (after_op env op) t (calculation env v op ∷ rules)
+  env, Invoke vs f args failing t, rules  ↦ collected env t (calls env vs f args after)
+      where after = failing ▷ (None ↦ rules; Some (v, other) ↦ collected env other (Send (index env v) (Known Wide) ∷ rules))
+  env, Give args, rules                   ↦ passing env env.place.results args rules
+  env, Branch asked a b, rules            ↦ collected (guarded env asked False) b (collected (guarded env asked True) a rules)
+  env, Join l vs a b, rules               ↦ collected (labels_for env l vs) b (collected env a rules)
+  env, Loops blocks t, rules              ↦ fold blocks (collected inside t rules) (more, Stage _ _ body ↦ collected inside body more)
+      where inside = fold blocks env (next, Stage l vs _ ↦ labels_for next l vs)
+  env, Goto l args, rules                 ↦ slot_for env.labels l ▷ (Some vs ↦ passing env vs args rules; None ↦ rules)
+  env, Alive _ t, rules                   ↦ collected env t rules
+  env, Mind _ t, rules                    ↦ collected env t rules
+  _, _, rules                             ↦ rules
+
+lesser : ℤ × ℤ → ℤ
+  a, b  ↦ a   when a < b
+  _, b  ↦ b
+
+clipped : ℤ × ℤ → Span
+  a, b  ↦ Unseen        when a > b
+  a, b  ↦ Between a b   when a ≥ low ∧ b ≤ high
+  _, _  ↦ Wide
+
+cut : Span × ℤ × Span → Span
+  Unseen, _, _                 ↦ Unseen
+  _, _, Unseen                 ↦ Unseen
+  Between a b, c, Between _ y  ↦ clipped a (lesser b (y - 1))        when c = less
+  Between a b, c, Between _ y  ↦ clipped a (lesser b y)              when c = less_equal
+  Between a b, c, Between x _  ↦ clipped (larger a (x + 1)) b        when c = greater
+  Between a b, c, Between x _  ↦ clipped (larger a x) b              when c = greater_equal
+  Between a b, c, Between x y  ↦ clipped (larger a x) (lesser b y)   when c = equal
+  Between a b, c, Between x y  ↦ clipped a (b - 1)                   when c = not_equal ∧ x = y ∧ b = x
+  Between a b, c, Between x y  ↦ clipped (a + 1) b                   when c = not_equal ∧ x = y ∧ a = x
+  r, _, _                      ↦ r
+
+calculated : Text × Span × Span → Span
+  _, Unseen, _                   ↦ Unseen
+  _, _, Unseen                   ↦ Unseen
+  "+", Between a b, Between x y  ↦ clipped (a + x) (b + y)
+  "-", Between a b, Between x y  ↦ clipped (a - y) (b - x)
+  "*", Between a b, Between x y  ↦ clipped (lesser (lesser (a * x) (a * y)) (lesser (b * x) (b * y))) (larger (larger (a * x) (a * y)) (larger (b * x) (b * y)))
+  _, _, _                        ↦ Wide
+
+boundaries : Input × List ℤ → List ℤ
+  Under _ _ (Known (Between x _)), ns  ↦ x ∷ ns
+  _, ns                                ↦ ns
+
+limits : List Rule → List ℤ
+  []                        ↦ []
+  Send _ a ∷ rest           ↦ boundaries a (limits rest)
+  Calculate _ _ a b ∷ rest  ↦ boundaries a (boundaries b (limits rest))
+
+widen_high : ℤ × ℤ × List ℤ → ℤ
+  b, y, _       ↦ b   when y ≤ b
+  _, y, limits  ↦ fold limits high (bound, k ↦ k ≥ y ▷ (True ↦ lesser bound k; False ↦ bound))
+
+widen_low : ℤ × ℤ × List ℤ → ℤ
+  a, x, _       ↦ a   when x ≥ a
+  _, x, limits  ↦ fold limits low (bound, k ↦ k ≤ x ▷ (True ↦ larger bound k; False ↦ bound))
+
+combined : Span × Span × Rule × List Rule → Span
+  Unseen, r, _, _                        ↦ r
+  r, Unseen, _, _                        ↦ r
+  Between a b, Between x y, Calculate _ _ _ _, _  ↦ Between (lesser a x) (larger b y)
+  Between a b, Between x y, _, _         ↦ Between a b   when x ≥ a ∧ y ≤ b
+  Between a b, Between x y, _, affected  ↦ Between (widen_low a x cuts) (widen_high b y cuts)   where cuts = 0 ∷ largest_word ∷ (-largest_word) ∷ limits affected
+  _, _, _, _                             ↦ Wide
+
+solved : List Rule × (Array Cell)¹ → Array Cell
+  rules, cells ↦ propagated rules (watching_all rules cells)
+
+watching : (Array Cell)¹ × Rule → (Array Cell)¹
+  cells, Send k x           ↦ watch cells x (Send k x)
+  cells, Calculate k w x y  ↦ watch (watch cells x rule) y rule   where rule = Calculate k w x y
+
+watch : (Array Cell)¹ × Input × Rule → (Array Cell)¹
+  cells, Known _, _         ↦ cells
+  cells, From v, rule       ↦ look_at cells v ▷ (next, Cell r rs ↦ put_at next v (Cell r (rule ∷ rs)))
+  cells, Under x _ y, rule  ↦ watch (watch cells x rule) y rule
+
+read : (Array Cell)¹ × Input → (Array Cell)¹ × Span
+  cells, Known r      ↦ (cells, r)
+  cells, From v       ↦ look_at cells v ▷ (next, Cell r _ ↦ (next, r))
+  cells, Under x c y  ↦ read cells x ▷ (next, a ↦ read next y ▷ (after, b ↦ (after, cut a c b)))
+
+evaluated : (Array Cell)¹ × Rule → (Array Cell)¹ × ℤ × Span
+  cells, Send k x           ↦ read cells x ▷ (next, r ↦ (next, k, r))
+  cells, Calculate k w x y  ↦ read cells x ▷ (next, a ↦ read next y ▷ (after, b ↦ (after, k, calculated w a b)))
+
+propagated : List Rule × (Array Cell)¹ → Array Cell
   trust finishes
-  defs, 0  ↦ defs
-  defs, n  ↦ again (map∥ defs (d ↦ sharper d table)) (n - 1)   where table = fold defs Empty (found, d ↦ put found d.name d.params)
+  [], cells            ↦ freeze cells
+  rule ∷ rules, cells  ↦ evaluated cells rule ▷ (next, k, r ↦ look_at next k ▷ (after, Cell was affected ↦
+      now = was ▷ (True ↦ propagated rules after; False ↦ propagated (affected ⧺ rules) (put_at after k (Cell now affected)))
+      where now = combined was r rule affected))
 
-sharper : Def × Table (List ℤ) → Def
-  d, known ↦ d {params = map d.params name, body = renamed d.body name (l ↦ l)}
-      where seen = seen_in (Seen {tested = tested_in d.body Vacant, flat = Vacant, labels = Vacant, known}) d.body, flat = seen.flat, name = (v ↦ is_pointer v ∧ slot_for flat v ≠ None ▷ (True ↦ v + 1; False ↦ v))
-
-tested_in : Term × Slots 𝟙 → Slots 𝟙
-  Set _ op t, tested                    ↦ tested_in t (tested_by op tested)
-  Invoke _ _ _ (Some (_, a)) t, tested  ↦ tested_in t (tested_in a tested)
-  Invoke _ _ _ None t, tested           ↦ tested_in t tested
-  Branch asked a b, tested              ↦ tested_in b (tested_in a (asked_about asked tested))
-  Join _ _ a b, tested                  ↦ tested_in b (tested_in a tested)
-  Loops blocks t, tested                ↦ tested_in t (fold blocks tested (found, Stage _ _ body ↦ tested_in body found))
-  Alive _ t, tested                     ↦ tested_in t tested
-  Mind _ t, tested                      ↦ tested_in t tested
-  _, tested                             ↦ tested
-
-tested_by : Op × Slots 𝟙 → Slots 𝟙
-  Math "~" a _, tested  ↦ with_tested tested a
-  Truth asked, tested   ↦ asked_about asked tested
-  _, tested             ↦ tested
-
-asked_about : Test × Slots 𝟙 → Slots 𝟙
-  Ordered _ a b, tested  ↦ with_tested (with_tested tested a) b
-  Equal a b, tested      ↦ with_tested (with_tested tested a) b
-  _, tested              ↦ tested
-
-with_tested : Slots 𝟙 × Atom → Slots 𝟙
-  tested, Var v  ↦ is_pointer v ▷ (True ↦ with_slot tested v (); False ↦ tested)
-  tested, _      ↦ tested
-
-with_flat : Seen × Atom → Seen
-  seen, Var v  ↦ is_pointer v ∧ slot_for seen.tested v = None ▷ (True ↦ seen {flat = with_slot seen.flat v ()}; False ↦ seen)
-  seen, _      ↦ seen
-
-is_flat_param : Seen × ℤ → Bool
-  seen, v ↦ ¬ is_pointer v ∨ slot_for seen.flat v ≠ None
-
-with_passed : Seen × List ℤ × List Atom → Seen
-  seen, v ∷ vs, a ∷ atoms  ↦ with_passed (is_flat_param seen v ▷ (True ↦ with_flat seen a; False ↦ seen)) vs atoms
-  seen, _, _               ↦ seen
-
-in_test : Seen × Test → Seen
-  seen, Compare c a b  ↦ with_flat (with_flat seen a) b   when c ≠ equal ∧ c ≠ not_equal
-  seen, _              ↦ seen
-
-in_op : Seen × Op → Seen
-  seen, Math w a b   ↦ with_flat (with_flat seen a) b   when w = "^" ∨ w = "~"
-  seen, Truth asked  ↦ in_test seen asked
-  seen, _            ↦ seen
-
-seen_in : Seen × Term → Seen
-  seen, Set _ op t                  ↦ in_op (seen_in seen t) op
-  seen, Invoke _ f atoms failing t  ↦ f ▷ (Direct w ↦ find seen.known w ▷ (Some params ↦ with_passed after params atoms; None ↦ after); _ ↦ after)
-      where so_far = seen_in seen t, after = failing ▷ (Some (_, other) ↦ seen_in so_far other; None ↦ so_far)
-  seen, Branch asked a b            ↦ in_test (seen_in (seen_in seen a) b) asked
-  seen, Join l vs a b               ↦ seen_in (seen_in (seen {labels = with_slot seen.labels l vs}) a) b
-  seen, Loops blocks t              ↦ seen_in (fold blocks (fold blocks seen (found, Stage l vs _ ↦ found {labels = with_slot found.labels l vs})) (found, Stage _ _ body ↦ seen_in found body)) t
-  seen, Goto l atoms                ↦ slot_for seen.labels l ▷ (Some vs ↦ with_passed seen vs atoms; None ↦ seen)
-  seen, Alive _ t                   ↦ seen_in seen t
-  seen, Mind _ t                    ↦ seen_in seen t
-  seen, _                           ↦ seen
+watching_all : List Rule × (Array Cell)¹ → (Array Cell)¹
+  [], cells      ↦ cells
+  x ∷ xs, cells  ↦ watching_all xs (watching cells x)
