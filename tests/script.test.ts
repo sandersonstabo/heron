@@ -192,6 +192,34 @@ ${steps}
     });
   });
 
+  test("a cancelled checkout frees its place and closing a reservoir wakes waiters", () => {
+    expect(
+      ran(`main : List Text ⇝¹ 𝟙 needs sleep, print
+  _ ⇒
+    pool ← reservoir 1
+    borrower ← start (holding pool)
+    ← 10 @ sleep
+    next ← start (holding pool)
+    ← stop borrower
+    ← 10 @ sleep
+    waiting ← start (holding pool)
+    _ ← drain_reservoir pool
+    ← wait waiting ▷ (✗ _ ↦ ())
+    ← stop next
+
+holding : Reservoir Text ⇝¹ 𝟙 needs sleep, print
+  pool ⇒
+    result ← borrow_connection pool
+    ⇒ result ▷ (Some _ ↦ holding_on (); None ↦ "closed" @ print)
+
+holding_on : 𝟙 ⇝¹ 𝟙 needs sleep, print
+  () ⇒
+    ← "borrowed " @ print
+    ← 1000 @ sleep
+`),
+    ).toMatchObject({ status: 0, stdout: "borrowed borrowed closed" });
+  });
+
   test("ends with its owner or when it is stopped", () => {
     expect(
       started(`    a ← start (outer ())
