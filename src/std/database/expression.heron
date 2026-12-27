@@ -74,7 +74,7 @@ parameter : Token × Text × Bool → Info ✗ Problem
       _ ✗ Mistake t.at "parameter numbers start at $1";
       ✗ _ ✗ Mistake t.at "expected a parameter number")
 
-precedence = [["or"], ["and"], ["=", "<>", "!=", "<", ">", "<=", ">=", "is", "like", "ilike"], ["||"], ["+", "-"], ["*", "/", "%"]]
+precedence = [["=", "<>", "!=", "<", ">", "<=", ">=", "is", "in", "like", "ilike"], ["||"], ["+", "-"], ["*", "/", "%"]]
 
 split_op : Tokens × List (List Text) → Maybe (Tokens × Token × Tokens)
   _, []           ↦ None
@@ -86,15 +86,21 @@ expression : Tables × Tokens × Text × Bool → Info ✗ Problem
   tables, [Token _ "()" body], expected, nullable  ↦ expression tables body expected nullable
   tables, [t], expected, nullable       ↦ atom tables t expected nullable
   tables, [a, Token _ "." _, t], _, _   ↦ reference tables a.w t
-  tables, [f, Token _ "()" args], _, _  ↦ function_of tables f args
+  tables, [f, Token _ "()" args], _, _  ↦ function_of tables f args   when f.w ≠ "not"
+  tables, ts, expected, nullable        ↦ split_op ts [["or"], ["and"]] ▷ (
+      Some (left, op, right) ↦ binary tables left op right expected;
+      None ↦ compared tables ts expected nullable)
+
+compared : Tables × Tokens × Text × Bool → Info ✗ Problem
+  trust finishes
+  tables, Token _ "not" _ ∷ rest, _, _  ↦ condition tables rest
   tables, ts, expected, nullable        ↦ split_op ts precedence ▷ (
       Some (left, op, right) ↦ binary tables left op right expected;
       None ↦ special tables ts nullable)
 
 special : Tables × Tokens × Bool → Info ✗ Problem
   trust finishes
-  tables, Token _ "not" _ ∷ rest, _  ↦ condition tables rest
-  tables, ts, optional               ↦ before ts ["::"] ▷ (body, tail ↦ tail ▷ (
+  tables, ts, optional  ↦ before ts ["::"] ▷ (body, tail ↦ tail ▷ (
       _ ∷ target ↦ type_name target ▷ (kind, remain ↦ expression tables body kind optional ▷ (v ↦ v {kind} when v.kind = kind ∨ (number_type kind ∧ number_type v.kind) ∨ (string_type kind ∧ string_type v.kind); _ ✗ unsupported (place ts) "this cast") when remain = []; _, _ ✗ unsupported (place target) "this cast");
       [] ✗ unsupported (place ts) ("the expression `" ⧺ join (names ts) " " ⧺ "`")))
 
@@ -102,12 +108,22 @@ binary : Tables × Tokens × Token × Tokens × Text → Info ✗ Problem
   trust finishes
   tables, left, Token _ "is" _, right, _  ↦ expression tables left "" True ▷ (v ↦ v {kind = "boolean", nullable = False})   when names right = ["null"] ∨ names right = ["not", "null"]
   tables, left, op, right, _              ↦ (expression tables left "boolean" True, expression tables right "boolean" True) ▷ (a, b ↦ combined [a, b] "boolean" (a.nullable ∨ b.nullable) when a.kind = "boolean" ∧ b.kind = "boolean"; _, _ ✗ Mistake op.at "both sides must be boolean")   when one_of op.w ["and", "or"]
-  tables, left, op, right, expected       ↦ operands tables left right expected ▷ (a, b ↦ result_type op a.kind b.kind ▷ (kind ↦ combined [a, b] kind (a.nullable ∨ b.nullable)))
+  tables, left, Token _ "in" _, [Token _ "()" terms], _  ↦ expression tables left "" False ▷ (x ↦
+      try_map (groups terms ",") (term ↦ expression tables term x.kind False) ▷ (others ↦
+      any others (v ↦ ¬ compatible x.kind v.kind) ▷ (
+      True ✗ Mistake (place terms) ("each value in this list must match " ⧺ x.kind);
+      False ↦ combined (x ∷ others) "boolean" (x.nullable ∨ any others (v ↦ v.nullable)))))
+  tables, left, op, [Token _ "any" _, Token _ "()" contents], _  ↦ expression tables left "" False ▷ (x ↦
+      expression tables contents (x.kind ⧺ "[]") False ▷ (xs ↦ result_type op x.kind (base_type xs.kind) ▷ (
+      "boolean" ↦ combined [x, xs] "boolean" True when array_type xs.kind ∧ ¬ array_type x.kind;
+      _ ✗ unsupported op.at "this ANY expression")))
+  _, left, op, right, _                   ✗ unsupported op.at "an operator with two untyped operands"                       when needs_context left ∧ needs_context right
+  tables, left, op, right, _              ↦ operands tables left right ▷ (a, b ↦ result_type op a.kind b.kind ▷ (kind ↦ combined [a, b] kind (a.nullable ∨ b.nullable)))
 
-operands : Tables × Tokens × Tokens × Text → Info × Info ✗ Problem
+operands : Tables × Tokens × Tokens → Info × Info ✗ Problem
   trust finishes
-  tables, left, right, expected  ↦ expression tables right expected False ▷ (b ↦ (expression tables left b.kind False, b))   when needs_context left
-  tables, left, right, expected  ↦ expression tables left expected False ▷ (a ↦ (a, expression tables right a.kind False))
+  tables, left, right  ↦ expression tables right "" False ▷ (b ↦ (expression tables left b.kind False, b))   when needs_context left
+  tables, left, right  ↦ expression tables left "" False ▷ (a ↦ (a, expression tables right a.kind False))
 
 result_type : Token × Text × Text → Text ✗ Problem
   op, a, b  ↦ "boolean"      when compatible a b ∧ one_of op.w ["=", "!=", "<>", ">", "<", ">=", "<="]
