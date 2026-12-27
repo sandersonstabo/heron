@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
@@ -75,23 +76,33 @@ main : List Text ⇝¹ 𝟙 needs print
     ⇒ join words ";" ⧺ "=" ⧺ decimal result ⧺ "\\n" @ print
 `;
 
-const tools = { link: "", host: "", observer: "", start: "" };
+const tools = { link: "", system: [] as string[] };
+const musl = process.env["HERON_MUSL"];
+const sysroot = musl ?? "/";
+const include = join(sysroot, "usr/include/x86_64-linux-musl");
+const lib = join(sysroot, "usr/lib/x86_64-linux-musl");
+const has_musl = musl !== undefined || Effect.runSync(Effect.try(() =>
+  [join(include, "pthread.h"), join(lib, "crt1.o"), join(lib, "libc.a")].every(existsSync)));
+
+const objects = (...options: ReadonlyArray<string>) => {
+  const watch = new_path("observer.o");
+  const host = new_path("host.o");
+  const flags = [...options, "-O2", "-Wall", "-Werror", "-fno-pie", "-ftls-model=local-exec", "-c"];
+  expect(run("cc", "", ...flags, "src/native/host.c", "-o", host)).toMatchObject({ status: 0, stderr: "" });
+  expect(run("cc", observer, ...flags, "-xc", "-", "-o", watch)).toMatchObject({ status: 0, stderr: "" });
+  return [host, watch];
+};
 
 beforeAll(async () => {
   tools.link = new_path("link");
   const source = Effect.runSync(driver_source("host"));
   expect(await run_beside(compiler(), "build", "--profile=release", source, tools.link)).toEqual({ status: 0, text: "" });
-  tools.start = run("cc", "", "-print-file-name=crt1.o").stdout.trim();
-  tools.observer = new_path("observer.o");
-  tools.host = new_path("host.o");
-  const flags = ["-O2", "-Wall", "-Werror", "-fno-pie", "-ftls-model=local-exec", "-c"];
-  expect(run("cc", "", ...flags, "src/native/host.c", "-o", tools.host)).toMatchObject({ status: 0, stderr: "" });
-  expect(run("cc", observer, ...flags, "-xc", "-", "-o", tools.observer)).toMatchObject({ status: 0, stderr: "" });
+  tools.system = [run("cc", "", "-print-file-name=crt1.o").stdout.trim(), ...objects()];
 }, 400_000);
 
-const linked = (profile: string, root: string, path: string, target: string) => {
+const linked = (profile: string, root: string, path: string, target: string, inputs = tools.system) => {
   const exe = new_path("program");
-  expect(run(tools.link, "", target, profile, exe, path, root, tools.start, tools.host, tools.observer)).toMatchObject({
+  expect(run(tools.link, "", target, profile, exe, path, root, ...inputs)).toMatchObject({
     status: 0, stderr: "",
   });
   return exe;
@@ -125,9 +136,7 @@ ${symbols.map((name) => name + ":").join("\n")}
   expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining(".preinit_array") });
 });
 
-test.each(["debug", "release"])("a hosted %s program catches faults on workers and leaves via C", (profile) => {
-  const folder = write_files({ "app.heron": source });
-  const exe = linked(profile, folder, join(folder, "app.heron"), "dynamic");
+const checked_program = (exe: string, profile: string) => {
   const answer = Array.from({ length: 400 }, (_, at) => {
     let n = at + 1;
     for (let k = 3003; k > 0; k--) n = (n * 31 + k) % 1000003;
@@ -137,6 +146,8 @@ test.each(["debug", "release"])("a hosted %s program catches faults on workers a
   const full = run("sh", "", "-c", 'exec "$1" > /dev/full', "sh", exe);
   expect(full.status).toBe(1);
   expect(full.stderr).toContain("no space left");
+  const closed = run("sh", "", "-c", 'exec "$1" >&-', "sh", exe);
+  expect(closed).toMatchObject({ status: 1, stderr: expect.stringContaining("standard output") });
   const faults = run(exe, "", "faults");
   expect(faults).toMatchObject({ status: 0, stderr: "" });
   expect(faults.stdout.match(/\[STACK_EXHAUSTED\]/gu)).toHaveLength(2);
@@ -146,4 +157,20 @@ test.each(["debug", "release"])("a hosted %s program catches faults on workers a
   expect(stopped).toMatchObject({ status: 70, stdout: "closed\n" });
   expect(stopped.stderr).toContain("[DIVISION_BY_ZERO]");
   expect(stopped.stderr.includes("app.heron:")).toBe(profile === "debug");
+};
+
+test.each(["debug", "release"])("a hosted %s program catches faults on workers and leaves via C", (profile) => {
+  const folder = write_files({ "app.heron": source });
+  checked_program(linked(profile, folder, join(folder, "app.heron"), "dynamic"), profile);
+});
+
+test.skipIf(!has_musl).each(["debug", "release"])("a static musl %s program catches worker faults and runs destructors", (profile) => {
+  const folder = write_files({ "app.heron": source });
+  const inputs = [join(lib, "crt1.o"), ...objects("-nostdinc", "-isystem", include), join(lib, "libc.a")];
+  const exe = linked(profile, folder, join(folder, "app.heron"), "musl", inputs);
+  const headers = run("readelf", "", "-l", exe);
+  expect(headers.status).toBe(0);
+  expect(headers.stdout).not.toContain("INTERP");
+  expect(headers.stdout).toContain("TLS");
+  checked_program(exe, profile);
 });
