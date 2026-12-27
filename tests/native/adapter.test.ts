@@ -1,7 +1,7 @@
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
-import { build, new_path, run } from "../heron.ts";
+import { build, new_path, run, write_files } from "../heron.ts";
 import { archive } from "./inputs.ts";
 
 const tools = { freeze: "" };
@@ -34,6 +34,26 @@ test.each([
   checked(other, ...options, ...(mode === "dynamic" ? ["-fPIC", "-shared"] : ["-c"]), "tests/native/adapter.c", "-o", library);
   checked(other, ...options, "-no-pie", "tests/native/converted.c", "src/native/values.c", manifest + ".o", ...local, "-o", exe);
   checked(exe);
+});
+
+test.each(["gcc", "clang"])("%s keeps the record and constant checks through preprocessing", (cc) => {
+  const freeze = (fields: string, value: string) => {
+    const dir = write_files({
+      "point.api": "package point\nrecord Point a:u8 b:i32\nconstant VALUE\n",
+      "point.h": `typedef struct { ${fields} } Point;\n#define VALUE ${value}\n`,
+    });
+    const manifest = join(dir, "point.hni");
+    const result = run(tools.freeze, "", target, manifest, join(dir, "point.api"), join(dir, "point.h"), "--", cc);
+    return { manifest, result };
+  };
+  const fields = "uint8_t a; int32_t b;";
+  const { manifest, result } = freeze(fields, "(-3)");
+  expect(result.status, result.stderr).toBe(0);
+  expect(run("cat", "", manifest).stdout).toContain("fact VALUE -3\nfact VALUE.signed 1\n");
+  expect(run("nm", "", "-u", manifest + ".o")).toMatchObject({ status: 0, stdout: "" });
+  const extra = freeze(fields + " double c;", "(-3)");
+  expect(extra.result).toMatchObject({ status: 1, stderr: expect.stringContaining("missing-field-initializers") });
+  expect(freeze(fields, "2.5").result).toMatchObject({ status: 1, stderr: expect.stringContaining("integer constant") });
 });
 
 test("a system loader is a target decision and requires a single soname", () => {
