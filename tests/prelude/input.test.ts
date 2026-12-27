@@ -22,6 +22,19 @@ const readers = [
   ],
 ] as const;
 
+test("launching with a scratch file keeps closed standard descriptors closed", () => {
+  const launch = build_text(`main : List Text ⇝¹ ℤ ✗ Text needs run, scratch
+  args ⇒
+    _ ← () @ scratch ▷ (✗ e ✗ explained e)
+    ⇒ args @ run
+`, "build");
+  const child = build_text(readers[0][1], "build");
+  const with_input = run("sh", "present", "-c", 'exec "$0" "$1" >&-', launch, child);
+  expect(with_input).toMatchObject({ status: 1, stdout: "", stderr: expect.stringContaining("standard output") });
+  const with_output = run("sh", "", "-c", 'exec "$0" "$1" <&-', launch, child);
+  expect(with_output).toMatchObject({ status: 1, stdout: "", stderr: expect.stringContaining("standard input") });
+});
+
 const partial = `import os, pty, sys, tty
 reader, writer = pty.openpty()
 tty.setraw(writer)
