@@ -6,6 +6,7 @@ import { createServer } from "node:https";
 import { type AddressInfo, createServer as tcp_server } from "node:net";
 import { join } from "node:path";
 import { createServer as tls_server } from "node:tls";
+import { Effect } from "effect";
 import { expect, onTestFinished, test } from "vitest";
 import { build, write_files } from "../../heron.ts";
 
@@ -140,17 +141,6 @@ number : Text → 0‥0xffff
     return name === "short.near.test" ? { records: wanted } : name === "big.test" ? (streamed ? { records: wanted } : { cut: true }) : name === "aliased.test" ? { records: [alias] } : name === "old.test" ? (extended ? { code: 1 } : { records: wanted }) : name === "silent.test" ? { code: 2 } : { code: 3 };
   };
   const answer = (question: Buffer, streamed: boolean): Buffer => reply_to(question, told(asked_name(question), only_question(question).readUInt16BE(only_question(question).length - 4), streamed, question.readUInt16BE(10) > 0));
-  const live = createSocket("udp4");
-  const dead = createSocket("udp4");
-  live.on("message", (question, from) => {
-    const forged = reply_to(question, { records: [[1, Buffer.from([6, 6, 6, 6])]] });
-    forged.writeUInt16BE((question.readUInt16BE(0) + 1) % 65536, 0);
-    live.send(forged, from.port, from.address);
-    live.send(answer(question, false), from.port, from.address);
-  });
-  live.bind(0, "127.0.0.1");
-  dead.bind(0, "127.0.0.1");
-  await Promise.all([once(live, "listening"), once(dead, "listening")]);
   const streams = tcp_server((socket) =>
     socket.once("data", (part: Buffer) => {
       const reply = answer(part.subarray(2), true);
@@ -159,12 +149,30 @@ number : Text → 0‥0xffff
       socket.write(size);
       setTimeout(() => socket.end(reply), 20);
     }),
-  ).listen(live.address().port, "127.0.0.1");
-  await once(streams, "listening");
+  );
+  const bind_pair = Effect.gen(function* () {
+    const socket = createSocket("udp4");
+    yield* Effect.tryPromise(() => once(socket.bind(0, "127.0.0.1"), "listening"));
+    yield* Effect.tryPromise(() => once(streams.listen(socket.address().port, "127.0.0.1"), "listening")).pipe(
+      Effect.onError(() => Effect.sync(() => socket.close())),
+    );
+    return socket;
+  });
+  const live = await Effect.runPromise(bind_pair.pipe(Effect.retry({
+    while: ({ cause }) => cause instanceof Error && "code" in cause && cause.code === "EADDRINUSE",
+  })));
   onTestFinished(() => {
     live.close();
-    dead.close();
     streams.close();
+  });
+  const dead = createSocket("udp4");
+  await once(dead.bind(0, "127.0.0.1"), "listening");
+  onTestFinished(() => void dead.close());
+  live.on("message", (question, from) => {
+    const forged = reply_to(question, { records: [[1, Buffer.from([6, 6, 6, 6])]] });
+    forged.writeUInt16BE((question.readUInt16BE(0) + 1) % 65536, 0);
+    live.send(forged, from.port, from.address);
+    live.send(answer(question, false), from.port, from.address);
   });
   const ask = (name: string): Promise<string> => spoken(program, [String(dead.address().port), String(live.address().port), name]);
   const names = ["short", "big.test", "FIXED", "nowhere.test", "silent.test", "aliased.test", "[::1]", "old.test"];
