@@ -1,0 +1,147 @@
+gives Cron, NotCron ⊎, cron, next_civil, next_time
+
+use std/data/list (any, flatten, try_map)
+use std/number/integer (whole)
+use std/text/text (lower, split, split_once, starts_with, words)
+use std/time/calendar (Civil, Day, civil_from, civil_number, day_at, day_number, months_later, weekday)
+use std/time/instant (Instant)
+use std/time/zone (Local, Zone, civil_at, local_times, next_change, offset_at)
+
+Cron    = Cron {minutes : List ℤ, hours : List ℤ, days : List ℤ, months : List ℤ, weekdays : List ℤ, both : Bool, often : Bool}
+NotCron = NotCron Text
+Field   = Field {name : Text, low : ℤ, high : ℤ, names : List Text}
+
+minute_size  = 60000000000
+hour_size    = 3600000000000
+whole_circle = 146097
+
+minute_field  = Field "minute" 0 59 []
+hour_field    = Field "hour" 0 23 []
+day_field     = Field "day" 1 31 []
+month_field   = Field "month" 1 12 ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+weekday_field = Field "weekday" 0 7 ["sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+cron : Text → Cron ✗ NotCron
+  t ↦ long_form (words (lower t)) ▷ (
+      [minute, hour, day, month, on] ↦ Cron {
+      minutes = values_in minute minute_field,
+      hours = values_in hour hour_field,
+      days = values_in day day_field,
+      months = values_in month month_field,
+      weekdays = map (values_in on weekday_field) (n ↦ n mod 7),
+      both = starts_with day "*" ∨ starts_with on "*",
+      often = starts_with minute "*" ∨ starts_with hour "*"};
+      _ ✗ NotCron "a schedule has five fields: minute, hour, day, month and weekday")
+
+long_form : List Text → List Text
+  ["@yearly"]    ↦ ["0", "0", "1", "1", "*"]
+  ["@annually"]  ↦ ["0", "0", "1", "1", "*"]
+  ["@monthly"]   ↦ ["0", "0", "1", "*", "*"]
+  ["@weekly"]    ↦ ["0", "0", "*", "*", "0"]
+  ["@daily"]     ↦ ["0", "0", "*", "*", "*"]
+  ["@midnight"]  ↦ ["0", "0", "*", "*", "*"]
+  ["@hourly"]    ↦ ["0", "*", "*", "*", "*"]
+  fields         ↦ fields
+
+values_in : Text × Field → List ℤ ✗ NotCron
+  t, field ↦ flatten (try_map (split t ",") (part ↦ part_values part field)) ▷ (found ↦ keep (counted field.low field.high 1) (n ↦ any found (m ↦ m = n)))
+
+part_values : Text × Field → List ℤ ✗ NotCron
+  part, field ↦ split_once part "/" ▷ (
+      None ↦ range_values part field 1;
+      Some (range, step) ↦ whole step ▷ (
+      n ↦ n > 0 ∧ (range = "*" ∨ is_range range) ▷ (True ↦ range_values range field n; False ✗ wrong part field);
+      ✗ _ ✗ wrong part field))
+
+is_range : Text → Bool
+  t ↦ split_once t "-" ▷ (Some _ ↦ True; None ↦ False)
+
+range_values : Text × Field × ℤ → List ℤ ✗ NotCron
+  "*", field, step   ↦ counted field.low field.high step
+  part, field, step  ↦ split_once part "-" ▷ (
+      None ↦ [value_of part field field.names field.low];
+      Some (from, to) ↦ (value_of from field field.names field.low, last_value to field) ▷ (low, high ↦ low ≤ high ▷ (True ↦ counted low high step; False ✗ wrong part field)))
+
+last_value : Text × Field → ℤ ✗ NotCron
+  "sun", Field "weekday" _ _ _  ↦ 7
+  t, field                      ↦ value_of t field field.names field.low
+
+value_of : Text × Field × List Text × ℤ → ℤ ✗ NotCron
+  t, field, name ∷ rest, n  ↦ name = t ▷ (True ↦ n; False ↦ value_of t field rest (n + 1))
+  t, field, [], _           ↦ whole t ▷ (n ↦ n ≥ field.low ∧ n ≤ field.high ▷ (True ↦ n; False ✗ wrong t field); ✗ _ ✗ wrong t field)
+
+wrong : Text × Field → NotCron
+  part, field ↦ NotCron ("`" ⧺ part ⧺ "` is not a " ⧺ field.name ⧺ " from " ⧺ decimal field.low ⧺ " to " ⧺ decimal field.high)
+
+counted : ℤ × ℤ × ℤ → List ℤ
+  low, high, step ↦ counted_down high low step []
+
+counted_down : ℤ × ℤ × ℤ × List ℤ → List ℤ
+  high, low, step, found ↦ map (places ((high - low) / step) found) (n ↦ low + n * step)
+
+places : ℤ × List ℤ → List ℤ
+  n, found  ↦ found   when n < 0
+  n, found  ↦ places (n - 1) (n ∷ found)
+
+next_civil : Cron × Civil → Maybe Civil
+  schedule, civil ↦ first_from schedule (civil_number civil / minute_size + 1) ▷ (Some minute ↦ Some (civil_from (minute * minute_size)); None ↦ None)
+
+first_from : Cron × ℤ → Maybe ℤ
+  schedule, minute ↦ minute / 1440 ▷ (day ↦ fits_day schedule (day_at day) ▷ (
+      True ↦ time_from schedule (minute mod 1440) ▷ (Some time ↦ Some (day * 1440 + time); None ↦ on_later_day schedule (day + 1));
+      False ↦ on_later_day schedule (day + 1)))
+
+on_later_day : Cron × ℤ → Maybe ℤ
+  schedule, day ↦ (fitting_day schedule day (day + whole_circle), time_from schedule 0) ▷ (Some day, Some time ↦ Some (day * 1440 + time); _, _ ↦ None)
+
+fitting_day : Cron × ℤ × ℤ → Maybe ℤ
+  trust finishes
+  _, day, end         ↦ None   when day > end
+  schedule, day, end  ↦ day_at day ▷ (date ↦ any schedule.months (m ↦ m = date.month) ▷ (
+      False ↦ fitting_day schedule (day_number (months_later (Day date.year date.month 1) 1)) end;
+      True ↦ fits_day schedule date ▷ (True ↦ Some day; False ↦ fitting_day schedule (day + 1) end)))
+
+fits_day : Cron × Day → Bool
+  schedule, date ↦ any schedule.months (m ↦ m = date.month) ∧ ((any schedule.days (d ↦ d = date.day), any schedule.weekdays (on ↦ on = weekday date mod 7)) ▷ (by_day, by_weekday ↦ schedule.both ▷ (True ↦ by_day ∧ by_weekday; False ↦ by_day ∨ by_weekday)))
+
+time_from : Cron × ℤ → Maybe ℤ
+  schedule, least ↦ in_hours schedule.hours schedule.minutes least
+
+in_hours : List ℤ × List ℤ × ℤ → Maybe ℤ
+  [], _, _                      ↦ None
+  hour ∷ hours, minutes, least  ↦ keep minutes (minute ↦ hour * 60 + minute ≥ least) ▷ (minute ∷ _ ↦ Some (hour * 60 + minute); [] ↦ in_hours hours minutes least)
+
+next_time : Cron × Zone × Instant → Maybe Instant
+  schedule, zone, Instant n ↦ found_after schedule zone (n + 1) (n + whole_circle * 24 * hour_size)
+
+found_after : Cron × Zone × ℤ × ℤ → Maybe Instant
+  trust finishes
+  _, _, n, end            ↦ None   when n > end
+  schedule, zone, n, end  ↦ (offset_at zone (Instant n)).seconds * 1000000000 ▷ (offset ↦ first_from schedule (up_to_minute (n + offset)) ▷ (
+      None ↦ None;
+      Some minute ↦ (minute * minute_size - offset, next_change zone (Instant n)) ▷ (
+      at, Some (Instant change) ↦ at < change ▷ (True ↦ unless_repeated schedule zone at end; False ↦ over_change schedule zone change end);
+      at, None ↦ Some (Instant at))))
+
+up_to_minute : ℤ → ℤ
+  n ↦ (n + minute_size - 1) / minute_size
+
+unless_repeated : Cron × Zone × ℤ × ℤ → Maybe Instant
+  trust finishes
+  schedule, zone, at, end  ↦ schedule.often ▷ (
+      True ↦ Some (Instant at);
+      False ↦ local_times zone (civil_at zone (Instant at)) ▷ (
+      Twice (Instant first) _ ↦ first = at ▷ (True ↦ Some (Instant at); False ↦ found_after schedule zone (at + 1) end);
+      _ ↦ Some (Instant at)))
+
+over_change : Cron × Zone × ℤ × ℤ → Maybe Instant
+  trust finishes
+  schedule, zone, change, end  ↦ (local_number zone (change - 1) + 1, local_number zone change) ▷ (before, after ↦ ¬ schedule.often ∧ after > before ∧ is_due schedule before after ▷ (
+      True ↦ Some (Instant change);
+      False ↦ found_after schedule zone change end))
+
+local_number : Zone × ℤ → ℤ
+  zone, n ↦ civil_number (civil_at zone (Instant n))
+
+is_due : Cron × ℤ × ℤ → Bool
+  schedule, from, to ↦ first_from schedule (up_to_minute from) ▷ (Some minute ↦ minute * minute_size < to; None ↦ False)
