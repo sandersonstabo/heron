@@ -27,7 +27,7 @@ int open_gate(gate **out) {
 int close_gate(gate *g) {
     if (!pthread_equal(pthread_self(), g->owner)) abort();
     printf("released %d\n", g->phase);
-    fflush(NULL);
+    fflush(stdout);
     free(g);
     return 0;
 }
