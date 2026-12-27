@@ -179,6 +179,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `protocol/smtp` | SMTP for both sides: commands, replies and the content of mail |
 | `protocol/sse` | Server-sent events in both directions |
 | `protocol/url` | Addresses on the web by RFC 3986: reading, writing, and following one from another |
+| `protocol/webauthn` | Passkeys: the options for the browser, and checking new keys and logins |
 | `protocol/websocket` | WebSocket for both sides over HTTP/1 and HTTP/2, with compression, and its frames by themselves |
 | `quic/connection` | QUIC 1 and 2 for both sides without sockets or clocks: datagrams and the time go in, and events, datagrams and the next deadline come out. Streams, messages, early content, new keys, and moving to another address |
 | `quic/packet`, `quic/frame`, `quic/varint` | The bytes of QUIC: protected packets, retry and version answers, frames and transport parameters |

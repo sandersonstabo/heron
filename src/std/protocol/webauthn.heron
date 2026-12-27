@@ -1,0 +1,184 @@
+gives Expected ⊎, Passkey ⊎, Attestation ⊎, Seen ⊎, Registered ⊎, BadPasskey ⊎, NewUser ⊎, algorithms, register_options, login_options, registered, logged_in, registration_in, login_in, Login ⊎, key_of
+
+use std/crypto/p256 as p256
+use std/crypto/p384 as p384
+use std/crypto/rsa as rsa
+use std/crypto/rsa (RsaHash)
+use std/crypto/signing
+use std/crypto/x509 (Certificate, certificate)
+use std/data/bytes (big_number, place_of_all)
+use std/data/list (any, find_first)
+use std/encoding/base64
+use std/format/cbor as cbor
+use std/format/cbor (Cbor)
+use std/format/json as json
+use std/hash/sha256 as sha256
+
+BadPasskey  = BadPasskey Text
+Expected    = Expected {challenge : Array Byte, origins : List Text, site : Text, needs_check : Bool, inside_others : List Text}
+Passkey     = Passkey {id : Array Byte, key : Array Byte, count : ℤ}
+Attestation = NoAttestation ⊎ BySelf ⊎ ByMaker Text (List Certificate) ⊎ NotJudged Text Cbor
+Seen        = Seen {checked : Bool, can_be_copied : Bool, is_copied : Bool, extensions : Maybe Cbor}
+Registered  = Registered {passkey : Passkey, seen : Seen, attestation : Attestation, model : Array Byte}
+NewUser     = NewUser {id : Array Byte, name : Text, shown_name : Text}
+Login       = Login {id : Array Byte, client : Array Byte, authenticator : Array Byte, signature : Array Byte, user : Maybe (Array Byte)}
+Facts       = Facts {bits : ℤ, count : ℤ, new_key : Maybe (Array Byte × Array Byte × Array Byte), extensions : Maybe Cbor}
+
+algorithms : List ℤ = [-8, -7, -35, -257]
+
+encoded : Array Byte → json.Json
+  b ↦ json.Str (to_base64_url b)
+
+register_options : Text × Text × NewUser × Array Byte × List Passkey × Bool → json.Json
+  site, site_name, user, challenge, known, needs_check ↦ json.Obj [
+      ("rp", json.Obj [("id", json.Str site), ("name", json.Str site_name)]),
+      ("user", json.Obj [("id", encoded user.id), ("name", json.Str user.name), ("displayName", json.Str user.shown_name)]),
+      ("challenge", encoded challenge),
+      ("pubKeyCredParams", json.Arr (map algorithms (n ↦ json.Obj [("type", json.Str "public-key"), ("alg", json.Whole n)]))),
+      ("excludeCredentials", keys_named known),
+      ("authenticatorSelection", json.Obj [("residentKey", json.Str "required"), ("requireResidentKey", json.Flag True), ("userVerification", json.Str (check_word needs_check))]),
+      ("attestation", json.Str "none")]
+
+login_options : Text × Array Byte × List Passkey × Bool → json.Json
+  site, challenge, known, needs_check ↦ json.Obj [("rpId", json.Str site), ("challenge", encoded challenge), ("allowCredentials", keys_named known), ("userVerification", json.Str (check_word needs_check))]
+
+check_word : Bool → Text
+  True   ↦ "required"
+  False  ↦ "preferred"
+
+keys_named : List Passkey → json.Json
+  known ↦ json.Arr (map known (k ↦ json.Obj [("type", json.Str "public-key"), ("id", encoded k.id)]))
+
+must : Bool × Text → 𝟙 ✗ BadPasskey
+  True, _     ↦ ()
+  False, why  ✗ BadPasskey why
+
+text_field : json.Json × Text → Text ✗ BadPasskey
+  j, name ↦ json.member j name ▷ (Some (json.Str t) ↦ t; _ ✗ BadPasskey ("`" ⧺ name ⧺ "` is missing"))
+
+bytes_field : json.Json × Text → Array Byte ✗ BadPasskey
+  j, name ↦ text_field j name ▷ (t ↦ from_base64 t ▷ (b ↦ b; ✗ _ ✗ BadPasskey ("`" ⧺ name ⧺ "` is not written in Base64")))
+
+inner : json.Json → json.Json ✗ BadPasskey
+  j ↦ json.member j "response" ▷ (Some response ↦ response; None ✗ BadPasskey "`response` is missing")
+
+registration_in : json.Json → Array Byte × Array Byte ✗ BadPasskey
+  j ↦ inner j ▷ (response ↦ (bytes_field response "clientDataJSON", bytes_field response "attestationObject"))
+
+login_in : json.Json → Login ✗ BadPasskey
+  j ↦ inner j ▷ (response ↦ bytes_field j "rawId" ▷ (id ↦ bytes_field response "clientDataJSON" ▷ (client ↦ bytes_field response "authenticatorData" ▷ (authenticator ↦ bytes_field response "signature" ▷ (signature ↦
+      Login {id, client, authenticator, signature, user = json.member response "userHandle" ▷ (Some (json.Str t) ↦ from_base64 t ▷ (b ↦ Some b; ✗ _ ↦ None); _ ↦ None)})))))
+
+client_checked : Expected × Array Byte × Text → 𝟙 ✗ BadPasskey
+  expected, client, type ↦ (text_of_bytes client ▷ (Some t ↦ json.parse_json t ▷ (j ↦ j; ✗ _ ✗ BadPasskey "the client data is no JSON"); None ✗ BadPasskey "the client data is no text")) ▷ (j ↦
+      must (text_field j "type" = type) "the answer is for something else" ▷ (_ ↦
+      must (bytes_field j "challenge" = expected.challenge) "the answer is for another challenge" ▷ (_ ↦
+      text_field j "origin" ▷ (origin ↦ must (any expected.origins (o ↦ o = origin)) ("the answer comes from " ⧺ origin) ▷ (_ ↦
+          json.member j "crossOrigin" = Some (json.Flag True) ▷ (
+          False ↦ ();
+          True ↦ json.member j "topOrigin" ▷ (
+              Some (json.Str top) ↦ must (any expected.inside_others (o ↦ o = top)) ("the page stands inside " ⧺ top);
+              _ ↦ must (expected.inside_others ≠ []) "the page stands inside another one")))))))
+
+cbor_part : Array Byte × ℤ → Cbor × ℤ ✗ BadPasskey
+  b, at ↦ cbor.cbor_at b at ▷ (found, next ↦ (found, next); ✗ _ ✗ BadPasskey "the authenticator's data is damaged")
+
+facts_from : Array Byte → Facts ✗ BadPasskey
+  b ↦ #b < 37 ▷ (
+      True ✗ BadPasskey "the authenticator's data is too short";
+      False ↦ item_at b 32 ▷ (bits ↦ (has_bit bits 64 ▷ (True ↦ key_part b; False ↦ (None, 37))) ▷ (new_key, at ↦ (has_bit bits 128 ▷ (True ↦ cbor_part b at ▷ (found, at ↦ (Some found, at)); False ↦ (None, at))) ▷ (extensions, at ↦
+          must (at = #b) "bytes are left over in the authenticator's data" ▷ (_ ↦ Facts {bits, count = big_number b 33 4, new_key, extensions})))))
+
+key_part : Array Byte → Maybe (Array Byte × Array Byte × Array Byte) × ℤ ✗ BadPasskey
+  b ↦ #b < 55 ▷ (
+      True ✗ BadPasskey "the authenticator's data is too short";
+      False ↦ big_number b 53 2 ▷ (size ↦ 55 + size > #b ∨ size > 1023 ▷ (
+          True ✗ BadPasskey "the name of the key has a wrong size";
+          False ↦ cbor_part b (55 + size) ▷ (_, at ↦ (Some (part b 37 16, part b 55 size, part b (55 + size) (at - 55 - size)), at)))))
+
+has_bit : ℤ × ℤ → Bool
+  n, bit ↦ bit > 0 ▷ (True ↦ n / bit mod 2 = 1; False ↦ False)
+
+facts_checked : Expected × Array Byte → Facts × Seen ✗ BadPasskey
+  expected, b ↦ facts_from b ▷ (f ↦ must (part b 0 32 = sha256.digest (bytes expected.site)) "the key belongs to another site" ▷ (_ ↦
+      must (has_bit f.bits 1) "nobody was there" ▷ (_ ↦
+      must (has_bit f.bits 4 ∨ ¬ expected.needs_check) "nobody proved who they are" ▷ (_ ↦
+      must (has_bit f.bits 8 ∨ ¬ has_bit f.bits 16) "the key says it is copied but cannot be" ▷ (_ ↦
+      (f, Seen {checked = has_bit f.bits 4, can_be_copied = has_bit f.bits 8, is_copied = has_bit f.bits 16, extensions = f.extensions}))))))
+
+numbered : Cbor × ℤ → Maybe Cbor
+  Dict ms, n  ↦ find_first ms (key, _ ↦ key ▷ (Whole found ↦ found = n; _ ↦ False)) ▷ (Some (_, v) ↦ Some v; None ↦ None)
+  _, _        ↦ None
+
+key_of : Passkey → PublicKey × Scheme ✗ BadPasskey
+  k ↦ key_from (cbor_part k.key 0 ▷ (found, _ ↦ found))
+
+number_at : Cbor × ℤ → ℤ
+  c, n ↦ numbered c n ▷ (Some (Whole found) ↦ found; _ ↦ 0)
+
+bytes_at : Cbor × ℤ → Array Byte
+  c, n ↦ numbered c n ▷ (Some (Octets b) ↦ b; _ ↦ [])
+
+key_from : Cbor → PublicKey × Scheme ✗ BadPasskey
+  c ↦ (bytes_at c (-2), bytes_at c (-3), number_at c (-1), number_at c 3) ▷ (x, y, curve, way ↦ (number_at c 1, way = -8 ∧ curve = 6 ∧ #x = 32, way = -7 ∧ curve = 1 ∧ #x = 32, way = -35 ∧ curve = 2 ∧ #x = 48) ▷ (
+      1, True, _, _ ↦ (Ed25519Key x, Pure);
+      2, _, True, _ ↦ [4] ⧺ x ⧺ y ▷ (point ↦ must (p256.is_point point) "the key is not on its curve" ▷ (_ ↦ (P256Key point, Ecdsa WithSha256)));
+      2, _, _, True ↦ [4] ⧺ x ⧺ y ▷ (point ↦ must (p384.is_point point) "the key is not on its curve" ▷ (_ ↦ (P384Key point, Ecdsa WithSha384)));
+      3, _, _, _ ↦ rsa.public_key (bytes_at c (-1)) x ▷ (key ↦ (RsaKey key, scheme_from way); ✗ _ ✗ BadPasskey "the RSA key is not allowed");
+      _ ✗ BadPasskey "the key is of an unknown kind"))
+
+scheme_from : ℤ → Scheme ✗ BadPasskey
+  -7    ↦ Ecdsa WithSha256
+  -35   ↦ Ecdsa WithSha384
+  -8    ↦ Pure
+  -257  ↦ Pkcs1 WithSha256
+  -258  ↦ Pkcs1 WithSha384
+  -259  ↦ Pkcs1 WithSha512
+  -37   ↦ Pss WithSha256 32
+  -38   ↦ Pss WithSha384 48
+  -39   ↦ Pss WithSha512 64
+  _     ✗ BadPasskey "the signature is of an unknown kind"
+
+fits : PublicKey × Scheme × Array Byte × Array Byte → Bool
+  P256Key k, scheme, content, signature  ↦ p256.raw_of signature ▷ (raw ↦ verify (P256Key k) scheme content raw; ✗ _ ↦ False)
+  P384Key k, scheme, content, signature  ↦ p384.raw_of signature ▷ (raw ↦ verify (P384Key k) scheme content raw; ✗ _ ↦ False)
+  key, scheme, content, signature        ↦ verify key scheme content signature
+
+registered : Expected × Array Byte × Array Byte → Registered ✗ BadPasskey
+  expected, client, object ↦ client_checked expected client "webauthn.create" ▷ (_ ↦ cbor_part object 0 ▷ (o, _ ↦ (cbor.field o "fmt", cbor.field o "attStmt", cbor.field o "authData") ▷ (
+      Some (Str format), Some statement, Some (Octets b) ↦ facts_checked expected b ▷ (f, seen ↦ f.new_key ▷ (
+      None ✗ BadPasskey "there is no new key";
+      Some (model, id, key) ↦ Passkey {id, key, count = f.count} ▷ (passkey ↦ key_of passkey ▷ (public, scheme ↦ attested format statement b (sha256.digest client) model id public scheme ▷ (attestation ↦ Registered {passkey, seen, attestation, model})))));
+      _ ✗ BadPasskey "the attestation is damaged")))
+
+attested : Text × Cbor × Array Byte × Array Byte × Array Byte × Array Byte × PublicKey × Scheme → Attestation ✗ BadPasskey
+  format, statement, b, client, model, id, public, scheme ↦ (format, cbor.field statement "alg", cbor.field statement "sig", cbor.field statement "x5c") ▷ (
+      "none", _, _, _ ↦ must (statement ▷ (Dict [] ↦ True; _ ↦ False)) "an attestation of no kind says something" ▷ (_ ↦ NoAttestation);
+      "packed", Some (Whole n), Some (Octets signature), None ↦ must (scheme_from n = scheme ∧ fits public scheme (b ⧺ client) signature) "the key's own signature is wrong" ▷ (_ ↦ BySelf);
+      "packed", Some (Whole n), Some (Octets signature), Some (Arr chain) ↦ certificates_from chain ▷ (certificates ↦ certificates ▷ (
+      [] ✗ BadPasskey "the maker's certificate is missing";
+      leaf ∷ _ ↦ must (is_signed_with leaf (scheme_from n) (b ⧺ client) signature) "the maker's signature is wrong" ▷ (_ ↦ must (is_maker leaf model) "the maker's certificate does not fit the key" ▷ (_ ↦ ByMaker format certificates))));
+      "fido-u2f", _, Some (Octets signature), Some (Arr chain) ↦ (certificates_from chain, public) ▷ (
+      [leaf], P256Key point ↦ must (is_signed_with leaf (Ecdsa WithSha256) ([0] ⧺ part b 0 32 ⧺ client ⧺ id ⧺ point) signature) "the maker's signature is wrong" ▷ (_ ↦ ByMaker format [leaf]);
+      _, _ ✗ BadPasskey "the maker's certificate is missing");
+      _ ↦ NotJudged format statement)
+
+certificates_from : List Cbor → List Certificate ✗ BadPasskey
+  Octets b ∷ rest  ↦ certificate b ▷ (c ↦ c ∷ certificates_from rest; ✗ _ ✗ BadPasskey "the maker's certificate is damaged")
+  _ ∷ _            ✗ BadPasskey "the maker's certificate is damaged"
+  []               ↦ []
+
+is_signed_with : Certificate × Scheme × Array Byte × Array Byte → Bool
+  c, scheme, content, signature ↦ c.key ▷ (Some key ↦ fits key scheme content signature; None ↦ False)
+
+model_mark : Array Byte = [0x06, 0x0b, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xe5, 0x1c, 0x01, 0x01, 0x04]
+
+is_maker : Certificate × Array Byte → Bool
+  c, model ↦ c.version = 3 ∧ ¬ c.authority ∧ any c.subject (key, value ↦ key = "2.5.4.11" ∧ value = "Authenticator Attestation") ∧ (place_of_all c.content model_mark 0 ▷ (
+      None ↦ True;
+      Some at ↦ place_of_all c.content [0x04, 0x12, 0x04, 0x10] at ▷ (Some from ↦ from - at ≤ 16 ∧ from + 20 ≤ #c.content ∧ part c.content (from + 4) 16 = model; None ↦ False)))
+
+logged_in : Expected × Passkey × Login → Passkey × Seen ✗ BadPasskey
+  expected, passkey, login ↦ must (login.id = passkey.id) "the answer is from another key" ▷ (_ ↦ client_checked expected login.client "webauthn.get" ▷ (_ ↦ facts_checked expected login.authenticator ▷ (f, seen ↦ key_of passkey ▷ (public, scheme ↦
+      must (fits public scheme (login.authenticator ⧺ sha256.digest login.client) login.signature) "the signature is wrong" ▷ (_ ↦
+      must ((f.count = 0 ∧ passkey.count = 0) ∨ f.count > passkey.count) "the key's counter went back, so it may be a copy" ▷ (_ ↦ (passkey {count = f.count}, seen)))))))
