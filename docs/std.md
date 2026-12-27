@@ -95,7 +95,13 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `text/text` | Splitting, trimming, padding, replacing and cases |
 | `text/unicode` | Category, script, width, number and other properties of a character, and upper, lower, title and folded case of a text, also for Turkic languages |
 | `text/words` | The words of a text by the rules of Unicode, with or without what stands between them |
+| `time/calendar` | Days as numbers and back, weekdays, ISO weeks, the nth weekday of a month, Easter, and adding months, days and time |
+| `time/cron` | Schedules of five fields and the next time they are due, also when the clocks change |
 | `time/date` | Moments, dates and ISO 8601 |
+| `time/duration` | Exact lengths of time in nanoseconds, written like `1h30m` |
+| `time/instant` | Moments that are the same everywhere, in nanoseconds from 1970, and the seconds added to the clocks of the world |
+| `time/iso8601` | Days, moments, periods and spans read and written by ISO 8601 and RFC 3339 |
+| `time/zone` | Time zones from the files of the system or from a rule: the offset at a moment, local times that come twice or never, and the next change |
 
 The first line of each file in `src/std` lists what it gives, and the tests in it show how each function is used.
 
