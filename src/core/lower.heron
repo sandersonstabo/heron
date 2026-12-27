@@ -20,8 +20,9 @@ use core/float
 use core/script
 use core/names
 use core/term
+use core/channel
 
-Global    = Global {known : Known, tags : Table ℤ, values : Table Expr}
+Global    = Global {known : Known, tags : Table ℤ, values : Table Expr, channels : Text → List Rule}
 Value     = One Atom ⊎ Many (List Atom)
 Held      = Held Value Type
 Wrap      = BindW ℤ Op ⊎ CallW (List ℤ) Callee (List Atom) (Maybe (ℤ × Term)) ⊎ JoinW ℤ (List ℤ) Term
@@ -31,7 +32,9 @@ Arrival   = Arrival {row : ℤ, label : ℤ, params : List ℤ, names : List (Te
 Work      = Work {next : ℤ, wraps : List Wrap, defs : List Def, arrivals : List Arrival, types : List (ℤ × Type), raws : Slots Atom}
 Ctx       = Ctx {g : Global, names : Table Held, seen : List Seen, fail : ℤ, self : Text, width : ℤ, out : List Text}
 State     = State {name : Text, types : List Type, fetch : ℤ, value : ℤ, end : ℤ}
-Loop      = Loop {states : List State, single : Bool, text : Atom, stop : Atom, is_text : Bool}
+Delivery  = Collect ⊎ Connect (Maybe Mapping)
+Output    = ManyValues ⊎ SingleValue ⊎ Forward Atom (Maybe Mapping)
+Loop      = Loop {states : List State, output : Output, input : Type, text : Atom, stop : Atom, is_text : Bool}
 Turn      = Turn {input : Atom, at : List Atom, out : List Atom}
 Row       = Row {todo : List (Pattern × Held), found : List (Text × Held), number : ℤ, wanted : List Text, guard : Maybe Expr}
 Key       = Exactly ℤ ⊎ Shape ℤ ℤ ⊎ Listed ⊎ Spelled Text
@@ -1145,10 +1148,12 @@ lower_run : Ctx × List Text × List Expr × Work → Value × Type × Work
   ctx, machines, es, s  ↦ run_on ctx machines a t s2   where (v, t, s1) = lower ctx (es ▷ ([e] ↦ e; _ ↦ Tuple 0 es)) 1 s, (a, s2) = atom_of ctx v s1
 
 run_on : Ctx × List Text × Atom × Type × Work → Value × Type × Work
-  ctx, [w], a, Con "Text" _, s  ↦ run_as ctx w ":text" a s
-  ctx, [w], a, Con "List" _, s  ↦ run_as ctx w ":list" a s
-  ctx, [w], a, _, s             ↦ run_as ctx w ":any" a s
-  ctx, machines, a, _, s        ↦ run_chain ctx machines a s
+  ctx, [w], a, Con "Text" _, s       ↦ run_as ctx w ":text" a s
+  ctx, [w], a, Con "List" _, s       ↦ run_as ctx w ":list" a s
+  ctx, [w], a, _, s                  ↦ run_as ctx w ":any" a s
+  ctx, machines, a, Con "Text" _, s  ↦ run_chain ctx machines a (channel_for ctx.g.known ctx.g.channels machines) True s
+  ctx, machines, a, Con "List" _, s  ↦ run_chain ctx machines a (channel_for ctx.g.known ctx.g.channels machines) False s
+  ctx, machines, a, _, s             ↦ run_chain ctx machines a None False s
 
 machine_results : Ctx × Text → Type × Bool × Bool
   ctx, w ↦ find_sign (known_in ctx) w ▷ (
@@ -1159,13 +1164,19 @@ run_as : Ctx × Text × Text × Atom × Work → Value × Type × Work
   ctx, w, suffix, a, s ↦ (v, t, s2 {wraps = CallW vs (Direct (w ⧺ suffix)) [a] failing ∷ s2.wraps})
       where (t, _, fails) = machine_results ctx w, (vs, v, s1) = results_for ctx t (width_of t) s, (failing, s2) = fails ▷ (True ↦ failure_in ctx s1; False ↦ (never, s1))
 
-run_chain : Ctx × List Text × Atom × Work → Value × Type × Work
-  ctx, machines, a, s ↦ (v, t, s6)
+run_chain : Ctx × List Text × Atom × Maybe Channel × Bool × Work → Value × Type × Work
+  ctx, machines, a, pipe, is_text, s ↦ (v, t, s6)
       where last = reverse machines ▷ (w ∷ _ ↦ w; [] ↦ ""), (t, single, _) = machine_results ctx last,
             (sink, s1) = bound_op ctx (Make instance_kind [Fixed (single ▷ (True ↦ "%collect_one"; False ↦ "%collect_many")), Word (single ▷ (True ↦ finish_word; False ↦ nil_word)), Word 0] (-1)) unknown s,
-            (first, s2) = fold (reverse machines) (sink, s1) ((after, work), w ↦ linked ctx w after work), (failing, s3) = failure_in ctx s2,
-            s4 = s3 {wraps = CallW [] (Direct "%feed") [first, a] failing ∷ s3.wraps}, (held, s5) = bound_op ctx (Prim "%taken_state" [sink]) unknown s4,
+            rest = pipe ▷ (Some p ↦ p.rest; None ↦ machines), (first, s2) = fold (reverse rest) (sink, s1) ((after, work), w ↦ linked ctx w after work), (failing, s3) = failure_in ctx s2,
+            s4 = fed ctx pipe is_text first a failing s3, (held, s5) = bound_op ctx (Prim "%taken_state" [sink]) unknown s4,
             (v, _, s6) = single ▷ (True ↦ done_op ctx (Prim "%checked_one" [held]) unknown s5; False ↦ done_op ctx (Prim "%reverse" [held]) unknown s5)
+
+fed : Ctx × Maybe Channel × Bool × Atom × Atom × Maybe (ℤ × Term) × Work → Work
+  _, None, _, first, a, failing, s            ↦ with_wrap s (CallW [] (Direct "%feed") [first, a] failing)
+  ctx, Some p, is_text, first, a, failing, s  ↦ with_wrap (s1 {defs = defs ⧺ s1.defs}) (CallW [v] (Direct name) [a, first] failing)
+      where (v, s1) = fresh_of (known_in ctx) nothing s, name = ctx.self ⧺ "\\" ⧺ decimal v, g = ctx.g {tags = fold (state_names p.rules) ctx.g.tags with_tag, channels = (_ ↦ [])},
+            types = state_types g.known p.machine p.sign p.rules, defs = driver g name p.sign p.rules types is_text (Connect p.mapping)
 
 linked : Ctx × Text × Atom × Work → Atom × Work
   ctx, w, after, s ↦ bound_op ctx (Make instance_kind [Fixed (w ⧺ ":step"), Var state, after] (-1)) unknown (with_wrap s1 (CallW [state] (Direct (w ⧺ ":start")) [] never))   where (state, s1) = fresh_of (known_in ctx) unknown s
@@ -1250,13 +1261,13 @@ step_body : Ctx × Maybe Rule × ℤ × ℤ × Work → Term × Work
 
 step_actions : Ctx × List Action × ℤ × ℤ × Work → Term × Work
   ctx, Send e ∷ rest, self, taken, s          ↦ (closed s5.wraps (Set after (Read (Var sink) 2 instance_shape) (Branch (Compare equal (Var after) (Word 0)) halted going)), s8)
-      where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (sink, s3) = sink_of ctx self s2, (failing, s4) = failure_in ctx s3, s5 = s4 {wraps = CallW [] (Feeding (Var sink)) [a] failing ∷ s4.wraps},
+      where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (sink, s3) = sink_of ctx self s2, s5 = sent_to ctx (Var sink) a s3,
             (after, s6) = fresh_of (known_in ctx) unknown s5, (halted, s7) = (Set (after + 1) (Prim "%set_state" [Var self, Word 0]) (Give []), s6), (going, s8) = step_actions ctx rest self taken (inside s7)
   ctx, Become e ∷ Return ∷ _, self, taken, s  ↦ (closed s1.wraps (Goto 0 [Var taken]), s1)   where s1 = become ctx e self s
   ctx, Become e ∷ _, self, _, s               ↦ (closed s1.wraps (Give []), s1)              where s1 = become ctx e self s
   ctx, Fail e ∷ _, _, _, s                    ↦ (closed s2.wraps (raised ctx a), s2)         where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
   ctx, _, self, _, s                          ↦ (closed s4.wraps (Give []), s4)
-      where (_, s1) = bound_op ctx (Prim "%set_state" [Var self, Word 0]) nothing s, (sink, s2) = sink_of ctx self s1, (failing, s3) = failure_in ctx s2, s4 = s3 {wraps = CallW [] (Feeding (Var sink)) [Word finish_word] failing ∷ s3.wraps}
+      where (_, s1) = bound_op ctx (Prim "%set_state" [Var self, Word 0]) nothing s, (sink, s2) = sink_of ctx self s1, s4 = sent_to ctx (Var sink) (Word finish_word) s2
 
 sink_of : Ctx × ℤ × Work → ℤ × Work
   ctx, self, s ↦ (sink, with_wrap s1 (BindW sink (Read (Var self) 3 instance_shape)))   where (sink, s1) = fresh_of (known_in ctx) unknown s
@@ -1277,14 +1288,27 @@ loop_results : Signed → ℤ
   _                             ↦ 1
 
 lower_loop : Global × Text × Signed × List Rule × List (Text × List Type) × Bool → List Def
-  g, w, Signed kind generic t, rules, types, is_text ↦ Def {name = w ⧺ (is_text ▷ (True ↦ ":text"; False ↦ ":list")), params = [source], results = ctx.width, fails = can_fail (Signed kind generic t), closed = False, raw = False,
+  g, w, sign, rules, types, is_text ↦ driver g (w ⧺ (is_text ▷ (True ↦ ":text"; False ↦ ":list"))) sign rules types is_text Collect
+
+driver : Global × Text × Signed × List Rule × List (Text × List Type) × Bool × Delivery → List Def
+  g, name, Signed kind generic t, rules, types, is_text, pipe ↦ Def {name, params, results = ctx.width, fails = pipe ≠ Collect ∨ can_fail (Signed kind generic t), closed = False, raw = False,
       body = is_text ▷ (True ↦ Set at (Prim "%text_start" [Var source]) (Set stop (Prim "%text_end" [Var source]) running); False ↦ running)} ∷ s6.defs
-      where from = t ▷ (Fun a _ _ _ ↦ filled_in a Empty; _ ↦ unknown), (source, s1) = fresh_of g.known unknown (new_work 1), (at, s2) = fresh_of g.known nothing s1, (stop, s3) = fresh_of g.known nothing s2,
-            (states, s4) = labelled_states (state_names rules) types s3, single = kind = "⇝¹", loop = Loop {states, single, text = Var source, stop = Var stop, is_text},
-            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = w ⧺ (is_text ▷ (True ↦ ":text"; False ↦ ":list")), width = loop_results (Signed kind generic t), out = []},
-            first = Turn {input = Word finish_word, at = [Var (is_text ▷ (True ↦ at; False ↦ source))], out = single ▷ (True ↦ []; False ↦ [Word nil_word])},
-            (start, s5) = loop_become ctx loop (start_of rules) False first (inside s4), (blocks, s6) = loop_states ctx loop states (transitions rules) (is_text ▷ (True ↦ character; False ↦ from)) ((inside s5) {arrivals = []}),
+      where from = (is_text, pipe, t) ▷ (True, _, _ ↦ character; _, Connect (Some m), _ ↦ filled_in m.source Empty; _, _, Fun a _ _ _ ↦ filled_in a Empty; _, _, _ ↦ unknown), (source, s1) = fresh_of g.known unknown (new_work 1), (at, s2) = fresh_of g.known nothing s1, (stop, s3) = fresh_of g.known nothing s2,
+            (params, width, output, initial, begin) = pipe ▷ (
+            Connect m ↦ ([source, sink], 1, Forward (Var sink) m, [], next) where (sink, next) = fresh_of g.known unknown s3;
+            Collect ↦ ([source], loop_results (Signed kind generic t), SingleValue, [], s3) when kind = "⇝¹";
+            Collect ↦ ([source], 1, ManyValues, [Word nil_word], s3)),
+            (states, s4) = labelled_states (state_names rules) types begin,
+            loop = Loop {states, output, input = from, text = Var source, stop = Var stop, is_text},
+            ctx = Ctx {g, names = Empty, seen = [], fail = -1, self = name, width, out = []},
+            first = Turn {input = Word finish_word, at = [Var (is_text ▷ (True ↦ at; False ↦ source))], out = initial},
+            (start, s5) = loop_become ctx loop (start_of rules) False first (inside s4), (blocks, s6) = loop_states ctx loop states (transitions rules) ((inside s5) {arrivals = []}),
             running = Loops blocks start
+
+additional : Output → List Type
+  ManyValues                ↦ [unknown]
+  Forward _ (Some mapping)  ↦ mapping.types
+  _                         ↦ []
 
 labelled_states : List Text × List (Text × List Type) × Work → List State × Work
   [], _, s          ↦ ([], s)
@@ -1295,34 +1319,43 @@ types_named : List (Text × List Type) × Text → List Type
   [], _                 ↦ []
   (name, ts) ∷ rest, w  ↦ name = w ▷ (True ↦ ts; False ↦ types_named rest w)
 
-loop_states : Ctx × Loop × List State × List Rule × Type × Work → List Stage × Work
-  ctx, loop, states, rules, from, s ↦ (blocks ⧺ bodies, s2)   where (blocks, s1) = state_blocks ctx loop states rules from s, (bodies, s2) = loop_bodies ctx loop (reverse s1.arrivals) rules (inside s1)
+loop_states : Ctx × Loop × List State × List Rule × Work → List Stage × Work
+  ctx, loop, states, rules, s ↦ (blocks ⧺ bodies, s2)   where (blocks, s1) = state_blocks ctx loop states rules s, (bodies, s2) = loop_bodies ctx loop (reverse s1.arrivals) rules (inside s1)
 
-state_blocks : Ctx × Loop × List State × List Rule × Type × Work → List Stage × Work
-  _, _, [], _, _, s                          ↦ ([], s)
-  ctx, loop, state ∷ states, rules, from, s  ↦ (first ∷ second ∷ third ∷ rest, s4)
-      where (first, s1) = fetch_block ctx loop state from s, (second, s2) = turn_block ctx loop state rules from False s1, (third, s3) = turn_block ctx loop state rules from True s2, (rest, s4) = state_blocks ctx loop states rules from s3
+state_blocks : Ctx × Loop × List State × List Rule × Work → List Stage × Work
+  _, _, [], _, s                       ↦ ([], s)
+  ctx, loop, state ∷ states, rules, s  ↦ (first ∷ second ∷ third ∷ rest, s4)
+      where (first, s1) = fetch_block ctx loop state s, (second, s2) = turn_block ctx loop state rules False s1, (third, s3) = turn_block ctx loop state rules True s2, (rest, s4) = state_blocks ctx loop states rules s3
 
-turn_variables : Ctx × Loop × Bool × Type × Work → Turn × List ℤ × Work
-  ctx, loop, ended, from, s ↦ (Turn {input = ended ▷ (True ↦ Word finish_word; False ↦ Var c), at = ended ▷ (True ↦ []; False ↦ [Var at]), out = map outs (v ↦ Var v)}, (ended ▷ (True ↦ []; False ↦ [c, at])) ⧺ outs, s3)
-      where (c, s1) = fresh_of (known_in ctx) from s, (at, s2) = fresh_of (known_in ctx) (loop.is_text ▷ (True ↦ nothing; False ↦ unknown)) s1,
-            (outs, s3) = loop.single ▷ (True ↦ ([], s2); False ↦ fresh_all (known_in ctx) [unknown] s2)
+turn_variables : Ctx × Loop × Bool × Work → Turn × List ℤ × Work
+  ctx, loop, ended, s ↦ (Turn {input = ended ▷ (True ↦ Word finish_word; False ↦ Var c), at = ended ▷ (True ↦ []; False ↦ [Var at]), out = map outs (v ↦ Var v)}, (ended ▷ (True ↦ []; False ↦ [c, at])) ⧺ outs, s3)
+      where (c, s1) = fresh_of (known_in ctx) loop.input s, (at, s2) = fresh_of (known_in ctx) (loop.is_text ▷ (True ↦ nothing; False ↦ unknown)) s1,
+            (outs, s3) = fresh_all (known_in ctx) (additional loop.output) s2
 
 turn_atoms : Turn × Bool → List Atom
   turn, True   ↦ turn.out
   turn, False  ↦ turn.input ∷ turn.at ⧺ turn.out
 
-fetch_block : Ctx × Loop × State × Type × Work → Stage × Work
-  ctx, loop, state, from, s ↦ (Stage state.fetch (fields ⧺ at ∷ outs) (loop.is_text ▷ (
+fetch_block : Ctx × Loop × State × Work → Stage × Work
+  ctx, loop, state, s ↦ (Stage state.fetch (fields ⧺ at ∷ outs) (loop.is_text ▷ (
       True ↦ Branch (Compare below (Var at) loop.stop) (Invoke [c, next] (Direct "%decode") [Var at, loop.text] never (Goto state.value (kept ⧺ [Var c, Var next] ⧺ out))) (Goto state.end (kept ⧺ out));
       False ↦ Branch (Compare equal (Var at) (Word nil_word)) (Goto state.end (kept ⧺ out)) (Set c (Read (Var at) 1 (shape_of cons_kind 2)) (Set next (Read (Var at) 2 (shape_of cons_kind 2)) (Goto state.value (kept ⧺ [Var c, Var next] ⧺ out)))))), s5)
-      where (fields, s1) = fresh_all (known_in ctx) state.types s, place = loop.is_text ▷ (True ↦ nothing; False ↦ unknown), (at, s2) = fresh_of (known_in ctx) place s1, (c, s3) = fresh_of (known_in ctx) from s2, (next, s4) = fresh_of (known_in ctx) place s3,
-            (outs, s5) = loop.single ▷ (True ↦ ([], s4); False ↦ fresh_all (known_in ctx) [unknown] s4), kept = map fields (v ↦ Var v), out = map outs (v ↦ Var v)
+      where (fields, s1) = fresh_all (known_in ctx) state.types s, place = loop.is_text ▷ (True ↦ nothing; False ↦ unknown), (at, s2) = fresh_of (known_in ctx) place s1, (c, s3) = fresh_of (known_in ctx) loop.input s2, (next, s4) = fresh_of (known_in ctx) place s3,
+            (outs, s5) = fresh_all (known_in ctx) (additional loop.output) s4, kept = map fields (v ↦ Var v), out = map outs (v ↦ Var v)
 
-turn_block : Ctx × Loop × State × List Rule × Type × Bool × Work → Stage × Work
-  ctx, loop, state, rules, from, ended, s ↦ (Stage (ended ▷ (True ↦ state.end; False ↦ state.value)) (fields ⧺ vars) (with_turn term s3.arrivals (turn_atoms turn ended)), s3)
-      where (fields, s1) = fresh_all (known_in ctx) state.types s, (turn, vars, s2) = turn_variables ctx loop ended from s1,
-            rows = rule_rows rules ended (Held (One turn.input) from) [(state.name, map (zipped fields state.types) (v, t ↦ Held (One (Var v)) t))] 0, (term, s3) = decide ctx rows (Stop wrong) (inside s2)
+turn_block : Ctx × Loop × State × List Rule × Bool × Work → Stage × Work
+  ctx, loop, state, rules, ended, s ↦ (Stage (ended ▷ (True ↦ state.end; False ↦ state.value)) (fields ⧺ vars) (closed prepared.wraps (with_turn term s3.arrivals (turn_atoms turn ended))), s3)
+      where (fields, s1) = fresh_all (known_in ctx) state.types s, (turn, vars, s2) = turn_variables ctx loop ended s1,
+            (item, prepared) = item_for ctx loop turn (inside s2), rows = rule_rows rules ended item [(state.name, map (zipped fields state.types) (v, t ↦ Held (One (Var v)) t))] 0, (term, s3) = decide ctx rows (Stop wrong) (inside prepared)
+
+mapped : Ctx × Loop × Mapping × Turn → Ctx
+  ctx, loop, m, turn ↦ ctx {names}
+      where fields = map (zipped m.fields (zipped m.types turn.out)) (w, (t, x) ↦ (w, Held (One x) t)), names = with_names Empty ((m.item, Held (One turn.input) loop.input) ∷ fields)
+
+item_for : Ctx × Loop × Turn × Work → Held × Work
+  ctx, loop, turn, s ↦ (loop.output, turn.input) ▷ (
+      Forward _ (Some m), Var _ ↦ (Held value t, s1) where (value, t, s1) = lower (mapped ctx loop m turn) m.sent 1 s;
+      _, _ ↦ (Held (One turn.input) loop.input, s))
 
 with_turn : Term × List Arrival × List Atom → Term
   Goto l atoms, arrivals, more           ↦ any arrivals (a ↦ a.label = l) ▷ (True ↦ Goto l (atoms ⧺ more); False ↦ Goto l atoms)
@@ -1335,30 +1368,34 @@ with_turn : Term × List Arrival × List Atom → Term
 loop_bodies : Ctx × Loop × List Arrival × List Rule × Work → List Stage × Work
   _, _, [], _, s                       ↦ ([], s)
   ctx, loop, arrival ∷ rest, rules, s  ↦ (Stage arrival.label (arrival.params ⧺ vars) body ∷ others, s3)
-      where ended = arrival.row mod 2 = 1, (turn, vars, s1) = turn_variables ctx loop ended (input_type ctx) s, (body, s2) = loop_body (ctx {names = with_names ctx.names arrival.names}) loop (rule_at rules (arrival.row / 2)) ended turn (inside s1),
+      where ended = arrival.row mod 2 = 1, (turn, vars, s1) = turn_variables ctx loop ended s, (body, s2) = loop_body (ctx {names = with_names ctx.names arrival.names}) loop (rule_at rules (arrival.row / 2)) ended turn (inside s1),
             (others, s3) = loop_bodies ctx loop rest rules s2
-
-input_type : Ctx → Type
-  ctx ↦ find_sign (known_in ctx) (ctx.self ▷ until_colon) ▷ (Some (Signed _ _ (Fun a _ _ _)) ↦ filled_in a Empty; _ ↦ unknown)
-
-until_colon : Char ⇝¹ Text
-  Kept ""
-  Kept w ? ⊣    ! w
-  Kept w ? ':'  ! w
-  Kept w ? c    ⇒ Kept (w ⧺ text c)
 
 loop_body : Ctx × Loop × Maybe Rule × Bool × Turn × Work → Term × Work
   ctx, loop, Some (Transition _ _ _ actions _ ls), ended, turn, s  ↦ loop_actions inner loop actions ended turn s1   where (inner, s1) = lower_locals ctx ls s
   _, _, _, _, _, s  ↦ (Stop wrong, s)
 
 loop_actions : Ctx × Loop × List Action × Bool × Turn × Work → Term × Work
-  ctx, loop, Send e ∷ rest, ended, turn, s          ↦ loop.single ▷ (
-      True ↦ deliver ctx Final v t s1 where (v, t, s1) = lower ctx e ctx.width s;
-      False ↦ loop_actions ctx loop rest ended (turn {out = [next]}) s3 where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (next, s3) = bound_op ctx (Make cons_kind (a ∷ turn.out) (-1)) unknown s2)
+  ctx, loop, Send e ∷ rest, ended, turn, s          ↦ loop.output ▷ (
+      SingleValue ↦ deliver ctx Final v t s1 where (v, t, s1) = lower ctx e ctx.width s;
+      ManyValues ↦ loop_actions ctx loop rest ended (turn {out = [next]}) s3 where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, (next, s3) = bound_op ctx (Make cons_kind (a ∷ turn.out) (-1)) unknown s2;
+      Forward sink _ ↦ (closed s3.wraps (Set state (Read sink 2 instance_shape) (Branch (Compare equal (Var state) (Word 0)) (Give [Word unit_word]) more)), s5)
+      where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1, s3 = sent_to ctx sink a s2, (state, s4) = fresh_of (known_in ctx) unknown s3, (more, s5) = loop_actions ctx loop rest ended turn (inside s4))
   ctx, loop, Become e ∷ Return ∷ _, ended, turn, s  ↦ loop_return ctx loop e ended turn s
   ctx, loop, Become e ∷ _, ended, turn, s           ↦ loop_become ctx loop e ended turn s
   ctx, _, Fail e ∷ _, _, _, s                       ↦ (closed s2.wraps (raised ctx a), s2)   where (v, _, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
-  ctx, loop, _, _, turn, s                          ↦ loop.single ▷ (True ↦ (closed s.wraps (Stop nothing_sent), s); False ↦ (closed s1.wraps (Give [all]), s1) where (all, s1) = bound_op ctx (Prim "%reverse" turn.out) unknown s)
+  ctx, loop, _, _, turn, s                          ↦ loop.output ▷ (
+      SingleValue ↦ (closed s.wraps (Stop nothing_sent), s);
+      ManyValues ↦ (closed s1.wraps (Give [all]), s1) where (all, s1) = bound_op ctx (Prim "%reverse" turn.out) unknown s;
+      Forward sink _ ↦ (closed s1.wraps (Give [Word unit_word]), s1) where s1 = sent_to ctx sink (Word finish_word) s)
+
+sent_to : Ctx × Atom × Atom × Work → Work
+  ctx, sink, a, s ↦ with_wrap s1 (CallW [] (Feeding sink) [a] failing)   where (failing, s1) = failure_in ctx s
+
+advanced : Ctx × Loop × Turn × Work → List Atom × Work
+  ctx, loop, turn, s ↦ loop.output ▷ (
+      Forward _ (Some m) ↦ (xs, next) where (xs, _, next) = turn.input ▷ (Var _ ↦ lower_atoms (mapped ctx loop m turn) m.next s; _ ↦ lower_atoms (ctx {names = Empty}) m.initial s);
+      _ ↦ (turn.out, s))
 
 state_named : List State × Text → Maybe State
   [], _            ↦ None
@@ -1370,7 +1407,7 @@ state_fields : Expr → List Expr
 
 loop_become : Ctx × Loop × Expr × Bool × Turn × Work → Term × Work
   ctx, loop, e, _, turn, s ↦ state_named loop.states (state_name e) ▷ (
-      Some state ↦ (closed s1.wraps (Goto state.fetch (atoms ⧺ turn.at ⧺ turn.out)), s1) where (atoms, _, s1) = lower_atoms ctx (state_fields e) s;
+      Some state ↦ (closed s2.wraps (Goto state.fetch (atoms ⧺ turn.at ⧺ out)), s2) where (atoms, _, s1) = lower_atoms ctx (state_fields e) s, (out, s2) = advanced ctx loop turn s1;
       None ↦ (Stop wrong, s))
 
 loop_return : Ctx × Loop × Expr × Bool × Turn × Work → Term × Work
