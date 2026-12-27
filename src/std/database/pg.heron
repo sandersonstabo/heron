@@ -1,0 +1,80 @@
+gives checked_query, Plan, Request ⊎, Cells, request, decoded
+
+use std/database/sql
+use std/database/check (checked)
+use std/database/catalog
+use std/database/description (described)
+use std/database/binary as binary
+use std/data/list (numbered, item, try_map)
+use std/language/code
+use std/language/guest (flaw_at)
+use std/text/text (starts_with)
+
+Cells   = List (Maybe (Array Byte))
+Request = Request {sql : Text, args : List binary.Argument, columns : List (Text × ℤ)}
+Plan A  = Plan Request (Cells → A ✗ Text)
+
+request : ∀ A. Plan A → Request
+  Plan r _ ↦ r
+
+decoded : ∀ A. Plan A × Cells → A ✗ Text
+  Plan r get, cells ↦ #cells = #r.columns ▷ (True ↦ get cells; False ✗ "the row has the wrong number of columns")
+
+made : ∀ A. Text × List binary.Argument × List (Text × ℤ) × (Cells → A ✗ Text) → Plan A
+  sql, args, columns, read ↦ Plan (Request {sql, args, columns}) read
+
+checked_query : Text × Text × List Part → Code ✗ Flaw
+  schema, saved, parts ↦ compiled schema saved parts ▷ (code ↦ code; ✗ Mistake at why ✗ flaw_at parts at why; ✗ Outside at why ✗ flaw_at parts at why)
+
+compiled : Text × Text × List Part → Code ✗ Problem
+  schema, saved, parts ↦ source parts ▷ (q ↦ checked schema q parts ▷ (
+      s ↦ built q s;
+      ✗ Outside at why ↦ described schema saved q (Outside at why) ▷ (s ↦ built q s);
+      ✗ Mistake at why ✗ Mistake at why))
+
+built : Source × Signature → Code ✗ Problem
+  q, s  ✗ Mistake q.start "the description does not match the number of holes"              when q.holes ≠ [] ∧ #q.holes ≠ #s.slots
+  q, s  ✗ Mistake q.start "a command without RETURNING uses `Command |` and gives Plan 𝟙"   when s.fields = [] ∧ q.tag ≠ "Command"
+  q, s  ↦ try_map s.slots (slot ↦ argument q slot) ▷ (args ↦
+      Call (Known (carried made)) [Letters q.sql, Row args, Row (map s.fields (f ↦ Group [Letters f.name, Count (oid_of f.kind)])), Choose [Case [Bound "cells"] [] (record q s.fields)]] ▷ (code ↦
+      q.holes = [] ∧ args ≠ [] ▷ (True ↦ Choose [Case (map s.slots (slot ↦ Bound (binding slot.index))) [] code]; False ↦ code)))
+
+binding : ℤ → Text
+  n ↦ "arg" ⧺ decimal n
+
+argument : Source × SlotType → Code ✗ Problem
+  q, slot ↦ item q.holes slot.index ▷ (
+      None ↦ encoded slot slot.nullable (Local (binding slot.index));
+      Some actual ✗ Mistake slot.at ("parameter $" ⧺ decimal (slot.index + 1) ⧺ " has PostgreSQL type " ⧺ slot.kind ⧺ " and needs " ⧺ host_type slot.kind ⧺ ", found " ⧺ actual) when one_of actual ["Text", "Bool", "ℤ", "F64", "Decimal", "Instant", "Day", "Json", "Uuid", "Array Byte", "Maybe Text", "Maybe ℤ", "Maybe Bool"] ∧ actual ≠ host_type slot.kind ∧ actual ≠ "Maybe " ⧺ host_type slot.kind;
+      Some actual ↦ starts_with actual "Maybe " ▷ (optional ↦
+          optional ∧ ¬ slot.nullable ▷ (
+              True ✗ Mistake slot.at ("parameter $" ⧺ decimal (slot.index + 1) ⧺ " needs a non-null " ⧺ host_type slot.kind ⧺ ", found " ⧺ actual);
+              False ↦ encoded slot optional (hole slot.index))))
+
+encoded : SlotType × Bool × Code → Code ✗ Problem
+  s, optional, value ↦ At s.at (Call (Known (carried binary.parameter)) [codec s.kind optional, value])
+
+record : Source × List Field → Code ✗ Problem
+  _, []      ↦ Group []
+  q, fields  ↦ At (fields ▷ (f ∷ _ ↦ f.at; [] ↦ q.start)) (Build q.tag (try_map (numbered fields) (i, f ↦ (f.name, At f.at (Call (Known (carried binary.field)) [codec f.kind f.nullable, Local "cells", Count i])))))
+
+codec : Text × Bool → Code ✗ Problem
+  kind, nullable ↦ Call (Known (scalar (base_type kind))) [Group []] ▷ (base ↦
+      (array_type kind ▷ (True ↦ Call (Known (carried binary.array)) [base]; False ↦ base)) ▷ (value ↦
+      nullable ▷ (True ↦ Call (Known (carried binary.optional)) [value]; False ↦ value)))
+
+scalar : Text → Carried ✗ Problem
+  "boolean"      ↦ carried binary.boolean
+  "bytea"        ↦ carried binary.bytea
+  "int8"         ↦ carried binary.int8
+  "int2"         ↦ carried binary.int2
+  "int4"         ↦ carried binary.int4
+  "text"         ↦ carried binary.string
+  "varchar"      ↦ carried binary.varchar
+  "float8"       ↦ carried binary.float8
+  "date"         ↦ carried binary.date
+  "timestamptz"  ↦ carried binary.timestamptz
+  "numeric"      ↦ carried binary.numeric
+  "uuid"         ↦ carried binary.uuid
+  "jsonb"        ↦ carried binary.jsonb
+  kind           ✗ Mistake 0 ("there is no binary codec for " ⧺ kind)
