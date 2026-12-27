@@ -1,0 +1,108 @@
+use "native/heron.h" as public_header
+use "native/jobs.h" as jobs_header
+use "native/host.c" as host_source
+use "native/jobs.c" as jobs_source
+use "native/values.c" as values_source
+use native/adapter
+use native/binary
+use native/declarations
+use native/dynamic (Import)
+use native/object as elf
+use native/package
+use native/witness
+use std/data/array (list_of)
+use std/data/bytes (lossy_text)
+use std/data/list (any, every, flat_map, take_while, drop_while, unique_by)
+use std/system/process
+use std/text/text (holds, lines, replace, split, split_once, starts_with, trim, words)
+
+Plan     = Plan {target : Target, path : Text, source : Text, api : Api, program : Text, library : Maybe Text, files : List Text, compiler : List Text}
+PartFile = PartFile {entry : Entry, unresolved : List Text}
+
+usage = "expected TARGET PATH.hni (runtime | PLAN HEADER [--load SONAME]) [OBJECT ...] -- CC [OPTION ...]\n"
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs Processes, read, read_bytes, write, print
+  target ∷ path ∷ args ⇒
+    plan ← planned (target_from target) path (take_while args (w ↦ w ≠ "--")) (drop_while args (w ↦ w ≠ "--"))
+    ⇒ packaged plan
+  _ ⇒ ✗ usage
+
+planned : Target × Text × List Text × List Text ⇝¹ Plan ✗ Text needs read
+  target, path, "runtime" ∷ files, "--" ∷ cc ∷ flags ⇒
+    source  = "package runtime\n"
+    api     = declarations source
+    program = host_source ⧺ "\n" ⧺ internal_header ⧺ without_includes jobs_source ⧺ without_includes values_source ⧺ witness api
+    ! Plan target path source api program None files (cc ∷ flags)
+  target, path, contract ∷ header ∷ args, "--" ∷ cc ∷ flags ⇒
+    source           ← contract @ read ▷ (✗ e ✗ explained e)
+    api              = declarations source
+    _                = required (api.name ≠ "runtime") "the name runtime is reserved"
+    _                = required (every ["\"", "\n", "\r", "\\", "\0"] (invalid ↦ ¬ holds header invalid)) "expected the path of a header"
+    (library, files) = args ▷ ("--load" ∷ name ∷ files ↦ (Some name, files); _ ↦ (None, args))
+    _                = required (library = None ∨ target = Glibc) "runtime loading needs x86_64-linux-gnu"
+    program          = internal_header ⧺ "#include \"" ⧺ header ⧺ "\"\n" ⧺ adapter api library
+    ! Plan target path source api program library files (cc ∷ flags)
+  _, _, _, _ ⇒ ✗ usage
+
+internal_header = public_header ⧺ "\n" ⧺ without_includes jobs_header
+
+without_includes : Text → Text
+  code ↦ replace (replace code "#include \"heron.h\"" "") "#include \"jobs.h\"" "" ⧺ "\n"
+
+packaged : Plan ⇝¹ 𝟙 ✗ Text needs Processes, read_bytes, write, print
+  p ⇒
+    (dir, name)  = parts p.path
+    _            = required (valid_path name ∧ every p.files valid_path) "list objects and archives relative to the package folder"
+    object_name  = name ⧺ ".o"
+    program      = p.program ⧺ (p.target ▷ (Glibc ↦ "\n#ifndef __GLIBC__\n#error expected glibc headers\n#endif\n"; Musl ↦ "\n#ifdef __GLIBC__\n#error expected musl headers\n#endif\n"))
+    flags        = p.compiler ⧺ ["-std=c11", "-O2", "-fno-pie", "-fno-pic", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-Werror"]
+    source       ← checked (flags ⧺ ["-x", "c", "-E", "-P", "-"]) (bytes program)
+    _            ← checked (flags ⧺ ["-Wno-unused-command-line-argument", "-x", "cpp-output", "-c", "-o", dir ⧺ object_name, "-"]) source
+    content      ← (dir ⧺ object_name) @ read_bytes ▷ (✗ e ✗ explained e)
+    header_facts = map (facts p.api content) (name, n ↦ Fact name n)
+    first        = inspected p.target object_name content
+    others       ← inputs p.target dir p.files
+    objects      = first ∷ others
+    libc         ← versions p.target p.compiler (unique_by (flat_map objects (o ↦ o.unresolved)) (w ↦ w))
+    loader       = p.library ▷ (None ↦ []; Some name ↦ [Load name])
+    entries      = map objects (o ↦ o.entry) ⧺ loader ⧺ libc ⧺ header_facts
+    text         = manifest_text (Manifest p.target (fingerprint source) p.source p.api entries)
+    _            = frozen text
+    ← (p.path ⧺ ".c", program) @ write ▷ (✗ e ✗ explained e)
+    ← (p.path, text) @ write ▷ (✗ e ✗ explained e)
+    ⇒ ("use " ⧺ p.path ⧺ " " ⧺ fingerprint (bytes text) ⧺ "\n") @ print
+
+parts : Text → Text × Text
+  path ↦ reverse (split path "/") ▷ (name ∷ rest ↦ (join (reverse rest) "/" ⧺ "/", name) when rest ≠ []; _ ↦ ("", path))
+
+inputs : Target × Text × List Text ⇝¹ List PartFile ✗ Text needs read_bytes
+  _, _, []                   ⇒ ! []
+  target, dir, file ∷ files  ⇒
+    b    ← (dir ⧺ file) @ read_bytes ▷ (✗ e ✗ explained e)
+    item = inspected target file b
+    rest ← inputs target dir files
+    ! item ∷ rest
+
+inspected : Target × Text × Bin → PartFile ✗ Text
+  Musl, file, b   ↦ PartFile (Object (pinned file b)) []
+  Glibc, file, b  ↦ PartFile (Object (pinned file b)) names
+      where symbols = list_of (elf.object file b).symbols,
+            names = flat_map symbols (s ↦ s.location = elf.Undefined ∧ s.binding ≠ elf.Local ▷ (True ↦ [s.name]; False ↦ []))
+
+versions : Target × List Text × List Text ⇝¹ List Entry ✗ Text needs Processes
+  Musl, _, _              ⇒ ! []
+  Glibc, compiler, names  ⇒
+    path    ← checked (compiler ⧺ ["-print-file-name=libc.so.6"]) (bytes "")
+    symbols ← checked ["readelf", "-W", "--dyn-syms", trim (lossy_text path)] (bytes "")
+    ! flat_map (lines (lossy_text symbols)) (line ↦ version names (words line))
+
+version : List Text × List Text → List Entry
+  names, [_, _, _, kind, _, _, _, word]  ↦ split_once word "@@" ▷ (
+      Some (name, v) ↦ [Libc (Import name v)] when starts_with v "GLIBC_" ∧ any names (w ↦ name = w);
+      _ ↦ [])   when kind = "FUNC" ∨ kind = "IFUNC"
+  _, _  ↦ []
+
+checked : List Text × Bin ⇝¹ Bin ✗ Text needs Processes
+  args, input ⇒
+    result ← output_of (command args) input ▷ (✗ Fault message ✗ message; ✗ e ✗ explained e)
+    ! result.ended ▷ (Exited 0 ↦ result.output; _ ✗ join args " " ⧺ " failed\n" ⧺ lossy_text result.errors)

@@ -1,0 +1,113 @@
+gives adapter
+
+use data/table
+use native/binary (required)
+use native/declarations
+use native/witness
+use std/data/list (every, flat_map, numbered, unique_by)
+use std/text/text (characters, is_digit, is_letter)
+
+adapter : Api × Maybe Text → Text ✗ Text
+  api, library ↦ witness api ⧺ "#include <errno.h>\n" ⧺ loading api library ⧺
+      join (map (entries api.resources) (_, r ↦ destructor r library)) "" ⧺
+      join (map functions (f ↦ operation f library)) "" ⧺ register api functions
+      where functions = map (entries api.functions) (_, f ↦ f),
+            _ = required (functions ≠ []) "a native package needs at least one operation"
+
+function_name : Maybe Text × Text → Text
+  None, name    ↦ name
+  Some _, name  ↦ "heron_dynamic_" ⧺ name
+
+loading : Api × Maybe Text → Text ✗ Text
+  _, None            ↦ ""
+  api, Some library  ↦ "#include <dlfcn.h>\n#include <pthread.h>\n" ⧺
+      join (map names (w ↦ "static __typeof__(&" ⧺ w ⧺ ") " ⧺ name w ⧺ ";\n")) "" ⧺
+      "static pthread_once_t heron_once = PTHREAD_ONCE_INIT;\nstatic const char *heron_missing;\nstatic void heron_resolve(void) {\n" ⧺
+      "    void *handle = dlopen(\"" ⧺ library ⧺ "\", RTLD_NOW | RTLD_LOCAL);\n    if (!handle) { heron_missing = \"cannot load " ⧺ library ⧺ "\"; return; }\n" ⧺
+      join (map names (w ↦ "    " ⧺ name w ⧺ " = dlsym(handle, \"" ⧺ w ⧺ "\");\n    if (!" ⧺ name w ⧺ ") { heron_missing = \"cannot find " ⧺ w ⧺ " in " ⧺ library ⧺ "\"; return; }\n")) "" ⧺ "}\n"
+      where _ = required (library ≠ "" ∧ library ≠ "." ∧ library ≠ ".." ∧ every (characters library) (x ↦ is_letter x ∨ is_digit x ∨ x = '.' ∨ x = '_' ∨ x = '-' ∨ x = '+')) "expected a library name like libvulkan.so.1",
+            names = unique_by (map (entries api.functions) (w, _ ↦ w) ⧺ flat_map (entries api.resources) (_, r ↦ r.interrupt ▷ (Some w ↦ [w]; None ↦ []))) (w ↦ w),
+            name = (w ↦ function_name (Some library) w)
+
+destructor : Resource × Maybe Text → Text
+  r, library ↦ "static int heron_release_" ⧺ r.name ⧺ "(void *p) { " ⧺
+      (r.checked ▷ (True ↦ "return " ⧺ release ⧺ ";"; False ↦ release ⧺ "; return 0;")) ⧺ " }\n" ⧺
+      (r.interrupt ▷ (Some stop ↦ "static void " ⧺ interrupt ⧺ "(void *p) { " ⧺ function_name library stop ⧺ "(p); }\n"; None ↦ "")) ⧺
+      "static const heron_resource heron_kind_" ⧺ r.name ⧺ " = {heron_release_" ⧺ r.name ⧺ ", " ⧺ interrupt ⧺ "};\n"
+      where release = function_name library r.release ⧺ "(p)", interrupt = r.interrupt ▷ (Some _ ↦ "heron_stop_" ⧺ r.name; None ↦ "NULL")
+
+register : Api × List Function → Text
+  api, fs ↦ "static const heron_operation heron_operations[] = {\n" ⧺
+      join (map fs (f ↦ "    {\"" ⧺ api_symbol api f ⧺ "\", " ⧺ transfer f.ownership ⧺ ", " ⧺ invoke f ⧺ "},\n")) "" ⧺
+      "};\nstatic heron_package heron_group = {NULL, heron_operations, sizeof heron_operations / sizeof *heron_operations};\n" ⧺
+      "__attribute__((constructor)) static void heron_install(void) { heron_register(&heron_group); }\n"
+
+transfer : Ownership → Text
+  Independent  ↦ "HERON_CALL, NULL"
+  Open r       ↦ "HERON_OPEN, &heron_kind_" ⧺ r.name
+  With r       ↦ "HERON_USE, &heron_kind_" ⧺ r.name
+  Close r      ↦ "HERON_CLOSE, &heron_kind_" ⧺ r.name
+
+invoke : Function → Text
+  f ↦ f.ownership ▷ (Close _ ↦ "NULL"; _ ↦ "heron_run_" ⧺ f.name)
+
+operation : Function × Maybe Text → Text
+  f, _        ↦ ""   when f.ownership ▷ (Close _ ↦ True; _ ↦ False)
+  f, library  ↦ (callback_in f ▷ (Some cb ↦ reverse_call f.name cb; None ↦ "")) ⧺
+      "static void " ⧺ invoke f ⧺ "(heron_call *call) {\n" ⧺
+      join (map inputs (i, a ↦ receive (parameter i) a)) "" ⧺
+      "    if (call->status) return;\n    if (call->input.size) { heron_failure(call, -EINVAL, \"unexpected native arguments\"); return; }\n" ⧺
+      (library ▷ (None ↦ ""; Some _ ↦ "    pthread_once(&heron_once, heron_resolve);\n    if (heron_missing) { heron_failure(call, -ENOENT, heron_missing); return; }\n")) ⧺
+      result f (function_name library f.name ⧺ "(" ⧺ join (owner ⧺ flat_map inputs (i, a ↦ arguments f.name (parameter i) a) ⧺ output) ", " ⧺ ")") ⧺ "}\n"
+      where inputs = numbered f.inputs,
+            owner = f.ownership ▷ (With _ ↦ ["call->value"]; _ ↦ []),
+            output = f.passing = Status ∧ returned_type f ≠ "void" ▷ (True ↦ ["&result"]; False ↦ [])
+
+parameter : ℤ → Text
+  i ↦ "p" ⧺ decimal i
+
+receive : Text × Argument → Text
+  _, Invoke _            ↦ ""
+  w, Copy (Numeric n)    ↦ "    " ⧺ scalar_type n ⧺ " " ⧺ w ⧺ " = " ⧺ read_number n ⧺ ";\n"
+  w, Copy (Struct r)     ↦ "    " ⧺ r.name ⧺ " " ⧺ w ⧺ " = {0};\n" ⧺ join (map r.fields (f ↦ "    " ⧺ w ⧺ "." ⧺ f.name ⧺ " = " ⧺ read_number f.kind ⧺ ";\n")) ""
+  w, Copy (String kind)  ↦ "    heron_bytes " ⧺ w ⧺ " = heron_buffer(call, " ⧺ (kind ▷ (Terminated ↦ "1"; _ ↦ "0")) ⧺ ");\n"
+
+read_number : Scalar → Text
+  Scalar Floating _  ↦ "heron_real(call)"
+  Scalar sign width  ↦ "heron_integer(call, " ⧺ decimal width ⧺ (sign ▷ (Signed ↦ ", 1)"; _ ↦ ", 0)"))
+
+arguments : Text × Text × Argument → List Text
+  name, _, Invoke _               ↦ ["heron_callback_" ⧺ name, "(void *)call->context"]
+  _, w, Copy (String Terminated)  ↦ ["(const char *)" ⧺ w ⧺ ".data"]
+  _, w, Copy (String Counted)     ↦ ["(const char *)" ⧺ w ⧺ ".data", w ⧺ ".size"]
+  _, w, Copy (String Binary)      ↦ [w ⧺ ".data", w ⧺ ".size"]
+  _, w, _                         ↦ [w]
+
+result : Function × Text → Text
+  f, expression ↦ run ⧺ (f.ownership ▷ (
+      Open _ ↦ "    call->value = result;\n    if (!result) heron_failure(call, -EINVAL, \"a native handle is null\");\n";
+      _ ↦ f.output ▷ (Nothing ↦ ""; Return v ↦ send v)))
+      where kind = returned_type f, run = f.passing ▷ (
+                Direct ↦ "    " ⧺ (kind ▷ ("void" ↦ ""; _ ↦ kind ⧺ " result = ")) ⧺ expression ⧺ ";\n";
+                Status ↦ (kind ▷ ("void" ↦ ""; _ ↦ "    " ⧺ kind ⧺ " result = {0};\n")) ⧺ "    int status = " ⧺ expression ⧺ ";\n    if (status) heron_failure(call, status, \"" ⧺ f.name ⧺ " failed\");\n")
+
+send : Value → Text
+  Numeric n          ↦ send_number n "result"
+  String Terminated  ↦ "    if (!call->status) heron_put_string(call, result);\n"
+  String _           ↦ "    if (!call->status) heron_put_buffer(call, result.data, result.size);\n"
+  Struct r           ↦ join (map r.fields (f ↦ send_number f.kind ("result." ⧺ f.name))) ""
+
+send_number : Scalar × Text → Text
+  Scalar Floating _, w  ↦ "    heron_put_real(call, " ⧺ w ⧺ ");\n"
+  _, w                  ↦ "    heron_put_number(call, " ⧺ w ⧺ ");\n"
+
+reverse_call : Text × Callback → Text
+  w, cb ↦ "static " ⧺ scalar_type cb.output ⧺ " heron_callback_" ⧺ w ⧺ "(void *context" ⧺
+      join (map inputs (i, n ↦ ", " ⧺ scalar_type n ⧺ " " ⧺ parameter i)) "" ⧺ ") {\n" ⧺
+      (inputs ▷ ([] ↦ ""; _ ↦ "    const uint64_t words[] = {" ⧺ join (map inputs callback_argument) ", " ⧺ "};\n")) ⧺
+      "    return " ⧺ (cb.output ▷ (Scalar Floating _ ↦ "heron_as_real(" ⧺ call ⧺ ")"; _ ↦ call)) ⧺ ";\n}\n"
+      where inputs = numbered cb.inputs, call = "heron_callback(context, " ⧺ (inputs ▷ ([] ↦ "NULL"; _ ↦ "words")) ⧺ ", " ⧺ decimal (#inputs) ⧺ ")"
+
+callback_argument : ℤ × Scalar → Text
+  i, Scalar Floating _  ↦ "heron_real_bits(" ⧺ parameter i ⧺ ")"
+  i, _                  ↦ "(uint64_t)" ⧺ parameter i
