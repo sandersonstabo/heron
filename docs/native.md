@@ -130,7 +130,7 @@ See the complete [header](../tests/native/adapter.h), [declarations](../tests/na
 
 ## SQLite on a real file
 
-The [prebuilt x86-64 Linux package](https://github.com/sandersonstabo/heron/blob/33557cd45a1d9e37bfdaa27abe3bebe6273db2a5/sqlite-3.50.4-x86_64-linux-musl.tar.xz) contains SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron), matching headers, adapters and pins. The archive is 1,115,572 bytes. The ordinary compiler checkout does not carry those objects.
+The [prebuilt x86-64 Linux package](https://github.com/sandersonstabo/heron/blob/e4f5d541624341491d6a3811a08ad56f9ca61458/sqlite-3.50.4-x86_64-linux-musl.tar.xz) contains SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron), matching headers, adapters and pins. The archive is 1,115,572 bytes. The ordinary compiler checkout does not carry those objects.
 
 To upgrade, replace `sqlite.heron`, `heron.native` and `vendor` together and rebuild the application with the updated compiler. The earlier package still works with its original module and uses the earlier call path. Keep your own schema and database.
 
@@ -138,8 +138,8 @@ For a new project, take the archive from the Heron repository, verify its digest
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 33557cd45a1d9e37bfdaa27abe3bebe6273db2a5:sqlite-3.50.4-x86_64-linux-musl.tar.xz > sqlite.tar.xz
-echo 'bc42287bf075c9b7d80dc85989dd1f61d45db49891e1d66bd87f85898e42402e  sqlite.tar.xz' | sha256sum -c -
+git -C "$HERON" show e4f5d541624341491d6a3811a08ad56f9ca61458:sqlite-3.50.4-x86_64-linux-musl.tar.xz > sqlite.tar.xz
+echo 'f9cf0b75b7cd208ff1448ba1d3ff0c0ecb3f682af073641f10ae07997f45a62c  sqlite.tar.xz' | sha256sum -c -
 tar -xJf sqlite.tar.xz
 ```
 
@@ -232,6 +232,8 @@ Without a package the suite still checks the driver, row codecs, declarations an
 ## Resource lifetime
 
 A resource belongs to one pthread. Opening it, using it, running its release function and reporting errors all happen on that thread. A successful open transfers a new handle to the caller. A failed open releases any partially created value. A close consumes the handle even if release reports an error.
+
+For a short use the script can take a reply directly, before registering a wait on the event file. The owner and caller each spin briefly. If the owner has not started when the spin ends, they yield the CPU instead for the next few exchanges. A longer call still uses the event file and lets other scripts run. Rebuild the runtime package to pick up this behavior.
 
 Each use consumes its input handle and returns a successor, including on a C error or a refused Heron callback. A wrapper must keep the resource valid on these paths. It must never free or replace the borrowed pointer. A callback refusal returns zero to C, refuses further callbacks for that call, and reports failure to Heron. A later call can use callbacks again.
 
