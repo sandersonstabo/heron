@@ -6,7 +6,7 @@ const source = `use std/system/process
 use std/system/pipe
 use std/system/signal
 
-ports Pipes = start_process, process_ended, read_pipe, write_pipe, close_pipe, own_number, signals, next_signal, send_signal
+ports Pipes = Processes, own_number, signals, next_signal, send_signal
 
 main : List Text ⇝¹ 𝟙 ✗ Text needs Pipes, print_bytes, input_bytes, print
   words ⇒
@@ -24,6 +24,8 @@ talk : List Text × Array Byte ⇝¹ 𝟙 ✗ FileError ⊎ Fault needs Pipes, p
     ← talk ["closed"] data ▷ (✗ FileTrouble _ 32 ↦ (); ✗ _ ✗ FileTrouble "pipe" 5)
     kept   ← stream @ next_signal
     ← (kept = PipeBroken ▷ (True ↦ "pending"; False ↦ "other")) @ print
+  ["bad"], data ⇒
+    _ ← output_of (command ["cat"]) data given write_pipe = failed_write
   ["closed"], data ⇒
     child ← ((command ["sh", "-c", "exit 0"]) {input = Piped}) @ start_process
     _     ← child @ process_ended
@@ -35,6 +37,9 @@ talk : List Text × Array Byte ⇝¹ 𝟙 ✗ FileError ⊎ Fault needs Pipes, p
     ← got.output @ print_bytes
     ← got.errors @ print_bytes
     ← (got.ended ▷ (Exited n ↦ decimal n; Killed n ↦ decimal (-n))) @ print
+
+failed_write : Pipe × Array Byte ⇝¹ 𝟙 ✗ FileError
+  _, _ ⇒ ✗ FileTrouble "child input" 5
 
 repeated : ℤ ⇝¹ 𝟙 ✗ FileError ⊎ Fault needs Pipes
   n   when n ≤ 0 ⇒ ! ()
@@ -58,9 +63,37 @@ test("a child can close both outputs before reading its entire input", () => {
   expect(readFileSync(saved).equals(data)).toBe(true);
 });
 
-test("a partial input reaches the caller as a pipe error even when the child exits successfully", () => {
-  const result = run(program, data, "sh", "-c", "head -c 1 >/dev/null");
-  expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining("closed the pipe") });
+test("output_of keeps the reply and status when a child finishes reading early", () => {
+  const collect = build_text(`use std/system/process as process
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs process.Processes, input_bytes, print_bytes, print
+  words ⇒
+    data ← () @ input_bytes
+    c = words ▷ (
+        "discard" ∷ args ↦ (process.command args) {input = process.Nowhere, errors = process.Nowhere};
+        _ ↦ process.command words)
+    got ← process.output_of c data ▷ (✗ Fault t ✗ t; ✗ _ ✗ "failed")
+    ← got.output @ print_bytes
+    ← got.errors @ print_bytes
+    ← (got.ended ▷ (process.Exited n ↦ decimal n; process.Killed n ↦ decimal (-n))) @ print
+`, "build");
+  const input = "first words\n" + "more words\n".repeat(380_000);
+  const cases = [
+    [["head", "-1"], "first words\n0"],
+    [["grep", "-q", "words"], "0"],
+    [["true"], "0"],
+    [["sh", "-c", "echo done"], "done\n0"],
+    [["sh", "-c", "echo warning >&2; exit 17"], "warning\n17"],
+    [["discard", "sh", "-c", "wc -c; echo ignored >&2"], "0\n0"],
+  ] as const;
+  for (const [words, expected] of cases) {
+    expect(run(collect, input, ...words), words.join(" ")).toMatchObject({ status: 0, stdout: expected, stderr: "" });
+  }
+});
+
+test("other feeding errors are returned after closing the writer", () => {
+  const result = run(program, "x", "bad");
+  expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining("child input") });
 });
 
 test("a closed reader rejects data, accepts empty input, and preserves a previously pending signal", () => {
