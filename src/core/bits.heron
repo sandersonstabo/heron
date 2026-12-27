@@ -2,6 +2,8 @@ gives trimmed, power_of
 
 use data/list
 use core/term
+use core/improve (gotos)
+use machine/encode (less, greater, less_equal, greater_equal)
 
 all_bits = 64
 
@@ -37,13 +39,14 @@ smaller : ℤ × ℤ → ℤ
   _, b  ↦ b
 
 needed_by : Op × ℤ × Bool × Numbered ℤ → Numbered ℤ
-  Math w a b, wanted, True, table  ↦ (bits_kept (Math w a b), w) ▷ (
-      Some kept, _ ↦ needs_bits table a (smaller wanted kept) when is_flat_atom a;
+  Math w a b, wanted, True, table   ↦ (bits_kept (Math w a b), w) ▷ (
+      Some kept, _ ↦ needs_bits table a (smaller wanted kept) when is_flat_atom a ∨ kept > 0 ∧ kept ≤ 61;
       _, "⋘8" ↦ needs_bits (needs_bits table a 8) b all_bits;
       _, "⋘16" ↦ needs_bits (needs_bits table a 16) b all_bits;
       _, "⋘32" ↦ needs_bits (needs_bits table a 32) b all_bits;
       _, _ ↦ works_in_low_bits w ∧ is_flat_atom a ∧ is_flat_atom b ▷ (True ↦ needs_bits (needs_bits table a wanted) b wanted; False ↦ needs_all table [a, b]))
-  op, _, _, table                  ↦ needs_all table (atoms_of op)
+  Math w a b, wanted, False, table  ↦ needs_bits (needs_bits table a wanted) b wanted   when low_only w wanted
+  op, _, _, table                   ↦ needs_all table (atoms_of op)
 
 works_in_low_bits : Text → Bool
   w ↦ contains ["+", "-", "*", "and", "or", "xor"] w
@@ -100,14 +103,52 @@ unmasked : ℤ × Op × Numbered ℤ → Maybe Atom
   v, Math w (Var a) b, table  ↦ bits_kept (Math w (Var a) b) ▷ (Some kept ↦ is_pointer a ∨ is_pointer v ∨ need_of table v > kept ▷ (True ↦ None; False ↦ Some (Var a)); None ↦ None)
   _, _, _                     ↦ None
 
+low_only : Text × ℤ → Bool
+  w, bits ↦ bits > 0 ∧ bits ≤ 61 ∧ (w = "+" ∨ w = "-" ∨ w = "*")
+
+narrow : Op × ℤ → Bool
+  Math w a b, bits  ↦ low_only w bits ∧ is_flat_atom a ∧ is_flat_atom b
+  _, _              ↦ False
+
+steps : Term × List (ℤ × Text) × List (ℤ × ℤ) → List (ℤ × ℤ)
+  Set v (Math w (Var x) (Word 3)) t, guards, found  ↦ steps t guards (any guards (a, b ↦ a = x ∧ b = w) ▷ (True ↦ (x, v) ∷ found; False ↦ found))
+  Set _ _ t, guards, found         ↦ steps t guards found
+  Invoke _ _ _ _ t, guards, found  ↦ steps t guards found
+  Branch (Ordered c (Var x) b) a d, guards, found  ↦ steps d (guard x (c = less_equal) (c = greater_equal) guards) (steps a (guard x (c = greater) (c = less) guards) found)   when is_flat_atom b
+  Branch _ a b, guards, found      ↦ steps b guards (steps a guards found)
+  Join _ _ a b, guards, found      ↦ steps b guards (steps a guards found)
+  _, _, found                      ↦ found
+
+guard : ℤ × Bool × Bool × List (ℤ × Text) → List (ℤ × Text)
+  x, True, _, guards  ↦ (x, "-") ∷ guards
+  x, _, True, guards  ↦ (x, "+") ∷ guards
+  _, _, _, guards     ↦ guards
+
+stays_small : ℤ × List (ℤ × ℤ) × List Atom → Bool
+  v, moves, Var x ∷ _  ↦ ¬ is_pointer x ∨ v = x ∨ any moves (a, b ↦ a = v ∧ b = x)
+  _, _, Word _ ∷ _     ↦ True
+  _, _, _              ↦ False
+
+inductive : List ℤ × List Atom × List (List Atom) × List (ℤ × ℤ) × Numbered Atom → List ℤ × Numbered Atom
+  v ∷ vs, a ∷ atoms, jumps, moves, same  ↦ (name ∷ params, after)
+      where proved = is_pointer v ∧ is_flat_atom a ∧ every jumps (xs ↦ stays_small v moves xs), name = proved ▷ (True ↦ v + 1; False ↦ v),
+            inner = proved ▷ (True ↦ fold moves (put_number same v (Var name)) (table, (x, y) ↦ x = v ∧ is_pointer y ▷ (True ↦ put_number table y (Var (y + 1)); False ↦ table)); False ↦ same),
+            (params, after) = inductive vs atoms (map jumps (xs ↦ xs ▷ (_ ∷ rest ↦ rest; [] ↦ []))) moves inner
+  vs, _, _, _, same                      ↦ (vs, same)
+
 without_masks : Term × Numbered Atom × Numbered ℤ → Term
-  Set v op t, same, table                   ↦ unmasked v op table ▷ (Some a ↦ without_masks t (put_number same v (atom same a)) table; None ↦ Set v (in_op same op) (without_masks t same table))
+  Set v op t, same, table                   ↦ unmasked v op table ▷ (Some a ↦ without_masks t (put_number same v (atom same a)) table; None ↦ (atom same (Var v), narrow new (need_of table v)) ▷ (
+      Var name, _ ↦ Set name new (without_masks t same table) when name ≠ v;
+      _, True ↦ Set (v + 1) new (without_masks t (put_number same v (Var (v + 1))) table) when is_pointer v;
+      _, _ ↦ Set v new (without_masks t same table)) where new = in_op same op)
   Give atoms, same, _                       ↦ Give (atoms_in same atoms)
   Throw a, same, _                          ↦ Throw (atom same a)
   Invoke vs f atoms failing t, same, table  ↦ Invoke vs (f ▷ (Direct w ↦ Direct w; Through a ↦ Through (atom same a); Feeding a ↦ Feeding (atom same a))) (atoms_in same atoms)
       (failing ▷ (Some (v, other) ↦ Some (v, without_masks other same table); None ↦ None)) (without_masks t same table)
   Branch asked a b, same, table             ↦ Branch (in_test same asked) (without_masks a same table) (without_masks b same table)
   Join l vs a b, same, table                ↦ Join l vs (without_masks a same table) (without_masks b same table)
+  Loops [Stage l vs body] (Goto m atoms), same, table  ↦ Loops [Stage l params (without_masks body inner table)] (Goto m start)   when l = m
+      where start = atoms_in same atoms, (params, inner) = inductive vs start (gotos l body) (steps body [] []) same
   Loops blocks t, same, table               ↦ Loops (map blocks (Stage l vs body ↦ Stage l vs (without_masks body same table))) (without_masks t same table)
   Goto l atoms, same, _                     ↦ Goto l (atoms_in same atoms)
   Mind care t, same, table                  ↦ Mind care (without_masks t same table)
