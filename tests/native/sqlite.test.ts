@@ -1,0 +1,126 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFileSync, cpSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { Effect } from "effect";
+import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
+import { build, compiler, new_path, run, write_files } from "../heron.ts";
+
+const distribution = process.env["HERON_SQLITE"] ?? "";
+const library = "packages/sqlite/src";
+const fixtures = "tests/native/sqlite";
+const read = (name: string) => Effect.runSync(Effect.try(() => readFileSync(name, "utf8")));
+const contents = Effect.runSync(Effect.try(() => Object.fromEntries(readdirSync(fixtures).map((file) => [file, read(join(fixtures, file))]))));
+const root = write_files({ ...contents, "sqlite.heron": read(join(library, "sqlite.heron")) });
+const invoke = (program: string, ...args: string[]) => {
+  const result = run(program, "", ...args);
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout;
+};
+
+beforeAll(() => {
+  const pins = join(root, "heron.native");
+  const supplied = Effect.try(() => {
+    copyFileSync(join(distribution, "heron.native"), pins);
+    cpSync(join(distribution, "vendor"), join(root, "vendor"), { recursive: true });
+  });
+  const local = Effect.gen(function* () {
+    const freeze = yield* Effect.try(() => build("src/native/freeze.heron", "build"));
+    const write = (target: string, ...args: string[]) =>
+      invoke(freeze, "x86_64-linux-gnu", join(root, target), ...args, "--", "cc", "-Isrc/native");
+    const text = write("runtime.hni", "runtime") + write("sqlite.hni", join(library, "sqlite.api"), join(library, "sqlite.h"));
+    yield* Effect.try(() => writeFileSync(pins, text));
+  });
+  Effect.runSync(distribution === "" ? local : supplied);
+});
+
+test("the SQLite codec round-trips signed integers, floating point, blobs, nulls and text", () => {
+  invoke(compiler(), "test", join(root, "sqlite.heron"));
+});
+
+test("an old database or statement cannot be used after handing it to the driver", () => {
+  const source = read(join(root, "main.heron"));
+  invoke(compiler(), "check", join(root, "main.heron"));
+  for (const [before, after] of [
+    ["(db, result) ← action db args", "← db_close db\n    (db, result) ← action db args"],
+    ["result ← step stmt", "result ← step stmt\n    db2 ← finish stmt\n    ← db_close db2"],
+  ] as const) {
+    const bad = source.replace(before, after);
+    expect(bad).not.toBe(source);
+    const file = join(root, "bad.heron");
+    Effect.runSync(Effect.try(() => writeFileSync(file, bad)));
+    expect(run(compiler(), "", "check", file).stderr).toContain("ONCE_REPEATED");
+  }
+});
+
+const independent = (path: string, name: string) => Effect.runSync(Effect.acquireUseRelease(
+  Effect.try(() => new DatabaseSync(path)),
+  (db) => Effect.try(() => db.prepare(read(join(fixtures, name + ".sql"))).all()),
+  (db) => Effect.sync(() => db.close()),
+));
+
+describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distribution === "" }, (profile) => {
+  const exe = new_path("client");
+  beforeAll(() => {
+    invoke("env", "PATH=", compiler(), "build", "--profile=" + profile, join(root, "main.heron"), exe);
+    expect(invoke("readelf", "-l", exe)).not.toContain("INTERP");
+  });
+
+  const database = () => {
+    const path = new_path("notes.db");
+    expect(invoke(exe, path, "initialize")).toBe("ready\n");
+    return path;
+  };
+
+  test("ordered and reused parameters preserve embedded zeroes, empty values and NULL", () => {
+    const path = database();
+    expect(invoke(exe, path, "first")).toBe("none\n");
+    const row = "1 Hello\0π 3 4612811918334230528\n";
+    expect(invoke(exe, path)).toBe(row.repeat(3));
+    expect(invoke(exe, path, "first")).toBe(row);
+    expect(invoke(exe, path, "empty")).toBe("2  0 0\n3  -1 0\n");
+    expect(invoke(exe, path, "cursor")).toBe("3\n");
+    expect(independent(path, "inspect")).toEqual([
+      { id: 1, title: "48656C6C6F00CF80", body: "0002FF", price: 2.5 },
+      { id: 2, title: "", body: "", price: 0 },
+      { id: 3, title: "", body: null, price: 0 },
+    ]);
+    expect(run(exe, "", path, "overflow")).toMatchObject({ status: 1, stderr: expect.stringContaining("signed 64-bit") });
+    expect(invoke(exe, path, "change")).toBe("0\n");
+  });
+
+  test("a result crossing many batches agrees with an aggregate in the database", () => {
+    const path = database();
+    const many = invoke(exe, path, "many");
+    expect(many).toBe("50000 1250025000\n");
+    expect(invoke(exe, path, "count")).toBe(many);
+  });
+
+  test.each(["wal", "journal"])("a busy %s database stays usable across cancellation and a killed writer", async (mode) => {
+    const path = database();
+    expect(independent(path, mode)).toEqual([{ journal_mode: mode === "wal" ? "wal" : "delete" }]);
+    for (const stop of ["rollback", "kill", "cancel"]) {
+      const child = spawn(exe, [path, stop === "cancel" ? "cancel" : "writer"]);
+      const done = once(child, "close");
+      onTestFinished(() => void child.kill("SIGKILL"));
+      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      expect((await lines.next()).value).toBe("holding");
+      expect(run(exe, "", path, "change")).toMatchObject({ status: 1, stderr: "busy 5" });
+      switch (stop) {
+        case "kill":
+          child.kill("SIGKILL");
+          expect(await done).toEqual([null, "SIGKILL"]);
+          break;
+        default:
+          child.stdin.end("\n");
+          expect((await lines.next()).value).toBe(stop === "cancel" ? "cancelled" : "rolled back");
+          expect(await done).toEqual([0, null]);
+      }
+      expect(invoke(exe, path, "count")).toBe("0 empty\n");
+      expect(invoke(exe, path, "change")).toBe("0\n");
+      expect(independent(path, "integrity")).toEqual([{ integrity_check: "ok" }]);
+    }
+  });
+});
