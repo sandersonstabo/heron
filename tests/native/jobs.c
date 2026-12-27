@@ -103,9 +103,14 @@ static void ready(int file) {
     assert(poll(&p, 1, -1) == 1 && p.revents == POLLIN);
 }
 
-static uint64_t reply(int file, int kind, uint64_t expected) {
-    ready(file);
-    int64_t size = heron_request(1, file, NULL, 0, NULL, 0);
+static uint64_t received(int file, int64_t size, int kind, uint64_t expected) {
+    if (!size) {
+        ready(file);
+        size = heron_request(1, file, NULL, 0, NULL, 0);
+    } else {
+        struct pollfd p = {.fd = file, .events = POLLIN};
+        assert(poll(&p, 1, 0) == 0);
+    }
     assert(size >= 16);
     uint64_t *buffer = malloc((size_t)size);
     assert(buffer);
@@ -127,6 +132,17 @@ static uint64_t reply(int file, int kind, uint64_t expected) {
     return ticket;
 }
 
+static uint64_t reply(int file, int kind, uint64_t expected) {
+    return received(file, 0, kind, expected);
+}
+
+static uint64_t direct(int file, const char *op, uint64_t ticket, int x, int kind, uint64_t expected) {
+    uint64_t data[] = {ticket, x};
+    int64_t size = heron_request(5, file, op, strlen(op), data, sizeof data);
+    memset(data, 0, sizeof data);
+    return received(file, size, kind, expected);
+}
+
 static void drop(int file) {
     heron_forget(file);
     assert(!close(file));
@@ -146,8 +162,8 @@ int main(void) {
     uint64_t first = reply(db, 0, 0);
     assert(first && !submit(db, "use", first, 2));
     uint64_t good = reply(db, 0, 14);
-    assert(good && !submit(db, "use", good, 99));
-    uint64_t failed = reply(db, 1, 1);
+    assert(good);
+    uint64_t failed = direct(db, "use", good, 99, 1, 1);
     assert(failed && failed != good && !closed);
     assert(submit(db, "use", good, 3) == -ESTALE);
     assert(!submit(db, "use", failed, 3));
@@ -167,13 +183,11 @@ int main(void) {
         uint64_t ticket = reply(fd, 0, 0);
         assert(ticket && submit(fd, "wrong", ticket, 0) == -ESTALE);
         for (int n = 1; n <= i; ++n) {
-            assert(submit(fd, "use", ticket, n) == 0);
-            uint64_t next = reply(fd, 0, (uint64_t)n * 7);
+            uint64_t next = direct(fd, "use", ticket, n, 0, (uint64_t)n * 7);
             assert(next != ticket && submit(fd, "use", ticket, 1) == -ESTALE);
             ticket = next;
         }
-        assert(submit(fd, "visit", ticket, 0) == 0);
-        uint64_t context = reply(fd, 2, 0);
+        uint64_t context = direct(fd, "visit", ticket, 0, 2, 0);
         if (i % 7 == 0) {
             ++cancelled_callbacks;
             drop(fd);
@@ -208,7 +222,8 @@ int main(void) {
         int fd = pending[i] = channel();
         assert(!submit(fd, "open", 0, 0));
         uint64_t ticket = reply(fd, 0, 0);
-        assert(!submit(fd, "use", ticket, 0));
+        uint64_t data[] = {ticket, 0};
+        assert(heron_request(5, fd, "use", 3, data, sizeof data) == 0);
         pthread_mutex_lock(&lock);
         while (running != i + 1) pthread_cond_wait(&changed, &lock);
         pthread_mutex_unlock(&lock);
