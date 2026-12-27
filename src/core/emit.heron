@@ -88,7 +88,11 @@ term : Env × List Held × Term × Work → Code × Work
 
 stage : Env × Stage × Work → Code × Work
   trust finishes
-  env, Stage l _ body, w  ↦ find_number w.entries l ▷ (Some entry ↦ (then (Mark l) code, w1) where (code, w1) = term env entry.held body w; None ↦ (Nothing, w))
+  env, Stage l params body, w  ↦ find_number w.entries l ▷ (
+      Some entry ↦ (env.quick ▷ (True ↦ floating_loop l params body entry.held w.next (w.next + 1); False ↦ None)) ▷ (
+      Some (fast, exit) ↦ (sequence [Mark l, fast, code], w1) where (code, w1) = term env entry.held exit (w {next = w.next + 2});
+      None ↦ (then (Mark l) code, w1) where (code, w1) = term env entry.held body w);
+      None ↦ (Nothing, w))
 
 stages : Env × List Stage × Code × Work → Code × Work
   trust finishes
@@ -230,13 +234,22 @@ is_inline : Text → Bool
   p ↦ contains ["%tag_word", "%place", "%fill", "%text_start", "%text_end", "%set_state", "%taken_state", "%system_byte", "%system_size", "%system_address"] p
 
 math : Text × List Held × Atom × Atom × ℤ × Bool → Code
-  w, held, a, b, to, _         ↦ sequence [moves_code [(rax, source_of held a), (rcx, source_of held b)], float_code w, move to rax]   when is_float_code w
-  "^", held, a, Word n, to, _  ↦ then (brought held a to) (xor_constant to n)
-  "~", held, a, Word n, to, _  ↦ then (brought held a to) (subtract_constant to n)   when fits_word n
-  "~", held, a, b, to, _       ↦ sequence [brought held a rax, second, subtract rax y, move to rax]   where (second, y) = in_register held b rcx
-  w, held, a, b, to, grows     ↦ sequence [first, second, guarded (unsure pairs) (quick_math w held (a, x) (b, y)) (grows ∧ may_overflow w) slow, move to rax]
+  w, held, a, b, to, _             ↦ sequence [moves_code [(rax, source_of held a), (rcx, source_of held b)], float_code w, move to rax]   when is_float_code w
+  "^", held, a, Word n, to, _      ↦ then (brought held a to) (xor_constant to n)
+  "~", held, a, Word n, to, _      ↦ then (brought held a to) (subtract_constant to n)        when fits_word n
+  "~", held, a, b, to, _           ↦ sequence [brought held a rax, second, subtract rax y, move to rax]                                 where (second, y) = in_register held b rcx
+  "+", held, a, Word n, to, False  ↦ then first (offset_address to x (n - 1))                 when is_flat_atom a ∧ fits_word (n - 1)   where (first, x) = in_register held a rax
+  "-", held, a, Word n, to, False  ↦ then first (offset_address to x (1 - n))                 when is_flat_atom a ∧ fits_word (1 - n)   where (first, x) = in_register held a rax
+  "+", held, a, b, to, False       ↦ sequence [first, second, one_more_than_sum to x y 255]   when is_flat_atom a ∧ is_flat_atom b      where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
+  "*", held, a, Word n, to, False  ↦ sequence [first, multiply_constant to x k, offset_address to to (1 - k)]   when is_flat_atom a ∧ fits_word n   where k = n / 2, (first, x) = in_register held a rax
+  "%+", held, a, Word n, to, _     ↦ then first (offset_address to x n)                       when fits_word n                          where (first, x) = in_register held a rax
+  "%*", held, a, Word n, to, _     ↦ then first (multiply_constant to x n)                    when fits_word n                          where (first, x) = in_register held a rax
+  "%≫", held, a, Word n, to, _     ↦ then (brought held a to) (shift_right to (n / 2))        when n ≤ 127
+  "%⊕", held, a, b, to, _          ↦ sequence [first, second, to = y ▷ (True ↦ differing_bits to x; False ↦ then (copied to x) (differing_bits to y))]   where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
+  "mod", held, a, Word n, to, _    ↦ then (brought held a to) (fits_word (n - 2) ▷ (True ↦ and_constant to (n - 2); False ↦ then (constant rcx (n - 2)) (both_bits to rcx)))   when is_flat_atom a ∧ power_of (n / 2) > 0
+  w, held, a, b, to, grows         ↦ sequence [first, second, guarded (unsure pairs) (quick_math w held (a, x) (b, y)) (grows ∧ may_overflow w) slow, move to rax]
       where (first, x) = in_register held a rax, (second, y) = b ▷ (Word n ↦ fits_word n ∨ takes_constant w n ▷ (True ↦ (Nothing, rcx); False ↦ in_register held b rcx); _ ↦ in_register held b rcx),
-            pairs = is_raw w ▷ (True ↦ []; False ↦ w = "≫" ∨ w = "≪" ▷ (True ↦ [(a, x)]; False ↦ [(a, x), (b, y)])), slow = then (moves_code [(rax, source_of held a), (rcx, source_of held b)]) (Call ("%slow:" ⧺ w))
+            pairs = is_raw w ▷ (True ↦ []; False ↦ w = "≫" ∨ w = "≪" ▷ (True ↦ [(a, x)]; False ↦ [(a, x), (b, y)])), slow = then (arguments held a b) (Call ("%slow:" ⧺ w))
 
 is_double_math : Text → Bool
   w ↦ w = "%f64:+" ∨ w = "%f64:-" ∨ w = "%f64:*" ∨ w = "%f64:/"
@@ -263,11 +276,38 @@ double_block : Env × List Held × List Held × Term × Work → Code × Work
   env, held, h ∷ lanes, t, w  ↦ (sequence [spill, lane_to_register to h.reg, rest], after)
       where (to, others, spill) = register_for held [] [] (slots_used held), next = Held {var = h.var, reg = to, slot = -1} ∷ others, (rest, after) = double_block env next lanes t (with_top w next)
 
+floating_loop : ℤ × List ℤ × Term × List Held × ℤ × ℤ → Maybe (Code × Term)
+  l, [n, x], Alive _ (Branch (Ordered c (Var i) (Word 1)) (Alive _ (Set d (Math "-" (Var j) (Word 3)) t)) exit), held, again, done  ↦
+      floating_steps l d t [(Var x, 0)] Nothing Nothing ▷ (
+      Some (setup, body) ↦ Some (sequence [compare_constant count 1, GoIf less_equal done, into_float 64 0 value, setup, subtract_constant count 1, Mark again, body, subtract_constant count 2, GoIf not_equal again, constant count 1, lane_to_register value 0, Mark done], exit);
+      None ↦ None)
+      when c = greater ∧ i = n ∧ j = n ∧ ¬ is_pointer n ∧ ¬ is_pointer d ∧ ¬ is_pointer x ∧ (held_for held n).reg ≥ 0 ∧ (held_for held x).reg ≥ 0
+      where count = (held_for held n).reg, value = (held_for held x).reg
+  _, _, _, _, _, _  ↦ None
+
+lane_for : List (Atom × ℤ) × Atom → ℤ
+  [], _             ↦ -1
+  (a, r) ∷ rest, b  ↦ a = b ▷ (True ↦ r; False ↦ lane_for rest b)
+
+constant_lane : List (Atom × ℤ) × Code × Atom → List (Atom × ℤ) × Code
+  lanes, setup, Word n  ↦ ((Word n, r) ∷ lanes, sequence [setup, constant rax n, into_float 64 r rax])   when lane_for lanes (Word n) < 0 ∧ #lanes < 16   where r = #lanes
+  lanes, setup, _       ↦ (lanes, setup)
+
+floating_steps : ℤ × ℤ × Term × List (Atom × ℤ) × Code × Code → Maybe (Code × Code)
+  l, d, Alive _ (Set v (Math p a b) t), lanes, setup, body  ↦ x ≥ 0 ∧ y ≥ 0 ∧ dest < 16 ▷ (False ↦ None; True ↦ floating_steps l d t ((Var v, dest) ∷ all) ready (sequence [body, copy_lane dest x, double_step (double_opcode p) dest y]))
+      when is_double_math p
+      where (one, first) = constant_lane lanes setup a, (all, ready) = constant_lane one first b, dest = #all, x = lane_for all a, y = lane_for all b
+  l, d, Alive _ (Goto k [Var i, Var y]), lanes, setup, body  ↦ Some (setup, then body (copy_lane 0 r))   when k = l ∧ i = d ∧ lane_for lanes (Var y) > 0   where r = lane_for lanes (Var y)
+  _, _, _, _, _, _  ↦ None
+
 double_math : Text → Code
-  "%f64:+"  ↦ float_step 64 0x58
-  "%f64:-"  ↦ float_step 64 0x5C
-  "%f64:*"  ↦ float_step 64 0x59
-  _         ↦ float_step 64 0x5E
+  p ↦ float_step 64 (double_opcode p)
+
+double_opcode : Text → ℤ
+  "%f64:+"  ↦ 0x58
+  "%f64:-"  ↦ 0x5C
+  "%f64:*"  ↦ 0x59
+  _         ↦ 0x5E
 
 float_code : Text → Code
   "%f64:+"            ↦ float_joined 64 0x58
@@ -403,7 +443,7 @@ greater_equal_sign = 9
 scratch_place      = 2040
 
 brought : List Held × Atom × ℤ → Code
-  held, a, to ↦ moves_code [(to, source_of held a)]
+  held, a, to ↦ in_register held a to ▷ (code, from ↦ then code (copied to from))
 
 compared : List Held × Atom × Atom → Code
   held, a, Word n  ↦ source_of held a ▷ (
@@ -412,8 +452,16 @@ compared : List Held × Atom × Atom → Code
   held, a, b       ↦ sequence [first, second, compare x y]   where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
 
 ordered : List Held × Atom × Atom → Code
-  held, a, b ↦ sequence [first, second, guarded (unsure [(a, x), (b, y)]) (b ▷ (Word n ↦ fits_word n ▷ (True ↦ compare_constant x n; False ↦ compare x y); _ ↦ compare x y)) False (then (moves_code [(rax, source_of held a), (rcx, source_of held b)]) (Call "%slow:<"))]
+  held, a, b       ↦ compared held a b   when is_flat_atom a ∧ is_flat_atom b
+  held, a, Word n  ↦ then first (guarded [x] (compare_constant x n) False (then (arguments held a (Word n)) (Call "%slow:<")))   when fits_word n   where (first, x) = in_register held a rax
+  held, a, b       ↦ sequence [first, second, guarded (unsure [(a, x), (b, y)]) (compare x y) False (then (arguments held a b) (Call "%slow:<"))]
       where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
+
+copied : ℤ × ℤ → Code
+  to, from ↦ to = from ▷ (True ↦ Nothing; False ↦ move to from)
+
+arguments : List Held × Atom × Atom → Code
+  held, a, b ↦ then (brought held a rax) (brought held b rcx)
 
 built : Env × List Held × ℤ × List Atom × ℤ → Code
   env, held, shape, atoms, cell ↦ sequence [cell < 0 ▷ (True ↦ allocated env (#atoms + 1); False ↦ reused env held (#atoms + 1) cell), set_half rax 0 1, set_half rax 4 shape, filled held atoms 1]
