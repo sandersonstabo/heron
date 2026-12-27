@@ -1,11 +1,12 @@
 gives Cache, CacheFiles, available_cache, saved, publish
 
+use tool/expiry
 use std/system/path (join_path, is_absolute)
 use std/text/text (split_once)
 use std/system/environment
 use std/system/file
 
-ports CacheFiles = report, environment, make_folder, file_facts, link_facts, read, open_at, lock_file, close_file, set_mode, write_at, rename, remove
+ports CacheFiles = Retention, report, environment, make_folder, read, set_mode, write_at, rename
 
 Location = Automatic Text ⊎ Explicit
 Cache    = Cache {location : Location, folder : Text, name : Text, stamp : Text, owner : ℤ}
@@ -48,7 +49,7 @@ ensure_folder : Text ⇝¹ ℤ ✗ FileError needs make_folder, link_facts, file
     ← made ▷ (True ↦ (path, 448) @ set_mode; False ↦ answer ())
     info ← path @ link_facts
     me   ← "/proc/self" @ file_facts
-    ! (info.kind = Folder ∧ info.owner = me.owner ∧ info.mode / 64 mod 8 = 7 ∧ info.mode / 16 mod 2 = 0 ∧ info.mode / 2 mod 2 = 0) ▷ (True ↦ me.owner; False ✗ NoAccess path)
+    ! (private_folder info me.owner) ▷ (True ↦ me.owner; False ✗ NoAccess path)
 
 cache_at : Location × Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file_facts, link_facts, set_mode
   location, folder ⇒
@@ -59,13 +60,15 @@ cache_at : Location × Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, f
 fingerprint : Text → Text
   t ↦ decimal (#(bytes t)) ⧺ " " ⧺ decimal (hash_text t)
 
-saved : Cache ⇝¹ Maybe Text needs link_facts, read
+saved : Cache ⇝¹ Maybe Text needs CacheFiles
   cache ⇒ ⇒ contents cache ▷ (✗ _ ↦ None)
 
-contents : Cache ⇝¹ Maybe Text ✗ FileError needs link_facts, read
+contents : Cache ⇝¹ Maybe Text ✗ FileError needs CacheFiles
   cache ⇒
-    info ← cache.name @ link_facts
-    ⇒ (info.kind = Plain ∧ info.owner = cache.owner ∧ info.mode mod 64 = 0) ▷ (True ↦ read_record cache; False ↦ answer None)
+    info  ← cache.name @ link_facts
+    found ← (info.kind = Plain ∧ info.owner = cache.owner ∧ info.mode mod 64 = 0) ▷ (True ↦ read_record cache; False ↦ answer None)
+    ← (found, cache.location) ▷ (Some _, Automatic _ ↦ renewed cache.name info; _, _ ↦ answer ())
+    ! found
 
 read_record : Cache ⇝¹ Maybe Text ✗ FileError needs read
   cache ⇒
@@ -74,15 +77,16 @@ read_record : Cache ⇝¹ Maybe Text ✗ FileError needs read
 
 publish : Cache × Text ⇝¹ 𝟙 needs CacheFiles
   cache, payload ⇒
-    published ← written cache payload ▷ (_ ↦ True; ✗ _ ↦ False)
-    ⇒ cache.location ▷ (Explicit ↦ unavailable cache.folder when ¬ published; _ ↦ answer ())
+    published ← written cache payload ▷ (done ↦ Some done; ✗ _ ↦ None)
+    ⇒ (published, cache.location) ▷ (None, Explicit ↦ unavailable cache.folder; Some True, Automatic parent ↦ sweep parent cache.folder cache.owner; _, _ ↦ answer ())
 
-written : Cache × Text ⇝¹ 𝟙 ✗ FileError needs CacheFiles
+written : Cache × Text ⇝¹ Bool ✗ FileError needs CacheFiles
   cache, payload ⇒
     directory ← (cache.folder, Reading) @ open_at
     locked    ← (directory, True) @ lock_file
     ← locked ▷ (True ↦ committed cache payload; False ↦ answer ())
-    ⇒ directory @ close_file
+    ← directory @ close_file
+    ! locked
 
 committed : Cache × Text ⇝¹ 𝟙 ✗ FileError needs CacheFiles
   cache, payload ⇒
