@@ -130,14 +130,14 @@ See the complete [header](../tests/native/adapter.h), [declarations](../tests/na
 
 ## SQLite on a real file
 
-The [prebuilt x86-64 Linux package](https://github.com/sandersonstabo/heron/blob/3c8dc79168e0caecc59272c9e4d667d10046b9b1/sqlite-3.50.4-x86_64-linux-musl.tar.xz) contains SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron), matching headers, adapters and pins. The archive is 1,116,440 bytes. The ordinary compiler checkout does not carry those objects.
+The [prebuilt x86-64 Linux package](https://github.com/sandersonstabo/heron/blob/60c4ac284508ce60e2e2f057f4f86d6b3b2d6421/sqlite-3.50.4-x86_64-linux-musl.tar.xz) contains SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron), matching headers, adapters and pins. The archive is 1,115,572 bytes. The ordinary compiler checkout does not carry those objects.
 
 For a new project, take the archive from the Heron repository, verify its digest and review the package before using it. Set `HERON` as above.
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 3c8dc79168e0caecc59272c9e4d667d10046b9b1:sqlite-3.50.4-x86_64-linux-musl.tar.xz > sqlite.tar.xz
-echo 'bf8db3c18066993d64272bdb8f9096a51cd7a0b87757b7e058139cadec229a5c  sqlite.tar.xz' | sha256sum -c -
+git -C "$HERON" show 60c4ac284508ce60e2e2f057f4f86d6b3b2d6421:sqlite-3.50.4-x86_64-linux-musl.tar.xz > sqlite.tar.xz
+echo '945f351ea7c433d7bc730ac454904f14ddb7d8012f4ff515293a784d0baca216  sqlite.tar.xz' | sha256sum -c -
 tar -xJf sqlite.tar.xz
 ```
 
