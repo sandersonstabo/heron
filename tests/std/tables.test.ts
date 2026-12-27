@@ -106,3 +106,71 @@ describe.each(profiles)("Arrow in a %s build", (profile) => {
     expect(asked(built(arrow_program, profile), questions)).toHaveLength(questions.length);
   });
 });
+
+const parquet_program = `use std/format/parquet as parquet
+use std/format/parquet (Style, Packing, Way)
+use std/format/columns
+use std/compress/output
+use std/data/array
+use std/data/list as lists
+use std/encoding/hex
+use std/number/float
+use std/text/text (split)
+
+main : Text → Text
+  t ↦ join (map (split t "\\n") answered) "\\n"
+
+answered : Text → Text
+  line ↦ split line " " ▷ ([name, a] ↦ from_hex a ▷ (b ↦ told name b ▷ (x ↦ x; ✗ TooLarge _ ↦ "too large"; ✗ _ ↦ "refused"); ✗ _ ↦ "?"); _ ↦ "?")
+
+told : Text × Array Byte → Text ✗ BadPack
+  "read", b      ↦ shown (parquet.read b 100000)
+  "little", b    ↦ shown (parquet.read b 100)
+  "one", b       ↦ parquet.open b ▷ (p ↦ shown (parquet.group_columns p 1 ["w", "n"] 100000))
+  "groups", b    ↦ join (map (parquet.open b).groups (g ↦ decimal g.rows)) ","
+  "usual", _     ↦ to_hex (parquet.write (sample ()))
+  "direct", _    ↦ to_hex (styled GzipPages Direct)
+  "deltas", _    ↦ to_hex (styled ZstdPages Deltas)
+  "split", _     ↦ to_hex (styled BrotliPages SplitBytes)
+  "decimals", _  ↦ to_hex (styled Lz4Pages Decimals)
+  "choice", _    ↦ to_hex (parquet.write (columns [(field "c" (Choice [(0, field "a" Letters)]), cells (Chosen {which = [0], places = [0], choices = [cells (Texts ["x"])]}))]))
+  _, _           ↦ "?"
+
+styled : Packing × Way → Array Byte ✗ BadPack
+  packing, way ↦ sample () ▷ (t ↦ parquet.write_with t (Style {packing, group_rows = 2, page_size = 1, ways = map t.fields (f ↦ (f.name, way))}))
+${sample}
+${shown}`;
+
+const parquet_from_pyarrow = inflateSync(Buffer.from("eNqlV0tsE0cYnhlvNovrhGDY0W5loRzwyoiAA21CqBap49jBaU0bp8WQKFJlO64DcciTOEQceqg4ca56QBXqqUKoQpUqVRXHqlJ76KHnHjhyqCp66wXR/5/ZXa8fuI1YrXdn/sf3vz6Pkzkxf9bUTcu0luDF4BM1NZPEE5YxQNRlGS9eqouzVA/pkSOwjQx8xjQWPYwqAIiaiQKgkTghqe/TL0YHThJCQVWRAaJ+rBEVa5KlaMWiFYUUoRoB3THz2JJpwEI3Cbw1SElDCPXkeiq0U44s8rGKAi7c5B3ek3qK7ll0r8N2DyxOmCf8jIhf/U+H/Dr/8ErG6rulXs7+1jcAqClzqhN1CDTsuP30lx+/exdAhl6GrvuA31fvRWqTtdn7TdMhGsbUZdlaiq5adFV66yQSl1WvgjJuxrttO5sKHkf9ng6bw0s4VPgEJDECOvgrTlI9pBKMUSAJHenDj7LPDxXG5wdJ0bJFyx4IZZiNYRpoxqSpJtNnqCYs4jdCgfhakmK39y34KBgCfIX37f1ua1kZCWogocq6pV5S/hbQjpvHO9GGSOtiTzq2gNtX3xFByvz5dZZINy266RcofTb79oqZmv3nBLH07epKba1sxkCfZBa9ScwYvptJUkiA6QSsG8jlgos7zdIa17d3TIaKwVqjtla7uWPC95ahU9lzrnjOCnInGS/cO5JIqDYNm2+aIFxOIpXcsSV8enHWMNHCmIpzaLV2+5PdcuNWDeFjSWJFQOIDY7gBqU3ywqOjRhzHZNhj9j2HJKC0pB61oRgzxnX+gMLtGO6BTjY7AR2LQp3uSd12mAZ6RI7ZE0QfAeimhN7hd6nzlDrf0PBZZo/h9MEXHiMIwTU7DMIgPWLnaUP20u8ihSFwg9/hd5xvmdv3zJPJEZmcozO7xBhMNMiwJ3hFgi/yRedhxA0diS0ozuwuME2CwQhltY8o3M7nmnugUzKUbLgJwx70soR+RuF2Hg+4r31UviKcassUXWvxCvkkg1/j15wvB93QidnRFWJPYlfC02tDUkyUWBVecZ5LrD4jI/aM12T+g8F1x+C/GqSbuox/QeF2fkfuHuDAbeduiBkh7jLF3QdR59mh8DnbzV1mh0H6cJdxl7vOX1EXzphwubAryUPnvxnK+BJfch6+4bYd2qFpaLYP15OjjN+ncDt3Y+6BDvJ20gTQYY4y/huF2/l6yH3tU/0V4V7NUcZLvOQ8H3ZDJ307R6Erk4T8H46qMf18uMeYZrwp8a8GOQPa8ceDYGLFxPz8h1ffUb8U1j96Gq8JMS2EKAp1vS9EU2TqYkaIupiuS1kmI8RlXIDhrBS03nAt4GMbzMWUyAmRK4I4O4XCPalH6OxU+tN0Gl1y88XASfnnRBAfn5fGcbWe3k2n1+cgvyZux6X9bGAkcxZXJYjc5/GxeHVivLrWaFSbmQX0L82dV/7F2ZZRUKrnml9cqeRLDUxpWibTCgWbK9gH5dpUzpnAfSbXip8LpLJVma3Fa6tiF+Ofv3EqncZ25PLKvtlhj8vMqlfUZQzh9zlf91PJbmM9aDi9Ip2qrf6JYLksl3WRhS7K+fnaooo3jaFzpbPVtQvNxY8uzFXP7e2KbDbt5Xd5RiLVW/kVgyDyWZFV74P9hQWkDsqz83UVNDCVqcv5z7RANpYvlXaUGv1Pzfr+mXkpvdKrngVELWB+p7Z9e7HSxx5Dvbfv1SMyMpMPbvj1efOq9+r/Wx5IzuNHEec6LftYxX76Sq+fvfmk+Pu214Qm+ue91rSYIi5eJNboRnlr81Zt53R1Y+N0eWtrvTm6W9vavr5+c/Tc+TPjZ8bte/DnUc+b/A0/znPwX9+/mPltyQ==", "base64"));
+
+describe.each(profiles)("Parquet in a %s build", (profile) => {
+  const nothing = Buffer.from("00", "hex");
+  const ask = (name: string, content: Buffer): string => asked(built(parquet_program, profile), [[name, content]])[0] ?? "";
+  const made = (name: string): Buffer => Buffer.from(ask(name, nothing), "hex");
+
+  test.each(["usual", "direct", "deltas", "split", "decimals"])("a file written in the %s way gives back its rows", (name) => {
+    expect(ask("read", made(name))).toBe(sample_shown);
+  });
+
+  test("rows go into groups that can be read alone, with only the columns asked for", () => {
+    expect(ask("groups", made("direct"))).toBe("2,1");
+    expect(ask("one", made("direct"))).toBe("n=-9223372036854775808");
+  });
+
+  test("a file of pyarrow with differences, a dictionary, rows of records and maps is read", () => {
+    expect(ask("read", parquet_from_pyarrow)).toBe(
+      "n=5,-,-3,8;w='b','b',-,'a';l=[{1,'x'},-],[],-,[{-,'yz'}];t=1500,2500,-,0;d=-100,10000000000000000000000,-,700;m=[{'k',1}],-,[],[{'q',-}]",
+    );
+    expect(ask("one", parquet_from_pyarrow)).toBe("n=8;w='a'");
+    expect(ask("little", parquet_from_pyarrow)).toBe("too large");
+  });
+
+  test("a table with choices is not written", () => {
+    expect(ask("choice", nothing)).toBe("refused");
+  });
+
+  test("damaged content is refused or read, and never stops the program", () => {
+    const questions = [...damaged(made("deltas")), ...damaged(parquet_from_pyarrow)].map((part) => ["read", part] as const);
+    expect(asked(built(parquet_program, profile), questions)).toHaveLength(questions.length);
+  });
+});

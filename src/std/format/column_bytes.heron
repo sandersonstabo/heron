@@ -1,0 +1,90 @@
+gives enough, flags_in, long_at, numbers_in, signed_low, reals_in, wide_in, letters_at, sums_of, flag_bytes, number_bytes, real_bytes, all_bytes
+
+use std/compress/output (BadPack)
+use std/data/array
+use std/data/words
+use std/format/binary
+use std/number/half
+
+Half = ℤ mod 2^16
+Word = ℤ mod 2^32
+Long = ℤ mod 2^64
+
+enough : Array Byte × ℤ → 𝟙 ✗ BadPack
+  content, size ↦ ensure (#content ≥ size) 0 "a buffer is too short"
+
+flags_in : Array Byte × ℤ → Array Bool ✗ BadPack
+  content, size ↦ enough content ((size + 7) / 8) ▷ (_ ↦ array_by size (i ↦ item_at content (i / 8) / 2^(i mod 8) mod 2 = 1))
+
+long_at : Array Byte × ℤ → ℤ
+  src, at ↦ (residue (load32 src at), residue (load32 src (at + 4))) ▷ (low, high ↦ high ≥ 0x80000000 ▷ (True ↦ (high - 0x100000000) * 0x100000000 + low; False ↦ high * 0x100000000 + low))
+
+numbers_in : Array Byte × ℤ × ℤ × Bool → Array ℤ ✗ BadPack
+  content, size, bits, signed ↦ enough content (size * bits / 8) ▷ (_ ↦ (bits, signed) ▷ (
+      8, True ↦ array_by size (i ↦ signed_low (item_at content i) 128);
+      8, _ ↦ array_by size (i ↦ item_at content i);
+      16, True ↦ array_by size (i ↦ signed_low (residue (load16 content (i * 2))) 0x8000);
+      16, _ ↦ array_by size (i ↦ residue (load16 content (i * 2)));
+      32, True ↦ array_by size (i ↦ signed_low (residue (load32 content (i * 4))) 0x80000000);
+      32, _ ↦ array_by size (i ↦ residue (load32 content (i * 4)));
+      _, True ↦ array_by size (i ↦ long_at content (i * 8));
+      _, _ ↦ array_by size (i ↦ residue (load64 content (i * 8)))))
+
+signed_low : ℤ × ℤ → ℤ
+  n, half ↦ n ≥ half ▷ (True ↦ n - half * 2; False ↦ n)
+
+reals_in : Array Byte × ℤ × ℤ → Array F64 ✗ BadPack
+  content, size, bits ↦ enough content (size * bits / 8) ▷ (_ ↦ bits ▷ (
+      16 ↦ array_by size (i ↦ float_of_half (residue (load16 content (i * 2))));
+      32 ↦ array_by size (i ↦ double (single_of_bits (load32 content (i * 4))));
+      _ ↦ array_by size (i ↦ float_of_bits (load64 content (i * 8)))))
+
+wide_in : Array Byte × ℤ × ℤ → Array ℤ
+  content, size, width ↦ width ▷ (
+      4 ↦ array_by size (i ↦ signed_low (residue (load32 content (i * 4))) 0x80000000);
+      8 ↦ array_by size (i ↦ long_at content (i * 8));
+      16 ↦ array_by size (i ↦ wide_at content (i * 16));
+      _ ↦ array_by size (i ↦ wide_at content (i * 32 + 16) * 2^128 + residue (load64 content (i * 32 + 8)) * 2^64 + residue (load64 content (i * 32))))
+
+wide_at : Array Byte × ℤ → ℤ
+  content, at ↦ long_at content (at + 8) ▷ (0 ↦ residue (load64 content at); high ↦ high * 2^64 + residue (load64 content at))
+
+sums_of : Array ℤ → Array ℤ
+  sizes ↦ each_sum (array (#sizes + 1) 0) sizes 0 0
+
+each_sum : (Array ℤ)¹ × Array ℤ × ℤ × ℤ → Array ℤ
+  made, sizes, n, _      ↦ freeze made   when n ≥ #sizes
+  made, sizes, n, total  ↦ total + item_at sizes n ▷ (total ↦ each_sum (put_at made (n + 1) total) sizes (n + 1) total)
+
+flag_bytes : Array Bool → Array Byte
+  a ↦ array_by ((#a + 7) / 8) (i ↦ eight_flags a (i * 8) 0 1 0)
+
+eight_flags : Array Bool × ℤ × ℤ × ℤ × ℤ → Byte
+  a, at, n, _, found     ↦ found mod 256   when n ≥ 8 ∨ at + n ≥ #a
+  a, at, n, unit, found  ↦ eight_flags a at (n + 1) (unit * 2) (item_at a (at + n) ▷ (True ↦ found + unit; False ↦ found))
+
+number_bytes : Array ℤ × ℤ → Array Byte
+  a, 8     ↦ array_by (#a) (i ↦ item_at a i mod 256)
+  a, bits  ↦ #a = 0 ▷ (True ↦ []; False ↦ each_number (array (#a * bits / 8) 0) a bits 0)
+
+each_number : (Array Byte)¹ × Array ℤ × ℤ × ℤ → Array Byte
+  made, a, _, n     ↦ freeze made   when n ≥ #a
+  made, a, 16, n    ↦ each_number (store16 made (n * 2) (item_at a n mod Half)) a 16 (n + 1)
+  made, a, 32, n    ↦ each_number (store32 made (n * 4) (item_at a n mod Word)) a 32 (n + 1)
+  made, a, 64, n    ↦ each_number (store64 made (n * 8) (item_at a n mod Long)) a 64 (n + 1)
+  made, a, bits, n  ↦ each_number (copied_in made (n * bits / 8) (low_bytes (item_at a n) (bits / 8)) 0 (bits / 8)) a bits (n + 1)
+
+all_bytes : Array (Array Byte) → Array Byte
+  a ↦ joined (list_of a)
+
+real_bytes : Array F64 × ℤ → Array Byte
+  a, bits ↦ #a = 0 ▷ (True ↦ []; False ↦ each_real (array (#a * bits / 8) 0) a bits 0)
+
+each_real : (Array Byte)¹ × Array F64 × ℤ × ℤ → Array Byte
+  made, a, _, n     ↦ freeze made   when n ≥ #a
+  made, a, 16, n    ↦ each_real (store16 made (n * 2) (half_bits (item_at a n) mod Half)) a 16 (n + 1)
+  made, a, 32, n    ↦ each_real (store32 made (n * 4) (single_bits (single (item_at a n)))) a 32 (n + 1)
+  made, a, bits, n  ↦ each_real (store64 made (n * 8) (float_bits (item_at a n))) a bits (n + 1)
+
+letters_at : Array Byte × ℤ × ℤ → Text ✗ BadPack
+  content, at, end ↦ text_of_bytes (part content at (end - at)) ▷ (Some t ↦ t; None ✗ BadPack at "the text is not UTF-8")
