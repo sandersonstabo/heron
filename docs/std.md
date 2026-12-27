@@ -53,6 +53,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `http/cookie` | Reading and writing cookies, which ones a client keeps, and where it sends them |
 | `http/h1` | HTTP/1.0 and 1.1 as a state machine for both sides: bytes in, heads, content and trailers out |
 | `http/h2` | HTTP/2 as a state machine for both sides: many streams, room for content in both directions, trailers, promises and resets |
+| `http/h3` | HTTP/3 for both sides as a state machine over streams: requests, answers, trailers, pushes, messages and shutting down. `hear` and `carry` tie it to `quic/connection` |
 | `http/fields` | Requests and answers as the fields HTTP/2 and HTTP/3 send, with their rules |
 | `http/hpack`, `http/huffman` | The packed fields of HTTP/2, with their table, and the Huffman code below them |
 | `http/message` | What every version of HTTP shares: requests, responses, fields, media types, preferences, ranges, tags and dates |

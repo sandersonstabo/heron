@@ -1,0 +1,320 @@
+gives H3, Settings ⊎, Event ⊎, Act ⊎, NotNow ⊎, usual_settings, h3_client, h3_server, heard, reset_heard, stop_heard, message_heard, hear, carry, open_request, send_head, send_content, send_trailers, send_message, promise, allow_pushes, cancel_push, cancel, shut_down, peer_settings
+
+use std/data/bytes (joined)
+use std/data/map as tree
+use std/data/map (Map)
+use std/http/fields
+use std/http/hpack (HpackWrong)
+use std/http/message
+use std/http/qpack as qpack
+use std/http/qpack (Packer, QpackWrong, Unpacked, Unpacker, allowed, pack, packer, read_answers, read_inserts, unpack, unpacker)
+use std/quic/connection as quic
+use std/quic/varint
+
+Settings = Settings {table : ℤ, waits : ℤ, fields : ℤ, tunnels : Bool, messages : Bool}
+Event    = Requested ℤ Ask ⊎ Answered ℤ Response ⊎ Promised ℤ ℤ Ask ⊎ Pushed ℤ ℤ ⊎ PushCancelled ℤ ⊎ Content ℤ (Array Byte) ⊎ Trailers ℤ (List Field) ⊎ Done ℤ ⊎ Reset ℤ ℤ ⊎ Stopped ℤ ℤ ⊎ Message ℤ (Array Byte) ⊎ Settled Settings ⊎ Leaving ℤ ⊎ Broken ℤ Text
+Act      = Say ℤ (Array Byte) Bool ⊎ Wipe ℤ ℤ ⊎ Stop ℤ ℤ ⊎ Post (Array Byte) ⊎ Quit ℤ Text
+NotNow   = NotNow Text
+Wrong    = Wrong ℤ Text ⊎ WrongStream ℤ
+Kind     = Unnamed ⊎ Exchange ⊎ Control ⊎ Inserts ⊎ Answers ⊎ Push ⊎ Ignored
+Part     = Head ⊎ Body ⊎ Tail
+Stream   = Stream {id : ℤ, kind : Kind, part : Part, kept : Array Byte, left : ℤ, skips : Bool, waits : Bool, over : Bool, expects : Maybe ℤ, got : ℤ, method : Text, tunnel : Bool, push : ℤ}
+Saying   = Saying {part : Part, method : Text}
+H3       = H3 {client : Bool, own : Settings, peer : Maybe Settings, packer : Packer, unpacker : Unpacker, streams : Map ℤ Stream, saying : Map ℤ Saying, next : ℤ, next_one_way : ℤ, critical : List Kind, pushes : ℤ, next_push : ℤ, leaving : Maybe ℤ, last : ℤ, over : Bool, events : List Event, acts : List Act}
+
+nothing : Array Byte = []
+
+usual_settings = Settings {table = 4096, waits = 16, fields = 65536, tunnels = False, messages = False}
+
+quiet_settings = Settings {table = 0, waits = 0, fields = 4611686018427387903, tunnels = False, messages = False}
+
+numbers : List ℤ → Array Byte
+  ns ↦ joined (map ns var_bytes)
+
+frame : ℤ × Array Byte → Array Byte
+  kind, content ↦ joined [var_bytes kind, var_bytes (#content), content]
+
+h3_client : Settings → H3 × List Act
+  settings ↦ greeted True settings
+
+h3_server : Settings → H3 × List Act
+  settings ↦ greeted False settings
+
+own_stream : H3 × ℤ → ℤ
+  h, n ↦ 4 * n + (h.client ▷ (True ↦ 2; False ↦ 3))
+
+greeted : Bool × Settings → H3 × List Act
+  client, own ↦ H3 {client, own, peer = None, packer = packer, unpacker = unpacker own.table own.waits own.fields, streams = tree.empty, saying = tree.empty, next = 0, next_one_way = 3, critical = [], pushes = -1, next_push = 0, leaving = None, last = -4, over = False, events = [], acts = []} ▷ (h ↦
+      acting (act (act (act h (Say (own_stream h 0) (var_bytes 0 ⧺ frame 4 (settings_bytes own)) False)) (Say (own_stream h 1) (var_bytes 2) False)) (Say (own_stream h 2) (var_bytes 3) False)))
+
+settings_bytes : Settings → Array Byte
+  s ↦ numbers ([1, s.table, 6, s.fields, 7, s.waits] ⧺ (s.tunnels ▷ (True ↦ [8, 1]; False ↦ [])) ⧺ (s.messages ▷ (True ↦ [0x33, 1]; False ↦ [])))
+
+act : H3 × Act → H3
+  h, a ↦ h {acts = a ∷ h.acts}
+
+tell : H3 × Event → H3
+  h, e ↦ h {events = e ∷ h.events}
+
+acting : H3 → H3 × List Act
+  h ↦ (h {acts = []}, reverse h.acts)
+
+turned : H3 → H3 × List Event × List Act
+  h ↦ (h {acts = [], events = []}, reverse h.events, reverse h.acts)
+
+say_on : H3 × ℤ × Array Byte → H3
+  h, n, b ↦ #b = 0 ▷ (True ↦ h; False ↦ act h (Say (own_stream h n) b False))
+
+peer_settings : H3 → Maybe Settings
+  h ↦ h.peer
+
+hear : H3 × quic.Event → H3 × List Event × List Act
+  h, e ↦ e ▷ (
+      quic.Got id b ends ↦ heard h id b ends;
+      quic.WasReset id code ↦ reset_heard h id code;
+      quic.WantsStop id code ↦ stop_heard h id code;
+      quic.GotMessage b ↦ message_heard h b;
+      _ ↦ (h, [], []))
+
+carry : quic.Quic × List Act × ℤ → quic.Quic × List Act
+  c, acts, now ↦ each_carried c acts now []
+
+each_carried : quic.Quic × List Act × ℤ × List Act → quic.Quic × List Act
+  c, [], _, kept          ↦ (c, reverse kept)
+  c, a ∷ rest, now, kept  ↦ a ▷ (
+      Say id b ends ↦ is_kept kept id ▷ (
+          True ↦ each_carried c rest now (a ∷ kept);
+          False ↦ opened_to c id ▷ (Some c ↦ each_carried (quic.send c id b ends ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c)) rest now kept; None ↦ each_carried c rest now (a ∷ kept)));
+      Wipe id code ↦ each_carried (quic.reset c id code ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c)) rest now kept;
+      Stop id code ↦ each_carried (quic.stop c id code ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c)) rest now kept;
+      Post b ↦ each_carried (quic.send_message c b ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c)) rest now kept;
+      Quit code why ↦ each_carried (quic.close c code why now) rest now kept)
+
+is_kept : List Act × ℤ → Bool
+  [], _         ↦ False
+  a ∷ rest, id  ↦ (a ▷ (Say other _ _ ↦ other = id; _ ↦ False)) ∨ is_kept rest id
+
+opened_to : quic.Quic × ℤ → Maybe quic.Quic
+  trust finishes
+  c, id  ↦ quic.is_opened c id ▷ (True ↦ Some c; False ↦ quic.open_stream c (id mod 4 < 2) ▷ (c, _ ↦ opened_to c id; ✗ quic.NotNow _ ↦ None))
+
+is_own : H3 × ℤ → Bool
+  h, id ↦ (id mod 2 = 0) = h.client
+
+new_stream : H3 × ℤ → Stream
+  h, id ↦ Stream {id, kind = id mod 4 < 2 ▷ (True ↦ Exchange; False ↦ Unnamed), part = Head, kept = nothing, left = 0, skips = False, waits = False, over = False, expects = None, got = 0, push = -1, tunnel = False, method = tree.find h.saying id ▷ (Some s ↦ s.method; None ↦ "")}
+
+stream_of : H3 × ℤ → Stream
+  h, id ↦ tree.find h.streams id ▷ (Some s ↦ s; None ↦ new_stream h id)
+
+heard : H3 × ℤ × Array Byte × Bool → H3 × List Event × List Act
+  h, id, b, ends ↦ h.over ▷ (
+      True ↦ (h, [], []);
+      False ↦ stream_of h id ▷ (s ↦ turned (safely h s (one_heard h (s {kept = #s.kept = 0 ▷ (True ↦ b; False ↦ s.kept ⧺ b), over = ends}) ▷ (h ↦ (Some h, None); ✗ w ↦ (None, Some w))))))
+
+safely : H3 × Stream × (Maybe H3 × Maybe Wrong) → H3
+  h, s, (after, wrong) ↦ (after, wrong) ▷ (
+      Some h, _ ↦ h;
+      _, Some (Wrong code why) ↦ broken h code why;
+      _, Some (WrongStream code) ↦ refused h s.id code;
+      _, None ↦ h)
+
+broken : H3 × ℤ × Text → H3
+  h, code, why ↦ act (tell (h {over = True}) (Broken code why)) (Quit code why)
+
+refused : H3 × ℤ × ℤ → H3
+  h, id, code ↦ act (act (tell (forgotten h id) (Reset id code)) (Stop id code)) (Wipe id code)
+
+forgotten : H3 × ℤ → H3
+  h, id ↦ (tree.find h.streams id ▷ (Some s ↦ s.waits ▷ (True ↦ cancel_reading h id; False ↦ h); None ↦ h)) ▷ (h ↦ h {streams = tree.put h.streams id ((new_stream h id) {kind = Ignored}), saying = tree.drop h.saying id})
+
+cancel_reading : H3 × ℤ → H3
+  h, id ↦ qpack.cancel h.unpacker id ▷ (unpacker, b ↦ say_on (h {unpacker}) 2 b)
+
+one_heard : H3 × Stream → H3 ✗ Wrong
+  trust finishes
+  h, s  ↦ s.kind ▷ (
+      Ignored ↦ s.over ▷ (True ↦ h {streams = tree.drop h.streams s.id}; False ↦ h {streams = tree.put h.streams s.id (s {kept = nothing})});
+      Unnamed ↦ var_at s.kept 0 ▷ (
+          kind, at ↦ s {kept = part s.kept at (#s.kept - at)} ▷ (s ↦ kind ▷ (
+          0 ↦ named h s Control;
+          2 ↦ named h s Inserts;
+          3 ↦ named h s Answers;
+          1 ↦ h.client ▷ (False ✗ Wrong 0x103 "only a server pushes"; True ↦ one_heard h (s {kind = Push}));
+          _ ↦ act h (Stop s.id 0x103) ▷ (h ↦ one_heard h (s {kind = Ignored}))));
+          ✗ CutShort ↦ h {streams = tree.put h.streams s.id s});
+      Push ↦ s.push ≥ 0 ▷ (True ↦ each_frame h s; False ↦ var_at s.kept 0 ▷ (
+          push, at ↦ push > h.pushes ▷ (True ✗ Wrong 0x108 "a push was not allowed"; False ↦ each_frame (tell h (Pushed push s.id)) (s {push, method = "GET", kept = part s.kept at (#s.kept - at)}));
+          ✗ CutShort ↦ s.over ▷ (True ✗ Wrong 0x106 "a push has no number"; False ↦ h {streams = tree.put h.streams s.id s})));
+      Exchange ↦ ¬ is_own h s.id ∧ h.client ▷ (True ✗ Wrong 0x103 "a server opens no such stream"; False ↦ is_too_late h s.id ▷ (
+          True ↦ refused h s.id 0x10B;
+          False ↦ each_frame (h {last = ¬ h.client ∧ s.id > h.last ▷ (True ↦ s.id; False ↦ h.last)}) s));
+      _ ↦ s.over ▷ (True ✗ Wrong 0x104 "a stream that has to stay was closed"; False ↦ s.kind ▷ (
+          Control ↦ each_frame h s;
+          Inserts ↦ read_inserts h.unpacker s.kept ▷ (unpacker, freed, b ↦ fold freed (say_on (h {unpacker, streams = tree.put h.streams s.id (s {kept = nothing})}) 2 b) go_on; ✗ QpackWrong why ✗ Wrong 0x201 why);
+          _ ↦ read_answers h.packer s.kept ▷ (packer ↦ h {packer, streams = tree.put h.streams s.id (s {kept = nothing})}; ✗ QpackWrong why ✗ Wrong 0x202 why))))
+
+is_too_late : H3 × ℤ → Bool
+  h, id ↦ ¬ h.client ∧ (h.leaving ▷ (Some least ↦ id ≥ least ∧ ¬ tree.has h.streams id; None ↦ False))
+
+named : H3 × Stream × Kind → H3 ✗ Wrong
+  trust finishes
+  h, s, kind  ↦ keep h.critical (k ↦ k = kind) ≠ [] ▷ (True ✗ Wrong 0x103 "a stream of this kind is there already"; False ↦ one_heard (h {critical = kind ∷ h.critical}) (s {kind}))
+
+go_on : H3 × (ℤ × List Field) → H3
+  h, (id, fields) ↦ tree.find h.streams id ▷ (
+      Some s ↦ safely h s (with_fields h (s {waits = False}) fields ▷ (h, s ↦ each_frame h s) ▷ (h ↦ (Some h, None); ✗ w ↦ (None, Some w)));
+      None ↦ h)
+
+each_frame : H3 × Stream → H3 ✗ Wrong
+  trust finishes
+  h, s  ↦ s.waits ▷ (True ↦ h {streams = tree.put h.streams s.id s}; False ↦ s.left > 0 ▷ (
+      True ↦ #s.kept = 0 ▷ (True ↦ ended h s; False ↦ (s.left < #s.kept ▷ (True ↦ s.left; False ↦ #s.kept)) ▷ (size ↦ s {left = s.left - size, kept = part s.kept size (#s.kept - size)} ▷ (after ↦
+          s.skips ▷ (True ↦ each_frame h after; False ↦ with_content after size ▷ (after ↦ each_frame (tell h (Content s.id (part s.kept 0 size))) after)))));
+      False ↦ frame_head s.kept ▷ (
+          None ↦ ended h s;
+          Some (kind, size, at) ↦ s {kept = part s.kept at (#s.kept - at)} ▷ (after ↦ kind = 0 ▷ (
+          True ↦ s.kind = Control ∨ s.part ≠ Body ▷ (True ✗ Wrong 0x105 "content stands in the wrong place"; False ↦ each_frame h (after {left = size, skips = False}));
+          False ↦ is_known kind ▷ (
+              False ↦ s.kind = Control ∧ h.peer = None ▷ (True ✗ Wrong 0x10A "the settings do not come first"; False ↦ each_frame h (after {left = size, skips = True}));
+              True ↦ size > h.own.fields + 1024 ▷ (
+                  True ✗ Wrong 0x107 "a frame is too large";
+                  False ↦ at + size > #s.kept ▷ (
+                      True ↦ may_stand h s kind ▷ (_ ↦ ended h s);
+                      False ↦ (may_stand h s kind, after {kept = part s.kept (at + size) (#s.kept - at - size)}) ▷ (_, after ↦ part s.kept at size ▷ (b ↦ s.kind = Control ▷ (True ↦ each_frame (on_control h kind b) after; False ↦ on_frame h after kind b ▷ (h, s ↦ each_frame h s))))))))))))
+
+frame_head : Array Byte → Maybe (ℤ × ℤ × ℤ)
+  b ↦ var_at b 0 ▷ (kind, at ↦ var_at b at ▷ (size, at ↦ Some (kind, size, at); ✗ CutShort ↦ None); ✗ CutShort ↦ None)
+
+is_known : ℤ → Bool
+  kind ↦ kind = 1 ∨ kind = 2 ∨ kind = 3 ∨ kind = 4 ∨ kind = 5 ∨ kind = 6 ∨ kind = 7 ∨ kind = 8 ∨ kind = 9 ∨ kind = 13
+
+may_stand : H3 × Stream × ℤ → 𝟙 ✗ Wrong
+  h, s, kind ↦ s.kind = Control ▷ (
+      True ↦ h.peer = None ∧ kind ≠ 4 ▷ (True ✗ Wrong 0x10A "the settings do not come first"; False ↦ kind = 3 ∨ kind = 4 ∧ h.peer = None ∨ kind = 7 ∨ kind = 13 ∧ ¬ h.client ▷ (True ↦ (); False ✗ Wrong 0x105 "a frame stands on the wrong stream"));
+      False ↦ kind = 1 ∧ s.part ≠ Tail ∧ ¬ (s.tunnel ∧ s.part = Body) ∨ kind = 5 ∧ h.client ∧ s.kind = Exchange ▷ (True ↦ (); False ✗ Wrong 0x105 "a frame stands on the wrong stream"))
+
+ended : H3 × Stream → H3 ✗ Wrong
+  h, s ↦ ¬ s.over ▷ (
+      True ↦ h {streams = tree.put h.streams s.id s};
+      False ↦ #s.kept > 0 ∨ s.left > 0 ▷ (
+          True ✗ Wrong 0x106 "a stream ends inside a frame";
+          False ↦ s.part = Head ▷ (
+              True ✗ WrongStream (h.client ▷ (True ↦ 0x10E; False ↦ 0x10D));
+              False ↦ (s.expects ▷ (Some n ↦ n ≠ s.got; None ↦ False)) ▷ (True ✗ WrongStream 0x10E; False ↦ tell (h {streams = tree.drop h.streams s.id}) (Done s.id)))))
+
+with_content : Stream × ℤ → Stream ✗ Wrong
+  s, size ↦ (s.expects ▷ (Some n ↦ s.got + size > n; None ↦ False)) ▷ (True ✗ WrongStream 0x10E; False ↦ s {got = s.got + size})
+
+on_frame : H3 × Stream × ℤ × Array Byte → H3 × Stream ✗ Wrong
+  h, s, kind, b ↦ kind ▷ (
+      1 ↦ unpack h.unpacker s.id b ▷ (
+          unpacker, Fields fields answer ↦ with_fields (say_on (h {unpacker}) 2 answer) s fields;
+          unpacker, Waits ↦ (h {unpacker}, s {waits = True});
+          ✗ QpackWrong why ✗ Wrong 0x200 why);
+      _ ↦ var_at b 0 ▷ (
+          push, at ↦ push > h.pushes ▷ (True ✗ Wrong 0x108 "a push was not allowed"; False ↦ unpack h.unpacker s.id (part b at (#b - at)) ▷ (
+              unpacker, Fields fields answer ↦ request_from fields ▷ (ask ↦ (tell (say_on (h {unpacker}) 2 answer) (Promised s.id push ask), s); ✗ BadFields _ ✗ WrongStream 0x10E);
+              _, Waits ✗ Wrong 0x200 "a promise waits for fields that are not there";
+              ✗ QpackWrong why ✗ Wrong 0x200 why));
+          ✗ CutShort ✗ Wrong 0x106 "a promise has no number"))
+
+with_fields : H3 × Stream × List Field → H3 × Stream ✗ Wrong
+  h, s, fields ↦ s.part ▷ (
+      Head ↦ h.client ▷ (
+          True ↦ response_from fields ▷ (response ↦ response.status < 200 ▷ (
+              True ↦ response.status = 101 ▷ (True ✗ WrongStream 0x10E; False ↦ (tell h (Answered s.id response), s));
+              False ↦ (tell h (Answered s.id response), s {part = Body, tunnel = s.method = "CONNECT" ∧ response.status < 300, expects = s.method = "HEAD" ∨ s.method = "CONNECT" ∨ response.status = 204 ∨ response.status = 304 ▷ (True ↦ None; False ↦ stated_size fields)})); ✗ BadFields _ ✗ WrongStream 0x10E);
+          False ↦ request_from fields ▷ (ask ↦ ask.protocol ≠ None ∧ ¬ h.own.tunnels ▷ (
+              True ✗ WrongStream 0x10E;
+              False ↦ (tell (h {saying = tree.put h.saying s.id (Saying {part = Head, method = ask.method})}) (Requested s.id ask), s {part = Body, tunnel = ask.method = "CONNECT", expects = stated_size fields})); ✗ BadFields _ ✗ WrongStream 0x10E));
+      _ ↦ trailers_from fields ▷ (fields ↦ (tell h (Trailers s.id fields), s {part = Tail}); ✗ BadFields _ ✗ WrongStream 0x10E))
+
+stated_size : List Field → Maybe ℤ ✗ Wrong
+  fields ↦ size_stated fields ▷ (n ↦ n; ✗ BadFields _ ✗ WrongStream 0x10E)
+
+on_control : H3 × ℤ × Array Byte → H3 ✗ Wrong
+  h, kind, b ↦ kind = 4 ▷ (
+      True ↦ each_setting b 0 [] quiet_settings ▷ (peer ↦ allowed h.packer peer.table peer.waits ▷ (packer, more ↦ say_on (tell (h {peer = Some peer, packer}) (Settled peer)) 1 more));
+      False ↦ var_at b 0 ▷ (
+          n, at ↦ at ≠ #b ▷ (True ✗ Wrong 0x106 "a frame is too long"; False ↦ kind ▷ (
+              3 ↦ (h.client ▷ (True ↦ n > h.pushes; False ↦ n ≥ h.next_push)) ▷ (True ✗ Wrong 0x108 "a push was never promised"; False ↦ tell h (PushCancelled n));
+              13 ↦ n < h.pushes ▷ (True ✗ Wrong 0x108 "fewer pushes are allowed than before"; False ↦ h {pushes = n});
+              _ ↦ (h.leaving ▷ (Some before ↦ h.client ∧ n > before; None ↦ False)) ∨ h.client ∧ n mod 4 ≠ 0 ▷ (True ✗ Wrong 0x108 "a goodbye names a wrong stream"; False ↦ tell (h.client ▷ (True ↦ h {leaving = Some n}; False ↦ h)) (Leaving n))));
+          ✗ CutShort ✗ Wrong 0x106 "a frame ends too early"))
+
+each_setting : Array Byte × ℤ × List ℤ × Settings → Settings ✗ Wrong
+  trust finishes
+  b, at, seen, s  ↦ at = #b ▷ (True ↦ s; False ↦ setting_at b at ▷ (kind, n, at ↦ (keep seen (k ↦ k = kind) ≠ [], kind = 0 ∨ kind ≥ 2 ∧ kind ≤ 5 ∨ (kind = 8 ∨ kind = 0x33) ∧ n > 1) ▷ (
+      False, False ↦ each_setting b at (kind ∷ seen) (kind ▷ (1 ↦ s {table = n}; 6 ↦ s {fields = n}; 7 ↦ s {waits = n}; 8 ↦ s {tunnels = n = 1}; 0x33 ↦ s {messages = n = 1}; _ ↦ s));
+      _, _ ✗ Wrong 0x109 "a setting is wrong")))
+
+setting_at : Array Byte × ℤ → ℤ × ℤ × ℤ ✗ Wrong
+  b, at ↦ var_at b at ▷ (kind, at ↦ var_at b at ▷ (n, at ↦ (kind, n, at); ✗ CutShort ✗ Wrong 0x106 "the settings end too early"); ✗ CutShort ✗ Wrong 0x106 "the settings end too early")
+
+reset_heard : H3 × ℤ × ℤ → H3 × List Event × List Act
+  h, id, code ↦ h.over ▷ (True ↦ (h, [], []); False ↦ stream_of h id ▷ (s ↦ s.kind = Control ∨ s.kind = Inserts ∨ s.kind = Answers ▷ (
+      True ↦ turned (broken h 0x104 "a stream that has to stay was closed");
+      False ↦ (s.waits ▷ (True ↦ cancel_reading h id; False ↦ h)) ▷ (h ↦ turned ((s.kind = Exchange ∨ s.kind = Push ▷ (True ↦ tell h (Reset id code); False ↦ h)) {streams = tree.drop h.streams id})))))
+
+stop_heard : H3 × ℤ × ℤ → H3 × List Event × List Act
+  h, id, code ↦ h.over ▷ (True ↦ (h, [], []); False ↦ is_own h id ∧ id mod 4 ≥ 2 ∧ id < 12 ▷ (
+      True ↦ turned (broken h 0x104 "a stream that has to stay was closed");
+      False ↦ turned (tell (h {saying = tree.drop h.saying id}) (Stopped id code))))
+
+message_heard : H3 × Array Byte → H3 × List Event × List Act
+  h, b ↦ h.over ▷ (True ↦ (h, [], []); False ↦ var_at b 0 ▷ (
+      n, at ↦ n > 1152921504606846975 ∨ ¬ h.own.messages ▷ (True ↦ turned (broken h 0x33 "a message was not allowed"); False ↦ turned (tell h (Message (4 * n) (part b at (#b - at)))));
+      ✗ CutShort ↦ turned (broken h 0x33 "a message names no stream")))
+
+section : H3 × ℤ × List Field → H3 × Array Byte ✗ NotNow
+  h, id, fields ↦ (h.peer ▷ (Some s ↦ fold fields 0 (n, (name, value) ↦ n + #(bytes name) + #(bytes value) + 32) > s.fields; None ↦ False)) ▷ (
+      True ✗ NotNow "the other side takes no fields this large";
+      False ↦ pack h.packer id fields ["authorization", "cookie", "set-cookie", "proxy-authorization"] ▷ (packer, inserts, b ↦ (say_on (h {packer}) 1 inserts, frame 1 b); ✗ HpackWrong why ✗ NotNow why))
+
+open_request : H3 × Ask × Bool → H3 × ℤ × List Act ✗ NotNow
+  h, ask, ends ↦ (h.client ∧ ¬ h.over ∧ h.leaving = None, ask.protocol ≠ None ∧ (h.peer ▷ (Some s ↦ ¬ s.tunnels; None ↦ True))) ▷ (
+      False, _ ✗ NotNow "no request can be opened here";
+      _, True ✗ NotNow "the server takes no such tunnels";
+      _, _ ↦ section h h.next (request_fields ask) ▷ (h, b ↦ h.next ▷ (id ↦ acting (act (h {next = id + 4, saying = ends ▷ (True ↦ tree.put h.saying id (Saying {part = Tail, method = ask.method}); False ↦ tree.put h.saying id (Saying {part = Body, method = ask.method}))}) (Say id b ends)) ▷ (h, acts ↦ (h, id, acts)))))
+
+send_head : H3 × ℤ × Response × Bool → H3 × List Act ✗ NotNow
+  h, id, response, ends ↦ (h.client, tree.find h.saying id) ▷ (
+      False, Some s ↦ s.part ≠ Head ▷ (True ✗ NotNow "this stream has its answer"; False ↦ section h id (response_fields response) ▷ (h, b ↦ acting (act (noted h id s (response.status < 200 ▷ (True ↦ Head; False ↦ Body)) ends) (Say id b ends))));
+      _, _ ✗ NotNow "this stream waits for no answer")
+
+noted : H3 × ℤ × Saying × Part × Bool → H3
+  h, id, s, part, ends ↦ ends ∧ ¬ h.client ▷ (True ↦ h {saying = tree.drop h.saying id}; False ↦ h {saying = tree.put h.saying id (s {part = ends ▷ (True ↦ Tail; False ↦ part)})})
+
+saying_body : H3 × ℤ → Saying ✗ NotNow
+  h, id ↦ tree.find h.saying id ▷ (Some s ↦ s.part = Body ▷ (True ↦ s; False ✗ NotNow "this stream takes no content now"); None ✗ NotNow "this stream is not open")
+
+send_content : H3 × ℤ × Array Byte × Bool → H3 × List Act ✗ NotNow
+  h, id, content, ends ↦ saying_body h id ▷ (s ↦ acting (act (noted h id s Body ends) (Say id (#content = 0 ▷ (True ↦ nothing; False ↦ frame 0 content)) ends)))
+
+send_trailers : H3 × ℤ × List Field → H3 × List Act ✗ NotNow
+  h, id, fields ↦ saying_body h id ▷ (s ↦ section h id (trailer_fields fields) ▷ (h, b ↦ acting (act (noted h id s Tail True) (Say id b True))))
+
+send_message : H3 × ℤ × Array Byte → List Act ✗ NotNow
+  h, id, content ↦ (h.peer ▷ (Some s ↦ s.messages ∧ h.own.messages; None ↦ False)) ▷ (True ↦ [Post (var_bytes (id / 4) ⧺ content)]; False ✗ NotNow "the other side takes no messages")
+
+promise : H3 × ℤ × Ask → H3 × ℤ × List Act ✗ NotNow
+  h, id, ask ↦ h.client ∨ h.next_push > h.pushes ∨ ¬ tree.has h.saying id ▷ (
+      True ✗ NotNow "nothing can be pushed here";
+      False ↦ section h id (request_fields ask) ▷ (h, b ↦ (h.next_push, own_stream h h.next_one_way) ▷ (push, stream ↦ frame_content b ▷ (fields ↦
+      acting (act (act (h {next_push = push + 1, next_one_way = h.next_one_way + 1, saying = tree.put h.saying stream (Saying {part = Head, method = ask.method})}) (Say id (frame 5 (var_bytes push ⧺ fields)) False)) (Say stream (numbers [1, push]) False)) ▷ (h, acts ↦ (h, stream, acts))))))
+
+frame_content : Array Byte → Array Byte
+  b ↦ frame_head b ▷ (Some (_, size, at) ↦ part b at size; None ↦ nothing)
+
+allow_pushes : H3 × ℤ → H3 × List Act ✗ NotNow
+  h, most ↦ h.client ∧ most > h.pushes ▷ (True ↦ acting (act (h {pushes = most}) (Say (own_stream h 0) (frame 13 (var_bytes most)) False)); False ✗ NotNow "as many pushes are allowed already")
+
+cancel_push : H3 × ℤ → List Act
+  h, push ↦ [Say (own_stream h 0) (frame 3 (var_bytes push)) False]
+
+cancel : H3 × ℤ × ℤ → H3 × List Act
+  h, id, code ↦ (tree.has h.streams id ∨ tree.has h.saying id) ▷ (False ↦ (h, []); True ↦ acting (act (act (forgotten h id) (Stop id code)) (Wipe id code)))
+
+shut_down : H3 → H3 × List Act
+  h ↦ (h.client ▷ (True ↦ 0; False ↦ h.last + 4)) ▷ (least ↦ acting (act (h {leaving = h.client ▷ (True ↦ h.leaving; False ↦ Some least)}) (Say (own_stream h 0) (frame 7 (var_bytes least)) False)))

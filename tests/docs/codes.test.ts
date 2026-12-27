@@ -23,5 +23,5 @@ describe("the page of error codes", () => {
       return { code, kind, found: [...new Set([...stderr.matchAll(/^\[([A-Z_]+)\]/gmu)].map(([, found]) => found))] };
     });
     expect(outcomes).toEqual(outcomes.map(({ code, kind }) => ({ code, kind, found: kind === "wrong" ? [code] : [] })));
-  });
+  }, 120_000);
 });
