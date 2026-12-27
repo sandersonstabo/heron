@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
 import { new_path, run } from "../heron.ts";
-import { driver } from "./inputs.ts";
+import { assemble, driver } from "./inputs.ts";
 
 const client = `#include <dlfcn.h>
 #include <errno.h>
@@ -102,6 +102,29 @@ test.each([true, false])(
     expect(headers.stdout).not.toContain("TEXTREL");
   },
 );
+
+test("the loader enters the startup and shutdown code between crti and crtn", () => {
+  const fragments = assemble(`.section .rodata
+early: .asciz "preinit"
+start: .asciz "init"
+stop: .asciz "fini"
+.text
+preinit: lea early(%rip),%rdi; jmp puts
+.globl main
+main: xor %eax,%eax; ret
+.section .preinit_array,"aw",@preinit_array
+.quad preinit
+.section .init,"ax",@progbits
+lea start(%rip),%rdi; call puts
+.section .fini,"ax",@progbits
+lea stop(%rip),%rdi; call puts
+.section .note.GNU-stack,"",@progbits`);
+  const file = new_path("stages");
+  const runtime = (name: string) => run("cc", "", "-print-file-name=" + name).stdout.trim();
+  const inputs = [tools.start, runtime("crti.o"), fragments, runtime("crtn.o")];
+  expect(run(tools.link, "", file, "GLIBC_2.34", ...inputs)).toMatchObject({ status: 0, stderr: "" });
+  expect(run(file)).toMatchObject({ status: 0, stdout: "preinit\ninit\nfini\n", stderr: "" });
+});
 
 test("versions are checked before loading, and a missing release prevents entry", () => {
   const file = new_path("client");
