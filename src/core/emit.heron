@@ -78,6 +78,12 @@ term : Env × List Held × Term × Work → Code × Work
       when env.quick ∧ u = y ∧ ¬ is_pointer u ∧ ¬ is_pointer v ∧ is_flat_atom x ∧ fits_word (a / 2) ∧ fits_word (b - a / 2) ∧ ¬ is_live (later_live t) u
       where scale = a / 2, offset = b - scale, (first, from) = in_register held x rax, (to, after, spill) = placed held v (later_live t) [], (rest, done) = term env after (past_live t) (with_top w after)
   env, held, Set v (Math p a b) (Alive live t), w  ↦ double_block env held [] (Set v (Math p a b) (Alive live t)) w   when env.quick ∧ is_double_math p
+  env, held, Set v (Math p a b) (Alive _ (Mind (Drop i) t)), w  ↦ (sequence [warm, spill, code, rest], done)
+      when env.quick ∧ slow_function p ≠ None ∧ tested_operand p a b i
+      where (drops, cont) = last_uses p a b t [i], live = later_live cont, (warm, ready) = warmed held [a, b] live,
+            (to, after, spill) = placed ready v live (likely ready a), top = with_top w ready,
+            cleanup = sequence [push rax, sequence (map drops (u ↦ released ready u)), pop rax],
+            code = arithmetic p ready a b to (is_pointer v) cleanup, (rest, done) = term env after (past_live cont) (with_top top after)
   env, held, Set v op t, w                   ↦ (sequence [warm, code, rest], w3)
       where (warm, held0) = warmed held (operands op) (later_live t), (Ready code after, w1) = operation env held0 v op (later_live t) (with_top w held0), (rest, w3) = term env after (past_live t) (with_top w1 after)
   env, held, Mind care t, w                  ↦ (then code rest, w3)
@@ -240,6 +246,23 @@ in_order : ℤ → Code
 is_inline : Text → Bool
   p ↦ contains ["%covers", "%data", "%inside", "%store", "%tag_word", "%place", "%fill", "%text_start", "%text_end", "%set_state", "%taken_state", "%system_byte", "%system_size", "%system_address"] p
 
+checked_inputs : ∀ A. Text × A × A → List A
+  "≫", a, _  ↦ [a]
+  _, a, b    ↦ [a, b]
+
+tested_operand : Text × Atom × Atom × ℤ → Bool
+  p, a, b, v ↦ is_pointer v ∧ any (checked_inputs p a b) (x ↦ x = Var v)
+
+last_uses : Text × Atom × Atom × Term × List ℤ → List ℤ × Term
+  p, a, b, Alive _ (Mind (Drop v) next), found  ↦ last_uses p a b next (v ∷ found)   when tested_operand p a b v
+  _, _, _, t, found                             ↦ (reverse found, t)
+
+released : List Held × ℤ → Code
+  held, v ↦ h.reg ≥ 0 ▷ (
+      True ↦ Call (stub_register "%drop" h.reg);
+      False ↦ then (load rax rsp (slot_at (h.slot + 1))) (Call (stub_register "%drop" rax)))
+      where h = held_for held v
+
 math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   w, held, a, b, to, _             ↦ sequence [moves_code [(rax, source_of held a), (rcx, source_of held b)], float_code w, move to rax]   when is_float_code w
   "^", held, a, Word n, to, _      ↦ then (brought held a to) (xor_constant to n)
@@ -254,14 +277,17 @@ math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   "%≫", held, a, Word n, to, _     ↦ then (brought held a to) (shift_right to (n / 2))        when n ≤ 127
   "%⊕", held, a, b, to, _          ↦ sequence [first, second, to = y ▷ (True ↦ differing_bits to x; False ↦ then (copied to x) (differing_bits to y))]   where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
   "mod", held, a, Word n, to, _    ↦ then (brought held a to) (fits_word (n - 2) ▷ (True ↦ and_constant to (n - 2); False ↦ then (constant rcx (n - 2)) (both_bits to rcx)))   when is_flat_atom a ∧ power_of (n / 2) > 0
-  w, held, a, b, to, grows         ↦ sequence [first, second, checked_math w held (a, x) (b, y) grows, move to rax]
+  w, held, a, b, to, grows         ↦ arithmetic w held a b to grows Nothing
+
+arithmetic : Text × List Held × Atom × Atom × ℤ × Bool × Code → Code
+  w, held, a, b, to, grows, cleanup ↦ sequence [first, second, checked_math w held (a, x) (b, y) grows cleanup, move to rax]
       where (first, x) = in_register held a rax, (second, y) = b ▷ (Word n ↦ fits_word n ∨ takes_constant w n ▷ (True ↦ (Nothing, rcx); False ↦ in_register held b rcx); _ ↦ in_register held b rcx)
 
-checked_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) × Bool → Code
-  w, held, (a, x), (b, y), grows ↦ slow_function w ▷ (
+checked_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) × Bool × Code → Code
+  w, held, (a, x), (b, y), grows, cleanup ↦ slow_function w ▷ (
       None ↦ quick;
-      Some name ↦ guarded (unsure pairs) quick (grows ∧ may_overflow w) (then (arguments held a b) (Call (slow_name name)))
-      where pairs = w = "≫" ▷ (True ↦ [(a, x)]; False ↦ [(a, x), (b, y)]))
+      Some name ↦ guarded (unsure pairs) quick (grows ∧ may_overflow w) (sequence [arguments held a b, Call (slow_name name), cleanup])
+      where pairs = checked_inputs w (a, x) (b, y))
       where quick = quick_math w held (a, x) (b, y)
 
 is_double_math : Text → Bool
