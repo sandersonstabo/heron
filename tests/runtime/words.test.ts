@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { answers_of } from "../heron.ts";
+import { answers_of, compiler, run, write_files } from "../heron.ts";
 
 const program = String.raw`use std/text/text (lines, take, drop)
 
@@ -27,4 +27,31 @@ test.each(["debug", "release"])("growing text preserves shared prefixes, slices 
     return [s.repeat(19), s.repeat(3) + "!", base.slice(0, half).join("") + "a", base.slice(half).join("").repeat(2), s.repeat(8), s.repeat(3), s.repeat(3)].join("|");
   });
   expect(answers_of(program, profile)(inputs)).toEqual(expected);
+});
+
+const replaced = `counted : ℤ × Text × ℤ → ℤ
+  n, h, total  ↦ counted (n - 1) (text (scalar (n mod 26 + 945)) ⧺ "abcdefgh") (total + scalars h)   when n > 0
+  _, h, total  ↦ total + scalars h
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs read, print
+  [word] ⇒
+    ← decimal (counted (scalars word * 1000) "x" 0) ⧺ "\\n" @ print
+    status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
+    ← status @ print
+  _ ⇒ ✗ "one argument"
+`;
+
+test.each(["debug", "release"])("repeatedly grown short buffers return to use in %s", (profile) => {
+  const root = write_files({ "main.heron": replaced });
+  const exe = `${root}/program`;
+  const built = run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, exe);
+  expect(built.status, built.stderr).toBe(0);
+  const peak = (n: number) => {
+    const result = run(exe, "", "x".repeat(n));
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.split("\n")[0]).toBe(String(9000 * n + 1));
+    return Number(/VmHWM:\s+(\d+)/u.exec(result.stdout)?.[1]);
+  };
+  const warm = peak(5);
+  expect(peak(150)).toBeLessThan(2 * warm);
 });
