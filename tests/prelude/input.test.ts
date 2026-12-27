@@ -1,0 +1,56 @@
+import { expect, test } from "vitest";
+import { build_text, run } from "../heron.ts";
+
+const readers = [
+  ["pure", "main : Text → Text\n  t ↦ \"read \" ⧺ t\n"],
+  [
+    "bytes",
+    `main : List Text ⇝¹ 𝟙 needs input_bytes, print, print_bytes
+  _ ⇒
+    b ← () @ input_bytes
+    ← "read " @ print
+    ← b @ print_bytes
+`,
+  ],
+  [
+    "line",
+    `main : List Text ⇝¹ 𝟙 ✗ Text needs line, print
+  _ ⇒
+    seen ← () @ line ▷ (✗ e ✗ explained e)
+    ← ("read " ⧺ (seen ▷ (None ↦ "EOF"; Some t ↦ t))) @ print
+`,
+  ],
+] as const;
+
+const partial = `import os, pty, sys, tty
+reader, writer = pty.openpty()
+tty.setraw(writer)
+os.write(writer, b"partial")
+os.close(writer)
+os.dup2(reader, 0)
+os.execv(sys.argv[1], sys.argv[1:])`;
+
+const nonblocking = `import fcntl, os, subprocess, sys
+reader, writer = os.pipe()
+os.set_blocking(reader, False)
+fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096)
+child = subprocess.Popen(sys.argv[1:], stdin=reader)
+os.close(reader)
+while chunk := os.read(0, 613):
+    assert os.write(writer, chunk) == len(chunk)
+os.close(writer)
+sys.exit(child.wait())`;
+
+test.each(readers)("%s distinguishes EOF from a read failure, including after valid input", (name, source) => {
+  const program = build_text(source, "build");
+  expect(run(program)).toMatchObject({ status: 0, stdout: name === "line" ? "read EOF" : "read ", stderr: "" });
+  const folder = run("sh", "", "-c", 'exec "$0" < .', program);
+  expect(folder).toMatchObject({ status: 1, stdout: "", stderr: expect.stringMatching(/standard input.*folder/u) });
+  const closed = run("sh", "", "-c", 'exec "$0" <&-', program);
+  expect(closed).toMatchObject({ status: 1, stdout: "", stderr: expect.stringContaining("standard input") });
+  const failed = run("python3", "", "-I", "-c", partial, program);
+  expect(failed).toMatchObject({ status: 1, stdout: "", stderr: expect.stringContaining("standard input") });
+  const data = "partial λ".repeat(20_000);
+  const result = run("python3", data, "-I", "-c", nonblocking, program);
+  expect(result).toMatchObject({ status: 0, stdout: "read " + data, stderr: "" });
+});
