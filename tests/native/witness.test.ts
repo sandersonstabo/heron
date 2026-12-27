@@ -45,10 +45,10 @@ test.each(["gcc", "clang"])("%s records offsets, widths and constants from the a
     expect(result.status, result.stderr).toBe(0);
     return run(tools.check, surface, path);
   };
-  expect(inspect(header)).toMatchObject({ status: 0, stdout: "pointer 8\nSCALE 17\nPoint.size 16\nPoint.align 8\nPoint.field.a 0\nPoint.field.b 4\nPoint.field.c 8" });
+  expect(inspect(header)).toMatchObject({ status: 0, stdout: "pointer 8\nSCALE 17\nSCALE.signed 1\nPoint.size 16\nPoint.align 8\nPoint.field.a 0\nPoint.field.b 4\nPoint.field.c 8" });
   expect(inspect(header.replace("SCALE 17", "SCALE 19"), "-fpack-struct=1")).toMatchObject({
     status: 0,
-    stdout: "pointer 8\nSCALE 19\nPoint.size 13\nPoint.align 1\nPoint.field.a 0\nPoint.field.b 1\nPoint.field.c 5",
+    stdout: "pointer 8\nSCALE 19\nSCALE.signed 1\nPoint.size 13\nPoint.align 1\nPoint.field.a 0\nPoint.field.b 1\nPoint.field.c 5",
   });
 });
 
@@ -108,4 +108,36 @@ test.each(["gcc", "clang"])("%s requires every field in C order even when neighb
   expect(inspect("int32_t a, b;", "a:i32 b:i32")).toMatchObject({ status: 0, stderr: "" });
   expect(inspect("int32_t a; uint8_t bytes[];", "a:i32").status).not.toBe(0);
   expect(inspect("int32_t a; uint8_t b;", "a:i32", "union").stderr).toContain("Point must be a struct");
+});
+
+test.each(["gcc", "clang"])("%s preserves the sign of integer constants without running the target", (cc) => {
+  const cases = [
+    ["NEG", "(-3)", "-3", 1],
+    ["MIN", "INT64_MIN", "-9223372036854775808", 1],
+    ["MAX", "0xFFFFFFFFFFFFFFFF", "18446744073709551615", 0],
+    ["CAST", "((int8_t)254)", "-2", 1],
+    ["WRAPPED", "((uint16_t)-1)", "65535", 0],
+    ["SMALL", "17u", "17", 0],
+    ["BIT", "((_Bool)1)", "1", 0],
+    ["CHOICE", "Earlier", "-19", 1],
+  ] as const;
+  const decl = "package limits\n" + cases.map(([name]) => "constant " + name).join("\n");
+  const definitions = cases.map(([name, expr]) => "#define " + name + " " + expr).join("\n");
+  const code = run(tools.check, decl);
+  expect(code.status, code.stderr).toBe(0);
+  const path = new_path("values.o");
+  const result = run(cc, header + "enum Value { Earlier = -19 };\n" + definitions + "\n" + code.stdout,
+    "-std=c11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-c", "-o", path, "-");
+  expect(result.status, result.stderr).toBe(0);
+  const entries = cases.flatMap(([name, , value, sign]) => [name + " " + value, name + ".signed " + sign]);
+  expect(run(tools.check, decl, path)).toMatchObject({ status: 0, stdout: ["pointer 8", ...entries].join("\n") });
+});
+
+test.each(["gcc", "clang"])("%s refuses fractional, nonconstant and oversized inputs instead of converting them", (cc) => {
+  const checks = generated();
+  for (const value of ["2.5", "2.0f", "((__int128)1 << 80)", "variable", "((int *)0)"]) {
+    const result = run(cc, "extern int variable;\n" + header.replace("SCALE 17", "SCALE " + value) + checks, "-x", "c", "-fsyntax-only", "-");
+    expect(result.status, value).not.toBe(0);
+    expect(result.stderr).toContain("SCALE must be an integer constant");
+  }
 });
