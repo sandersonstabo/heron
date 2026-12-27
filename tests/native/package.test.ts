@@ -12,7 +12,7 @@ beforeAll(() => {
 const hash = (data: string) => createHash("sha256").update(data).digest("hex");
 const target = "x86_64-linux-musl";
 const object = "\0payload λ";
-const manifest = (name: string, extra = "") => `heron-abi 1 ${target} ${hash("header")}
+const manifest = (name: string, extra = "") => `heron-abi 2 ${target} ${hash("header")}
 object file.o ${hash(name + object)}
 fact pointer 8
 ${extra}api
@@ -62,7 +62,7 @@ test("a correctly pinned package can still have inconsistent declarations or a d
     [demo.replace("api\n", "load libvulkan.so.1\napi\n"), "static package"],
     [demo.replace("api\n", "fact LIMIT 2\napi\n"), "repeated"],
     [demo.replace("package demo", "package runtime"), "listed twice"],
-    [demo.replace("heron-abi 1 ", "heron-abi 2 "), "version"],
+    [demo.replace("heron-abi 2 ", "heron-abi 1 "), "version"],
   ] as const) {
     const result = inspect(source);
     expect(result.status, reason).toBe(1);
