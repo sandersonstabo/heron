@@ -901,11 +901,47 @@ x = lenght [1]
 x = #[1]
 ```
 
+## NATIVE_BINDING
+
+A C binding pairs a port with one reviewed function. Its contents must be known at compile time.
+
+Fix: put the binding at the top of the file, start with `use package` and write one `port_name = c_name` per line.
+
+## NATIVE_CONSTANT
+
+Only constants declared in the package are available to a Heron program.
+
+Fix: use the name of a constant from the reviewed interface, including its capitalization.
+
 ## NATIVE_LINK
 
 The native objects and the startup code could not form one executable.
 
 Fix: check the missing symbol, object or relocation named in the error against the selected runtime and target.
+
+## NATIVE_PACKAGE
+
+Native packages are an explicit project choice. Each line of heron.native pins one reviewed manifest.
+
+Fix: check the target, package name, paths and hashes. Review changed inputs before accepting a new pin.
+
+## NATIVE_PORT
+
+The binding needs a port declaration in the same module.
+
+Fix: copy the suggested declaration and import its types from `std/language/c`.
+
+## NATIVE_SYMBOL
+
+The reviewed package does not declare this function.
+
+Fix: use a function name from the package or review and freeze an updated interface.
+
+## NATIVE_TYPE
+
+The Heron port and the frozen C declaration disagree about a type, ownership or failure.
+
+Fix: use the suggested port signature, including the native error and any returned handle.
 
 ## NEEDLESS_CHOICE
 
