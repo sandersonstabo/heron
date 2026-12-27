@@ -1,4 +1,5 @@
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync, deflateRawSync, inflateRawSync, deflateSync, inflateSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
@@ -36,6 +37,7 @@ asked : Text × Array Byte → Array Byte ✗ BadPack
   "unlz4", b     ↦ lz4.unpack b
   "snappy", b    ↦ snappy.unpack (snappy.pack b)
   "unsnappy", b  ↦ snappy.unpack_block b 100000
+  "block", b     ↦ snappy.unpack_block (snappy.pack_block b) 1000000
   _, _           ↦ []
 `;
 
@@ -81,6 +83,11 @@ describe.each(["debug", "release"])("compression in a %s build", (profile) => {
     const found = answers(profile, [...both, ...written.map(([name, content]) => [name, Buffer.from(content, "hex")] as const)]);
     expect(found.slice(0, both.length)).toEqual(both.map(([, content]) => content.toString("hex")));
     expect(found.slice(both.length).map((hex) => Buffer.from(hex, "hex").toString())).toEqual(Array.from({ length: 2 }, () => "abcabcabcabcabc aaaaaaabca the same abcabcabc"));
+  });
+
+  test("a long stretch without repeats is cut into runs that the format can hold", () => {
+    const content = Buffer.concat(Array.from({ length: 3200 }, (_, at) => createHash("sha512").update(`${at}`).digest()));
+    expect(answers(profile, [["block", content]])).toEqual([content.toString("hex")]);
   });
 
   test("damaged and cut content is refused, never read past its end", () => {
