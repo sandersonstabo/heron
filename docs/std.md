@@ -2,6 +2,8 @@
 
 The library is written in Heron and lives inside the compiler, so there is nothing to install and no version to choose. `use std/format/json` brings in everything the module gives, `use std/format/json (parse_json)` only the names listed, and `use std/text/text as t` puts them behind a name, as in `t.split`.
 
+Use `heron show decode` to find modules that give a name. `heron show std/format/csv` lists the declarations you can use and `heron show std/format/csv decode` prints that signature alone. `heron show prelude` lists the declarations available in every program. A group such as `heron show std/protocol/http Client` also lists every port it includes, down to the individual operations.
+
 When a tag clashes with another name, use `use std/language/code (type Code)` to import the type alone. You can then name a different tag `Local` in the same file.
 
 A program contains only the functions it reaches. The prelude, with lists, text, files, processes and connections, needs no `use`. The library asks for the outside through ports like any other code, so a signature shows what it can touch.
