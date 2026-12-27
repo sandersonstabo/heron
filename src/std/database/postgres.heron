@@ -55,10 +55,9 @@ server_error : List wire.Said → Maybe Error
 
 connected : Config ⇝¹ Session ✗ Error needs Postgres
   c ⇒
-    _      = valid_config c
-    line   ← (c.endpoint ▷ (UnixSocket path ↦ (path, c.milliseconds) @ connect_unix; Tcp place ↦ (place, c.milliseconds) @ connect_to; Verified place _ ↦ (place, c.milliseconds) @ connect_to)) ▷ (✗ e ✗ Network (NotReached e))
-    result ← started line c ▷ (✗ e ↦ Rejected e)
-    ⇒ result ▷ (Success session ↦ answer session; Rejected e ↦ broken line e)
+    _    = valid_config c
+    line ← (c.endpoint ▷ (UnixSocket path ↦ (path, c.milliseconds) @ connect_unix; Tcp place ↦ (place, c.milliseconds) @ connect_to; Verified place _ ↦ (place, c.milliseconds) @ connect_to)) ▷ (✗ e ✗ Network (NotReached e))
+    ⇒ started line c ▷ (✗ e ⇒ broken line e)
 
 valid_config : Config → 𝟙 ✗ Error
   c ↦ c.milliseconds > 0 ∧ ¬ any [c.user, c.database] (t ↦ place_of (bytes t) 0 0 ≠ None) ▷ (True ↦ (); False ✗ Protocol "use a positive connection deadline and names without NUL")
@@ -68,7 +67,7 @@ broken : ∀ A. Connection × Error ⇝¹ A ✗ Error needs close
     ← line @ close
     ✗ e
 
-started : Connection × Config ⇝¹ Attempt Session ✗ Error needs SecureStream, entropy
+started : Connection × Config ⇝¹ Session ✗ Error needs SecureStream, entropy
   line, c ⇒
     stream ← c.endpoint ▷ (Verified _ host ↦ secured line host c.milliseconds; _ ↦ answer (Plain line))
     random ← 18 @ entropy
@@ -123,11 +122,11 @@ relevant : wire.Said → Bool
   wire.CancelKey _ _   ↦ False
   _                    ↦ True
 
-greeting : Session × wire.Login × Phase × List wire.Said ⇝¹ Attempt Session ✗ Error needs StreamIo
+greeting : Session × wire.Login × Phase × List wire.Said ⇝¹ Session ✗ Error needs StreamIo
   s, login, phase, [] ⇒
     (s, messages) ← received s
     ⇒ greeting s login phase messages
-  s, _, Accepted, [wire.Ready 'I']  ⇒ ! Success s
+  s, _, Accepted, [wire.Ready 'I']  ⇒ ! s
   _, _, _, wire.Failure fields ∷ _  ⇒ ✗ failure fields
   s, login, phase, m ∷ rest         ⇒
     next   = next_phase phase m
@@ -144,7 +143,7 @@ next_phase : Phase × wire.Said → Phase ✗ Error
   Proven, wire.LoggedIn          ↦ Accepted
   _, _                           ✗ Authentication "expected SCRAM-SHA-256 or an authenticated connection"
 
-replied : Session × wire.Login × Phase × List wire.Said × Array Byte ⇝¹ Attempt Session ✗ Error needs StreamIo
+replied : Session × wire.Login × Phase × List wire.Said × Array Byte ⇝¹ Session ✗ Error needs StreamIo
   s, login, phase, rest, b ⇒
     s ← sent s b
     ⇒ greeting s login phase rest
@@ -179,9 +178,8 @@ pool : Config × ℤ ⇝¹ Pool ✗ Error
 
 open_database : Config ⇝¹ Pool ✗ Error needs Postgres
   config ⇒
-    p      ← pool config 1
-    opened ← transaction p (finish (Success p)) ▷ (✗ e ↦ Rejected e)
-    ⇒ opened ▷ (Success db ↦ answer db; Rejected e ↦ failed_open p e)
+    p ← pool config 1
+    ⇒ transaction p (finish p) ▷ (✗ e ⇒ failed_open p e)
 
 failed_open : Pool × Error ⇝¹ Pool ✗ Error needs send_bytes, close
   p, e ⇒
@@ -218,10 +216,9 @@ transaction : ∀ A. Pool × Transaction A ⇝¹ A ✗ Error needs Postgres
   Pool config store, job ⇒
     found          ← borrow_connection store
     (ticket, idle) = found ▷ (Some x ↦ x; None ✗ ClosedPool)
-    result         ← borrowed config idle job ▷ (✗ e ↦ Rejected e)
-    ⇒ result ▷ (
-        Success (s, value) ↦ parked ticket s value;
-        Rejected e ↦ discarded ticket e)
+    ⇒ borrowed config idle job ▷ (
+        s, value ⇒ parked ticket s value;
+        ✗ e ⇒ discarded ticket e)
 
 parked : ∀ A. Checkout Session × Session × A ⇝¹ A needs send_bytes, close
   ticket, s, x ⇒
@@ -234,13 +231,12 @@ discarded : ∀ A. Checkout Session × Error ⇝¹ A ✗ Error
     _ ← return_connection ticket None
     ✗ e
 
-borrowed : ∀ A. Config × Maybe Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error needs Postgres
+borrowed : ∀ A. Config × Maybe Session × Transaction A ⇝¹ Session × A ✗ Error needs Postgres
   config, idle, job ⇒
-    s       ← idle ▷ (Some s ↦ answer s; None ↦ connected config)
-    outcome ← begun s job ▷ (✗ e ↦ Rejected e)
-    ⇒ outcome ▷ (Rejected e ↦ broken s.line e; _ ↦ answer outcome)
+    s ← idle ▷ (Some s ↦ answer s; None ↦ connected config)
+    ⇒ begun s job ▷ (✗ e ⇒ broken s.line e)
 
-begun : ∀ A. Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error needs StreamIo
+begun : ∀ A. Session × Transaction A ⇝¹ Session × A ✗ Error needs StreamIo
   s, job ⇒
     (s, messages) ← exchange s (wire.query "BEGIN")
     _             = control messages "BEGIN" 'T'
@@ -250,11 +246,11 @@ control : List wire.Said × Text × Char → 𝟙 ✗ Error
   [wire.Completed actual, wire.Ready status], expected, state  ↦ ()   when actual = expected ∧ status = state
   messages, expected, _  ✗ server_error messages ▷ (Some e ↦ e; None ↦ Protocol ("expected " ⧺ expected ⧺ " followed by ReadyForQuery"))
 
-running : ∀ A. Session × Transaction A ⇝¹ Attempt (Session × A) ✗ Error needs StreamIo
+running : ∀ A. Session × Transaction A ⇝¹ Session × A ✗ Error needs StreamIo
   s, Finish value ⇒
     (s, messages) ← exchange s (wire.query "COMMIT") ▷ (✗ _ ✗ CommitUnknown)
     _             = control messages "COMMIT" 'I' ▷ (x ↦ x; ✗ Protocol _ ✗ CommitUnknown; ✗ e ✗ e)
-    ! Success (s, value)
+    ! (s, value)
   s, Abort why    ⇒ ⇒ rollback s (Aborted why)
   s, Step r next  ⇒
     (s, prepared) ← prepare s r
@@ -294,7 +290,7 @@ checked_fields : Request × wire.Said × wire.Format → 𝟙 ✗ Error
   r, wire.Shape columns, format  ↦ ()   when r.columns = map columns (c ↦ (c.name, c.type)) ∧ ¬ any columns (c ↦ c.format ≠ format)
   _, _, _                        ✗ Changed "the result columns, order, binary formats or types differ from the checked query"
 
-applied : ∀ A. Session × Request × Text × (List Cells → Transaction A ✗ Text) ⇝¹ Attempt (Session × A) ✗ Error needs StreamIo
+applied : ∀ A. Session × Request × Text × (List Cells → Transaction A ✗ Text) ⇝¹ Session × A ✗ Error needs StreamIo
   s, r, name, next ⇒
     parameters = packed r ▷ (xs ↦ xs; ✗ e ↦ Rejected e)
     ⇒ parameters ▷ (Rejected e ↦ rollback s e; Success args ↦ executed s r name args next)
@@ -302,7 +298,7 @@ applied : ∀ A. Session × Request × Text × (List Cells → Transaction A ✗
 packed : Request → Attempt (List (Maybe (Array Byte) × wire.Format)) ✗ Error
   r ↦ try_map r.args encoded ▷ (args ↦ Success args; ✗ why ✗ InvalidValue why)
 
-executed : ∀ A. Session × Request × Text × List (Maybe (Array Byte) × wire.Format) × (List Cells → Transaction A ✗ Text) ⇝¹ Attempt (Session × A) ✗ Error needs StreamIo
+executed : ∀ A. Session × Request × Text × List (Maybe (Array Byte) × wire.Format) × (List Cells → Transaction A ✗ Text) ⇝¹ Session × A ✗ Error needs StreamIo
   s, r, name, args, next ⇒
     (s, messages) ← exchange s (wire.bind "" name args [wire.Binary] ⧺ wire.describe_portal "" ⧺ wire.execute "" 0 ⧺ wire.sync)
     result        = advanced r messages next ▷ (work ↦ work; ✗ e ↦ Rejected e)
@@ -325,29 +321,28 @@ refresh : Config × Text × List Text ⇝¹ Text ✗ Error needs Postgres
     s            ← connected admin
     (s, created) ← exchange s (wire.query ("CREATE DATABASE " ⧺ name ⧺ " TEMPLATE template0"))
     _            = control created "CREATE DATABASE" 'I'
-    result       ← described_in (admin {database = name}) schema queries ▷ (✗ e ↦ Rejected e)
+    result       ← described_in (admin {database = name}) schema queries ▷ (t ↦ Success t; ✗ e ↦ Rejected e)
     (s, dropped) ← exchange s (wire.query ("DROP DATABASE " ⧺ name ⧺ " WITH (FORCE)"))
     ← orderly s
     _            = control dropped "DROP DATABASE" 'I'
     ! result ▷ (Success t ↦ t; Rejected e ✗ e)
 
-described_in : Config × Text × List Text ⇝¹ Attempt Text ✗ Error needs Postgres
+described_in : Config × Text × List Text ⇝¹ Text ✗ Error needs Postgres
   config, schema, queries ⇒
-    s      ← connected config
-    result ← installed s schema queries ▷ (✗ e ↦ Rejected e)
-    ⇒ result ▷ (Rejected e ↦ broken s.line e; _ ↦ answer result)
+    s ← connected config
+    ⇒ installed s schema queries ▷ (✗ e ⇒ broken s.line e)
 
-installed : Session × Text × List Text ⇝¹ Attempt Text ✗ Error needs StreamIo, close
+installed : Session × Text × List Text ⇝¹ Text ✗ Error needs StreamIo, close
   s, schema, queries ⇒
     (s, applied) ← exchange s (wire.query schema)
     _            = server_error applied ▷ (Some e ✗ e; None ↦ ())
     _            = reverse applied ▷ (wire.Ready 'I' ∷ _ ↦ (); _ ✗ Protocol "schema.sql left an open transaction")
     ⇒ descriptions s queries [header schema]
 
-descriptions : Session × List Text × List Text ⇝¹ Attempt Text ✗ Error needs StreamIo, close
+descriptions : Session × List Text × List Text ⇝¹ Text ✗ Error needs StreamIo, close
   s, [], found ⇒
     ← orderly s
-    ! Success (join (reverse found) "\n" ⧺ "\n")
+    ! join (reverse found) "\n" ⧺ "\n"
   s, statement ∷ rest, found ⇒
     query         = source [Raw statement] ▷ (q ↦ q; ✗ Mistake _ why ✗ InvalidValue why; ✗ Outside _ why ✗ InvalidValue why)
     (s, messages) ← exchange s (wire.parse "" query.sql [] ⧺ wire.describe_statement "" ⧺ wire.sync)
