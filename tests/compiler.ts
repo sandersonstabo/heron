@@ -11,12 +11,13 @@ declare module "vitest" {
 }
 
 export default ({ provide }: TestProject) => {
-  const library = spawnSync("pnpm", ["run", "library"]);
+  const env = { ...process.env, HERON_CACHE: "" };
+  const library = spawnSync("pnpm", ["run", "library"], { env });
   if (library.status !== 0)
     throw new Error(`Could not prepare the standard library\n${library.stderr}`);
   const folder = mkdtempSync(join(tmpdir(), "heron-"));
   const path = join(folder, "heron");
-  const { status, stderr } = spawnSync("bootstrap/heron", ["build", "src/main.heron", path]);
+  const { status, stderr } = spawnSync("bootstrap/heron", ["build", "src/main.heron", path], { env });
   if (status !== 0) throw new Error(`src/main.heron does not build:\n${stderr}`);
   provide("compiler", path);
   return () => rmSync(folder, { recursive: true, force: true });
