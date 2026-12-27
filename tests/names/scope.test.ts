@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { build, problems, run, write_files } from "../heron.ts";
+import { build, compiler, problems, run, write_files } from "../heron.ts";
 
 const library = "gives read_k, Kept ⊎\n\nk = 10\nKept   = Kept ℤ\nHidden = Hidden\n\nhidden_k : ℤ → ℤ\n  n ↦ n + k\n\nread_k : ℤ → ℤ\n  n ↦ hidden_k n\n";
 
@@ -74,4 +74,16 @@ test("a qualified import can name a tag that the selected type keeps out of the 
     expect(problems(prefix + tag + "\n", clashing)).toContainEqual(expect.stringContaining("there is no tag"));
     expect(problems("use syntax (Code)\nx : Code = " + tag + "\n", clashing)).toEqual([]);
   }
+});
+
+test.each([
+  ["reverse", "`reverse` is already available"],
+  ["map", "`map` is already available"],
+  ["sortd", "did you mean `sorted`?"],
+  ["system_file_error", "check the names offered"],
+])("import advice for %s distinguishes built-ins, exports and private names", (value, hint) => {
+  const root = write_files({ "main.heron": `use std/data/list (${value})\n` });
+  const { status, stderr } = run(compiler(), "", "check", join(root, "main.heron"));
+  expect(status).toBe(1);
+  expect(stderr).toContain(hint);
 });
