@@ -1,0 +1,77 @@
+gives Archive, Member ⊎, archive, providers, member_object
+
+use native/binary
+use native/object (Object, object)
+use std/data/bytes (big_number, latin_text, same_at, place_of)
+use data/table
+use data/list (every)
+use std/number/integer (whole)
+use std/text/text (trim_end, starts_with, without_end, drop, characters, is_digit)
+
+Member    = Member {key : ℤ, name : Text, start : ℤ, size : ℤ}
+Archive   = Archive Text Bin (Table (List Member))
+Directory = Directory {names : Bin, members : Numbered Member}
+
+archive : Text × Bin → Archive ✗ Text
+  name, b ↦ read_archive name b ▷ (value ↦ value; ✗ why ✗ name ⧺ ": " ⧺ why)
+
+read_archive : Text × Bin → Archive ✗ Text
+  _, b     ✗ "thin archives are not self-contained"   when same_at b 0 (bytes "!<thin>\n")
+  name, b  ↦ Archive name b index
+      where _ = required (same_at b 0 (bytes "!<arch>\n")) "expected a GNU archive",
+            first = header b 8,
+            width = first.name ▷ ("/" ↦ 4; "/SYM64/" ↦ 8; _ ✗ "missing the archive symbol index. Run ranlib on this archive"),
+            contents = slice b first.start first.size, _ = required (first.size ≥ width) "truncated archive symbol index",
+            count = big_number contents 0 width, strings = (count + 1) * width,
+            _ = required (strings ≤ first.size) "truncated archive offsets",
+            dir = directory b (after first) (Directory {names = [], members = Bare}),
+            index = indexed contents dir.members width 0 count strings Empty
+
+header : Bin × ℤ → Member ✗ Text
+  b, at ↦ Member {key = at, name, start = at + 60, size}
+      where h = slice b at 60, _ = required (same_at h 58 (bytes "`\n")) ("invalid archive header at " ⧺ decimal at),
+            name = trim_end (latin_text (part h 0 16)), size = natural (trim_end (latin_text (part h 48 10))),
+            _ = required (at + 60 + size + size mod 2 ≤ #b) ("truncated member " ⧺ name),
+            _ = required (size mod 2 = 0 ∨ item_at b (at + 60 + size) = 10) ("invalid padding after " ⧺ name)
+
+natural : Text → ℤ ✗ Text
+  t  ↦ whole t ▷ (n ↦ n; ✗ _ ✗ "invalid archive number")   when t ≠ "" ∧ every (characters t) is_digit
+  _  ✗ "invalid archive number"
+
+after : Member → ℤ
+  m ↦ m.start + m.size + m.size mod 2
+
+directory : Bin × ℤ × Directory → Directory ✗ Text
+  trust finishes
+  b, at, dir  ↦ dir   when at = #b
+  b, at, dir  ↦ directory b (after m) (m.name ▷ (
+      "//" ↦ dir {names = slice b m.start m.size} when #dir.names = 0;
+      "/" ✗ "duplicate archive symbol index";
+      name ↦ dir {members = put_number dir.members at named}
+      where named = m {name = member_name dir.names name}))
+      where m = header b at
+
+member_name : Bin × Text → Text ✗ Text
+  names, name  ↦ long_name names (natural (drop name 1))   when starts_with name "/"
+  _, name      ↦ without_end name "/" ▷ (Some w ↦ w when w ≠ ""; _ ✗ "unsupported archive member name " ⧺ name)
+
+long_name : Bin × ℤ → Text ✗ Text
+  names, at  ↦ place_of names 10 at ▷ (
+      Some end ↦ latin_text (part names at (end - at - 1)) when end > at + 1 ∧ item_at names (end - 1) = 47;
+      _ ✗ "unterminated archive member name")   when at ≥ 0 ∧ at < #names ∧ (at = 0 ∨ item_at names (at - 1) = 10)
+  _, at      ✗ "invalid archive name offset " ⧺ decimal at
+
+indexed : Bin × Numbered Member × ℤ × ℤ × ℤ × ℤ × Table (List Member) → Table (List Member) ✗ Text
+  trust finishes
+  _, _, _, i, count, _, found             ↦ found   when i = count
+  b, members, width, i, count, at, found  ↦ indexed b members width (i + 1) count (at + scalars name + 1) (put found name (m ∷ rest))
+      where offset = big_number b ((i + 1) * width) width,
+            m = find_number members offset ▷ (Some m ↦ m; None ✗ "invalid archive member offset " ⧺ decimal offset),
+            name = text_at b at, _ = required (name ≠ "") "empty archive symbol",
+            rest = find found name ▷ (Some entries ↦ entries; None ↦ [])
+
+providers : Archive × Text → List Member
+  Archive _ _ table, w ↦ find table w ▷ (Some ms ↦ reverse ms; None ↦ [])
+
+member_object : Archive × Member → Object ✗ Text
+  Archive path b _, m ↦ object (path ⧺ "(" ⧺ m.name ⧺ ")") (slice b m.start m.size)
