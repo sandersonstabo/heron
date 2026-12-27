@@ -76,7 +76,7 @@ main : List Text ⇝¹ 𝟙 needs print
     ⇒ join words ";" ⧺ "=" ⧺ decimal result ⧺ "\\n" @ print
 `;
 
-const tools = { link: "", system: [] as string[] };
+const tools = { link: "", start: "", host: "", observer: "" };
 const musl = process.env["HERON_MUSL"];
 const sysroot = musl ?? "/";
 const include = join(sysroot, "usr/include/x86_64-linux-musl");
@@ -90,17 +90,18 @@ const objects = (...options: ReadonlyArray<string>) => {
   const flags = [...options, "-O2", "-Wall", "-Werror", "-fno-pie", "-ftls-model=local-exec", "-c"];
   expect(run("cc", "", ...flags, "src/native/host.c", "-o", host)).toMatchObject({ status: 0, stderr: "" });
   expect(run("cc", observer, ...flags, "-xc", "-", "-o", watch)).toMatchObject({ status: 0, stderr: "" });
-  return [host, watch];
+  return [host, watch] as const;
 };
 
 beforeAll(async () => {
   tools.link = new_path("link");
   const source = Effect.runSync(driver_source("host"));
   expect(await run_beside(compiler(), "build", "--profile=release", source, tools.link)).toEqual({ status: 0, text: "" });
-  tools.system = [run("cc", "", "-print-file-name=crt1.o").stdout.trim(), ...objects()];
+  tools.start = run("cc", "", "-print-file-name=crt1.o").stdout.trim();
+  [tools.host, tools.observer] = objects();
 }, 400_000);
 
-const linked = (profile: string, root: string, path: string, target: string, inputs = tools.system) => {
+const linked = (profile: string, root: string, path: string, target: string, inputs = [tools.start, tools.host, tools.observer]) => {
   const exe = new_path("program");
   expect(run(tools.link, "", target, profile, exe, path, root, ...inputs)).toMatchObject({
     status: 0, stderr: "",
