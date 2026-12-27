@@ -3,7 +3,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { expect, onTestFinished, test } from "vitest";
-import { compiler, run, write_files, type Files } from "../heron.ts";
+import { compiler, run, watched, write_files, type Files } from "../heron.ts";
 
 const session = (files: Files) => {
   const root = write_files(files);
@@ -109,5 +109,21 @@ test("checked replacements and embedded text produce the same executables as a c
     change("values.heron", values.replace("Value ⊎", "Value"));
     expect(await build(profile)).toContain("FIELD_HIDDEN");
     change("values.heron", values);
+  }
+});
+
+test("dev watches the parent of a missing import before any successful build", async () => {
+  const root = write_files({
+    "main.heron": 'use dep/word\n\nmain : Text → Text\n  _ ↦ word ⧺ "\\n"\n',
+    "dep/word.heron": "",
+  });
+  const path = join(root, "dep/word.heron");
+  rmSync(path);
+  const dev = watched(compiler(), ["dev", join(root, "main.heron")]);
+  for (const word of ["one", "two"]) {
+    await dev.until("[FILE_MISSING]");
+    writeFileSync(path, `gives word\n\nword = "${word}"\n`);
+    await dev.until(word + "\n");
+    rmSync(path);
   }
 });
