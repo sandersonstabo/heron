@@ -1,4 +1,4 @@
-gives remembered, continued
+gives remembered, continued, Revision ⊎
 
 use check/finishing (vertices)
 use check/claim (claim_problem)
@@ -12,7 +12,7 @@ use data/table
 use guest/readers (readers_in)
 use library/index
 use library/outline
-use library/read (Book, local_book, required_body, signature_of, loaded_body)
+use library/read (Book, local_book, required_body, signature_of, loaded_body, verified)
 use names/path (is_standard_path)
 use names/resolve (Item)
 use names/scope (File, prelude_name)
@@ -21,8 +21,9 @@ use tool/project
 use tool/record
 use tool/standard (library_book)
 
-Index = Index {doc : Source, base : ℤ, count : ℤ, used : List Text, head : Text}
-Edit  = Edit {file : File, book : Book, parts : List Part, dirty : Numbered (Definition × Definition)}
+Revision = Revision {project : Project, found : Checked, record : Maybe Text}
+Index    = Index {doc : Source, base : ℤ, count : ℤ, used : List Text, head : Text}
+Edit     = Edit {file : File, book : Book, parts : List Part, dirty : Numbered (Definition × Definition)}
 
 remembered : Project × Checked → Text
   project, found ↦ stored project found.cached (indexed project found ▷ (t ↦ t; ✗ _ ↦ ""))
@@ -60,21 +61,22 @@ index_for : Table Book × Table ℤ × Table (Numbered Text) × File → Text �
 packed : ℤ × List Text × Text → Text
   count, used, head ↦ natural count ⧺ field (join (map used field) "") ⧺ field head
 
-continued : Project × Snapshot → Maybe Text
-  initial, record ↦ continued_with initial record ▷ (t ↦ Some t; ✗ _ ↦ None)
+continued : Project × Snapshot × Bool → Maybe Revision
+  initial, record, build ↦ continued_with initial record build ▷ (t ↦ Some t; ✗ _ ↦ None)
 
-continued_with : Project × Snapshot → Text ✗ Invalid
-  initial, record ↦ stored project True (natural offset ⧺ field (join (map indexes (index ↦ current index edits marks)) "") ⧺ next)
+continued_with : Project × Snapshot × Bool → Revision ✗ Invalid
+  initial, record, build ↦ Revision {project, found, record = changes}
       where b = bytes record.facts, (offset, i) = number b 0, (heads, start) = read_field b i, graph = slice b start (#b - start),
             indexes = opened record.files (bytes heads) 0 offset,
             homes = fold record.files initial.homes (seen, doc ↦ put seen doc.name doc.home),
             base = initial {homes, wanted = [], texts = record.texts, modules = record.modules},
-            outlines = fold indexes Empty (seen, index ↦ put seen index.doc.name index.head), edits = try_fold record.edits Empty (seen, Change doc actual ↦ put seen doc.name (edited doc actual outlines)),
+            outlines = fold indexes Empty (seen, index ↦ put seen index.doc.name index.head), edits = try_fold record.edits Empty (seen, Change doc actual ↦ put seen doc.name (edited doc actual outlines build)),
             uses = fold indexes Empty (seen, index ↦ put seen index.doc.name index.used),
-            active = needed uses (map record.edits (Change doc _ ↦ doc.name)) Empty,
+            active = build ▷ (True ↦ None; False ↦ Some (needed uses (map record.edits (Change doc _ ↦ doc.name)) Empty)),
             (files, books) = documents indexes active edits [] (put Empty prelude_name (required_book prelude_name)),
             starts = fold indexes (put Empty prelude_name 0) (seen, index ↦ put seen index.doc.name index.base),
-            project = base {files}, (next, marks) = revised project books starts graph edits
+            project = base {files}, (found, next, marks) = revised project books starts graph edits build,
+            changes = record.edits ▷ ([] ↦ None; _ ↦ Some (stored project True (natural offset ⧺ field (join (map indexes (index ↦ current index edits marks)) "") ⧺ next)))
 
 current : Index × Table Edit × Table (Numbered Text) → Text
   index, edits, marks ↦ packed index.count index.used (find edits index.doc.name ▷ (Some edit ↦ updated edit.parts (marks_in marks index.doc.name); None ↦ index.head))
@@ -98,37 +100,51 @@ needed : Table (List Text) × List Text × Table 𝟙 → Table 𝟙 ✗ Invalid
 required_book : Text → Book ✗ Invalid
   path ↦ library_book path ▷ (Some book ↦ book; None ✗ Invalid)
 
-documents : List Index × Table 𝟙 × Table Edit × List File × Table Book → List File × Table Book ✗ Invalid
+documents : List Index × Maybe (Table 𝟙) × Table Edit × List File × Table Book → List File × Table Book ✗ Invalid
   [], _, _, files, books                     ↦ (reverse files, books)
   index ∷ rest, active, edits, files, books  ↦ documents rest active edits (file ∷ files) updated
       where doc = index.doc, (file, updated) = find edits doc.name ▷ (
             Some edit ↦ (edit.file, put books doc.name edit.book);
-            None ↦ (File doc.name doc.source [], books) when find active doc.name = None;
-            None ↦ document doc index.head books)
+            None ↦ active ▷ (Some names ↦ (File doc.name doc.source [], books) when find names doc.name = None; Some _ ↦ document doc index.head books False; None ↦ document doc index.head books True))
 
-document : Source × Text × Table Book → File × Table Book ✗ Invalid
-  doc, _, books     ↦ (book.file, put books doc.name book)   when is_standard_path doc.name   where book = required_book doc.name
-  doc, head, books  ↦ (File path source definitions, put books path book)
-      where book = local_book doc.name doc.source head, File path source raw = book.file, definitions = try_map raw (d ↦ located doc.home d ▷ (found ↦ found; ✗ _ ✗ Invalid))
+document : Source × Text × Table Book × Bool → File × Table Book ✗ Invalid
+  doc, _, books, _         ↦ (book.file, put books doc.name book)   when is_standard_path doc.name   where book = required_book doc.name
+  doc, head, books, eager  ↦ (File path source definitions, put books path book)
+      where book = local_book doc.name doc.source head eager, File path source raw = book.file, definitions = try_map raw (d ↦ located doc.home d ▷ (found ↦ found; ✗ _ ✗ Invalid))
 
-edited : Source × Text × Table Text → Edit ✗ Invalid
-  doc, actual, outlines ↦ Edit {file = File doc.name actual definitions, book, parts, dirty}
+edited : Source × Text × Table Text × Bool → Edit ✗ Invalid
+  doc, actual, outlines, eager ↦ Edit {file = File doc.name actual definitions, book, parts, dirty}
       where index = find outlines doc.name ▷ (Some t ↦ t; None ✗ Invalid),
             (parts, dirty) = revision doc.source actual index, head = updated parts Bare,
-            book = local_book doc.name actual head, File _ _ raw = book.file,
+            book = local_book doc.name actual head eager, File _ _ raw = book.file,
             definitions = try_map raw (d ↦ located doc.home (find_number dirty (place d) ▷ (Some (_, current) ↦ current; None ↦ d)) ▷ (found ↦ found; ✗ _ ✗ Invalid))
 
 changed : Table Edit × Item → Bool
   edits, Item path d ↦ find edits path ▷ (Some edit ↦ find_number edit.dirty (place d) ≠ None; None ↦ False)
 
-revised : Project × Table Book × Table ℤ × Text × Table Edit → Text × Table (Numbered Text) ✗ Invalid
-  project, books, starts, graph, edits ↦ (updated_graph graph known starts sound local (item ↦ restored project context known books local item) (item ↦ previous_item project context known edits item), marked_files results)
+revised : Project × Table Book × Table ℤ × Text × Table Edit × Bool → Checked × Text × Table (Numbered Text) ✗ Invalid
+  project, books, starts, graph, edits, build ↦ (found, next, marked_files results)
       where first = find books prelude_name ▷ (Some book ↦ book; None ✗ Invalid), context = prepared_context None project first.file ▷ (found ↦ found; ✗ _ ✗ Invalid),
             items = context.items, resolve = context.resolve, known = known_with items (item ↦ signature_of books resolve item),
             local = (item ↦ changed edits item), fresh = keep items local,
             _ = agrees (every fresh (item ↦ readers_in item = []) ∧ check_uses items fresh project.roots = []),
             results = try_map items (item ↦ local item ▷ (True ↦ inspection project context known item; False ↦ (item, []))),
-            sound = map results (item, _ ↦ item)
+            sound = map results (item, _ ↦ item),
+            next = fresh ▷ ([] ↦ graph; _ ↦ updated_graph graph known starts sound local (item ↦ restored project context known books local item) (item ↦ previous_item project context known edits item)),
+            body = (item ↦ bundled item ▷ (True ↦ loaded_body books resolve known item; False ↦ item)),
+            sources = build ▷ (False ↦ sound; True ↦ try_map (map∥ sound (item ↦ for_output books resolve known local item ▷ (present ↦ Some present; ✗ _ ↦ None))) (Some item ↦ item; None ✗ Invalid)),
+            found = finished project context books known body sources [] [] ▷ (result ↦ result; ✗ _ ✗ Invalid)
+
+bundled : Item → Bool
+  Item path _ ↦ is_standard_path path ∨ path = prelude_name
+
+for_output : Table Book × (Text × Definition → Maybe Item) × Known × (Item → Bool) × Item → Item ✗ Invalid
+  _, _, _, local, item                           ↦ item   when local item
+  books, _, known, _, Item path (Value p w t e)  ↦ verified books known (Item path (Value p w t e))
+  _, _, _, _, item                               ↦ item   when bundled item
+  books, resolve, known, _, Item path (Signature at w t rules)  ↦ verified books known (required_body path book (Signature at w t rules) resolve)
+      where book = find books path ▷ (Some book ↦ book; None ✗ Invalid)
+  _, _, _, _, item                               ↦ item
 
 previous_item : Project × Context × Known × Table Edit × Item → Item ✗ Invalid
   project, context, known, edits, Item path d ↦ inspected project context known item
