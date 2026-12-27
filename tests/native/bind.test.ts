@@ -213,3 +213,55 @@ test query from "library.heron"
   expect(await ask("check", program)).toMatchObject(refused);
   expect(cached()).toMatchObject(refused);
 });
+
+test("a linked wrapper gets a typed entry point from the loader only when requested", () => {
+  const header = `#include <string.h>
+static uint64_t measured(size_t (*length)(const char *), const char *s) { return length(s) + 1; }
+static uint64_t local(void) { return 42; }
+`;
+  const source = `use std/language/c (c, NativeError)
+
+port count : Text → 0‥18446744073709551615 ✗ NativeError
+port seven : 𝟙 → 0‥18446744073709551615 ✗ NativeError
+
+binding = c⟦
+  use lengths
+  count = measured
+  seven = local
+⟧
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs count, seven, print
+  [] ⇒
+    n ← () @ seven ▷ (✗ e ✗ e.message)
+    ⇒ decimal n @ print
+  _ ⇒
+    n ← "aβ∞" @ count ▷ (✗ e ✗ e.message)
+    ⇒ decimal n @ print
+`;
+  const dir = write_files({ "program.heron": source, "measure.h": header });
+  const item = (name: string) => join(dir, name);
+  const put = (name: string, text: string) => Effect.runSync(Effect.try(() => writeFileSync(item(name), text)));
+  const args = [target, item("lengths.hni"), item("lengths.api"), "measure.h"];
+  const cc = ["--", "cc", "-I" + dir];
+  const decl = "package lengths\nfunction measured through:strlen string -> u64\nfunction local -> u64\n";
+  put("lengths.api", decl);
+  const frozen = (...load: string[]) => run(tools.freeze, "", ...args, ...load, ...cc);
+  expect(frozen()).toMatchObject({ status: 1, stderr: expect.stringContaining("--load") });
+  put("lengths.api", decl.replace("strlen", "strcmp"));
+  expect(frozen("--load", "libc.so.6")).toMatchObject({ status: 1, stderr: expect.stringContaining("measured must have type") });
+  put("lengths.api", decl);
+  Effect.runSync(Effect.try(() => copyFileSync(path("crt1.o"), item("crt1.o"))));
+  const runtime = invoke(tools.freeze, target, item("base.hni"), "runtime", "crt1.o", "--", "cc");
+  for (const library of ["libc.so.6", "libheron-absent.so"]) {
+    const result = frozen("--load", library);
+    expect(result.status, result.stderr).toBe(0);
+    put("heron.native", runtime + result.stdout);
+    const exe = new_path("with-entry");
+    invoke(compiler(), "build", item("program.heron"), exe);
+    expect(run(exe)).toMatchObject({ status: 0, stdout: "42" });
+    const answer = run(exe, "", "measure");
+    expect(answer).toMatchObject(library === "libc.so.6"
+      ? { status: 0, stdout: "7" }
+      : { status: 1, stderr: expect.stringContaining(library) });
+  }
+});

@@ -9,25 +9,27 @@ use std/text/text (characters, is_digit, is_letter)
 
 adapter : Api × Maybe Text → Text ✗ Text
   api, None     ↦ witness api   when api.functions = Empty ∧ api.constants ≠ []
-  api, library  ↦ witness api ⧺ "#include <errno.h>\n" ⧺ loading api library ⧺
-      join (map (entries api.resources) (_, r ↦ destructor r library)) "" ⧺
-      join (map functions (f ↦ operation f library)) "" ⧺ register api functions
-      where functions = map (entries api.functions) (_, f ↦ f),
+  api, library  ↦ witness api ⧺ "#include <errno.h>\n" ⧺ loading api library supplied ⧺
+      join (map (entries api.resources) (_, r ↦ destructor r target)) "" ⧺
+      join (map functions (f ↦ operation f target)) "" ⧺ register api functions
+      where functions = map (entries api.functions) (_, f ↦ f), supplied = providers api,
+            target = supplied ▷ ([] ↦ library; _ ↦ None),
+            _ = required (supplied = [] ∨ library ≠ None) "a through argument requires --load and a library name",
             _ = required (functions ≠ []) "a native package needs at least one operation"
 
 function_name : Maybe Text × Text → Text
   None, name    ↦ name
   Some _, name  ↦ "heron_dynamic_" ⧺ name
 
-loading : Api × Maybe Text → Text ✗ Text
-  _, None            ↦ ""
-  api, Some library  ↦ "#include <dlfcn.h>\n#include <pthread.h>\n" ⧺
+loading : Api × Maybe Text × List Text → Text ✗ Text
+  _, None, _                   ↦ ""
+  api, Some library, supplied  ↦ "#include <dlfcn.h>\n#include <pthread.h>\n" ⧺
       join (map names (w ↦ "static __typeof__(&" ⧺ w ⧺ ") " ⧺ name w ⧺ ";\n")) "" ⧺
       "static pthread_once_t heron_once = PTHREAD_ONCE_INIT;\nstatic const char *heron_missing;\nstatic void heron_resolve(void) {\n" ⧺
       "    void *handle = dlopen(\"" ⧺ library ⧺ "\", RTLD_NOW | RTLD_LOCAL);\n    if (!handle) { heron_missing = \"cannot load " ⧺ library ⧺ "\"; return; }\n" ⧺
       join (map names (w ↦ "    " ⧺ name w ⧺ " = dlsym(handle, \"" ⧺ w ⧺ "\");\n    if (!" ⧺ name w ⧺ ") { heron_missing = \"cannot find " ⧺ w ⧺ " in " ⧺ library ⧺ "\"; return; }\n")) "" ⧺ "}\n"
       where _ = required (library ≠ "" ∧ library ≠ "." ∧ library ≠ ".." ∧ every (characters library) (x ↦ is_letter x ∨ is_digit x ∨ x = '.' ∨ x = '_' ∨ x = '-' ∨ x = '+')) "expected a library name like libvulkan.so.1",
-            names = unique_by (map (entries api.functions) (w, _ ↦ w) ⧺ flat_map (entries api.resources) (_, r ↦ r.interrupt ▷ (Some w ↦ [w]; None ↦ []))) (w ↦ w),
+            names = supplied ▷ ([] ↦ unique_by (map (entries api.functions) (w, _ ↦ w) ⧺ flat_map (entries api.resources) (_, r ↦ r.interrupt ▷ (Some w ↦ [w]; None ↦ []))) (w ↦ w); _ ↦ supplied),
             name = (w ↦ function_name (Some library) w)
 
 destructor : Resource × Maybe Text → Text
@@ -58,9 +60,10 @@ operation : Function × Maybe Text → Text
       "static void " ⧺ invoke f ⧺ "(heron_call *call) {\n" ⧺
       join (map inputs (i, a ↦ receive (parameter i) a)) "" ⧺
       "    if (call->status) return;\n    if (call->input.size) { heron_failure(call, -EINVAL, \"unexpected native arguments\"); return; }\n" ⧺
-      (library ▷ (None ↦ ""; Some _ ↦ "    pthread_once(&heron_once, heron_resolve);\n    if (heron_missing) { heron_failure(call, -ENOENT, heron_missing); return; }\n")) ⧺
-      result f (function_name library f.name ⧺ "(" ⧺ join (owner ⧺ flat_map inputs (i, a ↦ arguments f.name (parameter i) a) ⧺ output) ", " ⧺ ")") ⧺ "}\n"
+      (library = None ∧ f.provider = None ▷ (True ↦ ""; False ↦ "    pthread_once(&heron_once, heron_resolve);\n    if (heron_missing) { heron_failure(call, -ENOENT, heron_missing); return; }\n")) ⧺
+      result f (function_name library f.name ⧺ "(" ⧺ join (provider ⧺ owner ⧺ flat_map inputs (i, a ↦ arguments f.name (parameter i) a) ⧺ output) ", " ⧺ ")") ⧺ "}\n"
       where inputs = numbered f.inputs,
+            provider = f.provider ▷ (Some name ↦ ["heron_dynamic_" ⧺ name]; None ↦ []),
             owner = f.ownership ▷ (With _ ↦ ["call->value"]; _ ↦ []),
             output = f.passing = Status ∧ returned_type f ≠ "void" ▷ (True ↦ ["&result"]; False ↦ [])
 
