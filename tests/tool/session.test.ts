@@ -33,8 +33,8 @@ const session = (files: Files) => {
     expect(await ask(words)).toEqual({ status, stdout, stderr });
     return stderr;
   };
-  const build = async (profile: string) => {
-    const words = ["build", main, `--profile=${profile}`];
+  const build = async (profile: string, entry = "main.heron") => {
+    const words = ["build", join(root, entry), `--profile=${profile}`];
     const [warm, cold] = [join(root, "warm"), join(root, "cold")];
     const { status, stdout, stderr } = fresh(...words, cold);
     expect(await ask([...words, warm])).toEqual({ status, stdout, stderr });
@@ -156,4 +156,70 @@ test.each(["debug", "release"])("callers follow ownership changes and helpers ap
     change("leaf.heron", leaf(body));
     expect(await build(profile)).toBe("");
   }
+});
+
+test("session chooses the current main file and profile when roots share helpers", async () => {
+  const source = (body: string) => `use helper\n\nmain : Text → Text\n  t ↦ ${body}\n`;
+  const { build, change } = session({
+    "main.heron": source("inspect t ⧺ t"),
+    "other.heron": source('inspect (t ⧺ "!")'),
+    "helper.heron": "gives inspect\n\ninspect : Text → Text\n  t ↦ t\n",
+  });
+  for (const profile of ["debug", "release", "debug"]) {
+    expect(await build(profile, "main.heron")).toBe("");
+    expect(await build(profile, "other.heron")).toBe("");
+    change("helper.heron", "gives inspect\n\ninspect : Text → Text\n  t ↦ decimal (scalars t)\n");
+    expect(await build(profile, "main.heron")).toBe("");
+  }
+});
+
+test("dev switches between ordinary and live calls while a list survives a helper reload", async () => {
+  const helpers = (extra: number) => `gives measure, made, joined
+
+measure : List Text × ℤ → ℤ
+  [], n ↦ n + ${extra}
+  t ∷ ts, n ↦ measure ts (n + scalars t)
+
+made : ℤ × List Text → List Text
+  n, ts ↦ ts   when n ≤ 0
+  n, ts ↦ made (n - 1) (("item " ⧺ decimal n) ∷ ts)
+
+joined : List Text × Text → Text
+  ts, s ↦ join ts s ⧺ decimal (measure ts 0)
+`;
+  const ordinary = `use word
+
+main : Text → Text
+  t ↦ "ordinary " ⧺ joined (made 5 []) t ⧺ decimal (measure (made 4 []) 1) ⧺ "\\n"
+`;
+  const script = `use word
+
+main : List Text ⇝¹ 𝟙 needs print, sleep
+  _ ⇒ ⇒ repeat 0
+
+repeat : ℤ ⇝¹ 𝟙 needs print, sleep
+  n ⇒
+    ts = made 6 []
+    ← 50 @ sleep
+    a = measure ts 0
+    ← 5 @ sleep
+    c = joined ts ","
+    ← 5 @ sleep
+    ← c ⧺ " " ⧺ decimal (a + measure ts 0) ⧺ "\\n" @ print
+    ⇒ repeat (n + 1)
+`;
+  const root = write_files({ "main.heron": ordinary, "word.heron": helpers(0) });
+  const path = join(root, "main.heron");
+  const dev = watched(compiler(), ["dev", path]);
+  const list = "item 1,item 2,item 3,item 4,item 5,item 6";
+  await dev.until("ordinary item 1item 2item 3item 4item 53025\n");
+  writeFileSync(path, script);
+  await dev.until(`${list}36 72\n`);
+  for (const extra of [1000, 2000]) {
+    writeFileSync(join(root, "word.heron"), helpers(extra));
+    const messages = await dev.until(`${list}${36 + extra} ${2 * (36 + extra)}\n`);
+    expect(messages).not.toMatch(/COMPILER_WRONG|started again/u);
+  }
+  writeFileSync(path, ordinary);
+  await dev.until("ordinary item 1item 2item 3item 4item 520302025\n");
 });
