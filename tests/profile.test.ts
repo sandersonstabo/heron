@@ -1,7 +1,7 @@
 import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { compiler, new_path, run, write_files } from "./heron.ts";
+import { compiler, new_path, run, run_beside, write_files } from "./heron.ts";
 
 const profiles = ["debug", "release"] as const;
 
@@ -22,11 +22,18 @@ describe("a release build", () => {
     expect({ status, stderr, said: stdout }).toEqual({ status: 0, stderr: "", said: expect.stringMatching(/^\d+ passed\n$/) });
   });
 
-  test("of the compiler builds the same compiler as a debug build", () => {
+  test("of the compiler builds the same compiler as a debug build", async () => {
+    const release = new_path("release");
+    const by_debug = new_path("by-debug");
     const by_release = new_path("by-release");
-    expect(run(built("release", "src/main.heron"), "", "build", "src/main.heron", by_release).status).toBe(0);
-    expect(readFileSync(by_release).equals(readFileSync(built("debug", "src/main.heron")))).toBe(true);
-  });
+    const builds = await Promise.all([
+      run_beside(compiler(), "build", "--profile=release", "src/main.heron", release),
+      run_beside(compiler(), "build", "--profile=debug", "src/main.heron", by_debug),
+    ]);
+    for (const build of builds) expect(build).toEqual({ status: 0, text: "" });
+    expect(await run_beside(release, "build", "src/main.heron", by_release)).toEqual({ status: 0, text: "" });
+    expect(readFileSync(by_release).equals(readFileSync(by_debug))).toBe(true);
+  }, 400_000);
 
   test("computes constants to what a debug build computes at run time", () => {
     const [debug, release] = both(`numbers = [-7 / 2, -7 mod 2, 7 / -2, 7 mod -2, 12 ∧ 10, 12 ∨ 10, 12 ⊕ 10, 2305843009213693951 * 2 + 1, -2305843009213693951 * 2 - 2]
