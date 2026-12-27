@@ -310,6 +310,8 @@ port price : Text → ℤ ✗ Unknown
 
 `needs` lists every port that what is written can reach, also through the scripts it mentions. The compiler checks that the list is complete. A signature without `needs` therefore promises that nothing outside is touched.
 
+A [C binding](native.md) can supply the default answer to a port. The caller uses the same `needs`, `@` and `given` as for a port answered in Heron.
+
 A name can stand for several ports. Give it a capital letter and list the ports once, in the file that knows them.
 
 ```heron
