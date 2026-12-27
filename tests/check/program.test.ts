@@ -218,3 +218,29 @@ describe("handled failures", () => {
     ]);
   });
 });
+
+describe("the last unhandled failure", () => {
+  const source = (choice: string) => `A = Up ⊎ Down
+B = Lost ℤ
+
+read_it : ℤ → ℤ ✗ A ⊎ B
+  1 ✗ Up
+  2 ✗ Down
+  3 ✗ Lost 30
+  n ↦ n
+
+decode : B → ℤ
+  Lost n ↦ n
+
+recover : ℤ → ℤ
+  n ↦ read_it n ▷ (${choice})
+`;
+
+  test("a final name belongs to the remaining type only after all earlier types are covered", () => {
+    expect(mistakes(source("✗ Up ↦ 1; ✗ Down ↦ 2; ✗ e ↦ decode e"))).toEqual([]);
+    expect(mistakes(source("✗ Up ↦ 1; ✗ e ↦ decode e"))).toEqual(["this choice has no rule for Down"]);
+    expect(mistakes(source("✗ Up ↦ 1 when n > 0; ✗ Down ↦ 2; ✗ e ↦ decode e"))).toEqual(["this choice has no rule for Up"]);
+    expect(mistakes(source("✗ e ↦ decode e"))).toEqual(["this pattern must name one of the failures or use `_`"]);
+    expect(mistakes(source("✗ Up ↦ 1; ✗ e ↦ decode e; ✗ Down ↦ 2"))).toEqual(["this pattern must name one of the failures or use `_`"]);
+  });
+});

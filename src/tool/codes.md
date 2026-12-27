@@ -549,6 +549,12 @@ use std/language/html
 page = html⟦<b>hi</b>⟧
 ```
 
+## SCRIPT_ARM
+
+A choice in a pure expression cannot run a task.
+
+Fix: handle a task directly in a step with `← task ▷ (✗ e ⇒ recover e)`, or give a value with `↦`.
+
 ## HANDLER_ALONE
 
 A choice that handles failures belongs to the value before it.

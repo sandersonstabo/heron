@@ -352,3 +352,34 @@ greeted : List (ℤ × Connection) ⇝¹ 𝟙 needs send
     ).toMatchObject({ status: 3, stdout: "first\n" });
   });
 });
+
+test("only the selected task runs, and cleanup failures pass through the original handler", () => {
+  const program = build_text(`Cause = Missing Text ⊎ Damaged
+
+work : Text ⇝¹ ℤ ✗ Cause
+  "" ⇒ ! 42
+  "lost" ⇒ ✗ Missing "file"
+  _ ⇒ ✗ Damaged
+
+clean : Text ⇝¹ Text ✗ Cause needs print
+  why ⇒
+    ← "clean/" @ print
+    ⇒ why ▷ ("bad" ↦ broken (); _ ↦ answer why)
+
+broken : 𝟙 ⇝¹ Text ✗ Cause
+  () ⇒ ✗ Missing "again"
+
+attempt : Text ⇝¹ Text ✗ Cause needs print
+  input ⇒
+    result ← work input ▷ (n ↦ decimal n; ✗ Missing what ⇒ clean what; ✗ Damaged ⇒ clean "bad")
+    ! "result/" ⧺ result
+
+main : List Text ⇝¹ 𝟙 needs print
+  args ⇒
+    result ← attempt (join args "") ▷ (✗ Missing t ↦ "outer/" ⧺ t; ✗ Damaged ↦ "unexpected")
+    ⇒ result @ print
+`, "build");
+  for (const [input, stdout] of [["", "result/42"], ["lost", "clean/result/file"], ["bad", "clean/outer/again"]] as const) {
+    expect(run(program, "", input)).toMatchObject({ status: 0, stdout, stderr: "" });
+  }
+});
