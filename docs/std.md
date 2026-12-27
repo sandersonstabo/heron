@@ -96,6 +96,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `system/terminal` | Keys, sizes, colours and raw input |
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
 | `text/text` | Splitting, trimming, padding, replacing and cases |
+| `tls/certified` | Usual settings for TLS, judging the other side by X.509 certificates, and your own identity from PEM |
 | `tls/connection` | TLS 1.3 and 1.2 for both sides over any stream: `connect`, `serve`, `read_more`, `send`, `close`, new keys, and keys to `export` |
 | `tls/handshake` | The TLS 1.3 handshake without records, as QUIC needs it: certificates of both sides, ALPN, tickets and early content. Who is trusted is a function you give |
 | `tls/older`, `tls/message`, `tls/schedule` | The parts below: the TLS 1.2 handshake, the messages as bytes, and how keys come from one another |

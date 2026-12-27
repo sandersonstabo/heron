@@ -1,18 +1,21 @@
 gives Config ⊎, Group ⊎, Identity ⊎, Key ⊎, Asking ⊎, NotTrusted ⊎, Level ⊎, Act ⊎, Meeting ⊎, Resumption ⊎, Alert ⊎, Handshake ⊎, connect, serve, heard, exported, group_number, next_traffic, finishes, private_key, agreed_on, fit_identity, random_bytes, right, must, chosen_protocol, common_protocol, numbers_or_none, shown_name, versions_in, is_rsa, older_number, older_suite
 
 use std/crypto/chacha20_poly1305 (opened_long, sealed_long)
+use std/crypto/ml_kem as kem
+use std/crypto/ml_kem (MlKem)
 use std/crypto/p256 as p256
 use std/crypto/p384 as p384
 use std/crypto/refused (Refused)
 use std/crypto/secret (same_bytes)
 use std/crypto/x25519 as x25519
 use std/data/bytes (big_bytes, big_number, joined)
+use std/data/list (any, try_map)
 use std/hash/blocks (Hidden)
 use std/protocol/ip (address_from)
 use std/tls/message
 use std/tls/schedule
 
-Group      = X25519 ⊎ P256 ⊎ P384
+Group      = X25519 ⊎ P256 ⊎ P384 ⊎ X25519MlKem768
 Level      = Plain ⊎ Early ⊎ Shaking ⊎ Open
 Asking     = Never ⊎ Asks ⊎ Demands
 NotTrusted = NotTrusted ℤ Text
@@ -54,9 +57,10 @@ hashed_mark : Array Byte = [254]
 retry_random : Array Byte = [0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11, 0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91, 0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E, 0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C]
 
 group_number : Group → ℤ
-  P256    ↦ 23
-  P384    ↦ 24
-  X25519  ↦ 29
+  P256            ↦ 23
+  P384            ↦ 24
+  X25519          ↦ 29
+  X25519MlKem768  ↦ 0x11EC
 
 random_bytes : Config × Text × ℤ → Array Hidden
   config, label, size ↦ spread Aes128 (extracted Aes128 (zero_secret Aes128) config.seed) (bytes ("heron " ⧺ label)) size
@@ -74,13 +78,39 @@ say : Handshake × Level × Message → Handshake
 taken : Handshake → Handshake × List Act
   h ↦ (h {acts = []}, reverse h.acts)
 
+private_size : Group → ℤ
+  P384            ↦ 48
+  X25519MlKem768  ↦ 96
+  _               ↦ 32
+
 private_key : Config × Group × ℤ → Array Hidden × Array Byte ✗ Alert
-  config, group, tries ↦ random_bytes config ("key " ⧺ decimal (group_number group) ⧺ " " ⧺ decimal tries) (group = P384 ▷ (True ↦ 48; False ↦ 32)) ▷ (key ↦ (group ▷ (X25519 ↦ x25519.public_key key; P256 ↦ p256.public_key key; P384 ↦ p384.public_key key)) ▷ (
+  config, group, tries ↦ random_bytes config ("key " ⧺ decimal (group_number group) ⧺ " " ⧺ decimal tries) (private_size group) ▷ (key ↦ public_of group key ▷ (
       public ↦ (key, public);
       ✗ _ ↦ tries ≤ 0 ▷ (True ✗ Alert 80 "no key could be made"; False ↦ private_key config group (tries - 1))))
 
+public_of : Group × Array Hidden → Array Byte ✗ Refused
+  X25519, key          ↦ x25519.public_key key
+  P256, key            ↦ p256.public_key key
+  P384, key            ↦ p384.public_key key
+  X25519MlKem768, key  ↦ kem.keys MlKem768 (part key 0 64) ▷ (made ↦ made.public ⧺ x25519.public_key (part key 64 32))
+
+wrong_key = Alert 47 "the other side's key is wrong"
+
 agreed_on : Group × Array Hidden × Array Byte → Array Hidden ✗ Alert
-  group, key, public ↦ (group ▷ (X25519 ↦ x25519.shared key public; P256 ↦ p256.shared key public; P384 ↦ p384.shared key public)) ▷ (b ↦ b; ✗ _ ✗ Alert 47 "the other side's key is wrong")
+  group, key, public ↦ shared_by group key public ▷ (b ↦ b; ✗ _ ✗ wrong_key)
+
+shared_by : Group × Array Hidden × Array Byte → Array Hidden ✗ Refused
+  X25519, key, public          ↦ x25519.shared key public
+  P256, key, public            ↦ p256.shared key public
+  P384, key, public            ↦ p384.shared key public
+  X25519MlKem768, key, public  ↦ #public ≠ 1120 ▷ (True ✗ BadLength; False ↦ kem.keys MlKem768 (part key 0 64) ▷ (made ↦ kem.unwrapped MlKem768 made.secret (part public 0 1088) ⧺ x25519.shared (part key 64 32) (part public 1088 32)))
+
+share_answered : Config × Group × Array Byte → Array Byte × Array Hidden ✗ Alert
+  config, X25519MlKem768, public  ↦ #public ≠ 1216 ▷ (True ✗ wrong_key; False ↦ random_bytes config "answer" 64 ▷ (random ↦ wrapped_share (part random 0 32) (part random 32 32) public ▷ (made ↦ made; ✗ _ ✗ wrong_key)))
+  config, group, public           ↦ private_key config group 3 ▷ (key, own ↦ (own, agreed_on group key public))
+
+wrapped_share : Array Hidden × Array Hidden × Array Byte → Array Byte × Array Hidden ✗ Refused
+  random, key, public ↦ kem.wrapped MlKem768 (part public 0 1184) random ▷ (made ↦ (made.sealed ⧺ x25519.public_key key, made.shared ⧺ x25519.shared key (part public 1184 32)))
 
 connect : Config × Text × Maybe Resumption × Bool → Handshake × List Act ✗ Alert
   config, name, resumption, wants_early ↦ config.groups ▷ (
@@ -91,13 +121,16 @@ usable : Config × Text × Maybe Resumption → Maybe Resumption
   config, name, resumption ↦ resumption ▷ (Some r ↦ r.name = name ∧ config.now < r.got_at + r.lasts * 1000 ∧ keep config.suites (s ↦ hash_size s = hash_size r.suite) ≠ [] ▷ (True ↦ Some r; False ↦ None); None ↦ None)
 
 hello_said : Handshake × Group → Handshake ✗ Alert
-  h, group ↦ private_key h.config group 3 ▷ (key, public ↦ h.config ▷ (config ↦ tries_early h ▷ (early ↦
+  h, group ↦ try_map (shares_first h group) (g ↦ private_key h.config g 3 ▷ (key, public ↦ (g, key, public))) ▷ (made ↦ h.config ▷ (config ↦ tries_early h ▷ (early ↦
       [(43, falls_back h ▷ (True ↦ both_offered; False ↦ newest_offered))] ⧺ (falls_back h ▷ (True ↦ [(23, nothing), (0xFF01, no_renewal), (11, whole_points), (35, older_ticket h)]; False ↦ [])) ⧺ (is_host h.name ▷ (True ↦ [(0, name_bytes h.name)]; False ↦ [])) ⧺ [(10, numbers_bytes (map config.groups group_number) 2), (13, numbers_bytes config.schemes 2)] ⧺ (config.protocols = [] ▷ (True ↦ []; False ↦ [(16, words_bytes config.protocols)]))
-      ⧺ [(45, fresh_keys), (51, shares_bytes [(group_number group, public)])] ⧺ (h.cookie ▷ (Some b ↦ [(44, b)]; None ↦ [])) ⧺ (early ▷ (True ↦ [(42, nothing)]; False ↦ [])) ⧺ config.extras ▷ (extensions ↦
-      hello_bytes h extensions ▷ (b ↦ act (h {privates = [(group, key)], hello = b, said = h.said ⧺ [b]}) (Say Plain b) ▷ (h ↦ early ▷ (True ↦ early_opened h; False ↦ h)))))))
+      ⧺ [(45, fresh_keys), (51, shares_bytes (map made (g, _, public ↦ (group_number g, public))))] ⧺ (h.cookie ▷ (Some b ↦ [(44, b)]; None ↦ [])) ⧺ (early ▷ (True ↦ [(42, nothing)]; False ↦ [])) ⧺ config.extras ▷ (extensions ↦
+      hello_bytes h extensions ▷ (b ↦ act (h {privates = map made (g, key, _ ↦ (g, key)), hello = b, said = h.said ⧺ [b]}) (Say Plain b) ▷ (h ↦ early ▷ (True ↦ early_opened h; False ↦ h)))))))
 
 tries_early : Handshake → Bool
   h ↦ h.wants_early ∧ ¬ h.retried ∧ (h.resumption ▷ (Some r ↦ r.early > 0 ∧ ¬ r.older; None ↦ False))
+
+shares_first : Handshake × Group → List Group
+  h, group ↦ group = X25519MlKem768 ∧ ¬ h.retried ∧ keep h.config.groups (g ↦ g = X25519) ≠ [] ▷ (True ↦ [group, X25519]; False ↦ [group])
 
 falls_back : Handshake → Bool
   h ↦ h.config.older ∧ h.config.over_records
@@ -229,15 +262,13 @@ first_group : Handshake → Group ✗ Alert
   h ↦ h.privates ▷ ((group, _) ∷ _ ↦ group; [] ✗ Alert 80 "no key was made")
 
 retry_group : Handshake × ℤ → Group ✗ Alert
-  h, n ↦ keep h.config.groups (g ↦ group_number g = n) ▷ (group ∷ _ ↦ right (first_group h ≠ group) 47 "the server asks for a key it has" ▷ (_ ↦ group); [] ✗ Alert 47 "the server asks for a group nobody offered")
+  h, n ↦ keep h.config.groups (g ↦ group_number g = n) ▷ (group ∷ _ ↦ right (¬ any h.privates (g, _ ↦ g = group)) 47 "the server asks for a key it has" ▷ (_ ↦ group); [] ✗ Alert 47 "the server asks for a group nobody offered")
 
 on_server_hello : Handshake × Array Byte × ℤ × Array Byte × List Extension → Handshake ✗ Alert
-  h, b, suite, session, extensions ↦ (right_hello h suite session extensions, h.privates, must (extension extensions 51) 109 "the server gave no key") ▷ (
-      suite, (group, key) ∷ _, share ↦ picked_share share group ▷ (public ↦ (extension extensions 41, h.resumption) ▷ (
+  h, b, suite, session, extensions ↦ (right_hello h suite session extensions, must (extension extensions 51) 109 "the server gave no key") ▷ (suite, share ↦ (keep h.privates (g, _ ↦ #share > 1 ∧ big_number share 0 2 = group_number g) ▷ ((group, key) ∷ _ ↦ (group, key); [] ✗ Alert 47 "the server's key is for another group")) ▷ (group, key ↦ picked_share share group ▷ (public ↦ (extension extensions 41, h.resumption) ▷ (
       Some chosen, Some r ↦ right (chosen = first_offer ∧ hash_size r.suite = hash_size suite) 47 "the server chose a ticket nobody offered" ▷ (_ ↦ shaken (noted h b) suite group r.secret_key True (agreed_on group key public));
       None, _ ↦ shaken (noted h b) suite group (zero_secret suite) False (agreed_on group key public);
-      _, _ ✗ Alert 47 "the server chose a ticket nobody offered"));
-      _, _, _ ✗ Alert 80 "no key was made")
+      _, _ ✗ Alert 47 "the server chose a ticket nobody offered"))))
 
 picked_share : Array Byte × Group → Array Byte ✗ Alert
   b, group ↦ #b < 4 ∨ #b ≠ 4 + big_part b ▷ (True ✗ Alert 50 "the server's key is wrong"; False ↦ big_number b 0 2 = group_number group ▷ (True ↦ part b 4 (#b - 4); False ✗ Alert 47 "the server's key is for another group"))
@@ -298,7 +329,7 @@ first_fit : List Identity × List ℤ → Maybe (Identity × ℤ)
   i ∷ rest, schemes  ↦ keep i.schemes (n ↦ keep schemes (s ↦ s = n) ≠ []) ▷ (scheme ∷ _ ↦ Some (i, scheme); [] ↦ first_fit rest schemes)
 
 shown : Handshake × Identity × ℤ × Array Byte → Handshake ✗ Alert
-  h, identity, scheme, context ↦ say h Shaking (Certificates context (map identity.chain (certificate ↦ Entry {certificate, extensions = []}))) ▷ (h ↦ identity.sign scheme (signed_content h h.serves) (random_bytes h.config "signature" 32) ▷ (signature ↦ say h Shaking (Verify scheme signature); ✗ _ ✗ Alert 80 "the own key cannot sign"))
+  h, identity, scheme, context ↦ say h Shaking (Certificates context (map identity.chain (certificate ↦ Entry {certificate, extensions = []}))) ▷ (h ↦ identity.sign scheme (signed_content h h.serves) (random_bytes h.config "signature" 64) ▷ (signature ↦ say h Shaking (Verify scheme signature); ✗ _ ✗ Alert 80 "the own key cannot sign"))
 
 resumption_from : Handshake × ℤ × ℤ × Array Byte × Array Byte × List Extension → Resumption
   h, lasts, add, nonce, ticket, extensions ↦ h.meeting.suite ▷ (suite ↦ Resumption {suite, secret_key = expanded suite h.secret_now "resumption" nonce (hash_size suite), ticket, add, lasts = lasts > 604800 ▷ (True ↦ 604800; False ↦ lasts), got_at = h.config.now, early = extension extensions 42 ▷ (Some b ↦ #b = 4 ▷ (True ↦ big_number b 0 4; False ↦ 0); None ↦ 0), protocol = h.meeting.protocol, name = h.name, older = False})
@@ -323,10 +354,10 @@ first_share : List Group × List (ℤ × Array Byte) → Maybe (Group × Array B
   g ∷ rest, shares  ↦ keep shares (n, _ ↦ n = group_number g) ▷ ((_, public) ∷ _ ↦ Some (g, public); [] ↦ first_share rest shares)
 
 answered : Handshake × Array Byte × Suite × Group × Array Byte × List Extension → Handshake ✗ Alert
-  h, b, suite, group, public, extensions ↦ (shown_name extensions, common_protocol h (extension extensions 16), private_key h.config group 3) ▷ (name, protocol, (key, own_public) ↦ taken_ticket h b suite name extensions ▷ (ticket ↦
+  h, b, suite, group, public, extensions ↦ (shown_name extensions, common_protocol h (extension extensions 16), share_answered h.config group public) ▷ (name, protocol, (own_public, shared) ↦ taken_ticket h b suite name extensions ▷ (ticket ↦
       is_early h ticket protocol extensions ▷ (early ↦ noted h b ▷ (h ↦ (h {name, meeting = h.meeting {name, protocol, extras = extensions, early}}) ▷ (h ↦
           say h Plain (ServerHello {random = h.random, session = h.session, suite = suite_number suite, extensions = [(43, only_newest), (51, joined [big_bytes (group_number group) 2, big_bytes (#own_public) 2, own_public])] ⧺ (ticket ▷ (Some _ ↦ [(41, first_offer)]; None ↦ []))}) ▷ (h ↦
-          agreed_on group key public ▷ (shared ↦ (ticket ▷ (Some r ↦ shaken h suite group r.secret_key True shared; None ↦ shaken h suite group (zero_secret suite) False shared)) ▷ (h ↦ act h (Met h.meeting) ▷ (h ↦ server_flight h ticket (numbers_or_none extensions 13) (extension extensions 42 ≠ None) b)))))))))
+          (ticket ▷ (Some r ↦ shaken h suite group r.secret_key True shared; None ↦ shaken h suite group (zero_secret suite) False shared)) ▷ (h ↦ act h (Met h.meeting) ▷ (h ↦ server_flight h ticket (numbers_or_none extensions 13) (extension extensions 42 ≠ None) b))))))))
 
 shown_name : List Extension → Text ✗ Alert
   extensions ↦ extension extensions 0 ▷ (Some n ↦ name_in n ▷ (t ↦ t; ✗ BadHandshake code why ✗ Alert code why); None ↦ "")
