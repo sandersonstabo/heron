@@ -25,9 +25,9 @@ const project = (files: Files) => {
     if (source === undefined) rmSync(name);
     else writeFileSync(name, source);
   };
-  const check = (...words: string[]) => {
+  const compared = (command: string, ...words: string[]) => {
     const run = (cache?: string) => {
-      const { status, stdout, stderr } = spawnSync(compiler(), ["check", "main.heron", ...words], {
+      const { status, stdout, stderr } = spawnSync(compiler(), [command, "main.heron", ...words], {
         cwd: root,
         env: { ...env, HERON_CACHE: cache },
         encoding: "utf8",
@@ -35,9 +35,14 @@ const project = (files: Files) => {
       return { status, stdout, stderr };
     };
     const actual = run();
+    const path = join(root, "program");
+    const executable = command === "build" && actual.status === 0 ? readFileSync(path) : undefined;
     expect(actual).toEqual(run(""));
+    if (executable) expect(readFileSync(path).equals(executable)).toBe(true);
     return actual;
   };
+  const check = (...words: string[]) => compared("check", ...words);
+  const build = (profile: string) => compared("build", "program", `--profile=${profile}`);
   const record = () => {
     const entries = readdirSync(home, { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
     expect(entries).toHaveLength(1);
@@ -45,7 +50,7 @@ const project = (files: Files) => {
     if (!file) throw new Error("missing cache record");
     return join(file.parentPath, file.name);
   };
-  return { change, check, record, root, env, home };
+  return { change, check, build, record, root, env, home };
 };
 
 test("reopen only the same project inputs, including same-size edits, embeds and missing files", () => {
@@ -224,4 +229,45 @@ test("only a publication collects missing projects and records idle for thirty d
   expect(existsSync(expired.folder)).toBe(false);
   expect(existsSync(active.path)).toBe(true);
   expect(existsSync(recent.path)).toBe(true);
+});
+
+test("both build profiles share checked field and array choices across edits and moves", () => {
+  const decl = "Cell = Cell {label : Text, count : ℤ}\n\n";
+  const show = "show : Cell × Array Byte → Text\n  c, a ↦ c.label ⧺ decimal (c.count + #a)\n\n";
+  const main = 'main : Text → Text\n  t ↦ show (Cell t 7) (bytes "λ")\n';
+  const { change, check, build, record } = project({ "main.heron": decl + show + main });
+  expect(build("debug").status).toBe(0);
+  const path = record();
+  const point = statSync(path).ino;
+  expect(check("--json").status).toBe(0);
+  expect(statSync(path).ino).toBe(point);
+  for (const profile of ["debug", "release"]) {
+    change("main.heron", decl + "\n\n" + show + main);
+    expect(build(profile).status).toBe(0);
+    const changed = show.replace("c.count + #a", "#a * c.count");
+    change("main.heron", decl + changed + main);
+    expect(check().status).toBe(0);
+    expect(build(profile).status).toBe(0);
+    change("main.heron", decl + show.replace("c.count", "c.missing") + main);
+    expect(build(profile).stderr).toContain("FIELD_UNKNOWN");
+    change("main.heron", decl + show + main);
+    expect(build(profile).status).toBe(0);
+    expect(record()).toBe(path);
+  }
+});
+
+test("a changed import can add and remove data and move the first debug line", () => {
+  const main = 'use msg\nuse "content" as content\n\nmain : Text → Text\n  t ↦ read_msg t ⧺ content\n';
+  const msg = 'gives read_msg\n\nread_msg : Text → Text\n  s ↦ s ⧺ "🌗"\n';
+  const { check, change, build } = project({ "main.heron": main, "msg.heron": msg, content: "!" });
+  expect(check().status).toBe(0);
+  expect(build("release").status).toBe(0);
+  change("msg.heron", "\n" + msg.replace('s ⧺ "🌗"', '"🌑" ⧺ s'));
+  expect(build("debug").status).toBe(0);
+  change("content", "🙂");
+  expect(build("debug").status).toBe(0);
+  change("msg.heron");
+  expect(build("release").stderr).toContain("FILE_MISSING");
+  change("msg.heron", msg);
+  expect(build("release").status).toBe(0);
 });
