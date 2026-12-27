@@ -1,0 +1,30 @@
+import { expect, test } from "vitest";
+import { answers_of } from "../heron.ts";
+
+const program = String.raw`use std/text/text (lines, take, drop)
+
+grown : ℤ × Text × Text → Text
+  n, t, s ↦ s when n ≤ 0
+  n, t, s ↦ grown (n - 1) t (s ⧺ t)
+
+line : Text → Text
+  t ↦ join [grown 19 t "", base ⧺ "!", left ⧺ "a", right ⧺ right, grown 5 t base, base, packed] "|"
+      where base = grown 3 t "", half = scalars base / 2, left = take base half, right = drop base half,
+            packed = text_of_bytes (bytes left ⧺ bytes right) ▷ (Some value ↦ value; None ↦ "invalid")
+
+main : Text → Text
+  t ↦ join (map (lines t) line) "\n"
+`;
+
+test.each(["debug", "release"])("growing text preserves shared prefixes, slices and byte arrays in %s", (profile) => {
+  const inputs = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096].flatMap((size) =>
+    [size - 1, size, size + 1].map((n) => "abcde".repeat(n).slice(0, n)),
+  );
+  inputs.push("é", "文", "🐦", "ø☃𝛌".repeat(73));
+  const expected = inputs.map((s) => {
+    const base = [...s.repeat(3)];
+    const half = Math.floor(base.length / 2);
+    return [s.repeat(19), s.repeat(3) + "!", base.slice(0, half).join("") + "a", base.slice(half).join("").repeat(2), s.repeat(8), s.repeat(3), s.repeat(3)].join("|");
+  });
+  expect(answers_of(program, profile)(inputs)).toEqual(expected);
+});
