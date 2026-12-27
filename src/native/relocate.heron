@@ -8,7 +8,7 @@ use data/table
 use std/data/bytes (little_bytes)
 use std/data/list (try_fold)
 
-Target  = Target {value : ℤ, thread : Bool}
+Target  = Target ℤ Bool ⊎ Imported ℤ
 Targets = Targets {globals : Table Target, plan : Layout}
 Slots   = Slots {slots : Table ℤ, next : ℤ, patches : List Patch}
 
@@ -32,14 +32,14 @@ slot_name : ℤ × Symbol × Method → Text
   id, s, method       ↦ (method ▷ (ThreadGot ↦ "t"; ThreadGeneral ↦ "g"; _ ↦ "v")) ⧺ key
       where key = s.binding = Local ▷ (True ↦ decimal id ⧺ "." ⧺ decimal s.index; False ↦ ":" ⧺ s.name)
 
-addresses : Selection × Layout × Table ℤ → Targets ✗ Text
-  selection, plan, externals ↦ Targets {globals, plan}
+addresses : Selection × Layout × Table ℤ × Table ℤ → Targets ✗ Text
+  selection, plan, externals, variables ↦ Targets {globals, plan}
       where base = fold (entries externals) plan.placed.names (names, (w, n) ↦ put names w n),
-            globals = try_fold (entries selection.symbols) Empty (table, (name, d) ↦ put table name (address plan.placed base name d))
+            globals = try_fold (entries selection.symbols) Empty (table, (name, d) ↦ put table name (address plan.placed base variables name d))
 
-address : SectionMap × Table ℤ × Text × Definition → Target ✗ Text
-  placed, _, _, InObject id path symbol  ↦ local placed id symbol ▷ (value ↦ value; ✗ why ✗ path ⧺ ": " ⧺ why)
-  _, names, name, _                      ↦ Target (supplied names name) False
+address : SectionMap × Table ℤ × Table ℤ × Text × Definition → Target ✗ Text
+  placed, _, _, _, InObject id path symbol  ↦ local placed id symbol ▷ (value ↦ value; ✗ why ✗ path ⧺ ": " ⧺ why)
+  _, names, variables, name, _              ↦ find variables name ▷ (Some slot ↦ Imported slot; None ↦ Target (supplied names name) False)
 
 local : SectionMap × ℤ × Symbol → Target ✗ Text
   placed, id, sym ↦ sym.location ▷ (
@@ -51,6 +51,7 @@ local : SectionMap × ℤ × Symbol → Target ✗ Text
 lookup : Targets × Text → ℤ ✗ Text
   targets, w ↦ find targets.globals w ▷ (
       Some (Target n False) ↦ n;
+      Some (Imported _) ✗ "use the GOT to address imported data " ⧺ w;
       Some _ ✗ "expected an address, but " ⧺ w ⧺ " is thread local";
       None ✗ "undefined native symbol " ⧺ w)
 
@@ -81,10 +82,13 @@ changed : Unit × Targets × Slots × Relocation → Slots ✗ Text
             at = position targets.plan.placed u.index r.section + r.offset
 
 patched : Targets × ℤ × Slots × ℤ × Relocation × Symbol × Target → Slots ✗ Text
-  targets, id, slots, at, r, sym, t ↦ next {patches = Patch at (little_bytes checked_value (width r.method)) ∷ next.patches}
+  _, _, slots, at, r, _, Imported slot  ↦ slots {patches = Patch at (little_bytes offset (width r.method)) ∷ slots.patches}   when r.method = ViaGot
+      where offset = adjusted r.method (slot + r.addend) at
+  _, _, _, _, _, _, Imported _          ✗ "compile with -fPIC to access imported data through the GOT"
+  targets, id, slots, at, r, sym, Target address_value is_thread  ↦ next {patches = Patch at (little_bytes checked_value (width r.method)) ∷ next.patches}
       where (thread, base) = thread_base targets.plan.thread r.method,
-            _ = required (thread = t.thread) "the relocation and symbol disagree on thread-local storage",
-            value = t.value - base,
+            _ = required (thread = is_thread) "the relocation and symbol disagree on thread-local storage",
+            value = address_value - base,
             (n, next) = slot_words r.method > 0 ▷ (
             True ↦ slotted slots sym id r.method value;
             False ↦ (value, slots)),

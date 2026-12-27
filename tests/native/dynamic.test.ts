@@ -103,6 +103,20 @@ test.each([true, false])(
   },
 );
 
+test.each(["gcc", "clang"])("%s reads the loader's stdout slot directly through the GOT", (cc) => {
+  const file = new_path("output");
+  const obj = new_path("stream.o");
+  const src = `#include <stdio.h>
+int main(void) { puts("output"); return fflush(stdout); }`;
+  const compile = (flag: string) => run(cc, src, "-xc", "-c", "-O2", flag, "-o", obj, "-");
+  expect(compile("-fPIC")).toMatchObject({ status: 0, stderr: "" });
+  const link = () => run(tools.link, "", file, "GLIBC_2.34", tools.start, obj);
+  expect(link()).toMatchObject({ status: 0, stderr: "" });
+  expect(run(file)).toMatchObject({ status: 0, stdout: "output\n", stderr: "" });
+  expect(compile("-fno-pic")).toMatchObject({ status: 0, stderr: "" });
+  expect(link()).toMatchObject({ status: 1, stderr: expect.stringContaining("-fPIC") });
+});
+
 test.each(["gcc", "clang"])("%s can address local and global TLS through the executable's module index", (cc) => {
   const file = new_path("tls");
   const obj = compiled(true, cc, "global-dynamic");
