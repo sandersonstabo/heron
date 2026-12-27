@@ -73,6 +73,20 @@ test("reopen only the same project inputs, including same-size edits, embeds and
   expect(record()).toBe(saved);
 });
 
+test("a module absent from the standard library can still be read from disk", () => {
+  const source = "gives f\n\nf : Text → Text\n  t ↦ t\n";
+  const { check, change, record } = project({
+    "main.heron": "use std/local\n\nmain : Text → Text\n  t ↦ f t\n",
+    "std/local": source,
+  });
+  expect(check().status).toBe(0);
+  record();
+  change("std/local", source.replace("↦ t", "↦ u"));
+  expect(check("--json").stderr).toContain("NAME_UNKNOWN");
+  change("std/local");
+  expect(check().stderr).toContain("MODULE_UNKNOWN");
+});
+
 test("changes to a recursive group and its helpers can invalidate a previous proof", () => {
   const f = "use tree\n\nf : T → ℤ\n  Many (t ∷ _) ↦ f (left t)\n  _ ↦ 0\n";
   const main = f + "\nmain : Text → Text\n  t ↦ decimal (f Leaf) ⧺ t\n";
