@@ -147,3 +147,13 @@ test("moving checked rules preserves field and array replacements and diagnostic
     expect(await build("release")).toBe("");
   }
 });
+
+test.each(["debug", "release"])("callers follow ownership changes and helpers appearing and disappearing in %s", async (profile) => {
+  const main = "use leaf\n\ncall : Text → Text\n  t ↦ leaf t\n\nmain : Text → Text\n  t ↦ call t ⧺ t\n";
+  const leaf = (expression: string) => `gives leaf\n\nleaf : Text → Text\n  t ↦ ${expression}\n`;
+  const { change, build } = session({ "main.heron": main, "leaf.heron": leaf("t") });
+  for (const body of ["t", "decimal (scalars t)", 'join (map [t] (s ↦ s ⧺ s)) ""', "t"]) {
+    change("leaf.heron", leaf(body));
+    expect(await build(profile)).toBe("");
+  }
+});
