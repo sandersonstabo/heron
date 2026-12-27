@@ -41,3 +41,18 @@ describe.each(["debug", "release"])("a constant in a %s build", (profile) => {
     expect(run(`${root}/program`, "").stdout).toBe([...numbers.map(word), word(7), ...numbers.map((n) => word(n * 2)), String(squares)].join(" "));
   }, 60_000);
 });
+
+const huge = `large = each_power 3 20000
+
+each_power : ℤ × ℤ → ℤ
+  n, left  ↦ each_power (n * 31 + n / 7) (left - 1)   when left > 0
+  n, _     ↦ n
+
+main : Text → Text
+  _ ↦ decimal (large mod 1000003)
+`;
+
+test("a constant with huge numbers does not hold up the build", () => {
+  const root = write_files({ "main.heron": huge });
+  expect(run(compiler(), "", "build", "--profile=release", `${root}/main.heron`, `${root}/program`).status).toBe(0);
+});
