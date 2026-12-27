@@ -1,5 +1,6 @@
 gives Facts, requirements, borrowed, Lent ⊎, lent_table, lent_for, takes, all_owned
 
+use data/graph (circles, by_edges)
 use data/slots
 use data/list
 use data/table
@@ -7,9 +8,10 @@ use core/term
 
 Lent   = Lent (Table (List Bool))
 Root   = Root ℤ Bool
-Demand = Must ℤ ⊎ Passed Text ℤ ℤ ⊎ Opened ℤ ℤ ⊎ Rebuilt ℤ
+Demand = Must ℤ ⊎ Passed Text ℤ ℤ ⊎ Opened ℤ ℤ ⊎ Rebuilt ℤ ⊎ TailTo Text (List Atom)
 Facts  = Facts Text ℤ (List Demand)
-Group  = Group {name : Text, start : ℤ, count : ℤ, demands : List Demand}
+Edge   = Edge ℤ Group (List Atom)
+Group  = Group {name : Text, index : ℤ, start : ℤ, count : ℤ, demands : List Demand}
 
 takes : Text → List Bool
   "%reverse"          ↦ [True]
@@ -51,36 +53,39 @@ borrowed : List Facts → Lent
 
 lending : List Facts → Lent
   facts ↦ Lent (fold groups Empty (table, g ↦ put table g.name (flags_of owned g.start g.count)))
-      where (groups, size) = numbered facts 0,
-            positions = fold groups Empty (table, g ↦ put table g.name (g.start, g.count)),
-            (edges, seeds) = connect groups positions (array size []) [],
-            owned = spread_owned seeds edges (array size False) size
+      where (groups, size) = numbered facts 0 0,
+            positions = fold groups Empty (table, g ↦ put table g.name g),
+            (edges, seeds, calls) = connect groups positions (array size []) [] [],
+            owned = spread_owned (required (#groups) calls seeds) edges (array size False) size
 
 may_lend : Def → Bool
   d ↦ ¬ d.closed ∧ d.params ≠ [] ∧ d.results ≠ 0
 
-numbered : List Facts × ℤ → List Group × ℤ
-  [], i                   ↦ ([], i)
-  Facts w n ds ∷ rest, i  ↦ (Group {name = w, start = i, count = n, demands = ds} ∷ groups, size)   where (groups, size) = numbered rest (i + n)
+numbered : List Facts × ℤ × ℤ → List Group × ℤ
+  [], i, _                       ↦ ([], i)
+  Facts w n ds ∷ rest, i, index  ↦ (Group {name = w, index, start = i, count = n, demands = ds} ∷ groups, size)   where (groups, size) = numbered rest (i + n) (index + 1)
 
 flags_of : Array Bool × ℤ × ℤ → List Bool
   _, _, n      ↦ []   when n ≤ 0
   owned, v, n  ↦ (¬ item_at owned v) ∷ flags_of owned (v + 1) (n - 1)
 
-connect : List Group × Table (ℤ × ℤ) × (Array (List ℤ))¹ × List ℤ → Array (List ℤ) × List ℤ
-  [], _, edges, seeds                ↦ (freeze edges, seeds)
-  g ∷ rest, positions, edges, seeds  ↦
-      links g g.demands positions edges seeds ▷ (after, pending ↦ connect rest positions after pending)
+connect : List Group × Table Group × (Array (List ℤ))¹ × List ℤ × List Edge → Array (List ℤ) × List ℤ × List Edge
+  [], _, edges, seeds, calls                ↦ (freeze edges, seeds, calls)
+  g ∷ rest, positions, edges, seeds, calls  ↦
+      links g g.demands positions edges seeds calls ▷ (after, pending, tail ↦ connect rest positions after pending tail)
 
-links : Group × List Demand × Table (ℤ × ℤ) × (Array (List ℤ))¹ × List ℤ → (Array (List ℤ))¹ × List ℤ
-  _, [], _, edges, seeds                  ↦ (edges, seeds)
-  group, d ∷ ds, positions, edges, seeds  ↦ d ▷ (
-      Must i ↦ links group ds positions edges ((group.start + i) ∷ seeds) when i < group.count;
-      Opened i shape ↦ links group ds positions edges ((group.start + i) ∷ seeds) when i < group.count ∧ any group.demands (other ↦ other = Rebuilt shape);
+links : Group × List Demand × Table Group × (Array (List ℤ))¹ × List ℤ × List Edge → (Array (List ℤ))¹ × List ℤ × List Edge
+  _, [], _, edges, seeds, calls                  ↦ (edges, seeds, calls)
+  group, d ∷ ds, positions, edges, seeds, calls  ↦ d ▷ (
+      Must i ↦ links group ds positions edges ((group.start + i) ∷ seeds) calls when i < group.count;
+      Opened i shape ↦ links group ds positions edges ((group.start + i) ∷ seeds) calls when i < group.count ∧ any group.demands (other ↦ other = Rebuilt shape);
+      TailTo g atoms ↦ find positions g ▷ (
+          Some target ↦ links group ds positions edges seeds (Edge group.index target atoms ∷ calls);
+          _ ↦ links group ds positions edges seeds calls);
       Passed g j i ↦ find positions g ▷ (
-          Some (at, count) ↦ look_at edges (at + j) ▷ (current, xs ↦ links group ds positions (put_at current (at + j) ((group.start + i) ∷ xs)) seeds) when j < count;
-          _ ↦ links group ds positions edges seeds) when i < group.count;
-      _ ↦ links group ds positions edges seeds)
+          Some target ↦ look_at edges (target.start + j) ▷ (current, xs ↦ links group ds positions (put_at current (target.start + j) ((group.start + i) ∷ xs)) seeds calls) when j < target.count;
+          _ ↦ links group ds positions edges seeds calls) when i < group.count;
+      _ ↦ links group ds positions edges seeds calls)
 
 spread_owned : List ℤ × Array (List ℤ) × (Array Bool)¹ × ℤ → Array Bool
   k ∷ ks, edges, owned, left  ↦ look_at owned k ▷ (
@@ -111,6 +116,18 @@ passed_on : Slots Root × Text × List Atom × ℤ × List Demand → List Deman
   _, _, [], _, found             ↦ found
   roots, g, a ∷ atoms, j, found  ↦ passed_on roots g atoms (j + 1) (root_of roots a ▷ (Some (Root i True) ↦ Passed g j i ∷ found; _ ↦ found))
 
+required : ℤ × List Edge × List ℤ → List ℤ
+  _, [], seeds        ↦ seeds
+  size, calls, seeds  ↦ fold calls seeds (pending, Edge a b atoms ↦ slot_for groups a ▷ (Some k ↦ forced atoms b.start b.count pending when slot_for groups b.index = Some k; _ ↦ pending))
+      where parts = circles (by_edges size (map calls (Edge a b _ ↦ (a, b.index)))),
+            groups = fold parts Vacant (seen, part ↦ part ▷ (k ∷ _ ↦ fold part seen (all, i ↦ with_slot all i k); [] ↦ seen))
+
+forced : List Atom × ℤ × ℤ × List ℤ → List ℤ
+  _, _, 0, seeds              ↦ seeds
+  [], _, _, seeds             ↦ seeds
+  Var v ∷ atoms, j, n, seeds  ↦ forced atoms (j + 1) (n - 1) (is_pointer v ▷ (True ↦ j ∷ seeds; False ↦ seeds))
+  _ ∷ atoms, j, n, seeds      ↦ forced atoms (j + 1) (n - 1) seeds
+
 looped : Slots Root × Text × List Atom × ℤ × List Demand → List Demand
   _, _, [], _, found             ↦ found
   roots, w, a ∷ atoms, j, found  ↦ looped roots w atoms (j + 1) ((a, root_of roots a) ▷ (
@@ -131,8 +148,8 @@ demands_in : Text × Slots Root × Term × List Demand → List Demand
   w, roots, Set _ (Lambda _ _ atoms) t, found   ↦ demands_in w roots t (taken roots atoms found)
   w, roots, Set _ (Prim p atoms) t, found       ↦ demands_in w roots t (taken_by roots atoms (takes p) found)
   w, roots, Set _ _ t, found                    ↦ demands_in w roots t found
-  w, roots, Invoke _ f atoms failing t, found   ↦ demands_in w roots t (failing ▷ (Some (_, other) ↦ demands_in w roots other so_far; None ↦ so_far))
-      where so_far = f ▷ (Direct g ↦ passed_on roots g atoms 0 found; _ ↦ taken roots atoms found)
+  w, roots, Invoke vs f atoms failing t, found  ↦ demands_in w roots t (failing ▷ (Some (_, other) ↦ demands_in w roots other so_far; None ↦ so_far))
+      where so_far = f ▷ (Direct g ↦ passed_on roots g atoms 0 (returns_call vs failing t ▷ (True ↦ TailTo g atoms ∷ found; False ↦ found)); _ ↦ taken roots atoms found)
   w, roots, Branch _ a b, found                 ↦ demands_in w roots b (demands_in w roots a found)
   w, roots, Join _ _ a b, found                 ↦ demands_in w roots b (demands_in w roots a found)
   w, roots, Loops [Stage 0 params body] (Goto 0 _), found  ↦ demands_in w (rooted params 0 roots) body found
