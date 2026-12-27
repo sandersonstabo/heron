@@ -40,3 +40,14 @@ test("a system loader is a target decision and requires a single soname", () => 
   expect(rejected("x86_64-linux-musl", "libvulkan.so.1")).toMatchObject({ status: 1, stderr: expect.stringContaining(target) });
   expect(rejected(target, "../trick.so")).toMatchObject({ status: 1, stderr: expect.stringContaining("library name") });
 });
+
+test("a position-independent input records the version of the loader's TLS resolver", () => {
+  const manifest = new_path("tls.hni");
+  const object = new_path("extra.o");
+  const source = "_Thread_local int slot; int *current(void) { return &slot; }";
+  expect(run("cc", source, "-xc", "-c", "-fPIC", "-ftls-model=global-dynamic", "-o", object, "-")).toMatchObject({ status: 0 });
+  const frozen = run(tools.freeze, "", target, manifest, ...plan, basename(object), "--", "cc", ...options);
+  expect(frozen.status, frozen.stderr).toBe(0);
+  expect(frozen.stdout).toMatch(new RegExp("^use " + basename(manifest) + " [0-9a-f]{64}\\n$"));
+  expect(run("cat", "", manifest).stdout).toContain("libc __tls_get_addr GLIBC_2.3\n");
+});
