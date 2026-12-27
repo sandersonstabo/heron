@@ -22,8 +22,25 @@ uint64_t heron_number(heron_call *call) {
     return result;
 }
 
+uint64_t heron_integer(heron_call *call, unsigned width, int sign) {
+    uint64_t value = heron_number(call);
+    uint64_t offset = sign ? UINT64_C(1) << (width - 1) : 0;
+    if (width < 64 && (value + offset) >> width)
+        heron_failure(call, -ERANGE, "integer outside its C type");
+    return value;
+}
+
 double heron_real(heron_call *call) {
-    uint64_t bits = heron_number(call);
+    return heron_as_real(heron_number(call));
+}
+
+uint64_t heron_real_bits(double value) {
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+double heron_as_real(uint64_t bits) {
     double result;
     memcpy(&result, &bits, sizeof result);
     return result;
