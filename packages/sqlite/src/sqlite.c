@@ -5,9 +5,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum { cache_size = 8 };
+
+typedef struct {
+    sqlite3_stmt *statement;
+    size_t length;
+    int count;
+    int indices[];
+} prepared;
+
 struct sqlite_session {
     sqlite3 *db;
     sqlite3_stmt *statement;
+    prepared *cache[cache_size];
     atomic_int stopped;
     uint8_t *bytes;
     size_t size;
@@ -47,13 +57,27 @@ void stop_session(sqlite_session *s) {
 }
 
 int end_query(sqlite_session *s) {
-    int code = sqlite3_finalize(s->statement);
+    if (!s->statement) return 0;
+    sqlite3_stmt *q = s->statement;
     s->statement = NULL;
-    return reported(s, code);
+    int code = reported(s, sqlite3_reset(q));
+    int cleared = sqlite3_clear_bindings(q);
+    return code ? code : reported(s, cleared);
+}
+
+static int discard(prepared *entry) {
+    if (!entry) return 0;
+    int code = sqlite3_finalize(entry->statement);
+    free(entry);
+    return code;
 }
 
 int end_session(sqlite_session *s) {
     int code = end_query(s);
+    for (int i = 0; i < cache_size; ++i) {
+        int finalized = discard(s->cache[i]);
+        if (!code) code = reported(s, finalized);
+    }
     int closed = s->db ? sqlite3_close_v2(s->db) : 0;
     free(s->bytes);
     free(s);
@@ -109,8 +133,26 @@ static int blank(const char *p, const char *end) {
     return 1;
 }
 
-static int parameters(sqlite3_stmt *q, heron_bytes args) {
+static int compiled(sqlite_session *s, const char *sql, size_t length) {
+    sqlite3_stmt *q;
+    const char *tail;
+    int code = sqlite3_prepare_v3(s->db, sql, (int)length, SQLITE_PREPARE_PERSISTENT, &q, &tail);
+    if (code) return reported(s, code);
+    if (!q) return heron_error(SQLITE_MISUSE, "empty SQLite statement");
+    if (!blank(tail, sql + length)) {
+        sqlite3_finalize(q);
+        return heron_error(SQLITE_MISUSE, "give one SQLite statement at a time");
+    }
     int count = sqlite3_bind_parameter_count(q);
+    prepared *entry = malloc(sizeof *entry + count * sizeof(int) + length);
+    if (!entry) {
+        sqlite3_finalize(q);
+        return reported(s, SQLITE_NOMEM);
+    }
+    entry->statement = q;
+    entry->length = length;
+    entry->count = count;
+    memcpy(entry->indices + count, sql, length);
     for (int i = 1; i <= count; ++i) {
         char name[32];
         sqlite3_snprintf(sizeof name, name, "$%d", i);
@@ -119,12 +161,29 @@ static int parameters(sqlite3_stmt *q, heron_bytes args) {
             name[0] = '?';
             index = sqlite3_bind_parameter_index(q, name);
         }
-        if (!index) return heron_error(SQLITE_RANGE, "expected numbered SQLite parameters");
-        int code = bind_value(q, index, &args);
-        if (code) return code;
+        if (!index) {
+            discard(entry);
+            return heron_error(SQLITE_RANGE, "expected numbered SQLite parameters");
+        }
+        entry->indices[i - 1] = index;
     }
-    if (args.size) return heron_error(SQLITE_RANGE, "too many SQLite parameters");
-    return SQLITE_OK;
+    code = discard(s->cache[cache_size - 1]);
+    memmove(s->cache + 1, s->cache, (cache_size - 1) * sizeof entry);
+    s->cache[0] = entry;
+    return reported(s, code);
+}
+
+static int cached(sqlite_session *s, const char *sql, size_t length) {
+    for (int i = 0; i < cache_size && s->cache[i]; ++i) {
+        prepared *entry = s->cache[i];
+        if (entry->length != length || memcmp(entry->indices + entry->count, sql, length)) continue;
+        if (i) {
+            memmove(s->cache + 1, s->cache, i * sizeof entry);
+            s->cache[0] = entry;
+        }
+        return 0;
+    }
+    return compiled(s, sql, length);
 }
 
 int plan_query(sqlite_session *s, const char *sql, size_t length, const uint8_t *data, size_t size) {
@@ -135,22 +194,20 @@ int plan_query(sqlite_session *s, const char *sql, size_t length, const uint8_t 
     uint64_t width;
     if (!number(&args, &width) || width > INT_MAX)
         return heron_error(SQLITE_MISMATCH, "invalid SQLite row width");
-    const char *tail;
-    sqlite3_stmt *q;
-    int code = sqlite3_prepare_v2(s->db, sql, (int)length, &q, &tail);
-    if (code) return reported(s, code);
-    if (!q) return heron_error(SQLITE_MISUSE, "empty SQLite statement");
-    if (!blank(tail, sql + length))
-        code = heron_error(SQLITE_MISUSE, "give one SQLite statement at a time");
-    else if ((int)width != sqlite3_column_count(q))
-        code = heron_error(SQLITE_MISMATCH, "SQLite returned an unexpected column count");
-    else
-        code = reported(s, parameters(q, args));
+    int code = cached(s, sql, length);
+    if (code) return code;
+    prepared *entry = s->cache[0];
+    sqlite3_stmt *q = entry->statement;
+    if ((int)width != sqlite3_column_count(q))
+        return heron_error(SQLITE_MISMATCH, "SQLite returned an unexpected column count");
+    s->statement = q;
+    for (int i = 0; !code && i < entry->count; ++i)
+        code = reported(s, bind_value(q, entry->indices[i], &args));
+    if (!code && args.size) code = heron_error(SQLITE_RANGE, "too many SQLite parameters");
     if (code) {
-        sqlite3_finalize(q);
+        end_query(s);
         return code;
     }
-    s->statement = q;
     s->columns = (int)width;
     s->done = 0;
     return 0;
@@ -206,6 +263,8 @@ static int rows(sqlite_session *s, uint8_t one) {
         if (stopping(s)) return reported(s, SQLITE_INTERRUPT);
         int code = sqlite3_step(s->statement);
         if (code == SQLITE_DONE) {
+            if (s->columns != sqlite3_column_count(s->statement))
+                return heron_error(SQLITE_MISMATCH, "SQLite changed the number of columns");
             s->done = 1;
             break;
         }
