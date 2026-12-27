@@ -8,7 +8,7 @@ use std/hash/blocks (Hidden)
 use std/hash/md5 as md5
 use std/hash/sha256 as sha256
 use std/number/float (infinity, not_a_number, read_float)
-use std/number/integer (whole)
+use std/number/integer (whole, power)
 use std/text/text (characters, split_once, without_start, words)
 
 Bits       = ℤ mod 2^64
@@ -60,7 +60,9 @@ strings : Array Byte × ℤ × List Text → List Text ✗ BadMessage
   b, at, found  ↦ at ≥ #b ∨ item_at b at = 0 ▷ (True ↦ reverse found; False ↦ string b at ▷ (t, next ↦ strings b next (t ∷ found)))
 
 message : Byte × Array Byte → Said ✗ BadMessage
-  kind, b ↦ kind ▷ (
+  90, b    ✗ BadMessage "ReadyForQuery needs one byte"   when #b ≠ 1
+  kind, b  ✗ BadMessage "expected an empty message"      when #b ≠ 0 ∧ keep [49, 50, 51, 73, 99, 110, 115] (n ↦ n = kind) ≠ []
+  kind, b  ↦ kind ▷ (
       82 ↦ asked_for b (number b 0 4);
       75 ↦ CancelKey (number b 0 4) (part b 4 (#b - 4));
       83 ↦ string b 0 ▷ (name, at ↦ string b at ▷ (value, _ ↦ Setting name value));
@@ -88,7 +90,7 @@ message : Byte × Array Byte → Said ✗ BadMessage
 
 asked_for : Array Byte × ℤ → Said ✗ BadMessage
   b, kind ↦ kind ▷ (
-      0 ↦ LoggedIn;
+      0 ↦ LoggedIn when #b = 4;
       3 ↦ WantsPlain;
       5 ↦ #b = 8 ▷ (True ↦ WantsMd5 (part b 4 4); False ✗ BadMessage "a salt has four bytes");
       10 ↦ WantsProof (strings b 4 []);
@@ -97,26 +99,31 @@ asked_for : Array Byte × ℤ → Said ✗ BadMessage
       n ↦ WantsOther n)
 
 each_column : Array Byte × ℤ × ℤ × List Column → List Column ✗ BadMessage
-  b, at, n, found ↦ n ≤ 0 ▷ (
+  b, at, 0, _      ✗ BadMessage "unexpected bytes after the last item"   when at ≠ #b
+  b, at, n, found  ↦ n ≤ 0 ▷ (
       True ↦ reverse found;
       False ↦ string b at ▷ (name, at ↦ each_column b (at + 18) (n - 1) (Column {name, table = number b at 4, place = number b (at + 4) 2, type = number b (at + 6) 4, size = signed_number b (at + 10) 2, modifier = signed_number b (at + 12) 4, format = format_of (number b (at + 16) 2)} ∷ found)))
 
-format_of : ℤ → Format
+format_of : ℤ → Format ✗ BadMessage
   0  ↦ Textual
-  _  ↦ Binary
+  1  ↦ Binary
+  _  ✗ BadMessage "unknown field format"
 
 each_cell : Array Byte × ℤ × ℤ × List (Maybe (Array Byte)) → List (Maybe (Array Byte)) ✗ BadMessage
-  b, at, n, found ↦ n ≤ 0 ▷ (
+  b, at, 0, _      ✗ BadMessage "unexpected bytes after the last item"   when at ≠ #b
+  b, at, n, found  ↦ n ≤ 0 ▷ (
       True ↦ reverse found;
       False ↦ signed_number b at 4 ▷ (size ↦ size < 0 ▷ (
-          True ↦ each_cell b (at + 4) (n - 1) (None ∷ found);
+          True ↦ size = -1 ▷ (True ↦ each_cell b (at + 4) (n - 1) (None ∷ found); False ✗ BadMessage "a null cell has length -1");
           False ↦ at + 4 + size > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ each_cell b (at + 4 + size) (n - 1) (Some (part b (at + 4) size) ∷ found)))))
 
 each_type : Array Byte × ℤ × ℤ × List ℤ → List ℤ ✗ BadMessage
-  b, at, n, found ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_type b (at + 4) (n - 1) (number b at 4 ∷ found))
+  b, at, 0, _      ✗ BadMessage "unexpected bytes after the last item"   when at ≠ #b
+  b, at, n, found  ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_type b (at + 4) (n - 1) (number b at 4 ∷ found))
 
 each_format : Array Byte × ℤ × ℤ × List Format → List Format ✗ BadMessage
-  b, at, n, found ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_format b (at + 2) (n - 1) (format_of (number b at 2) ∷ found))
+  b, at, 0, _      ✗ BadMessage "unexpected bytes after the last item"   when at ≠ #b
+  b, at, n, found  ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_format b (at + 2) (n - 1) (format_of (number b at 2) ∷ found))
 
 each_field : Array Byte × ℤ × List (Char × Text) → List (Char × Text) ✗ BadMessage
   trust finishes
@@ -300,8 +307,13 @@ numeric : Array Byte → Value ✗ BadMessage
           0xc000 ↦ Words "NaN";
           0xd000 ↦ Words "Infinity";
           0xf000 ↦ Words "-Infinity";
-          _ ↦ digits_in b 8 count 0 ▷ (n ↦ (weight + 1 - count) * 4 + places ▷ (shift ↦ (shift ≥ 0 ▷ (True ↦ n * 10^(shift mod 200000); False ↦ n / 10^((-shift) mod 200000))) ▷ (n ↦ Decimal (sign = 0 ▷ (True ↦ n; False ↦ -n)) places))) when sign = 0 ∨ sign = 16384;
+          _ ↦ digits_in b 8 count 0 ▷ (n ↦ (weight + 1 - count) * 4 + places ▷ (shift ↦ adjusted_digits n shift ▷ (n ↦ Decimal (sign = 0 ▷ (True ↦ n; False ↦ -n)) places))) when sign = 0 ∨ sign = 16384;
           _ ✗ BadMessage "invalid numeric sign")))
+
+adjusted_digits : ℤ × ℤ → ℤ ✗ BadMessage
+  0, _      ↦ 0
+  n, shift  ↦ n * power 10 shift   when shift ≥ 0
+  n, shift  ↦ power 10 (-shift) ▷ (divisor ↦ n mod divisor = 0 ▷ (True ↦ n / divisor; False ✗ BadMessage "numeric digits exceed the declared scale"))
 
 digits_in : Array Byte × ℤ × ℤ × ℤ → ℤ ✗ BadMessage
   b, at, left, n ↦ left ≤ 0 ▷ (True ↦ n; False ↦ number b at 2 ▷ (d ↦ digits_in b (at + 2) (left - 1) (n * 10000 + d) when d < 10000; _ ✗ BadMessage "invalid base 10000 digit"))
@@ -312,7 +324,9 @@ items_in : ℤ × Array Byte → Value ✗ BadMessage
       False ↦ each_type_pair b 12 dimensions [] ▷ (sizes ↦ sizes = [] ▷ (True ↦ (Items type [], 12); False ↦ nested b type (12 + 8 * dimensions) sizes) ▷ (value, end ↦ value when end = #b; _, _ ✗ BadMessage "extra bytes after array"))))
 
 each_type_pair : Array Byte × ℤ × ℤ × List ℤ → List ℤ ✗ BadMessage
-  b, at, n, found ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_type_pair b (at + 8) (n - 1) (number b at 4 ∷ found))
+  b, at, n, found ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ (signed_number b at 4, signed_number b (at + 4) 4) ▷ (
+      size, 1 ↦ each_type_pair b (at + 8) (n - 1) (size ∷ found) when size > 0;
+      _, _ ✗ BadMessage "expected a nonempty array dimension with lower bound one"))
 
 nested : Array Byte × ℤ × ℤ × List ℤ → Value × ℤ ✗ BadMessage
   trust finishes
@@ -353,8 +367,9 @@ endless_numeric : Text → Array Byte ✗ BadMessage
   "-Infinity"  ↦ [0, 0, 0, 0, 0xf0, 0, 0, 0]
   _            ✗ BadMessage "a value does not fit its type"
 
-numeric_bytes : ℤ × ℤ → Array Byte
-  n, places  ↦ numeric_bytes (n * 10^((-places) mod 200000)) 0   when places < 0
+numeric_bytes : ℤ × ℤ → Array Byte ✗ BadMessage
+  n, places  ✗ BadMessage "numeric exceeds PostgreSQL precision or scale"   when places > 16383 ∨ scalars (decimal (n < 0 ▷ (True ↦ -n; False ↦ n))) - places > 131072
+  n, places  ↦ numeric_bytes (n * power 10 (-places)) 0                     when places < 0
   n, places  ↦ joined ([big_bytes (#kept) 2, big_bytes ((#groups - 1 - (places + pad) / 4) mod 65536) 2, n < 0 ▷ (True ↦ [64, 0]; False ↦ [0, 0]), big_bytes places 2] ⧺ map kept (g ↦ big_bytes g 2))
       where pad = (-places) mod 4, groups = groups_of ((n < 0 ▷ (True ↦ -n; False ↦ n)) * 10^pad) [], kept = without_zeros groups
 
