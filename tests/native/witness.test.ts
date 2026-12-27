@@ -88,3 +88,24 @@ test("a binding refuses an ambiguous transfer, reference or symbol before C comp
     expect(failure.stderr).toContain(reason);
   }
 });
+
+test.each(["gcc", "clang"])("%s requires every field in C order even when neighbours have the same type", (cc) => {
+  const inspect = (fields: string, spec: string, kind = "struct") => {
+    const code = run(tools.check, "package geometry\nrecord Point " + spec + "\n");
+    expect(code.status, code.stderr).toBe(0);
+    return run(cc, "#include <stdint.h>\n#include <stddef.h>\ntypedef " + kind + " { " + fields + " } Point;\n" + code.stdout, "-x", "c", "-fsyntax-only", "-");
+  };
+  const fields = "uint8_t a; int32_t b; double c;";
+  for (const [description, spec] of [
+    ["last field", "a:u8 b:i32"],
+    ["middle field", "a:u8 c:f64"],
+    ["first field", "b:i32 c:f64"],
+    ["only one field named", "a:u8"],
+    ["extra field", "a:u8 b:i32 c:f64 d:u32"],
+    ["different order", "b:i32 a:u8 c:f64"],
+  ] as const) expect(inspect(fields, spec).status, description).not.toBe(0);
+  expect(inspect("int32_t a, b;", "b:i32 a:i32").stderr).toContain("Point.b must come before a");
+  expect(inspect("int32_t a, b;", "a:i32 b:i32")).toMatchObject({ status: 0, stderr: "" });
+  expect(inspect("int32_t a; uint8_t bytes[];", "a:i32").status).not.toBe(0);
+  expect(inspect("int32_t a; uint8_t b;", "a:i32", "union").stderr).toContain("Point must be a struct");
+});
