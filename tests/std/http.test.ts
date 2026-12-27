@@ -1,3 +1,4 @@
+import { connect } from "node:net";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { build, watched, write_files } from "../heron.ts";
@@ -5,23 +6,27 @@ import { build, watched, write_files } from "../heron.ts";
 test("a server answers with pages, JSON and queries that keep values apart from code", async () => {
   const root = write_files({
     "page.html": `<html><body><h1>⟨title : Text⟩</h1><ul>⟨names : List Text ↦ map names row⟩</ul></body></html>`,
-    "app.heron": `use std/language/html
+    "app.heron": `use std/encoding/hex (to_hex)
+use std/language/html
 use html "page.html" as page
 use std/protocol/http
+use std/system/tcp (receive_within)
+use std/system/clock (steady_time)
 use std/format/json
 use std/language/sql
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs listen, accept, receive, send, close, print
+main : List Text ⇝¹ 𝟙 ✗ Text needs listen, accept, receive_within, steady_time, send, close, print
   _ ⇒
     door ← ("127.0.0.1", 18241) @ listen ▷ (✗ e ✗ net_explained e)
     ← "open\\n" @ print
-    ← (serving door given respond = answered) ▷ (✗ e ✗ net_explained e)
+    ← (serving_within door 1500 given respond = answered) ▷ (✗ e ✗ net_explained e)
 
 answered : Request ⇝¹ Response
   request ⇒ ! routed request.path request
 
 routed : Text × Request → Response
   "/", _           ↦ html_response 200 (page "Guests" ["Ada <3", "Bo"])
+  "/bytes", request ↦ text_response 200 (to_hex request.content)
   "/echo", request  ↦ json_response 200 json⟦{"query": ⟨map request.query (k, v ↦ json⟦[⟨k⟩, ⟨v⟩]⟧)⟩, "body": ⟨request.body⟩}⟧
   "/sql", request  ↦ text_response 200 (join [t, decimal (#values)] ";")   where (t, values) = sql_text (named (header request.query "name") [1, 2])
   _, _             ↦ not_found
@@ -41,4 +46,24 @@ row : Text → Html
   expect(await get("/echo?a=1&b=%C3%A9+x", long)).toEqual([200, JSON.stringify({ query: [["a", "1"], ["b", "é x"]], body: long })]);
   expect(await get("/sql?name=x'--")).toEqual([200, "select id from users where (name = $1) and id in ($2, $3);3"]);
   expect((await Promise.all(Array.from({ length: 50 }, () => get("/nope")))).every(([status]) => status === 404)).toBe(true);
+
+  const body = Buffer.from(Array.from({ length: 256 }, (_, n) => n));
+  const head = Buffer.from("POST /bytes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 256\r\n\r\n");
+  const last = Buffer.from("POST /bytes HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n");
+  const stalled = exchange([head, body.subarray(0, 1)]);
+  for (const n of [0, 1, 127, 255, 256]) {
+    const result = await exchange([head, body.subarray(0, n), body.subarray(n), last]);
+    expect(result).toContain("\r\n\r\n" + body.toString("hex") + "HTTP/1.1 200");
+    expect(result.endsWith("\r\n\r\n6162")).toBe(true);
+  }
+  expect(await stalled).toMatch(/^HTTP\/1.1 408/u);
 });
+
+const exchange = async (fragments: readonly Buffer[]) =>
+  new Promise<string>((resolve, reject) => {
+    const parts: Buffer[] = [];
+    const socket = connect(18241, "127.0.0.1", () => fragments.forEach((part) => socket.write(part)));
+    socket.on("data", (chunk) => parts.push(chunk));
+    socket.once("error", reject);
+    socket.once("end", () => resolve(Buffer.concat(parts).toString()));
+  });

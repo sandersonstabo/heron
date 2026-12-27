@@ -1,4 +1,4 @@
-gives Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, Answer ⊎, fetch, ask_for, ask_bytes, header, text_response, html_response, json_response, not_found, request_from, response_text, url_decoded, url_encoded, query_from, explain_http
+gives Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within, Answer ⊎, fetch, ask_for, ask_bytes, header, text_response, html_response, json_response, not_found, request_from, response_text, url_decoded, url_encoded, query_from, explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
@@ -19,7 +19,7 @@ use std/data/list as lists
 use std/number/integer as numbers (NotNumber)
 use std/text/text as texts
 
-Request   = Request {method : Text, path : Text, query : List (Text × Text), headers : List (Text × Text), body : Text}
+Request   = Request {method : Text, path : Text, query : List (Text × Text), headers : List (Text × Text), body : Text, content : Array Byte}
 Response  = Response {status : ℤ, headers : List (Text × Text), body : Text}
 HttpWrong = HttpWrong ℤ Text
 Coming    = Whole Request Text ⊎ Partial
@@ -32,43 +32,64 @@ most_body = 10485760
 
 port respond : Request → Response
 
-serve : Text × ℤ ⇝¹ 𝟙 ✗ NetError needs listen, accept, receive, send, close, respond
+serve : Text × ℤ ⇝¹ 𝟙 ✗ NetError needs listen, accept, receive_within, steady_time, send, close, respond
   host, number ⇒
     door ← (host, number) @ listen
     ⇒ serving door
 
-serving : Listener ⇝¹ 𝟙 ✗ NetError needs accept, receive, send, close, respond
-  door ⇒
-    guest ← door @ accept
-    _     ← start (attended guest)
-    ⇒ serving door
+serving : Listener ⇝¹ 𝟙 ✗ NetError needs accept, receive_within, steady_time, send, close, respond
+  door ⇒ ⇒ serving_within door 10000
 
-attended : Connection ⇝¹ 𝟙 needs receive, send, close, respond
-  guest ⇒
-    ← answered guest "" ▷ (✗ _ ↦ ())
+serving_within : Listener × ℤ ⇝¹ 𝟙 ✗ NetError needs accept, receive_within, steady_time, send, close, respond
+  door, time ⇒
+    guest ← door @ accept
+    _     ← start (attended guest time)
+    ⇒ serving_within door time
+
+Incoming = WaitingForHead ⊎ Reading message.Request ℤ ℤ (List (Array Byte))
+Client   = Client {guest : Connection, time : ℤ, end : ℤ, reader : h1.Reader, incoming : Incoming}
+
+attended : Connection × ℤ ⇝¹ 𝟙 needs receive_within, steady_time, send, close, respond
+  guest, time ⇒
+    now ← () @ steady_time
+    ← incoming (Client {guest, time, end = now + time * 1000000, reader = h1.request_reader h1.usual_limits, incoming = WaitingForHead}) [] ▷ (✗ _ ↦ ())
     ← guest @ close
 
-answered : Connection × Text ⇝¹ 𝟙 ✗ NetError needs receive, send, respond
-  guest, start ⇒
-    coming = request_from start ▷ (found ↦ Ready found; ✗ HttpWrong status sentence ↦ Refused (text_response status sentence))
-    ⇒ coming ▷ (
-        Ready (Whole request rest) ↦ given_answer guest request rest;
-        Ready Partial ↦ more_from guest start;
-        Refused response ↦ (guest, response_text response True) @ send)
+incoming : Client × List h1.Event ⇝¹ 𝟙 ✗ NetError needs receive_within, steady_time, send, respond
+  client, [] ⇒
+    now  ← () @ steady_time
+    left = (client.end - now + 999999) / 1000000
+    got  ← (left ≤ 0 ▷ (True ↦ answer Quiet; False ↦ (client.guest, left) @ receive_within))
+    ⇒ got ▷ (
+        Closed ↦ answer ();
+        Quiet ↦ refused client 408 "the request took too long";
+        Heard b ↦ h1.read_more client.reader b ▷ (reader, events ↦ incoming (client {reader}) events))
+  client, h1.Broken status reason ∷ _         ⇒ ⇒ refused client status reason
+  client, h1.RequestHead _ (message.Sized n) _ ∷ _   when n > most_body ⇒ ⇒ refused client 413 "the body is too long"
+  client, h1.RequestHead head _ minor ∷ rest  ⇒
+    ← (message.has_word head.fields "expect" "100-continue" ▷ (True ↦ (client.guest, "HTTP/1.1 100 Continue\r\n\r\n") @ send; False ↦ answer ()))
+    ⇒ incoming (client {incoming = Reading head minor 0 []}) rest
+  client, h1.Content b ∷ rest  ⇒ ⇒ client.incoming ▷ (
+      Reading head minor n parts ↦ incoming (client {incoming = Reading head minor (n + #b) (b ∷ parts)}) rest when n + #b ≤ most_body;
+      _ ↦ refused client 413 "the body is too long")
+  client, h1.Done ∷ rest       ⇒ ⇒ client.incoming ▷ (
+      Reading head minor _ parts ↦ responded client head minor (joined (reverse parts)) rest;
+      _ ↦ refused client 400 "a request needs a head")
+  client, _ ∷ rest             ⇒
+    ← answer ()
+    ⇒ incoming client rest
 
-Heard = Ready Coming ⊎ Refused Response
+refused : Client × ℤ × Text ⇝¹ 𝟙 ✗ NetError needs send
+  client, status, why ⇒ ⇒ (client.guest, response_text (text_response status why) True) @ send
 
-more_from : Connection × Text ⇝¹ 𝟙 ✗ NetError needs receive, send, respond
-  guest, start ⇒
-    found ← guest @ receive
-    ⇒ found ▷ (Some t ↦ answered guest (start ⧺ t); None ↦ answer ())
-
-given_answer : Connection × Request × Text ⇝¹ 𝟙 ✗ NetError needs receive, send, respond
-  guest, request, rest ⇒
-    response ← request @ respond
-    last     = header request.headers "connection" ▷ (Some w ↦ texts.lower w = "close"; None ↦ False)
-    ← (guest, response_text (request.method = "HEAD" ▷ (True ↦ response {body = ""}; False ↦ response)) last) @ send
-    ⇒ last ▷ (True ↦ answer (); False ↦ answered guest rest)
+responded : Client × message.Request × ℤ × Array Byte × List h1.Event ⇝¹ 𝟙 ✗ NetError needs receive_within, steady_time, send, respond
+  client, head, minor, content, rest ⇒
+    (path, query) = parts_of head.target
+    response      ← Request {method = head.method, path, query, headers = head.fields, content, body = lossy_text content} @ respond
+    last          = ¬ h1.keeps_open minor head.fields ∨ message.has_word response.headers "connection" "close" ∨ head.method = "CONNECT" ∨ message.has_word head.fields "connection" "upgrade"
+    ← (client.guest, written_response response last (head.method = "HEAD")) @ send
+    now           ← () @ steady_time
+    ⇒ last ▷ (True ↦ answer (); False ↦ incoming (client {incoming = WaitingForHead, end = now + client.time * 1000000}) rest)
 
 header : List (Text × Text) × Text → Maybe Text
   headers, name ↦ lists.find_first headers (key, _ ↦ texts.lower key = texts.lower name) ▷ (Some (_, value) ↦ Some value; None ↦ None)
@@ -94,7 +115,7 @@ with_body : Text × Text × List (Text × Text) × Text → Coming ✗ HttpWrong
   method, target, headers, rest ↦ header headers "transfer-encoding" ▷ (
       Some _ ✗ HttpWrong 501 "a request has to say the length of its body";
       None ↦ body_length headers ▷ (length ↦ cut_bytes (texts.characters rest) length "") ▷ (
-      Some (body, after) ↦ parts_of target ▷ (path, query ↦ Whole (Request {method, path, query, headers, body}) (texts.from_characters after));
+      Some (body, after) ↦ parts_of target ▷ (path, query ↦ Whole (Request {method, path, query, headers, body, content = bytes body}) (texts.from_characters after));
       None ↦ Partial))
 
 body_length : List (Text × Text) → ℤ ✗ HttpWrong
@@ -106,9 +127,6 @@ body_length : List (Text × Text) → ℤ ✗ HttpWrong
 
 size_of : Char → ℤ
   c ↦ code c < 0x80 ▷ (True ↦ 1; False ↦ code c < 0x800 ▷ (True ↦ 2; False ↦ code c < 0x10000 ▷ (True ↦ 3; False ↦ 4)))
-
-byte_size : Text → ℤ
-  t ↦ fold (texts.characters t) 0 (n, c ↦ n + size_of c)
 
 cut_bytes : List Char × ℤ × Text → Maybe (Text × List Char)
   cs, n, t      ↦ Some (t, cs)   when n ≤ 0
@@ -169,6 +187,7 @@ reason : ℤ → Text
   403  ↦ "Forbidden"
   404  ↦ "Not Found"
   405  ↦ "Method Not Allowed"
+  408  ↦ "Request Timeout"
   409  ↦ "Conflict"
   413  ↦ "Content Too Large"
   422  ↦ "Unprocessable Content"
@@ -181,8 +200,11 @@ reason : ℤ → Text
   _    ↦ "Status"
 
 response_text : Response × Bool → Text
-  Response {status, headers, body}, last ↦ "HTTP/1.1 " ⧺ decimal status ⧺ " " ⧺ reason status ⧺ "\r\n" ⧺ header_text headers ⧺ "content-length: " ⧺ decimal (byte_size body) ⧺ "\r\n"
-      ⧺ (last ▷ (True ↦ "connection: close\r\n"; False ↦ "")) ⧺ "\r\n" ⧺ body
+  response, last ↦ written_response response last False
+
+written_response : Response × Bool × Bool → Text
+  Response {status, headers, body}, last, head ↦ "HTTP/1.1 " ⧺ decimal status ⧺ " " ⧺ reason status ⧺ "\r\n" ⧺ header_text headers ⧺ "content-length: " ⧺ decimal (#bytes body) ⧺ "\r\n"
+      ⧺ (last ▷ (True ↦ "connection: close\r\n"; False ↦ "")) ⧺ "\r\n" ⧺ (head ▷ (True ↦ ""; False ↦ body))
 
 header_text : List (Text × Text) → Text
   headers ↦ fold headers "" (t, (name, value) ↦ t ⧺ on_one_line name ⧺ ": " ⧺ on_one_line value ⧺ "\r\n")
@@ -293,8 +315,8 @@ explain_http : HttpWrong → Text
   HttpWrong _ sentence ↦ "[HTTP_WRONG]: " ⧺ sentence ⧺ "\n"
 
 test request_from from "RFC 9112"
-  "GET /a%20b?x=1+2&y HTTP/1.1\r\nHost: h\r\n\r\nrest"  ↦ Whole (Request {method = "GET", path = "/a b", query = [("x", "1 2"), ("y", "")], headers = [("host", "h")], body = ""}) "rest"
-  "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\né!GET"  ↦ Whole (Request {method = "POST", path = "/", query = [], headers = [("content-length", "3")], body = "é!"}) "GET"
+  "GET /a%20b?x=1+2&y HTTP/1.1\r\nHost: h\r\n\r\nrest"  ↦ Whole (Request {method = "GET", path = "/a b", query = [("x", "1 2"), ("y", "")], headers = [("host", "h")], body = "", content = []}) "rest"
+  "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\né!GET"  ↦ Whole (Request {method = "POST", path = "/", query = [], headers = [("content-length", "3")], body = "é!", content = bytes "é!"}) "GET"
   "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\né"  ↦ Partial
   "GET / HTTP/1.1\r\nHost"  ↦ Partial
   "GET /\r\n\r\n"           ✗ HttpWrong 400 "the first line of a request has a method, a target and a version"
