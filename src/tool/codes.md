@@ -417,6 +417,12 @@ The system does not let this program use the file.
 
 Fix: change the permissions of the file.
 
+## FILE_SHRANK
+
+A file that was mapped with `map_file` or `map_at` became shorter, and the program looked at a byte that is gone.
+
+Fix: let nothing shorten the file while it is mapped, or read it with `read_bytes`.
+
 ## FILE_TROUBLE
 
 The system refused to work with the file, and gave a number that says why.
@@ -516,6 +522,24 @@ Fix: start the pattern with a tag of that failure, or use `_` for all of them.
 `hole` has a value only while the compiler reads a guest language.
 
 Fix: call the reader with `⟦…⟧` instead of as an ordinary function.
+
+## HOST_UNANSWERED
+
+No name server in `/etc/resolv.conf` gave a useful answer in time.
+
+Fix: check the network, or ask with servers of your own in `Resolving`.
+
+## HOST_UNKNOWN
+
+No name server knows an address for this host.
+
+Fix: check the spelling of the name, and `/etc/hosts` if it is a name of your own.
+
+## HOST_WRONG
+
+This text cannot be the name of a host.
+
+Fix: a name has labels of 1 to 63 bytes with dots between them, and 255 bytes at most.
 
 ## HTTP_WRONG
 
@@ -816,6 +840,20 @@ f : ℤ → 0‥255
   n ↦ (n + 1) mod 256
 ```
 
+## NOT_JOINABLE
+
+`⧺` joins two texts or two lists.
+
+Fix: turn a number into text with `decimal`.
+
+```wrong
+x = 1 ⧺ 2
+```
+
+```right
+x = decimal 1 ⧺ decimal 2
+```
+
 ## NOT_MODULAR
 
 `ℤ mod n` has `+`, `-`, `*` and `^`, and also the operators on bits when n is a power of 2. Only such a number has a fixed count of bits that `⋘` and `⋙` can turn. Floats have `+`, `-`, `*` and `/`.
@@ -830,20 +868,6 @@ f : ℤ mod 2^32 → ℤ
 ```right
 f : ℤ mod 2^32 → ℤ
   x ↦ residue x / 2
-```
-
-## NOT_JOINABLE
-
-`⧺` joins two texts or two lists.
-
-Fix: turn a number into text with `decimal`.
-
-```wrong
-x = 1 ⧺ 2
-```
-
-```right
-x = decimal 1 ⧺ decimal 2
 ```
 
 ## NOT_RUNNING
@@ -911,6 +935,20 @@ A function that is kept may run many times or never, so it cannot hold a value t
 
 Fix: use the value outside the function.
 
+## ONCE_NAMED
+
+A name outside every function can be used any number of times, so it cannot stand for a value that must be used exactly once.
+
+Fix: `freeze` the array, or make the value inside the function that uses it.
+
+```wrong
+zeros = array 4 0
+```
+
+```right
+zeros = freeze (array 4 0)
+```
+
 ## ONCE_NOT_DATA
 
 Only a value of a data type of your own can be made to be used once.
@@ -942,20 +980,6 @@ f : H¹ → H¹
 Every way through the function has to use the value once.
 
 Fix: use it in the other choices too.
-
-## ONCE_NAMED
-
-A name outside every function can be used any number of times, so it cannot stand for a value that must be used exactly once.
-
-Fix: `freeze` the array, or make the value inside the function that uses it.
-
-```wrong
-zeros = array 4 0
-```
-
-```right
-zeros = freeze (array 4 0)
-```
 
 ## ONCE_UNUSED
 
@@ -1381,6 +1405,18 @@ m : ℤ ⇝ ℤ
   _ ? _  ⇒ ⊣
 ```
 
+## STREAM_CUT
+
+A sealed connection closed without the message that ends it, so what came may not be everything.
+
+Fix: ask again, and do not use what came as if it were whole.
+
+## STREAM_LATE
+
+The other side said nothing in the time that was given.
+
+Fix: ask again, or give more time.
+
 ## SYNTAX
 
 The text is not a Heron program at this place.
@@ -1410,6 +1446,18 @@ x = Som 1
 ```right
 x = Some 1
 ```
+
+## TLS_BROKEN
+
+The TLS connection ended because of what the other side sent, such as a certificate that is not trusted. The number is the alert that was sent back.
+
+Fix: read the sentence that comes with it. For a private authority, name its certificate in `SSL_CERT_FILE`.
+
+## TLS_REFUSED
+
+The other side ended the TLS connection with this alert.
+
+Fix: look the number up in RFC 8446, section 6. Number 40 means that both sides share no way to speak, and 116 that a certificate of yours is wanted.
 
 ## TRANSITION_UNDEFINED
 

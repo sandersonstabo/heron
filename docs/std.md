@@ -191,7 +191,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `ssh/sftp` | The messages of SFTP 3 for both sides, as values and as bytes |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
-| `system/file` | Open files that are read and written at any place, locks, links, modes, and what the system knows about a path |
+| `system/file` | Open files that are read and written at any place, files as arrays without a copy (`map_file`, `map_at`), locks, links, modes, and what the system knows about a path |
 | `system/names` | The addresses of a name, asked as `/etc/resolv.conf` and `/etc/hosts` say, or with settings of your own |
 | `system/path` | File paths as text |
 | `system/process`, `system/pipe` | Other programs with their input, output, folder and environment |
