@@ -191,6 +191,13 @@ describe("soundness", () => {
 });
 
 describe("handled failures", () => {
+  test("may name a failure that has one tag and leave the rest to one rule", () => {
+    const source = (rest: string): string => `A = A Text ⊎ B\nC = C Text\n\nf : ℤ → ℤ ✗ A ⊎ C\n  1  ✗ A "a"\n  2  ✗ C "c"\n  3  ✗ B\n  n  ↦ n\n\ng : ℤ → Text\n  n ↦ f n ▷ (m ↦ decimal m; ✗ C t ↦ t; ${rest})\n`;
+    expect(mistakes(source('✗ _ ↦ "other"'))).toEqual([]);
+    expect(mistakes(source('✗ A t ↦ t'))).toEqual(["this choice has no rule for B"]);
+    expect(mistakes(source('✗ _ ↦ "other"; ✗ _ ↦ "never"'))).toEqual(["this rule can never apply, because earlier rules cover everything it matches"]);
+  });
+
   const start = "One = One\nTwo = Two ℤ\n\nrisky : ℤ → ℤ ✗ One ⊎ Two\n  0 ✗ One\n  1 ✗ Two 1\n  n ↦ n\n\n";
 
   test("a handled failure leaves the type and the others stay", () => {

@@ -1,0 +1,215 @@
+gives MlKem ⊎, KemKeys ⊎, Wrapped ⊎, keys, wrapped, unwrapped
+
+use std/crypto/lattice
+use std/crypto/refused
+use std/crypto/secret (is_zero)
+use std/hash/blocks (Hidden)
+use std/hash/sha3_256 as sha3_256
+use std/hash/sha3_512 as sha3_512
+use std/hash/shake128 as shake128
+use std/hash/shake256 as shake256
+
+Long      = ℤ mod 2^64
+Private64 = Secret (ℤ mod 2^64)
+MlKem     = MlKem512 ⊎ MlKem768 ⊎ MlKem1024
+Sizes     = Sizes {rank : ℤ, noise : ℕ, wide : 1‥12, narrow : 1‥12}
+KemKeys   = KemKeys {public : Array Byte, secret : Array Hidden}
+Wrapped   = Wrapped {shared : Array Hidden, sealed : Array Byte}
+
+turns : Private64^128 = [
+    1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746,
+    296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821,
+    289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915,
+    2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910,
+    17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050,
+    1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641,
+    1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594,
+    2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154]
+
+spans : (1‥128)^8 = [1, 2, 4, 8, 16, 32, 64, 128]
+
+sizes_of : MlKem → Sizes
+  MlKem512   ↦ Sizes {rank = 2, noise = 3, wide = 10, narrow = 4}
+  MlKem768   ↦ Sizes {rank = 3, noise = 2, wide = 10, narrow = 4}
+  MlKem1024  ↦ Sizes {rank = 4, noise = 2, wide = 11, narrow = 5}
+
+keys : MlKem × Array Hidden → KemKeys ✗ Refused
+  _, seed     ✗ BadLength   when #seed ≠ 64
+  kind, seed  ↦ sizes_of kind ▷ (sizes ↦ hashed_twice (part seed 0 32 ⧺ secret_bytes [sizes.rank mod 256]) ▷ (both ↦ (revealed_bytes (part both 0 32), part both 32 32) ▷ (rho, sigma ↦
+      noises sigma sizes.noise 0 sizes.rank ▷ (s ↦ map s turned ▷ (s ↦ map (noises sigma sizes.noise sizes.rank sizes.rank) turned ▷ (e ↦
+          revealed_bytes (all_packed (each_row rho s e False 0) 12) ⧺ rho ▷ (public ↦ KemKeys {public, secret = all_packed s 12 ⧺ secret_bytes public ⧺ hashed (secret_bytes public) ⧺ part seed 32 32})))))))
+
+hashed : Array Hidden → Array Hidden
+  content ↦ sha3_256.finish_secret (sha3_256.add_secret sha3_256.start content)
+
+hashed_twice : Array Hidden → Array Hidden
+  content ↦ sha3_512.finish_secret (sha3_512.add_secret sha3_512.start content)
+
+wrapped : MlKem × Array Byte × Array Hidden → Wrapped ✗ Refused
+  kind, public, random ↦ sizes_of kind ▷ (sizes ↦ #random ≠ 32 ▷ (
+      True ✗ BadLength;
+      False ↦ is_public sizes public ▷ (
+          False ✗ BadKey;
+          True ↦ hashed_twice (random ⧺ hashed (secret_bytes public)) ▷ (both ↦ Wrapped {shared = part both 0 32, sealed = revealed_bytes (sealed sizes public random (part both 32 32))}))))
+
+is_public : Sizes × Array Byte → Bool
+  sizes, public ↦ #public = 384 * sizes.rank + 32 ∧ is_below public 0 (384 * sizes.rank)
+
+is_below : Array Byte × ℤ × ℤ → Bool
+  _, at, end    ↦ True   when at ≥ end
+  src, at, end  ↦ item_at src at + item_at src (at + 1) mod 16 * 256 < 3329 ∧ item_at src (at + 1) / 16 + item_at src (at + 2) * 16 < 3329 ∧ is_below src (at + 3) end
+
+sealed : Sizes × Array Byte × Array Hidden × Array Hidden → Array Hidden
+  sizes, public, content, random ↦ map (noises random sizes.noise 0 sizes.rank) turned ▷ (y ↦ part public (384 * sizes.rank) 32 ▷ (rho ↦
+      map (each_row rho y [] True 0) turned_back ▷ (u ↦ turned_back (reduced (summed (all_unpacked (secret_bytes public) 0 sizes.rank 12) y (array 256 0))) ▷ (v ↦
+      all_packed (each_narrowed (each_added u (noises random 2 sizes.rank sizes.rank)) sizes.wide) sizes.wide ⧺ packed (narrowed (added (added v (noise random 2 (2 * sizes.rank))) (widened (unpacked content 0 1) 1)) sizes.narrow) sizes.narrow))))
+
+unwrapped : MlKem × Array Hidden × Array Byte → Array Hidden ✗ Refused
+  kind, secret, src ↦ sizes_of kind ▷ (sizes ↦ 384 * sizes.rank ▷ (half ↦ #src ≠ 32 * (sizes.wide * sizes.rank + sizes.narrow) ▷ (
+      True ✗ BadLength;
+      False ↦ #secret ≠ 2 * half + 96 ▷ (
+          True ✗ BadKey;
+          False ↦ part secret half (half + 32) ▷ (public ↦ part secret (2 * half + 32) 32 ▷ (digest ↦
+          residue (revealed (is_zero (differing (hashed public) digest 0 0))) = 0 ∨ ¬ is_public sizes (revealed_bytes public) ▷ (
+          True ✗ BadKey;
+          False ↦ opened sizes (part secret 0 half) (secret_bytes src) ▷ (content ↦ hashed_twice (content ⧺ digest) ▷ (both ↦
+          differing (sealed sizes (revealed_bytes public) content (part both 32 32)) (secret_bytes src) 0 0 ▷ (gap ↦
+          freeze (each_chosen (array 32 0) (-(is_zero gap)) (part both 0 32) (shake256.finish_secret (shake256.add_secret (shake256.add_secret shake256.start (part secret (2 * half + 64) 32)) (secret_bytes src)) 32) 0)))))))))))
+
+opened : Sizes × Array Hidden × Array Hidden → Array Hidden
+  sizes, secret, src ↦ map (each_widened (all_unpacked src 0 sizes.rank sizes.wide) sizes.wide) turned ▷ (u ↦ widened (unpacked src (32 * sizes.wide * sizes.rank) sizes.narrow) sizes.narrow ▷ (v ↦
+      packed (narrowed (taken_off v (turned_back (reduced (summed (all_unpacked secret 0 sizes.rank 12) u (array 256 0))))) 1) 1))
+
+each_chosen : (Array Hidden)¹ × Private64 × Array Hidden × Array Hidden × (0‥32) → (Array Hidden)¹
+  made, _, _, _, at     ↦ made   when at ≥ 32
+  made, mask, a, b, at  ↦ each_chosen (put_at made at (item_at b at ⊕ ((mask mod Octet) ∧ (item_at a at ⊕ item_at b at)))) mask a b (at + 1)
+
+Octet = ℤ mod 2^8
+
+each_row : Array Byte × List Poly × List Poly × Bool × ℤ → List Poly
+  trust finishes
+  rho, s, e, across, i  ↦ i ≥ #s ▷ (True ↦ []; False ↦ reduced (row_summed rho s across i 0 (array 256 0)) ▷ (row ↦ e ▷ (
+      one ∷ rest ↦ added row one ∷ each_row rho s rest across (i + 1);
+      [] ↦ row ∷ each_row rho s [] across (i + 1))))
+
+row_summed : Array Byte × List Poly × Bool × ℤ × ℤ × (Private64^256)¹ → (Private64^256)¹
+  _, [], _, _, _, made               ↦ made
+  rho, s ∷ rest, across, i, j, made  ↦ row_summed rho rest across i (j + 1) (products made (across ▷ (True ↦ entry rho i j 504; False ↦ entry rho j i 504)) s 0)
+
+summed : List Poly × List Poly × (Private64^256)¹ → (Private64^256)¹
+  a ∷ rest, b ∷ others, made  ↦ summed rest others (products made a b 0)
+  _, _, made                  ↦ made
+
+products : (Private64^256)¹ × Poly × Poly × (0‥128) → (Private64^256)¹
+  made, _, _, i  ↦ made   when i ≥ 128
+  made, a, b, i  ↦ look_at made (i * 2) ▷ (made, x ↦ look_at made (i * 2 + 1) ▷ (made, y ↦ products (put_at (put_at made (i * 2) (x + a0 * b0 + a1 * b1 * turn)) (i * 2 + 1) (y + a0 * b1 + a1 * b0)) a b (i + 1)))
+      where a0 = item_at a (i * 2), a1 = item_at a (i * 2 + 1), b0 = item_at b (i * 2), b1 = item_at b (i * 2 + 1), turn = i mod 2 = 0 ▷ (True ↦ item_at turns (64 + i / 2); False ↦ 3329 - item_at turns (64 + i / 2))
+
+entry : Array Byte × ℤ × ℤ × ℕ → Poly
+  trust finishes
+  rho, i, j, size  ↦ picked (revealed_bytes (shake128.finish_secret (shake128.add_secret shake128.start (secret_bytes (rho ⧺ [i mod 256, j mod 256]))) size)) 0 (array 256 0) 0 ▷ (made, count ↦ freeze made ▷ (made ↦ count ≥ 256 ▷ (True ↦ made; False ↦ entry rho i j (size + 168))))
+
+picked : Array Byte × ℤ × (Private64^256)¹ × (0‥256) → (Private64^256)¹ × (0‥256)
+  _, _, made, count     ↦ (made, count)   when count ≥ 256
+  src, at, made, count  ↦ (made, count)   when at + 3 > #src
+  src, at, made, count  ↦ kept made count (item_at src at + item_at src (at + 1) mod 16 * 256) ▷ (made, count ↦ kept made count (item_at src (at + 1) / 16 + item_at src (at + 2) * 16) ▷ (made, count ↦ picked src (at + 3) made count))
+
+kept : (Private64^256)¹ × (0‥256) × ℤ → (Private64^256)¹ × (0‥256)
+  made, count, n  ↦ (put_at made count (secret (n mod Long)), count + 1)   when count < 256 ∧ n < 3329
+  made, count, _  ↦ (made, count)
+
+noises : Array Hidden × ℕ × ℤ × ℤ → List Poly
+  _, _, _, left            ↦ []   when left ≤ 0
+  seed, width, from, left  ↦ noise seed width from ∷ noises seed width (from + 1) (left - 1)
+
+noise : Array Hidden × ℕ × ℤ → Poly
+  seed, width, n ↦ shake256.finish_secret (shake256.add_secret shake256.start (seed ⧺ secret_bytes [n mod 256])) (64 * width) ▷ (src ↦ width = 3 ▷ (True ↦ freeze (each_noise3 src (array 256 0) 0); False ↦ freeze (each_noise2 src (array 256 0) 0)))
+
+each_noise2 : Array Hidden × (Private64^256)¹ × (0‥128) → (Private64^256)¹
+  _, made, i    ↦ made   when i ≥ 128
+  src, made, i  ↦ item_at src i mod Long ▷ (x ↦ each_noise2 src (put_at (put_at made (i * 2) (two_bits x)) (i * 2 + 1) (two_bits (x ≫ 4))) (i + 1))
+
+two_bits : Private64 → Private64
+  x ↦ canonical (3329 + (x ∧ 1) + ((x ≫ 1) ∧ 1) - ((x ≫ 2) ∧ 1) - ((x ≫ 3) ∧ 1))
+
+each_noise3 : Array Hidden × (Private64^256)¹ × (0‥64) → (Private64^256)¹
+  _, made, i    ↦ made   when i ≥ 64
+  src, made, i  ↦ (item_at src (i * 3) mod Long) ∨ ((item_at src (i * 3 + 1) mod Long) ≪ 8) ∨ ((item_at src (i * 3 + 2) mod Long) ≪ 16) ▷ (x ↦
+      each_noise3 src (put_at (put_at (put_at (put_at made (i * 4) (three_bits x)) (i * 4 + 1) (three_bits (x ≫ 6))) (i * 4 + 2) (three_bits (x ≫ 12))) (i * 4 + 3) (three_bits (x ≫ 18))) (i + 1))
+
+three_bits : Private64 → Private64
+  x ↦ canonical (3329 + (x ∧ 1) + ((x ≫ 1) ∧ 1) + ((x ≫ 2) ∧ 1) - ((x ≫ 3) ∧ 1) - ((x ≫ 4) ∧ 1) - ((x ≫ 5) ∧ 1))
+
+canonical : Private64 → Private64
+  x ↦ x - high_product x 5541226816974933 * 3329
+
+turned : Poly → Poly
+  a ↦ reduced (each_layer (thaw a) 7)
+
+each_layer : (Private64^256)¹ × (0‥7) → (Private64^256)¹
+  a, s  ↦ a   when s < 1
+  a, s  ↦ each_layer (each_cross a (item_at spans s) 0) (s - 1)
+
+each_cross : (Private64^256)¹ × (1‥128) × (0‥128) → (Private64^256)¹
+  a, _, i      ↦ a   when i ≥ 128
+  a, reach, i  ↦ i / reach ▷ (block ↦ (block * reach + i) mod 256 ▷ (low ↦ (low + reach) mod 256 ▷ (high ↦ look_at a low ▷ (a, x ↦ look_at a high ▷ (a, y ↦ canonical (y * item_at turns ((128 / reach + block) mod 128)) ▷ (z ↦
+      each_cross (put_at (put_at a low (x + z)) high (x + 3329 - z)) reach (i + 1)))))))
+
+turned_back : Poly → Poly
+  a ↦ freeze (each_scaled (each_layer_back (thaw a) 1) 0)
+
+each_scaled : (Private64^256)¹ × (0‥256) → (Private64^256)¹
+  a, i  ↦ a   when i ≥ 256
+  a, i  ↦ look_at a i ▷ (a, x ↦ each_scaled (put_at a i (canonical (x * 3303))) (i + 1))
+
+each_layer_back : (Private64^256)¹ × (0‥8) → (Private64^256)¹
+  a, s  ↦ a   when s > 7
+  a, s  ↦ each_layer_back (each_cross_back a (item_at spans s) 0) (s + 1)
+
+each_cross_back : (Private64^256)¹ × (1‥128) × (0‥128) → (Private64^256)¹
+  a, _, i      ↦ a   when i ≥ 128
+  a, reach, i  ↦ i / reach ▷ (block ↦ (block * reach + i) mod 256 ▷ (low ↦ (low + reach) mod 256 ▷ (high ↦ look_at a low ▷ (a, x ↦ look_at a high ▷ (a, y ↦
+      each_cross_back (put_at (put_at a low (x + y)) high (canonical ((y + 426112 - x) * item_at turns ((256 / reach - 1 - block) mod 128)))) reach (i + 1))))))
+
+reduced : (Private64^256)¹ → Poly
+  a ↦ freeze (each_reduced a 0)
+
+each_reduced : (Private64^256)¹ × (0‥256) → (Private64^256)¹
+  a, i  ↦ a   when i ≥ 256
+  a, i  ↦ look_at a i ▷ (a, x ↦ each_reduced (put_at a i (canonical x)) (i + 1))
+
+added : Poly × Poly → Poly
+  a, b ↦ freeze (each_plus a b 0 (array 256 0) 0)
+
+taken_off : Poly × Poly → Poly
+  a, b ↦ freeze (each_plus a b (¬ 0) (array 256 0) 0)
+
+each_plus : Poly × Poly × Private64 × (Private64^256)¹ × (0‥256) → (Private64^256)¹
+  _, _, _, made, i     ↦ made   when i ≥ 256
+  a, b, away, made, i  ↦ each_plus a b away (put_at made i (canonical (item_at a i + 3329 + ((item_at b i ⊕ away) - away)))) (i + 1)
+
+each_added : List Poly × List Poly → List Poly
+  a ∷ rest, b ∷ others  ↦ added a b ∷ each_added rest others
+  _, _                  ↦ []
+
+narrowed : Poly × (1‥12) → Poly
+  a, bits ↦ freeze (each_narrow a bits (array 256 0) 0)
+
+each_narrow : Poly × (1‥12) × (Private64^256)¹ × (0‥256) → (Private64^256)¹
+  _, _, made, i     ↦ made   when i ≥ 256
+  a, bits, made, i  ↦ each_narrow a bits (put_at made i (high_product ((item_at a i ≪ bits) + 1664) 5541226816974933 ∧ ((1 ≪ bits) - 1))) (i + 1)
+
+each_narrowed : List Poly × (1‥12) → List Poly
+  [], _           ↦ []
+  a ∷ rest, bits  ↦ narrowed a bits ∷ each_narrowed rest bits
+
+widened : Poly × (1‥12) → Poly
+  a, bits ↦ freeze (each_widen a bits (array 256 0) 0)
+
+each_widen : Poly × (1‥12) × (Private64^256)¹ × (0‥256) → (Private64^256)¹
+  _, _, made, i     ↦ made   when i ≥ 256
+  a, bits, made, i  ↦ each_widen a bits (put_at made i ((item_at a i * 3329 + (1 ≪ bits - 1)) ≫ bits)) (i + 1)
+
+each_widened : List Poly × (1‥12) → List Poly
+  [], _           ↦ []
+  a ∷ rest, bits  ↦ widened a bits ∷ each_widened rest bits

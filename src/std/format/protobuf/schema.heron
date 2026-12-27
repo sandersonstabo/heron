@@ -1,0 +1,380 @@
+gives Schema ⊎, Message ⊎, Field ⊎, Kind ⊎, Presence ⊎, Choices ⊎, Constant ⊎, Proto, UnknownType ⊎, read_proto, linked
+
+use std/data/list (try_fold)
+use std/data/map (Map)
+use std/data/map as maps
+use std/data/table
+use std/format/scan
+use std/text/text (split, starts_with, lower)
+
+Schema      = Schema {messages : Table Message, choices : Table Choices}
+Message     = Message {name : Text, fields : Map ℤ Field}
+Field       = Field {name : Text, number : ℤ, kind : Kind, presence : Presence, packed : Bool, one_of : Text, fallback : Maybe Constant, at : ℤ}
+Kind        = Double ⊎ Float ⊎ Int32 ⊎ Int64 ⊎ Uint32 ⊎ Uint64 ⊎ Sint32 ⊎ Sint64 ⊎ Fixed32 ⊎ Fixed64 ⊎ Sfixed32 ⊎ Sfixed64 ⊎ Boolean ⊎ Str ⊎ Octets
+    ⊎ Typed Text Text ⊎ Chosen Text ⊎ Inside Text ⊎ Grouped Text ⊎ Mapped Kind Kind
+Presence    = Required ⊎ Explicit ⊎ Implicit ⊎ Many
+Choices     = Choices {name : Text, numbers : Table ℤ, names : Map ℤ Text, closed : Bool}
+Constant    = Bare Text ⊎ Quote (Array Byte)
+Features    = Features {presence : Presence, packed : Bool, closed : Bool, grouped : Bool}
+Proto       = Proto {messages : List Message, choices : List Choices, added : List (Text × Text × List Field)}
+UnknownType = UnknownType Text
+Token       = Named Text ℤ ⊎ Digits Text ℤ ⊎ Quoted (Array Byte) ℤ ⊎ Mark Text ℤ ⊎ Ending ℤ
+Setting     = Setting Text Constant
+Body        = Body {fields : Map ℤ Field, names : Table 𝟙, features : Features}
+
+old_features    = Features {presence = Explicit, packed = False, closed = True, grouped = False}
+third_features  = Features {presence = Implicit, packed = True, closed = False, grouped = False}
+newest_features = Features {presence = Explicit, packed = True, closed = False, grouped = False}
+
+read_proto : Text → Proto ✗ BadText
+  t ↦ bytes t ▷ (src ↦ each_token src 0 [] ▷ (tokens ↦ file_from tokens; ✗ slip ✗ slip) ▷ (proto ↦ proto; ✗ slip ✗ bad_text src slip))
+
+each_token : Array Byte × ℤ × List Token → List Token ✗ Slip
+  trust finishes
+  src, from, found  ↦ skipped src from is_blank ▷ (at ↦ at ≥ #src ▷ (
+      True ↦ reverse (Ending at ∷ found);
+      False ↦ byte_at src at ▷ (b ↦ is_letter b ∨ b = 46 ∧ is_letter (byte_at src (at + 1)) ▷ (
+          True ↦ skipped src (at + 1) (b ↦ is_letter b ∨ is_digit b ∨ b = 46) ▷ (end ↦ each_token src end (Named (text_between src at end) at ∷ found));
+          False ↦ is_digit b ∨ b = 46 ∧ is_digit (byte_at src (at + 1)) ▷ (
+          True ↦ number_end src at ▷ (end ↦ each_token src end (Digits (text_between src at end) at ∷ found));
+          False ↦ b = 34 ∨ b = 39 ▷ (
+              True ↦ string_from src at (at + 1) b [] ▷ (made, end ↦ found ▷ (
+              Quoted before start ∷ rest ↦ each_token src end (Quoted (before ⧺ made) start ∷ rest);
+              _ ↦ each_token src end (Quoted made at ∷ found)));
+              False ↦ starts_at src at [47, 47] ▷ (
+              True ↦ each_token src (skipped src at (b ↦ b ≠ 10)) found;
+              False ↦ starts_at src at [47, 42] ▷ (
+              True ↦ place_of src [42, 47] (at + 2) ▷ (end ↦ end ≥ #src ▷ (True ✗ Slip at "this comment is never closed"; False ↦ each_token src (end + 2) found));
+              False ↦ is_mark b ▷ (True ↦ each_token src (at + 1) (Mark (text_between src at (at + 1)) at ∷ found); False ✗ Slip at "this cannot stand here")))))))))
+
+is_blank : Byte → Bool
+  b ↦ b = 32 ∨ b ∈ 9‥13
+
+is_letter : Byte → Bool
+  b ↦ b ∈ 65‥90 ∨ b ∈ 97‥122 ∨ b = 95
+
+is_digit : Byte → Bool
+  b ↦ b ∈ 48‥57
+
+is_mark : Byte → Bool
+  b ↦ b = 59 ∨ b = 61 ∨ b = 123 ∨ b = 125 ∨ b = 40 ∨ b = 41 ∨ b = 91 ∨ b = 93 ∨ b = 60 ∨ b = 62 ∨ b = 44 ∨ b = 45 ∨ b = 43 ∨ b = 58 ∨ b = 47 ∨ b = 46
+
+number_end : Array Byte × ℤ → ℤ
+  trust finishes
+  src, from  ↦ skipped src from (b ↦ is_letter b ∨ is_digit b ∨ b = 46) ▷ (at ↦ (byte_at src at = 45 ∨ byte_at src at = 43) ∧ (byte_at src (at - 1) = 101 ∨ byte_at src (at - 1) = 69) ∧ byte_at src (from + 1) ≠ 120 ▷ (
+      True ↦ skipped src (at + 1) is_digit;
+      False ↦ at))
+
+string_from : Array Byte × ℤ × ℤ × Byte × Array Byte → Array Byte × ℤ ✗ Slip
+  trust finishes
+  src, start, from, quote, found  ↦ skipped src from (b ↦ b ≠ quote ∧ b ≠ 92 ∧ b ≠ 10) ▷ (at ↦ at ≥ #src ∨ byte_at src at = 10 ▷ (
+      True ✗ Slip start "this text is not closed on its line";
+      False ↦ byte_at src at = 92 ▷ (
+          False ↦ (found ⧺ part src from at, at + 1);
+          True ↦ string_escape src (at + 1) ▷ (made, end ↦ string_from src start end quote (found ⧺ part src from at ⧺ made)))))
+
+part : Array Byte × ℤ × ℤ → Array Byte
+  src, from, end ↦ content_part src from (end - from) ▷ (b ↦ b; ✗ _ ↦ [])
+
+string_escape : Array Byte × ℤ → Array Byte × ℤ ✗ Slip
+  src, at ↦ byte_at src at ▷ (
+      110 ↦ ([10], at + 1);
+      116 ↦ ([9], at + 1);
+      114 ↦ ([13], at + 1);
+      97 ↦ ([7], at + 1);
+      98 ↦ ([8], at + 1);
+      102 ↦ ([12], at + 1);
+      118 ↦ ([11], at + 1);
+      120 ↦ based src (at + 1) (at + 3) 16 0;
+      88 ↦ based src (at + 1) (at + 3) 16 0;
+      117 ↦ (bytes (letter_of (hex_at src (at + 1) 4 0) at), at + 5);
+      85 ↦ (bytes (letter_of (hex_at src (at + 1) 8 0) at), at + 9);
+      b ↦ b ∈ 48‥55 ▷ (
+          True ↦ based src at (at + 3) 8 0;
+          False ↦ b = 92 ∨ b = 39 ∨ b = 34 ∨ b = 63 ▷ (True ↦ ([b], at + 1); False ✗ Slip (at - 1) "there is no such escape")))
+
+based : Array Byte × ℤ × ℤ × ℤ × ℤ → Array Byte × ℤ
+  src, at, end, base, n ↦ digit_of (byte_at src at) ▷ (d ↦ at < end ∧ d < base ▷ (True ↦ based src (at + 1) end base (n * base + d); False ↦ ([n mod 256], at)))
+
+digit_of : Byte → ℤ
+  b  ↦ b - 48   when b ∈ 48‥57
+  b  ↦ b - 55   when b ∈ 65‥70
+  b  ↦ b - 87   when b ∈ 97‥102
+  _  ↦ 99
+
+place : List Token → ℤ
+  Named _ at ∷ _   ↦ at
+  Digits _ at ∷ _  ↦ at
+  Quoted _ at ∷ _  ↦ at
+  Mark _ at ∷ _    ↦ at
+  Ending at ∷ _    ↦ at
+  []               ↦ 0
+
+after_mark : List Token × Text → List Token ✗ Slip
+  Mark m at ∷ rest, wanted  ↦ m = wanted ▷ (True ↦ rest; False ✗ Slip at ("`" ⧺ wanted ⧺ "` is needed here"))
+  tokens, wanted            ✗ Slip (place tokens) ("`" ⧺ wanted ⧺ "` is needed here")
+
+simple_name : List Token → Text × List Token ✗ Slip
+  Named w at ∷ rest  ↦ first_place (bytes w) 46 0 < #(bytes w) ▷ (True ✗ Slip at "a name without dots is needed here"; False ↦ (w, rest))
+  tokens             ✗ Slip (place tokens) "a name is needed here"
+
+file_from : List Token → Proto ✗ Slip
+  tokens ↦ tokens ▷ (
+      Named "syntax" _ ∷ Mark "=" _ ∷ Quoted w at ∷ rest ↦ text_part w 0 (#w) ▷ (
+      "proto2" ↦ (after_mark rest ";", old_features);
+      "proto3" ↦ (after_mark rest ";", third_features);
+      _ ✗ Slip at "this is not a syntax: `proto2` or `proto3`");
+      Named "edition" _ ∷ Mark "=" _ ∷ Quoted _ _ ∷ rest ↦ (after_mark rest ";", newest_features);
+      _ ↦ (tokens, old_features)) ▷ (rest, features ↦ each_thing rest "" features (Proto {messages = [], choices = [], added = []}))
+
+each_thing : List Token × Text × Features × Proto → Proto ✗ Slip
+  trust finishes
+  tokens, package, features, proto  ↦ tokens ▷ (
+      [] ↦ proto;
+      Ending _ ∷ _ ↦ proto;
+      Mark ";" _ ∷ rest ↦ each_thing rest package features proto;
+      Named "package" _ ∷ Named w _ ∷ rest ↦ each_thing (after_mark rest ";") w features proto;
+      Named "import" _ ∷ rest ↦ each_thing (after_import rest) package features proto;
+      Named "option" _ ∷ rest ↦ setting_from rest ▷ (setting, rest ↦ each_thing (after_mark rest ";") package (featured features setting) proto);
+      Named "service" _ ∷ Named _ _ ∷ Mark "{" at ∷ rest ↦ each_thing (after_body rest 1 at) package features proto;
+      Named "export" _ ∷ rest ↦ each_thing rest package features proto;
+      Named "local" _ ∷ rest ↦ each_thing rest package features proto;
+      Named "message" _ ∷ rest ↦ message_from rest package features proto 0 ▷ (_, rest, proto ↦ each_thing rest package features proto);
+      Named "enum" _ ∷ rest ↦ choices_from rest package features proto ▷ (rest, proto ↦ each_thing rest package features proto);
+      Named "extend" _ ∷ Named w _ ∷ rest ↦ extend_from rest w package features proto 0 ▷ (rest, proto ↦ each_thing rest package features proto);
+      _ ✗ Slip (place tokens) "`message`, `enum` or another declaration is needed here")
+
+after_import : List Token → List Token ✗ Slip
+  Named _ _ ∷ Quoted _ _ ∷ rest  ↦ after_mark rest ";"
+  Quoted _ _ ∷ rest              ↦ after_mark rest ";"
+  tokens                         ✗ Slip (place tokens) "the name of a file is needed here"
+
+after_body : List Token × ℤ × ℤ → List Token ✗ Slip
+  [], _, start                     ✗ Slip start "this `{` is never closed"
+  Ending _ ∷ _, _, start           ✗ Slip start "this `{` is never closed"
+  Mark "{" _ ∷ rest, depth, start  ↦ after_body rest (depth + 1) start
+  Mark "}" _ ∷ rest, depth, start  ↦ depth ≤ 1 ▷ (True ↦ rest; False ↦ after_body rest (depth - 1) start)
+  _ ∷ rest, depth, start           ↦ after_body rest depth start
+
+after_line : List Token → List Token ✗ Slip
+  Mark ";" _ ∷ rest  ↦ rest
+  [Ending at]        ✗ Slip at "`;` is needed here"
+  _ ∷ rest           ↦ after_line rest
+  []                 ✗ Slip 0 "`;` is needed here"
+
+setting_from : List Token → Setting × List Token ✗ Slip
+  tokens ↦ setting_name tokens "" ▷ (w, rest ↦ rest ▷ (
+      Named t _ ∷ rest ↦ (Setting w (Bare t), rest);
+      Digits t _ ∷ rest ↦ (Setting w (Bare t), rest);
+      Quoted b _ ∷ rest ↦ (Setting w (Quote b), rest);
+      Mark "-" _ ∷ Digits t _ ∷ rest ↦ (Setting w (Bare ("-" ⧺ t)), rest);
+      Mark "-" _ ∷ Named t _ ∷ rest ↦ (Setting w (Bare ("-" ⧺ t)), rest);
+      Mark "+" _ ∷ Digits t _ ∷ rest ↦ (Setting w (Bare t), rest);
+      Mark "{" at ∷ rest ↦ (Setting w (Bare ""), after_body rest 1 at);
+      _ ✗ Slip (place rest) "a value is needed here"))
+
+setting_name : List Token × Text → Text × List Token ✗ Slip
+  trust finishes
+  Named w _ ∷ rest, found    ↦ setting_name rest (found ⧺ w)
+  Mark "(" _ ∷ Named w _ ∷ Mark ")" _ ∷ rest, found  ↦ setting_name rest (found ⧺ "(" ⧺ w ⧺ ")")
+  Mark "." _ ∷ rest, found   ↦ setting_name rest (found ⧺ ".")
+  Mark "=" at ∷ rest, found  ↦ found = "" ▷ (True ✗ Slip at "the name of an option is needed here"; False ↦ (found, rest))
+  tokens, _                  ✗ Slip (place tokens) "`=` is needed here"
+
+settings_from : List Token → List Setting × List Token ✗ Slip
+  Mark "[" _ ∷ rest  ↦ each_setting rest []
+  tokens             ↦ ([], tokens)
+
+each_setting : List Token × List Setting → List Setting × List Token ✗ Slip
+  trust finishes
+  tokens, found  ↦ setting_from tokens ▷ (setting, rest ↦ rest ▷ (
+      Mark "," _ ∷ rest ↦ each_setting rest (setting ∷ found);
+      _ ↦ (setting ∷ found, after_mark rest "]")))
+
+featured : Features × Setting → Features
+  features, Setting name value ↦ (name, value) ▷ (
+      "features.field_presence", Bare "IMPLICIT" ↦ features {presence = Implicit};
+      "features.field_presence", Bare "EXPLICIT" ↦ features {presence = Explicit};
+      "features.field_presence", Bare t ↦ starts_with t "LEGACY" ▷ (True ↦ features {presence = Required}; False ↦ features);
+      "features.repeated_field_encoding", Bare t ↦ features {packed = t = "PACKED"};
+      "features.enum_type", Bare t ↦ features {closed = t = "CLOSED"};
+      "features.message_encoding", Bare t ↦ features {grouped = t = "DELIMITED"};
+      _, _ ↦ features)
+
+inside : Text × Text → Text
+  "", w     ↦ w
+  scope, w  ↦ scope ⧺ "." ⧺ w
+
+message_from : List Token × Text × Features × Proto × ℤ → Text × List Token × Proto ✗ Slip
+  trust finishes
+  tokens, scope, features, proto, depth  ↦ simple_name tokens ▷ (w, rest ↦ depth > 1000 ▷ (
+      True ✗ Slip (place tokens) "this is nested too deep";
+      False ↦ each_member (after_mark rest "{") (inside scope w) (Body {fields = maps.empty, names = empty, features}) proto "" depth ▷ (rest, body, proto ↦
+      (inside scope w, rest, proto {messages = Message {name = inside scope w, fields = body.fields} ∷ proto.messages}))))
+
+extend_from : List Token × Text × Text × Features × Proto × ℤ → List Token × Proto ✗ Slip
+  trust finishes
+  tokens, target, scope, features, proto, depth  ↦ each_member (after_mark tokens "{") scope (Body {fields = maps.empty, names = empty, features}) proto "" depth ▷ (rest, body, proto ↦
+      (rest, proto {added = (scope, target, map (maps.values body.fields) (f ↦ f {name = "[" ⧺ inside scope f.name ⧺ "]"})) ∷ proto.added}))
+
+each_member : List Token × Text × Body × Proto × Text × ℤ → List Token × Body × Proto ✗ Slip
+  trust finishes
+  tokens, scope, body, proto, one_of, depth  ↦ tokens ▷ (
+      Mark "}" _ ∷ rest ↦ (rest, body, proto);
+      Mark ";" _ ∷ rest ↦ each_member rest scope body proto one_of depth;
+      Named "export" _ ∷ rest ↦ each_member rest scope body proto one_of depth;
+      Named "local" _ ∷ rest ↦ each_member rest scope body proto one_of depth;
+      Named "message" _ ∷ Named w at ∷ Mark "{" next ∷ rest ↦ message_from (Named w at ∷ Mark "{" next ∷ rest) scope body.features proto (depth + 1) ▷ (_, rest, proto ↦ each_member rest scope body proto one_of depth);
+      Named "enum" _ ∷ Named w at ∷ Mark "{" next ∷ rest ↦ choices_from (Named w at ∷ Mark "{" next ∷ rest) scope body.features proto ▷ (rest, proto ↦ each_member rest scope body proto one_of depth);
+      Named "extend" _ ∷ Named w _ ∷ Mark "{" next ∷ rest ↦ extend_from (Mark "{" next ∷ rest) w scope body.features proto (depth + 1) ▷ (rest, proto ↦ each_member rest scope body proto one_of depth);
+      Named "oneof" _ ∷ Named w _ ∷ Mark "{" _ ∷ rest ↦ each_member rest scope body proto w (depth + 1) ▷ (rest, inner, proto ↦ each_member rest scope (inner {features = body.features}) proto one_of depth);
+      Named "option" _ ∷ rest ↦ setting_from rest ▷ (setting, rest ↦ each_member (after_mark rest ";") scope (body {features = featured body.features setting}) proto one_of depth);
+      Named "reserved" _ ∷ rest ↦ each_member (after_line rest) scope body proto one_of depth;
+      Named "extensions" _ ∷ rest ↦ each_member (after_line rest) scope body proto one_of depth;
+      Named "map" _ ∷ Mark "<" _ ∷ Named k at ∷ Mark "," _ ∷ Named v _ ∷ Mark ">" _ ∷ rest ↦ kind_named k scope ▷ (key ↦ may_be_key key ▷ (
+          False ✗ Slip at "the names in a map are whole numbers, texts or answers";
+          True ↦ field_from rest (Mapped key (kind_named v scope)) Many body one_of ▷ (rest, body ↦ each_member rest scope body proto one_of depth)));
+      Named "optional" _ ∷ Named w at ∷ rest ↦ labelled (Named w at ∷ rest) scope Explicit body proto one_of depth;
+      Named "required" _ ∷ Named w at ∷ rest ↦ labelled (Named w at ∷ rest) scope Required body proto one_of depth;
+      Named "repeated" _ ∷ Named w at ∷ rest ↦ labelled (Named w at ∷ rest) scope Many body proto one_of depth;
+      Named _ _ ∷ _ ↦ labelled tokens scope (one_of = "" ▷ (True ↦ body.features.presence; False ↦ Explicit)) body proto one_of depth;
+      _ ✗ Slip (place tokens) "a field or `}` is needed here")
+
+may_be_key : Kind → Bool
+  Double     ↦ False
+  Float      ↦ False
+  Octets     ↦ False
+  Typed _ _  ↦ False
+  _          ↦ True
+
+labelled : List Token × Text × Presence × Body × Proto × Text × ℤ → List Token × Body × Proto ✗ Slip
+  trust finishes
+  tokens, scope, presence, body, proto, one_of, depth  ↦ tokens ▷ (
+      Named "group" _ ∷ Named w at ∷ Mark "=" _ ∷ Digits n _ ∷ rest ↦ settings_from rest ▷ (_, opened ↦ message_from (Named w at ∷ opened) scope body.features proto (depth + 1) ▷ (whole_name, rest, proto ↦
+          each_member rest scope (noted body (Field {name = lower w, number = number_from n at, kind = Grouped whole_name, presence, packed = False, one_of, fallback = None, at})) proto one_of depth));
+      Named w _ ∷ rest ↦ field_from rest (kind_named w scope) presence body one_of ▷ (rest, body ↦ each_member rest scope body proto one_of depth);
+      _ ✗ Slip (place tokens) "the type of a field is needed here")
+
+field_from : List Token × Kind × Presence × Body × Text → List Token × Body ✗ Slip
+  tokens, kind, presence, body, one_of ↦ tokens ▷ (
+      Named w at ∷ Mark "=" _ ∷ Digits n place ∷ rest ↦ settings_from rest ▷ (settings, rest ↦ after_mark rest ";" ▷ (rest ↦ fold (reverse settings) body.features featured ▷ (features ↦
+          (rest, noted body (Field {name = w, number = number_from n place, kind = features.grouped ▷ (True ↦ grouped_kind kind; False ↦ kind), presence = settled presence body.features features, packed = packed_in settings features.packed, one_of, fallback = fallback_in settings, at})))));
+      Named _ _ ∷ rest ✗ Slip (place rest) "`=` and the number of this field are needed here";
+      _ ✗ Slip (place tokens) "the name of this field is needed here")
+
+settled : Presence × Features × Features → Presence
+  presence, before, after ↦ before.presence ≠ after.presence ∧ presence = before.presence ▷ (True ↦ after.presence; False ↦ presence)
+
+grouped_kind : Kind → Kind
+  Typed w scope  ↦ Typed w ("\n" ⧺ scope)
+  kind           ↦ kind
+
+packed_in : List Setting × Bool → Bool
+  [], packed                        ↦ packed
+  Setting "packed" (Bare t) ∷ _, _  ↦ t = "true"
+  _ ∷ rest, packed                  ↦ packed_in rest packed
+
+fallback_in : List Setting → Maybe Constant
+  []                           ↦ None
+  Setting "default" value ∷ _  ↦ Some value
+  _ ∷ rest                     ↦ fallback_in rest
+
+noted : Body × Field → Body ✗ Slip
+  body, f ↦ f.number < 1 ∨ f.number > 536870911 ∨ f.number ∈ 19000‥19999 ▷ (
+      True ✗ Slip f.at "a field has a number in 1‥536870911, and not in 19000‥19999";
+      False ↦ maps.has body.fields f.number ▷ (
+          True ✗ Slip f.at ("the number " ⧺ decimal f.number ⧺ " is already taken");
+          False ↦ has body.names f.name ▷ (
+              True ✗ Slip f.at ("the name `" ⧺ f.name ⧺ "` is already taken");
+              False ↦ body {fields = maps.put body.fields f.number f, names = put body.names f.name ()})))
+
+number_from : Text × ℤ → ℤ ✗ Slip
+  t, at ↦ bytes t ▷ (b ↦ (byte_at b 0 = 48 ∧ (byte_at b 1 = 120 ∨ byte_at b 1 = 88) ▷ (True ↦ (2, 16); False ↦ byte_at b 0 = 48 ▷ (True ↦ (0, 8); False ↦ (0, 10)))) ▷ (from, base ↦
+      #b > from ∧ #b < 100 ∧ skipped b from (b ↦ digit_of b < base) = #b ▷ (True ↦ value_in b from base 0; False ✗ Slip at "a whole number is needed here")))
+
+value_in : Array Byte × ℤ × ℤ × ℤ → ℤ
+  b, at, _, n     ↦ n   when at ≥ #b
+  b, at, base, n  ↦ value_in b (at + 1) base (n * base + digit_of (byte_at b at))
+
+choices_from : List Token × Text × Features × Proto → List Token × Proto ✗ Slip
+  tokens, scope, features, proto ↦ simple_name tokens ▷ (w, rest ↦ each_choice (after_mark rest "{") (Choices {name = inside scope w, numbers = empty, names = maps.empty, closed = features.closed}) features ▷ (rest, made ↦
+      maps.size made.names = 0 ▷ (True ✗ Slip (place tokens) "an enum needs a name inside"; False ↦ (rest, proto {choices = made ∷ proto.choices}))))
+
+each_choice : List Token × Choices × Features → List Token × Choices ✗ Slip
+  trust finishes
+  tokens, made, features  ↦ tokens ▷ (
+      Mark "}" _ ∷ rest ↦ (rest, made);
+      Mark ";" _ ∷ rest ↦ each_choice rest made features;
+      Named "option" _ ∷ rest ↦ setting_from rest ▷ (setting, rest ↦ featured features setting ▷ (features ↦ each_choice (after_mark rest ";") (made {closed = features.closed}) features));
+      Named "reserved" _ ∷ rest ↦ each_choice (after_line rest) made features;
+      Named w _ ∷ Mark "=" _ ∷ Mark "-" _ ∷ Digits n at ∷ rest ↦ each_choice (after_mark (after_settings rest) ";") (with_choice made w (-(number_from n at)) at) features;
+      Named w _ ∷ Mark "=" _ ∷ Digits n at ∷ rest ↦ each_choice (after_mark (after_settings rest) ";") (with_choice made w (number_from n at) at) features;
+      _ ✗ Slip (place tokens) "a name with a number, or `}`, is needed here")
+
+with_choice : Choices × Text × ℤ × ℤ → Choices ✗ Slip
+  made, w, n, at ↦ has made.numbers w ▷ (
+      True ✗ Slip at ("the name `" ⧺ w ⧺ "` is already taken");
+      False ↦ made {numbers = put made.numbers w n, names = maps.has made.names n ▷ (True ↦ made.names; False ↦ maps.put made.names n w)})
+
+after_settings : List Token → List Token ✗ Slip
+  tokens ↦ settings_from tokens ▷ (_, rest ↦ rest)
+
+kind_named : Text × Text → Kind
+  "double", _    ↦ Double
+  "float", _     ↦ Float
+  "int32", _     ↦ Int32
+  "int64", _     ↦ Int64
+  "uint32", _    ↦ Uint32
+  "uint64", _    ↦ Uint64
+  "sint32", _    ↦ Sint32
+  "sint64", _    ↦ Sint64
+  "fixed32", _   ↦ Fixed32
+  "fixed64", _   ↦ Fixed64
+  "sfixed32", _  ↦ Sfixed32
+  "sfixed64", _  ↦ Sfixed64
+  "bool", _      ↦ Boolean
+  "string", _    ↦ Str
+  "bytes", _     ↦ Octets
+  w, scope       ↦ Typed w scope
+
+linked : List Proto → Schema ✗ UnknownType
+  protos ↦ fold protos ([], [], []) ((ms, cs, more), p ↦ (p.messages ⧺ ms, p.choices ⧺ cs, p.added ⧺ more)) ▷ (messages, choices, added ↦
+      (names_of (map messages (m ↦ m.name)) empty, fold choices empty (all, c ↦ put all c.name c)) ▷ (names, choices ↦
+      extended (try_fold messages empty (all, m ↦ put all m.name (m {fields = linked_fields m.fields names choices}))) added names choices ▷ (messages ↦ Schema {messages, choices})))
+
+names_of : List Text × Table 𝟙 → Table 𝟙
+  ws, found ↦ fold ws found (found, w ↦ put found w ())
+
+linked_fields : Map ℤ Field × Table 𝟙 × Table Choices → Map ℤ Field ✗ UnknownType
+  fields, names, choices ↦ try_fold (maps.values fields) maps.empty (all, f ↦ maps.put all f.number (f {kind = linked_kind f.kind names choices}))
+
+extended : Table Message × List (Text × Text × List Field) × Table 𝟙 × Table Choices → Table Message ✗ UnknownType
+  trust finishes
+  messages, [], _, _  ↦ messages
+  messages, (scope, target, fields) ∷ rest, names, choices  ↦ linked_kind (Typed target scope) names choices ▷ (
+      Inside w ↦ find messages w ▷ (
+          Some m ↦ extended (put messages w (m {fields = try_fold fields m.fields (all, f ↦ maps.put all f.number (f {kind = linked_kind f.kind names choices}))})) rest names choices;
+          None ✗ UnknownType target);
+      _ ✗ UnknownType target)
+
+linked_kind : Kind × Table 𝟙 × Table Choices → Kind ✗ UnknownType
+  trust finishes
+  Typed w scope, names, choices  ↦ starts_with scope "\n" ▷ (
+      True ↦ linked_kind (Typed w (text_between (bytes scope) 1 (#(bytes scope)))) names choices ▷ (Inside w ↦ Grouped w; kind ↦ kind);
+      False ↦ starts_with w "." ▷ (
+          True ↦ resolved w (text_between (bytes w) 1 (#(bytes w))) names choices ▷ (Some kind ↦ kind; None ✗ UnknownType w);
+          False ↦ searched w (split scope ".") names choices))
+  Mapped k v, names, choices     ↦ Mapped k (linked_kind v names choices)
+  kind, _, _                     ↦ kind
+
+resolved : Text × Text × Table 𝟙 × Table Choices → Maybe Kind
+  _, whole_name, names, choices ↦ has names whole_name ▷ (True ↦ Some (Inside whole_name); False ↦ has choices whole_name ▷ (True ↦ Some (Chosen whole_name); False ↦ None))
+
+searched : Text × List Text × Table 𝟙 × Table Choices → Kind ✗ UnknownType
+  w, scope, names, choices ↦ each_scope w (reverse scope) names choices
+
+each_scope : Text × List Text × Table 𝟙 × Table Choices → Kind ✗ UnknownType
+  trust finishes
+  w, scope, names, choices  ↦ resolved w (inside (join (reverse scope) ".") w) names choices ▷ (
+      Some kind ↦ kind;
+      None ↦ scope ▷ ([] ✗ UnknownType w; _ ∷ outer ↦ each_scope w outer names choices))

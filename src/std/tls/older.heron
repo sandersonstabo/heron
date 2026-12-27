@@ -1,0 +1,266 @@
+gives Older, Act ⊎, fallen_from, heard, changed, older_sealed, older_opened, older_exported, older_finishes
+
+use std/crypto/aes_gcm as gcm
+use std/crypto/chacha20_poly1305 as chacha
+use std/crypto/hmac
+use std/crypto/refused
+use std/crypto/secret (same_bytes)
+use std/data/bytes (big_bytes, big_number, joined)
+use std/hash/blocks (Hidden)
+use std/hash/sha256 as sha256
+use std/hash/sha384 as sha384
+use std/tls/handshake as shake
+use std/tls/handshake (Alert, Config, Handshake, Identity, Key, Meeting, NotTrusted, Resumption)
+use std/tls/message
+use std/tls/schedule (Sealing, Suite, digest, nonce_for)
+
+Act   = Say (Array Byte) ⊎ Reads Sealing ⊎ Writes Sealing ⊎ Met Meeting ⊎ Done Meeting ⊎ Kept Resumption ⊎ Declines
+Phase = WantsCertificates ⊎ WantsShare Key ⊎ WantsDone ⊎ WantsClientKey ⊎ WantsVerify Key ⊎ WantsChange ⊎ WantsFinished ⊎ Settled
+Older = Older {base : Handshake, phase : Phase, said : List (Array Byte), kept : Array Byte, client_random : Array Byte, server_random : Array Byte, rsa : Bool, extended : Bool, share : Array Byte, key : Maybe Key, request : Maybe (List ℤ), master : Array Hidden, promised : Bool, ticket : Maybe (ℤ × Array Byte), resumed : Bool, meeting : Meeting, acts : List Act}
+
+nothing : Array Byte = []
+
+nothing_hidden : Array Hidden = secret_bytes []
+
+curve_mark : Array Byte = [3]
+
+known_kinds : Array Byte = [2, 1, 64]
+
+no_renewal : Array Byte = [0]
+
+whole_points : Array Byte = [1, 0]
+
+lowered : Array Byte = [68, 79, 87, 78, 71, 82, 68, 1]
+
+stretched : Suite × Array Hidden × Text × Array Byte × ℤ → Array Hidden
+  suite, key, label, seed, size ↦ bytes label ⧺ seed ▷ (seed ↦ each_stretched suite key (secret_bytes seed) (secret_bytes seed) size nothing_hidden)
+
+each_stretched : Suite × Array Hidden × Array Hidden × Array Hidden × ℤ × Array Hidden → Array Hidden
+  trust finishes
+  suite, key, seed, a, size, made  ↦ #made ≥ size ▷ (True ↦ part made 0 size; False ↦ keyed suite key a ▷ (a ↦ each_stretched suite key seed a size (made ⧺ keyed suite key (a ⧺ seed))))
+
+keyed : Suite × Array Hidden × Array Hidden → Array Hidden
+  Aes256, key, content  ↦ hmac_secret sha384.method key content
+  _, key, content       ↦ hmac_secret sha256.method key content
+
+aes_nonce : Sealing → Array Byte
+  s ↦ s.nonce ⧺ big_bytes s.count 8
+
+about : Sealing × ℤ × ℤ → Array Byte
+  s, kind, size ↦ joined [big_bytes s.count 8, big_bytes kind 1, big_bytes 0x0303 2, big_bytes size 2]
+
+older_sealed : Sealing × ℤ × Array Byte → Array Byte ✗ Refused
+  s, kind, content ↦ secret_bytes content ▷ (hidden ↦ s.suite ▷ (
+      ChaCha ↦ chacha.sealed s.key (nonce_for s.nonce s.count) (about s kind (#content)) hidden;
+      _ ↦ big_bytes s.count 8 ⧺ gcm.sealed s.key (aes_nonce s) (about s kind (#content)) hidden))
+
+older_opened : Sealing × ℤ × Array Byte → Array Hidden ✗ Refused
+  s, kind, content ↦ s.suite ▷ (
+      ChaCha ↦ #content < 16 ▷ (True ✗ BadSeal; False ↦ chacha.opened s.key (nonce_for s.nonce s.count) (about s kind (#content - 16)) content);
+      _ ↦ #content < 24 ▷ (True ✗ BadSeal; False ↦ gcm.opened s.key (s.nonce ⧺ part content 0 8) (about s kind (#content - 24)) (part content 8 (#content - 8))))
+
+act : Older × Act → Older
+  o, a ↦ o {acts = a ∷ o.acts}
+
+framed : ℤ × Array Byte → Array Byte
+  kind, body ↦ joined [big_bytes kind 1, big_bytes (#body) 3, body]
+
+say : Older × ℤ × Array Byte → Older
+  o, kind, body ↦ framed kind body ▷ (b ↦ act (o {said = o.said ⧺ [b]}) (Say b))
+
+noted : Older × Array Byte → Older
+  o, b ↦ o {said = o.said ⧺ [b]}
+
+read : ∀ A. (𝟙 → A ✗ BadHandshake) → A ✗ Alert
+  f ↦ f () ▷ (x ↦ x; ✗ BadHandshake code why ✗ Alert code why)
+
+fallen_from : Handshake × Array Byte → Older × List Act ✗ Alert
+  h, b ↦ Older {base = h, phase = WantsCertificates, said = [], kept = nothing, client_random = nothing, server_random = nothing, rsa = False, extended = False, share = nothing, key = None, request = None, master = nothing_hidden, promised = False, ticket = None, resumed = False, meeting = h.meeting {older = True}, acts = []} ▷ (o ↦
+      read (_ ↦ message_from (item_at b 0) (part b 4 (#b - 4))) ▷ (
+      ServerHello random session suite extensions ↦ on_server_hello (o {said = [h.hello, b], client_random = h.random, server_random = random}) session suite extensions;
+      ClientHello random session suites extensions ↦ on_client_hello (o {said = [b], client_random = random, server_random = joined [part h.random 0 24, lowered]}) (big_number b 4 2) session suites extensions;
+      _ ✗ Alert 10 "a message came that nobody expected") ▷ (o ↦ taken (each_message (o {kept = nothing}) h.kept 0)))
+
+taken : Older → Older × List Act
+  o ↦ (o {acts = []}, reverse o.acts)
+
+heard : Older × Array Byte → Older × List Act ✗ Alert
+  o, more ↦ taken (each_message (o {kept = nothing}) (#o.kept = 0 ▷ (True ↦ more; False ↦ o.kept ⧺ more)) 0)
+
+each_message : Older × Array Byte × ℤ → Older ✗ Alert
+  trust finishes
+  o, b, at  ↦ #b - at < 4 ▷ (
+      True ↦ o {kept = part b at (#b - at)};
+      False ↦ big_number b (at + 1) 3 ▷ (size ↦ size > 262144 ▷ (
+      True ✗ Alert 50 "a message is too large";
+      False ↦ at + 4 + size > #b ▷ (
+          True ↦ o {kept = part b at (#b - at)};
+          False ↦ each_message (one_message o (item_at b at) (part b (at + 4) size) (part b at (4 + size))) b (at + 4 + size)))))
+
+one_message : Older × ℤ × Array Byte × Array Byte → Older ✗ Alert
+  o, kind, body, b ↦ (o.phase, kind) ▷ (
+      WantsCertificates, 11 ↦ on_certificates (noted o b) (read (_ ↦ certificates_in body));
+      WantsShare key, 12 ↦ on_share (noted o b) key body;
+      WantsDone, 13 ↦ o.request ≠ None ▷ (True ✗ Alert 10 "this request does not belong here"; False ↦ (noted o b) {request = Some (read (_ ↦ asked_schemes body))});
+      WantsDone, 14 ↦ #body > 0 ▷ (True ✗ Alert 50 "bytes are left over in a message"; False ↦ on_done (noted o b));
+      WantsClientKey, 16 ↦ on_client_key (noted o b) body;
+      WantsVerify key, 15 ↦ on_verify o b key body;
+      WantsChange, 4 ↦ o.base.serves ∨ ¬ o.promised ∨ o.ticket ≠ None ▷ (True ✗ Alert 10 "a ticket came that nobody expected"; False ↦ (noted o b) {ticket = Some (read (_ ↦ ticket_in body))});
+      WantsFinished, 20 ↦ on_finished o b body;
+      Settled, 0 ↦ o.base.serves ▷ (True ✗ Alert 10 "a client does not ask for a hello"; False ↦ act o Declines);
+      Settled, 1 ↦ o.base.serves ▷ (True ↦ act o Declines; False ✗ Alert 10 "a server does not ask");
+      _, _ ✗ Alert 10 "a message came that nobody expected")
+
+certificates_in : Array Byte → List (Array Byte) ✗ BadHandshake
+  body ↦ vector_at body 0 3 ▷ (all, at ↦ at ≠ #body ▷ (True ✗ BadHandshake 50 "bytes are left over in a message"; False ↦ each_certificate all 0 []))
+
+each_certificate : Array Byte × ℤ × List (Array Byte) → List (Array Byte) ✗ BadHandshake
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ reverse found; False ↦ vector_at b at 3 ▷ (one, at ↦ each_certificate b at (one ∷ found)))
+
+certificates_bytes : List (Array Byte) → Array Byte
+  chain ↦ vector (joined (map chain (c ↦ vector c 3))) 3
+
+asked_schemes : Array Byte → List ℤ ✗ BadHandshake
+  body ↦ vector_at body 0 1 ▷ (_, at ↦ vector_at body at 2 ▷ (schemes, _ ↦ numbers_in (vector schemes 2) 2))
+
+ticket_in : Array Byte → ℤ × Array Byte ✗ BadHandshake
+  body ↦ (number_at body 0 4, vector_at body 4 2) ▷ (lasts, (ticket, _) ↦ (lasts, ticket))
+
+on_server_hello : Older × Array Byte × ℤ × List Extension → Older ✗ Alert
+  o, session, number, extensions ↦ (shake.must (shake.older_suite number) 47 "the server chose an unknown suite", shake.chosen_protocol o.base (extension extensions 16)) ▷ ((suite, rsa), protocol ↦ o.base ▷ (h ↦
+      (shake.right (keep h.config.suites (s ↦ s = suite) ≠ []) 47 "the server chose a suite nobody offered", shake.right (keep extensions (k, _ ↦ ¬ (k = 0 ∨ k = 10 ∨ k = 11 ∨ k = 16 ∨ k = 23 ∨ k = 35 ∨ k = 0xFF01)) = []) 110 "the server answers what nobody asked", shake.right ((extension extensions 0xFF01 ▷ (Some b ↦ b = no_renewal; None ↦ True))) 40 "the server renews a connection that is new") ▷ (_, _, _ ↦
+      extension extensions 23 ≠ None ▷ (extended ↦ o {rsa, extended, promised = extension extensions 35 ≠ None, meeting = o.meeting {suite, protocol, extras = extensions}} ▷ (o ↦ resumes h session ▷ (
+          Some r ↦ shake.right (extended ∧ r.suite = suite) 47 "the server resumes something else" ▷ (_ ↦ o {resumed = True, master = r.secret_key, meeting = o.meeting {resumed = True}, phase = WantsChange} ▷ (o ↦ act o (Met o.meeting)));
+          None ↦ o))))))
+
+resumes : Handshake × Array Byte → Maybe Resumption
+  h, session ↦ h.resumption ▷ (Some r ↦ r.older ∧ #session > 0 ∧ session = h.session ▷ (True ↦ Some r; False ↦ None); None ↦ None)
+
+on_certificates : Older × List (Array Byte) → Older ✗ Alert
+  o, chain ↦ o.base ▷ (h ↦ chain = [] ▷ (
+      True ↦ h.serves ∧ h.config.asking = shake.Asks ▷ (True ↦ o {phase = WantsClientKey}; False ↦ h.serves ▷ (True ✗ Alert 40 "the client shows no certificate"; False ✗ Alert 50 "the server shows no certificate"));
+      False ↦ h.config.judge chain (h.serves ▷ (True ↦ ""; False ↦ h.name)) ▷ (
+      key ↦ o {meeting = o.meeting {chain}, key = Some key, phase = h.serves ▷ (True ↦ WantsClientKey; False ↦ WantsShare key)};
+      ✗ NotTrusted code why ✗ Alert code why)))
+
+proven : Older × Key × ℤ × Array Byte × Array Byte → 𝟙 ✗ Alert
+  o, key, scheme, content, signature ↦ (shake.right (keep o.base.config.schemes (n ↦ n = scheme) ≠ []) 47 "the signature is of a kind nobody asked for", shake.right (key.verify scheme content signature) 51 "the signature is wrong") ▷ (_, _ ↦ ())
+
+on_share : Older × Key × Array Byte → Older ✗ Alert
+  o, key, body ↦ read (_ ↦ share_in body) ▷ (number, share, at, scheme, signature ↦ keep o.base.config.groups (g ↦ g ≠ shake.X25519MlKem768 ∧ shake.group_number g = number) ▷ (
+      group ∷ _ ↦ (shake.right (shake.is_rsa scheme = o.rsa) 47 "the signature does not fit the suite", proven o key scheme (joined [o.client_random, o.server_random, part body 0 at]) signature) ▷ (_, _ ↦ o {share, phase = WantsDone, meeting = o.meeting {group}} ▷ (o ↦ act o (Met o.meeting)));
+      [] ✗ Alert 47 "the server chose a group nobody offered"))
+
+share_in : Array Byte → ℤ × Array Byte × ℤ × ℤ × Array Byte ✗ BadHandshake
+  body ↦ (number_at body 0 1, number_at body 1 2, vector_at body 3 1) ▷ (kind, number, (share, at) ↦ kind ≠ 3 ▷ (
+      True ✗ BadHandshake 47 "the server's key is of an unknown kind";
+      False ↦ (number_at body at 2, vector_at body (at + 2) 2) ▷ (scheme, (signature, next) ↦ next ≠ #body ▷ (True ✗ BadHandshake 50 "bytes are left over in a message"; False ↦ (number, share, at, scheme, signature)))))
+
+on_done : Older → Older ✗ Alert
+  o ↦ (o.request, shake.private_key o.base.config o.meeting.group 3) ▷ (request, (key, public) ↦ (request ▷ (Some schemes ↦ shake.fit_identity o.base.config.identities "" schemes; None ↦ None)) ▷ (own ↦
+      (request ▷ (None ↦ o; Some _ ↦ say o 11 (certificates_bytes (own ▷ (Some (identity, _) ↦ identity.chain; None ↦ []))))) ▷ (o ↦ say o 16 (vector public 1) ▷ (o ↦ mastered o (shake.agreed_on o.meeting.group key o.share) ▷ (o ↦
+      (own ▷ (Some (identity, scheme) ↦ say o 15 (big_bytes scheme 2 ⧺ vector (signed o identity scheme (joined o.said)) 2); None ↦ o)) ▷ (o ↦ (own_finish o) {phase = WantsChange}))))))
+
+signed : Older × Identity × ℤ × Array Byte → Array Byte ✗ Alert
+  o, identity, scheme, content ↦ identity.sign scheme content (shake.random_bytes o.base.config "signature" 64) ▷ (b ↦ b; ✗ _ ✗ Alert 80 "the own key cannot sign")
+
+mastered : Older × Array Hidden → Older
+  o, shared ↦ o.meeting.suite ▷ (suite ↦ o {master = o.extended ▷ (
+      True ↦ stretched suite shared "extended master secret" (digest suite o.said) 48;
+      False ↦ stretched suite shared "master secret" (o.client_random ⧺ o.server_random) 48)})
+
+sealing_of : Older × Bool → Sealing
+  o, by_server ↦ o.meeting.suite ▷ (suite ↦ (suite = Aes128 ▷ (True ↦ 16; False ↦ 32), suite = ChaCha ▷ (True ↦ 12; False ↦ 4), by_server ▷ (True ↦ 1; False ↦ 0)) ▷ (key, nonce, place ↦
+      stretched suite o.master "key expansion" (o.server_random ⧺ o.client_random) (2 * key + 2 * nonce) ▷ (b ↦ Sealing {suite, key = part b (place * key) key, nonce = revealed_bytes (part b (2 * key + place * nonce) nonce), count = 0})))
+
+finish_of : Older × Bool → Array Byte
+  o, by_server ↦ o.meeting.suite ▷ (suite ↦ revealed_bytes (stretched suite o.master (by_server ▷ (True ↦ "server finished"; False ↦ "client finished")) (digest suite o.said) 12))
+
+own_finish : Older → Older
+  o ↦ say (act o (Writes (sealing_of o o.base.serves))) 20 (finish_of o o.base.serves)
+
+changed : Older → Older × List Act ✗ Alert
+  o ↦ o.phase ▷ (
+      WantsChange ↦ #o.kept > 0 ▷ (True ✗ Alert 10 "a message runs over a change of keys"; False ↦ taken (act (o {phase = WantsFinished}) (Reads (sealing_of o (¬ o.base.serves)))));
+      _ ✗ Alert 10 "a change of keys came too early")
+
+on_finished : Older × Array Byte × Array Byte → Older ✗ Alert
+  o, b, proof ↦ shake.right (same_bytes proof (finish_of o (¬ o.base.serves))) 51 "the other side's end of the handshake is wrong" ▷ (_ ↦ noted o b ▷ (o ↦
+      (o.resumed = o.base.serves ▷ (True ↦ o; False ↦ own_finish (ticket_given o))) ▷ (o ↦ act (o {phase = Settled}) (Done o.meeting) ▷ (o ↦ o.ticket ▷ (
+      Some (lasts, ticket) ↦ #ticket > 0 ∧ o.extended ▷ (True ↦ act o (Kept (Resumption {suite = o.meeting.suite, secret_key = o.master, ticket, add = 0, lasts = lasts = 0 ▷ (True ↦ 7200; False ↦ lasts), got_at = o.base.config.now, early = 0, protocol = o.meeting.protocol, name = o.base.name, older = True})); False ↦ o);
+      None ↦ o)))))
+
+on_client_hello : Older × ℤ × Array Byte × List ℤ × List Extension → Older ✗ Alert
+  o, version, session, suites, extensions ↦ o.base ▷ (h ↦ (
+      shake.right (version ≥ 0x0303 ∧ (extension extensions 43 = None ∨ keep (shake.versions_in extensions) (n ↦ n = 0x0303) ≠ [])) 70 "the client speaks only older versions",
+      shake.right (keep suites (n ↦ n = 0x5600) = []) 86 "somebody lowered the version",
+      shake.shown_name extensions, shake.common_protocol h (extension extensions 16)) ▷ (_, _, name, protocol ↦
+      o {extended = extension extensions 23 ≠ None, promised = extension extensions 35 ≠ None ∧ gives_tickets h.config ∧ h.config.asking = shake.Never ∧ extension extensions 23 ≠ None, meeting = o.meeting {name, protocol, extras = extensions}} ▷ (o ↦
+      reopened o suites (extension extensions 35) ▷ (
+      Some (suite, rsa, master) ↦ o {rsa, master, resumed = True, meeting = o.meeting {suite, resumed = True}, phase = WantsChange} ▷ (o ↦ own_finish (greeted (act o (Met o.meeting)) session suites extensions False));
+      None ↦ fresh o suites extensions))))
+
+gives_tickets : Config → Bool
+  config ↦ config.tickets ▷ (Some _ ↦ True; None ↦ False)
+
+greeted : Older × Array Byte × List ℤ × List Extension × Bool → Older
+  o, session, suites, extensions, ticket ↦ message_bytes (ServerHello {random = o.server_random, session, suite = shake.older_number o.meeting.suite o.rsa, extensions = answers o suites extensions ticket}) ▷ (b ↦ act (noted o b) (Say b))
+
+answers : Older × List ℤ × List Extension × Bool → List Extension
+  o, suites, extensions, ticket ↦ (extension extensions 0xFF01 ≠ None ∨ keep suites (n ↦ n = 0xFF) ≠ [] ▷ (True ↦ [(0xFF01, no_renewal)]; False ↦ [])) ⧺ (o.extended ▷ (True ↦ [(23, nothing)]; False ↦ [])) ⧺ (extension extensions 11 ≠ None ▷ (True ↦ [(11, whole_points)]; False ↦ []))
+      ⧺ (o.meeting.protocol ▷ (Some p ↦ [(16, words_bytes [p])]; None ↦ [])) ⧺ (ticket ▷ (True ↦ [(35, nothing)]; False ↦ []))
+
+fresh : Older × List ℤ × List Extension → Older ✗ Alert
+  o, suites, extensions ↦ o.base ▷ (h ↦ (own_suites h.config suites, shake.numbers_or_none extensions 13, extension extensions 10 ▷ (Some _ ↦ shake.numbers_or_none extensions 10; None ↦ [23])) ▷ (both, schemes, groups ↦
+      (shake.fit_identity h.config.identities o.meeting.name (keep schemes (n ↦ keep both (_, rsa ↦ rsa = shake.is_rsa n) ≠ [])), keep h.config.groups (g ↦ g ≠ shake.X25519MlKem768 ∧ keep groups (n ↦ n = shake.group_number g) ≠ [])) ▷ (
+      Some (identity, scheme), group ∷ _ ↦ (keep both (_, rsa ↦ rsa = shake.is_rsa scheme), shake.private_key h.config group 3) ▷ (
+      (suite, rsa) ∷ _, (_, public) ↦ o {rsa, meeting = o.meeting {suite, group}} ▷ (o ↦ say (greeted (act o (Met o.meeting)) nothing suites extensions o.promised) 11 (certificates_bytes identity.chain) ▷ (o ↦
+      joined [curve_mark, big_bytes (shake.group_number group) 2, vector public 1] ▷ (share ↦ say o 12 (joined [share, big_bytes scheme 2, vector (signed o identity scheme (joined [o.client_random, o.server_random, share])) 2]) ▷ (o ↦
+      (h.config.asking = shake.Never ▷ (True ↦ o {phase = WantsClientKey}; False ↦ (say o 13 (joined [vector known_kinds 1, numbers_bytes h.config.schemes 2, big_bytes 0 2])) {phase = WantsCertificates})) ▷ (o ↦ say o 14 nothing)))));
+      _, _ ✗ Alert 40 "no suite is known to both sides");
+      _, [] ✗ Alert 40 "no group is known to both sides";
+      _, _ ✗ Alert 40 "no certificate fits what the client can check")))
+
+own_suites : Config × List ℤ → List (Suite × Bool)
+  config, suites ↦ each_own config.suites suites
+
+each_own : List Suite × List ℤ → List (Suite × Bool)
+  [], _             ↦ []
+  s ∷ rest, suites  ↦ (offers_older suites s False ⧺ offers_older suites s True) ⧺ each_own rest suites
+
+offers_older : List ℤ × Suite × Bool → List (Suite × Bool)
+  suites, s, rsa ↦ keep suites (n ↦ n = shake.older_number s rsa) = [] ▷ (True ↦ []; False ↦ [(s, rsa)])
+
+on_client_key : Older × Array Byte → Older ✗ Alert
+  o, body ↦ (read (_ ↦ vector_at body 0 1), shake.private_key o.base.config o.meeting.group 3) ▷ ((public, at), (key, _) ↦ shake.right (at = #body) 50 "bytes are left over in a message" ▷ (_ ↦
+      (mastered o (shake.agreed_on o.meeting.group key public)) {phase = o.key ▷ (Some key ↦ WantsVerify key; None ↦ WantsChange)}))
+
+on_verify : Older × Array Byte × Key × Array Byte → Older ✗ Alert
+  o, b, key, body ↦ read (_ ↦ (number_at body 0 2, vector_at body 2 2)) ▷ (scheme, (signature, _) ↦ proven o key scheme (joined o.said) signature ▷ (_ ↦ (noted o b) {phase = WantsChange}))
+
+ticket_given : Older → Older
+  o ↦ (o.promised ∧ o.base.serves, o.base.config.tickets) ▷ (
+      True, Some key ↦ o.base.config ▷ (config ↦ revealed_bytes (shake.random_bytes config "ticket nonce" 24) ▷ (nonce ↦
+          chacha.sealed_long key nonce (bytes "heron older ticket") (secret_bytes (joined [big_bytes (shake.older_number o.meeting.suite o.rsa) 2, big_bytes config.now 8, vector (bytes o.meeting.name) 2]) ⧺ o.master) ▷ (
+          b ↦ say o 4 (joined [big_bytes config.ticket_lasts 4, vector (nonce ⧺ b) 2]);
+          ✗ _ ↦ say o 4 (big_bytes 0 6))));
+      _, _ ↦ o)
+
+reopened : Older × List ℤ × Maybe (Array Byte) → Maybe (Suite × Bool × Array Hidden)
+  o, suites, ticket ↦ (o.promised, ticket, o.base.config.tickets) ▷ (
+      True, Some t, Some key ↦ #t < 40 ▷ (True ↦ None; False ↦ chacha.opened_long key (part t 0 24) (bytes "heron older ticket") (part t 24 (#t - 24)) ▷ (b ↦ ticket_from o suites (revealed_bytes b); ✗ _ ↦ None));
+      _, _, _ ↦ None)
+
+ticket_from : Older × List ℤ × Array Byte → Maybe (Suite × Bool × Array Hidden)
+  o, suites, b ↦ (number_at b 0 2, number_at b 2 8, vector_at b 10 2) ▷ (
+      n, given_at, (name, at) ↦ o.base.config ▷ (config ↦ config.now < given_at + config.ticket_lasts * 1000 ∧ text_of_bytes name = Some o.meeting.name ∧ keep suites (s ↦ s = n) ≠ [] ▷ (
+      True ↦ shake.older_suite n ▷ (Some (suite, rsa) ↦ keep config.suites (s ↦ s = suite) ≠ [] ▷ (True ↦ Some (suite, rsa, secret_bytes (part b at (#b - at))); False ↦ None); None ↦ None);
+      False ↦ None));
+      ✗ _ ↦ None)
+
+older_exported : Older × Text × Array Byte × ℤ → Maybe (Array Hidden)
+  o, label, context, size ↦ o.extended ▷ (True ↦ Some (stretched o.meeting.suite o.master label (joined [o.client_random, o.server_random, #context = 0 ▷ (True ↦ nothing; False ↦ vector context 2)]) size); False ↦ None)
+
+older_finishes : Older → Bool
+  o ↦ o.phase ▷ (Settled ↦ True; _ ↦ False)

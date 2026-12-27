@@ -1,0 +1,57 @@
+gives pack, pack_with, unpack, unpack_up_to, unpack_from
+
+use std/compress/deflate as deflate
+use std/compress/output
+use std/data/words
+use std/hash/crc32 as crc32
+
+Word = ℤ mod 2^32
+
+pack : Array Byte → Array Byte
+  src ↦ pack_with src 6
+
+pack_with : Array Byte × ℤ → Array Byte
+  src, effort ↦ [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255] ⧺ deflate.pack_with src effort ⧺ freeze (store32 (store32 (array 8 0) 0 (crc32.digest src)) 4 (#src mod Word))
+
+unpack : Array Byte → Array Byte ✗ BadPack
+  src ↦ unpack_up_to src no_limit
+
+unpack_up_to : Array Byte × ℤ → Array Byte ✗ BadPack
+  src, limit ↦ each_member src 0 limit []
+
+each_member : Array Byte × ℤ × ℤ × Array Byte → Array Byte ✗ BadPack
+  trust finishes
+  src, at, limit, made  ↦ unpack_from src at (limit - #made) ▷ (more, after ↦ after ≥ #src ▷ (True ↦ made ⧺ more; False ↦ each_member src after limit (made ⧺ more)))
+
+unpack_from : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadPack
+  src, at, limit ↦ deflate.unpack_from src (after_head src at) limit ▷ (made, after ↦ checked src made after ▷ (_ ↦ (made, after + 8)))
+
+checked : Array Byte × Array Byte × ℤ → 𝟙 ✗ BadPack
+  src, _, at     ✗ CutShort   when at + 8 > #src
+  src, made, at  ↦ load32 src at = crc32.digest made ∧ load32 src (at + 4) = #made mod Word ▷ (True ↦ (); False ✗ BadPack at "the checksum is not right")
+
+after_head : Array Byte × ℤ → ℤ ✗ BadPack
+  src, at  ✗ CutShort                        when at + 10 > #src
+  src, at  ✗ BadPack at "this is not gzip"   when item_at src at ≠ 0x1f ∨ item_at src (at + 1) ≠ 0x8b ∨ item_at src (at + 2) ≠ 8
+  src, at  ✗ BadPack (at + 3) "the head has unknown flags"   when item_at src (at + 3) ≥ 32
+  src, at  ↦ after_sum src flags (after_text src (flags / 16) (after_text src (flags / 8) (after_extra src flags (at + 10))))   where flags = item_at src (at + 3)
+
+after_extra : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  _, flags, at  ↦ at         when flags / 4 mod 2 = 0
+  src, _, at    ✗ CutShort   when at + 2 > #src
+  src, _, at    ↦ at + 2 + residue (load16 src at)
+
+after_text : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  _, flag, at  ↦ at   when flag mod 2 = 0
+  src, _, at   ↦ after_zero src at
+
+after_zero : Array Byte × ℤ → ℤ ✗ BadPack
+  src, at  ↦ item_at src at = 0 ▷ (True ↦ at + 1; False ↦ after_zero src (at + 1))   when at < #src
+  _, _     ✗ CutShort
+
+after_sum : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  src, flags, at ↦ flags / 2 mod 2 = 1 ▷ (True ↦ at + 2; False ↦ at) ▷ (after ↦ kept_inside after (#src))
+
+kept_inside : ℤ × ℤ → ℤ ✗ BadPack
+  at, size  ↦ at   when at ≤ size
+  _, _      ✗ CutShort

@@ -1,0 +1,441 @@
+gives Style ⊎, YamlNode ⊎, Content ⊎, yaml_nodes
+
+use std/data/list (repeated)
+use std/encoding/percent (from_percent)
+use std/format/scan
+
+Style    = Bare ⊎ Single ⊎ Double ⊎ Literal ⊎ Folded
+YamlNode = YamlNode {at : ℤ, tag : Text, anchor : Text, content : Content}
+Content  = Scalar Style Text ⊎ Items (List YamlNode) ⊎ Pairs (List (YamlNode × YamlNode)) ⊎ Alias Text
+Source   = Source {src : Array Byte, tags : List (Text × Text), depth : ℤ}
+Spot     = Spot {at : ℤ, line : ℤ, indent : ℤ, crossed : Bool, tabbed : Bool}
+Leaf     = Leaf {content : Content, end : ℤ, line : ℤ, closed : Bool, whole : Bool}
+Fold     = Fold {breaks : ℤ, at : ℤ, line : ℤ, spaces : ℤ}
+Prefix   = Prefix {tag : Text, anchor : Text, end : ℤ}
+
+yaml_nodes : Text → List YamlNode ✗ BadText
+  t ↦ bytes t ▷ (src ↦ documents src ▷ (found ↦ found; ✗ slip ✗ bad_text src slip))
+
+documents : Array Byte → List YamlNode ✗ Slip
+  src ↦ skipped src 0 may_stand ▷ (at ↦ at < #src ▷ (
+      True ✗ Slip at "a control character can only be written as an escape";
+      False ↦ next_document (Source {src, tags = [], depth = 0}) (starts_at src 0 [0xef, 0xbb, 0xbf] ▷ (True ↦ 3; False ↦ 0)) True []))
+
+may_stand : Byte → Bool
+  b ↦ b ≥ 32 ∧ b ≠ 127 ∨ b = 9 ∨ b = 10 ∨ b = 13
+
+next_document : Source × ℤ × Bool × List YamlNode → List YamlNode ✗ Slip
+  trust finishes
+  y, from, free, found  ↦ over y.src from from ▷ (s ↦ s.at ≥ #y.src ▷ (
+      True ↦ reverse found;
+      False ↦ (marker_at y.src s.at s.line, byte_at y.src s.at = 37 ∧ s.at = s.line) ▷ (
+      46, _ ↦ line_done y.src (s.at + 3) ▷ (_ ↦ next_document y (s.at + 3) True found);
+      45, _ ↦ root_at (y {tags = []}) (s.at + 3) s.line False found;
+      _, True ↦ free ▷ (True ↦ each_directive y.src s.at [] False ▷ (tags, at ↦ root_at (y {tags}) (at + 3) at False found); False ✗ Slip s.at "a directive can only follow `...`");
+      _, _ ↦ free ▷ (True ↦ root_at (y {tags = []}) s.line s.line True found; False ✗ Slip s.at "nothing else can follow this document without `---`"))))
+
+root_at : Source × ℤ × ℤ × Bool × List YamlNode → List YamlNode ✗ Slip
+  trust finishes
+  y, at, line, compact, found  ↦ node_at y at line (-1) False compact ▷ (node, s ↦ s.at ≥ #y.src ▷ (
+      True ↦ reverse (node ∷ found);
+      False ↦ marker_at y.src s.at s.line = 0 ▷ (True ✗ Slip s.at "this does not belong to what stands before it"; False ↦ next_document y s.at False (node ∷ found))))
+
+each_directive : Array Byte × ℤ × List (Text × Text) × Bool → List (Text × Text) × ℤ ✗ Slip
+  trust finishes
+  src, from, tags, versioned  ↦ over src from from ▷ (s ↦ marker_at src s.at s.line = 45 ▷ (
+      True ↦ (tags, s.at);
+      False ↦ byte_at src s.at = 37 ∧ s.at = s.line ▷ (
+          False ✗ Slip s.at "`---` is needed after a directive";
+          True ↦ words_on src (s.at + 1) [] ▷ (words, end ↦ words ▷ (
+          ["YAML", version] ↦ versioned ∨ ¬ is_version (bytes version) ▷ (True ✗ Slip s.at "a document has one version, such as 1.2"; False ↦ each_directive src end tags True);
+          ["TAG", handle, prefix] ↦ each_directive src end ((handle, prefix) ∷ tags) versioned;
+          "YAML" ∷ _ ✗ Slip s.at "a document has one version, such as 1.2";
+          "TAG" ∷ _ ✗ Slip s.at "`%TAG` needs a name and what it stands for";
+          _ ↦ each_directive src end tags versioned)))))
+
+is_version : Array Byte → Bool
+  b ↦ skipped b 0 is_digit ▷ (dot ↦ dot > 0 ∧ byte_at b dot = 46 ∧ dot + 1 < #b ∧ skipped b (dot + 1) is_digit = #b)
+
+is_digit : Byte → Bool
+  b ↦ b ∈ 48‥57
+
+words_on : Array Byte × ℤ × List Text → List Text × ℤ
+  trust finishes
+  src, from, found  ↦ skipped src from is_white ▷ (at ↦ ends_line src at ∨ byte_at src at = 35 ▷ (
+      True ↦ (reverse found, line_end src at);
+      False ↦ skipped src at (b ↦ ¬ is_gap b) ▷ (end ↦ words_on src end (text_between src at end ∷ found))))
+
+is_white : Byte → Bool
+  b ↦ b = 32 ∨ b = 9
+
+is_gap : Byte → Bool
+  b ↦ b = 32 ∨ b = 9 ∨ b = 10 ∨ b = 13
+
+ends_line : Array Byte × ℤ → Bool
+  src, at ↦ at ≥ #src ∨ byte_at src at = 10 ∨ byte_at src at = 13
+
+line_end : Array Byte × ℤ → ℤ
+  src, at ↦ skipped src at (b ↦ b ≠ 10 ∧ b ≠ 13)
+
+next_line : Array Byte × ℤ → ℤ
+  src, at ↦ byte_at src at = 13 ∧ byte_at src (at + 1) = 10 ▷ (True ↦ at + 2; False ↦ at + 1)
+
+gap_at : Array Byte × ℤ → Bool
+  src, at ↦ at ≥ #src ∨ is_gap (byte_at src at)
+
+marker_at : Array Byte × ℤ × ℤ → ℤ
+  src, at, line  ↦ byte_at src at ▷ (b ↦ (b = 45 ∨ b = 46) ∧ byte_at src (at + 1) = b ∧ byte_at src (at + 2) = b ∧ gap_at src (at + 3) ▷ (True ↦ b; False ↦ 0))   when at = line
+  _, _, _        ↦ 0
+
+over : Array Byte × ℤ × ℤ → Spot
+  src, at, line ↦ at = 0 ∨ byte_at src (at - 1) = 10 ∨ byte_at src (at - 1) = 13 ▷ (True ↦ each_over src at at True False; False ↦ each_over src at line False False)
+
+each_over : Array Byte × ℤ × ℤ × Bool × Bool → Spot
+  trust finishes
+  src, at, line, crossed, tabbed  ↦ at ≥ #src ▷ (
+      True ↦ Spot {at = #src, line, indent = at - line, crossed, tabbed};
+      False ↦ item_at src at ▷ (
+          32 ↦ each_over src (at + 1) line crossed tabbed;
+          9 ↦ each_over src (at + 1) line crossed True;
+          10 ↦ each_over src (at + 1) (at + 1) True False;
+          13 ↦ next_line src at ▷ (next ↦ each_over src next next True False);
+          b ↦ b = 35 ∧ (at = 0 ∨ is_gap (byte_at src (at - 1))) ▷ (
+          True ↦ each_over src (line_end src at) line crossed tabbed;
+          False ↦ Spot {at, line, indent = crossed ∧ tabbed ▷ (True ↦ skipped src line (b ↦ b = 32) - line; False ↦ at - line), crossed, tabbed})))
+
+line_done : Array Byte × ℤ → 𝟙 ✗ Slip
+  src, end ↦ skipped src end is_white ▷ (at ↦ ends_line src at ∨ byte_at src at = 35 ∧ at > end ▷ (True ↦ (); False ✗ Slip at "nothing else can stand on this line"))
+
+empty_node : ℤ → YamlNode
+  at ↦ YamlNode {at, tag = "", anchor = "", content = Scalar Bare ""}
+
+indicates : Array Byte × ℤ × Byte → Bool
+  src, at, b ↦ byte_at src at = b ∧ gap_at src (at + 1)
+
+node_at : Source × ℤ × ℤ × ℤ × Bool × Bool → YamlNode × Spot ✗ Slip
+  trust finishes
+  y, from, line, n, beside, compact  ↦ over y.src from line ▷ (s ↦ is_missing y.src s n beside ▷ (True ↦ (empty_node from, s); False ↦ content_at y s n beside (s.crossed ∨ compact)))
+
+is_missing : Array Byte × Spot × ℤ × Bool → Bool
+  src, s, n, beside ↦ s.at ≥ #src ∨ s.crossed ∧ (marker_at src s.at s.line ≠ 0 ∨ ¬ (s.indent > n ∨ beside ∧ s.indent = n ∧ indicates src s.at 45))
+
+content_at : Source × Spot × ℤ × Bool × Bool → YamlNode × Spot ✗ Slip
+  trust finishes
+  y, s, n, beside, block  ↦ deeper y s.at ▷ (y ↦ indicates y.src s.at 45 ▷ (
+      True ↦ may_start s block ▷ (_ ↦ each_item y s.at s.line (s.at - s.line) [] ▷ (found, after ↦ (YamlNode {at = s.at, tag = "", anchor = "", content = Items found}, after)));
+      False ↦ indicates y.src s.at 63 ∨ indicates y.src s.at 58 ▷ (
+          True ↦ may_start s block ▷ (_ ↦ pairs_from y s);
+          False ↦ prefix_at y s.at False ▷ (prefix ↦ prefix.end > s.at ∧ rest_is_empty y.src prefix.end ▷ (
+              True ↦ node_at y prefix.end s.line n beside False ▷ (inner, after ↦ (marked inner prefix s.at, after));
+              False ↦ skipped y.src prefix.end is_white ▷ (at ↦ indicates y.src at 58 ▷ (
+                  True ↦ may_start s block ▷ (_ ↦ pairs_from y s);
+                  False ↦ leaf_at y at s.line n ▷ (leaf ↦ leaf.line = s.line ∧ ¬ leaf.closed ∧ indicates y.src (skipped y.src leaf.end is_white) 58 ▷ (
+                      True ↦ may_start s block ▷ (_ ↦ pairs_from y s);
+                      False ↦ (leaf.closed ▷ (True ↦ (); False ↦ line_done y.src leaf.end)) ▷ (_ ↦ (marked (YamlNode {at, tag = "", anchor = "", content = leaf.content}) prefix s.at, over y.src leaf.end leaf.line)))))))))))
+
+may_start : Spot × Bool → 𝟙 ✗ Slip
+  s, True   ↦ s.tabbed ▷ (True ✗ Slip s.at "a tab cannot stand before this: use spaces"; False ↦ ())
+  s, False  ✗ Slip s.at "a list or a table has to start on a line of its own here"
+
+rest_is_empty : Array Byte × ℤ → Bool
+  src, end ↦ skipped src end is_white ▷ (at ↦ ends_line src at ∨ byte_at src at = 35 ∧ at > end)
+
+marked : YamlNode × Prefix × ℤ → YamlNode ✗ Slip
+  node, Prefix {tag = "", anchor = ""}, _  ↦ node
+  node, Prefix {tag, anchor}, at           ↦ node.content ▷ (
+      Alias _ ✗ Slip at "`*` stands for a value as it is, without a tag or a name of its own";
+      _ ↦ tag ≠ "" ∧ node.tag ≠ "" ∨ anchor ≠ "" ∧ node.anchor ≠ "" ▷ (True ✗ Slip at "one value cannot have two tags or two names"; False ↦ node {at, tag = either tag node.tag, anchor = either anchor node.anchor}))
+
+either : Text × Text → Text
+  "", b  ↦ b
+  a, _   ↦ a
+
+prefix_at : Source × ℤ × Bool → Prefix ✗ Slip
+  y, at, flow ↦ each_prefix y at flow (Prefix {tag = "", anchor = "", end = at})
+
+each_prefix : Source × ℤ × Bool × Prefix → Prefix ✗ Slip
+  trust finishes
+  y, at, flow, prefix  ↦ byte_at y.src at ▷ (
+      33 ↦ prefix.tag = "" ▷ (True ↦ tag_at y at ▷ (tag, end ↦ prefix_ended y.src end flow ▷ (_ ↦ each_prefix y (skipped y.src end is_white) flow (prefix {tag, end}))); False ✗ Slip at "one value cannot have two tags");
+      38 ↦ prefix.anchor = "" ▷ (True ↦ name_at y.src (at + 1) ▷ (anchor, end ↦ each_prefix y (skipped y.src end is_white) flow (prefix {anchor, end})); False ✗ Slip at "one value cannot have two names");
+      _ ↦ prefix)
+
+prefix_ended : Array Byte × ℤ × Bool → 𝟙 ✗ Slip
+  src, end, flow ↦ gap_at src end ∨ flow ∧ is_flow_mark (byte_at src end) ▷ (True ↦ (); False ✗ Slip end "this cannot stand in a tag")
+
+is_flow_mark : Byte → Bool
+  b ↦ b = 44 ∨ b = 91 ∨ b = 93 ∨ b = 123 ∨ b = 125
+
+name_at : Array Byte × ℤ → Text × ℤ ✗ Slip
+  src, at ↦ skipped src at (b ↦ ¬ is_gap b ∧ ¬ is_flow_mark b) ▷ (end ↦ end > at ▷ (True ↦ (text_part src at end, end); False ✗ Slip at "a name is needed here"))
+
+tag_at : Source × ℤ → Text × ℤ ✗ Slip
+  y, at ↦ byte_at y.src (at + 1) = 60 ▷ (
+      True ↦ first_place y.src 62 at ▷ (end ↦ end < line_end y.src at ∧ end > at + 2 ▷ (True ↦ (text_part y.src (at + 2) end, end + 1); False ✗ Slip at "this tag is not closed by `>`"));
+      False ↦ skipped y.src at (b ↦ ¬ is_gap b ∧ ¬ is_flow_mark b) ▷ (end ↦ skipped y.src (at + 1) (b ↦ is_name_byte b) ▷ (mark ↦ mark < end ∧ byte_at y.src mark = 33 ▷ (
+      True ↦ mark + 1 < end ▷ (True ↦ (handle_named y.tags (text_part y.src at (mark + 1)) at ⧺ plain_tag (text_part y.src (mark + 1) end) at, end); False ✗ Slip at "this tag has a handle and no name");
+      False ↦ end = at + 1 ▷ (True ↦ ("!", end); False ↦ (handle_named y.tags "!" at ⧺ plain_tag (text_part y.src (at + 1) end) at, end))))))
+
+is_name_byte : Byte → Bool
+  b ↦ b ∈ 48‥57 ∨ b ∈ 65‥90 ∨ b ∈ 97‥122 ∨ b = 45
+
+plain_tag : Text × ℤ → Text ✗ Slip
+  t, at ↦ from_percent t ▷ (made ↦ made; ✗ _ ✗ Slip at "this tag has a wrong `%`")
+
+handle_named : List (Text × Text) × Text × ℤ → Text ✗ Slip
+  (handle, prefix) ∷ rest, wanted, at  ↦ handle = wanted ▷ (True ↦ prefix; False ↦ handle_named rest wanted at)
+  [], "!", _                           ↦ "!"
+  [], "!!", _                          ↦ "tag:yaml.org,2002:"
+  [], wanted, at                       ✗ Slip at ("`" ⧺ wanted ⧺ "` is not given by a `%TAG` line")
+
+each_item : Source × ℤ × ℤ × ℤ × List YamlNode → List YamlNode × Spot ✗ Slip
+  trust finishes
+  y, at, line, n, found  ↦ node_at y (at + 1) line n False True ▷ (node, s ↦ goes_on y.src s n ∧ indicates y.src s.at 45 ▷ (
+      True ↦ each_item y s.at s.line n (node ∷ found);
+      False ↦ (reverse (node ∷ found), s)))
+
+goes_on : Array Byte × Spot × ℤ → Bool ✗ Slip
+  src, s, n ↦ s.at ≥ #src ∨ s.crossed ∧ (s.indent < n ∨ marker_at src s.at s.line ≠ 0) ▷ (
+      True ↦ False;
+      False ↦ s.crossed ▷ (
+          False ✗ Slip s.at "nothing else can stand on this line";
+          True ↦ s.tabbed ▷ (True ✗ Slip s.at "a tab cannot stand before this: use spaces"; False ↦ s.indent = n ▷ (True ↦ True; False ✗ Slip s.at "this is indented deeper than what it belongs to"))))
+
+pairs_from : Source × Spot → YamlNode × Spot ✗ Slip
+  trust finishes
+  y, s  ↦ each_pair y s.at s.line (s.at - s.line) [] ▷ (found, after ↦ (YamlNode {at = s.at, tag = "", anchor = "", content = Pairs found}, after))
+
+each_pair : Source × ℤ × ℤ × ℤ × List (YamlNode × YamlNode) → List (YamlNode × YamlNode) × Spot ✗ Slip
+  trust finishes
+  y, at, line, n, found  ↦ pair_at y at line n ▷ (key, v, s ↦ goes_on y.src s n ▷ (True ↦ each_pair y s.at s.line n ((key, v) ∷ found); False ↦ (reverse ((key, v) ∷ found), s)))
+
+pair_at : Source × ℤ × ℤ × ℤ → YamlNode × YamlNode × Spot ✗ Slip
+  trust finishes
+  y, at, line, n  ↦ indicates y.src at 63 ▷ (
+      True ↦ node_at y (at + 1) line n True True ▷ (key, s ↦ s.crossed ∧ s.indent = n ∧ ¬ s.tabbed ∧ indicates y.src s.at 58 ▷ (
+      True ↦ node_at y (s.at + 1) s.line n True True ▷ (v, after ↦ (key, v, after));
+      False ↦ (key, empty_node s.at, s)));
+      False ↦ key_at y at line n ▷ (key, colon ↦ node_at y (colon + 1) line n True False ▷ (v, after ↦ (key, v, after))))
+
+key_at : Source × ℤ × ℤ × ℤ → YamlNode × ℤ ✗ Slip
+  trust finishes
+  y, from, line, n  ↦ prefix_at y from False ▷ (prefix ↦ skipped y.src prefix.end is_white ▷ (at ↦ indicates y.src at 58 ▷ (
+      True ↦ (marked (empty_node at) prefix from, at);
+      False ↦ leaf_at y at line n ▷ (leaf ↦ skipped y.src leaf.end is_white ▷ (colon ↦ leaf.line = line ∧ ¬ leaf.closed ∧ indicates y.src colon 58 ▷ (
+          True ↦ (marked (YamlNode {at, tag = "", anchor = "", content = leaf.content}) prefix from, colon);
+          False ✗ Slip from "a name and `:` on one line are needed here"))))))
+
+leaf_at : Source × ℤ × ℤ × ℤ → Leaf ✗ Slip
+  trust finishes
+  y, at, line, n  ↦ byte_at y.src at ▷ (
+      42 ↦ name_at y.src (at + 1) ▷ (name, end ↦ Leaf {content = Alias name, end, line, closed = False, whole = True});
+      34 ↦ double_from y.src at (at + 1) (at + 1) line n "";
+      39 ↦ single_from y.src at (at + 1) (at + 1) line n "";
+      91 ↦ flow_items y at (at + 1) line n [];
+      123 ↦ flow_pairs y at (at + 1) line n [];
+      124 ↦ block_text y.src at n Literal;
+      62 ↦ block_text y.src at n Folded;
+      _ ↦ plain_from y.src at line n False)
+
+fold_at : Array Byte × ℤ × ℤ → Fold
+  trust finishes
+  src, from, breaks  ↦ next_line src from ▷ (line ↦ skipped src line is_white ▷ (at ↦ at < #src ∧ ends_line src at ▷ (
+      True ↦ fold_at src at (breaks + 1);
+      False ↦ Fold {breaks, at, line, spaces = skipped src line (b ↦ b = 32) - line})))
+
+folded : ℤ → Text
+  0  ↦ " "
+  n  ↦ join (repeated "\n" n) ""
+
+quoted_line : Array Byte × ℤ × Fold × ℤ → 𝟙 ✗ Slip
+  src, start, f, n ↦ f.at ≥ #src ▷ (
+      True ✗ Slip start "this text is never closed";
+      False ↦ marker_at src f.at f.line ≠ 0 ▷ (True ✗ Slip start "this text is not closed before the document ends"; False ↦ f.spaces > n ▷ (True ↦ (); False ✗ Slip f.at "this line has to be indented deeper")))
+
+white_before : Array Byte × ℤ × ℤ → ℤ
+  src, from, at  ↦ white_before src from (at - 1)   when at > from ∧ is_white (byte_at src (at - 1))
+  _, _, at       ↦ at
+
+single_from : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × Text → Leaf ✗ Slip
+  trust finishes
+  src, start, from, at, line, n, found  ↦ skipped src at (b ↦ b ≠ 39 ∧ b ≠ 10 ∧ b ≠ 13) ▷ (end ↦ end ≥ #src ▷ (
+      True ✗ Slip start "this text is never closed";
+      False ↦ byte_at src end = 39 ▷ (
+          True ↦ byte_at src (end + 1) = 39 ▷ (
+          True ↦ single_from src start (end + 2) (end + 2) line n (found ⧺ text_part src from (end + 1));
+          False ↦ Leaf {content = Scalar Single (found ⧺ text_part src from end), end = end + 1, line, closed = False, whole = True});
+          False ↦ fold_at src end 0 ▷ (f ↦ quoted_line src start f n ▷ (_ ↦ single_from src start f.at f.at f.line n (found ⧺ text_part src from (white_before src from end) ⧺ folded f.breaks))))))
+
+double_from : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × Text → Leaf ✗ Slip
+  trust finishes
+  src, start, from, at, line, n, found  ↦ skipped src at (b ↦ b ≠ 34 ∧ b ≠ 92 ∧ b ≠ 10 ∧ b ≠ 13) ▷ (end ↦ end ≥ #src ▷ (
+      True ✗ Slip start "this text is never closed";
+      False ↦ byte_at src end ▷ (
+          34 ↦ Leaf {content = Scalar Double (found ⧺ text_part src from end), end = end + 1, line, closed = False, whole = True};
+          92 ↦ ends_line src (end + 1) ▷ (
+          True ↦ fold_at src (end + 1) 0 ▷ (f ↦ quoted_line src start f n ▷ (_ ↦ double_from src start f.at f.at f.line n (found ⧺ text_part src from end ⧺ join (repeated "\n" f.breaks) "")));
+          False ↦ escape_at src (end + 1) ▷ (made, after ↦ double_from src start after after line n (found ⧺ text_part src from end ⧺ made)));
+          _ ↦ fold_at src end 0 ▷ (f ↦ quoted_line src start f n ▷ (_ ↦ double_from src start f.at f.at f.line n (found ⧺ text_part src from (white_before src from end) ⧺ folded f.breaks))))))
+
+escape_at : Array Byte × ℤ → Text × ℤ ✗ Slip
+  src, at ↦ byte_at src at ▷ (
+      48 ↦ ("\0", at + 1);
+      97 ↦ ("\u{7}", at + 1);
+      98 ↦ ("\b", at + 1);
+      116 ↦ ("\t", at + 1);
+      9 ↦ ("\t", at + 1);
+      110 ↦ ("\n", at + 1);
+      118 ↦ ("\u{b}", at + 1);
+      102 ↦ ("\f", at + 1);
+      114 ↦ ("\r", at + 1);
+      101 ↦ ("\u{1b}", at + 1);
+      32 ↦ (" ", at + 1);
+      34 ↦ ("\"", at + 1);
+      47 ↦ ("/", at + 1);
+      92 ↦ ("\\", at + 1);
+      78 ↦ ("\u{85}", at + 1);
+      95 ↦ ("\u{a0}", at + 1);
+      76 ↦ ("\u{2028}", at + 1);
+      80 ↦ ("\u{2029}", at + 1);
+      120 ↦ (letter_of (hex_at src (at + 1) 2 0) at, at + 3);
+      117 ↦ wide_escape src (at + 1);
+      85 ↦ (letter_of (hex_at src (at + 1) 8 0) at, at + 9);
+      _ ✗ Slip (at - 1) "this is not an escape that YAML has")
+
+wide_escape : Array Byte × ℤ → Text × ℤ ✗ Slip
+  src, at ↦ hex_at src at 4 0 ▷ (
+      high ↦ hex_at src (at + 6) 4 0 ▷ (low ↦ low ∈ 0xdc00‥0xdfff ▷ (True ↦ (letter_of ((high - 0xd800) * 1024 + low - 0xdc00 + 0x10000) at, at + 10); False ✗ Slip (at - 2) "this is half a character")) when high ∈ 0xd800‥0xdbff ∧ byte_at src (at + 4) = 92 ∧ byte_at src (at + 5) = 117;
+      n ↦ (letter_of n at, at + 4))
+
+plain_end : Array Byte × ℤ × ℤ × Bool → ℤ
+  src, at, last, flow ↦ at ≥ #src ▷ (
+      True ↦ last;
+      False ↦ item_at src at ▷ (
+          10 ↦ last;
+          13 ↦ last;
+          32 ↦ plain_end src (at + 1) last flow;
+          9 ↦ plain_end src (at + 1) last flow;
+          35 ↦ at > last ▷ (True ↦ last; False ↦ plain_end src (at + 1) (at + 1) flow);
+          58 ↦ gap_at src (at + 1) ∨ flow ∧ is_flow_mark (byte_at src (at + 1)) ▷ (True ↦ last; False ↦ plain_end src (at + 1) (at + 1) flow);
+          b ↦ flow ∧ is_flow_mark b ▷ (True ↦ last; False ↦ plain_end src (at + 1) (at + 1) flow)))
+
+plain_from : Array Byte × ℤ × ℤ × ℤ × Bool → Leaf ✗ Slip
+  src, at, line, n, flow ↦ may_be_plain src at flow ▷ (_ ↦ plain_end src (at + 1) (at + 1) flow ▷ (end ↦ each_plain src end line n flow (text_part src at end)))
+
+may_be_plain : Array Byte × ℤ × Bool → 𝟙 ✗ Slip
+  src, at, flow ↦ ends_line src at ▷ (True ✗ Slip at "a value is needed here"; False ↦ byte_at src at ▷ (b ↦ is_mark b ∨ (b = 45 ∨ b = 63 ∨ b = 58) ∧ (gap_at src (at + 1) ∨ flow ∧ is_flow_mark (byte_at src (at + 1))) ▷ (True ✗ Slip at ("a value cannot start with `" ⧺ text_between src at (at + 1) ⧺ "` here"); False ↦ ())))
+
+is_mark : Byte → Bool
+  b ↦ is_flow_mark b ∨ b = 35 ∨ b = 38 ∨ b = 42 ∨ b = 33 ∨ b = 124 ∨ b = 62 ∨ b = 39 ∨ b = 34 ∨ b = 37 ∨ b = 64 ∨ b = 96
+
+each_plain : Array Byte × ℤ × ℤ × ℤ × Bool × Text → Leaf ✗ Slip
+  trust finishes
+  src, end, line, n, flow, found  ↦ skipped src end is_white ▷ (at ↦ at < #src ∧ ends_line src at ▷ (
+      False ↦ Leaf {content = Scalar Bare found, end, line, closed = False, whole = False};
+      True ↦ fold_at src at 0 ▷ (f ↦ f.at < #src ∧ f.spaces > n ∧ byte_at src f.at ≠ 35 ∧ marker_at src f.at f.line = 0 ▷ (
+          False ↦ Leaf {content = Scalar Bare found, end, line, closed = False, whole = False};
+          True ↦ plain_end src f.at f.at flow ▷ (next ↦ next > f.at ▷ (
+              True ↦ each_plain src next f.line n flow (found ⧺ folded f.breaks ⧺ text_part src f.at next);
+              False ↦ Leaf {content = Scalar Bare found, end, line, closed = False, whole = False}))))))
+
+Head = Head {digit : ℤ, chomp : ℤ, end : ℤ}
+
+head_at : Array Byte × ℤ × Head → Head
+  trust finishes
+  src, at, head  ↦ byte_at src at ▷ (
+      43 ↦ head.chomp = 0 ▷ (True ↦ head_at src (at + 1) (head {chomp = 1, end = at + 1}); False ↦ head);
+      45 ↦ head.chomp = 0 ▷ (True ↦ head_at src (at + 1) (head {chomp = -1, end = at + 1}); False ↦ head);
+      b ↦ b ∈ 49‥57 ∧ head.digit = 0 ▷ (True ↦ head_at src (at + 1) (head {digit = b - 48, end = at + 1}); False ↦ head))
+
+block_text : Array Byte × ℤ × ℤ × Style → Leaf ✗ Slip
+  src, start, n, style ↦ head_at src (start + 1) (Head {digit = 0, chomp = 0, end = start + 1}) ▷ (head ↦ line_done src head.end ▷ (_ ↦ next_line src (line_end src head.end) ▷ (from ↦
+      (head.digit > 0 ▷ (True ↦ larger n 0 + head.digit; False ↦ found_indent src from from 0 (larger (n + 1) 0))) ▷ (indent ↦ each_row src from indent style "" "" 0 ▷ (t, breaks, last, end ↦
+      Leaf {content = Scalar style (ended t breaks last head.chomp), end, line = end, closed = True, whole = False})))))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+found_indent : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ ✗ Slip
+  trust finishes
+  src, line, first, most, least  ↦ skipped src line (b ↦ b = 32) ▷ (at ↦ at ≥ #src ▷ (
+      True ↦ larger least (larger most (at - line));
+      False ↦ ends_line src at ▷ (
+          True ↦ found_indent src (next_line src at) first (larger most (at - line)) least;
+          False ↦ at - line < least ▷ (
+              True ↦ larger least most;
+              False ↦ at - line < most ▷ (True ✗ Slip first "an empty line before the text has more spaces than the text"; False ↦ at - line)))))
+
+each_row : Array Byte × ℤ × ℤ × Style × Text × Text × ℤ → Text × Text × Bool × ℤ ✗ Slip
+  trust finishes
+  src, line, indent, style, found, breaks, state  ↦ skipped_up_to src line (line + indent) ▷ (at ↦ at ≥ #src ▷ (
+      True ↦ (found, at > line ▷ (True ↦ breaks ⧺ "\n"; False ↦ breaks), state > 0, #src);
+      False ↦ ends_line src at ▷ (
+          True ↦ each_row src (next_line src at) indent style found (breaks ⧺ "\n") state;
+          False ↦ at - line < indent ∨ marker_at src at line ≠ 0 ▷ (
+              True ↦ byte_at src at = 9 ▷ (True ✗ Slip at "a tab cannot indent this text: use spaces"; False ↦ (found, breaks, state > 0, line));
+              False ↦ line_end src at ▷ (end ↦ is_white (byte_at src at) ▷ (loose ↦
+                  (state = 0 ▷ (True ↦ breaks; False ↦ style = Folded ∧ state = 1 ∧ ¬ loose ▷ (True ↦ (breaks = "" ▷ (True ↦ " "; False ↦ breaks)); False ↦ "\n" ⧺ breaks))) ▷ (between ↦
+                  end ≥ #src ▷ (True ↦ (found ⧺ between ⧺ text_between src at end, "", True, end); False ↦ each_row src (next_line src end) indent style (found ⧺ between ⧺ text_between src at end) "" (loose ▷ (True ↦ 2; False ↦ 1))))))))))
+
+skipped_up_to : Array Byte × ℤ × ℤ → ℤ
+  src, at, end  ↦ skipped_up_to src (at + 1) end   when at < end ∧ byte_at src at = 32
+  _, at, _      ↦ at
+
+ended : Text × Text × Bool × ℤ → Text
+  t, breaks, last, 1  ↦ t ⧺ (last ▷ (True ↦ "\n"; False ↦ "")) ⧺ breaks
+  t, _, _, -1         ↦ t
+  t, _, last, _       ↦ last ▷ (True ↦ t ⧺ "\n"; False ↦ t)
+
+flow_over : Array Byte × ℤ × ℤ × ℤ × ℤ → Spot ✗ Slip
+  src, start, at, line, n ↦ over src at line ▷ (s ↦ s.at ≥ #src ∨ s.crossed ∧ marker_at src s.at s.line ≠ 0 ▷ (
+      True ✗ Slip start "this bracket is never closed";
+      False ↦ s.crossed ∧ s.indent ≤ n ∧ byte_at src s.at ≠ 93 ∧ byte_at src s.at ≠ 125 ▷ (True ✗ Slip s.at "this line has to be indented deeper"; False ↦ s)))
+
+ends_key : Array Byte × ℤ × Bool → Bool
+  src, at, whole ↦ byte_at src at = 58 ∧ (whole ∨ gap_at src (at + 1) ∨ is_flow_mark (byte_at src (at + 1)))
+
+deeper : Source × ℤ → Source ✗ Slip
+  y, at ↦ y.depth ≥ 1000000 ▷ (True ✗ Slip at "this is nested deeper than a million levels"; False ↦ y {depth = y.depth + 1})
+
+flow_node : Source × ℤ × ℤ × ℤ × ℤ → YamlNode × ℤ × ℤ × Bool ✗ Slip
+  trust finishes
+  y, start, from, line, n  ↦ deeper y from ▷ (y ↦ prefix_at y from True ▷ (prefix ↦ (prefix.end > from ▷ (True ↦ flow_over y.src start prefix.end line n; False ↦ Spot {at = from, line, indent = 0, crossed = False, tabbed = False})) ▷ (s ↦ byte_at y.src s.at ▷ (
+      b ↦ (marked (empty_node s.at) prefix from, s.at, s.line, False) when b = 44 ∨ b = 93 ∨ b = 125 ∨ ends_key y.src s.at False;
+      b ↦ (b = 124 ∨ b = 62 ▷ (True ↦ plain_from y.src s.at s.line n True; False ↦ b = 42 ∨ b = 34 ∨ b = 39 ∨ b = 91 ∨ b = 123 ▷ (True ↦ leaf_at y s.at s.line n; False ↦ plain_from y.src s.at s.line n True))) ▷ (leaf ↦
+      (marked (YamlNode {at = s.at, tag = "", anchor = "", content = leaf.content}) prefix from, leaf.end, leaf.line, leaf.whole))))))
+
+flow_value : Source × ℤ × ℤ × ℤ × ℤ → YamlNode × ℤ × ℤ ✗ Slip
+  trust finishes
+  y, start, at, line, n  ↦ flow_over y.src start at line n ▷ (s ↦ flow_node y start s.at s.line n ▷ (node, after, line, _ ↦ (node, after, line)))
+
+flow_items : Source × ℤ × ℤ × ℤ × ℤ × List YamlNode → Leaf ✗ Slip
+  trust finishes
+  y, start, from, line, n, found  ↦ flow_over y.src start from line n ▷ (s ↦ byte_at y.src s.at ▷ (
+      93 ↦ Leaf {content = Items (reverse found), end = s.at + 1, line = s.line, closed = False, whole = True};
+      44 ✗ Slip s.at "a value is needed before `,`";
+      _ ↦ (indicates y.src s.at 63 ▷ (
+          True ↦ flow_pair y start (s.at + 1) s.line n ▷ (key, v, after, line ↦ (YamlNode {at = s.at, tag = "", anchor = "", content = Pairs [(key, v)]}, after, line));
+          False ↦ flow_node y start s.at s.line n ▷ (node, after, end_line, whole ↦ flow_over y.src start after end_line n ▷ (next ↦ ends_key y.src next.at whole ▷ (
+              True ↦ next.line = s.line ▷ (
+                  True ↦ flow_value y start (next.at + 1) next.line n ▷ (v, after, line ↦ (YamlNode {at = s.at, tag = "", anchor = "", content = Pairs [(node, v)]}, after, line));
+                  False ✗ Slip next.at "a name and its `:` have to be on one line here");
+              False ↦ (node, after, end_line)))))) ▷ (node, after, line ↦ flow_over y.src start after line n ▷ (next ↦ byte_at y.src next.at ▷ (
+      44 ↦ flow_items y start (next.at + 1) next.line n (node ∷ found);
+      93 ↦ Leaf {content = Items (reverse (node ∷ found)), end = next.at + 1, line = next.line, closed = False, whole = True};
+      _ ✗ Slip next.at "`,` or `]` is needed here")))))
+
+flow_pair : Source × ℤ × ℤ × ℤ × ℤ → YamlNode × YamlNode × ℤ × ℤ ✗ Slip
+  trust finishes
+  y, start, from, line, n  ↦ flow_over y.src start from line n ▷ (s ↦ flow_node y start s.at s.line n ▷ (key, after, line, whole ↦ flow_over y.src start after line n ▷ (next ↦ ends_key y.src next.at whole ▷ (
+      True ↦ flow_value y start (next.at + 1) next.line n ▷ (v, after, line ↦ (key, v, after, line));
+      False ↦ (key, empty_node after, after, line)))))
+
+flow_pairs : Source × ℤ × ℤ × ℤ × ℤ × List (YamlNode × YamlNode) → Leaf ✗ Slip
+  trust finishes
+  y, start, from, line, n, found  ↦ flow_over y.src start from line n ▷ (s ↦ byte_at y.src s.at ▷ (
+      125 ↦ Leaf {content = Pairs (reverse found), end = s.at + 1, line = s.line, closed = False, whole = True};
+      44 ✗ Slip s.at "a value is needed before `,`";
+      _ ↦ flow_pair y start (indicates y.src s.at 63 ▷ (True ↦ s.at + 1; False ↦ s.at)) s.line n ▷ (key, v, after, line ↦ flow_over y.src start after line n ▷ (next ↦ byte_at y.src next.at ▷ (
+      44 ↦ flow_pairs y start (next.at + 1) next.line n ((key, v) ∷ found);
+      125 ↦ Leaf {content = Pairs (reverse ((key, v) ∷ found)), end = next.at + 1, line = next.line, closed = False, whole = True};
+      _ ✗ Slip next.at "`,` or `}` is needed here")))))

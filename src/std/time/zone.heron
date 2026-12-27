@@ -1,0 +1,255 @@
+gives Zone, Offset ⊎, Local ⊎, NotZone ⊎, zone_from_bytes, zone_from_rule, find_zone, fixed_zone, utc, offset_at, civil_at, local_times, instant_in, next_change
+
+use std/algorithm/search (first_true)
+use std/data/array (array_by, array_of)
+use std/data/list (any, sorted_by)
+use std/data/words (load32_big, load64_big)
+use std/text/text (characters, from_characters, split, starts_with)
+use std/time/calendar (Civil, Day, civil_from, civil_number, day_number, is_leap, month_length, weekday)
+use std/time/instant (Instant)
+
+Offset  = Offset {seconds : ℤ, is_summer : Bool, name : Text}
+Zone    = Zone {changes : Array ℤ, kinds : Array ℤ, offsets : Array Offset, rule : Rule}
+NotZone = NotZone Text
+Local   = Once Instant ⊎ Twice Instant Instant ⊎ Skipped Instant
+Rule    = Always Offset ⊎ Yearly {winter : Offset, summer : Offset, starts : Turn, ends : Turn}
+Turn    = Turn Place ℤ
+Place   = LeaplessDay ℤ ⊎ ZeroDay ℤ ⊎ WeekdayOf ℤ ℤ ℤ
+
+billion = 1000000000
+
+utc = fixed_zone 0 "UTC"
+
+fixed_zone : ℤ × Text → Zone
+  seconds, name ↦ Zone {changes = array_of [], kinds = array_of [], offsets = array_of [], rule = Always (Offset seconds False name)}
+
+find_zone : Text ⇝¹ Zone ✗ NotZone needs read_bytes
+  name ⇒
+    path = zone_path name
+    src  ← path @ read_bytes ▷ (✗ _ ✗ NotZone ("there is no time zone `" ⧺ name ⧺ "` on this computer"))
+    ! zone_from_bytes src
+
+zone_path : Text → Text ✗ NotZone
+  name ↦ is_zone_name name ▷ (True ↦ "/usr/share/zoneinfo/" ⧺ name; False ✗ NotZone ("`" ⧺ name ⧺ "` is not the name of a time zone"))
+
+is_zone_name : Text → Bool
+  name ↦ name ≠ "" ∧ fold (split name "/") True (good, part ↦ good ∧ part ≠ "" ∧ ¬ starts_with part ".")
+
+zone_from_bytes : Array Byte → Zone ✗ NotZone
+  src ↦ #src < 44 ∨ load32_big src 0 ≠ 0x545a6966 ▷ (
+      True ✗ NotZone "this is not a time zone file";
+      False ↦ item_at src 4 = 0 ▷ (
+          True ↦ block_in src 0 4 ▷ (zone, _ ↦ zone);
+          False ↦ block_end src 0 4 ▷ (second ↦ second + 44 > #src ∨ load32_big src second ≠ 0x545a6966 ▷ (
+              True ✗ NotZone "the file ends too early";
+              False ↦ block_in src second 8 ▷ (zone, end ↦ line_at src (end + 1) [] ▷ (
+                  "" ↦ zone;
+                  line ↦ zone {rule = rule_in line}))))))
+
+line_at : Array Byte × ℤ × List Char → Text ✗ NotZone
+  src, at, _      ✗ NotZone "the last line of the file never ends"   when at ≥ #src
+  src, at, found  ↦ item_at src at ▷ (10 ↦ from_characters (reverse found); byte ↦ line_at src (at + 1) (scalar byte ∷ found))
+
+count_at : Array Byte × ℤ × ℤ → ℤ
+  src, start, which ↦ residue (load32_big src (start + 20 + 4 * which))
+
+block_end : Array Byte × ℤ × ℤ → ℤ
+  src, start, width ↦ start + 44 + count_at src start 3 * (width + 1) + count_at src start 4 * 6 + count_at src start 5 + count_at src start 2 * (width + 4) + count_at src start 1 + count_at src start 0
+
+block_in : Array Byte × ℤ × ℤ → Zone × ℤ ✗ NotZone
+  src, start, width ↦ block_end src start width ▷ (end ↦ end > #src ∨ count_at src start 4 = 0 ▷ (
+      True ✗ NotZone "the file ends too early";
+      False ↦ parts_of src start width end))
+
+parts_of : Array Byte × ℤ × ℤ × ℤ → Zone × ℤ ✗ NotZone
+  src, start, width, end ↦ fold (list_from kinds) True (good, kind ↦ good ∧ kind < types) ∧ rises times 1 ▷ (
+      True ↦ (Zone {changes = times, kinds, offsets, rule = Always (item_at offsets (count = 0 ▷ (True ↦ 0; False ↦ item_at kinds (count - 1))))}, end);
+      False ✗ NotZone "the changes in the file are out of order")
+      where count = count_at src start 3, types = count_at src start 4, names = count_at src start 5, leaps = count_at src start 2,
+            times_at = start + 44, kinds_at = times_at + count * width, types_at = kinds_at + count, names_at = types_at + 6 * types, leaps_at = names_at + names,
+            added = map (range_to leaps) (n ↦ (signed_at src (leaps_at + n * (width + 4)) width, signed_at src (leaps_at + n * (width + 4) + width) 4)),
+            times = array_by count (n ↦ without_leaps (signed_at src (times_at + n * width) width) added),
+            kinds = array_by count (n ↦ integer_of (item_at src (kinds_at + n))),
+            offsets = array_by types (n ↦ Offset (signed_at src (types_at + 6 * n) 4) (item_at src (types_at + 6 * n + 4) ≠ 0) (name_at src (names_at + integer_of (item_at src (types_at + 6 * n + 5))) leaps_at []))
+
+integer_of : Byte → ℤ
+  byte ↦ byte
+
+list_from : Array ℤ → List ℤ
+  items ↦ map (range_to (#items)) (at ↦ item_at items at)
+
+range_to : ℤ → List ℤ
+  n ↦ counted (n - 1) []
+
+counted : ℤ × List ℤ → List ℤ
+  n, found  ↦ found   when n < 0
+  n, found  ↦ counted (n - 1) (n ∷ found)
+
+rises : Array ℤ × ℤ → Bool
+  times, at  ↦ True   when at ≥ #times
+  times, at  ↦ item_at times (at - 1) < item_at times at ∧ rises times (at + 1)
+
+without_leaps : ℤ × List (ℤ × ℤ) → ℤ
+  time, added ↦ time - fold added 0 (sum, (at, total) ↦ time ≥ at ▷ (True ↦ total; False ↦ sum))
+
+signed_at : Array Byte × ℤ × ℤ → ℤ
+  src, at, 4  ↦ signed (residue (load32_big src at)) (2^32)
+  src, at, _  ↦ signed (residue (load64_big src at)) (2^64)
+
+signed : ℤ × ℤ → ℤ
+  n, size ↦ n ≥ size / 2 ▷ (True ↦ n - size; False ↦ n)
+
+name_at : Array Byte × ℤ × ℤ × List Char → Text
+  _, at, end, found    ↦ from_characters (reverse found)   when at ≥ end
+  src, at, end, found  ↦ item_at src at ▷ (0 ↦ from_characters (reverse found); byte ↦ name_at src (at + 1) end (scalar byte ∷ found))
+
+zone_from_rule : Text → Zone ✗ NotZone
+  t ↦ Zone {changes = array_of [], kinds = array_of [], offsets = array_of [], rule = rule_in t}
+
+wrong : Text → Text
+  t ↦ "`" ⧺ t ⧺ "` is not a rule for a time zone"
+
+rule_in : Text → Rule ✗ NotZone
+  t ↦ name_in (characters t) t ▷ (winter, rest ↦ time_in rest t ▷ (west, rest ↦ rest ▷ (
+      [] ↦ Always (Offset (-west) False winter);
+      _ ↦ name_in rest t ▷ (summer, rest ↦ summer_offset rest west t ▷ (offset, rest ↦ rest ▷ (
+          ',' ∷ rest ↦ turn_in rest t ▷ (starts, rest ↦ rest ▷ (
+              ',' ∷ rest ↦ turn_in rest t ▷ (ends, rest ↦ rest ▷ (
+                  [] ↦ Yearly {winter = Offset (-west) False winter, summer = Offset offset True summer, starts, ends};
+                  _ ✗ NotZone (wrong t)));
+              _ ✗ NotZone (wrong t)));
+          _ ✗ NotZone (wrong t)))))))
+
+summer_offset : List Char × ℤ × Text → ℤ × List Char ✗ NotZone
+  ',' ∷ rest, west, _  ↦ (3600 - west, ',' ∷ rest)
+  cs, _, t             ↦ time_in cs t ▷ (west, rest ↦ (-west, rest))
+
+name_in : List Char × Text → Text × List Char ✗ NotZone
+  '<' ∷ rest, t  ↦ quoted_name rest [] t
+  cs, t          ↦ plain_name cs [] ▷ (name, rest ↦ scalars name < 3 ▷ (True ✗ NotZone (wrong t); False ↦ (name, rest)))
+
+quoted_name : List Char × List Char × Text → Text × List Char ✗ NotZone
+  '>' ∷ rest, found, _  ↦ (from_characters (reverse found), rest)
+  c ∷ rest, found, t    ↦ quoted_name rest (c ∷ found) t
+  [], _, t              ✗ NotZone (wrong t)
+
+plain_name : List Char × List Char → Text × List Char
+  c ∷ rest, found  ↦ plain_name rest (c ∷ found)   when c ∈ 'a'‥'z' ∨ c ∈ 'A'‥'Z'
+  cs, found        ↦ (from_characters (reverse found), cs)
+
+time_in : List Char × Text → ℤ × List Char ✗ NotZone
+  '-' ∷ rest, t  ↦ time_parts rest t ▷ (n, rest ↦ (-n, rest))
+  '+' ∷ rest, t  ↦ time_parts rest t
+  cs, t          ↦ time_parts cs t
+
+time_parts : List Char × Text → ℤ × List Char ✗ NotZone
+  cs, t ↦ number_in cs t ▷ (hours, rest ↦ more_time rest t ▷ (minutes, rest ↦ more_time rest t ▷ (seconds, rest ↦ (hours * 3600 + minutes * 60 + seconds, rest))))
+
+more_time : List Char × Text → ℤ × List Char ✗ NotZone
+  ':' ∷ rest, t  ↦ number_in rest t
+  cs, _          ↦ (0, cs)
+
+number_in : List Char × Text → ℤ × List Char ✗ NotZone
+  c ∷ rest, _  ↦ digits_in rest (code c - code '0')   when c ∈ '0'‥'9'
+  _, t         ✗ NotZone (wrong t)
+
+digits_in : List Char × ℤ → ℤ × List Char
+  c ∷ rest, n  ↦ digits_in rest (n * 10 + code c - code '0')   when c ∈ '0'‥'9'
+  cs, n        ↦ (n, cs)
+
+turn_in : List Char × Text → Turn × List Char ✗ NotZone
+  cs, t ↦ place_in cs t ▷ (place, rest ↦ rest ▷ (
+      '/' ∷ rest ↦ time_in rest t ▷ (time, rest ↦ (Turn place time, rest));
+      _ ↦ (Turn place 7200, rest)))
+
+place_in : List Char × Text → Place × List Char ✗ NotZone
+  'J' ∷ rest, t  ↦ number_in rest t ▷ (day, rest ↦ day ≥ 1 ∧ day ≤ 365 ▷ (True ↦ (LeaplessDay day, rest); False ✗ NotZone (wrong t)))
+  'M' ∷ rest, t  ↦ number_in rest t ▷ (month, rest ↦ after_dot rest t ▷ (week, rest ↦ after_dot rest t ▷ (on, rest ↦ month ≥ 1 ∧ month ≤ 12 ∧ week ≥ 1 ∧ week ≤ 5 ∧ on ≤ 6 ▷ (
+      True ↦ (WeekdayOf month week on, rest);
+      False ✗ NotZone (wrong t)))))
+  cs, t          ↦ number_in cs t ▷ (day, rest ↦ day ≤ 365 ▷ (True ↦ (ZeroDay day, rest); False ✗ NotZone (wrong t)))
+
+after_dot : List Char × Text → ℤ × List Char ✗ NotZone
+  '.' ∷ rest, t  ↦ number_in rest t
+  _, t           ✗ NotZone (wrong t)
+
+turn_second : Turn × ℤ × ℤ → ℤ
+  Turn place time, year, offset ↦ place_number place year * 86400 + time - offset
+
+place_number : Place × ℤ → ℤ
+  LeaplessDay day, year          ↦ day_number (Day year 1 1) + day - (is_leap year ∧ day ≥ 60 ▷ (True ↦ 0; False ↦ 1))
+  ZeroDay day, year              ↦ day_number (Day year 1 1) + day
+  WeekdayOf month week on, year  ↦ (on - weekday (Day year month 1)) mod 7 + (week - 1) * 7 ▷ (after ↦ day_number (Day year month 1) + (after ≥ month_length year month ▷ (True ↦ after - 7; False ↦ after)))
+
+turns_near : Offset × Offset × Turn × Turn × ℤ → List (ℤ × Offset)
+  winter, summer, starts, ends, second ↦ (civil_from (second * billion)).date.year ▷ (year ↦
+      sorted_by (each_year [year - 1, year, year + 1] winter summer starts ends) ((a, x), (b, y) ↦ a < b ∨ a = b ∧ (y.is_summer ∨ ¬ x.is_summer)))
+
+each_year : List ℤ × Offset × Offset × Turn × Turn → List (ℤ × Offset)
+  [], _, _, _, _                             ↦ []
+  year ∷ rest, winter, summer, starts, ends  ↦ (turn_second starts year winter.seconds, summer) ∷ (turn_second ends year summer.seconds, winter) ∷ each_year rest winter summer starts ends
+
+ruled_at : Rule × ℤ → Offset
+  Always offset, _                               ↦ offset
+  Yearly {winter, summer, starts, ends}, second  ↦ fold (turns_near winter summer starts ends second) winter (now, (at, offset) ↦ at ≤ second ▷ (True ↦ offset; False ↦ now))
+
+second_offset : Zone × ℤ → Offset
+  zone, second ↦ #zone.changes ▷ (count ↦ count = 0 ∨ second ≥ item_at zone.changes (count - 1) ▷ (
+      True ↦ ruled_at zone.rule second;
+      False ↦ first_true 0 count (at ↦ item_at zone.changes at > second) ▷ (
+      0 ↦ item_at zone.offsets 0;
+      place ↦ item_at zone.offsets (item_at zone.kinds (place - 1)))))
+
+offset_at : Zone × Instant → Offset
+  zone, Instant n ↦ second_offset zone (n / billion)
+
+civil_at : Zone × Instant → Civil
+  zone, Instant n ↦ civil_from (n + (offset_at zone (Instant n)).seconds * billion)
+
+next_change : Zone × Instant → Maybe Instant
+  zone, Instant n ↦ change_after zone (n / billion) 6 ▷ (Some second ↦ Some (Instant (second * billion)); None ↦ None)
+
+change_after : Zone × ℤ × ℤ → Maybe ℤ
+  trust finishes
+  _, _, 0             ↦ None
+  zone, second, left  ↦ turn_after zone second ▷ (
+      None ↦ None;
+      Some at ↦ second_offset zone (at - 1) = second_offset zone at ▷ (True ↦ change_after zone at (is_ruled zone at ▷ (True ↦ left - 1; False ↦ left)); False ↦ Some at))
+
+is_ruled : Zone × ℤ → Bool
+  zone, second ↦ #zone.changes = 0 ∨ second > item_at zone.changes (#zone.changes - 1)
+
+turn_after : Zone × ℤ → Maybe ℤ
+  zone, second ↦ first_true 0 (#zone.changes) (at ↦ item_at zone.changes at > second) ▷ (place ↦ place < #zone.changes ▷ (
+      True ↦ Some (item_at zone.changes place);
+      False ↦ zone.rule ▷ (
+          Always _ ↦ None;
+          Yearly {winter, summer, starts, ends} ↦ first_after (turns_near winter summer starts ends second) second)))
+
+first_after : List (ℤ × Offset) × ℤ → Maybe ℤ
+  [], _                   ↦ None
+  (at, _) ∷ rest, second  ↦ at > second ▷ (True ↦ Some at; False ↦ first_after rest second)
+
+offsets_near : Zone × ℤ × ℤ × List ℤ → List ℤ
+  trust finishes
+  zone, second, end, found  ↦ (second_offset zone second).seconds ▷ (offset ↦ (any found (known ↦ known = offset) ▷ (True ↦ found; False ↦ offset ∷ found)) ▷ (found ↦ turn_after zone second ▷ (
+      Some at ↦ at ≤ end ▷ (True ↦ offsets_near zone at end found; False ↦ found);
+      None ↦ found)))
+
+local_times : Zone × Civil → Local
+  zone, civil ↦ civil_number civil ▷ (n ↦ n / billion ▷ (second ↦ sorted_by (keep (map (offsets_near zone (second - 100000) (second + 100000) []) (offset ↦ (second - offset, offset))) (at, offset ↦ (second_offset zone at).seconds = offset)) ((a, _), (b, _) ↦ a ≤ b) ▷ (
+      [] ↦ Skipped (Instant (jump_over zone second (second - 100000) * billion));
+      [(at, _)] ↦ Once (Instant (at * billion + n mod billion));
+      (a, _) ∷ (b, _) ∷ _ ↦ Twice (Instant (a * billion + n mod billion)) (Instant (b * billion + n mod billion)))))
+
+jump_over : Zone × ℤ × ℤ → ℤ
+  trust finishes
+  zone, second, from  ↦ turn_after zone from ▷ (
+      Some at ↦ at + (second_offset zone at).seconds > second ▷ (True ↦ at; False ↦ jump_over zone second at);
+      None ↦ from)
+
+instant_in : Zone × Civil → Instant
+  zone, civil ↦ local_times zone civil ▷ (
+      Once at ↦ at;
+      Twice at _ ↦ at;
+      Skipped (Instant jump) ↦ Instant (civil_number civil - (offset_at zone (Instant (jump - billion))).seconds * billion))

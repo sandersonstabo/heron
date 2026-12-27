@@ -1,0 +1,244 @@
+gives Limits ⊎, Reader, Event ⊎, HttpWrong ⊎, usual_limits, request_reader, response_reader, expecting, read_more, read_end, go_on, pass_through, keeps_open, request_bytes, response_bytes, chunk_bytes, last_chunk
+
+use std/data/bytes
+use std/http/message
+use std/number/integer (hex)
+use std/text/text (characters, split, trim, lower)
+
+Limits    = Limits {head : ℤ, fields : ℤ, chunk_line : ℤ}
+HttpWrong = HttpWrong ℤ Text
+Phase     = Heading ⊎ Counting ℤ ⊎ ChunkHead ⊎ ChunkBody ℤ ⊎ ChunkEnd ⊎ Trailing ⊎ ToEnd ⊎ Held ⊎ Through ⊎ Failed
+Reader    = Reader {limits : Limits, answers : Bool, asked : List Text, kept : Array Byte, phase : Phase, holds : Bool}
+Event     = RequestHead Request Body ℤ ⊎ ResponseHead Response Body ℤ ⊎ Content (Array Byte) ⊎ Trailers (List Field) ⊎ Done ⊎ Passed (Array Byte) ⊎ Broken ℤ Text
+Step      = Onward Reader ℤ (List Event) ⊎ Waiting ℤ (List Event)
+Found     = Found {event : Event, phase : Phase, holds : Bool, asked : List Text}
+
+line_break : Array Byte = [13, 10]
+
+usual_limits = Limits {head = 65536, fields = 128, chunk_line = 4096}
+
+request_reader : Limits → Reader
+  limits ↦ Reader {limits, answers = False, asked = [], kept = [], phase = Heading, holds = False}
+
+response_reader : Limits → Reader
+  limits ↦ Reader {limits, answers = True, asked = [], kept = [], phase = Heading, holds = False}
+
+expecting : Reader × Text → Reader
+  r, method ↦ r {asked = r.asked ⧺ [method]}
+
+go_on : Reader → Reader × List Event
+  r ↦ read_more (r {phase = r.phase ▷ (Held ↦ Heading; phase ↦ phase), holds = False}) []
+
+pass_through : Reader → Reader × Array Byte
+  r ↦ (r {phase = Through, kept = []}, r.kept)
+
+read_more : Reader × Array Byte → Reader × List Event
+  r, more ↦ each_step r (r.kept = [] ▷ (True ↦ more; False ↦ r.kept ⧺ more)) 0 []
+
+each_step : Reader × Array Byte × ℤ × List Event → Reader × List Event
+  trust finishes
+  r, b, at, found  ↦ one_step r b at ▷ (
+      Onward r at events ↦ each_step r b at (events ⧺ found);
+      Waiting at events ↦ (r {kept = part b at (#b - at)}, reverse (events ⧺ found));
+      ✗ HttpWrong status why ↦ (r {phase = Failed, kept = []}, reverse (Broken status why ∷ found)))
+
+one_step : Reader × Array Byte × ℤ → Step ✗ HttpWrong
+  r, b, at ↦ r.phase ▷ (
+      Heading ↦ blank_start r b at ▷ (at ↦ blank_after b [13, 10, 13, 10] at r.limits.head 431 "the head is too large" ▷ (
+          Some end ↦ head_at r b at end ▷ (new ↦ Onward (r {phase = new.phase, holds = new.holds, asked = new.asked}) (end + 4) [new.event]);
+          None ↦ Waiting at []));
+      Counting 0 ↦ Onward (after_message r) at [Done];
+      Counting left ↦ body_part b at left (left ↦ r {phase = Counting left});
+      ChunkHead ↦ blank_after b [13, 10] at r.limits.chunk_line 400 "the line before a chunk is too long" ▷ (
+      Some end ↦ chunk_size b at end ▷ (0 ↦ Onward (r {phase = Trailing}) (end + 2) []; n ↦ Onward (r {phase = ChunkBody n}) (end + 2) []);
+      None ↦ Waiting at []);
+      ChunkBody 0 ↦ Onward (r {phase = ChunkEnd}) at [];
+      ChunkBody left ↦ body_part b at left (left ↦ r {phase = ChunkBody left});
+      ChunkEnd ↦ at + 2 > #b ▷ (True ↦ Waiting at []; False ↦ same_at b at [13, 10] ▷ (True ↦ Onward (r {phase = ChunkHead}) (at + 2) []; False ✗ HttpWrong 400 "a chunk is longer than it says"));
+      Trailing ↦ same_at b at [13, 10] ▷ (
+      True ↦ Onward (after_message r) (at + 2) [Done];
+      False ↦ blank_after b [13, 10, 13, 10] at r.limits.head 431 "the trailers are too large" ▷ (Some end ↦ Onward (after_message r) (end + 4) [Done, Trailers (fields_at r.limits b at end)]; None ↦ Waiting at []));
+      ToEnd ↦ Waiting (#b) (at ≥ #b ▷ (True ↦ []; False ↦ [Content (part b at (#b - at))]));
+      Through ↦ Waiting (#b) (at ≥ #b ▷ (True ↦ []; False ↦ [Passed (part b at (#b - at))]));
+      Held ↦ Waiting at [];
+      Failed ↦ Waiting (#b) [])
+
+blank_after : Array Byte × Array Byte × ℤ × ℤ × ℤ × Text → Maybe ℤ ✗ HttpWrong
+  b, wanted, at, most, status, why ↦ place_of_all b wanted at ▷ (Some end ↦ end - at > most ▷ (True ✗ HttpWrong status why; False ↦ Some end); None ↦ #b - at > most + 3 ▷ (True ✗ HttpWrong status why; False ↦ None))
+
+body_part : Array Byte × ℤ × ℤ × (ℤ → Reader) → Step
+  b, at, left, after ↦ at ≥ #b ▷ (True ↦ Waiting at []; False ↦ smaller left (#b - at) ▷ (n ↦ Onward (after (left - n)) (at + n) [Content (part b at n)]))
+
+after_message : Reader → Reader
+  r ↦ r {phase = r.holds ▷ (True ↦ Held; False ↦ Heading)}
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+blank_start : Reader × Array Byte × ℤ → ℤ
+  r, b, at ↦ ¬ r.answers ∧ same_at b at [13, 10] ▷ (True ↦ at + 2; False ↦ at)
+
+read_end : Reader → List Event
+  r ↦ r.phase ▷ (
+      Heading ↦ r.kept = [] ▷ (True ↦ []; False ↦ [Broken 400 "the connection closed inside a head"]);
+      ToEnd ↦ [Done];
+      Through ↦ [];
+      Held ↦ [];
+      Failed ↦ [];
+      _ ↦ [Broken 400 "the connection closed inside a body"])
+
+head_at : Reader × Array Byte × ℤ × ℤ → Found ✗ HttpWrong
+  r, b, at, end ↦ first_end b at end ▷ (stop ↦ fields_at r.limits b (stop + 2) end ▷ (fields ↦ r.answers ▷ (
+      True ↦ response_line (latin_text (part b at (stop - at))) fields ▷ (response, minor ↦ response_found r response minor);
+      False ↦ request_line (latin_text (part b at (stop - at))) fields ▷ (request, minor ↦ request_body request minor ▷ (body ↦
+      Found {event = RequestHead request body minor, phase = phase_for body, holds = request.method = "CONNECT" ∨ has_word fields "connection" "upgrade", asked = []})))))
+
+first_end : Array Byte × ℤ × ℤ → ℤ
+  b, at, end ↦ place_of_all b [13, 10] at ▷ (Some n ↦ smaller n end; None ↦ end)
+
+phase_for : Body → Phase
+  Sized n      ↦ Counting n
+  Chunked      ↦ ChunkHead
+  UntilClosed  ↦ ToEnd
+  Empty        ↦ Counting 0
+
+request_line : Text × List Field → Request × ℤ ✗ HttpWrong
+  t, fields ↦ split t " " ▷ (
+      [method, target, version] ↦ is_token method ∧ is_target target ▷ (
+      True ↦ version ▷ ("HTTP/1.1" ↦ with_host fields ▷ (_ ↦ (Request {method, target, fields}, 1)); "HTTP/1.0" ↦ (Request {method, target, fields}, 0); _ ✗ HttpWrong 505 "only HTTP/1.0 and HTTP/1.1 are spoken here");
+      False ✗ HttpWrong 400 "the method or the target is not allowed");
+      _ ✗ HttpWrong 400 "the first line of a request has a method, a target and a version")
+
+is_target : Text → Bool
+  ""  ↦ False
+  t   ↦ keep (characters t) (c ↦ code c ≤ 32 ∨ code c ≥ 127) = []
+
+with_host : List Field → 𝟙 ✗ HttpWrong
+  fields ↦ field_values fields "host" ▷ ([_] ↦ (); _ ✗ HttpWrong 400 "a request has one `Host`")
+
+response_line : Text × List Field → Response × ℤ ✗ HttpWrong
+  t, fields ↦ characters t ▷ (
+      'H' ∷ 'T' ∷ 'T' ∷ 'P' ∷ '/' ∷ '1' ∷ '.' ∷ minor ∷ ' ' ∷ a ∷ b ∷ c ∷ rest ↦ (minor = '0' ∨ minor = '1') ∧ a ∈ '1'‥'9' ∧ b ∈ '0'‥'9' ∧ c ∈ '0'‥'9' ∧ is_ended rest ▷ (
+      True ↦ (Response {status = (code a - 48) * 100 + (code b - 48) * 10 + code c - 48, fields}, code minor - 48);
+      False ✗ HttpWrong 502 "the first line of the response is wrong");
+      _ ✗ HttpWrong 502 "the first line of the response is wrong")
+
+is_ended : List Char → Bool
+  []          ↦ True
+  ' ' ∷ rest  ↦ keep rest (c ↦ code c < 32 ∧ c ≠ '\t' ∨ code c = 127) = []
+  _           ↦ False
+
+response_found : Reader × Response × ℤ → Found ✗ HttpWrong
+  r, response, minor ↦ r.asked ▷ (
+      method ∷ rest ↦ response.status ∈ 100‥199 ∧ response.status ≠ 101 ▷ (
+          True ↦ Found {event = ResponseHead response Empty minor, phase = Counting 0, holds = False, asked = r.asked};
+          False ↦ response_body method response minor ▷ (body ↦ Found {event = ResponseHead response body minor, phase = phase_for body, holds = response.status = 101 ∨ method = "CONNECT" ∧ response.status ∈ 200‥299, asked = rest}));
+      [] ✗ HttpWrong 502 "a response came that nothing asked for")
+
+response_body : Text × Response × ℤ → Body ✗ HttpWrong
+  method, response, _  ↦ Empty   when has_no_body method response.status
+  _, response, minor   ↦ codings response.fields ▷ (
+      [] ↦ stated_size response.fields 502 ▷ (Some n ↦ Sized n; None ↦ UntilClosed);
+      found ↦ minor = 0 ∨ field response.fields "content-length" ≠ None ▷ (True ✗ HttpWrong 502 "the size of the body is said in two ways"; False ↦ found = ["chunked"] ▷ (True ↦ Chunked; False ✗ HttpWrong 502 "only `chunked` is read as a transfer coding")))
+
+request_body : Request × ℤ → Body ✗ HttpWrong
+  request, minor ↦ codings request.fields ▷ (
+      [] ↦ stated_size request.fields 400 ▷ (Some 0 ↦ Empty; Some n ↦ Sized n; None ↦ Empty);
+      found ↦ minor = 0 ∨ field request.fields "content-length" ≠ None ▷ (True ✗ HttpWrong 400 "the size of the body is said in two ways"; False ↦ found = ["chunked"] ▷ (True ↦ Chunked; False ✗ HttpWrong 501 "only `chunked` is read as a transfer coding")))
+
+codings : List Field → List Text
+  fields ↦ field_values fields "transfer-encoding" ▷ ([] ↦ []; found ↦ comma_parts (join found ",") ▷ ([] ↦ [""]; ws ↦ map ws lower))
+
+stated_size : List Field × ℤ → Maybe ℤ ✗ HttpWrong
+  fields, status ↦ field_values fields "content-length" ▷ (
+      [] ↦ None;
+      found ↦ map (split (join found ",") ",") trim ▷ (
+      w ∷ rest ↦ is_count w ∧ keep rest (other ↦ other ≠ w) = [] ▷ (True ↦ Some (fold (characters w) 0 (n, c ↦ n * 10 + code c - 48)); False ✗ HttpWrong status "the size of the body is not a number");
+      [] ↦ None))
+
+is_count : Text → Bool
+  w ↦ scalars w ∈ 1‥18 ∧ keep (characters w) (c ↦ ¬ c ∈ '0'‥'9') = []
+
+fields_at : Limits × Array Byte × ℤ × ℤ → List Field ✗ HttpWrong
+  limits, b, at, end ↦ each_field limits.fields b at end []
+
+each_field : ℤ × Array Byte × ℤ × ℤ × List Field → List Field ✗ HttpWrong
+  trust finishes
+  left, b, at, end, found  ↦ at ≥ end ▷ (
+      True ↦ reverse found;
+      False ↦ left ≤ 0 ▷ (
+          True ✗ HttpWrong 431 "there are too many fields";
+          False ↦ first_end b at end ▷ (stop ↦ each_field (left - 1) b (stop + 2) end (field_in b at stop ∷ found))))
+
+field_in : Array Byte × ℤ × ℤ → Field ✗ HttpWrong
+  b, at, stop ↦ place_of b 58 at ▷ (
+      Some colon ↦ colon > at ∧ colon < stop ∧ names_field b at colon ▷ (
+          True ↦ value_in b (colon + 1) stop ▷ (value ↦ (latin_text (part b at (colon - at)), value));
+          False ✗ HttpWrong 400 "the name of a field is not allowed");
+      None ✗ HttpWrong 400 "a field has no `:`")
+
+names_field : Array Byte × ℤ × ℤ → Bool
+  b, at, end ↦ at ≥ end ∨ is_name_byte (item_at b at) ∧ names_field b (at + 1) end
+
+is_name_byte : Byte → Bool
+  n ↦ n ∈ 97‥122 ∨ n ∈ 65‥90 ∨ n ∈ 48‥57 ∨ n = 45 ∨ n = 95 ∨ n ∈ 35‥39 ∨ n = 33 ∨ n = 42 ∨ n = 43 ∨ n = 46 ∨ n = 94 ∨ n = 96 ∨ n = 124 ∨ n = 126
+
+value_in : Array Byte × ℤ × ℤ → Text ✗ HttpWrong
+  b, at, end ↦ (after_spaces b at end, before_spaces b end at) ▷ (from, to ↦ is_clean b from to ▷ (True ↦ from ≥ to ▷ (True ↦ ""; False ↦ latin_text (part b from (to - from))); False ✗ HttpWrong 400 "the value of a field has a sign that is not allowed"))
+
+after_spaces : Array Byte × ℤ × ℤ → ℤ
+  b, at, end  ↦ after_spaces b (at + 1) end   when at < end ∧ (item_at b at = 32 ∨ item_at b at = 9)
+  _, at, _    ↦ at
+
+before_spaces : Array Byte × ℤ × ℤ → ℤ
+  b, end, at  ↦ before_spaces b (end - 1) at   when end > at ∧ (item_at b (end - 1) = 32 ∨ item_at b (end - 1) = 9)
+  _, end, _   ↦ end
+
+is_clean : Array Byte × ℤ × ℤ → Bool
+  b, at, end ↦ at ≥ end ∨ (item_at b at ≥ 32 ∧ item_at b at ≠ 127 ∨ item_at b at = 9) ∧ is_clean b (at + 1) end
+
+chunk_size : Array Byte × ℤ × ℤ → ℤ ✗ HttpWrong
+  b, at, end ↦ hex_end b at end ▷ (stop ↦ stop - at ∈ 1‥15 ∧ is_clean b stop end ∧ starts_extension b (after_spaces b stop end) end ▷ (True ↦ hex_number b at stop 0; False ✗ HttpWrong 400 "the size of a chunk is not a number"))
+
+starts_extension : Array Byte × ℤ × ℤ → Bool
+  b, at, end ↦ at ≥ end ∨ item_at b at = 59
+
+hex_end : Array Byte × ℤ × ℤ → ℤ
+  b, at, end  ↦ hex_end b (at + 1) end   when at < end ∧ hex_value (item_at b at) < 16
+  _, at, _    ↦ at
+
+hex_number : Array Byte × ℤ × ℤ × ℤ → ℤ
+  b, at, end, n  ↦ hex_number b (at + 1) end (n * 16 + hex_value (item_at b at))   when at < end
+  _, _, _, n     ↦ n
+
+hex_value : Byte → 0‥16
+  n  ↦ n - 48   when n ∈ 48‥57
+  n  ↦ n - 87   when n ∈ 97‥102
+  n  ↦ n - 55   when n ∈ 65‥70
+  _  ↦ 16
+
+keeps_open : ℤ × List Field → Bool
+  0, fields  ↦ has_word fields "connection" "keep-alive" ∧ ¬ has_word fields "connection" "close"
+  _, fields  ↦ ¬ has_word fields "connection" "close"
+
+request_bytes : Request → Array Byte ✗ HttpWrong
+  r ↦ is_token r.method ∧ is_target r.target ▷ (True ↦ bytes (r.method ⧺ " " ⧺ r.target ⧺ " HTTP/1.1\r\n") ⧺ field_bytes r.fields ⧺ [13, 10]; False ✗ HttpWrong 400 "the method or the target is not allowed")
+
+response_bytes : Response → Array Byte ✗ HttpWrong
+  r ↦ r.status ∈ 100‥999 ▷ (True ↦ bytes ("HTTP/1.1 " ⧺ decimal r.status ⧺ " " ⧺ reason_of r.status ⧺ "\r\n") ⧺ field_bytes r.fields ⧺ [13, 10]; False ✗ HttpWrong 500 "a status has three digits")
+
+field_bytes : List Field → Array Byte ✗ HttpWrong
+  fields ↦ joined (each_field_bytes fields)
+
+each_field_bytes : List Field → List (Array Byte) ✗ HttpWrong
+  []                    ↦ []
+  (name, value) ∷ rest  ↦ is_token name ∧ is_field_value value ▷ (
+      True ↦ latin_bytes value ▷ (Some b ↦ bytes (name ⧺ ": ") ∷ b ∷ line_break ∷ each_field_bytes rest; None ✗ HttpWrong 500 ("the value of `" ⧺ name ⧺ "` has a sign that is not allowed"));
+      False ✗ HttpWrong 500 ("the field `" ⧺ name ⧺ "` is not allowed"))
+
+chunk_bytes : Array Byte → Array Byte
+  b  ↦ []   when #b = 0
+  b  ↦ bytes (hex (#b)) ⧺ [13, 10] ⧺ b ⧺ [13, 10]
+
+last_chunk : List Field → Array Byte ✗ HttpWrong
+  fields ↦ bytes "0\r\n" ⧺ field_bytes fields ⧺ [13, 10]

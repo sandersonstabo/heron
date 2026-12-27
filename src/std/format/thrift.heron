@@ -1,0 +1,130 @@
+gives Thrift ⊎, thrift_at, thrift_bytes, member, whole_member, flag_member, bytes_member, text_member, list_member
+
+use std/compress/output (BadPack)
+use std/data/bytes (joined)
+use std/data/words (load64)
+use std/encoding/varint (to_varint, zigzag, from_zigzag)
+use std/format/binary
+
+Thrift = Truth Bool ⊎ Tiny ℤ ⊎ Short ℤ ⊎ Middle ℤ ⊎ Long ℤ ⊎ Real F64 ⊎ Binary (Array Byte) ⊎ Several (List Thrift) ⊎ Paired (List (Thrift × Thrift)) ⊎ Struct (List (ℤ × Thrift))
+
+deepest = 64
+
+thrift_at : Array Byte × ℤ → Thrift × ℤ ✗ BadPack
+  src, at ↦ struct_at src at 0 0 []
+
+struct_at : Array Byte × ℤ × ℤ × ℤ × List (ℤ × Thrift) → Thrift × ℤ ✗ BadPack
+  trust finishes
+  src, at, last, depth, found  ↦ ensure (depth < deepest) at "the content is too deep" ▷ (_ ↦ low_number src at 1 ▷ (
+      0 ↦ (Struct (reverse found), at + 1);
+      head ↦ (head ≥ 16 ▷ (True ↦ (last + head / 16, at + 1); False ↦ count_at src (at + 1) ▷ (n, after ↦ (from_zigzag n, after)))) ▷ (number, after ↦ head mod 16 ▷ (
+      1 ↦ struct_at src after number depth ((number, Truth True) ∷ found);
+      2 ↦ struct_at src after number depth ((number, Truth False) ∷ found);
+      kind ↦ value_at src after kind (depth + 1) ▷ (value, after ↦ struct_at src after number depth ((number, value) ∷ found))))))
+
+count_at : Array Byte × ℤ → ℤ × ℤ ✗ BadPack
+  src, at ↦ low_number src at 1 ▷ (b ↦ b < 128 ▷ (True ↦ (b, at + 1); False ↦ longer_at src (at + 1) (at + 10) 128 (b - 128)))
+
+longer_at : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ ✗ BadPack
+  trust finishes
+  src, at, last, scale, held  ↦ ensure (at < last) at "the number is too long" ▷ (_ ↦ low_number src at 1 ▷ (b ↦ b < 128 ▷ (
+      True ↦ (held + b * scale, at + 1);
+      False ↦ longer_at src (at + 1) last (scale * 128) (held + (b - 128) * scale))))
+
+value_at : Array Byte × ℤ × ℤ × ℤ → Thrift × ℤ ✗ BadPack
+  trust finishes
+  src, at, 1, _       ↦ (Truth (low_number src at 1 = 1), at + 1)
+  src, at, 2, _       ↦ (Truth (low_number src at 1 = 1), at + 1)
+  src, at, 3, _       ↦ (Tiny (low_signed src at 1), at + 1)
+  src, at, 4, _       ↦ count_at src at ▷ (n, after ↦ (Short (from_zigzag n), after))
+  src, at, 5, _       ↦ count_at src at ▷ (n, after ↦ (Middle (from_zigzag n), after))
+  src, at, 6, _       ↦ count_at src at ▷ (n, after ↦ (Long (from_zigzag n), after))
+  src, at, 7, _       ↦ (Real (float_of_bits (load64 src (inside src at 8))), at + 8)
+  src, at, 8, _       ↦ count_at src at ▷ (n, after ↦ (Binary (piece src after n), after + n))
+  src, at, 9, depth   ↦ several_at src at depth
+  src, at, 10, depth  ↦ several_at src at depth
+  src, at, 11, depth  ↦ count_at src at ▷ (n, after ↦ n = 0 ▷ (True ↦ (Paired [], after); False ↦ low_number src after 1 ▷ (kinds ↦ ensure (n ≤ #src - after) at "the count is too large" ▷ (_ ↦ each_pair src (after + 1) n (kinds / 16) (kinds mod 16) depth []))))
+  src, at, 12, depth  ↦ struct_at src at 0 depth []
+  _, at, _, _         ✗ BadPack at "there is no such kind of value"
+
+several_at : Array Byte × ℤ × ℤ → Thrift × ℤ ✗ BadPack
+  trust finishes
+  src, at, depth  ↦ ensure (depth < deepest) at "the content is too deep" ▷ (_ ↦ low_number src at 1 ▷ (head ↦ (head ≥ 0xf0 ▷ (True ↦ count_at src (at + 1); False ↦ (head / 16, at + 1))) ▷ (n, after ↦
+      ensure (n ≤ #src - after) at "the count is too large" ▷ (_ ↦ each_value src after n (head mod 16) (depth + 1) []))))
+
+each_value : Array Byte × ℤ × ℤ × ℤ × ℤ × List Thrift → Thrift × ℤ ✗ BadPack
+  trust finishes
+  _, at, n, _, _, found           ↦ (Several (reverse found), at)   when n ≤ 0
+  src, at, n, kind, depth, found  ↦ value_at src at kind depth ▷ (value, after ↦ each_value src after (n - 1) kind depth (value ∷ found))
+
+each_pair : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × List (Thrift × Thrift) → Thrift × ℤ ✗ BadPack
+  trust finishes
+  _, at, n, _, _, _, found             ↦ (Paired (reverse found), at)   when n ≤ 0
+  src, at, n, key, kind, depth, found  ↦ ensure (depth < deepest) at "the content is too deep" ▷ (_ ↦ value_at src at key (depth + 1) ▷ (k, after ↦ value_at src after kind (depth + 1) ▷ (v, after ↦ each_pair src after (n - 1) key kind depth ((k, v) ∷ found))))
+
+kind_of : Thrift → ℤ
+  Truth True  ↦ 1
+  Truth _     ↦ 2
+  Tiny _      ↦ 3
+  Short _     ↦ 4
+  Middle _    ↦ 5
+  Long _      ↦ 6
+  Real _      ↦ 7
+  Binary _    ↦ 8
+  Several _   ↦ 9
+  Paired _    ↦ 11
+  Struct _    ↦ 12
+
+thrift_bytes : Thrift → Array Byte
+  value ↦ joined (value_parts value)
+
+value_parts : Thrift → List (Array Byte)
+  trust finishes
+  Truth True              ↦ [these [1]]
+  Truth _                 ↦ [these [2]]
+  Tiny n                  ↦ [low_bytes n 1]
+  Short n                 ↦ [to_varint (zigzag n)]
+  Middle n                ↦ [to_varint (zigzag n)]
+  Long n                  ↦ [to_varint (zigzag n)]
+  Real x                  ↦ [low_bytes (residue (float_bits x)) 8]
+  Binary b                ↦ [to_varint (#b), b]
+  Several []              ↦ [these [12]]
+  Several (x ∷ rest)      ↦ (#rest + 1, kind_of x) ▷ (n, kind ↦ (n < 15 ▷ (True ↦ [low_bytes (n * 16 + kind) 1]; False ↦ [low_bytes (0xf0 + kind) 1, to_varint n])) ⧺ each_parts (x ∷ rest))
+  Paired []               ↦ [these [0]]
+  Paired ((k, v) ∷ rest)  ↦ [to_varint (#rest + 1), low_bytes (kind_of k * 16 + kind_of v) 1] ⧺ pair_parts ((k, v) ∷ rest)
+  Struct found            ↦ member_parts found 0
+
+each_parts : List Thrift → List (Array Byte)
+  []        ↦ []
+  x ∷ rest  ↦ value_parts x ⧺ each_parts rest
+
+pair_parts : List (Thrift × Thrift) → List (Array Byte)
+  []             ↦ []
+  (k, v) ∷ rest  ↦ value_parts k ⧺ value_parts v ⧺ pair_parts rest
+
+member_parts : List (ℤ × Thrift) × ℤ → List (Array Byte)
+  [], _                    ↦ [these [0]]
+  (n, value) ∷ rest, last  ↦ (n > last ∧ n - last < 16 ▷ (True ↦ [low_bytes ((n - last) * 16 + kind_of value) 1]; False ↦ [low_bytes (kind_of value) 1, to_varint (zigzag n)])) ⧺ (value ▷ (Truth _ ↦ []; _ ↦ value_parts value)) ⧺ member_parts rest n
+
+member : Thrift × ℤ → Maybe Thrift
+  Struct found, n  ↦ member_in found n
+  _, _             ↦ None
+
+member_in : List (ℤ × Thrift) × ℤ → Maybe Thrift
+  [], _             ↦ None
+  (m, v) ∷ rest, n  ↦ m = n ▷ (True ↦ Some v; False ↦ member_in rest n)
+
+whole_member : Thrift × ℤ × ℤ → ℤ
+  t, n, other ↦ member t n ▷ (Some (Tiny v) ↦ v; Some (Short v) ↦ v; Some (Middle v) ↦ v; Some (Long v) ↦ v; _ ↦ other)
+
+flag_member : Thrift × ℤ × Bool → Bool
+  t, n, other ↦ member t n ▷ (Some (Truth v) ↦ v; _ ↦ other)
+
+bytes_member : Thrift × ℤ → Maybe (Array Byte)
+  t, n ↦ member t n ▷ (Some (Binary b) ↦ Some b; _ ↦ None)
+
+text_member : Thrift × ℤ → Text
+  t, n ↦ bytes_member t n ▷ (Some b ↦ letters_of b; None ↦ "")
+
+list_member : Thrift × ℤ → List Thrift
+  t, n ↦ member t n ▷ (Some (Several found) ↦ found; _ ↦ [])

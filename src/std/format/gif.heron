@@ -1,0 +1,258 @@
+gives decode, decode_all, encode, encode_all
+
+use std/compress/bits
+use std/compress/output (BadPack)
+use std/data/array
+use std/data/bytes (joined)
+use std/data/list as lists
+use std/data/words
+use std/format/binary
+use std/format/picture
+
+Word    = 0‥0xffffffff
+Control = Control {ending : ℤ, delay : ℤ, clear : ℤ}
+Image   = Image {left : ℤ, top : ℤ, width : ℤ, height : ℤ, palette : Array Byte, woven : Bool, control : Control, packed : Array Byte, bits : 2‥11}
+Told    = Told {images : List Image, loops : Maybe ℤ}
+Strings = Strings {places : (Array Word)¹, sizes : (Array Word)¹}
+Colours = Colours {palette : List (Array Byte), slots : (Array ℤ)¹, count : ℤ}
+Cell    = Cell {red : ℤ, green : ℤ, blue : ℤ, count : ℤ}
+Tinted  = Tinted {palette : Array Byte, indexes : Array Byte, clear : Bool}
+
+decode : Array Byte × ℤ → Picture ✗ BadPack
+  src, limit ↦ (canvas_of src limit, told_in src) ▷ ((width, height), all ↦ all.images ▷ ([] ✗ BadPack 0 "the file has no picture"; image ∷ _ ↦ Picture {width, height, channels = 4, sample_size = 1, pixels = drawn image width height (array (width * height * 4) 0)}))
+
+decode_all : Array Byte × ℤ → Animation ✗ BadPack
+  src, limit ↦ (canvas_of src limit, told_in src) ▷ ((width, height), all ↦ width * height * #all.images > limit ▷ (
+      True ✗ TooLarge limit;
+      False ↦ Animation {width, height, loops = all.loops, frames = each_frame all.images width height (zeros (width * height * 4))}))
+
+canvas_of : Array Byte × ℤ → (0‥) × (0‥) ✗ BadPack
+  src, limit ↦ ensure (#src ≥ 13 ∧ part src 0 3 = [0x47, 0x49, 0x46]) 0 "this is not a GIF" ▷ (_ ↦ (low_number src 6 2, low_number src 8 2) ▷ (width, height ↦ fits_limit width height limit ▷ (_ ↦ (positive width, positive height))))
+
+positive : ℤ → 0‥
+  n  ↦ n   when n ≥ 0
+  _  ↦ 0
+
+palette_size : Byte → ℤ
+  flags ↦ flags ≥ 128 ▷ (True ↦ 3 * 2^(flags mod 8 + 1); False ↦ 0)
+
+no_control = Control {ending = 0, delay = 0, clear = -1}
+
+told_in : Array Byte → Told ✗ BadPack
+  src ↦ palette_size (item_at src 10) ▷ (size ↦ each_part src (13 + size) (piece src 13 size) no_control (Told {images = [], loops = None}))
+
+each_part : Array Byte × ℤ × Array Byte × Control × Told → Told ✗ BadPack
+  trust finishes
+  src, at, palette, control, all  ↦ item_at src (inside src at 1) ▷ (
+      0x3b ↦ all {images = reverse all.images};
+      0x21 ↦ blocks_at src (at + 2) ▷ (content, after ↦ high_number src (at + 1) 1 ▷ (
+      0xf9 ↦ ensure (#content ≥ 4) at "a control is too short" ▷ (_ ↦ each_part src after palette (Control {ending = item_at content 0 / 4 mod 8, delay = (item_at content 1 + item_at content 2 * 256) * 10, clear = item_at content 0 mod 2 = 1 ▷ (True ↦ item_at content 3; False ↦ -1)}) all);
+      0xff ↦ each_part src after palette control (#content = 14 ∧ part content 0 11 = bytes "NETSCAPE2.0" ▷ (True ↦ all {loops = Some (item_at content 12 + item_at content 13 * 256)}; False ↦ all));
+      _ ↦ each_part src after palette control all));
+      0x2c ↦ item_at src (inside src at 11 + 9) ▷ (flags ↦ palette_size flags ▷ (size ↦ high_number src (at + 10 + size) 1 ▷ (bits ↦ blocks_at src (at + 11 + size) ▷ (packed, after ↦
+      each_part src after palette no_control (all {images = Image {left = low_number src (at + 1) 2, top = low_number src (at + 3) 2, width = low_number src (at + 5) 2, height = low_number src (at + 7) 2, palette = size = 0 ▷ (True ↦ palette; False ↦ part src (at + 10) size), woven = flags / 64 mod 2 = 1, control, packed, bits = first_bits bits at} ∷ all.images})))));
+      _ ✗ BadPack at "there is no such part")
+
+first_bits : ℤ × ℤ → 2‥11 ✗ BadPack
+  n, _   ↦ n   when n ∈ 2‥11
+  _, at  ✗ BadPack at "a picture starts with a wrong size"
+
+blocks_at : Array Byte × ℤ → Array Byte × ℤ ✗ BadPack
+  src, at ↦ each_block src at [] ▷ (found, after ↦ (joined (reverse found), after))
+
+each_block : Array Byte × ℤ × List (Array Byte) → List (Array Byte) × ℤ ✗ BadPack
+  trust finishes
+  src, at, found  ↦ high_number src at 1 ▷ (0 ↦ (found, at + 1); size ↦ each_block src (at + 1 + size) (piece src (at + 1) size ∷ found))
+
+each_frame : List Image × (0‥) × (0‥) × Array Byte → List Frame ✗ BadPack
+  [], _, _, _                          ↦ []
+  image ∷ rest, width, height, before  ↦ drawn image width height (thaw before) ▷ (now ↦ Frame {picture = Picture {width, height, channels = 4, sample_size = 1, pixels = now}, delay = image.control.delay} ∷ each_frame rest width height (image.control.ending ▷ (
+      2 ↦ freeze (cleared (thaw now) image width height (larger 0 image.top) (smaller height (image.top + image.height)));
+      3 ↦ before;
+      _ ↦ now)))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+cleared : (Array Byte)¹ × Image × ℤ × ℤ × ℤ × ℤ → (Array Byte)¹
+  made, _, _, _, y, end               ↦ made   when y ≥ end
+  made, image, width, height, y, end  ↦ cleared (copied_in made ((y * width + smaller width image.left) * 4) (zeros (larger 0 (smaller width (image.left + image.width) - image.left) * 4)) 0 (larger 0 (smaller width (image.left + image.width) - image.left) * 4)) image width height (y + 1) end
+
+drawn : Image × ℤ × ℤ × (Array Byte)¹ → Array Byte ✗ BadPack
+  image, width, height, made ↦ image.width * image.height ▷ (size ↦ ensure (size ≤ #image.packed * 5000) 0 "a picture is cut short" ▷ (_ ↦ indexes_of image size ▷ (indexes ↦ freeze (each_row image indexes width height 0 image.height made))))
+
+each_row : Image × Array Byte × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ BadPack
+  _, _, _, _, y, end, made                     ↦ made   when y ≥ end
+  image, indexes, width, height, y, end, made  ↦ (image.woven ▷ (True ↦ woven_row y image.height; False ↦ y)) + image.top ▷ (to ↦ each_row image indexes width height (y + 1) end (to ≥ height ▷ (
+      True ↦ made;
+      False ↦ each_dot image indexes (y * image.width) 0 (smaller image.width (width - image.left)) ((to * width + image.left) * 4) made)))
+
+woven_row : ℤ × ℤ → ℤ
+  n, height ↦ ((height + 7) / 8, (height + 3) / 8, (height + 1) / 4) ▷ (a, b, c ↦ n < a ▷ (True ↦ n * 8; False ↦ n < a + b ▷ (True ↦ (n - a) * 8 + 4; False ↦ n < a + b + c ▷ (True ↦ (n - a - b) * 4 + 2; False ↦ (n - a - b - c) * 2 + 1))))
+
+each_dot : Image × Array Byte × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹ ✗ BadPack
+  _, _, _, x, end, _, made                ↦ made   when x ≥ end
+  image, indexes, from, x, end, to, made  ↦ item_at indexes (from + x) ▷ (n ↦ image.control.clear = n ▷ (
+      True ↦ each_dot image indexes from (x + 1) end to made;
+      False ↦ known_colour image n ▷ (_ ↦ each_dot image indexes from (x + 1) end to (put_at (copied_in made (to + x * 4) image.palette (n * 3) 3) (to + x * 4 + 3) 255))))
+
+known_colour : Image × Byte → 𝟙 ✗ BadPack
+  image, n ↦ ensure (n * 3 + 3 ≤ #image.palette) 0 "a pixel has a colour outside of the palette"
+
+indexes_of : Image × ℤ → Array Byte ✗ BadPack
+  image, size ↦ 2^image.bits ▷ (clear ↦ each_code image.packed clear size (bits_at 0) (image.bits + 1) (clear + 2) 0 0 (Strings {places = array 4096 0, sizes = array 4096 1}) (array size 0) 0)
+
+each_code : Array Byte × ℤ × ℤ × Bits × ℤ × ℤ × ℤ × ℤ × Strings × (Array Byte)¹ × ℤ → Array Byte ✗ BadPack
+  trust finishes
+  src, clear, size, bits, wide, next, last_at, last_size, Strings places sizes, made, used  ↦ used ≥ size ▷ (
+      True ↦ with_done (freeze made) (freeze places) (freeze sizes);
+      False ↦ taken (filled src bits) (wide mod 32) ▷ (code, bits ↦ code = clear ▷ (
+      True ↦ each_code src clear size bits (wide_for clear) (clear + 2) 0 0 (Strings places sizes) made used;
+      False ↦ known_code code clear next last_size bits ▷ (_ ↦
+          noted (Strings places sizes) next last_at last_size ▷ (Strings places sizes ↦ (last_size > 0 ∧ next < 4096 ▷ (True ↦ next + 1; False ↦ next)) ▷ (after ↦ (after = 2^(wide mod 32) ∧ wide < 12 ▷ (True ↦ wide + 1; False ↦ wide)) ▷ (now_wide ↦
+          code < clear ▷ (
+              True ↦ each_code src clear size bits now_wide after used 1 (Strings places sizes) (put_at made used (code mod 256)) (used + 1);
+              False ↦ look_at places code ▷ (places, from ↦ look_at sizes code ▷ (sizes, count ↦ smaller count (size - used) ▷ (count ↦ each_code src clear size bits now_wide after used count (Strings places sizes) (repeated_back made used (used - from) count) (used + count))))))))))))
+
+wide_for : ℤ → ℤ
+  1  ↦ 1
+  n  ↦ n > 1 ▷ (True ↦ 1 + wide_for (n / 2); False ↦ 1)
+
+with_done : Array Byte × Array Word × Array Word → Array Byte
+  made, _, _ ↦ made
+
+known_code : ℤ × ℤ × ℤ × ℤ × Bits → 𝟙 ✗ BadPack
+  code, clear, next, last_size, bits ↦ ensure (code < clear ∨ code > clear + 1 ∧ (code < next ∨ code = next ∧ last_size > 0 ∧ next < 4096)) (bits_place bits) "there is no such code"
+
+noted : Strings × ℤ × ℤ × ℤ → Strings
+  Strings places sizes, next, last_at, last_size ↦ last_size > 0 ∧ next < 4096 ▷ (
+      True ↦ Strings {places = put_at places next (last_at mod 2^32), sizes = put_at sizes next ((last_size + 1) mod 2^32)};
+      False ↦ Strings places sizes)
+
+encode : Picture → Array Byte
+  p ↦ encode_all (Animation {width = p.width, height = p.height, loops = None, frames = [Frame {picture = p, delay = 0}]})
+
+encode_all : Animation → Array Byte
+  gif ↦ joined ([joined [bytes "GIF89a", low_bytes gif.width 2, low_bytes gif.height 2, [0x70, 0, 0]], gif.loops ▷ (None ↦ []; Some n ↦ joined [these [0x21, 0xff, 11], bytes "NETSCAPE2.0", [3, 1], low_bytes n 2, [0]])] ⧺ lists.flat_map gif.frames frame_parts ⧺ [these [0x3b]])
+
+frame_parts : Frame → List (Array Byte)
+  frame ↦ with_eight_bits (with_channels frame.picture 4) ▷ (p ↦ tinted p.pixels ▷ (t ↦ palette_bits (#t.palette / 3) ▷ (bits ↦
+      [joined [these [0x21, 0xf9, 4, t.clear ▷ (True ↦ 9; False ↦ 4)], low_bytes (frame.delay / 10) 2, [0, 0]], joined [these [0x2c, 0, 0, 0, 0], low_bytes p.width 2, low_bytes p.height 2, [128 + (bits - 1) mod 8], t.palette, zeros (3 * 2^(bits mod 16) - #t.palette), [larger 2 bits mod 256]], in_blocks (packed_indexes t.indexes (larger 2 bits)) 0 [], [0]])))
+
+palette_bits : ℤ → ℤ
+  n  ↦ n ≤ 2 ▷ (True ↦ 1; False ↦ 1 + palette_bits ((n + 1) / 2))
+  trust finishes
+
+in_blocks : Array Byte × ℤ × List (Array Byte) → Array Byte
+  src, at, found  ↦ joined (reverse found)   when at ≥ #src
+  src, at, found  ↦ in_blocks src (at + 255) (part src at (smaller 255 (#src - at)) ∷ these [smaller 255 (#src - at) mod 256] ∷ found)
+
+tinted : Array Byte → Tinted
+  pixels ↦ has_clear pixels 3 ▷ (clear ↦ exact_colours pixels (#pixels / 4) 0 (Colours {palette = clear ▷ (True ↦ [these [0, 0, 0]]; False ↦ []), slots = array 1024 (-1), count = clear ▷ (True ↦ 1; False ↦ 0)}) clear (array (#pixels / 4) 0) ▷ (Some t ↦ t; None ↦ near_colours pixels clear))
+
+has_clear : Array Byte × ℤ → Bool
+  pixels, at  ↦ False   when at ≥ #pixels
+  pixels, at  ↦ item_at pixels at < 128 ∨ has_clear pixels (at + 4)
+
+exact_colours : Array Byte × ℤ × ℤ × Colours × Bool × (Array Byte)¹ → Maybe Tinted
+  trust finishes
+  _, end, at, Colours palette slots _, clear, made  ↦ kept_tint (Tinted {palette = joined (reverse palette), indexes = freeze made, clear}) (freeze slots)   when at ≥ end
+  pixels, end, at, colours, clear, made             ↦ clear ∧ item_at pixels (at * 4 + 3) < 128 ▷ (
+      True ↦ exact_colours pixels end (at + 1) colours clear (put_at made at 0);
+      False ↦ item_at pixels (at * 4) * 65536 + item_at pixels (at * 4 + 1) * 256 + item_at pixels (at * 4 + 2) ▷ (key ↦ slot_of colours key (key * 40503 / 64 mod 1024) ▷ (Colours palette slots count, index ↦ index ≥ 256 ▷ (
+      True ↦ nothing (freeze slots) (freeze made);
+      False ↦ exact_colours pixels end (at + 1) (Colours palette slots count) clear (put_at made at (index mod 256))))))
+
+kept_tint : Tinted × Array ℤ → Maybe Tinted
+  t, _ ↦ Some t
+
+nothing : Array ℤ × Array Byte → Maybe Tinted
+  _, _ ↦ None
+
+slot_of : Colours × ℤ × ℤ → Colours × ℤ
+  trust finishes
+  Colours palette slots count, key, at  ↦ look_at slots at ▷ (slots, found ↦ found < 0 ▷ (
+      True ↦ (Colours {palette = these [key / 65536 mod 256, key / 256 mod 256, key mod 256] ∷ palette, slots = put_at slots at (key * 512 + count), count = count + 1}, count);
+      False ↦ found / 512 = key ▷ (True ↦ (Colours palette slots count, found mod 512); False ↦ slot_of (Colours palette slots count) key ((at + 1) mod 1024))))
+
+near_colours : Array Byte × Bool → Tinted
+  pixels, clear ↦ cells_in (freeze (each_count pixels 0 (array 32768 0))) 0 ▷ (cells ↦ each_split [cells] (clear ▷ (True ↦ 254; False ↦ 255)) ▷ (boxes ↦ clear ▷ (True ↦ [] ∷ boxes; False ↦ boxes) ▷ (boxes ↦
+      freeze (each_box boxes 0 (array 32768 0)) ▷ (table ↦ Tinted {palette = joined (map boxes middle_of), indexes = array_by (#pixels / 4) (i ↦ clear ∧ item_at pixels (i * 4 + 3) < 128 ▷ (True ↦ 0; False ↦ item_at table (cell_place pixels (i * 4)))), clear}))))
+
+cell_place : Array Byte × ℤ → ℤ
+  pixels, at ↦ item_at pixels at / 8 * 1024 + item_at pixels (at + 1) / 8 * 32 + item_at pixels (at + 2) / 8
+
+each_count : Array Byte × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  pixels, at, made  ↦ made   when at ≥ #pixels
+  pixels, at, made  ↦ item_at pixels (at + 3) < 128 ▷ (True ↦ each_count pixels (at + 4) made; False ↦ cell_place pixels at ▷ (cell ↦ look_at made cell ▷ (made, n ↦ each_count pixels (at + 4) (put_at made cell (n + 1)))))
+
+cells_in : Array ℤ × ℤ → List Cell
+  _, at       ↦ []   when at ≥ 32768
+  counts, at  ↦ item_at counts at ▷ (0 ↦ cells_in counts (at + 1); n ↦ Cell {red = at / 1024, green = at / 32 mod 32, blue = at mod 32, count = n} ∷ cells_in counts (at + 1))
+
+each_split : List (List Cell) × ℤ → List (List Cell)
+  boxes, left  ↦ boxes   when left ≤ 0
+  boxes, left  ↦ boxes ▷ ([] ↦ []; first ∷ rest ↦ fold rest (first, worth first, []) ((best, value, others), box ↦ worth box ▷ (n ↦ n > value ▷ (True ↦ (box, n, best ∷ others); False ↦ (best, value, box ∷ others)))) ▷ (best, value, others ↦ value = 0 ▷ (
+      True ↦ boxes;
+      False ↦ halves best ▷ (a, b ↦ each_split (a ∷ b ∷ others) (left - 1)))))
+
+spans : List Cell → ℤ × ℤ × ℤ
+  cells ↦ (span_of (map cells (c ↦ c.red)), span_of (map cells (c ↦ c.green)), span_of (map cells (c ↦ c.blue)))
+
+span_of : List ℤ → ℤ
+  ns ↦ fold ns (-1) larger - fold ns 32 smaller
+
+worth : List Cell → ℤ
+  cells  ↦ spans cells ▷ (r, g, b ↦ larger r (larger g b) * #cells)   when cells ≠ []
+  _      ↦ 0
+
+halves : List Cell → List Cell × List Cell
+  cells ↦ spans cells ▷ (r, g, b ↦ lists.sorted_by cells (x, y ↦ g ≥ r ∧ g ≥ b ▷ (True ↦ x.green ≤ y.green; False ↦ r ≥ b ▷ (True ↦ x.red ≤ y.red; False ↦ x.blue ≤ y.blue)))) ▷ (sorted ↦ half_at sorted (fold cells 0 (sum, c ↦ sum + c.count) / 2) [])
+
+half_at : List Cell × ℤ × List Cell → List Cell × List Cell
+  c ∷ rest, left, found  ↦ rest = [] ∨ found ≠ [] ∧ left < c.count ▷ (True ↦ (found, c ∷ rest); False ↦ half_at rest (left - c.count) (c ∷ found))
+  [], _, found           ↦ (found, [])
+
+middle_of : List Cell → Array Byte
+  []     ↦ [0, 0, 0]
+  cells  ↦ fold cells 0 (sum, c ↦ sum + c.count) ▷ (n ↦ [mean cells (c ↦ c.red) n, mean cells (c ↦ c.green) n, mean cells (c ↦ c.blue) n])
+
+mean : List Cell × (Cell → ℤ) × ℤ → Byte
+  cells, f, n ↦ fold cells 0 (sum, c ↦ sum + f c * c.count) * 255 / larger 1 (n * 31) mod 256
+
+each_box : List (List Cell) × ℤ × (Array Byte)¹ → (Array Byte)¹
+  [], _, made            ↦ made
+  cells ∷ rest, n, made  ↦ each_box rest (n + 1) (each_cell cells (n mod 256) made)
+
+each_cell : List Cell × Byte × (Array Byte)¹ → (Array Byte)¹
+  [], _, made        ↦ made
+  c ∷ rest, n, made  ↦ each_cell rest n (put_at made (c.red * 1024 + c.green * 32 + c.blue) n)
+
+packed_indexes : Array Byte × ℤ → Array Byte
+  src, bits ↦ 2^(bits mod 16) ▷ (clear ↦ put_code (bits_out (array (#src * 3 / 2 + #src / 1000 + 32) 0) 0) clear (bits + 1) ▷ (to ↦ #src = 0 ▷ (
+      True ↦ bits_held (put_code to (clear + 1) (bits + 1));
+      False ↦ each_index src 1 (item_at src 0) clear (bits + 1) (bits + 1) (clear + 2) (array 8192 0) to)))
+
+put_code : BitsOut × ℤ × ℤ → BitsOut
+  to, code, wide ↦ put_bits to code (wide mod 32)
+
+each_index : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Word)¹ × BitsOut → Array Byte
+  src, at, held, clear, _, wide, next, table, to      ↦ ended (freeze table) (bits_held (put_code (put_code to held wide) (clear + 1) (next = 2^(wide mod 32) ∧ wide < 12 ▷ (True ↦ wide + 1; False ↦ wide))))   when at ≥ #src
+  src, at, held, clear, start, wide, next, table, to  ↦ held * 256 + item_at src at ▷ (key ↦ code_for table key (key * 40503 / 16 mod 8192) ▷ (table, place, found ↦ found > 0 ▷ (
+      True ↦ each_index src (at + 1) found clear start wide next table to;
+      False ↦ put_code to held wide ▷ (to ↦ next = 4096 ▷ (
+          True ↦ each_index src (at + 1) (item_at src at) clear start start (clear + 2) (emptied (freeze table)) (put_code to clear 12);
+          False ↦ each_index src (at + 1) (item_at src at) clear start (next = 2^(wide mod 32) ▷ (True ↦ wide + 1; False ↦ wide)) (next + 1) (put_at table place ((key * 4096 + next) mod 2^32)) to)))))
+
+emptied : Array Word → (Array Word)¹
+  _ ↦ array 8192 0
+
+ended : Array Word × Array Byte → Array Byte
+  _, made ↦ made
+
+code_for : (Array Word)¹ × ℤ × ℤ → (Array Word)¹ × ℤ × ℤ
+  trust finishes
+  table, key, at  ↦ look_at table at ▷ (table, found ↦ found = 0 ▷ (True ↦ (table, at, 0); False ↦ found / 4096 = key ▷ (True ↦ (table, at, found mod 4096); False ↦ code_for table key ((at + 1) mod 8192))))

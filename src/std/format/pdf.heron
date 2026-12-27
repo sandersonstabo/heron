@@ -1,0 +1,413 @@
+gives Document ⊎, open, object, resolved, field, whole_field, stream_content, pages, pdf_file, place_after
+
+use std/compress/deflate as deflate
+use std/compress/output
+use std/compress/zlib as zlib
+use std/data/bytes (joined)
+use std/data/list as lists
+use std/data/map (Map)
+use std/data/map as maps
+use std/data/set (Set)
+use std/data/set as sets
+use std/data/words
+use std/format/binary
+use std/format/high_bits
+use std/format/pdf_objects
+use std/format/png as png
+use std/text/text (pad_start)
+
+Word     = ℤ mod 2^32
+Place    = Free ⊎ At ℤ ℤ ⊎ Inside ℤ ℤ
+Box      = Box {content : Array Byte, first : ℤ, inner : Map ℤ ℤ}
+Document = Document {src : Array Byte, places : Map ℤ Place, boxes : Map ℤ Box, trailer : Object, limit : ℤ}
+Found    = Found {places : Map ℤ Place, trailer : Object}
+
+open : Array Byte × ℤ → Document ✗ BadPack
+  src, limit ↦ start_of src ▷ (start ↦ part src start (#src - start) ▷ (src ↦ from_table src limit ▷ (doc ↦ has_pages doc ▷ (True ↦ doc; False ↦ recovered src limit); ✗ _ ↦ recovered src limit) ▷ (doc ↦
+      ensure (¬ (is_there (field_of doc.trailer "Encrypt"))) 0 "the file is locked" ▷ (_ ↦ doc))))
+
+start_of : Array Byte → ℤ ✗ BadPack
+  src ↦ place_after src (bytes "%PDF-") 0 (smaller 1024 (#src)) ▷ (at ↦ ensure (at ≥ 0) 0 "this is not a PDF" ▷ (_ ↦ at))
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+place_after : Array Byte × Array Byte × ℤ × ℤ → ℤ
+  trust finishes
+  src, wanted, at, end  ↦ place_until src (item_at wanted 0) at end ▷ (at ↦ at ≥ end ∨ at + #wanted > #src ▷ (True ↦ -1; False ↦ part src at (#wanted) = wanted ▷ (True ↦ at; False ↦ place_after src wanted (at + 1) end)))
+
+last_place : Array Byte × Array Byte × ℤ → ℤ
+  _, _, at         ↦ -1   when at < 0
+  src, wanted, at  ↦ item_at src at = item_at wanted 0 ∧ at + #wanted ≤ #src ∧ part src at (#wanted) = wanted ▷ (True ↦ at; False ↦ last_place src wanted (at - 1))
+
+from_table : Array Byte × ℤ → Document ✗ BadPack
+  src, limit ↦ last_place src (bytes "startxref") (#src - 9) ▷ (at ↦ ensure (at ≥ 0) (#src) "the table of objects is missing" ▷ (_ ↦ object_at src (at + 9) ▷ (
+      Whole from, _ ↦ each_table src [from] sets.empty limit (Found {places = maps.empty, trailer = Nothing}) ▷ (found ↦ with_boxes (Document {src, places = found.places, boxes = maps.empty, trailer = found.trailer, limit}));
+      _, _ ✗ BadPack at "the table of objects is missing")))
+
+each_table : Array Byte × List ℤ × Set ℤ × ℤ × Found → Found ✗ BadPack
+  trust finishes
+  _, [], _, _, found                  ↦ found
+  src, at ∷ rest, seen, limit, found  ↦ sets.has seen at ▷ (
+      True ↦ each_table src rest seen limit found;
+      False ↦ token_at src (inside src at 1) ▷ (
+      Word "xref", after ↦ each_row src after found.places ▷ (places, after ↦ object_at src after ▷ (trailer, _ ↦
+          each_table src (tables_before trailer ⧺ rest) (sets.put seen at) limit (Found {places, trailer = ¬ (is_there found.trailer) ▷ (True ↦ trailer; False ↦ found.trailer)})));
+      _, _ ↦ indirect src at (_ ↦ -1) ▷ (_, o, _ ↦ packed_rows o limit found.places ▷ (places ↦
+      each_table src (tables_before o ⧺ rest) (sets.put seen at) limit (Found {places, trailer = ¬ (is_there found.trailer) ▷ (True ↦ o; False ↦ found.trailer)})))))
+
+tables_before : Object → List ℤ
+  trailer ↦ numbers_in [field_of trailer "XRefStm", field_of trailer "Prev"]
+
+numbers_in : List Object → List ℤ
+  []              ↦ []
+  Whole n ∷ rest  ↦ n ∷ numbers_in rest
+  _ ∷ rest        ↦ numbers_in rest
+
+each_row : Array Byte × ℤ × Map ℤ Place → Map ℤ Place × ℤ ✗ BadPack
+  trust finishes
+  src, at, places  ↦ token_at src at ▷ (
+      Word "trailer", after ↦ (places, after);
+      Value (Whole start), after ↦ object_at src after ▷ (Whole count, after ↦ each_place src after start (start + count) places ▷ (places, after ↦ each_row src after places); _, _ ✗ BadPack at "the table of objects is damaged");
+      _, _ ✗ BadPack at "the table of objects is damaged")
+
+each_place : Array Byte × ℤ × ℤ × ℤ × Map ℤ Place → Map ℤ Place × ℤ ✗ BadPack
+  trust finishes
+  src, at, n, end, places  ↦ n ≥ end ▷ (
+      True ↦ (places, at);
+      False ↦ token_at src at ▷ (
+          Value (Whole from), after ↦ (object_at src after ▷ (Whole gen, after ↦ (gen, after); _, _ ✗ BadPack at "the table of objects is damaged")) ▷ (gen, after ↦ token_at src after ▷ (
+          Word "n", after ↦ each_place src after (n + 1) end (put_new places n (At from gen));
+          Word "f", after ↦ each_place src after (n + 1) end (put_new places n Free);
+          _, _ ✗ BadPack at "the table of objects is damaged"));
+          _, _ ✗ BadPack at "the table of objects is damaged"))
+
+put_new : Map ℤ Place × ℤ × Place → Map ℤ Place
+  places, n, place ↦ maps.has places n ▷ (True ↦ places; False ↦ maps.put places n place)
+
+packed_rows : Object × ℤ × Map ℤ Place → Map ℤ Place ✗ BadPack
+  o, limit, places ↦ field_of o "W" ▷ (
+      Items [Whole a, Whole b, Whole c] ↦ ensure (a ∈ 0‥8 ∧ b ∈ 0‥8 ∧ c ∈ 0‥8 ∧ a + b + c > 0) 0 "the table of objects is damaged" ▷ (_ ↦ plain_content o (x ↦ x) limit ▷ (b_all ↦
+      each_span b_all 0 (a, b, c) (field_of o "Index" ▷ (Items found ↦ numbers_in found; _ ↦ 0 ∷ numbers_in [field_of o "Size"])) places));
+      _ ✗ BadPack 0 "the table of objects is damaged")
+
+each_span : Array Byte × ℤ × (ℤ × ℤ × ℤ) × List ℤ × Map ℤ Place → Map ℤ Place ✗ BadPack
+  b, at, sizes, start ∷ count ∷ rest, places  ↦ each_packed b at sizes start (start + count) places ▷ (places, at ↦ each_span b at sizes rest places)
+  _, _, _, _, places                          ↦ places
+
+each_packed : Array Byte × ℤ × (ℤ × ℤ × ℤ) × ℤ × ℤ × Map ℤ Place → Map ℤ Place × ℤ ✗ BadPack
+  trust finishes
+  b, at, (p, q, r), n, end, places  ↦ n ≥ end ∨ at + p + q + r > #b ▷ (
+      True ↦ (places, at);
+      False ↦ (p = 0 ▷ (True ↦ 1; False ↦ high_number b at p), some_number b (at + p) q, some_number b (at + p + q) r) ▷ (kind, x, y ↦
+      each_packed b (at + p + q + r) (p, q, r) (n + 1) end (put_new places n (kind ▷ (1 ↦ At x y; 2 ↦ Inside x y; _ ↦ Free)))))
+
+some_number : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  _, _, 0      ↦ 0
+  b, at, size  ↦ high_number b at size
+
+indirect : Array Byte × ℤ × (Object → ℤ) → ℤ × Object × ℤ ✗ BadPack
+  src, at, length ↦ token_at src (inside src at 1) ▷ (
+      Value (Whole n), after ↦ token_at src after ▷ (
+      Value (Whole _), after ↦ token_at src after ▷ (
+      Word "obj", after ↦ body_at src after length ▷ (o, end ↦ (n, o, end));
+      _, _ ✗ BadPack at "an object should be here");
+      _, _ ✗ BadPack at "an object should be here");
+      _, _ ✗ BadPack at "an object should be here")
+
+body_at : Array Byte × ℤ × (Object → ℤ) → Object × ℤ ✗ BadPack
+  src, at, length ↦ token_at src at ▷ (
+      Value (Fields found), after ↦ token_at src after ▷ (Word "stream", from ↦ stream_at src found (after_line src from) (length (field_of (Fields found) "Length")); _, _ ↦ (Fields found, after); ✗ _ ↦ (Fields found, after));
+      Value o, after ↦ (o, after);
+      Word "endobj", after ↦ (Nothing, after);
+      _, _ ✗ BadPack at "an object should be here")
+
+after_line : Array Byte × ℤ → ℤ
+  src, at ↦ byte_at src at = 13 ▷ (True ↦ byte_at src (at + 1) = 10 ▷ (True ↦ at + 2; False ↦ at + 1); False ↦ byte_at src at = 10 ▷ (True ↦ at + 1; False ↦ at))
+
+byte_at : Array Byte × ℤ → ℤ
+  src, at  ↦ item_at src at   when at ≥ 0 ∧ at < #src
+  _, _     ↦ -1
+
+stream_at : Array Byte × List (Text × Object) × ℤ × ℤ → Object × ℤ ✗ BadPack
+  src, found, at, told ↦ told ≥ 0 ∧ at + told ≤ #src ∧ ends_there src (white_end src (at + told)) ▷ (
+      True ↦ (Stream found (part src at told), white_end src (at + told) + 9);
+      False ↦ place_after src (bytes "endstream") at (#src) ▷ (end ↦ ensure (end ≥ 0) at "a stream does not end" ▷ (_ ↦ (Stream found (part src at (before_line src at end - at)), end + 9))))
+
+ends_there : Array Byte × ℤ → Bool
+  src, at ↦ at + 9 ≤ #src ∧ part src at 9 = bytes "endstream"
+
+before_line : Array Byte × ℤ × ℤ → ℤ
+  src, from, end ↦ end > from ∧ byte_at src (end - 1) = 10 ▷ (True ↦ end - 1 > from ∧ byte_at src (end - 2) = 13 ▷ (True ↦ end - 2; False ↦ end - 1); False ↦ end > from ∧ byte_at src (end - 1) = 13 ▷ (True ↦ end - 1; False ↦ end))
+
+length_in : Document × Object → ℤ
+  doc, o ↦ o ▷ (
+      Whole n ↦ n;
+      Reference n _ ↦ maps.find doc.places n ▷ (Some (At from _) ↦ each_step doc.src from ▷ (x ↦ x; ✗ _ ↦ -1); _ ↦ -1);
+      _ ↦ -1)
+
+each_step : Array Byte × ℤ → ℤ ✗ BadPack
+  src, at ↦ token_at src (inside src at 1) ▷ (_, at ↦ token_at src at ▷ (_, at ↦ token_at src at ▷ (_, at ↦ token_at src at ▷ (Value (Whole n), _ ↦ n; _, _ ↦ -1))))
+
+object : Document × ℤ → Object ✗ BadPack
+  doc, n ↦ maps.find doc.places n ▷ (
+      Some (At from _) ↦ indirect doc.src from (o ↦ length_in doc o) ▷ (found, o, _ ↦ ensure (found = n) from "an object is not where it should be" ▷ (_ ↦ o));
+      Some (Inside box _) ↦ maps.find doc.boxes box ▷ (Some b ↦ maps.find b.inner n ▷ (Some at ↦ object_at b.content (b.first + at) ▷ (o, _ ↦ o); None ↦ Nothing); None ↦ Nothing);
+      _ ↦ Nothing)
+
+resolved : Document × Object → Object ✗ BadPack
+  doc, o ↦ each_resolved doc o 32
+
+each_resolved : Document × Object × ℤ → Object ✗ BadPack
+  doc, Reference n _, left  ↦ left ≤ 0 ▷ (True ✗ BadPack 0 "a reference leads back to itself"; False ↦ each_resolved doc (object doc n) (left - 1))
+  _, o, _                   ↦ o
+  trust finishes
+
+field : Document × Object × Text → Object ✗ BadPack
+  doc, o, name ↦ resolved doc (field_of (resolved doc o) name)
+
+whole_field : Document × Object × Text × ℤ → ℤ ✗ BadPack
+  doc, o, name, other ↦ field doc o name ▷ (Whole n ↦ n; Real x ↦ whole_part x ▷ (Some n ↦ n; None ↦ other); _ ↦ other)
+
+with_boxes : Document → Document ✗ BadPack
+  doc ↦ each_box doc (sets.items (sets.set_from (box_numbers (maps.values doc.places)))) maps.empty doc.limit ▷ (boxes ↦ doc {boxes})
+
+box_numbers : List Place → List ℤ
+  []                 ↦ []
+  Inside n _ ∷ rest  ↦ n ∷ box_numbers rest
+  _ ∷ rest           ↦ box_numbers rest
+
+each_box : Document × List ℤ × Map ℤ Box × ℤ → Map ℤ Box ✗ BadPack
+  _, [], found, _             ↦ found
+  doc, _, _, left             ✗ TooLarge doc.limit   when left < 0
+  doc, n ∷ rest, found, left  ↦ box_in doc n left ▷ (Some b, used ↦ each_box doc rest (maps.put found n b) (left - used); None, used ↦ each_box doc rest found (left - used))
+
+lost_box = 0x40000
+
+box_in : Document × ℤ × ℤ → Maybe Box × ℤ ✗ BadPack
+  doc, n, left ↦ object doc n ▷ (
+      Stream found b ↦ plain_content (Stream found b) (o ↦ resolved doc o ▷ (x ↦ x; ✗ _ ↦ Nothing)) left ▷ (content ↦ (whole_field doc (Fields found) "N" 0, whole_field doc (Fields found) "First" 0) ▷ (count, first ↦
+      (Some (Box {content, first, inner = each_inner content 0 count maps.empty}), larger (#b) (#content)) ▷ (x ↦ x; ✗ _ ↦ (None, larger (#b) (#content)))));
+      _ ↦ (None, 0);
+      ✗ TooLarge n ✗ TooLarge n;
+      ✗ _ ↦ (None, lost_box))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+each_inner : Array Byte × ℤ × ℤ × Map ℤ ℤ → Map ℤ ℤ ✗ BadPack
+  trust finishes
+  b, at, left, found  ↦ left ≤ 0 ▷ (True ↦ found; False ↦ object_at b at ▷ (
+      Whole n, after ↦ object_at b after ▷ (Whole from, after ↦ each_inner b after (left - 1) (maps.put found n from); _, _ ✗ BadPack at "a box of objects is damaged");
+      _, _ ✗ BadPack at "a box of objects is damaged"))
+
+has_pages : Document → Bool
+  doc ↦ field doc doc.trailer "Root" ▷ (root ↦ field doc root "Pages" ▷ (Fields _ ↦ True; _ ↦ False; ✗ _ ↦ False); ✗ _ ↦ False)
+
+recovered : Array Byte × ℤ → Document ✗ BadPack
+  src, limit ↦ each_mark src 0 [] ▷ (marks ↦ each_recovered src marks (#src) (Found {places = maps.empty, trailer = Nothing}) [] ▷ (found, boxes ↦
+      Document {src, places = found.places, boxes = maps.empty, trailer = found.trailer, limit} ▷ (doc ↦ each_box doc boxes maps.empty limit ▷ (known ↦
+      with_inner doc (maps.entries known) ▷ (doc ↦ trailer_for src doc (doc {boxes = known}))))))
+
+with_inner : Document × List (ℤ × Box) → Document
+  doc, []               ↦ doc
+  doc, (n, box) ∷ rest  ↦ with_inner (doc {places = fold (maps.keys box.inner) doc.places (places, inner ↦ put_new places inner (Inside n 0))}) rest
+
+each_mark : Array Byte × ℤ × List (ℤ × ℤ) → List (ℤ × ℤ)
+  trust finishes
+  src, at, found  ↦ place_after src (bytes "obj") at (#src) ▷ (mark ↦ mark < 0 ▷ (True ↦ found; False ↦ number_before src mark ▷ (from, _ ↦ from < 0 ▷ (
+      True ↦ each_mark src (mark + 3) found;
+      False ↦ number_before src from ▷ (from, n ↦ from < 0 ▷ (True ↦ each_mark src (mark + 3) found; False ↦ each_mark src (mark + 3) ((from, n) ∷ found)))))))
+
+number_before : Array Byte × ℤ → ℤ × ℤ
+  src, at ↦ each_white_back src at ▷ (end ↦ each_digit_back src end ▷ (from ↦ end = from ∨ end - from > 15 ▷ (True ↦ (-1, 0); False ↦ (from, digits_of src from end 0))))
+
+each_white_back : Array Byte × ℤ → ℤ
+  src, at  ↦ each_white_back src (at - 1)   when at > 0 ∧ byte_at src (at - 1) ≤ 32
+  _, at    ↦ at
+
+each_digit_back : Array Byte × ℤ → ℤ
+  src, at  ↦ each_digit_back src (at - 1)   when at > 0 ∧ byte_at src (at - 1) ∈ 48‥57
+  _, at    ↦ at
+
+digits_of : Array Byte × ℤ × ℤ × ℤ → ℤ
+  src, at, end, sum  ↦ digits_of src (at + 1) end (sum * 10 + byte_at src at - 48)   when at < end
+  _, _, _, sum       ↦ sum
+
+each_recovered : Array Byte × List (ℤ × ℤ) × ℤ × Found × List ℤ → Found × List ℤ
+  _, [], _, found, boxes                  ↦ (found, boxes)
+  src, (at, n) ∷ rest, end, found, boxes  ↦ maps.has found.places n ▷ (
+      True ↦ each_recovered src rest at found boxes;
+      False ↦ told_by (part src at (end - at)) ▷ (o ↦ field_of o "Type" ▷ (kind ↦ each_recovered src rest at (Found {places = maps.put found.places n (At at 0), trailer = is_there found.trailer ▷ (
+      True ↦ found.trailer;
+      False ↦ is_name kind "Catalog" ▷ (True ↦ Fields [("Root", Reference n 0)]; False ↦ is_name kind "XRef" ∧ is_there (field_of o "Root") ▷ (True ↦ o; False ↦ Nothing)))}) (is_name kind "ObjStm" ▷ (True ↦ n ∷ boxes; False ↦ boxes)))))
+
+told_by : Array Byte → Object
+  b ↦ after_three b ▷ (o ↦ o; ✗ _ ↦ Nothing)
+
+after_three : Array Byte → Object ✗ BadPack
+  b ↦ token_at b 0 ▷ (_, at ↦ token_at b at ▷ (_, at ↦ token_at b at ▷ (_, at ↦ object_at b at ▷ (o, _ ↦ o))))
+
+trailer_for : Array Byte × Document × Document → Document ✗ BadPack
+  src, _, doc ↦ last_place src (bytes "trailer") (#src - 7) ▷ (at ↦ (at < 0 ▷ (True ↦ Nothing; False ↦ object_at src (at + 7) ▷ (o, _ ↦ o; ✗ _ ↦ Nothing))) ▷ (told ↦ (is_there (field_of told "Root") ∧ has_pages (doc {trailer = told}) ▷ (True ↦ told; False ↦ is_there (field_of told "Encrypt") ▷ (True ↦ told; False ↦ doc.trailer))) ▷ (trailer ↦
+      doc {trailer = ¬ (is_there trailer) ▷ (True ↦ catalog_in doc (maps.keys doc.places); False ↦ trailer)} ▷ (doc ↦ ensure (has_pages doc ∨ is_there (field_of doc.trailer "Encrypt")) 0 "the file has no pages" ▷ (_ ↦ doc)))))
+
+catalog_in : Document × List ℤ → Object
+  _, []          ↦ Nothing
+  doc, n ∷ rest  ↦ maps.find doc.places n ▷ (Some (Inside _ _) ↦ object doc n ▷ (o ↦ o; ✗ _ ↦ Nothing) ▷ (o ↦ is_name (field_of o "Type") "Catalog" ▷ (True ↦ Fields [("Root", Reference n 0)]; False ↦ catalog_in doc rest)); _ ↦ catalog_in doc rest)
+
+stream_content : Document × Object → Array Byte ✗ BadPack
+  doc, o ↦ plain_content (resolved doc o) (x ↦ resolved doc x ▷ (x ↦ x; ✗ _ ↦ Nothing)) doc.limit
+
+plain_content : Object × (Object → Object) × ℤ → Array Byte ✗ BadPack
+  Stream found b, known, limit  ↦ (known (either (field_of (Fields found) "Filter") (field_of (Fields found) "F")), known (either (field_of (Fields found) "DecodeParms") (field_of (Fields found) "DP"))) ▷ (filters, told ↦ each_filter (listed filters known) (listed told known) b known limit)
+  _, _, _                       ✗ BadPack 0 "this is not a stream"
+
+either : Object × Object → Object
+  a, b ↦ ¬ (is_there a) ▷ (True ↦ b; False ↦ a)
+
+listed : Object × (Object → Object) → List Object
+  Nothing, _          ↦ []
+  Items found, known  ↦ map found known
+  o, _                ↦ [o]
+
+each_filter : List Object × List Object × Array Byte × (Object → Object) × ℤ → Array Byte ✗ BadPack
+  [], _, b, _, _                           ↦ b
+  Name name ∷ rest, told, b, known, limit  ↦ (told ▷ ([] ↦ (Nothing, []); a ∷ more ↦ (a, more))) ▷ (told, more ↦ is_picture name ▷ (
+      True ↦ b;
+      False ↦ each_filter rest more (one_filter name told b known limit) known limit))
+  _, _, _, _, _                            ✗ BadPack 0 "a stream is packed in an unknown way"
+
+is_picture : Text → Bool
+  name ↦ lists.any ["DCTDecode", "DCT", "JPXDecode", "CCITTFaxDecode", "CCF", "JBIG2Decode"] (n ↦ n = name)
+
+one_filter : Text × Object × Array Byte × (Object → Object) × ℤ → Array Byte ✗ BadPack
+  name, told, b, known, limit ↦ name ▷ (
+      "FlateDecode" ↦ unguessed (inflated b limit) told known;
+      "Fl" ↦ unguessed (inflated b limit) told known;
+      "LZWDecode" ↦ unguessed (unpacked_codes b (number_or (known (field_of told "EarlyChange")) 1 ≠ 0) limit) told known;
+      "LZW" ↦ unguessed (unpacked_codes b (number_or (known (field_of told "EarlyChange")) 1 ≠ 0) limit) told known;
+      "ASCIIHexDecode" ↦ hex_content b;
+      "AHx" ↦ hex_content b;
+      "ASCII85Decode" ↦ each_five b (white_start b) (array (#b * 4 + 8) 0) 0 0 0;
+      "A85" ↦ each_five b (white_start b) (array (#b * 4 + 8) 0) 0 0 0;
+      "RunLengthDecode" ↦ each_run b 0 limit [] 0;
+      "RL" ↦ each_run b 0 limit [] 0;
+      "Crypt" ↦ b;
+      _ ✗ BadPack 0 "a stream is packed in an unknown way")
+
+inflated : Array Byte × ℤ → Array Byte ✗ BadPack
+  b, limit ↦ zlib.unpack_from b 0 limit ▷ (made, _ ↦ made; ✗ TooLarge n ✗ TooLarge n; ✗ e ↦ #b < 2 ▷ (True ↦ []; False ↦ deflate.unpack_from b 2 limit ▷ (made, _ ↦ made; ✗ _ ✗ e)))
+
+hex_content : Array Byte → Array Byte ✗ BadPack
+  b ↦ object_at (joined [bytes "<", part b 0 (place_until b 62 0 (#b)), bytes ">"]) 0 ▷ (String s, _ ↦ s; _, _ ↦ [])
+
+white_start : Array Byte → ℤ
+  b ↦ #b ≥ 2 ∧ item_at b 0 = 60 ∧ item_at b 1 = 126 ▷ (True ↦ 2; False ↦ 0)
+
+each_five : Array Byte × ℤ × (Array Byte)¹ × ℤ × ℤ × ℤ → Array Byte ✗ BadPack
+  trust finishes
+  b, at, made, used, count, sum  ↦ byte_at b at ▷ (n ↦ n = 126 ∨ n < 0 ▷ (
+      True ↦ ended_five made used count sum;
+      False ↦ n ≤ 32 ▷ (
+          True ↦ each_five b (at + 1) made used count sum;
+          False ↦ n = 122 ∧ count = 0 ▷ (
+              True ↦ each_five b (at + 1) (store32_big made used 0) (used + 4) 0 0;
+              False ↦ five_digit n at ▷ (digit ↦ count = 4 ▷ (
+                  True ↦ each_five b (at + 1) (store32_big made used ((sum * 85 + digit) mod Word)) (used + 4) 0 0;
+                  False ↦ each_five b (at + 1) made used (count + 1) (sum * 85 + digit)))))))
+
+five_digit : ℤ × ℤ → ℤ ✗ BadPack
+  n, _   ↦ n - 33   when n ∈ 33‥117
+  _, at  ✗ BadPack at "this byte cannot stand here"
+
+ended_five : (Array Byte)¹ × ℤ × ℤ × ℤ → Array Byte
+  made, used, count, sum ↦ count < 2 ▷ (
+      True ↦ part (freeze made) 0 used;
+      False ↦ part (freeze (store32_big made used ((sum * 85^((5 - count) mod 8) + 85^((5 - count) mod 8) - 1) mod Word))) 0 (used + count - 1))
+
+each_run : Array Byte × ℤ × ℤ × List (Array Byte) × ℤ → Array Byte ✗ BadPack
+  trust finishes
+  b, at, limit, found, used  ↦ used > limit ▷ (
+      True ✗ TooLarge limit;
+      False ↦ byte_at b at ▷ (n ↦ n < 0 ∨ n = 128 ▷ (
+          True ↦ joined (reverse found);
+          False ↦ n < 128 ▷ (
+              True ↦ each_run b (at + n + 2) limit (piece b (at + 1) (n + 1) ∷ found) (used + n + 1);
+              False ↦ each_run b (at + 2) limit (freeze (array (257 - n) (item_at b (inside b (at + 1) 1))) ∷ found) (used + 257 - n)))))
+
+unpacked_codes : Array Byte × Bool × ℤ → Array Byte ✗ BadPack
+  b, early, limit ↦ each_code b early limit (high_bits_at 0) 258 0 0 (array 4096 0) (array 4096 1) (array (#b * 3 + 1024) 0) (#b * 3 + 1024) 0
+
+each_code : Array Byte × Bool × ℤ × HighBits × ℤ × ℤ × ℤ × (Array ℤ)¹ × (Array ℤ)¹ × (Array Byte)¹ × ℤ × ℤ → Array Byte ✗ BadPack
+  trust finishes
+  b, early, limit, bits, next, last_at, last_size, places, sizes, made, space, used  ↦ code_size (early ▷ (True ↦ next + 1; False ↦ next)) ▷ (size ↦ high_filled b bits ▷ (bits ↦ bits.count < size ▷ (
+      True ↦ all_kept (freeze made) used (freeze places) (freeze sizes);
+      False ↦ high_taken bits size ▷ (code, bits ↦ code = 257 ▷ (
+          True ↦ all_kept (freeze made) used (freeze places) (freeze sizes);
+          False ↦ code = 256 ▷ (
+              True ↦ each_code b early limit bits 258 0 0 places sizes made space used;
+              False ↦ (last_size > 0 ∧ next < 4096) ▷ (grows ↦ ensure (code < 256 ∨ code < next ∨ code = next ∧ grows) (high_place bits) "there is no such code" ▷ (_ ↦
+              (grows ▷ (True ↦ (put_at places next last_at, put_at sizes next (last_size + 1)); False ↦ (places, sizes))) ▷ (places, sizes ↦ room_for made space used 4200 limit ▷ (made, space ↦ code < 256 ▷ (
+              True ↦ each_code b early limit bits (grows ▷ (True ↦ next + 1; False ↦ next)) used 1 places sizes (put_at made used (code mod 256)) space (used + 1);
+              False ↦ look_at places code ▷ (places, from ↦ look_at sizes code ▷ (sizes, count ↦
+                  each_code b early limit bits (grows ▷ (True ↦ next + 1; False ↦ next)) used count places sizes (repeated_back made used (used - from) count) space (used + count))))))))))))))
+
+all_kept : Array Byte × ℤ × Array ℤ × Array ℤ → Array Byte
+  made, used, _, _ ↦ part made 0 used
+
+code_size : ℤ → 9‥12
+  n  ↦ 9    when n < 512
+  n  ↦ 10   when n < 1024
+  n  ↦ 11   when n < 2048
+  _  ↦ 12
+
+unguessed : Array Byte × Object × (Object → Object) → Array Byte ✗ BadPack
+  b, told, known ↦ (number_or (known (field_of told "Predictor")) 1, number_or (known (field_of told "Columns")) 1, number_or (known (field_of told "Colors")) 1, number_or (known (field_of told "BitsPerComponent")) 8) ▷ (kind, columns, colours, depth ↦ kind < 2 ▷ (
+      True ↦ b;
+      False ↦ ensure (columns ∈ 1‥0x1000000 ∧ colours ∈ 1‥64 ∧ depth ∈ 1‥16) 0 "the guesses of a stream are damaged" ▷ (_ ↦ ((columns * colours * depth + 7) / 8, (colours * depth + 7) / 8) ▷ (size, step ↦ kind = 2 ▷ (
+      True ↦ ensure (depth = 8) 0 "these guesses cannot be read" ▷ (_ ↦ freeze (each_before (thaw b) step size step (#b)));
+      False ↦ png.without_filters b 0 size step (#b / (size + 1)))))))
+
+number_or : Object × ℤ → ℤ
+  Whole n, _  ↦ n
+  _, other    ↦ other
+
+each_before : (Array Byte)¹ × ℤ × ℤ × ℤ × ℤ → (Array Byte)¹
+  trust finishes
+  made, at, size, step, count  ↦ at ≥ count ▷ (
+      True ↦ made;
+      False ↦ at mod larger 1 size < step ▷ (
+          True ↦ each_before made (at + 1) size step count;
+          False ↦ look_at made (at - step) ▷ (made, a ↦ look_at made at ▷ (made, n ↦ each_before (put_at made at ((n + a) mod 256)) (at + 1) size step count))))
+
+pages : Document → List Object ✗ BadPack
+  doc ↦ field doc doc.trailer "Root" ▷ (root ↦ each_page doc [(field_of root "Pages", [])] sets.empty [])
+
+handed_down = ["Resources", "MediaBox", "CropBox", "Rotate"]
+
+each_page : Document × List (Object × List (Text × Object)) × Set ℤ × List Object → List Object ✗ BadPack
+  trust finishes
+  _, [], _, found                      ↦ reverse found
+  doc, (o, above) ∷ rest, seen, found  ↦ (o ▷ (Reference n _ ↦ n; _ ↦ -1)) ▷ (n ↦ n ≥ 0 ∧ sets.has seen n ▷ (
+      True ↦ each_page doc rest seen found;
+      False ↦ resolved doc o ▷ (node ↦ with_above node above ▷ (all ↦ resolved doc (field_of node "Kids") ▷ (
+          Items kids ↦ each_page doc (map kids (kid ↦ (kid, keep all (name, _ ↦ lists.any handed_down (h ↦ h = name)))) ⧺ rest) (sets.put seen n) found;
+          _ ↦ node ▷ (Fields _ ↦ each_page doc rest (sets.put seen n) (Fields all ∷ found); _ ↦ each_page doc rest (sets.put seen n) found))))))
+
+with_above : Object × List (Text × Object) → List (Text × Object)
+  Fields own, above  ↦ own ⧺ keep above (name, _ ↦ ¬ (is_there (field_of (Fields own) name)))
+  _, _               ↦ []
+
+pdf_file : List (ℤ × Object) × List (Text × Object) → Array Byte
+  objects, trailer ↦ each_written objects 15 [] [] ▷ (parts, places, at ↦ fold objects 0 (most, (n, _) ↦ larger most n) + 1 ▷ (count ↦
+      joined (these [37, 80, 68, 70, 45, 49, 46, 55, 10, 37, 226, 227, 207, 211, 10] ∷ parts ⧺ (bytes ("xref\n0 " ⧺ decimal count ⧺ "\n0000000000 65535 f \n") ∷ rows_for (maps.map_from places) 1 count ⧺
+          [bytes "trailer\n", written (Fields (("Size", Whole count) ∷ trailer)), bytes ("\nstartxref\n" ⧺ decimal at ⧺ "\n%%EOF\n")]))))
+
+each_written : List (ℤ × Object) × ℤ × List (Array Byte) × List (ℤ × ℤ) → List (Array Byte) × List (ℤ × ℤ) × ℤ
+  [], at, parts, places             ↦ (reverse parts, places, at)
+  (n, o) ∷ rest, at, parts, places  ↦ joined [bytes (decimal n ⧺ " 0 obj\n"), written o, bytes "\nendobj\n"] ▷ (b ↦ each_written rest (at + #b) (b ∷ parts) ((n, at) ∷ places))
+
+rows_for : Map ℤ ℤ × ℤ × ℤ → List (Array Byte)
+  _, n, count       ↦ []   when n ≥ count
+  places, n, count  ↦ bytes (maps.find places n ▷ (Some at ↦ pad_start (decimal at) 10 '0' ⧺ " 00000 n \n"; None ↦ "0000000000 00001 f \n")) ∷ rows_for places (n + 1) count

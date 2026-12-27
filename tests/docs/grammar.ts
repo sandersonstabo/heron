@@ -70,6 +70,7 @@ export const read_grammar = (source: string): Grammar => {
 const token_rules: Readonly<Record<string, string>> = {
   name: "Name",
   tag: "Tag",
+  "owned tag": "Owned",
   integer: "Integer",
   fraction: "Fraction",
   text: "Text",

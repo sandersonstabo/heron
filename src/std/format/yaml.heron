@@ -1,0 +1,453 @@
+gives decode, encode, yaml_plain, plain_yaml, Yaml ⊎, read_yaml, read_documents, read_documents_up_to, yaml_text, documents_text, member, merged
+
+use std/data/table
+use std/encoding/base64 (to_base64, from_base64)
+use std/encoding/percent (to_percent_keeping)
+use std/format/plain
+use std/format/scan
+use std/format/yaml/nodes
+use std/number/float (read_float, show_float, infinity, not_a_number, is_finite, is_number)
+use std/number/integer (whole, in_base, power)
+use std/text/text (split, repeat, replace, starts_with, lower)
+
+Yaml    = Null ⊎ Flag Bool ⊎ Whole ℤ ⊎ Real F64 ⊎ Str Text ⊎ Octets (Array Byte) ⊎ Arr (List Yaml) ⊎ Dict (List (Yaml × Yaml)) ⊎ Tagged Text Yaml
+Known   = Known {named : Table (Maybe (Yaml × ℤ)), added : ℤ, most : ℤ}
+Opening = Fresh ⊎ After
+
+most_added = 10000000
+long_prime = power 2 521 - 1
+
+decode : ∀ A. Text × Shape A → A ✗ BadText ⊎ Unfit
+  t, wanted ↦ from_plain (yaml_plain (merged (read_yaml t))) wanted
+
+encode : ∀ A. A × Shape A → Text
+  x, given_shape ↦ yaml_text (plain_yaml (to_plain x given_shape))
+
+yaml_plain : Yaml → Plain ✗ Unfit
+  trust finishes
+  Null        ↦ NoValue
+  Flag b      ↦ Truth b
+  Whole n     ↦ Number n
+  Real x      ↦ Fraction x
+  Str t       ↦ Words t
+  Octets b    ↦ Blob b
+  Arr vs      ↦ Row (each_plain vs 0)
+  Dict ms     ↦ Fields (each_field ms)
+  Tagged _ v  ↦ yaml_plain v
+
+each_plain : List Yaml × ℤ → List Plain ✗ Unfit
+  trust finishes
+  [], _         ↦ []
+  v ∷ rest, at  ↦ (yaml_plain v ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ∷ each_plain rest (at + 1)
+
+each_field : List (Yaml × Yaml) → List (Text × Plain) ✗ Unfit
+  trust finishes
+  []             ↦ []
+  (k, v) ∷ rest  ↦ name_of k ▷ (
+      Some w ↦ (w, yaml_plain v ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (w ∷ path) why)) ∷ each_field rest;
+      None ✗ Unfit [] "a list, a table or a number of thousands of digits cannot be a name here")
+
+name_of : Yaml → Maybe Text
+  Str t       ↦ Some t
+  Null        ↦ Some "null"
+  Flag True   ↦ Some "true"
+  Flag False  ↦ Some "false"
+  Whole n     ↦ is_short n ▷ (True ↦ Some (decimal n); False ↦ None)
+  Real x      ↦ Some (real_text x)
+  Octets b    ↦ Some (to_base64 b)
+  Tagged _ v  ↦ name_of v
+  _           ↦ None
+
+is_short : ℤ → Bool
+  n ↦ n ∈ -1000000000000000000‥1000000000000000000 ∨ n < power 10 4000 ∧ n > -(power 10 4000)
+
+plain_yaml : Plain → Yaml
+  NoValue     ↦ Null
+  Truth b     ↦ Flag b
+  Number n    ↦ Whole n
+  Fraction x  ↦ Real x
+  Words t     ↦ Str t
+  Blob b      ↦ Octets b
+  Row vs      ↦ Arr (map vs plain_yaml)
+  Fields ms   ↦ Dict (map ms (w, v ↦ (Str w, plain_yaml v)))
+
+member : Yaml × Text → Maybe Yaml
+  Dict ms, wanted     ↦ member_in ms wanted
+  Tagged _ v, wanted  ↦ member v wanted
+  _, _                ↦ None
+
+member_in : List (Yaml × Yaml) × Text → Maybe Yaml
+  (Str w, v) ∷ rest, wanted  ↦ w = wanted ▷ (True ↦ Some v; False ↦ member_in rest wanted)
+  _ ∷ rest, wanted           ↦ member_in rest wanted
+  [], _                      ↦ None
+
+read_yaml : Text → Yaml ✗ BadText
+  t ↦ yaml_nodes t ▷ (
+      [] ↦ Null;
+      [node] ↦ resolved t [node] most_added ▷ (v ∷ _ ↦ v; [] ↦ Null);
+      _ ∷ YamlNode {at} ∷ _ ✗ bad_text (bytes t) (Slip at "this text holds more than one document"))
+
+read_documents : Text → List Yaml ✗ BadText
+  t ↦ read_documents_up_to t most_added
+
+read_documents_up_to : Text × ℤ → List Yaml ✗ BadText
+  t, most ↦ resolved t (yaml_nodes t) most
+
+resolved : Text × List YamlNode × ℤ → List Yaml ✗ BadText
+  t, nodes, most ↦ each_document nodes 0 most [] ▷ (made ↦ made; ✗ slip ✗ bad_text (bytes t) slip)
+
+each_document : List YamlNode × ℤ × ℤ × List Yaml → List Yaml ✗ Slip
+  [], _, _, found                  ↦ reverse found
+  node ∷ rest, added, most, found  ↦ value_of (Known {named = empty, added, most}) node ▷ (v, _, known ↦ each_document rest known.added most (v ∷ found))
+
+value_of : Known × YamlNode → Yaml × ℤ × Known ✗ Slip
+  trust finishes
+  known, YamlNode {at, content = Alias w}  ↦ find known.named w ▷ (
+      Some (Some (v, size)) ↦ known.added + size > known.most ▷ (True ✗ Slip at ("the names in this text stand for more than " ⧺ decimal known.most ⧺ " values"); False ↦ (v, size, known {added = known.added + size}));
+      Some None ✗ Slip at "a value cannot hold itself";
+      None ✗ Slip at ("`&" ⧺ w ⧺ "` does not stand before this"))
+  known, node                              ↦ node.anchor = "" ▷ (
+      True ↦ content_of known node;
+      False ↦ content_of (known {named = put known.named node.anchor None}) node ▷ (v, size, known ↦ (v, size, known {named = put known.named node.anchor (Some (v, size))})))
+
+content_of : Known × YamlNode → Yaml × ℤ × Known ✗ Slip
+  trust finishes
+  known, YamlNode {at, tag, content}  ↦ content ▷ (
+      Scalar style t ↦ (scalar_of style t tag at, 1, known);
+      Items ns ↦ each_value known ns 1 [] ▷ (vs, size, known ↦ (listed (Arr vs) tag "tag:yaml.org,2002:seq" at, size, known));
+      Pairs ps ↦ each_pair known ps 1 empty [] ▷ (ms, size, known ↦ (listed (Dict ms) tag "tag:yaml.org,2002:map" at, size, known));
+      Alias _ ↦ (Null, 1, known))
+
+each_value : Known × List YamlNode × ℤ × List Yaml → List Yaml × ℤ × Known ✗ Slip
+  trust finishes
+  known, [], size, found        ↦ (reverse found, size, known)
+  known, n ∷ rest, size, found  ↦ value_of known n ▷ (v, more, known ↦ each_value known rest (size + more) (v ∷ found))
+
+each_pair : Known × List (YamlNode × YamlNode) × ℤ × Table 𝟙 × List (Yaml × Yaml) → List (Yaml × Yaml) × ℤ × Known ✗ Slip
+  trust finishes
+  known, [], size, _, found                      ↦ (reverse found, size, known)
+  known, (key, inner) ∷ rest, size, seen, found  ↦ value_of known key ▷ (k, wide, known ↦ noted seen k key.at ▷ (seen ↦ value_of known inner ▷ (v, more, known ↦ each_pair known rest (size + wide + more) seen ((k, v) ∷ found))))
+
+noted : Table 𝟙 × Yaml × ℤ → Table 𝟙 ✗ Slip
+  seen, k, at ↦ mark_of k ▷ (
+      Some mark ↦ mark ≠ "s<<" ∧ has seen mark ▷ (True ✗ Slip at "this name is already given"; False ↦ put seen mark ());
+      None ↦ seen)
+
+mark_of : Yaml → Maybe Text
+  Str t       ↦ Some ("s" ⧺ t)
+  Octets b    ↦ Some ("o" ⧺ to_base64 b)
+  Real x      ↦ Some ("r" ⧺ real_text x)
+  Whole n     ↦ Some (is_short n ▷ (True ↦ "w" ⧺ decimal n; False ↦ "l" ⧺ decimal (n mod long_prime)))
+  Tagged _ _  ↦ None
+  Arr _       ↦ None
+  Dict _      ↦ None
+  k           ↦ name_of k
+
+listed : Yaml × Text × Text × ℤ → Yaml ✗ Slip
+  v, tag, own, at ↦ tag = "" ∨ tag = "!" ∨ tag = own ▷ (True ↦ v; False ↦ is_scalar_tag tag ▷ (True ✗ Slip at "this value is not what its tag says"; False ↦ Tagged tag v))
+
+is_scalar_tag : Text → Bool
+  "tag:yaml.org,2002:null"    ↦ True
+  "tag:yaml.org,2002:bool"    ↦ True
+  "tag:yaml.org,2002:int"     ↦ True
+  "tag:yaml.org,2002:float"   ↦ True
+  "tag:yaml.org,2002:str"     ↦ True
+  "tag:yaml.org,2002:binary"  ↦ True
+  "tag:yaml.org,2002:seq"     ↦ True
+  "tag:yaml.org,2002:map"     ↦ True
+  _                           ↦ False
+
+scalar_of : Style × Text × Text × ℤ → Yaml ✗ Slip
+  Bare, t, "", _                        ↦ core_value t
+  _, t, "", _                           ↦ Str t
+  _, t, "!", _                          ↦ Str t
+  _, t, "tag:yaml.org,2002:str", _      ↦ Str t
+  _, t, "tag:yaml.org,2002:null", at    ↦ core_value t ▷ (Null ↦ Null; _ ✗ Slip at "this value is not what its tag says")
+  _, t, "tag:yaml.org,2002:bool", at    ↦ core_value t ▷ (Flag b ↦ Flag b; _ ✗ Slip at "this value is not what its tag says")
+  _, t, "tag:yaml.org,2002:int", at     ↦ core_value t ▷ (Whole n ↦ Whole n; _ ✗ Slip at "this value is not what its tag says")
+  _, t, "tag:yaml.org,2002:float", at   ↦ core_value t ▷ (Real x ↦ Real x; Whole n ↦ Real (read_float (decimal n) ▷ (x ↦ x; ✗ _ ↦ not_a_number)); _ ✗ Slip at "this value is not what its tag says")
+  _, t, "tag:yaml.org,2002:binary", at  ↦ from_base64 (without_gaps t) ▷ (b ↦ Octets b; ✗ _ ✗ Slip at "this is not Base64")
+  Bare, "", tag, at                     ↦ is_scalar_tag tag ▷ (True ✗ Slip at "this value is not what its tag says"; False ↦ Tagged tag Null)
+  _, t, tag, at                         ↦ is_scalar_tag tag ▷ (True ✗ Slip at "this value is not what its tag says"; False ↦ Tagged tag (Str t))
+
+without_gaps : Text → Text
+  t ↦ replace (replace t "\n" "") " " ""
+
+core_value : Text → Yaml
+  ""       ↦ Null
+  "~"      ↦ Null
+  "null"   ↦ Null
+  "Null"   ↦ Null
+  "NULL"   ↦ Null
+  "true"   ↦ Flag True
+  "True"   ↦ Flag True
+  "TRUE"   ↦ Flag True
+  "false"  ↦ Flag False
+  "False"  ↦ Flag False
+  "FALSE"  ↦ Flag False
+  ".nan"   ↦ Real not_a_number
+  ".NaN"   ↦ Real not_a_number
+  ".NAN"   ↦ Real not_a_number
+  t        ↦ bytes t ▷ (b ↦ byte_at b 0 ▷ (first ↦ first ∈ 48‥57 ∨ first = 43 ∨ first = 45 ∨ first = 46 ▷ (True ↦ number_of t b; False ↦ Str t)))
+
+number_of : Text × Array Byte → Yaml
+  t, b ↦ byte_at b 0 = 48 ∧ byte_at b 1 = 120 ▷ (
+      True ↦ #b > 2 ∧ #b ≤ 40000 ∧ skipped b 2 is_hex_digit = #b ▷ (True ↦ Whole (digits_from b 2 (#b) 16); False ↦ Str t);
+      False ↦ byte_at b 0 = 48 ∧ byte_at b 1 = 111 ▷ (
+          True ↦ #b > 2 ∧ #b ≤ 40000 ∧ skipped b 2 (b ↦ b ∈ 48‥55) = #b ▷ (True ↦ Whole (digits_from b 2 (#b) 8); False ↦ Str t);
+          False ↦ (byte_at b 0 = 43 ∨ byte_at b 0 = 45 ▷ (True ↦ 1; False ↦ 0)) ▷ (from ↦ text_between b from (#b) ▷ (rest ↦ rest = ".inf" ∨ rest = ".Inf" ∨ rest = ".INF" ▷ (
+          True ↦ Real (byte_at b 0 = 45 ▷ (True ↦ -infinity; False ↦ infinity));
+          False ↦ decimal_of t b from)))))
+
+digits_from : Array Byte × ℤ × ℤ × ℤ → ℤ
+  trust finishes
+  _, from, end, _     ↦ 0                              when from ≥ end
+  b, from, end, _     ↦ digit_value (byte_at b from)   when end - from = 1
+  b, from, end, base  ↦ digits_from b from middle base * power base (end - middle) + digits_from b middle end base   where middle = (from + end) / 2
+
+digit_value : Byte → ℤ
+  b  ↦ b - 48   when b ≤ 57
+  b  ↦ b mod 32 + 9
+
+decimal_of : Text × Array Byte × ℤ → Yaml
+  t, b, from ↦ skipped b from is_digit ▷ (dot ↦ dot = #b ▷ (
+      True ↦ dot > from ▷ (True ↦ (whole t ▷ (n ↦ Whole n; ✗ _ ↦ Str t)); False ↦ Str t);
+      False ↦ (byte_at b dot = 46 ▷ (True ↦ skipped b (dot + 1) is_digit; False ↦ dot)) ▷ (end ↦ dot > from ∨ end > dot + 1 ▷ (
+      False ↦ Str t;
+      True ↦ exponent_end b end ▷ (last ↦ last = #b ▷ (
+          False ↦ Str t;
+          True ↦ read_float (text_between b 0 from ⧺ or_zero b from dot ⧺ "." ⧺ or_zero b (dot + 1) end ⧺ text_between b end last) ▷ (x ↦ Real x; ✗ _ ↦ Str t)))))))
+
+or_zero : Array Byte × ℤ × ℤ → Text
+  b, from, end ↦ end > from ▷ (True ↦ text_between b from end; False ↦ "0")
+
+exponent_end : Array Byte × ℤ → ℤ
+  b, at ↦ byte_at b at = 101 ∨ byte_at b at = 69 ▷ (
+      False ↦ at;
+      True ↦ (byte_at b (at + 1) = 43 ∨ byte_at b (at + 1) = 45 ▷ (True ↦ at + 2; False ↦ at + 1)) ▷ (from ↦ skipped b from is_digit ▷ (end ↦ end > from ▷ (True ↦ end; False ↦ at))))
+
+is_digit : Byte → Bool
+  b ↦ b ∈ 48‥57
+
+is_hex_digit : Byte → Bool
+  b ↦ b ∈ 48‥57 ∨ b ∈ 65‥70 ∨ b ∈ 97‥102
+
+merged : Yaml → Yaml
+  trust finishes
+  Arr vs        ↦ Arr (map vs merged)
+  Tagged tag v  ↦ Tagged tag (merged v)
+  Dict ms       ↦ map ms (k, v ↦ (k, merged v)) ▷ (ms ↦ keep ms (k, v ↦ is_merge k v) ▷ (
+      [] ↦ Dict ms;
+      sources ↦ keep ms (k, v ↦ ¬ is_merge k v) ▷ (own ↦ Dict (own ⧺ added_from (fold sources [] (all, (_, v) ↦ all ⧺ tables_in v)) (marks_in own empty) []))))
+  v             ↦ v
+
+is_merge : Yaml × Yaml → Bool
+  Str "<<", Dict _  ↦ True
+  Str "<<", Arr vs  ↦ every_table vs
+  _, _              ↦ False
+
+every_table : List Yaml → Bool
+  []             ↦ True
+  Dict _ ∷ rest  ↦ every_table rest
+  _              ↦ False
+
+tables_in : Yaml → List (Yaml × Yaml)
+  Dict ms  ↦ ms
+  Arr vs   ↦ fold (reverse vs) [] (all, v ↦ (v ▷ (Dict ms ↦ ms; _ ↦ [])) ⧺ all)
+  _        ↦ []
+
+marks_in : List (Yaml × Yaml) × Table 𝟙 → Table 𝟙
+  ms, seen ↦ fold ms seen (seen, (k, _) ↦ mark_of k ▷ (Some mark ↦ put seen mark (); None ↦ seen))
+
+added_from : List (Yaml × Yaml) × Table 𝟙 × List (Yaml × Yaml) → List (Yaml × Yaml)
+  [], _, found                ↦ reverse found
+  (k, v) ∷ rest, seen, found  ↦ mark_of k ▷ (
+      Some mark ↦ has seen mark ▷ (True ↦ added_from rest seen found; False ↦ added_from rest (put seen mark ()) ((k, v) ∷ found));
+      None ↦ added_from rest seen ((k, v) ∷ found))
+
+documents_text : List Yaml → Text
+  vs ↦ fold vs "" (out, v ↦ out ⧺ "---\n" ⧺ yaml_text v)
+
+yaml_text : Yaml → Text
+  v ↦ value_onto "" v 0 Fresh 0 ⧺ "\n"
+
+lead : Opening → Text
+  Fresh  ↦ ""
+  After  ↦ " "
+
+value_onto : Text × Yaml × ℤ × Opening × ℤ → Text
+  trust finishes
+  out, Tagged tag v, column, opening, depth   ↦ untagged v ▷ (
+      Null ↦ out ⧺ lead opening ⧺ tag_text tag;
+      v ↦ value_onto (out ⧺ lead opening ⧺ tag_text tag) v column After depth)
+  out, Arr (v ∷ vs), column, opening, depth   ↦ depth ≥ 100 ▷ (True ↦ flow_onto (out ⧺ lead opening) (Arr (v ∷ vs)); False ↦ items_onto (opened out column opening) (v ∷ vs) column depth)
+  out, Dict (m ∷ ms), column, opening, depth  ↦ depth ≥ 100 ▷ (True ↦ flow_onto (out ⧺ lead opening) (Dict (m ∷ ms)); False ↦ pairs_onto (opened out column opening) (m ∷ ms) column depth)
+  out, Str t, column, opening, _              ↦ out ⧺ lead opening ⧺ (is_block_text (bytes t) ▷ (True ↦ literal_text t (column < 2 ▷ (True ↦ 2; False ↦ column)); False ↦ word_text t))
+  out, v, _, opening, _                       ↦ flow_onto (out ⧺ lead opening) v
+
+untagged : Yaml → Yaml
+  Tagged _ v  ↦ untagged v
+  v           ↦ v
+
+opened : Text × ℤ × Opening → Text
+  out, _, Fresh       ↦ out
+  out, column, After  ↦ out ⧺ "\n" ⧺ repeat " " column
+
+items_onto : Text × List Yaml × ℤ × ℤ → Text
+  trust finishes
+  out, [], _, _               ↦ out
+  out, [v], column, depth     ↦ value_onto (out ⧺ "- ") v (column + 2) Fresh (depth + 1)
+  out, v ∷ vs, column, depth  ↦ items_onto (opened (value_onto (out ⧺ "- ") v (column + 2) Fresh (depth + 1)) column After) vs column depth
+
+pairs_onto : Text × List (Yaml × Yaml) × ℤ × ℤ → Text
+  trust finishes
+  out, [], _, _               ↦ out
+  out, [m], column, depth     ↦ pair_onto out m column depth
+  out, m ∷ ms, column, depth  ↦ pairs_onto (opened (pair_onto out m column depth) column After) ms column depth
+
+pair_onto : Text × (Yaml × Yaml) × ℤ × ℤ → Text
+  trust finishes
+  out, (k, v), column, depth  ↦ short_name k ▷ (
+      Some w ↦ value_onto (out ⧺ w ⧺ ":") v (column + 2) After (depth + 1);
+      None ↦ value_onto (opened (value_onto (out ⧺ "? ") k (column + 2) Fresh (depth + 1)) column After ⧺ ": ") v (column + 2) Fresh (depth + 1))
+
+short_name : Yaml → Maybe Text
+  Str t       ↦ word_text t ▷ (w ↦ scalars w > 1000 ▷ (True ↦ None; False ↦ Some w))
+  Tagged _ _  ↦ None
+  Octets _    ↦ None
+  Arr _       ↦ None
+  Dict _      ↦ None
+  k           ↦ name_of k
+
+flow_onto : Text × Yaml → Text
+  trust finishes
+  out, Null          ↦ out ⧺ "null"
+  out, Flag yes      ↦ out ⧺ (yes ▷ (True ↦ "true"; False ↦ "false"))
+  out, Whole n       ↦ out ⧺ decimal n
+  out, Real x        ↦ out ⧺ real_text x
+  out, Str t         ↦ out ⧺ quoted t
+  out, Octets b      ↦ out ⧺ "!!binary \"" ⧺ to_base64 b ⧺ "\""
+  out, Arr vs        ↦ flow_items (out ⧺ "[") vs ⧺ "]"
+  out, Dict ms       ↦ flow_pairs (out ⧺ "{") ms ⧺ "}"
+  out, Tagged tag v  ↦ out ⧺ tag_text tag ⧺ " " ▷ (out ↦ untagged v ▷ (Null ↦ out; v ↦ flow_onto out v))
+
+flow_items : Text × List Yaml → Text
+  trust finishes
+  out, []      ↦ out
+  out, [v]     ↦ flow_onto out v
+  out, v ∷ vs  ↦ flow_items (flow_onto out v ⧺ ", ") vs
+
+flow_pairs : Text × List (Yaml × Yaml) → Text
+  trust finishes
+  out, []           ↦ out
+  out, [(k, v)]     ↦ flow_onto (flow_onto (out ⧺ "? ") k ⧺ " : ") v
+  out, (k, v) ∷ ms  ↦ flow_pairs (flow_onto (flow_onto (out ⧺ "? ") k ⧺ " : ") v ⧺ ", ") ms
+
+real_text : F64 → Text
+  x ↦ is_number x ▷ (
+      False ↦ ".nan";
+      True ↦ is_finite x ▷ (
+          False ↦ x > 0 ▷ (True ↦ ".inf"; False ↦ "-.inf");
+          True ↦ split (show_float x) "e" ▷ (
+          [digits, places] ↦ with_point digits ⧺ "e" ⧺ (starts_with places "-" ▷ (True ↦ places; False ↦ "+" ⧺ places));
+          _ ↦ show_float x)))
+
+with_point : Text → Text
+  digits ↦ bytes digits ▷ (b ↦ first_place b 46 0 < #b ▷ (True ↦ digits; False ↦ digits ⧺ ".0"))
+
+tag_text : Text → Text
+  tag ↦ starts_with tag "tag:yaml.org,2002:" ∧ is_simple (bytes tag) 18 ▷ (
+      True ↦ "!!" ⧺ text_between (bytes tag) 18 (#(bytes tag));
+      False ↦ starts_with tag "!" ∧ is_simple (bytes tag) 1 ▷ (True ↦ tag; False ↦ "!<" ⧺ to_percent_keeping tag "!#$&'()*+,/:;=?@[]" ⧺ ">"))
+
+is_simple : Array Byte × ℤ → Bool
+  b, from ↦ #b > from ∧ skipped b from (b ↦ is_digit b ∨ is_letter b ∨ b = 45 ∨ b = 46 ∨ b = 95 ∨ b = 47 ∨ b = 58) = #b
+
+is_letter : Byte → Bool
+  b ↦ b ∈ 65‥90 ∨ b ∈ 97‥122
+
+word_text : Text → Text
+  t ↦ is_plain_word t (bytes t) ▷ (True ↦ t; False ↦ quoted t)
+
+is_plain_word : Text × Array Byte → Bool
+  t, b ↦ #b > 0 ∧ may_begin (byte_at b 0) ∧ byte_at b (#b - 1) ≠ 32 ∧ byte_at b (#b - 1) ≠ 58 ∧ may_go_on b 1 ∧ ¬ starts_at b 0 [46, 46, 46] ∧ ¬ is_like_number b ∧ ¬ is_old_word (lower t) ∧ is_words (core_value t)
+
+is_words : Yaml → Bool
+  Str _  ↦ True
+  _      ↦ False
+
+may_begin : Byte → Bool
+  b ↦ is_letter b ∨ is_digit b ∨ b ≥ 128 ∨ b = 95 ∨ b = 47 ∨ b = 46 ∨ b = 40 ∨ b = 43 ∨ b = 36 ∨ b = 94 ∨ b = 59 ∨ b = 92
+
+may_go_on : Array Byte × ℤ → Bool
+  trust finishes
+  b, at  ↦ at ≥ #b ▷ (
+      True ↦ ¬ has_hidden b 0;
+      False ↦ byte_at b at ▷ (c ↦ c < 32 ∨ c = 127 ∨ c = 58 ∧ byte_at b (at + 1) = 32 ∨ c = 35 ∧ byte_at b (at - 1) = 32 ▷ (True ↦ False; False ↦ may_go_on b (at + 1))))
+
+has_hidden : Array Byte × ℤ → Bool
+  trust finishes
+  b, from  ↦ skipped b from (c ↦ c < 0xc2) ▷ (at ↦ at ≥ #b ▷ (
+      True ↦ False;
+      False ↦ is_hidden (byte_at b at) (byte_at b (at + 1)) (byte_at b (at + 2)) ∨ has_hidden b (at + 1)))
+
+is_hidden : Byte × Byte × Byte → Bool
+  0xc2, b, _        ↦ b < 0xa0
+  0xe2, 0x80, c     ↦ c = 0xa8 ∨ c = 0xa9
+  0xef, 0xbb, 0xbf  ↦ True
+  0xef, 0xbf, c     ↦ c = 0xbe ∨ c = 0xbf
+  _, _, _           ↦ False
+
+is_like_number : Array Byte → Bool
+  b ↦ (is_digit (byte_at b 0) ∨ byte_at b 0 = 43 ∨ byte_at b 0 = 46) ∧ skipped b 0 (c ↦ is_hex_digit c ∨ c = 95 ∨ c = 58 ∨ c = 46 ∨ c = 43 ∨ c = 45 ∨ c = 120 ∨ c = 111 ∨ c = 84 ∨ c = 116 ∨ c = 90 ∨ c = 122 ∨ c = 32) = #b
+
+is_old_word : Text → Bool
+  "y"      ↦ True
+  "n"      ↦ True
+  "yes"    ↦ True
+  "no"     ↦ True
+  "on"     ↦ True
+  "off"    ↦ True
+  "true"   ↦ True
+  "false"  ↦ True
+  "null"   ↦ True
+  _        ↦ False
+
+is_block_text : Array Byte → Bool
+  b ↦ first_place b 10 0 ≥ #b ▷ (
+      True ↦ False;
+      False ↦ skipped b 0 (c ↦ c = 10) ▷ (from ↦ from < #b ∧ byte_at b from ≠ 32 ∧ byte_at b from ≠ 9 ∧ skipped b 0 (c ↦ c ≥ 32 ∧ c ≠ 127 ∨ c = 10 ∨ c = 9) = #b ∧ ¬ has_hidden b 0))
+
+literal_text : Text × ℤ → Text
+  t, column ↦ bytes t ▷ (b ↦ #b ▷ (size ↦ byte_at b (size - 1) = 10 ▷ (
+      False ↦ "|-" ⧺ rows_text t column;
+      True ↦ (byte_at b (size - 2) = 10 ▷ (True ↦ "|+"; False ↦ "|")) ⧺ rows_text (text_between b 0 (size - 1)) column)))
+
+rows_text : Text × ℤ → Text
+  t, column ↦ repeat " " column ▷ (pad ↦ fold (split t "\n") "" (out, row ↦ row = "" ▷ (True ↦ out ⧺ "\n"; False ↦ out ⧺ "\n" ⧺ pad ⧺ row)))
+
+quoted : Text → Text
+  t ↦ "\"" ⧺ (t ▷ escaped) ⧺ "\""
+
+escaped : Char ⇝¹ Text
+  Done ""
+  Done s ? ⊣           ! s
+  Done s ? c ∈ "\"\\"  ⇒ Done (s ⧺ "\\" ⧺ text c)
+  Done s ? '\n'        ⇒ Done (s ⧺ "\\n")
+  Done s ? '\t'        ⇒ Done (s ⧺ "\\t")
+  Done s ? '\r'        ⇒ Done (s ⧺ "\\r")
+  Done s ? c           ⇒ Done (s ⧺ "\\x" ⧺ pad_hex (code c) 2)   when code c < 32 ∨ code c ∈ 127‥159
+  Done s ? c           ⇒ Done (s ⧺ "\\u" ⧺ pad_hex (code c) 4)   when code c = 0x2028 ∨ code c = 0x2029 ∨ code c = 0xfeff ∨ code c = 0xfffe ∨ code c = 0xffff
+  Done s ? c           ⇒ Done (s ⧺ text c)
+
+pad_hex : ℤ × ℤ → Text
+  n, size ↦ in_base n 16 ▷ (t ↦ repeat "0" (size - scalars t) ⧺ t)
+
+again : Text → Text ✗ BadText
+  t ↦ yaml_text (read_yaml t)
+
+test again from "YAML 1.2.2"
+  "{a: [1, [x, {b: ~}]], c: {}, d: !t {e: 1e30}}"  ↦ "a:\n  - 1\n  - - x\n    - b: null\nc: {}\nd: !t\n  e: 1.0e+30\n"
+  "- 'yes'\n- \"1:20\"\n- 'a: b'\n- a:b\n- \"x\\u2028\""  ↦ "- \"yes\"\n- \"1:20\"\n- \"a: b\"\n- a:b\n- \"x\\u2028\"\n"
+  "a: \"x\\n y\\n\"\nb: \"\\nz\"\nc: \" x\\ny\"\nd: \"x\\n\\n\""  ↦ "a: |\n  x\n   y\nb: |-\n\n  z\nc: \" x\\ny\"\nd: |+\n  x\n\n"
+  "? [a, 1]\n: - b"                                ↦ "? - a\n  - 1\n: - b\n"

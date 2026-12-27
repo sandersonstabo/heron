@@ -1,0 +1,74 @@
+gives Event ⊎, Reader, reader, read_more, last_id, retry_after, event_bytes, comment_bytes, retry_bytes
+
+use std/data/bytes (lossy_text)
+use std/number/integer (whole)
+use std/text/text (characters, replace, split, split_once, without_start)
+
+Event  = Event {name : Text, data : Text, id : Text}
+Reader = Reader {kept : Array Byte, began : Bool, name : Text, data : List Text, id : Text, retry : Maybe ℤ}
+
+reader : Reader = Reader {kept = [], began = False, name = "", data = [], id = "", retry = None}
+
+last_id : Reader → Text
+  r ↦ r.id
+
+retry_after : Reader → Maybe ℤ
+  r ↦ r.retry
+
+read_more : Reader × Array Byte → Reader × List Event
+  r, more ↦ (r.kept = [] ▷ (True ↦ more; False ↦ r.kept ⧺ more)) ▷ (b ↦ each_line r b 0 0 [])
+
+each_line : Reader × Array Byte × ℤ × ℤ × List Event → Reader × List Event
+  trust finishes
+  r, b, from, at, found  ↦ at ≥ #b ▷ (
+      True ↦ (r {kept = part b from (#b - from)}, reverse found);
+      False ↦ item_at b at ▷ (
+          10 ↦ next_line r b from at (at + 1) found;
+          13 ↦ at + 1 ≥ #b ▷ (True ↦ (r {kept = part b from (#b - from)}, reverse found); False ↦ next_line r b from at (item_at b (at + 1) = 10 ▷ (True ↦ at + 2; False ↦ at + 1)) found);
+          _ ↦ each_line r b from (at + 1) found))
+
+next_line : Reader × Array Byte × ℤ × ℤ × ℤ × List Event → Reader × List Event
+  trust finishes
+  r, b, from, end, after, found  ↦ with_line (r {began = True}) (lossy_text (part b from (end - from)) ▷ (t ↦ r.began ▷ (True ↦ t; False ↦ without_start t "\u{FEFF}" ▷ (Some t ↦ t; None ↦ t)))) ▷ (r, event ↦ each_line r b after after (event ▷ (Some e ↦ e ∷ found; None ↦ found)))
+
+with_line : Reader × Text → Reader × Maybe Event
+  r, ""  ↦ (r {name = "", data = []}, r.data = [] ▷ (True ↦ None; False ↦ Some (Event {name = r.name = "" ▷ (True ↦ "message"; False ↦ r.name), data = join (reverse r.data) "\n", id = r.id})))
+  r, t   ↦ (split_once t ":" ▷ (Some (name, value) ↦ (name, without_start value " " ▷ (Some rest ↦ rest; None ↦ value)); None ↦ (t, ""))) ▷ (name, value ↦ (with_field r name value, None))
+
+with_field : Reader × Text × Text → Reader
+  r, "event", value  ↦ r {name = value}
+  r, "data", value   ↦ r {data = value ∷ r.data}
+  r, "id", value     ↦ keep (characters value) (c ↦ c = '\0') = [] ▷ (True ↦ r {id = value}; False ↦ r)
+  r, "retry", value  ↦ value ≠ "" ∧ keep (characters value) (c ↦ ¬ c ∈ '0'‥'9') = [] ▷ (True ↦ r {retry = whole value ▷ (n ↦ Some n; ✗ _ ↦ None)}; False ↦ r)
+  r, _, _            ↦ r
+
+event_bytes : Event → Array Byte
+  e ↦ bytes ((e.name = "message" ∨ e.name = "" ▷ (True ↦ ""; False ↦ "event: " ⧺ one_line e.name ⧺ "\n")) ⧺ (e.id = "" ▷ (True ↦ ""; False ↦ "id: " ⧺ one_line e.id ⧺ "\n")) ⧺ join (map (text_lines e.data) (l ↦ "data: " ⧺ l ⧺ "\n")) "" ⧺ "\n")
+
+text_lines : Text → List Text
+  t ↦ split (replace (replace t "\r\n" "\n") "\r" "\n") "\n"
+
+one_line : Text → Text
+  t ↦ join (text_lines t) " "
+
+comment_bytes : Text → Array Byte
+  t ↦ bytes (join (map (text_lines t) (l ↦ ": " ⧺ l ⧺ "\n")) "" ⧺ "\n")
+
+retry_bytes : ℤ → Array Byte
+  n ↦ bytes ("retry: " ⧺ decimal n ⧺ "\n\n")
+
+read_cut : Text × ℤ → List (Text × Text × Text)
+  t, n ↦ bytes t ▷ (b ↦ n < 0 ∨ n > #b ▷ (True ↦ []; False ↦ read_more reader (part b 0 n) ▷ (r, first ↦ read_more r (part b n (#b - n)) ▷ (_, rest ↦ map (first ⧺ rest) (e ↦ (e.name, e.data, e.id))))))
+
+test read_cut from "HTML Standard, 9.2.6 Interpreting an event stream"
+  ("\u{FEFF}data: a\ndata:b\n\n", 0)                             ↦ [("message", "a\nb", "")]
+  ("event: x\r\ndata: 1\r\n\r\ndata\r\rdata: lost", 18)          ↦ [("x", "1", ""), ("message", "", "")]
+  ("event: x\r\ndata: 1\r\n\r\ndata\r\rdata: lost", 19)          ↦ [("x", "1", ""), ("message", "", "")]
+  (": note\nid: 7\nevent: none\n\ndata:  two\nother: x\n\n", 9)  ↦ [("message", " two", "7")]
+
+written_and_read : Text × Text × Text → List (Text × Text × Text)
+  name, data, id ↦ read_more reader (event_bytes (Event {name, data, id})) ▷ (_, found ↦ map found (e ↦ (e.name, e.data, e.id)))
+
+test written_and_read from "HTML Standard, 9.2.6 Interpreting an event stream"
+  ("add", "one\r\ntwo\n", "3")  ↦ [("add", "one\ntwo\n", "3")]
+  ("message", "", "")           ↦ [("message", "", "")]

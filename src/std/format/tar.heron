@@ -1,0 +1,192 @@
+gives Entry ⊎, Kind ⊎, unpack, pack, file
+
+use std/compress/output (BadPack)
+use std/data/bytes (joined)
+use std/data/list as lists
+use std/format/binary
+use std/number/integer (whole)
+use std/text/text as texts
+
+Kind  = File ⊎ HardLink ⊎ SymbolicLink ⊎ CharacterDevice ⊎ BlockDevice ⊎ Folder ⊎ Pipe ⊎ OtherKind Byte
+Entry = Entry {name : Text, kind : Kind, content : Array Byte, mode : ℤ, user : ℤ, group : ℤ, time : ℤ, link : Text, user_name : Text, group_name : Text, major : ℤ, minor : ℤ}
+Notes = Notes {shared : List (Text × Text), own : List (Text × Text)}
+
+file : Text × Array Byte → Entry
+  name, content ↦ Entry {name, kind = File, content, mode = 420, user = 0, group = 0, time = 0, link = "", user_name = "", group_name = "", major = 0, minor = 0}
+
+unpack : Array Byte → List Entry ✗ BadPack
+  src ↦ each_entry src 0 (Notes {shared = [], own = []}) []
+
+each_entry : Array Byte × ℤ × Notes × List Entry → List Entry ✗ BadPack
+  trust finishes
+  src, at, notes, found  ↦ at = #src ∨ is_blank src (inside src at 512) (at + 512) ▷ (
+      True ↦ reverse found;
+      False ↦ (right_sum src at, sized src at notes) ▷ (_, size ↦ item_at src (at + 156) ▷ (
+      0x4c ↦ each_entry src (next_place src at size) (noted notes "path" (text_before_zero src (at + 512) size)) found;
+      0x4b ↦ each_entry src (next_place src at size) (noted notes "linkpath" (text_before_zero src (at + 512) size)) found;
+      0x78 ↦ each_entry src (next_place src at size) (notes {own = pax_notes src (at + 512) (inside src (at + 512) size + size) [] ⧺ notes.own}) found;
+      0x67 ↦ each_entry src (next_place src at size) (notes {shared = pax_notes src (at + 512) (inside src (at + 512) size + size) [] ⧺ notes.shared}) found;
+      0x53 ✗ BadPack at "a sparse file cannot be read";
+      kind ↦ content_size kind size ▷ (size ↦ each_entry src (next_place src at size) (notes {own = []}) (entry_at src at size kind notes ∷ found)))))
+
+content_size : Byte × ℤ → ℤ
+  kind, _  ↦ 0   when kind ∈ 0x31‥0x36
+  _, size  ↦ size
+
+next_place : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  src, at, size ↦ inside src (at + 512) size + (size + 511) / 512 * 512 ▷ (after ↦ after > #src ▷ (True ↦ #src; False ↦ after))
+
+noted : Notes × Text × Text → Notes
+  notes, key, value ↦ notes {own = (key, value) ∷ notes.own}
+
+is_blank : Array Byte × ℤ × ℤ → Bool
+  _, at, end    ↦ True   when at ≥ end
+  src, at, end  ↦ item_at src at = 0 ∧ is_blank src (at + 1) end
+
+right_sum : Array Byte × ℤ → 𝟙 ✗ BadPack
+  src, at ↦ octal src (at + 148) 8 ▷ (wanted ↦ ensure (wanted = summed src at 0 0 ∨ wanted = signed_sum src at 0 0) at "the checksum of a head is not right")
+
+summed : Array Byte × ℤ × ℤ × ℤ → ℤ
+  _, _, n, sum     ↦ sum   when n ≥ 512
+  src, at, n, sum  ↦ summed src at (n + 1) (sum + (n ∈ 148‥155 ▷ (True ↦ 32; False ↦ item_at src (at + n))))
+
+signed_sum : Array Byte × ℤ × ℤ × ℤ → ℤ
+  _, _, n, sum     ↦ sum   when n ≥ 512
+  src, at, n, sum  ↦ signed_sum src at (n + 1) (sum + (n ∈ 148‥155 ▷ (True ↦ 32; False ↦ signed (item_at src (at + n)) 8)))
+
+octal : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  src, at, size  ↦ item_at src at ≥ 128 ▷ (
+      True ↦ signed (high_number src at size - 2^(size * 8 - 1) mod 2^(size * 8)) (size * 8 - 1);
+      False ↦ each_octal src at (at + size) 0 False)   when size > 1
+  _, _, _        ↦ 0
+
+each_octal : Array Byte × ℤ × ℤ × ℤ × Bool → ℤ ✗ BadPack
+  _, at, end, n, _            ↦ n   when at ≥ end
+  src, at, end, n, has_digit  ↦ item_at src at ▷ (
+      b ↦ each_octal src (at + 1) end (n * 8 + b - 48) True when b ∈ 48‥55;
+      b ↦ has_digit ▷ (True ↦ n; False ↦ each_octal src (at + 1) end n False) when b = 32 ∨ b = 0;
+      _ ✗ BadPack at "this is not an octal number")
+
+note : Notes × Text → Maybe Text
+  notes, key ↦ lists.find_first (notes.own ⧺ notes.shared) (name, _ ↦ name = key) ▷ (Some (_, value) ↦ Some value; None ↦ None)
+
+sized : Array Byte × ℤ × Notes → ℤ ✗ BadPack
+  src, at, notes ↦ number_note notes "size" (octal src (at + 124) 12) at ▷ (size ↦ ensure (size ≥ 0) at "a size is below zero" ▷ (_ ↦ size))
+
+number_note : Notes × Text × ℤ × ℤ → ℤ ✗ BadPack
+  notes, key, plain, at ↦ note notes key ▷ (None ↦ plain; Some t ↦ texts.split t "." ▷ (first ∷ _ ↦ whole first ▷ (n ↦ n; ✗ _ ✗ BadPack at "a note is not a number"); [] ↦ plain))
+
+text_note : Notes × Text × Text → Text
+  notes, key, plain ↦ note notes key ▷ (None ↦ plain; Some t ↦ t)
+
+entry_at : Array Byte × ℤ × ℤ × Byte × Notes → Entry ✗ BadPack
+  src, at, size, kind, notes ↦ Entry {name = text_note notes "path" name, kind = kind_of kind name, content = part src (at + 512) size, mode = octal src (at + 100) 8, user = number_note notes "uid" (octal src (at + 108) 8) at, group = number_note notes "gid" (octal src (at + 116) 8) at,
+      time = number_note notes "mtime" (octal src (at + 136) 12) at, link = text_note notes "linkpath" (text_before_zero src (at + 157) 100), user_name = text_note notes "uname" (after_magic src at 265 32), group_name = text_note notes "gname" (after_magic src at 297 32),
+      major = device src at 329, minor = device src at 337}
+      where name = whole_name (is_ustar src at ▷ (True ↦ text_before_zero src (at + 345) 155; False ↦ "")) (text_before_zero src at 100)
+
+is_ustar : Array Byte × ℤ → Bool
+  src, at ↦ part src (at + 257) 6 = [0x75, 0x73, 0x74, 0x61, 0x72, 0]
+
+after_magic : Array Byte × ℤ × ℤ × ℤ → Text ✗ BadPack
+  src, at, from, size ↦ part src (at + 257) 5 = [0x75, 0x73, 0x74, 0x61, 0x72] ▷ (True ↦ text_before_zero src (at + from) size; False ↦ "")
+
+device : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  src, at, from ↦ part src (at + 257) 5 = [0x75, 0x73, 0x74, 0x61, 0x72] ▷ (True ↦ octal src (at + from) 8; False ↦ 0)
+
+whole_name : Text × Text → Text
+  "", name    ↦ name
+  head, name  ↦ head ⧺ "/" ⧺ name
+
+kind_of : Byte × Text → Kind
+  0x31, _  ↦ HardLink
+  0x32, _  ↦ SymbolicLink
+  0x33, _  ↦ CharacterDevice
+  0x34, _  ↦ BlockDevice
+  0x35, _  ↦ Folder
+  0x36, _  ↦ Pipe
+  b, name  ↦ b ∈ 0x30‥0x37 ∨ b = 0 ▷ (True ↦ b = 0 ∧ texts.ends_with name "/" ▷ (True ↦ Folder; False ↦ File); False ↦ OtherKind b)
+
+kind_byte : Kind → Byte
+  File             ↦ 0x30
+  HardLink         ↦ 0x31
+  SymbolicLink     ↦ 0x32
+  CharacterDevice  ↦ 0x33
+  BlockDevice      ↦ 0x34
+  Folder           ↦ 0x35
+  Pipe             ↦ 0x36
+  OtherKind b      ↦ b
+
+pax_notes : Array Byte × ℤ × ℤ × List (Text × Text) → List (Text × Text) ✗ BadPack
+  trust finishes
+  src, at, end, found  ↦ at ≥ end ▷ (
+      True ↦ found;
+      False ↦ place_until src 0x20 at end ▷ (space ↦ size_note src at space ▷ (size ↦ place_until src 0x3d space end ▷ (equals ↦
+          ensure (at + size ≤ end ∧ equals < at + size - 1 ∧ space < equals ∧ item_at src (at + size - 1) = 10) at "a pax note is not whole" ▷ (_ ↦
+          pax_notes src (at + size) end ((letters_of (part src (space + 1) (equals - space - 1)), letters_of (part src (equals + 1) (at + size - equals - 2))) ∷ found))))))
+
+size_note : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  src, at, space ↦ ensure (space > at ∧ space - at < 16) at "a pax note has no size" ▷ (_ ↦ whole (letters_of (part src at (space - at))) ▷ (n ↦ ensure (n > space - at) at "a pax note has a wrong size" ▷ (_ ↦ n); ✗ _ ✗ BadPack at "a pax note has no size"))
+
+pack : List Entry → Array Byte
+  entries ↦ joined (lists.flat_map entries entry_parts ⧺ [zeros 1024]) ▷ (made ↦ made ⧺ zeros (-(#made) mod 10240))
+
+entry_parts : Entry → List (Array Byte)
+  entry ↦ notes_for entry ▷ (notes ↦ notes_part notes ⧺ [head_for entry (kind_byte entry.kind) (#entry.content)] ⧺ padded entry.content)
+
+padded : Array Byte → List (Array Byte)
+  content ↦ [content, zeros (-(#content) mod 512)]
+
+notes_part : Array Byte → List (Array Byte)
+  notes ↦ #notes = 0 ▷ (True ↦ []; False ↦ head_for (file "PaxHeaders/entry" []) 0x78 (#notes) ∷ padded notes)
+
+fits_name : Text × ℤ → Bool
+  t, size ↦ is_plain (bytes t) 0 ∧ #(bytes t) ≤ size
+
+is_plain : Array Byte × ℤ → Bool
+  b, at  ↦ True   when at ≥ #b
+  b, at  ↦ item_at b at ∈ 1‥127 ∧ is_plain b (at + 1)
+
+notes_for : Entry → Array Byte
+  entry ↦ joined (lists.flat_map [("path", fits_name entry.name 100 ∨ split_name (bytes entry.name) ≠ None, entry.name), ("linkpath", fits_name entry.link 100, entry.link), ("uname", fits_name entry.user_name 31, entry.user_name), ("gname", fits_name entry.group_name 31, entry.group_name),
+      ("size", #entry.content < 2^33, decimal (#entry.content)), ("uid", fits_number entry.user (2^21), decimal entry.user), ("gid", fits_number entry.group (2^21), decimal entry.group), ("mtime", fits_number entry.time (2^33), decimal entry.time)] (key, fits, value ↦ fits ▷ (True ↦ []; False ↦ [pax_line key value])))
+
+fits_number : ℤ × ℤ → Bool
+  n, end ↦ n ≥ 0 ∧ n < end
+
+pax_line : Text × Text → Array Byte
+  key, value ↦ bytes (" " ⧺ key ⧺ "=" ⧺ value ⧺ "\n") ▷ (rest ↦ bytes (decimal (line_size (#rest) (#rest))) ⧺ rest)
+
+line_size : ℤ × ℤ → ℤ
+  trust finishes
+  rest, guess  ↦ rest + #(bytes (decimal guess)) ▷ (size ↦ size = guess ▷ (True ↦ size; False ↦ line_size rest size))
+
+split_name : Array Byte → Maybe ℤ
+  b  ↦ None   when #b > 256 ∨ ¬ is_plain b 0
+  b  ↦ slash_in b (#b - 2)
+
+slash_in : Array Byte × ℤ → Maybe ℤ
+  b, at  ↦ None      when at ≤ 0 ∨ #b - at - 1 > 100
+  b, at  ↦ Some at   when item_at b at = 47 ∧ at ≤ 155 ∧ (at < 156 ∧ #b - at - 1 ≤ 100)
+  b, at  ↦ slash_in b (at - 1)
+
+name_parts : Array Byte → Array Byte × Array Byte
+  b  ↦ (b, [])   when #b ≤ 100
+  b  ↦ split_name b ▷ (Some at ↦ (part b (at + 1) (#b - at - 1), part b 0 at); None ↦ (part b 0 100, []))
+
+field : Array Byte × ℤ → Array Byte
+  b, size ↦ #b ≥ size ▷ (True ↦ part b 0 size; False ↦ b ⧺ zeros (size - #b))
+
+octal_field : ℤ × ℤ → Array Byte
+  n, size  ↦ freeze (each_octal_put (array size 0) (size - 2) (fits_number n (8^(size - 1)) ▷ (True ↦ n; False ↦ 0)))   when size > 1
+  _, _     ↦ []
+
+each_octal_put : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
+  made, at, _  ↦ made   when at < 0
+  made, at, n  ↦ each_octal_put (put_at made at (48 + n mod 8)) (at - 1) (n / 8)
+
+head_for : Entry × Byte × ℤ → Array Byte
+  entry, kind, size ↦ name_parts (bytes entry.name) ▷ (name, before ↦
+      joined [field name 100, octal_field (entry.mode mod 4096) 8, octal_field entry.user 8, octal_field entry.group 8, octal_field size 12, octal_field entry.time 12, bytes "        ", [kind], field (bytes entry.link) 100, [0x75, 0x73, 0x74, 0x61, 0x72, 0, 48, 48],
+          field (bytes entry.user_name) 32, field (bytes entry.group_name) 32, octal_field entry.major 8, octal_field entry.minor 8, field before 155, zeros 12]) ▷ (head ↦
+      joined [part head 0 148, octal_field (summed head 0 0 0) 7, [32], part head 156 356])

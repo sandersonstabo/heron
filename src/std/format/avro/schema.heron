@@ -1,0 +1,187 @@
+gives AvroSchema ⊎, AvroType ⊎, AvroField ⊎, BadSchema ⊎, avro_schema, meant, own_name, canonical_text, fingerprint
+
+use std/data/list (any)
+use std/data/table
+use std/format/json (Json, JsonWrong, parse_json, json_text)
+use std/format/scan (skipped)
+use std/hash/crc (table, moved)
+use std/text/text (split, holds)
+
+AvroSchema = AvroSchema {root : AvroType, named : Table AvroType, source : Json}
+AvroType   = NullType ⊎ BooleanType ⊎ IntType ⊎ LongType ⊎ FloatType ⊎ DoubleType ⊎ BytesType ⊎ StringType ⊎ ArrayType AvroType ⊎ MapType AvroType ⊎ UnionType (List AvroType) ⊎ Named Text
+    ⊎ RecordType Text (List Text) (List AvroField) ⊎ EnumType Text (List Text) (List Text) (Maybe Text) ⊎ FixedType Text (List Text) ℤ
+AvroField  = AvroField {name : Text, aliases : List Text, kind : AvroType, fallback : Maybe Json}
+BadSchema  = BadSchema Text
+
+polynomial = 0xc15d213aa4d7a795
+
+avro_schema : Text → AvroSchema ✗ BadSchema
+  t ↦ parse_json t ▷ (
+      source ↦ type_from source "" empty 0 ▷ (root, named ↦ AvroSchema {root, named, source});
+      ✗ JsonWrong {line, column, reason} ✗ BadSchema (decimal line ⧺ ":" ⧺ decimal column ⧺ " " ⧺ reason))
+
+meant : Table AvroType × AvroType → AvroType
+  named, Named w  ↦ find named w ▷ (Some kind ↦ kind; None ↦ NullType)
+  _, kind         ↦ kind
+
+type_from : Json × Text × Table AvroType × ℤ → AvroType × Table AvroType ✗ BadSchema
+  trust finishes
+  source, space, named, depth  ↦ depth > 1000 ▷ (
+      True ✗ BadSchema "this schema is nested too deep";
+      False ↦ source ▷ (
+          Str w ↦ (type_named w space named, named);
+          Arr branches ↦ each_branch branches space named depth [] ▷ (kinds, named ↦ (UnionType (checked_union kinds empty kinds), named));
+          Obj ms ↦ type_in ms space named depth;
+          _ ✗ BadSchema ("a type is a name, a list or a table, not " ⧺ json_text source)))
+
+type_named : Text × Text × Table AvroType → AvroType ✗ BadSchema
+  w, space, named ↦ w ▷ (
+      "null" ↦ NullType;
+      "boolean" ↦ BooleanType;
+      "int" ↦ IntType;
+      "long" ↦ LongType;
+      "float" ↦ FloatType;
+      "double" ↦ DoubleType;
+      "bytes" ↦ BytesType;
+      "string" ↦ StringType;
+      _ ↦ whole_name w space ▷ (name ↦ has named name ▷ (True ↦ Named name; False ↦ has named w ▷ (True ↦ Named w; False ✗ BadSchema ("there is no type `" ⧺ w ⧺ "`")))))
+
+whole_name : Text × Text → Text
+  w, ""     ↦ w
+  w, space  ↦ holds w "." ▷ (True ↦ w; False ↦ space ⧺ "." ⧺ w)
+
+own_name : Text → Text
+  w ↦ reverse (split w ".") ▷ (last ∷ _ ↦ last; [] ↦ w)
+
+space_of : Text → Text
+  w ↦ reverse (split w ".") ▷ (_ ∷ rest ↦ join (reverse rest) "."; [] ↦ "")
+
+each_branch : List Json × Text × Table AvroType × ℤ × List AvroType → List AvroType × Table AvroType ✗ BadSchema
+  trust finishes
+  [], _, named, _, found                ↦ (reverse found, named)
+  b ∷ rest, space, named, depth, found  ↦ type_from b space named (depth + 1) ▷ (kind, named ↦ each_branch rest space named depth (kind ∷ found))
+
+checked_union : List AvroType × Table 𝟙 × List AvroType → List AvroType ✗ BadSchema
+  [], _, all              ↦ all
+  UnionType _ ∷ _, _, _   ✗ BadSchema "a union cannot stand directly inside a union"
+  kind ∷ rest, seen, all  ↦ kind_text kind ▷ (w ↦ has seen w ▷ (True ✗ BadSchema ("a union cannot hold `" ⧺ w ⧺ "` twice"); False ↦ checked_union rest (put seen w ()) all))
+
+kind_text : AvroType → Text
+  NullType          ↦ "null"
+  BooleanType       ↦ "boolean"
+  IntType           ↦ "int"
+  LongType          ↦ "long"
+  FloatType         ↦ "float"
+  DoubleType        ↦ "double"
+  BytesType         ↦ "bytes"
+  StringType        ↦ "string"
+  ArrayType _       ↦ "array"
+  MapType _         ↦ "map"
+  UnionType _       ↦ "union"
+  Named w           ↦ w
+  RecordType w _ _  ↦ w
+  EnumType w _ _ _  ↦ w
+  FixedType w _ _   ↦ w
+
+value_of : List (Text × Json) × Text → Maybe Json
+  [], _                  ↦ None
+  (w, v) ∷ rest, wanted  ↦ w = wanted ▷ (True ↦ Some v; False ↦ value_of rest wanted)
+
+type_in : List (Text × Json) × Text × Table AvroType × ℤ → AvroType × Table AvroType ✗ BadSchema
+  trust finishes
+  ms, space, named, depth  ↦ value_of ms "type" ▷ (
+      Some (Str "array") ↦ type_from (needed ms "items") space named (depth + 1) ▷ (kind, named ↦ (ArrayType kind, named));
+      Some (Str "map") ↦ type_from (needed ms "values") space named (depth + 1) ▷ (kind, named ↦ (MapType kind, named));
+      Some (Str "record") ↦ record_in ms space named depth;
+      Some (Str "error") ↦ record_in ms space named depth;
+      Some (Str "enum") ↦ definition_name ms space named ▷ (name ↦ texts_in (needed ms "symbols") ▷ (symbols ↦ checked_names symbols empty ▷ (_ ↦
+      (Named name, put named name (EnumType name (aliases_in ms (space_of name)) symbols (fallback_in ms symbols))))));
+      Some (Str "fixed") ↦ definition_name ms space named ▷ (name ↦ needed ms "size" ▷ (
+      Whole n ↦ n < 0 ▷ (True ✗ BadSchema ("the size of `" ⧺ name ⧺ "` is negative"); False ↦ (Named name, put named name (FixedType name (aliases_in ms (space_of name)) n)));
+      _ ✗ BadSchema ("the size of `" ⧺ name ⧺ "` is a whole number")));
+      Some inner ↦ type_from inner space named (depth + 1);
+      None ✗ BadSchema "a type needs `type`")
+
+needed : List (Text × Json) × Text → Json ✗ BadSchema
+  ms, w ↦ value_of ms w ▷ (Some v ↦ v; None ✗ BadSchema ("`" ⧺ w ⧺ "` is missing in a type"))
+
+definition_name : List (Text × Json) × Text × Table AvroType → Text ✗ BadSchema
+  ms, space, named ↦ needed ms "name" ▷ (
+      Str w ↦ (holds w "." ▷ (True ↦ w; False ↦ whole_name w (value_of ms "namespace" ▷ (Some (Str own) ↦ own; _ ↦ space)))) ▷ (name ↦
+      each_part (split name ".") ▷ (_ ↦ has named name ▷ (True ✗ BadSchema ("`" ⧺ name ⧺ "` is defined twice"); False ↦ name)));
+      _ ✗ BadSchema "the name of a type is a text")
+
+each_part : List Text → 𝟙 ✗ BadSchema
+  []        ↦ ()
+  w ∷ rest  ↦ is_name w ▷ (True ↦ each_part rest; False ✗ BadSchema ("`" ⧺ w ⧺ "` cannot be a name"))
+
+is_name : Text → Bool
+  w ↦ bytes w ▷ (b ↦ #b > 0 ∧ ¬ (skipped b 0 (c ↦ c ∈ 48‥57) > 0) ∧ skipped b 0 (c ↦ c ∈ 48‥57 ∨ c ∈ 65‥90 ∨ c ∈ 97‥122 ∨ c = 95) = #b)
+
+checked_names : List Text × Table 𝟙 → 𝟙 ✗ BadSchema
+  [], _           ↦ ()
+  w ∷ rest, seen  ↦ is_name w ▷ (
+      False ✗ BadSchema ("`" ⧺ w ⧺ "` cannot be a name");
+      True ↦ has seen w ▷ (True ✗ BadSchema ("`" ⧺ w ⧺ "` is given twice"); False ↦ checked_names rest (put seen w ())))
+
+texts_in : Json → List Text ✗ BadSchema
+  Arr vs  ↦ each_text vs
+  _       ✗ BadSchema "a list of names is needed"
+
+each_text : List Json → List Text ✗ BadSchema
+  trust finishes
+  []            ↦ []
+  Str w ∷ rest  ↦ w ∷ each_text rest
+  _             ✗ BadSchema "a list of names is needed"
+
+aliases_in : List (Text × Json) × Text → List Text ✗ BadSchema
+  ms, space ↦ value_of ms "aliases" ▷ (Some v ↦ map (texts_in v) (w ↦ whole_name w space); None ↦ [])
+
+fallback_in : List (Text × Json) × List Text → Maybe Text ✗ BadSchema
+  ms, symbols ↦ value_of ms "default" ▷ (
+      Some (Str w) ↦ any symbols (s ↦ s = w) ▷ (True ↦ Some w; False ✗ BadSchema ("`" ⧺ w ⧺ "` is not one of the names it is the default of"));
+      _ ↦ None)
+
+record_in : List (Text × Json) × Text × Table AvroType × ℤ → AvroType × Table AvroType ✗ BadSchema
+  trust finishes
+  ms, space, named, depth  ↦ definition_name ms space named ▷ (name ↦ needed ms "fields" ▷ (
+      Arr fields ↦ each_field fields (space_of name) (put named name (RecordType name [] [])) depth [] ▷ (fields, named ↦ checked_names (map fields (f ↦ f.name)) empty ▷ (_ ↦
+      (Named name, put named name (RecordType name (aliases_in ms (space_of name)) fields))));
+      _ ✗ BadSchema ("the fields of `" ⧺ name ⧺ "` are a list")))
+
+each_field : List Json × Text × Table AvroType × ℤ × List AvroField → List AvroField × Table AvroType ✗ BadSchema
+  trust finishes
+  [], _, named, _, found                     ↦ (reverse found, named)
+  Obj ms ∷ rest, space, named, depth, found  ↦ (needed ms "name", type_from (needed ms "type") space named (depth + 1)) ▷ (
+      Str name, (kind, named) ↦ each_field rest space named depth (AvroField {name, aliases = (value_of ms "aliases" ▷ (Some v ↦ texts_in v; None ↦ [])), kind, fallback = value_of ms "default"} ∷ found);
+      _, _ ✗ BadSchema "the name of a field is a text")
+  _, _, _, _, _                              ✗ BadSchema "a field is a table with a name and a type"
+
+canonical_text : AvroSchema → Text
+  s ↦ canonical_onto "" s.root s.named empty ▷ (out, _ ↦ out)
+
+canonical_onto : Text × AvroType × Table AvroType × Table 𝟙 → Text × Table 𝟙
+  trust finishes
+  out, kind, named, seen  ↦ kind ▷ (
+      Named w ↦ has seen w ▷ (True ↦ (out ⧺ json_text (Str w), seen); False ↦ canonical_onto out (meant named kind) named (put seen w ()));
+      ArrayType inner ↦ canonical_onto (out ⧺ "{\"type\":\"array\",\"items\":") inner named seen ▷ (out, seen ↦ (out ⧺ "}", seen));
+      MapType inner ↦ canonical_onto (out ⧺ "{\"type\":\"map\",\"values\":") inner named seen ▷ (out, seen ↦ (out ⧺ "}", seen));
+      UnionType kinds ↦ each_canonical (out ⧺ "[") kinds named seen ▷ (out, seen ↦ (out ⧺ "]", seen));
+      RecordType w _ fields ↦ fields_onto (out ⧺ "{\"name\":" ⧺ json_text (Str w) ⧺ ",\"type\":\"record\",\"fields\":[") fields named seen ▷ (out, seen ↦ (out ⧺ "]}", seen));
+      EnumType w _ symbols _ ↦ (out ⧺ "{\"name\":" ⧺ json_text (Str w) ⧺ ",\"type\":\"enum\",\"symbols\":[" ⧺ join (map symbols (s ↦ json_text (Str s))) "," ⧺ "]}", seen);
+      FixedType w _ size ↦ (out ⧺ "{\"name\":" ⧺ json_text (Str w) ⧺ ",\"type\":\"fixed\",\"size\":" ⧺ decimal size ⧺ "}", seen);
+      _ ↦ (out ⧺ json_text (Str (kind_text kind)), seen))
+
+each_canonical : Text × List AvroType × Table AvroType × Table 𝟙 → Text × Table 𝟙
+  trust finishes
+  out, [], _, seen               ↦ (out, seen)
+  out, [kind], named, seen       ↦ canonical_onto out kind named seen
+  out, kind ∷ rest, named, seen  ↦ canonical_onto out kind named seen ▷ (out, seen ↦ each_canonical (out ⧺ ",") rest named seen)
+
+fields_onto : Text × List AvroField × Table AvroType × Table 𝟙 → Text × Table 𝟙
+  trust finishes
+  out, [], _, seen            ↦ (out, seen)
+  out, f ∷ rest, named, seen  ↦ canonical_onto (out ⧺ "{\"name\":" ⧺ json_text (Str f.name) ⧺ ",\"type\":") f.kind named seen ▷ (out, seen ↦ fields_onto (out ⧺ "}" ⧺ (rest ▷ ([] ↦ ""; _ ↦ ","))) rest named seen)
+
+fingerprint : AvroSchema → ℤ
+  s ↦ residue (moved (table polynomial) polynomial (bytes (canonical_text s)) 0)

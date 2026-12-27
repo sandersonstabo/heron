@@ -1,0 +1,229 @@
+gives Template, TemplateWrong ⊎, template, rendered, rendered_plain, no_partials
+
+use std/data/list as lists
+use std/format/json (Json)
+use std/text/text (characters, from_characters, trim)
+
+Part          = Words Text ⊎ Value Text ⊎ Raw Text ⊎ Section Text (List Part) ⊎ Without Text (List Part) ⊎ Partial Text Text ⊎ Block Text (List Part) Text Bool ⊎ Parent Text Text (List Override)
+Override      = Override {name : Text, source : Text, marks : Marks}
+Marks         = Marks {open : List Char, close : List Char}
+Template      = Template (List Part)
+TemplateWrong = TemplateWrong {line : ℤ, reason : Text}
+Parsed        = Parsed {parts : List Part, rest : List Char, marks : Marks, fresh : Maybe Text, left_at_close : ℤ, ended : Bool}
+Tag           = Tag {kind : Char, name : Text, rest : List Char}
+
+usual = Marks {open = ['{', '{'], close = ['}', '}']}
+
+template : Text → Template ✗ TemplateWrong
+  t ↦ Template (parts_in (characters t) usual)
+
+parts_in : List Char × Marks → List Part ✗ TemplateWrong
+  cs, marks ↦ (parsed (#cs) (Parsed {parts = [], rest = cs, marks, fresh = Some "", left_at_close = 0, ended = False}) "" None ▷ (found ↦ found.parts; ✗ Lost left reason ✗ TemplateWrong {line = 1 + #(keep (lists.take cs (#cs - left)) (c ↦ c = '\n')), reason}))
+
+Lost = Lost ℤ Text
+
+after : List Char × List Char → Maybe (List Char)
+  [], rest        ↦ Some rest
+  a ∷ xs, b ∷ ys  ↦ a = b ▷ (True ↦ after xs ys; False ↦ None)
+  _, []           ↦ None
+
+with_words : List Part × Text → List Part
+  parts, ""    ↦ parts
+  parts, made  ↦ Words made ∷ parts
+
+gap_of : Maybe Text → Text
+  Some gap  ↦ gap
+  None      ↦ ""
+
+parsed : ℤ × Parsed × Text × Maybe Text → Parsed ✗ Lost
+  trust finishes
+  size, state, made, closing  ↦ after state.marks.open state.rest ▷ (
+      Some rest ↦ tag_in rest state.marks (#state.rest) ▷ (tag ↦ tagged size state tag made closing);
+      None ↦ state.rest ▷ (
+          [] ↦ closing ▷ (None ↦ state {parts = reverse (with_words state.parts (made ⧺ gap_of state.fresh))}; Some name ✗ Lost size ("`" ⧺ name ⧺ "` is opened here and never closed"));
+          '\n' ∷ rest ↦ parsed size (state {rest} {fresh = Some ""}) (made ⧺ gap_of state.fresh ⧺ "\n") closing;
+          c ∷ rest ↦ state.fresh ▷ (
+              Some gap ↦ c = ' ' ∨ c = '\t' ▷ (True ↦ parsed size (state {rest} {fresh = Some (gap ⧺ text c)}) made closing; False ↦ parsed size (state {rest} {fresh = None}) (made ⧺ gap ⧺ text c) closing);
+              None ↦ parsed size (state {rest}) (made ⧺ text c) closing)))
+
+tag_in : List Char × Marks × ℤ → Tag ✗ Lost
+  '{' ∷ rest, marks, left  ↦ upto rest ('}' ∷ marks.close) [] left ▷ (name, rest ↦ Tag '&' name rest)
+  '=' ∷ rest, marks, left  ↦ upto rest ('=' ∷ marks.close) [] left ▷ (name, rest ↦ Tag '=' name rest)
+  c ∷ rest, marks, left    ↦ upto rest marks.close [] left ▷ (name, rest ↦ Tag c name rest)   when c ∈ "&!#^/><$"
+  rest, marks, left        ↦ upto rest marks.close [] left ▷ (name, rest ↦ Tag ' ' name rest)
+
+upto : List Char × List Char × List Char × ℤ → Text × List Char ✗ Lost
+  rest, close, found, left ↦ after close rest ▷ (
+      Some rest ↦ (trim (from_characters (reverse found)), rest);
+      None ↦ rest ▷ (c ∷ more ↦ upto more close (c ∷ found) left; [] ✗ Lost left "this tag is never closed"))
+
+line_rest : List Char → Maybe (List Char)
+  []           ↦ Some []
+  '\n' ∷ rest  ↦ Some rest
+  ' ' ∷ rest   ↦ line_rest rest
+  '\t' ∷ rest  ↦ line_rest rest
+  '\r' ∷ rest  ↦ line_rest rest
+  _            ↦ None
+
+alone : Parsed × Tag → Maybe (List Char)
+  state, tag ↦ state.fresh ▷ (Some _ ↦ line_rest tag.rest; None ↦ None)
+
+tagged : ℤ × Parsed × Tag × Text × Maybe Text → Parsed ✗ Lost
+  trust finishes
+  size, state, tag, made, closing  ↦ tag.kind ▷ (
+      ' ' ↦ parsed size (state {parts = Value tag.name ∷ with_words state.parts (made ⧺ gap_of state.fresh)} {rest = tag.rest} {fresh = None}) "" closing;
+      '&' ↦ parsed size (state {parts = Raw tag.name ∷ with_words state.parts (made ⧺ gap_of state.fresh)} {rest = tag.rest} {fresh = None}) "" closing;
+      '!' ↦ passed size state tag made closing state.marks;
+      '=' ↦ new_marks tag.name (#state.rest) ▷ (marks ↦ passed size state tag made closing marks);
+      '>' ↦ alone state tag ▷ (
+          Some rest ↦ parsed size (state {parts = Partial tag.name (gap_of state.fresh) ∷ with_words state.parts made} {rest} {fresh = Some ""}) "" closing;
+          None ↦ parsed size (state {parts = Partial tag.name "" ∷ with_words state.parts (made ⧺ gap_of state.fresh)} {rest = tag.rest} {fresh = None}) "" closing);
+      '/' ↦ closing ▷ (
+          Some name ↦ name = tag.name ▷ (
+              False ✗ Lost (#state.rest) ("`" ⧺ name ⧺ "` is open, but this closes `" ⧺ tag.name ⧺ "`");
+              True ↦ alone state tag ▷ (
+                  Some rest ↦ Parsed {parts = reverse (with_words state.parts made), rest, marks = state.marks, fresh = Some "", left_at_close = #state.rest + scalars (gap_of state.fresh), ended = True};
+                  None ↦ Parsed {parts = reverse (with_words state.parts (made ⧺ gap_of state.fresh)), rest = tag.rest, marks = state.marks, fresh = state.fresh ▷ (Some _ ↦ Some ""; None ↦ None), left_at_close = #state.rest, ended = False}));
+          None ✗ Lost (#state.rest) ("nothing named `" ⧺ tag.name ⧺ "` is open"));
+      '<' ↦ parsed (#state.rest) (Parsed {parts = [], rest = tag.rest, marks = state.marks, fresh = state.fresh, left_at_close = 0, ended = False}) "" (Some tag.name) ▷ (inner ↦ overrides_in tag.rest state.marks state.fresh ▷ (overrides ↦
+      state.fresh ▷ (
+          Some gap ↦ inner.ended ▷ (
+              True ↦ parsed size (state {parts = Parent tag.name gap overrides ∷ with_words state.parts made} {rest = inner.rest} {marks = inner.marks} {fresh = inner.fresh}) "" closing;
+              False ↦ parsed size (state {parts = Parent tag.name "" overrides ∷ with_words state.parts (made ⧺ gap)} {rest = inner.rest} {marks = inner.marks} {fresh = None}) "" closing);
+          None ↦ parsed size (state {parts = Parent tag.name "" overrides ∷ with_words state.parts made} {rest = inner.rest} {marks = inner.marks} {fresh = None}) "" closing)));
+      _ ↦ opened size state tag made closing)
+
+passed : ℤ × Parsed × Tag × Text × Maybe Text × Marks → Parsed ✗ Lost
+  trust finishes
+  size, state, tag, made, closing, marks  ↦ alone state tag ▷ (
+      Some rest ↦ parsed size (state {rest} {marks} {fresh = Some ""}) made closing;
+      None ↦ parsed size (state {rest = tag.rest} {marks} {fresh = None}) (made ⧺ gap_of state.fresh) closing)
+
+opened : ℤ × Parsed × Tag × Text × Maybe Text → Parsed ✗ Lost
+  trust finishes
+  size, state, tag, made, closing  ↦ alone state tag ▷ (is_alone ↦ (is_alone ▷ (Some rest ↦ (rest, made, Some ""); None ↦ (tag.rest, made ⧺ gap_of state.fresh, None))) ▷ (rest, before, fresh ↦
+      parsed (#state.rest) (Parsed {parts = [], rest, marks = state.marks, fresh, left_at_close = 0, ended = False}) "" (Some tag.name) ▷ (inner ↦ (tag.kind ▷ (
+      '#' ↦ Section tag.name inner.parts;
+      '^' ↦ Without tag.name inner.parts;
+      _ ↦ is_alone ▷ (
+          Some _ ↦ Block tag.name inner.parts (#rest > inner.left_at_close ▷ (True ↦ leading rest ""; False ↦ gap_of state.fresh)) True;
+          None ↦ Block tag.name inner.parts (gap_of state.fresh) False))) ▷ (part ↦
+      parsed size (state {parts = part ∷ with_words state.parts before} {rest = inner.rest} {marks = inner.marks} {fresh = inner.fresh}) "" closing))))
+
+leading : List Char × Text → Text
+  ' ' ∷ rest, found   ↦ leading rest (found ⧺ " ")
+  '\t' ∷ rest, found  ↦ leading rest (found ⧺ "\t")
+  _, found            ↦ found
+
+overrides_in : List Char × Marks × Maybe Text → List Override ✗ Lost
+  trust finishes
+  rest, marks, fresh  ↦ after marks.open rest ▷ (
+      Some inside ↦ tag_in inside marks (#rest) ▷ (tag ↦ tag.kind ▷ (
+      '/' ↦ [];
+      '=' ↦ new_marks tag.name (#rest) ▷ (marks ↦ overrides_in tag.rest marks fresh);
+      kind ↦ kind ∈ "#^$<" ▷ (
+          False ↦ overrides_in tag.rest marks fresh;
+          True ↦ (fresh ▷ (Some _ ↦ line_rest tag.rest; None ↦ None)) ▷ (is_alone ↦ (is_alone ▷ (Some more ↦ more; None ↦ tag.rest)) ▷ (start ↦
+          parsed (#rest) (Parsed {parts = [], rest = start, marks, fresh = is_alone ▷ (Some _ ↦ Some ""; None ↦ None), left_at_close = 0, ended = False}) "" (Some tag.name) ▷ (inner ↦ overrides_in inner.rest inner.marks inner.fresh ▷ (others ↦ kind = '$' ▷ (
+          True ↦ from_characters (lists.take start (#start - inner.left_at_close)) ▷ (source ↦ Override {name = tag.name, source = is_alone ▷ (Some _ ↦ less_indented source (leading start ""); None ↦ source), marks} ∷ others);
+          False ↦ others))))))));
+      None ↦ rest ▷ (
+          [] ↦ [];
+          '\n' ∷ more ↦ overrides_in more marks (Some "");
+          c ∷ more ↦ overrides_in more marks (c = ' ' ∨ c = '\t' ▷ (True ↦ fresh; False ↦ None))))
+
+new_marks : Text × ℤ → Marks ✗ Lost
+  t, left ↦ keep (split_spaces (characters t) [] []) (word ↦ word ≠ []) ▷ (
+      [open, close] ↦ Marks {open, close};
+      _ ✗ Lost left "new delimiters are two words with a space between them")
+
+split_spaces : List Char × List Char × List (List Char) → List (List Char)
+  [], word, found        ↦ reverse (reverse word ∷ found)
+  c ∷ rest, word, found  ↦ c = ' ' ∨ c = '\t' ∨ c = '\n' ∨ c = '\r' ▷ (True ↦ split_spaces rest [] (reverse word ∷ found); False ↦ split_spaces rest (c ∷ word) found)
+
+line_starts : List Char × (List Char → List Char) × Bool × List Char → List Char
+  trust finishes
+  [], _, _, found             ↦ reverse found
+  cs, change, True, found     ↦ line_starts (change cs) change False found
+  c ∷ rest, change, _, found  ↦ line_starts rest change (c = '\n') (c ∷ found)
+
+less_indented : Text × Text → Text
+  t, ""   ↦ t
+  t, gap  ↦ from_characters (line_starts (characters t) (cs ↦ after (characters gap) cs ▷ (Some rest ↦ rest; None ↦ cs)) True [])
+
+more_indented : Text × Text × Bool → Text
+  t, "", _         ↦ t
+  t, gap, at_once  ↦ from_characters (line_starts (characters t) (cs ↦ characters gap ⧺ cs) at_once [])
+
+no_partials : Text → Maybe Text
+  _ ↦ None
+
+rendered : Template × Json × (Text → Maybe Text) → Text ✗ TemplateWrong
+  Template parts, data, partials ↦ all_shown parts [data] partials [] escaped ""
+
+rendered_plain : Template × Json × (Text → Maybe Text) → Text ✗ TemplateWrong
+  Template parts, data, partials ↦ all_shown parts [data] partials [] (t ↦ t) ""
+
+all_shown : List Part × List Json × (Text → Maybe Text) × List Override × (Text → Text) × Text → Text ✗ TemplateWrong
+  trust finishes
+  [], _, _, _, _, made  ↦ made
+  part ∷ rest, stack, partials, overrides, escape, made  ↦ shown part stack partials overrides escape ▷ (t ↦ all_shown rest stack partials overrides escape (made ⧺ t))
+
+shown : Part × List Json × (Text → Maybe Text) × List Override × (Text → Text) → Text ✗ TemplateWrong
+  trust finishes
+  Words t, _, _, _, _                           ↦ t
+  Value name, stack, _, _, escape               ↦ escape (text_of (found_in name stack))
+  Raw name, stack, _, _, _                      ↦ text_of (found_in name stack)
+  Section name parts, stack, partials, overrides, escape  ↦ (found_in name stack ▷ (Null ↦ []; Flag False ↦ []; Arr items ↦ items; one ↦ [one])) ▷ (items ↦ each_item items parts stack partials overrides escape "")
+  Without name parts, stack, partials, overrides, escape  ↦ found_in name stack ▷ (
+      Null ↦ all_shown parts stack partials overrides escape "";
+      Flag False ↦ all_shown parts stack partials overrides escape "";
+      Arr [] ↦ all_shown parts stack partials overrides escape "";
+      _ ↦ "")
+  Partial name gap, stack, partials, _, escape  ↦ partial_text name stack partials ▷ (
+      Some t ↦ all_shown (parts_in (characters (more_indented t gap True)) usual) stack partials [] escape "";
+      None ↦ "")
+  Block name parts gap at_once, stack, partials, overrides, escape  ↦ lists.find_first overrides (o ↦ o.name = name) ▷ (
+      Some (Override _ source marks) ↦ all_shown (parts_in (characters (more_indented source gap at_once)) marks) stack partials overrides escape "";
+      None ↦ all_shown parts stack partials overrides escape "")
+  Parent name gap mine, stack, partials, overrides, escape  ↦ partial_text name stack partials ▷ (
+      Some t ↦ all_shown (parts_in (characters (more_indented t gap True)) usual) stack partials (overrides ⧺ mine) escape "";
+      None ↦ "")
+
+each_item : List Json × List Part × List Json × (Text → Maybe Text) × List Override × (Text → Text) × Text → Text ✗ TemplateWrong
+  trust finishes
+  [], _, _, _, _, _, made  ↦ made
+  item ∷ rest, parts, stack, partials, overrides, escape, made  ↦ all_shown parts (item ∷ stack) partials overrides escape made ▷ (made ↦ each_item rest parts stack partials overrides escape made)
+
+partial_text : Text × List Json × (Text → Maybe Text) → Maybe Text
+  name, stack, partials ↦ characters name ▷ (
+      '*' ∷ rest ↦ found_in (trim (from_characters rest)) stack ▷ (Str name ↦ partials name; _ ↦ None);
+      _ ↦ partials name)
+
+text_of : Json → Text
+  Str t       ↦ t
+  Whole n     ↦ decimal n
+  Num t       ↦ t
+  Flag True   ↦ "true"
+  Flag False  ↦ "false"
+  _           ↦ ""
+
+found_in : Text × List Json → Json
+  ".", here ∷ _  ↦ here
+  name, stack    ↦ names_in (characters name) "" [] ▷ (first ∷ rest ↦ in_stack first stack ▷ (Some found ↦ fold rest found (found, name ↦ field name found ▷ (Some x ↦ x; None ↦ Null)); None ↦ Null); [] ↦ Null)
+
+names_in : List Char × Text × List Text → List Text
+  [], word, found          ↦ reverse (word ∷ found)
+  '.' ∷ rest, word, found  ↦ names_in rest "" (word ∷ found)
+  c ∷ rest, word, found    ↦ names_in rest (word ⧺ text c) found
+
+in_stack : Text × List Json → Maybe Json
+  _, []              ↦ None
+  name, here ∷ rest  ↦ field name here ▷ (Some found ↦ Some found; None ↦ in_stack name rest)
+
+field : Text × Json → Maybe Json
+  name, Obj fields  ↦ lists.find_first fields (word, _ ↦ word = name) ▷ (Some (_, x) ↦ Some x; None ↦ None)
+  _, _              ↦ None
+
+escaped : Text → Text
+  t ↦ fold (characters t) "" (made, c ↦ made ⧺ (c ▷ ('&' ↦ "&amp;"; '<' ↦ "&lt;"; '>' ↦ "&gt;"; '"' ↦ "&quot;"; '\'' ↦ "&#39;"; _ ↦ text c)))

@@ -1,0 +1,126 @@
+gives Cipher ⊎, Mac ⊎, Cover ⊎, ciphers, macs, cipher_name, mac_name, needs_mac, key_size, start_size, mac_key_size, cover, bare, packet_sealed, packet_size, packet_opened, crossed_ctr
+
+use std/crypto/aes
+use std/crypto/aes_gcm as gcm
+use std/crypto/chacha20 as chacha
+use std/crypto/hmac
+use std/crypto/poly1305
+use std/crypto/refused
+use std/crypto/secret (same_bytes)
+use std/data/bytes (big_bytes, big_number, joined)
+use std/hash/blocks (Hidden)
+use std/hash/sha256 as sha256
+use std/hash/sha512 as sha512
+
+Word   = ℤ mod 2^32
+Cipher = ChaCha ⊎ Gcm128 ⊎ Gcm256 ⊎ Ctr128 ⊎ Ctr256
+Mac    = Sha256Etm ⊎ Sha512Etm ⊎ Sha256 ⊎ Sha512
+Cover  = Bare ⊎ Cover {cipher : Cipher, mac : Mac, key : Array Hidden, start : ℤ, mac_key : Array Hidden}
+
+ciphers : List Cipher = [ChaCha, Gcm256, Gcm128, Ctr256, Ctr128]
+
+macs : List Mac = [Sha256Etm, Sha512Etm, Sha256, Sha512]
+
+bare = Bare
+
+cipher_name : Cipher → Text
+  ChaCha  ↦ "chacha20-poly1305@openssh.com"
+  Gcm128  ↦ "aes128-gcm@openssh.com"
+  Gcm256  ↦ "aes256-gcm@openssh.com"
+  Ctr128  ↦ "aes128-ctr"
+  Ctr256  ↦ "aes256-ctr"
+
+mac_name : Mac → Text
+  Sha256Etm  ↦ "hmac-sha2-256-etm@openssh.com"
+  Sha512Etm  ↦ "hmac-sha2-512-etm@openssh.com"
+  Sha256     ↦ "hmac-sha2-256"
+  Sha512     ↦ "hmac-sha2-512"
+
+needs_mac : Cipher → Bool
+  Ctr128  ↦ True
+  Ctr256  ↦ True
+  _       ↦ False
+
+key_size : Cipher → ℤ
+  ChaCha  ↦ 64
+  Gcm128  ↦ 16
+  Ctr128  ↦ 16
+  _       ↦ 32
+
+start_size : Cipher → ℤ
+  ChaCha  ↦ 0
+  Gcm128  ↦ 12
+  Gcm256  ↦ 12
+  _       ↦ 16
+
+mac_key_size : Mac → ℤ
+  Sha512Etm  ↦ 64
+  Sha512     ↦ 64
+  _          ↦ 32
+
+is_etm : Mac → Bool
+  Sha256Etm  ↦ True
+  Sha512Etm  ↦ True
+  _          ↦ False
+
+cover : Cipher × Mac × Array Hidden × Array Byte × Array Hidden → Cover
+  cipher, mac, key, start, mac_key ↦ Cover {cipher, mac, key, start = big_number start 0 (#start), mac_key}
+
+marked : Mac × Array Hidden × ℤ × Array Byte → Array Byte
+  mac, key, count, content ↦ secret_bytes (big_bytes count 4 ⧺ content) ▷ (all ↦ revealed_bytes (mac_key_size mac = 64 ▷ (True ↦ hmac_secret sha512.method key all; False ↦ hmac_secret sha256.method key all)))
+
+mac_size : Cipher × Mac → ℤ
+  cipher, mac ↦ needs_mac cipher ▷ (True ↦ mac_key_size mac; False ↦ 16)
+
+filling_for : ℤ × ℤ × Bool → ℤ
+  size, block, whole ↦ (0 - (size + 1 + (whole ▷ (True ↦ 4; False ↦ 0)))) mod block ▷ (n ↦ n < 4 ▷ (True ↦ n + block; False ↦ n))
+
+framed : Array Byte × ℤ × Bool → Array Byte
+  content, block, whole ↦ (block > 0 ▷ (True ↦ filling_for (#content) (block ▷ (8 ↦ 8; _ ↦ 16)) whole; False ↦ 4)) ▷ (fill ↦ joined [big_bytes (#content + fill + 1) 4, big_bytes fill 1, content, freeze (array fill 0)])
+
+wide_nonce : ℤ → Array Byte
+  count ↦ big_bytes count 12
+
+crossed_ctr : Array Hidden × ℤ × Array Hidden → Array Hidden ✗ Refused
+  trust finishes
+  key, start, content  ↦ (start / 4294967296, start mod 4294967296) ▷ (high, low ↦ (4294967296 - low) * 16 ▷ (room ↦ aes key ▷ (held ↦ #content ≤ room ▷ (
+      True ↦ crossed held (big_bytes high 12) (low mod Word) content;
+      False ↦ crossed held (big_bytes high 12) (low mod Word) (part content 0 room) ⧺ crossed_ctr key ((high + 1) mod 79228162514264337593543950336 * 4294967296) (part content room (#content - room))))))
+
+packet_sealed : Cover × ℤ × Array Byte → Cover × Array Byte ✗ Refused
+  c, count, content ↦ c ▷ (
+      Bare ↦ (c, framed content 8 True);
+      Cover cipher mac key start mac_key ↦ cipher ▷ (
+          ChaCha ↦ framed content 8 False ▷ (b ↦ wide_nonce count ▷ (nonce ↦ (chacha.crossed (part key 32 32) nonce 0 (secret_bytes (part b 0 4)) ⧺ chacha.crossed (part key 0 32) nonce 1 (secret_bytes (part b 4 (#b - 4)))) ▷ (hidden ↦ revealed_bytes hidden ▷ (hidden ↦
+              (c, hidden ⧺ revealed_bytes (poly1305 (part (chacha.block (part key 0 32) nonce 0) 0 32) (secret_bytes hidden)))))));
+          _ ↦ needs_mac cipher ▷ (
+              False ↦ framed content 16 False ▷ (b ↦ (Cover cipher mac key (next_start start) mac_key, part b 0 4 ⧺ gcm.sealed key (big_bytes start 12) (part b 0 4) (secret_bytes (part b 4 (#b - 4)))));
+              True ↦ is_etm mac ▷ (
+                  True ↦ framed content 16 False ▷ (b ↦ part b 0 4 ⧺ revealed_bytes (crossed_ctr key start (secret_bytes (part b 4 (#b - 4)))) ▷ (hidden ↦ (Cover cipher mac key (moved start (#b - 4)) mac_key, hidden ⧺ marked mac mac_key count hidden)));
+                  False ↦ framed content 16 True ▷ (b ↦ (Cover cipher mac key (moved start (#b)) mac_key, revealed_bytes (crossed_ctr key start (secret_bytes b)) ⧺ marked mac mac_key count b))))))
+
+next_start : ℤ → ℤ
+  n ↦ n / 18446744073709551616 * 18446744073709551616 + (n + 1) mod 18446744073709551616
+
+moved : ℤ × ℤ → ℤ
+  start, size ↦ (start + size / 16) mod 340282366920938463463374607431768211456
+
+packet_size : Cover × ℤ × Array Byte × ℤ → ℤ × ℤ ✗ Refused
+  c, count, b, at ↦ c ▷ (
+      Bare ↦ (big_number b at 4, 0);
+      Cover cipher mac key start _ ↦ (cipher ▷ (
+          ChaCha ↦ revealed_bytes (chacha.crossed (part key 32 32) (wide_nonce count) 0 (secret_bytes (part b at 4)));
+          _ ↦ needs_mac cipher ∧ ¬ is_etm mac ▷ (True ↦ revealed_bytes (crossed_ctr key start (secret_bytes (part b at 4))); False ↦ part b at 4))) ▷ (size ↦ (big_number size 0 4, mac_size cipher mac)))
+
+packet_opened : Cover × ℤ × Array Byte → Cover × Array Byte ✗ Refused
+  c, count, b ↦ c ▷ (
+      Bare ↦ (c, part b 4 (#b - 4));
+      Cover cipher mac key start mac_key ↦ cipher ▷ (
+          ChaCha ↦ (wide_nonce count, #b - 16) ▷ (nonce, end ↦ same_bytes (part b end 16) (revealed_bytes (poly1305 (part (chacha.block (part key 0 32) nonce 0) 0 32) (secret_bytes (part b 0 end)))) ▷ (
+          True ↦ (c, revealed_bytes (chacha.crossed (part key 0 32) nonce 1 (secret_bytes (part b 4 (end - 4)))));
+          False ✗ BadSeal));
+          _ ↦ needs_mac cipher ▷ (
+              False ↦ (Cover cipher mac key (next_start start) mac_key, revealed_bytes (gcm.opened key (big_bytes start 12) (part b 0 4) (part b 4 (#b - 4))));
+              True ↦ #b - mac_key_size mac ▷ (end ↦ is_etm mac ▷ (
+                  True ↦ same_bytes (part b end (#b - end)) (marked mac mac_key count (part b 0 end)) ▷ (True ↦ (Cover cipher mac key (moved start (end - 4)) mac_key, revealed_bytes (crossed_ctr key start (secret_bytes (part b 4 (end - 4))))); False ✗ BadSeal);
+                  False ↦ revealed_bytes (crossed_ctr key start (secret_bytes (part b 0 end))) ▷ (plain ↦ same_bytes (part b end (#b - end)) (marked mac mac_key count plain) ▷ (True ↦ (Cover cipher mac key (moved start end) mac_key, part plain 4 (end - 4)); False ✗ BadSeal)))))))

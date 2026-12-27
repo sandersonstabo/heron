@@ -1,0 +1,187 @@
+gives place_of, place_of_all, same_at, joined, text_at, lossy_text, latin_text, latin_bytes, lower_bytes, same_letters, compare_bytes, big_bytes, little_bytes, big_number, little_number, reversed_bytes
+
+use std/data/words
+
+Mask = ℤ mod 2^64
+
+place_of : Array Byte × Byte × ℤ → Maybe ℤ
+  b, wanted, at ↦ found_from b wanted (repeated_mask wanted) (at < 0 ▷ (True ↦ 0; False ↦ at))
+
+repeated_mask : Byte → Mask
+  n ↦ (n mod Mask) * 0x0101010101010101
+
+found_from : Array Byte × Byte × Mask × ℤ → Maybe ℤ
+  b, _, _, at          ↦ None   when at ≥ #b
+  b, wanted, mask, at  ↦ has_blank (load64 b at ⊕ mask) ▷ (True ↦ near_from b wanted at; False ↦ found_from b wanted mask (at + 8))   when at + 8 ≤ #b
+  b, wanted, _, at     ↦ near_from b wanted at
+
+has_blank : Mask → Bool
+  n ↦ ((n - 0x0101010101010101) ∧ ¬ n ∧ 0x8080808080808080) ≠ 0
+
+near_from : Array Byte × Byte × ℤ → Maybe ℤ
+  b, _, at       ↦ None      when at ≥ #b
+  b, wanted, at  ↦ Some at   when item_at b at = wanted
+  b, wanted, at  ↦ near_from b wanted (at + 1)
+
+place_of_all : Array Byte × Array Byte × ℤ → Maybe ℤ
+  b, wanted, at  ↦ at ≤ #b ▷ (True ↦ Some at; False ↦ None)   when #wanted = 0
+  b, wanted, at  ↦ each_start b wanted (item_at wanted 0) at
+
+each_start : Array Byte × Array Byte × Byte × ℤ → Maybe ℤ
+  trust finishes
+  b, wanted, first, at  ↦ place_of b first at ▷ (None ↦ None; Some found ↦ found + #wanted > #b ▷ (True ↦ None; False ↦ same_at b found wanted ▷ (True ↦ Some found; False ↦ each_start b wanted first (found + 1))))
+
+same_at : Array Byte × ℤ × Array Byte → Bool
+  b, at, wanted ↦ at ≥ 0 ∧ at + #wanted ≤ #b ∧ same_from b at wanted 0
+
+same_from : Array Byte × ℤ × Array Byte × ℤ → Bool
+  _, _, wanted, n   ↦ True   when n ≥ #wanted
+  b, at, wanted, n  ↦ item_at b (at + n) = item_at wanted n ∧ same_from b at wanted (n + 1)
+
+joined : List (Array Byte) → Array Byte
+  parts ↦ freeze (each_part (array (fold parts 0 (n, b ↦ n + #b)) 0) parts 0)
+
+each_part : (Array Byte)¹ × List (Array Byte) × ℤ → (Array Byte)¹
+  made, [], _         ↦ made
+  made, b ∷ rest, at  ↦ each_part (copied_in made at b 0 (#b)) rest (at + #b)
+
+text_at : Array Byte × ℤ × ℤ → Maybe Text
+  b, at, size  ↦ text_of_bytes (part b at size)   when 0 ≤ at ∧ 0 ≤ size ∧ at + size ≤ #b
+  _, _, _      ↦ None
+
+lossy_text : Array Byte → Text
+  b ↦ text_of_bytes b ▷ (Some t ↦ t; None ↦ each_lossy b 0 0 [])
+
+each_lossy : Array Byte × ℤ × ℤ × List Text → Text
+  trust finishes
+  b, from, at, found  ↦ at ≥ #b ▷ (
+      True ↦ join (reverse (clean_text b from at ∷ found)) "";
+      False ↦ sign_size b at ▷ (n ↦ n > 0 ▷ (True ↦ each_lossy b from (at + n) found; False ↦ each_lossy b (at - n) (at - n) ("\u{FFFD}" ∷ clean_text b from at ∷ found))))
+
+clean_text : Array Byte × ℤ × ℤ → Text
+  b, from, to ↦ text_of_bytes (part b from (to - from)) ▷ (Some t ↦ t; None ↦ "")
+
+sign_size : Array Byte × ℤ → ℤ
+  b, at ↦ item_at b at ▷ (
+      n ↦ 1 when n < 128;
+      n ↦ tail_size b at 1 1 128 191 when n ∈ 194‥223;
+      224 ↦ tail_size b at 1 2 160 191;
+      237 ↦ tail_size b at 1 2 128 159;
+      n ↦ tail_size b at 1 2 128 191 when n ∈ 225‥239;
+      240 ↦ tail_size b at 1 3 144 191;
+      244 ↦ tail_size b at 1 3 128 143;
+      n ↦ tail_size b at 1 3 128 191 when n ∈ 241‥243;
+      _ ↦ -1)
+
+tail_size : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → ℤ
+  _, _, n, left, _, _        ↦ n   when left ≤ 0
+  b, at, n, left, low, high  ↦ at + n < #b ∧ item_at b (at + n) ≥ low ∧ item_at b (at + n) ≤ high ▷ (True ↦ tail_size b at (n + 1) (left - 1) 128 191; False ↦ -n)
+
+latin_text : Array Byte → Text
+  b ↦ text_of_bytes b ▷ (Some t ↦ is_plain b 0 ▷ (True ↦ t; False ↦ each_sign b 0 ""); None ↦ each_sign b 0 "")
+
+is_plain : Array Byte × ℤ → Bool
+  b, at ↦ at ≥ #b ∨ item_at b at < 128 ∧ is_plain b (at + 1)
+
+each_sign : Array Byte × ℤ × Text → Text
+  b, at, found  ↦ found   when at ≥ #b
+  b, at, found  ↦ each_sign b (at + 1) (found ⧺ text (scalar (item_at b at)))
+
+latin_bytes : Text → Maybe (Array Byte)
+  t ↦ t ▷ low_signs ▷ (found ↦ any_large found ▷ (True ↦ None; False ↦ Some (freeze (each_put (array (#found) 0) found 0))))
+
+low_signs : Char ⇝ ℤ
+  Each
+  Each ? ⊣  ⇒ ⊣
+  Each ? c  ! code c  ⇒ Each
+
+any_large : List ℤ → Bool
+  []        ↦ False
+  n ∷ rest  ↦ n > 255 ∨ any_large rest
+
+each_put : (Array Byte)¹ × List ℤ × ℤ → (Array Byte)¹
+  made, [], _         ↦ made
+  made, n ∷ rest, at  ↦ each_put (put_at made at (n mod 256)) rest (at + 1)
+
+lower_bytes : Array Byte → Array Byte
+  b ↦ freeze (each_lower (thaw b) 0 (#b))
+
+each_lower : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
+  made, at, size  ↦ made   when at ≥ size
+  made, at, size  ↦ look_at made at ▷ (made, n ↦ each_lower (put_at made at (lower_one n)) (at + 1) size)
+
+lower_one : Byte → Byte
+  n  ↦ n + 32   when n ∈ 65‥90
+  n  ↦ n
+
+same_letters : Array Byte × Array Byte → Bool
+  a, b ↦ #a = #b ∧ each_same a b 0
+
+each_same : Array Byte × Array Byte × ℤ → Bool
+  a, b, at ↦ at ≥ #a ∨ lower_one (item_at a at) = lower_one (item_at b at) ∧ each_same a b (at + 1)
+
+compare_bytes : Array Byte × Array Byte → -1‥1
+  a, b ↦ each_compared a b 0
+
+each_compared : Array Byte × Array Byte × ℤ → -1‥1
+  a, b, at  ↦ at ≥ #b ▷ (True ↦ 0; False ↦ -1)   when at ≥ #a
+  _, b, at  ↦ 1   when at ≥ #b
+  a, b, at  ↦ item_at a at = item_at b at ▷ (True ↦ each_compared a b (at + 1); False ↦ item_at a at < item_at b at ▷ (True ↦ -1; False ↦ 1))
+
+big_bytes : ℤ × ℤ → Array Byte
+  _, size  ↦ []   when size ≤ 0
+  n, size  ↦ freeze (each_big (array size 0) n (size - 1))
+
+each_big : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
+  made, _, at  ↦ made   when at < 0
+  made, n, at  ↦ each_big (put_at made at (n mod 256)) (n / 256) (at - 1)
+
+little_bytes : ℤ × ℤ → Array Byte
+  _, size  ↦ []   when size ≤ 0
+  n, size  ↦ freeze (each_little (array size 0) n 0 size)
+
+each_little : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
+  made, _, at, size  ↦ made   when at ≥ size
+  made, n, at, size  ↦ each_little (put_at made at (n mod 256)) (n / 256) (at + 1) size
+
+big_number : Array Byte × ℤ × ℤ → ℤ
+  b, at, size ↦ each_digit b at (at + size) 0
+
+each_digit : Array Byte × ℤ × ℤ × ℤ → ℤ
+  b, at, end, n  ↦ each_digit b (at + 1) end (n * 256 + item_at b at)   when at < end
+  _, _, _, n     ↦ n
+
+little_number : Array Byte × ℤ × ℤ → ℤ
+  b, at, size  ↦ item_at b at + 256 * little_number b (at + 1) (size - 1)   when size > 0
+  _, _, _      ↦ 0
+
+reversed_bytes : Array Byte → Array Byte
+  b ↦ freeze (each_reversed (array (#b) 0) b 0)
+
+each_reversed : (Array Byte)¹ × Array Byte × ℤ → (Array Byte)¹
+  made, b, at  ↦ made   when at ≥ #b
+  made, b, at  ↦ each_reversed (put_at made (#b - 1 - at) (item_at b at)) b (at + 1)
+
+searched : Text × Text → ℤ
+  t, wanted ↦ place_of_all (bytes t) (bytes wanted) 0 ▷ (Some at ↦ at; None ↦ -1)
+
+law searched
+  ∀ before, wanted, after. (searched (before ⧺ wanted ⧺ after) wanted ▷ (at ↦ at ≥ 0 ∧ at ≤ #(bytes before)))
+  ∀ t, wanted. (searched t wanted ▷ (at ↦ at < 0 ∨ is_at (bytes t) (bytes wanted) at))
+  ∀ t, wanted. searched t wanted = -1   when #(bytes wanted) > #(bytes t)
+
+is_at : Array Byte × Array Byte × ℤ → Bool
+  b, wanted, at ↦ at + #wanted ≤ #b ∧ part b at (#wanted) = wanted
+
+numbers_kept : ℤ → List ℤ
+  n ↦ [big_number (big_bytes n 5) 0 5, little_number (little_bytes n 5) 0 5, big_number (reversed_bytes (little_bytes n 5)) 0 5]
+
+law numbers_kept
+  ∀ n : 0‥0xffffffffff. numbers_kept n = [n, n, n]
+
+test lossy_text from "Unicode 18, 3.9 U+FFFD Substitution of Maximal Subparts"
+  [104, 195, 169]       ↦ "hé"
+  [97, 255, 98]         ↦ "a\u{FFFD}b"
+  [240, 159, 152, 97]   ↦ "\u{FFFD}a"
+  [224, 128, 128]       ↦ "\u{FFFD}\u{FFFD}\u{FFFD}"
+  [237, 160, 128, 195]  ↦ "\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"

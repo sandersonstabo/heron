@@ -1,0 +1,207 @@
+gives Version ⊎, Kind ⊎, Packet ⊎, Keys ⊎, Shape ⊎, NotQuic ⊎, Unreadable ⊎, version_number, version_from, packet_at, initial_keys, keys_for, next_secret, renewed, packet_sealed, packet_opened, number_size, head_size, retry_bytes, is_own_retry, negotiation_bytes, versions_offered, reset_bytes
+
+use std/crypto/aes
+use std/crypto/aes_gcm as gcm
+use std/crypto/chacha20 as chacha
+use std/crypto/refused
+use std/data/bytes (big_bytes, big_number, joined, little_number)
+use std/encoding/hex
+use std/hash/blocks (Hidden)
+use std/quic/varint
+use std/tls/schedule
+
+Version    = One ⊎ Two
+Kind       = Initial ⊎ Early ⊎ Handshake ⊎ Retry ⊎ Negotiation ⊎ Short
+Packet     = Packet {kind : Kind, version : ℤ, to : Array Byte, from : Array Byte, token : Array Byte, start : ℤ, number_at : ℤ, end : ℤ}
+Keys       = Keys {sealing : Sealing, hides : Array Hidden}
+Shape      = Long Kind Version (Array Byte) (Array Byte) (Array Byte) ⊎ Brief (Array Byte) Bool Bool
+NotQuic    = NotQuic
+Unreadable = Unreadable ⊎ BadReserved
+
+salt_one : Array Byte = [0x38, 0x76, 0x2C, 0xF7, 0xF5, 0x59, 0x34, 0xB3, 0x4D, 0x17, 0x9A, 0xE6, 0xA4, 0xC8, 0x0C, 0xAD, 0xCC, 0xBB, 0x7F, 0x0A]
+
+salt_two : Array Byte = [0x0D, 0xED, 0xE3, 0xDE, 0xF7, 0x00, 0xA6, 0xDB, 0x81, 0x93, 0x81, 0xBE, 0x6E, 0x26, 0x9D, 0xCB, 0xF9, 0xBD, 0x2E, 0xD9]
+
+retry_key_one : Array Byte = [0xBE, 0x0C, 0x69, 0x0B, 0x9F, 0x66, 0x57, 0x5A, 0x1D, 0x76, 0x6B, 0x54, 0xE3, 0x68, 0xC8, 0x4E]
+
+retry_key_two : Array Byte = [0x8F, 0xB4, 0xB0, 0x1B, 0x56, 0xAC, 0x48, 0xE2, 0x60, 0xFB, 0xCB, 0xCE, 0xAD, 0x7C, 0xCC, 0x92]
+
+retry_nonce_one : Array Byte = [0x46, 0x15, 0x99, 0xD3, 0x5D, 0x63, 0x2B, 0xF2, 0x23, 0x98, 0x25, 0xBB]
+
+retry_nonce_two : Array Byte = [0xD8, 0x69, 0x69, 0xBC, 0x2D, 0x7C, 0x6D, 0x99, 0x90, 0xEF, 0xB0, 0x4A]
+
+nothing : Array Byte = []
+
+version_number : Version → ℤ
+  One  ↦ 1
+  Two  ↦ 0x6B3343CF
+
+version_from : ℤ → Maybe Version
+  1           ↦ Some One
+  0x6B3343CF  ↦ Some Two
+  _           ↦ None
+
+prefix : Version → Text
+  One  ↦ "quic "
+  Two  ↦ "quicv2 "
+
+kind_bits : Version × Kind → ℤ
+  One, Initial    ↦ 0
+  One, Early      ↦ 1
+  One, Handshake  ↦ 2
+  One, _          ↦ 3
+  Two, Initial    ↦ 1
+  Two, Early      ↦ 2
+  Two, Handshake  ↦ 3
+  Two, _          ↦ 0
+
+kind_from : ℤ × ℤ → Kind
+  0x6B3343CF, bits  ↦ bits ▷ (1 ↦ Initial; 2 ↦ Early; 3 ↦ Handshake; _ ↦ Retry)
+  _, bits           ↦ bits ▷ (0 ↦ Initial; 1 ↦ Early; 2 ↦ Handshake; _ ↦ Retry)
+
+id_at : Array Byte × ℤ → Array Byte × ℤ ✗ NotQuic
+  b, at ↦ at ≥ #b ∨ at < 0 ▷ (True ✗ NotQuic; False ↦ item_at b at ▷ (size ↦ at + 1 + size > #b ▷ (True ✗ NotQuic; False ↦ (part b (at + 1) size, at + 1 + size))))
+
+number_after : Array Byte × ℤ → ℤ × ℤ ✗ NotQuic
+  b, at ↦ var_at b at ▷ (n, at ↦ (n, at); ✗ CutShort ✗ NotQuic)
+
+packet_at : Array Byte × ℤ × ℤ → Packet ✗ NotQuic
+  b, at, id_size ↦ at < 0 ∨ at ≥ #b ▷ (
+      True ✗ NotQuic;
+      False ↦ item_at b at < 128 ▷ (
+          True ↦ at + 1 + id_size + 20 > #b ▷ (True ✗ NotQuic; False ↦ Packet {kind = Short, version = 0, to = part b (at + 1) id_size, from = nothing, token = nothing, start = at, number_at = at + 1 + id_size, end = #b});
+          False ↦ at + 6 > #b ▷ (True ✗ NotQuic; False ↦ long_at b at (big_number b (at + 1) 4))))
+
+long_at : Array Byte × ℤ × ℤ → Packet ✗ NotQuic
+  b, at, version ↦ id_at b (at + 5) ▷ (to, next ↦ id_at b next ▷ (from, next ↦
+      Packet {kind = Negotiation, version, to, from, token = nothing, start = at, number_at = next, end = #b} ▷ (packet ↦ version = 0 ▷ (
+      True ↦ packet;
+      False ↦ version_from version = None ▷ (
+          True ↦ packet {kind = Initial, token = nothing};
+          False ↦ #to > 20 ∨ #from > 20 ▷ (True ✗ NotQuic; False ↦ kind_from version (item_at b at / 16 mod 4) ▷ (
+              Retry ↦ #b - next < 16 ▷ (True ✗ NotQuic; False ↦ packet {kind = Retry, token = part b next (#b - next - 16), number_at = #b - 16});
+              Initial ↦ number_after b next ▷ (size, next ↦ next + size > #b ▷ (True ✗ NotQuic; False ↦ with_length b (packet {kind = Initial, token = part b next size}) (next + size)));
+              kind ↦ with_length b (packet {kind}) next)))))))
+
+with_length : Array Byte × Packet × ℤ → Packet ✗ NotQuic
+  b, packet, at ↦ number_after b at ▷ (size, next ↦ size < 20 ∨ next + size > #b ▷ (True ✗ NotQuic; False ↦ packet {number_at = next, end = next + size}))
+
+initial_keys : Version × Array Byte × Bool → Keys
+  version, id, by_server ↦ extracted Aes128 (secret_bytes (version ▷ (One ↦ salt_one; Two ↦ salt_two))) (secret_bytes id) ▷ (first ↦ keys_for version Aes128 (expanded Aes128 first (by_server ▷ (True ↦ "server in"; False ↦ "client in")) nothing 32))
+
+keys_for : Version × Suite × Array Hidden → Keys
+  version, suite, traffic ↦ Keys {sealing = sealing suite traffic (prefix version), hides = expanded suite traffic (prefix version ⧺ "hp") nothing (suite = Aes128 ▷ (True ↦ 16; False ↦ 32))}
+
+next_secret : Version × Suite × Array Hidden → Array Hidden
+  version, suite, traffic ↦ expanded suite traffic (prefix version ⧺ "ku") nothing (hash_size suite)
+
+renewed : Keys × Version × Array Hidden → Keys
+  keys, version, traffic ↦ keys {sealing = sealing keys.sealing.suite traffic (prefix version)}
+
+mask : Keys × Array Byte → Array Byte ✗ Refused
+  keys, sample ↦ keys.sealing.suite ▷ (
+      ChaCha ↦ revealed_bytes (chacha.crossed keys.hides (part sample 4 12) (little_number sample 0 4) (secret_bytes (freeze (array 5 0))));
+      _ ↦ part (revealed_bytes (enciphered (aes keys.hides) (secret_bytes sample))) 0 5)
+
+masked : Array Byte × ℤ × ℤ × ℤ × Array Byte → Array Byte
+  b, start, number_at, size, m ↦ first_bits (item_at b start) ▷ (bits ↦ freeze (each_masked (put_at (thaw b) start ((item_at b start ⊕ (item_at m 0 ∧ bits)) mod 256)) number_at size m 0))
+
+first_bits : ℤ → Byte
+  n ↦ n ≥ 128 ▷ (True ↦ 0x0F; False ↦ 0x1F)
+
+each_masked : (Array Byte)¹ × ℤ × ℤ × Array Byte × ℤ → (Array Byte)¹
+  made, _, size, _, i   ↦ made   when i ≥ size
+  made, at, size, m, i  ↦ look_at made (at + i) ▷ (made, n ↦ each_masked (put_at made (at + i) (n ⊕ item_at m (i + 1))) at size m (i + 1))
+
+number_size : ℤ × ℤ → ℤ
+  number, acked  ↦ 1   when number - acked < 128
+  number, acked  ↦ 2   when number - acked < 32768
+  number, acked  ↦ 3   when number - acked < 8388608
+  _, _           ↦ 4
+
+span : ℤ → 1‥
+  1  ↦ 256
+  2  ↦ 65536
+  3  ↦ 16777216
+  _  ↦ 4294967296
+
+head_of : Shape × ℤ × ℤ × ℤ → Array Byte
+  Long kind version to from token, number, size, content  ↦ joined [
+      big_bytes (0xC0 + 16 * kind_bits version kind + size - 1) 1, big_bytes (version_number version) 4, big_bytes (#to) 1, to, big_bytes (#from) 1, from,
+      kind = Initial ▷ (True ↦ var_bytes (#token) ⧺ token; False ↦ nothing), big_bytes (0x4000 + size + content + seal_size) 2, big_bytes (number mod span size) size]
+  Brief to spins phase, number, size, _                   ↦ joined [big_bytes (0x40 + (spins ▷ (True ↦ 0x20; False ↦ 0)) + (phase ▷ (True ↦ 4; False ↦ 0)) + size - 1) 1, to, big_bytes (number mod span size) size]
+
+head_size : Shape × ℤ → ℤ
+  shape, size ↦ #(head_of shape 0 size 0)
+
+packet_sealed : Keys × Shape × ℤ × ℤ × Array Byte → Array Byte ✗ Refused
+  keys, shape, number, size, content ↦ (#content + size < 4 ▷ (True ↦ content ⧺ freeze (array (4 - size - #content) 0); False ↦ content)) ▷ (content ↦ head_of shape number size (#content) ▷ (head ↦
+      head ⧺ sealed_with (keys.sealing {count = number}) head (secret_bytes content) ▷ (b ↦ masked b 0 (#head - size) size (mask keys (part b (#head - size + 4) 16)))))
+
+packet_opened : Keys × Array Byte × Packet × ℤ → Array Byte × ℤ × Array Byte ✗ Unreadable
+  keys, b, packet, newest ↦ part b packet.start (packet.end - packet.start) ▷ (b ↦ packet.number_at - packet.start ▷ (at ↦ #b < at + 20 ▷ (
+      True ✗ Unreadable;
+      False ↦ uncovered keys b at ▷ (b, size ↦ full_number (big_number b at size) size newest ▷ (number ↦
+          opened_with (keys.sealing {count = number}) (part b 0 (at + size)) (part b (at + size) (#b - at - size)) ▷ (
+          content ↦ (item_at b 0 ∧ (packet.kind = Short ▷ (True ↦ 0x18; False ↦ 0x0C))) > 0 ▷ (True ✗ BadReserved; False ↦ (revealed_bytes content, number, part b 0 1));
+          ✗ _ ✗ Unreadable))))))
+
+uncovered : Keys × Array Byte × ℤ → Array Byte × ℤ ✗ Unreadable
+  keys, b, at ↦ mask keys (part b (at + 4) 16) ▷ (m ↦ item_at b 0 ⊕ (item_at m 0 ∧ first_bits (item_at b 0)) ▷ (first ↦ first mod 4 + 1 ▷ (size ↦ (masked b 0 at size m, size))); ✗ _ ✗ Unreadable)
+
+full_number : ℤ × ℤ × ℤ → ℤ
+  short, size, newest ↦ span size ▷ (window ↦ newest + 1 ▷ (expected ↦ expected - expected mod window + short ▷ (
+      n ↦ n + window when n + window / 2 ≤ expected ∧ n + window < 4611686018427387904;
+      n ↦ n - window when n > expected + window / 2 ∧ n ≥ window;
+      n ↦ n)))
+
+retry_tag : Version × Array Byte × Array Byte → Array Byte ✗ Refused
+  version, id, b ↦ (version ▷ (One ↦ (retry_key_one, retry_nonce_one); Two ↦ (retry_key_two, retry_nonce_two))) ▷ (key, nonce ↦ gcm.sealed (secret_bytes key) nonce (joined [big_bytes (#id) 1, id, b]) (secret_bytes nothing))
+
+retry_bytes : Version × Array Byte × Array Byte × Array Byte × Array Byte → Array Byte ✗ Refused
+  version, first_id, to, from, token ↦ joined [big_bytes (0xC0 + 16 * kind_bits version Retry) 1, big_bytes (version_number version) 4, big_bytes (#to) 1, to, big_bytes (#from) 1, from, token] ▷ (b ↦ b ⧺ retry_tag version first_id b)
+
+is_own_retry : Version × Array Byte × Array Byte × Packet → Bool
+  version, first_id, b, packet ↦ retry_tag version first_id (part b packet.start (packet.number_at - packet.start)) ▷ (tag ↦ tag = part b packet.number_at 16; ✗ _ ↦ False)
+
+negotiation_bytes : Array Byte × Array Byte × List ℤ × Byte → Array Byte
+  to, from, versions, noise ↦ joined ([big_bytes (128 + noise mod 128) 1, big_bytes 0 4, big_bytes (#to) 1, to, big_bytes (#from) 1, from] ⧺ map versions (v ↦ big_bytes v 4))
+
+versions_offered : Array Byte × Packet → List ℤ
+  b, packet ↦ each_version b packet.number_at packet.end
+
+each_version : Array Byte × ℤ × ℤ → List ℤ
+  trust finishes
+  b, at, end  ↦ at + 4 > end ▷ (True ↦ []; False ↦ big_number b at 4 ∷ each_version b (at + 4) end)
+
+reset_bytes : Array Byte × Array Byte → Array Byte
+  noise, token ↦ #noise = 0 ▷ (True ↦ token; False ↦ freeze (put_at (thaw noise) 0 (item_at noise 0 mod 64 + 64)) ⧺ token)
+
+sample_id : Array Byte = [0x83, 0x94, 0xC8, 0xF0, 0x3E, 0x51, 0x57, 0x08]
+
+sample_from : Array Byte = [0xF0, 0x67, 0xA5, 0x50, 0x2A, 0x42, 0x62, 0xB5]
+
+sample_ping : Array Byte = [1]
+
+short_sample : Text → Text
+  secret ↦ from_hex secret ▷ (secret ↦ packet_sealed (keys_for One ChaCha (secret_bytes secret)) (Brief nothing False False) 654360564 3 sample_ping ▷ (b ↦ to_hex b; ✗ _ ↦ "refused"); ✗ _ ↦ "bad")
+
+knows_retry : Text → Bool
+  t ↦ from_hex t ▷ (b ↦ packet_at b 0 0 ▷ (packet ↦ version_from packet.version ▷ (Some version ↦ is_own_retry version sample_id b packet; None ↦ False); ✗ NotQuic ↦ False); ✗ _ ↦ False)
+
+first_sample : Version → Text
+  version ↦ packet_sealed (initial_keys version sample_id True) (Long Initial version nothing sample_from nothing) 1 2 (freeze (array 20 0)) ▷ (
+      b ↦ packet_at b 0 8 ▷ (packet ↦ packet_opened (initial_keys version sample_id True) b packet 0 ▷ (content, number, _ ↦ to_hex packet.from ⧺ " " ⧺ decimal number ⧺ " " ⧺ decimal (#content); ✗ _ ↦ "unreadable"); ✗ NotQuic ↦ "not quic");
+      ✗ _ ↦ "refused")
+
+test short_sample from "RFC 9001, appendix A.5"
+  "9ac312a7f877468ebe69422748ad00a15443f18203a07d6060f688f30f21632b" ↦ "4cfe4189655e5cd55c41f69080575d7999c25a5bfb"
+
+test knows_retry from "RFC 9001, appendix A.4 and RFC 9369, appendix A.4"
+  "ff000000010008f067a5502a4262b5746f6b656e04a265ba2eff4d829058fb3f0f2496ba"  ↦ True
+  "cf6b3343cf0008f067a5502a4262b5746f6b656ec8646ce8bfe33952d955543665dcc7b6"  ↦ True
+  "ff000000010008f067a5502a4262b5746f6b656f04a265ba2eff4d829058fb3f0f2496ba"  ↦ False
+
+test first_sample from "RFC 9001, 5.2 and RFC 9369, 3.3"
+  One  ↦ "f067a5502a4262b5 1 20"
+  Two  ↦ "f067a5502a4262b5 1 20"

@@ -1,4 +1,4 @@
-gives Data ⊎, state_of, items_from, items_in, listed, Halt ⊎, Run ⊎, evaluated, new_run, made_up, poured, filled_row
+gives Data ⊎, state_of, items_from, items_in, listed, Halt ⊎, Run ⊎, evaluated, evaluated_boxed, new_run, made_up, poured, filled_row
 
 use data/list (try_fold)
 use data/table
@@ -21,6 +21,11 @@ Frame = Frame {table : Table Def, values : Numbered Data, labels : Numbered Labe
 
 new_run : ℤ → Run
   fuel ↦ Run {fuel, machines = Bare, next = 0, depth = 0, seen = Bare, is_new = False, largest = 2^2048}
+
+evaluated_boxed : Table Def × Text × List Data × Run → List Data × Run ✗ Halt
+  table, w, xs, run ↦ find table w ▷ (
+      Some d ↦ d.raw ▷ (True ↦ evaluated table (w ⧺ ":boxed") (Code w [] ∷ xs) run; False ↦ evaluated table w xs run);
+      None ↦ evaluated table w xs run)
 
 evaluated : Table Def × Text × List Data × Run → List Data × Run ✗ Halt
   trust finishes
@@ -125,7 +130,7 @@ field_at : List Data × ℤ → Data ✗ Halt
   [], _      ✗ Stuck "a field is missing"
 
 operation : Frame × Op × Run → Data × Run ✗ Halt
-  frame, Math w a b, run                ↦ (limited run.largest w x y, run {fuel = run.fuel - weight_of x - weight_of y})   where x = atom frame a, y = atom frame b
+  frame, Math w a b, run                ↦ run.fuel - weight w x y - weight_of x - weight_of y ▷ (fuel ↦ fuel ≤ 0 ▷ (True ✗ Tired; False ↦ (limited run.largest w x y, run {fuel})))   where x = atom frame a, y = atom frame b
   frame, Read a at _, run               ↦ atom frame a ▷ (
       Cell _ xs ↦ (field_at xs at, run);
       Code _ held ↦ (field_at held (at - 1), run);
@@ -139,7 +144,7 @@ operation : Frame × Op × Run → Data × Run ✗ Halt
   _, Prim "%seen" [Word n], run         ↦ (Number unit_word, find_number run.seen n ▷ (Some _ ↦ run; None ↦ run {seen = put_number run.seen n (), is_new = True}))
   frame, Prim "%set_state" [m, x], run  ↦ atom frame m ▷ (Machine id ↦ (Number unit_word, with_state id (atom frame x) run); _ ✗ Stuck "this is not a machine")
   frame, Prim "%taken_state" [m], run   ↦ atom frame m ▷ (Machine id ↦ (state_of id run, run); _ ✗ Stuck "this is not a machine")
-  frame, Prim w found, run              ↦ (primitive w xs, run {fuel = run.fuel - cost_of w xs})                           where xs = atoms frame found
+  frame, Prim w found, run              ↦ (primitive w xs, run {fuel = run.fuel - cost_of w xs})   where xs = atoms frame found
 
 weight_of : Data → ℤ
   Number n  ↦ 0   when n < 2305843009213693952 ∧ n > -2305843009213693952
@@ -154,6 +159,10 @@ cost_of : Text × List Data → ℤ
   "%join", Row _ _ _ ∷ Row _ n _ ∷ _  ↦ n
   "%part", [_, _, Number n]           ↦ n / 2
   "%shelf", Number n ∷ _              ↦ n / 2
+  "%system_copy", [_, _, _, _, Number n]  ↦ n / 2
+  "%system_repeat", [_, _, _, Number n]  ↦ n / 2
+  "%system_word_at", _                ↦ 8
+  "%system_put_word", _               ↦ 8
   _, _                                ↦ 0
 
 length_from : Data × ℤ → ℤ
@@ -163,6 +172,29 @@ length_from : Data × ℤ → ℤ
 truth : Bool → Data
   True   ↦ Number 3
   False  ↦ Number 1
+
+weight : Text × Data × Data → ℤ
+  "≪", Number a, Number b  ↦ heaviness a + (b < 0 ∨ b > 262144 ▷ (True ↦ 100000000; False ↦ b / 256))
+  _, Number a, Number b    ↦ heaviness a + heaviness b
+  _, _, _                  ↦ 0
+
+heaviness : ℤ → ℤ
+  n ↦ n ∈ -0xffffffffffffffff‥0xffffffffffffffff ▷ (True ↦ 0; False ↦ heavy (n < 0 ▷ (True ↦ -n; False ↦ n)))
+
+heavy : ℤ → ℤ
+  n  ↦ 5      when n < heavy_1024
+  n  ↦ 50     when n < heavy_8192
+  n  ↦ 500    when n < heavy_32768
+  n  ↦ 5000   when n < heavy_131072
+  _  ↦ 100000000
+
+heavy_1024 = 2^1024
+
+heavy_8192 = 2^8192
+
+heavy_32768 = 2^32768
+
+heavy_131072 = 2^131072
 
 limited : ℤ × Text × Data × Data → Data ✗ Halt
   most, "*", a, b             ↦ within_reach most (math "*" a b)
@@ -388,6 +420,10 @@ primitive : Text × List Data → Data ✗ Halt
   "%item_at", [Row _ n xs, Number i, Number 23]  ↦ (item_in xs (i / 2) ▷ (Number x ↦ Number (signed_word (float_kept (x / 2))); x ↦ x))   when i > 0 ∧ i / 2 < n
   "%item_at", [Row _ n xs, Number i, Number 25]  ↦ (item_in xs (i / 2) ▷ (Number x ↦ Number (signed_word (x / 2)); x ↦ x))   when i > 0 ∧ i / 2 < n
   "%item_at", [Row _ n xs, Number i, _]  ↦ item_in xs (i / 2)   when i > 0 ∧ i / 2 < n
+  "%system_word_at", [Row _ n xs, Number i, Number form]  ↦ Number (signed_word (fold (in_turn (map (items_from xs (i / 2) (form_width form)) number_of) (¬ is_big form)) 0 (made, x ↦ made * 256 + x)))   when i > 0 ∧ i / 2 + form_width form ≤ n
+  "%system_put_word", [Row layout n xs, Number i, Number x, Number form]  ↦ Row layout n (poured xs (i / 2) (in_turn (low_bytes (x mod 2^64) (form_width form)) (is_big form)))   when i > 0 ∧ i / 2 + form_width form ≤ n
+  "%system_copy", [Row layout n xs, Number to, Row _ m ys, Number from, Number count]  ↦ Row layout n (poured xs (to / 2) (items_from ys (from / 2) (count / 2)))   when to > 0 ∧ from > 0 ∧ count > 0 ∧ to / 2 + count / 2 ≤ n ∧ from / 2 + count / 2 ≤ m
+  "%system_repeat", [Row layout n xs, Number to, Number back, Number count]  ↦ Row layout n (repeated xs (to / 2) (back / 2) (count / 2))   when back > 2 ∧ count > 0 ∧ back ≤ to ∧ to / 2 + count / 2 ≤ n
   "%part", [Row layout n xs, Number from, Number count]  ↦ Row layout (count / 2) (poured Bare 0 (items_from xs (from / 2) (count / 2)))   when from > 0 ∧ count > 0 ∧ from / 2 + count / 2 ≤ n
   "%shelf", [Number n, _, _]         ✗ Stuck "[SIZE_NEGATIVE]: an array cannot have a negative size\n"   when n < 0
   "%put_at", [Row _ _ _, Number _, _, _]  ✗ outside
@@ -407,6 +443,28 @@ scalars_under : Text × Text → Bool
 bytes_in : Numbered Data × ℤ × ℤ × (Array Byte)¹ → Array Byte
   _, at, n, made   ↦ freeze made   when at ≥ n
   xs, at, n, made  ↦ bytes_in xs (at + 1) n (put_at made at (item_in xs at ▷ (Number k ↦ k / 2 mod 256; _ ↦ 0)))
+
+repeated : Numbered Data × ℤ × ℤ × ℤ → Numbered Data
+  xs, to, back, count  ↦ repeated (put_number xs to (item_in xs (to - back))) (to + 1) back (count - 1)   when count > 0
+  xs, _, _, _          ↦ xs
+
+form_width : ℤ → ℤ
+  form ↦ form / 2 mod 4 ▷ (1 ↦ 2; 2 ↦ 4; _ ↦ 8)
+
+is_big : ℤ → Bool
+  form ↦ form / 2 ≥ 4
+
+in_turn : ∀ A. List A × Bool → List A
+  xs, True   ↦ reverse xs
+  xs, False  ↦ xs
+
+number_of : Data → ℤ
+  Number n  ↦ n / 2
+  _         ↦ 0
+
+low_bytes : ℤ × ℤ → List Data
+  n, count  ↦ Number (small (n mod 256)) ∷ low_bytes (n / 256) (count - 1)   when count > 0
+  _, _      ↦ []
 
 row_of_bytes : List ℤ → Data ✗ Halt
   bytes  ↦ Row 4 (#bytes) (poured Bare 0 (map bytes (n ↦ Number (small n))))   when #bytes ≤ largest_row

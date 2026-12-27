@@ -1,0 +1,178 @@
+gives Key ⊎, Press ⊎, OldTerminal, is_terminal, terminal_size, raw_terminal, restored_terminal, input_part, input_part_within, keys_in, Colour ⊎, Style ⊎, styled, plain_style, clear_screen, move_to, hide_cursor, show_cursor, clear_line, other_screen, first_screen
+
+Key         = Letter Char ⊎ Enter ⊎ Tab ⊎ BackTab ⊎ Escape ⊎ Backspace ⊎ Up ⊎ Down ⊎ Left ⊎ Right ⊎ Home ⊎ End ⊎ PageUp ⊎ PageDown ⊎ Insert ⊎ Delete ⊎ Function ℤ ⊎ Unknown (List ℤ)
+Press       = Press {key : Key, shift : Bool, alt : Bool, control : Bool}
+OldTerminal = OldTerminal Text
+Colour      = Standard (0‥15) ⊎ Indexed Byte ⊎ Exact Byte Byte Byte
+Style       = Style {front : Maybe Colour, back : Maybe Colour, bold : Bool, faint : Bool, italic : Bool, underlined : Bool, reversed : Bool}
+
+port is_terminal : ℤ → Bool
+  file ⇒ ! system_call 16 [file, 0x5401, system_as (system_space 64)] = 0
+
+port terminal_size : 𝟙 → Maybe (ℤ × ℤ)
+  () ⇒ ! size_in (system_space 8)
+
+size_in : Text → Maybe (ℤ × ℤ)
+  space ↦ system_call 16 [1, 0x5413, system_as space] = 0 ▷ (True ↦ Some (system_number_in space 2 2, system_number_in space 0 2); False ↦ None)
+
+port raw_terminal : 𝟙 → Maybe OldTerminal
+  () ⇒ ! raw_after (system_space 64)
+
+raw_after : Text → Maybe OldTerminal
+  old ↦ system_call 16 [0, 0x5401, system_as old] = 0 ▷ (True ↦ Some (OldTerminal old) where _ = system_call 16 [0, 0x5402, system_as (raw_settings old)]; False ↦ None)
+
+raw_settings : Text → Text
+  old ↦ system_pack (without_bits old 0 0x5eb ⧺ without_bits old 4 1 ⧺ system_little_bytes (system_number_in old 8 4) 4 ⧺ without_bits old 12 0x804b ⧺ each_byte old 16 64)
+
+without_bits : Text × ℤ × ℤ → List ℤ
+  old, at, mask ↦ system_number_in old at 4 ▷ (n ↦ system_little_bytes (n - (n ∧ mask)) 4)
+
+each_byte : Text × ℤ × ℤ → List ℤ
+  t, at, end  ↦ system_byte t at ∷ each_byte t (at + 1) end   when at < end
+  _, _, _     ↦ []
+
+port restored_terminal : OldTerminal → 𝟙
+  OldTerminal old ⇒
+    _ = system_call 16 [0, 0x5402, system_as old]
+
+port input_part : 𝟙 → Maybe (Array Byte)
+  () ⇒
+    ← system_ready 0 1
+    ! part_of (system_space 65536)
+
+port input_part_within : ℤ → Maybe (Array Byte)
+  time ⇒
+    ready ← system_ready_within 0 1 time
+    ! ready ▷ (True ↦ part_of (system_space 65536); False ↦ Some nothing)
+
+nothing : Array Byte = []
+
+part_of : Text → Maybe (Array Byte)
+  space ↦ system_call 0 [0, system_as space, 65536] ▷ (n ↦ n > 0 ▷ (True ↦ Some (bytes (system_part space 0 n)); False ↦ None))
+
+plain : Key → Press
+  key ↦ Press {key, shift = False, alt = False, control = False}
+
+keys_in : Array Byte → List Press × Array Byte
+  b ↦ each_key b 0 []
+
+each_key : Array Byte × ℤ × List Press → List Press × Array Byte
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (
+      True ↦ (reverse found, []);
+      False ↦ key_at b at ▷ (Some (press, size) ↦ each_key b (at + size) (press ∷ found); None ↦ (reverse found, part b at (#b - at))))
+
+key_at : Array Byte × ℤ → Maybe (Press × ℤ)
+  b, at ↦ item_at b at ▷ (
+      27 ↦ escape_at b at;
+      13 ↦ Some (plain Enter, 1);
+      10 ↦ Some (plain Enter, 1);
+      9 ↦ Some (plain Tab, 1);
+      127 ↦ Some (plain Backspace, 1);
+      8 ↦ Some (plain Backspace, 1);
+      n ↦ n < 32 ▷ (True ↦ Some ((plain (Letter (scalar (n mod 32 + 96)))) {control = True}, 1); False ↦ letter_at b at (letter_size n)))
+
+letter_size : Byte → ℤ
+  n  ↦ 1   when n < 0xc0
+  n  ↦ 2   when n < 0xe0
+  n  ↦ 3   when n < 0xf0
+  _  ↦ 4
+
+letter_at : Array Byte × ℤ × ℤ → Maybe (Press × ℤ)
+  b, at, size  ↦ None   when at + size > #b
+  b, at, size  ↦ text_of_bytes (part b at size) ▷ (Some t ↦ Some (plain (first_letter t), size); None ↦ Some (plain (Unknown [item_at b at]), 1))
+
+first_letter : Text → Key
+  t ↦ t ▷ letters ▷ (c ∷ _ ↦ Letter c; [] ↦ Unknown [])
+
+letters : Char ⇝ Char
+  Each
+  Each ? ⊣  ⇒ ⊣
+  Each ? c  ! c  ⇒ Each
+
+escape_at : Array Byte × ℤ → Maybe (Press × ℤ)
+  b, at ↦ at + 1 ≥ #b ▷ (
+      True ↦ Some (plain Escape, 1);
+      False ↦ item_at b (at + 1) ▷ (
+      91 ↦ sequence_at b (at + 2) at [0];
+      79 ↦ at + 2 ≥ #b ▷ (True ↦ None; False ↦ Some (plain (named_key (item_at b (at + 2)) 0), 3));
+      27 ↦ Some (plain Escape, 1);
+      _ ↦ key_at_after b at (at + 1)))
+
+key_at_after : Array Byte × ℤ × ℤ → Maybe (Press × ℤ)
+  b, _, next ↦ item_at b next ▷ (
+      n ↦ Some ((plain Enter) {alt = True}, 2) when n = 13 ∨ n = 10;
+      n ↦ Some ((plain Backspace) {alt = True}, 2) when n = 127 ∨ n = 8;
+      9 ↦ Some ((plain Tab) {alt = True}, 2);
+      n ↦ Some (Press {key = Letter (scalar (n mod 32 + 96)), shift = False, alt = True, control = True}, 2) when n < 32;
+      n ↦ letter_at b next (letter_size n) ▷ (Some (press, size) ↦ Some (press {alt = True}, size + 1); None ↦ None))
+
+sequence_at : Array Byte × ℤ × ℤ × List ℤ → Maybe (Press × ℤ)
+  trust finishes
+  b, at, start, numbers  ↦ at ≥ #b ▷ (
+      True ↦ None;
+      False ↦ (item_at b at, numbers) ▷ (
+      59, _ ↦ sequence_at b (at + 1) start (0 ∷ numbers);
+      n, last ∷ rest ↦ sequence_at b (at + 1) start (last * 10 + n - 48 ∷ rest) when n ∈ 48‥57 ∧ last < 100000;
+      n, _ ↦ n ∈ 64‥126 ▷ (True ↦ Some (known_press n (reverse numbers), at + 1 - start); False ↦ at - start > 40 ▷ (True ↦ Some (plain (Unknown [n]), at + 1 - start); False ↦ sequence_at b (at + 1) start numbers))))
+
+known_press : Byte × List ℤ → Press
+  90, _                   ↦ (plain BackTab) {shift = True}
+  last, first ∷ more ∷ _  ↦ with_changes (named_key last first) (more - 1)
+  last, first ∷ []        ↦ plain (named_key last first)
+  last, []                ↦ plain (named_key last 0)
+
+with_changes : Key × ℤ → Press
+  key, n  ↦ Press {key, shift = n mod 2 = 1, alt = n / 2 mod 2 = 1, control = n / 4 mod 2 = 1}   when n > 0
+  key, _  ↦ plain key
+
+named_key : Byte × ℤ → Key
+  65, _    ↦ Up
+  66, _    ↦ Down
+  67, _    ↦ Right
+  68, _    ↦ Left
+  72, _    ↦ Home
+  70, _    ↦ End
+  n, _     ↦ Function (n - 79)   when n ∈ 80‥83
+  126, n   ↦ numbered_key n
+  last, n  ↦ Unknown [n, last]
+
+numbered_key : ℤ → Key
+  n  ↦ Home                when n = 1 ∨ n = 7
+  n  ↦ End                 when n = 4 ∨ n = 8
+  2  ↦ Insert
+  3  ↦ Delete
+  5  ↦ PageUp
+  6  ↦ PageDown
+  n  ↦ Function (n - 10)   when n ∈ 11‥15
+  n  ↦ Function (n - 11)   when n ∈ 17‥21
+  n  ↦ Function (n - 12)   when n ∈ 23‥24
+  n  ↦ Unknown [n]
+
+plain_style = Style {front = None, back = None, bold = False, faint = False, italic = False, underlined = False, reversed = False}
+
+styled : Style × Text → Text
+  style, t ↦ codes_of style ▷ ([] ↦ t; codes ↦ "\u{1b}[" ⧺ join codes ";" ⧺ "m" ⧺ t ⧺ "\u{1b}[0m")
+
+codes_of : Style → List Text
+  s ↦ said s.bold "1" ⧺ said s.faint "2" ⧺ said s.italic "3" ⧺ said s.underlined "4" ⧺ said s.reversed "7" ⧺ colour_codes s.front 30 ⧺ colour_codes s.back 40
+
+said : Bool × Text → List Text
+  True, code_text  ↦ [code_text]
+  False, _         ↦ []
+
+colour_codes : Maybe Colour × ℤ → List Text
+  None, _                   ↦ []
+  Some (Standard n), base   ↦ [decimal (n < 8 ▷ (True ↦ base + n; False ↦ base + 52 + n))]
+  Some (Indexed n), base    ↦ [decimal (base + 8), "5", decimal n]
+  Some (Exact r g b), base  ↦ [decimal (base + 8), "2", decimal r, decimal g, decimal b]
+
+clear_screen = "\u{1b}[2J\u{1b}[H"
+hide_cursor  = "\u{1b}[?25l"
+show_cursor  = "\u{1b}[?25h"
+clear_line   = "\u{1b}[2K\r"
+other_screen = "\u{1b}[?1049h"
+first_screen = "\u{1b}[?1049l"
+
+move_to : ℤ × ℤ → Text
+  column, row ↦ "\u{1b}[" ⧺ decimal (row + 1) ⧺ ";" ⧺ decimal (column + 1) ⧺ "H"

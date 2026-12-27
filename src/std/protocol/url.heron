@@ -1,0 +1,171 @@
+gives Url ⊎, BadUrl ⊎, url_from, url_text, resolved, without_dots, query_pairs, query_text, path_parts, origin_of, usual_port, same_document
+
+use std/data/list (last)
+use std/encoding/percent
+use std/number/integer (whole)
+use std/text/text (characters, from_characters, lower, split, split_once, starts_with, is_digit)
+
+Url    = Url {scheme : Text, user : Maybe Text, host : Maybe Text, port : Maybe (0‥0xffff), path : Text, query : Maybe Text, fragment : Maybe Text}
+BadUrl = BadUrl Text Text
+
+url_from : Text → Url ✗ BadUrl
+  t ↦ signs_allowed t ▷ (_ ↦ cut_off t "#" ▷ (t, fragment ↦ cut_off t "?" ▷ (rest, query ↦ scheme_of rest ▷ (scheme, rest ↦ with_host t (Url {scheme, user = None, host = None, port = None, path = rest, query, fragment})))))
+
+signs_allowed : Text → 𝟙 ✗ BadUrl
+  t ↦ keep (characters t) (c ↦ code c ≤ 32 ∨ code c = 127 ∨ c = '<' ∨ c = '>' ∨ c = '"' ∨ c = '\\' ∨ c = '^' ∨ c = '`' ∨ c = '{' ∨ c = '|' ∨ c = '}') ▷ ([] ↦ escapes_whole t (characters t); _ ✗ BadUrl t "a sign that has to be written with `%`")
+
+escapes_whole : Text × List Char → 𝟙 ✗ BadUrl
+  _, []                  ↦ ()
+  t, '%' ∷ a ∷ b ∷ rest  ↦ is_hex a ∧ is_hex b ▷ (True ↦ escapes_whole t rest; False ✗ BadUrl t "`%` needs two hexadecimal digits")
+  t, '%' ∷ _             ✗ BadUrl t "`%` needs two hexadecimal digits"
+  t, _ ∷ rest            ↦ escapes_whole t rest
+
+is_hex : Char → Bool
+  c ↦ c ∈ '0'‥'9' ∨ c ∈ 'a'‥'f' ∨ c ∈ 'A'‥'F'
+
+cut_off : Text × Text → Text × Maybe Text
+  t, mark ↦ split_once t mark ▷ (Some (before, after) ↦ (before, Some after); None ↦ (t, None))
+
+scheme_of : Text → Text × Text
+  t ↦ split_once t ":" ▷ (Some (name, rest) ↦ is_scheme (characters name) ▷ (True ↦ (lower name, rest); False ↦ ("", t)); None ↦ ("", t))
+
+is_scheme : List Char → Bool
+  []        ↦ False
+  c ∷ rest  ↦ (c ∈ 'a'‥'z' ∨ c ∈ 'A'‥'Z') ∧ keep rest (c ↦ ¬ (c ∈ 'a'‥'z' ∨ c ∈ 'A'‥'Z' ∨ c ∈ '0'‥'9' ∨ c = '+' ∨ c = '-' ∨ c = '.')) = []
+
+with_host : Text × Url → Url ✗ BadUrl
+  t, url ↦ starts_with url.path "//" ▷ (
+      True ↦ split_once (from_characters (without_two (characters url.path))) "/" ▷ (Some (host, rest) ↦ hosted t host (url {path = "/" ⧺ rest}); None ↦ hosted t (from_characters (without_two (characters url.path))) (url {path = ""}));
+      False ↦ url)
+
+without_two : List Char → List Char
+  _ ∷ _ ∷ rest  ↦ rest
+  _             ↦ []
+
+hosted : Text × Text × Url → Url ✗ BadUrl
+  t, all, url ↦ last_cut all ▷ (user, rest ↦ host_and_port t rest ▷ (host, port ↦ url {user, host = Some host, port}))
+
+last_cut : Text → Maybe Text × Text
+  all ↦ split all "@" ▷ ([rest] ↦ (None, rest); parts ↦ (Some (join (without_last parts) "%40"), last parts ▷ (Some rest ↦ rest; None ↦ "")))
+
+without_last : List Text → List Text
+  a ∷ b ∷ rest  ↦ a ∷ without_last (b ∷ rest)
+  _             ↦ []
+
+host_and_port : Text × Text → Text × Maybe (0‥0xffff) ✗ BadUrl
+  t, all ↦ starts_with all "[" ▷ (
+      True ↦ split_once all "]" ▷ (Some (host, "") ↦ (lower host ⧺ "]", None); Some (host, rest) ↦ starts_with rest ":" ▷ (True ↦ (lower host ⧺ "]", port_from t (without_first rest)); False ✗ BadUrl t "the host is not closed well"); None ✗ BadUrl t "`[` is not closed");
+      False ↦ split all ":" ▷ ([host] ↦ (lower host, None); [host, port] ↦ (lower host, port_from t port); _ ✗ BadUrl t "a host has one `:` at most"))
+
+without_first : Text → Text
+  t ↦ characters t ▷ (_ ∷ rest ↦ from_characters rest; [] ↦ "")
+
+port_from : Text × Text → Maybe (0‥0xffff) ✗ BadUrl
+  _, ""  ↦ None
+  t, w   ↦ keep (characters w) (c ↦ ¬ is_digit c) = [] ▷ (True ↦ whole w ▷ (n ↦ Some n when n ∈ 0‥0xffff; _ ✗ BadUrl t "a port is at most 65535"; ✗ _ ✗ BadUrl t "a port is a number"); False ✗ BadUrl t "a port is a number")
+
+url_text : Url → Text
+  u ↦ (u.scheme = "" ▷ (True ↦ ""; False ↦ u.scheme ⧺ ":")) ⧺ (u.host ▷ (Some host ↦ "//" ⧺ (u.user ▷ (Some user ↦ user ⧺ "@"; None ↦ "")) ⧺ host ⧺ (u.port ▷ (Some n ↦ ":" ⧺ decimal n; None ↦ "")); None ↦ ""))
+      ⧺ u.path ⧺ (u.query ▷ (Some q ↦ "?" ⧺ q; None ↦ "")) ⧺ (u.fragment ▷ (Some f ↦ "#" ⧺ f; None ↦ ""))
+
+resolved : Url × Url → Url
+  base, url ↦ url.scheme ≠ "" ▷ (
+      True ↦ url {path = without_dots url.path};
+      False ↦ url.host ▷ (
+          Some _ ↦ url {scheme = base.scheme, path = without_dots url.path};
+          None ↦ url.path = "" ▷ (
+              True ↦ base {query = url.query ▷ (None ↦ base.query; found ↦ found), fragment = url.fragment};
+              False ↦ base {path = without_dots (starts_with url.path "/" ▷ (True ↦ url.path; False ↦ joined_path base url.path)), query = url.query, fragment = url.fragment})))
+
+joined_path : Url × Text → Text
+  base, path ↦ base.host ≠ None ∧ base.path = "" ▷ (True ↦ "/" ⧺ path; False ↦ join (without_last (split base.path "/") ⧺ [path]) "/")
+
+without_dots : Text → Text
+  path ↦ starts_with path "/" ▷ (True ↦ "/" ⧺ join (each_step (split (without_first path) "/") []) "/"; False ↦ join (each_step (split path "/") []) "/")
+
+each_step : List Text × List Text → List Text
+  [], found           ↦ reverse found
+  ["."], found        ↦ reverse ("" ∷ found)
+  [".."], found       ↦ reverse ("" ∷ rest_after found)
+  "." ∷ rest, found   ↦ each_step rest found
+  ".." ∷ rest, found  ↦ each_step rest (rest_after found)
+  w ∷ rest, found     ↦ each_step rest (w ∷ found)
+
+rest_after : List Text → List Text
+  _ ∷ rest  ↦ rest
+  []        ↦ []
+
+path_parts : Text → List Text ✗ BadPercent
+  path ↦ try_each (split (starts_with path "/" ▷ (True ↦ without_first path; False ↦ path)) "/")
+
+try_each : List Text → List Text ✗ BadPercent
+  []        ↦ []
+  w ∷ rest  ↦ from_percent w ∷ try_each rest
+
+query_pairs : Text → List (Text × Text) ✗ BadPercent
+  ""  ↦ []
+  t   ↦ each_pair (keep (split t "&") (row ↦ row ≠ ""))
+
+each_pair : List Text → List (Text × Text) ✗ BadPercent
+  []          ↦ []
+  row ∷ rest  ↦ (split_once row "=" ▷ (Some (name, value) ↦ (from_form name, from_form value); None ↦ (from_form row, ""))) ∷ each_pair rest
+
+query_text : List (Text × Text) → Text
+  pairs ↦ join (map pairs (name, value ↦ to_form name ⧺ "=" ⧺ to_form value)) "&"
+
+usual_port : Text → Maybe (0‥0xffff)
+  "http"   ↦ Some 80
+  "https"  ↦ Some 443
+  "ws"     ↦ Some 80
+  "wss"    ↦ Some 443
+  "ftp"    ↦ Some 21
+  _        ↦ None
+
+origin_of : Url → Maybe (Text × Text × (0‥0xffff))
+  u ↦ (u.host, u.port, usual_port u.scheme) ▷ (Some host, Some port, _ ↦ Some (u.scheme, host, port); Some host, None, Some port ↦ Some (u.scheme, host, port); _, _, _ ↦ None)
+
+same_document : Url × Url → Bool
+  a, b ↦ url_text (a {fragment = None}) = url_text (b {fragment = None})
+
+step_from : Text → Text ✗ BadUrl
+  t ↦ url_text (resolved (url_from "http://a/b/c/d;p?q") (url_from t))
+
+test step_from from "RFC 3986, 5.4 Reference Resolution Examples"
+  "g:h"            ↦ "g:h"
+  "g"              ↦ "http://a/b/c/g"
+  "./g"            ↦ "http://a/b/c/g"
+  "g/"             ↦ "http://a/b/c/g/"
+  "/g"             ↦ "http://a/g"
+  "//g"            ↦ "http://g"
+  "?y"             ↦ "http://a/b/c/d;p?y"
+  "g?y"            ↦ "http://a/b/c/g?y"
+  "#s"             ↦ "http://a/b/c/d;p?q#s"
+  "g?y#s"          ↦ "http://a/b/c/g?y#s"
+  ";x"             ↦ "http://a/b/c/;x"
+  ""               ↦ "http://a/b/c/d;p?q"
+  "."              ↦ "http://a/b/c/"
+  ".."             ↦ "http://a/b/"
+  "../g"           ↦ "http://a/b/g"
+  "../.."          ↦ "http://a/"
+  "../../g"        ↦ "http://a/g"
+  "../../../../g"  ↦ "http://a/g"
+  "/./g"           ↦ "http://a/g"
+  "/../g"          ↦ "http://a/g"
+  "g."             ↦ "http://a/b/c/g."
+  "..g"            ↦ "http://a/b/c/..g"
+  "./g/."          ↦ "http://a/b/c/g/"
+  "g/../h"         ↦ "http://a/b/c/h"
+  "g;x=1/../y"     ↦ "http://a/b/c/y"
+  "g?y/./x"        ↦ "http://a/b/c/g?y/./x"
+  "g#s/../x"       ↦ "http://a/b/c/g#s/../x"
+
+put_back : Text → Text ✗ BadUrl
+  t ↦ url_text (url_from t)
+
+test put_back from "RFC 3986, 3 and 6.2.2"
+  "HTTP://User:pw@Example.COM:8080/a%20b?x=1&y#top"  ↦ "http://User:pw@example.com:8080/a%20b?x=1&y#top"
+  "http://[2001:DB8::1]:80/"    ↦ "http://[2001:db8::1]:80/"
+  "mailto:someone@example.com"  ↦ "mailto:someone@example.com"
+  "http://a/%zz"                ✗ BadUrl "http://a/%zz" "`%` needs two hexadecimal digits"
+  "http://a:99999/"             ✗ BadUrl "http://a:99999/" "a port is at most 65535"
+  "http://a b/"                 ✗ BadUrl "http://a b/" "a sign that has to be written with `%`"

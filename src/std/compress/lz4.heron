@@ -1,0 +1,128 @@
+gives pack, unpack, unpack_up_to, pack_block, unpack_block
+
+use std/compress/matches
+use std/compress/output
+use std/data/words
+use std/hash/xxh32 as xxh32
+
+Word    = ℤ mod 2^32
+Filling = Filling {out : (Array Byte)¹, space : ℤ, used : ℤ}
+
+pack_block : Array Byte → Array Byte
+  src ↦ put_each src (matches_of src (Search {window = 65536, depth = 4, least = 4, longest = 0x7fffffff, run = 0x7fffffff, tail = 12, ends = 5, waits = False})) 0 0 (array (#src + #src / 255 + 32) 0) 0
+
+put_each : Array Byte × Array (0‥0xffffffff) × ℤ × ℤ × (Array Byte)¹ × ℤ → Array Byte
+  _, found, n, _, out, used     ↦ part (freeze out) 0 used   when n ≥ #found
+  src, found, n, at, out, used  ↦ size = 0 ▷ (
+      True ↦ put_run src at run 0 out used ▷ (out, used ↦ part (freeze out) 0 used);
+      False ↦ put_run src at run (size - 4) out used ▷ (out, used ↦ put_size (store16 out used (item_at found (n + 2) mod Short)) (used + 2) (size - 4) ▷ (out, used ↦ put_each src found (n + 3) (at + run + size) out used)))
+      where run = item_at found n, size = item_at found (n + 1)
+
+Short = ℤ mod 2^16
+
+put_run : Array Byte × ℤ × ℤ × ℤ × (Array Byte)¹ × ℤ → (Array Byte)¹ × ℤ
+  src, at, run, rest, out, used ↦ put_size (put_at out used (nibble run * 16 + nibble rest)) (used + 1) run ▷ (out, used ↦ (copied_in out used src at run, used + run))
+
+nibble : ℤ → 0‥15
+  n  ↦ n   when n ∈ 0‥14
+  _  ↦ 15
+
+put_size : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹ × ℤ
+  out, used, size  ↦ (out, used)   when size < 15
+  out, used, size  ↦ put_rest out used (size - 15)
+
+put_rest : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹ × ℤ
+  trust finishes
+  out, used, size  ↦ size ≥ 255 ▷ (True ↦ put_rest (put_at out used 255) (used + 1) (size - 255); False ↦ (put_at out used (size mod 256), used + 1))
+
+unpack_block : Array Byte × ℤ → Array Byte ✗ BadPack
+  src, limit ↦ added_block [] src 0 (#src) limit
+
+added_block : Array Byte × Array Byte × ℤ × ℤ × ℤ → Array Byte ✗ BadPack
+  before, src, at, end, limit ↦ each_part src at end limit (copied_in (array (#before + (end - at) * 3 + 64) 0) 0 before 0 (#before)) (#before + (end - at) * 3 + 64) (#before)
+
+each_part : Array Byte × ℤ × ℤ × ℤ × (Array Byte)¹ × ℤ × ℤ → Array Byte ✗ BadPack
+  trust finishes
+  src, at, end, limit, out, space, used  ↦ read_size src (at + 1) end (token / 16) ▷ (run, from ↦ inside (from + run) end ▷ (after ↦ room_for out space used run limit ▷ (out, space ↦
+      after = end ▷ (
+          True ↦ within (part (freeze (copied_in out used src from run)) 0 (used + run)) limit;
+          False ↦ read_size src (inside (after + 2) end) end (token mod 16) ▷ (size, next ↦ room_for (copied_in out used src from run) space (used + run) (size + 4) limit ▷ (out, space ↦
+          each_part src next end limit (repeated_back out (used + run) (right_far (residue (load16 src after)) (used + run) after) (size + 4)) space (used + run + size + 4)))))))
+      where token = byte_at src at end
+
+within : Array Byte × ℤ → Array Byte ✗ BadPack
+  made, limit  ↦ made   when #made ≤ limit
+  _, limit     ✗ TooLarge limit
+
+byte_at : Array Byte × ℤ × ℤ → Byte ✗ BadPack
+  src, at, end  ↦ item_at src at   when at < end
+  _, _, _       ✗ CutShort
+
+inside : ℤ × ℤ → ℤ ✗ BadPack
+  at, end  ↦ at   when at ≤ end
+  _, _     ✗ CutShort
+
+right_far : ℤ × ℤ × ℤ → ℤ ✗ BadPack
+  far, used, _  ↦ far   when far > 0 ∧ far ≤ used
+  _, _, at      ✗ BadPack at "a repeat reaches before the start"
+
+read_size : Array Byte × ℤ × ℤ × ℤ → ℤ × ℤ ✗ BadPack
+  src, at, end, 15  ↦ read_rest src at end 15
+  _, at, _, n       ↦ (n, at)
+
+read_rest : Array Byte × ℤ × ℤ × ℤ → ℤ × ℤ ✗ BadPack
+  src, at, end, n  ↦ item_at src at ▷ (255 ↦ read_rest src (at + 1) end (n + 255); b ↦ (n + b, at + 1))   when at < end
+  _, _, _, _       ✗ CutShort
+
+pack : Array Byte → Array Byte
+  src ↦ each_block src 0 (frame_head ⧺ [checksum_byte frame_head]) ⧺ [0, 0, 0, 0] ⧺ freeze (store32 (array 4 0) 0 (xxh32.digest src))
+
+frame_head : Array Byte = [0x04, 0x22, 0x4d, 0x18, 0x64, 0x70]
+
+checksum_byte : Array Byte → Byte
+  head ↦ residue ((xxh32.digest (part head 4 (#head - 4)) ≫ 8) mod Byte8)
+
+Byte8 = ℤ mod 2^8
+
+each_block : Array Byte × ℤ × Array Byte → Array Byte
+  src, at, made  ↦ made   when at ≥ #src
+  src, at, made  ↦ each_block src (at + 4194304) (#packed < #piece ▷ (True ↦ made ⧺ size_bytes (#packed) ⧺ packed; False ↦ made ⧺ size_bytes (#piece + 2^31) ⧺ piece))
+      where piece = part src at (#src - at < 4194304 ▷ (True ↦ #src - at; False ↦ 4194304)), packed = pack_block piece
+
+size_bytes : ℤ → Array Byte
+  n ↦ freeze (store32 (array 4 0) 0 (n mod Word))
+
+unpack : Array Byte → Array Byte ✗ BadPack
+  src ↦ each_frame src 0 no_limit []
+
+unpack_up_to : Array Byte × ℤ → Array Byte ✗ BadPack
+  src, limit ↦ each_frame src 0 limit []
+
+each_frame : Array Byte × ℤ × ℤ × Array Byte → Array Byte ✗ BadPack
+  trust finishes
+  src, at, limit, made  ↦ at ≥ #src ∧ at > 0 ▷ (True ↦ made; False ↦ inside (at + 8) (#src) ▷ (_ ↦ is_skipped (residue (load32 src at)) ▷ (
+      True ↦ each_frame src (inside (at + 8 + residue (load32 src (at + 4))) (#src)) limit made;
+      False ↦ one_frame src at (limit - #made) ▷ (more, after ↦ each_frame src after limit (made ⧺ more)))))
+
+is_skipped : ℤ → Bool
+  n ↦ n ∈ 0x184d2a50‥0x184d2a5f
+
+one_frame : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadPack
+  src, at, limit ↦ load32 src at ≠ 0x184d2204 ∨ flags / 64 ≠ 1 ∨ flags mod 2 = 1 ▷ (
+      True ✗ BadPack at "this is not an LZ4 frame that can be read";
+      False ↦ byte_at src after (#src) = checksum_byte (part src at (after - at)) ▷ (
+      True ↦ frame_blocks src (after + 1) (flags / 32 mod 2 = 0) (flags / 16 mod 2 = 1) limit [] ▷ (made, end ↦ flags / 4 mod 2 = 0 ▷ (True ↦ (made, end); False ↦ inside (end + 4) (#src) ▷ (next ↦ load32 src end = xxh32.digest made ▷ (True ↦ (made, next); False ✗ BadPack end "the checksum is not right"))));
+      False ✗ BadPack after "the checksum of the head is not right"))
+      where flags = item_at src (at + 4), after = at + 6 + (flags / 8 mod 2 = 1 ▷ (True ↦ 8; False ↦ 0))
+
+frame_blocks : Array Byte × ℤ × Bool × Bool × ℤ × Array Byte → Array Byte × ℤ ✗ BadPack
+  trust finishes
+  _, _, _, _, limit, made               ✗ TooLarge limit   when #made > limit
+  src, at, linked, summed, limit, made  ↦ inside (at + 4) (#src) ▷ (from ↦ residue (load32 src at) ▷ (
+      0 ↦ (made, from);
+      n ↦ inside (from + n mod 2^31) (#src) ▷ (end ↦ frame_blocks src (summed ▷ (True ↦ checked_block src from end; False ↦ end)) linked summed limit (n ≥ 2^31 ▷ (
+      True ↦ made ⧺ part src from (end - from);
+      False ↦ linked ▷ (True ↦ #made ≤ 65536 ▷ (True ↦ added_block made src from end limit; False ↦ part made 0 (#made - 65536) ⧺ added_block (part made (#made - 65536) 65536) src from end (limit - #made + 65536)); False ↦ made ⧺ added_block [] src from end (limit - #made)))))))
+
+checked_block : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  src, from, end ↦ inside (end + 4) (#src) ▷ (after ↦ load32 src end = xxh32.digest (part src from (end - from)) ▷ (True ↦ after; False ✗ BadPack end "the checksum of a block is not right"))

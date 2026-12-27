@@ -1,0 +1,228 @@
+gives Reply ⊎, Asked ⊎, BadLine ⊎, Client, Server, client, server, read_replies, read_asked, hello, mail_from, send_to, reset, quit, start_tls, content_start, content_bytes, content_end, login_plain, login_first, login_next, abilities_in, reply_bytes, takes_content, awaits_login, is_good
+
+use std/data/bytes (joined, lossy_text, place_of_all)
+use std/encoding/base64
+use std/hash/blocks (Hidden)
+use std/number/integer (whole)
+use std/text/text (drop, split, split_once, starts_with, take, trim, upper, without_start, words)
+
+Reply   = Reply {code : ℤ, lines : List Text}
+BadLine = BadLine Text
+Client  = Client {kept : Array Byte, code : ℤ, lines : List Text}
+Asked   = Hello Text ⊎ OldHello Text ⊎ MailFrom Text (List (Text × Text)) ⊎ SendTo Text (List (Text × Text)) ⊎ ContentStart ⊎ Content (Array Byte) ⊎ ContentEnd ⊎ LogIn Text (Maybe (Array Byte)) ⊎ LoginLine (Maybe (Array Byte)) ⊎ StartTls ⊎ Reset ⊎ Nothing ⊎ Quit ⊎ Other Text ⊎ TooLong
+Taking  = Lines ⊎ Bodies Bool ⊎ Logins ⊎ Skipping
+Server  = Server {kept : Array Byte, taking : Taking, longest : ℤ}
+
+nothing : Array Byte = []
+line_break : Array Byte = [13, 10]
+one_dot : Array Byte = [46]
+
+client : Client = Client {kept = nothing, code = 0, lines = []}
+
+read_replies : Client × Array Byte → Client × List Reply ✗ BadLine
+  c, more ↦ c.kept ⧺ more ▷ (b ↦ each_reply c b 0 [])
+
+each_reply : Client × Array Byte × ℤ × List Reply → Client × List Reply ✗ BadLine
+  trust finishes
+  c, b, at, found  ↦ place_of_all b line_break at ▷ (
+      None ↦ #b - at > 65536 ▷ (True ✗ BadLine "a line is too long"; False ↦ (c {kept = part b at (#b - at)}, reverse found));
+      Some end ↦ lossy_text (part b at (end - at)) ▷ (line ↦ (whole (take line 3) ▷ (n ↦ n; ✗ _ ✗ BadLine line), take (drop line 3) 1) ▷ (code, mark ↦
+      scalars line < 3 ∨ ¬ code ∈ 200‥599 ∨ c.code ≠ 0 ∧ c.code ≠ code ∨ #c.lines > 1000 ▷ (
+          True ✗ BadLine line;
+          False ↦ mark = "-" ▷ (
+              True ↦ each_reply (c {code, lines = drop line 4 ∷ c.lines}) b (end + 2) found;
+              False ↦ mark = " " ∨ mark = "" ▷ (True ↦ each_reply (c {code = 0, lines = []}) b (end + 2) (Reply {code, lines = reverse (drop line 4 ∷ c.lines)} ∷ found); False ✗ BadLine line))))))
+
+is_good : Reply → Bool
+  r ↦ r.code < 400
+
+abilities_in : Reply → List (Text × List Text)
+  r ↦ r.lines ▷ (_ ∷ rest ↦ flat (map rest (line ↦ words line ▷ (name ∷ more ↦ [(upper name, more)]; [] ↦ []))); [] ↦ [])
+
+flat : List (List (Text × List Text)) → List (Text × List Text)
+  []        ↦ []
+  a ∷ rest  ↦ a ⧺ flat rest
+
+one_line : Text → Text ✗ BadLine
+  t ↦ holds_break t ▷ (True ✗ BadLine "a command stands on one line"; False ↦ t)
+
+holds_break : Text → Bool
+  t ↦ split_once t "\r" ≠ None ∨ split_once t "\n" ≠ None ∨ split_once t "\0" ≠ None
+
+command : Text → Array Byte ✗ BadLine
+  t ↦ bytes (one_line t) ⧺ line_break
+
+address_in : Text → Text ✗ BadLine
+  t ↦ split_once t ">" ≠ None ∨ split_once t "<" ≠ None ▷ (True ✗ BadLine "an address has no `<` or `>`"; False ↦ "<" ⧺ t ⧺ ">")
+
+with_parameters : List (Text × Text) → Text
+  parameters ↦ join (map parameters (name, value ↦ " " ⧺ name ⧺ (value = "" ▷ (True ↦ ""; False ↦ "=" ⧺ value)))) ""
+
+hello : Text → Array Byte ✗ BadLine
+  name ↦ command ("EHLO " ⧺ name)
+
+mail_from : Text × List (Text × Text) → Array Byte ✗ BadLine
+  address, parameters ↦ command ("MAIL FROM:" ⧺ address_in address ⧺ with_parameters parameters)
+
+send_to : Text × List (Text × Text) → Array Byte ✗ BadLine
+  address, parameters ↦ command ("RCPT TO:" ⧺ address_in address ⧺ with_parameters parameters)
+
+content_start = bytes "DATA\r\n"
+reset         = bytes "RSET\r\n"
+quit          = bytes "QUIT\r\n"
+start_tls     = bytes "STARTTLS\r\n"
+content_end   = bytes ".\r\n"
+
+login_plain : Text × Array Hidden × Text → Array Byte ✗ BadLine
+  user, password, act_as ↦ command ("AUTH PLAIN " ⧺ to_base64 (bytes (act_as ⧺ "\0" ⧺ user ⧺ "\0") ⧺ revealed_bytes password))
+
+login_first : Text × Maybe (Array Byte) → Array Byte ✗ BadLine
+  way, first ↦ command ("AUTH " ⧺ way ⧺ (first ▷ (None ↦ ""; Some b ↦ #b = 0 ▷ (True ↦ " ="; False ↦ " " ⧺ to_base64 b))))
+
+login_next : Array Byte → Array Byte
+  b ↦ bytes (to_base64 b) ⧺ line_break
+
+content_bytes : Array Byte → Array Byte
+  b ↦ joined (reverse (each_content_line b 0 []))
+
+each_content_line : Array Byte × ℤ × List (Array Byte) → List (Array Byte)
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (
+      True ↦ found;
+      False ↦ line_end b at ▷ (end, after ↦ (item_at b at = 46 ▷ (True ↦ one_dot ∷ found; False ↦ found)) ▷ (found ↦ each_content_line b after (line_break ∷ part b at (end - at) ∷ found))))
+
+line_end : Array Byte × ℤ → ℤ × ℤ
+  trust finishes
+  b, at  ↦ at ≥ #b ▷ (True ↦ (at, at); False ↦ item_at b at ▷ (10 ↦ (at, at + 1); 13 ↦ (at, at + 1 < #b ∧ item_at b (at + 1) = 10 ▷ (True ↦ at + 2; False ↦ at + 1)); _ ↦ line_end b (at + 1)))
+
+server : ℤ → Server
+  longest ↦ Server {kept = nothing, taking = Lines, longest}
+
+takes_content : Server → Server
+  s ↦ s {taking = Bodies True}
+
+reply_bytes : Reply → Array Byte
+  r ↦ joined (each_reply_line r.code r.lines)
+
+each_reply_line : ℤ × List Text → List (Array Byte)
+  code, []           ↦ [bytes (decimal code ⧺ " \r\n")]
+  code, [line]       ↦ [bytes (decimal code ⧺ " " ⧺ clean line ⧺ "\r\n")]
+  code, line ∷ rest  ↦ bytes (decimal code ⧺ "-" ⧺ clean line ⧺ "\r\n") ∷ each_reply_line code rest
+
+clean : Text → Text
+  line ↦ join (split (join (split line "\r") " ") "\n") " "
+
+read_asked : Server × Array Byte → Server × List Asked
+  s, more ↦ each_asked s (s.kept ⧺ more) 0 []
+
+each_asked : Server × Array Byte × ℤ × List Asked → Server × List Asked
+  trust finishes
+  s, b, at, found  ↦ s.taking ▷ (
+      Bodies fresh ↦ each_body s b at at fresh found;
+      _ ↦ place_of_all b line_break at ▷ (
+          None ↦ #b - at > s.longest ▷ (
+              True ↦ (s {kept = item_at b (#b - 1) = 13 ▷ (True ↦ part b (#b - 1) 1; False ↦ nothing), taking = Skipping}, reverse (s.taking = Skipping ▷ (True ↦ found; False ↦ TooLong ∷ found)));
+              False ↦ (s {kept = part b at (#b - at)}, reverse found));
+          Some end ↦ part b at (end - at) ▷ (line ↦ s.taking ▷ (
+          Skipping ↦ each_asked (s {taking = Lines}) b (end + 2) found;
+          Logins ↦ each_asked (s {taking = Lines}) b (end + 2) (LoginLine (lossy_text line ▷ ("*" ↦ None; t ↦ from_base64 t ▷ (b ↦ Some b; ✗ _ ↦ None))) ∷ found);
+          _ ↦ #line > s.longest ▷ (True ↦ each_asked s b (end + 2) (TooLong ∷ found); False ↦ asked_in line ▷ (asked ↦ each_asked s b (end + 2) (asked ∷ found)))))))
+
+awaits_login : Server → Server
+  s ↦ s {taking = Logins}
+
+each_body : Server × Array Byte × ℤ × ℤ × Bool × List Asked → Server × List Asked
+  trust finishes
+  s, b, from, at, fresh, found  ↦ fresh ∧ at < #b ∧ item_at b at = 46 ▷ (
+      True ↦ #b - at < 3 ▷ (
+          True ↦ #b - at = 2 ∧ item_at b (at + 1) ≠ 13 ▷ (
+          True ↦ each_body s b (at + 1) (at + 1) False (with_piece b from at found);
+          False ↦ (s {kept = part b at (#b - at), taking = Bodies True}, reverse (with_piece b from at found)));
+          False ↦ item_at b (at + 1) = 13 ∧ item_at b (at + 2) = 10 ▷ (
+          True ↦ each_asked (s {taking = Lines}) b (at + 3) (ContentEnd ∷ with_piece b from at found);
+          False ↦ each_body s b (at + 1) (at + 1) False (with_piece b from at found)));
+      False ↦ place_of_all b line_break at ▷ (
+          Some end ↦ each_body s b from (end + 2) True found;
+          None ↦ #b > from ∧ item_at b (#b - 1) = 13 ▷ (
+          True ↦ (s {kept = part b (#b - 1) 1, taking = Bodies False}, reverse (with_piece b from (#b - 1) found));
+          False ↦ (s {kept = nothing, taking = Bodies (fresh ∧ at ≥ #b)}, reverse (with_piece b from (#b) found)))))
+
+with_piece : Array Byte × ℤ × ℤ × List Asked → List Asked
+  b, from, to, found ↦ to > from ▷ (True ↦ Content (part b from (to - from)) ∷ found; False ↦ found)
+
+asked_in : Array Byte → Asked
+  line ↦ lossy_text line ▷ (t ↦ (split_once (trim t) " " ▷ (Some (name, rest) ↦ (upper name, trim rest); None ↦ (upper (trim t), ""))) ▷ (
+      "EHLO", rest ↦ Hello rest;
+      "HELO", rest ↦ OldHello rest;
+      "MAIL", rest ↦ upper (take rest 5) = "FROM:" ▷ (True ↦ path_in (drop rest 5) ▷ (Some (address, more) ↦ MailFrom address (parameters_in more); None ↦ Other t); False ↦ Other t);
+      "RCPT", rest ↦ upper (take rest 3) = "TO:" ▷ (True ↦ path_in (drop rest 3) ▷ (Some (address, more) ↦ SendTo address (parameters_in more); None ↦ Other t); False ↦ Other t);
+      "DATA", "" ↦ ContentStart;
+      "RSET", _ ↦ Reset;
+      "NOOP", _ ↦ Nothing;
+      "QUIT", _ ↦ Quit;
+      "STARTTLS", _ ↦ StartTls;
+      "AUTH", rest ↦ words rest ▷ ([way] ↦ LogIn (upper way) None; [way, "="] ↦ LogIn (upper way) (Some nothing); [way, first] ↦ from_base64 first ▷ (b ↦ LogIn (upper way) (Some b); ✗ _ ↦ Other t); _ ↦ Other t);
+      _, _ ↦ Other t))
+
+path_in : Text → Maybe (Text × Text)
+  t ↦ without_start (trim t) "<" ▷ (
+      Some rest ↦ split_once rest ">" ▷ (Some (path, more) ↦ Some (starts_with path "@" ▷ (True ↦ split_once path ":" ▷ (Some (_, address) ↦ address; None ↦ path); False ↦ path), more); None ↦ None);
+      None ↦ None)
+
+parameters_in : Text → List (Text × Text)
+  t ↦ map (words t) (w ↦ split_once w "=" ▷ (Some (name, value) ↦ (upper name, value); None ↦ (upper w, "")))
+
+heard : Text × ℤ → List Text
+  t, n ↦ bytes t ▷ (b ↦ n < 0 ∨ n > #b ▷ (True ↦ []; False ↦ read_asked (server 100) (part b 0 n) ▷ (s, first ↦ read_asked s (part b n (#b - n)) ▷ (_, rest ↦ merged (map (first ⧺ rest) asked_text)))))
+
+merged : List Text → List Text
+  trust finishes
+  a ∷ b ∷ rest  ↦ (without_start a "+", without_start b "+") ▷ (Some _, Some more ↦ merged ((a ⧺ more) ∷ rest); _, _ ↦ a ∷ merged (b ∷ rest))
+  found         ↦ found
+
+asked_text : Asked → Text
+  asked ↦ asked ▷ (
+      Hello t ↦ "hello " ⧺ t;
+      MailFrom t parameters ↦ "from " ⧺ t ⧺ with_parameters parameters;
+      SendTo t parameters ↦ "to " ⧺ t ⧺ with_parameters parameters;
+      ContentStart ↦ "start";
+      Content b ↦ "+" ⧺ lossy_text b;
+      ContentEnd ↦ "end";
+      LogIn way _ ↦ "login " ⧺ way;
+      Quit ↦ "quit";
+      TooLong ↦ "long";
+      Other t ↦ "other " ⧺ t;
+      _ ↦ "?")
+
+test heard from "RFC 5321, 4.1"
+  ("EHLO a.b\r\nmail from:<x@y> SIZE=10 BODY=8BITMIME\r\nRCPT TO:<@a,@b:c@d>\r\nDATA\r\nQUIT\r\n", 13)  ↦ ["hello a.b", "from x@y SIZE=10 BODY=8BITMIME", "to c@d", "start", "quit"]
+  ("MAIL x\r\nAUTH plain AGE=\r\n", 0)  ↦ ["other MAIL x", "login PLAIN"]
+
+body_heard : Text × ℤ → List Text
+  t, n ↦ bytes t ▷ (b ↦ n < 0 ∨ n > #b ▷ (True ↦ []; False ↦ read_asked (takes_content (server 100)) (part b 0 n) ▷ (s, first ↦ read_asked s (part b n (#b - n)) ▷ (_, rest ↦ merged (map (first ⧺ rest) asked_text)))))
+
+every_cut : Text → List Text
+  t ↦ each_cut t (scalars t) (body_heard t 0)
+
+each_cut : Text × ℤ × List Text → List Text
+  t, n, wanted ↦ n < 0 ▷ (True ↦ wanted; False ↦ body_heard t n = wanted ▷ (True ↦ each_cut t (n - 1) wanted; False ↦ "cut at" ∷ decimal n ∷ body_heard t n))
+
+test every_cut from "RFC 5321, 4.5.2 Transparency"
+  "a\r\n..b\r\n.c\r\n\r\n.\r\nQUIT\r\n"  ↦ ["+a\r\n.b\r\nc\r\n\r\n", "end", "quit"]
+  ".\r\nQUIT\r\n"                        ↦ ["end", "quit"]
+  "a\n.\nb\r.\r\r\n.\r\nQUIT\r\n"        ↦ ["+a\n.\nb\r.\r\r\n", "end", "quit"]
+
+written_content : Text → Text
+  t ↦ lossy_text (content_bytes (bytes t) ⧺ content_end)
+
+test written_content from "RFC 5321, 4.5.2 Transparency"
+  "a\n.b\r\n..c"  ↦ "a\r\n..b\r\n...c\r\n.\r\n"
+  ""              ↦ ".\r\n"
+
+replies : Text × ℤ → List (ℤ × List Text) ✗ BadLine
+  t, n ↦ bytes t ▷ (b ↦ n < 0 ∨ n > #b ▷ (True ↦ []; False ↦ read_replies client (part b 0 n) ▷ (c, first ↦ read_replies c (part b n (#b - n)) ▷ (_, rest ↦ map (first ⧺ rest) (r ↦ (r.code, r.lines))))))
+
+test replies from "RFC 5321, 4.2.1 Reply Code Severities"
+  ("250-mx.a\r\n250-SIZE 10\r\n250 AUTH PLAIN\r\n354\r\n", 17)  ↦ [(250, ["mx.a", "SIZE 10", "AUTH PLAIN"]), (354, [""])]
+  ("250-a\r\n251 b\r\n", 3)  ✗ BadLine "251 b"
+  ("hello\r\n", 0)           ✗ BadLine "hello"

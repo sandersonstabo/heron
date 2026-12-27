@@ -1,0 +1,570 @@
+gives CssToken ⊎, CssItem ⊎, token_at, css_tokens, css_values, values_text, read_css, read_contents, items_in, css_text, css_small, amount, whole_amount, nth, character_ranges
+
+use std/data/list (any, drop_while)
+use std/format/scan
+use std/number/integer (whole)
+use std/text/text (lower, starts_with)
+
+CssToken = Name Text ⊎ Call Text ⊎ AtName Text ⊎ Hash Text Bool ⊎ Quote Text ⊎ BadQuote ⊎ Url Text ⊎ BadUrl ⊎ Amount Text ⊎ Percent Text ⊎ Measure Text Text ⊎ Sign Text ⊎ Space ⊎ Note Text
+    ⊎ Called Text (List CssToken) ⊎ Held Text (List CssToken)
+CssItem  = AtRule Text (List CssToken) (Maybe (List CssItem)) ⊎ StyleRule (List CssToken) (List CssItem) ⊎ Declaration Text (List CssToken) Bool ⊎ Skipped (List CssToken)
+Opened   = Opened CssToken (List CssToken)
+Cut      = Ended (List CssToken) (List CssToken) ⊎ Braced (List CssToken) (List CssToken) (List CssToken)
+Found    = Found CssItem (List CssToken) ⊎ NotOne
+
+deepest = 1000000
+
+peek : Array Byte × ℤ → ℤ
+  src, at  ↦ item_at src at   when 0 ≤ at ∧ at < #src
+  _, _     ↦ -1
+
+is_digit : ℤ → Bool
+  b ↦ b ∈ 48‥57
+
+is_hex : ℤ → Bool
+  b ↦ b ∈ 48‥57 ∨ b ∈ 65‥70 ∨ b ∈ 97‥102
+
+is_start : ℤ → Bool
+  b ↦ b ∈ 97‥122 ∨ b ∈ 65‥90 ∨ b = 95 ∨ b ≥ 128 ∨ b = 0
+
+is_part : ℤ → Bool
+  b ↦ is_start b ∨ is_digit b ∨ b = 45
+
+is_line : ℤ → Bool
+  b ↦ b = 10 ∨ b = 12 ∨ b = 13
+
+is_blank : ℤ → Bool
+  b ↦ b = 32 ∨ b = 9 ∨ is_line b
+
+is_escape : Array Byte × ℤ → Bool
+  src, at ↦ peek src at = 92 ∧ ¬ is_line (peek src (at + 1))
+
+starts_name : Array Byte × ℤ → Bool
+  src, at ↦ peek src at ▷ (
+      45 ↦ is_start (peek src (at + 1)) ∨ peek src (at + 1) = 45 ∨ is_escape src (at + 1);
+      92 ↦ is_escape src at;
+      b ↦ is_start b)
+
+starts_number : Array Byte × ℤ → Bool
+  src, at ↦ peek src at ▷ (
+      b ↦ starts_digits src (at + 1) when b = 43 ∨ b = 45;
+      _ ↦ starts_digits src at)
+
+starts_digits : Array Byte × ℤ → Bool
+  src, at ↦ is_digit (peek src at) ∨ peek src at = 46 ∧ is_digit (peek src (at + 1))
+
+after_line : Array Byte × ℤ → ℤ
+  src, at  ↦ at + 2   when peek src at = 13 ∧ peek src (at + 1) = 10
+  _, at    ↦ at + 1
+
+token_at : Array Byte × ℤ → CssToken × ℤ
+  src, at ↦ any_token_at src at ▷ (token, end ↦ (token, end > #src ▷ (True ↦ #src; False ↦ end)))
+
+any_token_at : Array Byte × ℤ → CssToken × ℤ
+  src, at ↦ starts_name src at ∧ ¬ starts_at src at [45, 45, 62] ▷ (
+      True ↦ named_at src at;
+      False ↦ starts_number src at ▷ (
+          True ↦ number_at src at;
+          False ↦ peek src at ▷ (
+              b ↦ (Space, skipped src at (b ↦ is_blank b)) when is_blank b;
+              34 ↦ quote_at src 34 (at + 1) (at + 1) "";
+              39 ↦ quote_at src 39 (at + 1) (at + 1) "";
+              35 ↦ is_part (peek src (at + 1)) ∨ is_escape src (at + 1) ▷ (
+              True ↦ name_at src (at + 1) (at + 1) "" ▷ (w, end ↦ (Hash w (starts_name src (at + 1)), end));
+              False ↦ (Sign "#", at + 1));
+              64 ↦ starts_name src (at + 1) ▷ (True ↦ name_at src (at + 1) (at + 1) "" ▷ (w, end ↦ (AtName w, end)); False ↦ (Sign "@", at + 1));
+              47 ↦ peek src (at + 1) = 42 ▷ (
+              True ↦ place_of src [42, 47] (at + 2) ▷ (end ↦ (Note (text_between src (at + 2) end), end + 2));
+              False ↦ (Sign "/", at + 1));
+              45 ↦ sign_at src at "-->";
+              60 ↦ sign_at src at "<!--";
+              _ ↦ (Sign (text_between src at (at + 1)), at + 1))))
+
+sign_at : Array Byte × ℤ × Text → CssToken × ℤ
+  src, at, long ↦ starts_at src at (bytes long) ▷ (True ↦ (Sign long, at + #(bytes long)); False ↦ (Sign (text_between src at (at + 1)), at + 1))
+
+name_at : Array Byte × ℤ × ℤ × Text → Text × ℤ
+  trust finishes
+  src, from, at, found  ↦ skipped src at (b ↦ is_part b ∧ b ≠ 0) ▷ (end ↦ peek src end = 0 ▷ (
+      True ↦ name_at src (end + 1) (end + 1) (found ⧺ text_between src from end ⧺ "\u{fffd}");
+      False ↦ is_escape src end ▷ (
+          True ↦ escape_at src (end + 1) ▷ (t, after ↦ name_at src after after (found ⧺ text_between src from end ⧺ t));
+          False ↦ (found ⧺ text_between src from end, end))))
+
+escape_at : Array Byte × ℤ → Text × ℤ
+  src, at ↦ is_hex (peek src at) ▷ (
+      True ↦ hex_end src at (at + 6) ▷ (end ↦ (letter (hex_number src at end 0), is_blank (peek src end) ▷ (True ↦ after_line src end; False ↦ end)));
+      False ↦ peek src at ▷ (
+          -1 ↦ ("\u{fffd}", at);
+          0 ↦ ("\u{fffd}", at + 1);
+          _ ↦ skipped src (at + 1) (b ↦ b ∈ 128‥191) ▷ (end ↦ (text_between src at end, end))))
+
+hex_end : Array Byte × ℤ × ℤ → ℤ
+  src, at, most  ↦ hex_end src (at + 1) most   when at < most ∧ is_hex (peek src at)
+  _, at, _       ↦ at
+
+hex_number : Array Byte × ℤ × ℤ × ℤ → ℤ
+  src, at, end, n  ↦ hex_number src (at + 1) end (n * 16 + hex_value (peek src at))   when at < end
+  _, _, _, n       ↦ n
+
+hex_value : ℤ → ℤ
+  b  ↦ b - 48   when b ≤ 57
+  b  ↦ b - 55   when b ≤ 70
+  b  ↦ b - 87
+
+letter : ℤ → Text
+  n  ↦ text (scalar n)   when n ∈ 1‥0xd7ff
+  n  ↦ text (scalar n)   when n ∈ 0xe000‥0x10ffff
+  _  ↦ "\u{fffd}"
+
+named_at : Array Byte × ℤ → CssToken × ℤ
+  src, at ↦ name_at src at at "" ▷ (w, end ↦ peek src end = 40 ▷ (
+      False ↦ (Name w, end);
+      True ↦ #(bytes w) = 3 ∧ lower w = "url" ▷ (
+      False ↦ (Call w, end + 1);
+      True ↦ skipped src (end + 1) (b ↦ is_blank b) ▷ (start ↦ peek src start = 34 ∨ peek src start = 39 ▷ (
+      True ↦ (Call w, start > end + 1 ▷ (True ↦ start - 1; False ↦ start));
+      False ↦ url_at src start start "")))))
+
+url_at : Array Byte × ℤ × ℤ × Text → CssToken × ℤ
+  trust finishes
+  src, from, at, found  ↦ skipped src at is_url_part ▷ (end ↦ found ⧺ text_between src from end ▷ (found ↦ peek src end ▷ (
+      -1 ↦ (Url found, end);
+      41 ↦ (Url found, end + 1);
+      0 ↦ url_at src (end + 1) (end + 1) (found ⧺ "\u{fffd}");
+      b ↦ skipped src end (b ↦ is_blank b) ▷ (last ↦ last ≥ #src ∨ peek src last = 41 ▷ (True ↦ (Url found, last + 1); False ↦ bad_url_at src last)) when is_blank b;
+      92 ↦ is_escape src end ▷ (True ↦ escape_at src (end + 1) ▷ (t, after ↦ url_at src after after (found ⧺ t)); False ↦ bad_url_at src end);
+      _ ↦ bad_url_at src end)))
+
+is_url_part : Byte → Bool
+  b ↦ b > 32 ∧ b ≠ 34 ∧ b ≠ 39 ∧ b ≠ 40 ∧ b ≠ 41 ∧ b ≠ 92 ∧ b ≠ 127
+
+bad_url_at : Array Byte × ℤ → CssToken × ℤ
+  trust finishes
+  src, at  ↦ skipped src at (b ↦ b ≠ 41 ∧ b ≠ 92) ▷ (end ↦ peek src end = 92 ▷ (True ↦ bad_url_at src (end + 2); False ↦ (BadUrl, end + 1)))
+
+quote_at : Array Byte × Byte × ℤ × ℤ × Text → CssToken × ℤ
+  trust finishes
+  src, mark, from, at, found  ↦ skipped src at (b ↦ b ≠ mark ∧ b ≠ 92 ∧ b ≠ 0 ∧ ¬ is_line b) ▷ (end ↦ found ⧺ text_between src from end ▷ (found ↦ peek src end ▷ (
+      -1 ↦ (Quote found, end);
+      0 ↦ quote_at src mark (end + 1) (end + 1) (found ⧺ "\u{fffd}");
+      92 ↦ peek src (end + 1) ▷ (
+      -1 ↦ (Quote found, end + 1);
+      b ↦ after_line src (end + 1) ▷ (after ↦ quote_at src mark after after found) when is_line b;
+      _ ↦ escape_at src (end + 1) ▷ (t, after ↦ quote_at src mark after after (found ⧺ t)));
+      b ↦ (BadQuote, end) when is_line b;
+      _ ↦ (Quote found, end + 1))))
+
+number_at : Array Byte × ℤ → CssToken × ℤ
+  src, at ↦ number_end src at ▷ (end ↦ text_between src at end ▷ (d ↦ starts_name src end ▷ (
+      True ↦ name_at src end end "" ▷ (unit, last ↦ (Measure d unit, last));
+      False ↦ peek src end = 37 ▷ (True ↦ (Percent d, end + 1); False ↦ (Amount d, end)))))
+
+number_end : Array Byte × ℤ → ℤ
+  src, at ↦ digits_end src (at + (is_digit (peek src at) ∨ peek src at = 46 ▷ (True ↦ 0; False ↦ 1))) ▷ (whole_end ↦
+      (peek src whole_end = 46 ∧ is_digit (peek src (whole_end + 1)) ▷ (True ↦ digits_end src (whole_end + 1); False ↦ whole_end)) ▷ (end ↦ power_end src end))
+
+power_end : Array Byte × ℤ → ℤ
+  src, at ↦ peek src at = 101 ∨ peek src at = 69 ▷ (
+      False ↦ at;
+      True ↦ at + (peek src (at + 1) = 43 ∨ peek src (at + 1) = 45 ▷ (True ↦ 2; False ↦ 1)) ▷ (start ↦ is_digit (peek src start) ▷ (True ↦ digits_end src start; False ↦ at)))
+
+digits_end : Array Byte × ℤ → ℤ
+  src, at ↦ skipped src at (b ↦ is_digit b)
+
+css_tokens : Text → List CssToken
+  t ↦ bytes t ▷ (src ↦ each_token src 0 [])
+
+each_token : Array Byte × ℤ × List CssToken → List CssToken
+  trust finishes
+  src, at, found  ↦ at ≥ #src ▷ (True ↦ reverse found; False ↦ token_at src at ▷ (token, after ↦ each_token src after (token ∷ found)))
+
+css_values : Text → List CssToken
+  t ↦ bytes t ▷ (src ↦ values_from src 0)
+
+values_from : Array Byte × ℤ → List CssToken
+  src, at ↦ each_value src at [] [] 0
+
+each_value : Array Byte × ℤ × List CssToken × List Opened × ℤ → List CssToken
+  trust finishes
+  src, at, found, open, depth  ↦ at ≥ #src ▷ (
+      True ↦ closed_all found open;
+      False ↦ token_at src at ▷ (token, after ↦ token ▷ (
+          Note _ ↦ each_value src after found open depth;
+          Space ↦ each_value src after (found ▷ (Space ∷ _ ↦ found; _ ↦ Space ∷ found)) open depth;
+          Call _ ↦ opens src after found open depth token;
+          Sign "(" ↦ opens src after found open depth token;
+          Sign "[" ↦ opens src after found open depth token;
+          Sign "{" ↦ opens src after found open depth token;
+          Sign ")" ↦ closes src after found open depth token;
+          Sign "]" ↦ closes src after found open depth token;
+          Sign "}" ↦ closes src after found open depth token;
+          _ ↦ each_value src after (token ∷ found) open depth)))
+
+opens : Array Byte × ℤ × List CssToken × List Opened × ℤ × CssToken → List CssToken
+  trust finishes
+  src, at, found, open, depth, token  ↦ depth ≥ deepest ▷ (
+      True ↦ each_value src at (token ∷ found) open depth;
+      False ↦ each_value src at [] (Opened token found ∷ open) (depth + 1))
+
+closes : Array Byte × ℤ × List CssToken × List Opened × ℤ × CssToken → List CssToken
+  trust finishes
+  src, at, found, open, depth, token  ↦ open ▷ (
+      Opened by before ∷ rest ↦ each_value src at (joined by found ∷ before) rest (depth - 1) when is_end by token;
+      _ ↦ each_value src at (token ∷ found) open depth)
+
+is_end : CssToken × CssToken → Bool
+  Call _, Sign ")"    ↦ True
+  Sign "(", Sign ")"  ↦ True
+  Sign "[", Sign "]"  ↦ True
+  Sign "{", Sign "}"  ↦ True
+  _, _                ↦ False
+
+joined : CssToken × List CssToken → CssToken
+  Call w, found     ↦ Called w (reverse found)
+  Sign mark, found  ↦ Held mark (reverse found)
+  other, _          ↦ other
+
+closed_all : List CssToken × List Opened → List CssToken
+  found, []                       ↦ reverse found
+  found, Opened by before ∷ rest  ↦ closed_all (joined by found ∷ before) rest
+
+read_css : Text → List CssItem
+  t ↦ bytes t ▷ (src ↦ each_rule (values_from src (starts_at src 0 [0xef, 0xbb, 0xbf] ▷ (True ↦ 3; False ↦ 0))) [])
+
+read_contents : Text → List CssItem
+  t ↦ items_in (before_brace (css_values t) [])
+
+before_brace : List CssToken × List CssToken → List CssToken
+  [], found            ↦ reverse found
+  Sign "}" ∷ _, found  ↦ reverse found
+  token ∷ rest, found  ↦ before_brace rest (token ∷ found)
+
+each_rule : List CssToken × List CssItem → List CssItem
+  trust finishes
+  [], found                  ↦ reverse found
+  Space ∷ rest, found        ↦ each_rule rest found
+  Sign "<!--" ∷ rest, found  ↦ each_rule rest found
+  Sign "-->" ∷ rest, found   ↦ each_rule rest found
+  AtName w ∷ rest, found     ↦ at_rule w rest ▷ (made, rest ↦ each_rule rest (made ∷ found))
+  tokens, found              ↦ cut_at tokens False [] ▷ (
+      Ended before rest ↦ each_rule rest (Skipped (trimmed before) ∷ found);
+      Braced before inner rest ↦ is_custom before ▷ (
+          True ↦ each_rule rest (Skipped (trimmed (Held "{" inner ∷ before)) ∷ found);
+          False ↦ each_rule rest (StyleRule (trimmed before) (items_in inner) ∷ found)))
+
+items_in : List CssToken → List CssItem
+  tokens ↦ each_item tokens []
+
+each_item : List CssToken × List CssItem → List CssItem
+  trust finishes
+  [], found               ↦ reverse found
+  Space ∷ rest, found     ↦ each_item rest found
+  Sign ";" ∷ rest, found  ↦ each_item rest found
+  AtName w ∷ rest, found  ↦ at_rule w rest ▷ (made, rest ↦ each_item rest (made ∷ found))
+  tokens, found           ↦ declaration_in tokens ▷ (
+      Found made rest ↦ each_item rest (made ∷ found);
+      NotOne ↦ cut_at tokens True [] ▷ (
+      Ended before rest ↦ each_item rest (Skipped (trimmed before) ∷ found);
+      Braced before inner rest ↦ each_item rest (StyleRule (trimmed before) (items_in inner) ∷ found)))
+
+at_rule : Text × List CssToken → CssItem × List CssToken
+  trust finishes
+  w, tokens  ↦ cut_at tokens True [] ▷ (
+      Ended before rest ↦ (AtRule w (trimmed before) None, rest);
+      Braced before inner rest ↦ (AtRule w (trimmed before) (Some (items_in inner)), rest))
+
+cut_at : List CssToken × Bool × List CssToken → Cut
+  [], _, found                     ↦ Ended found []
+  Sign ";" ∷ rest, True, found     ↦ Ended found rest
+  Held "{" inner ∷ rest, _, found  ↦ Braced found inner rest
+  token ∷ rest, stops, found       ↦ cut_at rest stops (token ∷ found)
+
+trimmed : List CssToken → List CssToken
+  found ↦ drop_while (reverse (drop_while found is_space)) is_space
+
+is_space : CssToken → Bool
+  Space  ↦ True
+  _      ↦ False
+
+is_custom : List CssToken → Bool
+  before ↦ drop_while (reverse before) is_space ▷ (
+      Name w ∷ rest ↦ starts_with w "--" ∧ (drop_while rest is_space ▷ (Sign ":" ∷ _ ↦ True; _ ↦ False));
+      _ ↦ False)
+
+declaration_in : List CssToken → Found
+  Name w ∷ rest  ↦ drop_while rest is_space ▷ (
+      Sign ":" ∷ rest ↦ value_until rest (starts_with w "--") [] False False ▷ (
+      Some (value, rest) ↦ (without_mark value ▷ (value, important ↦ Found (Declaration w (trimmed value) important) rest));
+      None ↦ NotOne);
+      _ ↦ NotOne)
+  _              ↦ NotOne
+
+value_until : List CssToken × Bool × List CssToken × Bool × Bool → Maybe (List CssToken × List CssToken)
+  [], _, found, _, _                          ↦ Some (found, [])
+  Sign ";" ∷ rest, _, found, _, _             ↦ Some (found, rest)
+  Space ∷ rest, custom, found, braced, other  ↦ value_until rest custom (Space ∷ found) braced other
+  Held "{" inner ∷ rest, custom, found, braced, other  ↦ ¬ custom ∧ (braced ∨ other) ▷ (True ↦ None; False ↦ value_until rest custom (Held "{" inner ∷ found) True other)
+  token ∷ rest, custom, found, braced, _      ↦ ¬ custom ∧ braced ▷ (True ↦ None; False ↦ value_until rest custom (token ∷ found) braced True)
+
+without_mark : List CssToken → List CssToken × Bool
+  found ↦ drop_while found is_space ▷ (
+      Name w ∷ rest ↦ lower w = "important" ▷ (
+          True ↦ drop_while rest is_space ▷ (Sign "!" ∷ rest ↦ (rest, True); _ ↦ (found, False));
+          False ↦ (found, False));
+      _ ↦ (found, False))
+
+amount : Text → F64
+  d ↦ loose_float (starts_with d "+" ▷ (True ↦ text_between (bytes d) 1 (#(bytes d)); False ↦ d))
+
+whole_amount : Text → Maybe ℤ
+  d ↦ bytes d ▷ (src ↦ (peek src 0 = 43 ▷ (True ↦ 1; False ↦ 0)) ▷ (from ↦ whole (text_between src from (#src)) ▷ (n ↦ Some n; ✗ _ ↦ None)))
+
+nth : List CssToken → Maybe (ℤ × ℤ)
+  tokens ↦ trimmed (reverse tokens) ▷ (
+      [Amount d] ↦ whole_amount d ▷ (Some b ↦ Some (0, b); None ↦ None);
+      Measure d unit ∷ rest ↦ whole_amount d ▷ (Some a ↦ steps a (lower unit) rest; None ↦ None);
+      Sign "+" ∷ Name w ∷ rest ↦ steps 1 (lower w) rest;
+      Name w ∷ rest ↦ lower w ▷ (
+          "odd" ↦ rest ▷ ([] ↦ Some (2, 1); _ ↦ None);
+          "even" ↦ rest ▷ ([] ↦ Some (2, 0); _ ↦ None);
+          w ↦ starts_with w "-" ▷ (True ↦ steps (-1) (text_between (bytes w) 1 (#(bytes w))) rest; False ↦ steps 1 w rest));
+      _ ↦ None)
+
+steps : ℤ × Text × List CssToken → Maybe (ℤ × ℤ)
+  a, w, rest ↦ bytes w ▷ (b ↦ byte_at b 0 = 110 ▷ (
+      False ↦ None;
+      True ↦ #b = 1 ▷ (
+          True ↦ drop_while rest is_space ▷ (
+              [] ↦ Some (a, 0);
+              [Amount d] ↦ is_digit (peek (bytes d) 0) ▷ (True ↦ None; False ↦ offset a 1 d);
+              Sign "+" ∷ rest ↦ unsigned a 1 rest;
+              Sign "-" ∷ rest ↦ unsigned a (-1) rest;
+              _ ↦ None);
+          False ↦ byte_at b 1 = 45 ▷ (
+              False ↦ None;
+              True ↦ #b = 2 ▷ (
+                  True ↦ unsigned a (-1) rest;
+                  False ↦ rest = [] ∧ digits_end b 2 = #b ▷ (True ↦ offset a (-1) (text_between b 2 (#b)); False ↦ None))))))
+
+unsigned : ℤ × ℤ × List CssToken → Maybe (ℤ × ℤ)
+  a, sign, rest ↦ drop_while rest is_space ▷ (
+      [Amount d] ↦ is_digit (peek (bytes d) 0) ▷ (True ↦ offset a sign d; False ↦ None);
+      _ ↦ None)
+
+offset : ℤ × ℤ × Text → Maybe (ℤ × ℤ)
+  a, sign, d ↦ whole_amount d ▷ (Some b ↦ Some (a, sign * b); None ↦ None)
+
+character_ranges : List CssToken → Maybe (List (ℤ × ℤ))
+  tokens ↦ bytes (values_text tokens) ▷ (src ↦ each_range src 0 [])
+
+each_range : Array Byte × ℤ × List (ℤ × ℤ) → Maybe (List (ℤ × ℤ))
+  trust finishes
+  src, from, found  ↦ skipped src from (b ↦ is_blank b) ▷ (at ↦ (peek src at = 85 ∨ peek src at = 117) ∧ peek src (at + 1) = 43 ▷ (
+      False ↦ None;
+      True ↦ hex_end src (at + 2) (at + 8) ▷ (hex ↦ marks_end src hex (at + 8) ▷ (marks ↦ marks = at + 2 ▷ (
+      True ↦ None;
+      False ↦ (marks = hex ∧ peek src marks = 45 ∧ is_hex (peek src (marks + 1)) ▷ (
+          True ↦ hex_end src (marks + 1) (marks + 7) ▷ (end ↦ (hex_number src (at + 2) hex 0, hex_number src (marks + 1) end 0, end));
+          False ↦ hex_number src (at + 2) hex 0 ▷ (n ↦ (filled n (marks - hex) 0, filled n (marks - hex) 15, marks)))) ▷ (low, high, end ↦ high > 0x10ffff ∨ low > high ▷ (
+      True ↦ None;
+      False ↦ skipped src end (b ↦ is_blank b) ▷ (next ↦ peek src next ▷ (
+      -1 ↦ Some (reverse ((low, high) ∷ found));
+      44 ↦ each_range src (next + 1) ((low, high) ∷ found);
+      _ ↦ None)))))))))
+
+marks_end : Array Byte × ℤ × ℤ → ℤ
+  src, at, most  ↦ marks_end src (at + 1) most   when at < most ∧ peek src at = 63
+  _, at, _       ↦ at
+
+filled : ℤ × ℤ × ℤ → ℤ
+  n, left, digit  ↦ filled (n * 16 + digit) (left - 1) digit   when left > 0
+  n, _, _         ↦ n
+
+values_text : List CssToken → Text
+  tokens ↦ values_onto "" tokens Space ▷ (out, _ ↦ out)
+
+values_onto : Text × List CssToken × CssToken → Text × CssToken
+  trust finishes
+  out, [], before            ↦ (out, before)
+  out, token ∷ rest, before  ↦ opening token ▷ (t ↦ out ⧺ between before (bytes t) ⧺ t ▷ (out ↦ token ▷ (
+      Called _ inner ↦ values_onto (closed_with (values_onto out inner (Sign "(")) ")") rest (Sign ")");
+      Held mark inner ↦ values_onto (closed_with (values_onto out inner (Sign mark)) (closing mark)) rest (Sign (closing mark));
+      _ ↦ values_onto out rest token)))
+
+closed_with : (Text × CssToken) × Text → Text
+  (out, last), mark ↦ out ⧺ (needs_line last ▷ (True ↦ "\n"; False ↦ "")) ⧺ mark
+
+closing : Text → Text
+  "("  ↦ ")"
+  "["  ↦ "]"
+  _    ↦ "}"
+
+needs_line : CssToken → Bool
+  Sign "\\"  ↦ True
+  BadQuote   ↦ True
+  _          ↦ False
+
+between : CssToken × Array Byte → Text
+  before, next ↦ needs_line before ▷ (True ↦ "\n"; False ↦ would_join before next ▷ (True ↦ "/**/"; False ↦ ""))
+
+would_join : CssToken × Array Byte → Bool
+  Name "--", next    ↦ is_part (peek next 0) ∨ is_escape next 0 ∨ peek next 0 = 40 ∨ peek next 0 = 62
+  Name _, next       ↦ is_part (peek next 0) ∨ is_escape next 0 ∨ peek next 0 = 40
+  AtName _, next     ↦ is_part (peek next 0) ∨ is_escape next 0
+  Hash _ _, next     ↦ is_part (peek next 0) ∨ is_escape next 0
+  Measure _ _, next  ↦ is_part (peek next 0) ∨ is_escape next 0
+  Amount _, next     ↦ starts_name next 0 ∨ starts_digits next 0 ∨ peek next 0 = 37
+  Sign "#", next     ↦ is_part (peek next 0) ∨ is_escape next 0
+  Sign "@", next     ↦ starts_name next 0 ∨ peek next 0 = 45
+  Sign "-", next     ↦ is_part (peek next 0) ∨ is_escape next 0 ∨ starts_digits next 0
+  Sign "+", next     ↦ starts_digits next 0
+  Sign ".", next     ↦ is_digit (peek next 0)
+  Sign "<", next     ↦ peek next 0 = 33
+  Sign "/", next     ↦ peek next 0 = 42
+  _, _               ↦ False
+
+opening : CssToken → Text
+  Name w          ↦ name_text w
+  Call w          ↦ name_text w ⧺ "("
+  AtName w        ↦ "@" ⧺ name_text w
+  Hash w True     ↦ "#" ⧺ name_text w
+  Hash w False    ↦ "#" ⧺ escaped w is_name_letter
+  Quote t         ↦ "\"" ⧺ escaped t is_quote_letter ⧺ "\""
+  BadQuote        ↦ "\""
+  Url t           ↦ "url(" ⧺ escaped t is_url_letter ⧺ ")"
+  BadUrl          ↦ "url(()"
+  Amount d        ↦ d
+  Percent d       ↦ d ⧺ "%"
+  Measure d unit  ↦ d ⧺ unit_text unit
+  Sign mark       ↦ mark
+  Space           ↦ " "
+  Note t          ↦ "/*" ⧺ t ⧺ "*/"
+  Called w _      ↦ name_text w ⧺ "("
+  Held mark _     ↦ mark
+
+name_text : Text → Text
+  w ↦ bytes w ▷ (src ↦ (peek src 0 = 45 ▷ (True ↦ 1; False ↦ 0)) ▷ (start ↦ peek src start ▷ (
+      -1 ↦ start = 1 ▷ (True ↦ "\\-"; False ↦ "");
+      b ↦ text_between src 0 start ⧺ hex_escape b ⧺ escaped (text_between src (start + 1) (#src)) is_name_letter when is_digit b;
+      _ ↦ escaped w is_name_letter)))
+
+unit_text : Text → Text
+  w ↦ bytes w ▷ (src ↦ peek src 0 ▷ (
+      b ↦ (is_digit (peek src 1) ∨ (peek src 1 = 45 ∧ is_digit (peek src 2)) ▷ (True ↦ hex_escape b ⧺ escaped (text_between src 1 (#src)) is_name_letter; False ↦ name_text w)) when b = 101 ∨ b = 69;
+      _ ↦ name_text w))
+
+is_name_letter : Byte → Bool
+  b ↦ is_part b ∧ b ≠ 0
+
+is_quote_letter : Byte → Bool
+  b ↦ b ≥ 32 ∧ b ≠ 34 ∧ b ≠ 92 ∧ b ≠ 127
+
+is_url_letter : Byte → Bool
+  b ↦ is_url_part b
+
+escaped : Text × (Byte → Bool) → Text
+  t, f ↦ bytes t ▷ (src ↦ escaped_onto "" src 0 f)
+
+escaped_onto : Text × Array Byte × ℤ × (Byte → Bool) → Text
+  trust finishes
+  out, src, at, f  ↦ skipped src at f ▷ (end ↦ out ⧺ text_between src at end ▷ (out ↦ end ≥ #src ▷ (
+      True ↦ out;
+      False ↦ peek src end ▷ (b ↦ escaped_onto (out ⧺ (b < 32 ∨ b = 127 ▷ (True ↦ (b = 0 ▷ (True ↦ "\u{fffd}"; False ↦ hex_escape b)); False ↦ "\\" ⧺ text_between src end (end + 1)))) src (end + 1) f))))
+
+hex_escape : ℤ → Text
+  b ↦ "\\" ⧺ (b ≥ 16 ▷ (True ↦ hex_digit (b / 16); False ↦ "")) ⧺ hex_digit (b mod 16) ⧺ " "
+
+hex_digit : ℤ → Text
+  n  ↦ decimal n   when n < 10
+  n  ↦ text (scalar (n + 87))
+
+css_text : List CssItem → Text
+  items ↦ items_onto "" items "\n" "  " " "
+
+css_small : List CssItem → Text
+  items ↦ items_onto "" items "" "" ""
+
+items_onto : Text × List CssItem × Text × Text × Text → Text
+  trust finishes
+  out, [], _, _, _                     ↦ out
+  out, item ∷ rest, line, step, blank  ↦ items_onto (item_onto out item line step blank ⧺ ending item rest ⧺ line) rest line step blank
+
+item_onto : Text × CssItem × Text × Text × Text → Text
+  trust finishes
+  out, item, line, step, blank  ↦ item ▷ (
+      AtRule w prelude inner ↦ onto_values (out ⧺ "@" ⧺ name_text w) prelude (AtName w) " " ▷ (out ↦ inner ▷ (
+      None ↦ out ⧺ ";";
+      Some items ↦ braced (out ⧺ blank) items line step blank));
+      StyleRule prelude items ↦ values_onto out prelude Space ▷ (made ↦ braced (closed_with made (prelude = [] ▷ (True ↦ ""; False ↦ blank))) items line step blank);
+      Declaration w value important ↦ onto_values (out ⧺ name_text w ⧺ ":") value (Sign ":") blank ⧺ (important ▷ (True ↦ blank ⧺ "!important;"; False ↦ ";"));
+      Skipped tokens ↦ closed_with (values_onto out tokens Space) "")
+
+ending : CssItem × List CssItem → Text
+  Skipped tokens, _ ∷ _  ↦ any tokens is_braced ▷ (True ↦ ""; False ↦ ";")
+  _, _                   ↦ ""
+
+is_braced : CssToken → Bool
+  Held "{" _  ↦ True
+  _           ↦ False
+
+onto_values : Text × List CssToken × CssToken × Text → Text
+  out, [], _, _               ↦ out
+  out, values, before, blank  ↦ blank ▷ (
+      "" ↦ closed_with (values_onto out values before) "";
+      _ ↦ closed_with (values_onto (out ⧺ blank) values Space) "")
+
+braced : Text × List CssItem × Text × Text × Text → Text
+  trust finishes
+  out, [], _, _, _               ↦ out ⧺ "{}"
+  out, items, line, step, blank  ↦ each_braced (out ⧺ "{") items (line ⧺ step) step blank ⧺ line ⧺ "}"
+
+each_braced : Text × List CssItem × Text × Text × Text → Text
+  trust finishes
+  out, [], _, _, _                     ↦ out
+  out, item ∷ rest, line, step, blank  ↦ each_braced (item_onto (out ⧺ line) item line step blank ⧺ ending item rest) rest line step blank
+
+test css_values from "CSS Syntax Module Level 3, 4. Tokenization"
+  "a\\62 c{x:1e3px}"     ↦ [Name "abc", Held "{" [Name "x", Sign ":", Measure "1e3" "px"]]
+  "rgb(1,2%"             ↦ [Called "rgb" [Amount "1", Sign ",", Percent "2"]]
+  "url( a.png ) url('b"  ↦ [Url "a.png", Space, Called "url" [Quote "b"]]
+  "\"a\nb) /* */ -->"    ↦ [BadQuote, Space, Name "b", Sign ")", Space, Sign "-->"]
+  "#1a #a1 @b\\"         ↦ [Hash "1a" False, Space, Hash "a1" True, Space, AtName "b\u{fffd}"]
+
+test read_css from "CSS Syntax Module Level 3, 5. Parsing"
+  "@import 'a';p{color:red!important}"  ↦ [AtRule "import" [Quote "a"] None, StyleRule [Name "p"] [Declaration "color" [Name "red"] True]]
+  "a{b:hover{c:d}x;--y:{z}}"            ↦ [StyleRule [Name "a"] [StyleRule [Name "b", Sign ":", Name "hover"] [Declaration "c" [Name "d"] False], Skipped [Name "x"], Declaration "--y" [Held "{" [Name "z"]] False]]
+  "--a:b{} c"                           ↦ [Skipped [Name "--a", Sign ":", Name "b", Held "{" []], Skipped [Name "c"]]
+
+rewritten : Text → Text × Text
+  t ↦ read_css t ▷ (items ↦ (css_text items, css_small items))
+
+test rewritten from "CSS Syntax Module Level 3, 9. Serialization"
+  "@media (a){b , c{d:e ;}}" ↦ ("@media (a) {\n  b , c {\n    d: e;\n  }\n}\n", "@media (a){b , c{d:e;}}")
+
+test values_text from "CSS Syntax Module Level 3, 9. Serialization"
+  [Name "a", Name "b", Amount "1", Name "e3"]            ↦ "a/**/b/**/1/**/e3"
+  [Measure "1" "e3", Name "1a", Name "-", Name "--"]     ↦ "1\\65 3/**/\\31 a/**/\\-/**/--"
+  [Name "U", Amount "+26", Sign "/", Sign "*"]           ↦ "U+26//**/*"
+  [Quote "a\"\n", Url "a b)", Sign "\\", Space, BadUrl]  ↦ "\"a\\\"\\a \"url(a\\ b\\))\\\n url(()"
+
+read_nth : Text → Maybe (ℤ × ℤ)
+  t ↦ nth (css_values t)
+
+test read_nth from "CSS Syntax Module Level 3, 6. The An+B microsyntax"
+  "2n + 1"  ↦ Some (2, 1)
+  "-N-3"    ↦ Some (-1, -3)
+  "+ n"     ↦ None
+  "n- 5"    ↦ Some (1, -5)
+  "odd"     ↦ Some (2, 1)
+  "n +-1"   ↦ None
+
+read_ranges : Text → Maybe (List (ℤ × ℤ))
+  t ↦ character_ranges (css_values t)
+
+test read_ranges from "CSS Syntax Module Level 3, 7. The Unicode-Range microsyntax"
+  "U+26, u+4??,U+0-7F"  ↦ Some [(0x26, 0x26), (0x400, 0x4ff), (0, 0x7f)]
+  "U+0025-00FF"         ↦ Some [(0x25, 0xff)]
+  "U+5-4"               ↦ None
+  "U+110000"            ↦ None
+  "U+1e3-2f0"           ↦ Some [(0x1e3, 0x2f0)]

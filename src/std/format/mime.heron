@@ -1,0 +1,527 @@
+gives Entity ⊎, Content ⊎, Address ⊎, BadMime ⊎, mime_from, mime_bytes, header, with_header, text_of, text_in, content_type, parameters, with_parameters, decoded_words, encoded_words, addresses_from, addresses_text, mail_date, moment_of_mail, headers_at
+
+use std/data/bytes (joined, latin_text, lossy_text, place_of, same_letters)
+use std/data/list (any, find_first)
+use std/encoding/base64
+use std/encoding/hex
+use std/encoding/percent
+use std/encoding/quoted_printable
+use std/encoding/utf16
+use std/number/integer (whole)
+use std/text/text (characters, from_characters, lower, pad_start, split, starts_with, trim, without_end, without_start, words)
+use std/time/calendar (Civil, Day, civil_from, civil_number, is_civil, weekday)
+
+Content = Leaf (Array Byte) ⊎ Parts (List Entity) ⊎ Message Entity
+Entity  = Entity {headers : List (Text × Text), content : Content}
+Address = Mailbox Text Text ⊎ Group Text (List Address)
+BadMime = BadMime Text
+Token   = Word Text ⊎ Quote Text ⊎ Note Text ⊎ Mark Char ⊎ Gap
+Piece   = Plain Text ⊎ Coded Text (Array Byte)
+Value   = Value {name : Text, place : ℤ, coded : Bool, text : Text}
+
+most_levels = 64
+
+line_break : Array Byte = bytes "\r\n"
+
+mime_from : Array Byte → Entity
+  b ↦ entity_from b "text/plain" 0
+
+entity_from : Array Byte × Text × ℤ → Entity
+  trust finishes
+  b, usual, level  ↦ headers_at b 0 ▷ (headers, at ↦ part b at (#b - at) ▷ (rest ↦ (header_in headers "content-type" ▷ (Some t ↦ t; None ↦ usual)) ▷ (type ↦ parameters type ▷ (kind, settings ↦ lower kind ▷ (kind ↦ Entity {headers, content = level ≥ most_levels ▷ (
+      True ↦ Leaf rest;
+      False ↦ (starts_with kind "multipart/", value_of settings "boundary", kind = "message/rfc822") ▷ (
+      True, Some boundary, _ ↦ parts_between rest (bytes ("--" ⧺ boundary)) 0 None [] ▷ (
+      [] ↦ Leaf rest;
+      inside ↦ Parts (map inside (inner ↦ entity_from inner (kind = "multipart/digest" ▷ (True ↦ "message/rfc822"; False ↦ "text/plain")) (level + 1))));
+      _, _, True ↦ Message (entity_from rest "text/plain" (level + 1));
+      _ ↦ Leaf (unpacked rest (header_in headers "content-transfer-encoding"))))})))))
+
+unpacked : Array Byte × Maybe Text → Array Byte
+  b, Some way  ↦ lower (trim way) ▷ (
+      "base64" ↦ from_base64 (base64_letters b) ▷ (found ↦ found; ✗ _ ↦ b);
+      "quoted-printable" ↦ from_quoted_loosely b;
+      _ ↦ b)
+  b, None      ↦ b
+
+base64_letters : Array Byte → Text
+  b ↦ each_base64_letter b 0 (array (#b) 0) 0 ▷ (made, size ↦ lossy_text (part (freeze made) 0 (size mod 4 = 1 ▷ (True ↦ size - 1; False ↦ size))))
+
+each_base64_letter : Array Byte × ℤ × (Array Byte)¹ × ℤ → (Array Byte)¹ × ℤ
+  b, at, made, to  ↦ item_at b at ▷ (c ↦ c ∈ 48‥57 ∨ c ∈ 65‥90 ∨ c ∈ 97‥122 ∨ c = 43 ∨ c = 47 ▷ (True ↦ each_base64_letter b (at + 1) (put_at made to c) (to + 1); False ↦ c = 61 ▷ (True ↦ (made, to); False ↦ each_base64_letter b (at + 1) made to)))   when at < #b
+  _, _, made, to   ↦ (made, to)
+
+line_end : Array Byte × ℤ → ℤ × ℤ
+  b, at ↦ place_of b 10 at ▷ (None ↦ (#b, #b); Some end ↦ (end > at ∧ item_at b (end - 1) = 13 ▷ (True ↦ end - 1; False ↦ end), end + 1))
+
+parts_between : Array Byte × Array Byte × ℤ × Maybe ℤ × List (Array Byte) → List (Array Byte)
+  trust finishes
+  b, mark, at, start, found  ↦ at ≥ #b ▷ (
+      True ↦ reverse (start ▷ (Some from ↦ part b from (#b - from) ∷ found; None ↦ found));
+      False ↦ line_end b at ▷ (end, next ↦ mark_kind b at end mark ▷ (
+          0 ↦ parts_between b mark next start found;
+          kind ↦ (start ▷ (Some from ↦ part_before b from at ∷ found; None ↦ found)) ▷ (found ↦ kind = 2 ▷ (True ↦ reverse found; False ↦ parts_between b mark next (Some next) found)))))
+
+part_before : Array Byte × ℤ × ℤ → Array Byte
+  b, from, at ↦ at - 1 > from ∧ item_at b (at - 1) = 10 ∧ item_at b (at - 2) = 13 ▷ (True ↦ part b from (at - 2 - from); False ↦ at > from ▷ (True ↦ part b from (at - 1 - from); False ↦ []))
+
+mark_kind : Array Byte × ℤ × ℤ × Array Byte → 0‥2
+  b, at, end, mark ↦ end - at ≥ #mark ∧ part b at (#mark) = mark ▷ (
+      False ↦ 0;
+      True ↦ trim (lossy_text (part b (at + #mark) (end - at - #mark))) ▷ ("" ↦ 1; "--" ↦ 2; _ ↦ 0))
+
+headers_at : Array Byte × ℤ → List (Text × Text) × ℤ
+  b, at ↦ each_header b at []
+
+each_header : Array Byte × ℤ × List (Text × Text) → List (Text × Text) × ℤ
+  trust finishes
+  b, at, found  ↦ at < 0 ∨ at ≥ #b ▷ (True ↦ (reverse found, #b); False ↦ line_end b at ▷ (end, next ↦ end ≤ at ▷ (
+      True ↦ (reverse found, next);
+      False ↦ colon_at b at end ▷ (
+          None ↦ at = 0 ∧ end - at > 5 ∧ part b 0 5 = bytes "From " ▷ (True ↦ each_header b next found; False ↦ (reverse found, at));
+          Some colon ↦ value_until b (colon + 1) end next [] ▷ (value, next ↦ each_header b next ((trim (lossy_text (part b at (colon - at))), trim value) ∷ found))))))
+
+colon_at : Array Byte × ℤ × ℤ → Maybe ℤ
+  b, at, end ↦ place_of b 58 at ▷ (Some colon ↦ colon < end ∧ colon > at ∧ is_name b at colon ▷ (True ↦ Some colon; False ↦ None); None ↦ None)
+
+is_name : Array Byte × ℤ × ℤ → Bool
+  b, at, end  ↦ (item_at b at ∈ 33‥126 ∨ at > 0 ∧ is_gap (item_at b at) ∧ only_gaps b at end) ∧ is_name b (at + 1) end   when at < end
+  _, _, _     ↦ True
+
+only_gaps : Array Byte × ℤ × ℤ → Bool
+  b, at, end ↦ at ≥ end ∨ is_gap (item_at b at) ∧ only_gaps b (at + 1) end
+
+is_gap : ℤ → Bool
+  c ↦ c = 32 ∨ c = 9
+
+value_until : Array Byte × ℤ × ℤ × ℤ × List (Array Byte) → Text × ℤ
+  trust finishes
+  b, from, end, next, found  ↦ (from < end ▷ (True ↦ part b from (end - from) ∷ found; False ↦ found)) ▷ (found ↦ next < #b ∧ is_gap (item_at b next) ▷ (
+      True ↦ line_end b next ▷ (end, after ↦ value_until b next end after found);
+      False ↦ (lossy_text (joined (reverse found)), next)))
+
+header_in : List (Text × Text) × Text → Maybe Text
+  headers, name ↦ find_first headers (key, _ ↦ same_letters (bytes key) (bytes name)) ▷ (Some (_, value) ↦ Some value; None ↦ None)
+
+value_of : List (Text × Text) × Text → Maybe Text
+  settings, name ↦ find_first settings (key, _ ↦ key = name) ▷ (Some (_, value) ↦ Some value; None ↦ None)
+
+header : Entity × Text → Maybe Text
+  e, name ↦ header_in e.headers name
+
+with_header : Entity × Text × Text → Entity
+  e, name, value ↦ e {headers = header_in e.headers name ▷ (
+      None ↦ e.headers ⧺ [(name, value)];
+      Some _ ↦ map e.headers (key, old ↦ same_letters (bytes key) (bytes name) ▷ (True ↦ (key, value); False ↦ (key, old))))}
+
+content_type : Entity → Text × List (Text × Text)
+  e ↦ header e "content-type" ▷ (Some t ↦ parameters t ▷ (kind, found ↦ (lower kind, found)); None ↦ ("text/plain", []))
+
+text_of : Entity → Maybe Text
+  e ↦ e.content ▷ (Leaf b ↦ content_type e ▷ (_, settings ↦ text_in (value_of settings "charset" ▷ (Some w ↦ w; None ↦ "utf-8")) b); _ ↦ None)
+
+text_in : Text × Array Byte → Maybe Text
+  charset, b ↦ lower (trim charset) ▷ (
+      "utf-8" ↦ Some (lossy_text b);
+      "utf8" ↦ Some (lossy_text b);
+      "us-ascii" ↦ Some (lossy_text b);
+      "ascii" ↦ Some (lossy_text b);
+      "iso-8859-1" ↦ Some (latin_text b);
+      "latin1" ↦ Some (latin_text b);
+      "iso-8859-15" ↦ Some (from_characters (map (characters (latin_text b)) euro_letter));
+      "windows-1252" ↦ Some (from_characters (map (characters (latin_text b)) windows_letter));
+      "cp1252" ↦ Some (from_characters (map (characters (latin_text b)) windows_letter));
+      "utf-16le" ↦ from_utf16 b ▷ (t ↦ Some t; ✗ _ ↦ None);
+      "utf-16be" ↦ from_utf16_big b ▷ (t ↦ Some t; ✗ _ ↦ None);
+      _ ↦ None)
+
+euro_letter : Char → Char
+  '¤'  ↦ '€'
+  '¦'  ↦ 'Š'
+  '¨'  ↦ 'š'
+  '´'  ↦ 'Ž'
+  '¸'  ↦ 'ž'
+  '¼'  ↦ 'Œ'
+  '½'  ↦ 'œ'
+  '¾'  ↦ 'Ÿ'
+  c    ↦ c
+
+windows_letters : Array ℤ = [0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178]
+
+windows_letter : Char → Char
+  c ↦ code c ▷ (n ↦ n ∈ 128‥159 ▷ (True ↦ scalar (item_at windows_letters (n - 128)); False ↦ c))
+
+tokens : List Char × Text → List Token
+  letters, marks ↦ each_token letters (characters marks) []
+
+each_token : List Char × List Char × List Token → List Token
+  trust finishes
+  [], _, found              ↦ reverse found
+  '"' ∷ rest, marks, found  ↦ quoted_until rest [] ▷ (t, rest ↦ each_token rest marks (Quote t ∷ found))
+  '(' ∷ rest, marks, found  ↦ note_until rest 1 [] ▷ (t, rest ↦ each_token rest marks (Note t ∷ found))
+  '[' ∷ rest, marks, found  ↦ literal_until rest ['['] ▷ (t, rest ↦ each_token rest marks (Word t ∷ found))
+  c ∷ rest, marks, found    ↦ c = ' ' ∨ c = '\t' ▷ (
+      True ↦ each_token rest marks (found ▷ (Gap ∷ _ ↦ found; _ ↦ Gap ∷ found));
+      False ↦ any marks (m ↦ m = c) ▷ (True ↦ each_token rest marks (Mark c ∷ found); False ↦ word_until rest marks [c] ▷ (t, rest ↦ each_token rest marks (Word t ∷ found))))
+
+quoted_until : List Char × List Char → Text × List Char
+  '"' ∷ rest, found       ↦ (from_characters (reverse found), rest)
+  '\\' ∷ c ∷ rest, found  ↦ quoted_until rest (c ∷ found)
+  c ∷ rest, found         ↦ quoted_until rest (c ∷ found)
+  [], found               ↦ (from_characters (reverse found), [])
+
+note_until : List Char × ℤ × List Char → Text × List Char
+  ')' ∷ rest, 1, found       ↦ (from_characters (reverse found), rest)
+  ')' ∷ rest, n, found       ↦ note_until rest (n - 1) (')' ∷ found)
+  '(' ∷ rest, n, found       ↦ note_until rest (n + 1) ('(' ∷ found)
+  '\\' ∷ c ∷ rest, n, found  ↦ note_until rest n (c ∷ found)
+  c ∷ rest, n, found         ↦ note_until rest n (c ∷ found)
+  [], _, found               ↦ (from_characters (reverse found), [])
+
+literal_until : List Char × List Char → Text × List Char
+  ']' ∷ rest, found  ↦ (from_characters (reverse (']' ∷ found)), rest)
+  c ∷ rest, found    ↦ literal_until rest (c ∷ found)
+  [], found          ↦ (from_characters (reverse found), [])
+
+word_until : List Char × List Char × List Char → Text × List Char
+  c ∷ rest, marks, found  ↦ word_until rest marks (c ∷ found)   when ¬ any (' ' ∷ '\t' ∷ '"' ∷ '(' ∷ marks) (m ↦ m = c)
+  rest, _, found          ↦ (from_characters (reverse found), rest)
+
+parameters : Text → Text × List (Text × Text)
+  t ↦ keep (tokens (characters t) ";=") is_told ▷ (found ↦ first_words found "" ▷ (kind, rest ↦ (kind, together (each_value rest []))))
+
+is_told : Token → Bool
+  Gap     ↦ False
+  Note _  ↦ False
+  _       ↦ True
+
+first_words : List Token × Text → Text × List Token
+  Mark ';' ∷ rest, made  ↦ (made, rest)
+  Word w ∷ rest, made    ↦ first_words rest (made = "" ▷ (True ↦ w; False ↦ made ⧺ " " ⧺ w))
+  Quote w ∷ rest, made   ↦ first_words rest (made ⧺ w)
+  _ ∷ rest, made         ↦ first_words rest made
+  [], made               ↦ (made, [])
+
+each_value : List Token × List Value → List Value
+  Word name ∷ Mark '=' ∷ Word t ∷ rest, found  ↦ value_end rest t ▷ (t, rest ↦ each_value rest (value_named (lower name) t ∷ found))
+  Word name ∷ Mark '=' ∷ Quote t ∷ rest, found  ↦ each_value rest (value_named (lower name) t ∷ found)
+  Word name ∷ Mark '=' ∷ rest, found  ↦ each_value rest (value_named (lower name) "" ∷ found)
+  _ ∷ rest, found                     ↦ each_value rest found
+  [], found                           ↦ reverse found
+
+value_end : List Token × Text → Text × List Token
+  Mark '=' ∷ rest, t  ↦ value_end rest (t ⧺ "=")
+  Word w ∷ rest, t    ↦ (rest ▷ (Mark '=' ∷ _ ↦ (t, Word w ∷ rest); _ ↦ value_end rest (t ⧺ (without_end t "=" ▷ (Some _ ↦ w; None ↦ " " ⧺ w)))))
+  rest, t             ↦ (t, rest)
+
+value_named : Text × Text → Value
+  name, text ↦ split name "*" ▷ (
+      [base] ↦ Value {name = base, place = 0, coded = False, text};
+      [base, ""] ↦ Value {name = base, place = 0, coded = True, text};
+      [base, n] ↦ Value {name = base, place = number_or n, coded = False, text};
+      [base, n, ""] ↦ Value {name = base, place = number_or n, coded = True, text};
+      _ ↦ Value {name, place = 0, coded = False, text})
+
+number_or : Text → ℤ
+  t ↦ whole t ▷ (n ↦ n; ✗ _ ↦ 0)
+
+together : List Value → List (Text × Text)
+  trust finishes
+  []            ↦ []
+  first ∷ rest  ↦ keep rest (v ↦ v.name = first.name) ▷ (more ↦ (first.name, value_text (in_places (first ∷ more) 0 [])) ∷ together (keep rest (v ↦ v.name ≠ first.name)))
+
+in_places : List Value × ℤ × List Value → List Value
+  trust finishes
+  all, n, found  ↦ (n = 0 ▷ (True ↦ keep all (v ↦ v.place = 0 ∧ v.coded) ⧺ all; False ↦ all)) ▷ (choice ↦ find_first choice (v ↦ v.place = n) ▷ (Some v ↦ in_places all (n + 1) (v ∷ found); None ↦ reverse found))
+
+value_text : List Value → Text
+  values ↦ values ▷ (
+      Value {text, coded = True} ∷ rest ↦ (split text "'" ▷ (charset ∷ _ ∷ more ↦ (charset, join more "'"); _ ↦ ("utf-8", text))) ▷ (charset, first ↦ joined (uncoded first ∷ map rest (v ↦ v.coded ▷ (True ↦ uncoded v.text; False ↦ bytes v.text))) ▷ (b ↦ text_in charset b ▷ (Some t ↦ t; None ↦ lossy_text b)));
+      _ ↦ join (map values (v ↦ v.coded ▷ (True ↦ lossy_text (uncoded v.text); False ↦ v.text))) "")
+
+uncoded : Text → Array Byte
+  t ↦ joined (split t "%" ▷ (first ∷ rest ↦ bytes first ∷ map rest (w ↦ #(bytes w) ≥ 2 ▷ (True ↦ from_hex (lossy_text (part (bytes w) 0 2)) ▷ (b ↦ b ⧺ part (bytes w) 2 (#(bytes w) - 2); ✗ _ ↦ bytes ("%" ⧺ w)); False ↦ bytes ("%" ⧺ w))); [] ↦ []))
+
+with_parameters : Text × List (Text × Text) → Text
+  kind, settings ↦ fold settings kind (t, (name, value) ↦ t ⧺ "; " ⧺ name ⧺ (is_word value ▷ (True ↦ "=" ⧺ value; False ↦ is_ascii value ▷ (True ↦ "=" ⧺ quoted value; False ↦ "*=UTF-8''" ⧺ to_percent value))))
+
+quoted : Text → Text
+  t ↦ from_characters (each_quoted (characters t) ['"']) ⧺ "\""
+
+each_quoted : List Char × List Char → List Char
+  [], made        ↦ reverse made
+  c ∷ rest, made  ↦ each_quoted rest (c = '"' ∨ c = '\\' ▷ (True ↦ c ∷ '\\' ∷ made; False ↦ c ∷ made))
+
+is_ascii : Text → Bool
+  t ↦ every (characters t) (c ↦ code c ∈ 32‥126)
+
+every : ∀ A. List A × (A → Bool) → Bool
+  all, fits ↦ ¬ any all (x ↦ ¬ fits x)
+
+is_word : Text → Bool
+  t ↦ t ≠ "" ∧ every (characters t) (c ↦ code c ∈ 33‥126 ∧ ¬ any (characters "()<>@,;:\\\"/[]?=*'%") (m ↦ m = c))
+
+decoded_words : Text → Text
+  t ↦ told (without_gaps (each_piece (characters t) [] []))
+
+each_piece : List Char × List Char × List Piece → List Piece
+  trust finishes
+  [], plain, found                ↦ reverse (with_plain plain found)
+  '=' ∷ '?' ∷ rest, plain, found  ↦ coded_at rest ▷ (Some (piece, rest) ↦ each_piece rest [] (piece ∷ with_plain plain found); None ↦ each_piece rest ('?' ∷ '=' ∷ plain) found)
+  c ∷ rest, plain, found          ↦ each_piece rest (c ∷ plain) found
+
+with_plain : List Char × List Piece → List Piece
+  [], found     ↦ found
+  plain, found  ↦ Plain (from_characters (reverse plain)) ∷ found
+
+coded_at : List Char → Maybe (Piece × List Char)
+  letters ↦ until_question letters [] ▷ (
+      Some (charset, way ∷ '?' ∷ rest) ↦ until_question rest [] ▷ (
+      Some (content, '=' ∷ rest) ↦ (way = 'Q' ∨ way = 'q', way = 'B' ∨ way = 'b') ▷ (
+      True, _ ↦ Some (Coded (charset_name charset) (uncoded (joined_words content)), rest);
+      _, True ↦ Some (Coded (charset_name charset) (from_base64 (base64_letters (bytes content)) ▷ (b ↦ b; ✗ _ ↦ [])), rest);
+      _ ↦ None);
+      _ ↦ None);
+      _ ↦ None)
+
+joined_words : Text → Text
+  t ↦ from_characters (map (characters (join (split t "%") "=25")) (c ↦ c ▷ ('=' ↦ '%'; '_' ↦ ' '; _ ↦ c)))
+
+charset_name : Text → Text
+  t ↦ split t "*" ▷ (w ∷ _ ↦ lower w; [] ↦ "")
+
+until_question : List Char × List Char → Maybe (Text × List Char)
+  '?' ∷ rest, found  ↦ Some (from_characters (reverse found), rest)
+  c ∷ rest, found    ↦ c = ' ' ▷ (True ↦ None; False ↦ until_question rest (c ∷ found))
+  [], _              ↦ None
+
+without_gaps : List Piece → List Piece
+  trust finishes
+  Coded a x ∷ Plain t ∷ Coded b y ∷ rest  ↦ trim t = "" ▷ (True ↦ without_gaps (Coded a x ∷ Coded b y ∷ rest); False ↦ Coded a x ∷ Plain t ∷ without_gaps (Coded b y ∷ rest))
+  Coded a x ∷ Coded b y ∷ rest  ↦ a = b ▷ (True ↦ without_gaps (Coded a (x ⧺ y) ∷ rest); False ↦ Coded a x ∷ without_gaps (Coded b y ∷ rest))
+  piece ∷ rest                  ↦ piece ∷ without_gaps rest
+  []                            ↦ []
+
+told : List Piece → Text
+  pieces ↦ join (map pieces (p ↦ p ▷ (Plain t ↦ t; Coded charset b ↦ text_in charset b ▷ (Some t ↦ t; None ↦ lossy_text b)))) ""
+
+encoded_words : Text → Text
+  t ↦ is_ascii t ∧ #(split t "=?") = 1 ▷ (True ↦ t; False ↦ join (map (chunks_of (characters t) [] 0 []) (chunk ↦ "=?UTF-8?B?" ⧺ to_base64 (bytes chunk) ⧺ "?=")) " ")
+
+chunks_of : List Char × List Char × ℤ × List Text → List Text
+  [], [], _, found           ↦ reverse found
+  [], chunk, _, found        ↦ reverse (from_characters (reverse chunk) ∷ found)
+  c ∷ rest, chunk, n, found  ↦ #(bytes (text c)) ▷ (size ↦ n + size > 45 ▷ (True ↦ chunks_of rest [c] size (from_characters (reverse chunk) ∷ found); False ↦ chunks_of rest (c ∷ chunk) (n + size) found))
+
+addresses_from : Text → List Address
+  t ↦ addresses_in (tokens (characters t) "<>@,:;") [] [] ▷ (found, _ ↦ found)
+
+addresses_in : List Token × List Token × List Address → List Address × List Token
+  trust finishes
+  [], held, found               ↦ (reverse (with_bare held found), [])
+  Mark ';' ∷ rest, held, found  ↦ (reverse (with_bare held found), rest)
+  Mark ',' ∷ rest, held, found  ↦ addresses_in rest [] (with_bare held found)
+  Mark ':' ∷ rest, held, found  ↦ addresses_in rest [] [] ▷ (inside, rest ↦ addresses_in rest [] (Group (phrase (reverse held)) inside ∷ found))
+  Mark '<' ∷ rest, held, found  ↦ until_closed rest [] ▷ (inside, rest ↦ addresses_in rest [] (Mailbox (phrase (reverse held)) (spec inside) ∷ found))
+  token ∷ rest, held, found     ↦ addresses_in rest (token ∷ held) found
+
+until_closed : List Token × List Token → List Token × List Token
+  Mark '>' ∷ rest, found  ↦ (reverse found, rest)
+  Mark ':' ∷ rest, _      ↦ until_closed rest []
+  token ∷ rest, found     ↦ until_closed rest (token ∷ found)
+  [], found               ↦ (reverse found, [])
+
+with_bare : List Token × List Address → List Address
+  held, found ↦ spec (reverse held) ▷ ("" ↦ found; address ↦ Mailbox (noted held) address ∷ found)
+
+noted : List Token → Text
+  []          ↦ ""
+  Note t ∷ _  ↦ decoded_words t
+  _ ∷ rest    ↦ noted rest
+
+spec : List Token → Text
+  held ↦ join (map held (t ↦ t ▷ (Word w ↦ w; Quote w ↦ is_dotted w ▷ (True ↦ w; False ↦ quoted w); Mark c ↦ text c; _ ↦ ""))) ""
+
+is_dotted : Text → Bool
+  t ↦ every (split t ".") is_word
+
+phrase : List Token → Text
+  held ↦ trim (join (map (without_ends held) (t ↦ t ▷ (Word w ↦ w; Quote w ↦ w; Mark c ↦ text c; Gap ↦ " "; Note _ ↦ ""))) "") ▷ (t ↦ t = "" ▷ (True ↦ noted held; False ↦ decoded_words t))
+
+without_ends : List Token → List Token
+  Gap ∷ Note _ ∷ rest  ↦ without_ends rest
+  t ∷ rest             ↦ t ∷ without_ends rest
+  []                   ↦ []
+
+addresses_text : List Address → Text
+  all ↦ join (map all address_text) ", "
+
+address_text : Address → Text
+  Mailbox "" address    ↦ address
+  Mailbox name address  ↦ name_text name ⧺ " <" ⧺ address ⧺ ">"
+  Group name inside     ↦ name_text name ⧺ ": " ⧺ join (map inside address_text) ", " ⧺ ";"
+
+name_text : Text → Text
+  t ↦ encoded_words t ▷ (made ↦ made ≠ t ▷ (True ↦ made; False ↦ every (split t " ") is_word ▷ (True ↦ t; False ↦ quoted t)))
+
+days : List Text = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+months : List Text = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+nth : List Text × ℤ → Text
+  w ∷ rest, n  ↦ n ≤ 1 ▷ (True ↦ w; False ↦ nth rest (n - 1))
+  [], _        ↦ ""
+
+place_in : List Text × Text × ℤ → ℤ
+  w ∷ rest, wanted, n  ↦ lower w = wanted ▷ (True ↦ n; False ↦ place_in rest wanted (n + 1))
+  [], _, _             ↦ 0
+
+two : ℤ → Text
+  n ↦ pad_start (decimal n) 2 '0'
+
+mail_date : ℤ × ℤ → Text
+  time, offset ↦ (civil_from ((time + offset * 60000) * 1000000), offset < 0 ▷ (True ↦ ("-", 0 - offset); False ↦ ("+", offset))) ▷ (Civil date hour minute second _, (sign, away) ↦
+      nth days (weekday date) ⧺ ", " ⧺ decimal date.day ⧺ " " ⧺ nth months date.month ⧺ " " ⧺ pad_start (decimal date.year) 4 '0' ⧺ " " ⧺ two hour ⧺ ":" ⧺ two minute ⧺ ":" ⧺ two second ⧺ " " ⧺ sign ⧺ two (away / 60) ⧺ two (away mod 60))
+
+moment_of_mail : Text → Maybe (ℤ × ℤ)
+  t ↦ words (join (map (tokens (characters t) ",") (x ↦ x ▷ (Word w ↦ w; Gap ↦ " "; Mark _ ↦ ", "; _ ↦ ""))) "") ▷ (
+      first ∷ rest ↦ without_end first "," ▷ (Some _ ↦ dated rest; None ↦ rest ▷ ("," ∷ rest ↦ dated rest; _ ↦ dated (first ∷ rest)));
+      [] ↦ None)
+
+dated : List Text → Maybe (ℤ × ℤ)
+  [day, month, year, clock]  ↦ dated_in day month year clock "-0000"
+  day ∷ month ∷ year ∷ clock ∷ zone ∷ _  ↦ dated_in day month year clock zone
+  _                          ↦ None
+
+dated_in : Text × Text × Text × Text × Text → Maybe (ℤ × ℤ)
+  day, month, year, clock, zone ↦ (number day, place_in months (lower (first_three month)) 1, year_from year, map (split clock ":") number, zone_minutes zone) ▷ (
+      Some day, month, Some year, [Some hour, Some minute], offset ↦ moment_at (Civil (Day year month day) hour minute 0 0) offset;
+      Some day, month, Some year, [Some hour, Some minute, Some second], offset ↦ moment_at (Civil (Day year month day) hour minute (second = 60 ▷ (True ↦ 59; False ↦ second)) 0) offset;
+      _ ↦ None)
+
+first_three : Text → Text
+  t ↦ characters t ▷ (a ∷ b ∷ c ∷ _ ↦ from_characters [a, b, c]; _ ↦ t)
+
+moment_at : Civil × ℤ → Maybe (ℤ × ℤ)
+  civil, offset ↦ is_civil civil ▷ (True ↦ Some (civil_number civil / 1000000 - offset * 60000, offset); False ↦ None)
+
+number : Text → Maybe ℤ
+  t ↦ t ≠ "" ∧ every (characters t) (c ↦ code c ∈ 48‥57) ▷ (True ↦ whole t ▷ (n ↦ Some n; ✗ _ ↦ None); False ↦ None)
+
+year_from : Text → Maybe ℤ
+  t ↦ number t ▷ (Some n ↦ Some (#(bytes t) ≥ 4 ▷ (True ↦ n; False ↦ n + (n < 50 ∧ #(bytes t) < 3 ▷ (True ↦ 2000; False ↦ 1900)))); None ↦ None)
+
+zone_minutes : Text → ℤ
+  zone ↦ (without_start zone "+", without_start zone "-") ▷ (
+      Some t, _ ↦ clock_minutes t;
+      _, Some t ↦ 0 - clock_minutes t;
+      _ ↦ lower zone ▷ ("edt" ↦ -240; "est" ↦ -300; "cdt" ↦ -300; "cst" ↦ -360; "mdt" ↦ -360; "mst" ↦ -420; "pdt" ↦ -420; "pst" ↦ -480; _ ↦ 0))
+
+clock_minutes : Text → ℤ
+  t ↦ number t ▷ (Some n ↦ n / 100 * 60 + n mod 100; None ↦ 0)
+
+mime_bytes : Entity → Array Byte ✗ BadMime
+  trust finishes
+  e  ↦ e.content ▷ (
+      Leaf b ↦ leaf_way e b ▷ (e, way ↦ joined [headers_bytes e.headers, packed b way]);
+      Message inner ↦ headers_bytes e.headers ⧺ mime_bytes inner;
+      Parts parts ↦ map_bytes parts ▷ (made ↦ content_type e ▷ (kind, settings ↦ free_boundary (value_of settings "boundary") made 0 ▷ (boundary ↦ starts_with kind "multipart/" ▷ (
+          False ✗ BadMime "an entity with parts needs a type that starts with multipart/";
+          True ↦ with_header e "Content-Type" (with_parameters kind (keep settings (name, _ ↦ name ≠ "boundary") ⧺ [("boundary", boundary)])) ▷ (e ↦
+          joined [headers_bytes e.headers, joined (map made (b ↦ joined [bytes ("--" ⧺ boundary ⧺ "\r\n"), b, line_break])), bytes ("--" ⧺ boundary ⧺ "--\r\n")]))))))
+
+map_bytes : List Entity → List (Array Byte) ✗ BadMime
+  trust finishes
+  []        ↦ []
+  e ∷ rest  ↦ mime_bytes e ∷ map_bytes rest
+
+free_boundary : Maybe Text × List (Array Byte) × ℤ → Text
+  trust finishes
+  Some wanted, made, n  ↦ is_free wanted made ▷ (True ↦ wanted; False ↦ free_boundary None made n)
+  None, made, n         ↦ "=_part_" ⧺ decimal n ▷ (boundary ↦ is_free boundary made ▷ (True ↦ boundary; False ↦ free_boundary None made (n + 1)))
+
+is_free : Text × List (Array Byte) → Bool
+  boundary, made ↦ bytes ("--" ⧺ boundary) ▷ (mark ↦ boundary ≠ "" ∧ #(bytes boundary) ≤ 70 ∧ ¬ any made (b ↦ has_line b mark 0))
+
+has_line : Array Byte × Array Byte × ℤ → Bool
+  trust finishes
+  b, mark, at  ↦ at < #b ∧ (#b - at ≥ #mark ∧ part b at (#mark) = mark ∨ (line_end b at ▷ (_, next ↦ has_line b mark next)))
+
+leaf_way : Entity × Array Byte → Entity × Text
+  e, b ↦ header e "content-transfer-encoding" ▷ (
+      Some way ↦ (e, lower (trim way));
+      None ↦ is_simple b 0 0 ▷ (True ↦ (e, "7bit"); False ↦ (content_type e ▷ (kind, _ ↦ starts_with kind "text/" ▷ (True ↦ "quoted-printable"; False ↦ "base64"))) ▷ (way ↦ (with_header e "Content-Transfer-Encoding" way, way))))
+
+is_simple : Array Byte × ℤ × ℤ → Bool
+  b, at, wide  ↦ item_at b at ▷ (
+      13 ↦ at + 1 < #b ∧ item_at b (at + 1) = 10 ∧ is_simple b (at + 2) 0;
+      c ↦ (c ∈ 32‥126 ∨ c = 9) ∧ wide < 998 ∧ is_simple b (at + 1) (wide + 1))
+      when at ≥ 0 ∧ at < #b
+  _, _, _      ↦ True
+
+packed : Array Byte × Text → Array Byte
+  b, "base64"            ↦ in_lines (bytes (to_base64 b))
+  b, "quoted-printable"  ↦ bytes (to_quoted b)
+  b, _                   ↦ b
+
+in_lines : Array Byte → Array Byte
+  b ↦ joined (each_line b 0 [])
+
+each_line : Array Byte × ℤ × List (Array Byte) → List (Array Byte)
+  b, at, found  ↦ (#b - at > 76 ▷ (True ↦ 76; False ↦ #b - at)) ▷ (size ↦ each_line b (at + 76) (line_break ∷ part b at size ∷ found))   when at < #b
+  _, _, found   ↦ reverse found
+
+headers_bytes : List (Text × Text) → Array Byte ✗ BadMime
+  []                    ↦ line_break
+  (name, value) ∷ rest  ↦ header_bytes name value ⧺ headers_bytes rest
+
+header_bytes : Text × Text → Array Byte ✗ BadMime
+  name, value ↦ (name ≠ "" ∧ every (characters name) (c ↦ code c ∈ 33‥126 ∧ c ≠ ':'), any (characters value) (c ↦ code c < 32 ∧ c ≠ '\t' ∨ code c = 127)) ▷ (
+      False, _ ✗ BadMime ("this cannot be the name of a header: " ⧺ name);
+      _, True ✗ BadMime ("the header " ⧺ name ⧺ " holds a sign that is not allowed");
+      _ ↦ bytes (folded_words (split value " ") (name ⧺ ":") (#(bytes name) + 1) ⧺ "\r\n"))
+
+folded_words : List Text × Text × ℤ → Text
+  [], made, _           ↦ made
+  w ∷ rest, made, wide  ↦ #(bytes w) ▷ (size ↦ wide + 1 + size > 78 ∧ w ≠ "" ▷ (True ↦ folded_words rest (made ⧺ "\r\n " ⧺ w) (size + 1); False ↦ folded_words rest (made ⧺ " " ⧺ w) (wide + 1 + size)))
+
+test decoded_words from "RFC 2047"
+  "=?iso-8859-1?q?this=20is=20some=20text?="   ↦ "this is some text"
+  "(=?ISO-8859-1?Q?a?= =?ISO-8859-1?Q?b?=) c"  ↦ "(ab) c"
+  "=?utf-8?Q?=E2=82?=  =?utf-8?Q?=AC?="        ↦ "€"
+  "=?windows-1252?Q?=80=99_?= =?x"             ↦ "€™  =?x"
+
+test encoded_words from "RFC 2047"
+  "plain = text"  ↦ "plain = text"
+  "blå €"         ↦ "=?UTF-8?B?YmzDpSDigqw=?="
+
+test parameters from "RFC 2231"
+  "message/external-body; URL*0=\"ftp://\"; URL*1=\"cs.utk.edu/x\""  ↦ ("message/external-body", [("url", "ftp://cs.utk.edu/x")])
+  "a/b; title*0*=us-ascii'en'more%20; title*1*=%2Afun%2A; title*2=\" isn't it!\""  ↦ ("a/b", [("title", "more *fun* isn't it!")])
+  "text/plain (c) ; charset = utf-8 (x); empty="                     ↦ ("text/plain", [("charset", "utf-8"), ("empty", "")])
+
+addresses_again : Text → List Address × Text
+  t ↦ addresses_from t ▷ (found ↦ (found, addresses_text found))
+
+test addresses_again from "RFC 5322, 3.4 and appendix A"
+  "A Group:Ed Jones <joe@where.test>,\"J. \\\"D\\\"\" <jd@one.test>;"  ↦ ([Group "A Group" [Mailbox "Ed Jones" "joe@where.test", Mailbox "J. \"D\"" "jd@one.test"]], "A Group: Ed Jones <joe@where.test>, \"J. \\\"D\\\"\" <jd@one.test>;")
+  "Pete(A nice \\) chap) <pete(his account)@silly.test(his host)>, x@y (Jo)"  ↦ ([Mailbox "Pete" "pete@silly.test", Mailbox "Jo" "x@y"], "Pete <pete@silly.test>, Jo <x@y>")
+  "<@a,@b:c@d>, \"a b\"@[1.2.3.4]"  ↦ ([Mailbox "" "c@d", Mailbox "" "\"a b\"@[1.2.3.4]"], "c@d, \"a b\"@[1.2.3.4]")
+
+test moment_of_mail from "RFC 5322, 3.3 and 4.3"
+  "Fri, 21 Nov 1997 09:55:06 -0600"  ↦ Some (880127706000, -360)
+  "21 Nov 97 09:55 (a comment) EST"  ↦ Some (880124100000, -300)
+  "Thu, 32 Nov 1997 09:00:00 GMT"    ↦ None
+
+test mail_date from "RFC 5322, 3.3"
+  (880127706000, -360) ↦ "Fri, 21 Nov 1997 09:55:06 -0600"
+
+rewritten : Text → Text
+  t ↦ mime_bytes (mime_from (bytes t)) ▷ (b ↦ lossy_text b; ✗ BadMime why ↦ why)
+
+test rewritten from "RFC 2045 and RFC 2046"
+  "Subject: a\n b\n\nhej\r\n"            ↦ "Subject: a b\r\n\r\nhej\r\n"
+  "Content-Type: text/plain\r\n\r\nblå"  ↦ "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nbl=C3=A5"
+  "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\nAA E=!"  ↦ "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\nAAE=\r\n"
+  "Content-Type: multipart/mixed; boundary=x\r\n\r\nbefore\r\n--x\r\n\r\none\r\n--y\r\n--x \r\nA: b\r\n\r\ntwo\r\n--x--\r\nafter"  ↦ "Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n\r\none\r\n--y\r\n--x\r\nA: b\r\n\r\ntwo\r\n--x--\r\n"
+  "Content-Type: multipart/mixed; boundary=x\r\n\r\nno parts"  ↦ "Content-Type: multipart/mixed; boundary=x\r\n\r\nno parts"

@@ -1,0 +1,535 @@
+gives decode, encode, encode_with, tags
+
+use std/compress/output (BadPack)
+use std/data/array
+use std/data/bytes (joined)
+use std/data/list as lists
+use std/data/words
+use std/format/binary
+use std/format/high_bits
+use std/format/sound
+use std/hash/md5 as md5
+
+Long  = ℤ mod 2^64
+Word  = ℤ mod 2^32
+Wide  = -0x10000000000‥0x10000000000
+Head  = Head {rate : ℤ, channels : 1‥8, bits : 1‥32, total : ℤ, print : Array Byte, at : ℤ}
+Block = Block {size : ℤ, sides : List (Array Wide)}
+Lane  = Lane {at : ℤ, hold : Long, count : 0‥64, made : (Array Wide)¹}
+
+checks : Array (0‥255) = array_by 256 (n ↦ each_check n 8 0x107 256 mod 256)
+long_checks : Array (0‥0xffff) = array_by 256 (n ↦ each_check (n * 256) 8 0x18005 65536 mod 65536)
+gaps : Array (0‥8) = array_by 256 (n ↦ n ≥ 128 ▷ (True ↦ 0; False ↦ n ≥ 64 ▷ (True ↦ 1; False ↦ n ≥ 32 ▷ (True ↦ 2; False ↦ n ≥ 16 ▷ (True ↦ 3; False ↦ n ≥ 8 ▷ (True ↦ 4; False ↦ n ≥ 4 ▷ (True ↦ 5; False ↦ n ≥ 2 ▷ (True ↦ 6; False ↦ n = 1 ▷ (True ↦ 7; False ↦ 8)))))))))
+
+each_check : ℤ × ℤ × ℤ × ℤ → ℤ
+  n, left, _, _              ↦ n   when left ≤ 0
+  n, left, polynomial, size  ↦ each_check (n * 2 ≥ size ▷ (True ↦ residue ((n * 2 mod Word) ⊕ (polynomial mod Word)); False ↦ n * 2)) (left - 1) polynomial size
+
+check : Array Byte × ℤ × ℤ × (0‥255) → 0‥255
+  src, at, end, held  ↦ check src (at + 1) end (item_at checks (residue ((held mod Word) ⊕ (item_at src at mod Word)) mod 256))   when at < end
+  _, _, _, held       ↦ held
+
+long_check : Array Byte × ℤ × ℤ × (0‥0xffff) → 0‥0xffff
+  src, at, end, held  ↦ long_check src (at + 1) end (residue ((held * 256 mod 65536 mod Word) ⊕ (item_at long_checks (residue ((held / 256 mod Word) ⊕ (item_at src at mod Word)) mod 256) mod Word)) mod 65536)   when at < end
+  _, _, _, held       ↦ held
+
+decode : Array Byte × ℤ → Sound ✗ BadPack
+  src, limit ↦ head_of src ▷ (head ↦ within_limit (head.total * head.channels) limit ▷ (_ ↦ each_frame src head head.at 0 limit [] ▷ (blocks, count ↦
+      ensure (head.total = 0 ∨ count = head.total) (#src) "the sound does not have its length" ▷ (_ ↦ freeze (each_block blocks head.channels (array (count * head.channels) 0) 0) ▷ (levels ↦
+      ensure (head.print = zeros 16 ∨ print_of levels head.bits = head.print) (#src) "the samples do not have their checksum" ▷ (_ ↦ sound head.rate head.channels (Whole head.bits levels)))))))
+
+within_limit : ℤ × ℤ → 𝟙 ✗ BadPack
+  count, limit  ✗ TooLarge limit   when count > limit
+  _, _          ↦ ()
+
+print_of : Array Level × (1‥32) → Array Byte
+  levels, bits ↦ md5.digest (level_bytes levels ((bits + 7) / 8))
+
+level_bytes : Array Level × ℤ → Array Byte
+  levels, width ↦ part (freeze (each_level levels width 0 (array (#levels * width + 8) 0))) 0 (#levels * width)
+
+each_level : Array Level × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  levels, _, at, made      ↦ made   when at ≥ #levels
+  levels, width, at, made  ↦ each_level levels width (at + 1) (store32 made (at * width) (item_at levels at mod Word))
+
+Part = Part {kind : ℤ, content : Array Byte}
+
+start_of : Array Byte → ℤ ✗ BadPack
+  src ↦ (#src ≥ 10 ∧ part src 0 3 = bytes "ID3" ▷ (True ↦ 10 + item_at src 6 * 2097152 + item_at src 7 * 16384 + item_at src 8 * 128 + item_at src 9; False ↦ 0)) ▷ (at ↦ ensure (piece src at 4 = bytes "fLaC") at "this is not a FLAC" ▷ (_ ↦ at + 4))
+
+each_part : Array Byte × ℤ × List Part → List Part × ℤ ✗ BadPack
+  trust finishes
+  src, at, found  ↦ (high_number src at 1, high_number src (at + 1) 3) ▷ (kind, size ↦ Part {kind = kind mod 128, content = piece src (at + 4) size} ∷ found ▷ (found ↦ kind ≥ 128 ▷ (True ↦ (reverse found, at + 4 + size); False ↦ each_part src (at + 4 + size) found)))
+
+head_of : Array Byte → Head ✗ BadPack
+  src ↦ each_part src (start_of src) [] ▷ (parts, at ↦ parts ▷ (
+      Part 0 b ∷ _ ↦ ensure (#b ≥ 34) 4 "the head is cut short" ▷ (_ ↦ high_number b 10 8 ▷ (told ↦ Head {rate = told / 2^44, channels = channel_count (told / 2^41 mod 8 + 1), bits = bit_size (told / 2^36 mod 32 + 1), total = told mod 2^36, print = piece b 18 16, at}));
+      _ ✗ BadPack 4 "the head does not come first"))
+
+channel_count : ℤ → 1‥8 ✗ BadPack
+  n  ↦ n   when n ∈ 1‥8
+  _  ✗ BadPack 4 "there are too many channels"
+
+bit_size : ℤ → 1‥32 ✗ BadPack
+  n  ↦ n   when n ∈ 1‥32
+  _  ✗ BadPack 4 "a sample has too many bits"
+
+tags : Array Byte → List (Text × Text) ✗ BadPack
+  src ↦ each_part src (start_of src) [] ▷ (parts, _ ↦ lists.find_first parts (p ↦ p.kind = 4) ▷ (
+      Some p ↦ low_number p.content 0 4 ▷ (vendor ↦ low_number p.content (4 + vendor) 4 ▷ (count ↦ each_tag p.content (8 + vendor) count));
+      None ↦ []))
+
+each_tag : Array Byte × ℤ × ℤ → List (Text × Text) ✗ BadPack
+  _, _, left   ↦ []   when left ≤ 0
+  b, at, left  ↦ low_number b at 4 ▷ (size ↦ piece b (at + 4) size ▷ (content ↦ place_until content 61 0 size ▷ (mid ↦ (letters_of (part content 0 mid), letters_of (part content (smaller size (mid + 1)) (larger 0 (size - mid - 1)))) ∷ each_tag b (at + 4 + size) (left - 1))))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+each_block : List Block × ℤ × (Array Level)¹ × ℤ → (Array Level)¹
+  [], _, made, _                    ↦ made
+  block ∷ rest, channels, made, at  ↦ each_block rest channels (each_side block.sides channels made (at * channels) block.size) (at + block.size)
+
+each_side : List (Array Wide) × ℤ × (Array Level)¹ × ℤ × ℤ → (Array Level)¹
+  [], _, made, _, _                      ↦ made
+  side ∷ rest, channels, made, at, size  ↦ each_side rest channels (each_put side 0 size channels made at) (at + 1) size
+
+each_put : Array Wide × ℤ × ℤ × ℤ × (Array Level)¹ × ℤ → (Array Level)¹
+  _, n, end, _, made, _         ↦ made   when n ≥ end
+  side, n, end, step, made, at  ↦ each_put side (n + 1) end step (put_at made at (level (item_at side n))) (at + step)
+
+level : ℤ → Level
+  n  ↦ n   when n ∈ -0x80000000‥0x7fffffff
+  _  ↦ 0
+
+wide : ℤ → Wide
+  n  ↦ n   when n ∈ -0x10000000000‥0x10000000000
+  _  ↦ 0
+
+each_frame : Array Byte × Head × ℤ × ℤ × ℤ × List Block → List Block × ℤ ✗ BadPack
+  trust finishes
+  src, head, at, count, limit, found  ↦ (head.total > 0 ▷ (True ↦ count ≥ head.total; False ↦ at ≥ #src)) ▷ (
+      True ↦ (reverse found, count);
+      False ↦ frame_in src head at (limit - count * head.channels) ▷ (block, after ↦ each_frame src head after (count + block.size) limit (block ∷ found)))
+
+frame_in : Array Byte × Head × ℤ × ℤ → Block × ℤ ✗ BadPack
+  src, head, at, room ↦ (high_number src at 2, high_number src (at + 2) 1, high_number src (at + 3) 1) ▷ (sync, sizes, kinds ↦ ensure (sync / 2 = 0x7ffc) at "a frame has no mark" ▷ (_ ↦ number_end src (at + 4) ▷ (after ↦
+      (sizes / 16 ▷ (6 ↦ high_number src after 1 + 1; 7 ↦ high_number src after 2 + 1; n ↦ known_size n), (sizes / 16 ▷ (6 ↦ 1; 7 ↦ 2; _ ↦ 0)) + (sizes mod 16 ▷ (12 ↦ 1; 13 ↦ 2; 14 ↦ 2; _ ↦ 0))) ▷ (size, more ↦ after + more ▷ (end ↦
+      ensure (high_number src end 1 = check src at end 0) end "a frame has a wrong head" ▷ (_ ↦ ensure (size > 0 ∧ right_kinds head (kinds / 16) (kinds / 2 mod 8)) at "a frame does not fit the head" ▷ (_ ↦ within_limit (size * head.channels) room ▷ (_ ↦
+      sides_in src (high_bits_at (end + 1)) (side_bits (kinds / 16) head.bits head.channels) size [] ▷ (sides, bits ↦ high_place bits ▷ (close ↦ ensure (high_number src close 2 = long_check src at close 0) close "a frame does not have its checksum" ▷ (_ ↦
+      (Block {size, sides = apart sides (kinds / 16) size}, close + 2))))))))))))
+
+number_end : Array Byte × ℤ → ℤ ✗ BadPack
+  src, at ↦ high_number src at 1 ▷ (n ↦ n < 128 ▷ (True ↦ at + 1; False ↦ ensure (n ≥ 192 ∧ n < 255) at "a frame has a wrong number" ▷ (_ ↦ inside src at (item_at gaps (255 - n)) + item_at gaps (255 - n))))
+
+known_size : ℤ → ℤ
+  0  ↦ 0
+  1  ↦ 192
+  n  ↦ n < 6 ▷ (True ↦ 144 * 2^(n mod 16); False ↦ 2^(n mod 16))
+
+right_kinds : Head × ℤ × ℤ → Bool
+  head, sides, bits ↦ (sides < 8 ∧ sides + 1 = head.channels ∨ sides ∈ 8‥10 ∧ head.channels = 2) ∧ (bits ▷ (0 ↦ True; 1 ↦ head.bits = 8; 2 ↦ head.bits = 12; 4 ↦ head.bits = 16; 5 ↦ head.bits = 20; 6 ↦ head.bits = 24; 7 ↦ head.bits = 32; _ ↦ False))
+
+side_bits : ℤ × ℤ × ℤ → List ℤ
+  8, bits, _         ↦ [bits, bits + 1]
+  9, bits, _         ↦ [bits + 1, bits]
+  10, bits, _        ↦ [bits, bits + 1]
+  _, bits, channels  ↦ list_of (freeze (array channels bits))
+
+apart : List (Array Wide) × ℤ × ℤ → List (Array Wide)
+  [a, b], kind, size  ↦ kind ▷ (
+      8 ↦ [a, array_by size (n ↦ wide (item_at a n - item_at b n))];
+      9 ↦ [array_by size (n ↦ wide (item_at a n + item_at b n)), b];
+      10 ↦ [array_by size (n ↦ wide ((item_at a n * 2 + item_at b n mod 2 + item_at b n) / 2)), array_by size (n ↦ wide ((item_at a n * 2 + item_at b n mod 2 - item_at b n) / 2))];
+      _ ↦ [a, b])
+  sides, _, _         ↦ sides
+
+sides_in : Array Byte × HighBits × List ℤ × ℤ × List (Array Wide) → List (Array Wide) × HighBits ✗ BadPack
+  _, bits, [], _, found                ↦ (reverse found, whole_byte bits)
+  src, bits, wide ∷ rest, size, found  ↦ side_in src bits wide size ▷ (side, bits ↦ sides_in src bits rest size (side ∷ found))
+
+whole_byte : HighBits → HighBits
+  HighBits at hold count ↦ HighBits at (hold ≪ (count mod 8)) (lowered count (count mod 8))
+
+side_in : Array Byte × HighBits × ℤ × ℤ → Array Wide × HighBits ✗ BadPack
+  src, bits, wide, size ↦ high_taken (high_filled src bits) 8 ▷ (told, bits ↦ ensure (told < 128) (high_place bits) "a channel has a wrong head" ▷ (_ ↦ (told mod 2 = 1 ▷ (True ↦ zeros_in src bits 1; False ↦ (0, bits))) ▷ (lost, bits ↦ ensure (lost < wide) (high_place bits) "a channel has no bits left" ▷ (_ ↦
+      lane_in src bits (told / 2) (wide - lost) size ▷ (side, bits ↦ (lost = 0 ▷ (True ↦ side; False ↦ array_by size (n ↦ raised (item_at side n) lost)), bits))))))
+
+raised : ℤ × ℤ → Wide
+  n, lost ↦ wide (n * 2^(lost mod 64))
+
+zeros_in : Array Byte × HighBits × ℤ → ℤ × HighBits ✗ BadPack
+  trust finishes
+  src, bits, found  ↦ high_taken (high_filled src bits) 1 ▷ (0, bits ↦ zeros_in src bits (found + 1); _, bits ↦ (found, bits))
+
+signed_in : Array Byte × HighBits × ℤ → Wide × HighBits ✗ BadPack
+  src, bits, 33    ↦ high_taken (high_filled src bits) 1 ▷ (top, bits ↦ high_taken bits 32 ▷ (n, bits ↦ (wide (n - top * 2^32), bits)))
+  src, bits, size  ↦ high_taken (high_filled src bits) (few size) ▷ (n, bits ↦ (wide (signed n size), bits))
+
+few : ℤ → 0‥32
+  n  ↦ n   when n ∈ 0‥32
+  _  ↦ 32
+
+lane_in : Array Byte × HighBits × ℤ × ℤ × ℤ → Array Wide × HighBits ✗ BadPack
+  src, bits, 0, wide, size     ↦ signed_in src bits wide ▷ (n, bits ↦ (freeze (array size n), bits))
+  src, bits, 1, wide, size     ↦ each_plain src bits wide 0 size (array size 0) ▷ (made, bits ↦ (freeze made, bits))
+  src, bits, kind, wide, size  ↦ kind ∈ 8‥12 ∨ kind ≥ 32 ▷ (
+      False ✗ BadPack (high_place bits) "there is no such kind of channel";
+      True ↦ (kind ≥ 32 ▷ (True ↦ kind - 31; False ↦ kind - 8)) ▷ (order ↦ ensure (order ≤ size) (high_place bits) "a frame is shorter than its beginning" ▷ (_ ↦ each_plain src bits wide 0 order (array size 0) ▷ (made, bits ↦ kind ≥ 32 ▷ (
+      True ↦ guessed_lane src bits wide order size made;
+      False ↦ rest_in src bits order size made ▷ (made, bits ↦ (kept_right (freeze (each_fixed made order order size (tail_of order) wide)) wide bits)))))))
+
+guessed_lane : Array Byte × HighBits × ℤ × ℤ × ℤ × (Array Wide)¹ → Array Wide × HighBits ✗ BadPack
+  src, bits, wide, order, size, made ↦ guess_head src bits made ▷ (sharp, shift, made, bits ↦ each_weight src bits sharp order [] ▷ (weights, bits ↦ rest_in src bits order size made ▷ (made, bits ↦ kept_right (freeze (each_guessed made weights shift order size)) wide bits)))
+
+guess_head : Array Byte × HighBits × (Array Wide)¹ → ℤ × ℤ × (Array Wide)¹ × HighBits ✗ BadPack
+  src, bits, made ↦ high_taken (high_filled src bits) 9 ▷ (told, bits ↦ ensure (told / 32 < 15 ∧ told mod 32 < 16) (high_place bits) "a guess has a wrong head" ▷ (_ ↦ (told / 32 + 1, told mod 32, made, bits)))
+
+each_weight : Array Byte × HighBits × ℤ × ℤ × List ℤ → Array ℤ × HighBits ✗ BadPack
+  _, bits, _, left, found        ↦ (array_of (reverse found), bits)   when left ≤ 0
+  src, bits, sharp, left, found  ↦ signed_in src bits sharp ▷ (n, bits ↦ each_weight src bits sharp (left - 1) (n ∷ found))
+
+kept_right : Array Wide × ℤ × HighBits → Array Wide × HighBits ✗ BadPack
+  made, wide, bits ↦ ensure (all_fit made 0 (2^((wide - 1) mod 64))) (high_place bits) "a sample is too large" ▷ (_ ↦ (made, bits))
+
+all_fit : Array Wide × ℤ × ℤ → Bool
+  made, at, top  ↦ all_fit made (at + 1) top   when at < #made ∧ item_at made at < top ∧ item_at made at ≥ -top
+  made, at, _    ↦ at ≥ #made
+
+each_plain : Array Byte × HighBits × ℤ × ℤ × ℤ × (Array Wide)¹ → (Array Wide)¹ × HighBits ✗ BadPack
+  _, bits, _, at, end, made       ↦ (made, bits)   when at ≥ end
+  src, bits, wide, at, end, made  ↦ signed_in src bits wide ▷ (n, bits ↦ each_plain src bits wide (at + 1) end (put_at made at n))
+
+rest_in : Array Byte × HighBits × ℤ × ℤ × (Array Wide)¹ → (Array Wide)¹ × HighBits ✗ BadPack
+  src, bits, order, size, made ↦ high_taken (high_filled src bits) 6 ▷ (told, bits ↦ 2^(told mod 16) ▷ (parts ↦ ensure (told < 32 ∧ size mod parts = 0 ∧ size / parts ≥ order) (high_place bits) "the parts of a frame do not fit" ▷ (_ ↦
+      each_share src bits (told < 16 ▷ (True ↦ 4; False ↦ 5)) order (size / larger 1 parts) size made)))
+
+each_share : Array Byte × HighBits × ℤ × ℤ × ℤ × ℤ × (Array Wide)¹ → (Array Wide)¹ × HighBits ✗ BadPack
+  trust finishes
+  src, bits, sort, at, step, size, made  ↦ at ≥ size ▷ (
+      True ↦ (made, bits);
+      False ↦ (at / larger 1 step + 1) * step ▷ (end ↦ high_taken (high_filled src bits) (few sort) ▷ (told, bits ↦ told = 2^(sort mod 8) - 1 ▷ (
+      True ↦ high_taken bits 5 ▷ (wide, bits ↦ (wide = 0 ▷ (True ↦ (made, bits); False ↦ each_plain src bits wide at end made)) ▷ (made, bits ↦ each_share src bits sort end step size made));
+      False ↦ low_bits told ▷ (low ↦ bits ▷ (HighBits place hold count ↦ each_rice src low (2^low) at end (Lane {at = place, hold, count, made}) ▷ (Lane place hold count made ↦ each_share src (HighBits place hold count) sort end step size made)))))))
+
+low_bits : ℤ → 0‥31
+  n ↦ n mod 32
+
+each_rice : Array Byte × (0‥31) × ℤ × ℤ × ℤ × Lane → Lane ✗ BadPack
+  _, _, _, at, end, lane                               ↦ lane   when at ≥ end
+  src, low, step, at, end, Lane place hold count made  ↦ high_filled src (HighBits place hold count) ▷ (HighBits place hold count ↦ each_gap src place hold count 0 ▷ (high, HighBits place hold count ↦ after_gap src place hold count low ▷ (n, HighBits place hold count ↦ high * step + n ▷ (n ↦
+      each_rice src low step (at + 1) end (Lane {at = place, hold, count, made = put_at made at (wide (n mod 2 = 0 ▷ (True ↦ n / 2; False ↦ -(n / 2) - 1)))})))))
+
+each_gap : Array Byte × ℤ × Long × (0‥64) × ℤ → ℤ × HighBits ✗ BadPack
+  trust finishes
+  src, place, hold, count, found  ↦ item_at gaps (residue (hold ≫ 56)) ▷ (gap ↦ gap < count ▷ (
+      True ↦ gap < 8 ▷ (
+          True ↦ (found + gap, HighBits place (hold ≪ ((gap + 1) mod 64)) (lowered count (gap + 1)));
+          False ↦ each_gap src place (hold ≪ 8) (lowered count 8) (found + 8));
+      False ↦ place < #src ▷ (
+          True ↦ high_filled src (HighBits place hold count) ▷ (HighBits place hold count ↦ each_gap src place hold count found);
+          False ✗ CutShort)))
+
+lowered : (0‥64) × ℤ → 0‥64
+  count, n  ↦ count - n   when n ≥ 0 ∧ n ≤ count
+  _, _      ↦ 0
+
+after_gap : Array Byte × ℤ × Long × (0‥64) × (0‥31) → ℤ × HighBits ✗ BadPack
+  src, place, hold, count, low ↦ low ≤ count ▷ (
+      True ↦ high_taken (HighBits place hold count) low;
+      False ↦ high_taken (high_filled src (HighBits place hold count)) low)
+
+tail_of : ℤ → ℤ × ℤ × ℤ × ℤ
+  0  ↦ (0, 0, 0, 0)
+  1  ↦ (1, 0, 0, 0)
+  2  ↦ (2, -1, 0, 0)
+  3  ↦ (3, -3, 1, 0)
+  _  ↦ (4, -6, 4, -1)
+
+each_fixed : (Array Wide)¹ × ℤ × ℤ × ℤ × (ℤ × ℤ × ℤ × ℤ) × ℤ → (Array Wide)¹
+  made, _, at, end, (a, b, c, d), _ ↦ look_or_none made (at - 1) ▷ (made, p ↦ look_or_none made (at - 2) ▷ (made, q ↦ look_or_none made (at - 3) ▷ (made, r ↦ look_or_none made (at - 4) ▷ (made, s ↦ each_near made at end a b c d p q r s))))
+
+look_or_none : (Array Wide)¹ × ℤ → (Array Wide)¹ × ℤ
+  made, at  ↦ look_at made at   when at ≥ 0
+  made, _   ↦ (made, 0)
+
+each_near : (Array Wide)¹ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → (Array Wide)¹
+  made, at, end, _, _, _, _, _, _, _, _  ↦ made   when at ≥ end
+  made, at, end, a, b, c, d, p, q, r, s  ↦ look_at made at ▷ (made, more ↦ wide (more + p * a + q * b + r * c + s * d) ▷ (now ↦ each_near (put_at made at now) (at + 1) end a b c d now p q r))
+
+each_guessed : (Array Wide)¹ × Array ℤ × ℤ × ℤ × ℤ → (Array Wide)¹
+  made, _, _, at, end            ↦ made   when at ≥ end
+  made, weights, shift, at, end  ↦ each_sum made weights (at - 1) 0 (#weights) 0 ▷ (made, sum ↦ look_at made at ▷ (made, more ↦ each_guessed (put_at made at (wide (more + sum / 2^(shift mod 64)))) weights shift (at + 1) end))
+
+each_sum : (Array Wide)¹ × Array ℤ × ℤ × ℤ × ℤ × ℤ → (Array Wide)¹ × ℤ
+  made, _, _, n, end, sum         ↦ (made, sum)   when n ≥ end
+  made, weights, at, n, end, sum  ↦ look_at made (at - n) ▷ (made, x ↦ each_sum made weights at (n + 1) end (sum + x * item_at weights n))
+
+Way    = Flat ⊎ Plain ⊎ Fixed ⊎ Weighed (Array ℤ) ℤ
+Shares = Shares {power : 0‥8, lows : List ℤ, cost : ℤ}
+Choice = Choice {way : Way, order : ℤ, rest : Array Wide, shares : Shares, cost : ℤ}
+Weight = Weight {weights : Array F64, cost : F64}
+
+frame_size = 4096
+sharpness  = 14
+
+encode : Sound → Array Byte ✗ BadPack
+  s ↦ encode_with s []
+
+encode_with : Sound × List (Text × Text) → Array Byte ✗ BadPack
+  s, names ↦ ensure (s.channels ≤ 8 ∧ s.rate < 2^20) 0 "FLAC holds up to 8 channels and 1048575 samples in a second" ▷ (_ ↦ in_whole s ▷ (s ↦ s.samples ▷ (
+      Fractional _ ↦ [];
+      Whole bits levels ↦ joined (bytes "fLaC" ∷ packed 0 (joined [low_bytes 16 1, low_bytes 0 1, low_bytes 16 1, low_bytes 0 1, zeros 6, high_bytes (s.rate * 2^44 + (s.channels - 1) * 2^41 + (bits - 1) * 2^36 + moments s mod 2^36) 8, print_of levels bits]) (names = []) ∷
+          (names = [] ▷ (True ↦ these []; False ↦ packed 4 (joined ([low_bytes 5 4, bytes "heron", low_bytes (#names) 4] ⧺ lists.flat_map names tag_bytes)) True)) ∷ each_written levels s.channels bits 0 (moments s)))))
+
+tag_bytes : Text × Text → List (Array Byte)
+  name, value ↦ bytes (name ⧺ "=" ⧺ value) ▷ (b ↦ [low_bytes (#b) 4, b])
+
+packed : ℤ × Array Byte × Bool → Array Byte
+  kind, b, last ↦ joined [high_bytes ((last ▷ (True ↦ 128; False ↦ 0)) + kind) 1, high_bytes (#b) 3, b]
+
+in_whole : Sound → Sound
+  s ↦ s.samples ▷ (Fractional _ ↦ with_bits s 24; Whole bits _ ↦ bits < 4 ▷ (True ↦ with_bits s 4; False ↦ s))
+
+each_written : Array Level × ℤ × ℤ × ℤ × ℤ → List (Array Byte)
+  trust finishes
+  _, _, _, at, end                 ↦ []   when at ≥ end
+  levels, channels, bits, at, end  ↦ written levels channels bits at (smaller frame_size (end - at)) ∷ each_written levels channels bits (at + frame_size) end
+
+written : Array Level × ℤ × ℤ × ℤ × ℤ → Array Byte
+  levels, channels, bits, at, size ↦ map (list_of (array_by channels (c ↦ c))) (c ↦ freeze (each_taken levels channels (at * channels + c) 0 size (array size 0))) ▷ (sides ↦ best_sides sides size ▷ (kind, sides ↦
+      joined [these [0xff, 0xf8, 0x70, kind * 16 mod 256], number_bytes (at / frame_size), high_bytes (size - 1) 2] ▷ (head ↦ joined [head, [check head 0 (#head) 0]] ▷ (head ↦
+      high_held (each_lane (high_out (array (#sides * (size * (bits + 1) / 8 + 16) + 32) 0) 0) sides (side_bits kind bits channels)) ▷ (body ↦ joined [head, body] ▷ (whole ↦ joined [whole, high_bytes (long_check whole 0 (#whole) 0) 2]))))))
+
+number_bytes : ℤ → Array Byte
+  n  ↦ [n mod 128]   when n < 128
+  n  ↦ later_bytes n 1 ▷ (more ↦ joined [these [(256 - 2^(7 - more) + n / 64^more) mod 256], array_by more (i ↦ 128 + n / 64^((more - 1 - i) mod 8) mod 64)])
+
+later_bytes : ℤ × (0‥6) → 0‥6
+  n, more  ↦ more   when more ≥ 6 ∨ n < 2^(5 * more + 6)
+  n, more  ↦ later_bytes n (more + 1)
+
+each_taken : Array Level × ℤ × ℤ × ℤ × ℤ × (Array Wide)¹ → (Array Wide)¹
+  _, _, _, n, size, made           ↦ made   when n ≥ size
+  levels, step, at, n, size, made  ↦ each_taken levels step (at + step) (n + 1) size (put_at made n (item_at levels at))
+
+each_middle : Array Wide × Array Wide × ℤ × (Array Wide)¹ → (Array Wide)¹
+  a, _, n, made  ↦ made   when n ≥ #a
+  a, b, n, made  ↦ each_middle a b (n + 1) (put_at made n (wide ((item_at a n + item_at b n) / 2)))
+
+each_apart : Array Wide × Array Wide × ℤ × (Array Wide)¹ → (Array Wide)¹
+  a, _, n, made  ↦ made   when n ≥ #a
+  a, b, n, made  ↦ each_apart a b (n + 1) (put_at made n (wide (item_at a n - item_at b n)))
+
+best_sides : List (Array Wide) × ℤ → ℤ × List (Array Wide)
+  [a, b], size  ↦ (freeze (each_middle a b 0 (array size 0)), freeze (each_apart a b 0 (array size 0))) ▷ (mid, side ↦ (roughness a 2 0, roughness b 2 0, roughness mid 2 0, roughness side 2 0) ▷ (p, q, r, s ↦
+      smaller (smaller (p + q) (p + s)) (smaller (s + q) (r + s)) ▷ (least ↦ p + q = least ▷ (True ↦ (1, [a, b]); False ↦ p + s = least ▷ (True ↦ (8, [a, side]); False ↦ s + q = least ▷ (True ↦ (9, [side, b]); False ↦ (10, [mid, side])))))))
+  sides, _      ↦ (#sides - 1, sides)
+
+roughness : Array Wide × ℤ × ℤ → ℤ
+  a, n, sum  ↦ sum   when n ≥ #a
+  a, n, sum  ↦ roughness a (n + 1) (sum + size_of (item_at a n - item_at a (n - 1) * 2 + item_at a (n - 2)))
+
+size_of : ℤ → ℤ
+  n ↦ n < 0 ▷ (True ↦ -n; False ↦ n)
+
+each_lane : HighOut × List (Array Wide) × List ℤ → HighOut
+  to, side ∷ sides, bits ∷ rest  ↦ lost_bits side 0 bits ▷ (lost ↦ (lost = 0 ▷ (True ↦ side; False ↦ array_by (#side) (n ↦ wide (item_at side n / 2^(lost mod 64))))) ▷ (side ↦ each_lane (put_choice to side (bits - lost) lost (best_choice side (bits - lost))) sides rest))
+  to, _, _                       ↦ to
+
+lost_bits : Array Wide × ℤ × ℤ → ℤ
+  side, at, found  ↦ found = 0 ∨ at ≥ #side ▷ (True ↦ item_or_none side ▷ (first ↦ found > 0 ∧ all_same side first 1 ▷ (True ↦ 0; False ↦ found)); False ↦ lost_bits side (at + 1) (fewer_lost (item_at side at) found))
+  trust finishes
+
+item_or_none : Array Wide → ℤ
+  side ↦ #side = 0 ▷ (True ↦ 0; False ↦ item_at side 0)
+
+fewer_lost : ℤ × ℤ → ℤ
+  n, found  ↦ found   when found ≤ 0 ∨ n mod 2^(found mod 64) = 0
+  n, found  ↦ fewer_lost n (found - 1)
+
+all_same : Array Wide × ℤ × ℤ → Bool
+  a, _, at      ↦ True   when at ≥ #a
+  a, first, at  ↦ item_at a at = first ∧ all_same a first (at + 1)
+
+no_shares = Shares {power = 0, lows = [], cost = 0}
+
+best_choice : Array Wide × ℤ → Choice
+  side, bits ↦ all_same side (item_or_none side) 1 ▷ (
+      True ↦ Choice {way = Flat, order = 0, rest = side, shares = no_shares, cost = bits};
+      False ↦ best_fixed side bits ▷ (fixed ↦ weighed side bits ▷ (Some other ↦ cheaper fixed other; None ↦ fixed) ▷ (best ↦ cheaper best (Choice {way = Plain, order = 0, rest = side, shares = no_shares, cost = bits * #side}))))
+
+cheaper : Choice × Choice → Choice
+  a, b ↦ a.cost ≤ b.cost ▷ (True ↦ a; False ↦ b)
+
+best_fixed : Array Wide × ℤ → Choice
+  side, bits ↦ least_fixed side ▷ (order ↦ choice_for side Fixed order (fixed_rest side order) bits 0)
+
+least_fixed : Array Wide → ℤ
+  side  ↦ item_at side 3 ▷ (p ↦ p - item_at side 2 ▷ (q ↦ q - (item_at side 2 - item_at side 1) ▷ (r ↦ each_order side 4 p q r (r - (item_at side 2 - item_at side 1 * 2 + item_at side 0)) 0 0 0 0 0)))   when #side ≥ 8
+  _     ↦ 0
+
+each_order : Array Wide × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → ℤ
+  side, n, _, _, _, _, a, b, c, d, e  ↦ smaller (smaller (smaller a b) (smaller c d)) e ▷ (least ↦ a = least ▷ (True ↦ 0; False ↦ b = least ▷ (True ↦ 1; False ↦ c = least ▷ (True ↦ 2; False ↦ d = least ▷ (True ↦ 3; False ↦ 4)))))   when n ≥ #side
+  side, n, p, q, r, s, a, b, c, d, e  ↦ item_at side n ▷ (x ↦ x - p ▷ (y ↦ y - q ▷ (z ↦ z - r ▷ (w ↦ each_order side (n + 1) x y z w (a + size_of x) (b + size_of y) (c + size_of z) (d + size_of w) (e + size_of (w - s))))))
+
+fixed_rest : Array Wide × ℤ → Array Wide
+  side, order ↦ tail_of order ▷ (a, b, c, d ↦ freeze (each_fixed_rest side a b c d order (thaw side)))
+
+each_fixed_rest : Array Wide × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Wide)¹ → (Array Wide)¹
+  side, _, _, _, _, n, made  ↦ made   when n ≥ #side
+  side, a, b, c, d, n, made  ↦ each_fixed_rest side a b c d (n + 1) (put_at made n (wide (item_at side n - near_or_none side (n - 1) a - near_or_none side (n - 2) b - near_or_none side (n - 3) c - near_or_none side (n - 4) d)))
+
+near_or_none : Array Wide × ℤ × ℤ → ℤ
+  _, _, 0           ↦ 0
+  side, at, weight  ↦ item_at side at * weight
+
+choice_for : Array Wide × Way × ℤ × Array Wide × ℤ × ℤ → Choice
+  side, way, order, rest, bits, more ↦ fits_rest rest order ▷ (
+      True ↦ best_shares rest order ▷ (shares ↦ Choice {way, order, rest, shares, cost = shares.cost + order * bits + more});
+      False ↦ Choice {way = Plain, order = 0, rest = side, shares = no_shares, cost = bits * #side})
+
+fits_rest : Array Wide × ℤ → Bool
+  rest, at  ↦ True   when at ≥ #rest
+  rest, at  ↦ item_at rest at < 0x7fffffff ∧ item_at rest at > -0x7fffffff ∧ fits_rest rest (at + 1)
+
+best_shares : Array Wide × ℤ → Shares
+  rest, order ↦ finest (#rest) order 0 ▷ (power ↦ #rest / 2^power ▷ (step ↦ array_by (2^power) (n ↦ folded_sum rest (larger order (n * step)) (n * step + step) 0) ▷ (sums ↦ each_power sums (#rest) order power (shares_for sums (#rest) order power))))
+
+finest : ℤ × ℤ × (0‥6) → 0‥6
+  size, order, power  ↦ finest size order (power + 1)   when power < 6 ∧ size mod 2^(power + 1) = 0 ∧ size / 2^(power + 1) > order
+  _, _, power         ↦ power
+
+folded_sum : Array Wide × ℤ × ℤ × ℤ → ℤ
+  _, at, end, sum     ↦ sum   when at ≥ end
+  rest, at, end, sum  ↦ folded_sum rest (at + 1) end (sum + folded (item_at rest at))
+
+folded : ℤ → ℤ
+  n ↦ n < 0 ▷ (True ↦ -n * 2 - 1; False ↦ n * 2)
+
+each_power : Array ℤ × ℤ × ℤ × (0‥6) × Shares → Shares
+  trust finishes
+  _, _, _, 0, best            ↦ best
+  sums, size, order, n, best  ↦ array_by (#sums / 2) (i ↦ item_at sums (i * 2) + item_at sums (i * 2 + 1)) ▷ (fewer ↦ shares_for fewer size order (one_less n) ▷ (other ↦ each_power fewer size order (one_less n) (other.cost < best.cost ▷ (True ↦ other; False ↦ best))))
+
+one_less : (0‥6) → 0‥6
+  n  ↦ n - 1   when n ≥ 1
+  _  ↦ 0
+
+shares_for : Array ℤ × ℤ × ℤ × (0‥6) → Shares
+  sums, size, order, power ↦ map (list_of (array_by (#sums) (n ↦ n))) (n ↦ share_for (item_at sums n) (size / 2^power - (n = 0 ▷ (True ↦ order; False ↦ 0)))) ▷ (found ↦ Shares {power, lows = map found (low, _ ↦ low), cost = fold found 6 (sum, (_, cost) ↦ sum + cost + 5)})
+
+share_for : ℤ × ℤ → ℤ × ℤ
+  sum, count ↦ start_low sum count 0 ▷ (low ↦ (share_cost sum count low, share_cost sum count (low + 1)) ▷ (a, b ↦ a ≤ b ∨ low ≥ 30 ▷ (True ↦ (low, a); False ↦ (low + 1, b))))
+
+start_low : ℤ × ℤ × ℤ → ℤ
+  sum, count, low  ↦ start_low sum count (low + 1)   when low < 30 ∧ count * 2^((low + 1) mod 64) < sum
+  _, _, low        ↦ low
+
+share_cost : ℤ × ℤ × ℤ → ℤ
+  sum, count, low ↦ count * (low + 1) + sum / 2^(low mod 64)
+
+weighed : Array Wide × ℤ → Maybe Choice
+  side, bits ↦ smaller 12 ((#side - 1) / 4) ▷ (most ↦ most < 1 ▷ (
+      True ↦ None;
+      False ↦ windowed side ▷ (values ↦ array_by (most + 1) (lag ↦ likeness values lag lag 0) ▷ (alike ↦ item_at alike 0 > 0 ▷ (
+          False ↦ None;
+          True ↦ each_weights alike most bits (#side) 0 [] (item_at alike 0) None ▷ (Some best ↦ quantised best.weights ▷ (Some (weights, shift) ↦ Some (choice_for side (Weighed weights shift) (#weights) (weighed_rest side weights (2^(shift mod 64))) bits (9 + sharpness * #weights)); None ↦ None); None ↦ None))))))
+
+windowed : Array Wide → Array F64
+  side ↦ (float (#side - 1) / 2, 2 / float (#side + 1)) ▷ (middle, step ↦ freeze (each_windowed side middle step 0 (array (#side) 0)))
+
+each_windowed : Array Wide × F64 × F64 × ℤ × (Array F64)¹ → (Array F64)¹
+  side, _, _, n, made          ↦ made   when n ≥ #side
+  side, middle, step, n, made  ↦ (float n - middle) * step ▷ (x ↦ each_windowed side middle step (n + 1) (put_at made n (float (item_at side n) * (1 - x * x))))
+
+likeness : Array F64 × ℤ × ℤ × F64 → F64
+  values, _, n, sum    ↦ sum   when n ≥ #values
+  values, lag, n, sum  ↦ likeness values lag (n + 1) (sum + item_at values n * item_at values (n - lag))
+
+each_weights : Array F64 × ℤ × ℤ × ℤ × ℤ × Array F64 × F64 × Maybe Weight → Maybe Weight
+  trust finishes
+  alike, most, bits, size, order, found, wrong, best  ↦ order ≥ most ∨ ¬ (wrong > 0) ▷ (
+      True ↦ best;
+      False ↦ (item_at alike (order + 1) - each_share_of found alike order 0 0) / wrong ▷ (turn ↦ array_by (order + 1) (n ↦ n = order ▷ (True ↦ turn; False ↦ item_at found n - turn * item_at found (order - 1 - n))) ▷ (now ↦ wrong * (1 - turn * turn) ▷ (left ↦
+      float size / 2 * about_log left + float ((order + 1) * (bits + sharpness)) ▷ (cost ↦ each_weights alike most bits size (order + 1) now left (best ▷ (Some b ↦ b.cost ≤ cost ▷ (True ↦ best; False ↦ Some (Weight {weights = now, cost})); None ↦ Some (Weight {weights = now, cost}))))))))
+
+each_share_of : Array F64 × Array F64 × ℤ × ℤ × F64 → F64
+  found, _, _, n, sum          ↦ sum   when n ≥ #found
+  found, alike, order, n, sum  ↦ each_share_of found alike order (n + 1) (sum + item_at found n * item_at alike (order - n))
+
+about_log : F64 → F64
+  x ↦ float (residue (float_bits x)) / 4503599627370496
+
+quantised : Array F64 → Maybe (Array ℤ × ℤ)
+  weights ↦ largest_weight weights 0 0 ▷ (top ↦ top > 0 ∧ top < 8191 ▷ (False ↦ None; True ↦ best_shift top 15 ▷ (shift ↦ Some (array_of (each_rounded weights (float (2^(shift mod 64))) 0 0), shift))))
+
+largest_weight : Array F64 × ℤ × F64 → F64
+  weights, n, top  ↦ top   when n ≥ #weights
+  weights, n, top  ↦ (item_at weights n < 0 ▷ (True ↦ -(item_at weights n); False ↦ item_at weights n)) ▷ (x ↦ largest_weight weights (n + 1) (x > top ▷ (True ↦ x; False ↦ top)))
+
+best_shift : F64 × ℤ → ℤ
+  top, shift  ↦ best_shift top (shift - 1)   when shift > 0 ∧ top * float (2^(shift mod 64)) > 8190
+  _, shift    ↦ shift
+
+each_rounded : Array F64 × F64 × ℤ × F64 → List ℤ
+  weights, _, n, _          ↦ []   when n ≥ #weights
+  weights, scale, n, wrong  ↦ item_at weights n * scale + wrong ▷ (x ↦ nearest x ▷ (now ↦ now ∷ each_rounded weights scale (n + 1) (x - float now)))
+
+nearest : F64 → ℤ
+  x ↦ whole_part (x + 65536.5) ▷ (Some n ↦ larger (-8192) (smaller 8191 (n - 65536)); None ↦ 0)
+
+weighed_rest : Array Wide × Array ℤ × ℤ → Array Wide
+  side, weights, scale ↦ freeze (each_weighed_rest side weights (larger 1 scale) (#weights) (thaw side))
+
+each_weighed_rest : Array Wide × Array ℤ × ℤ × ℤ × (Array Wide)¹ → (Array Wide)¹
+  side, _, _, n, made            ↦ made   when n ≥ #side
+  side, weights, scale, n, made  ↦ each_weighed_rest side weights scale (n + 1) (put_at made n (wide (item_at side n - weighed_sum side weights (n - 1) 0 0 / scale)))
+
+weighed_sum : Array Wide × Array ℤ × ℤ × ℤ × ℤ → ℤ
+  _, weights, _, n, sum      ↦ sum   when n ≥ #weights
+  side, weights, at, n, sum  ↦ weighed_sum side weights at (n + 1) (sum + item_at side (at - n) * item_at weights n)
+
+put_choice : HighOut × Array Wide × ℤ × ℤ × Choice → HighOut
+  to, side, bits, lost, choice ↦ put_head to (choice.way ▷ (Flat ↦ 0; Plain ↦ 1; Fixed ↦ 8 + choice.order; Weighed _ _ ↦ 31 + choice.order)) lost ▷ (to ↦ choice.way ▷ (
+      Flat ↦ put_high to (item_or_none side) (few_bits bits);
+      Plain ↦ each_level_put to side bits 0 (#side);
+      Fixed ↦ put_rest (each_level_put to side bits 0 choice.order) choice;
+      Weighed weights shift ↦ put_rest (each_weight_put (put_high (each_level_put to side bits 0 choice.order) ((sharpness - 1) * 32 + shift) 9) weights 0) choice))
+
+few_bits : ℤ → 0‥48
+  n  ↦ n   when n ∈ 0‥48
+  _  ↦ 48
+
+put_head : HighOut × ℤ × ℤ → HighOut
+  to, kind, 0     ↦ put_high to (kind * 2) 8
+  to, kind, lost  ↦ put_zeros (put_high to (kind * 2 + 1) 8) (lost - 1)
+
+put_zeros : HighOut × ℤ → HighOut
+  to, n  ↦ put_zeros (put_high to 0 32) (n - 32)   when n ≥ 32
+  to, n  ↦ put_high to 1 (few_bits (n + 1))
+
+each_level_put : HighOut × Array Wide × ℤ × ℤ × ℤ → HighOut
+  to, _, _, at, end        ↦ to   when at ≥ end
+  to, side, bits, at, end  ↦ each_level_put (put_high to (item_at side at) (few_bits bits)) side bits (at + 1) end
+
+each_weight_put : HighOut × Array ℤ × ℤ → HighOut
+  to, weights, n  ↦ to   when n ≥ #weights
+  to, weights, n  ↦ each_weight_put (put_high to (item_at weights n) 14) weights (n + 1)
+
+put_rest : HighOut × Choice → HighOut
+  to, choice ↦ (lists.any choice.shares.lows (low ↦ low > 14) ▷ (True ↦ 5; False ↦ 4)) ▷ (sort ↦ #choice.rest / 2^choice.shares.power ▷ (step ↦
+      each_share_put (put_high to ((sort - 4) * 16 + choice.shares.power) 6) choice.rest choice.shares.lows sort step choice.order step))
+
+each_share_put : HighOut × Array Wide × List ℤ × ℤ × ℤ × ℤ × ℤ → HighOut
+  to, _, [], _, _, _, _                      ↦ to
+  to, rest, low ∷ lows, sort, step, at, end  ↦ each_share_put (each_rice_put (put_high to low (few_bits sort)) rest low (2^(low mod 32)) at end) rest lows sort step end (end + step)
+
+each_rice_put : HighOut × Array Wide × ℤ × ℤ × ℤ × ℤ → HighOut
+  to, _, _, _, at, end          ↦ to   when at ≥ end
+  to, rest, low, step, at, end  ↦ folded (item_at rest at) ▷ (n ↦ n / larger 1 step ▷ (high ↦ each_rice_put (high + 1 + low ≤ 48 ▷ (
+      True ↦ put_high to (step + n mod larger 1 step) (few_bits (high + 1 + low));
+      False ↦ put_high (put_zeros to high) (n mod larger 1 step) (few_bits low))) rest low step (at + 1) end))

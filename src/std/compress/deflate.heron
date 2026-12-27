@@ -1,0 +1,299 @@
+gives unpack, unpack_from, unpack_part, pack, pack_with, pack_part
+
+use std/compress/bits
+use std/compress/huffman
+use std/compress/matches
+use std/compress/output
+use std/data/words
+
+Long  = ℤ mod 2^64
+Index = ℤ mod 2^15
+Entry = 0‥0xffff
+Codes = Codes Table Table
+Read  = Read {out : (Array Byte)¹, space : ℤ, used : ℤ, bits : Bits}
+
+length_bases : Array Entry = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258, 0, 0]
+length_extra : Array (0‥15) = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0, 0, 0]
+far_bases : Array Entry = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 0, 0]
+far_extra : Array (0‥15) = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 0, 0]
+size_order : Array (0‥18) = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+unpack : Array Byte → Array Byte ✗ BadPack
+  src ↦ unpack_from src 0 no_limit ▷ (made, at ↦ at = #src ▷ (True ↦ made; False ✗ BadPack at "bytes are left over"))
+
+unpack_from : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadPack
+  src, at, limit ↦ each_block src limit (Read {out = array (#src * 3 + 1024) 0, space = #src * 3 + 1024, used = 0, bits = bits_at at}) ▷ (
+      Read out _ used bits ↦ (within_limit (part (freeze out) 0 used) limit, bits_place bits))
+
+unpack_part : Array Byte × Array Byte × ℤ → Array Byte ✗ BadPack
+  earlier, src, limit ↦ each_part src (#earlier + limit) (Read {out = copied_in (array (#earlier + #src * 3 + 1024) 0) 0 earlier 0 (#earlier), space = #earlier + #src * 3 + 1024, used = #earlier, bits = bits_at 0}) ▷ (
+      Read out _ used _ ↦ within_limit (part (freeze out) (#earlier) (used - #earlier)) limit)
+
+each_part : Array Byte × ℤ × Read → Read ✗ BadPack
+  trust finishes
+  src, limit, Read out space used bits  ↦ bits_place bits ≥ #src ▷ (
+      True ↦ Read {out, space, used, bits};
+      False ↦ taken (filled src bits) 3 ▷ (head, bits ↦ one_block src limit (Read {out, space, used, bits}) (head / 2) ▷ (Read out space used bits ↦ head mod 2 = 1 ▷ (True ↦ Read {out, space, used, bits}; False ↦ each_part src limit (Read {out, space, used, bits})))))
+
+within_limit : Array Byte × ℤ → Array Byte ✗ BadPack
+  made, limit  ↦ made   when #made ≤ limit
+  _, limit     ✗ TooLarge limit
+
+symbol : Bits × Table → ℤ × Bits ✗ BadPack
+  Bits at hold count, Table items bits ↦ (entry / 16, Bits at (hold ≫ n) (left_after count n at))   where entry = item_at items (residue (hold mod Index) mod 2^bits), n = entry mod 16
+
+each_block : Array Byte × ℤ × Read → Read ✗ BadPack
+  trust finishes
+  src, limit, Read out space used bits  ↦ taken (filled src bits) 3 ▷ (head, bits ↦ go_on src limit (head mod 2 = 1) (one_block src limit (Read {out, space, used, bits}) (head / 2)))
+
+go_on : Array Byte × ℤ × Bool × Read → Read ✗ BadPack
+  trust finishes
+  _, _, True, read     ↦ read
+  src, limit, _, read  ↦ each_block src limit read
+
+one_block : Array Byte × ℤ × Read × ℤ → Read ✗ BadPack
+  src, limit, Read out space used bits, kind ↦ block_codes src bits kind ▷ (
+      Stored from size ↦ room_for out space used size limit ▷ (out, space ↦ Read {out = copied_in out used src from size, space, used = used + size, bits = bits_at (from + size)});
+      Coded lits fars (Bits at hold count) ↦ each_symbol src at hold count out space used limit lits.items (2^lits.bits) fars.items (2^fars.bits))
+
+Block = Stored ℤ ℤ ⊎ Coded Table Table Bits
+
+block_codes : Array Byte × Bits × ℤ → Block ✗ BadPack
+  src, bits, 0  ↦ stored src (bits_place bits)
+  _, bits, 1    ↦ Coded (known_table (freeze (fixed_lengths (array 288 8) 144)) bits.at) (known_table (freeze (array 32 5)) bits.at) bits
+  src, bits, 2  ↦ read_codes src bits
+  _, bits, _    ✗ BadPack bits.at "there is no such kind of block"
+
+stored : Array Byte × ℤ → Block ✗ BadPack
+  src, at  ✗ CutShort   when at + 4 > #src
+  src, at  ↦ stored_size src at (residue (load16 src at)) (residue (load16 src (at + 2)))
+
+stored_size : Array Byte × ℤ × ℤ × ℤ → Block ✗ BadPack
+  _, at, size, other  ✗ BadPack at "the two sizes of a stored block differ"   when size + other ≠ 0xffff
+  src, at, size, _    ✗ CutShort   when at + 4 + size > #src
+  _, at, size, _      ↦ Stored (at + 4) size
+
+fixed_lengths : (Array Byte)¹ × ℤ → (Array Byte)¹
+  made, at  ↦ made   when at ≥ 280
+  made, at  ↦ fixed_lengths (put_at made at (at < 256 ▷ (True ↦ 9; False ↦ 7))) (at + 1)
+
+known_table : Array Byte × ℤ → Table ✗ BadPack
+  lengths, at ↦ table_of lengths True ▷ (table ↦ table; ✗ BadCode ✗ BadPack at "the lengths of the codes do not fit together")
+
+read_codes : Array Byte × Bits → Block ✗ BadPack
+  src, bits ↦ taken (filled src bits) 14 ▷ (n, bits ↦ size_lengths src bits (n / 1024 + 4) ▷ (sizes, bits ↦
+      each_length src bits (known_table sizes bits.at) (n mod 32 + 257 + n / 32 mod 32 + 1) [] 0 ▷ (lengths, bits ↦ item_at lengths 256 ▷ (
+      0 ✗ BadPack bits.at "a block has no end";
+      _ ↦ Coded (known_table (part lengths 0 (n mod 32 + 257)) bits.at) (known_table (part lengths (n mod 32 + 257) (n / 32 mod 32 + 1)) bits.at) bits))))
+
+size_lengths : Array Byte × Bits × ℤ → Array Byte × Bits ✗ BadPack
+  src, bits, n ↦ each_size src bits n 0 [] ▷ (found, bits ↦ (freeze (put_sizes (array 19 0) found (n - 1)), bits))
+
+each_size : Array Byte × Bits × ℤ × ℤ × List (0‥7) → List (0‥7) × Bits ✗ BadPack
+  _, bits, n, i, found    ↦ (found, bits)   when i ≥ n
+  src, bits, n, i, found  ↦ taken (filled src bits) 3 ▷ (size, bits ↦ each_size src bits n (i + 1) (size mod 8 ∷ found))
+
+put_sizes : (Array Byte)¹ × List (0‥7) × ℤ → (Array Byte)¹
+  made, [], _           ↦ made
+  made, size ∷ rest, i  ↦ put_sizes (put_at made (item_at size_order i) size) rest (i - 1)
+
+each_length : Array Byte × Bits × Table × ℤ × Array Byte × ℤ → Array Byte × Bits ✗ BadPack
+  trust finishes
+  src, bits, table, n, found, last  ↦ #found ≥ n ▷ (
+      True ↦ #found = n ▷ (True ↦ (found, bits); False ✗ BadPack bits.at "there are too many code lengths");
+      False ↦ symbol (filled src bits) table ▷ (
+      16, bits ↦ taken bits 2 ▷ (more, bits ↦ found = [] ▷ (True ✗ BadPack bits.at "nothing stands before this repeat"; False ↦ each_length src bits table n (found ⧺ freeze (array (more + 3) (last mod 256))) last));
+      17, bits ↦ taken bits 3 ▷ (more, bits ↦ each_length src bits table n (found ⧺ freeze (array (more + 3) 0)) 0);
+      18, bits ↦ taken bits 7 ▷ (more, bits ↦ each_length src bits table n (found ⧺ freeze (array (more + 11) 0)) 0);
+      size, bits ↦ each_length src bits table n (found ⧺ [size mod 256]) size))
+
+each_symbol : Array Byte × ℤ × Long × (0‥64) × (Array Byte)¹ × ℤ × ℤ × ℤ × Array Entry × ℤ × Array Entry × ℤ → Read ✗ BadPack
+  trust finishes
+  src, at, hold, count, out, space, used, limit, lits, lit_size, fars, far_size  ↦
+      count < 48 ∧ at < #src ∨ used + 258 > space ▷ (
+          True ↦ filled src (Bits at hold count) ▷ (Bits at hold count ↦ room_for out space used 258 limit ▷ (out, space ↦ on_symbol src at hold count out space used limit lits lit_size fars far_size));
+          False ↦ on_symbol src at hold count out space used limit lits lit_size fars far_size)
+
+on_symbol : Array Byte × ℤ × Long × (0‥64) × (Array Byte)¹ × ℤ × ℤ × ℤ × Array Entry × ℤ × Array Entry × ℤ → Read ✗ BadPack
+  trust finishes
+  src, at, hold, count, out, space, used, limit, lits, lit_size, fars, far_size  ↦ name < 256 ▷ (
+      True ↦ each_symbol src at (hold ≫ n) left (put_at out used (name mod 256)) space (used + 1) limit lits lit_size fars far_size;
+      False ↦ name = 256 ▷ (
+          True ↦ Read out space used (Bits at (hold ≫ n) left);
+          False ↦ on_match src at (hold ≫ n) left out space used limit lits lit_size fars far_size (name - 257)))
+      where entry = item_at lits (residue (hold mod Index) mod lit_size), n = entry mod 16, name = entry / 16, left = left_after count n at
+
+on_match : Array Byte × ℤ × Long × (0‥64) × (Array Byte)¹ × ℤ × ℤ × ℤ × Array Entry × ℤ × Array Entry × ℤ × ℤ → Read ✗ BadPack
+  trust finishes
+  src, at, hold, count, out, space, used, limit, lits, lit_size, fars, far_size, kind  ↦
+      each_symbol src at (after ≫ far_more) (without (left_after (without count more) n at) far_more) (repeated_back out used far size) space (used + size) limit lits lit_size fars far_size
+      where more = item_at length_extra kind, size = item_at length_bases kind + residue (hold mod Index) mod 2^more, entry = item_at fars (residue ((hold ≫ more) mod Index) mod far_size), n = entry mod 16, far_kind = entry / 16,
+            after = (hold ≫ more) ≫ n, far_more = item_at far_extra far_kind, far = item_at far_bases far_kind + residue (after mod Index) mod 2^far_more, _ = right_match (item_at length_bases kind) (item_at far_bases far_kind) far used at
+
+left_after : ℤ × (0‥15) × ℤ → 0‥64 ✗ BadPack
+  _, 0, at     ✗ BadPack at "no code has these bits"
+  count, n, _  ↦ count - n   when n ≤ count ∧ count ≤ 64
+  _, _, _      ✗ CutShort
+
+without : (0‥64) × (0‥15) → 0‥64 ✗ BadPack
+  count, n  ↦ count - n   when n ≤ count
+  _, _      ✗ CutShort
+
+right_match : ℤ × ℤ × ℤ × ℤ × ℤ → 𝟙 ✗ BadPack
+  size, far_base, far, used, at  ✗ BadPack at "a repeat that cannot be"   when size = 0 ∨ far_base = 0 ∨ far > used
+  _, _, _, _, _                  ↦ ()
+
+Counts = Counts (Array ℤ) (Array ℤ)
+Step   = Step ℤ (0‥15) ℤ
+
+length_kind : Array Byte = freeze (each_kind (array 259 0) 0 length_bases length_extra 28)
+near_kind : Array Byte = freeze (each_kind (array 257 0) 0 far_bases far_extra 16)
+
+each_kind : (Array Byte)¹ × ℤ × Array Entry × Array (0‥15) × ℤ → (Array Byte)¹
+  made, kind, _, _, last          ↦ made   when kind > last
+  made, kind, bases, extra, last  ↦ each_kind (each_same made (item_at bases kind) (smaller (item_at bases kind + 2^item_at extra kind) (last = 28 ▷ (True ↦ 259; False ↦ 257))) (kind mod 256)) (kind + 1) bases extra last
+
+each_same : (Array Byte)¹ × ℤ × ℤ × Byte → (Array Byte)¹
+  made, at, end, _     ↦ made   when at ≥ end
+  made, at, end, kind  ↦ each_same (put_at made at kind) (at + 1) end kind
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+far_kind : ℤ → ℤ
+  far  ↦ item_at near_kind far   when far ≤ 256
+  far  ↦ item_at near_kind ((far - 1) / 128 + 1) + 14
+
+pack : Array Byte → Array Byte
+  src ↦ pack_with src 6
+
+pack_with : Array Byte × ℤ → Array Byte
+  src, effort  ↦ bits_held (each_stored src 0 (#src) True (started (#src)))   when effort ≤ 0
+  src, effort  ↦ bits_held (each_piece src (matches_of src (search_for effort)) 0 0 True (started (#src)))
+
+pack_part : Array Byte × ℤ × ℤ × ℤ → Array Byte
+  src, from, effort, window ↦ bits_held (one_stored src (#src) 0 False (from ≥ #src ▷ (
+      True ↦ started 0;
+      False ↦ effort ≤ 0 ▷ (True ↦ each_stored src from (#src) False (started (#src - from)); False ↦ each_piece src (matches_after src ((search_for effort) {window}) from) 0 from False (started (#src - from))))))
+
+started : ℤ → BitsOut
+  size ↦ bits_out (array (size + size / 4096 * 5 + 64) 0) 0
+
+each_stored : Array Byte × ℤ × ℤ × Bool × BitsOut → BitsOut
+  trust finishes
+  src, at, end, last, to  ↦ end - at > 65535 ▷ (True ↦ each_stored src (at + 65535) end last (one_stored src at 65535 False to); False ↦ one_stored src at (end - at) last to)
+
+one_stored : Array Byte × ℤ × ℤ × Bool × BitsOut → BitsOut
+  src, at, size, last, to ↦ padded_bits (put_bits to (number_of last) 3) ▷ (out, used ↦ bits_out (copied_in (store32 out used ((size + (65535 - size) * 65536) mod Half)) (used + 4) src at size) (used + 4 + size))
+
+Half = ℤ mod 2^32
+
+number_of : Bool → ℤ
+  True   ↦ 1
+  False  ↦ 0
+
+each_piece : Array Byte × Array (0‥0xffffffff) × ℤ × ℤ × Bool × BitsOut → BitsOut
+  trust finishes
+  src, found, n, at, final, to  ↦ piece_end found n 0 ▷ (end, span ↦ one_piece src found n end at (at + span) (final ∧ end ≥ #found) to ▷ (to ↦ end ≥ #found ▷ (True ↦ to; False ↦ each_piece src found end (at + span) final to)))
+
+piece_end : Array (0‥0xffffffff) × ℤ × ℤ → ℤ × ℤ
+  found, n, span  ↦ (n, span)   when n ≥ #found ∨ span ≥ 131072
+  found, n, span  ↦ piece_end found (n + 3) (span + item_at found n + item_at found (n + 1))
+
+one_piece : Array Byte × Array (0‥0xffffffff) × ℤ × ℤ × ℤ × ℤ × Bool × BitsOut → BitsOut
+  src, found, n, end, at, stop, last, to ↦ counted src found n end at (put_at (array 286 0) 256 1) (array 30 0) ▷ (Counts lits fars ↦ dynamic_or_not src found n end at stop last to lits fars (lengths_for lits 15) (some_far (lengths_for fars 15)))
+
+some_far : Array Byte → Array Byte
+  lengths ↦ is_blank lengths 0 ▷ (True ↦ freeze (put_at (thaw lengths) 0 1); False ↦ lengths)
+
+is_blank : Array Byte × ℤ → Bool
+  lengths, at  ↦ True   when at ≥ #lengths
+  lengths, at  ↦ item_at lengths at = 0 ∧ is_blank lengths (at + 1)
+
+dynamic_or_not : Array Byte × Array (0‥0xffffffff) × ℤ × ℤ × ℤ × ℤ × Bool × BitsOut × Array ℤ × Array ℤ × Array Byte × Array Byte → BitsOut
+  src, found, n, end, at, stop, last, to, lits, fars, lit_lengths, far_lengths ↦ least_of stored_cost plain_cost own_cost ▷ (
+      0 ↦ each_stored src at stop last to;
+      1 ↦ each_match src found n end at (codes_of plain_lits) (codes_of plain_fars) (put_bits to (2 + number_of last) 3);
+      _ ↦ each_match src found n end at (codes_of lit_lengths) (codes_of far_lengths) (each_step steps (codes_of step_lengths) (put_step_sizes step_lengths step_count 0 (put_bits (put_bits to (4 + number_of last) 3) (lit_count - 257 + (far_count - 1) * 32 + (step_count - 4) * 1024) 14))))
+      where plain_lits = freeze (fixed_lengths (array 288 8) 144), plain_fars = freeze (array 30 5), lit_count = used_size lit_lengths 286 257, far_count = used_size far_lengths 30 1, steps = steps_in (part lit_lengths 0 lit_count ⧺ part far_lengths 0 far_count) 0 [],
+            step_weights = freeze (each_weight (array 19 0) steps), step_lengths = lengths_for step_weights 7, step_count = sizes_used step_lengths 19, stored_cost = (stop - at) * 8 + ((stop - at) / 65535 + 1) * 40, plain_cost = 3 + cost lits plain_lits length_extra 257 0 0 + cost fars plain_fars far_extra 0 0 0,
+            own_cost = 17 + step_count * 3 + fold steps 0 (sum, Step kind size _ ↦ sum + size + item_at step_lengths kind) + cost lits lit_lengths length_extra 257 0 0 + cost fars far_lengths far_extra 0 0 0
+
+least_of : ℤ × ℤ × ℤ → ℤ
+  a, b, c  ↦ 0   when a ≤ b ∧ a ≤ c
+  _, b, c  ↦ 1   when b ≤ c
+  _, _, _  ↦ 2
+
+cost : Array ℤ × Array Byte × Array (0‥15) × ℤ × ℤ × ℤ → ℤ
+  weights, _, _, _, at, sum               ↦ sum   when at ≥ #weights
+  weights, lengths, extra, from, at, sum  ↦ cost weights lengths extra from (at + 1) (sum + item_at weights at * (item_at lengths at + (at ≥ from ▷ (True ↦ item_at extra (at - from); False ↦ 0))))
+
+used_size : Array Byte × ℤ × ℤ → ℤ
+  lengths, n, least  ↦ used_size lengths (n - 1) least   when n > least ∧ item_at lengths (n - 1) = 0
+  _, n, _            ↦ n
+
+sizes_used : Array Byte × ℤ → ℤ
+  lengths, n  ↦ sizes_used lengths (n - 1)   when n > 4 ∧ item_at lengths (item_at size_order (n - 1)) = 0
+  _, n        ↦ n
+
+steps_in : Array Byte × ℤ × List Step → List Step
+  trust finishes
+  lengths, at, found  ↦ at ≥ #lengths ▷ (
+      True ↦ reverse found;
+      False ↦ (item_at lengths at, same_from lengths (item_at lengths at) at 0) ▷ (
+      0, n ↦ steps_in lengths (at + n) (blank_steps n found);
+      size, n ↦ steps_in lengths (at + n) (repeat_steps size (n - 1) (Step size 0 0 ∷ found))))
+
+same_from : Array Byte × ℤ × ℤ × ℤ → ℤ
+  lengths, size, at, n  ↦ same_from lengths size at (n + 1)   when at + n < #lengths ∧ item_at lengths (at + n) = size
+  _, _, _, n            ↦ n
+
+blank_steps : ℤ × List Step → List Step
+  trust finishes
+  n, found  ↦ n ≤ 0 ▷ (True ↦ found; False ↦ n < 3 ▷ (True ↦ blank_steps (n - 1) (Step 0 0 0 ∷ found); False ↦ n < 11 ▷ (True ↦ Step 17 3 (n - 3) ∷ found; False ↦ blank_steps (n - smaller n 138) (Step 18 7 (smaller n 138 - 11) ∷ found))))
+
+repeat_steps : ℤ × ℤ × List Step → List Step
+  trust finishes
+  size, n, found  ↦ n ≤ 0 ▷ (True ↦ found; False ↦ n < 3 ▷ (True ↦ repeat_steps size (n - 1) (Step size 0 0 ∷ found); False ↦ repeat_steps size (n - smaller n 6) (Step 16 2 (smaller n 6 - 3) ∷ found)))
+
+each_weight : (Array ℤ)¹ × List Step → (Array ℤ)¹
+  made, []                    ↦ made
+  made, Step kind _ _ ∷ rest  ↦ each_weight (one_more made kind) rest
+
+one_more : (Array ℤ)¹ × ℤ → (Array ℤ)¹
+  made, at ↦ look_at made at ▷ (made, n ↦ put_at made at (n + 1))
+
+put_step_sizes : Array Byte × ℤ × ℤ × BitsOut → BitsOut
+  _, n, i, to        ↦ to   when i ≥ n
+  lengths, n, i, to  ↦ put_step_sizes lengths n (i + 1) (put_bits to (item_at lengths (item_at size_order i)) 3)
+
+each_step : List Step × Array (0‥0xfffff) × BitsOut → BitsOut
+  [], _, to                           ↦ to
+  Step kind size n ∷ rest, codes, to  ↦ each_step rest codes (put_bits (put_code to (item_at codes kind)) n size)
+
+put_code : BitsOut × (0‥0xfffff) → BitsOut
+  to, code ↦ put_bits to (code / 16) (code mod 16)
+
+counted : Array Byte × Array (0‥0xffffffff) × ℤ × ℤ × ℤ × (Array ℤ)¹ × (Array ℤ)¹ → Counts
+  _, _, n, end, _, lits, fars         ↦ Counts (freeze lits) (freeze fars)   when n ≥ end
+  src, found, n, end, at, lits, fars  ↦ size = 0 ▷ (
+      True ↦ counted src found (n + 3) end (at + run) (counted_bytes src at (at + run) lits) fars;
+      False ↦ counted src found (n + 3) end (at + run + size) (one_more (counted_bytes src at (at + run) lits) (item_at length_kind size + 257)) (one_more fars (far_kind (item_at found (n + 2)))))
+      where run = item_at found n, size = item_at found (n + 1)
+
+counted_bytes : Array Byte × ℤ × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  _, at, end, lits    ↦ lits   when at ≥ end
+  src, at, end, lits  ↦ counted_bytes src (at + 1) end (one_more lits (item_at src at))
+
+each_match : Array Byte × Array (0‥0xffffffff) × ℤ × ℤ × ℤ × Array (0‥0xfffff) × Array (0‥0xfffff) × BitsOut → BitsOut
+  _, _, n, end, _, lits, _, to            ↦ put_code to (item_at lits 256)   when n ≥ end
+  src, found, n, end, at, lits, fars, to  ↦ size = 0 ▷ (True ↦ each_match src found (n + 3) end (at + run) lits fars after; False ↦ each_match src found (n + 3) end (at + run + size) lits fars (put_match after lits fars size (item_at found (n + 2))))
+      where run = item_at found n, size = item_at found (n + 1), after = put_bytes src at (at + run) lits to
+
+put_match : BitsOut × Array (0‥0xfffff) × Array (0‥0xfffff) × ℤ × ℤ → BitsOut
+  to, lits, fars, size, far ↦ put_bits (put_code (put_bits (put_code to (item_at lits (257 + kind))) (size - item_at length_bases kind) (item_at length_extra kind)) (item_at fars other)) (far - item_at far_bases other) (item_at far_extra other)
+      where kind = item_at length_kind size, other = far_kind far
+
+put_bytes : Array Byte × ℤ × ℤ × Array (0‥0xfffff) × BitsOut → BitsOut
+  _, at, end, _, to       ↦ to   when at ≥ end
+  src, at, end, lits, to  ↦ put_bytes src (at + 1) end lits (put_code to (item_at lits (item_at src at)))

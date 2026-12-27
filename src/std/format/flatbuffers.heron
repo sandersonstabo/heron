@@ -1,0 +1,89 @@
+gives Flat ⊎, flat_bytes, flat_root, flat_slot, flat_number, flat_signed, flat_table, flat_text, flat_vector, flat_tables
+
+use std/compress/output (BadPack)
+use std/data/bytes (joined)
+use std/format/binary
+
+Flat = Number {size : ℤ, value : ℤ} ⊎ Words Text ⊎ Packed {count : ℤ, align : ℤ, content : Array Byte} ⊎ Vector (List Flat) ⊎ Table (List (ℤ × Flat))
+Laid = Laid {start : ℤ, parts : List (Array Byte), end : ℤ}
+Slot = Slot {number : ℤ, inside : ℤ, content : Flat}
+
+flat_root : Array Byte × ℤ → ℤ ✗ BadPack
+  src, at ↦ pointed src at
+
+pointed : Array Byte × ℤ → ℤ ✗ BadPack
+  src, at ↦ inside src (at + low_number src at 4) 4
+
+flat_slot : Array Byte × ℤ × ℤ → Maybe ℤ ✗ BadPack
+  src, table, n ↦ table - low_signed src table 4 ▷ (shape ↦ low_number src shape 2 ▷ (size ↦ n * 2 + 6 > size ▷ (
+      True ↦ None;
+      False ↦ low_number src (shape + 4 + n * 2) 2 ▷ (0 ↦ None; place ↦ Some (table + place)))))
+
+flat_number : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ ✗ BadPack
+  src, table, n, size, other ↦ flat_slot src table n ▷ (Some at ↦ low_number src at size; None ↦ other)
+
+flat_signed : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ ✗ BadPack
+  src, table, n, size, other ↦ flat_slot src table n ▷ (Some at ↦ low_signed src at size; None ↦ other)
+
+flat_table : Array Byte × ℤ × ℤ → Maybe ℤ ✗ BadPack
+  src, table, n ↦ flat_slot src table n ▷ (Some at ↦ Some (pointed src at); None ↦ None)
+
+flat_text : Array Byte × ℤ × ℤ → Maybe Text ✗ BadPack
+  src, table, n ↦ flat_table src table n ▷ (Some at ↦ text_of_bytes (piece src (at + 4) (low_number src at 4)) ▷ (Some t ↦ Some t; None ✗ BadPack at "the text is not UTF-8"); None ↦ None)
+
+flat_vector : Array Byte × ℤ × ℤ × ℤ → ℤ × ℤ ✗ BadPack
+  src, table, n, size ↦ flat_table src table n ▷ (Some at ↦ low_number src at 4 ▷ (count ↦ (inside src (at + 4) (count * size), count)); None ↦ (0, 0))
+
+flat_tables : Array Byte × ℤ × ℤ → List ℤ ✗ BadPack
+  src, table, n ↦ flat_vector src table n 4 ▷ (at, count ↦ each_pointed src at count)
+
+each_pointed : Array Byte × ℤ × ℤ → List ℤ ✗ BadPack
+  _, _, count     ↦ []   when count ≤ 0
+  src, at, count  ↦ pointed src at ∷ each_pointed src (at + 4) (count - 1)
+
+flat_bytes : Flat → Array Byte
+  root ↦ laid root 4 ▷ (l ↦ joined (low_bytes l.start 4 ∷ l.parts ⧺ [zeros (rounded l.end 8 - l.end)]))
+
+rounded : ℤ × ℤ → ℤ
+  n, step  ↦ n   when step ≤ 1
+  n, step  ↦ (n + step - 1) / step * step
+
+laid : Flat × ℤ → Laid
+  trust finishes
+  Number size value, at           ↦ Laid {start = at, parts = [low_bytes value size], end = at + size}
+  Words t, at                     ↦ (rounded at 4, bytes t) ▷ (start, b ↦ Laid {start, parts = [zeros (start - at), low_bytes (#b) 4, b, [0]], end = start + 5 + #b})
+  Packed count align content, at  ↦ rounded (at + 4) (align > 4 ▷ (True ↦ align; False ↦ 4)) - 4 ▷ (start ↦ Laid {start, parts = [zeros (start - at), low_bytes count 4, content], end = start + 4 + #content})
+  Vector items, at                ↦ rounded at 4 ▷ (start ↦ each_laid (map items (i ↦ (0, i))) (start + 4 + #items * 4) [] ▷ (all, end ↦ Laid {start, parts = zeros (start - at) ∷ low_bytes (#items) 4 ∷ references all (start + 4) ⧺ below all, end}))
+  Table slots, at                 ↦ placed slots 4 ▷ (inline, size ↦ fold slots 0 (most, (n, _) ↦ n + 1 > most ▷ (True ↦ n + 1; False ↦ most)) ▷ (count ↦ rounded at 2 ▷ (shape ↦ rounded (shape + 4 + count * 2) 8 ▷ (start ↦
+      each_laid (map (keep inline (s ↦ ¬ (is_number s.content))) (s ↦ (s.inside, s.content))) (start + size) [] ▷ (all, end ↦ Laid {start, parts =
+      [zeros (shape - at), low_bytes (4 + count * 2) 2, low_bytes size 2] ⧺ shape_places inline 0 count ⧺ [zeros (start - shape - 4 - count * 2), low_bytes (start - shape) 4] ⧺ inline_parts inline all start 4 ⧺ below all, end})))))
+
+is_number : Flat → Bool
+  Number _ _  ↦ True
+  _           ↦ False
+
+placed : List (ℤ × Flat) × ℤ → List Slot × ℤ
+  [], at                        ↦ ([], at)
+  (number, content) ∷ rest, at  ↦ (content ▷ (Number size _ ↦ size; _ ↦ 4)) ▷ (size ↦ rounded at size ▷ (inside ↦ placed rest (inside + size) ▷ (slots, end ↦ (Slot {number, inside, content} ∷ slots, end))))
+
+shape_places : List Slot × ℤ × ℤ → List (Array Byte)
+  _, n, count      ↦ []   when n ≥ count
+  slots, n, count  ↦ low_bytes (fold slots 0 (held, s ↦ s.number = n ▷ (True ↦ s.inside; False ↦ held))) 2 ∷ shape_places slots (n + 1) count
+
+each_laid : List (ℤ × Flat) × ℤ × List (ℤ × Laid) → List (ℤ × Laid) × ℤ
+  [], at, found                     ↦ (reverse found, at)
+  (inside, item) ∷ rest, at, found  ↦ laid item at ▷ (l ↦ each_laid rest l.end ((inside, l) ∷ found))
+
+references : List (ℤ × Laid) × ℤ → List (Array Byte)
+  [], _              ↦ []
+  (_, l) ∷ rest, at  ↦ low_bytes (l.start - at) 4 ∷ references rest (at + 4)
+
+below : List (ℤ × Laid) → List (Array Byte)
+  []             ↦ []
+  (_, l) ∷ rest  ↦ l.parts ⧺ below rest
+
+inline_parts : List Slot × List (ℤ × Laid) × ℤ × ℤ → List (Array Byte)
+  [], _, _, _               ↦ []
+  s ∷ rest, all, start, at  ↦ zeros (s.inside - at) ∷ (s.content ▷ (
+      Number size value ↦ low_bytes value size ∷ inline_parts rest all start (s.inside + size);
+      _ ↦ all ▷ ((_, l) ∷ others ↦ low_bytes (l.start - start - s.inside) 4 ∷ inline_parts rest others start (s.inside + 4); [] ↦ [])))

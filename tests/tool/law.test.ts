@@ -26,6 +26,8 @@ describe("a broken law shows a small input", () => {
     ["for functions", "twice : (ℤ → ℤ) × ℤ → ℤ\n  f, n ↦ f (f n)\n\nlaw twice\n  ∀ f, n. twice f n = f n\n", ["f = (0 ↦ 1; _ ↦ -1)", "n = 0", "left:  -1", "right: 1"]],
     ["for a number that stands in the source", "odd_one : ℤ → ℤ\n  7919  ↦ 0\n  n     ↦ n\n\nlaw odd_one\n  ∀ n. odd_one n = n\n", ["n = 7919", "left:  0", "right: 7919"]],
     ["for a condition that is hard to guess", "gap : ℤ × ℤ → ℤ\n  a, b ↦ a - b\n\nlaw gap\n  ∀ a, b. gap a b ≠ 1234567   when a = b + 1234567 ∧ b > 98765\n", ["a = 1333333", "b = 98766"]],
+    ["for floats", "above : F64 → Bool\n  x ↦ x ≥ 1\n\nlaw above\n  ∀ x : F64. above x   when x > 0.25\n", ["x = 0.5"]],
+    ["for numbers of 64 bits", "W = ℤ mod 2^64\n\nadd : W × W → W\n  a, b ↦ a + b\n\nlaw add\n  ∀ a, b. residue (add a b) = residue a + residue b\n", ["a = 1", "b = 18446744073709551615", "left:  0", "right: 18446744073709551616"]],
   ])("%s", (_, source, reasons) => {
     const { status, text } = heron("test", source);
     expect({ status, codes: codes(text), why: why(text) }).toEqual({ status: 1, codes: ["LAW_BROKEN"], why: reasons });
@@ -81,6 +83,11 @@ describe("heron break", () => {
   test("names functions without a law", () => {
     expect(codes(heron("break", clamp).text)).toEqual(["NO_LAW"]);
   });
+});
+
+test("values are made of hidden types whose makers need each other", () => {
+  const source = "gives Left, Right, left, right, left_of, right_of\n\nLeft  = Left ℤ\nRight = Right ℤ\n\nleft : Right × Right × Right → Left\n  Right a, Right b, Right c ↦ Left (a + b + c)\n\nright : Left × Left × Left → Right\n  Left a, Left b, Left c ↦ Right (a + b + c)\n\nleft_of : ℤ → Left\n  n ↦ Left n\n\nright_of : ℤ → Right\n  n ↦ Right n\n";
+  expect(heron("test", source)).toMatchObject({ status: 0, text: expect.stringContaining("4 functions have no faults") });
 });
 
 test("heron fuzz keeps the input it finds, and heron test tries it first", () => {

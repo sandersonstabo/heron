@@ -1,0 +1,474 @@
+gives H2, Settings ⊎, Event ⊎, NotNow ⊎, usual_settings, h2_client, h2_server, read_more, open_request, promise, send_head, send_content, send_trailers, unsent, consumed, reset, ping, change_settings, shut_down, peer_settings, open_streams, code_name
+
+use std/data/arriving
+use std/data/bytes (big_bytes, big_number, joined, same_at)
+use std/data/map (Map)
+use std/data/map as m
+use std/http/fields
+use std/http/hpack
+use std/http/message
+use std/number/integer (hex)
+use std/text/text (split_once)
+
+Settings = Settings {table : ℤ, push : Bool, streams : ℤ, window : ℤ, frame : ℤ, fields : ℤ, tunnels : Bool, total : ℤ}
+Event    = Requested ℤ Ask ⊎ Answered ℤ Response ⊎ Promised ℤ ℤ Ask ⊎ Content ℤ (Array Byte) ⊎ Trailers ℤ (List Field) ⊎ Done ℤ ⊎ Reset ℤ ℤ ⊎ Emptied ℤ ⊎ Settled Settings ⊎ Ponged (Array Byte) ⊎ Leaving ℤ ℤ ⊎ Broken ℤ Text
+NotNow   = NotNow Text
+Wrong    = Wrong ℤ Text ⊎ WrongStream ℤ ℤ
+Phase    = Greeting ⊎ Settling ⊎ Going ⊎ Over
+Ending   = Stays ⊎ Ends ⊎ EndsWith (List Field)
+Stream   = Stream {hears : Bool, says : Bool, heard : Bool, said : Bool, send : ℤ, receive : ℤ, held : ℤ, credit : ℤ, queue : List (Array Byte), place : ℤ, waiting : ℤ, ending : Ending, left : Maybe ℤ, method : Text}
+Purpose  = Head Bool ⊎ Promise ℤ
+Block    = Block {id : ℤ, purpose : Purpose, parts : List (Array Byte), size : ℤ}
+Frame    = Frame {kind : ℤ, flags : ℤ, id : ℤ, content : Array Byte}
+H2       = H2 {client : Bool, phase : Phase, arriving : Arriving, own : Settings, asked : List Settings, peer : Settings, coder : HeaderTable, reader : HeaderTable, streams : Map ℤ Stream, resets : List ℤ, last_peer : ℤ, next_own : ℤ, send : ℤ, receive : ℤ, credit : ℤ, block : Maybe Block, stops : Maybe ℤ, leaving : Bool, events : List Event, out : List (Array Byte)}
+
+greeting : Array Byte = [80, 82, 73, 32, 42, 32, 72, 84, 84, 80, 47, 50, 46, 48, 13, 10, 13, 10, 83, 77, 13, 10, 13, 10]
+
+nothing : Array Byte = []
+
+largest_window = 2147483647
+
+usual_settings = Settings {table = 4096, push = False, streams = 100, window = 1048576, frame = 16384, fields = 65536, tunnels = False, total = 16777216}
+
+first_settings = Settings {table = 4096, push = True, streams = largest_window, window = 65535, frame = 16384, fields = largest_window, tunnels = False, total = 65535}
+
+h2_client : Settings → H2 × Array Byte
+  settings ↦ sent (greeted (started True Settling settings) greeting settings)
+
+h2_server : Settings → H2 × Array Byte
+  settings ↦ sent (greeted (started False Greeting settings) nothing settings)
+
+started : Bool × Phase × Settings → H2
+  client, phase, settings ↦ H2 {client, phase, arriving = nothing_yet, own = first_settings {fields = settings.fields, total = larger settings.total 65535}, asked = [], peer = first_settings, coder = header_table 4096, reader = header_table 4096, streams = m.empty, resets = [], last_peer = 0, next_own = client ▷ (True ↦ 1; False ↦ 2), send = 65535, receive = 65535, credit = 0, block = None, stops = None, leaving = False, events = [], out = []}
+
+greeted : H2 × Array Byte × Settings → H2
+  h, first, settings ↦ topped_up (with_settings (h {out = [first]}) settings) (h.own.total - 65535)
+
+topped_up : H2 × ℤ → H2
+  h, 0  ↦ h
+  h, n  ↦ put_frame (h {receive = h.receive + n}) 8 0 0 (big_bytes n 4)
+
+with_settings : H2 × Settings → H2
+  h, settings ↦ put_frame (h {asked = h.asked ⧺ [settings]}) 4 0 0 (joined (map (setting_pairs h.client settings) (id, n ↦ big_bytes id 2 ⧺ big_bytes n 4)))
+
+setting_pairs : Bool × Settings → List (ℤ × ℤ)
+  client, s ↦ [(1, s.table)] ⧺ (client ▷ (True ↦ [(2, flag s.push)]; False ↦ [])) ⧺ (s.streams < largest_window ▷ (True ↦ [(3, s.streams)]; False ↦ [])) ⧺ [(4, s.window), (5, s.frame)] ⧺ (s.fields < largest_window ▷ (True ↦ [(6, s.fields)]; False ↦ [])) ⧺ (s.tunnels ▷ (True ↦ [(8, 1)]; False ↦ []))
+
+flag : Bool → ℤ
+  True   ↦ 1
+  False  ↦ 0
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+sent : H2 → H2 × Array Byte
+  h ↦ (h {out = []}, joined (reverse h.out))
+
+put_frame : H2 × ℤ × ℤ × ℤ × Array Byte → H2
+  h, kind, flags, id, content ↦ h {out = content ∷ frame_head (#content) kind flags id ∷ h.out}
+
+frame_head : ℤ × ℤ × ℤ × ℤ → Array Byte
+  size, kind, flags, id ↦ [(size / 65536) mod 256, (size / 256) mod 256, size mod 256, kind mod 256, flags mod 256, (id / 16777216) mod 128, (id / 65536) mod 256, (id / 256) mod 256, id mod 256]
+
+told : H2 × Event → H2
+  h, event ↦ h {events = event ∷ h.events}
+
+read_more : H2 × Array Byte → H2 × List Event × Array Byte
+  h, more ↦ arrived h.arriving more ▷ (arriving, b ↦ b ▷ (Some b ↦ each_frame (h {arriving}) b 0; None ↦ h {arriving})) ▷ (h ↦ (h {events = [], out = []}, reverse h.events, joined (reverse h.out)))
+
+each_frame : H2 × Array Byte × ℤ → H2
+  trust finishes
+  h, b, at  ↦ h.phase ▷ (
+      Over ↦ h {arriving = nothing_yet};
+      Greeting ↦ same_at b at (part greeting 0 (smaller 24 (#b - at))) ▷ (
+      True ↦ #b - at < 24 ▷ (True ↦ h {arriving = kept_from b at 0}; False ↦ each_frame (h {phase = Settling}) b (at + 24));
+      False ↦ broken h 1 "this is not the beginning of HTTP/2");
+      _ ↦ next_frame h b at)
+
+next_frame : H2 × Array Byte × ℤ → H2
+  h, b, at  ↦ h {arriving = kept_from b at 9}   when #b - at < 9
+  h, b, at  ↦ big_number b at 3 ▷ (size ↦ size > largest_frame h ▷ (
+      True ↦ broken h 6 "a frame is larger than allowed";
+      False ↦ #b - at - 9 < size ▷ (
+          True ↦ h {arriving = kept_from b at (size + 9)};
+          False ↦ each_frame (h ▷ (h ↦ one_frame h (Frame {kind = item_at b (at + 3), flags = item_at b (at + 4), id = big_number b (at + 5) 4 mod 2147483648, content = part b (at + 9) size}))) b (at + 9 + size))))
+
+largest_frame : H2 → ℤ
+  h ↦ fold h.asked h.own.frame (n, s ↦ larger n s.frame)
+
+one_frame : H2 × Frame → H2
+  h, frame ↦ frame_step h frame ▷ (h ↦ h; ✗ Wrong code why ↦ broken h code why; ✗ WrongStream id code ↦ dropped h id code)
+
+broken : H2 × ℤ × Text → H2
+  h, code, why ↦ told (put_frame (h {phase = Over, arriving = nothing_yet, streams = m.empty, block = None}) 7 0 0 (big_bytes h.last_peer 4 ⧺ big_bytes code 4 ⧺ bytes why)) (Broken code why)
+
+dropped : H2 × ℤ × ℤ → H2
+  h, id, code ↦ (m.find h.streams id ▷ (Some stream ↦ told (forgotten h id stream) (Reset id code); None ↦ h)) ▷ (h ↦ put_reset h id code)
+
+put_reset : H2 × ℤ × ℤ → H2
+  h, id, code ↦ put_frame (h {resets = take_some (id ∷ h.resets) 100}) 3 0 id (big_bytes code 4)
+
+take_some : List ℤ × ℤ → List ℤ
+  a ∷ rest, n  ↦ a ∷ take_some rest (n - 1)   when n > 0
+  _, _         ↦ []
+
+forgotten : H2 × ℤ × Stream → H2
+  h, id, stream ↦ credited (h {streams = m.drop h.streams id}) stream.held
+
+credited : H2 × ℤ → H2
+  h, n ↦ h.credit + n ▷ (credit ↦ credit > 0 ∧ credit * 2 ≥ h.own.total ▷ (True ↦ topped_up (h {credit = 0}) credit; False ↦ h {credit}))
+
+frame_step : H2 × Frame → H2 ✗ Wrong
+  h, frame  ✗ Wrong 1 "the first frame is not `SETTINGS`"            when h.phase = Settling ∧ (frame.kind ≠ 4 ∨ frame.flags mod 2 = 1)
+  h, frame  ✗ Wrong 1 "a frame stands between the parts of a head"   when h.block ≠ None ∧ frame.kind ≠ 9
+  h, frame  ↦ frame.kind ▷ (
+      0 ↦ content_frame h frame;
+      1 ↦ head_frame h frame;
+      2 ↦ frame.id = 0 ▷ (True ✗ Wrong 1 "`PRIORITY` belongs to a stream"; False ↦ #frame.content = 5 ▷ (True ↦ h; False ✗ WrongStream frame.id 6));
+      3 ↦ sized frame 4 ▷ (_ ↦ of_stream h frame ▷ (_ ↦ reset_by_peer h frame.id (big_number frame.content 0 4)));
+      4 ↦ settings_frame h frame;
+      5 ↦ promise_frame h frame;
+      6 ↦ sized frame 8 ▷ (_ ↦ of_connection frame ▷ (_ ↦ has_flag frame 1 ▷ (True ↦ told h (Ponged frame.content); False ↦ put_frame h 6 1 0 frame.content)));
+      7 ↦ leaving_frame h frame;
+      8 ↦ sized frame 4 ▷ (_ ↦ window_frame h frame.id (big_number frame.content 0 4 mod 2147483648));
+      9 ↦ more_head h frame;
+      _ ↦ h)
+
+has_flag : Frame × (1‥128) → Bool
+  frame, bit ↦ (frame.flags / bit) mod 2 = 1
+
+sized : Frame × ℤ → 𝟙 ✗ Wrong
+  frame, n ↦ #frame.content = n ▷ (True ↦ (); False ✗ Wrong 6 "a frame has the wrong size")
+
+of_connection : Frame → 𝟙 ✗ Wrong
+  frame ↦ frame.id = 0 ▷ (True ↦ (); False ✗ Wrong 1 "a frame for the connection names a stream")
+
+of_stream : H2 × Frame → 𝟙 ✗ Wrong
+  h, frame ↦ frame.id = 0 ∨ is_idle h frame.id ▷ (True ✗ Wrong 1 "a frame names a stream that was never opened"; False ↦ ())
+
+is_own : H2 × ℤ → Bool
+  h, id ↦ (id mod 2 = 1) = h.client
+
+is_idle : H2 × ℤ → Bool
+  h, id ↦ is_own h id ▷ (True ↦ id ≥ h.next_own; False ↦ id > h.last_peer)
+
+unpadded : Frame → Array Byte ✗ Wrong
+  frame ↦ has_flag frame 8 ▷ (
+      False ↦ frame.content;
+      True ↦ #frame.content = 0 ▷ (True ✗ Wrong 6 "a frame has the wrong size"; False ↦ item_at frame.content 0 ▷ (pad ↦ pad ≥ #frame.content ▷ (True ✗ Wrong 1 "the padding is longer than the frame"; False ↦ part frame.content 1 (#frame.content - 1 - pad)))))
+
+content_frame : H2 × Frame → H2 ✗ Wrong
+  h, frame ↦ of_stream h frame ▷ (_ ↦ (unpadded frame, h {receive = h.receive - #frame.content}) ▷ (content, h ↦ h.receive < 0 ▷ (
+      True ✗ Wrong 3 "more content came than there was room for";
+      False ↦ m.find h.streams frame.id ▷ (
+          Some stream ↦ content_wrong stream frame content ▷ (
+              0 ↦ content_heard h frame.id (stream {receive = stream.receive - #frame.content, held = stream.held + #content, credit = stream.credit + #frame.content - #content, left = stream.left ▷ (Some n ↦ Some (n - #content); None ↦ None)}) content (#frame.content - #content) (has_flag frame 1);
+              code ↦ dropped (credited h (#frame.content)) frame.id code);
+          None ↦ after_reset (credited h (#frame.content)) frame.id))))
+
+content_wrong : Stream × Frame × Array Byte → ℤ
+  stream, _, _            ↦ 5   when ¬ stream.hears
+  stream, _, _            ↦ 1   when ¬ stream.heard
+  stream, frame, _        ↦ 3   when #frame.content > stream.receive
+  stream, frame, content  ↦ stream.left ▷ (Some n ↦ #content > n ∨ has_flag frame 1 ∧ #content < n ▷ (True ↦ 1; False ↦ 0); None ↦ 0)
+
+content_heard : H2 × ℤ × Stream × Array Byte × ℤ × Bool → H2
+  h, id, stream, content, pad, ends ↦ (#content = 0 ▷ (True ↦ h; False ↦ told h (Content id content))) ▷ (h ↦ ends ▷ (
+      True ↦ heard_end (credited h pad) id stream;
+      False ↦ refilled (credited h pad) id stream))
+
+heard_end : H2 × ℤ × Stream → H2
+  h, id, stream ↦ settled (told h (Done id)) id (stream {hears = False})
+
+settled : H2 × ℤ × Stream → H2
+  h, id, stream ↦ stream.hears ∨ stream.says ▷ (True ↦ h {streams = m.put h.streams id stream}; False ↦ forgotten h id stream)
+
+refilled : H2 × ℤ × Stream → H2
+  h, id, stream ↦ stream.hears ∧ stream.credit > 0 ∧ stream.credit * 2 ≥ h.own.window ▷ (
+      True ↦ put_frame (h {streams = m.put h.streams id (stream {receive = stream.receive + stream.credit, credit = 0})}) 8 0 id (big_bytes stream.credit 4);
+      False ↦ h {streams = m.put h.streams id stream})
+
+after_reset : H2 × ℤ → H2
+  h, id ↦ any_same h.resets id ∨ is_past h id ▷ (True ↦ h; False ↦ put_reset h id 5)
+
+is_past : H2 × ℤ → Bool
+  h, id ↦ ¬ is_own h id ∧ (h.stops ▷ (Some last ↦ id > last; None ↦ False))
+
+any_same : List ℤ × ℤ → Bool
+  [], _         ↦ False
+  a ∷ rest, id  ↦ a = id ∨ any_same rest id
+
+reset_by_peer : H2 × ℤ × ℤ → H2
+  h, id, code ↦ m.find h.streams id ▷ (Some stream ↦ told (forgotten h id stream) (Reset id code); None ↦ h)
+
+head_frame : H2 × Frame → H2 ✗ Wrong
+  h, frame ↦ frame.id = 0 ▷ (
+      True ✗ Wrong 1 "a head belongs to a stream";
+      False ↦ without_priority frame (unpadded frame) ▷ (content ↦ block_part h (Block {id = frame.id, purpose = Head (has_flag frame 1), parts = [content], size = #content}) (has_flag frame 4)))
+
+without_priority : Frame × Array Byte → Array Byte ✗ Wrong
+  frame, content ↦ has_flag frame 32 ▷ (True ↦ #content < 5 ▷ (True ✗ Wrong 6 "a frame has the wrong size"; False ↦ part content 5 (#content - 5)); False ↦ content)
+
+more_head : H2 × Frame → H2 ✗ Wrong
+  h, frame ↦ h.block ▷ (
+      None ✗ Wrong 1 "`CONTINUATION` stands after nothing";
+      Some block ↦ block.id = frame.id ▷ (
+          True ↦ block_part h (block {parts = frame.content ∷ block.parts, size = block.size + #frame.content + 9}) (has_flag frame 4);
+          False ✗ Wrong 1 "a frame stands between the parts of a head"))
+
+block_part : H2 × Block × Bool → H2 ✗ Wrong
+  h, block, ends ↦ block.size > h.own.fields + 65536 ▷ (
+      True ✗ Wrong 11 "a head is too large";
+      False ↦ ends ▷ (
+          False ↦ h {block = Some block};
+          True ↦ fields_read h block ▷ (h, fields ↦ block.purpose ▷ (Head ends ↦ head_came h block.id fields ends; Promise parent ↦ promise_came h parent block.id fields))))
+
+fields_read : H2 × Block → H2 × List Field ✗ Wrong
+  h, block ↦ hpack_decode h.reader (joined (reverse block.parts)) h.own.fields ▷ (reader, fields ↦ (h {reader, block = None}, fields); ✗ HpackWrong why ✗ Wrong 9 why)
+
+head_came : H2 × ℤ × List Field × Bool → H2 ✗ Wrong
+  h, id, fields, ends ↦ m.find h.streams id ▷ (
+      Some stream ↦ ¬ stream.hears ▷ (
+          True ✗ WrongStream id 5;
+          False ↦ stream.heard ▷ (True ↦ trailers_came h id stream fields ends; False ↦ answer_came h id stream fields ends));
+      None ↦ is_idle h id ▷ (
+          True ↦ h.client ∨ is_own h id ▷ (True ✗ Wrong 1 "a frame names a stream that was never opened"; False ↦ request_came h id fields ends);
+          False ↦ after_reset h id))
+
+trailers_came : H2 × ℤ × Stream × List Field × Bool → H2 ✗ Wrong
+  h, id, stream, fields, ends ↦ ends ∧ (stream.left = None ∨ stream.left = Some 0) ▷ (
+      True ↦ trailers_from fields ▷ (fields ↦ heard_end (told h (Trailers id fields)) id stream; ✗ BadFields _ ✗ WrongStream id 1);
+      False ✗ WrongStream id 1)
+
+answer_came : H2 × ℤ × Stream × List Field × Bool → H2 ✗ Wrong
+  h, id, stream, fields, ends ↦ response_from fields ▷ (
+      response ↦ response.status ∈ 100‥199 ▷ (
+          True ↦ ends ∨ response.status = 101 ▷ (True ✗ WrongStream id 1; False ↦ told h (Answered id response));
+          False ↦ size_stated response.fields ▷ (
+              size ↦ begun (told h (Answered id response)) id (stream {heard = True, left = has_no_body stream.method response.status ▷ (True ↦ stream.method = "CONNECT" ▷ (True ↦ None; False ↦ Some 0); False ↦ size)}) ends;
+              ✗ BadFields _ ✗ WrongStream id 1));
+      ✗ BadFields _ ✗ WrongStream id 1)
+
+begun : H2 × ℤ × Stream × Bool → H2 ✗ Wrong
+  h, id, stream, ends ↦ ends ▷ (
+      True ↦ stream.left = None ∨ stream.left = Some 0 ▷ (True ↦ heard_end h id stream; False ✗ WrongStream id 1);
+      False ↦ h {streams = m.put h.streams id stream})
+
+request_came : H2 × ℤ × List Field × Bool → H2 ✗ Wrong
+  h, id, fields, ends ↦ h {last_peer = id} ▷ (h ↦ is_past h id ▷ (
+      True ↦ h;
+      False ↦ open_streams h False ≥ allowed_streams h ▷ (
+          True ↦ put_reset h id 7;
+          False ↦ request_from fields ▷ (
+              ask ↦ size_stated ask.fields ▷ (
+                  size ↦ ask.protocol ≠ None ∧ ¬ h.own.tunnels ▷ (
+                      True ↦ put_reset h id 1;
+                      False ↦ ends ∧ size ≠ None ∧ size ≠ Some 0 ▷ (True ↦ put_reset h id 1; False ↦ begun (told h (Requested id ask)) id ((new_stream h ask.method) {heard = True, left = size}) ends));
+                  ✗ BadFields _ ↦ put_reset h id 1);
+              ✗ BadFields _ ↦ put_reset h id 1))))
+
+allowed_streams : H2 → ℤ
+  h ↦ fold h.asked h.own.streams (n, s ↦ smaller n s.streams)
+
+new_stream : H2 × Text → Stream
+  h, method ↦ Stream {hears = True, says = True, heard = False, said = False, send = h.peer.window, receive = h.own.window, held = 0, credit = 0, queue = [], place = 0, waiting = 0, ending = Stays, left = None, method}
+
+open_streams : H2 × Bool → ℤ
+  h, own ↦ fold (m.keys h.streams) 0 (n, id ↦ is_own h id = own ▷ (True ↦ n + 1; False ↦ n))
+
+promise_frame : H2 × Frame → H2 ✗ Wrong
+  h, frame ↦ h.client ∧ h.own.push ▷ (
+      False ✗ Wrong 1 "nobody asked for promises";
+      True ↦ of_stream h frame ▷ (_ ↦ unpadded frame ▷ (content ↦ #content < 4 ∨ ¬ is_own h frame.id ▷ (
+          True ✗ Wrong 1 "a promise is wrong";
+          False ↦ block_part h (Block {id = big_number content 0 4 mod 2147483648, purpose = Promise frame.id, parts = [part content 4 (#content - 4)], size = #content}) (has_flag frame 4)))))
+
+promise_came : H2 × ℤ × ℤ × List Field → H2 ✗ Wrong
+  h, parent, id, fields ↦ id = 0 ∨ is_own h id ∨ ¬ is_idle h id ▷ (
+      True ✗ Wrong 1 "a promise names a stream it may not";
+      False ↦ h {last_peer = id} ▷ (h ↦ m.find h.streams parent ▷ (
+      Some stream ↦ ¬ stream.hears ▷ (
+          True ✗ Wrong 1 "a promise came after the end";
+          False ↦ request_from fields ▷ (
+              ask ↦ is_safe ask.method ▷ (True ↦ told (h {streams = m.put h.streams id ((new_stream h ask.method) {says = False, said = True})}) (Promised parent id ask); False ↦ put_reset h id 1);
+              ✗ BadFields _ ↦ put_reset h id 1));
+      None ↦ put_reset h id 8)))
+
+leaving_frame : H2 × Frame → H2 ✗ Wrong
+  h, frame ↦ of_connection frame ▷ (_ ↦ #frame.content < 8 ▷ (
+      True ✗ Wrong 6 "a frame has the wrong size";
+      False ↦ (big_number frame.content 0 4 mod 2147483648, big_number frame.content 4 4) ▷ (last, code ↦ fold (keep (m.entries h.streams) (id, _ ↦ is_own h id ∧ id > last)) (told (h {leaving = True}) (Leaving last code)) (h, entry ↦ entry ▷ (id, stream ↦ told (forgotten h id stream) (Reset id 7))))))
+
+window_frame : H2 × ℤ × ℤ → H2 ✗ Wrong
+  h, 0, n   ↦ n = 0 ▷ (True ✗ Wrong 1 "a window grows by nothing"; False ↦ h.send + n > largest_window ▷ (True ✗ Wrong 3 "a window is too large"; False ↦ flushed (h {send = h.send + n})))
+  h, id, n  ↦ is_idle h id ▷ (
+      True ✗ Wrong 1 "a frame names a stream that was never opened";
+      False ↦ m.find h.streams id ▷ (
+          None ↦ h;
+          Some stream ↦ n = 0 ▷ (True ✗ WrongStream id 1; False ↦ stream.send + n > largest_window ▷ (True ✗ WrongStream id 3; False ↦ poured h id (stream {send = stream.send + n})))))
+
+settings_frame : H2 × Frame → H2 ✗ Wrong
+  h, frame ↦ of_connection frame ▷ (_ ↦ has_flag frame 1 ▷ (
+      True ↦ #frame.content = 0 ▷ (True ↦ own_settled h; False ✗ Wrong 6 "a frame has the wrong size");
+      False ↦ #frame.content mod 6 = 0 ▷ (
+          True ↦ each_setting h.client h.peer frame.content 0 ▷ (peer ↦ peer_settled (h {phase = Going}) peer);
+          False ✗ Wrong 6 "a frame has the wrong size")))
+
+each_setting : Bool × Settings × Array Byte × ℤ → Settings ✗ Wrong
+  trust finishes
+  _, s, b, at       ↦ s   when at ≥ #b
+  client, s, b, at  ↦ each_setting client (one_setting client s (big_number b at 2) (big_number b (at + 2) 4)) b (at + 6)
+
+one_setting : Bool × Settings × ℤ × ℤ → Settings ✗ Wrong
+  _, s, 1, n       ↦ s {table = n}
+  client, s, 2, n  ↦ n > 1 ∨ client ∧ n = 1 ▷ (True ✗ Wrong 1 "a setting has a value it may not"; False ↦ s {push = n = 1})
+  _, s, 3, n       ↦ s {streams = n}
+  _, s, 4, n       ↦ n > largest_window ▷ (True ✗ Wrong 3 "a window is too large"; False ↦ s {window = n})
+  _, s, 5, n       ↦ n ∈ 16384‥16777215 ▷ (True ↦ s {frame = n}; False ✗ Wrong 1 "a setting has a value it may not")
+  _, s, 6, n       ↦ s {fields = n}
+  _, s, 8, n       ↦ n > 1 ∨ s.tunnels ∧ n = 0 ▷ (True ✗ Wrong 1 "a setting has a value it may not"; False ↦ s {tunnels = n = 1})
+  _, s, _, _       ↦ s
+
+peer_settled : H2 × Settings → H2 ✗ Wrong
+  h, peer ↦ peer.window - h.peer.window ▷ (change ↦ m.values h.streams ▷ (streams ↦ keep streams (stream ↦ stream.send + change > largest_window) = [] ▷ (
+      False ✗ Wrong 3 "a window is too large";
+      True ↦ flushed (told (put_frame (h {peer, coder = peer.table = h.peer.table ▷ (True ↦ h.coder; False ↦ resized h.coder (smaller peer.table 4096)), streams = m.mapped h.streams (_, stream ↦ stream {send = stream.send + change})}) 4 1 0 nothing) (Settled peer)))))
+
+own_settled : H2 → H2
+  h ↦ h.asked ▷ (
+      [] ↦ h;
+      own ∷ asked ↦ h {own = own {total = h.own.total}, asked, reader = table_limit h.reader own.table, streams = m.mapped h.streams (_, stream ↦ stream {receive = stream.receive + own.window - h.own.window})})
+
+flushed : H2 → H2
+  h ↦ each_poured h (keep (m.entries h.streams) (_, stream ↦ is_pouring stream))
+
+is_pouring : Stream → Bool
+  stream ↦ stream.waiting > 0 ∨ stream.says ∧ stream.ending ≠ Stays
+
+each_poured : H2 × List (ℤ × Stream) → H2
+  h, []                   ↦ h
+  h, (id, stream) ∷ rest  ↦ each_poured (poured h id stream) rest
+
+poured : H2 × ℤ × Stream → H2
+  trust finishes
+  h, id, stream  ↦ stream.waiting = 0 ▷ (
+      True ↦ poured_end h id stream;
+      False ↦ smaller (smaller h.send stream.send) (smaller h.peer.frame stream.waiting) ▷ (n ↦ n ≤ 0 ▷ (
+      True ↦ h {streams = m.put h.streams id stream};
+      False ↦ taken stream.queue stream.place n [] ▷ (parts, queue, place ↦ (stream {queue, place, waiting = stream.waiting - n, send = stream.send - n}, stream.waiting = n) ▷ (stream, empty ↦
+      put_content (h {send = h.send - n}) id n parts (empty ∧ stream.ending = Ends) ▷ (h ↦ empty ▷ (
+      True ↦ poured_end (told h (Emptied id)) id (stream.ending = Ends ▷ (True ↦ stream {says = False, ending = Stays}; False ↦ stream));
+      False ↦ poured h id stream)))))))
+
+poured_end : H2 × ℤ × Stream → H2
+  h, id, stream ↦ stream.ending ▷ (
+      Stays ↦ settled h id stream;
+      Ends ↦ settled (put_frame h 0 1 id nothing) id (stream {says = False, ending = Stays});
+      EndsWith fields ↦ settled (put_fields h 1 id nothing fields 1) id (stream {says = False, ending = Stays}))
+
+put_content : H2 × ℤ × ℤ × List (Array Byte) × Bool → H2
+  h, id, n, parts, ends ↦ h {out = parts ⧺ (frame_head n 0 (flag ends) id ∷ h.out)}
+
+taken : List (Array Byte) × ℤ × ℤ × List (Array Byte) → List (Array Byte) × List (Array Byte) × ℤ
+  queue, place, 0, found         ↦ (found, queue, place)
+  [], _, _, found                ↦ (found, [], 0)
+  piece ∷ rest, place, n, found  ↦ #piece - place ▷ (held ↦ held > n ▷ (True ↦ (part piece place n ∷ found, piece ∷ rest, place + n); False ↦ taken rest 0 (n - held) ((place = 0 ▷ (True ↦ piece; False ↦ part piece place held)) ∷ found)))
+
+put_fields : H2 × ℤ × ℤ × Array Byte × List Field × ℤ → H2
+  h, kind, id, first, fields, flags ↦ hpack_encode h.coder fields ["authorization", "proxy-authorization", "cookie", "set-cookie"] ▷ (coder, b ↦ put_block (h {coder}) kind id (first ⧺ b) 0 flags; ✗ HpackWrong _ ↦ h)
+
+put_block : H2 × ℤ × ℤ × Array Byte × ℤ × ℤ → H2
+  trust finishes
+  h, kind, id, b, at, flags  ↦ #b - at > h.peer.frame ▷ (
+      True ↦ put_block (put_frame h kind flags id (part b at h.peer.frame)) 9 id b (at + h.peer.frame) 0;
+      False ↦ put_frame h kind (flags + 4) id (part b at (#b - at)))
+
+fit : List Field → 𝟙 ✗ NotNow
+  fields ↦ trailers_from (keep fields (name, _ ↦ split_once name ":" = None)) ▷ (_ ↦ (); ✗ BadFields why ✗ NotNow why)
+
+open_request : H2 × Ask × Bool → H2 × ℤ × Array Byte ✗ NotNow
+  h, ask, ends ↦ may_open h ask ▷ (_ ↦ (request_fields ask, h.next_own) ▷ (fields, id ↦ fit fields ▷ (_ ↦
+      put_fields (h {next_own = id + 2, streams = m.put h.streams id ((new_stream h ask.method) {said = True, says = ¬ ends})}) 1 id nothing fields (flag ends) ▷ (h ↦ sent h ▷ (h, b ↦ (h, id, b))))))
+
+may_open : H2 × Ask → 𝟙 ✗ NotNow
+  h, _    ✗ NotNow "the connection is over"                      when h.phase = Over ∨ h.leaving
+  h, _    ✗ NotNow "only a client asks"                          when ¬ h.client
+  h, _    ✗ NotNow "the other side allows no more streams now"   when open_streams h True ≥ h.peer.streams
+  h, _    ✗ NotNow "the connection has no more numbers"          when h.next_own > largest_window
+  h, ask  ✗ NotNow "the other side takes no `:protocol`"         when ask.protocol ≠ None ∧ ¬ h.peer.tunnels
+  _, _    ↦ ()
+
+promise : H2 × ℤ × Ask → H2 × ℤ × Array Byte ✗ NotNow
+  h, parent, ask ↦ h.client ∨ ¬ h.peer.push ∨ h.leaving ∨ open_streams h True ≥ h.peer.streams ▷ (
+      True ✗ NotNow "the other side takes no promises now";
+      False ↦ m.find h.streams parent ▷ (
+          Some stream ↦ stream.says ∧ ¬ is_own h parent ▷ (
+              False ✗ NotNow "the stream has ended";
+              True ↦ (request_fields ask, h.next_own) ▷ (fields, id ↦ fit fields ▷ (_ ↦
+              put_fields (h {next_own = id + 2, streams = m.put h.streams id ((new_stream h ask.method) {hears = False, heard = True})}) 5 parent (big_bytes id 4) fields 0 ▷ (h ↦ sent h ▷ (h, b ↦ (h, id, b))))));
+          None ✗ NotNow "the stream has ended"))
+
+send_head : H2 × ℤ × Response × Bool → H2 × Array Byte ✗ NotNow
+  h, id, response, ends ↦ m.find h.streams id ▷ (
+      None ↦ (h, nothing);
+      Some stream ↦ h.client ∨ stream.said ∨ ends ∧ response.status ∈ 100‥199 ▷ (
+          True ✗ NotNow "the head was sent already, or does not belong here";
+          False ↦ response_fields response ▷ (fields ↦ fit fields ▷ (_ ↦ put_fields h 1 id nothing fields (flag ends) ▷ (h ↦ sent (settled h id (stream {said = response.status > 199, says = ¬ ends})))))))
+
+send_content : H2 × ℤ × Array Byte × Bool → H2 × Array Byte ✗ NotNow
+  h, id, content, ends ↦ sending h id ▷ (
+      None ↦ (h, nothing);
+      Some stream ↦ stream {queue = #content = 0 ▷ (True ↦ stream.queue; False ↦ stream.queue ⧺ [content]), waiting = stream.waiting + #content, ending = ends ▷ (True ↦ Ends; False ↦ Stays)} ▷ (stream ↦ sent (poured h id stream)))
+
+send_trailers : H2 × ℤ × List Field → H2 × Array Byte ✗ NotNow
+  h, id, fields ↦ sending h id ▷ (
+      None ↦ (h, nothing);
+      Some stream ↦ trailer_fields fields ▷ (fields ↦ fit fields ▷ (_ ↦ sent (poured h id (stream {ending = EndsWith fields})))))
+
+sending : H2 × ℤ → Maybe Stream ✗ NotNow
+  h, id ↦ m.find h.streams id ▷ (
+      None ↦ None;
+      Some stream ↦ stream.says ∧ stream.said ∧ stream.ending = Stays ▷ (True ↦ Some stream; False ✗ NotNow "the head has not been sent, or the end has"))
+
+unsent : H2 × ℤ → ℤ
+  h, id ↦ m.find h.streams id ▷ (Some stream ↦ stream.waiting; None ↦ 0)
+
+consumed : H2 × ℤ × ℤ → H2 × Array Byte
+  h, id, n ↦ m.find h.streams id ▷ (
+      None ↦ (h, nothing);
+      Some stream ↦ larger 0 (smaller n stream.held) ▷ (n ↦ sent (refilled (credited h n) id (stream {held = stream.held - n, credit = stream.credit + n}))))
+
+reset : H2 × ℤ × ℤ → H2 × Array Byte
+  h, id, code ↦ m.find h.streams id ▷ (Some stream ↦ sent (put_reset (forgotten h id stream) id code); None ↦ (h, nothing))
+
+ping : H2 × Array Byte → H2 × Array Byte ✗ NotNow
+  h, content ↦ #content = 8 ▷ (True ↦ sent (put_frame h 6 0 0 content); False ✗ NotNow "a ping holds 8 bytes")
+
+change_settings : H2 × Settings → H2 × Array Byte
+  h, settings ↦ sent (with_settings h settings)
+
+shut_down : H2 × ℤ → H2 × Array Byte
+  h, code ↦ sent (put_frame (h {stops = Some h.last_peer}) 7 0 0 (big_bytes h.last_peer 4 ⧺ big_bytes code 4))
+
+peer_settings : H2 → Settings
+  h ↦ h.peer
+
+code_name : ℤ → Text
+  0   ↦ "NO_ERROR"
+  1   ↦ "PROTOCOL_ERROR"
+  2   ↦ "INTERNAL_ERROR"
+  3   ↦ "FLOW_CONTROL_ERROR"
+  4   ↦ "SETTINGS_TIMEOUT"
+  5   ↦ "STREAM_CLOSED"
+  6   ↦ "FRAME_SIZE_ERROR"
+  7   ↦ "REFUSED_STREAM"
+  8   ↦ "CANCEL"
+  9   ↦ "COMPRESSION_ERROR"
+  10  ↦ "CONNECT_ERROR"
+  11  ↦ "ENHANCE_YOUR_CALM"
+  12  ↦ "INADEQUATE_SECURITY"
+  13  ↦ "HTTP_1_1_REQUIRED"
+  n   ↦ "0x" ⧺ hex n

@@ -1,0 +1,162 @@
+gives Hunk ⊎, Change ⊎, NotPatch ⊎, CannotApply ⊎, line_changes, hunks, unified, read_patch, applied, turned_back
+
+use std/algorithm/edit_distance (Edit, edits)
+use std/data/array (array_of)
+use std/data/list as lists
+use std/number/integer (whole)
+use std/text/text (characters, drop, from_characters, split, starts_with)
+
+Change      = Same Text ⊎ Gone Text ⊎ New Text
+Hunk        = Hunk {old_start : ℤ, old_size : ℤ, new_start : ℤ, new_size : ℤ, changes : List Change}
+NotPatch    = NotPatch {line : ℤ, reason : Text}
+CannotApply = CannotApply {line : ℤ, wanted : Text}
+
+lines_of : Text → List Text
+  t ↦ whole_lines (characters t) [] []
+
+whole_lines : List Char × List Char × List Text → List Text
+  [], [], found             ↦ reverse found
+  [], line, found           ↦ reverse (from_characters (reverse line) ∷ found)
+  '\n' ∷ rest, line, found  ↦ whole_lines rest [] (from_characters (reverse ('\n' ∷ line)) ∷ found)
+  c ∷ rest, line, found     ↦ whole_lines rest (c ∷ line) found
+
+line_changes : Text × Text → List Change
+  old, new ↦ gone_first (edits (array_of (lines_of old)) (array_of (lines_of new))) [] []
+
+gone_first : List (Edit Text) × List Change × List Change → List Change
+  [], waiting, found                ↦ reverse (waiting ⧺ found)
+  Keep line ∷ rest, waiting, found  ↦ gone_first rest [] (Same line ∷ waiting ⧺ found)
+  Drop line ∷ rest, waiting, found  ↦ gone_first rest waiting (Gone line ∷ found)
+  Put line ∷ rest, waiting, found   ↦ gone_first rest (New line ∷ waiting) found
+
+hunks : Text × Text × ℤ → List Hunk
+  old, new, around ↦ cut_up (line_changes old new) around 1 1 [] []
+
+is_same : Change → Bool
+  Same _  ↦ True
+  _       ↦ False
+
+cut_up : List Change × ℤ × ℤ × ℤ × List Change × List Hunk → List Hunk
+  trust finishes
+  [], _, _, _, _, found                              ↦ reverse found
+  Same line ∷ rest, around, old, new, before, found  ↦ cut_up rest around (old + 1) (new + 1) (lists.take (Same line ∷ before) around) found
+  changes, around, old, new, before, found           ↦ gathered changes around before [] ▷ (inside, rest ↦ (#before, reverse inside) ▷ (n, inside ↦ (#(keep inside (c ↦ is_old c)), #(keep inside (c ↦ is_new c))) ▷ (old_size, new_size ↦
+      cut_up rest around (old - n + old_size) (new - n + new_size) (lists.take_while (reverse inside) is_same) (Hunk {old_start = place (old - n) old_size, old_size, new_start = place (new - n) new_size, new_size, changes = inside} ∷ found))))
+
+place : ℤ × ℤ → ℤ
+  start, size ↦ size = 0 ▷ (True ↦ start - 1; False ↦ start)
+
+is_old : Change → Bool
+  New _  ↦ False
+  _      ↦ True
+
+is_new : Change → Bool
+  Gone _  ↦ False
+  _       ↦ True
+
+gathered : List Change × ℤ × List Change × List Change → List Change × List Change
+  trust finishes
+  changes, around, inside, waiting  ↦ changes ▷ (
+      [] ↦ (lists.drop waiting (#waiting - around) ⧺ inside, []);
+      Same line ∷ rest ↦ #waiting ≥ 2 * around ▷ (
+          True ↦ (lists.drop waiting (#waiting - around) ⧺ inside, reverse (lists.take waiting (#waiting - around)) ⧺ changes);
+          False ↦ gathered rest around inside (Same line ∷ waiting));
+      change ∷ rest ↦ gathered rest around (change ∷ waiting ⧺ inside) [])
+
+unified : Text × Text × Text × Text × ℤ → Text
+  old, new, old_name, new_name, around ↦ hunks old new around ▷ (
+      [] ↦ "";
+      found ↦ "--- " ⧺ old_name ⧺ "\n+++ " ⧺ new_name ⧺ "\n" ⧺ join (map found hunk_text) "")
+
+hunk_text : Hunk → Text
+  hunk ↦ "@@ -" ⧺ range_text hunk.old_start hunk.old_size ⧺ " +" ⧺ range_text hunk.new_start hunk.new_size ⧺ " @@\n" ⧺ join (map hunk.changes change_text) ""
+
+range_text : ℤ × ℤ → Text
+  start, 1     ↦ decimal start
+  start, size  ↦ decimal start ⧺ "," ⧺ decimal size
+
+change_text : Change → Text
+  Same line  ↦ " " ⧺ ended line
+  Gone line  ↦ "-" ⧺ ended line
+  New line   ↦ "+" ⧺ ended line
+
+ended : Text → Text
+  line ↦ ends_line (characters line) ▷ (True ↦ line; False ↦ line ⧺ "\n\\ No newline at end of file\n")
+
+ends_line : List Char → Bool
+  []        ↦ False
+  ['\n']    ↦ True
+  _ ∷ rest  ↦ ends_line rest
+
+read_patch : Text → List Hunk ✗ NotPatch
+  t ↦ hunks_in (lines_of t) 1 []
+
+hunks_in : List Text × ℤ × List Hunk → List Hunk ✗ NotPatch
+  trust finishes
+  [], _, found            ↦ reverse found
+  line ∷ rest, at, found  ↦ starts_with line "@@ -" ▷ (
+      False ↦ hunks_in rest (at + 1) found;
+      True ↦ header_in line ▷ (
+          None ✗ NotPatch {line = at, reason = "this is not a hunk header"};
+          Some (old_start, old_size, new_start, new_size) ↦ body_in rest (at + 1) old_size new_size [] ▷ (changes, rest, at ↦ hunks_in rest at (Hunk {old_start, old_size, new_start, new_size, changes} ∷ found))))
+
+header_in : Text → Maybe (ℤ × ℤ × ℤ × ℤ)
+  line ↦ split line " " ▷ (
+      _ ∷ old ∷ new ∷ _ ↦ (range_in old, range_in new) ▷ (Some (a, b), Some (c, d) ↦ Some (a, b, c, d); _, _ ↦ None);
+      _ ↦ None)
+
+range_in : Text → Maybe (ℤ × ℤ)
+  t ↦ split (drop t 1) "," ▷ (
+      [start] ↦ whole start ▷ (n ↦ Some (n, 1); ✗ _ ↦ None);
+      [start, size] ↦ (whole start, whole size) ▷ (n, m ↦ Some (n, m); ✗ _ ↦ None);
+      _ ↦ None)
+
+body_in : List Text × ℤ × ℤ × ℤ × List Change → List Change × List Text × ℤ ✗ NotPatch
+  lines, at, old, new, found ↦ lines ▷ (
+      line ∷ rest ↦ characters line ▷ (
+          '\\' ∷ _ ↦ body_in rest (at + 1) old new (unended found);
+          mark ∷ cs ↦ old ≤ 0 ∧ new ≤ 0 ▷ (
+              True ↦ (reverse found, lines, at);
+              False ↦ from_characters cs ▷ (t ↦ mark ▷ (
+                  ' ' ↦ body_in rest (at + 1) (old - 1) (new - 1) (Same t ∷ found);
+                  '-' ↦ body_in rest (at + 1) (old - 1) new (Gone t ∷ found);
+                  '+' ↦ body_in rest (at + 1) old (new - 1) (New t ∷ found);
+                  '\n' ↦ body_in rest (at + 1) (old - 1) (new - 1) (Same "\n" ∷ found);
+                  _ ✗ NotPatch {line = at, reason = "a line of a hunk starts with a space, `-` or `+`"})));
+          [] ↦ (reverse found, lines, at));
+      [] ↦ old ≤ 0 ∧ new ≤ 0 ▷ (True ↦ (reverse found, [], at); False ✗ NotPatch {line = at, reason = "the hunk ends before all its lines are there"}))
+
+unended : List Change → List Change
+  Same line ∷ rest  ↦ Same (without_end line) ∷ rest
+  Gone line ∷ rest  ↦ Gone (without_end line) ∷ rest
+  New line ∷ rest   ↦ New (without_end line) ∷ rest
+  []                ↦ []
+
+without_end : Text → Text
+  line ↦ from_characters (keep (characters line) (c ↦ c ≠ '\n'))
+
+applied : Text × List Hunk → Text ✗ CannotApply
+  t, found ↦ join (applied_lines (lines_of t) 1 found []) ""
+
+applied_lines : List Text × ℤ × List Hunk × List Text → List Text ✗ CannotApply
+  trust finishes
+  lines, _, [], made            ↦ reverse made ⧺ lines
+  lines, at, hunk ∷ rest, made  ↦ (hunk.old_size = 0 ▷ (True ↦ hunk.old_start + 1; False ↦ hunk.old_start)) ▷ (start ↦ at < start ▷ (
+      True ↦ lines ▷ (line ∷ more ↦ applied_lines more (at + 1) (hunk ∷ rest) (line ∷ made); [] ✗ CannotApply {line = at, wanted = first_old hunk.changes});
+      False ↦ each_change lines at hunk.changes made ▷ (lines, at, made ↦ applied_lines lines at rest made)))
+
+first_old : List Change → Text
+  Same line ∷ _  ↦ line
+  Gone line ∷ _  ↦ line
+  _ ∷ rest       ↦ first_old rest
+  []             ↦ ""
+
+each_change : List Text × ℤ × List Change × List Text → List Text × ℤ × List Text ✗ CannotApply
+  lines, at, [], made               ↦ (lines, at, made)
+  lines, at, New line ∷ rest, made  ↦ each_change lines at rest (line ∷ made)
+  lines, at, change ∷ rest, made    ↦ (change ▷ (Same line ↦ (line, True); Gone line ↦ (line, False); New line ↦ (line, True))) ▷ (wanted, stays ↦ lines ▷ (
+      line ∷ more ↦ line = wanted ▷ (True ↦ each_change more (at + 1) rest (stays ▷ (True ↦ line ∷ made; False ↦ made)); False ✗ CannotApply {line = at, wanted});
+      [] ✗ CannotApply {line = at, wanted}))
+
+turned_back : List Hunk → List Hunk
+  found ↦ map found (hunk ↦ Hunk {old_start = hunk.new_start, old_size = hunk.new_size, new_start = hunk.old_start, new_size = hunk.old_size, changes = map hunk.changes (Same line ↦ Same line; Gone line ↦ New line; New line ↦ Gone line)})

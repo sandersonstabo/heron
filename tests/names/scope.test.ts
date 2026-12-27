@@ -33,4 +33,12 @@ describe("names in files", () => {
   test("a file can only give what it defines", () => {
     expect(mistakes("gives missing\n")).toEqual(["there is no `missing` here to give"]);
   });
+
+  test("a file behind a name keeps its types and tags apart from others", () => {
+    const files = { "a.heron": "gives E ⊎, stop\n\nE = Done ℤ\n\nstop : ℤ → ℤ ✗ E\n  0 ↦ 0\n  n ✗ Done n\n", "b.heron": "gives E ⊎\n\nE = Done Text ⊎ More {rest : Text}\n" };
+    const both = "use a as a\nuse b as b\n\n";
+    expect(mistakes(`${both}f : b.E → ℤ\n  b.Done _       ↦ a.stop 1 ▷ (n ↦ n; ✗ a.Done n ↦ n)\n  b.More {rest}  ↦ scalars (b.More {rest} ▷ (b.More t ↦ t; b.Done t ↦ t))\n`, files)).toEqual([]);
+    expect(mistakes(`${both}f : a.E → ℤ\n  b.Done _ ↦ 1\n`, files)).not.toEqual([]);
+    expect(mistakes("use a as a\n\nf : a.F → ℤ\n  _ ↦ 1\n", files)).toEqual(["there is no type `a.F`"]);
+  });
 });

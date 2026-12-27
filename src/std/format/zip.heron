@@ -1,0 +1,149 @@
+gives Member ⊎, Method ⊎, Item ⊎, members, content, item, pack
+
+use std/compress/deflate as deflate
+use std/compress/output (BadPack)
+use std/compress/zstd as zstd
+use std/data/bytes (joined)
+use std/format/binary
+use std/hash/crc32 as crc32
+use std/text/text (characters)
+use std/time/date (Moment)
+
+Method = Stored ⊎ Deflated ⊎ Zstandard ⊎ OtherMethod ℤ
+Member = Member {name : Text, comment : Text, method : Method, flags : ℤ, time : Moment, checksum : ℤ, packed : ℤ, size : ℤ, at : ℤ, system : ℤ, attributes : ℤ, extra : Array Byte}
+Item   = Item {name : Text, content : Array Byte, method : Method, time : Moment, mode : ℤ}
+Middle = Middle {at : ℤ, size : ℤ, count : ℤ, shift : ℤ}
+Sizes  = Sizes {size : ℤ, packed : ℤ, at : ℤ}
+Placed = Placed {local : List (Array Byte), middle : List (Array Byte), at : ℤ}
+
+old_letters : Array Char = freeze (each_scalar (array 128 ' ') (characters "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ") 0)
+
+each_scalar : (Array Char)¹ × List Char × ℤ → (Array Char)¹
+  made, [], _         ↦ made
+  made, c ∷ rest, at  ↦ each_scalar (put_at made at c) rest (at + 1)
+
+members : Array Byte → List Member ✗ BadPack
+  src ↦ middle_of src (end_place src (#src - 22)) ▷ (middle ↦ ensure (middle.at ≥ 0) 0 "the list of files is not where it should be" ▷ (_ ↦ each_member src middle.at (inside src middle.at middle.size + middle.size) middle.shift []))
+
+end_place : Array Byte × ℤ → ℤ ✗ BadPack
+  src, at  ✗ BadPack 0 "this is not a zip file"   when at < 0 ∨ at + 65557 < #src
+  src, at  ↦ at   when low_number src at 4 = 0x06054b50 ∧ at + 22 + low_number src (at + 20) 2 ≤ #src
+  src, at  ↦ end_place src (at - 1)
+
+middle_of : Array Byte × ℤ → Middle ✗ BadPack
+  src, at ↦ (low_number src (at + 10) 2, low_number src (at + 12) 4, low_number src (at + 16) 4) ▷ (count, size, start ↦ at ≥ 20 ∧ low_number src (larger 0 (at - 20)) 4 = 0x07064b50 ▷ (
+      True ↦ wide_middle src (wide_place src (at - 20));
+      False ↦ Middle {at = at - size, size, count, shift = at - size - start}))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+wide_place : Array Byte × ℤ → ℤ ✗ BadPack
+  src, locator ↦ low_number src (locator + 8) 8 ▷ (said ↦ said + 56 ≤ locator ∧ is_wide src said ▷ (True ↦ said; False ↦ ensure (locator ≥ 56 ∧ is_wide src (larger 0 (locator - 56))) locator "the wide end is missing" ▷ (_ ↦ locator - 56)))
+
+is_wide : Array Byte × ℤ → Bool ✗ BadPack
+  src, at ↦ low_number src at 4 = 0x06064b50
+
+wide_middle : Array Byte × ℤ → Middle ✗ BadPack
+  src, at ↦ (low_number src (at + 32) 8, low_number src (at + 40) 8, low_number src (at + 48) 8) ▷ (count, size, start ↦ Middle {at = at - size, size, count, shift = at - size - start})
+
+each_member : Array Byte × ℤ × ℤ × ℤ × List Member → List Member ✗ BadPack
+  trust finishes
+  src, at, end, shift, found  ↦ at + 46 > end ∨ low_number src at 4 ≠ 0x02014b50 ▷ (
+      True ↦ ensure (at = end ∨ at < end ∧ low_number src (inside src at 4) 4 = 0x05054b50) at "the list of files is not whole" ▷ (_ ↦ reverse found);
+      False ↦ (low_number src (at + 28) 2, low_number src (at + 30) 2, low_number src (at + 32) 2) ▷ (name_size, extra_size, note_size ↦
+      each_member src (at + 46 + name_size + extra_size + note_size) end shift (member_at src at shift name_size extra_size note_size ∷ found)))
+
+member_at : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → Member ✗ BadPack
+  src, at, shift, name_size, extra_size, note_size ↦ low_number src (at + 8) 2 ▷ (flags ↦ piece src (at + 46 + name_size) extra_size ▷ (extra ↦
+      wide_sizes extra (Sizes {size = low_number src (at + 24) 4, packed = low_number src (at + 20) 4, at = low_number src (at + 42) 4}) ▷ (sizes ↦
+      Member {name = name_of (piece src (at + 46) name_size) flags, comment = name_of (piece src (at + 46 + name_size + extra_size) note_size) flags, method = method_of (low_number src (at + 10) 2), flags, time = time_of (low_number src (at + 12) 2) (low_number src (at + 14) 2),
+          checksum = low_number src (at + 16) 4, packed = sizes.packed, size = sizes.size, at = sizes.at + shift, system = item_at src (at + 5), attributes = low_number src (at + 38) 4, extra})))
+
+wide_sizes : Array Byte × Sizes → Sizes ✗ BadPack
+  extra, sizes ↦ extra_place extra 0 ▷ (at ↦ at < 0 ▷ (True ↦ sizes; False ↦ wide_value extra at sizes.size ▷ (size, at ↦ wide_value extra at sizes.packed ▷ (packed, at ↦ wide_value extra at sizes.at ▷ (start, _ ↦ Sizes {size, packed, at = start})))))
+
+wide_value : Array Byte × ℤ × ℤ → ℤ × ℤ ✗ BadPack
+  extra, at, 0xffffffff  ↦ (low_number extra at 8, at + 8)
+  _, at, n               ↦ (n, at)
+
+extra_place : Array Byte × ℤ → ℤ ✗ BadPack
+  trust finishes
+  extra, at  ↦ at + 4 > #extra ▷ (True ↦ -1; False ↦ low_number extra at 2 = 1 ▷ (True ↦ at + 4; False ↦ extra_place extra (at + 4 + low_number extra (at + 2) 2)))
+
+name_of : Array Byte × ℤ → Text
+  b, flags ↦ flags / 2048 mod 2 = 1 ▷ (True ↦ letters_of b; False ↦ text_of_bytes b ▷ (Some t ↦ t; None ↦ join (old_text b 0) ""))
+
+old_text : Array Byte × ℤ → List Text
+  b, at  ↦ []   when at ≥ #b
+  b, at  ↦ text (item_at b at ▷ (n ↦ scalar n when n < 128; n ↦ item_at old_letters (n - 128))) ∷ old_text b (at + 1)
+
+method_of : ℤ → Method
+  0   ↦ Stored
+  8   ↦ Deflated
+  93  ↦ Zstandard
+  20  ↦ Zstandard
+  n   ↦ OtherMethod n
+
+method_number : Method → ℤ
+  Stored         ↦ 0
+  Deflated       ↦ 8
+  Zstandard      ↦ 93
+  OtherMethod n  ↦ n
+
+time_of : ℤ × ℤ → Moment
+  clock, day ↦ Moment {year = 1980 + day / 512, month = day / 32 mod 16, day = day mod 32, hour = clock / 2048, minute = clock / 32 mod 64, second = clock mod 32 * 2, millisecond = 0}
+
+content : Array Byte × Member × ℤ → Array Byte ✗ BadPack
+  src, member, limit ↦ ensure (member.flags mod 2 = 0) member.at "the file is encrypted" ▷ (_ ↦ right_size member limit ▷ (_ ↦ ensure (low_number src member.at 4 = 0x04034b50) member.at "there is no file here" ▷ (_ ↦
+      piece src (member.at + 30 + low_number src (member.at + 26) 2 + low_number src (member.at + 28) 2) member.packed ▷ (packed ↦ opened packed member ▷ (made ↦ ensure (#made = member.size) member.at "the file does not have its size" ▷ (_ ↦
+      ensure (residue (crc32.digest made) = member.checksum) member.at "the checksum is not right" ▷ (_ ↦ made)))))))
+
+right_size : Member × ℤ → 𝟙 ✗ BadPack
+  member, limit  ✗ TooLarge limit   when member.size > limit
+  _, _           ↦ ()
+
+opened : Array Byte × Member → Array Byte ✗ BadPack
+  packed, member ↦ member.method ▷ (
+      Stored ↦ packed;
+      Deflated ↦ deflate.unpack_from packed 0 member.size ▷ (made, _ ↦ made);
+      Zstandard ↦ zstd.unpack_up_to packed member.size;
+      OtherMethod n ✗ BadPack member.at ("nothing here can read method " ⧺ decimal n))
+
+item : Text × Array Byte → Item
+  name, content ↦ Item {name, content, method = Deflated, time = Moment {year = 1980, month = 1, day = 1, hour = 0, minute = 0, second = 0, millisecond = 0}, mode = 0x81a4}
+
+pack : List Item → Array Byte
+  items ↦ fold items (Placed {local = [], middle = [], at = 0}) with_item ▷ (placed ↦ joined (reverse placed.middle) ▷ (middle ↦ joined (reverse placed.local ⧺ [middle, ending (#items) (#middle) placed.at])))
+
+with_item : Placed × Item → Placed
+  placed, item ↦ packed_item item ▷ (method, packed ↦ (head_of item method packed placed.at, bytes item.name) ▷ (head, name ↦
+      size_extra (#item.content) (#packed) ▷ (extra ↦ joined [low_bytes 0x04034b50 4, head, low_bytes (#name) 2, low_bytes (#extra) 2, name, extra] ▷ (local ↦ middle_extra (#item.content) (#packed) placed.at ▷ (wide ↦
+      Placed {local = packed ∷ local ∷ placed.local, at = placed.at + #local + #packed,
+          middle = joined [low_bytes 0x02014b50 4, [45, 3], head, low_bytes (#name) 2, low_bytes (#wide) 2, zeros 6, low_bytes (item.mode * 65536 + (item.mode / 4096 = 4 ▷ (True ↦ 16; False ↦ 0))) 4, low_bytes (narrow placed.at) 4, name, wide] ∷ placed.middle})))))
+
+packed_item : Item → Method × Array Byte
+  item ↦ item.method ▷ (Deflated ↦ smaller Deflated (deflate.pack item.content) item.content; Zstandard ↦ smaller Zstandard (zstd.pack item.content) item.content; _ ↦ (Stored, item.content))
+
+smaller : Method × Array Byte × Array Byte → Method × Array Byte
+  method, packed, content  ↦ (method, packed)   when #packed < #content
+  _, _, content            ↦ (Stored, content)
+
+narrow : ℤ → ℤ
+  n  ↦ n   when n < 0xffffffff
+  _  ↦ 0xffffffff
+
+head_of : Item × Method × Array Byte × ℤ → Array Byte
+  item, method, packed, _ ↦ item.time ▷ (t ↦ joined [low_bytes 45 2, low_bytes 2048 2, low_bytes (method_number method) 2, low_bytes (t.hour * 2048 + t.minute * 32 + t.second / 2) 2, low_bytes ((t.year - 1980) * 512 + t.month * 32 + t.day) 2, low_bytes (residue (crc32.digest item.content)) 4,
+      low_bytes (narrow (#packed)) 4, low_bytes (narrow (#item.content)) 4])
+
+size_extra : ℤ × ℤ → Array Byte
+  size, packed ↦ size ≥ 0xffffffff ∨ packed ≥ 0xffffffff ▷ (True ↦ joined [low_bytes 1 2, low_bytes 16 2, low_bytes size 8, low_bytes packed 8]; False ↦ [])
+
+middle_extra : ℤ × ℤ × ℤ → Array Byte
+  size, packed, at ↦ joined (map (keep [size, packed, at] (n ↦ n ≥ 0xffffffff)) (n ↦ low_bytes n 8)) ▷ (made ↦ #made = 0 ▷ (True ↦ []; False ↦ joined [low_bytes 1 2, low_bytes (#made) 2, made]))
+
+ending : ℤ × ℤ × ℤ → Array Byte
+  count, size, at ↦ count ≥ 0xffff ∨ size ≥ 0xffffffff ∨ at ≥ 0xffffffff ▷ (
+      True ↦ joined [low_bytes 0x06064b50 4, low_bytes 44 8, low_bytes 45 2, low_bytes 45 2, zeros 8, low_bytes count 8, low_bytes count 8, low_bytes size 8, low_bytes at 8, low_bytes 0x07064b50 4, zeros 4, low_bytes (at + size) 8, low_bytes 1 4];
+      False ↦ []) ▷ (wide ↦ (count < 0xffff ▷ (True ↦ count; False ↦ 0xffff)) ▷ (few ↦ joined [wide, low_bytes 0x06054b50 4, zeros 4, low_bytes few 2, low_bytes few 2, low_bytes (narrow size) 4, low_bytes (narrow at) 4, zeros 2]))

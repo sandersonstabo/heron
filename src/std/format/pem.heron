@@ -1,0 +1,81 @@
+gives Pem ⊎, read_pem, content_of, pem_text
+
+use std/encoding/base64
+use std/format/scan
+use std/text/text (trim, split_once)
+
+Pem = Pem {label : Text, headers : List (Text × Text), content : Array Byte}
+
+dashes = bytes "-----"
+start  = bytes "-----BEGIN "
+stop   = bytes "-----END "
+
+read_pem : Text → List Pem ✗ BadText
+  t ↦ bytes t ▷ (src ↦ each_block src 0 [] ▷ (found ↦ found; ✗ slip ✗ bad_text src slip))
+
+content_of : Text × Text → Array Byte ✗ BadText
+  t, wanted ↦ labelled (read_pem t) wanted ▷ (Some b ↦ b; None ✗ bad_text [] (Slip 0 ("there is no `" ⧺ wanted ⧺ "` here")))
+
+labelled : List Pem × Text → Maybe (Array Byte)
+  [], _               ↦ None
+  pem ∷ rest, wanted  ↦ pem.label = wanted ▷ (True ↦ Some pem.content; False ↦ labelled rest wanted)
+
+each_block : Array Byte × ℤ × List Pem → List Pem ✗ Slip
+  trust finishes
+  src, at, found  ↦ place_of src start at ▷ (from ↦ from ≥ #src ▷ (
+      True ↦ reverse found;
+      False ↦ from > 0 ∧ byte_at src (from - 1) ≠ 10 ▷ (
+      True ↦ each_block src (from + 1) found;
+      False ↦ block_at src from ▷ (pem, after ↦ each_block src after (pem ∷ found)))))
+
+block_at : Array Byte × ℤ → Pem × ℤ ✗ Slip
+  src, from ↦ label_end src (from + #start) from ▷ (label_stop ↦ place_of src stop label_stop ▷ (end ↦ end ≥ #src ∨ byte_at src (end - 1) ≠ 10 ▷ (
+      True ✗ Slip from "this block is never closed";
+      False ↦ label_end src (end + #stop) end ▷ (end_stop ↦ text_part src (from + #start) label_stop ▷ (label ↦ text_part src (end + #stop) end_stop = label ▷ (
+      False ✗ Slip end "this is not the name the block started with";
+      True ↦ each_header src (next_line src label_stop) end [] ▷ (headers, body ↦ (Pem {label, headers, content = decoded src body end}, next_line src end_stop))))))))
+
+label_end : Array Byte × ℤ × ℤ → ℤ ✗ Slip
+  src, at, from ↦ place_of src dashes at ▷ (end ↦ end < first_place src 10 at ∧ rest_is_blank src (end + 5) ▷ (True ↦ end; False ✗ Slip from "this line has to end with five dashes"))
+
+rest_is_blank : Array Byte × ℤ → Bool
+  src, at ↦ skipped src at (b ↦ b = 32 ∨ b = 9 ∨ b = 13) ▷ (end ↦ end ≥ #src ∨ byte_at src end = 10)
+
+next_line : Array Byte × ℤ → ℤ
+  src, at ↦ first_place src 10 at + 1
+
+each_header : Array Byte × ℤ × ℤ × List (Text × Text) → List (Text × Text) × ℤ ✗ Slip
+  trust finishes
+  src, at, end, found  ↦ text_part src at (first_place src 10 at) ▷ (line ↦ at < end ▷ (
+      False ↦ (reverse found, at);
+      True ↦ (split_once line ":", found) ▷ (
+      Some (name, value), _ ↦ each_header src (next_line src at) end ((trim name, trim value) ∷ found);
+      None, (name, value) ∷ rest ↦ byte_at src at = 32 ∨ byte_at src at = 9 ▷ (True ↦ each_header src (next_line src at) end ((name, value ⧺ trim line) ∷ rest); False ↦ (reverse found, trim line = "" ▷ (True ↦ next_line src at; False ↦ at)));
+      None, [] ↦ ([], at))))
+
+decoded : Array Byte × ℤ × ℤ → Array Byte ✗ Slip
+  src, at, end ↦ without_gaps src at end [] ▷ (letters ↦ from_base64 (text_part letters 0 (#letters)) ▷ (b ↦ b; ✗ _ ✗ Slip at "the content is not Base64"))
+
+without_gaps : Array Byte × ℤ × ℤ × Array Byte → Array Byte
+  _, at, end, found    ↦ found   when at ≥ end
+  src, at, end, found  ↦ without_gaps src (at + 1) end (item_at src at ▷ (b ↦ found when b = 32 ∨ b ∈ 9‥13; b ↦ found ⧺ [b]))
+
+pem_text : Pem → Text
+  Pem {label, headers, content} ↦ "-----BEGIN " ⧺ label ⧺ "-----\n" ⧺ join (map headers (name, value ↦ name ⧺ ": " ⧺ value ⧺ "\n")) "" ⧺ (headers = [] ▷ (True ↦ ""; False ↦ "\n")) ⧺ in_lines (bytes (to_base64 content)) 0 "" ⧺ "-----END " ⧺ label ⧺ "-----\n"
+
+in_lines : Array Byte × ℤ × Text → Text
+  trust finishes
+  letters, at, out  ↦ at ≥ #letters ▷ (True ↦ out; False ↦ smaller (at + 64) (#letters) ▷ (end ↦ in_lines letters end (out ⧺ text_between letters at end ⧺ "\n")))
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+again : Text → Text ✗ BadText
+  t ↦ join (map (read_pem t) pem_text) ""
+
+test again from "RFC 7468"
+  "note\n-----BEGIN A B-----\r\nAAEC\r\n-----END A B-----\n-----BEGIN C-----\nProc-Type: 4,ENCRYPTED\n\nAA==\n-----END C-----"
+      ↦ "-----BEGIN A B-----\nAAEC\n-----END A B-----\n-----BEGIN C-----\nProc-Type: 4,ENCRYPTED\n\nAA==\n-----END C-----\n"
+  "-----BEGIN A-----\nAA==\n-----END B-----\n"  ✗ BadText {at = 23, line = 3, column = 1, reason = "this is not the name the block started with"}
+  "-----BEGIN A-----\nA*==\n-----END A-----\n"  ✗ BadText {at = 18, line = 2, column = 1, reason = "the content is not Base64"}
+  "-----BEGIN A-----\n"                         ✗ BadText {at = 0, line = 1, column = 1, reason = "this block is never closed"}

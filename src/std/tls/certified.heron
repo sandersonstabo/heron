@@ -1,0 +1,110 @@
+gives usual_config, usual_schemes, usual_groups, judged, key_for, identity_from, identity_in
+
+use std/crypto/ml_dsa (MlDsa)
+use std/crypto/p256 as p256
+use std/crypto/p384 as p384
+use std/crypto/refused
+use std/crypto/rsa (RsaHash)
+use std/crypto/signing
+use std/crypto/x509
+use std/data/list (any)
+use std/hash/blocks (Hidden)
+use std/protocol/ip (address_bytes, address_from)
+use std/tls/handshake
+use std/tls/schedule (Suite)
+
+one_byte : Array Byte = [1]
+
+usual_groups : List Group = [X25519MlKem768, X25519, P256, P384]
+
+usual_schemes : List ℤ = [0x0403, 0x0807, 0x0804, 0x0805, 0x0806, 0x0503, 0x0401, 0x0501, 0x0601, 0x0905, 0x0904, 0x0906]
+
+usual_config : List Certificate × ℤ × Array Hidden → Config
+  roots, now, seed ↦ Config {suites = [Aes128, ChaCha, Aes256], groups = usual_groups, schemes = usual_schemes, protocols = [], extras = [], identities = [], asking = Never, judge = (chain, name ↦ judged roots now chain name), tickets = None, ticket_lasts = 7200, early = 0, now, seed, over_records = True, older = True}
+
+scheme_from : ℤ → Maybe Scheme
+  0x0401  ↦ Some (Pkcs1 WithSha256)
+  0x0501  ↦ Some (Pkcs1 WithSha384)
+  0x0601  ↦ Some (Pkcs1 WithSha512)
+  0x0403  ↦ Some (Ecdsa WithSha256)
+  0x0503  ↦ Some (Ecdsa WithSha384)
+  0x0603  ↦ Some (Ecdsa WithSha512)
+  0x0804  ↦ Some (Pss WithSha256 32)
+  0x0805  ↦ Some (Pss WithSha384 48)
+  0x0806  ↦ Some (Pss WithSha512 64)
+  0x0807  ↦ Some Pure
+  0x0904  ↦ Some Pure
+  0x0905  ↦ Some Pure
+  0x0906  ↦ Some Pure
+  _       ↦ None
+
+schemes_of : PublicKey → List ℤ
+  RsaKey _            ↦ [0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601]
+  P256Key _           ↦ [0x0403]
+  P384Key _           ↦ [0x0503]
+  Ed25519Key _        ↦ [0x0807]
+  MlDsaKey MlDsa44 _  ↦ [0x0904]
+  MlDsaKey MlDsa65 _  ↦ [0x0905]
+  MlDsaKey MlDsa87 _  ↦ [0x0906]
+
+is_kind : PublicKey × ℤ → Bool
+  RsaKey _, n   ↦ is_rsa n
+  P256Key _, n  ↦ n mod 256 = 3
+  P384Key _, n  ↦ n mod 256 = 3
+  key, n        ↦ any (schemes_of key) (s ↦ s = n)
+
+key_for : PublicKey → Key
+  key ↦ Key {schemes = schemes_of key, verify = (n, content, signature ↦ is_kind key n ∧ (scheme_from n ▷ (Some scheme ↦ plain_signature key signature ▷ (raw ↦ verify key scheme content raw; ✗ _ ↦ False); None ↦ False)))}
+
+plain_signature : PublicKey × Array Byte → Array Byte ✗ Refused
+  P256Key _, signature  ↦ p256.raw_of signature
+  P384Key _, signature  ↦ p384.raw_of signature
+  _, signature          ↦ signature
+
+host_named : Text → Maybe Host
+  ""    ↦ None
+  name  ↦ address_from name ▷ (address ↦ Some (Address (address_bytes address)); ✗ _ ↦ Some (Domain name))
+
+judged : List Certificate × ℤ × List (Array Byte) × Text → Key ✗ NotTrusted
+  roots, now, chain, name ↦ all_read chain ▷ (
+      leaf ∷ others ↦ trusted leaf others roots (Check {time = now, host = host_named name, purpose = name = "" ▷ (True ↦ ClientPurpose; False ↦ ServerPurpose)}) ▷ (
+      _ ↦ (leaf.uses ▷ (Some uses ↦ any uses (u ↦ u = Signing); None ↦ True)) ▷ (True ↦ leaf.key ▷ (Some key ↦ key_for key; None ✗ NotTrusted 43 "the certificate has a key of an unknown kind"); False ✗ NotTrusted 43 "the certificate's key may not sign");
+      ✗ why ✗ NotTrusted (alert_for why) (explain_untrusted why));
+      [] ✗ NotTrusted 42 "there is no certificate")
+
+all_read : List (Array Byte) → List Certificate ✗ NotTrusted
+  []        ↦ []
+  b ∷ rest  ↦ certificate b ▷ (one ↦ one ∷ all_read rest; ✗ _ ✗ NotTrusted 42 "a certificate cannot be read")
+
+alert_for : Untrusted → ℤ
+  NoIssuer     ↦ 48
+  NotYetValid  ↦ 45
+  Expired      ↦ 45
+  _            ↦ 42
+
+identity_from : List (Array Byte) × PrivateKey → Identity ✗ NotDer ⊎ Refused
+  chain, key ↦ (public_of key, chain ▷ (b ∷ _ ↦ certificate b; [] ✗ NotDer {at = 0, reason = "there is no certificate"})) ▷ (public, leaf ↦ ¬ fits_together key public leaf.key ▷ (
+      True ✗ BadKey;
+      False ↦ Identity {chain, schemes = schemes_of public, fits = (name ↦ host_named name ▷ (Some host ↦ is_for leaf host; None ↦ True)), sign = (n, content, random ↦ signed key n content random)}))
+
+fits_together : PrivateKey × PublicKey × Maybe PublicKey → Bool
+  key, public, certified ↦ (public, certified) ▷ (
+      P256Key a, Some (P256Key b) ↦ a = b;
+      P384Key a, Some (P384Key b) ↦ a = b;
+      Ed25519Key a, Some (Ed25519Key b) ↦ a = b;
+      MlDsaKey _ a, Some (MlDsaKey _ b) ↦ a = b;
+      RsaKey _, Some (RsaKey b) ↦ sign key (Pkcs1 WithSha256) one_byte (secret_bytes []) ▷ (signature ↦ verify (RsaKey b) (Pkcs1 WithSha256) one_byte signature; ✗ _ ↦ False);
+      _, _ ↦ False)
+
+signed : PrivateKey × ℤ × Array Byte × Array Hidden → Array Byte ✗ Refused
+  key, n, content, random ↦ scheme_from n ▷ (
+      None ✗ BadChoice;
+      Some scheme ↦ sign key scheme content (scheme ▷ (Pss _ size ↦ part random 0 size; _ ↦ part random 0 32)) ▷ (b ↦ key ▷ (P256Secret _ ↦ p256.der_of b; P384Secret _ ↦ p384.der_of b; _ ↦ b)))
+
+identity_in : Text × Text → Identity ✗ NotDer ⊎ Refused
+  chain, key ↦ keep (pem_blocks key) (b ↦ ends_in_key b.label) ▷ (
+      b ∷ _ ↦ identity_from (map (keep (pem_blocks chain) (b ↦ b.label = "CERTIFICATE")) (b ↦ b.content)) (private_key_from b.content);
+      [] ✗ NotDer {at = 0, reason = "there is no private key"})
+
+ends_in_key : Text → Bool
+  label ↦ label = "PRIVATE KEY" ∨ label = "EC PRIVATE KEY" ∨ label = "RSA PRIVATE KEY"

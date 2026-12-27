@@ -1,0 +1,190 @@
+gives Connection, Event ⊎, NotNow ⊎, connect, serve, read_more, send, close, renew_keys, export
+
+use std/data/arriving
+use std/data/bytes (big_bytes, big_number, joined)
+use std/hash/blocks (Hidden)
+use std/tls/handshake as shake
+use std/tls/handshake (Alert, Config, Handshake, Meeting, Resumption)
+use std/tls/message (Message, message_bytes)
+use std/tls/older as old
+use std/tls/schedule
+
+NotNow     = NotNow Text
+Event      = Meets Meeting ⊎ Ready Meeting ⊎ Got (Array Byte) ⊎ GotEarly (Array Byte) ⊎ Remember Resumption ⊎ Ended ⊎ Refused ℤ ⊎ Broken ℤ Text
+Cover      = Bare ⊎ Newer Sealing ⊎ Older Sealing
+Side       = Side {level : shake.Level, cover : Cover, traffic : Array Hidden}
+Connection = Connection {handshake : Handshake, older : Maybe old.Older, arriving : Arriving, reads : Side, writes : Side, skips : ℤ, early : ℤ, marked : Bool, answered : Bool, heard_sealed : Bool, over : Bool, closed : Bool, events : List Event, out : List (Array Byte)}
+
+largest = 16384
+
+renew_after = 16777216
+
+mark : Array Byte = [20, 3, 3, 0, 1, 1]
+
+bare : Side = Side {level = shake.Plain, cover = Bare, traffic = secret_bytes []}
+
+started : Handshake → Connection
+  handshake ↦ Connection {handshake, older = None, arriving = nothing_yet, reads = bare, writes = bare, skips = 0, early = 0, marked = False, answered = False, heard_sealed = False, over = False, closed = False, events = [], out = []}
+
+connect : Config × Text × Maybe Resumption × Bool → Connection × Array Byte ✗ Alert
+  config, name, resumption, early ↦ shake.connect (config {over_records = True}) name resumption early ▷ (h, acts ↦
+      followed ((started h) {early = resumption ▷ (Some r ↦ r.early; None ↦ 0)}) acts ▷ (c ↦ said c ▷ (c, _, b ↦ (c, b))))
+
+serve : Config → Connection
+  config ↦ (started (shake.serve (config {over_records = True}))) {early = config.early}
+
+said : Connection → Connection × List Event × Array Byte
+  c ↦ (c {events = [], out = []}, reverse c.events, joined (reverse c.out))
+
+read_more : Connection × Array Byte → Connection × List Event × Array Byte
+  c, more ↦ c.over ▷ (
+      True ↦ (c, [], []);
+      False ↦ arrived c.arriving more ▷ (arriving, b ↦ b ▷ (
+          None ↦ (c {arriving}, [], []);
+          Some b ↦ said (each_record (c {arriving}) b 0))))
+
+each_record : Connection × Array Byte × ℤ → Connection
+  trust finishes
+  c, b, at  ↦ c.over ▷ (True ↦ c; False ↦ #b - at < 5 ▷ (
+      True ↦ c {arriving = kept_from b at 5};
+      False ↦ big_number b (at + 3) 2 ▷ (size ↦ (size > largest + 256, item_at b (at + 1) ≠ 3) ▷ (
+      True, _ ↦ broken c 22 "a record is too large";
+      _, True ↦ broken c 70 "this is not TLS";
+      _, _ ↦ at + 5 + size > #b ▷ (
+          True ↦ c {arriving = kept_from b at (5 + size)};
+          False ↦ one_record c (item_at b at) (part b at 5) (part b (at + 5) size) ▷ (c ↦ each_record c b (at + 5 + size); ✗ Alert code why ↦ broken c code why))))))
+
+broken : Connection × ℤ × Text → Connection
+  c, code, why ↦ alerted c 2 code ▷ (c ↦ c {over = True, closed = True, events = Broken code why ∷ c.events})
+
+alerted : Connection × ℤ × ℤ → Connection
+  c, grade, code ↦ put c 21 (joined [big_bytes grade 1, big_bytes code 1])
+
+put : Connection × ℤ × Array Byte → Connection
+  c, kind, content ↦ each_put c kind content 0
+
+each_put : Connection × ℤ × Array Byte × ℤ → Connection
+  trust finishes
+  c, kind, content, at  ↦ #content - at > largest ▷ (True ↦ each_put (put_record c kind (part content at largest)) kind content (at + largest); False ↦ put_record c kind (part content at (#content - at)))
+
+put_record : Connection × ℤ × Array Byte → Connection
+  c, kind, content ↦ c.writes.cover ▷ (
+      Bare ↦ c {out = joined [big_bytes kind 1, big_bytes (c.answered ∨ c.handshake.serves ▷ (True ↦ 0x0303; False ↦ 0x0301)) 2, big_bytes (#content) 2, content] ∷ c.out};
+      Older s ↦ old.older_sealed s kind content ▷ (
+          b ↦ c {writes = c.writes {cover = Older (s {count = s.count + 1})}, out = b ∷ joined [big_bytes kind 1, big_bytes 0x0303 2, big_bytes (#b) 2] ∷ c.out};
+          ✗ _ ↦ unsealable c);
+      Newer s ↦ joined [big_bytes 0x170303 3, big_bytes (#content + 1 + seal_size) 2] ▷ (head ↦ sealed_with s head (secret_bytes (content ⧺ big_bytes kind 1)) ▷ (
+      b ↦ c {writes = c.writes {cover = Newer (s {count = s.count + 1})}, out = b ∷ head ∷ c.out};
+      ✗ _ ↦ unsealable c)))
+
+unsealable : Connection → Connection
+  c ↦ c {over = True, closed = True, events = Broken 80 "a record could not be sealed" ∷ c.events}
+
+one_record : Connection × ℤ × Array Byte × Array Byte → Connection ✗ Alert
+  c, kind, head, content ↦ kind = 20 ∧ ¬ is_open c ▷ (
+      True ↦ content = part mark 5 1 ▷ (True ↦ c.older ▷ (Some o ↦ old.changed o ▷ (o, acts ↦ older_followed (c {older = Some o}) acts); None ↦ c); False ✗ Alert 10 "a change of keys is wrong");
+      False ↦ c.reads.cover ▷ (
+          Bare ↦ kind = 23 ∧ c.skips > 0 ▷ (True ↦ skipped c content; False ↦ #content > largest ▷ (True ✗ Alert 22 "a record is too large"; False ↦ by_kind (c {answered = True}) kind content));
+          Older s ↦ old.older_opened s kind content ▷ (inner ↦ #inner > largest ▷ (True ✗ Alert 22 "a record is too large"; False ↦ by_kind (c {reads = c.reads {cover = Older (s {count = s.count + 1})}}) kind (revealed_bytes inner)); ✗ _ ✗ Alert 20 "a record has a wrong seal");
+          Newer s ↦ kind = 21 ∧ ¬ c.heard_sealed ∧ #content = 2 ▷ (
+              True ↦ by_kind c kind content;
+              False ↦ kind ≠ 23 ▷ (
+                  True ✗ Alert 10 "a record came unsealed";
+                  False ↦ opened_with s head content ▷ (
+                      inner ↦ revealed_bytes inner ▷ (inner ↦ last_filled inner (#inner - 1) ▷ (end ↦ (end < 0, #inner > largest + 1) ▷ (
+                          True, _ ✗ Alert 10 "a record has no kind";
+                          _, True ✗ Alert 22 "a record is too large";
+                          _, _ ↦ by_kind (c {skips = 0, heard_sealed = True, reads = c.reads {cover = Newer (s {count = s.count + 1})}}) (item_at inner end) (part inner 0 end))));
+                      ✗ _ ↦ c.skips > 0 ▷ (True ↦ skipped c content; False ✗ Alert 20 "a record has a wrong seal"))))))
+
+skipped : Connection × Array Byte → Connection ✗ Alert
+  c, content ↦ c.skips ≤ #content ▷ (True ✗ Alert 10 "too much early content"; False ↦ c {skips = c.skips - #content})
+
+last_filled : Array Byte × ℤ → ℤ
+  b, at  ↦ at   when at < 0 ∨ at ≥ #b
+  b, at  ↦ item_at b at = 0 ▷ (True ↦ last_filled b (at - 1); False ↦ at)
+
+by_kind : Connection × ℤ × Array Byte → Connection ✗ Alert
+  c, 22, content  ↦ #content = 0 ▷ (True ✗ Alert 10 "a record is empty"; False ↦ c.older ▷ (
+      Some o ↦ old.heard o content ▷ (o, acts ↦ older_followed (c {older = Some o}) acts);
+      None ↦ shake.heard c.handshake c.reads.level content ▷ (h, acts ↦ followed (c {handshake = h}) acts)))
+  c, 21, content  ↦ #content ≠ 2 ▷ (True ✗ Alert 50 "an alert is wrong"; False ↦ item_at content 1 ▷ (
+      0 ↦ c {over = True, events = Ended ∷ c.events};
+      90 ↦ c;
+      100 ↦ c;
+      code ↦ c {over = True, closed = True, events = Refused code ∷ c.events}))
+  c, 23, content  ↦ #c.handshake.kept > 0 ▷ (True ✗ Alert 10 "content came inside a message"; False ↦ c.reads.level ▷ (
+      shake.Open ↦ #content = 0 ▷ (True ↦ c; False ↦ c {events = Got content ∷ c.events});
+      shake.Early ↦ #content > c.early ▷ (True ✗ Alert 10 "too much early content"; False ↦ c {early = c.early - #content, events = GotEarly content ∷ c.events});
+      _ ✗ Alert 10 "content came too early"))
+  _, _, _         ✗ Alert 10 "a record is of an unknown kind"
+
+followed : Connection × List shake.Act → Connection ✗ Alert
+  c, []        ↦ c
+  c, a ∷ rest  ↦ followed (one_act c a) rest
+
+one_act : Connection × shake.Act → Connection ✗ Alert
+  c, a ↦ a ▷ (
+      shake.Say shake.Plain b ↦ c {writes = bare} ▷ (c ↦ c.handshake.serves ∨ c.answered ▷ (
+      True ↦ c.handshake.serves ▷ (True ↦ marked (put c 22 b); False ↦ put (marked c) 22 b);
+      False ↦ put c 22 b));
+      shake.Say _ b ↦ put c 22 b;
+      shake.WriteWith level suite traffic ↦ (c.handshake.serves ▷ (True ↦ c; False ↦ marked c)) {writes = side level suite traffic};
+      shake.ReadWith level suite traffic ↦ c {reads = side level suite traffic, heard_sealed = False};
+      shake.SkipEarly ↦ c {skips = c.handshake.config.early + 65536};
+      shake.Met meeting ↦ c {events = Meets meeting ∷ c.events};
+      shake.Done meeting ↦ c {events = Ready meeting ∷ c.events};
+      shake.Kept resumption ↦ c {events = Remember resumption ∷ c.events};
+      shake.PeerNewKeys asks ↦ c {reads = turned c c.reads} ▷ (c ↦ asks ∧ ¬ c.closed ▷ (True ↦ renewed c False; False ↦ c));
+      shake.Falls b ↦ old.fallen_from c.handshake b ▷ (o, acts ↦ older_followed (c {older = Some o, marked = True}) acts))
+
+older_followed : Connection × List old.Act → Connection
+  c, []        ↦ c
+  c, a ∷ rest  ↦ older_followed (one_older c a) rest
+
+one_older : Connection × old.Act → Connection
+  c, a ↦ a ▷ (
+      old.Say b ↦ put c 22 b;
+      old.Writes s ↦ c {writes = Side {level = shake.Shaking, cover = Older s, traffic = bare.traffic}, out = mark ∷ c.out};
+      old.Reads s ↦ c {reads = Side {level = shake.Shaking, cover = Older s, traffic = bare.traffic}};
+      old.Met meeting ↦ c {events = Meets meeting ∷ c.events};
+      old.Done meeting ↦ c {events = Ready meeting ∷ c.events, writes = c.writes {level = shake.Open}, reads = c.reads {level = shake.Open}};
+      old.Kept resumption ↦ c {events = Remember resumption ∷ c.events};
+      old.Declines ↦ alerted c 1 100)
+
+is_open : Connection → Bool
+  c ↦ c.older ▷ (Some o ↦ old.older_finishes o; None ↦ shake.finishes c.handshake)
+
+side : shake.Level × Suite × Array Hidden → Side
+  level, suite, traffic ↦ Side {level, cover = Newer (sealing suite traffic ""), traffic}
+
+turned : Connection × Side → Side
+  c, s ↦ c.handshake.meeting.suite ▷ (suite ↦ side s.level suite (shake.next_traffic suite s.traffic))
+
+marked : Connection → Connection
+  c ↦ c.marked ∨ #c.handshake.session = 0 ▷ (True ↦ c; False ↦ c {marked = True, out = mark ∷ c.out})
+
+renewed : Connection × Bool → Connection
+  c, asks ↦ put c 22 (message_bytes (NewKeys asks)) ▷ (c ↦ c {writes = turned c c.writes})
+
+renew_keys : Connection × Bool → Connection × Array Byte ✗ NotNow
+  c, asks ↦ c.closed ∨ ¬ shake.finishes c.handshake ▷ (True ✗ NotNow "keys are not renewed here"; False ↦ sent (renewed c asks))
+
+sent : Connection → Connection × Array Byte
+  c ↦ said c ▷ (c, _, b ↦ (c, b))
+
+send : Connection × Array Byte → Connection × Array Byte ✗ NotNow
+  c, content ↦ (c.closed, c.writes.level) ▷ (
+      True, _ ✗ NotNow "the connection is closed";
+      _, shake.Open ↦ #content = 0 ▷ (True ↦ (c, []); False ↦ sent (put (worn c ▷ (True ↦ renewed c False; False ↦ c)) 23 content));
+      _, shake.Early ↦ #content > c.early ▷ (True ✗ NotNow "the server takes less early content"; False ↦ #content = 0 ▷ (True ↦ (c, []); False ↦ sent (put (c {early = c.early - #content}) 23 content)));
+      _, _ ✗ NotNow "the connection is not open yet")
+
+worn : Connection → Bool
+  c ↦ shake.finishes c.handshake ∧ (c.writes.cover ▷ (Newer s ↦ s.count > renew_after; _ ↦ False))
+
+close : Connection → Connection × Array Byte
+  c ↦ c.closed ▷ (True ↦ (c, []); False ↦ sent ((alerted c 1 0) {closed = True}))
+
+export : Connection × Text × Array Byte × ℤ → Array Hidden ✗ NotNow
+  c, label, context, size ↦ (is_open c, c.older) ▷ (True, None ↦ shake.exported c.handshake label context size; True, Some o ↦ old.older_exported o label context size ▷ (Some b ↦ b; None ✗ NotNow "this connection has no keys to give"); _, _ ✗ NotNow "the connection is not open yet")

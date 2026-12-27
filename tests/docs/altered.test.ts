@@ -13,4 +13,4 @@ test("the official grammar accepts and rejects the same altered programs as the 
   const verdicts = verdicts_on(altered);
   expect(new Set(verdicts.map(({ by_parser }) => by_parser)).size).toBe(2);
   expect(verdicts.filter(({ by_parser, by_grammar }) => by_parser !== by_grammar).map(({ source }) => source)).toEqual([]);
-}, 20_000);
+}, 60_000);

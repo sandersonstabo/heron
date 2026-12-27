@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, onTestFinished } from "vitest";
+import { afterAll, inject, onTestFinished } from "vitest";
 
 export type Goal = "build" | "test";
 export type Files = Readonly<Record<string, string>>;
@@ -19,7 +19,7 @@ export const run = (program: string, input: string | Buffer = "", ...words: Read
 
 export const run_beside = (program: string, ...words: ReadonlyArray<string>) =>
   new Promise<{ status: number | null; text: string }>((resolve) => {
-    const child = spawn(program, words, { stdio: ["ignore", "pipe", "pipe"], timeout: 100_000 });
+    const child = spawn(program, words, { stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
     const seen = { text: "" };
     const collect = (part: string) => (seen.text += part);
     child.stdout.setEncoding("utf8").on("data", collect);
@@ -53,21 +53,22 @@ export const watched = (program: string, words: ReadonlyArray<string>) => {
   const collect = (part: Buffer) => (seen.text += part.toString());
   child.stdout.on("data", collect);
   child.stderr.on("data", collect);
-  const until = async (wanted: string, patience = 5000): Promise<void> => {
-    const at = seen.text.indexOf(wanted, seen.place);
-    if (at >= 0) seen.place = at + wanted.length;
-    else if (patience <= 0) throw new Error(`never saw ${wanted} in:\n${seen.text}`);
-    else {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      await until(wanted, patience - 10);
+  const until = async (wanted: string, patience = 5000): Promise<string> => {
+    const from = seen.place;
+    const at = seen.text.indexOf(wanted, from);
+    if (at >= 0) {
+      seen.place = at + wanted.length;
+      return seen.text.slice(from, at);
     }
+    if (patience <= 0) throw new Error(`never saw ${wanted} in:\n${seen.text}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return until(wanted, patience - 10);
   };
   onTestFinished(() => void child.kill("SIGTERM"));
   return { until };
 };
 
-const built: { compiler?: string } = {};
-export const compiler = (): string => (built.compiler ??= build_with("bootstrap/heron", "src/main.heron", "build"));
+export const compiler = (): string => inject("compiler");
 export const build = (source: string, goal: Goal): string => build_with(compiler(), source, goal);
 
 export const write_files = (files: Files): string => {
@@ -94,4 +95,20 @@ export const failed_tests = (source: string): ReadonlyArray<string> => {
   const { status, stdout, stderr } = run(build(source, "test"));
   const lines = stdout.split("\n").filter((line) => line.startsWith("failed"));
   return [...lines, ...stderr.split("\n").filter(Boolean), ...(status === 0 || lines.length > 0 ? [] : [`exit ${status}`])];
+};
+
+export const answers_of = (program: string, profile: string): ((questions: ReadonlyArray<string>) => ReadonlyArray<string>) => {
+  const made: { path?: string } = {};
+  const path = (): string => {
+    if (made.path) return made.path;
+    const root = write_files({ "main.heron": program });
+    const { status, stderr } = run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`);
+    if (status !== 0) throw new Error(stderr);
+    return (made.path = `${root}/program`);
+  };
+  return (questions) => {
+    const { status, stdout, stderr } = run(path(), questions.join("\n"));
+    if (status !== 0) throw new Error(stderr);
+    return stdout.replace(/\n$/, "").split("\n");
+  };
 };

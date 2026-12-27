@@ -1,0 +1,177 @@
+gives Glob, NotGlob ⊎, glob, matches, matches_hidden, literal_start
+
+use std/text/text (characters, split)
+
+Piece   = Exactly Char ⊎ AnyOne ⊎ AnyMany ⊎ OneOf Bool (List (Char × Char))
+Segment = Deep ⊎ Pieces (List Piece)
+Glob    = Glob (List (List Segment))
+NotGlob = NotGlob {at : ℤ, reason : Text}
+
+glob : Text → Glob ✗ NotGlob
+  t ↦ Glob (all_made (spread (characters t) (scalars t)))
+
+all_made : List (List Char) → List (List Segment) ✗ NotGlob
+  []         ↦ []
+  cs ∷ rest  ↦ segments_in cs (#cs) [] [] ∷ all_made rest
+
+spread : List Char × ℤ → List (List Char) ✗ NotGlob
+  trust finishes
+  cs, size  ↦ first_braces cs [] ▷ (
+      None ↦ [cs];
+      Some (before, inside) ↦ choices_in inside 0 [] [] ▷ (
+      None ✗ NotGlob {at = size - #inside, reason = "this `{` is never closed"};
+      Some (choices, rest) ↦ each_choice choices before rest size))
+
+each_choice : List (List Char) × List Char × List Char × ℤ → List (List Char) ✗ NotGlob
+  trust finishes
+  [], _, _, _                           ↦ []
+  choice ∷ choices, before, rest, size  ↦ spread (before ⧺ choice ⧺ rest) size ⧺ each_choice choices before rest size
+
+first_braces : List Char × List Char → Maybe (List Char × List Char)
+  trust finishes
+  [], _                  ↦ None
+  '\\' ∷ c ∷ rest, seen  ↦ first_braces rest (c ∷ '\\' ∷ seen)
+  '[' ∷ rest, seen       ↦ after_set rest ['['] ▷ (Some (set, more) ↦ first_braces more (set ⧺ seen); None ↦ first_braces rest ('[' ∷ seen))
+  '{' ∷ rest, seen       ↦ Some (reverse seen, rest)
+  c ∷ rest, seen         ↦ first_braces rest (c ∷ seen)
+
+after_set : List Char × List Char → Maybe (List Char × List Char)
+  trust finishes
+  cs, seen  ↦ cs ▷ (
+      [] ↦ None;
+      ']' ∷ rest ↦ #seen > 1 ∧ seen ≠ ['!', '['] ∧ seen ≠ ['^', '['] ▷ (True ↦ Some (']' ∷ seen, rest); False ↦ after_set rest (']' ∷ seen));
+      '\\' ∷ c ∷ rest ↦ after_set rest (c ∷ '\\' ∷ seen);
+      c ∷ rest ↦ after_set rest (c ∷ seen))
+
+choices_in : List Char × ℤ × List Char × List (List Char) → Maybe (List (List Char) × List Char)
+  [], _, _, _                          ↦ None
+  '\\' ∷ c ∷ rest, depth, word, found  ↦ choices_in rest depth (c ∷ '\\' ∷ word) found
+  '}' ∷ rest, 0, word, found           ↦ Some (reverse (reverse word ∷ found), rest)
+  ',' ∷ rest, 0, word, found           ↦ choices_in rest 0 [] (reverse word ∷ found)
+  c ∷ rest, depth, word, found         ↦ choices_in rest (c ▷ ('{' ↦ depth + 1; '}' ↦ depth - 1; _ ↦ depth)) (c ∷ word) found
+
+segments_in : List Char × ℤ × List Piece × List Segment → List Segment ✗ NotGlob
+  trust finishes
+  cs, size, pieces, found  ↦ cs ▷ (
+      [] ↦ reverse (segment pieces ∷ found);
+      '/' ∷ rest ↦ segments_in rest size [] (segment pieces ∷ found);
+      ['\\'] ✗ NotGlob {at = size - 1, reason = "a pattern cannot end with `\\`"};
+      '\\' ∷ c ∷ rest ↦ segments_in rest size (Exactly c ∷ pieces) found;
+      '?' ∷ rest ↦ segments_in rest size (AnyOne ∷ pieces) found;
+      '*' ∷ rest ↦ segments_in rest size (AnyMany ∷ pieces) found;
+      '[' ∷ rest ↦ after_set rest ['['] ▷ (
+      None ✗ NotGlob {at = size - #cs, reason = "this `[` is never closed"};
+      Some (set, more) ↦ set_from (inner_set (reverse set)) ▷ (piece ↦ segments_in more size (piece ∷ pieces) found));
+      c ∷ rest ↦ segments_in rest size (Exactly c ∷ pieces) found)
+
+inner_set : List Char → List Char
+  '[' ∷ rest  ↦ reverse (reverse rest ▷ (_ ∷ inside ↦ inside; [] ↦ []))
+  cs          ↦ cs
+
+set_from : List Char → Piece
+  '!' ∷ rest  ↦ OneOf False (ranges_in rest)
+  '^' ∷ rest  ↦ OneOf False (ranges_in rest)
+  rest        ↦ OneOf True (ranges_in rest)
+
+ranges_in : List Char → List (Char × Char)
+  []                         ↦ []
+  '\\' ∷ c ∷ rest            ↦ (c, c) ∷ ranges_in rest
+  a ∷ '-' ∷ '\\' ∷ b ∷ rest  ↦ (a, b) ∷ ranges_in rest
+  a ∷ '-' ∷ b ∷ rest         ↦ (a, b) ∷ ranges_in rest
+  c ∷ rest                   ↦ (c, c) ∷ ranges_in rest
+
+segment : List Piece → Segment
+  [AnyMany, AnyMany]  ↦ Deep
+  pieces              ↦ Pieces (reverse pieces)
+
+matches : Glob × Text → Bool
+  Glob choices, path ↦ some_choice choices (map (split path "/") characters) False
+
+matches_hidden : Glob × Text → Bool
+  Glob choices, path ↦ some_choice choices (map (split path "/") characters) True
+
+some_choice : List (List Segment) × List (List Char) × Bool → Bool
+  [], _, _                   ↦ False
+  one ∷ rest, names, hidden  ↦ path_fits one names hidden ∨ some_choice rest names hidden
+
+path_fits : List Segment × List (List Char) × Bool → Bool
+  segments, names, hidden ↦ fold segments (starting names) (reached, segment ↦ segment ▷ (Deep ↦ deep_reached reached names hidden; Pieces pieces ↦ stepped reached names pieces hidden)) ▷ (reached ↦ last_of reached)
+
+starting : List (List Char) → List Bool
+  names ↦ True ∷ map names (_ ↦ False)
+
+last_of : List Bool → Bool
+  []        ↦ False
+  [x]       ↦ x
+  _ ∷ rest  ↦ last_of rest
+
+deep_reached : List Bool × List (List Char) × Bool → List Bool
+  here ∷ rest, names, hidden  ↦ here ∷ deep_from here rest names hidden
+  [], _, _                    ↦ []
+
+deep_from : Bool × List Bool × List (List Char) × Bool → List Bool
+  before, here ∷ rest, name ∷ names, hidden  ↦ (here ∨ before ∧ (hidden ∨ ¬ is_hidden name)) ▷ (now ↦ now ∷ deep_from now rest names hidden)
+  _, _, _, _  ↦ []
+
+is_hidden : List Char → Bool
+  '.' ∷ _  ↦ True
+  _        ↦ False
+
+stepped : List Bool × List (List Char) × List Piece × Bool → List Bool
+  reached, names, pieces, hidden ↦ False ∷ steps_from reached names pieces hidden
+
+steps_from : List Bool × List (List Char) × List Piece × Bool → List Bool
+  here ∷ rest, name ∷ names, pieces, hidden  ↦ (here ∧ name_fits pieces name hidden) ∷ steps_from rest names pieces hidden
+  _, _, _, _  ↦ []
+
+name_fits : List Piece × List Char × Bool → Bool
+  pieces, name, hidden  ↦ False   when ¬ hidden ∧ is_hidden name ∧ ¬ names_dot pieces
+  pieces, name, _       ↦ last_of (fold name (freely pieces True) (row, c ↦ freely_row pieces (row_after pieces row c)))
+
+names_dot : List Piece → Bool
+  Exactly '.' ∷ _  ↦ True
+  _                ↦ False
+
+freely : List Piece × Bool → List Bool
+  [], here              ↦ [here]
+  AnyMany ∷ rest, here  ↦ here ∷ freely rest here
+  _ ∷ rest, here        ↦ here ∷ freely rest False
+
+row_after : List Piece × List Bool × Char → List Bool
+  pieces, row, c ↦ False ∷ each_piece pieces row c
+
+each_piece : List Piece × List Bool × Char → List Bool
+  piece ∷ pieces, here ∷ rest, c  ↦ (piece ▷ (AnyMany ↦ here ∨ first_true rest; _ ↦ here ∧ piece_fits piece c)) ∷ each_piece pieces rest c
+  _, _, _                         ↦ []
+
+first_true : List Bool → Bool
+  x ∷ _  ↦ x
+  []     ↦ False
+
+freely_row : List Piece × List Bool → List Bool
+  piece ∷ pieces, here ∷ next ∷ rest  ↦ here ∷ freely_row pieces ((next ∨ here ∧ is_many piece) ∷ rest)
+  _, row                              ↦ row
+
+is_many : Piece → Bool
+  AnyMany  ↦ True
+  _        ↦ False
+
+piece_fits : Piece × Char → Bool
+  Exactly a, c            ↦ a = c
+  OneOf wanted ranges, c  ↦ in_ranges ranges c = wanted
+  _, _                    ↦ True
+
+in_ranges : List (Char × Char) × Char → Bool
+  [], _             ↦ False
+  (a, b) ∷ rest, c  ↦ code c ≥ code a ∧ code c ≤ code b ∨ in_ranges rest c
+
+literal_start : Text → Text
+  t ↦ kept_start (split t "/") []
+
+kept_start : List Text × List Text → Text
+  [], found           ↦ join (reverse found) "/"
+  name ∷ rest, found  ↦ is_plain (characters name) ▷ (True ↦ kept_start rest (name ∷ found); False ↦ join (reverse found) "/")
+
+is_plain : List Char → Bool
+  []        ↦ True
+  c ∷ rest  ↦ ¬ c ∈ "*?[{\\" ∧ is_plain rest
