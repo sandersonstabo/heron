@@ -29,7 +29,8 @@ check_groups : Known × List Item × (Item → Item) → List Reported
             next = rows.array_of (map items (item ↦ called_from names item))
 
 check_group : Known × Array Item × Array (List ℤ) × (Item → Item) × List ℤ → List Reported
-  known, found, next, body, group ↦ check_circle known (map group (n ↦ item_at found n)) (map (helpers next group) (n ↦ body (item_at found n)))
+  _, found, _, _, group            ↦ []   when every group (n ↦ trusts (item_at found n) ≠ None)
+  known, found, next, body, group  ↦ check_circle known (map group (n ↦ item_at found n)) (map (helpers next group) (n ↦ body (item_at found n)))
 
 helpers : Array (List ℤ) × List ℤ → List ℤ
   next, group ↦ fold (flatten (map group (n ↦ item_at next n))) (fold group Bare (seen, n ↦ put_number seen n ()), []) ((seen, found), n ↦ find_number seen n ▷ (Some _ ↦ (seen, found); None ↦ (put_number seen n (), n ∷ found))) ▷ (_, found ↦ found)
@@ -50,22 +51,31 @@ called_from : Table ℤ × Item → List ℤ
 check_circle : Known × List Item × List Item → List Reported
   known, items, others ↦ failures = [] ▷ (True ↦ []; False ↦ blamed failures items)
       where trusted = fold items Empty (table, item ↦ trusts item ▷ (Some w ↦ put table w (); None ↦ table)),
-            results = settled_results known (others ⧺ items) Empty 0, nodes = flatten (map items (item ↦ node_of known results item)),
+            results = settled_results known (others ⧺ items), nodes = flatten (map items (item ↦ node_of known results item)),
             measures = fold nodes Empty (table, Node _ w calls ↦ put table w (measures_in calls)),
             graphs = flatten (map nodes (node ↦ links_from node measures trusted)),
-            failures = keep (closed graphs graphs Empty) (Graph _ f g links ↦ f = g ∧ ¬ shrinks links 0)
+            failures = same_descent graphs ▷ (True ↦ []; False ↦ keep (closed graphs (outgoing graphs) Empty) (Graph _ f g links ↦ f = g ∧ ¬ shrinks links 0))
 
-settled_results : Known × List Item × Table Result × ℤ → Table Result
-  known, items, results, n  ↦ same_results (entries next) results ▷ (True ↦ results; False ↦ settled_results known items next (n + 1))   when n < 9
-      where next = next_results known items (n = 0 ▷ (True ↦ starting items; False ↦ results))
-  _, _, _, _                ↦ Empty
+same_descent : List Graph → Bool
+  []                        ↦ True
+  Graph _ _ _ links ∷ rest  ↦ any links (Link i j strict ↦ strict ∧ i = j ∧ every rest (Graph _ _ _ other ↦ any other (Link k l less ↦ less ∧ k = i ∧ l = i)))
 
-next_results : Known × List Item × Table Result → Table Result
-  known, items, results ↦ fold items Empty (table, item ↦ item ▷ (
-      Item _ (Signature _ w _ rules) ↦ find_sign known w ▷ (
-      Some (Signed "→" _ (Fun from to _ _)) ↦ put table w (with_free (result_of_function results (flatten (map rules (Function c ↦ [c]; _ ↦ []))) (width_of from)) (free_result from to));
-      _ ↦ table);
-      _ ↦ table))
+Summary = Summary Text (List Clause) ℤ (List Arc)
+
+summaries : Known × List Item → List Summary
+  _, []            ↦ []
+  known, Item _ (Signature _ w _ rules) ∷ rest  ↦ find_sign known w ▷ (
+      Some (Signed "→" _ (Fun from to _ _)) ↦ Summary w (flatten (map rules (Function c ↦ [c]; _ ↦ []))) (width_of from) (free_result from to) ∷ summaries known rest;
+      _ ↦ summaries known rest)
+  known, _ ∷ rest  ↦ summaries known rest
+
+settled_results : Known × List Item → Table Result
+  known, items ↦ refine (summaries known items) (starting items) 0
+
+refine : List Summary × Table Result × ℤ → Table Result
+  functions, results, n  ↦ n > 0 ∧ same_results (entries next) results ▷ (True ↦ results; False ↦ refine functions next (n + 1))   when n < 9
+      where next = fold functions Empty (table, Summary w cs width extra ↦ put table w (with_free (result_of_function results cs width) extra))
+  _, _, _                ↦ Empty
 
 with_free : Result × List Arc → Result
   Parts [arcs], free  ↦ Parts [arcs ⧺ keep free (Arc i _ ↦ ¬ any arcs (Arc j _ ↦ i = j))]
@@ -157,31 +167,32 @@ blamed : List Graph × List Item → List Reported
 unfinished : Text × ℤ → Problem
   f, at ↦ Problem at "NOT_SHOWN_TO_FINISH" ("`" ⧺ shown_name f ⧺ "` promises to finish, but nothing is known to get smaller each time it comes back here")
 
-closed : List Graph × List Graph × Table (List Graph) → List Graph
+outgoing : List Graph → Table (List Graph)
+  graphs ↦ fold (reverse graphs) Empty (table, graph ↦ graph ▷ (Graph _ f _ _ ↦ put table f (graph ∷ from_key table f)))
+
+from_key : Table (List Graph) × Text → List Graph
+  table, f ↦ find table f ▷ (Some groups ↦ groups; None ↦ [])
+
+closed : List Graph × Table (List Graph) × Table (List Graph) → List Graph
   trust finishes
-  [], _, table                   ↦ flatten (map (entries table) (_, found ↦ found))
-  graph ∷ waiting, steps, table  ↦ is_known graph table ▷ (
+  [], _, table                                ↦ flatten (map (entries table) (_, found ↦ found))
+  Graph at f g links ∷ waiting, steps, table  ↦ any found (other ↦ says_less other graph) ▷ (
       True ↦ closed waiting steps table;
-      False ↦ closed (flatten (map steps (step ↦ followed graph step)) ⧺ waiting) steps (remembered graph table))
+      False ↦ closed (extended at f links (from_key steps g) waiting) steps (put table key (graph ∷ keep found (other ↦ ¬ says_less graph other))))
+      where graph = Graph at f g links, key = f ⧺ ">" ⧺ g, found = from_key table key
 
-pair_key : Graph → Text
-  Graph _ f g _ ↦ f ⧺ ">" ⧺ g
-
-is_known : Graph × Table (List Graph) → Bool
-  graph, table ↦ find table (pair_key graph) ▷ (Some found ↦ any found (other ↦ says_less other graph); None ↦ False)
-
-remembered : Graph × Table (List Graph) → Table (List Graph)
-  graph, table ↦ put table key (graph ∷ (find table key ▷ (Some found ↦ keep found (other ↦ ¬ says_less graph other); None ↦ [])))   where key = pair_key graph
+extended : ℤ × Text × List Link × List Graph × List Graph → List Graph
+  _, _, _, [], waiting                              ↦ waiting
+  at, f, first, Graph _ _ k second ∷ rest, waiting  ↦ Graph at f k (joined_links first second) ∷ extended at f first rest waiting
 
 says_less : Graph × Graph → Bool
   Graph _ _ _ few, Graph _ _ _ many ↦ every few (Link i j strict ↦ any many (Link k l other ↦ i = k ∧ j = l ∧ (other ∨ ¬ strict)))
 
-followed : Graph × Graph → List Graph
-  Graph at f g first, Graph _ h k second  ↦ [Graph at f k (joined_links first second)]   when g = h
-  _, _  ↦ []
-
 joined_links : List Link × List Link → List Link
   first, second ↦ fold first [] (found, Link i j a ↦ fold second found (so_far, Link k l b ↦ j = k ▷ (True ↦ with_link so_far (Link i l (a ∨ b)); False ↦ so_far)))
+
+law joined_links
+  ∀ first : List Link, second : List Link, i : ℤ. any (joined_links (Link i i True ∷ first) (Link i i True ∷ second)) (Link j k strict ↦ j = i ∧ k = i ∧ strict)
 
 with_link : List Link × Link → List Link
   [], link                       ↦ [link]
@@ -189,5 +200,6 @@ with_link : List Link × Link → List Link
   first ∷ rest, link             ↦ first ∷ with_link rest link
 
 shrinks : List Link × ℤ → Bool
-  links, n  ↦ any links (Link i j strict ↦ strict ∧ i = j)   when n ≥ 6
+  links, _  ↦ True    when any links (Link i j strict ↦ strict ∧ i = j)
+  links, n  ↦ False   when n ≥ 6 ∨ ¬ any links (Link _ _ strict ↦ strict)
   links, n  ↦ shrinks (joined_links links links) (n + 1)
