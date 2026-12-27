@@ -72,6 +72,40 @@ test("only the first copy of a COMDAT group contributes symbols", () => {
   expect(inspect(b, a)).toContain("right defined in 0\nwhich defined in 0");
 });
 
+test("a missing symbol table is allowed unless a relocation needs it", () => {
+  const plain = assemble("nop");
+  const named = assemble(".globl finish\nfinish: ret");
+  expect(inspect(plain, named)).toContain("finish defined in 1");
+  const dangling = altered(assemble(".quad missing"), (data) => {
+    const table = Number(data.readBigUInt64LE(40));
+    for (let at = table; at + 64 <= data.length; at += 64) {
+      if (data.readUInt32LE(at + 4) === 2) data.writeUInt32LE(1, at + 4);
+    }
+    return data;
+  });
+  rejects("invalid or unsupported relocation table", dangling);
+});
+
+test("COMDAT signatures can come from a section symbol or a GNU unique definition", () => {
+  const section = (group: string, name: string) =>
+    assemble(`.section .text.${group},"axG",@progbits,.text.${group},comdat
+.globl ${name}
+${name}: ret`);
+  const left = section("one", "a");
+  const right = section("one", "b");
+  const other = section("two", "c");
+  expect(inspect(left, right, other)).toContain("a defined in 0\nc defined in 2");
+  expect(inspect(right, left, other)).toContain("b defined in 0\nc defined in 2");
+  const entry = assemble(".globl start\nstart: .quad cell");
+  const unique = assemble(`.section .data.cell,"awG",@progbits,cell,comdat
+.type cell, @gnu_unique_object
+cell: .long 4`);
+  expect(inspect(entry, archive(unique))).toContain("cell defined in 1");
+  expect(inspect(unique, unique)).toContain("cell defined in 0");
+  const indirect = assemble(".globl resolve\n.type resolve,@gnu_indirect_function\nresolve: ret");
+  rejects("GNU IFUNC resolver for resolve", indirect);
+});
+
 test("corrupt offsets, formats, relocations and archives produce errors in the supplying file", () => {
   const file = assemble(".globl entry\nentry: call entry\n.quad entry");
   const checks = [
