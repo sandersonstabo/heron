@@ -71,6 +71,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `encoding/base64` | Bytes to Base64 and back, also the form for URLs |
 | `encoding/hex`, `encoding/base32`, `encoding/base58` | Bytes to text and back |
 | `encoding/percent`, `encoding/punycode`, `encoding/utf16` | Text in addresses and forms, in domain names, and in two-byte units |
+| `encoding/quoted_printable` | Quoted-printable text, strict or forgiving |
 | `encoding/varint` | LEB128 numbers of any size, with and without a sign, and zigzag |
 | `format/arrow` | Apache Arrow: `read` for files and streams with a largest size, `batches` for the parts one by one, `write_file` and `write_stream`, packed with LZ4 or Zstandard and with dictionaries |
 | `format/asn1` | ASN.1 as in certificates and keys: `read_der`, `read_ber` and `der_bytes`, `as_kind` for values with tags of their own, `moment_in` for times and `has_bit` for flags |
@@ -91,6 +92,8 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `format/layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
 | `format/messagepack` | MessagePack, with the same functions, and times |
+| `format/mime` | Mail as headers and parts, read and written: encoded words, addresses, dates, parameters, character sets and transfer encodings |
+| `format/multipart` | Form uploads: reading them piece by piece as they arrive, and writing them |
 | `format/parquet` | Apache Parquet: `read` with a largest size, `open`, `group` and `group_columns` for a part of a file, `write`, and `write_with` for the packing, the size of the groups and the way each column is written |
 | `format/pdf` | `open` reads the objects of a file, however they are kept, and finds them again when its table is broken. `pages`, `field` and `stream_content` go through them, and `pdf_file` writes objects |
 | `format/pdf_draw` | `document` makes pages of words, boxes, lines, pictures and photos with the standard fonts, `text_width` and `broken_lines` fit text |
