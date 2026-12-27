@@ -1,0 +1,175 @@
+gives packed, unpacked
+
+use core/term
+use library/index
+use tool/record (encoded, decoded)
+
+packed : List Def → Text
+  defs ↦ join (map defs definition) ""
+
+law packed
+  ∀ defs : List Def. unpacked (packed defs) ▷ (found ↦ found = defs; ✗ _ ↦ False)
+
+definition : Def → Text
+  d ↦ field d.name ⧺ integers d.params ⧺ signed d.results ⧺ natural (flag d.fails 1 + flag d.closed 2 + flag d.raw 4) ⧺ join (terms d.body []) ""
+
+flag : Bool × ℤ → ℤ
+  True, n   ↦ n
+  False, _  ↦ 0
+
+signed : ℤ → Text
+  n ↦ natural (n ≥ 0 ▷ (True ↦ n * 2; False ↦ -1 - n * 2))
+
+integers : List ℤ → Text
+  ns ↦ natural (#ns) ⧺ join (map ns signed) ""
+
+atom : Atom → Text
+  Var v     ↦ "v" ⧺ signed v
+  Word n    ↦ "w" ⧺ signed n
+  Quoted s  ↦ "q" ⧺ encoded s
+  Fixed w   ↦ "f" ⧺ field w
+
+atoms : List Atom → Text
+  xs ↦ natural (#xs) ⧺ join (map xs atom) ""
+
+condition : Test → Text
+  Compare n x y  ↦ "c" ⧺ signed n ⧺ atom x ⧺ atom y
+  Shaped x n k   ↦ "s" ⧺ atom x ⧺ signed n ⧺ signed k
+  Equal x y      ↦ "e" ⧺ atom x ⧺ atom y
+  Ordered n x y  ↦ "o" ⧺ signed n ⧺ atom x ⧺ atom y
+
+operation : Op → Text
+  Math w x y     ↦ "m" ⧺ field w ⧺ atom x ⧺ atom y
+  Read x n k     ↦ "r" ⧺ atom x ⧺ signed n ⧺ signed k
+  Make n xs k    ↦ "b" ⧺ signed n ⧺ atoms xs ⧺ signed k
+  Lambda w n xs  ↦ "l" ⧺ field w ⧺ signed n ⧺ atoms xs
+  Truth t        ↦ "t" ⧺ condition t
+  Prim w xs      ↦ "p" ⧺ field w ⧺ atoms xs
+
+target : Callee → Text
+  Direct w   ↦ "d" ⧺ field w
+  Through x  ↦ "t" ⧺ atom x
+  Feeding x  ↦ "f" ⧺ atom x
+
+care : Care → Text
+  Dup v            ↦ "d" ⧺ signed v
+  Drop v           ↦ "r" ⧺ signed v
+  Spare v k        ↦ "s" ⧺ signed v ⧺ signed k
+  Unpack v i ps k  ↦ "u" ⧺ signed v ⧺ signed i ⧺ natural (#ps) ⧺ join (map ps (a, b ↦ signed a ⧺ signed b)) "" ⧺ signed k
+
+terms : Term × List Text → List Text
+  Give xs, rest                   ↦ ("g" ⧺ atoms xs) ∷ rest
+  Throw x, rest                   ↦ ("t" ⧺ atom x) ∷ rest
+  Set v op t, rest                ↦ ("s" ⧺ signed v ⧺ operation op) ∷ terms t rest
+  Invoke vs f xs failing t, rest  ↦ ("i" ⧺ integers vs ⧺ target f ⧺ atoms xs) ∷ (failing ▷ (None ↦ "n" ∷ after; Some (v, u) ↦ ("y" ⧺ signed v) ∷ terms u after))
+      where after = terms t rest
+  Branch ask a b, rest            ↦ ("b" ⧺ condition ask) ∷ terms a (terms b rest)
+  Join i vs a b, rest             ↦ ("j" ⧺ signed i ⧺ integers vs) ∷ terms a (terms b rest)
+  Loops blocks t, rest            ↦ ("l" ⧺ natural (#blocks)) ∷ stages blocks (terms t rest)
+  Goto i xs, rest                 ↦ ("o" ⧺ signed i ⧺ atoms xs) ∷ rest
+  Stop w, rest                    ↦ ("x" ⧺ field w) ∷ rest
+  Mind c t, rest                  ↦ ("m" ⧺ care c) ∷ terms t rest
+  Alive ns t, rest                ↦ ("a" ⧺ integers ns) ∷ terms t rest
+
+stages : List Stage × List Text → List Text
+  [], rest                     ↦ rest
+  Stage i vs t ∷ blocks, rest  ↦ (signed i ⧺ integers vs) ∷ terms t (stages blocks rest)
+
+unpacked : Text → List Def ✗ Invalid
+  t ↦ definitions (bytes t) 0
+
+definitions : Array Byte × ℤ → List Def ✗ Invalid
+  trust finishes
+  b, at  ↦ []   when at = #b
+  b, at  ↦ Def {name, params, results, fails = flags mod 2 = 1, closed = flags / 2 mod 2 = 1, raw = flags ≥ 4, body} ∷ definitions b next
+      where (name, i) = read_field b at, (params, j) = list b i integer, (results, k) = integer b j, (flags, l) = number b k, (body, next) = term b l
+
+integer : Array Byte × ℤ → ℤ × ℤ ✗ Invalid
+  b, at ↦ number b at ▷ (n, i ↦ (n mod 2 = 0 ▷ (True ↦ n / 2; False ↦ -1 - n / 2), i))
+
+list : ∀ A. Array Byte × ℤ × (Array Byte × ℤ → A × ℤ ✗ Invalid) → List A × ℤ ✗ Invalid
+  b, at, read ↦ number b at ▷ (n, i ↦ many b i read n)
+
+many : ∀ A. Array Byte × ℤ × (Array Byte × ℤ → A × ℤ ✗ Invalid) × ℤ → List A × ℤ ✗ Invalid
+  b, at, read, n  ↦ (x ∷ xs, next)   when n > 0
+      where (x, i) = read b at, (xs, next) = many b i read (n - 1)
+  _, at, _, _     ↦ ([], at)
+
+tag : Array Byte × ℤ → Char ✗ Invalid
+  b, at  ↦ scalar (item_at b at)   when 0 ≤ at ∧ at < #b
+  _, _   ✗ Invalid
+
+read_atom : Array Byte × ℤ → Atom × ℤ ✗ Invalid
+  b, at ↦ tag b at ▷ (
+      'v' ↦ integer b i ▷ (v, j ↦ (Var v, j));
+      'w' ↦ integer b i ▷ (n, j ↦ (Word n, j));
+      'q' ↦ decoded b i ▷ (s, j ↦ (Quoted s, j));
+      'f' ↦ read_field b i ▷ (w, j ↦ (Fixed w, j));
+      _ ✗ Invalid)
+      where i = at + 1
+
+read_test : Array Byte × ℤ → Test × ℤ ✗ Invalid
+  b, at ↦ tag b at ▷ (
+      'c' ↦ (Compare n x y, k) where (n, p) = integer b i, (x, j) = read_atom b p, (y, k) = read_atom b j;
+      's' ↦ (Shaped x n m, k) where (x, p) = read_atom b i, (n, j) = integer b p, (m, k) = integer b j;
+      'e' ↦ (Equal x y, k) where (x, j) = read_atom b i, (y, k) = read_atom b j;
+      'o' ↦ (Ordered n x y, k) where (n, p) = integer b i, (x, j) = read_atom b p, (y, k) = read_atom b j;
+      _ ✗ Invalid)
+      where i = at + 1
+
+read_op : Array Byte × ℤ → Op × ℤ ✗ Invalid
+  b, at ↦ tag b at ▷ (
+      'm' ↦ (Math w x y, k) where (w, p) = read_field b i, (x, j) = read_atom b p, (y, k) = read_atom b j;
+      'r' ↦ (Read x n m, k) where (x, p) = read_atom b i, (n, j) = integer b p, (m, k) = integer b j;
+      'b' ↦ (Make n xs m, k) where (n, p) = integer b i, (xs, j) = list b p read_atom, (m, k) = integer b j;
+      'l' ↦ (Lambda w n xs, k) where (w, p) = read_field b i, (n, j) = integer b p, (xs, k) = list b j read_atom;
+      't' ↦ read_test b i ▷ (ask, j ↦ (Truth ask, j));
+      'p' ↦ (Prim w xs, k) where (w, j) = read_field b i, (xs, k) = list b j read_atom;
+      _ ✗ Invalid)
+      where i = at + 1
+
+read_target : Array Byte × ℤ → Callee × ℤ ✗ Invalid
+  b, at ↦ tag b at ▷ (
+      'd' ↦ read_field b i ▷ (w, j ↦ (Direct w, j));
+      't' ↦ read_atom b i ▷ (a, j ↦ (Through a, j));
+      'f' ↦ read_atom b i ▷ (a, j ↦ (Feeding a, j));
+      _ ✗ Invalid)
+      where i = at + 1
+
+pair : Array Byte × ℤ → (ℤ × ℤ) × ℤ ✗ Invalid
+  b, at ↦ ((v, n), k)   where (v, j) = integer b at, (n, k) = integer b j
+
+read_care : Array Byte × ℤ → Care × ℤ ✗ Invalid
+  b, at ↦ tag b at ▷ (
+      'd' ↦ (Dup v, j);
+      'r' ↦ (Drop v, j);
+      's' ↦ integer b j ▷ (n, k ↦ (Spare v n, k));
+      'u' ↦ (Unpack v i ps k, l) where (i, p) = integer b j, (ps, q) = list b p pair, (k, l) = integer b q;
+      _ ✗ Invalid)
+      where (v, j) = integer b (at + 1)
+
+term : Array Byte × ℤ → Term × ℤ ✗ Invalid
+  trust finishes
+  b, at  ↦ tag b at ▷ (
+      'g' ↦ list b i read_atom ▷ (xs, j ↦ (Give xs, j));
+      't' ↦ read_atom b i ▷ (x, j ↦ (Throw x, j));
+      's' ↦ (Set v op t, k) where (v, p) = integer b i, (op, j) = read_op b p, (t, k) = term b j;
+      'i' ↦ (Invoke vs f xs failing t, end) where (vs, j) = list b i integer, (f, k) = read_target b j, (xs, l) = list b k read_atom, (failing, m) = failure b l, (t, end) = term b m;
+      'b' ↦ (Branch ask a c, k) where (ask, p) = read_test b i, (a, j) = term b p, (c, k) = term b j;
+      'j' ↦ (Join n vs a c, l) where (n, p) = integer b i, (vs, q) = list b p integer, (a, j) = term b q, (c, l) = term b j;
+      'l' ↦ (Loops blocks t, k) where (blocks, j) = list b i stage, (t, k) = term b j;
+      'o' ↦ (Goto n xs, k) where (n, j) = integer b i, (xs, k) = list b j read_atom;
+      'x' ↦ read_field b i ▷ (w, j ↦ (Stop w, j));
+      'm' ↦ (Mind c t, k) where (c, j) = read_care b i, (t, k) = term b j;
+      'a' ↦ (Alive ns t, k) where (ns, j) = list b i integer, (t, k) = term b j;
+      _ ✗ Invalid)
+      where i = at + 1
+
+stage : Array Byte × ℤ → Stage × ℤ ✗ Invalid
+  b, at ↦ (Stage n vs t, k)   where (n, p) = integer b at, (vs, j) = list b p integer, (t, k) = term b j
+
+failure : Array Byte × ℤ → Maybe (ℤ × Term) × ℤ ✗ Invalid
+  b, at ↦ tag b at ▷ (
+      'n' ↦ (None, at + 1);
+      'y' ↦ (Some (v, t), k) where (v, j) = integer b (at + 1), (t, k) = term b j;
+      _ ✗ Invalid)
