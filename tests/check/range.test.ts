@@ -51,6 +51,15 @@ test.each(["ℤ", "ℕ", "0‥255", "255‥300"])("a callback must accept the en
   expect(check("255‥255")).toEqual([`(255‥255 → ℤ) → (${domain === "ℕ" ? "0‥" : domain} → ℤ)`]);
 });
 
+test.each(["(n, n), (9, 9)", "(9, 9), (n, n)"])("a list widens the members of %s independently of its argument type", (items) => {
+  const check = (range: string) =>
+    problems("use pairs\n\nvalues = pairs 2\n", {
+      "pairs.heron": `gives pairs\n\npairs : 1‥3 → List (${range} × ${range})\n  n ↦ [${items}]\n`,
+    });
+  expect(check("ℤ")).toEqual([]);
+  expect(check("1‥3")).toEqual(["this is (ℤ × ℤ), and nothing here shows that it is (1‥3 × 1‥3)"]);
+});
+
 test("a name for a type cannot stand for itself, and a range has a member", () => {
   expect(problems("A = List A\n")).toEqual(["the type `A` is defined by itself"]);
   expect(problems("A = 9‥3\n")).toEqual(["no number is in `9‥3`"]);

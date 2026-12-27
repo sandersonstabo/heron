@@ -1,13 +1,15 @@
-gives SignatureInfo ⊎, known_with, tags_with_fields, fields_named, bound, Chosen ⊎, is_once, is_steady, Known ⊎, Readers ⊎, Signed ⊎, TagFacts ⊎, DataFacts ⊎, Shape ⊎, known_from, find_sign, find_facts, is_machine_named, shapes_of
+gives can_limit, local_sign, SignatureInfo ⊎, known_with, tags_with_fields, fields_named, bound, Chosen ⊎, is_once, is_steady, Known ⊎, Readers ⊎, Signed ⊎, TagFacts ⊎, DataFacts ⊎, Shape ⊎, known_from, find_sign, find_facts, is_machine_named, shapes_of
 
 use core/term (Def)
 use data/list
 use data/table
 use names/resolve
 use syntax/tree
+use std/data/map (Map)
+use std/data/map as maps
 use check/type
 
-SignatureInfo = Current Signed ⊎ Delayed (𝟙 → Maybe Signed)
+SignatureInfo = Current Signed ⊎ Prepared Signed Signed ⊎ Delayed (𝟙 → Maybe Signed)
 Signed        = Signed Text (List Text) Type
 TagFacts      = TagFacts Text (List Text) (List Type) (List Text)
 DataFacts     = DataFacts (List Text) (List Shape) Bool
@@ -20,9 +22,9 @@ known_from : List Item → Known
   items ↦ known_with items (_ ↦ None)
 
 known_with : List Item × (Item → Maybe Written) → Known
-  items, read ↦ with_once (fold items (Known Empty Empty Empty Empty Empty (Readers Empty Empty)) (known, item ↦ item ▷ (
+  items, read ↦ prepared (with_once (fold items (Known Empty Empty Empty Empty Empty (Readers Empty Empty)) (known, item ↦ item ▷ (
       Item _ (Deferred _ w) ↦ known {signs = put known.signs w (Delayed (_ ↦ read item ▷ (Some t ↦ Some (sign_of t); None ↦ None)))};
-      _ ↦ learn known item)))
+      _ ↦ learn known item))))
 
 with_once : Known → Known
   trust finishes
@@ -32,9 +34,10 @@ with_once : Known → Known
       where found = map (keep (entries known.data) (_, facts ↦ facts ▷ (DataFacts _ shapes once ↦ ¬ once ∧ any shapes (Shape _ fields ↦ any fields (t ↦ is_once known t))))) (w, _ ↦ w)
 
 is_once : Known × Type → Bool
-  _, Con "¹" _     ↦ True
-  known, Con w ts  ↦ any ts (t ↦ is_once known t) ∨ (find known.data w ▷ (Some (DataFacts _ _ once) ↦ once; None ↦ False))
-  _, _             ↦ False
+  _, Canonical _ _ _ once  ↦ once
+  _, Con "¹" _             ↦ True
+  known, Con w ts          ↦ any ts (t ↦ is_once known t) ∨ (find known.data w ▷ (Some (DataFacts _ _ once) ↦ once; None ↦ False))
+  _, _                     ↦ False
 
 learn : Known × Item → Known
   known, Item _ (Signature _ w t rules)   ↦ known {signs = put known.signs w (Current (sign_of t)), steady = every rules answers_once ▷ (True ↦ put known.steady w (); False ↦ known.steady)}
@@ -71,7 +74,10 @@ kind_of : Written → Text
   _                   ↦ ""
 
 find_sign : Known × Text → Maybe Signed
-  Known signs _ _ _ _ _, w ↦ find signs w ▷ (Some (Current sign) ↦ Some sign; Some (Delayed read) ↦ read (); None ↦ None)
+  Known signs _ _ _ _ _, w ↦ find signs w ▷ (Some (Current sign) ↦ Some sign; Some (Prepared sign _) ↦ Some sign; Some (Delayed read) ↦ read (); None ↦ None)
+
+local_sign : Known × Text → Maybe Signed
+  known, w ↦ find known.signs w ▷ (Some (Current sign) ↦ Some sign; Some (Prepared _ sign) ↦ Some sign; Some (Delayed read) ↦ read (); None ↦ None)
 
 find_facts : Known × Text → Maybe TagFacts
   Known _ tags _ _ _ _, w ↦ find tags w
@@ -109,3 +115,37 @@ tags_with_fields : Known × Text → List (Text × List Type)
 bound : List Text × List Type × Table Type → Table Type
   w ∷ ws, t ∷ ts, table  ↦ bound ws ts (put table w t)
   _, _, table            ↦ table
+
+prepared : Known → Known
+  known ↦ prepare_signs known known.signs maps.empty ▷ (signs, _ ↦ known {signs})
+
+prepare_signs : Known × Table SignatureInfo × Map Type Type → Table SignatureInfo × Map Type Type
+  _, Empty, pool                       ↦ (Empty, pool)
+  known, Entry h k x left right, pool  ↦ (Entry h k ready l r, done)
+      where (l, p) = prepare_signs known left pool, (ready, q) = prepare known x p, (r, done) = prepare_signs known right q
+
+prepare : Known × SignatureInfo × Map Type Type → SignatureInfo × Map Type Type
+  known, Current (Signed kind [] (Fun a b fails p)), pool  ↦ (Prepared (Signed kind [] (Fun a b fails p)) (Signed kind [] (Fun x y fails p)), done)   when kind = "→" ∨ kind = "⇀"
+      where (x, q) = prepared_type known a pool, (y, done) = prepared_type known b q
+  _, other, pool  ↦ (other, pool)
+
+prepared_type : Known × Type × Map Type Type → Type × Map Type Type
+  known, Con "×" ts, pool  ↦ prepare_all known ts pool ▷ (types, more ↦ (Con "×" types, more))
+  _, Fun a b f p, pool     ↦ (Fun a b f p, pool)
+  known, t, pool           ↦ maps.find pool t ▷ (
+      Some entry ↦ (entry, pool);
+      None ↦ (entry, maps.put pool t entry) where entry = Canonical (maps.size pool) t (can_limit t) (is_once known t))
+
+prepare_all : Known × List Type × Map Type Type → List Type × Map Type Type
+  _, [], pool          ↦ ([], pool)
+  known, t ∷ ts, pool  ↦ (x ∷ xs, done)
+      where (x, q) = prepared_type known t pool, (xs, done) = prepare_all known ts q
+
+can_limit : Type → Bool
+  Canonical _ _ limit _  ↦ limit
+  Range _ _              ↦ True
+  Open _                 ↦ True
+  Fun _ _ _ _            ↦ True
+  Con _ []               ↦ False
+  Con _ ts               ↦ any ts can_limit
+  _                      ↦ False
