@@ -1,4 +1,4 @@
-gives Import ⊎, Dynamic, imports, loaded, shared
+gives Import ⊎, Kind ⊎, Dynamic, imports, loaded, shared
 
 use data/table
 use native/binary
@@ -11,8 +11,9 @@ use std/data/bytes (joined, little_bytes, place_of)
 use std/data/list (numbered, unique_by, every, try_map, try_fold)
 use std/text/text (starts_with, characters, drop, split, is_digit)
 
-Import   = Import {name : Text, version : Text}
-Dynamic  = Dynamic {functions : List (ℤ × Import), symbols : Bin, versions : Bin, needed : Bin, strings : Bin, count : ℤ}
+Kind     = Procedure ⊎ Variable
+Import   = Import {name : Text, version : Text, kind : Kind}
+Dynamic  = Dynamic {items : List (ℤ × Import), symbols : Bin, versions : Bin, needed : Bin, strings : Bin, count : ℤ}
 Strings  = Strings {next : ℤ, parts : List Bin, offsets : Table ℤ}
 Segments = Segments {at : ℤ, pieces : List Patch}
 
@@ -20,21 +21,21 @@ interpreter = "/lib64/ld-linux-x86-64.so.2"
 library     = "libc.so.6"
 
 shared : List (Text × Bin) × Text × List Import → Bin ✗ Text
-  files, entry, functions ↦ finish selected targets entry extra
-      where selected = selected_for_image files (map functions (f ↦ f.name)) [entry],
-            (targets, extra) = loaded selected code_base Empty (imports functions)
+  files, entry, items ↦ finish selected targets entry extra
+      where selected = selected_for_image files (map items (f ↦ f.name)) [entry],
+            (targets, extra) = loaded selected code_base Empty (imports items)
 
 imports : List Import → Dynamic ✗ Text
-  functions ↦ Dynamic {functions = numbered functions, symbols, versions, needed, strings, count = #functions}
-      where _ = required (functions ≠ [] ∧ #(unique_by functions (f ↦ f.name)) = #functions) "missing or duplicate dynamic imports",
-            _ = required (every functions valid) "expected a libc function with a GLIBC version",
-            releases = numbered (unique_by (map functions (f ↦ f.version)) (w ↦ w)),
+  items ↦ Dynamic {items = numbered items, symbols, versions, needed, strings, count = #items}
+      where _ = required (items ≠ [] ∧ #(unique_by items (f ↦ f.name)) = #items) "missing or duplicate dynamic imports",
+            _ = required (every items valid) "expected a libc symbol with a GLIBC version",
+            releases = numbered (unique_by (map items (f ↦ f.version)) (w ↦ w)),
             _ = required (#releases < 32767) "too many GLIBC versions",
-            names = fold (library ∷ map releases (_, v ↦ v) ⧺ map functions (f ↦ f.name)) (Strings 1 [little_bytes 0 1] Empty) added,
+            names = fold (library ∷ map releases (_, v ↦ v) ⧺ map items (f ↦ f.name)) (Strings 1 [little_bytes 0 1] Empty) added,
             strings = joined (reverse names.parts),
             indices = fold releases Empty (known, (i, v) ↦ put known v (i + 2)),
-            symbols = joined (little_bytes 0 24 ∷ try_map functions (f ↦ symbol (supplied names.offsets f.name))),
-            versions = joined (little_bytes 0 2 ∷ try_map functions (f ↦ little_bytes (supplied indices f.version) 2)),
+            symbols = joined (little_bytes 0 24 ∷ try_map items (f ↦ symbol f.kind (supplied names.offsets f.name))),
+            versions = joined (little_bytes 0 2 ∷ try_map items (f ↦ little_bytes (supplied indices f.version) 2)),
             header = joined [little_bytes 1 2, little_bytes (#releases) 2, little_bytes 1 4, little_bytes 16 4, little_bytes 0 4],
             needed = joined (header ∷ try_map releases ((i, v) ↦ version i v (supplied names.offsets v) (i + 1 = #releases)))
 
@@ -47,8 +48,8 @@ added : Strings × Text → Strings
 terminated : Text → Bin
   name ↦ joined [bytes name, little_bytes 0 1]
 
-symbol : ℤ → Bin
-  offset ↦ joined [little_bytes offset 4, little_bytes 0x12 1, little_bytes 0 19]
+symbol : Kind × ℤ → Bin
+  kind, offset ↦ joined [little_bytes offset 4, little_bytes (kind ▷ (Procedure ↦ 0x12; Variable ↦ 0x11)) 1, little_bytes 0 19]
 
 version : ℤ × Text × ℤ × Bool → Bin
   i, v, offset, last ↦ joined [little_bytes (elf_hash v) 4, little_bytes 0 2, little_bytes (i + 2) 2,
@@ -71,7 +72,7 @@ loaded : Selection × ℤ × Table ℤ × Dynamic → Targets × Additional ✗ 
             bindings = aligned (8 * d.count + size) page,
             plan = layout selection after_code (slot_count selection) (Space (16 * d.count) metadata bindings),
             base = plan.reserved, slots = base.bindings, first = Segments base.metadata [],
-            relas = joined (map d.functions ((i, _) ↦ relocation slots i)),
+            relas = joined (map d.items ((i, _) ↦ relocation slots i)),
             symbols = append first relas, needed = append symbols d.symbols, hash = append needed d.needed,
             versions = append hash table, strings = append versions d.versions, loader = append strings d.strings, end = append loader path,
             locations = Locations first.at symbols.at needed.at hash.at versions.at strings.at,
@@ -80,9 +81,11 @@ loaded : Selection × ℤ × Table ℤ × Dynamic → Targets × Additional ✗ 
             interp = segment 3 4 loader.at end.at end.at 1,
             dynamic = segment 2 6 dt (dt + size) (dt + size) 8,
             protection = segment 0x6474E552 4 slots (slots + bindings) (slots + bindings) 1,
-            stubs = joined (map d.functions ((i, _) ↦ stub (base.stubs + 16 * i) (slots + 8 * i))),
-            externals = try_fold d.functions provided (names, (i, f) ↦ inserted names f.name (base.stubs + 16 * i)),
-            targets = addresses selection plan externals,
+            stubs = joined (map d.items ((i, f) ↦ f.kind ▷ (Procedure ↦ stub (base.stubs + 16 * i) (slots + 8 * i); Variable ↦ little_bytes 0 16))),
+            (externals, variables) = try_fold d.items (provided, Empty) ((names, objects), (i, f) ↦ f.kind ▷ (
+            Procedure ↦ (inserted names f.name (base.stubs + 16 * i), objects);
+            Variable ↦ (names, inserted objects f.name (slots + 8 * i)))),
+            targets = addresses selection plan externals variables,
             initializers = try_map special (tag, name ↦ (tag, code_address targets name)),
             commands = joined (map (initializers ⧺ tags d locations actions) ((tag, value) ↦ joined [little_bytes tag 8, little_bytes value 8])),
             _ = required (#commands = size ∧ end.at ≤ slots) "dynamic metadata does not fit the executable",
