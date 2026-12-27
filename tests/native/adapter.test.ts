@@ -2,6 +2,7 @@ import { basename, dirname } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
 import { build, new_path, run } from "../heron.ts";
+import { archive } from "./inputs.ts";
 
 const tools = { freeze: "" };
 beforeAll(() => {
@@ -41,15 +42,23 @@ test("a system loader is a target decision and requires a single soname", () => 
   expect(rejected(target, "../trick.so")).toMatchObject({ status: 1, stderr: expect.stringContaining("library name") });
 });
 
-test("a position-independent input records the version of the loader's TLS resolver", () => {
+test("only selected archive members contribute libc data and loader TLS imports", () => {
   const manifest = new_path("tls.hni");
   const object = new_path("extra.o");
   const source = "#include <stdio.h>\n_Thread_local int slot; int *current(void) { fflush(stdout); return &slot; }";
   expect(run("cc", source, "-xc", "-c", "-fPIC", "-ftls-model=global-dynamic", "-o", object, "-")).toMatchObject({ status: 0 });
-  const frozen = run(tools.freeze, "", target, manifest, ...plan, basename(object), "--", "cc", ...options);
+  const caller = new_path("want.o");
+  const unused = new_path("unused.o");
+  const read = "extern int *current(void); int read_it(void) { return *current(); }";
+  expect(run("cc", read, "-xc", "-c", "-fPIC", "-o", caller, "-")).toMatchObject({ status: 0 });
+  const write = "#include <stdio.h>\nint other(void) { return fflush(stderr); }";
+  expect(run("cc", write, "-xc", "-c", "-fPIC", "-o", unused, "-")).toMatchObject({ status: 0 });
+  const lib = archive(object, unused);
+  const frozen = run(tools.freeze, "", target, manifest, ...plan, basename(lib), basename(caller), "--", "cc", ...options);
   expect(frozen.status, frozen.stderr).toBe(0);
   expect(frozen.stdout).toMatch(new RegExp("^use " + basename(manifest) + " [0-9a-f]{64}\\n$"));
   const text = run("cat", "", manifest).stdout;
   expect(text).toContain("libc __tls_get_addr GLIBC_2.3\n");
   expect(text).toContain("libc-data stdout GLIBC_2.2.5\n");
+  expect(text).not.toContain("libc-data stderr");
 });

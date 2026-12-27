@@ -7,17 +7,16 @@ use native/adapter
 use native/binary
 use native/declarations
 use native/dynamic (Import, Kind)
-use native/object as elf
+use native/select (Definition, selected_with)
+use data/table (entries)
 use native/package
 use native/witness
-use std/data/array (list_of)
 use std/data/bytes (lossy_text)
 use std/data/list (any, every, flat_map, take_while, drop_while, unique_by)
 use std/system/process
 use std/text/text (holds, lines, replace, split, split_once, starts_with, trim, words)
 
-Plan     = Plan {target : Target, path : Text, source : Text, api : Api, program : Text, library : Maybe Text, files : List Text, compiler : List Text}
-PartFile = PartFile {entry : Entry, unresolved : List Text}
+Plan = Plan {target : Target, path : Text, source : Text, api : Api, program : Text, library : Maybe Text, files : List Text, compiler : List Text}
 
 usage = "expected TARGET PATH.hni (runtime | PLAN HEADER [--load SONAME]) [OBJECT ...] -- CC [OPTION ...]\n"
 
@@ -60,12 +59,11 @@ packaged : Plan ⇝¹ 𝟙 ✗ Text needs Processes, read_bytes, write, print
     _            ← checked (flags ⧺ ["-Wno-unused-command-line-argument", "-x", "cpp-output", "-c", "-o", dir ⧺ object_name, "-"]) source
     content      ← (dir ⧺ object_name) @ read_bytes ▷ (✗ e ✗ explained e)
     header_facts = map (facts p.api content) (name, n ↦ Fact name n)
-    first        = inspected p.target object_name content
-    others       ← inputs p.target dir p.files
-    objects      = first ∷ others
-    libc         ← versions p.target p.compiler (unique_by (flat_map objects (o ↦ o.unresolved)) (w ↦ w))
+    others       ← inputs dir p.files
+    objects      = (object_name, content) ∷ others
+    libc         ← versions p.target p.compiler objects
     loader       = p.library ▷ (None ↦ []; Some name ↦ [Load name])
-    entries      = map objects (o ↦ o.entry) ⧺ loader ⧺ libc ⧺ header_facts
+    entries      = map objects (path, b ↦ Object (pinned path b)) ⧺ loader ⧺ libc ⧺ header_facts
     text         = manifest_text (Manifest p.target (fingerprint source) p.source p.api entries)
     _            = frozen text
     ← (p.path ⧺ ".c", program) @ write ▷ (✗ e ✗ explained e)
@@ -76,25 +74,20 @@ packaged : Plan ⇝¹ 𝟙 ✗ Text needs Processes, read_bytes, write, print
 parts : Text → Text × Text
   path ↦ reverse (split path "/") ▷ (name ∷ rest ↦ (join (reverse rest) "/" ⧺ "/", name) when rest ≠ []; _ ↦ ("", path))
 
-inputs : Target × Text × List Text ⇝¹ List PartFile ✗ Text needs read_bytes
-  _, _, []                   ⇒ ! []
-  target, dir, file ∷ files  ⇒
+inputs : Text × List Text ⇝¹ List (Text × Bin) ✗ Text needs read_bytes
+  _, []             ⇒ ! []
+  dir, file ∷ rest  ⇒
     b    ← (dir ⧺ file) @ read_bytes ▷ (✗ e ✗ explained e)
-    item = inspected target file b
-    rest ← inputs target dir files
-    ! item ∷ rest
+    more ← inputs dir rest
+    ! (file, b) ∷ more
 
-inspected : Target × Text × Bin → PartFile ✗ Text
-  Musl, file, b   ↦ PartFile (Object (pinned file b)) []
-  Glibc, file, b  ↦ PartFile (Object (pinned file b)) names
-      where symbols = list_of (elf.object file b).symbols,
-            names = flat_map symbols (s ↦ s.location = elf.Undefined ∧ s.binding ≠ elf.Local ▷ (True ↦ [s.name]; False ↦ []))
-
-versions : Target × List Text × List Text ⇝¹ List Entry ✗ Text needs Processes
+versions : Target × List Text × List (Text × Bin) ⇝¹ List Entry ✗ Text needs Processes
   Musl, _, _              ⇒ ! []
-  Glibc, compiler, names  ⇒
-    libc ← exports compiler "libc.so.6" names
-    tls  ← any names (w ↦ w = "__tls_get_addr") ▷ (
+  Glibc, compiler, files  ⇒
+    selection = selected_with files [] [] (_, _ ↦ True)
+    names     = flat_map (entries selection.symbols) (name, definition ↦ definition ▷ (Provided ↦ [name]; _ ↦ []))
+    libc      ← exports compiler "libc.so.6" names
+    tls       ← any names (w ↦ w = "__tls_get_addr") ▷ (
         True ↦ exports compiler "ld-linux-x86-64.so.2" ["__tls_get_addr"];
         False ↦ answer [])
     ! unique_by (libc ⧺ tls) (e ↦ e ▷ (Libc symbol ↦ symbol.name; _ ↦ ""))
