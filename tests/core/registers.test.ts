@@ -1,0 +1,72 @@
+import { expect, test } from "vitest";
+import { compiler, run, write_files } from "../heron.ts";
+
+const edges = [0n, 1n, 1n << 31n, 1n << 60n, (1n << 61n) - 1n, 1n << 61n, (1n << 62n) - 1n, 1n << 62n, 1n << 63n, 1n << 90n];
+const numbers = edges.flatMap((n) => [n, n + 1n, -n, -n - 1n]);
+const pairs = numbers.flatMap((a) => numbers.map((b): readonly [bigint, bigint] => [a, b]));
+const masks = [1n, 32n, 60n, 61n, 62n, 64n];
+
+const low = (n: bigint, bits: bigint): bigint => BigInt.asUintN(Number(bits), n);
+const climbed = (n: bigint, count: number): bigint => (count > 0 && n > 5n ? climbed(n + 1n, count - 1) : n);
+
+const expected = ([a, b]: readonly [bigint, bigint]): string => {
+  const masked = masks.map((bits) => low((a * 3n - b) * (a + b) - (a - b), bits));
+  const observed = (a + b) * (a + b);
+  const start = low(a, 61n);
+  return [...masked, observed, low(observed, 16n), climbed(start, 40), (a - b) * (a - b) + (a - b)].join(" ");
+};
+
+const source = `use std/number/integer (whole)
+use std/text/text (lines, split)
+
+main : Text → Text
+  t ↦ join (map (lines t) shown) "\\n"
+
+shown : Text → Text
+  t ↦ split t " " ▷ ([a, b] ↦ results (read a) (read b); _ ↦ "not read")
+
+read : Text → ℤ
+  t ↦ whole t ▷ (n ↦ n; ✗ _ ↦ 0)
+
+results : ℤ × ℤ → Text
+  a, b ↦ join (map [${masks.map((bits) => `((a * 3 - b) * (a + b) - (a - b)) mod ${1n << bits}`).join(", ")}, seen, seen mod 65536, climbed 40 (a mod ${1n << 61n}), (a - b) * (a - b) + (a - b)] decimal) " "
+      where seen = (a + b) * (a + b)
+
+climbed : ℤ × ℤ → ℤ
+  n, x  ↦ climbed (n - 1) (x + 1)   when n > 0 ∧ x > 5
+  _, x  ↦ x
+`;
+
+const names = Array.from({ length: 18 }, (_, at) => `x${at}`);
+const crowded = `use std/number/float
+
+main : Text → Text
+  t ↦ decimal (residue (float_bits (crowded (float (scalars t) / 7.0))))
+
+crowded : F64 → F64
+  x ↦ (${names.join(" + ")}) * (${names.toReversed().join(" - ")})
+      where ${names.map((name, at) => `${name} = ${at === 0 ? "x" : names[at - 1]} * 1.5 - ${at}.25`).join(", ")}
+`;
+
+const crowded_bits = (length: number): string => {
+  const values = names.reduce<ReadonlyArray<number>>((found, _, at) => [...found, (at === 0 ? length / 7 : found[at - 1]!) * 1.5 - (at + 0.25)], []);
+  const sum = values.reduce((a, b) => a + b);
+  const rest = values.toReversed().reduce((a, b) => a - b);
+  return new BigUint64Array(new Float64Array([sum * rest]).buffer)[0]!.toString();
+};
+
+const built = (text: string, profile: string): string => {
+  const folder = write_files({ "a.heron": text });
+  expect(run(compiler(), "", "build", `${folder}/a.heron`, `${folder}/a`, `--profile=${profile}`)).toMatchObject({ status: 0 });
+  return `${folder}/a`;
+};
+
+test.each(["debug", "release"])("numbers that outgrow a register keep every bit that is looked at in a %s build", (profile) => {
+  const shown = run(built(source, profile), pairs.map((pair) => pair.join(" ")).join("\n")).stdout.split("\n");
+  expect(shown).toEqual(pairs.map(expected));
+});
+
+test.each(["debug", "release"])("more floats than there are registers keep their exact bits in a %s build", (profile) => {
+  const program = built(crowded, profile);
+  expect([0, 1, 5, 40].map((length) => run(program, "x".repeat(length)).stdout.trim())).toEqual([0, 1, 5, 40].map(crowded_bits));
+});
