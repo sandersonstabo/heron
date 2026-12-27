@@ -1,0 +1,91 @@
+gives Snapshot ⊎, Source ⊎, Change ⊎, stored, reopened
+
+use data/table
+use library/index
+use names/path (is_standard_path)
+use names/scope (File)
+use tool/project (Project, exists)
+use tool/standard as standard
+
+Source   = Source {name : Text, home : Text, source : Text}
+Change   = Change Source Text
+Snapshot = Snapshot {files : List Source, texts : Table Text, modules : Table Bool, edits : List Change, facts : Text}
+
+key : Project → Text
+  project ↦ field project.here ⧺ join (map project.roots (path ↦ field path ⧺ field (root project path))) ""
+
+root : Project × Text → Text
+  project, path ↦ find project.homes path ▷ (Some home ↦ home; None ↦ ".")
+
+stored : Project × Text → Text
+  project, facts ↦ field (key project) ⧺ field docs ⧺ field embeds ⧺ field probes ⧺ facts
+      where docs = join (map project.files (File path source _ ↦ field path ⧺ field (root project path) ⧺ encoded source)) "",
+            embeds = join (map (entries project.texts) (path, t ↦ field path ⧺ encoded t)) "",
+            probes = join (map (entries project.modules) (path, present ↦ field path ⧺ (present ▷ (True ↦ "+"; False ↦ "-")))) ""
+
+encoded : Text → Text
+  t  ↦ "s"   when t = standard.sources
+  t  ↦ "c"   when t = standard.checked
+  t  ↦ "p"   when t = standard.prelude
+  t  ↦ "." ⧺ field t
+
+decoded : Array Byte × ℤ → Text × ℤ ✗ Invalid
+  b, at  ↦ scalar (item_at b at) ▷ (
+      's' ↦ (standard.sources, at + 1);
+      'c' ↦ (standard.checked, at + 1);
+      'p' ↦ (standard.prelude, at + 1);
+      '.' ↦ read_field b (at + 1);
+      _ ✗ Invalid)   when at ≥ 0 ∧ at < #b
+  _, _   ✗ Invalid
+
+reopened : Project × Text ⇝¹ Maybe Snapshot needs read
+  initial, payload ⇒ ⇒ validated initial payload ▷ (✗ _ ↦ None)
+
+validated : Project × Text ⇝¹ Maybe Snapshot ✗ Invalid needs read
+  initial, payload ⇒
+    b               = bytes payload
+    (recorded, i)   = read_field b 0
+    _               = agrees (recorded = key initial)
+    (docs, j)       = read_field b i
+    (embeds, k)     = read_field b j
+    (probes, start) = read_field b k
+    modules         ← checked_modules (bytes probes) 0 Empty
+    texts           ← checked_texts (bytes embeds) 0 Empty
+    (files, edits)  ← checked_files (bytes docs) 0 [] []
+    ! Some (Snapshot {files, texts, modules, edits, facts = slice b start (#b - start)})
+
+checked_modules : Array Byte × ℤ × Table Bool ⇝¹ Table Bool ✗ Invalid needs read
+  b, at, table   when at = #b ⇒ ! table
+  b, at, table  ⇒
+    (path, i) = read_field b at
+    _         = agrees (i < #b)
+    found     ← exists path
+    _         = agrees (item_at b i = (found ▷ (True ↦ 43; False ↦ 45)))
+    ⇒ checked_modules b (i + 1) (put table path found)
+
+checked_texts : Array Byte × ℤ × Table Text ⇝¹ Table Text ✗ Invalid needs read
+  b, at, table   when at = #b ⇒ ! table
+  b, at, table  ⇒
+    (path, start) = read_field b at
+    (prior, next) = decoded b start
+    text          ← path @ read ▷ (✗ _ ✗ Invalid)
+    _             = agrees (prior = text)
+    ⇒ checked_texts b next (put table path text)
+
+checked_files : Array Byte × ℤ × List Source × List Change ⇝¹ List Source × List Change ✗ Invalid needs read
+  b, at, files, edits   when at = #b ⇒ ! (reverse files, reverse edits)
+  b, at, files, edits  ⇒
+    (name, i)      = read_field b at
+    (home, j)      = read_field b i
+    (source, next) = decoded b j
+    file           = Source {name, home, source}
+    actual         ← value_of file
+    ⇒ checked_files b next (file ∷ files) (source = actual ▷ (True ↦ edits; False ↦ Change file actual ∷ edits))
+
+value_of : Source ⇝¹ Text ✗ Invalid needs read
+  file   when is_standard_path file.name ⇒ ! file.source
+  file  ⇒ ⇒ file.name @ read ▷ (✗ _ ✗ Invalid)
+
+agrees : Bool → 𝟙 ✗ Invalid
+  True   ↦ ()
+  False  ✗ Invalid
