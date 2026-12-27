@@ -52,6 +52,17 @@ main : Text → Text
     expect(run(build(join(root, "app.heron"), "build"), "x")).toMatchObject({ status: 0, stdout: "hi !xa,not bé(in!2)dear!bo\nof!7, !bohole4" });
   });
 
+  test("a guest value is checked at its definition no matter how many definitions refer to it", () => {
+    const source = `use loud "p.txt" as page\n${loud}`;
+    for (const uses of ["", "a = page", "a = page\nb = a\nc = [page, b]"]) {
+      expect(place(`${source}\n${uses}\n`, { "p.txt": "why?" })).toEqual(["GUEST_WRONG p.txt:1:4"]);
+    }
+    const two = `use loud "q.txt" as other\n${source}\na = [page, other]\n`;
+    expect(place(two, { "p.txt": "why?", "q.txt": "why?" }).toSorted()).toEqual(["GUEST_WRONG p.txt:1:4", "GUEST_WRONG q.txt:1:4"]);
+    expect(place(two.replace("q.txt", "p.txt"), { "p.txt": "why?" })).toEqual(["GUEST_WRONG p.txt:1:4"]);
+    expect(place(`x : ℤ = page\n${source}`, { "p.txt": "ok" })).toEqual(["TYPE_MISMATCH app.heron:1:9"]);
+  });
+
   test("a flaw is shown at its exact place, also in a file of its own", () => {
     expect(place(`${loud}\nf : ℤ → List Loud\n  n ↦ loud⟦a⟨n⟩why?⟧\n`)).toEqual(["GUEST_WRONG app.heron:18:19"]);
     expect(place(`${loud}\nf : ℤ → List Loud\n  n ↦ loud⟦a⟨n = 1⟩⟧\n`)).toEqual(["GUEST_WRONG app.heron:18:16"]);
