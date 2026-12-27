@@ -1,31 +1,48 @@
 gives Cache, CacheFiles, available_cache, saved, publish
 
-use library/index
+use std/system/path (join_path, is_absolute)
+use std/text/text (split_once)
 use std/system/environment
 use std/system/file
 
-ports CacheFiles = environment, file_facts, link_facts, read, open_at, lock_file, close_file, set_mode, write_at, sync, rename, remove
+ports CacheFiles = environment, make_folder, file_facts, link_facts, read, open_at, lock_file, close_file, set_mode, write_at, sync, rename, remove
 
 Cache = Cache {folder : Text, name : Text, stamp : Text}
 
-available_cache : 𝟙 ⇝¹ Maybe Cache needs CacheFiles
-  () ⇒
+available_cache : Text ⇝¹ Maybe Cache needs CacheFiles
+  root ⇒
     env ← () @ environment
-    ⇒ chosen (variable env "HERON_CACHE") ▷ (✗ _ ↦ None)
+    ⇒ chosen root env (variable env "HERON_CACHE") ▷ (✗ _ ↦ None)
 
-chosen : Maybe Text ⇝¹ Maybe Cache ✗ FileError needs file_facts
-  Some folder   when folder ≠ "" ⇒ ⇒ opened folder
-  _  ⇒ ! None
+chosen : Text × List (Text × Text) × Maybe Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file_facts, link_facts, set_mode
+  _, _, Some ""      ⇒ ! None
+  _, _, Some folder  ⇒ ⇒ cache_at folder
+  root, env, None    ⇒ ⇒ cache_home env ▷ (None ↦ answer None; Some home ↦ automatic home root)
 
-opened : Text ⇝¹ Maybe Cache ✗ FileError needs file_facts
+cache_home : List (Text × Text) → Maybe Text
+  env ↦ variable env "XDG_CACHE_HOME" ▷ (
+      Some folder ↦ Some folder when is_absolute folder;
+      _ ↦ variable env "HOME" ▷ (Some home ↦ Some (join_path home ".cache") when is_absolute home; _ ↦ None))
+
+automatic : Text × Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file_facts, link_facts, set_mode
+  home, root ⇒
+    parent = join_path home "heron"
+    ← home @ make_folder ▷ (✗ FileTrouble _ 17 ↦ (); ✗ e ✗ e)
+    ← ensure_folder parent
+    ⇒ cache_at (join_path parent (decimal (hash_text root)))
+
+ensure_folder : Text ⇝¹ 𝟙 ✗ FileError needs make_folder, link_facts, set_mode
+  path ⇒
+    made ← path @ make_folder ▷ (_ ↦ True; ✗ FileTrouble _ 17 ↦ False; ✗ e ✗ e)
+    ← made ▷ (True ↦ (path, 448) @ set_mode; False ↦ answer ())
+    info ← path @ link_facts
+    ! info.kind = Folder ▷ (True ↦ (); False ✗ NoAccess path)
+
+cache_at : Text ⇝¹ Maybe Cache ✗ FileError needs make_folder, file_facts, link_facts, set_mode
   folder ⇒
-    info ← folder @ file_facts
-    ⇒ info.kind = Folder ▷ (True ↦ cache_at folder; False ↦ answer None)
-
-cache_at : Text ⇝¹ Maybe Cache ✗ FileError needs file_facts
-  folder ⇒
+    ← ensure_folder folder
     info ← "/proc/self/exe" @ file_facts
-    ! Some (Cache {folder, name = folder ⧺ "/heron.checked", stamp = "Heron 1 " ⧺ join (map [info.device, info.number, info.changed, info.modified, info.size] decimal) " "})
+    ! Some (Cache {folder, name = join_path folder "heron.checked", stamp = "Heron 1 " ⧺ join (map [info.device, info.number, info.changed, info.modified, info.size] decimal) " "})
 
 fingerprint : Text → Text
   t ↦ decimal (#(bytes t)) ⧺ " " ⧺ decimal (hash_text t)
@@ -41,11 +58,7 @@ contents : Cache ⇝¹ Maybe Text ✗ FileError needs link_facts, read
 read_record : Cache ⇝¹ Maybe Text ✗ FileError needs read
   cache ⇒
     t ← cache.name @ read
-    ! opened_record cache.stamp (bytes t) ▷ (payload ↦ Some payload; ✗ _ ↦ None)
-
-opened_record : Text × Array Byte → Text ✗ Invalid
-  stamp, b ↦ signed = stamp ∧ proof = fingerprint payload ▷ (True ↦ payload; False ✗ Invalid)
-      where (signed, i) = read_field b 0, (proof, j) = read_field b i, payload = slice b j (#b - j)
+    ! split_once t "\n" ▷ (Some (line, payload) ↦ Some payload when line = cache.stamp ⧺ " " ⧺ fingerprint payload; _ ↦ None)
 
 publish : Cache × Text ⇝¹ 𝟙 needs CacheFiles
   cache, payload ⇒ ⇒ written cache payload ▷ (✗ _ ↦ ())
@@ -59,11 +72,13 @@ written : Cache × Text ⇝¹ 𝟙 ✗ FileError needs CacheFiles
 
 committed : Cache × OpenFile × Text ⇝¹ 𝟙 ✗ FileError needs CacheFiles
   cache, directory, payload ⇒
-    path = cache.name ⧺ ".next"
+    path    = cache.name ⧺ ".next"
+    replace ← cache.name @ link_facts ▷ (f ↦ f.kind = Plain; ✗ NoFile _ ↦ True; ✗ e ✗ e)
+    _       = replace ▷ (True ↦ (); False ✗ NoAccess cache.name)
     ← stale path
-    file ← (path, Only) @ open_at
+    file    ← (path, Only) @ open_at
     ← (path, 384) @ set_mode
-    ← (file, 0, bytes (field cache.stamp ⧺ field (fingerprint payload) ⧺ payload)) @ write_at
+    ← (file, 0, bytes (cache.stamp ⧺ " " ⧺ fingerprint payload ⧺ "\n" ⧺ payload)) @ write_at
     ← file @ sync
     ← file @ close_file
     ← (path, cache.name) @ rename
