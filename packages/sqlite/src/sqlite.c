@@ -1,11 +1,17 @@
 #include "sqlite.h"
 #include <limits.h>
+#include <malloc.h>
 #include <sqlite3.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { cache_size = 8 };
+enum { cache_size = 8, block_count = 32, block_bytes = 256 * 1024 };
+
+typedef struct {
+    size_t size;
+    void *data;
+} block;
 
 typedef struct {
     sqlite3_stmt *statement;
@@ -18,6 +24,9 @@ struct sqlite_session {
     sqlite3 *db;
     sqlite3_stmt *statement;
     prepared *cache[cache_size];
+    block blocks[block_count];
+    size_t retained;
+    int used;
     atomic_int stopped;
     uint8_t *bytes;
     size_t size;
@@ -25,6 +34,42 @@ struct sqlite_session {
     int columns;
     int done;
 };
+
+static _Thread_local sqlite_session *reading;
+
+void *heron_sqlite_malloc(size_t size) {
+    sqlite_session *s = reading;
+    if (!s) return malloc(size);
+    for (int i = s->used - 1; i >= 0; --i) {
+        if (s->blocks[i].size != size) continue;
+        void *data = s->blocks[i].data;
+        s->blocks[i] = s->blocks[--s->used];
+        s->retained -= size;
+        return data;
+    }
+    return malloc(size);
+}
+
+void heron_sqlite_free(void *data) {
+    sqlite_session *s = reading;
+    if (!s || !data) {
+        free(data);
+        return;
+    }
+    size_t size = malloc_usable_size(data);
+    if (size > block_bytes) {
+        free(data);
+        return;
+    }
+    while (s->used == block_count || size > block_bytes - s->retained) {
+        s->retained -= s->blocks[0].size;
+        free(s->blocks[0].data);
+        --s->used;
+        memmove(s->blocks, s->blocks + 1, s->used * sizeof(block));
+    }
+    s->blocks[s->used++] = (block){size, data};
+    s->retained += size;
+}
 
 static int reported(sqlite_session *s, int code) {
     if (code == SQLITE_OK) return 0;
@@ -79,6 +124,7 @@ int end_session(sqlite_session *s) {
         if (!code) code = reported(s, finalized);
     }
     int closed = s->db ? sqlite3_close_v2(s->db) : 0;
+    while (s->used) free(s->blocks[--s->used].data);
     free(s->bytes);
     free(s);
     if (code) return code;
@@ -282,7 +328,9 @@ static int rows(sqlite_session *s, uint8_t one) {
 
 int read_rows(sqlite_session *s, uint8_t one, heron_bytes *out) {
     if (!s->statement) return heron_error(SQLITE_MISUSE, "no active SQLite statement");
+    reading = s;
     int code = rows(s, one);
+    reading = NULL;
     if (!one) {
         if (!code) s->bytes[0] = !s->done;
         if (code || s->done) {

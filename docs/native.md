@@ -182,6 +182,8 @@ PATH= "$HERON/build/heron" build main.heron notes
 
 `batch` executes trusted setup or transaction SQL with no bound values. Use [the checked reader](std.md#sqlite) and `execute` for data. A successful call gives back the connection and a list of typed rows. A command without `RETURNING` gives an empty list. Use `prepare` and `step` to read one row at a time. `More statement row` carries the next statement ticket. `Done db` has finished the statement. Use `finish statement` to take back the database early.
 
+A connection keeps the eight most recently used statements. It resets them, clears all bindings and binds the new values on each use. An evicted statement is finalized, and closing the connection finalizes the rest. `execute` prepares, reads and finishes on the worker in one call for a small result. It fetches more batches for larger results. `prepare`, `step` and `finish` still give control over individual rows.
+
 The connection belongs to one worker, including finalization and close. The default busy timeout is zero. A lock conflict returns `Busy extended_code message`. Other SQLite errors give `Sqlite primary_code extended_code message`. A conversion error gives `Invalid message`. A failed query finishes its statement and returns `QueryError db error`. This includes syntax, constraint, busy and row conversion errors. The connection remains open. You can handle the error inside the task and use `db` again, including in a transaction if SQLite kept it open. An error opening or closing a connection, or a lost connection, gives a plain `DbError`.
 
 `with_database` takes care of opening and closing, including on an unhandled `QueryError`. For a longer session use `db_open` and `db_close` directly. Stopping the task requests an interrupt. The owner waits for SQLite to return before releasing the statement and database.
@@ -201,7 +203,8 @@ mkdir -p "$dest/vendor"
 cp "$lib/crt1.o" "$lib/libc.a" "$dest/vendor/"
 cp "$package/sqlite.heron" "$dest/"
 gcc -O2 -fno-pie -nostdinc -isystem "$inc" -isystem "$(gcc -print-file-name=include)" \
-    -DSQLITE_OMIT_LOAD_EXTENSION -c "$SQLITE/sqlite3.c" -o "$dest/vendor/sqlite3.o"
+    -DSQLITE_OMIT_LOAD_EXTENSION -Dmalloc=heron_sqlite_malloc -Dfree=heron_sqlite_free \
+    -c "$SQLITE/sqlite3.c" -o "$dest/vendor/sqlite3.o"
 set -- -nostdinc -isystem "$inc" -isystem "$(gcc -print-file-name=include)" \
     -I"$SQLITE" -I"$PWD/src/native" -I"$package" -fno-pic -fno-pie \
     -fno-stack-protector -fno-asynchronous-unwind-tables
@@ -213,6 +216,8 @@ tool="$PWD/build/freeze"
     "$tool" "$target" vendor/sqlite.hni "$package/sqlite.api" sqlite.h sqlite.o sqlite3.o -- gcc "$@" -include sqlite3.h >> proposed
 )
 ```
+
+The two allocation flags apply only to the SQLite amalgamation. During a row read, the worker can reuse up to 32 freed blocks totaling at most 256 KiB per connection. This avoids repeatedly mapping temporary storage for `RETURNING` with musl. Other allocations use the system allocator. All retained blocks are freed at close.
 
 After review, move `proposed` to `heron.native` inside the package. Retain the musl copyright notice when distributing it. Point `HERON_SQLITE` at either the extracted package or the directory just built to run the real file, journal, cancellation and process tests.
 
