@@ -6,9 +6,11 @@ use core/float
 use std/number/integer (power)
 use core/term
 use data/list
+use generate/profile
+use std/data/words (copied_in, store16, store32, store64)
 use generate/once
 use data/table
-use machine/code
+use machine/code as m (Code, sequence)
 use machine/encode (word, quad, little)
 use machine/link
 
@@ -16,14 +18,14 @@ Settled = Settled (List Def) (List Piece)
 
 most_steps = 100000
 
-settled_constants : List Def × (Text → Bool) → List Def × List Piece
-  defs, selected ↦ (map defs (d ↦ find table d.name ▷ (Some (a, _) ↦ d {body = Give [a]}; None ↦ d)), flatten (map found (_, (_, pieces) ↦ pieces)))
+settled_constants : Profile × List Def × (Text → Bool) → List Def × List Piece
+  profile, defs, selected ↦ (map defs (d ↦ find table d.name ▷ (Some (a, _) ↦ d {body = Give [a]}; None ↦ d)), flatten (map found (_, (_, pieces) ↦ pieces)))
       where all = fold defs Empty (table, d ↦ put table d.name d), wanted = keep defs (d ↦ d.params = [] ∧ selected d.name ∧ ¬ is_known d.body),
-            found = flatten (map∥ wanted (d ↦ settled_one all d.name)), table = fold found Empty (table, (w, x) ↦ put table w x)
+            found = flatten (map∥ wanted (d ↦ settled_one profile all d.name)), table = fold found Empty (table, (w, x) ↦ put table w x)
 
-settled_one : Table Def × Text → List (Text × (Atom × List Piece))
-  all, w ↦ evaluated all w [] (new_run most_steps) ▷ (
-      [x], _ ↦ is_plain x ▷ (True ↦ [(w, atom_and_pieces x (w ⧺ ":data"))]; False ↦ []);
+settled_one : Profile × Table Def × Text → List (Text × (Atom × List Piece))
+  profile, all, w ↦ evaluated all w [] (new_run most_steps) ▷ (
+      [x], _ ↦ is_plain x ▷ (True ↦ [(w, atom_and_pieces profile x (w ⧺ ":data"))]; False ↦ []);
       _, _ ↦ [];
       ✗ _ ↦ [])
 
@@ -49,24 +51,25 @@ limbs_of : ℤ × ℤ × Numbered Data → Data
   0, i, ds  ↦ Row 6 i ds
   n, i, ds  ↦ limbs_of (n / 2^30) (i + 1) (put_number ds i (Number (small (n mod 2^30))))
 
-atom_and_pieces : Data × Text → Atom × List Piece
+atom_and_pieces : Profile × Data × Text → Atom × List Piece
   trust finishes
-  Number n, name  ↦ stored (Number n) ▷ (Number k ↦ (Word k, []); x ↦ atom_and_pieces x name)
-  Letters t, _    ↦ (Quoted t, [])
-  x, name         ↦ (Fixed name, pieces_for x name)
+  profile, Number n, name  ↦ stored (Number n) ▷ (Number k ↦ (Word k, []); x ↦ atom_and_pieces profile x name)
+  _, Letters t, _          ↦ (Quoted t, [])
+  Debug, x, name           ↦ (Fixed name, pieces_for x name)
+  Release, x, name         ↦ (Fixed name, [Piece name (image_of x)])
 
 pieces_for : Data × Text → List Piece
   trust finishes
   Letters t, name        ↦ [Piece name (text_code t)]
   Number n, name         ↦ stored (Number n) ▷ (Number _ ↦ []; x ↦ pieces_for x name)
-  Cell kind xs, name     ↦ Piece name (sequence (bytes (word 1 ⧺ word (shape_of kind (#xs))) ∷ map (numbered xs 1) (n, x ↦ field x (part_name name n)))) ∷ pieces_in xs name 1
+  Cell kind xs, name     ↦ Piece name (sequence (m.bytes (word 1 ⧺ word (shape_of kind (#xs))) ∷ map (numbered xs 1) (n, x ↦ field x (part_name name n)))) ∷ pieces_in xs name 1
   Row layout n xs, name  ↦ row_pieces layout (items_from xs 0 n) name
   _, _                   ↦ []
 
 row_pieces : ℤ × List Data × Text → List Piece
   trust finishes
-  0, xs, name       ↦ Piece name (sequence (bytes (word 1 ⧺ word boxed_shape ⧺ quad (#xs) ⧺ quad (small (#xs))) ∷ map (numbered xs 1) (n, x ↦ field x (part_name name n)))) ∷ pieces_in xs name 1
-  layout, xs, name  ↦ [Piece name (sequence [bytes (word 1 ⧺ word (packed_shape layout)), Here 24, bytes (quad (#xs * width)), bytes (quad 0), bytes (flatten (map xs (x ↦ little (word_in layout x) width)))])]   where width = power 2 (step_of layout)
+  0, xs, name       ↦ Piece name (sequence (m.bytes (word 1 ⧺ word boxed_shape ⧺ quad (#xs) ⧺ quad (small (#xs))) ∷ map (numbered xs 1) (n, x ↦ field x (part_name name n)))) ∷ pieces_in xs name 1
+  layout, xs, name  ↦ [Piece name (sequence [m.bytes (word 1 ⧺ word (packed_shape layout)), Here 24, m.bytes (quad (#xs * width)), m.bytes (quad 0), m.bytes (flatten (map xs (x ↦ little (word_in layout x) width)))])]   where width = power 2 (step_of layout)
 
 word_in : ℤ × Data → ℤ
   11, Number n  ↦ float_kept (n / 2)
@@ -86,5 +89,65 @@ numbered : List Data × ℤ → List (ℤ × Data)
   x ∷ xs, n  ↦ (n, x) ∷ numbered xs (n + 1)
 
 field : Data × Text → Code
-  Number n, name  ↦ stored (Number n) ▷ (Number k ↦ bytes (quad k); _ ↦ Place name)
+  Number n, name  ↦ stored (Number n) ▷ (Number k ↦ m.bytes (quad k); _ ↦ Place name)
   _, name         ↦ Place name
+
+Long   = ℤ mod 2^64
+Word32 = ℤ mod 2^32
+Half   = ℤ mod 2^16
+
+image_of : Data → Code
+  x ↦ packed_at (array (space x) 0xCC) [] 0 x ▷ (out, fixes, _ ↦ Relative (freeze out) fixes)
+
+round_up : ℤ → ℤ
+  n ↦ (n + 7) / 8 * 8
+
+space : Data → ℤ
+  trust finishes
+  Number n        ↦ stored (Number n) ▷ (Number _ ↦ 0; other ↦ space other)
+  Letters t       ↦ 32 + round_up (#(bytes t))
+  Cell _ xs       ↦ fold xs 8 (n, x ↦ n + 8 + space x)
+  Row 0 n xs      ↦ fold (items_from xs 0 n) 24 (m, x ↦ m + 8 + space x)
+  Row layout n _  ↦ 32 + round_up (n * power 2 (step_of layout))
+  _               ↦ 0
+
+head_at : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
+  out, at, shape ↦ store32 (store32 out at 1) (at + 4) (shape mod Word32)
+
+buffer_at : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
+  out, at, shape, n ↦ store64 (store64 (store64 (head_at out at shape) (at + 8) ((at + 32) mod Long)) (at + 16) (n mod Long)) (at + 24) 0
+
+packed_at : (Array Byte)¹ × List ℤ × ℤ × Data → (Array Byte)¹ × List ℤ × ℤ
+  trust finishes
+  out, fixes, at, Letters t        ↦ (copied_in (buffer_at out at (shape_of text_kind 3) (#b)) (at + 32) b 0 (#b), at + 8 ∷ fixes, at + 32 + round_up (#b))   where b = bytes t
+  out, fixes, at, Cell kind xs     ↦ fields_at (head_at out at (shape_of kind (#xs))) fixes (at + 8) (at + 8 + 8 * #xs) xs
+  out, fixes, at, Row 0 n xs       ↦ fields_at (store64 (store64 (head_at out at boxed_shape) (at + 8) (n mod Long)) (at + 16) (small n mod Long)) fixes (at + 24) (at + 24 + n * 8) (items_from xs 0 n)
+  out, fixes, at, Row layout n xs  ↦ (elements (buffer_at out at (packed_shape layout) (width * n)) (at + 32) layout width (items_from xs 0 n), at + 8 ∷ fixes, at + 32 + round_up (width * n))   where width = power 2 (step_of layout)
+  out, fixes, at, _                ↦ (out, fixes, at)
+
+fields_at : (Array Byte)¹ × List ℤ × ℤ × ℤ × List Data → (Array Byte)¹ × List ℤ × ℤ
+  trust finishes
+  out, fixes, _, end, []      ↦ (out, fixes, end)
+  out, fixes, i, end, x ∷ xs  ↦ stored x ▷ (
+      Number n ↦ fields_at (store64 out i (n mod Long)) fixes (i + 8) end xs;
+      value ↦ packed_at (store64 out i (end mod Long)) (i ∷ fixes) end value ▷ (out, more, next ↦ fields_at out more (i + 8) next xs))
+
+elements : (Array Byte)¹ × ℤ × ℤ × ℤ × List Data → (Array Byte)¹
+  out, _, _, _, []               ↦ out
+  out, i, layout, width, x ∷ xs  ↦ elements (element out i width (word_in layout x)) (i + width) layout width xs
+
+element : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
+  out, i, 1, n  ↦ put_at out i (n mod 256)
+  out, i, 2, n  ↦ store16 out i (n mod Half)
+  out, i, 4, n  ↦ store32 out i (n mod Word32)
+  out, i, _, n  ↦ store64 out i (n mod Long)
+
+law same_layout
+  ∀ place : ℤ, parts : List (ℤ × Text). same_layout (Cell tuple_kind (map parts (n, t ↦ Cell cons_kind [Letters t, Number (small n), Number (small (n * 2^64))]))) (place * 8)
+  ∀ place : ℤ, parts : List ℤ, layout : 4‥12. same_layout (Row layout (#parts) (poured Bare 0 (map parts (n ↦ Number (small n))))) (place * 8)
+  ∀ place : ℤ, parts : List Text. same_layout (Row 0 (#parts) (poured Bare 0 (map parts (t ↦ Letters t)))) (place * 8)
+
+same_layout : Data × ℤ → Bool
+  data, at ↦ link (pieces_for data "value") at ▷ (
+      expected, _ ↦ link [Piece "value" (image_of data)] at ▷ (got, _ ↦ got = expected; ✗ _ ↦ False);
+      ✗ _ ↦ False)
