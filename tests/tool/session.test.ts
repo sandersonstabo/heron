@@ -1,0 +1,113 @@
+import { spawn } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { expect, onTestFinished, test } from "vitest";
+import { compiler, run, write_files, type Files } from "../heron.ts";
+
+const session = (files: Files) => {
+  const root = write_files(files);
+  const main = join(root, "main.heron");
+  const child = spawn(compiler(), ["session"]);
+  onTestFinished(() => void child.kill());
+  const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const ask = async (words: string[]) => {
+    child.stdin.write(JSON.stringify(words) + "\n");
+    const reply = await replies.next();
+    if (reply.done) throw new Error("the compiler session stopped");
+    return JSON.parse(reply.value) as { status: number; stdout: string; stderr: string };
+  };
+  const change = (name: string, source: string | undefined) => {
+    const path = join(root, name);
+    if (source === undefined) rmSync(path, { force: true });
+    else writeFileSync(path, source);
+  };
+  const check = async (json = false) => {
+    const words = ["check", main, ...(json ? ["--json"] : [])];
+    const { status, stdout, stderr } = run(compiler(), "", ...words);
+    expect(await ask(words)).toEqual({ status, stdout, stderr });
+    return stderr;
+  };
+  const build = async (profile: string) => {
+    const words = ["build", main, `--profile=${profile}`];
+    const [warm, cold] = [join(root, "warm"), join(root, "cold")];
+    const { status, stdout, stderr } = run(compiler(), "", ...words, cold);
+    expect(await ask([...words, warm])).toEqual({ status, stdout, stderr });
+    if (status === 0) expect(readFileSync(warm).equals(readFileSync(cold))).toBe(true);
+    return stderr;
+  };
+  return { change, check, build };
+};
+
+test("a helper body can change a recursive proof without changing any signature", async () => {
+  const helper =
+    "gives T ⊎, left\n\nT = Leaf ⊎ Node T T ⊎ Many (List T)\n\nleft : T → T\n  Node a _ ↦ a\n  t ↦ t\n";
+  const main =
+    "use tree\n\nf : T → ℤ\n  Many (t ∷ _) ↦ f (left t)\n  _ ↦ 0\n\nmain : Text → Text\n  t ↦ decimal (f Leaf) ⧺ t\n";
+  const { change, check } = session({ "main.heron": main, "tree.heron": helper });
+  expect(await check()).toBe("");
+  change("tree.heron", helper.replace("t ↦ t", "t ↦ Many [t]"));
+  expect(await check()).toContain("NOT_SHOWN_TO_FINISH");
+  change("tree.heron", helper);
+  expect(await check()).toBe("");
+  change("main.heron", main.replace("f (left t)", "g t") + "\ng : T → ℤ\n  t ↦ f (Many [t])\n");
+  expect(await check(true)).toContain("NOT_SHOWN_TO_FINISH");
+  change("main.heron", main);
+  expect(await check()).toBe("");
+});
+
+test("random edits, deletions and undo agree with a fresh compiler at each revision", async () => {
+  const data =
+    "gives Choice ⊎, new\n\nChoice = No ⊎ Yes Text\n\nnew : Text → Choice\n  x ↦ Yes x\n";
+  const main =
+    'use data\nuse price\nuse "suffix" as suffix\n\nchoose : Choice → Text\n  No ↦ ""\n  Yes t ↦ t\n\nmain : Text → Text\n  t ↦ choose (new t) ⧺ decimal amount ⧺ suffix\n';
+  const price = "gives amount\n\namount = 9\n";
+  const files = { "data.heron": data, "main.heron": main, "price.heron": price, suffix: "🌗" };
+  const { change, check } = session(files);
+  const edits = [
+    ["price.heron", price.replace("9", '"x"')],
+    ["data.heron", data.replace("No ⊎", "New ⊎ No ⊎")],
+    ["data.heron", data.replace("Choice ⊎", "Choice")],
+    ["main.heron", "\n\n" + main.replace("t ↦ choose", "t ↦ missing")],
+    ["data.heron", data.replace("x ↦ Yes x", "x ↦ No")],
+    ["price.heron", undefined],
+    ["suffix", undefined],
+    ["main.heron", main.replace("choose :", "choose (")],
+  ] as const;
+  let seed = 131;
+  for (let round = 0; round < 2; round++) {
+    const remaining = [...edits];
+    while (remaining.length > 0) {
+      seed = (seed * 48271) % 2147483647;
+      const [edit] = remaining.splice(seed % remaining.length, 1);
+      if (!edit) throw new Error("missing edit");
+      const [file, source] = edit;
+      change(file, source);
+      await check(seed % 2 === 0);
+      change(file, files[file]);
+      expect(await check()).toBe("");
+    }
+  }
+});
+
+test("checked replacements and embedded text produce the same executables as a clean build", async () => {
+  const main =
+    'use values\nuse "suffix" as suffix\n\nmain : Text → Text\n  t ↦ (value t).label ⧺ suffix\n';
+  const values =
+    "gives Value ⊎, value\n\nValue = Box {label : Text}\n\nvalue : Text → Value\n  t ↦ Box t\n";
+  const { change, check, build } = session({
+    "main.heron": main,
+    "values.heron": values,
+    suffix: "one",
+  });
+  for (const profile of ["debug", "release"]) {
+    expect(await build(profile)).toBe("");
+    change("suffix", profile);
+    change("values.heron", values.replace("Box t", 'Box (t ⧺ "!")'));
+    expect(await check()).toBe("");
+    expect(await build(profile)).toBe("");
+    change("values.heron", values.replace("Value ⊎", "Value"));
+    expect(await build(profile)).toContain("FIELD_HIDDEN");
+    change("values.heron", values);
+  }
+});
