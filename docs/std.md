@@ -2,6 +2,8 @@
 
 The library is written in Heron and lives inside the compiler, so there is nothing to install and no version to choose. `use std/format/json` brings in everything the module gives, `use std/format/json (parse_json)` only the names listed, and `use std/text/text as t` puts them behind a name, as in `t.split`.
 
+When a tag clashes with another name, use `use std/language/code (type Code)` to import the type alone. You can then name a different tag `Local` in the same file.
+
 A program contains only the functions it reaches. The prelude, with lists, text, files, processes and connections, needs no `use`. The library asks for the outside through ports like any other code, so a signature shows what it can touch.
 
 Use the library’s port groups to name those effects. With `use std/protocol/http as http`, a client that fetches a document needs `http.Client`. To serve requests with `http.serve "127.0.0.1" 8080 given http.respond = route`, list `needs listen, http.Server` and the ports of `route`.
