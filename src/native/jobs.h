@@ -1,0 +1,51 @@
+#ifndef HERON_JOBS_H
+#define HERON_JOBS_H
+
+#include "heron.h"
+
+typedef struct {
+    void *value;
+    uintptr_t context;
+    heron_bytes input;
+    uint8_t *output;
+    size_t length;
+    size_t capacity;
+    char *message;
+    int status;
+} heron_call;
+
+typedef struct {
+    int (*release)(void *);
+    void (*interrupt)(void *);
+} heron_resource;
+
+typedef enum { HERON_CALL, HERON_OPEN, HERON_USE, HERON_CLOSE } heron_transfer;
+
+typedef struct {
+    const char *name;
+    heron_transfer transfer;
+    const heron_resource *resource;
+    void (*invoke)(heron_call *);
+} heron_operation;
+
+typedef struct heron_package {
+    struct heron_package *next;
+    const heron_operation *entries;
+    size_t count;
+} heron_package;
+
+void heron_register(heron_package *package);
+uint64_t heron_callback(void *context, const uint64_t *words, size_t count);
+void heron_failure(heron_call *call, int code, const char *message);
+uint64_t heron_number(heron_call *call);
+double heron_real(heron_call *call);
+heron_bytes heron_buffer(heron_call *call, int terminated);
+void heron_put_number(heron_call *call, uint64_t value);
+void heron_put_real(heron_call *call, double value);
+void heron_put_buffer(heron_call *call, const void *value, size_t size);
+void heron_put_string(heron_call *call, const char *value);
+int64_t heron_request(int action, int file, const void *first, size_t count, void *second, size_t size);
+void heron_forget(int file);
+void heron_drain(void);
+
+#endif

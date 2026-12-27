@@ -1,0 +1,342 @@
+#define _GNU_SOURCE
+#include "jobs.h"
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef enum { Idle, Queued, Running, Calling, Waiting, Answered, Ready, Done } phase;
+
+typedef struct job {
+    struct job *next;
+    pthread_t thread;
+    pthread_cond_t changed;
+    int file;
+    phase state;
+    bool cancelled;
+    bool accepting;
+    bool failed_callback;
+    size_t observers;
+    const uint64_t *arguments;
+    size_t count;
+    uint64_t answer;
+    const heron_operation *operation;
+    heron_call call;
+    void *input;
+} job;
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t settled = PTHREAD_COND_INITIALIZER;
+static pthread_t reaper;
+static bool started, stopping;
+static job *jobs, *finished;
+static uintptr_t next_context;
+static heron_package *packages;
+static _Thread_local heron_call *active_call;
+
+void heron_register(heron_package *package) {
+    package->next = packages;
+    packages = package;
+}
+
+int heron_error(int code, const char *message) {
+    if (active_call) heron_failure(active_call, code, message);
+    return code;
+}
+
+static const heron_operation *lookup(const char *name, size_t size) {
+    const heron_operation *found = NULL;
+    for (heron_package *p = packages; p; p = p->next)
+        for (size_t i = 0; i < p->count; ++i) {
+            const heron_operation *op = p->entries + i;
+            if (strlen(op->name) != size || memcmp(op->name, name, size)) continue;
+            if (found) return NULL;
+            found = op;
+        }
+    return found;
+}
+
+static job *at_file(int file) {
+    for (job *j = jobs; j; j = j->next)
+        if (j->file == file && !j->cancelled && j->state != Done) return j;
+    return NULL;
+}
+
+static void cancel(job *j) {
+    if (j->cancelled) return;
+    j->cancelled = true;
+    if (j->accepting && j->operation->transfer == HERON_USE && j->operation->resource->interrupt)
+        j->operation->resource->interrupt(j->call.value);
+    pthread_cond_broadcast(&j->changed);
+}
+
+void heron_forget(int file) {
+    pthread_mutex_lock(&lock);
+    job *j = at_file(file);
+    if (j) cancel(j);
+    pthread_mutex_unlock(&lock);
+}
+
+static void notify(job *j, phase next) {
+    uint64_t value = 1;
+    j->state = next;
+    ssize_t n;
+    do n = write(j->file, &value, sizeof value); while (n < 0 && errno == EINTR);
+    if (n != sizeof value) cancel(j);
+}
+
+uint64_t heron_callback(void *context, const uint64_t *words, size_t count) {
+    uint64_t answer = 0;
+    int saved = errno;
+    pthread_mutex_lock(&lock);
+    job *j = jobs;
+    while (j && j->call.context != (uintptr_t)context) j = j->next;
+    if (j && j->accepting && !j->cancelled) {
+        ++j->observers;
+        while (j->accepting && !j->cancelled && j->state != Running)
+            pthread_cond_wait(&j->changed, &lock);
+        if (j->accepting && !j->cancelled && !j->failed_callback) {
+            j->arguments = words;
+            j->count = count;
+            notify(j, Calling);
+            while (j->state != Answered && !j->cancelled) pthread_cond_wait(&j->changed, &lock);
+            if (j->state == Answered) answer = j->answer;
+            j->arguments = NULL;
+            j->state = Running;
+        }
+        --j->observers;
+        pthread_cond_broadcast(&j->changed);
+    }
+    pthread_mutex_unlock(&lock);
+    errno = saved;
+    return answer;
+}
+
+static void release(job *j) {
+    void *value = j->call.value;
+    j->call.value = NULL;
+    if (!value) return;
+    int status = j->operation->resource->release(value);
+    if (status) heron_failure(&j->call, status, "native release failed");
+}
+
+static void clear(job *j) {
+    free(j->input);
+    free(j->call.message);
+    free(j->call.output);
+    j->input = NULL;
+    j->call = (heron_call){.context = j->call.context, .value = j->call.value};
+}
+
+static void retire(job *j) {
+    job **link = &jobs;
+    while (*link != j) link = &(*link)->next;
+    *link = j->next;
+    j->next = finished;
+    finished = j;
+    pthread_cond_signal(&settled);
+}
+
+static void *perform(void *arg) {
+    job *j = arg;
+    active_call = &j->call;
+    pthread_mutex_lock(&lock);
+    for (;;) {
+        while (!j->cancelled && j->state != Queued && j->state != Done)
+            pthread_cond_wait(&j->changed, &lock);
+        if (j->cancelled || j->state == Done) break;
+        j->state = Running;
+        j->accepting = j->operation->transfer != HERON_CLOSE;
+        pthread_mutex_unlock(&lock);
+        if (j->operation->transfer == HERON_CLOSE) release(j);
+        else j->operation->invoke(&j->call);
+        pthread_mutex_lock(&lock);
+        j->accepting = false;
+        pthread_cond_broadcast(&j->changed);
+        while (j->observers) pthread_cond_wait(&j->changed, &lock);
+        if (j->cancelled) break;
+        if (j->failed_callback) heron_failure(&j->call, -ECANCELED, "the Heron callback failed");
+        if (j->call.status && j->call.value) {
+            pthread_mutex_unlock(&lock);
+            release(j);
+            pthread_mutex_lock(&lock);
+        }
+        if (!j->cancelled) notify(j, Ready);
+    }
+    pthread_mutex_unlock(&lock);
+    release(j);
+    active_call = NULL;
+    pthread_mutex_lock(&lock);
+    clear(j);
+    retire(j);
+    pthread_mutex_unlock(&lock);
+    return NULL;
+}
+
+static void *reap(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&lock);
+    while (finished || jobs || !stopping) {
+        if (!finished) {
+            pthread_cond_wait(&settled, &lock);
+            continue;
+        }
+        job *j = finished;
+        finished = j->next;
+        pthread_mutex_unlock(&lock);
+        if (pthread_join(j->thread, NULL)) abort();
+        pthread_cond_destroy(&j->changed);
+        free(j);
+        pthread_mutex_lock(&lock);
+    }
+    pthread_mutex_unlock(&lock);
+    return NULL;
+}
+
+void heron_drain(void) {
+    pthread_mutex_lock(&lock);
+    if (stopping) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
+    stopping = true;
+    for (job *j = jobs; j; j = j->next) cancel(j);
+    pthread_cond_signal(&settled);
+    pthread_mutex_unlock(&lock);
+    if (started && pthread_join(reaper, NULL)) abort();
+}
+
+static int launch(job *j) {
+    sigset_t set, saved;
+    sigfillset(&set);
+    sigdelset(&set, SIGSEGV);
+    sigdelset(&set, SIGBUS);
+    sigdelset(&set, SIGTRAP);
+    sigdelset(&set, SIGILL);
+    sigdelset(&set, SIGFPE);
+    int status = pthread_sigmask(SIG_SETMASK, &set, &saved);
+    if (status) return status;
+    if (!started) {
+        status = pthread_create(&reaper, NULL, reap, NULL);
+        started = !status;
+    }
+    if (!status) status = pthread_create(&j->thread, NULL, perform, j);
+    if (pthread_sigmask(SIG_SETMASK, &saved, NULL)) abort();
+    return status;
+}
+
+static int submit(int file, const heron_operation *op, uint64_t ticket, void *data, size_t count) {
+    if (stopping) return -ECANCELED;
+    if (next_context == UINTPTR_MAX) return -EOVERFLOW;
+    job *j = at_file(file);
+    if (op->transfer == HERON_USE || op->transfer == HERON_CLOSE) {
+        if (!j || j->call.context != ticket || j->operation->resource != op->resource) return -ESTALE;
+        if (j->state != Idle) return -EBUSY;
+    } else {
+        if (j || ticket) return -ESTALE;
+        j = calloc(1, sizeof *j);
+        if (!j) return -ENOMEM;
+        int status = pthread_cond_init(&j->changed, NULL);
+        if (status) {
+            free(j);
+            return -status;
+        }
+        status = launch(j);
+        if (status) {
+            pthread_cond_destroy(&j->changed);
+            free(j);
+            return -status;
+        }
+        j->file = file;
+        j->next = jobs;
+        jobs = j;
+    }
+    j->input = data;
+    j->call.input = (heron_bytes){data, count};
+    j->call.context = ++next_context;
+    j->operation = op;
+    j->state = Queued;
+    pthread_cond_signal(&j->changed);
+    return 0;
+}
+
+static int start(int file, const void *name, size_t length, const void *data, size_t size) {
+    const heron_operation *op = lookup(name, length);
+    if (!op) return -ENOENT;
+    uint64_t ticket;
+    if (size < sizeof ticket) return -EINVAL;
+    memcpy(&ticket, data, sizeof ticket);
+    size -= sizeof ticket;
+    void *copy = NULL;
+    if (size) {
+        copy = malloc(size);
+        if (!copy) return -ENOMEM;
+        memcpy(copy, (const uint8_t *)data + sizeof ticket, size);
+    }
+    pthread_mutex_lock(&lock);
+    int status = submit(file, op, ticket, copy, size);
+    pthread_mutex_unlock(&lock);
+    if (status) free(copy);
+    return status;
+}
+
+static int64_t receive(job *j, int action, void *buffer, size_t size) {
+    if (j->state != Calling && j->state != Ready) return -EAGAIN;
+    uint64_t header[2];
+    const void *data;
+    size_t length;
+    if (j->state == Calling) {
+        if (j->count > SIZE_MAX / sizeof(uint64_t)) return -EOVERFLOW;
+        header[0] = 2;
+        header[1] = j->call.context;
+        data = j->arguments;
+        length = j->count * sizeof(uint64_t);
+    } else if (j->call.status) {
+        header[0] = 1;
+        header[1] = (uint64_t)(int64_t)j->call.status;
+        data = j->call.message ? j->call.message : "native call failed";
+        length = strlen(data);
+    } else {
+        header[0] = 0;
+        header[1] = j->call.value ? j->call.context : 0;
+        data = j->call.output;
+        length = j->call.length;
+    }
+    if (length > INT64_MAX / 2 - sizeof header) return -EOVERFLOW;
+    if (action == 1) return (int64_t)(sizeof header + length);
+    if (size != sizeof header + length) return -EMSGSIZE;
+    uint64_t signalled;
+    ssize_t n;
+    do n = read(j->file, &signalled, sizeof signalled); while (n < 0 && errno == EINTR);
+    if (n != sizeof signalled) return n < 0 ? -errno : -EIO;
+    memcpy(buffer, header, sizeof header);
+    if (length) memcpy((uint8_t *)buffer + sizeof header, data, length);
+    if (j->state == Calling) j->state = Waiting;
+    else {
+        j->state = j->call.value ? Idle : Done;
+        clear(j);
+        pthread_cond_signal(&j->changed);
+    }
+    return 0;
+}
+
+int64_t heron_request(int action, int file, const void *first, size_t count, void *second, size_t size) {
+    if (action == 0) return start(file, first, count, second, size);
+    pthread_mutex_lock(&lock);
+    job *j = at_file(file);
+    int64_t result = -ESTALE;
+    if (j && (action == 1 || action == 2)) result = receive(j, action, second, size);
+    if (j && (action == 3 || action == 4) && j->state == Waiting && count == sizeof(uint64_t)) {
+        memcpy(&j->answer, first, sizeof j->answer);
+        j->failed_callback = action == 4;
+        j->state = Answered;
+        pthread_cond_broadcast(&j->changed);
+        result = 0;
+    }
+    pthread_mutex_unlock(&lock);
+    return result;
+}
