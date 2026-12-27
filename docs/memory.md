@@ -13,7 +13,7 @@ Every function is an account. Taking a value apart earns its cells, and building
 1. **Balance.** When a rule takes a value apart and nobody else holds it, its cells are used for what the rule builds. `map` over a list that nobody else holds writes the new list into the old one.
 2. **Count.** Each cell carries one count. A value that is used once is handed on, without touching its count. Naming it twice adds one.
 3. **Loan.** An argument that a function only looks at is lent to it. The caller keeps it, and the function does no counting. The compiler finds these arguments itself, over the whole program.
-4. **Debt.** A value that dies is not taken apart. It goes on a list of debts, which takes the same time for one cell and for ten million. An allocation that finds no free cell of its size pays up to 16 debts: it frees those cells and puts their children on the list. Only when that gives nothing does it take fresh memory.
+4. **Debt.** A value that dies goes on a list of debts. Each allocation pays one pending debt before it checks the free list, even when a cell of the right size is ready. A payment frees one ordinary cell or visits up to 64 items of a boxed array. Children that die wait for later payments.
 5. **Core.** Each core has a heap of its own, so no count is ever atomic. What `map∥` computes on another core is moved to the caller's heap when all are done.
 
 Constants and quoted text live in the program itself and are never counted. A constant that is only known when the program runs is kept in the heap from its first use until the program ends. Each core looks at the constants of the first core, and computes one that is not there yet for itself.
@@ -26,9 +26,11 @@ A cell has a header of 8 bytes: a count of 32 bits, and a kind and number of fie
 
 ## Bounds
 
-With cells of one size, the heap never holds more cells than were reachable at its largest moment. Suppose some cell is dead. Data has no cycles, so there is a dead cell that no dead cell points at. Nothing reachable points at it either, so its count is zero and it is on the list. The list is therefore empty only when no cell is dead, and fresh memory is taken only then.
+With ordinary cells of one size the heap never holds more cells than were reachable at its largest moment. If some cell is dead, acyclicity gives a dead cell that no dead cell points at. Its count is zero. Paying that debt gives the allocation a cell of the right size.
 
-Heron has many sizes: one list for each up to 40 words, and four for every doubling above that. The exact bound no longer holds. In the tests, 100 rounds that each build and map a list of 100,000 items stay under 16 MB.
+A boxed array of n items takes one payment plus one per full group of 64 items to release. Filling or copying its slots gives the ledger at least that many chances to pay, including the allocation itself. A request for a single cell can never have to walk an entire list or array.
+
+Heron has a free list for each size up to 40 words and four for every doubling above that. Freeing a different size can leave the allocator needing fresh memory. The bound on the number of payments does not give the same bound in bytes. In the tests, 100 rounds that each build and map a list of 100,000 items stay under 16 MB.
 
 A program may use half of the computer's memory, and at most 16 GB. After that it stops with `[MEMORY_EXHAUSTED]`. A block of a megabyte or more is given back to the system when it is freed. Smaller cells are kept for the next allocation.
 
