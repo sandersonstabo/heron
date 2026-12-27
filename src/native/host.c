@@ -189,7 +189,13 @@ void heron_join(worker *w) {
     free(w);
 }
 
+void heron_forget(int file) __attribute__((weak));
 void heron_drain(void) __attribute__((weak));
+
+int64_t heron_close(int file) {
+    if (heron_forget && getpid() == owner) heron_forget(file);
+    return close(file) ? -errno : 0;
+}
 
 _Noreturn void heron_exit(int status) {
     if (getpid() != owner) _exit(status);
