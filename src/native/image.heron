@@ -1,0 +1,59 @@
+gives standalone, image, segment, header, Additional ⊎, empty, finish
+
+use native/binary
+use native/layout
+use native/relocate
+use native/select
+use data/table
+use std/data/bytes (joined, little_bytes)
+use std/data/words (copied_in)
+use std/data/list (every)
+
+Additional = Additional {interpreter : List Bin, extra : List Bin, patches : List Patch}
+
+empty = Additional [] [] []
+
+standalone : List (Text × Bin) × Text → Bin ✗ Text
+  files, entry ↦ finish selected targets entry empty
+      where selected = select files reserved [entry],
+            plan = layout selected code_base (slot_count selected) (Space 0 0 0),
+            targets = addresses selected plan Empty
+
+finish : Selection × Targets × Text × Additional → Bin ✗ Text
+  selection, targets, entry, extra ↦ image plan.file_end (start ∷ plan.placed.parts ⧺ extra.patches ⧺ edits)
+      where plan = targets.plan, edits = relocations selection targets, at = lookup targets entry,
+            _ = required (at ≥ plan.code.start ∧ at < plan.code.end) ("entry " ⧺ entry ⧺ " is outside the executable segment"),
+            start = Patch image_base (header plan at extra)
+
+image : ℤ × List Patch → Bin ✗ Text
+  end, patches ↦ freeze (placed (array (end - image_base) 0) patches)
+      where _ = required (end ≥ image_base ∧ every patches (Patch at b ↦ at ≥ image_base ∧ at + #b ≤ end)) "part of the executable is outside its file"
+
+placed : Bin¹ × List Patch → Bin¹
+  out, []                 ↦ out
+  out, Patch at b ∷ rest  ↦ placed (copied_in out (at - image_base) b 0 (#b)) rest
+
+segment : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Bin
+  kind, flags, at, file_end, end, alignment ↦ joined [little_bytes kind 4, little_bytes flags 4, little_bytes (at - image_base) 8,
+      little_bytes at 8, little_bytes at 8, little_bytes (file_end - at) 8, little_bytes (end - at) 8, little_bytes alignment 8]
+
+load : ℤ × Span × ℤ → List Bin
+  flags, span, last  ↦ [segment 1 flags span.start last span.end page]   when span.end > span.start
+  _, _, _            ↦ []
+
+thread : Tls → List Bin
+  t  ↦ [segment 7 4 t.start t.initialized t.end t.alignment]   when t.end > t.start
+  _  ↦ []
+
+header : Layout × ℤ × Additional → Bin ✗ Text
+  plan, entry, extra ↦ joined ([elf, phdr] ⧺ headers)
+      where stack = segment 0x6474E551 6 image_base image_base image_base 16,
+            headers = extra.interpreter ⧺ load 4 (Span image_base code_base) code_base ⧺ load 5 plan.code plan.code.end ⧺
+            load 4 plan.constants plan.constants.end ⧺ load 6 plan.data plan.file_end ⧺ extra.extra ⧺ thread plan.thread ⧺ [stack],
+            count = 1 + #headers, end = image_base + 64 + 56 * count,
+            _ = required (end ≤ code_base) "the program headers do not fit the mapped header page",
+            phdr = segment 6 4 (image_base + 64) end end 8,
+            elf = joined [magic, little_bytes 0 8, little_bytes 2 2, little_bytes 62 2, little_bytes 1 4,
+                little_bytes entry 8, little_bytes 64 8, little_bytes 0 12, little_bytes 64 2, little_bytes 56 2, little_bytes count 2, little_bytes 0 6]
+
+magic : Bin = [127, 69, 76, 70, 2, 1, 1, 0]
