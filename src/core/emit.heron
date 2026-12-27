@@ -1,5 +1,6 @@
 gives emit, byte_offset, word_width, stub_register, stub_words, clean_place, heap_words, debt_place, limit_place, scratch_place, is_own, dropped, shared, kept_clean, allocated, Env ⊎, plain
 
+use data/slots
 use data/list
 use data/table
 use machine/code
@@ -14,7 +15,7 @@ use core/term
 Goal  = Goal {live : List ℤ, params : List ℤ, loops : Bool}
 Entry = Entry {held : List Held, spots : List ℤ}
 Asked = Asked Code (Maybe Code) ℤ (List Held)
-Work  = Work {top : ℤ, next : ℤ, goals : Numbered Goal, entries : Numbered Entry, cold : Code}
+Work  = Work {top : ℤ, next : ℤ, goals : Slots Goal, entries : Slots Entry, cold : Code}
 Env   = Env {results : ℤ, fails : Bool, quick : Bool, rethrow : ℤ}
 Ready = Ready Code (List Held)
 
@@ -29,7 +30,7 @@ clean_place : ℤ → ℤ
 
 emit : Def × Bool → Code × ℤ
   d, quick ↦ (sequence [Grow, late, body, w1.cold, Mark rethrow, Shrink, set_carry, give_back], w1.top)
-      where rethrow = highest_label d.body (fold d.params 0 larger) + 1, (held, late) = arrivals d.params 0 [], start = Work {top = fold held 0 (top, h ↦ larger top (h.slot + 1)), next = rethrow + 1, goals = Bare, entries = Bare, cold = Nothing},
+      where rethrow = highest_label d.body (fold d.params 0 larger) + 1, (held, late) = arrivals d.params 0 [], start = Work {top = fold held 0 (top, h ↦ larger top (h.slot + 1)), next = rethrow + 1, goals = Vacant, entries = Vacant, cold = Nothing},
             (body, w1) = term (Env {results = d.results, fails = d.fails ∨ d.closed, quick, rethrow}) held d.body start
 
 highest_label : Term × ℤ → ℤ
@@ -84,14 +85,14 @@ term : Env × List Held × Term × Work → Code × Work
   env, held, Invoke vs f atoms failing t, w  ↦ is_tail env vs failing t ▷ (True ↦ (tail_call held f atoms, w); False ↦ called env held vs f atoms failing t w)
   env, held, Branch asked a b, w             ↦ branched env held asked a b w
   env, held, Join l params body t, w         ↦ (then code inner, w2)
-      where (code, w1) = term env held t (w {goals = put_number w.goals l (Goal {live = later_live body, params, loops = False})}), (inner, w2) = stage env (Stage l params body) w1
+      where (code, w1) = term env held t (w {goals = with_slot w.goals l (Goal {live = later_live body, params, loops = False})}), (inner, w2) = stage env (Stage l params body) w1
   env, held, Loops blocks t, w               ↦ stages env blocks code w1
-      where (code, w1) = term env held t (w {goals = fold blocks w.goals (table, Stage l params body ↦ put_number table l (Goal {live = later_live body, params, loops = calls_in body}))})
+      where (code, w1) = term env held t (w {goals = fold blocks w.goals (table, Stage l params body ↦ with_slot table l (Goal {live = later_live body, params, loops = calls_in body}))})
   _, held, Goto l atoms, w                   ↦ gone held l atoms w
 
 stage : Env × Stage × Work → Code × Work
   trust finishes
-  env, Stage l params body, w  ↦ find_number w.entries l ▷ (
+  env, Stage l params body, w  ↦ slot_for w.entries l ▷ (
       Some entry ↦ (env.quick ▷ (True ↦ floating_loop l params body entry.held w.next (w.next + 1); False ↦ None)) ▷ (
       Some (fast, exit) ↦ (sequence [Mark l, fast, code], w1) where (code, w1) = term env entry.held exit (w {next = w.next + 2});
       None ↦ (then (Mark l) code, w1) where (code, w1) = term env entry.held body w);
@@ -99,7 +100,7 @@ stage : Env × Stage × Work → Code × Work
 
 stages : Env × List Stage × Code × Work → Code × Work
   trust finishes
-  env, blocks, code, w  ↦ keep blocks (Stage l _ _ ↦ find_number w.entries l ≠ None) ▷ (
+  env, blocks, code, w  ↦ keep blocks (Stage l _ _ ↦ slot_for w.entries l ≠ None) ▷ (
       [] ↦ (code, w);
       Stage l params body ∷ _ ↦ stages env (keep blocks (Stage other _ _ ↦ other ≠ l)) (then code inner) w1 where (inner, w1) = stage env (Stage l params body) w)
 
@@ -598,12 +599,12 @@ branched : Env × List Held × Test × Term × Term × Work → Code × Work
             late = (l ↦ early ▷ (Some more ↦ then (GoIf not_equal l) more; None ↦ Nothing))
 
 gone : List Held × ℤ × List Atom × Work → Code × Work
-  held, l, atoms, w ↦ find_number w.entries l ▷ (
+  held, l, atoms, w ↦ slot_for w.entries l ▷ (
       Some entry ↦ (then (moves_code (outer_moves held entry.held goal.params ⧺ spot_moves held entry.spots atoms)) (Go l), w);
-      None ↦ (sequence [stored, moves_code (spot_moves held spots atoms), Go l], with_top (w {entries = put_number w.entries l (Entry {held = entry, spots})}) entry)
+      None ↦ (sequence [stored, moves_code (spot_moves held spots atoms), Go l], with_top (w {entries = with_slot w.entries l (Entry {held = entry, spots})}) entry)
       where outer = keep (only_live held goal.live) (h ↦ ¬ has goal.params h.var), (kept, stored) = goal.loops ▷ (True ↦ with_slots held outer True; False ↦ (outer, Nothing)),
       spots = spots_for goal.live goal.params atoms held (taken_registers kept) (slots_used kept), entry = spotted goal.params spots ⧺ kept)
-      where goal = find_number w.goals l ▷ (Some goal ↦ goal; None ↦ Goal {live = [], params = [], loops = False})
+      where goal = slot_for w.goals l ▷ (Some goal ↦ goal; None ↦ Goal {live = [], params = [], loops = False})
 
 outer_moves : List Held × List Held × List ℤ → List (ℤ × Source)
   held, entry, params ↦ flatten (map (keep entry (h ↦ ¬ has params h.var)) (h ↦ outer_move (held_for held h.var) h))
