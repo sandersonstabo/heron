@@ -69,6 +69,7 @@ term : Env × List Held × Term × Work → Code × Work
   env, held, Give atoms, w                   ↦ (sequence [moves_code (zipped_places argument_registers atoms held), Shrink, env.fails ▷ (True ↦ clear_carry; False ↦ Nothing), give_back], w)
   env, held, Throw a, w                      ↦ (then (moves_code [(rdi, source_of held a)]) (Go env.rethrow), w)
   _, _, Stop t, w                            ↦ (then (Quote rdi t) (Call "%trap"), w)
+  env, held, Set v (Math p a b) (Alive live t), w  ↦ double_block env held [] (Set v (Math p a b) (Alive live t)) w   when env.quick ∧ is_double_math p
   env, held, Set v op t, w                   ↦ (sequence [warm, code, rest], w3)
       where (warm, held0) = warmed held (operands op) (later_live t), (Ready code after, w1) = operation env held0 v op (later_live t) (with_top w held0), (rest, w3) = term env after t (with_top w1 after)
   env, held, Mind care t, w                  ↦ (then code rest, w3)
@@ -232,6 +233,37 @@ math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   w, held, a, b, to, grows     ↦ sequence [first, second, guarded (unsure pairs) (quick_math w held (a, x) (b, y)) (grows ∧ may_overflow w) slow, move to rax]
       where (first, x) = in_register held a rax, (second, y) = b ▷ (Word n ↦ fits_word n ∨ takes_constant w n ▷ (True ↦ (Nothing, rcx); False ↦ in_register held b rcx); _ ↦ in_register held b rcx),
             pairs = is_raw w ▷ (True ↦ []; False ↦ w = "≫" ∨ w = "≪" ▷ (True ↦ [(a, x)]; False ↦ [(a, x), (b, y)])), slow = then (moves_code [(rax, source_of held a), (rcx, source_of held b)]) (Call ("%slow:" ⧺ w))
+
+is_double_math : Text → Bool
+  w ↦ w = "%f64:+" ∨ w = "%f64:-" ∨ w = "%f64:*" ∨ w = "%f64:/"
+
+continues : Term → Bool
+  Set _ (Math w _ _) _  ↦ is_double_math w
+  _                     ↦ False
+
+to_lane : List Held × List Held × Atom × ℤ → Code
+  held, lanes, a, lane ↦ likely lanes a ▷ (
+      from ∷ _ ↦ copy_lane lane from;
+      [] ↦ then first (into_float 64 lane from) where (first, from) = in_register held a rax)
+
+double_block : Env × List Held × List Held × Term × Work → Code × Work
+  trust finishes
+  env, held, lanes, Set v (Math p a b) (Alive live t), w  ↦ (sequence [step, save, rest], after)   when is_double_math p
+      where step = sequence [to_lane held lanes a 0, to_lane held lanes b 1, double_math p],
+            kept = only_live lanes live, free = first_free double_lanes (taken_registers kept),
+            (save, next, current) = free ≥ 0 ∧ continues t ▷ (
+            True ↦ (copy_lane free 0, only_live held live, Held {var = v, reg = free, slot = -1} ∷ kept);
+            False ↦ (then spill (lane_to_register to 0), assigned, kept) where (to, assigned, spill) = placed held v live []),
+            (rest, after) = double_block env next current t (with_top w next)
+  env, held, [], t, w         ↦ term env held t w
+  env, held, h ∷ lanes, t, w  ↦ (sequence [spill, lane_to_register to h.reg, rest], after)
+      where (to, others, spill) = register_for held [] [] (slots_used held), next = Held {var = h.var, reg = to, slot = -1} ∷ others, (rest, after) = double_block env next lanes t (with_top w next)
+
+double_math : Text → Code
+  "%f64:+"  ↦ float_step 64 0x58
+  "%f64:-"  ↦ float_step 64 0x5C
+  "%f64:*"  ↦ float_step 64 0x59
+  _         ↦ float_step 64 0x5E
 
 float_code : Text → Code
   "%f64:+"            ↦ float_joined 64 0x58
