@@ -69,7 +69,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `number/decimal` | Exact decimals with seven ways of rounding, division and roots to as many places as asked, sharing an amount out, and money-like output |
 | `number/elementary` | `exp`, `log`, `sin`, `cos`, `tan`, `pow`, `hypotenuse` and their relatives, rounded to the nearest float |
 | `number/exact_matrix` | Matrices of fractions and whole numbers without rounding: determinants, reduced rows, equations, null spaces, characteristic polynomials and the Hermite form |
-| `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
+| `number/float` | Reading and writing floats in the fewest digits that read back the same, the comparisons IEEE 754 leaves open, the next float up or down, powers of two and exact remainders |
 | `number/fourier` | Fourier transforms of any length, over floats and modulo a prime, and exact products of long rows of whole numbers |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |
@@ -202,4 +202,4 @@ A field has to hold exactly what its form can. `n : u16` for a field of type `By
 - `sql` checks the form of a statement, not whether its tables and columns exist.
 - No TLS, so the client cannot fetch `https://`, and a server needs something in front of it that can.
 - The client wants an IP address or `localhost`, because names are not looked up yet. It has no time limit of its own.
-- No fractions. JSON keeps a number that is not whole as the text it was written as.
+- JSON keeps a number that is not whole as the text it was written as. `number/decimal` and `number/rational` read it without loss.
