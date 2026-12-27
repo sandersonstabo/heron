@@ -2,11 +2,15 @@ gives Cache, CacheFiles, available_cache, saved, publish
 
 use tool/expiry
 use std/system/path (join_path, is_absolute, folder_of)
-use std/text/text (split_once)
+use library/index (slice)
+use std/text/text (split)
+use std/number/integer (whole)
+use std/data/bytes (place_of)
+use std/hash/xxh64 (digest)
 use std/system/environment
 use std/system/file
 
-ports CacheFiles = Retention, report, environment, make_folder, read, set_mode, write_at, rename
+ports CacheFiles = Retention, report, environment, make_folder, read, read_bytes, set_mode, write_at, rename
 
 Location = Automatic Text ⊎ Explicit
 Cache    = Cache {location : Location, folder : Text, name : Text, stamp : Text, owner : ℤ}
@@ -64,30 +68,43 @@ ensure_folder : Text × ℤ ⇝¹ FileFacts ✗ FileError needs make_folder, lin
     info ← path @ link_facts
     ! private_folder info owner ▷ (True ↦ info; False ✗ NoAccess path)
 
-fingerprint : Text → Text
-  t ↦ decimal (#(bytes t)) ⧺ " " ⧺ decimal (hash_text t)
+Record = Text × Array Byte
 
-saved : Cache ⇝¹ Maybe Text needs CacheFiles
+fingerprint : Record → Text
+  (t, code) ↦ decimal (#(bytes t)) ⧺ "\t" ⧺ decimal (hash_text t) ⧺ "\t" ⧺ decimal (#code) ⧺ "\t" ⧺ decimal (residue (digest code))
+
+saved : Cache ⇝¹ Maybe Record needs CacheFiles
   cache ⇒ ⇒ contents cache ▷ (✗ _ ↦ None)
 
-contents : Cache ⇝¹ Maybe Text ✗ FileError needs CacheFiles
+contents : Cache ⇝¹ Maybe Record ✗ FileError needs CacheFiles
   cache ⇒
     info  ← cache.name @ link_facts
     found ← (info.kind = Plain ∧ info.owner = cache.owner ∧ info.mode mod 64 = 0) ▷ (True ↦ read_record cache; False ↦ answer None)
     ← (found, cache.location) ▷ (Some _, Automatic _ ↦ renewed cache.name info; _, _ ↦ answer ())
     ! found
 
-read_record : Cache ⇝¹ Maybe Text ✗ FileError needs read
+read_record : Cache ⇝¹ Maybe Record ✗ FileError needs read_bytes
   cache ⇒
-    t ← cache.name @ read
-    ! split_once t "\n" ▷ (Some (line, payload) ↦ Some payload when line = cache.stamp ⧺ " " ⧺ fingerprint payload; _ ↦ None)
+    b ← cache.name @ read_bytes
+    ! place_of b 10 0 ▷ (None ↦ None; Some n ↦ slice b 0 n ▷ (line ↦ matching cache b (n + 1) line; ✗ _ ↦ None))
 
-publish : Cache × Text ⇝¹ 𝟙 needs CacheFiles
+matching : Cache × Array Byte × ℤ × Text → Maybe Record
+  cache, b, start, line ↦ split line "\t" ▷ (
+      [stamp, size, _, _, _] ↦ whole size ▷ (n ↦ validated cache b start line n; ✗ _ ↦ None) when stamp = cache.stamp;
+      _ ↦ None)
+
+validated : Cache × Array Byte × ℤ × Text × ℤ → Maybe Record
+  cache, b, start, line, size ↦ slice b start size ▷ (t ↦ check cache line (t, part b (start + size) (#b - start - size)); ✗ _ ↦ None)
+
+check : Cache × Text × Record → Maybe Record
+  cache, line, record ↦ line = cache.stamp ⧺ "\t" ⧺ fingerprint record ▷ (True ↦ Some record; False ↦ None)
+
+publish : Cache × Record ⇝¹ 𝟙 needs CacheFiles
   cache, payload ⇒
     published ← written cache payload ▷ (done ↦ Some done; ✗ _ ↦ None)
     ⇒ (published, cache.location) ▷ (None, Explicit ↦ unavailable cache.folder; Some True, Automatic parent ↦ sweep parent cache.folder cache.owner; _, _ ↦ answer ())
 
-written : Cache × Text ⇝¹ Bool ✗ FileError needs CacheFiles
+written : Cache × Record ⇝¹ Bool ✗ FileError needs CacheFiles
   cache, payload ⇒
     ← cache.location ▷ (Automatic parent ↦ prepare parent cache.owner; Explicit ↦ answer ())
     info      ← ensure_folder cache.folder cache.owner
@@ -97,15 +114,18 @@ written : Cache × Text ⇝¹ Bool ✗ FileError needs CacheFiles
     ← directory @ close_file
     ! locked
 
-committed : Cache × Text ⇝¹ 𝟙 ✗ FileError needs CacheFiles
+committed : Cache × Record ⇝¹ 𝟙 ✗ FileError needs CacheFiles
   cache, payload ⇒
-    path    = cache.name ⧺ ".next"
-    replace ← cache.name @ link_facts ▷ (f ↦ f.kind = Plain; ✗ NoFile _ ↦ True; ✗ e ✗ e)
-    _       = replace ▷ (True ↦ (); False ✗ NoAccess cache.name)
+    path         = cache.name ⧺ ".next"
+    replace      ← cache.name @ link_facts ▷ (f ↦ f.kind = Plain; ✗ NoFile _ ↦ True; ✗ e ✗ e)
+    _            = replace ▷ (True ↦ (); False ✗ NoAccess cache.name)
     ← stale path
-    file    ← (path, Only) @ open_at
+    file         ← (path, Only) @ open_at
     ← (path, 384) @ set_mode
-    ← (file, 0, bytes (cache.stamp ⧺ " " ⧺ fingerprint payload ⧺ "\n" ⧺ payload)) @ write_at
+    (text, code) = payload
+    data         = bytes (cache.stamp ⧺ "\t" ⧺ fingerprint payload ⧺ "\n" ⧺ text)
+    ← (file, 0, data) @ write_at
+    ← (file, #data, code) @ write_at
     ← file @ close_file
     ⇒ (path, cache.name) @ rename
 
