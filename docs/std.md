@@ -81,9 +81,12 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `protocol/http` | A server, and a client for `http://` |
 | `system/arguments` | The words after a program's name: options, flags and the rest |
 | `system/path` | File paths as text |
+| `text/collate` | The order people expect of words, by the Unicode algorithm: sorting, comparing on fewer levels, and keys to store |
 | `text/graphemes` | What a reader sees as one character, how many there are, and the columns a terminal needs for a text |
+| `text/line_breaks` | Where a line may or must break, and text wrapped to a width |
 | `text/normalize` | The four normal forms of Unicode, and whether two texts are the same however they are written, with or without case |
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
+| `text/sentences` | The sentences of a text |
 | `text/tables/breaks`, `text/tables/cases`, `text/tables/collation`, `text/tables/normal`, `text/tables/properties`, `text/tables/stages` | The tables of Unicode 18.0, packed, and how to look in them |
 | `text/text` | Splitting, trimming, padding, replacing and cases |
 | `text/unicode` | Category, script, width, number and other properties of a character, and upper, lower, title and folded case of a text, also for Turkic languages |
