@@ -901,6 +901,12 @@ x = lenght [1]
 x = #[1]
 ```
 
+## NATIVE_LINK
+
+The native objects and the startup code could not form one executable.
+
+Fix: check the missing symbol, object or relocation named in the error against the selected runtime and target.
+
 ## NEEDLESS_CHOICE
 
 The choice gives the value it looked at.
