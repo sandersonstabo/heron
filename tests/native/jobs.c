@@ -52,6 +52,10 @@ static void run(heron_call *call) {
     resource *r = call->value;
     assert(pthread_equal(r->owner, pthread_self()));
     uint64_t n = heron_number(call);
+    if (n == 99) {
+        heron_error(1, "syntax error in SQL");
+        return;
+    }
     if (n == 0) {
         pthread_mutex_lock(&lock);
         ++running;
@@ -109,7 +113,14 @@ static uint64_t reply(int file, int kind, uint64_t expected) {
     assert(heron_request(2, file, NULL, 0, buffer, size) == 0);
     assert(buffer[0] == (uint64_t)kind);
     if (kind == 2) assert(size == 32 && buffer[2] == 17 && buffer[3] == 44);
-    if (kind == 1) assert(buffer[1] == expected);
+    if (kind == 1) {
+        assert(size >= 24 && buffer[2] == expected);
+        if (buffer[1] && expected == 1) {
+            const char *message = "syntax error in SQL";
+            assert(size == 24 + (int64_t)strlen(message));
+            assert(!memcmp(buffer + 3, message, strlen(message)));
+        }
+    }
     if (!kind && expected) assert(size == 24 && buffer[2] == expected);
     uint64_t ticket = buffer[1];
     free(buffer);
@@ -130,11 +141,26 @@ static int channel(void) {
 int main(void) {
     int cancelled_callbacks = 0;
     heron_register(&package);
+    int db = channel();
+    assert(!submit(db, "open", 0, 0));
+    uint64_t first = reply(db, 0, 0);
+    assert(first && !submit(db, "use", first, 2));
+    uint64_t good = reply(db, 0, 14);
+    assert(good && !submit(db, "use", good, 99));
+    uint64_t failed = reply(db, 1, 1);
+    assert(failed && failed != good && !closed);
+    assert(submit(db, "use", good, 3) == -ESTALE);
+    assert(!submit(db, "use", failed, 3));
+    uint64_t again = reply(db, 0, 21);
+    assert(again && again != failed && !closed);
+    assert(!submit(db, "close", again, 0));
+    assert(!reply(db, 0, 0) && closed == 1);
+    drop(db);
     for (int i = 1; i <= 40; ++i) {
         int fd = channel();
         assert(submit(fd, "open", 0, i % 10 == 0 ? 9 : i % 2) == 0);
         if (i % 10 == 0) {
-            reply(fd, 1, 11);
+            assert(!reply(fd, 1, 11));
             drop(fd);
             continue;
         }
@@ -156,13 +182,19 @@ int main(void) {
         uint64_t answer = 61;
         int refusal = i % 5 == 0;
         assert(!heron_request(refusal ? 4 : 3, fd, &answer, sizeof answer, NULL, 0));
-        if (refusal) reply(fd, 1, (uint64_t)(-ECANCELED));
-        else {
-            ticket = reply(fd, 0, 61);
-            assert(heron_callback((void *)context, &answer, 1) == 0);
-            assert(!submit(fd, "close", ticket, 0));
-            reply(fd, i % 2, i % 2);
+        if (refusal) {
+            uint64_t next = reply(fd, 1, (uint64_t)(-ECANCELED));
+            assert(next && next != ticket && !submit(fd, "use", next, 8));
+            ticket = reply(fd, 0, 56);
+            assert(!submit(fd, "visit", ticket, 0));
+            uint64_t retry = reply(fd, 2, 0);
+            assert(retry != context);
+            assert(!heron_request(3, fd, &answer, sizeof answer, NULL, 0));
         }
+        ticket = reply(fd, 0, 61);
+        assert(heron_callback((void *)context, &answer, 1) == 0);
+        assert(!submit(fd, "close", ticket, 0));
+        assert(!reply(fd, i % 2, i % 2));
         drop(fd);
     }
     for (int i = 0; i < 100; ++i) {
@@ -184,5 +216,5 @@ int main(void) {
     }
     heron_drain();
     assert(!close(pending[1]));
-    assert(opened >= 92 && opened == closed && interrupted == cancelled_callbacks + 2);
+    assert(opened >= 93 && opened == closed && interrupted == cancelled_callbacks + 2);
 }

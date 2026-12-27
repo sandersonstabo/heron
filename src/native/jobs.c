@@ -160,7 +160,7 @@ static void *perform(void *arg) {
         while (j->observers) pthread_cond_wait(&j->changed, &lock);
         if (j->cancelled) break;
         if (j->failed_callback) heron_failure(&j->call, -ECANCELED, "the Heron callback failed");
-        if (j->call.status && j->call.value) {
+        if (j->call.status && j->operation->transfer == HERON_OPEN && j->call.value) {
             pthread_mutex_unlock(&lock);
             release(j);
             pthread_mutex_lock(&lock);
@@ -258,6 +258,7 @@ static int submit(int file, const heron_operation *op, uint64_t ticket, void *da
     j->input = data;
     j->call.input = (heron_bytes){data, count};
     j->call.context = ++next_context;
+    j->failed_callback = false;
     j->operation = op;
     j->state = Queued;
     pthread_cond_signal(&j->changed);
@@ -286,7 +287,8 @@ static int start(int file, const void *name, size_t length, const void *data, si
 
 static int64_t receive(job *j, int action, void *buffer, size_t size) {
     if (j->state != Calling && j->state != Ready) return -EAGAIN;
-    uint64_t header[2];
+    uint64_t header[3];
+    size_t prefix = 2 * sizeof(uint64_t);
     const void *data;
     size_t length;
     if (j->state == Calling) {
@@ -297,7 +299,9 @@ static int64_t receive(job *j, int action, void *buffer, size_t size) {
         length = j->count * sizeof(uint64_t);
     } else if (j->call.status) {
         header[0] = 1;
-        header[1] = (uint64_t)(int64_t)j->call.status;
+        header[1] = j->call.value ? j->call.context : 0;
+        header[2] = (uint64_t)(int64_t)j->call.status;
+        prefix = sizeof header;
         data = j->call.message ? j->call.message : "native call failed";
         length = strlen(data);
     } else {
@@ -306,15 +310,15 @@ static int64_t receive(job *j, int action, void *buffer, size_t size) {
         data = j->call.output;
         length = j->call.length;
     }
-    if (length > INT64_MAX / 2 - sizeof header) return -EOVERFLOW;
-    if (action == 1) return (int64_t)(sizeof header + length);
-    if (size != sizeof header + length) return -EMSGSIZE;
+    if (length > INT64_MAX / 2 - prefix) return -EOVERFLOW;
+    if (action == 1) return (int64_t)(prefix + length);
+    if (size != prefix + length) return -EMSGSIZE;
     uint64_t signalled;
     ssize_t n;
     do n = read(j->file, &signalled, sizeof signalled); while (n < 0 && errno == EINTR);
     if (n != sizeof signalled) return n < 0 ? -errno : -EIO;
-    memcpy(buffer, header, sizeof header);
-    if (length) memcpy((uint8_t *)buffer + sizeof header, data, length);
+    memcpy(buffer, header, prefix);
+    if (length) memcpy((uint8_t *)buffer + prefix, data, length);
     if (j->state == Calling) j->state = Waiting;
     else {
         j->state = j->call.value ? Idle : Done;
@@ -331,8 +335,9 @@ int64_t heron_request(int action, int file, const void *first, size_t count, voi
     int64_t result = -ESTALE;
     if (j && (action == 1 || action == 2)) result = receive(j, action, second, size);
     if (j && (action == 3 || action == 4) && j->state == Waiting && count == sizeof(uint64_t)) {
-        memcpy(&j->answer, first, sizeof j->answer);
         j->failed_callback = action == 4;
+        if (j->failed_callback) j->answer = 0;
+        else memcpy(&j->answer, first, sizeof j->answer);
         j->state = Answered;
         pthread_cond_broadcast(&j->changed);
         result = 0;
