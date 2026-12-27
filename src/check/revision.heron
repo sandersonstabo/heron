@@ -2,6 +2,7 @@ gives Bodies, Pending ⊎, Review ⊎, pending, review
 
 use check/changes
 use check/claim (claim_problem)
+use check/fields (without_labels)
 use check/known
 use check/program
 use check/reach
@@ -11,16 +12,18 @@ use guest/readers (readers_in)
 use names/resolve (Item)
 use problem
 use syntax/mention (mentioned)
+use syntax/shift (shifted_rules)
 use syntax/tree
 
-Bodies  = Bodies Known PortTable Readers (List Finding)
-Finding = Finding {source : Item, result : Item, root : Bool, local : Bool, fields : List Text, reads : List Text, guests : List Text, wrong : List Reported, reach : List Reported, claim : Maybe Problem}
-Job     = Job Item (List Text) (Maybe Finding)
-Pending = Pending {base : Known, ports : PortTable, jobs : List Job, readers : List Text, changed : Table 𝟙}
-Review  = Review {bodies : Bodies, sound : List Item, errors : List Reported, changed : List Bool, claims : List (Item × Problem)}
+Bodies   = Bodies Known PortTable Readers (List Finding)
+Finding  = Finding {source : Item, result : Item, notes : List Chosen, root : Bool, local : Bool, fields : List Text, reads : List Text, guests : List Text, wrong : List Reported, reach : List Reported, claim : Maybe Problem}
+Job      = Job Item (List Text) Previous
+Previous = Fresh ⊎ Identical Finding ⊎ Moved Finding ℤ
+Pending  = Pending {base : Known, ports : PortTable, jobs : List Job, readers : List Text, changed : Table 𝟙}
+Review   = Review {bodies : Bodies, sound : List Item, errors : List Reported, changed : List Bool, claims : List (Item × Problem)}
 
 pending : Maybe Bodies × List Item × (Item → Maybe Written) → Pending
-  Some (Bodies base table _ before), items, _  ↦ ready base table (paired items before) Empty   when same_inputs items before
+  Some (Bodies base table _ before), items, _  ↦ ready (moved_values base items before) table (paired items before) Empty   when same_inputs items before
   previous, items, read                        ↦ ready (known_with items read) (ports items) jobs changed
       where before = previous ▷ (Some (Bodies _ _ _ earlier) ↦ earlier; None ↦ []),
             changed = before = [] ▷ (True ↦ Empty; False ↦ changed_facts (map before (f ↦ f.source)) items []),
@@ -35,13 +38,35 @@ same_inputs : List Item × List Finding → Bool
   item ∷ items, f ∷ fs  ↦ (item = f.source ∨ same_facts item f.source) ∧ same_inputs items fs
   _, _                  ↦ False
 
+moved_values : Known × List Item × List Finding → Known
+  known, Item file (Value at w t e) ∷ items, f ∷ fs  ↦ moved_values (known {values = put known.values w e}) items fs   when Item file (Value at w t e) ≠ f.source
+  known, _ ∷ items, _ ∷ fs  ↦ moved_values known items fs
+  known, _, _               ↦ known
+
 paired : List Item × List Finding → List Job
   item ∷ items, f ∷ fs  ↦ job item (Some f) ∷ paired items fs
   _, _                  ↦ []
 
 job : Item × Maybe Finding → Job
-  item, Some f  ↦ Job item f.guests (Some f)   when item = f.source
-  item, _       ↦ Job item (readers_in item) None
+  item, Some f  ↦ Job item f.guests (Identical f)   when item = f.source
+  item, Some f  ↦ movement item f.source ▷ (Some n ↦ Job item [] (Moved f n); None ↦ Job item (readers_in item) Fresh)   when f.guests = [] ∧ f.local ∧ every f.notes (Grown _ _ ↦ False; _ ↦ True)
+  item, _       ↦ Job item (readers_in item) Fresh
+
+movement : Item × Item → Maybe ℤ
+  Item a (Signature at w t rules), Item b (Signature before v u earlier)  ↦ Some (at - before)   when at ≠ before ∧ a = b ∧ w = v ∧ t = u ∧ rules = shifted_rules earlier (at - before)
+  _, _  ↦ None
+
+relocated : Known × Item × Finding × ℤ → Finding
+  known, Item file d, f, n ↦ f {source = Item file d, result, notes, claim = claim_problem result}
+      where notes = map f.notes (note ↦ adjusted note n), result = Item file (without_labels known notes d)
+
+adjusted : Chosen × ℤ → Chosen
+  Chosen at w, n     ↦ Chosen (at + n) w
+  Worked at size, n  ↦ Worked (at + n) size
+  Laid at size, n    ↦ Laid (at + n) size
+  Exact at c, n      ↦ Exact (at + n) c
+  Typed at t, n      ↦ Typed (at + n) t
+  other, _           ↦ other
 
 review : Maybe Bodies × Pending × Known × Table Item × List Item × List Text × (Text × Text → Bool) × (Item → Bool) × (Item → Item) → Review
   previous, inputs, known, pages, items, roots, sees, local, restored ↦ Review {bodies = Bodies inputs.base inputs.ports known.readers found, sound = map found (f ↦ f.result), errors, changed = map results (_, changed ↦ changed), claims}
@@ -57,7 +82,8 @@ changes : Maybe Bodies × Pending × Known × List Item → Table 𝟙 × Bool
 
 inspected : PortTable × Job × Table 𝟙 × Bool × Known × Table Item × List Item × List Text × (Text × Text → Bool) × (Item → Bool) × (Item → Item) → Finding × Bool
   ports, Job item readers prior, changed, guests, known, pages, items, roots, sees, local, restored ↦ prior ▷ (
-      Some f ↦ (f, False) when reusable f changed guests root selected sees;
+      Identical f ↦ (f, False) when reusable f changed guests root selected sees;
+      Moved f n ↦ (relocated known item f n, True) when reusable f changed guests root selected sees;
       _ ↦ (finding item readers root selected (selected ▷ (True ↦ port_problems ports items item roots; False ↦ [])) (examined item selected known pages items roots sees restored), True))
       where root = item ▷ (Item file _ ↦ contains roots file), selected = local item
 
@@ -76,6 +102,6 @@ examined : Item × Bool × Known × Table Item × List Item × List Text × (Tex
       None ↦ checked_body known items item roots sees ▷ (result, notes ↦ (result, notes, []); ✗ problem ↦ (item, [], [problem])))
 
 finding : Item × List Text × Bool × Bool × List Reported × (Item × List Chosen × List Reported) → Finding
-  source, guests, root, local, reach, (result, notes, wrong) ↦ Finding {source, result, root, local, fields, reads, guests, wrong, reach, claim = claim_problem result}
+  source, guests, root, local, reach, (result, notes, wrong) ↦ Finding {source, result, notes, root, local, fields, reads, guests, wrong, reach, claim = claim_problem result}
       where fields = flatten (map notes (Chosen _ owner ↦ [owner]; _ ↦ [])),
             reads = fields ⧺ (source ▷ (Item _ d ↦ mentioned d))

@@ -127,3 +127,18 @@ test("dev watches the parent of a missing import before any successful build", a
     rmSync(path);
   }
 });
+
+test("moving checked rules preserves field and array replacements and diagnostic places", async () => {
+  const types = "Cell = Cell {label : Text}\n\n";
+  const rule = "read_cell : Cell × Array Byte → Text\n  c, a ↦ c.label ⧺ decimal (#a)\n";
+  const main = '\nmain : Text → Text\n  t ↦ read_cell (Cell t) (bytes "λ")\n';
+  const { change, check, build } = session({ "main.heron": types + rule + main });
+  for (const gap of ["", "\n\n", "\n"]) {
+    change("main.heron", types + gap + rule + main);
+    expect(await build("debug")).toBe("");
+    change("main.heron", types + gap + rule.replace("c.label", "c.missing") + main);
+    expect(await check(true)).toContain("FIELD_UNKNOWN");
+    change("main.heron", types + gap + rule + main);
+    expect(await build("release")).toBe("");
+  }
+});
