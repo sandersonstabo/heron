@@ -100,6 +100,13 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
     ]);
   });
 
+  test("an early finish and a refused first batch leave the same statements ready to reuse", () => {
+    const path = database();
+    const big = "1 before 65536 0\n";
+    const next = "2 before 0 0\n";
+    expect(invoke(exe, path, "wide")).toBe(big + big + next + big + next + next);
+  });
+
   test("a result crossing many batches agrees with an aggregate in the database", () => {
     const path = database();
     const many = invoke(exe, path, "many");
