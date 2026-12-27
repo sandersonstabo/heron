@@ -1,0 +1,58 @@
+gives hosted, call_host, saved_stack
+
+use machine/code
+use machine/encode
+use machine/link (Piece)
+use machine/settle
+use runtime/cores
+use runtime/layout
+use runtime/start
+use runtime/turns
+
+saved_stack = 1312
+thread_slot = 1320
+
+hosted : List Piece → List Piece
+  pieces ↦ map pieces hosted_piece ⧺ [piece "%pthread" pthread_entry, piece "%signal" fault]
+
+piece : Text × Code → Piece
+  name, code ↦ Piece name (settled code 0)
+
+hosted_piece : Piece → Piece
+  Piece "%start" _          ↦ piece "%start" start_host
+  Piece "%leave" _          ↦ piece "%leave" (leave_with terminate)
+  Piece "%system_finish" _  ↦ piece "%system_finish" (Tail "%system_exit")
+  Piece "%system_exit" _    ↦ piece "%system_exit" (then (untagged rdi) terminate)
+  Piece "%system_spread" _  ↦ piece "%system_spread" (spread_with launch wait)
+  p                         ↦ p
+
+call_host : Text → Code
+  name ↦ sequence [move r11 rsp, load rsp r14 saved_stack, subtract_constant rsp 16, store rsp 0 r11,
+      Call ("c:" ⧺ name), load rsp rsp 0]
+
+terminate = then (call_host "heron_exit") (bytes [15, 11])
+
+attach = sequence [store r14 saved_stack rsp, move rdi r14, offset_address rsi r14 guard_place, constant r8 guard_size, Call "c:heron_attach"]
+
+start_host = sequence [subtract_constant rsp 8, Address rcx "%host_begin", Address r8 "%host_end", Address r9 "%signal",
+    Call "c:heron_boot", move r12 rax, heap_setup, stack_setup, move rdx r12, move rcx rax,
+    attach, move rsp r12, add rsp rbp, Call "%entry", zero rdi, terminate]
+
+launch = sequence [helper_setup, move rdi control, move rsi rbp, Address rdx "%pthread", call_host "heron_launch",
+    store control thread_slot rax, block (sequence [test_bits rax rax, LeaveIf not_equal 0, store control used_place rax])]
+
+wait = sequence [load rdi control thread_slot, block (sequence [test_bits rdi rdi, LeaveIf equal 0, call_host "heron_join"])]
+
+save    = sequence [push rbp, push rbx, push r12, push r13, push r14, push r15, subtract_constant rsp 8]
+restore = sequence [add_constant rsp 8, pop r15, pop r14, pop r13, pop r12, pop rbx, pop rbp, give_back]
+
+pthread_entry = sequence [save, move r14 rdi, move rbp rsi, load r13 r14 own_place, offset_address r15 r13 16,
+    offset_address rdx r14 (control_room - stack_size), offset_address rcx r14 (-alternate_room), attach,
+    offset_address rsp r14 (-alternate_room), Call "%share", store r14 used_place r15, load rsp r14 saved_stack,
+    Call "c:heron_detach", restore]
+
+fault = sequence [store r14 crash_place rsi, store r14 crash_code_place rdx,
+    compare_constant rdi 7, GoIf equal 1, compare_constant rdi 0, GoIf equal 2,
+    said "[COMPILER_WRONG]: this program touched memory that is not its own\n",
+    Mark 1, said "[FILE_SHRANK]: a mapped file became shorter while the program was using it\n",
+    Mark 2, said "[STACK_EXHAUSTED]: a function called itself too many times before finishing\n"]

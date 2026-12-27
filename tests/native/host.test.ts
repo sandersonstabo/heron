@@ -1,0 +1,139 @@
+import { join } from "node:path";
+import { Effect } from "effect";
+import { beforeAll, expect, test } from "vitest";
+import { build, compiler, new_path, run, run_beside, write_files } from "../heron.ts";
+import { assemble, driver_source } from "./inputs.ts";
+
+const observer = `#define _GNU_SOURCE
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static _Thread_local int ready;
+static volatile sig_atomic_t caught;
+
+static void record(int signal) { caught = signal; }
+
+__attribute__((constructor)) static void before(void) {
+    struct sigaction previous = {.sa_handler = record};
+    sigemptyset(&previous.sa_mask);
+    if (sigaction(SIGTRAP, &previous, NULL)) abort();
+    sigset_t blocked;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGTRAP);
+    if (sigprocmask(SIG_BLOCK, &blocked, NULL)) abort();
+    ready = 19;
+}
+
+void heron_drain(void) {
+    __asm__ volatile("int3");
+    if (caught != SIGTRAP || ready != 19) abort();
+    caught = 0;
+    if (raise(SIGTRAP) || caught != SIGTRAP) abort();
+    ready = 23;
+}
+
+__attribute__((destructor)) static void after(void) {
+    struct sigaction action;
+    if (sigaction(SIGTRAP, NULL, &action) || action.sa_handler != record || ready != 23) abort();
+    sigset_t mask;
+    if (sigprocmask(SIG_SETMASK, NULL, &mask) || !sigismember(&mask, SIGTRAP)) abort();
+    puts("closed");
+}
+`;
+
+const source = `numbers : ℤ × List ℤ → List ℤ
+  n, ns  ↦ ns   when n ≤ 0
+  n, ns  ↦ numbers (n - 1) (n ∷ ns)
+
+busy : ℤ × ℤ → ℤ
+  k, n  ↦ n   when k ≤ 0
+  k, n  ↦ busy (k - 1) ((n * 31 + k) mod 1000003)
+
+deep : ℤ → ℤ
+  trust finishes
+  n ↦ 1 + deep (n + 1)
+
+evaluate : ℤ ⇝¹ ℤ
+  k ⇒
+    ← answer ()
+    ! #(map∥ (numbers 400 []) (n ↦ n = 250 + k ▷ (True ↦ deep n; False ↦ busy 3000 n / (n - 300))))
+
+round : ℤ ⇝¹ 𝟙 needs print
+  0 ⇒ ! ()
+  k ⇒
+    task ← start (evaluate k)
+    fault ← wait task ▷ (n ↦ decimal n; ✗ Fault t ↦ t)
+    ← fault @ print
+    ⇒ round (k - 1)
+
+main : List Text ⇝¹ 𝟙 needs print
+  ["faults"] ⇒ ⇒ round 2
+  ["divide"] ⇒ ← decimal (busy 20 3 / 0) @ print
+  words ⇒
+    result = fold (map∥ (numbers 400 []) (n ↦ busy (3000 + #words) n)) 0 (a, b ↦ a + b)
+    ⇒ join words ";" ⧺ "=" ⧺ decimal result ⧺ "\\n" @ print
+`;
+
+const tools = { link: "", host: "", observer: "", start: "" };
+
+beforeAll(async () => {
+  tools.link = new_path("link");
+  const source = Effect.runSync(driver_source("host"));
+  expect(await run_beside(compiler(), "build", "--profile=release", source, tools.link)).toEqual({ status: 0, text: "" });
+  tools.start = run("cc", "", "-print-file-name=crt1.o").stdout.trim();
+  tools.observer = new_path("observer.o");
+  tools.host = new_path("host.o");
+  const flags = ["-O2", "-Wall", "-Werror", "-fno-pie", "-ftls-model=local-exec", "-c"];
+  expect(run("cc", "", ...flags, "src/native/host.c", "-o", tools.host)).toMatchObject({ status: 0, stderr: "" });
+  expect(run("cc", observer, ...flags, "-xc", "-", "-o", tools.observer)).toMatchObject({ status: 0, stderr: "" });
+}, 400_000);
+
+const linked = (profile: string, root: string, path: string, target: string) => {
+  const exe = new_path("program");
+  expect(run(tools.link, "", target, profile, exe, path, root, tools.start, tools.host, tools.observer)).toMatchObject({
+    status: 0, stderr: "",
+  });
+  return exe;
+};
+
+test("a plain project keeps the compiler's existing bytes", () => {
+  const folder = write_files({ "app.heron": source });
+  const path = join(folder, "app.heron");
+  expect(run("cmp", "", build(path, "build"), linked("debug", folder, path, "plain"))).toMatchObject({ status: 0 });
+});
+
+test("a musl build refuses preinit entries its startup would skip", () => {
+  const folder = write_files({ "app.heron": source });
+  const symbols = ["_start", "heron_close", "heron_exit", "heron_attach", "heron_boot", "heron_launch", "heron_join", "heron_detach"];
+  const startup = assemble(`.globl ${symbols.join(",")}
+${symbols.map((name) => name + ":").join("\n")}
+  ret
+.section .preinit_array,"aw",@preinit_array
+  .quad _start`);
+  const result = run(tools.link, "", "musl", "debug", new_path("out"), join(folder, "app.heron"), folder, startup);
+  expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining(".preinit_array") });
+});
+
+test.each(["debug", "release"])("a hosted %s program catches faults on workers and leaves via C", (profile) => {
+  const folder = write_files({ "app.heron": source });
+  const exe = linked(profile, folder, join(folder, "app.heron"), "dynamic");
+  const answer = Array.from({ length: 400 }, (_, at) => {
+    let n = at + 1;
+    for (let k = 3003; k > 0; k--) n = (n * 31 + k) % 1000003;
+    return n;
+  }).reduce((a, b) => a + b, 0);
+  expect(run(exe, "", "α", "", "二")).toMatchObject({ status: 0, stdout: `α;;二=${answer}\nclosed\n`, stderr: "" });
+  const full = run("sh", "", "-c", 'exec "$1" > /dev/full', "sh", exe);
+  expect(full.status).toBe(1);
+  expect(full.stderr).toContain("no space left");
+  const faults = run(exe, "", "faults");
+  expect(faults).toMatchObject({ status: 0, stderr: "" });
+  expect(faults.stdout.match(/\[STACK_EXHAUSTED\]/gu)).toHaveLength(2);
+  expect(faults.stdout).not.toContain("[DIVISION_BY_ZERO]");
+  expect(faults.stdout.endsWith("closed\n")).toBe(true);
+  const stopped = run(exe, "", "divide");
+  expect(stopped).toMatchObject({ status: 70, stdout: "closed\n" });
+  expect(stopped.stderr).toContain("[DIVISION_BY_ZERO]");
+  expect(stopped.stderr.includes("app.heron:")).toBe(profile === "debug");
+});

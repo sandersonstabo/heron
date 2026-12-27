@@ -1,16 +1,19 @@
-import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Effect } from "effect";
 import { expect } from "vitest";
 import { build, new_path, run, write_files } from "../heron.ts";
 
-export const driver = (name: string) =>
+export const driver_source = (name: string) =>
   Effect.try(() => {
     const path = join("tests/native", name + ".heron");
     const folder = write_files({ "main.heron": readFileSync(path, "utf8") });
-    for (const dir of ["native", "data"]) symlinkSync(resolve("src", dir), join(folder, dir));
-    return build(join(folder, "main.heron"), "build");
+    const sources = name === "host" ? readdirSync("src").filter((path) => path !== "main.heron") : ["native", "data"];
+    for (const dir of sources) symlinkSync(resolve("src", dir), join(folder, dir));
+    return join(folder, "main.heron");
   });
+
+export const driver = (name: string) => Effect.flatMap(driver_source(name), (path) => Effect.try(() => build(path, "build")));
 
 export const assemble = (source: string, name = "file.o"): string => {
   const path = new_path(name);
