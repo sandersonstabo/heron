@@ -91,6 +91,15 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
     expect(invoke(exe, path, "change")).toBe("0\n");
   });
 
+  test("query errors return a usable connection with its transaction still open", () => {
+    const path = database();
+    expect(invoke(exe, path, "recover")).toBe("2 3\n");
+    expect(independent(path, "inspect")).toEqual([
+      { id: 1, title: "6265666F7265", body: null, price: 0 },
+      { id: 2, title: "6166746572", body: null, price: 0 },
+    ]);
+  });
+
   test("a result crossing many batches agrees with an aggregate in the database", () => {
     const path = database();
     const many = invoke(exe, path, "many");
@@ -108,6 +117,11 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
       const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
       expect((await lines.next()).value).toBe("holding");
       expect(run(exe, "", path, "change")).toMatchObject({ status: 1, stderr: "busy 5" });
+      const reader = spawn(exe, [path, "retry"]);
+      const retried = once(reader, "close");
+      onTestFinished(() => void reader.kill("SIGKILL"));
+      const observed = createInterface({ input: reader.stdout })[Symbol.asyncIterator]();
+      expect((await observed.next()).value).toBe("busy");
       switch (stop) {
         case "kill":
           child.kill("SIGKILL");
@@ -118,6 +132,9 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
           expect((await lines.next()).value).toBe(stop === "cancel" ? "cancelled" : "rolled back");
           expect(await done).toEqual([0, null]);
       }
+      reader.stdin.end("\n");
+      expect((await observed.next()).value).toBe("retried");
+      expect(await retried).toEqual([0, null]);
       expect(invoke(exe, path, "count")).toBe("0 empty\n");
       expect(invoke(exe, path, "change")).toBe("0\n");
       expect(independent(path, "integrity")).toEqual([{ integrity_check: "ok" }]);

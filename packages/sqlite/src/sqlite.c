@@ -136,16 +136,24 @@ int plan_query(sqlite_session *s, const char *sql, size_t length, const uint8_t 
     if (!number(&args, &width) || width > INT_MAX)
         return heron_error(SQLITE_MISMATCH, "invalid SQLite row width");
     const char *tail;
-    int code = sqlite3_prepare_v2(s->db, sql, (int)length, &s->statement, &tail);
+    sqlite3_stmt *q;
+    int code = sqlite3_prepare_v2(s->db, sql, (int)length, &q, &tail);
     if (code) return reported(s, code);
-    if (!s->statement) return heron_error(SQLITE_MISUSE, "empty SQLite statement");
+    if (!q) return heron_error(SQLITE_MISUSE, "empty SQLite statement");
     if (!blank(tail, sql + length))
-        return heron_error(SQLITE_MISUSE, "give one SQLite statement at a time");
+        code = heron_error(SQLITE_MISUSE, "give one SQLite statement at a time");
+    else if ((int)width != sqlite3_column_count(q))
+        code = heron_error(SQLITE_MISMATCH, "SQLite returned an unexpected column count");
+    else
+        code = reported(s, parameters(q, args));
+    if (code) {
+        sqlite3_finalize(q);
+        return code;
+    }
+    s->statement = q;
     s->columns = (int)width;
     s->done = 0;
-    if (s->columns != sqlite3_column_count(s->statement))
-        return heron_error(SQLITE_MISMATCH, "SQLite returned an unexpected column count");
-    return reported(s, parameters(s->statement, args));
+    return 0;
 }
 
 static int append(sqlite_session *s, const void *data, size_t size) {

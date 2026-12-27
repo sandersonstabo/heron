@@ -1,10 +1,10 @@
-gives SQLite, Db, Stmt, Progress ⊎, DbError ⊎, explain, db_open, db_close, batch, prepare, step, finish, execute
+gives SQLite, Db, Stmt, Progress ⊎, DbError ⊎, QueryError ⊎, explain, db_open, db_close, batch, prepare, step, finish, execute
 
 use std/data/bytes (joined, little_bytes, little_number)
 use std/data/list (flatten, try_map)
 use std/database/sqlite (Plan, request, decoded)
 use std/format/sqlite_file (Value)
-use std/language/c (c, Handle, NativeError)
+use std/language/c (c, Handle, NativeError, Refused)
 use std/number/float (is_number)
 
 Connection = Connection
@@ -13,6 +13,7 @@ Db         = Db Session
 Stmt A     = Stmt Session (Plan A)
 Progress A = More (Stmt A) A ⊎ Done Db
 DbError    = Busy ℤ Text ⊎ Sqlite ℤ ℤ Text ⊎ Invalid Text
+QueryError = QueryError Db DbError
 Bytes      = Array Byte
 Word       = ℤ mod 2^64
 
@@ -20,10 +21,10 @@ ports SQLite = opened, closed, run_batch, plan_query, read_rows, end_query
 
 port opened : Text → Session ✗ NativeError
 port closed : Session → 𝟙 ✗ NativeError
-port run_batch : Session × Text → Session ✗ NativeError
-port plan_query : Session × Text × Bytes → Session ✗ NativeError
-port read_rows : Session × Byte → Session × Bytes ✗ NativeError
-port end_query : Session → Session ✗ NativeError
+port run_batch : Session × Text → Session ✗ NativeError ⊎ Refused Connection
+port plan_query : Session × Text × Bytes → Session ✗ NativeError ⊎ Refused Connection
+port read_rows : Session × Byte → Session × Bytes ✗ NativeError ⊎ Refused Connection
+port end_query : Session → Session ✗ NativeError ⊎ Refused Connection
 
 binding = c⟦
   use sqlite
@@ -53,20 +54,20 @@ db_open : Text ⇝¹ Db ✗ DbError needs opened
 db_close : Db ⇝¹ 𝟙 ✗ DbError needs closed
   Db s ⇒ ⇒ s @ closed ▷ (✗ e ✗ problem e)
 
-batch : Db × Text ⇝¹ Db ✗ DbError needs run_batch
+batch : Db × Text ⇝¹ Db ✗ DbError ⊎ QueryError needs run_batch
   Db s, sql ⇒
-    next ← (s, sql) @ run_batch ▷ (✗ e ✗ problem e)
+    next ← (s, sql) @ run_batch ▷ (✗ Refused live e ✗ QueryError (Db live) (problem e); ✗ e ✗ problem e)
     ! Db next
 
-prepare : ∀ A. Db × Plan A ⇝¹ Stmt A ✗ DbError needs plan_query, closed
+prepare : ∀ A. Db × Plan A ⇝¹ Stmt A ✗ DbError ⊎ QueryError needs plan_query, end_query
   Db s, plan ⇒
     q         = request plan
     (s, args) ← validated s (_ ↦ joined (little_bytes (#q.columns) 8 ∷ flatten (try_map q.args encoded)))
-    next      ← (s, q.sql, args) @ plan_query ▷ (✗ e ✗ problem e)
+    next      ← (s, q.sql, args) @ plan_query ▷ (✗ Refused live e ✗ QueryError (Db live) (problem e); ✗ e ✗ problem e)
     ! Stmt next plan
 
-validated : ∀ A. Session × (𝟙 → A ✗ DbError) ⇝¹ Session × A ✗ DbError needs closed
-  s, f ⇒ ⇒ checked f ▷ (x ⇒ paired s x; ✗ e ⇒ discarded s e)
+validated : ∀ A. Session × (𝟙 → A ✗ DbError) ⇝¹ Session × A ✗ DbError ⊎ QueryError needs end_query
+  s, f ⇒ ⇒ checked f ▷ (x ⇒ paired s x; ✗ e ⇒ rejected s e)
 
 checked : ∀ A. (𝟙 → A ✗ DbError) ⇝¹ A ✗ DbError
   f ⇒ ! f ()
@@ -74,43 +75,43 @@ checked : ∀ A. (𝟙 → A ✗ DbError) ⇝¹ A ✗ DbError
 paired : ∀ A. Session × A ⇝¹ Session × A
   s, x ⇒ ! (s, x)
 
-discarded : ∀ A. Session × DbError ⇝¹ Session × A ✗ DbError needs closed
+rejected : ∀ A. Session × DbError ⇝¹ Session × A ✗ DbError ⊎ QueryError needs end_query
   s, e ⇒
-    ← s @ closed ▷ (✗ _ ✗ e)
-    ✗ e
+    next ← s @ end_query ▷ (✗ Refused live _ ✗ QueryError (Db live) e; ✗ lost ✗ problem lost)
+    ✗ QueryError (Db next) e
 
-finish : ∀ A. Stmt A ⇝¹ Db ✗ DbError needs end_query
+finish : ∀ A. Stmt A ⇝¹ Db ✗ DbError ⊎ QueryError needs end_query
   Stmt s _ ⇒
-    next ← s @ end_query ▷ (✗ e ✗ problem e)
+    next ← s @ end_query ▷ (✗ Refused live e ✗ QueryError (Db live) (problem e); ✗ e ✗ problem e)
     ! Db next
 
-step : ∀ A. Stmt A ⇝¹ Progress A ✗ DbError needs read_rows, end_query, closed
+step : ∀ A. Stmt A ⇝¹ Progress A ✗ DbError ⊎ QueryError needs read_rows, end_query
   Stmt s plan ⇒
-    (next, data) ← (s, 1) @ read_rows ▷ (✗ e ✗ problem e)
+    (next, data) ← (s, 1) @ read_rows ▷ (✗ Refused live e ⇒ rejected live (problem e); ✗ e ✗ problem e)
     (next, rows) ← validated next (_ ↦ single plan data)
     ⇒ advanced (Stmt next plan) rows
 
 single : ∀ A. Plan A × Bytes → Maybe A ✗ DbError
   plan, data ↦ rows_at plan data (#(request plan).columns) 0 [] ▷ ([] ↦ None; [row] ↦ Some row; _ ✗ Invalid "expected one row")
 
-advanced : ∀ A. Stmt A × Maybe A ⇝¹ Progress A ✗ DbError needs end_query
+advanced : ∀ A. Stmt A × Maybe A ⇝¹ Progress A ✗ DbError ⊎ QueryError needs end_query
   st, Some row  ⇒ ! More st row
   st, None      ⇒
     db ← finish st
     ! Done db
 
-execute : ∀ A. Db × Plan A ⇝¹ Db × List A ✗ DbError needs plan_query, read_rows, end_query, closed
+execute : ∀ A. Db × Plan A ⇝¹ Db × List A ✗ DbError ⊎ QueryError needs plan_query, read_rows, end_query
   db, plan ⇒
     st ← prepare db plan
     ⇒ collect st []
 
-collect : ∀ A. Stmt A × List A ⇝¹ Db × List A ✗ DbError needs read_rows, end_query, closed
+collect : ∀ A. Stmt A × List A ⇝¹ Db × List A ✗ DbError ⊎ QueryError needs read_rows, end_query
   Stmt s plan, seen ⇒
-    (next, data) ← (s, 0) @ read_rows ▷ (✗ e ✗ problem e)
+    (next, data) ← (s, 0) @ read_rows ▷ (✗ Refused live e ⇒ rejected live (problem e); ✗ e ✗ problem e)
     (next, rows) ← validated next (_ ↦ rows_at plan data (#(request plan).columns) 0 seen)
     ⇒ collected (Stmt next plan) rows (#data = 0)
 
-collected : ∀ A. Stmt A × List A × Bool ⇝¹ Db × List A ✗ DbError needs read_rows, end_query, closed
+collected : ∀ A. Stmt A × List A × Bool ⇝¹ Db × List A ✗ DbError ⊎ QueryError needs read_rows, end_query
   st, rows, False  ⇒ ⇒ collect st rows
   st, rows, True   ⇒
     db ← finish st
