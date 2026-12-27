@@ -42,6 +42,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/ml_dsa` | Signatures that also withstand quantum computers: `keys` from a seed, `sign` and `verify` with a context, in the sizes 44, 65 and 87 |
 | `crypto/ml_kem` | A shared secret that also withstands quantum computers: `keys` from a seed, `wrapped` for the other side and `unwrapped`, in the sizes 512, 768 and 1024 |
 | `crypto/p256`, `crypto/p384` | `public_key`, `shared`, `sign` with a nonce made from the key and content, `sign_with` that mixes in random bytes, `verify`, and signatures to and from DER |
+| `crypto/processor` | AES, GHASH and SHA-256 on the processor's own instructions, and whether it has them. `crypto/aes`, `crypto/aes_gcm` and `hash/sha256` use them by themselves, and otherwise take the same steps in software |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
 | `crypto/rsa` | Signatures in the PKCS#1 v1.5 and PSS forms, and `sealed_oaep` and `opened_oaep`, with keys from 1,024 to 16,384 bits |
 | `crypto/scram` | SCRAM for both sides: proving a password without sending it, over any hash; the password is prepared with SASLprep, and used as it is when that refuses it |
