@@ -1,4 +1,4 @@
-gives Column ⊎, Format ⊎, Said ⊎, BadMessage ⊎, Reader, reader, read_more, Login, LoginStep ⊎, Refused ⊎, login, logged, startup, tls_request, cancel, query, parse, bind, describe_statement, describe_portal, execute, close_statement, close_portal, sync, flush, copy_data, copy_done, copy_fail, terminate, field_of, Value ⊎, value_from, value_type, value_bytes, rows_changed
+gives Column ⊎, Format ⊎, Said ⊎, BadMessage ⊎, Reader, reader, read_more, Login, LoginStep ⊎, Refused ⊎, login, logged, startup, tls_request, cancel, query, parse, bind, describe_statement, describe_portal, execute, close_statement, close_portal, sync, flush, copy_data, copy_done, copy_fail, terminate, field_of, Value ⊎, value_from, value_type, value_bytes, rows_changed, array_types
 
 use std/crypto/scram
 use std/data/arriving
@@ -267,8 +267,11 @@ epoch_moment = 946684800000000
 
 binary : ℤ × Array Byte → Value ✗ BadMessage
   trust finishes
+  type, b  ✗ BadMessage "a binary value has the wrong length"   when ¬ binary_size type (#b)
+  16, b    ↦ number b 0 1 ▷ (0 ↦ Truth False; 1 ↦ Truth True; _ ✗ BadMessage "a boolean is zero or one")
+  3802, b  ↦ number b 0 1 ▷ (1 ↦ text_of_bytes (part b 1 (#b - 1)) ▷ (Some t ↦ Words t; None ✗ BadMessage "invalid UTF-8 in jsonb"); _ ✗ BadMessage "unknown jsonb version")
+  1700, b  ↦ numeric b
   type, b  ↦ type ▷ (
-      16 ↦ Truth (number b 0 1 ≠ 0);
       17 ↦ Raw b;
       20 ↦ Whole (signed_number b 0 8);
       21 ↦ Whole (signed_number b 0 2);
@@ -281,35 +284,39 @@ binary : ℤ × Array Byte → Value ✗ BadMessage
       1114 ↦ Instant (signed_number b 0 8 + epoch_moment);
       1184 ↦ Instant (signed_number b 0 8 + epoch_moment);
       1186 ↦ Spell (signed_number b 12 4) (signed_number b 8 4) (signed_number b 0 8);
-      1700 ↦ numeric b;
       2950 ↦ Unique b;
-      3802 ↦ Words (lossy_text (part b 1 (#b - 1)));
-      n ↦ keep array_types (_, a ↦ a = n) ≠ [] ▷ (True ↦ items_in b; False ↦ text_of_bytes b ▷ (Some t ↦ Words t; None ↦ Raw b)))
+      n ↦ keep array_types (_, a ↦ a = n) ≠ [] ▷ (True ↦ items_in type b; False ↦ text_of_bytes b ▷ (Some t ↦ Words t; None ↦ Raw b)))
+
+binary_size : ℤ × ℤ → Bool
+  type, n ↦ keep [(16, 1), (21, 2), (23, 4), (26, 4), (700, 4), (1082, 4), (20, 8), (701, 8), (1083, 8), (1114, 8), (1184, 8), (1186, 16), (2950, 16)] (oid, width ↦ type = oid ∧ width ≠ n) = []
 
 wide_of : ℤ → F64
   n ↦ double (single_of_bits (n mod Narrow))
 
 numeric : Array Byte → Value ✗ BadMessage
-  b ↦ (number b 0 2, signed_number b 2 2, number b 4 2, number b 6 2) ▷ (count, weight, sign, places ↦ sign ▷ (
-      0xc000 ↦ Words "NaN";
-      0xd000 ↦ Words "Infinity";
-      0xf000 ↦ Words "-Infinity";
-      _ ↦ digits_in b 8 count 0 ▷ (n ↦ (weight + 1 - count) * 4 + places ▷ (shift ↦ (shift ≥ 0 ▷ (True ↦ n * 10^(shift mod 200000); False ↦ n / 10^((-shift) mod 200000))) ▷ (n ↦ Decimal (sign = 0 ▷ (True ↦ n; False ↦ -n)) places)))))
+  b ↦ (number b 0 2, signed_number b 2 2, number b 4 2, number b 6 2) ▷ (count, weight, sign, places ↦ (#b ≠ 8 + count * 2 ∨ places > 16383) ▷ (
+      True ✗ BadMessage "invalid numeric length or scale";
+      False ↦ sign ▷ (
+          0xc000 ↦ Words "NaN";
+          0xd000 ↦ Words "Infinity";
+          0xf000 ↦ Words "-Infinity";
+          _ ↦ digits_in b 8 count 0 ▷ (n ↦ (weight + 1 - count) * 4 + places ▷ (shift ↦ (shift ≥ 0 ▷ (True ↦ n * 10^(shift mod 200000); False ↦ n / 10^((-shift) mod 200000))) ▷ (n ↦ Decimal (sign = 0 ▷ (True ↦ n; False ↦ -n)) places))) when sign = 0 ∨ sign = 16384;
+          _ ✗ BadMessage "invalid numeric sign")))
 
 digits_in : Array Byte × ℤ × ℤ × ℤ → ℤ ✗ BadMessage
-  b, at, left, n ↦ left ≤ 0 ▷ (True ↦ n; False ↦ digits_in b (at + 2) (left - 1) (n * 10000 + number b at 2))
+  b, at, left, n ↦ left ≤ 0 ▷ (True ↦ n; False ↦ number b at 2 ▷ (d ↦ digits_in b (at + 2) (left - 1) (n * 10000 + d) when d < 10000; _ ✗ BadMessage "invalid base 10000 digit"))
 
-items_in : Array Byte → Value ✗ BadMessage
-  b ↦ (number b 0 4, number b 8 4) ▷ (dimensions, type ↦ dimensions > 6 ▷ (
-      True ✗ BadMessage "an array has too many dimensions";
-      False ↦ each_type_pair b 12 dimensions [] ▷ (sizes ↦ sizes = [] ▷ (True ↦ Items type []; False ↦ nested b type (12 + 8 * dimensions) sizes ▷ (value, _ ↦ value)))))
+items_in : ℤ × Array Byte → Value ✗ BadMessage
+  oid, b ↦ (number b 0 4, number b 4 4, number b 8 4) ▷ (dimensions, flags, type ↦ (dimensions > 6 ∨ flags > 1 ∨ keep array_types (e, a ↦ e = type ∧ a = oid) = []) ▷ (
+      True ✗ BadMessage "invalid array dimensions, flags or element type";
+      False ↦ each_type_pair b 12 dimensions [] ▷ (sizes ↦ sizes = [] ▷ (True ↦ (Items type [], 12); False ↦ nested b type (12 + 8 * dimensions) sizes) ▷ (value, end ↦ value when end = #b; _, _ ✗ BadMessage "extra bytes after array"))))
 
 each_type_pair : Array Byte × ℤ × ℤ × List ℤ → List ℤ ✗ BadMessage
   b, at, n, found ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_type_pair b (at + 8) (n - 1) (number b at 4 ∷ found))
 
 nested : Array Byte × ℤ × ℤ × List ℤ → Value × ℤ ✗ BadMessage
   trust finishes
-  b, type, at, []            ↦ signed_number b at 4 ▷ (size ↦ size < 0 ▷ (True ↦ (Null, at + 4); False ↦ at + 4 + size > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ (binary type (part b (at + 4) size), at + 4 + size))))
+  b, type, at, []            ↦ signed_number b at 4 ▷ (size ↦ size = -1 ▷ (True ↦ (Null, at + 4); False ↦ size < 0 ∨ at + 4 + size > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ (binary type (part b (at + 4) size), at + 4 + size))))
   b, type, at, size ∷ sizes  ↦ each_item b type at sizes size [] ▷ (values, at ↦ (Items type values, at))
 
 each_item : Array Byte × ℤ × ℤ × List ℤ × ℤ × List Value → List Value × ℤ ✗ BadMessage
