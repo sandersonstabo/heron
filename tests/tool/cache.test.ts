@@ -1,0 +1,141 @@
+import { execFile, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { expect, test } from "vitest";
+import { compiler, new_path, write_files, type Files } from "../heron.ts";
+
+const project = (files: Files) => {
+  const root = write_files(files);
+  const home = new_path("cache");
+  const env = { ...process.env, XDG_CACHE_HOME: home, HERON_CACHE: undefined };
+  const change = (path: string, source?: string) => {
+    const name = join(root, path);
+    if (source === undefined) rmSync(name);
+    else writeFileSync(name, source);
+  };
+  const check = (...words: string[]) => {
+    const run = (cache?: string) => {
+      const { status, stdout, stderr } = spawnSync(compiler(), ["check", "main.heron", ...words], {
+        cwd: root,
+        env: { ...env, HERON_CACHE: cache },
+        encoding: "utf8",
+      });
+      return { status, stdout, stderr };
+    };
+    const actual = run();
+    expect(actual).toEqual(run(""));
+    return actual;
+  };
+  const record = () => {
+    const entries = readdirSync(home, { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
+    expect(entries).toHaveLength(1);
+    const [file] = entries;
+    if (!file) throw new Error("missing cache record");
+    return join(file.parentPath, file.name);
+  };
+  return { change, check, record, root, env, home };
+};
+
+test("reopen only the same project inputs, including same-size edits, embeds and missing files", () => {
+  const main = 'use x\nuse "end" as ending\n\nmain : Text → Text\n  t ↦ f t ⧺ ending\n';
+  const x = "gives f\n\nf : Text → Text\n  t ↦ t\n";
+  const { root, change, check, record } = project({ "main.heron": main, "x.heron": x, end: "🌗" });
+  const stamp = new Date(1700000000000);
+  const date = () => utimesSync(join(root, "x.heron"), stamp, stamp);
+  date();
+  expect(check().status).toBe(0);
+  const saved = record();
+  const { ino } = statSync(saved);
+  expect(check("--json").status).toBe(0);
+  expect(statSync(saved).ino).toBe(ino);
+  change("x.heron", x.replace("↦ t", "↦ u"));
+  date();
+  expect(check("--json").stderr).toContain("NAME_UNKNOWN");
+  change("x.heron", "\n" + x.replace("↦ t", '↦ "é" ⧺ t'));
+  expect(check().status).toBe(0);
+  change("end");
+  expect(check().status).not.toBe(0);
+  change("end", "🌗");
+  change("x.heron");
+  expect(check().status).not.toBe(0);
+  change("x.heron", x);
+  expect(check().status).toBe(0);
+  expect(record()).toBe(saved);
+});
+
+test("changes to a recursive group and its helpers can invalidate a previous proof", () => {
+  const f = "use tree\n\nf : T → ℤ\n  Many (t ∷ _) ↦ f (left t)\n  _ ↦ 0\n";
+  const main = f + "\nmain : Text → Text\n  t ↦ decimal (f Leaf) ⧺ t\n";
+  const tree = "gives T ⊎, left\n\nT = Leaf ⊎ Many (List T)\n\nleft : T → T\n  t ↦ t\n";
+  const { check, change } = project({ "main.heron": main, "tree.heron": tree });
+  expect(check().status).toBe(0);
+  change("tree.heron", tree.replace("t ↦ t", "t ↦ Many [t]"));
+  expect(check().stderr).toContain("NOT_SHOWN_TO_FINISH");
+  change("tree.heron", tree);
+  change("main.heron", main.replace("f (left t)", "f (Many [left t])"));
+  expect(check("--json").stderr).toContain("NOT_SHOWN_TO_FINISH");
+  change("main.heron", main.replace("↦ 0", "↦ 1024"));
+  expect(check().status).toBe(0);
+  change("main.heron", main.replace("f (left t)", "f t"));
+  expect(check().status).toBe(0);
+});
+
+test("damaged records, interrupted publications and a linked temporary file are disposable", () => {
+  const main = "main : Text → Text\n  t ↦ t\n";
+  const { check, change, record, root } = project({ "main.heron": main });
+  expect(check().status).toBe(0);
+  const path = record();
+  const complete = readFileSync(path);
+  const broken = Buffer.from(complete);
+  broken.writeUInt8(255, broken.length - 1);
+  for (const partial of [complete.subarray(0, 1), complete.subarray(0, -1), broken]) {
+    writeFileSync(path, partial);
+    writeFileSync(path + ".next", complete.subarray(0, 5));
+    expect(check().status).toBe(0);
+    expect(readFileSync(path).equals(complete)).toBe(true);
+    expect(existsSync(path + ".next")).toBe(false);
+  }
+  symlinkSync(join(root, "main.heron"), path + ".next");
+  change("main.heron", "\n" + main);
+  expect(check().status).toBe(0);
+  expect(readFileSync(join(root, "main.heron"), "utf8")).toBe("\n" + main);
+  expect(readFileSync(path).equals(complete)).toBe(true);
+});
+
+test("simultaneous writers to one cache can publish either project revision", async () => {
+  const source = "main : Text → Text\n  t ↦ t\n";
+  const { check, change, record, root, env } = project({
+    "main.heron": source,
+    "other.heron": source.replace("t ↦ t", '_ ↦ "other"'),
+  });
+  const run = (name: string) => promisify(execFile)(compiler(), ["check", name], { cwd: root, env });
+  await Promise.all([run("main.heron"), run("other.heron")]);
+  const path = record();
+  expect(check().status).toBe(0);
+  change("main.heron", source.replace("t ↦ t", "t ↦ x"));
+  expect(check().stderr).toContain("NAME_UNKNOWN");
+  change("main.heron", source);
+  await Promise.all([run("other.heron"), run("main.heron")]);
+  expect(check().status).toBe(0);
+  expect(record()).toBe(path);
+});
+
+test("checking still works when the default cache directory cannot be created", () => {
+  const main = "main : Text → Text\n  t ↦ t\n";
+  const { home, check, change } = project({ "main.heron": main });
+  writeFileSync(home, "unavailable");
+  expect(check().status).toBe(0);
+  change("main.heron", main.replace("t ↦ t", "t ↦ 0"));
+  expect(check().status).not.toBe(0);
+  expect(readFileSync(home, "utf8")).toBe("unavailable");
+});

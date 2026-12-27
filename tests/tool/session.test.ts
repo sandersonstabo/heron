@@ -1,9 +1,14 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { expect, onTestFinished, test } from "vitest";
-import { compiler, run, watched, write_files, type Files } from "../heron.ts";
+import { compiler, watched, write_files, type Files } from "../heron.ts";
+
+const fresh = (...words: string[]) => spawnSync(compiler(), words, {
+  env: { ...process.env, HERON_CACHE: "" },
+  encoding: "utf8",
+});
 
 const session = (files: Files) => {
   const root = write_files(files);
@@ -24,14 +29,14 @@ const session = (files: Files) => {
   };
   const check = async (json = false) => {
     const words = ["check", main, ...(json ? ["--json"] : [])];
-    const { status, stdout, stderr } = run(compiler(), "", ...words);
+    const { status, stdout, stderr } = fresh(...words);
     expect(await ask(words)).toEqual({ status, stdout, stderr });
     return stderr;
   };
   const build = async (profile: string) => {
     const words = ["build", main, `--profile=${profile}`];
     const [warm, cold] = [join(root, "warm"), join(root, "cold")];
-    const { status, stdout, stderr } = run(compiler(), "", ...words, cold);
+    const { status, stdout, stderr } = fresh(...words, cold);
     expect(await ask([...words, warm])).toEqual({ status, stdout, stderr });
     if (status === 0) expect(readFileSync(warm).equals(readFileSync(cold))).toBe(true);
     return stderr;
