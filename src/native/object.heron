@@ -35,9 +35,9 @@ read_object : Text × Bin → Object ✗ Text
             _ = required (count > 0 ∧ long first 0 = 0 ∧ long first 8 = 0 ∧ long first 16 = 0 ∧ long first 24 = 0) "invalid null section",
             table = slice b offset (count * 64), strings = extended (short b 62) 65535 (word first 40),
             names = string_table b table strings, headers = try_map (range 0 (count - 1)) (i ↦ read_section b table names i),
-            sections = array_of headers, symtab = symbol_table headers, symbols = read_symbols sections symtab,
-            relocations = flatten (try_map (keep headers (s ↦ s.kind = 4 ∨ s.kind = 9)) (s ↦ read_relocations sections symbols symtab.index s)),
-            groups = try_map (keep headers (s ↦ s.kind = 17)) (s ↦ read_group sections symbols symtab.index s)
+            sections = array_of headers, (symtab, symbols) = symbol_table sections headers,
+            relocations = flatten (try_map (keep headers (s ↦ s.kind = 4 ∨ s.kind = 9)) (s ↦ read_relocations sections symbols symtab s)),
+            groups = try_map (keep headers (s ↦ s.kind = 17)) (s ↦ read_group sections symbols symtab s)
 
 validate : Bin → 𝟙 ✗ Text
   b ↦ ()
@@ -75,10 +75,10 @@ section_checked : Section → Section ✗ Text
 loadable : ℤ → Bool
   kind ↦ kind = 1 ∨ kind = 7 ∨ kind = 8 ∨ kind = 14 ∨ kind = 15 ∨ kind = 16 ∨ kind = 0x70000001
 
-symbol_table : List Section → Section ✗ Text
-  sections ↦ keep sections (s ↦ s.kind = 2) ▷ (
-      [s] ↦ s when s.stride = 24 ∧ s.size ≥ 24 ∧ s.size mod 24 = 0 ∧ s.info ≥ 1 ∧ s.info ≤ s.size / 24;
-      [] ✗ "missing ELF symbol table";
+symbol_table : Array Section × List Section → ℤ × Array Symbol ✗ Text
+  sections, headers ↦ keep headers (s ↦ s.kind = 2) ▷ (
+      [s] ↦ (s.index, read_symbols sections s) when s.stride = 24 ∧ s.size ≥ 24 ∧ s.size mod 24 = 0 ∧ s.info ≥ 1 ∧ s.info ≤ s.size / 24;
+      [] ↦ (0, []);
       _ ✗ "expected a single valid ELF symbol table")
 
 read_symbols : Array Section × Section → Array Symbol ✗ Text
@@ -89,8 +89,9 @@ read_symbols : Array Section × Section → Array Symbol ✗ Text
 read_symbol : Array Section × Section × Bin × ℤ → Symbol ✗ Text
   sections, table, names, i ↦ Symbol {index = i, name, binding, kind, visibility, location, size}
       where s = slice table.content (24 * i) 24, info = item_at s 4, name = text_at names (word s 0),
-            binding = info / 16 ▷ (0 ↦ Local; 1 ↦ Global; 2 ↦ Weak; _ ✗ "unsupported binding of " ⧺ name),
+            binding = info / 16 ▷ (0 ↦ Local; 1 ↦ Global; 2 ↦ Weak; 10 ↦ Global; _ ✗ "unsupported binding of " ⧺ name),
             kind = info mod 16, visibility = item_at s 5, size = long s 16,
+            _ = required (kind ≠ 10) ("GNU IFUNC resolver for " ⧺ name ⧺ " is unsupported. For static linking, use a musl build without IFUNC"),
             _ = required (kind ≤ 6 ∧ visibility ≤ 3) ("unsupported symbol " ⧺ name),
             _ = required ((binding = Local) = (i < table.info) ∧ (binding = Local ∨ name ≠ "")) ("invalid symbol binding at " ⧺ decimal i),
             location = located sections (short s 6) (long s 8) size kind name,
@@ -107,9 +108,11 @@ located : Array Section × ℤ × ℤ × ℤ × ℤ × Text → Location ✗ Tex
             _ = required (kind ≠ 6 ∨ tls s) ("TLS symbol " ⧺ name ⧺ " outside a TLS section")
 
 read_group : Array Section × Array Symbol × ℤ × Section → Group ✗ Text
-  sections, symbols, tab, s ↦ Group signature.name members
-      where _ = required (s.link = tab ∧ s.stride = 4 ∧ s.size ≥ 8 ∧ s.size mod 4 = 0 ∧ word s.content 0 = 1) ("unsupported group " ⧺ s.name),
-            signature = checked symbols s.info "group signature", _ = required (signature.name ≠ "") "unnamed section group",
+  sections, symbols, tab, s ↦ Group name members
+      where _ = required (tab ≠ 0 ∧ s.link = tab ∧ s.stride = 4 ∧ s.size ≥ 8 ∧ s.size mod 4 = 0 ∧ word s.content 0 = 1) ("unsupported group " ⧺ s.name),
+            signature = checked symbols s.info "group signature",
+            name = (signature.name, signature.kind, signature.location) ▷ (("", 3, Defined i _) ↦ (checked sections i "group signature section").name; _ ↦ signature.name),
+            _ = required (name ≠ "") "unnamed section group",
             members = try_map (range 1 (s.size / 4 - 1)) (i ↦ member sections (word s.content (4 * i)))
 
 member : Array Section × ℤ → ℤ ✗ Text
@@ -118,7 +121,7 @@ member : Array Section × ℤ → ℤ ✗ Text
 read_relocations : Array Section × Array Symbol × ℤ × Section → List Relocation ✗ Text
   sections, symbols, tab, s ↦ allocated target ▷ (
       False ↦ [];
-      True ↦ reverse (try_fold (range 0 (s.size / 24 - 1)) [] (found, i ↦ relocation target symbols (slice s.content (i * 24) 24) found)) when s.kind = 4 ∧ s.stride = 24 ∧ s.size mod 24 = 0 ∧ s.link = tab;
+      True ↦ reverse (try_fold (range 0 (s.size / 24 - 1)) [] (found, i ↦ relocation target symbols (slice s.content (i * 24) 24) found)) when s.kind = 4 ∧ s.stride = 24 ∧ s.size mod 24 = 0 ∧ tab ≠ 0 ∧ s.link = tab;
       True ✗ "invalid or unsupported relocation table " ⧺ s.name)
       where target = checked sections s.info "relocation target"
 
