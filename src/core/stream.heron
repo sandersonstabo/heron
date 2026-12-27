@@ -6,16 +6,21 @@ use core/term
 use data/list
 use data/table
 
-Fold     = Fold {start : Atom, step : Atom, done : ℤ}
-Producer = Producer {name : Text, label : ℤ, total : ℤ, fold : Fold}
+Action   = Reduce Atom ⊎ Collect Atom
+Fold     = Fold {start : Atom, step : Action, done : ℤ}
+Producer = Producer {name : Text, label : ℤ, total : ℤ, stride : ℤ, fold : Fold}
 Failure  = NotAStream
 Mode     = Recursive ⊎ Machine (List ℤ) ℤ ℤ
+
+reduction : Term → Maybe (ℤ × ℤ × Atom × Action × Term)
+  Invoke [result] (Direct "fold@") [Var v, start, f] None t  ↦ Some (v, result, start, Reduce f, t)
+  Invoke [result] (Direct "flat_map@std/data/list") [Var v, f] None t  ↦ Some (v, result, Word nil_word, Collect f, t)
+  _  ↦ None
 
 feeds_fold : ℤ × Term → Bool
   v, Set _ (Make _ _ _) t    ↦ feeds_fold v t
   v, Set _ (Lambda _ _ _) t  ↦ feeds_fold v t
-  v, Invoke [_] (Direct "fold@") [Var x, _, _] None _  ↦ v = x
-  _, _                       ↦ False
+  v, t                       ↦ reduction t ▷ (Some (x, _, _, _, _) ↦ v = x; None ↦ False)
 
 streamed : Table Def × Text × List Atom × ℤ × Term × ℤ → Maybe (Term × ℤ)
   defs, w, args, v, t, by ↦ into_fold defs w args t by ▷ (
@@ -24,23 +29,26 @@ streamed : Table Def × Text × List Atom × ℤ × Term × ℤ → Maybe (Term 
 
 into_fold : Table Def × Text × List Atom × Term × ℤ → Term × ℤ ✗ Failure
   defs, w, args, Set v op t, by  ↦ into_fold defs w args t by ▷ (body, next ↦ (Set v op body, next))
-  defs, w, args, Invoke [result] _ [_, start, step] None after, by  ↦
-      produced defs w args (Fold {start, step, done = by}) (by + 2) [] ▷ (body, next ↦ (Join by [result] after body, next))
-  _, _, _, _, _                  ✗ NotAStream
+  defs, w, args, t, by           ↦ reduction t ▷ (
+      Some (_, result, start, step, after) ↦ produced defs w args (Fold {start, step, done = by}) first [] ▷ (body, next ↦ (Join by [held] tail body, next))
+      where (first, held, tail) = step ▷ (
+      Reduce _ ↦ (by + 2, result, after);
+      Collect _ ↦ (by + 4, by + 2, Set result (Prim "%reverse" [Var (by + 2)]) after));
+      None ✗ NotAStream)
 
 produced : Table Def × Text × List Atom × Fold × ℤ × List Text → Term × ℤ ✗ Failure
   trust finishes
   defs, w, args, use_of, by, seen  ↦ find defs w ▷ (
-      Some d ↦ unfolded defs (shifted d.body by) (Producer {name = w, label, total = label + 2, fold = use_of}) (map d.params (v ↦ v + by)) args seen
+      Some d ↦ unfolded defs (shifted d.body by) (Producer {name = w, label, total = label + 2, stride = width + 4, fold = use_of}) (map d.params (v ↦ v + by)) args seen
       when ¬ contains seen w
-      where label = by + top_number d;
+      where width = top_number d, label = by + width;
       _ ✗ NotAStream)
 
 unfolded : Table Def × Term × Producer × List ℤ × List Atom × List Text → Term × ℤ ✗ Failure
   trust finishes
   defs, body, p, params, args, seen  ↦ staged body ▷ (
       True ↦ forwarded defs body p seen ▷ (inner, next ↦ (Join p.label params inner (Goto p.label args), next));
-      False ↦ (Loops [Stage p.label (params ⧺ [p.total]) (written body p Recursive)] (Goto p.label (args ⧺ [p.fold.start])), p.total + 2))
+      False ↦ (Loops [Stage p.label (params ⧺ [p.total]) (written body p Recursive)] (Goto p.label (args ⧺ [p.fold.start])), next_after p))
 
 staged : Term → Bool
   Set _ _ t              ↦ staged t
@@ -52,7 +60,7 @@ forwarded : Table Def × Term × Producer × List Text → Term × ℤ ✗ Failu
   trust finishes
   defs, Set v op t, p, seen            ↦ forwarded defs t p seen ▷ (inner, next ↦ (Set v op inner, next))
   defs, Invoke _ (Direct w) args None _, p, seen  ↦ produced defs w args p.fold (p.total + 2) (p.name ∷ seen)
-  _, Loops blocks (Goto l args), p, _  ↦ (Loops (try_map blocks (stage ↦ sending stage p labels)) (Goto l (started args p.fold.start)), p.total + 2)
+  _, Loops blocks (Goto l args), p, _  ↦ (Loops (try_map blocks (stage ↦ sending stage p labels)) (Goto l (started args p.fold.start)), next_after p)
       where labels = map blocks (Stage k _ _ ↦ k)
   _, _, _, _                           ✗ NotAStream
 
@@ -75,14 +83,23 @@ unused : Mode × Term → Bool
   Recursive, _            ↦ True
   Machine _ _ current, t  ↦ ¬ is_live (mentioned t []) current
 
+next_after : Producer → ℤ
+  p ↦ p.fold.step ▷ (Reduce _ ↦ p.total + 2; Collect _ ↦ p.total + p.stride)
+
+sent : Producer × ℤ × Atom × ℤ × Term → Term
+  p, total, head, cell, t ↦ p.fold.step ▷ (
+      Reduce step ↦ Invoke [cell] (Through step) [Var total, head] None t;
+      Collect f ↦ Invoke [chunk] (Through f) [head] None (Set cell (Prim "%reverse_onto" [Var chunk, Var total]) t)
+      where chunk = p.stride + cell)
+
 written : Term × Producer × Mode → Term ✗ Failure
   Give [Word n], p, Recursive   ↦ Goto p.fold.done [Var p.total]                       when n = nil_word
   Invoke [v] (Direct w) args None (Set cell (Make k [head, Var tail] _) (Give [Var x])), p, Recursive  ↦
-      Invoke [cell] (Through p.fold.step) [Var p.total, head] None (Goto p.label (args ⧺ [Var cell]))
+      sent p p.total head cell (Goto p.label (args ⧺ [Var cell]))
       when w = p.name ∧ k = cons_kind ∧ v = tail ∧ cell = x ∧ head ≠ Var v
   Set v (Prim "%reverse" [Var x]) (Give [Var y]), p, Machine _ _ current  ↦ Goto p.fold.done [Var current]   when v = y ∧ x = current
   Set cell (Make k [head, Var tail] _) t, p, Machine labels first current  ↦
-      Invoke [cell] (Through p.fold.step) [Var current, head] None (written t p (Machine labels first cell))
+      sent p current head cell (written t p (Machine labels first cell))
       when k = cons_kind ∧ current = tail ∧ head ≠ Var current ∧ ¬ is_live (mentioned t []) current
   Goto l args, _, Machine labels _ current  ↦ Goto l args
       when any labels (v ↦ v = l) ∧ last_only current args
