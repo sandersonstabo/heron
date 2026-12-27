@@ -1,0 +1,108 @@
+use sqlite
+use std/database/sqlite (checked_query, Plan)
+use "schema.sql" as schema
+use "many.sql" as many
+use "writer.sql" as writer
+use "slow.sql" as slow
+use "rollback.sql" as rollback
+
+reader sqlite = checked_query schema
+
+Note  = Note {id : ℤ, title : Text, body : Maybe (Array Byte), price : F64}
+Count = Count {n : ℤ, total : Maybe ℤ}
+
+use sqlite "find.sql" as found_after
+use sqlite "filtered.sql" as matching
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs SQLite, print, line
+  [path, "cancel"] ⇒
+    work ← start (query path ["slow"])
+    _    ← () @ line ▷ (✗ e ✗ explained e)
+    ← stop work
+    ⇒ "cancelled\n" @ print
+  path ∷ args ⇒
+    text ← query path args ▷ (✗ Busy code _ ✗ "busy " ⧺ decimal code; ✗ e ✗ explain e)
+    ⇒ (text ⧺ "\n") @ print
+  _ ⇒ ✗ "give a database path"
+
+query : Text × List Text ⇝¹ Text ✗ DbError needs SQLite, print, line
+  path, args ⇒
+    db           ← db_open path
+    (db, result) ← action db args
+    ← db_close db
+    ! result
+
+insert : Text × Maybe (Array Byte) × F64 → Plan Note
+  title, body, x ↦ sqlite⟦Note | insert into notes (title, body, price) values (⟨title⟩, ⟨body⟩, ⟨x⟩) returning id, title, body, price⟧
+
+replace_at : ℤ → Plan 𝟙
+  id ↦ sqlite⟦Command | update notes set title = 'changed' where id = ⟨id⟩⟧
+
+all : Plan Note = sqlite⟦Note | select id, title, body, price from notes order by id⟧
+count : Plan Count = sqlite⟦Count | select count(*) as n, sum(id) as total from notes⟧
+
+action : Db × List Text ⇝¹ Db × Text ✗ DbError needs SQLite, print, line
+  db, ["initialize"] ⇒
+    db ← batch db schema
+    ! (db, "ready")
+  db, ["writer"] ⇒
+    db ← batch db writer
+    ← "holding\n" @ print
+    _  ← () @ line ▷ (✗ e ✗ Invalid (explained e))
+    db ← batch db rollback
+    ! (db, "rolled back")
+  db, ["slow"] ⇒
+    db ← batch db writer
+    ← "holding\n" @ print
+    db ← batch db slow
+    ! (db, "finished")
+  db, ["many"] ⇒
+    db ← batch db many
+    ⇒ action db ["rows"]
+  db, ["rows"] ⇒
+    (db, rows) ← execute db all
+    ! (db, decimal (#rows) ⧺ " " ⧺ decimal (fold rows 0 (total, row ↦ total + row.id)))
+  db, ["count"] ⇒
+    (db, stats) ← execute db count
+    ! (db, stats ▷ ([Count n total] ↦ decimal n ⧺ " " ⧺ (total ▷ (None ↦ "empty"; Some t ↦ decimal t)); _ ↦ "bad count"))
+  db, ["first"] ⇒
+    stmt   ← prepare db all
+    result ← step stmt
+    ⇒ first result
+  db, ["cursor"] ⇒
+    stmt ← prepare db all
+    ⇒ each stmt 0
+  db, ["overflow"] ⇒
+    (db, _) ← execute db (replace_at (2^63))
+    ! (db, "bad range")
+  db, ["change"] ⇒
+    (db, rows) ← execute db (replace_at 1)
+    ! (db, decimal (#rows))
+  db, ["empty"] ⇒
+    (db, rows)  ← execute db (insert "" (Some []) 0.0)
+    (db, rows2) ← execute db (insert "" None 0.0)
+    ! (db, join (map (rows ⧺ rows2) shown) "\n")
+  db, _ ⇒
+    title          = "Hello\0π"
+    (db, inserted) ← execute db (insert title (Some [0, 2, 255]) 2.5)
+    (db, named)    ← execute db (found_after 1 title)
+    (db, numbered) ← execute db (matching 1 title)
+    ! (db, join (map (inserted ⧺ named ⧺ numbered) shown) "\n")
+
+each : Stmt Note × ℤ ⇝¹ Db × Text ✗ DbError needs SQLite
+  st, n ⇒
+    result ← step st
+    ⇒ further result n
+
+further : Progress Note × ℤ ⇝¹ Db × Text ✗ DbError needs SQLite
+  Done db, n    ⇒ ! (db, decimal n)
+  More st _, n  ⇒ ⇒ each st (n + 1)
+
+first : Progress Note ⇝¹ Db × Text ✗ DbError needs SQLite
+  Done db      ⇒ ! (db, "none")
+  More st row  ⇒
+    db ← finish st
+    ! (db, shown row)
+
+shown : Note → Text
+  row ↦ decimal row.id ⧺ " " ⧺ row.title ⧺ " " ⧺ decimal (row.body ▷ (Some b ↦ #b; None ↦ -1)) ⧺ " " ⧺ decimal (residue (float_bits row.price))

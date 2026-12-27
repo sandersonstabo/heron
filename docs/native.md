@@ -128,6 +128,99 @@ A callback in the declaration above expands to a `Visit` function pointer and a 
 
 See the complete [header](../tests/native/adapter.h), [declarations](../tests/native/adapter.api) and [Heron client](../tests/native/atlas.heron). C code still owns its own memory safety and native faults can terminate the process.
 
+## SQLite on a real file
+
+The [prebuilt x86-64 Linux package](https://github.com/sandersonstabo/heron/blob/3c8dc79168e0caecc59272c9e4d667d10046b9b1/sqlite-3.50.4-x86_64-linux-musl.tar.xz) contains SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron), matching headers, adapters and pins. The archive is 1,116,440 bytes. The ordinary compiler checkout does not carry those objects.
+
+For a new project, take the archive from the Heron repository, verify its digest and review the package before using it. Set `HERON` as above.
+
+```sh
+git -C "$HERON" fetch origin native-packages
+git -C "$HERON" show 3c8dc79168e0caecc59272c9e4d667d10046b9b1:sqlite-3.50.4-x86_64-linux-musl.tar.xz > sqlite.tar.xz
+echo 'bf8db3c18066993d64272bdb8f9096a51cd7a0b87757b7e058139cadec229a5c  sqlite.tar.xz' | sha256sum -c -
+tar -xJf sqlite.tar.xz
+```
+
+Put this table in `schema.sql`.
+
+```sql
+create table if not exists notes(id integer primary key, title text not null) strict;
+```
+
+Save this program in `main.heron`.
+
+```heron
+use sqlite
+use std/database/sqlite (Plan, checked_query)
+use "schema.sql" as schema
+
+reader sqlite = checked_query schema
+
+Note = Note {id : ℤ, title : Text}
+
+insert : Text → Plan Note
+  title ↦ sqlite⟦Note | insert into notes (title) values (⟨title⟩) returning id, title⟧
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs SQLite, print
+  [path, title] ⇒
+    rows ← save path title ▷ (✗ Busy _ _ ✗ "database busy\n"; ✗ e ✗ explain e)
+    ⇒ join (map rows (row ↦ decimal row.id ⧺ " " ⧺ row.title ⧺ "\n")) "" @ print
+  _ ⇒ ✗ "give the database file and note title\n"
+
+save : Text × Text ⇝¹ List Note ✗ DbError needs SQLite
+  path, title ⇒
+    db ← db_open path
+    db ← batch db schema
+    (db, rows) ← execute db (insert title)
+    ← db_close db
+    ! rows
+```
+
+```sh
+PATH= "$HERON/build/heron" build main.heron notes
+./notes notes.db "buy milk"
+```
+
+`batch` executes trusted setup or transaction SQL with no bound values. Use [the checked reader](std.md#sqlite) and `execute` for data. A successful call gives back the connection and a list of typed rows. A command without `RETURNING` gives an empty list. Use `prepare` and `step` to read one row at a time. `More statement row` carries the next statement ticket. `Done db` has finished the statement. Use `finish statement` to take back the database early.
+
+The connection belongs to one worker, including finalization and close. The default busy timeout is zero. A lock conflict returns `Busy extended_code message`. Other SQLite errors give `Sqlite primary_code extended_code message`. A conversion error gives `Invalid message`. Failures close the connection, rolling back an unfinished transaction. Retry with a fresh connection if the application can safely retry the operation. Stopping the task requests an interrupt. The owner waits for SQLite to return before releasing the statement and database.
+
+### Rebuild and test the package
+
+The following builds the same set of inputs from the repository root. Set `MUSL` to a musl sysroot and `SQLITE` to the unpacked SQLite amalgamation directory containing `sqlite3.c` and `sqlite3.h`. Use absolute paths. For the distributed build the sysroot contains Ubuntu's `musl` and `musl-dev` 1.2.4-2 for amd64. The SQLite archive `sqlite-amalgamation-3500400.zip` had SHA-256 `1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032`. The compiler was GCC 13.3.0. The preprocessed file and object digests depend on the toolchain.
+
+```sh
+build/heron build --profile=release src/native/freeze.heron build/freeze
+target=x86_64-linux-musl
+inc="$MUSL/usr/include/$target"
+lib="$MUSL/usr/lib/$target"
+package="$PWD/packages/sqlite/src"
+dest="$PWD/build/sqlite"
+mkdir -p "$dest/vendor"
+cp "$lib/crt1.o" "$lib/libc.a" "$dest/vendor/"
+cp "$package/sqlite.heron" "$dest/"
+gcc -O2 -fno-pie -nostdinc -isystem "$inc" -isystem "$(gcc -print-file-name=include)" \
+    -DSQLITE_OMIT_LOAD_EXTENSION -c "$SQLITE/sqlite3.c" -o "$dest/vendor/sqlite3.o"
+set -- -nostdinc -isystem "$inc" -isystem "$(gcc -print-file-name=include)" \
+    -I"$SQLITE" -I"$PWD/src/native" -I"$package" -fno-pic -fno-pie \
+    -fno-stack-protector -fno-asynchronous-unwind-tables
+gcc -std=c11 -O2 -Wall -Wextra -Werror "$@" -c "$package/sqlite.c" -o "$dest/vendor/sqlite.o"
+tool="$PWD/build/freeze"
+(
+    cd "$dest" || exit
+    "$tool" "$target" vendor/runtime.hni runtime crt1.o libc.a -- gcc -nostdinc -isystem "$inc" > proposed
+    "$tool" "$target" vendor/sqlite.hni "$package/sqlite.api" sqlite.h sqlite.o sqlite3.o -- gcc "$@" -include sqlite3.h >> proposed
+)
+```
+
+After review, move `proposed` to `heron.native` inside the package. Retain the musl copyright notice when distributing it. Point `HERON_SQLITE` at either the extracted package or the directory just built to run the real file, journal, cancellation and process tests.
+
+```sh
+HERON_SQLITE="$dest" npx vp test run --project tests tests/native/sqlite.test.ts
+```
+
+Without a package the suite still checks the driver, row codecs, declarations and ownership. The tests requiring SQLite objects are skipped.
+
 ## Resource lifetime
 
 A resource belongs to one pthread. Opening it, using it, running its release function and reporting errors all happen on that thread. A successful open transfers a new handle to the caller. A failed open releases any partially created value. A close consumes the handle even if release reports an error.

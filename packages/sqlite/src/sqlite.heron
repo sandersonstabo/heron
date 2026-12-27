@@ -1,0 +1,165 @@
+gives SQLite, Db, Stmt, Progress ⊎, DbError ⊎, explain, db_open, db_close, batch, prepare, step, finish, execute
+
+use std/data/bytes (joined, little_bytes, little_number)
+use std/data/list (flatten, try_map)
+use std/database/sqlite (Plan, request, decoded)
+use std/format/sqlite_file (Value)
+use std/language/c (c, Handle, NativeError)
+use std/number/float (is_number)
+
+Connection = Connection
+Session    = (Handle Connection)
+Db         = Db Session
+Stmt A     = Stmt Session (Plan A)
+Progress A = More (Stmt A) A ⊎ Done Db
+DbError    = Busy ℤ Text ⊎ Sqlite ℤ ℤ Text ⊎ Invalid Text
+Bytes      = Array Byte
+Word       = ℤ mod 2^64
+
+ports SQLite = opened, closed, run_batch, plan_query, read_rows, end_query
+
+port opened : Text → Session ✗ NativeError
+port closed : Session → 𝟙 ✗ NativeError
+port run_batch : Session × Text → Session ✗ NativeError
+port plan_query : Session × Text × Bytes → Session ✗ NativeError
+port read_rows : Session × Byte → Session × Bytes ✗ NativeError
+port end_query : Session → Session ✗ NativeError
+
+binding = c⟦
+  use sqlite
+  opened = start_session
+  closed = end_session
+  run_batch
+  plan_query
+  read_rows
+  end_query
+⟧
+
+problem : NativeError → DbError
+  e  ↦ Invalid e.message       when e.code ≤ 0
+  e  ↦ Busy e.code e.message   when e.code mod 256 = 5 ∨ e.code mod 256 = 6
+  e  ↦ Sqlite (e.code mod 256) e.code e.message
+
+explain : DbError → Text
+  Invalid why     ↦ why
+  Busy _ why      ↦ "SQLite is busy. " ⧺ why
+  Sqlite _ n why  ↦ "SQLite error " ⧺ decimal n ⧺ ". " ⧺ why
+
+db_open : Text ⇝¹ Db ✗ DbError needs opened
+  path ⇒
+    session ← path @ opened ▷ (✗ e ✗ problem e)
+    ! Db session
+
+db_close : Db ⇝¹ 𝟙 ✗ DbError needs closed
+  Db s ⇒ ⇒ s @ closed ▷ (✗ e ✗ problem e)
+
+batch : Db × Text ⇝¹ Db ✗ DbError needs run_batch
+  Db s, sql ⇒
+    next ← (s, sql) @ run_batch ▷ (✗ e ✗ problem e)
+    ! Db next
+
+prepare : ∀ A. Db × Plan A ⇝¹ Stmt A ✗ DbError needs plan_query, closed
+  Db s, plan ⇒
+    q         = request plan
+    (s, args) ← validated s (_ ↦ joined (little_bytes (#q.columns) 8 ∷ flatten (try_map q.args encoded)))
+    next      ← (s, q.sql, args) @ plan_query ▷ (✗ e ✗ problem e)
+    ! Stmt next plan
+
+validated : ∀ A. Session × (𝟙 → A ✗ DbError) ⇝¹ Session × A ✗ DbError needs closed
+  s, f ⇒ ⇒ checked f ▷ (x ⇒ paired s x; ✗ e ⇒ discarded s e)
+
+checked : ∀ A. (𝟙 → A ✗ DbError) ⇝¹ A ✗ DbError
+  f ⇒ ! f ()
+
+paired : ∀ A. Session × A ⇝¹ Session × A
+  s, x ⇒ ! (s, x)
+
+discarded : ∀ A. Session × DbError ⇝¹ Session × A ✗ DbError needs closed
+  s, e ⇒
+    ← s @ closed ▷ (✗ _ ✗ e)
+    ✗ e
+
+finish : ∀ A. Stmt A ⇝¹ Db ✗ DbError needs end_query
+  Stmt s _ ⇒
+    next ← s @ end_query ▷ (✗ e ✗ problem e)
+    ! Db next
+
+step : ∀ A. Stmt A ⇝¹ Progress A ✗ DbError needs read_rows, end_query, closed
+  Stmt s plan ⇒
+    (next, data) ← (s, 1) @ read_rows ▷ (✗ e ✗ problem e)
+    (next, rows) ← validated next (_ ↦ single plan data)
+    ⇒ advanced (Stmt next plan) rows
+
+single : ∀ A. Plan A × Bytes → Maybe A ✗ DbError
+  plan, data ↦ rows_at plan data (#(request plan).columns) 0 [] ▷ ([] ↦ None; [row] ↦ Some row; _ ✗ Invalid "expected one row")
+
+advanced : ∀ A. Stmt A × Maybe A ⇝¹ Progress A ✗ DbError needs end_query
+  st, Some row  ⇒ ! More st row
+  st, None      ⇒
+    db ← finish st
+    ! Done db
+
+execute : ∀ A. Db × Plan A ⇝¹ Db × List A ✗ DbError needs plan_query, read_rows, end_query, closed
+  db, plan ⇒
+    st ← prepare db plan
+    ⇒ collect st []
+
+collect : ∀ A. Stmt A × List A ⇝¹ Db × List A ✗ DbError needs read_rows, end_query, closed
+  Stmt s plan, seen ⇒
+    (next, data) ← (s, 0) @ read_rows ▷ (✗ e ✗ problem e)
+    (next, rows) ← validated next (_ ↦ rows_at plan data (#(request plan).columns) 0 seen)
+    ⇒ collected (Stmt next plan) rows (#data = 0)
+
+collected : ∀ A. Stmt A × List A × Bool ⇝¹ Db × List A ✗ DbError needs read_rows, end_query, closed
+  st, rows, False  ⇒ ⇒ collect st rows
+  st, rows, True   ⇒
+    db ← finish st
+    ! (db, reverse rows)
+
+encoded : Value → List Bytes ✗ DbError
+  Null       ↦ [[5]]
+  Whole n    ↦ [[1], little_bytes n 8]                          when -9223372036854775808 ≤ n ∧ n < 9223372036854775808
+  Whole _    ✗ Invalid "SQLite integers must fit in a signed 64-bit word"
+  Real x     ↦ [[2], little_bytes (residue (float_bits x)) 8]   when is_number x
+  Real _     ✗ Invalid "SQLite would turn NaN into NULL"
+  Letters t  ↦ [[3], little_bytes (#(bytes t)) 8, bytes t]
+  Blob b     ↦ [[4], little_bytes (#b) 8, b]
+
+rows_at : ∀ A. Plan A × Bytes × ℤ × ℤ × List A → List A ✗ DbError
+  trust finishes
+  _, data, _, at, seen         ↦ seen   when at = #data
+  _, _, 0, _, _                ✗ Invalid "unexpected data after a SQLite command"
+  plan, data, width, at, seen  ↦ rows_at plan data width next (row ∷ seen)
+      where (cells, next) = values_at data at width [],
+            row = decoded plan cells ▷ (x ↦ x; ✗ why ✗ Invalid why)
+
+values_at : Bytes × ℤ × ℤ × List Value → List Value × ℤ ✗ DbError
+  _, at, 0, seen     ↦ (reverse seen, at)
+  data, at, n, seen  ↦ values_at data next (n - 1) (v ∷ seen)   when n > 0 ∧ at < #data
+      where (v, next) = value_at data (at + 1) (item_at data at)
+  _, _, _, _         ✗ Invalid "incomplete SQLite row"
+
+value_at : Bytes × ℤ × Byte → Value × ℤ ✗ DbError
+  _, at, 5       ↦ (Null, at)
+  data, at, _    ✗ Invalid "incomplete SQLite value"   when at + 8 > #data
+  data, at, tag  ↦ tag ▷ (
+      1 ↦ (Whole (n ≥ 2^63 ▷ (True ↦ n - 2^64; False ↦ n)), start);
+      2 ↦ (Real (float_of_bits (n mod Word)), start);
+      _ ✗ Invalid "incomplete SQLite buffer" when start + n > #data;
+      3 ↦ text_of_bytes (part data start n) ▷ (Some t ↦ (Letters t, start + n); None ✗ Invalid "SQLite text is not UTF-8");
+      4 ↦ (Blob (part data start n), start + n);
+      _ ✗ Invalid "unknown SQLite storage class")
+      where n = little_number data at 8, start = at + 8
+
+law encoded
+  ∀ n. integer_at (joined (encoded (Whole n))) = n   when n ≥ -9223372036854775808 ∧ n < 9223372036854775808
+  ∀ b. again [Null, Blob b, Null, Blob []] = joined (flatten (try_map [Null, Blob b, Null, Blob []] encoded))
+  ∀ t. again [Letters t, Null] = joined (encoded (Letters t)) ⧺ [5]
+  ∀ x. again [Real x] = joined (encoded (Real x))    when is_number x
+
+integer_at : Bytes → ℤ ✗ DbError
+  b ↦ values_at b 0 1 [] ▷ ([Whole n], 9 ↦ n; _, _ ✗ Invalid "expected one integer")
+
+again : List Value → Bytes ✗ DbError
+  values ↦ values_at b 0 (#values) [] ▷ (items, end ↦ joined (flatten (try_map items encoded)) when end = #b; _, _ ✗ Invalid "unexpected bytes after a SQLite row")
+      where b = joined (flatten (try_map values encoded))
