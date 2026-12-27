@@ -103,3 +103,23 @@ test("the arrays and bits of the machine agree with the evaluator in both profil
   const { status, stdout, stderr } = run(compiler(), "", "fuzz", "--rounds=2", "tests/core");
   expect({ status, stdout, stderr }).toEqual({ status: 0, stderr: "", stdout: expect.stringMatching(/^(?:round \d, \d+ inputs\n(?:\d+ passed\n){2}){2}$/u) });
 });
+
+test("a generated reader example cannot replay a splice outside its guest", () => {
+  const source = `use std/language/code
+
+name : Code → Text
+  _ ↦ "parameter"
+
+column : Part → Text
+  Raw t    ↦ t
+  Hole i _ ↦ name (hole i)
+
+test column from "SQL column name"
+  Raw "id" ↦ "id"
+`;
+  const result = heron("test", source);
+  expect(result.status, result.text).toBe(0);
+  expect(result.text).toMatch(/[1-9]\d* passed/u);
+  const broken = heron("test", source.replace("Raw t    ↦ t", "Raw t    ↦ decimal (1 / scalars t)"));
+  expect(codes(broken.text)).toContain("FAULT_FOUND");
+});
