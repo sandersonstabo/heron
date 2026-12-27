@@ -1,0 +1,81 @@
+gives Bodies, Pending ⊎, Review ⊎, pending, review
+
+use check/changes
+use check/claim (claim_problem)
+use check/known
+use check/program
+use check/reach
+use data/list
+use data/table
+use guest/readers (readers_in)
+use names/resolve (Item)
+use problem
+use syntax/mention (mentioned)
+use syntax/tree
+
+Bodies  = Bodies Known PortTable Readers (List Finding)
+Finding = Finding {source : Item, result : Item, root : Bool, local : Bool, fields : List Text, reads : List Text, guests : List Text, wrong : List Reported, reach : List Reported, claim : Maybe Problem}
+Job     = Job Item (List Text) (Maybe Finding)
+Pending = Pending {base : Known, ports : PortTable, jobs : List Job, readers : List Text, changed : Table 𝟙}
+Review  = Review {bodies : Bodies, sound : List Item, errors : List Reported, changed : List Bool, claims : List (Item × Problem)}
+
+pending : Maybe Bodies × List Item × (Item → Maybe Written) → Pending
+  Some (Bodies base table _ before), items, _  ↦ ready base table (paired items before) Empty   when same_inputs items before
+  previous, items, read                        ↦ ready (known_with items read) (ports items) jobs changed
+      where before = previous ▷ (Some (Bodies _ _ _ earlier) ↦ earlier; None ↦ []),
+            changed = before = [] ▷ (True ↦ Empty; False ↦ changed_facts (map before (f ↦ f.source)) items []),
+            found = fold before Empty (table, f ↦ binding f.source ▷ (Some w ↦ put table w f; None ↦ table)),
+            jobs = map items (item ↦ job item (binding item ▷ (Some w ↦ find found w; None ↦ None)))
+
+ready : Known × PortTable × List Job × Table 𝟙 → Pending
+  base, ports, jobs, changed ↦ Pending {base, ports, jobs, readers = flatten (map jobs (Job _ ws _ ↦ ws)), changed}
+
+same_inputs : List Item × List Finding → Bool
+  [], []                ↦ True
+  item ∷ items, f ∷ fs  ↦ (item = f.source ∨ same_facts item f.source) ∧ same_inputs items fs
+  _, _                  ↦ False
+
+paired : List Item × List Finding → List Job
+  item ∷ items, f ∷ fs  ↦ job item (Some f) ∷ paired items fs
+  _, _                  ↦ []
+
+job : Item × Maybe Finding → Job
+  item, Some f  ↦ Job item f.guests (Some f)   when item = f.source
+  item, _       ↦ Job item (readers_in item) None
+
+review : Maybe Bodies × Pending × Known × Table Item × List Item × List Text × (Text × Text → Bool) × (Item → Bool) × (Item → Item) → Review
+  previous, inputs, known, pages, items, roots, sees, local, restored ↦ Review {bodies = Bodies inputs.base inputs.ports known.readers found, sound = map found (f ↦ f.result), errors, changed = map results (_, changed ↦ changed), claims}
+      where (changed, guests) = changes previous inputs known items,
+            results = map∥ inputs.jobs (job ↦ inspected inputs.ports job changed guests known pages items roots sees local restored), found = map results (f, _ ↦ f),
+            errors = flatten (map found (f ↦ f.wrong)) ⧺ flatten (map found (f ↦ f.reach)),
+            claims = flatten (map found (f ↦ f.claim ▷ (Some problem ↦ [(f.result, problem)]; None ↦ [])))
+
+changes : Maybe Bodies × Pending × Known × List Item → Table 𝟙 × Bool
+  Some (Bodies _ _ readers before), inputs, known, items  ↦ (changed_facts (map before (f ↦ f.source)) items guests, True)   when readers ≠ known.readers
+      where guests = flatten (map inputs.jobs (Job (Item _ (Value _ w _ _)) (_ ∷ _) _ ↦ [w]; _ ↦ []))
+  _, inputs, _, _  ↦ (inputs.changed, False)
+
+inspected : PortTable × Job × Table 𝟙 × Bool × Known × Table Item × List Item × List Text × (Text × Text → Bool) × (Item → Bool) × (Item → Item) → Finding × Bool
+  ports, Job item readers prior, changed, guests, known, pages, items, roots, sees, local, restored ↦ prior ▷ (
+      Some f ↦ (f, False) when reusable f changed guests root selected sees;
+      _ ↦ (finding item readers root selected (selected ▷ (True ↦ port_problems ports items item roots; False ↦ [])) (examined item selected known pages items roots sees restored), True))
+      where root = item ▷ (Item file _ ↦ contains roots file), selected = local item
+
+reusable : Finding × Table 𝟙 × Bool × Bool × Bool × (Text × Text → Bool) → Bool
+  f, changed, guests, root, selected, sees ↦ f.wrong = [] ∧ f.reach = [] ∧ f.local = selected ∧ f.root = root ∧ ¬ touched changed f.reads ∧ (¬ guests ∨ (f.guests = [] ∧ ordinary f.source)) ∧ every f.fields (owner ↦ f.source ▷ (Item file _ ↦ sees file owner))
+
+ordinary : Item → Bool
+  Item _ (Law _ _ _)     ↦ False
+  Item _ (Test _ _ _ _)  ↦ False
+  _                      ↦ True
+
+examined : Item × Bool × Known × Table Item × List Item × List Text × (Text × Text → Bool) × (Item → Item) → Item × List Chosen × List Reported
+  item, False, _, _, _, _, _, restored             ↦ item ▷ (Item _ (Value _ _ _ _) ↦ (restored item, [], []); _ ↦ (item, [], []))
+  item, True, known, pages, items, roots, sees, _  ↦ checked_page pages item ▷ (
+      Some page ↦ (page, [], []);
+      None ↦ checked_body known items item roots sees ▷ (result, notes ↦ (result, notes, []); ✗ problem ↦ (item, [], [problem])))
+
+finding : Item × List Text × Bool × Bool × List Reported × (Item × List Chosen × List Reported) → Finding
+  source, guests, root, local, reach, (result, notes, wrong) ↦ Finding {source, result, root, local, fields, reads, guests, wrong, reach, claim = claim_problem result}
+      where fields = flatten (map notes (Chosen _ owner ↦ [owner]; _ ↦ [])),
+            reads = fields ⧺ (source ▷ (Item _ d ↦ mentioned d))
