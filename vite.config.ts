@@ -1,7 +1,12 @@
 import { defineConfig } from "vite-plus";
 
 const laws = "tests/laws.test.ts";
-const shared = { environment: "node", testTimeout: 30_000, globalSetup: "tests/compiler.ts" } as const;
+const shared = {
+  environment: "node",
+  env: { HERON_CACHE: "" },
+  testTimeout: 30_000,
+  globalSetup: "tests/compiler.ts",
+} as const;
 
 export default defineConfig({
   test: {
