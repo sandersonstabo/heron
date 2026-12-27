@@ -44,6 +44,13 @@ describe("a value is not taken for one in a range when", () => {
   });
 });
 
+test.each(["ℤ", "ℕ", "0‥255", "255‥300"])("a callback must accept the entire promised range of %s", (domain) => {
+  const check = (accepts: string) => found(`call : (${domain} → ℤ) → ℤ\n  f ↦ f 255\n\naccept : ${accepts} → ℤ\n  n ↦ n\n\nuse_it : ℤ → ℤ\n  _ ↦ call accept`);
+  expect(check(domain)).toEqual([]);
+  expect(check("ℤ")).toEqual([]);
+  expect(check("255‥255")).toEqual([`(255‥255 → ℤ) → (${domain === "ℕ" ? "0‥" : domain} → ℤ)`]);
+});
+
 test("a name for a type cannot stand for itself, and a range has a member", () => {
   expect(problems("A = List A\n")).toEqual(["the type `A` is defined by itself"]);
   expect(problems("A = 9‥3\n")).toEqual(["no number is in `9‥3`"]);
