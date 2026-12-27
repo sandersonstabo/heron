@@ -1,0 +1,172 @@
+gives padded, run_numbers, high_numbers, delta_numbers, delta_blobs, joined_blobs, split_bytes, whole_bytes, run_bytes, delta_bytes, delta_blob_bytes, bits_for, number_at, wrapped, packed_bytes
+
+use std/compress/bits
+use std/compress/output (BadPack)
+use std/data/array
+use std/data/words
+use std/encoding/varint (to_varint, zigzag, from_zigzag)
+use std/format/binary
+use std/format/column_bytes
+use std/format/columns (paid)
+
+Few = ℤ mod 2^32
+
+padded : Array Byte → Array Byte
+  content ↦ joined [content, zeros 8]
+
+count_at : Array Byte × ℤ × ℤ → ℤ × ℤ ✗ BadPack
+  src, at, end ↦ longer_at src at end 1 0
+
+longer_at : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ ✗ BadPack
+  trust finishes
+  src, at, end, scale, held  ↦ ensure (at < end ∧ scale < 2^70) at "a number does not end" ▷ (_ ↦ low_number src at 1 ▷ (b ↦ b < 128 ▷ (
+      True ↦ (held + b * scale, at + 1);
+      False ↦ longer_at src (at + 1) end (scale * 128) (held + (b - 128) * scale))))
+
+bits_for : ℤ → ℤ
+  most ↦ each_bit most 0
+
+each_bit : ℤ × ℤ → ℤ
+  n, found  ↦ found   when n ≤ 0
+  n, found  ↦ each_bit (n / 2) (found + 1)
+
+small_at : Array Byte × ℤ × ℤ → ℤ
+  src, place, unit ↦ residue ((load64 src (place / 8) ≫ (place mod 8)) mod Few) mod unit
+
+number_at : Array Byte × ℤ × ℤ × ℤ → ℤ
+  src, place, width, unit ↦ width ≤ 32 ▷ (True ↦ unit > 0 ▷ (True ↦ small_at src place unit; False ↦ 0); False ↦ small_at src place 0x100000000 + small_at src (place + 32) (unit / 0x100000000) * 0x100000000)
+
+unit_of : ℤ → ℤ
+  width ↦ 2^(width mod 65)
+
+run_numbers : Array Byte × ℤ × ℤ × ℤ × ℤ → Array ℤ × ℤ ✗ BadPack
+  src, at, end, width, count ↦ ensure (width ≤ 32 ∧ end + 8 ≤ #src ∧ at ≤ end) at "the runs have a wrong size" ▷ (_ ↦ count ≤ 0 ▷ (True ↦ ([], at); False ↦ each_run src at end width (unit_of width) (array count 0) 0 count))
+
+each_run : Array Byte × ℤ × ℤ × ℤ × ℤ × (Array ℤ)¹ × ℤ × ℤ → Array ℤ × ℤ ✗ BadPack
+  trust finishes
+  src, at, end, width, unit, made, n, count  ↦ n ≥ count ▷ (True ↦ (freeze made, at); False ↦ run_at src at end width ▷ (packed, size, value, from, after ↦ (n + size < count ▷ (True ↦ n + size; False ↦ count)) ▷ (last ↦
+      each_run src after end width unit (packed ▷ (True ↦ packed_into made n last src (from * 8) width unit; False ↦ same_into made n last value)) last count)))
+
+run_at : Array Byte × ℤ × ℤ × ℤ → Bool × ℤ × ℤ × ℤ × ℤ ✗ BadPack
+  src, at, end, width ↦ count_at src at end ▷ (head, from ↦ ensure (head > 1) at "a run is empty" ▷ (_ ↦ head mod 2 = 1 ▷ (
+      True ↦ ensure (from + head / 2 * width ≤ end) at "a run is too long" ▷ (_ ↦ (True, head / 2 * 8, 0, from, from + head / 2 * width));
+      False ↦ (width + 7) / 8 ▷ (size ↦ ensure (from + size ≤ end) at "a run is too long" ▷ (_ ↦ (False, head / 2, size = 0 ▷ (True ↦ 0; False ↦ low_number src from size), from, from + size))))))
+
+packed_into : (Array ℤ)¹ × ℤ × ℤ × Array Byte × ℤ × ℤ × ℤ → (Array ℤ)¹
+  made, n, last, _, _, _, _               ↦ made   when n ≥ last
+  made, n, last, src, place, width, unit  ↦ packed_into (put_at made n (number_at src place width unit)) (n + 1) last src (place + width) width unit
+
+same_into : (Array ℤ)¹ × ℤ × ℤ × ℤ → (Array ℤ)¹
+  made, n, last, _      ↦ made   when n ≥ last
+  made, n, last, value  ↦ same_into (put_at made n value) (n + 1) last value
+
+high_numbers : Array Byte × ℤ × ℤ × ℤ × ℤ → Array ℤ × ℤ ✗ BadPack
+  src, at, end, width, count ↦ (count * width + 7) / 8 ▷ (size ↦ ensure (at + size ≤ end) at "the levels are too short" ▷ (_ ↦ (array_by count (i ↦ high_at src (at * 8 + i * width) width 0), at + size)))
+
+high_at : Array Byte × ℤ × ℤ × ℤ → ℤ
+  _, _, left, n        ↦ n   when left ≤ 0
+  src, place, left, n  ↦ high_at src (place + 1) (left - 1) (n * 2 + item_at src (place / 8) / 2^(7 - place mod 8) mod 2)
+
+delta_numbers : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → Array ℤ × ℤ × ℤ ✗ BadPack
+  src, at, end, bits, count, room ↦ ensure (end + 8 ≤ #src) at "the numbers have a wrong size" ▷ (_ ↦ count_at src at end ▷ (block, at ↦ count_at src at end ▷ (parts, at ↦ count_at src at end ▷ (total, at ↦ count_at src at end ▷ (first, at ↦
+      ensure (parts > 0 ∧ block > 0 ∧ block mod parts = 0 ∧ block / parts mod 8 = 0 ∧ total ≤ count) at "the numbers have a wrong size" ▷ (_ ↦ paid room (total * 8) ▷ (room ↦ total = 0 ▷ (
+      True ↦ ([], at, room);
+      False ↦ wrapped (from_zigzag first) bits ▷ (first ↦ each_delta_block src at end bits parts (block / parts) (put_at (array total 0) 0 first) 1 total first ▷ (made, after ↦ (made, after, room)))))))))))
+
+wrapped : ℤ × ℤ → ℤ
+  n, 32  ↦ (n + 0x80000000) mod 0x100000000 - 0x80000000
+  n, _   ↦ n ≥ -0x4000000000000000 ∧ n < 0x4000000000000000 ▷ (True ↦ n; False ↦ (n + 2^63) mod 2^64 - 2^63)
+
+each_delta_block : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × (Array ℤ)¹ × ℤ × ℤ × ℤ → Array ℤ × ℤ ✗ BadPack
+  trust finishes
+  src, at, end, bits, parts, size, made, n, total, last  ↦ n ≥ total ▷ (True ↦ (freeze made, at); False ↦ count_at src at end ▷ (least, from ↦ ensure (from + parts ≤ end) at "a block is too short" ▷ (_ ↦
+      each_delta_part src from 0 (from + parts) end bits parts size (from_zigzag least) made n total last)))
+
+each_delta_part : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (Array ℤ)¹ × ℤ × ℤ × ℤ → Array ℤ × ℤ ✗ BadPack
+  trust finishes
+  src, widths, part, at, end, bits, parts, size, least, made, n, total, last  ↦ n ≥ total ∨ part ≥ parts ▷ (
+      True ↦ each_delta_block src at end bits parts size made n total last;
+      False ↦ item_at src (widths + part) ▷ (width ↦ ensure (width ≤ 64 ∧ at + size * width / 8 ≤ end) at "a block is too short" ▷ (_ ↦ (n + size < total ▷ (True ↦ n + size; False ↦ total)) ▷ (stop ↦
+      added_deltas made n stop src (at * 8) width (unit_of width) least bits last ▷ (made, last ↦ each_delta_part src widths (part + 1) (at + size * width / 8) end bits parts size least made stop total last)))))
+
+added_deltas : (Array ℤ)¹ × ℤ × ℤ × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → (Array ℤ)¹ × ℤ
+  made, n, stop, _, _, _, _, _, _, last                      ↦ (made, last)   when n ≥ stop
+  made, n, stop, src, place, width, unit, least, bits, last  ↦ wrapped (last + least + number_at src place width unit) bits ▷ (now ↦ added_deltas (put_at made n now) (n + 1) stop src (place + width) width unit least bits now)
+
+joined_blobs : Array Byte × ℤ × ℤ × Array ℤ → Array (Array Byte) × ℤ ✗ BadPack
+  src, at, end, sizes ↦ ensure (none_negative sizes 0) at "a size is negative" ▷ (_ ↦ sums_of sizes ▷ (starts ↦ at + item_at starts (#sizes) ▷ (after ↦ ensure (after ≤ end) at "the content is too short" ▷ (_ ↦ (array_by (#sizes) (i ↦ part src (at + item_at starts i) (item_at sizes i)), after)))))
+
+none_negative : Array ℤ × ℤ → Bool
+  a, n  ↦ True   when n ≥ #a
+  a, n  ↦ item_at a n ≥ 0 ∧ none_negative a (n + 1)
+
+delta_blobs : Array Byte × ℤ × ℤ × ℤ × ℤ → Array (Array Byte) × ℤ ✗ BadPack
+  src, at, end, count, room ↦ delta_numbers src at end 32 count room ▷ (shared, at, room ↦ delta_numbers src at end 32 count room ▷ (sizes, at, room ↦ ensure (#shared = #sizes) at "the counts do not match" ▷ (_ ↦ joined_blobs src at end sizes ▷ (rests, _ ↦
+      each_delta_blob shared rests 0 room [] [] ▷ (found, room ↦ (array_of (reverse found), room))))))
+
+each_delta_blob : Array ℤ × Array (Array Byte) × ℤ × ℤ × Array Byte × List (Array Byte) → List (Array Byte) × ℤ ✗ BadPack
+  shared, _, n, room, _, found           ↦ (found, room)   when n ≥ #shared
+  shared, rests, n, room, before, found  ↦ (item_at shared n, item_at rests n) ▷ (same, rest ↦ ensure (same ≥ 0 ∧ same ≤ #before) 0 "a text repeats too much" ▷ (_ ↦ paid room (same + #rest) ▷ (room ↦ (same = 0 ▷ (True ↦ rest; False ↦ joined [part before 0 same, rest])) ▷ (now ↦
+      each_delta_blob shared rests (n + 1) room now (now ∷ found)))))
+
+split_bytes : Array Byte × ℤ → Array Byte
+  content, width ↦ #content / larger width 1 ▷ (count ↦ array_by (count * width) (i ↦ item_at content (i / count + i mod count * width)))
+
+whole_bytes : Array Byte × ℤ × ℤ × ℤ × ℤ → Array Byte ✗ BadPack
+  src, at, end, width, count ↦ ensure (at + count * width ≤ end) at "the content is too short" ▷ (_ ↦ array_by (count * width) (i ↦ item_at src (at + i mod width * count + i / width)))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+run_bytes : Array ℤ × ℤ → Array Byte
+  a, width ↦ joined (reverse (each_written_run a width 0 0 []))
+
+each_written_run : Array ℤ × ℤ × ℤ × ℤ × List (Array Byte) → List (Array Byte)
+  trust finishes
+  a, width, from, at, found  ↦ at ≥ #a ▷ (
+      True ↦ literal_run a width from at found;
+      False ↦ same_until a (item_at a at) at ▷ (end ↦ end - at ≥ 8 ▷ (
+      True ↦ each_written_run a width end end (joined [to_varint ((end - at) * 2), low_bytes (item_at a at) ((width + 7) / 8)] ∷ literal_run a width from at found);
+      False ↦ each_written_run a width from (at + 8) found)))
+
+packed_bytes : Array ℤ × ℤ × ℤ → Array Byte
+  a, least, width ↦ width = 0 ▷ (True ↦ zeros 0; False ↦ bits_held (each_packed (bits_out (array ((#a * width + 7) / 8 + 16) 0) 0) a 0 (#a) width least))
+
+same_until : Array ℤ × ℤ × ℤ → ℤ
+  a, value, at  ↦ same_until a value (at + 1)   when at < #a ∧ item_at a at = value
+  _, _, at      ↦ at
+
+literal_run : Array ℤ × ℤ × ℤ × ℤ × List (Array Byte) → List (Array Byte)
+  _, _, from, end, found      ↦ found   when from ≥ end
+  a, width, from, end, found  ↦ (end - from + 7) / 8 ▷ (groups ↦ bits_held (each_packed (bits_out (array (groups * width + 16) 0) 0) a from (from + groups * 8) width 0) ∷ to_varint (groups * 2 + 1) ∷ found)
+
+each_packed : BitsOut × Array ℤ × ℤ × ℤ × ℤ × ℤ → BitsOut
+  to, _, at, end, _, _          ↦ to   when at ≥ end
+  to, a, at, end, width, least  ↦ (at < #a ▷ (True ↦ item_at a at - least; False ↦ 0)) ▷ (n ↦ each_packed (width ≤ 48 ▷ (True ↦ put_bits to n (width mod 49); False ↦ put_bits (put_bits to (n mod 0x100000000) 32) (n / 0x100000000) ((width - 32) mod 49))) a (at + 1) end width least)
+
+delta_bytes : Array ℤ × ℤ → Array Byte
+  a, bits ↦ #a = 0 ▷ (True ↦ joined [to_varint 128, to_varint 4, [0], [0]]; False ↦ array_by (#a - 1) (i ↦ wrapped (item_at a (i + 1) - item_at a i) bits) ▷ (deltas ↦
+      joined ([to_varint 128, to_varint 4, to_varint (#a), to_varint (zigzag (item_at a 0))] ⧺ each_delta_written deltas bits 0)))
+
+each_delta_written : Array ℤ × ℤ × ℤ → List (Array Byte)
+  deltas, _, at     ↦ []   when at ≥ #deltas
+  deltas, bits, at  ↦ (at + 128 < #deltas ▷ (True ↦ at + 128; False ↦ #deltas)) ▷ (end ↦ least_in deltas (at + 1) end (item_at deltas at) ▷ (least ↦ array_by (end - at) (i ↦ item_at deltas (at + i) - least) ▷ (block ↦
+      array_by 4 (k ↦ bits_for (most_in block (k * 32) (k * 32 + 32) 0) mod 256) ▷ (widths ↦ [to_varint (zigzag least), widths] ⧺ map [0, 1, 2, 3] (k ↦ delta_part block widths k) ⧺ each_delta_written deltas bits (at + 128)))))
+
+delta_part : Array ℤ × Array Byte × ℤ → Array Byte
+  block, widths, k ↦ item_at widths k ▷ (width ↦ width = 0 ▷ (True ↦ zeros 0; False ↦ bits_held (each_packed (bits_out (array (width * 4 + 16) 0) 0) block (k * 32) (k * 32 + 32) width 0)))
+
+least_in : Array ℤ × ℤ × ℤ × ℤ → ℤ
+  _, at, end, found  ↦ found   when at ≥ end
+  a, at, end, found  ↦ least_in a (at + 1) end (item_at a at < found ▷ (True ↦ item_at a at; False ↦ found))
+
+most_in : Array ℤ × ℤ × ℤ × ℤ → ℤ
+  a, at, end, found  ↦ found   when at ≥ end ∨ at ≥ #a
+  a, at, end, found  ↦ most_in a (at + 1) end (item_at a at > found ▷ (True ↦ item_at a at; False ↦ found))
+
+delta_blob_bytes : Array (Array Byte) → Array Byte
+  a ↦ array_by (#a) (i ↦ i = 0 ▷ (True ↦ 0; False ↦ shared_size (item_at a (i - 1)) (item_at a i) 0)) ▷ (shared ↦ joined [delta_bytes shared 32, delta_bytes (array_by (#a) (i ↦ #(item_at a i) - item_at shared i)) 32, all_bytes (array_by (#a) (i ↦ item_at a i ▷ (b ↦ part b (item_at shared i) (#b - item_at shared i))))])
+
+shared_size : Array Byte × Array Byte × ℤ → ℤ
+  a, b, n  ↦ shared_size a b (n + 1)   when n < #a ∧ n < #b ∧ item_at a n = item_at b n
+  _, _, n  ↦ n

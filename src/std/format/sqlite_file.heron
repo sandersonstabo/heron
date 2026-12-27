@@ -1,0 +1,457 @@
+gives Database ⊎, Value ⊎, Entry ⊎, Table ⊎, Member ⊎, Affinity ⊎, open, open_with_log, schema, table, rows, fold_rows, row_at, records, table_from
+
+use std/compress/output (BadPack)
+use std/data/list as lists
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/words
+use std/encoding/hex
+use std/encoding/utf16 (from_utf16, from_utf16_big)
+use std/format/binary
+use std/number/float (read_float)
+use std/number/integer as integers
+use std/text/text (lower, trim, starts_with, holds)
+
+Summed   = ℤ mod 2^32
+Value    = Null ⊎ Whole ℤ ⊎ Real F64 ⊎ Letters Text ⊎ Blob (Array Byte)
+Coding   = Utf8 ⊎ LowUtf16 ⊎ HighUtf16
+Database = Database {file : Array Byte, log : Array Byte, moved : Map ℤ ℤ, page_size : ℤ, usable : ℤ, pages : ℤ, coding : Coding, user_version : ℤ, application : ℤ, changes : ℤ}
+Entry    = Entry {kind : Text, name : Text, on : Text, root : ℤ, sql : Text}
+Affinity = Wholes ⊎ Reals ⊎ Numbers ⊎ Texts ⊎ Anything
+Member   = Member {name : Text, declared : Text, affinity : Affinity, default : Maybe Value, kept : Bool, key : ℤ}
+Table    = Table {name : Text, root : ℤ, members : List Member, keyed : Bool, alias : ℤ, order : List ℤ}
+Token    = Word Text ⊎ Name Text ⊎ Quoted Text ⊎ Bytes (Array Byte) ⊎ Number Text ⊎ Mark Text
+Walk     = Walk {room : ℤ, left : ℤ}
+Log      = Log {moved : Map ℤ ℤ, pages : ℤ}
+
+deepest = 40
+
+open : Array Byte → Database ✗ BadPack
+  file ↦ open_with_log file []
+
+open_with_log : Array Byte × Array Byte → Database ✗ BadPack
+  file, log ↦ log_size log ▷ (
+      Some size ↦ log_pages log size (#log ≥ 32 ∧ item_at log 3 mod 2 = 1) ▷ (l ↦ l.pages = 0 ▷ (True ↦ opened file [] maps.empty 0; False ↦ opened file log l.moved l.pages));
+      None ↦ opened file [] maps.empty 0)
+
+opened : Array Byte × Array Byte × Map ℤ ℤ × ℤ → Database ✗ BadPack
+  file, log, moved, pages ↦ (maps.find moved 1 ▷ (Some at ↦ piece log at 100; None ↦ #file = 0 ▷ (True ↦ empty_head (); False ↦ piece file 0 100))) ▷ (head ↦
+      ensure (part head 0 16 = joined [bytes "SQLite format 3", [0]]) 0 "this is not an SQLite database" ▷ (_ ↦ page_size_of (high_number head 16 2) ▷ (page_size ↦ page_size - item_at head 20 ▷ (usable ↦ ensure (usable ≥ 480) 20 "the pages are too small" ▷ (_ ↦
+      Database {file, log, moved, page_size, usable, pages = pages > 0 ▷ (True ↦ pages; False ↦ page_count head (#file / page_size)), coding = coding_of (high_number head 56 4), user_version = high_signed head 60 4, application = high_signed head 68 4, changes = high_number head 40 4})))))
+
+empty_head : 𝟙 → Array Byte
+  _ ↦ joined [bytes "SQLite format 3", [0, 16, 0, 1, 1, 0, 64, 32, 32], zeros 76]
+
+page_size_of : ℤ → ℤ ✗ BadPack
+  1  ↦ 65536
+  n  ↦ ensure (lists.any [512, 1024, 2048, 4096, 8192, 16384, 32768] (size ↦ size = n)) 16 "the pages have a wrong size" ▷ (_ ↦ n)
+
+page_count : Array Byte × ℤ → ℤ
+  head, held ↦ (whole_in head 28, whole_in head 24 = whole_in head 92) ▷ (told, fresh ↦ told > 0 ∧ fresh ∧ told ≤ held ▷ (True ↦ told; False ↦ held))
+
+whole_in : Array Byte × ℤ → ℤ
+  b, at ↦ residue (load32_big b at)
+
+coding_of : ℤ → Coding ✗ BadPack
+  0  ↦ Utf8
+  1  ↦ Utf8
+  2  ↦ LowUtf16
+  3  ↦ HighUtf16
+  _  ✗ BadPack 56 "there is no such encoding of text"
+
+log_size : Array Byte → Maybe ℤ
+  log ↦ #log < 32 ∨ whole_in log 0 / 2 ≠ 0x1bbf8341 ∨ whole_in log 4 ≠ 3007000 ▷ (
+      True ↦ None;
+      False ↦ summed log 0 24 (item_at log 3 mod 2 = 1) (0 mod Summed) (0 mod Summed) ▷ (a, b ↦ a = load32_big log 24 ∧ b = load32_big log 28 ▷ (True ↦ log_page_size (whole_in log 8); False ↦ None)))
+
+log_page_size : ℤ → Maybe ℤ
+  n ↦ lists.any [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536] (size ↦ size = n) ▷ (True ↦ Some n; False ↦ None)
+
+summed : Array Byte × ℤ × ℤ × Bool × Summed × Summed → Summed × Summed
+  _, at, end, _, a, b       ↦ (a, b)   when at + 8 > end
+  log, at, end, high, a, b  ↦ (high ▷ (True ↦ (load32_big log at, load32_big log (at + 4)); False ↦ (load32 log at, load32 log (at + 4)))) ▷ (x, y ↦ a + x + b ▷ (a ↦ summed log (at + 8) end high a (b + y + a)))
+
+log_pages : Array Byte × ℤ × Bool → Log
+  log, size, high ↦ each_frame log size high 32 (load32_big log 24) (load32_big log 28) maps.empty (Log {moved = maps.empty, pages = 0})
+
+each_frame : Array Byte × ℤ × Bool × ℤ × Summed × Summed × Map ℤ ℤ × Log → Log
+  trust finishes
+  log, size, high, at, a, b, seen, kept  ↦ at + 24 + size > #log ∨ load32_big log (at + 8) ≠ load32_big log 16 ∨ load32_big log (at + 12) ≠ load32_big log 20 ∨ whole_in log at = 0 ▷ (
+      True ↦ kept;
+      False ↦ summed log at (at + 8) high a b ▷ (a, b ↦ summed log (at + 24) (at + 24 + size) high a b ▷ (a, b ↦ a ≠ load32_big log (at + 16) ∨ b ≠ load32_big log (at + 20) ▷ (
+      True ↦ kept;
+      False ↦ maps.put seen (whole_in log at) (at + 24) ▷ (seen ↦ each_frame log size high (at + 24 + size) a b seen (whole_in log (at + 4) > 0 ▷ (True ↦ Log {moved = seen, pages = whole_in log (at + 4)}; False ↦ kept)))))))
+
+page_in : Database × ℤ → Array Byte ✗ BadPack
+  db, n ↦ ensure (n ≥ 1 ∧ n ≤ db.pages) (n * db.page_size) "there is no such page" ▷ (_ ↦ maps.find db.moved n ▷ (Some at ↦ piece db.log at db.page_size; None ↦ piece db.file ((n - 1) * db.page_size) db.page_size))
+
+number_at : Array Byte × ℤ → ℤ × ℤ ✗ BadPack
+  b, at ↦ each_seven b at 0 0
+
+each_seven : Array Byte × ℤ × ℤ × ℤ → ℤ × ℤ ✗ BadPack
+  trust finishes
+  b, at, n, held  ↦ high_number b at 1 ▷ (x ↦ n = 8 ▷ (
+      True ↦ (signed (held * 256 + x) 64, at + 1);
+      False ↦ x < 128 ▷ (True ↦ (held * 128 + x, at + 1); False ↦ each_seven b (at + 1) (n + 1) (held * 128 + x - 128))))
+
+fold_tree : ∀ A. Database × ℤ × Bool × ℤ × Walk × A × (A × ℤ × Array Byte → A ✗ BadPack) → A × Walk ✗ BadPack
+  trust finishes
+  db, n, by_key, depth, walk, found, f  ↦ ensure (depth < deepest ∧ walk.left > 0) (n * db.page_size) "the pages of a tree go in circles" ▷ (_ ↦ page_in db n ▷ (page ↦ (n = 1 ▷ (True ↦ 100; False ↦ 0)) ▷ (base ↦ (item_at page base, high_number page (base + 3) 2) ▷ (kind, count ↦
+      ensure (kind = (by_key ▷ (True ↦ 13; False ↦ 10)) ∨ kind = (by_key ▷ (True ↦ 5; False ↦ 2))) (n * db.page_size) "a page has another kind than its tree" ▷ (_ ↦ walk {left = walk.left - 1} ▷ (walk ↦ kind ≥ 10 ▷ (
+      True ↦ each_leaf_cell db page by_key (base + 8) count walk found f;
+      False ↦ each_inner_cell db page by_key depth (base + 12) count walk found f ▷ (found, walk ↦ fold_tree db (high_number page (base + 8) 4) by_key (depth + 1) walk found f))))))))
+
+each_leaf_cell : ∀ A. Database × Array Byte × Bool × ℤ × ℤ × Walk × A × (A × ℤ × Array Byte → A ✗ BadPack) → A × Walk ✗ BadPack
+  _, _, _, _, count, walk, found, _            ↦ (found, walk)   when count ≤ 0
+  db, page, by_key, at, count, walk, found, f  ↦ number_at page (high_number page at 2) ▷ (size, from ↦ (by_key ▷ (True ↦ number_at page from; False ↦ (0, from))) ▷ (key, from ↦ content_of db page by_key from size walk ▷ (content, walk ↦
+      each_leaf_cell db page by_key (at + 2) (count - 1) walk (f found key content) f)))
+
+each_inner_cell : ∀ A. Database × Array Byte × Bool × ℤ × ℤ × ℤ × Walk × A × (A × ℤ × Array Byte → A ✗ BadPack) → A × Walk ✗ BadPack
+  trust finishes
+  _, _, _, _, _, count, walk, found, _                ↦ (found, walk)   when count ≤ 0
+  db, page, by_key, depth, at, count, walk, found, f  ↦ high_number page at 2 ▷ (cell ↦ fold_tree db (high_number page cell 4) by_key (depth + 1) walk found f ▷ (found, walk ↦ by_key ▷ (
+      True ↦ each_inner_cell db page by_key depth (at + 2) (count - 1) walk found f;
+      False ↦ number_at page (cell + 4) ▷ (size, from ↦ content_of db page False from size walk ▷ (content, walk ↦ each_inner_cell db page by_key depth (at + 2) (count - 1) walk (f found 0 content) f)))))
+
+content_of : Database × Array Byte × Bool × ℤ × ℤ × Walk → Array Byte × Walk ✗ BadPack
+  db, page, by_key, at, size, walk ↦ ensure (size ≥ 0 ∧ size ≤ db.pages * db.page_size) at "a row is larger than the file" ▷ (_ ↦ ensure (size + 32 ≤ walk.room) at "too_large" ▷ (_ ↦ walk {room = walk.room - size - 32} ▷ (walk ↦ local_size db.usable by_key size ▷ (local ↦ local = size ▷ (
+      True ↦ (piece page at size, walk);
+      False ↦ (joined (piece page at local ∷ each_overflow db (high_number page (at + local) 4) (size - local)), walk))))))
+
+local_size : ℤ × Bool × ℤ → ℤ
+  usable, by_key, size ↦ ((usable - 12) * 32 / 255 - 23, by_key ▷ (True ↦ usable - 35; False ↦ (usable - 12) * 64 / 255 - 23)) ▷ (least, most ↦ size ≤ most ▷ (
+      True ↦ size;
+      False ↦ least + (size - least) mod (usable - 4) ▷ (n ↦ n ≤ most ▷ (True ↦ n; False ↦ least))))
+
+each_overflow : Database × ℤ × ℤ → List (Array Byte) ✗ BadPack
+  trust finishes
+  db, n, left  ↦ left ≤ 0 ▷ (True ↦ []; False ↦ page_in db n ▷ (page ↦ (left < db.usable - 4 ▷ (True ↦ left; False ↦ db.usable - 4)) ▷ (size ↦ part page 4 size ∷ each_overflow db (high_number page 0 4) (left - size))))
+
+values_in : Coding × Array Byte → List Value ✗ BadPack
+  coding, b ↦ number_at b 0 ▷ (head, at ↦ ensure (head ≥ at ∧ head ≤ #b) 0 "the head of a row is too long" ▷ (_ ↦ each_value coding b at head head []))
+
+each_value : Coding × Array Byte × ℤ × ℤ × ℤ × List Value → List Value ✗ BadPack
+  trust finishes
+  coding, b, at, head, from, found  ↦ at ≥ head ▷ (True ↦ reverse found; False ↦ number_at b at ▷ (kind, after ↦ size_of kind ▷ (size ↦ ensure (kind ≥ 0 ∧ from + size ≤ #b) at "a value is too long" ▷ (_ ↦
+      each_value coding b after head (from + size) (value_of coding b from kind size ∷ found)))))
+
+size_of : ℤ → ℤ
+  5     ↦ 6
+  6     ↦ 8
+  7     ↦ 8
+  kind  ↦ kind ≥ 12 ▷ (True ↦ (kind - 12) / 2; False ↦ kind ≥ 8 ▷ (True ↦ 0; False ↦ kind))
+
+value_of : Coding × Array Byte × ℤ × ℤ × ℤ → Value ✗ BadPack
+  coding, b, at, kind, size ↦ kind ▷ (
+      0 ↦ Null;
+      7 ↦ real_from (load64_big b at);
+      8 ↦ Whole 0;
+      9 ↦ Whole 1;
+      10 ✗ BadPack at "there is no such kind of value";
+      11 ✗ BadPack at "there is no such kind of value";
+      _ ↦ kind < 12 ▷ (True ↦ Whole (high_signed b at size); False ↦ kind mod 2 = 0 ▷ (True ↦ Blob (part b at size); False ↦ text_value coding (part b at size))))
+
+real_from : ℤ mod 2^64 → Value
+  bits ↦ float_of_bits bits ▷ (x ↦ x < 0 ∨ x ≥ 0 ▷ (True ↦ Real x; False ↦ Null))
+
+text_value : Coding × Array Byte → Value
+  Utf8, b       ↦ text_of_bytes b ▷ (Some t ↦ Letters t; None ↦ Blob b)
+  LowUtf16, b   ↦ from_utf16 b ▷ (t ↦ Letters t; ✗ _ ↦ Blob b)
+  HighUtf16, b  ↦ from_utf16_big b ▷ (t ↦ Letters t; ✗ _ ↦ Blob b)
+
+tree : ∀ A. Database × ℤ × Bool × ℤ × A × (A × ℤ × Array Byte → A ✗ BadPack) → A ✗ BadPack
+  db, root, by_key, limit, start, f ↦ fold_tree db root by_key 0 (Walk {room = limit, left = db.pages}) start f ▷ (found, _ ↦ found; ✗ BadPack at why ✗ why = "too_large" ▷ (True ↦ TooLarge limit; False ↦ BadPack at why); ✗ e ✗ e)
+
+records : Database × ℤ × Bool × ℤ → List (ℤ × List Value) ✗ BadPack
+  db, root, by_key, limit ↦ reverse (tree db root by_key limit [] (found, key, content ↦ (key, values_in db.coding content) ∷ found))
+
+schema : Database × ℤ → List Entry ✗ BadPack
+  db, limit ↦ db.pages = 0 ▷ (True ↦ []; False ↦ lists.flat_map (records db 1 True limit) (_, values ↦ entry_of values))
+
+entry_of : List Value → List Entry
+  [kind, name, on, root, sql]  ↦ [Entry {kind = text_or kind, name = text_or name, on = text_or on, root = root ▷ (Whole n ↦ n; _ ↦ 0), sql = text_or sql}]
+  _                            ↦ []
+
+text_or : Value → Text
+  Letters t  ↦ t
+  _          ↦ ""
+
+schema_table = Table {name = "sqlite_schema", root = 1, members = map ["type", "name", "tbl_name", "rootpage", "sql"] (name ↦ Member {name, declared = "TEXT", affinity = Anything, default = None, kept = True, key = 0}), keyed = True, alias = -1, order = [0, 1, 2, 3, 4]}
+
+table : Database × Text × ℤ → Table ✗ BadPack
+  db, name, limit ↦ lower name ▷ (wanted ↦ wanted = "sqlite_schema" ∨ wanted = "sqlite_master" ▷ (
+      True ↦ schema_table;
+      False ↦ lists.find_first (schema db limit) (e ↦ e.kind = "table" ∧ lower e.name = wanted) ▷ (
+      Some e ↦ ensure (e.root > 0) 0 ("no rows are kept for the table " ⧺ name) ▷ (_ ↦ (table_from e.sql) {name = e.name, root = e.root});
+      None ✗ BadPack 0 ("there is no table " ⧺ name))))
+
+rows : Database × Text × ℤ → List (List Value) ✗ BadPack
+  db, name, limit ↦ reverse (fold_rows db (table db name limit) limit [] (found, _, values ↦ values ∷ found))
+
+fold_rows : ∀ A. Database × Table × ℤ × A × (A × ℤ × List Value → A) → A ✗ BadPack
+  db, t, limit, start, f ↦ db.pages = 0 ▷ (True ↦ start; False ↦ tree db t.root t.keyed limit start (found, key, content ↦ f found key (row_values t key (values_in db.coding content))))
+
+row_at : Database × Table × ℤ × ℤ → Maybe (List Value) ✗ BadPack
+  db, t, key, limit ↦ ensure t.keyed 0 "the rows of this table have no numbers" ▷ (_ ↦ db.pages = 0 ▷ (True ↦ None; False ↦ found_at db t key t.root 0 (Walk {room = limit, left = db.pages}) ▷ (found ↦ found; ✗ BadPack at why ✗ why = "too_large" ▷ (True ↦ TooLarge limit; False ↦ BadPack at why); ✗ e ✗ e)))
+
+found_at : Database × Table × ℤ × ℤ × ℤ × Walk → Maybe (List Value) ✗ BadPack
+  trust finishes
+  db, t, key, n, depth, walk  ↦ ensure (depth < deepest) (n * db.page_size) "the pages of a tree go in circles" ▷ (_ ↦ page_in db n ▷ (page ↦ (n = 1 ▷ (True ↦ 100; False ↦ 0)) ▷ (base ↦ (item_at page base, high_number page (base + 3) 2) ▷ (
+      13, count ↦ place_of_key page True key (base + 8) 0 count ▷ (at ↦ at = count ▷ (True ↦ None; False ↦ number_at page (high_number page (base + 8 + at * 2) 2) ▷ (size, from ↦ number_at page from ▷ (here, from ↦ here = key ▷ (
+      True ↦ content_of db page True from size walk ▷ (content, _ ↦ Some (row_values t key (values_in db.coding content)));
+      False ↦ None)))));
+      5, count ↦ place_of_key page False key (base + 12) 0 count ▷ (at ↦ found_at db t key (at = count ▷ (True ↦ high_number page (base + 8) 4; False ↦ high_number page (high_number page (base + 12 + at * 2) 2) 4)) (depth + 1) walk);
+      _ ✗ BadPack (n * db.page_size) "a page has another kind than its tree"))))
+
+place_of_key : Array Byte × Bool × ℤ × ℤ × ℤ × ℤ → ℤ ✗ BadPack
+  trust finishes
+  page, leaf, key, base, low, high  ↦ low ≥ high ▷ (True ↦ low; False ↦ (low + high) / 2 ▷ (middle ↦ high_number page (base + middle * 2) 2 ▷ (cell ↦ (leaf ▷ (True ↦ number_at page cell ▷ (_, after ↦ number_at page after); False ↦ number_at page (cell + 4))) ▷ (here, _ ↦ here < key ▷ (
+      True ↦ place_of_key page leaf key base (middle + 1) high;
+      False ↦ place_of_key page leaf key base low middle)))))
+
+row_values : Table × ℤ × List Value → List Value
+  t, key, values ↦ t.order ▷ (
+      [] ↦ values;
+      order ↦ each_member t.members order values (maps.map_from (lists.zip order values)) key t.alias 0)
+
+each_member : List Member × List ℤ × List Value × Map ℤ Value × ℤ × ℤ × ℤ → List Value
+  [], _, _, _, _, _, _                          ↦ []
+  m ∷ rest, order, values, held, key, alias, n  ↦ (n = alias ▷ (True ↦ Whole key; False ↦ maps.find held n ▷ (Some v ↦ read_as m.affinity v; None ↦ m.default ▷ (Some v ↦ v; None ↦ Null)))) ∷ each_member rest order values held key alias (n + 1)
+
+read_as : Affinity × Value → Value
+  Reals, Whole n  ↦ Real (float n)
+  _, v            ↦ v
+
+table_from : Text → Table ✗ BadPack
+  sql ↦ tokens (bytes sql) 0 [] ▷ (all ↦ inside_first all ▷ (parts, after ↦ parted parts 0 [] [] ▷ (parts ↦ (keep parts is_member, keep parts (p ↦ ¬ (is_member p))) ▷ (members, rules ↦ map members member_of ▷ (members ↦
+      (has_words after ["without", "rowid"], key_names rules) ▷ (bare, keys ↦ (keys = [] ▷ (True ↦ map (keep members (m ↦ m.key > 0)) (m ↦ lower m.name); False ↦ keys)) ▷ (keys ↦ (has_words after ["strict"] ▷ (True ↦ map members strict_member; False ↦ members)) ▷ (members ↦
+      Table {name = "", root = 0, members, keyed = ¬ bare, alias = bare ▷ (True ↦ -1; False ↦ alias_in members keys 0), order = stored_order members (bare ▷ (True ↦ keys; False ↦ []))}))))))))
+
+strict_member : Member → Member
+  m ↦ lower m.declared = "any" ▷ (True ↦ m {affinity = Anything}; False ↦ m)
+
+alias_in : List Member × List Text × ℤ → ℤ
+  m ∷ rest, [key], n  ↦ lower m.name = key ∧ lower m.declared = "integer" ∧ m.key ≠ 2 ▷ (True ↦ n; False ↦ alias_in rest [key] (n + 1))
+  _, _, _             ↦ -1
+
+stored_order : List Member × List Text → List ℤ
+  members, keys ↦ lists.zip (lists.range 0 (#members)) members ▷ (all ↦ lists.unique_by (lists.flat_map keys (key ↦ map (keep all (_, m ↦ lower m.name = key)) (n, _ ↦ n))) decimal ▷ (first ↦
+      first ⧺ map (keep all (n, m ↦ m.kept ∧ ¬ (lists.any first (k ↦ k = n)))) (n, _ ↦ n)))
+
+is_member : List Token → Bool
+  Word w ∷ _  ↦ ¬ (lists.any ["constraint", "primary", "unique", "check", "foreign"] (k ↦ k = lower w))
+  []          ↦ False
+  _           ↦ True
+
+key_names : List (List Token) → List Text
+  []           ↦ []
+  rule ∷ rest  ↦ without_name rule ▷ (
+      Word p ∷ Word k ∷ more ↦ lower p = "primary" ∧ lower k = "key" ▷ (True ↦ inside_or more ▷ (inner ↦ lists.flat_map (parted_or inner) first_name); False ↦ key_names rest);
+      _ ↦ key_names rest)
+
+without_name : List Token → List Token
+  Word w ∷ t ∷ rest  ↦ lower w = "constraint" ▷ (True ↦ rest; False ↦ Word w ∷ t ∷ rest)
+  tokens             ↦ tokens
+
+first_name : List Token → List Text
+  Word w ∷ _    ↦ [lower w]
+  Name w ∷ _    ↦ [lower w]
+  Quoted w ∷ _  ↦ [lower w]
+  _             ↦ []
+
+inside_or : List Token → List Token
+  all ↦ inside_first all ▷ (inner, _ ↦ inner; ✗ _ ↦ [])
+
+parted_or : List Token → List (List Token)
+  all ↦ parted all 0 [] []
+
+inside_first : List Token → List Token × List Token ✗ BadPack
+  []               ✗ BadPack 0 "the table has no columns"
+  Mark "(" ∷ rest  ↦ until_close rest 0 []
+  _ ∷ rest         ↦ inside_first rest
+
+until_close : List Token × ℤ × List Token → List Token × List Token ✗ BadPack
+  [], _, _                       ✗ BadPack 0 "a bracket does not close"
+  Mark ")" ∷ rest, depth, found  ↦ depth = 0 ▷ (True ↦ (reverse found, rest); False ↦ until_close rest (depth - 1) (Mark ")" ∷ found))
+  Mark "(" ∷ rest, depth, found  ↦ until_close rest (depth + 1) (Mark "(" ∷ found)
+  t ∷ rest, depth, found         ↦ until_close rest depth (t ∷ found)
+
+parted : List Token × ℤ × List Token × List (List Token) → List (List Token)
+  [], _, [], parts                    ↦ reverse parts
+  [], _, now, parts                   ↦ reverse (reverse now ∷ parts)
+  Mark "," ∷ rest, 0, now, parts      ↦ parted rest 0 [] (reverse now ∷ parts)
+  Mark "(" ∷ rest, depth, now, parts  ↦ parted rest (depth + 1) (Mark "(" ∷ now) parts
+  Mark ")" ∷ rest, depth, now, parts  ↦ parted rest (depth - 1) (Mark ")" ∷ now) parts
+  t ∷ rest, depth, now, parts         ↦ parted rest depth (t ∷ now) parts
+
+has_words : List Token × List Text → Bool
+  [], _            ↦ False
+  t ∷ rest, words  ↦ begins (t ∷ rest) words ∨ has_words rest words
+
+begins : List Token × List Text → Bool
+  _, []                     ↦ True
+  Word w ∷ rest, k ∷ words  ↦ lower w = k ∧ begins rest words
+  _, _                      ↦ False
+
+member_of : List Token → Member
+  t ∷ rest  ↦ declared_type rest [] ▷ (declared, rules ↦ affinity_of (lower declared) ▷ (affinity ↦ key_rule rules ▷ (key ↦ Member {name = token_text t, declared, affinity, default = default_in rules ▷ ([] ↦ None; found ↦ literal affinity found), kept = ¬ (is_made rules) ∨ has_words rules ["stored"], key})))
+  []        ↦ Member {name = "", declared = "", affinity = Anything, default = None, kept = True, key = 0}
+
+token_text : Token → Text
+  Word w    ↦ w
+  Name w    ↦ w
+  Quoted w  ↦ w
+  Number w  ↦ w
+  Mark w    ↦ w
+  Bytes _   ↦ ""
+
+rule_words = ["constraint", "primary", "not", "null", "unique", "check", "default", "collate", "references", "generated", "as"]
+
+declared_type : List Token × List Text → Text × List Token
+  trust finishes
+  Word w ∷ rest, found    ↦ lists.any rule_words (k ↦ k = lower w) ▷ (True ↦ (join (reverse found) " ", Word w ∷ rest); False ↦ declared_type rest (w ∷ found))
+  Name w ∷ rest, found    ↦ declared_type rest (w ∷ found)
+  Quoted w ∷ rest, found  ↦ declared_type rest (w ∷ found)
+  Mark "(" ∷ rest, found  ↦ after_close rest ▷ (inner, rest ↦ declared_type rest ((found ▷ (last ∷ more ↦ [last ⧺ "(" ⧺ inner ⧺ ")"] ⧺ more; [] ↦ ["(" ⧺ inner ⧺ ")"]))))
+  rest, found             ↦ (join (reverse found) " ", rest)
+
+after_close : List Token → Text × List Token
+  []               ↦ ("", [])
+  Mark ")" ∷ rest  ↦ ("", rest)
+  t ∷ rest         ↦ after_close rest ▷ (inner, after ↦ (token_text t ⧺ inner, after))
+
+affinity_of : Text → Affinity
+  t ↦ holds t "int" ▷ (True ↦ Wholes; False ↦ holds t "char" ∨ holds t "clob" ∨ holds t "text" ▷ (True ↦ Texts; False ↦ t = "" ∨ holds t "blob" ▷ (True ↦ Anything; False ↦ holds t "real" ∨ holds t "floa" ∨ holds t "doub" ▷ (True ↦ Reals; False ↦ Numbers))))
+
+outer_rules : List Token × ℤ → List Token
+  [], _                   ↦ []
+  Mark "(" ∷ rest, depth  ↦ outer_rules rest (depth + 1)
+  Mark ")" ∷ rest, depth  ↦ outer_rules rest (depth - 1)
+  t ∷ rest, depth         ↦ depth = 0 ▷ (True ↦ t ∷ outer_rules rest depth; False ↦ outer_rules rest depth)
+
+key_rule : List Token → ℤ
+  rules ↦ outer_rules rules 0 ▷ (outer ↦ has_words outer ["primary", "key", "desc"] ▷ (True ↦ 2; False ↦ has_words outer ["primary", "key"] ▷ (True ↦ 1; False ↦ 0)))
+
+is_made : List Token → Bool
+  trust finishes
+  []               ↦ False
+  Word w ∷ rest    ↦ lower w = "as" ∨ (lower w = "constraint" ▷ (True ↦ is_made (lists.drop rest 1); False ↦ is_made rest))
+  Mark "(" ∷ rest  ↦ is_made (until_close rest 0 [] ▷ (_, after ↦ after; ✗ _ ↦ []))
+  _ ∷ rest         ↦ is_made rest
+
+default_in : List Token → List Token
+  trust finishes
+  []               ↦ []
+  Word w ∷ rest    ↦ lower w = "default" ▷ (True ↦ rest; False ↦ default_in rest)
+  Mark "(" ∷ rest  ↦ default_in (until_close rest 0 [] ▷ (_, after ↦ after; ✗ _ ↦ []))
+  _ ∷ rest         ↦ default_in rest
+
+literal : Affinity × List Token → Maybe Value
+  kind, Mark "(" ∷ rest          ↦ literal kind rest
+  kind, Mark "-" ∷ Number n ∷ _  ↦ Some (number_stored kind n True)
+  kind, Mark "+" ∷ Number n ∷ _  ↦ Some (number_stored kind n False)
+  kind, Number n ∷ _             ↦ Some (number_stored kind n False)
+  kind, Quoted t ∷ _             ↦ Some (stored_as kind (Letters t))
+  kind, Name t ∷ _               ↦ Some (stored_as kind (Letters t))
+  _, Bytes b ∷ _                 ↦ Some (Blob b)
+  kind, Word w ∷ _               ↦ lower w ▷ ("null" ↦ Some Null; "true" ↦ Some (stored_as kind (Whole 1)); "false" ↦ Some (stored_as kind (Whole 0)); _ ↦ Some (stored_as kind (Letters w)))
+  _, _                           ↦ None
+
+number_stored : Affinity × Text × Bool → Value
+  kind, t, below ↦ (kind, number_value t below) ▷ (
+      Texts, Real _ ↦ Letters ((below ▷ (True ↦ "-"; False ↦ "")) ⧺ t);
+      _, v ↦ stored_as kind v)
+
+number_value : Text × Bool → Value
+  t, below ↦ (starts_with (lower t) "0x" ▷ (True ↦ Whole (signed (from_hex_digits (lower t)) 64); False ↦ plain_number t)) ▷ (
+      Whole n ↦ below ∧ n ≤ 9223372036854775808 ▷ (True ↦ Whole (-n); False ↦ within_long (below ▷ (True ↦ -n; False ↦ n)));
+      Real x ↦ Real (below ▷ (True ↦ -x; False ↦ x));
+      v ↦ v)
+
+within_long : ℤ → Value
+  n ↦ n < 9223372036854775808 ∧ n ≥ -9223372036854775808 ▷ (True ↦ Whole n; False ↦ Real (float n))
+
+from_hex_digits : Text → ℤ
+  t ↦ hex_from (bytes t) 2 0
+
+hex_from : Array Byte × ℤ × ℤ → ℤ
+  b, at, n  ↦ n   when at ≥ #b
+  b, at, n  ↦ item_at b at ▷ (c ↦ hex_from b (at + 1) (n * 16 + (c ≥ 97 ▷ (True ↦ c - 87; False ↦ c - 48))))
+
+plain_number : Text → Value
+  t ↦ integers.whole t ▷ (n ↦ Whole n; ✗ _ ↦ read_float (full_fraction t) ▷ (x ↦ Real x; ✗ _ ↦ Letters t))
+
+full_fraction : Text → Text
+  t ↦ (starts_with t "." ▷ (True ↦ "0" ⧺ t; False ↦ t)) ▷ (t ↦ bytes t ▷ (b ↦ letters_of (joined (dotted b 0))))
+
+dotted : Array Byte × ℤ → List (Array Byte)
+  b, at  ↦ []   when at ≥ #b
+  b, at  ↦ (item_at b at = 46 ∧ (at + 1 ≥ #b ∨ item_at b (at + 1) < 48 ∨ item_at b (at + 1) > 57) ▷ (True ↦ these [46, 48]; False ↦ part b at 1)) ∷ dotted b (at + 1)
+
+stored_as : Affinity × Value → Value
+  trust finishes
+  Texts, Whole n   ↦ Letters (decimal n)
+  Reals, Whole n   ↦ Real (float n)
+  Anything, v      ↦ v
+  Texts, v         ↦ v
+  kind, Letters t  ↦ plain_number (trim t) ▷ (Letters _ ↦ Letters t; Whole n ↦ stored_as kind (within_long n); v ↦ stored_as kind v)
+  Reals, v         ↦ v
+  _, Real x        ↦ whole_part x ▷ (Some n ↦ float n ≤ x ∧ float n ≥ x ∧ n < 9223372036854775808 ∧ n > -9223372036854775808 ▷ (True ↦ Whole n; False ↦ Real x); None ↦ Real x)
+  _, v             ↦ v
+
+tokens : Array Byte × ℤ × List Token → List Token ✗ BadPack
+  trust finishes
+  b, at, found  ↦ at ≥ #b ▷ (True ↦ reverse found; False ↦ token_at b at ▷ (t, after ↦ tokens b after (t ▷ (Some t ↦ t ∷ found; None ↦ found))))
+
+token_at : Array Byte × ℤ → Maybe Token × ℤ ✗ BadPack
+  b, at ↦ (item_at b at, at + 1 < #b ▷ (True ↦ item_at b (at + 1); False ↦ 0)) ▷ (c, next ↦ c ≤ 32 ▷ (
+      True ↦ (None, at + 1);
+      False ↦ c = 45 ∧ next = 45 ▷ (
+          True ↦ (None, place_of b 10 at (#b));
+          False ↦ c = 47 ∧ next = 42 ▷ (
+              True ↦ (None, comment_end b (at + 2));
+              False ↦ c = 39 ▷ (
+                  True ↦ quoted_at b (at + 1) 39 ▷ (t, after ↦ (Some (Quoted t), after));
+                  False ↦ c = 34 ∨ c = 96 ▷ (
+                      True ↦ quoted_at b (at + 1) c ▷ (t, after ↦ (Some (Name t), after));
+                      False ↦ c = 91 ▷ (
+                          True ↦ place_of b 93 at (#b) ▷ (end ↦ (Some (Name (letters_of (part b (at + 1) (end - at - 1)))), end + 1));
+                          False ↦ (c = 88 ∨ c = 120) ∧ next = 39 ▷ (
+                          True ↦ quoted_at b (at + 2) 39 ▷ (t, after ↦ (Some (Bytes (from_hex t ▷ (x ↦ x; ✗ _ ↦ []))), after));
+                          False ↦ is_digit c ∨ c = 46 ∧ is_digit next ▷ (
+                              True ↦ number_end b at ▷ (end ↦ (Some (Number (letters_of (part b at (end - at)))), end));
+                              False ↦ is_letter c ▷ (
+                                  True ↦ word_end b at ▷ (end ↦ (Some (Word (letters_of (part b at (end - at)))), end));
+                                  False ↦ (Some (Mark (letters_of (part b at 1))), at + 1)))))))))))
+
+is_digit : ℤ → Bool
+  c ↦ c ≥ 48 ∧ c ≤ 57
+
+is_letter : ℤ → Bool
+  c ↦ c ≥ 65 ∧ c ≤ 90 ∨ c ≥ 97 ∧ c ≤ 122 ∨ c = 95 ∨ c = 36 ∨ c ≥ 128
+
+word_end : Array Byte × ℤ → ℤ
+  b, at  ↦ word_end b (at + 1)   when at < #b ∧ (is_letter (item_at b at) ∨ is_digit (item_at b at))
+  _, at  ↦ at
+
+number_end : Array Byte × ℤ → ℤ
+  b, at  ↦ number_end b (at + 1)   when at < #b ∧ (is_letter (item_at b at) ∨ is_digit (item_at b at) ∨ item_at b at = 46 ∨ at > 0 ∧ (item_at b at = 43 ∨ item_at b at = 45) ∧ (item_at b (at - 1) = 101 ∨ item_at b (at - 1) = 69))
+  _, at  ↦ at
+
+comment_end : Array Byte × ℤ → ℤ
+  b, at ↦ at + 1 ≥ #b ▷ (True ↦ #b; False ↦ item_at b at = 42 ∧ item_at b (at + 1) = 47 ▷ (True ↦ at + 2; False ↦ comment_end b (at + 1)))
+
+quoted_at : Array Byte × ℤ × ℤ → Text × ℤ ✗ BadPack
+  b, at, mark ↦ quoted_end b at mark ▷ (end ↦ (letters_of (joined (without_twice b at end mark)), end + 1))
+
+quoted_end : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  trust finishes
+  b, at, mark  ↦ at ≥ #b ▷ (True ✗ BadPack at "a quote does not end"; False ↦ item_at b at ≠ mark ▷ (True ↦ quoted_end b (at + 1) mark; False ↦ at + 1 < #b ∧ item_at b (at + 1) = mark ▷ (True ↦ quoted_end b (at + 2) mark; False ↦ at)))
+
+without_twice : Array Byte × ℤ × ℤ × ℤ → List (Array Byte)
+  trust finishes
+  b, at, end, mark  ↦ at ≥ end ▷ (True ↦ []; False ↦ mark_from b at end mark ▷ (stop ↦ stop ≥ end ▷ (True ↦ [part b at (end - at)]; False ↦ part b at (stop + 1 - at) ∷ without_twice b (stop + 2) end mark)))
+
+mark_from : Array Byte × ℤ × ℤ × ℤ → ℤ
+  b, at, end, mark  ↦ mark_from b (at + 1) end mark   when at < end ∧ item_at b at ≠ mark
+  _, at, _, _       ↦ at

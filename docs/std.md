@@ -47,9 +47,37 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `encoding/hex`, `encoding/base32`, `encoding/base58` | Bytes to text and back |
 | `encoding/percent`, `encoding/punycode`, `encoding/utf16` | Text in addresses and forms, in domain names, and in two-byte units |
 | `encoding/varint` | LEB128 numbers of any size, with and without a sign, and zigzag |
+| `format/arrow` | Apache Arrow: `read` for files and streams with a largest size, `batches` for the parts one by one, `write_file` and `write_stream`, packed with LZ4 or Zstandard and with dictionaries |
+| `format/binary` | What a reader of a binary format of your own needs: numbers in either byte order, pieces and texts, all checked against the end |
+| `format/column_bytes`, `format/column_codes`, `format/decimal_fractions` | What the formats with columns are made of: numbers side by side, runs, differences between numbers, and fractions kept as whole numbers |
+| `format/columns` | The table that `format/arrow` and `format/parquet` share: fields with their kinds, cells with gaps, rows inside rows, and `cut`, `picked` and `together` |
+| `format/elf` | `read` gives the segments, sections, symbols and relocations of a program or library in either width and byte order, and `write` puts them back. `object_file` and `executable` make new ones |
+| `format/flac` | `decode` for samples of up to 32 bits, `encode` and `encode_with` names and values, and `tags` |
+| `format/flatbuffers` | Reading the parts of a FlatBuffers table, and writing one |
+| `format/gif` | `decode` for the first picture and `decode_all` for an animation, `encode` and `encode_all`. More than 256 colours are brought down to the nearest 256 |
+| `format/high_bits` | Bits in a row that start with the highest one, read and written |
+| `format/jpeg` | `decode` for baseline and stepwise pictures, `encode`, and `encode_with` for the quality from 1 to 100 and halved colours |
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `format/layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
+| `format/parquet` | Apache Parquet: `read` with a largest size, `open`, `group` and `group_columns` for a part of a file, `write`, and `write_with` for the packing, the size of the groups and the way each column is written |
+| `format/pdf` | `open` reads the objects of a file, however they are kept, and finds them again when its table is broken. `pages`, `field` and `stream_content` go through them, and `pdf_file` writes objects |
+| `format/pdf_draw` | `document` makes pages of words, boxes, lines, pictures and photos with the standard fonts, `text_width` and `broken_lines` fit text |
+| `format/pdf_letters` | The letters and widths of the standard fonts, and the names of letters |
+| `format/pdf_objects` | One PDF object, read and written |
+| `format/pdf_text` | `file_text` and `page_text`, and `page_runs` with the place and size of each piece of text |
+| `format/picture` | The picture all picture formats read and write, and changing its channels |
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it |
+| `format/png` | `decode` with a largest number of pixels, and `encode`. Reads every kind, depth and interlacing, and `chunks` gives the rest of the file |
+| `format/sound` | The sound all sound formats read and write, with whole or fractional samples, changing their size, and taking channels apart and together |
+| `format/sqlite_file` | Reading an SQLite database file without SQLite: `open`, `open_with_log` for a file with its write-ahead log, `schema`, `rows` and `fold_rows` for the rows of a table, `row_at` for one row, and `records` for the content of an index |
+| `format/tar` | `unpack` and `pack` for ustar, pax and GNU archives |
+| `format/thrift` | Values in the compact form of Apache Thrift, read and written |
+| `format/vp8` | The lossy picture inside a WebP file, read |
+| `format/vp8l` | The lossless picture inside a WebP file, read and written |
+| `format/wasm` | WebAssembly modules: `read` and `write` with types, imports, functions as lists of instructions, tables, memories, globals, tags, elements, data and custom sections, and the names of functions |
+| `format/wav` | `decode` for whole and fractional samples, both byte orders, the A and mu laws and RF64, and `encode` |
+| `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss, and `chunks` for the rest of the file |
+| `format/zip` | `members` lists the files, `content` unpacks one up to a largest size, and `pack` writes an archive with stored, DEFLATE or Zstandard files. Reads and writes zip64 |
 | `hash/sha256`, `hash/sha512`, `hash/sha224`, `hash/sha384`, `hash/sha512_256`, `hash/sha1`, `hash/md5` | The SHA-2 family, and SHA-1 and MD5 for formats that still ask for them |
 | `hash/sha3_224` to `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |
 | `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
@@ -70,6 +98,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `language/html` | `html⟦ … ⟧` and pages from files |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, and the comparisons IEEE 754 leaves open |
+| `number/half` | Numbers with 16 bits: `half_bits` and `float_of_half` |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |
 | `protocol/dns` | DNS messages with every common kind of record, names, EDNS, and what a DNSSEC signature covers |

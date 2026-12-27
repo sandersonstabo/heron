@@ -1,0 +1,902 @@
+gives Parquet ⊎, Group ⊎, Chunk ⊎, Style ⊎, Packing ⊎, Way ⊎, open, read, group, group_columns, write, write_with, usual_style
+
+use std/compress/brotli as brotli
+use std/compress/gzip as gzip
+use std/compress/lz4 as lz4
+use std/compress/output (BadPack)
+use std/compress/snappy as snappy
+use std/compress/zstd as zstd
+use std/data/array
+use std/data/list as lists
+use std/data/map as maps
+use std/data/map (Map)
+use std/encoding/base64
+use std/format/arrow as arrow
+use std/format/binary
+use std/format/columns
+use std/format/column_bytes
+use std/format/column_codes
+use std/format/decimal_fractions
+use std/format/thrift
+use std/hash/crc32 as crc32
+use std/number/float (is_number)
+use std/number/half
+
+Physical = Bools ⊎ Ints ⊎ Longs ⊎ Stamps ⊎ Singles ⊎ Doubles ⊎ Strings ⊎ Sized ℤ
+Leaf     = Leaf {number : ℤ, physical : Physical, kind : Kind, deep : ℤ, rows : ℤ}
+Pages    = Pages {src : Array Byte, chunk : Chunk, leaf : Leaf}
+Form     = Single Leaf ⊎ Listed {inside : ℤ, item : Node} ⊎ Mapped {inside : ℤ, key : Node, value : Node} ⊎ Parts (List Node)
+Node     = Node {field : Field, defined : ℤ, form : Form}
+Raw      = Raw {name : Text, repeat : ℤ, told : Thrift, parts : List Raw}
+Chunk    = Chunk {path : List Text, from : ℤ, size : ℤ, values : ℤ, codec : ℤ, gaps : Maybe ℤ, least : Maybe (Array Byte), most : Maybe (Array Byte)}
+Group    = Group {rows : ℤ, chunks : List Chunk}
+Parquet  = Parquet {file : Array Byte, rows : ℤ, fields : List Field, nodes : List Node, groups : List Group, maker : Text, notes : List (Text × Text), told : List Field}
+Taken    = Taken {defined : Array ℤ, repeated : Array ℤ, cells : Cells}
+Packing  = NotPacked ⊎ SnappyPages ⊎ GzipPages ⊎ BrotliPages ⊎ ZstdPages ⊎ Lz4Pages
+Way      = Usual ⊎ Direct ⊎ Deltas ⊎ SplitBytes ⊎ Decimals
+Style    = Style {packing : Packing, group_rows : ℤ, page_size : ℤ, ways : List (Text × Way)}
+Spread   = Spread {repeated : Array ℤ, defined : Array ℤ, places : Array ℤ}
+Column   = Column {path : List Text, physical : Physical, kind : Kind, rows : ℤ, deep : ℤ, spread : Spread, cells : Cells}
+Coded    = Coded {book : Maybe Cells, indexes : Array ℤ}
+Written  = Written {parts : List (Array Byte), told : Thrift, size : ℤ, full : ℤ}
+Head     = Head {kind : ℤ, size : ℤ, packed_size : ℤ, sum : Maybe ℤ, told : Thrift, after : ℤ}
+
+deepest    = 64
+arrow_note = "ARROW:schema"
+
+open : Array Byte → Parquet ✗ BadPack
+  src ↦ ensure (#src ≥ 12 ∧ part src 0 4 = bytes "PAR1" ∧ part src (#src - 4) 4 = bytes "PAR1") 0 "this is not a Parquet file, or it is encrypted" ▷ (_ ↦ low_number src (#src - 8) 4 ▷ (size ↦ inside src (#src - 8 - size) size ▷ (from ↦ thrift_at src from ▷ (told, _ ↦
+      raw_schema (list_member told 2) ▷ (root ↦ each_node root.parts 0 0 0 [] ▷ (nodes, leaves ↦ each_group (list_member told 4) nodes leaves ▷ (groups ↦ map (list_member told 5) (n ↦ (text_member n 1, text_member n 2)) ▷ (notes ↦
+      Parquet {file = src, rows = whole_member told 3 0, fields = map nodes (n ↦ n.field), nodes, groups, maker = text_member told 6, notes = keep notes (key, _ ↦ key ≠ arrow_note), told = told_by_arrow notes}))))))))
+
+told_by_arrow : List (Text × Text) → List Field
+  notes ↦ lists.find_first notes (key, _ ↦ key = arrow_note) ▷ (
+      Some (_, value) ↦ from_base64 value ▷ (b ↦ arrow_fields b; ✗ _ ↦ []);
+      None ↦ [])
+
+arrow_fields : Array Byte → List Field
+  b ↦ arrow.read_schema b ▷ (found ↦ found; ✗ _ ↦ [])
+
+raw_schema : List Thrift → Raw ✗ BadPack
+  found ↦ raw_at found 0 ▷ (root, rest ↦ ensure (is_none rest) 0 "the schema has loose ends" ▷ (_ ↦ root))
+
+is_none : List Thrift → Bool
+  []  ↦ True
+  _   ↦ False
+
+raw_at : List Thrift × ℤ → Raw × List Thrift ✗ BadPack
+  [], _            ✗ BadPack 0 "the schema ends too early"
+  t ∷ rest, depth  ↦ ensure (depth < deepest) 0 "the schema is too deep" ▷ (_ ↦ each_raw rest (whole_member t 5 0) (depth + 1) [] ▷ (parts, rest ↦ (Raw {name = text_member t 4, repeat = whole_member t 3 0, told = t, parts}, rest)))
+
+each_raw : List Thrift × ℤ × ℤ × List Raw → List Raw × List Thrift ✗ BadPack
+  trust finishes
+  rest, n, _, found      ↦ (reverse found, rest)   when n ≤ 0
+  rest, n, depth, found  ↦ raw_at rest depth ▷ (r, rest ↦ each_raw rest (n - 1) depth (r ∷ found))
+
+each_node : List Raw × ℤ × ℤ × ℤ × List Node → List Node × ℤ ✗ BadPack
+  trust finishes
+  [], _, _, leaves, found              ↦ (reverse found, leaves)
+  r ∷ rest, deep, rows, leaves, found  ↦ node_of r deep rows leaves ▷ (n, leaves ↦ each_node rest deep rows leaves (n ∷ found))
+
+node_of : Raw × ℤ × ℤ × ℤ → Node × ℤ ✗ BadPack
+  trust finishes
+  r, deep, rows, leaves  ↦ r.repeat = 2 ▷ (
+      True ↦ content_node r (deep + 1) (rows + 1) leaves False ▷ (item, leaves ↦ (Node {field = Field {name = r.name, kind = Rows (item.field {name = "item"}), optional = False, notes = []}, defined = deep, form = Listed {inside = deep + 1, item}}, leaves));
+      False ↦ content_node r (deep + (r.repeat = 1 ▷ (True ↦ 1; False ↦ 0))) rows leaves (r.repeat = 1))
+
+content_node : Raw × ℤ × ℤ × ℤ × Bool → Node × ℤ ✗ BadPack
+  r, deep, rows, leaves, optional ↦ (r.parts, group_kind r.told) ▷ (
+      [], _ ↦ is_there (member r.told 1) ▷ (
+      True ↦ leaf_kind r.told ▷ (physical, kind ↦ (Node {field = Field {name = r.name, kind, optional, notes = []}, defined = deep, form = Single (Leaf {number = leaves, physical, kind, deep, rows})}, leaves + 1));
+      False ↦ (Node {field = Field {name = r.name, kind = Record [], optional, notes = []}, defined = deep, form = Parts []}, leaves));
+      [c], 3 ↦ c.repeat = 2 ▷ (True ↦ list_node r c deep rows leaves optional; False ↦ parts_node r deep rows leaves optional);
+      [c], 1 ↦ c.repeat = 2 ▷ (True ↦ map_node r c deep rows leaves optional; False ↦ parts_node r deep rows leaves optional);
+      _, _ ↦ parts_node r deep rows leaves optional)
+
+is_there : Maybe Thrift → Bool
+  Some _  ↦ True
+  None    ↦ False
+
+group_kind : Thrift → ℤ
+  t ↦ logical t ▷ (3, _ ↦ 3; 20, _ ↦ 3; 2, _ ↦ 1; _ ↦ whole_member t 6 (-1) ▷ (2 ↦ 1; n ↦ n))
+
+logical : Thrift → ℤ × Thrift
+  t ↦ member t 10 ▷ (Some (Struct ((n, content) ∷ _)) ↦ (n, content); _ ↦ (0, Struct []))
+
+parts_node : Raw × ℤ × ℤ × ℤ × Bool → Node × ℤ ✗ BadPack
+  r, deep, rows, leaves, optional ↦ each_node r.parts deep rows leaves [] ▷ (nodes, leaves ↦ (Node {field = Field {name = r.name, kind = Record (map nodes (n ↦ n.field)), optional, notes = []}, defined = deep, form = Parts nodes}, leaves))
+
+list_node : Raw × Raw × ℤ × ℤ × ℤ × Bool → Node × ℤ ✗ BadPack
+  trust finishes
+  r, c, deep, rows, leaves, optional  ↦ (c.parts ▷ (
+      [e] ↦ c.name = "array" ∨ c.name = r.name ⧺ "_tuple" ∨ e.repeat = 2 ▷ (True ↦ content_node c (deep + 1) (rows + 1) leaves False; False ↦ node_of e (deep + 1) (rows + 1) leaves);
+      _ ↦ content_node c (deep + 1) (rows + 1) leaves False)) ▷ (item, leaves ↦ (Node {field = Field {name = r.name, kind = vector_size r.told ▷ (0 ↦ Rows item.field; size ↦ FixedRows {row = item.field, size}), optional, notes = []}, defined = deep, form = Listed {inside = deep + 1, item}}, leaves))
+
+vector_size : Thrift → ℤ
+  told ↦ logical told ▷ (20, content ↦ larger 0 (whole_member content 1 0); _ ↦ 0)
+
+map_node : Raw × Raw × ℤ × ℤ × ℤ × Bool → Node × ℤ ✗ BadPack
+  trust finishes
+  r, c, deep, rows, leaves, optional  ↦ c.parts ▷ (
+      [k, v] ↦ node_of k (deep + 1) (rows + 1) leaves ▷ (key, leaves ↦ node_of v (deep + 1) (rows + 1) leaves ▷ (value, leaves ↦ (Node {field = Field {name = r.name, kind = Pairs {key = key.field, value = value.field}, optional, notes = []}, defined = deep, form = Mapped {inside = deep + 1, key, value}}, leaves)));
+      _ ↦ list_node r c deep rows leaves optional)
+
+physical_of : Thrift → Physical ✗ BadPack
+  t ↦ whole_member t 1 (-1) ▷ (
+      0 ↦ Bools;
+      1 ↦ Ints;
+      2 ↦ Longs;
+      3 ↦ Stamps;
+      4 ↦ Singles;
+      5 ↦ Doubles;
+      6 ↦ Strings;
+      7 ↦ whole_member t 2 0 ▷ (size ↦ ensure (size > 0) 0 "the bytes have no size" ▷ (_ ↦ Sized size));
+      _ ✗ BadPack 0 "there is no such type")
+
+leaf_kind : Thrift → Physical × Kind ✗ BadPack
+  t ↦ physical_of t ▷ (physical ↦ (physical, logical t ▷ (n, told ↦ kind_told physical n told (whole_member t 6 (-1)) (whole_member t 8 0) (whole_member t 7 0))))
+
+kind_told : Physical × ℤ × Thrift × ℤ × ℤ × ℤ → Kind ✗ BadPack
+  physical, logical, told, old, digits, places ↦ (physical, logical, old) ▷ (
+      _, 11, _ ↦ Nothing;
+      Strings, 1, _ ↦ Letters;
+      Strings, 4, _ ↦ Letters;
+      Strings, 12, _ ↦ Letters;
+      _, 5, _ ↦ decimal_kind physical (whole_member told 2 0) (whole_member told 1 0);
+      _, _, 5 ↦ decimal_kind physical digits places;
+      Ints, 6, _ ↦ Day;
+      Ints, _, 6 ↦ Day;
+      Ints, 7, _ ↦ Clock Millis;
+      Ints, _, 7 ↦ Clock Millis;
+      Longs, 7, _ ↦ Clock (unit_told told);
+      Longs, _, 8 ↦ Clock Micros;
+      Longs, 8, _ ↦ Moment {unit = unit_told told, zone = flag_member told 1 False ▷ (True ↦ "UTC"; False ↦ "")};
+      Longs, _, 9 ↦ Moment {unit = Millis, zone = "UTC"};
+      Longs, _, 10 ↦ Moment {unit = Micros, zone = "UTC"};
+      Ints, 10, _ ↦ Whole {bits = small_width (whole_member told 1 32), signed = flag_member told 2 True};
+      Longs, 10, _ ↦ Whole {bits = 64, signed = flag_member told 2 True};
+      Strings, _, 0 ↦ Letters;
+      Strings, _, 4 ↦ Letters;
+      Strings, _, 19 ↦ Letters;
+      Ints, _, 11 ↦ Whole {bits = 8, signed = False};
+      Ints, _, 12 ↦ Whole {bits = 16, signed = False};
+      Ints, _, 13 ↦ Whole {bits = 32, signed = False};
+      Longs, _, 14 ↦ Whole {bits = 64, signed = False};
+      Ints, _, 15 ↦ Whole {bits = 8, signed = True};
+      Ints, _, 16 ↦ Whole {bits = 16, signed = True};
+      Sized 2, 15, _ ↦ Fraction 16;
+      Sized 12, _, 21 ↦ Interval;
+      Bools, _, _ ↦ Flag;
+      Ints, _, _ ↦ Whole {bits = 32, signed = True};
+      Longs, _, _ ↦ Whole {bits = 64, signed = True};
+      Stamps, _, _ ↦ Moment {unit = Nanos, zone = ""};
+      Singles, _, _ ↦ Fraction 32;
+      Doubles, _, _ ↦ Fraction 64;
+      Strings, _, _ ↦ Blob;
+      Sized size, _, _ ↦ Fixed size)
+
+small_width : ℤ → ℤ
+  8   ↦ 8
+  16  ↦ 16
+  _   ↦ 32
+
+unit_told : Thrift → Unit
+  told ↦ member told 2 ▷ (Some (Struct ((1, _) ∷ _)) ↦ Millis; Some (Struct ((2, _) ∷ _)) ↦ Micros; _ ↦ Nanos)
+
+decimal_kind : Physical × ℤ × ℤ → Kind ✗ BadPack
+  physical, digits, places ↦ ensure (digits ≥ 1 ∧ digits ≤ 76 ∧ (physical ▷ (Ints ↦ True; Longs ↦ True; Strings ↦ True; Sized _ ↦ True; _ ↦ False))) 0 "there is no such decimal" ▷ (_ ↦ Decimal {digits, places})
+
+each_group : List Thrift × List Node × ℤ → List Group ✗ BadPack
+  [], _, _                 ↦ []
+  t ∷ rest, nodes, leaves  ↦ ensure (lists.every (list_member t 1) (c ↦ text_member c 1 = "")) 0 "a column lies in another file" ▷ (_ ↦ map (list_member t 1) chunk_told) ▷ (chunks ↦ ensure (#chunks = leaves ∧ whole_member t 3 0 ≥ 0) 0 "a group does not have every column" ▷ (_ ↦ Group {rows = whole_member t 3 0, chunks} ∷ each_group rest nodes leaves))
+
+chunk_told : Thrift → Chunk
+  t ↦ (member t 3 ▷ (Some m ↦ m; None ↦ Struct [])) ▷ (m ↦ (whole_member m 9 0, whole_member m 11 0, member m 12 ▷ (Some s ↦ s; None ↦ Struct [])) ▷ (pages, words, stats ↦ Chunk {
+      path = map (list_member m 3) (v ↦ v ▷ (Binary b ↦ letters_of b; _ ↦ "")),
+      from = words > 0 ∧ words < pages ▷ (True ↦ words; False ↦ pages),
+      size = whole_member m 7 0, values = whole_member m 5 0, codec = whole_member m 4 0,
+      gaps = is_there (member stats 3) ▷ (True ↦ Some (whole_member stats 3 0); False ↦ None),
+      least = bytes_member stats 6, most = bytes_member stats 5}))
+
+read : Array Byte × ℤ → Columns ✗ BadPack
+  src, limit ↦ open src ▷ (p ↦ groups_read p limit ▷ (t ↦ t; ✗ TooLarge _ ✗ TooLarge limit; ✗ e ✗ e))
+
+groups_read : Parquet × ℤ → Columns ✗ BadPack
+  p, limit ↦ each_read p p.groups p.fields limit [] ▷ (
+      [] ↦ told_as p.told (Columns {rows = 0, fields = p.fields, cells = map p.fields (f ↦ empty_cells f.kind), notes = p.notes});
+      found ↦ told_as p.told (together found))
+
+each_read : Parquet × List Group × List Field × ℤ × List Columns → List Columns ✗ BadPack
+  _, [], _, _, found                ↦ reverse found
+  p, g ∷ rest, fields, room, found  ↦ group_cells p g p.nodes room [] ▷ (cells, room ↦ each_read p rest fields room (Columns {rows = g.rows, fields, cells, notes = p.notes} ∷ found))
+
+group : Parquet × ℤ × ℤ → Columns ✗ BadPack
+  p, n, limit ↦ group_columns p n (map p.fields (f ↦ f.name)) limit
+
+group_columns : Parquet × ℤ × List Text × ℤ → Columns ✗ BadPack
+  p, n, names, limit ↦ lists.item p.groups n ▷ (
+      Some g ↦ keep p.nodes (node ↦ lists.any names (name ↦ name = node.field.name)) ▷ (nodes ↦ group_cells p g nodes limit [] ▷ (
+      cells, _ ↦ told_as (keep p.told (f ↦ lists.any names (name ↦ name = f.name))) (Columns {rows = g.rows, fields = map nodes (node ↦ node.field), cells, notes = p.notes});
+      ✗ TooLarge _ ✗ TooLarge limit;
+      ✗ e ✗ e));
+      None ✗ BadPack 0 "there is no such group")
+
+group_cells : Parquet × Group × List Node × ℤ × List Cells → List Cells × ℤ ✗ BadPack
+  _, _, [], room, found        ↦ (reverse found, room)
+  p, g, n ∷ rest, room, found  ↦ taken_leaves p.file (array_of g.chunks) (leaves_of n) maps.empty room ▷ (leaves, room ↦ node_cells n leaves 0 0 g.rows room ▷ (c, room ↦ group_cells p g rest room (c ∷ found)))
+
+leaves_of : Node → List Leaf
+  trust finishes
+  n  ↦ n.form ▷ (
+      Single leaf ↦ [leaf];
+      Listed _ item ↦ leaves_of item;
+      Mapped _ key value ↦ leaves_of key ⧺ leaves_of value;
+      Parts nodes ↦ lists.flat_map nodes leaves_of)
+
+taken_leaves : Array Byte × Array Chunk × List Leaf × Map ℤ Taken × ℤ → Map ℤ Taken × ℤ ✗ BadPack
+  _, _, [], found, room                  ↦ (found, room)
+  src, chunks, leaf ∷ rest, found, room  ↦ taken_chunk src (item_at chunks leaf.number) leaf room ▷ (t, room ↦ taken_leaves src chunks rest (maps.put found leaf.number t) room)
+
+first_leaf : Node → Maybe Leaf
+  trust finishes
+  n  ↦ n.form ▷ (
+      Single leaf ↦ Some leaf;
+      Listed _ item ↦ first_leaf item;
+      Mapped _ key _ ↦ first_leaf key;
+      Parts nodes ↦ first_of nodes)
+
+first_of : List Node → Maybe Leaf
+  trust finishes
+  []        ↦ None
+  n ∷ rest  ↦ first_leaf n ▷ (Some leaf ↦ Some leaf; None ↦ first_of rest)
+
+node_cells : Node × Map ℤ Taken × ℤ × ℤ × ℤ × ℤ → Cells × ℤ ✗ BadPack
+  trust finishes
+  n, leaves, rows, deep, size, room  ↦ first_leaf n ▷ (
+      None ↦ (Cells {size, there = [], values = Records []}, room);
+      Some leaf ↦ maps.find leaves leaf.number ▷ (
+          None ✗ BadPack 0 "a column is missing";
+          Some t ↦ n.form ▷ (
+              Single _ ↦ leaf_cells n leaf t rows deep size room;
+              Parts nodes ↦ spots_of leaf t rows deep size room ▷ (spots, room ↦ gaps_of n t spots room ▷ (there, room ↦ each_part_cells nodes leaves rows deep size room [] ▷ (parts, room ↦ (Cells {size, there, values = Records parts}, room))));
+              Listed inside item ↦ list_starts n t rows deep inside size room ▷ (starts, present, room ↦ list_gaps n present size ▷ (there ↦ node_cells item leaves (rows + 1) inside (item_at starts size) room ▷ (items, room ↦ n.field.kind ▷ (
+                  FixedRows _ width ↦ ensure (is_even (Cells {size, there = present, values = Empty}) starts width 0) 0 "a row does not have its size" ▷ (_ ↦ n.field.optional ∨ item_at starts size = size * width ▷ (
+                  True ↦ (Cells {size, there, values = Lists {starts, items}}, room);
+                  False ↦ paid room (size * width * 8) ▷ (room ↦ picked (items {there = []}) (array_by (size * width) (i ↦ item_at present (i / width) ▷ (True ↦ item_at starts (i / width) + i mod width; False ↦ -1))) room ▷ (items, room ↦ (Cells {size, there, values = Lists {starts = array_by (size + 1) (i ↦ i * width), items = items {there = []}}}, room)))));
+                  _ ↦ (Cells {size, there, values = Lists {starts, items}}, room)))));
+              Mapped inside key value ↦ list_starts n t rows deep inside size room ▷ (starts, present, room ↦ (list_gaps n present size, item_at starts size) ▷ (there, count ↦ each_part_cells [key, value] leaves (rows + 1) inside count room [] ▷ (parts, room ↦ (Cells {size, there, values = Lists {starts, items = Cells {size = count, there = [], values = Records parts}}}, room)))))))
+
+each_part_cells : List Node × Map ℤ Taken × ℤ × ℤ × ℤ × ℤ × List Cells → List Cells × ℤ ✗ BadPack
+  trust finishes
+  [], _, _, _, _, room, found                      ↦ (reverse found, room)
+  n ∷ rest, leaves, rows, deep, size, room, found  ↦ node_cells n leaves rows deep size room ▷ (c, room ↦ each_part_cells rest leaves rows deep size room (c ∷ found))
+
+entry_count : Taken → ℤ
+  t ↦ larger (#t.defined) (larger (#t.repeated) t.cells.size)
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+spots_of : Leaf × Taken × ℤ × ℤ × ℤ × ℤ → Array ℤ × ℤ ✗ BadPack
+  leaf, t, rows, deep, size, room ↦ paid room (size * 8) ▷ (room ↦ rows = leaf.rows ∧ deep = 0 ▷ (
+      True ↦ ensure (entry_count t = size) 0 "a column has another number of rows" ▷ (_ ↦ (array_by size (i ↦ i), room));
+      False ↦ each_spot (array (larger size 1) 0) t rows deep size 0 0 (entry_count t) ▷ (spots ↦ (size = 0 ▷ (True ↦ freeze (array 0 0); False ↦ spots), room))))
+
+each_spot : (Array ℤ)¹ × Taken × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Array ℤ ✗ BadPack
+  made, t, rows, deep, size, found, i, count ↦ i ≥ count ▷ (
+      True ↦ freeze made ▷ (made ↦ ensure (found = size) 0 "a column has another number of rows" ▷ (_ ↦ made));
+      False ↦ is_spot t rows deep i ▷ (True ↦ found < size ▷ (True ↦ each_spot (put_at made found i) t rows deep size (found + 1) (i + 1) count; False ↦ too_many made); False ↦ each_spot made t rows deep size found (i + 1) count))
+
+too_many : (Array ℤ)¹ → Array ℤ ✗ BadPack
+  made ↦ freeze made ▷ (_ ✗ BadPack 0 "a column has too many rows")
+
+is_spot : Taken × ℤ × ℤ × ℤ → Bool
+  t, rows, deep, i ↦ (#t.repeated = 0 ∨ item_at t.repeated i ≤ rows) ∧ (#t.defined = 0 ∨ item_at t.defined i ≥ deep)
+
+gaps_of : Node × Taken × Array ℤ × ℤ → Array Bool × ℤ ✗ BadPack
+  n, t, spots, room ↦ n.field.optional ∧ #t.defined > 0 ▷ (True ↦ n.defined ▷ (deep ↦ (all_there (array_by (#spots) (i ↦ item_at t.defined (item_at spots i) ≥ deep)), paid room (#spots))); False ↦ ([], room))
+
+all_there : Array Bool → Array Bool
+  there ↦ no_gap there 0 ▷ (True ↦ []; False ↦ there)
+
+no_gap : Array Bool × ℤ → Bool
+  a, n  ↦ True   when n ≥ #a
+  a, n  ↦ item_at a n ∧ no_gap a (n + 1)
+
+leaf_cells : Node × Leaf × Taken × ℤ × ℤ × ℤ × ℤ → Cells × ℤ ✗ BadPack
+  _, Leaf _ _ Nothing _ _, _, _, _, size, room  ↦ (Cells {size, there = [], values = Empty}, room)
+  n, leaf, t, rows, deep, size, room            ↦ #t.defined = 0 ▷ (
+      True ↦ ensure (t.cells.size = size) 0 "a column has another number of rows" ▷ (_ ↦ (t.cells, room));
+      False ↦ paid room (size * 8) ▷ (room ↦ value_places (array (larger size 1) (-1)) t rows deep leaf.deep size 0 0 0 (#t.defined) ▷ (places, whole ↦ whole ∧ t.cells.size = size ▷ (
+      True ↦ (t.cells, room);
+      False ↦ picked t.cells (size = 0 ▷ (True ↦ freeze (array 0 0); False ↦ places)) room ▷ (c, room ↦ (n.field.optional ▷ (True ↦ c; False ↦ c {there = []}), room))))))
+
+value_places : (Array ℤ)¹ × Taken × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Array ℤ × Bool ✗ BadPack
+  made, t, rows, deep, most, size, found, held, i, count ↦ i ≥ count ▷ (
+      True ↦ freeze made ▷ (made ↦ ensure (found = size) 0 "a column has another number of rows" ▷ (_ ↦ (made, held = size)));
+      False ↦ is_spot t rows deep i ▷ (
+          True ↦ found < size ▷ (
+              True ↦ item_at t.defined i = most ▷ (True ↦ value_places (put_at made found held) t rows deep most size (found + 1) (held + 1) (i + 1) count; False ↦ value_places made t rows deep most size (found + 1) held (i + 1) count);
+              False ↦ too_many made ▷ (a ↦ (a, False)));
+          False ↦ value_places made t rows deep most size found held (i + 1) count))
+
+list_starts : Node × Taken × ℤ × ℤ × ℤ × ℤ × ℤ → Array ℤ × Array Bool × ℤ ✗ BadPack
+  n, t, rows, deep, inside, size, room ↦ paid room (size * 9 + 8) ▷ (room ↦ each_start (array (size + 1) 0) (array (larger size 1) False) t rows deep inside n.defined size 0 0 0 (entry_count t) ▷ (starts, there ↦
+      (starts, there, room)))
+
+list_gaps : Node × Array Bool × ℤ → Array Bool
+  n, there, size ↦ n.field.optional ∧ size > 0 ▷ (True ↦ all_there there; False ↦ [])
+
+each_start : (Array ℤ)¹ × (Array Bool)¹ × Taken × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Array ℤ × Array Bool ✗ BadPack
+  starts, there, t, rows, deep, inside, defined, size, row, items, i, count ↦ i ≥ count ▷ (
+      True ↦ (freeze starts, freeze there) ▷ (starts, there ↦ ensure (row = size) 0 "a column has another number of rows" ▷ (_ ↦ (starts, there)));
+      False ↦ (is_spot t rows deep i ▷ (True ↦ 1; False ↦ 0), is_spot t (rows + 1) inside i ▷ (True ↦ 1; False ↦ 0)) ▷ (more, item ↦ row + more > size ∨ item = 1 ∧ row + more = 0 ▷ (
+      True ↦ (freeze starts, freeze there) ▷ (_, _ ✗ BadPack 0 "the rows of a column do not match");
+      False ↦ row + more + item = 0 ▷ (
+          True ↦ each_start starts there t rows deep inside defined size row items (i + 1) count;
+          False ↦ row + more ▷ (now ↦ each_start (now > 0 ▷ (True ↦ put_at starts now (items + item); False ↦ starts)) (more = 1 ▷ (True ↦ put_at there (now - 1) ((#t.defined = 0 ∨ item_at t.defined i ≥ defined)); False ↦ there)) t rows deep inside defined size now (items + item) (i + 1) count)))))
+
+taken_chunk : Array Byte × Chunk × Leaf × ℤ → Taken × ℤ ✗ BadPack
+  src, c, leaf, room ↦ inside src c.from c.size ▷ (from ↦ ensure (c.values ≥ 0) from "a column has no size" ▷ (_ ↦ each_page (Pages {src, chunk = c, leaf}) from (#src - 8) c.values None room [] ▷ (found, room ↦ reverse found ▷ (found ↦
+      (Taken {defined = joined_arrays (map found (t ↦ t.defined)), repeated = joined_arrays (map found (t ↦ t.repeated)), cells = found ▷ ([] ↦ empty_cells leaf.kind; _ ↦ joined_cells (map found (t ↦ t.cells)))}, room)))))
+
+each_page : Pages × ℤ × ℤ × ℤ × Maybe Cells × ℤ × List Taken → List Taken × ℤ ✗ BadPack
+  trust finishes
+  p, at, end, left, book, room, found  ↦ left ≤ 0 ▷ (
+      True ↦ (found, room);
+      False ↦ ensure (at < end) at "a column ends too early" ▷ (_ ↦ head_at p.src at ▷ (h ↦ ensure (h.after + h.packed_size ≤ end) at "a page is too long" ▷ (_ ↦ part p.src h.after h.packed_size ▷ (packed ↦
+      ensure (h.sum ▷ (Some n ↦ residue (crc32.digest packed) = n mod 4294967296; None ↦ True)) at "the checksum of a page is not right" ▷ (_ ↦ paid room (h.size + h.packed_size) ▷ (room ↦ h.after + h.packed_size ▷ (after ↦ h.kind ▷ (
+      2 ↦ book_page p h packed room ▷ (cells, room ↦ each_page p after end left (Some cells) room found);
+      0 ↦ first_page p h packed book left room ▷ (t, count, room ↦ each_page p after end (left - count) book room (t ∷ found));
+      3 ↦ second_page p h packed book left room ▷ (t, count, room ↦ each_page p after end (left - count) book room (t ∷ found));
+      _ ↦ each_page p after end left book room found)))))))))
+
+head_at : Array Byte × ℤ → Head ✗ BadPack
+  src, at ↦ thrift_at src at ▷ (t, after ↦ (whole_member t 1 (-1), whole_member t 2 (-1), whole_member t 3 (-1)) ▷ (kind, size, packed_size ↦ ensure (size ≥ 0 ∧ packed_size ≥ 0) at "a page has no size" ▷ (_ ↦
+      Head {kind, size, packed_size, sum = is_there (member t 4) ▷ (True ↦ Some (whole_member t 4 0); False ↦ None), told = (kind ▷ (0 ↦ 5; 2 ↦ 7; 3 ↦ 8; _ ↦ 6)) ▷ (n ↦ member t n ▷ (Some told ↦ told; None ↦ Struct [])), after})))
+
+unpacked : ℤ × Array Byte × ℤ → Array Byte ✗ BadPack
+  codec, packed, size ↦ (codec ▷ (
+      0 ↦ packed;
+      1 ↦ snappy.unpack_block packed size;
+      2 ↦ gzip.unpack_up_to packed size;
+      4 ↦ brotli.unpack_up_to packed size;
+      5 ↦ old_lz4 packed size;
+      6 ↦ zstd.unpack_up_to packed size;
+      7 ↦ lz4.unpack_block packed size;
+      _ ✗ BadPack 0 "the pages are packed in a way that cannot be read")) ▷ (made ↦ ensure (#made = size) 0 "a page does not have its size" ▷ (_ ↦ made))
+
+old_lz4 : Array Byte × ℤ → Array Byte ✗ BadPack
+  packed, size ↦ hadoop_blocks packed 0 0 size [] ▷ (made ↦ made; ✗ _ ↦ lz4.unpack_block packed size ▷ (made ↦ made; ✗ _ ↦ lz4.unpack_up_to packed size))
+
+hadoop_blocks : Array Byte × ℤ × ℤ × ℤ × List (Array Byte) → Array Byte ✗ BadPack
+  trust finishes
+  packed, at, held, size, found  ↦ at ≥ #packed ▷ (True ↦ joined (reverse found); False ↦ (high_number packed at 4, high_number packed (at + 4) 4) ▷ (whole, small ↦ ensure (whole ≤ size - held) at "a block is too large" ▷ (_ ↦ lz4.unpack_block (piece packed (at + 8) small) whole ▷ (made ↦
+      hadoop_blocks packed (at + 8 + small) (held + #made) size (made ∷ found)))))
+
+book_page : Pages × Head × Array Byte × ℤ → Cells × ℤ ✗ BadPack
+  p, h, packed, room ↦ unpacked p.chunk.codec packed h.size ▷ (content ↦ whole_member h.told 1 0 ▷ (count ↦ ensure (count ≥ 0) h.after "a page has no size" ▷ (_ ↦ paid room (count * 8) ▷ (room ↦ (converted p.leaf.kind (plain_cells p.leaf.physical (padded content) 0 (#content) count), room)))))
+
+level_numbers : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → Array ℤ × ℤ ✗ BadPack
+  _, at, _, _, 0, _             ↦ ([], at)
+  src, at, end, count, most, 4  ↦ high_numbers src at end (bits_for most) count ▷ (a, after ↦ (within_levels a most, after))
+  src, at, end, count, most, _  ↦ ensure (at + 4 ≤ end) at "the levels are too short" ▷ (_ ↦ low_number src at 4 ▷ (size ↦ ensure (at + 4 + size ≤ end) at "the levels are too long" ▷ (_ ↦ run_numbers src (at + 4) (at + 4 + size) (bits_for most) count ▷ (a, _ ↦ (within_levels a most, at + 4 + size)))))
+
+within_levels : Array ℤ × ℤ → Array ℤ ✗ BadPack
+  a, most ↦ each_within a most 0 ▷ (True ↦ a; False ✗ BadPack 0 "a level is too high")
+
+each_within : Array ℤ × ℤ × ℤ → Bool
+  a, _, n     ↦ True   when n ≥ #a
+  a, most, n  ↦ item_at a n ≤ most ∧ each_within a most (n + 1)
+
+first_page : Pages × Head × Array Byte × Maybe Cells × ℤ × ℤ → Taken × ℤ × ℤ ✗ BadPack
+  p, h, packed, book, left, room ↦ unpacked p.chunk.codec packed h.size ▷ (content ↦ (padded content, #content, whole_member h.told 1 0) ▷ (src, end, count ↦ ensure (count ≥ 0 ∧ count ≤ left) h.after "a page has a wrong size" ▷ (_ ↦ paid room (count * 24) ▷ (room ↦
+      level_numbers src 0 end count p.leaf.rows (whole_member h.told 4 3) ▷ (repeated, at ↦ level_numbers src at end count p.leaf.deep (whole_member h.told 3 3) ▷ (defined, at ↦ page_values p src at end (held_count defined p.leaf.deep count) (whole_member h.told 2 0) book room ▷ (cells, room ↦ (Taken {defined, repeated, cells}, count, room))))))))
+
+second_page : Pages × Head × Array Byte × Maybe Cells × ℤ × ℤ → Taken × ℤ × ℤ ✗ BadPack
+  p, h, packed, book, left, room ↦ (whole_member h.told 1 0, whole_member h.told 6 0, whole_member h.told 5 0) ▷ (count, rows_size, deep_size ↦ ensure (count ≥ 0 ∧ count ≤ left ∧ rows_size ≥ 0 ∧ deep_size ≥ 0 ∧ rows_size + deep_size ≤ #packed ∧ rows_size + deep_size ≤ h.size) h.after "a page has a wrong size" ▷ (_ ↦ paid room (count * 24) ▷ (room ↦
+      rows_size + deep_size ▷ (levels ↦ padded packed ▷ (src ↦ bare_levels src 0 rows_size count p.leaf.rows ▷ (repeated ↦ bare_levels src rows_size levels count p.leaf.deep ▷ (defined ↦ part packed levels (#packed - levels) ▷ (rest ↦ (flag_member h.told 7 True ∧ #rest > 0 ▷ (True ↦ unpacked p.chunk.codec rest (h.size - levels); False ↦ rest)) ▷ (content ↦
+          page_values p (padded content) 0 (#content) (held_count defined p.leaf.deep count) (whole_member h.told 4 0) book room ▷ (cells, room ↦ (Taken {defined, repeated, cells}, count, room)))))))))))
+
+bare_levels : Array Byte × ℤ × ℤ × ℤ × ℤ → Array ℤ ✗ BadPack
+  _, _, _, _, 0              ↦ []
+  src, at, end, count, most  ↦ run_numbers src at end (bits_for most) count ▷ (a, _ ↦ within_levels a most)
+
+held_count : Array ℤ × ℤ × ℤ → ℤ
+  defined, most, count ↦ #defined = 0 ▷ (True ↦ count; False ↦ count_same defined most 0 0)
+
+count_same : Array ℤ × ℤ × ℤ × ℤ → ℤ
+  a, _, n, found      ↦ found   when n ≥ #a
+  a, value, n, found  ↦ count_same a value (n + 1) (item_at a n = value ▷ (True ↦ found + 1; False ↦ found))
+
+page_values : Pages × Array Byte × ℤ × ℤ × ℤ × ℤ × Maybe Cells × ℤ → Cells × ℤ ✗ BadPack
+  p, src, at, end, count, way, book, room ↦ way = 2 ∨ way = 8 ▷ (True ↦ book_values src at end count book room; False ↦ raw_values p.leaf.physical src at end count way room ▷ (c, room ↦ (converted p.leaf.kind c, room)))
+
+raw_values : Physical × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → Cells × ℤ ✗ BadPack
+  physical, src, at, end, count, way, room ↦ way ▷ (
+      0 ↦ (plain_cells physical src at end count, room);
+      3 ↦ physical ▷ (Bools ↦ ensure (count = 0 ∨ at + 4 ≤ end) at "the values are too short" ▷ (_ ↦ run_numbers src (at + 4) end 1 count ▷ (a, _ ↦ (cells (Flags (array_by (#a) (i ↦ item_at a i ≠ 0))), room))); _ ✗ BadPack at "these values cannot be runs");
+      5 ↦ physical ▷ (
+          Ints ↦ delta_numbers src at end 32 count room ▷ (a, _, room ↦ (exactly (cells (Wholes a)) count, room));
+          Longs ↦ delta_numbers src at end 64 count room ▷ (a, _, room ↦ (exactly (cells (Wholes a)) count, room));
+          _ ✗ BadPack at "these values cannot be differences");
+      6 ↦ delta_numbers src at end 32 count room ▷ (sizes, at, room ↦ joined_blobs src at end sizes ▷ (a, _ ↦ (exactly (cells (Blobs a)) count, room)));
+      7 ↦ delta_blobs src at end count room ▷ (a, room ↦ (exactly (cells (Blobs a)) count, room));
+      9 ↦ width_of physical at ▷ (width ↦ whole_bytes src at end width count ▷ (content ↦ paid room (#content) ▷ (room ↦ (plain_cells physical (padded content) 0 (#content) count, room))));
+      10 ↦ fraction_width physical at ▷ (bits ↦ (exactly (cells (Fractions (fractions_in src at end bits count))) count, room));
+      _ ✗ BadPack at "the values are written in a way that cannot be read")
+
+fraction_width : Physical × ℤ → ℤ ✗ BadPack
+  Singles, _  ↦ 32
+  Doubles, _  ↦ 64
+  _, at       ✗ BadPack at "these values cannot be fractions"
+
+exactly : Cells × ℤ → Cells ✗ BadPack
+  c, count ↦ ensure (c.size = count) 0 "a page has another number of values" ▷ (_ ↦ c)
+
+width_of : Physical × ℤ → ℤ ✗ BadPack
+  Ints, _        ↦ 4
+  Singles, _     ↦ 4
+  Longs, _       ↦ 8
+  Doubles, _     ↦ 8
+  Sized size, _  ↦ size
+  _, at          ✗ BadPack at "these values cannot be split"
+
+book_values : Array Byte × ℤ × ℤ × ℤ × Maybe Cells × ℤ → Cells × ℤ ✗ BadPack
+  _, at, _, _, None, _                  ✗ BadPack at "there is no dictionary"
+  src, at, end, count, Some book, room  ↦ count = 0 ▷ (
+      True ↦ (cut book 0 0, room);
+      False ↦ ensure (at < end) at "the values are too short" ▷ (_ ↦ run_numbers src (at + 1) end (item_at src at) count ▷ (places, _ ↦ picked book places room)))
+
+plain_cells : Physical × Array Byte × ℤ × ℤ × ℤ → Cells ✗ BadPack
+  physical, src, at, end, count ↦ physical ▷ (
+      Bools ↦ part_for src at end ((count + 7) / 8) ▷ (b ↦ cells (Flags (flags_in b count)));
+      Ints ↦ part_for src at end (count * 4) ▷ (b ↦ cells (Wholes (numbers_in b count 32 True)));
+      Longs ↦ part_for src at end (count * 8) ▷ (b ↦ cells (Wholes (numbers_in b count 64 True)));
+      Stamps ↦ part_for src at end (count * 12) ▷ (b ↦ cells (Wholes (stamps_in b count)));
+      Singles ↦ part_for src at end (count * 4) ▷ (b ↦ cells (Fractions (reals_in b count 32)));
+      Doubles ↦ part_for src at end (count * 8) ▷ (b ↦ cells (Fractions (reals_in b count 64)));
+      Sized size ↦ part_for src at end (count * size) ▷ (b ↦ cells (Blobs (array_by count (i ↦ part b (i * size) size))));
+      Strings ↦ count = 0 ▷ (True ↦ cells (Blobs []); False ↦ cells (Blobs (each_string (array count (these [])) src at end 0 count))))
+
+part_for : Array Byte × ℤ × ℤ × ℤ → Array Byte ✗ BadPack
+  src, at, end, size ↦ ensure (size ≥ 0 ∧ at + size ≤ end) at "the values are too short" ▷ (_ ↦ part src at size)
+
+stamps_in : Array Byte × ℤ → Array ℤ ✗ BadPack
+  b, count ↦ numbers_in b (count * 3) 32 False ▷ (a ↦ array_by count (i ↦ (item_at a (i * 3 + 2) - 2440588) * 86400000000000 + item_at a (i * 3 + 1) * 0x100000000 + item_at a (i * 3)))
+
+each_string : (Array (Array Byte))¹ × Array Byte × ℤ × ℤ × ℤ × ℤ → Array (Array Byte) ✗ BadPack
+  made, src, at, end, n, count ↦ n ≥ count ▷ (True ↦ freeze made; False ↦ string_size src at end ▷ (size ↦ each_string (put_at made n (part src (at + 4) size)) src (at + 4 + size) end (n + 1) count))
+
+string_size : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
+  src, at, end ↦ ensure (at + 4 ≤ end) at "the values are too short" ▷ (_ ↦ low_number src at 4 ▷ (size ↦ ensure (at + 4 + size ≤ end) at "the values are too short" ▷ (_ ↦ size)))
+
+converted : Kind × Cells → Cells ✗ BadPack
+  kind, c ↦ (kind, c.values) ▷ (
+      Letters, Blobs a ↦ c {values = Texts (each_text (array (larger (#a) 1) "") a 0)};
+      Decimal _ _, Blobs a ↦ c {values = Wholes (array_by (#a) (i ↦ decimal_in (item_at a i)))};
+      Fraction 16, Blobs a ↦ c {values = Fractions (array_by (#a) (i ↦ half_in (item_at a i)))};
+      Interval, Blobs a ↦ joined (list_of a) ▷ (b ↦ numbers_in b (#a * 3) 32 False ▷ (n ↦ c {values = Intervals {months = array_by (#a) (i ↦ item_at n (i * 3)), days = array_by (#a) (i ↦ item_at n (i * 3 + 1)), nanos = array_by (#a) (i ↦ item_at n (i * 3 + 2) * 1000000)}}));
+      Whole 64 False, Wholes a ↦ c {values = Wholes (array_by (#a) (i ↦ item_at a i ▷ (n ↦ n < 0 ▷ (True ↦ n + 2^64; False ↦ n))))};
+      Whole bits False, Wholes a ↦ 2^(bits mod 64) ▷ (unit ↦ c {values = Wholes (array_by (#a) (i ↦ item_at a i mod unit))});
+      Whole 8 _, Wholes a ↦ c {values = Wholes (array_by (#a) (i ↦ (item_at a i + 128) mod 256 - 128))};
+      Whole 16 _, Wholes a ↦ c {values = Wholes (array_by (#a) (i ↦ (item_at a i + 0x8000) mod 0x10000 - 0x8000))};
+      _ ↦ c)
+
+each_text : (Array Text)¹ × Array (Array Byte) × ℤ → Array Text ✗ BadPack
+  made, a, n  ↦ freeze made ▷ (made ↦ #a = 0 ▷ (True ↦ []; False ↦ made))   when n ≥ #a
+  made, a, n  ↦ each_text (put_at made n (letters_at (item_at a n) 0 (#(item_at a n)))) a (n + 1)
+
+decimal_in : Array Byte → ℤ
+  b ↦ #b ≤ 8 ▷ (True ↦ signed_part b (#b); False ↦ signed_part b (#b - 8) * 2^64 + unsigned_part b (#b - 8) (#b) 0)
+
+signed_part : Array Byte × ℤ → ℤ
+  b, size ↦ size = 0 ▷ (True ↦ 0; False ↦ item_at b 0 ≥ 128 ▷ (True ↦ unsigned_part b 1 size (item_at b 0 - 256); False ↦ unsigned_part b 0 size 0))
+
+unsigned_part : Array Byte × ℤ × ℤ × ℤ → ℤ
+  _, at, end, n  ↦ n   when at ≥ end
+  b, at, end, n  ↦ unsigned_part b (at + 1) end (n * 256 + item_at b at)
+
+half_in : Array Byte → F64
+  b ↦ #b < 2 ▷ (True ↦ 0; False ↦ float_of_half (item_at b 1 * 256 + item_at b 0))
+
+told_as : List Field × Columns → Columns
+  told, t ↦ #told = #t.fields ▷ (True ↦ refined_each (lists.zip told (lists.zip t.fields t.cells)) ▷ (parts ↦ t {fields = map parts (f, _ ↦ f), cells = map parts (_, c ↦ c)}); False ↦ t)
+
+refined_each : List (Field × (Field × Cells)) → List (Field × Cells)
+  found ↦ map found (told, (f, c) ↦ refined told f c)
+
+refined : Field × Field × Cells → Field × Cells
+  trust finishes
+  told, f, c  ↦ (f.kind, told.kind, c.values) ▷ (
+      Whole 64 True, Span unit, _ ↦ (f {kind = Span unit, notes = told.notes}, c);
+      Moment Millis _, Moment Seconds zone, Wholes a ↦ in_thousands a 0 ▷ (True ↦ (f {kind = Moment {unit = Seconds, zone}, notes = told.notes}, c {values = Wholes (array_by (#a) (i ↦ item_at a i / 1000))}); False ↦ (f, c));
+      Moment unit "UTC", Moment _ zone, _ ↦ (f {kind = Moment {unit, zone = zone = "" ▷ (True ↦ "UTC"; False ↦ zone)}, notes = told.notes}, c);
+      Moment Nanos "", Moment Nanos zone, _ ↦ (f {kind = Moment {unit = Nanos, zone}, notes = told.notes}, c);
+      Clock Millis, Clock Seconds, Wholes a ↦ in_thousands a 0 ▷ (True ↦ (f {kind = Clock Seconds, notes = told.notes}, c {values = Wholes (array_by (#a) (i ↦ item_at a i / 1000))}); False ↦ (f, c));
+      Rows item, Rows wanted, Lists starts items ↦ refined wanted (item {name = wanted.name}) items ▷ (item, items ↦ (f {kind = Rows item, notes = told.notes}, c {values = Lists {starts, items}}));
+      Rows item, FixedRows wanted size, Lists starts items ↦ refined wanted (item {name = wanted.name}) items ▷ (item, items ↦ (f {kind = is_even c starts size 0 ▷ (True ↦ FixedRows {row = item, size}; False ↦ Rows item), notes = told.notes}, c {values = Lists {starts, items}}));
+      Record fields, Record wanted, Records parts ↦ #fields = #wanted ▷ (
+          True ↦ refined_each (lists.zip wanted (lists.zip fields parts)) ▷ (found ↦ (f {kind = Record (map found (g, _ ↦ g)), notes = told.notes}, c {values = Records (map found (_, p ↦ p))}));
+          False ↦ (f, c));
+      Pairs key value, Pairs wanted_key wanted_value, Lists starts items ↦ items.values ▷ (
+          Records [keys, values] ↦ (refined wanted_key key keys, refined wanted_value value values) ▷ ((key, keys), (value, values) ↦ (f {kind = Pairs {key, value}, notes = told.notes}, c {values = Lists {starts, items = items {values = Records [keys, values]}}}));
+          _ ↦ (f, c));
+      kind, other, _ ↦ kind = other ▷ (True ↦ (f {notes = told.notes}, c); False ↦ (f, c)))
+
+in_thousands : Array ℤ × ℤ → Bool
+  a, n  ↦ True   when n ≥ #a
+  a, n  ↦ item_at a n mod 1000 = 0 ∧ in_thousands a (n + 1)
+
+is_even : Cells × Array ℤ × ℤ × ℤ → Bool
+  _, starts, _, n     ↦ True   when n + 1 ≥ #starts
+  c, starts, size, n  ↦ (item_at starts (n + 1) - item_at starts n ▷ (found ↦ found = size ∨ found = 0 ∧ #c.there > n ∧ ¬ (item_at c.there n))) ∧ is_even c starts size (n + 1)
+
+usual_style = Style {packing = SnappyPages, group_rows = 1000000, page_size = 0x100000, ways = []}
+
+write : Columns → Array Byte ✗ BadPack
+  t ↦ write_with t usual_style
+
+write_with : Columns × Style → Array Byte ✗ BadPack
+  t, style ↦ ensure (style.group_rows > 0 ∧ style.page_size > 0) 0 "a group and a page must hold something" ▷ (_ ↦ checked t ▷ (_ ↦ lists.try_map t.fields suitable ▷ (_ ↦ each_written_group t style 0 4 [] [] ▷ (parts, groups, _ ↦
+      thrift_bytes (Struct ([(1, Middle 2), (2, Several (schema_told t.fields)), (3, Long t.rows), (4, Several groups), (5, Several (map ((arrow_note, to_base64 (arrow.schema_bytes t)) ∷ keep t.notes (key, _ ↦ key ≠ arrow_note)) (key, value ↦ Struct [(1, Binary (bytes key)), (2, Binary (bytes value))]))), (6, Binary (bytes "heron")),
+          (7, Several (map (lists.flat_map t.fields field_leaves) (_ ↦ Struct [(1, Struct [])])))])) ▷ (foot ↦ joined (bytes "PAR1" ∷ parts ⧺ [foot, low_bytes (#foot) 4, bytes "PAR1"]))))))
+
+suitable : Field → 𝟙 ✗ BadPack
+  trust finishes
+  f  ↦ f.kind ▷ (
+      Choice _ ✗ BadPack 0 ("Parquet has no choices, as in " ⧺ f.name);
+      Record [] ✗ BadPack 0 ("Parquet has no empty records, as in " ⧺ f.name);
+      Fixed 0 ✗ BadPack 0 ("Parquet has no empty bytes, as in " ⧺ f.name);
+      Record fields ↦ lists.try_map fields suitable ▷ (_ ↦ ());
+      Rows row ↦ suitable row;
+      FixedRows row _ ↦ suitable row;
+      Pairs key value ↦ suitable key ▷ (_ ↦ suitable value);
+      _ ↦ ())
+
+field_leaves : Field → List Kind
+  trust finishes
+  f  ↦ f.kind ▷ (
+      Record fields ↦ lists.flat_map fields field_leaves;
+      Rows row ↦ field_leaves row;
+      FixedRows row _ ↦ field_leaves row;
+      Pairs key value ↦ field_leaves key ⧺ field_leaves value;
+      kind ↦ [kind])
+
+schema_told : List Field → List Thrift
+  fields ↦ Struct [(4, Binary (bytes "schema")), (5, Middle (#fields))] ∷ lists.flat_map fields field_told
+
+field_told : Field → List Thrift
+  f ↦ named_told f f.name
+
+named_told : Field × Text → List Thrift
+  trust finishes
+  f, name  ↦ (3, Middle (f.optional ∨ f.kind = Nothing ▷ (True ↦ 1; False ↦ 0))) ▷ (repeat ↦ f.kind ▷ (
+      Record fields ↦ group_told name repeat (#fields) [] ∷ lists.flat_map fields field_told;
+      Rows row ↦ group_told name repeat 1 [(6, Middle 3), (10, Struct [(3, Struct [])])] ∷ group_told "list" (3, Middle 2) 1 [] ∷ named_told row "element";
+      FixedRows row _ ↦ group_told name repeat 1 [(6, Middle 3), (10, Struct [(3, Struct [])])] ∷ group_told "list" (3, Middle 2) 1 [] ∷ named_told row "element";
+      Pairs key value ↦ group_told name repeat 1 [(6, Middle 1), (10, Struct [(2, Struct [])])] ∷ group_told "key_value" (3, Middle 2) 2 [] ∷ named_told (key {optional = False}) "key" ⧺ named_told value "value";
+      kind ↦ [leaf_told name repeat kind]))
+
+group_told : Text × (ℤ × Thrift) × ℤ × List (ℤ × Thrift) → Thrift
+  name, repeat, count, more ↦ Struct ([repeat, (4, Binary (bytes name)), (5, Middle count)] ⧺ more)
+
+physical_for : Kind → Physical
+  Flag              ↦ Bools
+  Whole 64 _        ↦ Longs
+  Fraction 16       ↦ Sized 2
+  Fraction 32       ↦ Singles
+  Fraction _        ↦ Doubles
+  Decimal digits _  ↦ digits ≤ 9 ▷ (True ↦ Ints; False ↦ digits ≤ 18 ▷ (True ↦ Longs; False ↦ Sized (digits ≤ 38 ▷ (True ↦ 16; False ↦ 32))))
+  Letters           ↦ Strings
+  Blob              ↦ Strings
+  Fixed size        ↦ Sized size
+  Clock Micros      ↦ Longs
+  Clock Nanos       ↦ Longs
+  Moment _ _        ↦ Longs
+  Span _            ↦ Longs
+  Interval          ↦ Sized 12
+  _                 ↦ Ints
+
+leaf_told : Text × (ℤ × Thrift) × Kind → Thrift
+  name, repeat, kind ↦ physical_for kind ▷ (physical ↦ (physical ▷ (Sized size ↦ [(2, Middle size)]; _ ↦ [])) ▷ (width ↦ Struct ([(1, Middle (physical_code physical))] ⧺ width ⧺ [repeat, (4, Binary (bytes name))] ⧺ meaning_told kind)))
+
+physical_code : Physical → ℤ
+  Bools    ↦ 0
+  Ints     ↦ 1
+  Longs    ↦ 2
+  Stamps   ↦ 3
+  Singles  ↦ 4
+  Doubles  ↦ 5
+  Strings  ↦ 6
+  Sized _  ↦ 7
+
+meaning_told : Kind → List (ℤ × Thrift)
+  Nothing                ↦ [(10, Struct [(11, Struct [])])]
+  Letters                ↦ [(6, Middle 0), (10, Struct [(1, Struct [])])]
+  Day                    ↦ [(6, Middle 6), (10, Struct [(6, Struct [])])]
+  Fraction 16            ↦ [(10, Struct [(15, Struct [])])]
+  Interval               ↦ [(6, Middle 21)]
+  Decimal digits places  ↦ [(6, Middle 5), (7, Middle places), (8, Middle digits), (10, Struct [(5, Struct [(1, Middle places), (2, Middle digits)])])]
+  Whole bits signed      ↦ [(6, Middle ((signed ▷ (True ↦ 15; False ↦ 11)) + (bits ▷ (8 ↦ 0; 16 ↦ 1; 32 ↦ 2; _ ↦ 3)))), (10, Struct [(10, Struct [(1, Tiny bits), (2, Truth signed)])])]
+  Clock unit             ↦ (unit ▷ (Micros ↦ [(6, Middle 8)]; Nanos ↦ []; _ ↦ [(6, Middle 7)])) ⧺ [(10, Struct [(7, Struct [(1, Truth False), (2, unit_struct unit)])])]
+  Moment unit zone       ↦ (zone ≠ "" ▷ (True ↦ unit ▷ (Micros ↦ [(6, Middle 10)]; Nanos ↦ []; _ ↦ [(6, Middle 9)]); False ↦ [])) ⧺ [(10, Struct [(8, Struct [(1, Truth (zone ≠ "")), (2, unit_struct unit)])])]
+  _                      ↦ []
+
+unit_struct : Unit → Thrift
+  Micros  ↦ Struct [(2, Struct [])]
+  Nanos   ↦ Struct [(3, Struct [])]
+  _       ↦ Struct [(1, Struct [])]
+
+each_written_group : Columns × Style × ℤ × ℤ × List (List (Array Byte)) × List Thrift → List (Array Byte) × List Thrift × ℤ ✗ BadPack
+  trust finishes
+  t, style, row, at, parts, groups  ↦ row ≥ t.rows ▷ (
+      True ↦ (lists.flatten (reverse parts), reverse groups, at);
+      False ↦ (t.rows - row < style.group_rows ▷ (True ↦ t.rows - row; False ↦ style.group_rows)) ▷ (size ↦
+      lists.flatten (lists.zip_with t.fields t.cells (f, c ↦ spread_columns f (cut c row size) [f.name] 0 0 (Spread {repeated = zero_numbers size, defined = zero_numbers size, places = array_by size (i ↦ i)}))) ▷ (columns ↦ each_written_column columns style at [] [] ▷ (made, told, after ↦
+      each_written_group t style (row + size) after (made ∷ parts) (Struct [(1, Several told), (2, Long (full_size told)), (3, Long size)] ∷ groups)))))
+
+full_size : List Thrift → ℤ
+  told ↦ fold told 0 (n, t ↦ n + (member t 3 ▷ (Some m ↦ whole_member m 6 0; None ↦ 0)))
+
+zero_numbers : ℤ → Array ℤ
+  size ↦ array_by size (_ ↦ 0)
+
+spread_columns : Field × Cells × List Text × ℤ × ℤ × Spread → List Column
+  trust finishes
+  f, c, path, rows, deep, spread  ↦ (f.optional ∨ f.kind = Nothing ▷ (True ↦ (deep + 1, present f c spread); False ↦ (deep, spread))) ▷ (deep, spread ↦ (f.kind, c.values) ▷ (
+      Record fields, Records parts ↦ lists.flatten (lists.zip_with fields parts (g, p ↦ spread_columns g p (path ⧺ [g.name]) rows deep spread));
+      Rows row, Lists starts items ↦ spread_columns row items (path ⧺ ["list", "element"]) (rows + 1) (deep + 1) (opened spread starts rows deep);
+      FixedRows row _, Lists starts items ↦ spread_columns row items (path ⧺ ["list", "element"]) (rows + 1) (deep + 1) (opened spread starts rows deep);
+      Pairs key value, Lists starts items ↦ opened spread starts rows deep ▷ (inner ↦ items.values ▷ (Records [keys, values] ↦ spread_columns (key {optional = False}) keys (path ⧺ ["key_value", "key"]) (rows + 1) (deep + 1) inner ⧺ spread_columns value values (path ⧺ ["key_value", "value"]) (rows + 1) (deep + 1) inner; _ ↦ []));
+      kind, _ ↦ [Column {path, physical = physical_for kind, kind, rows, deep, spread, cells = c}]))
+
+present : Field × Cells × Spread → Spread
+  f, c, s ↦ f.kind = Nothing ▷ (
+      True ↦ s {places = array_by (#s.places) (_ ↦ -1)};
+      False ↦ #c.there = 0 ▷ (
+          True ↦ s {defined = array_by (#s.places) (i ↦ item_at s.places i ≥ 0 ▷ (True ↦ item_at s.defined i + 1; False ↦ item_at s.defined i))};
+          False ↦ array_by (#s.places) (i ↦ item_at s.places i ≥ 0 ∧ item_at c.there (item_at s.places i)) ▷ (held ↦ s {defined = array_by (#held) (i ↦ item_at held i ▷ (True ↦ item_at s.defined i + 1; False ↦ item_at s.defined i)), places = array_by (#held) (i ↦ item_at held i ▷ (True ↦ item_at s.places i; False ↦ -1))})))
+
+opened : Spread × Array ℤ × ℤ × ℤ → Spread
+  s, starts, rows, deep ↦ entry_total s starts 0 0 ▷ (total ↦ total = 0 ▷ (True ↦ s; False ↦ each_opened s starts (rows + 1) (deep + 1) (array total 0) (array total 0) (array total (-1)) 0 0))
+
+entry_total : Spread × Array ℤ × ℤ × ℤ → ℤ
+  trust finishes
+  s, starts, i, sum  ↦ i ≥ #s.places ▷ (True ↦ sum; False ↦ entry_total s starts (i + 1) (sum + larger 1 (row_size starts (item_at s.places i))))
+
+row_size : Array ℤ × ℤ → ℤ
+  starts, place ↦ place < 0 ▷ (True ↦ 0; False ↦ item_at starts (place + 1) - item_at starts place)
+
+each_opened : Spread × Array ℤ × ℤ × ℤ × (Array ℤ)¹ × (Array ℤ)¹ × (Array ℤ)¹ × ℤ × ℤ → Spread
+  trust finishes
+  s, starts, rows, deep, repeated, defined, places, i, out  ↦ i ≥ #s.places ▷ (
+      True ↦ Spread {repeated = freeze repeated, defined = freeze defined, places = freeze places};
+      False ↦ item_at s.places i ▷ (place ↦ row_size starts place ▷ (size ↦ size = 0 ▷ (
+          True ↦ each_opened s starts rows deep (put_at repeated out (item_at s.repeated i)) (put_at defined out (item_at s.defined i)) places (i + 1) (out + 1);
+          False ↦ each_opened s starts rows deep (put_at (put_same repeated out (out + size) rows) out (item_at s.repeated i)) (put_same defined out (out + size) deep) (put_rising places out (out + size) (item_at starts place)) (i + 1) (out + size)))))
+
+put_same : (Array ℤ)¹ × ℤ × ℤ × ℤ → (Array ℤ)¹
+  made, at, end, _  ↦ made   when at ≥ end
+  made, at, end, n  ↦ put_same (put_at made at n) (at + 1) end n
+
+put_rising : (Array ℤ)¹ × ℤ × ℤ × ℤ → (Array ℤ)¹
+  made, at, end, _  ↦ made   when at ≥ end
+  made, at, end, n  ↦ put_rising (put_at made at n) (at + 1) end (n + 1)
+
+each_written_column : List Column × Style × ℤ × List (List (Array Byte)) × List Thrift → List (Array Byte) × List Thrift × ℤ ✗ BadPack
+  [], _, at, parts, told            ↦ (lists.flatten (reverse parts), reverse told, at)
+  c ∷ rest, style, at, parts, told  ↦ written_column c style at ▷ (w ↦ each_written_column rest style (at + w.size) (w.parts ∷ parts) (w.told ∷ told))
+
+way_for : Column × Style → Way
+  c, style ↦ lists.find_first style.ways (name, _ ↦ c.path ▷ (first ∷ _ ↦ first = name; _ ↦ False)) ▷ (Some (_, way) ↦ way; None ↦ Usual)
+
+written_column : Column × Style × ℤ → Written ✗ BadPack
+  c, style, at ↦ c.spread.places ▷ (places ↦ kept_places places ▷ (held ↦ stored c.kind (#held = c.cells.size ▷ (True ↦ c.cells; False ↦ picked (c.cells {there = []}) held (2^60) ▷ (found, _ ↦ found))) ▷ (values ↦ way_for c style ▷ (way ↦
+      (way ▷ (Usual ↦ coded_values values; _ ↦ Coded {book = None, indexes = []})) ▷ (coded ↦ (coded.book ▷ (Some book ↦ book_written c style book; None ↦ ([], 0, 0))) ▷ (first, first_size, first_full ↦
+      each_data_page c style way coded values 0 0 (page_entries c values style) [] 0 0 ▷ (pages, size, full ↦ Written {
+      parts = first ⧺ pages, size = first_size + size, full = first_full + full,
+      told = Struct [(2, Long at), (3, Struct ([(1, Middle (physical_code c.physical)), (2, Several (map (encodings_used way c.physical coded) (n ↦ Middle n))), (3, Several (map c.path (p ↦ Binary (bytes p)))), (4, Middle (packing_code style.packing)), (5, Long (#places)), (6, Long (first_full + full)), (7, Long (first_size + size)), (9, Long (at + first_size))] ⧺
+          (first_size > 0 ▷ (True ↦ [(11, Long at)]; False ↦ [])) ⧺ [(12, Struct (stats_told c values (#places - #held)))]))]})))))))
+
+kept_places : Array ℤ → Array ℤ
+  places ↦ no_gaps places 0 ▷ (True ↦ places; False ↦ array_of (each_kept places (#places) []))
+
+no_gaps : Array ℤ × ℤ → Bool
+  a, n  ↦ True   when n ≥ #a
+  a, n  ↦ item_at a n ≥ 0 ∧ no_gaps a (n + 1)
+
+each_kept : Array ℤ × ℤ × List ℤ → List ℤ
+  _, n, found       ↦ found   when n ≤ 0
+  places, n, found  ↦ each_kept places (n - 1) (item_at places (n - 1) ≥ 0 ▷ (True ↦ item_at places (n - 1) ∷ found; False ↦ found))
+
+stored : Kind × Cells → Cells ✗ BadPack
+  kind, c ↦ (kind, c.values) ▷ (
+      Moment Seconds _, Wholes a ↦ thousandfold c a;
+      Clock Seconds, Wholes a ↦ thousandfold c a;
+      Whole bits False, Wholes a ↦ bits < 32 ▷ (True ↦ c; False ↦ 2^(bits mod 65) ▷ (over ↦ c {values = Wholes (array_by (#a) (i ↦ item_at a i ▷ (n ↦ n * 2 ≥ over ▷ (True ↦ n - over; False ↦ n))))}));
+      Decimal digits _, Wholes a ↦ digits ≤ 18 ▷ (True ↦ c; False ↦ (digits ≤ 38 ▷ (True ↦ 16; False ↦ 32)) ▷ (width ↦ c {values = Blobs (array_by (#a) (i ↦ high_bytes (item_at a i) width))}));
+      Fraction 16, Fractions a ↦ c {values = Blobs (array_by (#a) (i ↦ low_bytes (half_bits (item_at a i)) 2))};
+      Interval, Intervals a b n ↦ ensure (millis_only a b n 0) 0 "Parquet keeps intervals that are not negative, in whole milliseconds" ▷ (_ ↦ c {values = Blobs (array_by (#a) (i ↦ joined [low_bytes (item_at a i) 4, low_bytes (item_at b i) 4, low_bytes (item_at n i / 1000000) 4]))});
+      Nothing, _ ↦ cells (Wholes []);
+      Letters, Texts a ↦ c {values = Blobs (array_by (#a) (i ↦ bytes (item_at a i)))};
+      _ ↦ c)
+
+thousandfold : Cells × Array ℤ → Cells ✗ BadPack
+  c, a ↦ ensure (all_small a 0) 0 "a time is too far away for milliseconds" ▷ (_ ↦ c {values = Wholes (array_by (#a) (i ↦ item_at a i * 1000))})
+
+all_small : Array ℤ × ℤ → Bool
+  a, n  ↦ True   when n ≥ #a
+  a, n  ↦ item_at a n < 9223372036854775 ∧ item_at a n > -9223372036854775 ∧ all_small a (n + 1)
+
+millis_only : Array ℤ × Array ℤ × Array ℤ × ℤ → Bool
+  a, _, _, n  ↦ True   when n ≥ #a
+  a, b, c, n  ↦ item_at a n ≥ 0 ∧ item_at b n ≥ 0 ∧ item_at c n ≥ 0 ∧ item_at c n mod 1000000 = 0 ∧ item_at c n / 1000000 < 4294967296 ∧ millis_only a b c (n + 1)
+
+coded_values : Cells → Coded
+  c ↦ c.values ▷ (
+      Blobs a ↦ each_seen a maps.empty [] 0 (total_size a / 2) 0 (array (larger (#a) 1) 0) ▷ (Some (book, indexes) ↦ Coded {book = Some (cells (Blobs (array_of book))), indexes}; None ↦ Coded {book = None, indexes = []});
+      Wholes a ↦ each_seen_whole a maps.empty [] 0 (#a / 2) 0 (array (larger (#a) 1) 0) ▷ (Some (book, indexes) ↦ Coded {book = Some (cells (Wholes (array_of book))), indexes}; None ↦ Coded {book = None, indexes = []});
+      _ ↦ Coded {book = None, indexes = []})
+
+total_size : Array (Array Byte) → ℤ
+  a ↦ each_size a 0 0
+
+each_size : Array (Array Byte) × ℤ × ℤ → ℤ
+  a, n, sum  ↦ sum   when n ≥ #a
+  a, n, sum  ↦ each_size a (n + 1) (sum + 4 + #(item_at a n))
+
+most_words = 0x10000
+
+each_seen : Array (Array Byte) × Map (Array Byte) ℤ × List (Array Byte) × ℤ × ℤ × ℤ × (Array ℤ)¹ → Maybe (List (Array Byte) × Array ℤ)
+  a, seen, book, count, left, n, made ↦ n ≥ #a ▷ (
+      True ↦ freeze made ▷ (indexes ↦ #a = 0 ▷ (True ↦ None; False ↦ Some (reverse book, indexes)));
+      False ↦ item_at a n ▷ (b ↦ maps.find seen b ▷ (
+          Some place ↦ each_seen a seen book count left (n + 1) (put_at made n place);
+          None ↦ left < 0 ∨ count ≥ most_words ▷ (True ↦ freeze made ▷ (_ ↦ None); False ↦ each_seen a (maps.put seen b count) (b ∷ book) (count + 1) (left - 4 - #b) (n + 1) (put_at made n count)))))
+
+each_seen_whole : Array ℤ × Map ℤ ℤ × List ℤ × ℤ × ℤ × ℤ × (Array ℤ)¹ → Maybe (List ℤ × Array ℤ)
+  a, seen, book, count, left, n, made ↦ n ≥ #a ▷ (
+      True ↦ freeze made ▷ (indexes ↦ #a = 0 ▷ (True ↦ None; False ↦ Some (reverse book, indexes)));
+      False ↦ item_at a n ▷ (b ↦ maps.find seen b ▷ (
+          Some place ↦ each_seen_whole a seen book count left (n + 1) (put_at made n place);
+          None ↦ left < 0 ∨ count ≥ most_words ▷ (True ↦ freeze made ▷ (_ ↦ None); False ↦ each_seen_whole a (maps.put seen b count) (b ∷ book) (count + 1) (left - 1) (n + 1) (put_at made n count)))))
+
+packing_code : Packing → ℤ
+  NotPacked    ↦ 0
+  SnappyPages  ↦ 1
+  GzipPages    ↦ 2
+  BrotliPages  ↦ 4
+  ZstdPages    ↦ 6
+  Lz4Pages     ↦ 7
+
+packed_with : Packing × Array Byte → Array Byte
+  NotPacked, b    ↦ b
+  SnappyPages, b  ↦ snappy.pack_block b
+  GzipPages, b    ↦ gzip.pack b
+  BrotliPages, b  ↦ brotli.pack b
+  ZstdPages, b    ↦ zstd.pack b
+  Lz4Pages, b     ↦ lz4.pack_block b
+
+encodings_used : Way × Physical × Coded → List ℤ
+  way, physical, coded ↦ coded.book ▷ (Some _ ↦ [0, 3, 8]; None ↦ [3, encoding_for way physical])
+
+encoding_for : Way × Physical → ℤ
+  Deltas, Ints         ↦ 5
+  Deltas, Longs        ↦ 5
+  Deltas, Strings      ↦ 7
+  Deltas, Sized _      ↦ 7
+  SplitBytes, Ints     ↦ 9
+  SplitBytes, Longs    ↦ 9
+  SplitBytes, Singles  ↦ 9
+  SplitBytes, Doubles  ↦ 9
+  SplitBytes, Sized _  ↦ 9
+  Decimals, Singles    ↦ 10
+  Decimals, Doubles    ↦ 10
+  _, _                 ↦ 0
+
+page_written : Style × Array Byte × ℤ × (ℤ × Thrift) → List (Array Byte) × ℤ × ℤ
+  style, content, kind, told ↦ packed_with style.packing content ▷ (packed ↦ thrift_bytes (Struct [(1, Middle kind), (2, Middle (#content)), (3, Middle (#packed)), (4, Middle (signed (residue (crc32.digest packed)) 32)), told]) ▷ (head ↦ ([head, packed], #head + #packed, #head + #content)))
+
+book_written : Column × Style × Cells → List (Array Byte) × ℤ × ℤ ✗ BadPack
+  c, style, book ↦ page_written style (plain_bytes c.physical book) 2 (7, Struct [(1, Middle book.size), (2, Middle 0)])
+
+page_entries : Column × Cells × Style → ℤ
+  c, values, style ↦ values_size c.physical values ▷ (size ↦ size ≤ style.page_size ▷ (True ↦ larger 1 (#c.spread.places); False ↦ larger 1 (#c.spread.places * style.page_size / size)))
+
+values_size : Physical × Cells → ℤ
+  physical, c ↦ c.values ▷ (Blobs a ↦ total_size a; _ ↦ c.size * (physical ▷ (Ints ↦ 4; Singles ↦ 4; Bools ↦ 1; _ ↦ 8)))
+
+next_row : Array ℤ × ℤ → ℤ
+  repeated, at  ↦ next_row repeated (at + 1)   when at < #repeated ∧ item_at repeated at ≠ 0
+  _, at         ↦ at
+
+each_data_page : Column × Style × Way × Coded × Cells × ℤ × ℤ × ℤ × List (List (Array Byte)) × ℤ × ℤ → List (Array Byte) × ℤ × ℤ ✗ BadPack
+  trust finishes
+  c, style, way, coded, values, at, held, step, parts, size, full  ↦ #c.spread.places ▷ (all ↦ at ≥ all ▷ (
+      True ↦ (lists.flatten (reverse parts), size, full);
+      False ↦ (at + step ≥ all ▷ (True ↦ all; False ↦ next_row c.spread.repeated (at + step))) ▷ (end ↦ count_there c.spread.places at end 0 ▷ (count ↦
+      joined [level_bytes c.spread.repeated at end c.rows, level_bytes c.spread.defined at end c.deep, coded.book ▷ (Some book ↦ index_bytes coded.indexes held count book.size; None ↦ way_bytes way c.physical (cut values held count))] ▷ (content ↦
+      page_written style content 0 (5, Struct [(1, Middle (end - at)), (2, Middle (coded.book ▷ (Some _ ↦ 8; None ↦ encoding_for way c.physical))), (3, Middle 3), (4, Middle 3)]) ▷ (made, more, whole ↦
+      each_data_page c style way coded values end (held + count) step (made ∷ parts) (size + more) (full + whole)))))))
+
+count_there : Array ℤ × ℤ × ℤ × ℤ → ℤ
+  _, at, end, found       ↦ found   when at ≥ end
+  places, at, end, found  ↦ count_there places (at + 1) end (item_at places at ≥ 0 ▷ (True ↦ found + 1; False ↦ found))
+
+level_bytes : Array ℤ × ℤ × ℤ × ℤ → Array Byte
+  _, _, _, 0        ↦ []
+  a, at, end, most  ↦ run_bytes (array_by (end - at) (i ↦ item_at a (at + i))) (bits_for most) ▷ (b ↦ joined [low_bytes (#b) 4, b])
+
+index_bytes : Array ℤ × ℤ × ℤ × ℤ → Array Byte
+  indexes, from, count, size ↦ larger 1 (bits_for (size - 1)) ▷ (width ↦ joined [low_bytes width 1, run_bytes (array_by count (i ↦ item_at indexes (from + i))) width])
+
+way_bytes : Way × Physical × Cells → Array Byte ✗ BadPack
+  way, physical, c ↦ (encoding_for way physical, c.values) ▷ (
+      5, Wholes a ↦ delta_bytes a (physical ▷ (Ints ↦ 32; _ ↦ 64));
+      7, Blobs a ↦ delta_blob_bytes a;
+      10, Fractions a ↦ fraction_bytes a (physical ▷ (Singles ↦ 32; _ ↦ 64));
+      9, _ ↦ split_bytes (plain_bytes physical c) (width_of physical 0);
+      _, _ ↦ plain_bytes physical c)
+
+plain_bytes : Physical × Cells → Array Byte ✗ BadPack
+  physical, c ↦ (physical, c.values) ▷ (
+      Bools, Flags a ↦ flag_bytes a;
+      Ints, Wholes a ↦ number_bytes a 32;
+      Longs, Wholes a ↦ number_bytes a 64;
+      Singles, Fractions a ↦ real_bytes a 32;
+      Doubles, Fractions a ↦ real_bytes a 64;
+      Sized size, Blobs a ↦ all_bytes (array_by (#a) (i ↦ item_at a i ▷ (b ↦ #b = size ▷ (True ↦ b; False ↦ zeros size))));
+      Strings, Blobs a ↦ joined (lists.flat_map (list_of a) (b ↦ [low_bytes (#b) 4, b]));
+      _ ✗ BadPack 0 "the values do not suit the kind")
+
+stats_told : Column × Cells × ℤ → List (ℤ × Thrift) ✗ BadPack
+  c, values, gaps ↦ extremes c values ▷ (Some (least, most) ↦ [(3, Long gaps), (5, Binary most), (6, Binary least), (7, Truth True), (8, Truth True)]; None ↦ [(3, Long gaps)])
+
+extremes : Column × Cells → Maybe (Array Byte × Array Byte) ✗ BadPack
+  c, values ↦ values.size = 0 ▷ (True ↦ None; False ↦ (c.kind, values.values) ▷ (
+      Whole _ False, Wholes a ↦ (c.physical ▷ (Longs ↦ 2^64; _ ↦ 2^32)) ▷ (over ↦ array_by (#a) (i ↦ item_at a i ▷ (n ↦ n < 0 ▷ (True ↦ n + over; False ↦ n))) ▷ (b ↦ whole_extremes c (least_whole b 1 (item_at b 0), most_whole b 1 (item_at b 0))));
+      _, Wholes a ↦ whole_extremes c (least_whole a 1 (item_at a 0), most_whole a 1 (item_at a 0));
+      Fraction 16, _ ↦ None;
+      _, Fractions a ↦ real_extremes c a;
+      Letters, Blobs a ↦ blob_extremes a;
+      Blob, Blobs a ↦ blob_extremes a;
+      Fixed _, Blobs a ↦ blob_extremes a;
+      _ ↦ None))
+
+whole_extremes : Column × (ℤ × ℤ) → Maybe (Array Byte × Array Byte)
+  c, (least, most) ↦ (c.physical ▷ (Longs ↦ 8; _ ↦ 4)) ▷ (size ↦ Some (low_bytes least size, low_bytes most size))
+
+least_whole : Array ℤ × ℤ × ℤ → ℤ
+  a, n, found  ↦ found   when n ≥ #a
+  a, n, found  ↦ least_whole a (n + 1) (item_at a n < found ▷ (True ↦ item_at a n; False ↦ found))
+
+most_whole : Array ℤ × ℤ × ℤ → ℤ
+  a, n, found  ↦ found   when n ≥ #a
+  a, n, found  ↦ most_whole a (n + 1) (item_at a n > found ▷ (True ↦ item_at a n; False ↦ found))
+
+real_extremes : Column × Array F64 → Maybe (Array Byte × Array Byte)
+  c, a ↦ each_extreme a 0 None ▷ (
+      Some (least, most) ↦ (c.physical ▷ (Singles ↦ 32; _ ↦ 64)) ▷ (bits ↦ Some (real_bytes (these_reals (least ≤ 0 ∧ least ≥ 0 ▷ (True ↦ float_of_bits 0x8000000000000000; False ↦ least))) bits, real_bytes (these_reals (most ≤ 0 ∧ most ≥ 0 ▷ (True ↦ 0; False ↦ most))) bits));
+      None ↦ None)
+
+these_reals : F64 → Array F64
+  x ↦ freeze (array 1 x)
+
+each_extreme : Array F64 × ℤ × Maybe (F64 × F64) → Maybe (F64 × F64)
+  a, n, found  ↦ found   when n ≥ #a
+  a, n, found  ↦ item_at a n ▷ (x ↦ each_extreme a (n + 1) (is_number x ▷ (False ↦ found; True ↦ found ▷ (None ↦ Some (x, x); Some (least, most) ↦ Some (x < least ▷ (True ↦ x; False ↦ least), x > most ▷ (True ↦ x; False ↦ most))))))
+
+blob_extremes : Array (Array Byte) → Maybe (Array Byte × Array Byte)
+  a ↦ (each_least a 1 (item_at a 0), each_most a 1 (item_at a 0)) ▷ (least, most ↦ #least > 64 ∨ #most > 64 ▷ (True ↦ None; False ↦ Some (least, most)))
+
+each_least : Array (Array Byte) × ℤ × Array Byte → Array Byte
+  a, n, found  ↦ found   when n ≥ #a
+  a, n, found  ↦ each_least a (n + 1) (comes_before (item_at a n) found 0 ▷ (True ↦ item_at a n; False ↦ found))
+
+each_most : Array (Array Byte) × ℤ × Array Byte → Array Byte
+  a, n, found  ↦ found   when n ≥ #a
+  a, n, found  ↦ each_most a (n + 1) (comes_before found (item_at a n) 0 ▷ (True ↦ item_at a n; False ↦ found))
+
+comes_before : Array Byte × Array Byte × ℤ → Bool
+  a, b, n ↦ n ≥ #b ▷ (True ↦ False; False ↦ n ≥ #a ▷ (True ↦ True; False ↦ item_at a n = item_at b n ▷ (True ↦ comes_before a b (n + 1); False ↦ item_at a n < item_at b n)))

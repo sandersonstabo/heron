@@ -1,4 +1,4 @@
-gives pack, unpack, pack_block, unpack_block
+gives pack, unpack, unpack_up_to, pack_block, unpack_block
 
 use std/compress/matches
 use std/compress/output
@@ -93,32 +93,36 @@ size_bytes : ℤ → Array Byte
   n ↦ freeze (store32 (array 4 0) 0 (n mod Word))
 
 unpack : Array Byte → Array Byte ✗ BadPack
-  src ↦ each_frame src 0 []
+  src ↦ each_frame src 0 no_limit []
 
-each_frame : Array Byte × ℤ × Array Byte → Array Byte ✗ BadPack
+unpack_up_to : Array Byte × ℤ → Array Byte ✗ BadPack
+  src, limit ↦ each_frame src 0 limit []
+
+each_frame : Array Byte × ℤ × ℤ × Array Byte → Array Byte ✗ BadPack
   trust finishes
-  src, at, made  ↦ at ≥ #src ∧ at > 0 ▷ (True ↦ made; False ↦ inside (at + 8) (#src) ▷ (_ ↦ is_skipped (residue (load32 src at)) ▷ (
-      True ↦ each_frame src (inside (at + 8 + residue (load32 src (at + 4))) (#src)) made;
-      False ↦ one_frame src at ▷ (more, after ↦ each_frame src after (made ⧺ more)))))
+  src, at, limit, made  ↦ at ≥ #src ∧ at > 0 ▷ (True ↦ made; False ↦ inside (at + 8) (#src) ▷ (_ ↦ is_skipped (residue (load32 src at)) ▷ (
+      True ↦ each_frame src (inside (at + 8 + residue (load32 src (at + 4))) (#src)) limit made;
+      False ↦ one_frame src at (limit - #made) ▷ (more, after ↦ each_frame src after limit (made ⧺ more)))))
 
 is_skipped : ℤ → Bool
   n ↦ n ∈ 0x184d2a50‥0x184d2a5f
 
-one_frame : Array Byte × ℤ → Array Byte × ℤ ✗ BadPack
-  src, at ↦ load32 src at ≠ 0x184d2204 ∨ flags / 64 ≠ 1 ∨ flags mod 2 = 1 ▷ (
+one_frame : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadPack
+  src, at, limit ↦ load32 src at ≠ 0x184d2204 ∨ flags / 64 ≠ 1 ∨ flags mod 2 = 1 ▷ (
       True ✗ BadPack at "this is not an LZ4 frame that can be read";
       False ↦ byte_at src after (#src) = checksum_byte (part src at (after - at)) ▷ (
-      True ↦ frame_blocks src (after + 1) (flags / 32 mod 2 = 0) (flags / 16 mod 2 = 1) [] ▷ (made, end ↦ flags / 4 mod 2 = 0 ▷ (True ↦ (made, end); False ↦ inside (end + 4) (#src) ▷ (next ↦ load32 src end = xxh32.digest made ▷ (True ↦ (made, next); False ✗ BadPack end "the checksum is not right"))));
+      True ↦ frame_blocks src (after + 1) (flags / 32 mod 2 = 0) (flags / 16 mod 2 = 1) limit [] ▷ (made, end ↦ flags / 4 mod 2 = 0 ▷ (True ↦ (made, end); False ↦ inside (end + 4) (#src) ▷ (next ↦ load32 src end = xxh32.digest made ▷ (True ↦ (made, next); False ✗ BadPack end "the checksum is not right"))));
       False ✗ BadPack after "the checksum of the head is not right"))
       where flags = item_at src (at + 4), after = at + 6 + (flags / 8 mod 2 = 1 ▷ (True ↦ 8; False ↦ 0))
 
-frame_blocks : Array Byte × ℤ × Bool × Bool × Array Byte → Array Byte × ℤ ✗ BadPack
+frame_blocks : Array Byte × ℤ × Bool × Bool × ℤ × Array Byte → Array Byte × ℤ ✗ BadPack
   trust finishes
-  src, at, linked, summed, made  ↦ inside (at + 4) (#src) ▷ (from ↦ residue (load32 src at) ▷ (
+  _, _, _, _, limit, made               ✗ TooLarge limit   when #made > limit
+  src, at, linked, summed, limit, made  ↦ inside (at + 4) (#src) ▷ (from ↦ residue (load32 src at) ▷ (
       0 ↦ (made, from);
-      n ↦ inside (from + n mod 2^31) (#src) ▷ (end ↦ frame_blocks src (summed ▷ (True ↦ checked_block src from end; False ↦ end)) linked summed (n ≥ 2^31 ▷ (
+      n ↦ inside (from + n mod 2^31) (#src) ▷ (end ↦ frame_blocks src (summed ▷ (True ↦ checked_block src from end; False ↦ end)) linked summed limit (n ≥ 2^31 ▷ (
       True ↦ made ⧺ part src from (end - from);
-      False ↦ linked ▷ (True ↦ #made ≤ 65536 ▷ (True ↦ added_block made src from end no_limit; False ↦ part made 0 (#made - 65536) ⧺ added_block (part made (#made - 65536) 65536) src from end no_limit); False ↦ made ⧺ added_block [] src from end no_limit))))))
+      False ↦ linked ▷ (True ↦ #made ≤ 65536 ▷ (True ↦ added_block made src from end limit; False ↦ part made 0 (#made - 65536) ⧺ added_block (part made (#made - 65536) 65536) src from end (limit - #made + 65536)); False ↦ made ⧺ added_block [] src from end (limit - #made)))))))
 
 checked_block : Array Byte × ℤ × ℤ → ℤ ✗ BadPack
   src, from, end ↦ inside (end + 4) (#src) ▷ (after ↦ load32 src end = xxh32.digest (part src from (end - from)) ▷ (True ↦ after; False ✗ BadPack end "the checksum of a block is not right"))
