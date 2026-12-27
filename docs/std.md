@@ -44,7 +44,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `crypto/p256`, `crypto/p384` | `public_key`, `shared`, `sign` with a nonce made from the key and content, `sign_with` that mixes in random bytes, `verify`, and signatures to and from DER |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
 | `crypto/rsa` | Signatures in the PKCS#1 v1.5 and PSS forms, and `sealed_oaep` and `opened_oaep`, with keys from 1,024 to 16,384 bits |
-| `crypto/scram` | SCRAM for both sides: proving a password without sending it, over any hash |
+| `crypto/scram` | SCRAM for both sides: proving a password without sending it, over any hash; the password is prepared with SASLprep, and used as it is when that refuses it |
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `crypto/signing` | One type for the keys and one for the schemes of RSA, ECDSA, Ed25519 and ML-DSA, with `sign`, `verify` and `public_of` |
 | `crypto/weierstrass` | The curves below them, for any curve of the same shape |
@@ -205,6 +205,7 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 | `text/line_breaks` | Where a line may or must break, and text wrapped to a width |
 | `text/normalize` | The four normal forms of Unicode, and whether two texts are the same however they are written, with or without case |
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
+| `text/saslprep` | SASLprep (RFC 4013): the one form of a user name or password, or nothing when it has characters that are not allowed |
 | `text/sentences` | The sentences of a text |
 | `text/tables/breaks`, `text/tables/cases`, `text/tables/collation`, `text/tables/normal`, `text/tables/properties`, `text/tables/stages` | The tables of Unicode 18.0, packed, and how to look in them |
 | `text/template` | Mustache templates over JSON values, with partials, other delimiters and parents with blocks |
