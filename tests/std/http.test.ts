@@ -63,7 +63,7 @@ const exchange = async (fragments: readonly Buffer[]) =>
   new Promise<string>((resolve, reject) => {
     const parts: Buffer[] = [];
     const socket = connect(18241, "127.0.0.1", () => fragments.forEach((part) => socket.write(part)));
-    socket.on("data", (chunk) => parts.push(chunk));
+    socket.on("data", (chunk: Buffer) => parts.push(chunk));
     socket.once("error", reject);
     socket.once("end", () => resolve(Buffer.concat(parts).toString()));
   });
