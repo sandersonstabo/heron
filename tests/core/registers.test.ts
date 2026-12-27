@@ -70,3 +70,32 @@ test.each(["debug", "release"])("more floats than there are registers keep their
   const program = built(crowded, profile);
   expect([0, 1, 5, 40].map((length) => run(program, "x".repeat(length)).stdout.trim())).toEqual([0, 1, 5, 40].map(crowded_bits));
 });
+
+const rotating = `use std/number/integer (whole)
+use std/text/text (lines)
+
+rotate : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Text
+  n, a, b, c, d, e, f, g, h, i, j, k, l ↦ rotate (n - 1) (k + l) (i * 3 - j) (j + 1) i a b c d e f g h when n > 0
+  _, a, b, c, d, e, f, g, h, i, j, k, l ↦ join (map [a, b, c, d, e, f, g, h, i, j, k, l] decimal) " "
+
+line : Text → Text
+  t ↦ rotate 43 x (x + 1) (x - 1) (x * 3) (x * 5) (x * 7) (x * 9) (x * 11) (x * 13) (x * 15) x x
+      where x = whole t ▷ (n ↦ n; ✗ _ ↦ 0)
+
+main : Text → Text
+  t ↦ join (map (lines t) line) "\\n"
+`;
+
+const rotated = (x: bigint) => {
+  let values = [x, x + 1n, x - 1n, x * 3n, x * 5n, x * 7n, x * 9n, x * 11n, x * 13n, x * 15n, x, x];
+  for (let step = 0; step < 43; step++) {
+    const [i, j, k, l] = [values[8]!, values[9]!, values[10]!, values[11]!];
+    values = [k + l, i * 3n - j, j + 1n, i, ...values.slice(0, 8)];
+  }
+  return values.join(" ");
+};
+
+test.each(["debug", "release"])("spilled and aliased last operands survive integer promotion in %s", (profile) => {
+  const shown = run(built(rotating, profile), numbers.join("\n")).stdout.split("\n");
+  expect(shown).toEqual(numbers.map(rotated));
+});
