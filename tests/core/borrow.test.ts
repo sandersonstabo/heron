@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { answers_of } from "../heron.ts";
+import { answers_of, compiler, run, write_files } from "../heron.ts";
 
 const program = String.raw`use std/text/text (lines)
 
@@ -49,4 +49,41 @@ test.each(["debug", "release"])("ownership follows permuted arguments and growin
     return [rotated, left, right, a, b, c, crossed(n)].join("|");
   });
   expect(answers_of(program, profile)(inputs)).toEqual(expected);
+});
+
+const alternating = `Pair = Pair Text Text
+
+first : ℤ × Pair × Text → Text ✗ Text
+  n, Pair a b, c  ↦ second (n - 1) b (Pair (decimal (n + scalars c)) a)   when n > 0
+  _, Pair a b, c  ↦ a ⧺ b ⧺ c
+
+second : ℤ × Text × Pair → Text ✗ Text
+  n, c, Pair a b  ↦ first (n - 1) (Pair c (decimal n)) b   when n > 0
+  _, _, Pair a _  ✗ a
+
+answer : ℤ → Text
+  n ↦ first n (Pair "an" "no") "next" ▷ (x ↦ x; ✗ y ↦ "!" ⧺ y)
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs read, print
+  [word] ⇒
+    n = scalars word * 1000
+    ← answer n ⧺ " " ⧺ answer (n + 1) ⧺ "\\n" @ print
+    status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
+    ← status @ print
+  _ ⇒ ✗ "one argument"
+`;
+
+test.each(["debug", "release"])("tail calls through owned records stay bounded on success and failure in %s", (profile) => {
+  const root = write_files({ "main.heron": alternating });
+  const exe = `${root}/program`;
+  const built = run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, exe);
+  expect(built.status, built.stderr).toBe(0);
+  const peak = (n: number) => {
+    const result = run(exe, "", "x".repeat(n));
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.split("\n")[0]).toBe("315 !2");
+    return Number(/VmHWM:\s+(\d+)/u.exec(result.stdout)?.[1]);
+  };
+  const warm = peak(5);
+  expect(peak(150)).toBeLessThan(2 * warm);
 });
