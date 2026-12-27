@@ -1,5 +1,6 @@
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { problems } from "../heron.ts";
+import { build, problems, run, write_files } from "../heron.ts";
 
 const library = "gives read_k, Kept ⊎\n\nk = 10\nKept   = Kept ℤ\nHidden = Hidden\n\nhidden_k : ℤ → ℤ\n  n ↦ n + k\n\nread_k : ℤ → ℤ\n  n ↦ hidden_k n\n";
 
@@ -41,4 +42,36 @@ describe("names in files", () => {
     expect(mistakes(`${both}f : a.E → ℤ\n  b.Done _ ↦ 1\n`, files)).not.toEqual([]);
     expect(mistakes("use a as a\n\nf : a.F → ℤ\n  _ ↦ 1\n", files)).toEqual(["there is no type `a.F`"]);
   });
+});
+
+const clashing = {
+  "syntax.heron": "gives Code ⊎, variable, type\nCode = Local Text ⊎ Top\nvariable : Text → Code\n  t ↦ Local t\ntype = Top\n",
+  "address.heron": "gives Endpoint ⊎\nEndpoint = Local Text ⊎ Remote Text\n",
+};
+
+test("selecting only a type keeps its identity and leaves colliding tags available from another file", () => {
+  for (const order of [true, false]) {
+    const imports = ["use syntax (type Code, variable, type)", "use address (Endpoint)"];
+    const source = (order ? imports : imports.toReversed()).join("\n") + `
+
+send : Code × Endpoint → Text
+  _, Local t  ↦ t
+  _, Remote _ ↦ ""
+
+main : Text → Text
+  t ↦ send (variable t) (Local t) ⧺ send type (Local "!")
+`;
+    const root = write_files({ ...clashing, "main.heron": source });
+    expect(run(build(join(root, "main.heron"), "build"), "file")).toMatchObject({ status: 0, stdout: "file!" });
+    expect(problems(source.replace("type Code", "Code"), clashing)).toContainEqual(expect.stringContaining("`Local` comes from more than one file"));
+  }
+});
+
+test("a qualified import can name a tag that the selected type keeps out of the local scope", () => {
+  for (const tag of ["Top", 'Local "x"']) {
+    const prefix = "use syntax as s (type Code)\nx : Code = ";
+    expect(problems(prefix + "s." + tag + "\n", clashing)).toEqual([]);
+    expect(problems(prefix + tag + "\n", clashing)).toContainEqual(expect.stringContaining("there is no tag"));
+    expect(problems("use syntax (Code)\nx : Code = " + tag + "\n", clashing)).toEqual([]);
+  }
 });

@@ -16,6 +16,8 @@ Casing is part of the grammar. A type or tag is written `PascalCase` and has no 
 
 A name is private to its file unless `gives` lists it. `use orders` brings in everything the file gives, `use orders (total, Order)` only the names listed, and `use orders as o` puts everything behind a name, as in `o.total`, `o.Order` and `✗ o.Unpaid why`. Two modules with the same names, such as two protocols, are used side by side that way. A file's own names win over used ones, and used ones win over the prelude. Two used files that give the same name are an error.
 
+A selected type brings the tags its file gives. Write `use orders (type Order, total)` to bring in just the type and the function. With `use orders as o (type Order)`, the type is available as `Order` and the tags still have qualified names such as `o.Unpaid`.
+
 `gives Email` gives the type without its tags: others can hold an `Email`, pass it on and compare it, and only this file can build one or look inside. `gives Shape ⊎` gives the tags and fields too.
 
 ## Files, folders and modules
