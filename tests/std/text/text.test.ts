@@ -45,6 +45,14 @@ const cases = ["", "\r", "\r\n", "\r\r\n", "\n\n", "a\n\r", "ababa", "aaaa", "\v
   ["", "a", "\0", "aa", "aba", "🦤", "\r\n", "\n", "咖啡", t].map((mark) => ({ t, mark })),
 );
 
+for (const offset of [15, 16, 17, 63, 64, 65, 127, 128]) {
+  for (const mark of ["aa", "aba", "a\0b\0a", "a123456a", "a🍐".repeat(17) + "a"]) {
+    const prefix = "a".repeat(offset);
+    const near = mark.slice(0, 1) + "z" + mark.slice(1);
+    cases.push({ t: prefix + near + mark + mark, mark }, { t: prefix + near, mark });
+  }
+}
+
 test.each(["debug", "release"])("text slices preserve Unicode and delimiter boundaries in %s", (profile) => {
   const dir = write_files({ "main.heron": source });
   const built = run(compiler(), "", "build", "--profile=" + profile, dir + "/main.heron", dir + "/main");
