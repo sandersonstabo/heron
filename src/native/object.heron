@@ -1,18 +1,18 @@
-gives Object ⊎, Section ⊎, Symbol ⊎, Binding ⊎, Location ⊎, Relocation ⊎, Method ⊎, Group ⊎, object, allocated, tls, writable, executable, width
+gives Object ⊎, Section ⊎, Symbol ⊎, Binding ⊎, Location ⊎, Relocation ⊎, Method ⊎, Group ⊎, object, allocated, tls, writable, executable, width, method_of
 
 use native/binary
 use std/data/array (array_of)
 use std/data/list (range, try_map, try_fold, flatten)
 use std/text/text (starts_with)
 
-Section    = Section {index : ℤ, name : Text, kind : ℤ, flags : ℤ, size : ℤ, alignment : ℤ, content : Bin, link : ℤ, info : ℤ, stride : ℤ}
+Section    = Section {index : ℤ, name : Text, kind : ℤ, flags : ℤ, size : ℤ, alignment : ℤ, content : Bin, offset : ℤ, link : ℤ, info : ℤ, stride : ℤ}
 Binding    = Local ⊎ Global ⊎ Weak
 Location   = Undefined ⊎ Absolute ℤ ⊎ Common ℤ ⊎ Defined ℤ ℤ
 Symbol     = Symbol {index : ℤ, name : Text, binding : Binding, kind : ℤ, visibility : ℤ, location : Location, size : ℤ}
 Method     = Absolute64 ⊎ Absolute32 ⊎ Signed32 ⊎ Relative32 ⊎ Relative64 ⊎ ViaGot ⊎ ThreadOffset ⊎ ThreadGot ⊎ ThreadGeneral ⊎ ThreadModule ⊎ ModuleOffset
 Relocation = Relocation {section : ℤ, offset : ℤ, method : Method, symbol : ℤ, addend : ℤ}
 Group      = Group Text (List ℤ)
-Object     = Object {name : Text, sections : Array Section, symbols : Array Symbol, relocations : List Relocation, groups : List Group}
+Object     = Object {name : Text, start : ℤ, sections : Array Section, symbols : Array Symbol, relocations : List Relocation, groups : List Group}
 
 allocated : Section → Bool
   s ↦ (s.flags ∧ 2) ≠ 0
@@ -30,7 +30,7 @@ object : Text × Bin → Object ✗ Text
   name, input ↦ read_object name input ▷ (value ↦ value; ✗ why ✗ name ⧺ ": " ⧺ why)
 
 read_object : Text × Bin → Object ✗ Text
-  name, b ↦ Object {name, sections, symbols, relocations, groups}
+  name, b ↦ Object {name, start = 0, sections, symbols, relocations, groups}
       where _ = validate b, offset = long b 40, first = slice b offset 64, count = extended (short b 60) 0 (long first 32),
             _ = required (count > 0 ∧ long first 0 = 0 ∧ long first 8 = 0 ∧ long first 16 = 0 ∧ long first 24 = 0) "invalid null section",
             table = slice b offset (count * 64), strings = extended (short b 62) 65535 (word first 40),
@@ -58,7 +58,7 @@ strings : Bin → Bin ✗ Text
   _  ✗ "invalid ELF string table"
 
 read_section : Bin × Bin × Bin × ℤ → Section ✗ Text
-  b, table, names, i ↦ section_checked (Section {index = i, name, kind, flags = long h 8, size, alignment, content, link = word h 40, info = word h 44, stride = long h 56})
+  b, table, names, i ↦ section_checked (Section {index = i, name, kind, flags = long h 8, size, alignment, content, offset = long h 24, link = word h 40, info = word h 44, stride = long h 56})
       where h = slice table (64 * i) 64, name = text_at names (word h 0), kind = word h 4, size = long h 32, alignment = extended (long h 48) 0 1,
             content = (kind = 8 ∨ kind = 0) ▷ (True ↦ part b 0 0; False ↦ slice b (long h 24) size)
 
@@ -133,23 +133,25 @@ relocation : Section × Array Symbol × Bin × List Relocation → List Relocati
 
 relocate : Section × ℤ × ℤ × Symbol × ℤ → Relocation ✗ Text
   target, offset, code, sym, addend ↦ Relocation {section = target.index, offset, method, symbol = sym.index, addend}
-      where method = code ▷ (
-                1 ↦ Absolute64;
-                2 ↦ Relative32;
-                4 ↦ Relative32;
-                9 ↦ ViaGot;
-                10 ↦ Absolute32;
-                11 ↦ Signed32;
-                19 ↦ ThreadGeneral;
-                20 ↦ ThreadModule;
-                21 ↦ ModuleOffset;
-                22 ↦ ThreadGot;
-                23 ↦ ThreadOffset;
-                24 ↦ Relative64;
-                41 ↦ ViaGot;
-                42 ↦ ViaGot;
-                _ ✗ "unsupported relocation " ⧺ decimal code ⧺ " in " ⧺ target.name ⧺ " for " ⧺ sym.name),
+      where method = method_of code ▷ (Some value ↦ value; None ✗ "unsupported relocation " ⧺ decimal code ⧺ " in " ⧺ target.name ⧺ " for " ⧺ sym.name),
             _ = required (target.kind ≠ 8 ∧ offset + width method ≤ target.size) ("relocation outside " ⧺ target.name ⧺ " for " ⧺ sym.name)
+
+method_of : ℤ → Maybe Method
+  1   ↦ Some Absolute64
+  2   ↦ Some Relative32
+  4   ↦ Some Relative32
+  9   ↦ Some ViaGot
+  10  ↦ Some Absolute32
+  11  ↦ Some Signed32
+  19  ↦ Some ThreadGeneral
+  20  ↦ Some ThreadModule
+  21  ↦ Some ModuleOffset
+  22  ↦ Some ThreadGot
+  23  ↦ Some ThreadOffset
+  24  ↦ Some Relative64
+  41  ↦ Some ViaGot
+  42  ↦ Some ViaGot
+  _   ↦ None
 
 width : Method → ℤ
   Absolute64  ↦ 8
