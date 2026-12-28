@@ -51,3 +51,28 @@ test("an upper bound belongs to one array and preserves earlier faults and negat
   for (const i of [3n, (1n << 62n) - 1n, 1n << 80n]) expect(run(exe, String(i)).stdout).toBe("0");
   expect(run(exe, "-2").stderr).toContain("DIVISION_BY_ZERO");
 });
+
+const records = `use std/data/words (store16_big)
+use std/encoding/hex (to_hex)
+
+Short = ℤ mod 2^16
+
+write : (Array Byte)¹ × ℤ × ℤ → Array Byte
+  trust finishes
+  a, i, n ↦ freeze a when i ≥ 8
+  a, i, n ↦ write (store16_big (put_at (put_at a i 255) (i + 1) (i mod 256)) (i + 2) ((4660 + 8 / (n - i - 2)) mod Short)) (i + 4) n
+
+main : Text → Text
+  t ↦ to_hex (write (array n 0) 0 n)
+      where n = scalars t
+`;
+
+test("adjacent stores check the last byte of a word without moving a fault across division", () => {
+  const dir = write_files({ "main.heron": records });
+  const exe = dir + "/main";
+  const built = run(compiler(), "", "build", "--profile=release", dir + "/main.heron", exe);
+  expect(built.status, built.stderr).toBe(0);
+  for (const n of [0, 1, 3, 4, 5, 7]) expect(run(exe, "x".repeat(n)).stderr).toContain("INDEX_OUTSIDE");
+  for (const n of [2, 6]) expect(run(exe, "x".repeat(n)).stderr).toContain("DIVISION_BY_ZERO");
+  expect(run(exe, "x".repeat(8)).stdout).toBe("ff001235ff041238");
+});
