@@ -132,6 +132,8 @@ test.each(["debug", "release"])("the first unequal byte or the shorter prefix de
     return [
       [prefix, prefix],
       [prefix, prefix + "é"],
+      [prefix + "\0abcdefg", prefix + "!abcdefg"],
+      [prefix + "\0abcdefgh", prefix + "!abcdefgh"],
       [prefix + "az" + rest, prefix + "ba" + rest],
       [prefix + "🐦", prefix + "🐥"],
       [prefix + "z", prefix + "ø"],
