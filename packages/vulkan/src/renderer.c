@@ -12,11 +12,6 @@ typedef struct {
 
 _Static_assert(sizeof(Vertex) == 20, "a vertex is five floats");
 
-typedef struct {
-    float positions[3][4];
-    float colours[3][4];
-} Triangle;
-
 #define RESOLVE(name) \
     r->name = (PFN_##name)get(r->instance, #name); \
     if (!r->name) return heron_error(-ENOENT, "driver has no " #name);
@@ -136,17 +131,24 @@ static size_t pixel_bytes(renderer *r) {
     return (size_t)r->extent.width * r->extent.height * 4;
 }
 
-static int output(renderer *r) {
+static void unmap(renderer *r, Mapping *m) {
+    if (m->data) r->vkUnmapMemory(r->device, m->memory);
+    if (m->buffer) r->vkDestroyBuffer(r->device, m->buffer, NULL);
+    if (m->memory) r->vkFreeMemory(r->device, m->memory, NULL);
+    *m = (Mapping){0};
+}
+
+static int mapped_buffer(renderer *r, Mapping *m, size_t size, VkBufferUsageFlags usage) {
     VkBufferCreateInfo buffer = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = pixel_bytes(r), .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage
     };
-    CREATE(vkCreateBuffer, r->staging, r->device, &buffer, NULL);
+    CREATE(vkCreateBuffer, m->buffer, r->device, &buffer, NULL);
     VkMemoryRequirements request;
-    r->vkGetBufferMemoryRequirements(r->device, r->staging, &request);
-    CHECK(allocate(r, request, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &r->host));
-    VK(vkBindBufferMemory, r->device, r->staging, r->host, 0);
-    CREATE(vkMapMemory, r->pixels, r->device, r->host, 0, VK_WHOLE_SIZE, 0);
+    r->vkGetBufferMemoryRequirements(r->device, m->buffer, &request);
+    CHECK(allocate(r, request, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &m->memory));
+    VK(vkBindBufferMemory, r->device, m->buffer, m->memory, 0);
+    CREATE(vkMapMemory, m->data, r->device, m->memory, 0, VK_WHOLE_SIZE, 0);
+    m->capacity = size;
     return 0;
 }
 
@@ -207,11 +209,7 @@ static int shader(renderer *r, const uint32_t *spirv, size_t size, VkShaderModul
 static int graphics(renderer *r) {
     CHECK(shader(r, vert, sizeof vert, &r->vertex));
     CHECK(shader(r, frag, sizeof frag, &r->fragment));
-    VkPushConstantRange range = {VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Triangle)};
-    VkPipelineLayoutCreateInfo layout = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .pushConstantRangeCount = 1, .pPushConstantRanges = &range
-    };
+    VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     CREATE(vkCreatePipelineLayout, r->layout, r->device, &layout, NULL);
     VkPipelineShaderStageCreateInfo stages[] = {
         {
@@ -222,7 +220,16 @@ static int graphics(renderer *r) {
             .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = r->fragment, .pName = "main"
         }
     };
-    VkPipelineVertexInputStateCreateInfo input = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkVertexInputBindingDescription binding = {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription attributes[] = {
+        {0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, x)},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, r)}
+    };
+    VkPipelineVertexInputStateCreateInfo input = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding,
+        .vertexAttributeDescriptionCount = 2, .pVertexAttributeDescriptions = attributes
+    };
     VkPipelineInputAssemblyStateCreateInfo assembly = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
@@ -301,7 +308,7 @@ int open_renderer(PFN_vkGetInstanceProcAddr get, uint32_t width, uint32_t height
     CHECK(open_device(r, NULL, NULL));
     CHECK(prepare_pass(r, (VkExtent2D){width, height}, VK_FORMAT_R8G8B8A8_UNORM, false));
     CHECK(framebuffer(r, r->resolved.view ? r->resolved.view : r->colour.view, &r->frame));
-    return output(r);
+    return mapped_buffer(r, &r->pixels, pixel_bytes(r), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
 }
 
 static void copy_pixels(renderer *r) {
@@ -319,12 +326,12 @@ static void copy_pixels(renderer *r) {
         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
         .imageExtent = {r->extent.width, r->extent.height, 1}
     };
-    r->vkCmdCopyImageToBuffer(r->command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r->staging, 1, &copy);
+    r->vkCmdCopyImageToBuffer(r->command, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r->pixels.buffer, 1, &copy);
     VkBufferMemoryBarrier buffer = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .buffer = r->staging, .size = VK_WHOLE_SIZE
+        .buffer = r->pixels.buffer, .size = VK_WHOLE_SIZE
     };
     r->vkCmdPipelineBarrier(r->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                              0, 0, NULL, 1, &buffer, 0, NULL);
@@ -348,29 +355,38 @@ static int begin_pass(renderer *r, VkFramebuffer frame, const uint8_t *commands)
     return 0;
 }
 
-static void triangle(renderer *r, Vertex a, Vertex b, Vertex c) {
-    Triangle shape = {
-        .positions = {{a.x, a.y, 0, 1}, {b.x, b.y, 0, 1}, {c.x, c.y, 0, 1}},
-        .colours = {{a.r, a.g, a.b, 1}, {b.r, b.g, b.b, 1}, {c.r, c.g, c.b, 1}}
+static int upload(renderer *r, const uint8_t *data, size_t size) {
+    Mapping *m = &r->vertices;
+    if (size > m->capacity) {
+        size_t grown = m->capacity * 2;
+        unmap(r, m);
+        CHECK(mapped_buffer(r, m, size > grown ? size : grown, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
+    }
+    memcpy(m->data, data, size);
+    VkMappedMemoryRange range = {
+        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = m->memory, .size = VK_WHOLE_SIZE
     };
-    r->vkCmdPushConstants(r->command, r->layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof shape, &shape);
-    r->vkCmdDraw(r->command, 3, 1, 0, 0);
+    VK(vkFlushMappedMemoryRanges, r->device, 1, &range);
+    return 0;
 }
 
 int record(renderer *r, VkFramebuffer frame, const uint8_t *commands, size_t size) {
     size_t header = 3 * sizeof(float);
     if (size < header || (size - header) % (3 * sizeof(Vertex)))
         return heron_error(-EINVAL, "expected a background followed by complete triangles");
+    size_t count = (size - header) / sizeof(Vertex);
+    if (count > UINT32_MAX) return heron_error(-E2BIG, "too many vertices for one Vulkan draw");
     for (size_t i = 0; i < size; i += sizeof(float)) {
         float value;
         memcpy(&value, commands + i, sizeof value);
         if (!isfinite(value)) return heron_error(-EINVAL, "coordinates and colours must be finite");
     }
+    if (count) CHECK(upload(r, commands + header, size - header));
     CHECK(begin_pass(r, frame, commands));
-    for (size_t i = header; i < size; i += 3 * sizeof(Vertex)) {
-        Vertex vertices[3];
-        memcpy(vertices, commands + i, sizeof vertices);
-        triangle(r, vertices[0], vertices[1], vertices[2]);
+    if (count) {
+        VkDeviceSize offset = 0;
+        r->vkCmdBindVertexBuffers(r->command, 0, 1, &r->vertices.buffer, &offset);
+        r->vkCmdDraw(r->command, count, 1, 0, 0);
     }
     r->vkCmdEndRenderPass(r->command);
     return 0;
@@ -388,10 +404,10 @@ int draw_scene(renderer *r, const uint8_t *commands, size_t size, heron_bytes *o
     VK(vkQueueWaitIdle, r->queue);
     VkMappedMemoryRange pixels = {
         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-        .memory = r->host, .size = VK_WHOLE_SIZE
+        .memory = r->pixels.memory, .size = VK_WHOLE_SIZE
     };
     VK(vkInvalidateMappedMemoryRanges, r->device, 1, &pixels);
-    *out = (heron_bytes){r->pixels, pixel_bytes(r)};
+    *out = (heron_bytes){r->pixels.data, pixel_bytes(r)};
     return 0;
 }
 
@@ -422,9 +438,8 @@ void close_renderer(renderer *r) {
     if (r->device) {
         if (r->pool) r->vkDestroyCommandPool(r->device, r->pool, NULL);
         release_pass(r);
-        if (r->pixels) r->vkUnmapMemory(r->device, r->host);
-        if (r->staging) r->vkDestroyBuffer(r->device, r->staging, NULL);
-        if (r->host) r->vkFreeMemory(r->device, r->host, NULL);
+        unmap(r, &r->pixels);
+        unmap(r, &r->vertices);
         r->vkDestroyDevice(r->device, NULL);
     }
     if (r->instance && r->vkDestroyInstance) r->vkDestroyInstance(r->instance, NULL);
