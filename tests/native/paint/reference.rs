@@ -28,7 +28,8 @@ fn main() {
         .collect::<Vec<_>>();
     let count = v[4].to_bits() as usize;
     let (width, height) = (v[5] as usize, v[6] as usize);
-    let stride = 30;
+    let stride = (v.len() - 9) / count;
+    assert!(matches!(stride, 20 | 30));
     assert_eq!(v.len(), 9 + count * stride);
     let mut layer = Layer::filled(width, height, v[0..4].try_into().unwrap());
     for row in v[9..].chunks_exact(stride) {
@@ -37,12 +38,11 @@ fn main() {
         let radius = row[8];
         let opacity = row[10];
         let fill = color(&row[12..16]);
-        let extra = &row[24..28];
         match row[11] as i32 {
             kind @ (0 | 1) => {
                 let gradient = (kind == 1).then(|| Gradient {
-                    start: [extra[0], extra[1]],
-                    end: [extra[2], extra[3]],
+                    start: [row[24], row[25]],
+                    end: [row[26], row[27]],
                     stops: [
                         GradientStop {
                             offset: row[28],
@@ -74,9 +74,9 @@ fn main() {
                 &ShadowInstance {
                     bounds,
                     radius,
-                    offset: [extra[0], extra[1]],
-                    sigma: extra[2],
-                    spread: extra[3],
+                    offset: [row[16], row[17]],
+                    sigma: row[18],
+                    spread: row[19],
                     color: fill,
                     clip,
                     opacity,
