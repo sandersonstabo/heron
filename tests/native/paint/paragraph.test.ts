@@ -208,6 +208,27 @@ describe.skipIf(!fonts || !harfbuzz).each(["debug", "release"])("paragraphs in %
     expect(tabs.page.lines.flatMap((l) => l.spans).map((s) => s.x)).toEqual([0, 48, 96]);
   });
 
+  test("equal runs reuse relative clusters while face, direction and absolute offsets stay distinct", () => {
+    const text = "abc\n\u202e\tabc\t\u202c\nabc\nأحب القراءة\nأحب القراءة";
+    const spans = layout(text, { width: 560, tab_width: 24 }).page.lines.flatMap((l) => l.spans);
+    const latin = spans.filter((s) => s.run.text === "abc");
+    expect(latin.map((s) => [s.start, s.run.direction, s.glyphs.map((g) => g.cluster)])).toEqual([
+      [0, "Ltr", [0, 1, 2]],
+      [8, "Rtl", [2, 1, 0]],
+      [16, "Ltr", [0, 1, 2]],
+    ]);
+    const arabic = spans.filter((s) => s.run.text === "أحب");
+    expect(arabic.map((s) => s.run.face)).toEqual([1, 1]);
+    expect(arabic.flatMap((s) => s.glyphs).every((g) => g.id > 0)).toBe(true);
+    for (const s of spans) {
+      expect(
+        Buffer.from(text)
+          .subarray(s.start, s.start + Buffer.byteLength(s.run.text))
+          .toString(),
+      ).toBe(s.run.text);
+    }
+  });
+
   test("changing kerning or a final Arabic form spills into the next line without stranding letters", () => {
     const text = "AV".repeat(9) + "\n" + "ب".repeat(20);
     const latin = layout(text, { width: 43.99 }).page.lines.slice(0, 9);
