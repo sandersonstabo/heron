@@ -609,6 +609,27 @@ selected : List ℤ → Text
   }
 });
 
+test("a release edit can invalidate the length or contents of a caller's integer array", () => {
+  const main = (size: number, value: bigint) => `use reader
+
+main : Text → Text
+  t ↦ changed (array ${size} ${value}) (scalars t mod 8)
+`;
+  const reader = `gives changed
+
+changed : (Array ℤ)¹ × ℤ → Text
+  a, i ↦ look_at a i ▷ (b, x ↦ decimal (item_at (freeze (put_at b i (x + 3))) i))
+`;
+  const { change, build, root } = project({ "main.heron": main(8, 4n), "reader.heron": reader });
+  for (const [size, value] of [[8, 4n], [7, 4n], [8, 1n << 80n], [8, 4n]] as const) {
+    change("main.heron", main(size, value));
+    expect(build("release").status).toBe(0);
+    const result = spawnSync(join(root, "program"), { encoding: "utf8", input: "1234567" });
+    if (size === 7) expect(result.stderr).toContain("INDEX_OUTSIDE");
+    else expect(result.stdout).toBe(String(value + 3n));
+  }
+});
+
 test("an unchanged release callee follows the ranges supplied by its callers", () => {
   const main = (divisor: number, source: string) => `use reader
 
