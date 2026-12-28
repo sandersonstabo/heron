@@ -1,5 +1,7 @@
 # Calling C
 
+For the other direction, see [Calling Heron from C](exports.md).
+
 A project opts in with [heron add](packages.md) or a locally reviewed `heron.native` next to its entry file. A binding supplies default answers to ordinary ports. Callers list the ports in `needs`, can supply test answers with `given` and see the failure type. No imported function is assumed pure. An application with no live native call keeps the freestanding startup.
 
 ## Try it

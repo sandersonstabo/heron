@@ -440,6 +440,8 @@ A file can be used as data: `use "page.html" as page` makes `page` the `Text` th
 
 ## Building
 
+`heron build --library labels.heron out` writes a [C header, object and shared library](exports.md) for the functions the module chooses to export.
+
 `heron build` checks `main.heron` and writes the x86-64 Linux executable `main`. Choose another input or output with `heron build program.heron output`. Heron needs no external build tools. Programs using only the standard library are self-contained. The two profiles differ only in speed and size, never in what a program does.
 
 | `--profile=` | What it does |
