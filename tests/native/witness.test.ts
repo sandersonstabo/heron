@@ -12,8 +12,10 @@ const surface = `package atlas
 constant SCALE
 record Point a:u8 b:i32 c:f64
 callback Visit i32 -> i64
+callback Report f32 i64 -> u8 status
 resource Db atlas close_atlas -> i32 interrupt stop_atlas
 status open_atlas string -> new:Db
+status follow keep:Report -> new:Db
 status visit use:Db Visit Point -> bytes
 function pixel Point bytes text -> Point
 `;
@@ -24,7 +26,9 @@ typedef struct { const uint8_t *data; size_t size; } heron_bytes;
 typedef struct { uint8_t a; int32_t b; double c; } Point;
 typedef struct atlas atlas;
 typedef int64_t (*Visit)(void *, int32_t);
+typedef int32_t (*Report)(void *, float, int64_t, uint8_t *);
 int open_atlas(const char *, atlas **);
+int follow(Report, void *, atlas **);
 int close_atlas(atlas *);
 void stop_atlas(atlas *);
 int visit(atlas *, Visit, void *, Point, heron_bytes *);
@@ -57,6 +61,10 @@ test.each(["gcc", "clang"])("%s rejects drift in each direction and in ownership
   for (const [fragment, change, name] of [
     ["int32_t b", "uint32_t b", "Point.b"],
     ["Visit)(void *", "Visit)(int *", "Visit"],
+    ["int32_t (*Report)", "uint32_t (*Report)", "Report"],
+    ["float, int64_t, uint8_t *", "float, int64_t, int8_t *", "Report"],
+    ["float, int64_t, uint8_t *", "double, int64_t", "Report"],
+    ["Report, void *,", "Report,", "follow"],
     ["atlas **", "atlas *", "open_atlas"],
     ["int close_atlas", "void close_atlas", "close_atlas"],
     ["void stop_atlas", "int stop_atlas", "stop_atlas"],
@@ -81,10 +89,15 @@ test("a binding refuses an ambiguous transfer, reference or symbol before C comp
     ["function bad() i32 -> void", "expected a C name"],
     ["function bad i32 ...", "result type"],
     ["function bad Visit Visit -> i32", "one callback"],
+    ["function bad keep:Visit -> new:Db", "must end in `status`"],
+    ["function bad Report -> new:Db", "keep:Report"],
+    ["function bad keep:Missing -> new:Db", "unknown callback"],
+    ["function bad keep:Report -> i32", "needs a new resource"],
+    ["function bad use:Db keep:Report -> i32", "needs a new resource"],
   ] as const) {
     const failure = run(tools.check, surface + declaration);
     expect(failure.status, declaration).toBe(1);
-    expect(failure.stderr).toContain("line 9");
+    expect(failure.stderr).toContain("line 11");
     expect(failure.stderr).toContain(reason);
   }
 });
