@@ -933,7 +933,7 @@ Fix: check the missing symbol, object or relocation named in the error against t
 
 ## NATIVE_PACKAGE
 
-Native packages are an explicit project choice. Each line of heron.native pins one reviewed manifest.
+Native packages are an explicit project choice. Installed libraries include reviewed manifests. For a local build, each line of heron.native pins one manifest.
 
 Fix: check the target, package name, paths and hashes. Review changed inputs before accepting a new pin.
 
@@ -1279,6 +1279,36 @@ other : ℤ → ℤ
 law twice
   ∀ n. twice n = other n
 ```
+
+## PACKAGE
+
+Heron could not read a package description or archive.
+
+Fix: use one `use name sha256 source` line per library in heron.packages. Supply a tar or gzip-compressed tar of regular files and directories with relative names. Keep credentials out of URLs.
+
+## PACKAGE_CONFLICT
+
+Two libraries need different contents under the same name, or a source file is supplied twice.
+
+Fix: choose releases that agree on the same SHA-256 for the shared dependency. If the project already has a copy of a module, keep just one provider.
+
+## PACKAGE_HASH
+
+The archive has a different SHA-256 from the one the project requested. Heron stopped before unpacking it.
+
+Fix: recover the pinned archive from its publisher. For an intentional upgrade, review the new contents and digest before changing the pin.
+
+## PACKAGE_OFFLINE
+
+Heron needs an archive that is missing from the shared package cache and could not download it.
+
+Fix: check the connection and server, or populate the cache with a verified local copy using `heron add ./library.tar.gz#sha256=DIGEST`.
+
+## PACKAGE_UNKNOWN
+
+The name does not match a built-in library or a local archive.
+
+Fix: try sqlite, wayland, vulkan, fonts or paint. For another library give the URL or path of its archive.
 
 ## PATH_WRONG
 

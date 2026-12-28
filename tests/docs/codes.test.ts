@@ -12,7 +12,7 @@ describe("the page of error codes", () => {
   test("has every code that the compiler or a program can print", () => {
     const sources = globSync("src/**/*.heron", { exclude: ["src/std/http/h2.heron"] }).map((path) => readFileSync(path, "utf8")).join("\n");
     const printed = [...sources.matchAll(/"([A-Z]+(?:_[A-Z]+)+|SYNTAX|UNSUPPORTED)"|\[([A-Z_]{5,})\]: /gu)].map(([, quoted, shown]) => quoted ?? shown);
-    const unnamed = new Set(["NAMELESS", "CODE_UNKNOWN", "SSL_CERT_FILE", "HERON_CACHE", "XDG_CACHE_HOME"]);
+    const unnamed = new Set(["NAMELESS", "CODE_UNKNOWN", "SSL_CERT_FILE", "HERON_CACHE", "XDG_CACHE_HOME", "GH_TOKEN", "GITHUB_TOKEN"]);
     expect(new Set(sections.map(({ code }) => code))).toEqual(new Set(printed.filter((code) => code !== undefined && !unnamed.has(code))));
   });
 
