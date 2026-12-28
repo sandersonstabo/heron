@@ -161,3 +161,17 @@ test.each(["debug", "release"])("a generic call preserves tuple fields, captures
   });
   expect(answers_of(tuple_arguments, profile)(inputs)).toEqual(expected);
 });
+
+test.each(["debug", "release"])("literal keys find text read at runtime across hash word boundaries in %s", (profile) => {
+  const keys = ["🔑", "", ...Array.from({ length: 25 }, (_, n) => "é文" + "x".repeat(n))];
+  const lookups = keys.map((key) => `(find data "${key}" ▷ (Some value ↦ value; None ↦ "missing"))`).join(", ");
+  const program = `use std/data/table
+use std/text/text (lines)
+
+main : Text → Text
+  t ↦ join [${lookups}] "\\n" where data = table_from (map (lines t) (s ↦ (s, s)))
+`;
+  const answers = answers_of(program, profile);
+  expect(answers(keys.toReversed())).toEqual(keys);
+  expect(answers(keys.slice(2))).toEqual(["missing", "missing", ...keys.slice(2)]);
+});
