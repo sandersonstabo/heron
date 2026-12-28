@@ -451,6 +451,23 @@ Both reuse memory, compile loops as loops and keep values in registers. The test
 
 A constant is computed by running its definition inside the compiler, for at most 100,000 steps. One that takes longer, has a fault or gets larger than 2⁶¹ is computed when the program first uses it, as in a debug build, and kept from then on. Under `heron dev` it is computed at every use, because the program can change while it runs.
 
+### Choosing a CPU
+
+`heron build`, `heron run` and `heron dev` default to `--features=native`. The compiler asks the processor which instructions it supports and checks which vector registers the operating system saves. It also reads the vendor, family and model to choose between equivalent instructions. Building on the machine that will run the program lets the compiler tune for that CPU.
+
+For another machine, give `--features` before the source path, for example `heron build --features=avx2,bmi2 main.heron`. `build` also accepts it after the path. With `run` and `dev`, words after the path go to the program.
+
+| Target | Instructions the compiler can use |
+|---|---|
+| `x86-64` | The baseline, including SSE2. Use this for a portable executable. |
+| `x86-64-v2` or `v2` | Also CX16, LAHF, POPCNT, SSE3, SSSE3, SSE4.1 and SSE4.2 |
+| `x86-64-v3` or `v3` | Also AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE and XSAVE |
+| `x86-64-v4` or `v4` | Also AVX-512 F, BW, CD, DQ and VL |
+| `avx512` | Just those five AVX-512 extensions and their prerequisites, including AVX2 |
+| `avx2,bmi2` | The named extensions and their prerequisites. Use lowercase names such as `sse4.1` and `avx512bw`. |
+
+Only instructions used in the linked program add requirements. A program needing extra instructions checks them at startup. If any are unavailable, it names them and stops. A change of target leaves the results of checking intact. It cannot change arithmetic, floating-point evaluation order, hashes or iteration order.
+
 ## Replacing code while it runs
 
 `heron dev` puts a new version into the running program between two turns. All definitions change at once, so no turn sees two versions.

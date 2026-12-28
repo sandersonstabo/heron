@@ -242,6 +242,7 @@ Use `decode` to handle the failures separately. `explain_misfit` from `std/forma
 | `system/names` | The addresses of a name, asked as `/etc/resolv.conf` and `/etc/hosts` say, or with settings of your own |
 | `system/path` | File paths as text |
 | `system/process`, `system/pipe` | With `use std/system/process as process`, a script that calls `process.output_of (process.command words) content` needs `process.Processes`. It feeds input and collects both outputs concurrently. `Same` becomes `Piped` for this call. `Nowhere` discards that stream. A child such as `head -1` may stop reading early. Its output and exit status still come back. Other write errors fail the call. Use `start_process` for inherited streams and `write_pipe` to require an exact write, including an error for a closed reader. |
+| `system/processor` | `cpu_registers` reads twelve little-endian 32-bit words. They hold the vendor (EBX, EDX, ECX), signature, leaf 1 ECX, leaf 7.0 EBX, ECX and EDX, leaf 7.1 EAX and EDX, extended leaf 0x80000001 ECX and the low word of XCR0. Unavailable fields are zero. |
 | `system/roots` | The certificates the system trusts |
 | `system/signal` | Waiting for signals and sending them |
 | `system/stream` | A connection that may be sealed with TLS: `reach` a host by name, `sealed` and `sealed_guest`, then `say`, `hear` and `leave` |
