@@ -5,6 +5,7 @@ use core/induction (opposite, condition)
 use core/rename (renamed)
 use core/term
 use core/summary
+use core/layout (word_width)
 use data/slots
 use data/list (any)
 use machine/encode (less, less_equal, greater, greater_equal)
@@ -13,8 +14,7 @@ End    = End {size : ℤ, base : ℤ, last : ℤ}
 Window = Window {facts : Atom → Span, sizes : Slots ℤ, offsets : Slots (ℤ × ℤ), ends : List End, starts : List (ℤ × ℤ), reads : List (ℤ × ℤ × ℤ)}
 
 covered : Term × (Atom → Span) × Slots ℤ → Term
-  t, _, Vacant     ↦ t
-  t, facts, sizes  ↦ within (Window {facts, sizes, offsets = Vacant, ends = [], starts = [], reads = []}) t
+  t, facts, sizes ↦ within (Window {facts, sizes, offsets = Vacant, ends = [], starts = [], reads = []}) t
 
 position : Window × ℤ → ℤ × ℤ
   w, v ↦ slot_for w.offsets v ▷ (Some p ↦ p; None ↦ (v, 0))
@@ -42,11 +42,33 @@ guarded : Window × Test × Bool → Window
   w, Ordered c a b, yes  ↦ bounded (bounded w code a b) (opposite code) b a   where code = condition c yes
   w, _, _                ↦ w
 
-checked : Window × ℤ × ℤ → List Atom × Window
-  w, v, size ↦ (starts ∧ ends ▷ (True ↦ []; False ↦ [Var size]), w {ends = End {size, base, last = delta} ∷ w.ends, starts = (base, delta) ∷ w.starts})
-      where (base, delta) = position w v,
+through : Window × End × Term → ℤ
+  w, e, Set _ (Prim op [_, Var i, _, Word n, _, Var size]) t  ↦ position w i ▷ (
+      base, delta ↦ through w (e {last = delta + width - 1}) t when base = e.base ∧ delta > e.last;
+      _ ↦ e.last)
+      when size = e.size ∧ (op = "%store" ∨ op = "%system_put_word")
+      where width = op = "%store" ▷ (True ↦ 1; False ↦ word_width (n / 2))
+  w, e, Set v op t  ↦ through (shifted w v op) e t   when safe_between op
+  _, e, _           ↦ e.last
+
+safe_between : Op → Bool
+  Prim "%raw_word" _  ↦ True
+  Math op _ (Word n)  ↦ n > 1   when op = "mod" ∨ op = "/"
+  Math op _ _         ↦ op = "+" ∨ op = "-" ∨ op = "*" ∨ op = "and"
+  _                   ↦ False
+
+bounds : ℤ × ℤ → List Atom
+  size, 0       ↦ [Var size]
+  size, margin  ↦ [Var size, Word (2 * margin)]
+
+checked : Window × Atom × ℤ × ℤ × Maybe Term → List Atom × Window
+  w, Var v, size, width, following  ↦ (known ▷ (True ↦ []; False ↦ bounds size (end - delta)), w {ends = End {size, base, last = end} ∷ w.ends, starts = (base, delta) ∷ w.starts})
+      where (base, delta) = position w v, last = delta + width - 1,
             starts = (w.facts (Var base) ▷ (Between low _ ↦ low + delta ≥ 0; _ ↦ False)) ∨ any w.starts ((i, first) ↦ i = base ∧ first ≤ delta),
-            ends = any w.ends (e ↦ e.base = base ∧ e.size = size ∧ delta ≤ e.last)
+            known = starts ∧ any w.ends (e ↦ e.base = base ∧ e.size = size ∧ last ≤ e.last),
+            limit = following ▷ (Some t ↦ through w (End {size, base, last}) t when ¬ known ∧ ¬ is_pointer v; _ ↦ last),
+            end = limit - delta < 2^30 ▷ (True ↦ limit; False ↦ last)
+  w, _, size, width, _              ↦ (bounds size (width - 1), w)
 
 prior : List (ℤ × ℤ × ℤ) × ℤ × ℤ → Maybe ℤ
   [], _, _                ↦ None
@@ -56,9 +78,13 @@ within : Window × Term → Term
   w, Set v (Prim "%inside" [Var a, Var i, n, data, Var size]) t  ↦ prior w.reads a i ▷ (
       Some k ↦ renamed (within w t) (x ↦ x = v ▷ (True ↦ k; False ↦ x)) (l ↦ l);
       None ↦ Set v (Prim "%inside" (Var a ∷ Var i ∷ n ∷ data ∷ check)) (within (next {reads = (a, i, v) ∷ w.reads}) t))
-      where (check, next) = checked w i size
+      where (check, next) = checked w (Var i) size 1 None
   w, Set v (Prim "%store" [a, Var i, x, n, data, Var size]) t  ↦ Set v (Prim "%store" (a ∷ Var i ∷ x ∷ n ∷ data ∷ check)) (within next t)
-      where (check, next) = checked w i size
+      where (check, next) = checked w (Var i) size 1 (Some t)
+  w, Set v (Prim "%system_word_at" [a, i, Word form, data, Var size]) t  ↦ Set v (Prim "%system_word_at" (a ∷ i ∷ Word form ∷ data ∷ check)) (within next t)
+      where (check, next) = checked w i size (word_width (form / 2)) None
+  w, Set v (Prim "%system_put_word" [a, i, x, Word form, data, Var size]) t  ↦ Set v (Prim "%system_put_word" (a ∷ i ∷ x ∷ Word form ∷ data ∷ check)) (within next t)
+      where (check, next) = checked w i size (word_width (form / 2)) (Some t)
   w, Set v op t             ↦ compared w v op (within (shifted w v op) t)
   w, Branch q a b           ↦ Branch q (within (guarded w q True) a) (within (guarded w q False) b)
   w, Join l vs a b          ↦ Join l vs (within w a) (within w b)

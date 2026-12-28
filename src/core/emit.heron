@@ -1,4 +1,4 @@
-gives emit, straight, byte_offset, word_width, stub_register, stub_words, clean_place, heap_words, debt_place, limit_place, scratch_place, is_own, dropped, shared, kept_clean, allocated, Env ⊎, plain
+gives emit, straight, byte_offset, stub_register, stub_words, clean_place, heap_words, debt_place, limit_place, scratch_place, is_own, dropped, shared, kept_clean, allocated, Env ⊎, plain
 
 use data/slots
 use data/list
@@ -327,19 +327,24 @@ array_use : Env × List Held × Text × List Atom × ℤ × Bool × Bool × ℤ 
   env, held, "%put_at", [a, i, x, Word n], to, _, _, other  ↦ (sequence [moves_code [(rax, source_of held a), (rcx, source_of held i)], compare_half rax 4 (shape_for layout), GoIf not_equal other, write_item env held layout a i x to],
       sequence [is_raw_layout layout ▷ (True ↦ sequence [brought held x rax, Call (layout = float_layout ▷ (True ↦ "%float_kept"; False ↦ layout = secret_layout ▷ (True ↦ "%box_any"; False ↦ "%box_kept"))), store r14 scratch_place rax]; False ↦ then (brought held x rcx) (store r14 scratch_place rcx)), moves_code [(rax, source_of held a), (rcx, source_of held i)], Call "%put_any", move to rax])
       where layout = n / 2
-  _, held, "%system_word_at", [a, i, Word n], to, _, _, other  ↦ (sequence [first, second, compare_half from 4 (packed_shape 4), GoIf not_equal other, copied rcx index, word_start form from, load rax from 8, load_sized (form mod 4) False rax rax rcx, in_order form, move to rax],
+  _, held, "%system_word_at", _ ∷ i ∷ Word n ∷ Word delta ∷ data ∷ bounds, to, _, _, _  ↦
+      (sequence [checked_index held i (data ∷ bounds), at, first, load_indexed (form mod 4) False rax base index 0 delta, in_order form, copied to rax], Nothing)
+      where (at, index) = in_register held i rcx, (first, base) = in_register held data rax, form = n / 2
+  _, held, "%system_put_word", a ∷ i ∷ x ∷ Word n ∷ Word delta ∷ data ∷ bounds, to, _, _, _  ↦
+      (sequence [checked_index held i (data ∷ bounds), at, first, written, brought held a to], Nothing)
+      where (at, index) = in_register held i rcx, (first, base) = in_register held data rax, form = n / 2, step = form mod 4, written = form ≥ 4 ▷ (
+            True ↦ sequence [scaled_address rcx base index 0 delta, brought held x rax, in_order form, store_plain step rcx rax];
+            False ↦ word_write held x step base index 0 delta)
+  _, held, "%system_word_at", a ∷ i ∷ Word n ∷ _, to, _, _, other  ↦ (sequence [first, second, compare_half from 4 (packed_shape 4), GoIf not_equal other, copied rcx index, word_start form from, load rax from 8, load_sized (form mod 4) False rax rax rcx, in_order form, move to rax],
       sequence [moves_code [(rax, Loc from), (rcx, Loc index)], Call ("%word_at:" ⧺ decimal form), move to rax])
       where (first, from) = in_register held a rax, (second, index) = in_register held i rcx, form = n / 2
-  _, held, "%system_put_word", [a, i, x, Word n], to, _, _, other  ↦ (sequence [moves_code [(rax, source_of held a), (rcx, source_of held i)], compare_half rax 4 (packed_shape 4), GoIf not_equal other, word_start form rax, load rax rax 8, add rcx rax, brought held x rax, in_order form, store_plain (form mod 4) rcx rax, to = rax ▷ (True ↦ Nothing; False ↦ brought held a to)],
+  _, held, "%system_put_word", a ∷ i ∷ x ∷ Word n ∷ _, to, _, _, other  ↦ (sequence [moves_code [(rax, source_of held a), (rcx, source_of held i)], compare_half rax 4 (packed_shape 4), GoIf not_equal other, word_start form rax, load rax rax 8, add rcx rax, brought held x rax, in_order form, store_plain (form mod 4) rcx rax, to = rax ▷ (True ↦ Nothing; False ↦ brought held a to)],
       sequence [brought held x rax, store r14 scratch_place rax, moves_code [(rax, source_of held a), (rcx, source_of held i)], Call ("%put_word:" ⧺ decimal form), move to rax])
       where form = n / 2
   _, _, _, _, _, _, _, _                          ↦ (Nothing, Nothing)
 
 word_start : ℤ × ℤ → Code
   form, from ↦ sequence [shift_right rcx 1, add_constant rcx width, compare_memory rcx from 16, TailIf above "%outside", subtract_constant rcx width]   where width = word_width form
-
-word_width : ℤ → ℤ
-  form ↦ form mod 4 ▷ (1 ↦ 2; 2 ↦ 4; _ ↦ 8)
 
 in_order : ℤ → Code
   form  ↦ then swap_bytes (form mod 4 ▷ (3 ↦ Nothing; _ ↦ shift_right rax (64 - 8 * word_width form)))   when form ≥ 4
@@ -714,8 +719,10 @@ shared : Env × ℤ → Code
   _, reg    ↦ then (is_own reg) (skip above_equal (more_by_one reg 0))
 
 checked_index : List Held × Atom × List Atom → Code
-  held, i, [_, length]  ↦ sequence [is_flat_atom i ▷ (True ↦ Nothing; False ↦ sequence [brought held i rax, low_bits rax 1, TailIf equal "%outside"]), compared held i length, TailIf above_equal "%outside"]
-  _, _, _               ↦ Nothing
+  held, i, [_, length, Word margin]  ↦ sequence [brought held length rax, subtract_constant rax margin, TailIf below "%outside", at, compare index rax, TailIf above_equal "%outside"]
+      where (at, index) = in_register held i rcx
+  held, i, [_, length]               ↦ sequence [is_flat_atom i ▷ (True ↦ Nothing; False ↦ sequence [brought held i rax, low_bits rax 1, TailIf equal "%outside"]), compared held i length, TailIf above_equal "%outside"]
+  _, _, _                            ↦ Nothing
 
 array_base : List Held × Atom × List Atom → Code × ℤ
   held, _, data ∷ _  ↦ in_register held data rax
@@ -730,10 +737,10 @@ packed_write : List Held × Atom × ℤ × ℤ × ℤ × ℤ × ℤ → Code
   held, x, step, base, index, scale, disp  ↦ sequence [brought held x value, shift_right value 1, store_indexed step base index scale disp value]
       where value = base = rax ▷ (True ↦ rcx; False ↦ rax)
 
-word_write : List Held × Atom × ℤ × ℤ × ℤ × ℤ → Code
-  held, x, step, base, index, disp  ↦ sequence [scaled_address rcx base index step disp, first, store_plain step rcx value]   when base = rax ∧ index = rcx
+word_write : List Held × Atom × ℤ × ℤ × ℤ × ℤ × ℤ → Code
+  held, x, step, base, index, scale, disp  ↦ sequence [scaled_address rcx base index scale disp, first, store_plain step rcx value]   when base = rax ∧ index = rcx
       where (first, value) = in_register held x rax
-  held, x, step, base, index, disp  ↦ then first (store_indexed step base index step disp value)
+  held, x, step, base, index, scale, disp  ↦ then first (store_indexed step base index scale disp value)
       where (first, value) = in_register held x (base = rax ▷ (True ↦ rcx; False ↦ rax))
 
 inlined : Env × List Held × Text × List Atom × ℤ × Bool → Code
@@ -744,7 +751,7 @@ inlined : Env × List Held × Text × List Atom × ℤ × Bool → Code
   _, held, "%data", [a], to, _                   ↦ then code (load to from 8)                            where (code, from) = in_register held a rax
   _, held, "%inside", a ∷ i ∷ Word n ∷ Word disp ∷ data, to, _  ↦ sequence [checked_index held i data, code, at, load_indexed step (is_signed layout) to base index step disp]
       where (code, base) = array_base held a data, layout = n / 2, step = step_of layout, (at, index) = in_register held i rcx
-  _, held, "%store", a ∷ i ∷ x ∷ Word n ∷ Word disp ∷ data, to, _  ↦ sequence [checked_index held i data, code, at, word_write held x step base index disp, brought held a to]
+  _, held, "%store", a ∷ i ∷ x ∷ Word n ∷ Word disp ∷ data, to, _  ↦ sequence [checked_index held i data, code, at, word_write held x step base index step disp, brought held a to]
       where (code, base) = array_base held a data, step = step_of (n / 2), (at, index) = in_register held i rcx
   _, held, "%inside", a ∷ i ∷ Word n ∷ data, to, _  ↦ sequence [checked_index held i data, code, at, load_indexed step (is_signed layout) to base index scale disp, doubled to to 1]
       where (code, base) = array_base held a data, layout = n / 2, step = step_of layout, (at, index, scale, disp) = packed_index held i step
