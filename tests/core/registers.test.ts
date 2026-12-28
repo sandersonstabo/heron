@@ -99,3 +99,30 @@ test.each(["debug", "release"])("spilled and aliased last operands survive integ
   const shown = run(built(rotating, profile), numbers.join("\n")).stdout.split("\n");
   expect(shown).toEqual(numbers.map(rotated));
 });
+
+const carrying = `use std/text/text (words, trim)
+
+step : ℤ × Text × Text × List Text × List Text × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Text
+  n, a, b, xs, ys, i, j, k, l, m, p ↦ step (n - 1) b a ys xs (j + scalars a) (k + #ys) (l + scalars b) (m + same) (p + size) i   when n > 0
+      where same = xs = ys ▷ (True ↦ 3; False ↦ 5), size = hash_text a = hash_text b ▷ (True ↦ 7; False ↦ scalars (trim b))
+  _, _, _, _, _, i, j, k, l, m, p ↦ join (map [i, j, k, l, m, p] decimal) " "
+
+main : Text → Text
+  t ↦ step 11 t u (words t) (reverse (words u)) 11 17 23 31 41 53   where u = trim t
+`;
+
+test.each(["debug", "release"])("values live through text operations and structural equality in %s", (profile) => {
+  const program = built(carrying, profile);
+  for (const text of ["", "   ", "repeat repeat", "  blå 🦆 ", "é".repeat(65)]) {
+    const trimmed = text.trim();
+    const words = trimmed === "" ? [] : trimmed.split(" ");
+    const same = words.toReversed().join(" ") === trimmed;
+    const lengths = [[...text].length, [...trimmed].length];
+    let values = [11, 17, 23, 31, 41, 53];
+    for (let n = 0; n < 11; n++) {
+      const [i, j, k, l, m, p] = values;
+      values = [j! + lengths[n % 2]!, k! + words.length, l! + lengths[1 - (n % 2)]!, m! + (same ? 3 : 5), p! + (text === trimmed ? 7 : lengths[1]!), i!];
+    }
+    expect(run(program, text).stdout).toBe(values.join(" "));
+  }
+});
