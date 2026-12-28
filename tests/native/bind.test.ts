@@ -221,7 +221,7 @@ test("a cached link follows the reachable ports and verifies every object, inclu
       data[0] = data.readUInt8(0) ^ 1;
       writeFileSync(file, data);
     }));
-    const build = (folder: string) => run("env", "", "HERON_CACHE=" + folder, compiler(), "build", "--features=x86-64", main, new_path("refused"));
+    const build = (folder: string) => run("env", "", "HERON_CACHE=" + folder, compiler(), "build", "--features=x86-64", "--profile=release", main, new_path("refused"));
     const refused = build(cache);
     expect(refused).toEqual(build(""));
     expect(refused).toMatchObject({ status: 1, stderr: expect.stringContaining(name) });

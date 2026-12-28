@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { Effect } from "effect";
 import { expect, test } from "vitest";
 import { compiler, new_path, write_files, type Files } from "../heron.ts";
 
@@ -603,6 +604,40 @@ main : Text → Text
     expect(build(profile).status).toBe(0);
     expect(build(profile).status).toBe(0);
   }
+});
+
+test.each(["debug", "release"])("a repeated %s build verifies the executable and follows an intervening check", (profile) => {
+  const main = (text: string) => 'main : Text → Text\n  t ↦ t ⧺ "' + text + '"\n';
+  const { build, check, change, root, env } = project({ "main.heron": main("one") });
+  const output = join(root, "program");
+  const copy = join(root, "second");
+  const copied = Effect.try(() => {
+    const args = ["build", "main.heron", copy, "--features=x86-64", "--profile=" + profile];
+    const { status } = spawnSync(compiler(), args, { cwd: root, env });
+    return { status, bytes: readFileSync(copy) };
+  });
+  const executable = Effect.try(() => readFileSync(output));
+  expect(build(profile).status).toBe(0);
+  const original = Effect.runSync(executable);
+  expect(Effect.runSync(copied)).toEqual({ status: 0, bytes: original });
+  const modified = Buffer.from(original);
+  modified[modified.length - 1] = modified.readUInt8(modified.length - 1) ^ 1;
+  for (const bytes of [modified, original.subarray(0, original.length - 1)]) {
+    Effect.runSync(Effect.try(() => {
+      const stamp = statSync(output).mtime;
+      writeFileSync(output, bytes);
+      utimesSync(output, stamp, stamp);
+    }));
+    expect(build(profile).status).toBe(0);
+  }
+  change("program");
+  expect(build(profile).status).toBe(0);
+  change("main.heron", main("two"));
+  expect(check().status).toBe(0);
+  expect(build(profile).status).toBe(0);
+  const changed = Effect.runSync(executable);
+  expect(changed.equals(original)).toBe(false);
+  expect(Effect.runSync(copied)).toEqual({ status: 0, bytes: changed });
 });
 
 test.each(["debug", "release"])("a damaged %s binary tail is discarded even when the source record matches", (profile) => {
