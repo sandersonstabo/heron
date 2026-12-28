@@ -19,13 +19,13 @@ Goal        = Goal {live : List ℤ, params : List ℤ, loops : Bool}
 Entry       = Entry {held : List Held, spots : List ℤ}
 Asked       = Asked Code (Maybe Code) ℤ (List Held)
 Work        = Work {top : ℤ, next : ℤ, goals : Slots Goal, entries : Slots Entry, cold : Code}
-Env         = Env {results : ℤ, fails : Bool, quick : Bool, rethrow : ℤ, features : Features, flat_slots : Slots Atom}
+Env         = Env {results : ℤ, fails : Bool, quick : Bool, rethrow : ℤ, features : Features, flat_slots : Slots Atom, fields : Slots (List (ℤ × ℤ))}
 Ready       = Ready Code (List Held)
 Form        = Tagged ⊎ Doubled
 Calculation = Calculation {setup : Code, step : Code, form : Form, tests : List ℤ, overflow : Bool, slow : Code}
 Chain       = Chain Code Code ℤ Term
 
-plain = Env {results = 0, fails = False, quick = True, rethrow = 0, features = x86_64, flat_slots = Vacant}
+plain = Env {results = 0, fails = False, quick = True, rethrow = 0, features = x86_64, flat_slots = Vacant, fields = Vacant}
 
 heap_words  = -128
 debt_place  = -120
@@ -39,7 +39,7 @@ emit : Def × Bool × Features → Code × ℤ
       v ∷ _ ↦ (Refuse ("undefined variable " ⧺ decimal v ⧺ " in " ⧺ d.name), 0);
       [] ↦ (sequence [Grow, late, body, w1.cold, Mark rethrow, Shrink, set_carry, give_back], w1.top)
       where rethrow = highest_label d.body (fold d.params 0 larger) + 1, (held, late) = arrivals d.params 0 [], start = Work {top = fold held 0 (top, h ↦ larger top (h.slot + 1)), next = rethrow + 1, goals = Vacant, entries = Vacant, cold = Nothing},
-      (body, w1) = term (Env {results = d.results, fails = d.fails ∨ d.closed, quick, rethrow, features, flat_slots = Vacant}) held d.body start)
+      (body, w1) = term (Env {results = d.results, fails = d.fails ∨ d.closed, quick, rethrow, features, flat_slots = Vacant, fields = Vacant}) held d.body start)
 
 highest_label : Term × ℤ → ℤ
   Set _ _ t, n               ↦ highest_label t n
@@ -106,7 +106,7 @@ term : Env × List Held × Term × Work → Code × Work
   env, held, Set v op t, w                   ↦ (sequence [warm, code, rest], w3)
       where (warm, held0) = warmed held (operands op) (later_live t), (Ready code after, w1) = operation env held0 v op (later_live t) (with_top w held0), (rest, w3) = term (after_write env v op) after (past_live t) (with_top w1 after)
   env, held, Mind care t, w                  ↦ (then code rest, w3)
-      where (Ready code after, w1) = cared env held care (later_live t) w, (rest, w3) = term env after (care ▷ (Dup _ ↦ t; _ ↦ past_live t)) (with_top w1 after)
+      where (Ready code after, w1) = cared env held care (later_live t) w, (rest, w3) = term (after_care env care) after (care ▷ (Dup _ ↦ t; _ ↦ past_live t)) (with_top w1 after)
   env, held, Invoke vs f atoms failing t, w  ↦ is_tail env vs failing t ▷ (True ↦ (tail_call held f atoms, w); False ↦ called env held vs f atoms failing t w)
   env, held, Branch asked a b, w             ↦ branched env held asked a b w
   env, held, Join l params body t, w         ↦ (then code inner, w2)
@@ -191,8 +191,8 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
       where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
   _, held, v, Truth (Compare c a b), live, w                 ↦ (Ready (sequence [spill, compared held a b, truth_byte c rax, doubled to rax 1]) after, w)   where (to, after, spill) = placed held v live []
   _, held, v, Truth (Ordered c a b), live, w                 ↦ (Ready (sequence [spill, ordered held a b, truth_byte c rax, doubled to rax 1]) after, w)    where (to, after, spill) = placed held v live []
-  _, held, v, Make kind atoms cell, live, w                  ↦ (Ready (sequence [spill, built held (shape_of kind (#atoms)) atoms cell, move to rax]) after, w)   where (to, after, spill) = placed held v live []
-  _, held, v, Lambda p n atoms, live, w                      ↦ (Ready (sequence [spill, built held (shape_of (closure_kind + n) (#atoms + 1)) (Fixed p ∷ atoms) (-1), move to rax]) after, w)   where (to, after, spill) = placed held v live []
+  env, held, v, Make kind atoms cell, live, w                ↦ (Ready (sequence [spill, built held (shape_of kind (#atoms)) atoms cell env.fields, move to rax]) after, w)   where (to, after, spill) = placed held v live []
+  _, held, v, Lambda p n atoms, live, w                      ↦ (Ready (sequence [spill, built held (shape_of (closure_kind + n) (#atoms + 1)) (Fixed p ∷ atoms) (-1) Vacant, move to rax]) after, w)   where (to, after, spill) = placed held v live []
   env, held, v, Prim "%thaw" [Var x], live, w                ↦ (Ready quick after, w2 {cold})   when env.quick ∧ ¬ is_live live x ∧ is_live live v
       where (to, after, spill) = placed held v live (likely held (Var x)), regs = keep (taken_registers after) (r ↦ r ≠ to),
             (other, w1) = fresh w, (end, w2) = fresh w1,
@@ -213,6 +213,10 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
 remember_write : Env × ℤ × Atom × Atom → Env
   env, v, i, x  ↦ env {flat_slots = with_slot env.flat_slots v i}   when env.quick ∧ is_flat_atom x
   env, _, _, _  ↦ env
+
+after_care : Env × Care → Env
+  env, Unpack _ _ views cell  ↦ env {fields = with_slot env.fields cell views}   when env.quick ∧ cell ≥ 0
+  env, _                      ↦ env
 
 after_write : Env × ℤ × Op → Env
   env, v, Prim "%put_at" [_, i, x, Word 1]  ↦ remember_write env v i x
@@ -615,15 +619,19 @@ copied : ℤ × ℤ → Code
 arguments : List Held × Atom × Atom → Code
   held, a, b ↦ then (brought held a rax) (brought held b rcx)
 
-built : List Held × ℤ × List Atom × ℤ → Code
-  held, shape, atoms, cell ↦ sequence [cell < 0 ▷ (True ↦ allocated (#atoms + 1); False ↦ reused held (#atoms + 1) cell), set_half rax 0 1, set_half rax 4 shape, filled held atoms 1]
+built : List Held × ℤ × List Atom × ℤ × Slots (List (ℤ × ℤ)) → Code
+  held, shape, atoms, cell, fields  ↦ sequence [brought held (Var cell) rax, test_bits rax rax, skip not_equal (sequence [allocated (#atoms + 1), set_half rax 0 1, same]), set_half rax 4 shape, changed]   when cell ≥ 0
+      where views = slot_for fields cell ▷ (Some vs ↦ vs; None ↦ []), (same, changed) = rewritten held views atoms 1
+  held, shape, atoms, _, _          ↦ sequence [allocated (#atoms + 1), set_half rax 0 1, set_half rax 4 shape, filled held atoms 1]
+
+rewritten : List Held × List (ℤ × ℤ) × List Atom × ℤ → Code × Code
+  _, _, [], _                ↦ (Nothing, Nothing)
+  held, views, a ∷ rest, at  ↦ any views (v, i ↦ i = at ∧ a = Var v) ▷ (True ↦ (then code same, changed); False ↦ (same, then code changed))
+      where (same, changed) = rewritten held views rest (at + 1), code = field_stored held a at
 
 allocated : ℤ → Code
   words  ↦ Call (stub_words "%new" words)   when words ≤ 40
   words  ↦ then (constant rcx words) (Call "%space")
-
-reused : List Held × ℤ × ℤ → Code
-  held, words, cell ↦ sequence [brought held (Var cell) rax, test_bits rax rax, skip not_equal (allocated words)]
 
 filled : List Held × List Atom × ℤ → Code
   _, [], _            ↦ Nothing
