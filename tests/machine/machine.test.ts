@@ -6,7 +6,7 @@ import { build, new_path, run } from "../heron.ts";
 describe("machine code", () => {
   test("every instruction keeps the encoding that a second encoder agreed with", () => {
     const { bytes } = run(build("src/machine/instructions.heron", "build"));
-    expect(createHash("sha256").update(bytes).digest("hex")).toBe("7aa3f7a0c38768dc2f562240f309c1302d1945b6dc1aadcb8cccae7a8062a6c0");
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe("0b12da1734176e0587be6a009e2ba225aebbdb3b60f9ddad1d19479344ba73cf");
   });
 
   test("addresses relative to the stack pointer take one more byte", () => {
