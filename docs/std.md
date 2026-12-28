@@ -295,6 +295,35 @@ lookup : Byte^64 × Array Byte → Byte^64
   table, indices ↦ permuted table (loaded indices 0 64)
 ```
 
+### Choosing an algorithm
+
+`block_instructions ()` is a compile-time choice. It is true in a release build when the target supports instructions for all five operations (AVX-512 VBMI on x86-64). It follows `--features`, including when building for another machine. Debug builds and other targets take the plain branch. All five operations work in both branches.
+
+Use the choice only to save work. Both algorithms must give the same answer, including failures and their positions. Keep it out of saved data, iteration order and numerical decisions. Here zero padding lets the same comparison handle a short final group. Both branches stop at the first group or byte that fails.
+
+```heron
+use std/data/blocks (block_instructions, loaded)
+use std/data/array (every_item)
+
+zeroes : Byte^64 = freeze (array 64 0)
+
+all_zero : Array Byte → Bool
+  b  ↦ zero_groups b 0   when block_instructions ()
+  b  ↦ every_item b (x ↦ x = 0)
+
+zero_groups : Array Byte × ℕ → Bool
+  b, i  ↦ loaded b i 64 = zeroes ∧ zero_groups b (i + 64)   when i + 64 ≤ #b
+  b, i  ↦ i = #b ∨ loaded b i 64 = zeroes
+
+law all_zero
+  ∀ b. all_zero b = every_item b (x ↦ x = 0)
+
+law zero_groups
+  ∀ c : Byte, i : 0‥128. zero_groups (freeze (put_at (array 129 0) i c)) 0 = (c = 0)
+```
+
+When a project uses this choice, `heron test` replays the same cases with each branch selected. On a machine without the instructions, the block algorithm uses the scalar definitions. Give the two implementations a law comparing their results directly, including short inputs and partial final blocks. Replaying a sample can catch a difference but cannot prove equality for every input.
+
 ## Hashes and keys
 
 Every hash has the same shape. `digest` takes all the bytes at once, and `start`, `add` and `finish` take them in pieces of any size:
