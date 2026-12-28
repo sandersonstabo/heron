@@ -130,3 +130,23 @@ test.each(["release", "debug"])("array lengths and shift counts keep both incomi
     );
   }
 });
+
+const growing_cells = String.raw`use std/text/text (lines)
+
+grow : (Array ℤ)¹ × ℤ → ℤ × ℤ
+  a, n ↦ look_at a i ▷ (b, x ↦ grow (put_at b i (x + x)) (n - 1)) when n > 0
+      where i = n mod 2
+  a, _ ↦ (item_at b 0, item_at b 1) where b = freeze a
+
+main : Text → Text
+  t ↦ join (map (lines t) (s ↦ grow (put_at (array 2 (-1)) 1 1) (scalars s) ▷ (a, b ↦ decimal a ⧺ " " ⧺ decimal b))) "\n"
+`;
+
+test.each(["debug", "release"])("writes widen the range of both cells across the integer limits in %s", (profile) => {
+  const inputs = [1, 2, 3, 60, 121, 122, 123, 124, 125, 126, 127, 191, 256].map((n) => "x".repeat(n));
+  const expected = inputs.map((s) => {
+    const n = BigInt(s.length);
+    return [-1n << (n / 2n), 1n << ((n + 1n) / 2n)].join(" ");
+  });
+  expect(answers_of(growing_cells, profile)(inputs)).toEqual(expected);
+});
