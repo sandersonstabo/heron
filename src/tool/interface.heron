@@ -4,60 +4,86 @@ use data/list (contains, flatten, any)
 use data/order (sorted)
 use data/table
 use library/lines (place)
-use names/path (file_flaw, module_file, place_below)
+use names/path (ancestors, file_flaw, module_file, place_below, text_file)
 use names/resolve (ports_in)
 use names/scope (primitives, prelude_name)
 use names/similar (nearest)
 use std/data/list (unique_by)
-use std/system/file (file_facts)
+use std/system/file (Kind, folder_entries, link_facts)
 use std/text/text (split, starts_with, trim, split_once, holds)
 use syntax/parser (parse)
 use syntax/tree
-use tool/command (files_in, is_heron_file)
+use tool/command (is_heron_file)
 use tool/packages/files (optional)
 use tool/packages/resolve as installed
-use tool/project (root_of, project_from, loaded, Reading, Project)
-use tool/show (Style)
+use tool/project (project_from, loaded, Reading, Project)
+use tool/show as show
 use tool/standard (standard_module, modules_giving, prelude, library_book)
 
 Header = Public Text ⊎ Call Text (List Text) ⊎ Opaque Text Text ⊎ Group Text
 Answer = Display Text ⊎ Members Text Text
 
-interface : Text × Maybe Text ⇝¹ Text ✗ Text needs here, folder, file_facts, installed.Links
+interface : Text × Maybe Text ⇝¹ Text ✗ Text needs here, installed.Links
   "prelude", name  ⇒ ! built_in name
   path, name   when path = "std" ∨ starts_with path "std/" ⇒
     source = standard_module path ▷ (Some t ↦ t; None ✗ "No standard module `" ⧺ path ⧺ "`. Try `heron show std/data/list`.\n")
-    ⇒ described path name source (project_from Plain "/" [(path, ".")])
+    ⇒ described path name source (project_from show.Plain "/" [(path, ".")])
   path, name ⇒
-    home     ← () @ here
-    root     ← root_of home "."
-    packages ← installed.libraries [root] installed.empty
-    file     = module_file root path
-    source   ← file_flaw path ▷ (None ↦ optional (installed.source_at packages file); Some _ ↦ answer None)
+    home              ← () @ here
+    (project, pinned) ← search_from (ancestors home ".")
+    root              = project ▷ (Some dir ↦ dir; None ↦ ".")
+    search            = name = None ∧ ¬ holds path "/"
+    packages          ← pinned ▷ (False ↦ answer installed.empty; True ↦ installed.libraries [root] installed.empty) ▷ (✗ _ ↦ installed.empty when search; ✗ e ✗ e)
+    file              = module_file root path
+    source            ← file_flaw path ▷ (None ↦ readable (installed.source_at packages file); Some _ ↦ answer None)
     ⇒ source ▷ (
-        Some t ↦ described path name t ((project_from Plain home [(file, root)]) {libraries = packages});
-        None ↦ located home root packages path when name = None ∧ ¬ holds path "/";
+        Some t ↦ described path name t ((project_from show.Plain home [(file, root)]) {libraries = packages});
+        None ↦ located home root (project ≠ None) packages path when search;
         None ✗ "No module `" ⧺ path ⧺ "` in the project or its packages.\n")
 
-located : Text × Text × installed.Libraries × Text ⇝¹ Text ✗ Text needs folder, read
-  home, root, packages, w ⇒
-    top   ← root @ folder ▷ (✗ e ✗ explained e)
-    files ← any top is_heron_file ∨ contains top "heron.packages" ▷ (True ↦ files_in [root] []; False ↦ answer [])
+regular : Text ⇝¹ Bool needs link_facts
+  path ⇒ ⇒ path @ link_facts ▷ (f ↦ f.kind = Plain; ✗ _ ↦ False)
+
+readable : Text ⇝¹ Maybe Text needs link_facts, read
+  path ⇒
+    file ← regular path
+    ⇒ file ▷ (True ↦ optional path; False ↦ answer None) ▷ (✗ _ ↦ None)
+
+search_from : List Text ⇝¹ Maybe Text × Bool needs link_facts
+  []           ⇒ ! (None, False)
+  root ∷ rest  ⇒
+    pinned ← regular (text_file root "heron.packages")
+    main   ← regular (text_file root "main.heron")
+    top    ← text_file root ".git" @ link_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ pinned ∨ main ▷ (True ↦ answer (Some root, pinned); False ↦ search_from (top ▷ (True ↦ []; False ↦ rest)))
+
+sources : List Text × Bool × List Text ⇝¹ List Text needs folder_entries
+  [], _, files              ⇒ ! files
+  root ∷ rest, deep, files  ⇒
+    names   ← root @ folder_entries ▷ (✗ _ ↦ [])
+    paths   = keep names (name, kind ↦ kind = Plain ∧ is_heron_file name)
+    folders = deep ▷ (True ↦ keep names (name, kind ↦ kind = Folder ∧ ¬ contains ["build", "node_modules"] name ∧ file_flaw name = None); False ↦ [])
+    ⇒ sources (map folders (name, _ ↦ text_file root name) ⧺ rest) deep (map paths (name, _ ↦ text_file root name) ⧺ files)
+
+located : Text × Text × Bool × installed.Libraries × Text ⇝¹ Text ✗ Text needs folder_entries, link_facts, read
+  home, root, deep, packages, w ⇒
+    files ← sources [root] deep []
     paths ← giving home root packages (files ⧺ map (entries packages.files) (path, _ ↦ path)) w []
     ! sorted (unique_by (paths ⧺ modules_giving w) (path ↦ path)) ▷ (
         [] ↦ built_in (Some w) ▷ (✗ _ ✗ "No module or public name `" ⧺ w ⧺ "` in this project, its packages or the standard library.\n");
         found ↦ join (map found (path ↦ "heron show " ⧺ path ⧺ " " ⧺ w ⧺ "\n")) "")
 
-giving : Text × Text × installed.Libraries × List Text × Text × List Text ⇝¹ List Text needs read
+giving : Text × Text × installed.Libraries × List Text × Text × List Text ⇝¹ List Text needs read, link_facts
   _, _, _, [], _, found                         ⇒ ! found
   home, root, packages, file ∷ files, w, found  ⇒
     path  = place_below home root file
     found ← file_flaw path ▷ (None ↦ answer found when path = "std" ∨ starts_with path "std/"; None ↦ offered (installed.source_at packages file) path w found; Some _ ↦ answer found)
     ⇒ giving home root packages files w found
 
-offered : Text × Text × Text × List Text ⇝¹ List Text needs read
+offered : Text × Text × Text × List Text ⇝¹ List Text needs read, link_facts
   file, path, w, found ⇒
-    source ← file @ read ▷ (✗ _ ↦ "")
+    text   ← readable file
+    source = text ▷ (Some s ↦ s; None ↦ "")
     ! holds source w ∧ (parse source ▷ (ds ↦ any (public_names ds) (Given name _ ↦ name = w); ✗ _ ↦ False)) ▷ (True ↦ path ∷ found; False ↦ found)
 
 built_in : Maybe Text → Text ✗ Text

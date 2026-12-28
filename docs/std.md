@@ -4,6 +4,8 @@ The library is written in Heron and lives inside the compiler, so there is nothi
 
 Use `heron show decode` to find modules that give a name in your project, its packages and the standard library. `heron show std/format/csv` lists the public declarations. Give a second name for the signature and the order of named arguments. For instance, `heron show std/text/text split` shows `split input separator`. After `heron add sqlite`, try `heron show sqlite` and `heron show sqlite execute_many`. `heron show prelude` lists the declarations available in every program. A group such as `heron show std/protocol/http Client` also lists every port it includes, down to the individual operations.
 
+Name searches start at the nearest folder with a regular `main.heron` or `heron.packages`, up to the root of the Git checkout. Outside a project they look only in the current folder and the standard library. They skip unreadable files and folders, symbolic links and special files.
+
 When a tag clashes with another name, use `use std/language/code (type Code)` to import the type alone. You can then name a different tag `Local` in the same file.
 
 A program contains only the functions it reaches. The prelude, with lists, text, files, processes and connections, needs no `use`. The library asks for the outside through ports like any other code, so a signature shows what it can touch.
