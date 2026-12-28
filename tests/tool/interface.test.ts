@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from "node:fs";
 import { Effect } from "effect";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { compiler, run } from "../heron.ts";
 import { pack, project } from "./packages/inputs.ts";
 
@@ -97,4 +97,40 @@ test("the standard library shows a named clause even when the first pattern is a
   const p = project();
   Effect.runSync(Effect.try(() => p.save("heron.packages", "broken pin")));
   expect(p.command("show", "std/text/text", "split").stdout).toBe("split : Text × Text → List Text\n  split input separator\n");
+});
+
+const names = "gives array_of\n\narray_of = 1\n";
+
+test("loose files are searched beside the caller, and a package file starts a project even without main", () => {
+  const p = project();
+  Effect.runSync(Effect.try(() => {
+    unlinkSync(p.path("main.heron"));
+    mkdirSync(p.path(".git"));
+    mkdirSync(p.path("sales"));
+    p.save("orders.heron", names);
+    p.save("sales/records.heron", names);
+  }));
+  expect(p.command("show", "array_of").stdout).toBe("heron show orders array_of\nheron show std/data/array array_of\n");
+  Effect.runSync(Effect.try(() => p.save("heron.packages", "")));
+  const result = spawnSync(compiler(), ["show", "array_of"], { cwd: p.path("sales"), env: p.env, encoding: "utf8" });
+  expect(result.stdout).toBe("heron show orders array_of\nheron show sales/records array_of\nheron show std/data/array array_of\n");
+});
+
+test("an inaccessible folder, links and a pipe named for the request cannot hide other providers", () => {
+  const p = project();
+  const elsewhere = project();
+  Effect.runSync(Effect.try(() => {
+    p.save("orders.heron", names);
+    elsewhere.save("records.heron", names);
+    mkdirSync(p.path("private"), { mode: 0 });
+    symlinkSync(".", p.path("cycle"));
+    symlinkSync(elsewhere.cwd, p.path("outside"));
+    symlinkSync(elsewhere.path("records.heron"), p.path("alias.heron"));
+    symlinkSync("absent", p.path("broken.heron"));
+  }));
+  onTestFinished(() => chmodSync(p.path("private"), 0o700));
+  expect(spawnSync("mkfifo", [p.path("array_of.heron")]).status).toBe(0);
+  const result = spawnSync(compiler(), ["show", "array_of"], { cwd: p.cwd, env: p.env, encoding: "utf8", timeout: 20_000 });
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toBe("heron show orders array_of\nheron show std/data/array array_of\n");
 });
