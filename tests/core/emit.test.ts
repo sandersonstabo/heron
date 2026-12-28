@@ -91,6 +91,45 @@ test.each(["release", "debug"])("every arithmetic mix can promote on any step an
   expect(answers_of(chains, profile)(inputs)).toEqual(expected);
 });
 
+const comparison = String.raw`use std/number/integer (whole)
+use std/text/text (lines, words)
+
+read : Text → ℤ
+  t ↦ whole t ▷ (x ↦ x; ✗ _ ↦ 0)
+
+compare : ℤ × ℤ × ℤ → Bool × ℤ
+  x, y, n ↦ (x ≠ y, x = y ▷ (True ↦ x + n; False ↦ x - y + n))
+
+row : Text → Text
+  t ↦ words t ▷ (
+      [a, b] ↦ compare (read a) (read b) (scalars t) ▷ (different, n ↦ (different ▷ (True ↦ "!"; False ↦ "=")) ⧺ decimal n);
+      _ ↦ "invalid")
+
+main : Text → Text
+  t ↦ join (map (lines t) row) "\n"
+`;
+
+test.each(["debug", "release"])(
+  "integer equality compares signs and all limbs with live operands in %s",
+  (profile) => {
+    const inputs: string[] = [];
+    const expected: string[] = [];
+    for (const shift of [61n, 62n, 63n, 239n, 240n, 479n, 480n, 960n]) {
+      const high = 1n << shift;
+      for (const x of [high - 1n, high, -high, -high - 1n]) {
+        for (const y of [x, -x, x + 1n, x ^ (high >> 2n), 3n]) {
+          const pair = `${x} ${y}`;
+          inputs.push(pair);
+          expected.push(
+            (x === y ? "=" : "!") + String((x === y ? x : x - y) + BigInt(pair.length)),
+          );
+        }
+      }
+    }
+    expect(answers_of(comparison, profile)(inputs)).toEqual(expected);
+  },
+);
+
 const interrupted = String.raw`use std/number/integer (whole)
 use std/text/text (lines)
 
