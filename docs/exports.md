@@ -52,7 +52,7 @@ The calls print `#Heron` and `empty label`. To use the shared library, replace `
 
 Put a single `package` block in the entry module. Give it a lower-case C name. Each `export` names a pure, monomorphic function defined there. Scripts, ports, open types and once-values cannot cross this boundary. A script can call an imported [C binding](native.md) in a Heron application. A library cannot make that call. A future export with `needs` would have to name its host-supplied operations explicitly.
 
-The C11 and C++ header gives each function C linkage, a signed 32-bit status and separate output pointers for its result and its optional typed refusal. A refusal can carry one type. Wrap multiple alternatives in a single supported representation. The same layout applies to inputs, results and refusals with the following rules.
+The C11 and C++ header gives each function C linkage, a signed 32-bit status and separate output pointers for its result and its optional typed refusal. The header uses the parameter name from the Heron rules where they agree on a plain name that is safe in C and C++. Otherwise it uses `arg1`, `arg2` and so on. A declared refusal keeps its slot even when the compiler proves that this implementation always succeeds. A refusal can carry one type. Wrap multiple alternatives in a single supported representation. The same layout applies to inputs, results and refusals with the following rules.
 
 | Heron | C |
 | --- | --- |
