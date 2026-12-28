@@ -1,10 +1,14 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, copyFileSync, cpSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { Array, Effect } from "effect";
-import { describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import { compiler, new_path, run, write_files, type Files } from "../heron.ts";
 
 const distribution = process.env["HERON_VULKAN"] ?? "";
+const windows = process.env["HERON_VULKAN_WINDOW"] ?? "";
 const driver = process.env["VK_DRIVER_FILES"] ?? "/usr/share/vulkan/icd.d/lvp_icd.json";
 const read = (path: string) => Effect.runSync(Effect.try(() => readFileSync(path, "utf8")));
 const library = (name: string) => read("packages/vulkan/src/" + name + ".heron");
@@ -135,5 +139,97 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
     const image = new_path("large.png");
     expect(program(profile, large)(image)).toMatchObject({ status: 1, stderr: "image exceeds device limits (-22)\n" });
     expect(existsSync(image)).toBe(false);
+  });
+});
+
+const client = read("tests/native/vulkan/client.heron");
+const window_project = (main: string) => project(windows, {
+  "events.heron": read("packages/wayland/src/events.heron"),
+  "screen.heron": library("screen"),
+  "main.heron": main,
+});
+
+test.skipIf(windows === "")("the same frame cannot be presented twice, dropped or bypassed through the window", () => {
+  const line = "surface ← present frame (example v.width v.height)";
+  for (const [before, after, diagnostic] of [
+    [line, "w ← skip frame\n    ← close_window w\n    " + line, "ONCE_REPEATED"],
+    [line + "\n    ⇒ watch_frame surface Capture", "! ()", "ONCE_UNUSED"],
+    ["turn ← next surface", "← close_window surface\n    turn ← next surface", "ONCE_REPEATED"],
+  ] as const) {
+    const bad = client.replace(before, after);
+    expect(bad).not.toBe(client);
+    expect(run(compiler(), "", "check", join(window_project(bad), "main.heron")).stderr).toContain(diagnostic);
+  }
+});
+
+const start = (...words: string[]) => {
+  const child = spawn("env", ["-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", "-u", "SWAYSOCK", "-u", "WAYLAND_SOCKET", "-u", "VK_ICD_FILENAMES", ...words]);
+  const exited = once(child, "close");
+  const errors: Buffer[] = [];
+  child.stderr.on("data", (part: Buffer) => errors.push(part));
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  onTestFinished(async () => {
+    child.kill();
+    await exited;
+  });
+  return {
+    read: async () => (await lines.next()).value as string | undefined,
+    resume: () => child.stdin.end("\n"),
+    errors: () => Buffer.concat(errors).toString(),
+    status: async () => (await exited)[0],
+  };
+};
+
+const desktop = async () => {
+  const config = `output * mode 768x640
+default_border none
+default_floating_border none
+for_window [app_id="org.heron.window"] floating enable, move position center
+xwayland disable
+exec echo "$WAYLAND_DISPLAY"
+`;
+  const folder = write_files({ "sway.conf": config });
+  Effect.runSync(Effect.try(() => chmodSync(folder, 0o700)));
+  const runtime = "XDG_RUNTIME_DIR=" + folder;
+  const server = start(runtime, "WLR_BACKENDS=headless", "WLR_HEADLESS_OUTPUTS=1", "WLR_RENDERER=pixman", "WLR_LIBINPUT_NO_DEVICES=1",
+    "sway", "--unsupported-gpu", "-c", join(folder, "sway.conf"));
+  const display = await server.read();
+  expect(display, server.errors()).toMatch(/^wayland-\d+$/u);
+  return [runtime, "WAYLAND_DISPLAY=" + display, "LP_NUM_THREADS=2", "VK_DRIVER_FILES=" + driver];
+};
+
+describe.each(["debug", "release"])("Wayland swapchain in a %s build", { skip: windows === "" }, (profile) => {
+  let exe: string;
+  beforeAll(() => {
+    exe = built(window_project(client), profile);
+  });
+
+  test("replay takes the event loop through skip, draw and close with no driver or display", () => {
+    const result = run("env", "", "-u", "WAYLAND_SOCKET", "WAYLAND_DISPLAY=/absent", "VK_DRIVER_FILES=/absent", exe, "recorded");
+    expect(result).toMatchObject({ status: 0, stderr: "", stdout: "15 remaining\n" });
+  });
+
+  test("skip, reuse the swapchain, capture a full frame, then draw at the new size", async () => {
+    const env = await desktop();
+    const app = start(...env, exe);
+    expect(await app.read(), app.errors()).toBe("capture");
+    const image = new_path("screen.png");
+    const shot = run("env", "", "-u", "WAYLAND_SOCKET", ...env, "grim", "-o", "HEADLESS-1", image);
+    expect(shot.status, shot.stderr).toBe(0);
+    check_image(image);
+    app.resume();
+    expect(await app.read(), app.errors()).toBe("420 310");
+    expect(await app.read(), app.errors()).toBe("closed");
+    expect(await app.status(), app.errors()).toBe(0);
+    expect(app.errors()).toBe("");
+  });
+
+  test("cancelling with an acquired image closes the connection without presenting", async () => {
+    const app = start(...await desktop(), exe, "cancel");
+    expect(await app.read(), app.errors()).toBe("holding");
+    app.resume();
+    expect(await app.read(), app.errors()).toBe("cancelled");
+    expect(await app.status(), app.errors()).toBe(0);
+    expect(app.errors()).toBe("");
   });
 });
