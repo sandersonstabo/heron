@@ -1,35 +1,7 @@
 #include "driver.h"
 #include <errno.h>
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
-
-typedef struct {
-    Target target;
-    Mapping staging;
-    VkExtent2D extent;
-    bool resident;
-} Texture;
-
-typedef struct {
-    uint32_t instances, stride, attributes, uniform_binding, uniform_size, images, components;
-} Layout;
-
-typedef struct program {
-    Layout layout;
-    uint32_t *plan;
-    size_t length;
-    VkVertexInputAttributeDescription *attributes;
-    VkDescriptorSetLayoutBinding *bindings;
-    VkDescriptorSetLayout descriptors;
-    VkDescriptorPool pool;
-    VkDescriptorSet set;
-    VkPipelineLayout pipeline_layout;
-    VkShaderModule module;
-    VkPipeline pipeline;
-    Mapping uniform;
-    Texture *images;
-} Program;
 
 static void free_program(renderer *r, Program *p) {
     if (p->pipeline) r->vkDestroyPipeline(r->device, p->pipeline, NULL);
@@ -37,23 +9,19 @@ static void free_program(renderer *r, Program *p) {
     if (p->pipeline_layout) r->vkDestroyPipelineLayout(r->device, p->pipeline_layout, NULL);
     if (p->pool) r->vkDestroyDescriptorPool(r->device, p->pool, NULL);
     if (p->descriptors) r->vkDestroyDescriptorSetLayout(r->device, p->descriptors, NULL);
-    unmap(r, &p->uniform);
-    if (p->images) {
-        for (uint32_t i = 0; i < p->layout.images; ++i) {
-            release_image(r, p->images[i].target);
-            unmap(r, &p->images[i].staging);
-        }
-    }
-    free(p->images);
+    free(p->sets);
     free(p->bindings);
     free(p->attributes);
     free(p->plan);
     free(p);
 }
 
-void release_program(renderer *r) {
-    if (r->program) free_program(r, r->program);
-    r->program = NULL;
+void release_programs(renderer *r) {
+    while (r->programs) {
+        Program *p = r->programs;
+        r->programs = p->next;
+        free_program(r, p);
+    }
 }
 
 static int check_layout(renderer *r, Program *p, const uint8_t *plan, size_t length) {
@@ -108,17 +76,6 @@ static int descriptors(renderer *r, Program *p) {
     if (!count) return 0;
     p->bindings = calloc(count, sizeof *p->bindings);
     if (!p->bindings) return heron_error(-ENOMEM, "cannot allocate descriptor bindings");
-    VkDescriptorPoolSize sizes[2];
-    uint32_t kinds = 0;
-    if (l.images) {
-        p->images = calloc(l.images, sizeof *p->images);
-        if (!p->images) return heron_error(-ENOMEM, "cannot allocate image bindings");
-        sizes[kinds++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, l.images};
-    }
-    if (l.uniform_size) {
-        CHECK(mapped_buffer(r, &p->uniform, l.uniform_size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT));
-        sizes[kinds++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1};
-    }
     const uint32_t *indices = p->plan + sizeof(Layout) / 4 + 3 * l.attributes;
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t binding = i < l.images ? indices[i] : l.uniform_binding;
@@ -134,24 +91,38 @@ static int descriptors(renderer *r, Program *p) {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = count, .pBindings = p->bindings
     };
     CREATE(vkCreateDescriptorSetLayout, p->descriptors, r->device, &layout, NULL);
+    return 0;
+}
+
+int reserve_sets(renderer *r, Program *p) {
+    if (!p->descriptors || p->uses <= p->capacity) return 0;
+    uint32_t count = p->uses;
+    uint32_t limit = p->layout.images ? UINT32_MAX / p->layout.images : UINT32_MAX;
+    if (count > limit) return heron_error(-E2BIG, "too many sampled images in a frame");
+    if (p->capacity <= limit / 2 && p->capacity * 2 > count) count = p->capacity * 2;
+    if (p->pool) r->vkDestroyDescriptorPool(r->device, p->pool, NULL);
+    p->pool = VK_NULL_HANDLE;
+    p->capacity = 0;
+    free(p->sets);
+    p->sets = calloc(count, sizeof *p->sets);
+    if (!p->sets) return heron_error(-ENOMEM, "cannot allocate shader sets");
+    VkDescriptorPoolSize sizes[2];
+    uint32_t kinds = 0;
+    if (p->layout.images)
+        sizes[kinds++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, count * p->layout.images};
+    if (p->layout.uniform_size)
+        sizes[kinds++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, count};
     VkDescriptorPoolCreateInfo pool = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1, .poolSizeCount = kinds, .pPoolSizes = sizes
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = count, .poolSizeCount = kinds, .pPoolSizes = sizes
     };
     CREATE(vkCreateDescriptorPool, p->pool, r->device, &pool, NULL);
     VkDescriptorSetAllocateInfo set = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = p->pool,
         .descriptorSetCount = 1, .pSetLayouts = &p->descriptors
     };
-    CREATE(vkAllocateDescriptorSets, p->set, r->device, &set);
-    if (l.uniform_size) {
-        VkDescriptorBufferInfo data = {.buffer = p->uniform.buffer, .range = l.uniform_size};
-        VkWriteDescriptorSet write = {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = p->set,
-            .dstBinding = l.uniform_binding, .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, .pBufferInfo = &data
-        };
-        r->vkUpdateDescriptorSets(r->device, 1, &write, 0, NULL);
-    }
+    for (uint32_t i = 0; i < count; ++i)
+        VK(vkAllocateDescriptorSets, r->device, &set, &p->sets[i]);
+    p->capacity = count;
     return 0;
 }
 
@@ -184,11 +155,12 @@ static int graphics(renderer *r, Program *p, const uint8_t *plan, size_t length)
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology = p->layout.instances ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
     };
-    VkViewport area = {0, 0, r->extent.width, r->extent.height, 0, 1};
-    VkRect2D rect = {.extent = r->extent};
+    VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = states
+    };
     VkPipelineViewportStateCreateInfo viewport = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
-        .viewportCount = 1, .pViewports = &area, .scissorCount = 1, .pScissors = &rect
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1
     };
     VkPipelineRasterizationStateCreateInfo raster = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
@@ -213,187 +185,28 @@ static int graphics(renderer *r, Program *p, const uint8_t *plan, size_t length)
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .stageCount = 2, .pStages = stages, .pVertexInputState = &input, .pInputAssemblyState = &assembly,
         .pViewportState = &viewport, .pRasterizationState = &raster, .pMultisampleState = &samples,
-        .pColorBlendState = &blending, .layout = p->pipeline_layout, .renderPass = r->pass
+        .pDynamicState = &dynamic, .pColorBlendState = &blending, .layout = p->pipeline_layout, .renderPass = r->pass
     };
     CREATE(vkCreateGraphicsPipelines, p->pipeline, r->device, VK_NULL_HANDLE, 1, &pipeline, NULL);
     return 0;
 }
 
-static int select_program(renderer *r, const uint8_t *plan, size_t length) {
-    if (r->program && r->program->length == length && !memcmp(r->program->plan, plan, length)) return 0;
+int select_program(renderer *r, const uint8_t *plan, size_t length, Program **out) {
+    for (Program *p = r->programs; p; p = p->next) {
+        if (p->length == length && !memcmp(p->plan, plan, length)) {
+            *out = p;
+            return 0;
+        }
+    }
     Program *p = calloc(1, sizeof *p);
     if (!p) return heron_error(-ENOMEM, "cannot allocate shader state");
     int error = graphics(r, p, plan, length);
-    if (error) free_program(r, p);
-    else {
-        release_program(r);
-        r->program = p;
+    if (error) {
+        free_program(r, p);
+        return error;
     }
-    return error;
-}
-
-static int upload(renderer *r, Mapping *m, const uint8_t *data, size_t size, VkBufferUsageFlags usage) {
-    if (size > m->capacity) {
-        size_t grown = m->capacity * 2;
-        unmap(r, m);
-        CHECK(mapped_buffer(r, m, size > grown ? size : grown, usage));
-    }
-    memcpy(m->data, data, size);
-    VkMappedMemoryRange range = {
-        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = m->memory, .size = VK_WHOLE_SIZE
-    };
-    VK(vkFlushMappedMemoryRanges, r->device, 1, &range);
-    return 0;
-}
-
-static int new_texture(renderer *r, Texture *t, uint32_t i, VkExtent2D extent) {
-    VkImageCreateInfo image = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-        .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {extent.width, extent.height, 1},
-        .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
-        .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-    };
-    release_image(r, t->target);
-    t->target = (Target){0};
-    t->extent = (VkExtent2D){0};
-    t->resident = false;
-    CHECK(make_image(r, &t->target, &image));
-    t->extent = extent;
-    VkDescriptorImageInfo descriptor = {.imageView = t->target.view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet write = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = r->program->set,
-        .dstBinding = r->program->bindings[i].binding, .descriptorCount = 1,
-        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, .pImageInfo = &descriptor
-    };
-    r->vkUpdateDescriptorSets(r->device, 1, &write, 0, NULL);
-    return 0;
-}
-
-static int textures(renderer *r, const uint8_t *bytes, size_t left) {
-    uint32_t max = r->properties.limits.maxImageDimension2D;
-    for (uint32_t i = 0; i < r->program->layout.images; ++i) {
-        VkExtent2D extent;
-        if (left < sizeof extent) return heron_error(-EINVAL, "missing shader texture");
-        memcpy(&extent, bytes, sizeof extent);
-        bytes += sizeof extent;
-        left -= sizeof extent;
-        if (!extent.width || !extent.height || extent.width > max || extent.height > max ||
-            extent.width > left / 4 / extent.height)
-            return heron_error(-EINVAL, "expected a texture with four bytes per pixel within device limits");
-        size_t size = (size_t)extent.width * extent.height * 4;
-        Texture *t = &r->program->images[i];
-        if (t->extent.width != extent.width || t->extent.height != extent.height)
-            CHECK(new_texture(r, t, i, extent));
-        if (!t->resident || memcmp(t->staging.data, bytes, size)) {
-            t->resident = false;
-            CHECK(upload(r, &t->staging, bytes, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
-        }
-        bytes += size;
-        left -= size;
-    }
-    if (left) return heron_error(-EINVAL, "extra data after shader inputs");
-    return 0;
-}
-
-static void copy_texture(renderer *r, Texture *t) {
-    if (t->resident) return;
-    VkImageMemoryBarrier barrier = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = t->target.image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
-    };
-    r->vkCmdPipelineBarrier(r->command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
-    VkBufferImageCopy copy = {
-        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-        .imageExtent = {t->extent.width, t->extent.height, 1}
-    };
-    r->vkCmdCopyBufferToImage(r->command, t->staging.buffer, t->target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    r->vkCmdPipelineBarrier(r->command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-        0, 0, NULL, 0, NULL, 1, &barrier);
-}
-
-void completed(renderer *r) {
-    for (uint32_t i = 0; i < r->program->layout.images; ++i) r->program->images[i].resident = true;
-}
-
-static int finite_floats(const uint8_t *data, size_t size) {
-    for (size_t i = 0; i < size; i += sizeof(float)) {
-        float value;
-        memcpy(&value, data + i, sizeof value);
-        if (!isfinite(value)) return heron_error(-EINVAL, "coordinates and colours must be finite");
-    }
-    return 0;
-}
-
-static int inputs(renderer *r, const uint8_t *data, size_t size, uint32_t *count) {
-    Program *p = r->program;
-    Layout l = p->layout;
-    if (size < 20ull + l.uniform_size)
-        return heron_error(-EINVAL, "missing background, draw count or uniform data");
-    CHECK(finite_floats(data, 16));
-    memcpy(count, data + 16, 4);
-    data += 20;
-    size -= 20;
-    if (!l.instances && *count % 3)
-        return heron_error(-EINVAL, "expected complete triangles");
-    if (l.uniform_size) {
-        CHECK(upload(r, &p->uniform, data, l.uniform_size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT));
-        data += l.uniform_size;
-        size -= l.uniform_size;
-    }
-    size_t vertices = (size_t)*count * l.stride;
-    if (size < vertices) return heron_error(-EINVAL, "incomplete vertex buffer");
-    if (vertices) {
-        for (uint32_t i = 0; i < l.attributes; ++i) {
-            VkVertexInputAttributeDescription a = p->attributes[i];
-            uint32_t format_index = a.format - VK_FORMAT_R32_UINT;
-            if (format_index % 3 != 2) continue;
-            for (size_t start = a.offset; start < vertices; start += l.stride)
-                CHECK(finite_floats(data + start, 4 * (1 + format_index / 3)));
-        }
-        CHECK(upload(r, &r->vertices, data, vertices, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
-    }
-    return textures(r, data + vertices, size - vertices);
-}
-
-int record(renderer *r, VkFramebuffer frame, const uint8_t *plan, size_t length, const uint8_t *data, size_t size) {
-    CHECK(select_program(r, plan, length));
-    uint32_t count = 0;
-    CHECK(inputs(r, data, size, &count));
-    Program *p = r->program;
-    VkCommandBufferBeginInfo begin = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
-    };
-    VK(vkBeginCommandBuffer, r->command, &begin);
-    for (uint32_t i = 0; i < p->layout.images; ++i) copy_texture(r, &p->images[i]);
-    VkClearValue background;
-    memcpy(background.color.float32, data, 4 * sizeof(float));
-    VkRenderPassBeginInfo pass = {
-        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = r->pass, .framebuffer = frame, .renderArea.extent = r->extent,
-        .clearValueCount = 1, .pClearValues = &background
-    };
-    r->vkCmdBeginRenderPass(r->command, &pass, VK_SUBPASS_CONTENTS_INLINE);
-    if (count) {
-        r->vkCmdBindPipeline(r->command, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipeline);
-        if (p->set)
-            r->vkCmdBindDescriptorSets(r->command, VK_PIPELINE_BIND_POINT_GRAPHICS, p->pipeline_layout, 0, 1, &p->set, 0, NULL);
-        if (p->layout.stride) {
-            VkDeviceSize offset = 0;
-            r->vkCmdBindVertexBuffers(r->command, 0, 1, &r->vertices.buffer, &offset);
-        }
-        if (p->layout.instances) r->vkCmdDraw(r->command, 4, count, 0, 0);
-        else r->vkCmdDraw(r->command, count, 1, 0, 0);
-    }
-    r->vkCmdEndRenderPass(r->command);
+    p->next = r->programs;
+    r->programs = p;
+    *out = p;
     return 0;
 }
