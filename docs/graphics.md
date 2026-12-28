@@ -83,12 +83,12 @@ npx vp test run --project tests tests/native/wayland.test.ts
 
 ## Draw with Vulkan
 
-Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/2dba32cb1dad4de01e562e2432823ed4672dbe33/vulkan-window-x86_64-linux-gnu.tar.xz).
+Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/cd32ba4e43efa0a37a1388bef8cadcab7afc5173/vulkan-window-x86_64-linux-gnu.tar.xz).
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 2dba32cb1dad4de01e562e2432823ed4672dbe33:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
-echo '7246c49f24bc6937bff60a24f5afa9639dfade2703c2a48a130eade56a57e263  window.tar.xz' | sha256sum -c -
+git -C "$HERON" show cd32ba4e43efa0a37a1388bef8cadcab7afc5173:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
+echo 'b6bb3d2aade5f0b7914c4b4d35e5924a60ca7f83d9cfac00ca492550e74976d1  window.tar.xz' | sha256sum -c -
 tar -xJf window.tar.xz
 ```
 
@@ -279,4 +279,46 @@ Pass `card width height` to `submit` or `captured`. The background is transparen
 
 The [paint tests](../tests/native/paint/paint.test.ts) run with `npx vp test run --project tests tests/native/paint` from the checkout. Set `HERON_VULKAN` and the driver as above for readback. Independent [numerical checks](../tests/native/paint/integrals.ts) calculate the rounded edge and inset border, a clipped grey ramp and the Gaussian mass of a rectangle and a disc. With `naga` on the path they compare every byte against a second compilation. For an independent CPU comparison set `HERON_AQUA` to a local Aqua checkout with its Cargo dependencies cached. The test builds a separate program offline using `aqua-gpu-ref`. It compares all four channels of every pixel. Small differences come from the shadow integral and rounding after each blend into the 8-bit target.
 
-For font files, runs, glyph positions and outline paths see [Shape text and read outlines](fonts.md).
+## Text in a frame
+
+In a fresh [Vulkan window project](#draw-with-vulkan), set `FONT` to the absolute path of the [unpacked HarfBuzz package](fonts.md#try-it). Keep one copy of the common runtime. The two font paths below are from URW Base 35 on Ubuntu. The application supplies the files.
+
+```bash
+cmp <(head -1 heron.native) <(head -1 "$FONT/heron.native")
+cp "$FONT"/{fonts,outlines}.heron .
+cp "$FONT"/vendor/{fonts*,harfbuzz-COPYING,musl-COPYRIGHT} vendor/
+tail -1 "$FONT/heron.native" >> heron.native
+cp "$HERON"/packages/fonts/src/{curves,raster}.heron .
+cp "$HERON"/packages/paint/src/{paint,stamps}.{heron,wgsl} .
+cp "$HERON"/packages/paint/src/{atlas,lettering,radio,proof,tuning}.heron .
+PATH= "$HERON/build/heron" build --profile=release tuning.heron tuned
+faces=/usr/share/fonts/opentype/urw-base35
+./tuned "$faces/Z003-MediumItalic.otf" "$faces/NimbusSansNarrow-Bold.otf"
+```
+
+The [radio](../packages/paint/src/tuning.heron) puts frequencies behind the glass and tuning needle, then letters the controls. [`preview`](../packages/paint/src/proof.heron) opens the window, calls a drawing script for each frame, submits its batch and closes on Escape or a close request. `watch` accepts an existing window, including a recorded sequence from `replay`. For example, pass this script to `preview "Dial" [face data] dial`.
+
+```heron
+use fonts (Fonts, run)
+use lettering
+use paint
+use shader (Batch)
+
+dial : Printer × ℤ × ℤ ⇝¹ Printer × Batch ✗ Text needs Fonts
+  printer, w, h ⇒
+    panel = rounded (Rect 12.0 12.0 180.0 54.0) 8.0 (Solid (OKLCH 0.27 0.04 190.0 1.0)) Bare
+    pen = Pen 28.0 47.0 (OKLCH 0.92 0.08 170.0 1.0) None
+    ⇒ printed printer w h [Picture (Shapes [panel]), Write pen (run 0 24.0 "99.5 MHz")]
+```
+
+A `Pen` gives the horizontal start, baseline, colour and optional clip rectangle in physical pixels. `Write` shapes a run. For centring or line layout, call `(printer, shapes) ← measure printer runs` first and use `Typeset pen run shape.glyphs`. The printer remembers the last nonempty run list and its answer. `Picture` accepts both `Shapes` and `Embedded`. Consecutive glyphs on the same page share a draw across runs, colours and clip changes. The [shader](../packages/paint/src/stamps.wgsl) tints the mask and applies fractional clipping at draw time.
+
+### Keep pages across frames
+
+For a custom event loop, call `(frame, owner) ← begin_atlas frame` once on the first frame. For offscreen drawing, `(surface, owner) ← open_surface w h` starts an atlas. Open `printer ← open_printer owner 512 4 faces` for up to four 512 × 512 pages allocated on demand. Retain the returned once-value through successive calls to `printed`. Submit each returned batch to that owner in order with `submit` or `read_pixels` before building the next one. To skip a frame, decide before calling `printed`. Close the printer on window or surface failure and on normal exit. If the printer fails, it closes its book and the caller still has to release the frame or surface. [The event loop](../packages/paint/src/proof.heron) shows both paths.
+
+The Vulkan owner keeps R8 images across resizes. Heron keeps tile coordinates keyed by face, size in 1/64 pixels, glyph and [quarter-pixel phase](fonts.md#make-an-unhinted-mask-in-heron). It requests new outlines in a batch and checks their bounds before computing coverage. Blank and fully clipped glyphs use no page space. Each changed page gets one copy with its dirty rectangles. An identical frame sends no mask bytes and records no image copy. Ordinary RGBA textures still use byte comparison.
+
+A `Page` reference carries the owner, slot and generation. Every edit advances the generation, even an append. The owner checks the update and all references before recording the pass. A rejected batch leaves the previous generation usable. A new atlas invalidates the old references. Packing fills horizontal shelves, protects every page the current frame needs and recycles the least recently used other page. If the shelves fragment, the printer tries packing the visible glyphs together from scratch. A glyph wider or taller than a page needs a larger side. If the set still does not fit, increase the page size or count.
+
+Run the [lettering tests](../tests/native/paint/letters.test.ts) with the Vulkan variables above and `HERON_FONTS` and `HARFBUZZ_SRC` from the [font tests](fonts.md). The [offscreen example in the tests](../tests/native/paint/letters.heron) uses the same printer with `open_surface`.

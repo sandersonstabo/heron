@@ -253,12 +253,12 @@ When any operation uses `through:`, only the named entry points come from the sh
 
 The [program](../packages/vulkan/src/main.heron) passes a list of [draw commands](../packages/vulkan/src/scene.heron) to `rendered width height commands`. This [script](../packages/vulkan/src/drawing.heron) returns the device name and a packed array of RGBA bytes, top row first. It owns the renderer and closes it on success or refusal. The [Wayland example](graphics.md#draw-with-vulkan) uses the same scene. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write. Use `./triangle almanac print.png` to draw [several batches in order](graphics.md#draw-several-batches-in-order) with one call to `captured`.
 
-The [76,288-byte package](https://github.com/sandersonstabo/heron/blob/2dba32cb1dad4de01e562e2432823ed4672dbe33/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
+The [81,124-byte package](https://github.com/sandersonstabo/heron/blob/cd32ba4e43efa0a37a1388bef8cadcab7afc5173/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 2dba32cb1dad4de01e562e2432823ed4672dbe33:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
-echo '8aa65b3256b40f68b96e2ef08e2ed16520f53e2763830db8270ef5c9c4e2d28d  drawing.tar.xz' | sha256sum -c -
+git -C "$HERON" show cd32ba4e43efa0a37a1388bef8cadcab7afc5173:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
+echo 'bc95d4239c483c69bd384133ba6da4d006a4a2602c03c6d03d9845fb9709f663  drawing.tar.xz' | sha256sum -c -
 tar -xJf drawing.tar.xz
 ```
 
