@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
@@ -23,6 +24,13 @@ describe.each(["debug", "release"])("%s library", (profile) => {
     for (const file of ["values.heron", "notes.heron"]) {
       invoke("env", "PATH=", compiler(), "build", "--library", "--profile=" + profile, "--features=x86-64", fixture(file), out);
     }
+  });
+
+  test("headers use names agreed by all rules without shadowing C types, keywords, slots or lengths", () => {
+    const header = Effect.runSync(Effect.try(() => readFileSync(path("labels.h"), "utf8")));
+    expect(header).toContain("labels_titles(const char *body, size_t body_size, uint8_t arg2, uint8_t arg3, uint8_t arg4, uint8_t arg5, labels_point arg6, labels_text *out)");
+    expect(header).toContain("labels_signed(int64_t n, int64_t *out, int64_t *error)");
+    expect(header).toContain("labels_word(uint64_t arg1, uint64_t *out, uint64_t *error)");
   });
 
   test("a C caller borrows input, owns results and keeps running after refusals and faults", () => {
