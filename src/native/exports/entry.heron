@@ -2,7 +2,9 @@ gives fast, entries
 
 use core/lower (Global)
 use core/place (argument_registers, extra_place)
-use data/list (contains, every)
+use data/list (every)
+use data/table as t (type Table)
+use generate/library (Leaf)
 use machine/code
 use machine/encode
 use machine/link (Piece)
@@ -20,16 +22,16 @@ simple : c.Value → Bool
   c.Numeric _  ↦ True
   _            ↦ False
 
-fast : List Text × Entry → Bool
-  leaves, f ↦ f.refusal = None ∧ #f.inputs ≤ 3 ∧ every (f.inputs ⧺ results f) simple ∧ contains leaves f.target
+fast : Table Leaf × Entry → Bool
+  leaves, f ↦ f.refusal = None ∧ #f.inputs ≤ 3 ∧ every (f.inputs ⧺ results f) simple ∧ t.find leaves f.target ≠ None
 
-entries : Library × Global × List Text → List Piece
-  lib, g, leaves ↦ flat_map lib.functions (f ↦ entry g f (symbol lib f.name) (fast leaves f)) ⧺
+entries : Library × Global × Table Leaf → List Piece
+  lib, g, leaves ↦ flat_map lib.functions (f ↦ entry g f (symbol lib f.name) (fast leaves f ▷ (True ↦ t.find leaves f.target; False ↦ None))) ⧺
       map (spans lib) (k ↦ Piece (drop_name lib k) discard_result)
 
-entry : Global × Entry × Text × Bool → List Piece
-  _, f, name, True   ↦ [Piece name (direct f)]
-  g, f, name, False  ↦ [Piece name (library_entry target (sequence [args.save, cleared f.output args.success, cleared error args.failure])), Piece target (called g f args)]
+entry : Global × Entry × Text × Maybe Leaf → List Piece
+  _, f, name, Some body  ↦ [Piece name (direct f body)]
+  g, f, name, None       ↦ [Piece name (library_entry target (sequence [args.save, cleared f.output args.success, cleared error args.failure])), Piece target (called g f args)]
       where args = placement f, target = "%library:" ⧺ f.target, error = f.refusal ▷ (None ↦ c.Nothing; Some e ↦ e)
 
 called : Global × Entry × Placement → Code
@@ -39,12 +41,14 @@ called : Global × Entry × Placement → Code
             success = received f.output args.success 0,
             answer = f.refusal ▷ (None ↦ success; Some e ↦ sequence [GoIf below 1, success, Mark 1, received e args.failure 1])
 
-direct : Entry → Code
-  f ↦ sequence [before, push rbx, push rbp, push r12, passed, Call f.target, pop r12, pop rbp, pop rbx, after, zero rax, give_back]
+direct : Entry × Leaf → Code
+  f, body ↦ sequence [before, passed, computed, after, zero rax, give_back]
       where out = item [rdi, rsi, rdx, rcx] (#f.inputs) ▷ (Some r ↦ r; None ↦ rax),
+            (save, computed, restore) = body ▷ (
+            Inline code ↦ (move r11 out, code, Nothing);
+            Separate ↦ (push out, sequence [push rbx, push rbp, push r12, Call f.target, pop r12, pop rbp, pop rbx, move rax rdi], pop r11)),
             (before, after) = f.output ▷ (
-            c.Return (c.Numeric n) ↦ (sequence [test_bits out out, skip not_equal (then (constant rax 2) give_back), push out],
-            sequence [pop rdx, move rax rdi, decoded n False, store_plain (step n) rdx rax]);
+            c.Return (c.Numeric n) ↦ (sequence [test_bits out out, skip not_equal (then (constant rax 2) give_back), save], sequence [restore, decoded n False, store_plain (step n) r11 rax]);
             _ ↦ (Nothing, Nothing)),
             passed = f.inputs ▷ ([] ↦ constant rdi 1; _ ↦ sequence (zip_with argument_registers f.inputs sending))
 
