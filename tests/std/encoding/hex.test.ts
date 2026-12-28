@@ -26,6 +26,17 @@ describe.each(["debug", "release"])("hex in a %s build", (profile) => {
     expect(answers(inputs)).toEqual(data.map((bytes) => bytes.toString("base64") + " " + bytes.toString("hex")));
   });
 
+  test("a bad byte in a later block cannot pass as the digit with the same low bits", () => {
+    const cases = ["\0", "\x01", "\x06", "!", "&", "p", "y", "Á"].flatMap((bad) =>
+      Array.from({ length: 128 }, (_, i) => {
+        const at = 64 + i;
+        const suffix = "0".repeat((at + Buffer.byteLength(bad)) % 2);
+        return ["f".repeat(at) + bad + suffix, "!" + at] as const;
+      }),
+    );
+    expect(answers(cases.map(([word]) => word))).toEqual(cases.map(([, error]) => error));
+  });
+
   test("odd byte length wins, otherwise the first bad byte wins in every position", () => {
     const invalid = [...Array.from({ length: 128 }, (_, n) => String.fromCharCode(n)), "ø", "雪", "🌱"]
       .filter((c) => c !== "\n" && !/[0-9a-fA-F]/u.test(c));
