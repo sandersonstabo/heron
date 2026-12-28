@@ -89,3 +89,26 @@ test("a late tag visits each layer once even when the recursive field comes firs
   };
   expect(visits(64)).toBeLessThanOrEqual(4 * visits(16));
 });
+
+const writing = `use std/format/json
+
+main : Text → Text
+  s ↦ json_text tree ⧺ "\\n" ⧺ json_pretty tree
+      where tree = Obj [(s, Str s), ("", Arr [Str "", Str s, Obj []])]
+`;
+
+const controls = new Map([
+  ["\\b", "\\u0008"],
+  ["\\f", "\\u000c"],
+]);
+
+test.each(profiles)("JSON keys and values keep their exact escaping across word boundaries in %s", (profile) => {
+  const input = Array.from({ length: 64 }, (_, i) =>
+    "x".repeat(i) + String.fromCodePoint(i % 32) + '"\\雪🌲\\b\\f',
+  ).join("");
+  const tree = { [input]: input, "": ["", input, {}] };
+  const expected = [JSON.stringify(tree), JSON.stringify(tree, null, 2)]
+    .join("\n")
+    .replace(/\\\\|\\[bf]/gu, (pair) => controls.get(pair) ?? pair);
+  expect(ran(profile, writing, input)).toBe(expected);
+});
