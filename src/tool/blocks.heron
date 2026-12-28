@@ -4,11 +4,13 @@ use data/list
 use library/index
 use std/compress/lz4 (unpack_block)
 use std/compress/matches (common_size)
+use std/data/array (array_by)
 use std/data/bits (next_power_of_two)
-use std/data/words (store16, load16, load64, copied_in, repeated_back)
+use std/data/words (store16, store64, load16, load64, copied_in, repeated_back)
 use std/data/bytes (joined)
 
 Block  = Block {plain : Array Byte, saved : Array Byte}
+Short  = ℤ mod 2^16
 window = 65536
 
 stored_blocks : List (Array Byte) × List Block → Text × Array Byte
@@ -30,31 +32,36 @@ compressed : Array Byte × Maybe Block → Block
   plain, _           ↦ Block {plain, saved = fast_block plain}
 
 fast_block : Array Byte → Array Byte
-  src ↦ searching src 0 0 (array slots 0) ((slots - 1) mod Bucket) (array (#src + #src / 255 + 32) 0) 0
+  src ↦ searching src 0 0 (array slots 0) ((slots - 1) mod Short) (array (#src + #src / 255 + 32) 0) 0
       where slots = #src < window ▷ (True ↦ next_power_of_two (#src); False ↦ window)
 
 law fast_block
   ∀ b : Array Byte. unpack_block (fast_block src) (#src) ▷ (plain ↦ plain = src; ✗ _ ↦ False)
       where src = b ⧺ b ⧺ b
 
-Bucket = ℤ mod 2^64
+  ∀ period : 1‥16, count : 6‥21, tail : 5‥12. unpack_block (fast_block src) (#src) ▷ (plain ↦ plain = src; ✗ _ ↦ False)
+      where src = array_by (period + count + tail) (i ↦ (i < period + count) ▷ (True ↦ i mod period mod 256; False ↦ 255))
 
-searching : Array Byte × ℤ × ℤ × (Array (0‥65535))¹ × Bucket × (Array Byte)¹ × ℤ → Array Byte
+searching : Array Byte × ℤ × ℤ × (Array Short)¹ × Short × (Array Byte)¹ × ℤ → Array Byte
   trust finishes
   src, at, from, table, _, out, used     ↦ put_run src from (#src - from) 0 out used ▷ (out, n ↦ complete (freeze table) (part (freeze out) 0 n))   when at + 12 > #src
-  src, at, from, table, mask, out, used  ↦ look_at table key ▷ (table, recent ↦ (at - recent) mod window ▷ (distance ↦ (distance > 0 ∧ load64 src (at - distance) ≪ 16 = word) ▷ (
-      True ↦ matched src at from distance (put_at table key (at mod 65536)) mask out used (common_size src (at - distance) at (#src - at - 5) 6);
-      False ↦ searching src (at + 1) from (put_at table key (at mod 65536)) mask out used)))
-      where word = load64 src at ≪ 16, key = residue (((word * 227718039650203) ≫ 48) ∧ mask)
+  src, at, from, table, mask, out, used  ↦ look_at table key ▷ (table, recent ↦ (distance > 0 ∧ delta ≪ 16 = 0) ▷ (
+      True ↦ matched src at from distance out used size ▷ (out, n ↦ searching src (at + size) (at + size) next mask out n)
+      where size = (delta = 0 ∧ at + 13 ≤ #src) ▷ (True ↦ common_size src (at - distance) at (#src - at - 5) 8; False ↦ (delta ≪ 8 = 0) ▷ (True ↦ 7; False ↦ 6));
+      False ↦ searching src (at + 1) from next mask out used)
+      where next = put_at table key (at mod Short), distance = residue (at mod Short - recent), delta = here ⊕ load64 src (at - distance))
+      where here = load64 src at, key = residue (((here * (227718039650203 ≪ 16) ≫ 48) mod Short) ∧ mask)
 
-matched : Array Byte × ℤ × ℤ × ℤ × (Array (0‥65535))¹ × Bucket × (Array Byte)¹ × ℤ × ℤ → Array Byte
-  trust finishes
-  src, at, from, distance, table, mask, out, used, size  ↦ put_run src from (at - from) (size - 4) out used ▷ (out, next ↦ put_size (store16 out next (distance mod Short)) (next + 2) (size - 4) ▷ (out, n ↦ searching src (at + size) (at + size) table mask out n))
+matched : Array Byte × ℤ × ℤ × ℤ × (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹ × ℤ
+  _, at, from, distance, out, used, size    ↦ (store16 (put_at out used ((size - 4) mod 256)) (used + 1) (distance mod Short), used + 3)   when at = from ∧ size < 19
+  src, at, from, distance, out, used, size  ↦ (store16 literals next (distance mod Short), next + 2)
+      when at - from ≤ 8 ∧ size < 19
+      where run = at - from, next = used + 1 + run, token = (run * 16 + size - 4) mod 256,
+            literals = store64 (put_at out used token) (used + 1) (load64 src from)
+  src, at, from, distance, out, used, size  ↦ put_run src from (at - from) (size - 4) out used ▷ (out, next ↦ put_size (store16 out next (distance mod Short)) (next + 2) (size - 4))
 
-complete : Array (0‥65535) × Array Byte → Array Byte
+complete : Array Short × Array Byte → Array Byte
   _, result ↦ result
-
-Short = ℤ mod 2^16
 
 put_run : Array Byte × ℤ × ℤ × ℤ × (Array Byte)¹ × ℤ → (Array Byte)¹ × ℤ
   src, at, run, rest, out, used ↦ put_size (put_at out used (nibble run * 16 + nibble rest)) (used + 1) run ▷ (out, used ↦ (copied_in out used src at run, used + run))
