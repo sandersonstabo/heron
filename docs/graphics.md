@@ -157,6 +157,8 @@ Use one optional uniform struct and any textures in group zero. Use distinct bin
 
 Define helpers before calling them. Use decimal numbers, hexadecimal integers, swizzles, constructors, constant indices, arithmetic, comparisons, bit operations, `let`, local `var`, assignments, `if`, `else`, `return` and counted loops such as `for (var i = 0; i < 4; i += 1)`. The [operators](../packages/vulkan/src/shader/operators.heron) include `dot`, `length`, `mix`, `select`, `smoothstep`, `min`, `max`, `clamp` and common scalar math. The subset leaves out matrices, samplers, storage, compute stages and general loops. Use vector rows for a matrix.
 
+Convert an `f32` to `i32` or `u32` with the [WGSL conversion rules](https://www.w3.org/TR/WGSL/#floating-point-conversion). Each lane is clamped before rounding toward zero. The signed limits are −2147483648 and 2147483520. The unsigned limits are 0 and 4294967040. Larger integers near the upper limits cannot be represented by an `f32`. For NaN the reader chooses zero.
+
 Build a pure `Batch` with `batch landscape (Instances tiles) background light maps`. The background is an RGBA tuple of four `F64` values. Each instance runs four vertices in a strip. For a triangle list use `Triangles vertices`. The [fjord](../packages/vulkan/src/fjord.heron) draws the sky, water and boat in one call. Use `open_canvas` for one sample per pixel, pass the batch to `submit frame` or take an offscreen picture with `captured width height batch`. Pipelines, descriptors, staging buffers and unchanged texture uploads are reused on the owner thread. Use `spirv landscape` to inspect the bytecode, whose entry points are named `vs` and `fs`.
 
 ### What loads where
