@@ -1,0 +1,61 @@
+gives Index ⊎, prepared, restored
+
+use data/table (Table, entries, find, put)
+use native/package as native
+use std/data/list (any, every, try_fold)
+use std/system/path (folder_of, join_path)
+use std/text/text (ends_with, holds, lines, split_once, starts_with, without_start, without_end)
+use tool/packages/manifest
+use tool/packages/archive (unpack)
+
+Index = Index {name : Text, pins : List Pin, prefix : Text, sources : List Text, native : List Text}
+
+prepared : Array Byte → Index × Text × List (Text × Array Byte) ✗ Text
+  b ↦ unwrapped (entries (unpack b)) ▷ (files ↦ (index, written (Sheet (Some index.name) index.pins) ⧺ "\n" ⧺ join paths "\n", files)
+      where paths = map files (path, _ ↦ path), contents = fold files Empty (table, (path, b) ↦ put table path b),
+      declared = find contents "heron.packages" ▷ (Some data ↦ sheet (as_text data); None ↦ Sheet None []),
+      index = listed declared paths, _ = verified contents index.native ▷ (✗ why ✗ refuse why))
+
+unwrapped : List (Text × Array Byte) → List (Text × Array Byte)
+  files ↦ files ▷ (
+      (first, _) ∷ _ ↦ split_once first "/" ▷ (
+      Some (name, _) ↦ map files (path, b ↦ (without_start path (name ⧺ "/") ▷ (Some s ↦ s; None ↦ path), b)) when name ≠ "src" ∧ every files (path, _ ↦ starts_with path (name ⧺ "/"));
+      _ ↦ files);
+      [] ↦ [])
+
+restored : Text → Index ✗ Text
+  text ↦ split_once text "\n\n" ▷ (
+      Some (header, files) ↦ listed (sheet header) (lines files);
+      None ✗ refuse "incomplete package index")
+
+listed : Sheet × List Text → Index ✗ Text
+  description, paths ↦ Index name description.pins prefix sources native
+      where prefix = any paths (path ↦ starts_with path "src/") ▷ (True ↦ "src/"; False ↦ ""),
+            sources = fold paths [] (found, path ↦ without_start path prefix ▷ (Some p ↦ p ∷ found when provided p; _ ↦ found)),
+            roots = keep sources (p ↦ ends_with p ".heron" ∧ ¬ holds p "/"),
+            _ = any sources (s ↦ ends_with s ".heron") ▷ (True ↦ (); False ✗ refuse "the archive has no library modules"),
+            name = description.name ▷ (Some n ↦ n; None ↦ inferred roots),
+            native = keep paths (p ↦ ends_with p ".native" ∧ ¬ holds p "/")
+
+provided : Text → Bool
+  path ↦ path ≠ "main.heron" ∧ path ≠ "heron.packages" ∧ ¬ ends_with path ".native" ∧ ¬ starts_with path "vendor/" ∧ ¬ starts_with path "std/"
+
+inferred : List Text → Text ✗ Text
+  [path]  ↦ without_end path ".heron" ▷ (Some name ↦ package_name name; None ✗ no_name)
+  _       ✗ no_name
+
+no_name = refuse "give the archive a heron.packages file beginning with `package name`"
+
+as_text : Array Byte → Text ✗ Text
+  b ↦ text_of_bytes b ▷ (Some s ↦ s; None ✗ "expected UTF-8 package metadata")
+
+verified : Table (Array Byte) × List Text → 𝟙 ✗ Text
+  files, paths ↦ try_fold paths () (_, path ↦ native.chosen (as_text (required files path)) ▷ (pins ↦ try_fold pins () (_, pin ↦ verified_api files pin)))
+
+required : Table (Array Byte) × Text → Array Byte ✗ Text
+  files, path ↦ find files path ▷ (Some b ↦ b; None ✗ "the archive lacks a file named in its native manifest")
+
+verified_api : Table (Array Byte) × native.File → 𝟙 ✗ Text
+  files, pin ↦ try_fold known.entries () (_, entry ↦ entry ▷ (
+      native.Object file ↦ native.verified file (required files (join_path (folder_of pin.path) file.path)) ▷ (_ ↦ ());
+      _ ↦ ()))   where known = native.frozen (as_text (native.verified pin (required files pin.path)))
