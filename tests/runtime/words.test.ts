@@ -70,6 +70,35 @@ test.each(["debug", "release"])("scalar counts ignore continuation bytes across 
   expect(answers_of(counts, profile)(inputs)).toEqual(inputs.map((s) => String([...s].length)));
 });
 
+const hashes = String.raw`use std/text/text (drop, lines)
+
+one : Text → Text
+  t ↦ decimal (hash_text s) ⧺ " " ⧺ decimal (hash s)   where s = drop t 1
+
+main : Text → Text
+  t ↦ join (map (lines t) one) "\n"
+`;
+
+const expected_hashes = (text: string) => {
+  const data = Buffer.from(text);
+  const product = (n: bigint) => BigInt.asUintN(64, n * 0x9e3779b97f4a7c15n);
+  const mix = (h: bigint, value: bigint) => {
+    const p = product(h ^ value);
+    return p ^ (p >> 32n);
+  };
+  let h = BigInt(data.length);
+  let i = 0;
+  for (; i + 8 <= data.length; i += 8) h = mix(h, data.readBigUInt64LE(i));
+  for (; i < data.length; i++) h = mix(h, BigInt(data.readUInt8(i)));
+  const result = product(h) >> 4n;
+  return `${result} ${mix(1n, 2n * result + 1n) >> 4n}`;
+};
+
+test.each(["debug", "release"])("text slices hash full words and every trailing byte in order in %s", (profile) => {
+  const inputs = Array.from({ length: 33 }, (_, n) => "abcdefghij".repeat(4).slice(0, n)).flatMap((s) => [s, "文\0🐦" + s + "é"]);
+  expect(answers_of(hashes, profile)(inputs.map((s) => "x" + s))).toEqual(inputs.map(expected_hashes));
+});
+
 const comparisons = String.raw`use std/text/text (lines, split_once)
 
 relation : ∀ (A =). A × A → Text
