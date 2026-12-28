@@ -339,7 +339,7 @@ test.each(["debug", "release"])("random helper additions, removals, renames and 
   const helpers = [local, 'decimal : ℤ → Text\n  n ↦ "number"\n', "scalars : Text → ℤ\n  _ ↦ 9\n", "width = 7\n"];
   while (helpers.length) {
     seed = (seed * 48271) % 2147483647;
-    const [added] = helpers.splice(seed % helpers.length, 1);
+    const added = helpers.splice(seed % helpers.length, 1).join("");
     const renamed = added.replace(/^\w+/, "helper");
     for (const helper of [added, renamed, ""]) {
       const contents = seed % 2 ? helper + "\n" + body : body + "\n" + helper;
