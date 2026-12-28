@@ -4,18 +4,16 @@ Use the [font package](../packages/fonts/src/fonts.heron) with an ordered list o
 
 ## Try it
 
-Build the compiler with `pnpm build` and set `HERON` to the absolute path of the checkout. In an empty directory, fetch and review the [x86-64 Linux archive](https://github.com/sandersonstabo/heron/blob/28a74a0d30d1f57ac86355aefcc89bd39d636cb1/fonts-15.2.0-x86_64-linux-gnu.tar.xz). The [example](../packages/fonts/src/main.heron) prints runs and their outlines as JSON. Substitute your own font path.
+[Add the font package](packages.md) from an empty directory. Set `HERON` to the checkout to copy the example.
 
 ```sh
-git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 28a74a0d30d1f57ac86355aefcc89bd39d636cb1:fonts-15.2.0-x86_64-linux-gnu.tar.xz > fonts.tar.xz
-echo '3d6ca133e67d172cfa6fb716d30a55f801ef4c20a36fa66d79ca250e7679e5a6  fonts.tar.xz' | sha256sum -c -
-tar -xJf fonts.tar.xz
-PATH= "$HERON/build/heron" build --profile=release main.heron inspect
+heron add fonts
+cp "$HERON/packages/fonts/src/main.heron" .
+heron build --profile=release main.heron inspect
 ./inspect /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf 'á' 'office' 'سلام'
 ```
 
-To use it in a [graphics project](graphics.md), take `fonts.heron`, `outlines.heron` and the `vendor/fonts*` files. Keep the licence files alongside them. Add just the `use vendor/fonts.hni …` line to the project's `heron.native`. Use the same GNU runtime pin once. For a fresh project keep the entire archive and replace `main.heron`.
+A [graphics project](graphics.md) that uses `paint` already has the font package. Import `fonts` to shape text.
 
 ```heron
 use fonts
@@ -42,13 +40,13 @@ For multi-line text, use [paragraph layout](graphics.md#wrap-and-select-text) to
 
 The [official HarfBuzz 15.2.0 release](https://github.com/harfbuzz/harfbuzz/releases/tag/15.2.0) supplies OpenType shaping and [glyph drawing](https://harfbuzz.github.io/harfbuzz-hb-font.html#hb-font-draw-glyph-or-fail). Both use the selected variations. Tests cover quadratic TrueType, cubic CFF and variable CFF2. The object has no dependency on FreeType, ICU, GLib, the subsetter, libstdc++ or a shared HarfBuzz. It contains the small set of math routines used from musl and uses the host's existing GNU libc and pthreads. A stand-alone example needs only `libc.so.6` at startup.
 
-On x86-64 the release paint window was 463,144 bytes. Adding the native pin made it 947,976. Opening a file, shaping a run and counting its outlines brought it to 972,552, an increase of 509,408 bytes. Even an unused pin includes the object in a native program. Projects without the pin pay nothing.
+On x86-64 the release paint window was 463,144 bytes. Adding a local native pin made it 947,976. Opening a file, shaping a run and counting its outlines brought it to 972,552, an increase of 509,408 bytes. The installed package activates its native binding when a program imports `fonts`.
 
 The loader checks directory and table bounds, checksums, metrics and TrueType locations before giving the face to HarfBuzz. Some collections include the checksum adjustment in the head checksum. Both encodings are accepted in collections. A failed check, unknown axis or unreadable outline reports an error. This is no guarantee that every damaged glyph is detectable. HarfBuzz can ignore malformed optional tables. Supply outline fonts in sfnt or TTC form. Bitmap-only fonts, colour painting and AAT shaping are outside this package.
 
 ## Make an unhinted mask in Heron
 
-Copy [raster.heron](../packages/fonts/src/raster.heron) and [curves.heron](../packages/fonts/src/curves.heron) into the project alongside `outlines.heron`. They are pure Heron. For synthetic paths just these three files suffice.
+The package includes [raster.heron](../packages/fonts/src/raster.heron), [curves.heron](../packages/fonts/src/curves.heron) and `outlines.heron`. They handle synthetic paths in pure Heron.
 
 ```heron
 use raster (Mask, quarter, rasterise)
@@ -63,15 +61,12 @@ Add the glyph offset to the pen before snapping. `quarter` gives the integer pix
 
 `Mask left top width height alpha` uses top-down coordinates relative to that integer origin. `alpha` is one byte per pixel in row order, zero outside and 255 inside. Blank glyphs need no space. The first argument to `rasterise` is the available width and height in physical pixels. A larger mask, a malformed contour or a coordinate beyond the 26.6 font position range fails before allocating the pixel arrays.
 
-The [plate example](../packages/fonts/src/plate.heron) sets type over the [software window](graphics.md). Set `FONT` to the absolute path of the unpacked font project. Start in a copy of the unpacked Wayland project with its original pins. Check that both projects have the same runtime pin.
+The [plate example](../packages/fonts/src/plate.heron) sets type over the [software window](graphics.md). In the same project, add Wayland and copy the example.
 
-```bash
-cmp <(head -1 heron.native) <(head -1 "$FONT/heron.native")
-cp "$FONT"/{fonts,outlines}.heron .
-cp "$FONT"/vendor/{fonts*,harfbuzz-COPYING,musl-COPYRIGHT} vendor/
-tail -1 "$FONT/heron.native" >> heron.native
-cp "$HERON"/packages/fonts/src/{curves,raster,plate}.heron .
-PATH= "$HERON/build/heron" build --profile=release plate.heron plate
+```sh
+heron add wayland
+cp "$HERON/packages/fonts/src/plate.heron" .
+heron build --profile=release plate.heron plate
 ./plate /usr/share/fonts/opentype/urw-base35/P052-Italic.otf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
 ```
 
