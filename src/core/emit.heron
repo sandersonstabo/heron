@@ -12,6 +12,7 @@ use core/layout
 use core/slide (slide)
 use core/place
 use core/radix (radix_loop)
+use core/updates (update_loop)
 use core/prefix (prefix_code)
 use core/reciprocal
 use core/rename (larger)
@@ -20,7 +21,7 @@ use core/term
 use std/data/words (load16, load32, load64)
 
 Goal        = Goal {live : List ℤ, params : List ℤ, loops : Bool}
-Entry       = Entry {held : List Held, spots : List ℤ}
+Entry       = Entry {held : List Held, spots : List ℤ, target : ℤ}
 Asked       = Asked Code (Maybe Code) ℤ (List Held)
 Work        = Work {top : ℤ, next : ℤ, goals : Slots Goal, entries : Slots Entry, cold : Code}
 Env         = Env {results : ℤ, fails : Bool, quick : Bool, rethrow : ℤ, features : Features, flat_slots : Slots Atom, fields : Slots (List (ℤ × ℤ))}
@@ -136,15 +137,17 @@ stage : Env × Stage × Work → Code × Work
   trust finishes
   env, Stage l params body, w  ↦ slot_for w.entries l ▷ (
       Some entry ↦ (then3 (Mark l) prefix code, w1)
-      where (prefix, rest, next) = loop_code env l params body entry.held w.next,
-      (code, w1) = term env entry.held rest (w {next});
+      where (prefix, rest, ready) = loop_code env l params body entry w,
+      (code, w1) = term env entry.held rest ready;
       None ↦ (Nothing, w))
 
-loop_code : Env × ℤ × List ℤ × Term × List Held × ℤ → Code × Term × ℤ
-  env, l, params, body, held, next  ↦ floating_loop l params body held next (next + 1) ▷ (
-      Some (fast, exit) ↦ (fast, exit, next + 2);
-      None ↦ radix_loop env.features l params body held next)   when env.quick
-  _, _, _, body, _, next            ↦ (Nothing, body, next)
+loop_code : Env × ℤ × List ℤ × Term × Entry × Work → Code × Term × Work
+  env, l, params, body, entry, w  ↦ floating_loop l params body entry.held w.next (w.next + 1) ▷ (
+      Some (fast, exit) ↦ (fast, exit, w {next = w.next + 2});
+      None ↦ update_loop env.features l params body entry.held w.next ▷ (
+          Some (code, target, next) ↦ (code, body, w {next, entries = with_slot w.entries l (entry {target})});
+          None ↦ (code, rest, w {next}) where (code, rest, next) = radix_loop env.features l params body entry.held w.next))   when env.quick
+  _, _, _, body, _, w             ↦ (Nothing, body, w)
 
 stages : Env × List Stage × Code × Work → Code × Work
   trust finishes
@@ -180,14 +183,6 @@ operands : Op → List Atom
   Truth (Shaped a _ _)   ↦ [a]
   Prim p atoms           ↦ is_inline p ▷ (True ↦ atoms; False ↦ [])
   _                      ↦ []
-
-warmed : List Held × List Atom × List ℤ → Code × List Held
-  held, [], _               ↦ (Nothing, held)
-  held, Var v ∷ rest, live  ↦ h.reg < 0 ∧ h.slot ≥ 0 ∧ is_live live v ∧ #(taken_registers held) < 9 ▷ (
-      True ↦ (then (load reg rsp (slot_at h.slot)) code, all) where (reg, _, _) = register_for held [] held, (code, all) = warmed (map held (other ↦ other.var = v ▷ (True ↦ h {reg = reg}; False ↦ other))) rest live;
-      False ↦ warmed held rest live)
-      where h = held_for held v
-  held, _ ∷ rest, live      ↦ warmed held rest live
 
 in_register : List Held × Atom × ℤ → Code × ℤ
   held, a, scratch ↦ source_of held a ▷ (
@@ -874,8 +869,8 @@ branched : Env × List Held × Test × Term × Term × Work → Code × Work
 
 gone : List Held × ℤ × List Atom × Work → Code × Work
   held, l, atoms, w ↦ slot_for w.entries l ▷ (
-      Some entry ↦ (then (moves_code (outer_moves held entry.held goal.params ⧺ spot_moves held entry.spots atoms)) (Go l), w);
-      None ↦ (then3 stored (moves_code (spot_moves held spots atoms)) (Go l), with_top (w {entries = with_slot w.entries l (Entry {held = entry, spots})}) entry)
+      Some entry ↦ (then (moves_code (outer_moves held entry.held goal.params ⧺ spot_moves held entry.spots atoms)) (Go entry.target), w);
+      None ↦ (then3 stored (moves_code (spot_moves held spots atoms)) (Go l), with_top (w {entries = with_slot w.entries l (Entry {held = entry, spots, target = l})}) entry)
       where outer = keep (only_live held goal.live) (h ↦ ¬ has goal.params h.var), (kept, stored) = goal.loops ▷ (True ↦ with_slots held outer Backup; False ↦ (outer, Nothing)),
       spots = spots_for goal.live goal.params atoms held (taken_registers kept) (slots_used kept), entry = spotted goal.params spots ⧺ kept)
       where goal = slot_for w.goals l ▷ (Some goal ↦ goal; None ↦ Goal {live = [], params = [], loops = False})
