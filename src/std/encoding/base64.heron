@@ -1,44 +1,78 @@
 gives NotBase64 ⊎, to_base64, to_base64_url, from_base64
 
+use std/data/words (load16_big, load32_big, load64_big, store16_big, store32_big, store64_big)
 use std/text/text (replace)
 
+Short     = ℤ mod 2^16
+Word      = ℤ mod 2^32
+Long      = ℤ mod 2^64
 NotBase64 = NotBase64 ℤ
 
-letters     = bytes "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-url_letters = bytes "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-
 to_base64 : Array Byte → Text
-  content ↦ ascii (written_with letters content ((#content * 4 + 2) / 3) ((#content + 2) / 3 * 4))
+  content ↦ written_with content (code '+') (code '/') ((#content + 2) / 3 * 4)
 
 to_base64_url : Array Byte → Text
-  content ↦ ascii (written_with url_letters content size size)   where size = (#content * 4 + 2) / 3
+  content ↦ written_with content (code '-') (code '_') ((#content * 4 + 2) / 3)
 
-ascii : Array Byte → Text
-  content ↦ text_of_bytes content ▷ (Some t ↦ t; None ↦ "")
+written_with : Array Byte × (0‥127) × (0‥127) × ℤ → Text
+  content, plus, slash, size ↦ system_text (freeze (encoded (array size (code '=')) content ((code '0' + 10 - plus) mod Long) ((slash - plus - 1) mod Long) 0 0))
 
-written_with : Array Byte × Array Byte × ℤ × ℤ → Array Byte
-  alphabet, content, size, with_fill ↦ freeze (each_letter (array with_fill (code '=')) alphabet content size 0)
+encoded : (Array Byte)¹ × Array Byte × Long × Long × ℤ × ℤ → (Array Byte)¹
+  made, b, _, _, i, _         ↦ made   when i ≥ #b
+  made, b, plus, slash, i, j  ↦ i + 6 ≤ #b ▷ (
+      True ↦ encoded (store64_big made j letters) b plus slash (i + 6) (j + 8);
+      False ↦ last_letters made j ((4 * (#b - i) + 2) / 3) letters)
+      where high = 0x8080808080808080 mod Long,
+            input = i + 8 ≤ #b ▷ (
+                True ↦ load64_big b i;
+                False ↦ i + 6 ≤ #b ▷ (True ↦ ((load32_big b i mod Long) ≪ 32) ∨ ((load16_big b (i + 4) mod Long) ≪ 16); False ↦ last_input b i 56 0)),
+            triples = (input ∧ 0xffffff0000000000) ∨ ((input ≫ 8) ∧ 0xffffff00),
+            pairs = ((triples ≫ 4) ∧ 0x0fff00000fff0000) ∨ ((triples ≫ 8) ∧ 0x00000fff00000fff),
+            sextets = ((pairs ≪ 2) ∧ 0x3f003f003f003f00) ∨ (pairs ∧ 0x003f003f003f003f),
+            upper = sextets + 0x4141414141414141,
+            from_lower = ((sextets + 0x6666666666666666) ∧ high) ≫ 7,
+            from_digit = ((sextets + 0x4c4c4c4c4c4c4c4c) ∧ high) ≫ 7,
+            from_plus = ((sextets + 0x4242424242424242) ∧ high) ≫ 7,
+            from_slash = (upper ∧ high) ≫ 7,
+            letters = upper + from_lower * 6 - from_digit * 75 - from_plus * plus + from_slash * slash
 
-each_letter : (Array Byte)¹ × Array Byte × Array Byte × ℤ × ℤ → (Array Byte)¹
-  made, _, _, size, at               ↦ made   when at ≥ size
-  made, alphabet, content, size, at  ↦ each_letter (put_at made at (item_at alphabet (six_bits content (at / 4 * 3) (at mod 4)))) alphabet content size (at + 1)
+last_input : Array Byte × ℤ × ℤ × Long → Long
+  b, at, shift, found  ↦ last_input b (at + 1) (shift - 8) (found ∨ ((item_at b at mod Long) ≪ shift))   when at < #b ∧ shift ≥ 16
+  _, _, _, found       ↦ found
 
-six_bits : Array Byte × ℤ × ℤ → 0‥63
-  content, at, 0  ↦ item_at content at / 4
-  content, at, 1  ↦ item_at content at mod 4 * 16 + byte_or_zero content (at + 1) / 16
-  content, at, 2  ↦ item_at content (at + 1) mod 16 * 4 + byte_or_zero content (at + 2) / 64
-  content, at, _  ↦ item_at content (at + 2) mod 64
-
-byte_or_zero : Array Byte × ℤ → Byte
-  content, at  ↦ item_at content at   when at < #content
-  _, _         ↦ 0
+last_letters : (Array Byte)¹ × ℤ × ℤ × Long → (Array Byte)¹
+  made, _, n, _         ↦ made   when n ≤ 0
+  made, at, n, letters  ↦ last_letters (put_at made at (residue (letters ≫ 56) mod 256)) (at + 1) (n - 1) (letters ≪ 8)
 
 from_base64 : Text → Array Byte ✗ NotBase64
-  t ↦ size mod 4 = 1 ▷ (True ✗ NotBase64 (size - 1); False ↦ freeze (each_byte (array (size * 3 / 4) 0) content size 0 0))   where content = bytes t, size = without_fill content (#content)
+  t ↦ size mod 4 = 1 ▷ (True ✗ NotBase64 (size - 1); False ↦ freeze (decoded (array (size * 3 / 4) 0) content size 0 0))   where content = bytes t, size = without_fill content (#content)
 
 without_fill : Array Byte × ℤ → ℤ
   content, size  ↦ without_fill content (size - 1)   when size > 0 ∧ item_at content (size - 1) = code '='
   _, size        ↦ size
+
+decoded : (Array Byte)¹ × Array Byte × ℤ × ℤ × ℤ → (Array Byte)¹ ✗ NotBase64
+  made, b, size, i, j  ↦ ((letters ∨ digits ∨ symbols) ∧ high) = high ∧ (src ∧ high) = 0 ▷ (
+      True ↦ decoded (store16_big (store32_big made j (first mod Word)) (j + 4) (packed mod Short)) b size (i + 8) (j + 6)
+      where lower = (src ∧ 0x2020202020202020) ≫ 5,
+      number = (digits ∧ high) ≫ 7,
+      base = (src ∧ 0x1f1f1f1f1f1f1f1f) - 0x0101010101010101 + lower * 26 + number * 11,
+      special = (symbols ∧ high) ≫ 7,
+      slash_or_underscore = special ∧ (src ≫ 1) ∧ (src ≫ 2),
+      sextets = base ∨ (special * 62) ∨ slash_or_underscore,
+      pairs = ((sextets ≫ 2) ∧ 0x0fc00fc00fc00fc0) ∨ (sextets ∧ 0x003f003f003f003f),
+      packed = ((pairs ≫ 4) ∧ 0x00fff00000fff000) ∨ (pairs ∧ 0x00000fff00000fff),
+      first = (packed ≫ 24) ∨ ((packed ≫ 16) ∧ 0xff);
+      False ↦ each_byte made b size i 0)   when i + 8 ≤ size
+      where high = 0x8080808080808080 mod Long,
+            src = load64_big b i,
+            folded = src ∨ 0x2020202020202020,
+            letters = (folded + 0x1f1f1f1f1f1f1f1f) ⊕ (folded + 0x0505050505050505),
+            digits = (src + 0x5050505050505050) ⊕ (src + 0x4646464646464646),
+            plus_to_slash = (src + 0x5555555555555555) ⊕ (src + 0x5050505050505050),
+            underscore = (src + 0x2121212121212121) ⊕ (src + 0x2020202020202020),
+            symbols = (plus_to_slash ∧ (src ≪ 7)) ∨ underscore
+  made, b, size, i, _  ↦ each_byte made b size i 0
 
 each_byte : (Array Byte)¹ × Array Byte × ℤ × ℤ × (0‥63) → (Array Byte)¹ ✗ NotBase64
   made, _, size, at, _           ↦ made   when at ≥ size
