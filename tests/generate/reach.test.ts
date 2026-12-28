@@ -1,5 +1,14 @@
+import { Effect } from "effect";
 import { expect, test } from "vitest";
-import { compiler, run, write_files } from "../heron.ts";
+import { compiler, run, with_compiler_sources, write_files } from "../heron.ts";
+
+const sharing = Effect.gen(function* () {
+  const source = yield* Effect.try(() => with_compiler_sources("tests/generate/reach.heron"));
+  const result = run(compiler(), "", "test", "--features=x86-64", source);
+  expect(result.status, result.stderr + result.stdout).toBe(0);
+});
+
+test("only direct calls with equal instructions and relocations can share a body", () => Effect.runSync(sharing));
 
 const letters = Array.from({ length: 256 }, (_, i) => String.fromCodePoint(i)).join("") + "λ北𐀀";
 const inputs = ["", "a", "aa", "aaa", "A", "Å", letters, ...Array.from({ length: 8 }, (_, n) => letters + "a".repeat(n))];

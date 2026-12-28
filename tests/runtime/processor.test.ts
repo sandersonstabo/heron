@@ -1,15 +1,8 @@
-import { readFileSync, readdirSync, symlinkSync } from "node:fs";
-import { join, resolve } from "node:path";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
-import { build, new_path, run, write_files } from "../heron.ts";
+import { build, new_path, run, with_compiler_sources } from "../heron.ts";
 
-const driver_for = (source: string) =>
-  Effect.try(() => {
-    const root = write_files({ "main.heron": readFileSync(join("tests/runtime", source), "utf8") });
-    for (const name of readdirSync("src").filter((name) => name !== "main.heron")) symlinkSync(resolve("src", name), join(root, name));
-    return build(join(root, "main.heron"), "build");
-  });
+const driver_for = (source: string) => Effect.try(() => build(with_compiler_sources(`tests/runtime/${source}`), "build"));
 
 const symbols = Effect.gen(function* () {
   const driver = yield* driver_for("routines.heron");
