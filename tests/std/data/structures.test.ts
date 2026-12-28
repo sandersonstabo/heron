@@ -38,6 +38,11 @@ ops : List ℤ → List Op
 
 asked : Text × List ℤ → Text
   "heap", ns        ↦ fold (ops ns) (heaps.empty, []) ((heap, out), Op kind n ↦ kind mod 3 = 0 ▷ (True ↦ heaps.taken heap ▷ (Some (k, v, heap) ↦ (heap, v ∷ k ∷ out); None ↦ (heap, -1 ∷ out)); False ↦ (heaps.put heap n (n * 2), out))) ▷ (heap, out ↦ shown (reverse out ⧺ [heaps.size heap] ⧺ map (heaps.entries heap) (k, _ ↦ k)))
+  "meld", ns        ↦ shown ([heaps.size both, heaps.size (heaps.rest both)] ⧺ map (heaps.entries both) (_, id ↦ id))
+      where jobs = ops ns,
+            a = heaps.heap_from (map (keep jobs (Op _ id ↦ id mod 2 = 0)) (Op k id ↦ (k, id))),
+            b = fold (keep jobs (Op _ id ↦ id mod 2 = 1)) heaps.empty (heap, Op k id ↦ heaps.put heap k id),
+            both = heaps.united a b
   "heapsort", ns    ↦ shown (map (heaps.entries (heaps.heap_from (map ns (n ↦ (n, ()))))) (k, _ ↦ k))
   "deque", ns       ↦ fold (ops ns) (deques.empty, []) deque_step ▷ (deque, out ↦ shown (reverse out ⧺ deques.items deque ⧺ [deques.size deque, known (deques.item deque 2), known (deques.item deque (deques.size deque - 2))] ⧺ deques.items (deques.joined deque (deques.deque_from ns))))
   "ring", ns        ↦ fold (ops ns) (rings.ring 5 0) (buffer, Op kind n ↦ kind mod 4 = 0 ▷ (True ↦ rings.without_first buffer; False ↦ rings.put buffer n)) ▷ (buffer ↦ shown (rings.items buffer ⧺ [rings.size buffer, known (rings.first buffer), known (rings.last buffer), known (rings.item buffer 1)]))
@@ -67,6 +72,10 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
     ["heap 1 5 1 3 1 9 0 0 1 1 0 0 0 0", "3 6 1 2 5 10 1 9"],
     ["heap 0 0", "-1 0"],
     ["heapsort 5 3 8 1 3 0 -2", "-2 0 1 3 3 5 8"],
+  ],
+  "merging heaps preserves sizes and the order of ties on both sides": [
+    ["meld 0 0 0 1 0 2 0 3 1 4 1 5", "6 5 0 1 3 2 4 5"],
+    ["meld 1 0 6 1 3 2 4 3 -1 4 -3 5 5 6 3 7 2 8 4 9 5 10 2 11 3 12", "13 12 5 4 0 8 11 12 2 7 3 9 6 10 1"],
   ],
   "a deque takes and gives at both ends": [
     ["deque 4 1 4 2 4 3 2 0 0 0 1 0 5 7", "0 3 1 2 7 3 7 2 1 2 7 4 1 4 2 4 3 2 0 0 0 1 0 5 7"],
