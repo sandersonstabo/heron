@@ -36,6 +36,8 @@ Call `width ← with_fonts [face data] text measure` where `data` came from `rea
 - Start at the baseline. Add `(g.x, g.y)` to place a glyph, then advance the pen by `(g.advance, g.rise)`. All four lengths are pixels, with positive y upwards. In a top-down image subtract the vertical coordinates.
 - Request `Request 0 16.0 g.id` at the same scale. Each request yields a list of [path segments](../packages/fonts/src/outlines.heron) relative to that glyph origin. Quadratic and cubic control points precede the endpoint. Spaces can have empty paths. The points are unhinted and keep fractional precision.
 
+For multi-line text, use [paragraph layout](graphics.md#wrap-and-select-text) to wrap, resolve direction, choose fallback faces and map between byte offsets and pixels.
+
 ## Size and limits
 
 The [official HarfBuzz 15.2.0 release](https://github.com/harfbuzz/harfbuzz/releases/tag/15.2.0) supplies OpenType shaping and [glyph drawing](https://harfbuzz.github.io/harfbuzz-hb-font.html#hb-font-draw-glyph-or-fail). Both use the selected variations. Tests cover quadratic TrueType, cubic CFF and variable CFF2. The object has no dependency on FreeType, ICU, GLib, the subsetter, libstdc++ or a shared HarfBuzz. It contains the small set of math routines used from musl and uses the host's existing GNU libc and pthreads. A stand-alone example needs only `libc.so.6` at startup.
