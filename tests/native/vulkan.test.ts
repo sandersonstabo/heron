@@ -13,6 +13,7 @@ const driver = process.env["VK_DRIVER_FILES"] ?? "/usr/share/vulkan/icd.d/lvp_ic
 const read = (path: string) => Effect.runSync(Effect.try(() => readFileSync(path, "utf8")));
 const library = (name: string) => read("packages/vulkan/src/" + name + ".heron");
 const source = library("main");
+const renderer = library("drawing");
 const scene = library("scene");
 
 const project = (location: string, files: Files) =>
@@ -31,8 +32,8 @@ const built = (root: string, profile: string) => {
   return path;
 };
 
-const program = (profile: string, main: string) => {
-  const root = project(distribution, { "main.heron": main });
+const program = (profile: string, main = source, drawing = renderer) => {
+  const root = project(distribution, { "main.heron": main, "drawing.heron": drawing });
   const path = built(root, profile);
   return (image: string, icd = driver) =>
     run("env", "", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", "-u", "VK_ICD_FILENAMES", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + icd, "LP_NUM_THREADS=2", path, image);
@@ -103,7 +104,7 @@ const check_image = (path: string) => {
 
 describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { skip: distribution === "" }, (profile) => {
   test("all pixels match the four-sample coverage and interpolated colours without a window", () => {
-    const draw = program(profile, source);
+    const draw = program(profile);
     const image = new_path("image.png");
     const missing = draw(image, new_path("missing.json"));
     expect(missing).toMatchObject({ status: 1, stderr: expect.stringContaining("vkCreateInstance failed") });
@@ -114,12 +115,12 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
   });
 
   test("drawing a second frame leaves the first independent of the mapped buffer", () => {
-    const twice = source.replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    (gpu, blank) ← (gpu, encoded width height []) @ draw_scene
+    const twice = renderer.replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    (gpu, blank) ← (gpu, encoded width height []) @ draw_scene
     ← gpu @ close_renderer
     ! (pixels = blank ▷ (True ↦ "same image"; False ↦ name), pixels)`);
-    expect(twice).not.toBe(source);
+    expect(twice).not.toBe(renderer);
     const image = new_path("first.png");
-    const result = program(profile, twice)(image);
+    const result = program(profile, source, twice)(image);
     expect(result).toMatchObject({ status: 0, stdout: expect.stringMatching(/llvmpipe|lavapipe/iu), stderr: "" });
     check_image(image);
   });
@@ -128,9 +129,9 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
     ["[0, 0]", "expected a background followed by complete triangles"],
     ["freeze (array 12 255)", "coordinates and colours must be finite"],
   ])("refused commands (%s) release the device without returning a partial image", (bytes, error) => {
-    const invalid = source.replace("encoded width height commands", bytes);
+    const invalid = renderer.replace("encoded width height commands", bytes);
     const image = new_path("invalid.png");
-    expect(program(profile, invalid)(image)).toMatchObject({ status: 1, stderr: error + " (-22)\n" });
+    expect(program(profile, source, invalid)(image)).toMatchObject({ status: 1, stderr: error + " (-22)\n" });
     expect(existsSync(image)).toBe(false);
   });
 
