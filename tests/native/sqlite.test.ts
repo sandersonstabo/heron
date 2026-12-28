@@ -24,7 +24,8 @@ const invoke = (program: string, ...args: string[]) => {
 beforeAll(() => {
   const pins = join(root, "heron.native");
   const supplied = Effect.try(() => {
-    copyFileSync(join(distribution, "heron.native"), pins);
+    const packaged = join(distribution, "sqlite.native");
+    copyFileSync(existsSync(packaged) ? packaged : join(distribution, "heron.native"), pins);
     cpSync(join(distribution, "vendor"), join(root, "vendor"), { recursive: true });
   });
   const local = Effect.gen(function* () {
