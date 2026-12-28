@@ -1,0 +1,144 @@
+gives radix_loop
+
+use core/alive (is_live)
+use core/edges (argument)
+use core/place
+use core/rename (larger)
+use core/term
+use data/list
+use data/slots
+use machine/code
+use machine/encode
+use std/number/integer (absolute)
+
+Value = Input ℤ ⊎ Literal ℤ ⊎ Next ℤ ⊎ Product ℤ ℤ ⊎ Digit ℤ ⊎ Accumulated ℤ ℤ ℤ ⊎ Sum ℤ ℤ ⊎ Other
+Trace = Trace {label : ℤ, params : List ℤ, fields : List ℤ, index : ℤ, data : ℤ, known : Slots Value, drops : List ℤ}
+Break = Always ⊎ StopAt ℤ ⊎ Reset ℤ ℤ ⊎ Collect ℤ ℤ ℤ
+Fold  = Fold {data : ℤ, value : ℤ, scale : ℤ, offset : ℤ, separator : Break}
+
+radix_loop : ℤ × List ℤ × Term × List Held × ℤ → Code × ℤ
+  l, vs, Alive live (Branch (Ordered c (Var i) (Var limit)) work _), held, next  ↦
+      recognized (Trace {label = l, params = vs, fields = keep vs (v ↦ is_live live v), index = i, data = -1, known = Vacant, drops = []}) work ▷ (
+      Some f ↦ generated f held (reg held i) (reg held limit) next;
+      None ↦ (Nothing, next))
+      when c = less ∧ ¬ is_pointer i ∧ ¬ is_pointer limit ∧ has vs i ∧ ¬ has vs limit
+  _, _, _, _, next  ↦ (Nothing, next)
+
+reg : List Held × ℤ → ℤ
+  held, v ↦ (held_for held v).reg
+
+value : Trace × Atom → Value
+  p, Var v   ↦ slot_for p.known v ▷ (Some x ↦ x; None ↦ Input v)
+  _, Word n  ↦ Literal (n / 2)   when n mod 2 = 1
+  _, _       ↦ Other
+
+plus : Value × Value → Value
+  Input x, Literal 1            ↦ Next x
+  Input x, Input y              ↦ Sum x y
+  Input x, Digit b              ↦ Accumulated x 1 b
+  Product x k, Digit b          ↦ Accumulated x k b
+  Digit b, Literal n            ↦ Digit (b + n)
+  Accumulated x k b, Literal n  ↦ Accumulated x k (b + n)
+  _, _                          ↦ Other
+
+result : Text × Value × Value → Value
+  "+", a, b                ↦ plus a b ▷ (Other ↦ plus b a; x ↦ x)
+  "-", a, Literal n        ↦ plus a (Literal (-n))
+  "*", Input x, Literal k  ↦ Product x k
+  "*", Literal k, Input x  ↦ Product x k
+  _, _, _                  ↦ Other
+
+read : Trace × Term → Trace × Term
+  p, Alive _ t             ↦ read p t
+  p, Set v (Prim "%inside" [_, Var i, Word 9, Var data]) t  ↦ read (p {data, known = with_slot p.known v (Digit 0)}) t   when i = p.index ∧ p.data < 0 ∧ ¬ has p.params data
+  p, Set v (Math w a b) t  ↦ read (p {known = with_slot p.known v (result w (value p a) (value p b))}) t                 when w = "+" ∨ w = "-" ∨ w = "*"
+  p, Mind (Drop v) t       ↦ read (slot_for p.known v ▷ (Some _ ↦ p; None ↦ p {drops = v ∷ p.drops})) t
+  p, t                     ↦ (p, t)
+
+changes : Trace × Term → List (ℤ × Value)
+  p, Goto l args  ↦ every p.drops (v ↦ has changed v) ▷ (True ↦ map changed (v ↦ (v, sent v)); False ↦ [])
+      when l = p.label ∧ value p (argument p.index p.params args) = Next p.index
+      where sent = (v ↦ value p (argument v p.params args)), changed = keep p.fields (v ↦ v ≠ p.index ∧ sent v ≠ Input v)
+  _, _            ↦ []
+
+on_break : ℤ × ℤ × List (ℤ × Value) → Break
+  k, x, [(v, Literal n)]                ↦ Reset k n       when v = x
+  k, x, [(v, Literal n), (s, Sum a b)]  ↦ Collect k n s   when v = x ∧ (a = s ∧ b = x ∨ a = x ∧ b = s)
+  k, x, [(s, Sum a b), (v, Literal n)]  ↦ Collect k n s   when v = x ∧ (a = s ∧ b = x ∨ a = x ∧ b = s)
+  k, _, _                               ↦ StopAt k
+
+recognized : Trace × Term → Maybe Fold
+  start, work ↦ (p.data ≥ 0, t) ▷ (
+      True, Branch (Compare c a (Word k)) yes no ↦
+      finish p normal (x ↦ on_break (k / 2) x (changes other end))
+      when value p a = Digit 0 ∧ k mod 2 = 1 ∧ k ≥ 1 ∧ k ≤ 511 ∧ (c = equal ∨ c = not_equal)
+      where (normal, special) = c = equal ▷ (True ↦ (no, yes); False ↦ (yes, no)), (other, end) = read p special;
+      True, Goto _ _ ↦ finish p t (_ ↦ Always);
+      _, _ ↦ None)
+      where (p, t) = read start work
+
+finish : Trace × Term × (ℤ → Break) → Maybe Fold
+  p, t, other ↦ changes after end ▷ (
+      [(x, Accumulated v k b)] ↦ Some (Fold {data = p.data, value = x, scale = k, offset = b, separator = other x}) when v = x ∧ k ≠ 0 ∧ fits_word k ∧ fits_word b;
+      _ ↦ None)
+      where (after, end) = read p t
+
+room : ℤ × ℤ × ℤ × ℤ → ℤ
+  0, _, _, n              ↦ n
+  left, factor, extra, n  ↦ room (left - 1) factor extra ((n - extra) / factor)   when left > 0 ∧ n ≥ extra
+  _, _, _, _              ↦ -1
+
+batch : ℤ × ℤ × ℤ → ℤ × ℤ
+  width, factor, extra ↦ limit ≥ 0 ∨ width ≤ 1 ▷ (True ↦ (width, limit); False ↦ batch (width / 2) factor extra)
+      where limit = room width factor extra largest_word
+
+Batch = Batch {fold : Fold, width : ℤ, bound : ℤ, index : ℤ, data : ℤ, value : ℤ, total : ℤ, start : ℤ, exit : ℤ}
+
+generated : Fold × List Held × ℤ × ℤ × ℤ → Code × ℤ
+  f, held, i, end, label ↦ bound ≥ 0 ∧ every [i, end, data, x, spare] (r ↦ r ≥ 0) ∧ (f.separator ▷ (Collect _ _ _ ↦ total ≥ 0; _ ↦ True)) ▷ (
+      True ↦ (kernel (Batch {fold = f, width, bound, index = i, data, value = x, total, start = label, exit}) end spare, exit + 3);
+      False ↦ (Nothing, label))
+      where x = reg held f.value, data = reg held f.data, spare = first_free pool (taken_registers held),
+            (reset, total) = f.separator ▷ (Collect _ n s ↦ (n, reg held s); Reset _ n ↦ (n, -1); _ ↦ (0, -1)),
+            (width, bound) = batch 8 (absolute f.scale) (larger (255 + absolute f.offset) (absolute reset)), exit = label + width * 2 + 1
+
+kernel : Batch × ℤ × ℤ → Code
+  b, end, spare ↦ sequence [small_input x slow, total_guard, shift_right_signed x 1, shift_right_signed i 1, shift_right_signed end 1, subtract_constant end b.width,
+      constant spare b.bound, constant rcx (b.bound * 2), Mark b.start, scaled_address rax spare x 0 0, compare rax rcx, GoIf above b.exit, room_for_sum,
+      compare i end, GoIf greater partial, body, add_constant i b.width, Go b.start, special,
+      Mark partial, move rax i, subtract rax end, compare_constant rax b.width, GoIf above_equal b.exit, move i end, enter b (b.width - 1),
+      Mark b.exit, doubled x x 1, doubled i i 1, doubled end end (b.width * 2 + 1), Mark slow]
+      where x = b.value, i = b.index, slow = b.exit + 1, partial = b.exit + 2, (body, special) = lanes b b.width,
+            total_guard = b.total ≥ 0 ▷ (True ↦ small_input b.total slow; False ↦ Nothing),
+            room_for_sum = b.total ≥ 0 ▷ (True ↦ sequence [move rax b.total, add rax rax, GoIf overflow b.exit]; False ↦ Nothing)
+
+enter : Batch × ℤ → Code
+  b, at  ↦ sequence [compare_constant rax at, GoIf equal (b.start + at * 2), enter b (at - 1)]   when at > 1
+  b, _   ↦ Go (b.start + 2)
+
+small_input : ℤ × ℤ → Code
+  r, slow ↦ then (low_bits r 1) (GoIf equal slow)
+
+lanes : Batch × ℤ → Code × Code
+  b, left  ↦ (sequence [load_indexed 0 False rax b.data b.index 0 at, match_code, multiply_add x b.fold.scale b.fold.offset 0, Mark next, tail], sequence [special, rest])
+      when left > 0
+      where at = b.width - left, x = b.value, here = b.start + 2 * at + 1, next = here + 1, (tail, rest) = lanes b (left - 1),
+            (match_code, special) = b.fold.separator ▷ (
+            Always ↦ (Nothing, Nothing);
+            StopAt k ↦ (check k here, sequence [Mark here, add_constant b.index at, Go b.exit]);
+            Reset k n ↦ (check k here, sequence [Mark here, reset_to x n, Go next]);
+            Collect k n _ ↦ (check k here, sequence [Mark here, scaled_address b.total b.total x 1 0, reset_to x n, Go next]))
+  _, _     ↦ (Nothing, Nothing)
+
+check : ℤ × ℤ → Code
+  k, label ↦ then (compare_constant rax k) (GoIf equal label)
+
+reset_to : ℤ × ℤ → Code
+  x, 0  ↦ differing_bits x x
+  x, n  ↦ constant x n
+
+multiply_add : ℤ × ℤ × ℤ × ℤ → Code
+  x, 1, b, shift  ↦ scaled_address x rax x shift b
+  x, k, b, shift  ↦ multiply_add x (k / 2) b (shift + 1)   when shift < 3 ∧ k mod 2 = 0
+  x, k, b, shift  ↦ then (scaled_address x x x power 0) (scaled_address x rax x shift b)   when k = 3 ∨ k = 5 ∨ k = 9   where power = k ▷ (3 ↦ 1; 5 ↦ 2; _ ↦ 3)
+  x, k, b, shift  ↦ then (multiply_constant x x k) (scaled_address x rax x shift b)
