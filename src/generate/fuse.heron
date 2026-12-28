@@ -1,0 +1,78 @@
+gives fused
+
+use core/alive (mentioned, is_live)
+use core/rename (top_number)
+use core/term
+use data/list (any, every)
+use data/table
+use generate/vectors as vector
+use machine/code
+use machine/encode
+use machine/vector
+
+Changes   = Changes {next : ℤ, bodies : Table Code}
+Part      = Part {input : List Atom, code : Code, tables : List Atom, space : List ℤ, moved : List ℤ, original : Term → Term}
+KeepCalls = KeepCalls
+
+fused : Def → Def × Table Code
+  d ↦ (d {body}, changes.bodies)
+      where (body, changes) = transformed d.body (Changes (top_number d) Empty)
+
+transformed : Term × Changes → Term × Changes
+  trust finishes
+  Invoke [v] (Direct "loaded@std/data/blocks") [src, at, n] None rest, changes  ↦ continued v part rest changes ▷ (
+      result, next ↦ (result, next);
+      ✗ KeepCalls ↦ transformed rest changes ▷ (body, next ↦ (start body, next)))
+      where start = (tail ↦ Invoke [v] (Direct "loaded@std/data/blocks") [src, at, n] None tail),
+            part = Part [src, at, n] (vector.loaded rdi rsi rdx) [src] [r11, rbx] [v] start
+  Invoke vs f args failed rest, changes  ↦ (Invoke vs f args failure body, final)
+      where (failure, next) = failed ▷ (None ↦ (None, changes); Some (v, t) ↦ transformed t changes ▷ (a, more ↦ (Some (v, a), more))),
+            (body, final) = transformed rest next
+  Set v op t, changes                    ↦ transformed t changes ▷ (body, next ↦ (Set v op body, next))
+  Branch asked a b, changes              ↦ (Branch asked yes no, final)             where (yes, next) = transformed a changes, (no, final) = transformed b next
+  Join l vs a b, changes                 ↦ (Join l vs yes no, final)                where (yes, next) = transformed a changes, (no, final) = transformed b next
+  Loops stages t, changes                ↦ (Loops (reverse turns) body, final)
+      where (turns, next) = fold stages ([], changes) ((done, so_far), Stage l vs inside ↦ transformed inside so_far ▷ (step, more ↦ (Stage l vs step ∷ done, more))),
+            (body, final) = transformed t next
+  t, changes                             ↦ (t, changes)
+
+continued : ℤ × Part × Term × Changes → Term × Changes ✗ KeepCalls
+  trust finishes
+  v, part, Invoke [out] (Direct "stored@std/data/blocks") [dst, at, n, Var x] None rest, changes  ↦ finish part v out dst at n rest changes
+      when v = x
+  v, part, Invoke [out] (Direct f) args None rest, changes  ↦ continued out (more {moved = out ∷ part.moved, original}) rest changes
+      where more = operation v f args part,
+            original = (tail ↦ part.original (Invoke [out] (Direct f) args None tail))
+  _, _, _, _  ✗ KeepCalls
+
+operation : ℤ × Text × List Atom × Part → Part ✗ KeepCalls
+  v, "permuted@std/data/blocks", [Var x, indices], part  ↦ with_indices part indices (vector.permute 1 (Register 0))                            when v = x
+  v, "permuted@std/data/blocks", [table, Var x], part  ↦ with_table part table (vector.permute 0 (Memory rax 0))                                when v = x
+  v, "windows@std/data/blocks", [Var x, offsets], part  ↦ with_indices part offsets (vector.take_window 1 (Register 0))                         when v = x
+  v, "windows@std/data/blocks", [data, Var x], part  ↦ with_table part data (vector.take_window 0 (Memory rax 0))                               when v = x
+  v, "selected@std/data/blocks", [low, high, Var x], part  ↦ with_table (with_indices part low Nothing) high (vector.select 1 (Memory rax 0))   when v = x
+  _, _, _, _  ✗ KeepCalls
+
+with_indices : Part × Atom × Code → Part ✗ KeepCalls
+  part, indices, step ↦ with_table part indices (then (vector.byte_load 1 Unmasked (Memory rax 0)) step)
+
+with_table : Part × Atom × Code → Part ✗ KeepCalls
+  part, Fixed w, step  ↦ part {code = sequence [part.code, Address rax w, load rax rax 8, step], tables = Fixed w ∷ part.tables}
+  part, a, step        ↦ part.space ▷ (
+      reg ∷ space ↦ part {code = sequence [part.code, load rax reg 8, step], input = part.input ⧺ [a], space, tables = a ∷ part.tables};
+      [] ✗ KeepCalls)
+
+finish : Part × ℤ × ℤ × Atom × Atom × Atom × Term × Changes → Term × Changes ✗ KeepCalls
+  part, v, out, dst, at, count, t, changes ↦ independent part.moved inputs t ▷ (
+      False ✗ KeepCalls;
+      True ↦ (Join done [out] body (Join slow [] original checked), final)
+      where done = changes.next, slow = done + 1, other = done + 2, name = "%blocks" ⧺ decimal done,
+      original = part.original (Invoke [other] (Direct "stored@std/data/blocks") [dst, at, count, Var v] None (Goto done [Var other])),
+      fast = Set (done + 3) (Prim name inputs) (Goto done [dst]),
+      checked = fold (dst ∷ part.tables) fast (inner, a ↦ Branch (Shaped a text_kind 4) inner (Goto slow [])),
+      code = sequence [part.code, vector.stored r8 r9 r10, clear_upper],
+      (body, final) = transformed t (Changes (done + 4) (put changes.bodies name code)))
+      where inputs = part.input ▷ (src ∷ i ∷ n ∷ tables ↦ [src, i, n, dst, at, count] ⧺ tables; _ ✗ KeepCalls)
+
+independent : List ℤ × List Atom × Term → Bool
+  moved, inputs, rest ↦ every moved (v ↦ ¬ is_live live v ∧ ¬ any inputs (a ↦ a = Var v))   where live = mentioned rest []
