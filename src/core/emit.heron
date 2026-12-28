@@ -100,7 +100,7 @@ term : Env × List Held × Term × Work → Code × Work
   env, held, Give atoms, w                   ↦ (then4 (moves_code (zipped_places argument_registers atoms held)) Shrink (env.fails ▷ (True ↦ clear_carry; False ↦ Nothing)) give_back, w)
   env, held, Throw a, w                      ↦ (then (moves_code [(rdi, source_of held a)]) (Go env.rethrow), w)
   _, _, Stop t, w                            ↦ (then (Quote rdi t) (Call "%trap"), w)
-  env, held, Set u (Math "*" x (Word a)) (Alive _ (Set v (Math "+" (Var y) (Word b)) t)), w  ↦ (then5 spill first (multiply_constant to from scale) (offset_address to to offset) rest, done)
+  env, held, Set u (Math "*" x (Word a)) (Alive _ (Set v (Math "+" (Var y) (Word b)) t)), w  ↦ (then4 spill first (scaled_product to from scale offset) rest, done)
       when env.quick ∧ u = y ∧ ¬ is_pointer u ∧ ¬ is_pointer v ∧ is_flat_atom x ∧ fits_word (a / 2) ∧ fits_word (b - a / 2) ∧ ¬ is_live (later_live t) u
       where scale = a / 2, offset = b - scale, (first, from) = in_register held x rax, (to, after, spill) = placed held v (later_live t) [], (rest, done) = term env after (past_live t) (with_top w after)
   env, held, Set u (Math op x (Word a)) (Alive _ (Set v (Math mask (Var y) (Word b)) t)), w  ↦ (then4 spill first (field env.features to from (field_start op a) (field_mask op mask b) (op ≠ "%≫" ∧ op ≠ "%sar")) rest, done)
@@ -462,6 +462,14 @@ calculated : Features × Text × List Held × Atom × Atom × ℤ × Bool → Co
       Nothing ↦ math w held a b to grows;
       code ↦ then3 (moves_code [(rax, source_of held a), (rcx, source_of held b)]) code (move to rax))
 
+scaled_product : ℤ × ℤ × ℤ × ℤ → Code
+  to, x, 2, offset  ↦ scaled_address to x x 0 offset
+  to, x, 3, offset  ↦ scaled_address to x x 1 offset
+  to, x, 5, offset  ↦ scaled_address to x x 2 offset
+  to, x, 9, offset  ↦ scaled_address to x x 3 offset
+  to, x, k, 0       ↦ multiply_constant to x k
+  to, x, k, offset  ↦ then (multiply_constant to x k) (offset_address to to offset)
+
 math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   "^", held, a, Word n, to, _      ↦ then (brought held a to) (xor_constant to n)
   "~", held, a, Word n, to, _      ↦ then (brought held a to) (subtract_constant to n)   when fits_word n
@@ -469,14 +477,14 @@ math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   "+", held, a, Word n, to, False  ↦ then first (offset_address to x (n - 1))            when is_flat_atom a ∧ fits_word (n - 1)   where (first, x) = in_register held a rax
   "-", held, a, Word n, to, False  ↦ then first (offset_address to x (1 - n))            when is_flat_atom a ∧ fits_word (1 - n)   where (first, x) = in_register held a rax
   "+", held, a, b, to, False       ↦ then3 first second (one_more_than_sum to x y 255)   when is_flat_atom a ∧ is_flat_atom b   where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
-  "*", held, a, Word n, to, False  ↦ then3 first (multiply_constant to x k) (offset_address to to (1 - k))   when is_flat_atom a ∧ fits_word n   where k = n / 2, (first, x) = in_register held a rax
+  "*", held, a, Word n, to, False  ↦ then first (scaled_product to x k (1 - k))          when is_flat_atom a ∧ fits_word n   where k = n / 2, (first, x) = in_register held a rax
   "%+", held, a, Word n, to, _     ↦ then first (offset_address to x n)                  when fits_word n      where (first, x) = in_register held a rax
   "%+", held, a, b, to, _          ↦ then3 first second (scaled_address to x y 0 0)                            where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
   "%-", held, a, Word n, to, _     ↦ then first (offset_address to x (-n))               when fits_word (-n)   where (first, x) = in_register held a rax
   "%-", held, a, b, to, _          ↦ then5 first second (copied out x) (subtract out y) (copied to out)
       where (first, x) = in_register held a rax, (second, y) = in_register held b rcx, out = to = y ▷ (True ↦ rax; False ↦ to)
   "%sar", held, a, Word n, to, _   ↦ then (brought held a to) (shift_right_signed to (n / 2))
-  "%*", held, a, Word n, to, _     ↦ then first (multiply_constant to x n)               when fits_word n      where (first, x) = in_register held a rax
+  "%*", held, a, Word n, to, _     ↦ then first (scaled_product to x n 0)                when fits_word n      where (first, x) = in_register held a rax
   "%≫", held, a, Word n, to, _     ↦ then (brought held a to) (shift_right to (n / 2))   when n ≤ 127
   "%⊕", held, a, b, to, _          ↦ then3 first second (to = y ▷ (True ↦ differing_bits to x; False ↦ then (copied to x) (differing_bits to y)))   where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
   w, held, a, b, to, grows         ↦ then (single (arithmetic w held a b grows Nothing)) (move to rax)
@@ -603,7 +611,7 @@ quick_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) → Code
   "%-", _, (_, x), (Word n, _)      ↦ then (copied rax x) (subtract_constant rax n)       when fits_word n
   "%-", _, (_, x), (_, y)           ↦ then (copied rax x) (subtract rax y)
   "%*", _, (_, x), (Word n, _)      ↦ then (copied rax x) (shift_left rax (power_of n))   when power_of n > 0
-  "%*", _, (_, x), (Word n, _)      ↦ multiply_constant rax x n                           when fits_word n
+  "%*", _, (_, x), (Word n, _)      ↦ scaled_product rax x n 0                            when fits_word n
   "%*", _, (_, x), (_, y)           ↦ then (copied rax x) (multiply rax y)
   "%∧", _, (_, x), (Word n, _)      ↦ then (copied rax x) (and_constant rax n)            when fits_word n
   "%∧", _, (_, x), (_, y)           ↦ then (copied rax x) (both_bits rax y)

@@ -36,6 +36,25 @@ test("constant products and offsets keep both signed limits and products used ag
   expect(run(dir + "/main", inputs.join("\n")).stdout.split("\n")).toEqual(expected);
 });
 
+test("a constant on either side scales the value and keeps the signed displacement", () => {
+  const factors = [2n, 3n, 4n, 5n, 9n, -5n];
+  const cases = factors.flatMap((k) => [-1073741824n + k / 2n - 1n, -1073741824n + k / 2n, 0n, 1n, 1073741824n + (k - 1n) / 2n].map((b) => [k, b] as const));
+  const expressions = cases.flatMap(([k, b]) => [`(${k}) * x + (${b})`, `x * (${k}) + (${b})`]);
+  const program = `use std/number/integer (whole)
+use std/text/text (lines)
+
+main : Text → Text
+  t ↦ join (map (lines t) row) "\\n"
+
+row : Text → Text
+  t ↦ join (map [${expressions.join(", ")}] decimal) " "
+      where n = whole t ▷ (i ↦ i; ✗ _ ↦ 0), x = (n mod 2^48) - 2^47
+`;
+  const xs = [-(1n << 47n), -123n, -1n, 0n, 1n, 123n, (1n << 47n) - 1n];
+  const expected = xs.map((x) => cases.flatMap(([k, b]) => [x * k + b, x * k + b]).join(" "));
+  expect(answers_of(program, "release")(xs.map((x) => String(x + (1n << 47n))))).toEqual(expected);
+});
+
 const arithmetic = [
   { op: "+", apply: (a: bigint, b: bigint) => a + b },
   { op: "-", apply: (a: bigint, b: bigint) => a - b },
