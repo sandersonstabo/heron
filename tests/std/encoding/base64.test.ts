@@ -32,6 +32,17 @@ describe.each(["debug", "release"])("base64 in a %s build", (profile) => {
     }));
   });
 
+  test("the last active lane is checked even when its byte looks like padding or a valid low-seven-bit index", () => {
+    const broken = Array.from({ length: 192 }, (_, at) =>
+      ["\0", "¯", "ð", "ò", "ß", "=", "?"].map((c) => {
+        const suffix = c === "=" ? "Z" : "";
+        const length = at + Buffer.byteLength(c) + suffix.length;
+        return ["A".repeat(at) + c + suffix + "==", "!" + (length % 4 === 1 ? length - 1 : at)] as const;
+      }),
+    ).flat();
+    expect(answers(broken.map(([word]) => word))).toEqual(broken.map(([, error]) => error));
+  });
+
   test("length errors precede the first invalid byte, even in a later group", () => {
     const invalid = [...Array.from({ length: 128 }, (_, n) => String.fromCharCode(n)), "ø", "雪", "🌱"]
       .filter((c) => !alphabet.includes(c) && c !== "\n");
