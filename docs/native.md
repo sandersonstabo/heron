@@ -293,7 +293,7 @@ done
 cc -std=c11 -O2 -Wall -Wextra -Werror -I"$src" -I"$root/src/native" -I"$dest/vendor" \
     -fno-asynchronous-unwind-tables -fno-stack-protector -fno-pie -fno-pic \
     -c "$src/renderer.c" -o "$dest/vendor/renderer.o"
-cp "$src/main.heron" "$dest/"
+cp "$src/main.heron" "$src/scene.heron" "$dest/"
 cp "$(cc -print-file-name=crt1.o)" "$dest/vendor/"
 (
     cd "$dest"

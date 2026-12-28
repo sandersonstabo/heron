@@ -6,11 +6,12 @@ import { compiler, new_path, run, write_files } from "../heron.ts";
 
 const distribution = process.env["HERON_VULKAN"] ?? "";
 const driver = process.env["VK_DRIVER_FILES"] ?? "/usr/share/vulkan/icd.d/lvp_icd.json";
-const source = Effect.runSync(Effect.try(() => readFileSync("packages/vulkan/src/main.heron", "utf8")));
+const read = (name: string) => Effect.runSync(Effect.try(() => readFileSync("packages/vulkan/src/" + name + ".heron", "utf8")));
+const source = read("main");
 
 const program = (profile: string, main: string) => {
   const root = Effect.runSync(Effect.try(() => {
-    const folder = write_files({ "main.heron": main });
+    const folder = write_files({ "main.heron": main, "scene.heron": read("scene") });
     chmodSync(folder, 0o700);
     copyFileSync(join(distribution, "heron.native"), join(folder, "heron.native"));
     cpSync(join(distribution, "vendor"), join(folder, "vendor"), { recursive: true });
