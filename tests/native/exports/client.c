@@ -1,0 +1,102 @@
+#include "labels.h"
+#include <assert.h>
+#include <errno.h>
+#include <limits.h>
+#include <string.h>
+#include <xmmintrin.h>
+
+static void integers(void) {
+    uint32_t x = 42;
+    assert(labels_nothing() == LABELS_OK);
+    assert(labels_double_it(1, NULL) == LABELS_INVALID);
+    assert(labels_fixed(&x) == LABELS_OK && x == 10);
+    uint32_t bits = 1;
+    for (int i = 0; i < 5000; i++) {
+        bits = bits * 1664525u + 1013904223u;
+        assert(labels_double_it(bits, &x) == LABELS_OK && x == bits + bits);
+    }
+    int64_t values[] = {INT64_MIN, INT64_MAX, -1, 0, 1, INT64_MAX / 2, INT64_MAX / 2 + 1, INT64_MIN / 2, INT64_MIN / 2 - 1};
+    for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+        int64_t n = values[i], a, b;
+        int32_t status = labels_signed(n, &a, &b);
+        assert(status == (n < 0 ? LABELS_FAILED : LABELS_OK));
+        assert(a == (n < 0 ? 0 : n) && b == (n < 0 ? n : 0));
+        uint64_t u = (uint64_t)n, v, error;
+        assert(labels_word(u, &v, &error) == (u ? LABELS_OK : LABELS_FAILED));
+        assert(v == u && error == (u ? 0 : UINT64_MAX));
+    }
+}
+
+static void records(void) {
+    labels_small s = {0.125f, -1.5f}, t;
+    assert(labels_swapped(s, &t) == LABELS_OK);
+    assert(t.x == s.y && t.y == s.x);
+    labels_flags f = {-123, 240, 60129, INT32_MIN}, g;
+    assert(labels_packed(f, &g) == LABELS_OK);
+    assert(memcmp(&f, &g, sizeof f) == 0);
+    labels_point p = {1.25, INT64_MIN}, q;
+    assert(labels_mirrored(p, &q) == LABELS_OK);
+    assert(q.x == 1.5 && q.y == INT64_MIN);
+    labels_wide w = {INT64_MIN, UINT64_MAX, 0.125f, -128, 255}, v;
+    assert(labels_copy(w, &v) == LABELS_OK);
+    assert(v.first == w.first && v.last == w.last && v.shade == w.shade && v.left == w.left && v.right == w.right);
+    assert(labels_spill(1, -128, 65535, 3, INT64_MAX, UINT64_MAX, p, s, 255, &v) == LABELS_OK);
+    assert(v.first == w.first && v.last == w.last && v.shade == w.shade && v.left == w.left && v.right == w.right);
+    assert(labels_floats(1, 2, 3, 4, 5, 6, 7, 8, p, 0.125f, &q) == LABELS_OK);
+    assert(q.x == 37.375 && q.y == INT64_MIN);
+}
+
+static void strings(void) {
+    const char input[] = "naïve\0∞";
+    labels_text out, error;
+    assert(labels_label(NULL, 1, &out, &error) == LABELS_INVALID);
+    assert(labels_label(input, SIZE_MAX, &out, &error) == LABELS_INVALID);
+    assert(labels_label("\xed\xa0\x80", 3, &out, &error) == LABELS_INVALID);
+    assert(labels_label("\xc3", 1, &out, &error) == LABELS_INVALID);
+    assert(labels_label(input, 0, NULL, &error) == LABELS_INVALID);
+    assert(labels_label(input, 0, &out, NULL) == LABELS_INVALID);
+    assert(labels_label(NULL, 0, &out, &error) == LABELS_FAILED);
+    assert(!out.data && !out.size && error.size == 11 && memcmp(error.data, "empty label", 11) == 0);
+    labels_drop(&error);
+    assert(!error.data && !error.size);
+    assert(labels_label(input, sizeof input - 1, &out, &error) == LABELS_OK);
+    assert(!error.data && !error.size && out.size == sizeof input && out.data[0] == '#' && memcmp(out.data + 1, input, sizeof input - 1) == 0);
+    labels_drop(&out);
+}
+
+static void buffers(void) {
+    static uint8_t bytes[262143];
+    for (size_t i = 0; i < sizeof bytes; ++i) bytes[i] = (uint8_t)i;
+    labels_bytes out;
+    uint8_t b = 12;
+    assert(labels_at(bytes, 10, 10, &b) == LABELS_FAULT && !b);
+    assert(labels_at(bytes, 10, 9, &b) == LABELS_OK && b == 9);
+    assert(labels_generic(NULL, 0, &out) == LABELS_OK && !out.data && !out.size);
+    assert(labels_generic(bytes, sizeof bytes, &out) == LABELS_OK && out.size == sizeof bytes && memcmp(out.data, bytes, out.size) == 0);
+    labels_drop_bytes(&out);
+    assert(labels_head(bytes, sizeof bytes, &out) == LABELS_OK && out.size == sizeof bytes);
+    assert(out.data[0] == 42 && bytes[0] == 0 && memcmp(out.data + 1, bytes + 1, out.size - 1) == 0);
+    labels_drop_bytes(&out);
+    assert(labels_backwards(bytes, sizeof bytes, &out) == LABELS_OK && out.size == sizeof bytes);
+    for (size_t i = 0; i < out.size; ++i) assert(out.data[i] == bytes[out.size - i - 1]);
+    labels_drop_bytes(&out);
+}
+
+int main(void) {
+    unsigned state = _mm_getcsr();
+    _mm_setcsr(0x3f80);
+    errno = EBUSY;
+    integers();
+    records();
+    double a, b;
+    assert(labels_rounded(1.75, &a, &b) == LABELS_OK && a == 2.0 && b == 0.0);
+    assert(labels_rounded(-1.75, &a, &b) == LABELS_FAILED && a == 0.0 && b == -1.75);
+    strings();
+    buffers();
+    int64_t value;
+    assert(labels_depth(40000, &value) == LABELS_OK && value == 800020000);
+    assert(errno == EBUSY);
+    assert(_mm_getcsr() == 0x3f80);
+    _mm_setcsr(state);
+    return 0;
+}
