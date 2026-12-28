@@ -10,7 +10,7 @@ wrong : ∀ (A =). List A → List Text
   xs ↦ flat_map (numbered xs) (i, a ↦ flat_map (numbered xs) (j, b ↦ fits (i, j) (a, b) ▷ (True ↦ []; False ↦ [decimal i ⧺ " and " ⧺ decimal j])))
 
 fits : ∀ (A =). (ℤ × ℤ) × (A × A) → Bool
-  (i, j), (a, b) ↦ order a b = order i j ∧ (a < b) = (i < j) ∧ (a ≥ b) = (i ≥ j) ∧ (hash a = hash b) = (i = j)
+  (i, j), (a, b) ↦ order a b = order i j ∧ order b a = order j i ∧ (a < b) = (i < j) ∧ (b ≤ a) = (j ≤ i) ∧ (a ≥ b) = (i ≥ j) ∧ (hash a = hash b) = (i = j)
 
 narrow : ℤ → Array Byte
   n ↦ freeze (put_at (array 3 7) 1 (n mod 256))
