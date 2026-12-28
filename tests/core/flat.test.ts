@@ -56,7 +56,7 @@ test.each(["debug", "release"])("division preserves floor rounding and promotion
   expect(answers_of(quotients, profile)(inputs)).toEqual(expected);
 });
 
-const shelves = String.raw`Cell = -32768‥32767
+const shelves = (element: string) => String.raw`Cell = ${element}
 
 change : (Array Cell)¹ × ℤ × ℤ → (Array Cell)¹ × ℤ
   a, i, n ↦ look_at a i ▷ (b, x ↦ (put_at b i (-(n * 499 mod 32768)), x))
@@ -75,8 +75,13 @@ main : Text → Text
       where n = scalars t
 `;
 
-test.each(["debug", "release"])("the shortest possible array bounds every access across calls in %s", (profile) => {
-  const root = write_files({ "main.heron": shelves });
+test.each([
+  ["debug", "-32768‥32767"],
+  ["release", "-32768‥32767"],
+  ["debug", "ℤ"],
+  ["release", "ℤ"],
+] as const)("%s uses the shortest possible array across calls with %s cells", (profile, element) => {
+  const root = write_files({ "main.heron": shelves(element) });
   const binary = root + "/main";
   const built = run(compiler(), "", "build", "--profile=" + profile, root + "/main.heron", binary);
   expect(built.stderr).toBe("");
