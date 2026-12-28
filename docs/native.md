@@ -183,6 +183,14 @@ heron build main.heron notes
 
 `batch` executes trusted setup or transaction SQL with no bound values. Use [the checked reader](std.md#sqlite) and `execute` for data. A successful call gives back the connection and a list of typed rows. A command without `RETURNING` gives an empty list. Use `prepare` and `step` to read one row at a time. `More statement row` carries the next statement ticket. `Done db` has finished the statement. Use `finish statement` to take back the database early.
 
+For an import, pass `execute_many` the rows and a function that makes a checked `Command` for one row. For example, if `save` inserts an expense, use the following in place of a recursive loop.
+
+```heron
+    db ← execute_many db rows (Expense id name shop cents ↦ save id name shop cents)
+```
+
+The commands run in order in a savepoint. The first failure undoes the import and returns the error. A successful import commits only if there is no enclosing transaction. If SQLite itself interrupts the entire transaction or the driver cannot undo the import, the driver closes the connection. An empty list leaves the connection alone. Use `execute` for a query that returns rows.
+
 A connection keeps the eight most recently used statements. It resets them, clears all bindings and binds the new values on each use. An evicted statement is finalized, and closing the connection finalizes the rest. `execute` prepares, reads and finishes on the worker in one call for a small result. It fetches more batches for larger results. `prepare`, `step` and `finish` still give control over individual rows.
 
 The connection belongs to one worker, including finalization and close. The default busy timeout is zero. A lock conflict returns `Busy extended_code message`. Other SQLite errors give `Sqlite primary_code extended_code message`. A conversion error gives `Invalid message`. A failed query finishes its statement and returns `QueryError db error`. This includes syntax, constraint, busy and row conversion errors. The connection remains open. You can handle the error inside the task and use `db` again, including in a transaction if SQLite kept it open. An error opening or closing a connection, or a lost connection, gives a plain `DbError`.
@@ -203,6 +211,7 @@ dest="$PWD/build/sqlite"
 mkdir -p "$dest/vendor"
 cp "$lib/crt1.o" "$lib/libc.a" "$dest/vendor/"
 cp "$package/sqlite.heron" "$dest/"
+cp -R "$package/many" "$dest/"
 gcc -O2 -fno-pie -nostdinc -isystem "$inc" -isystem "$(gcc -print-file-name=include)" \
     -DSQLITE_OMIT_LOAD_EXTENSION -Dmalloc=heron_sqlite_malloc -Dfree=heron_sqlite_free \
     -c "$SQLITE/sqlite3.c" -o "$dest/vendor/sqlite3.o"
