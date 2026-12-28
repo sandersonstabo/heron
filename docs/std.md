@@ -2,7 +2,7 @@
 
 The library is written in Heron and lives inside the compiler, so there is nothing to install and no version to choose. `use std/format/json` brings in everything the module gives, `use std/format/json (parse_json)` only the names listed, and `use std/text/text as t` puts them behind a name, as in `t.split`.
 
-Use `heron show decode` to find modules that give a name. `heron show std/format/csv` lists the declarations you can use and `heron show std/format/csv decode` prints that signature alone. `heron show prelude` lists the declarations available in every program. A group such as `heron show std/protocol/http Client` also lists every port it includes, down to the individual operations.
+Use `heron show decode` to find modules that give a name in your project, its packages and the standard library. `heron show std/format/csv` lists the public declarations. Give a second name for the signature and the order of named arguments. For instance, `heron show std/text/text split` shows `split input separator`. After `heron add sqlite`, try `heron show sqlite` and `heron show sqlite execute_many`. `heron show prelude` lists the declarations available in every program. A group such as `heron show std/protocol/http Client` also lists every port it includes, down to the individual operations.
 
 When a tag clashes with another name, use `use std/language/code (type Code)` to import the type alone. You can then name a different tag `Local` in the same file.
 

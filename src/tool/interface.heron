@@ -1,67 +1,124 @@
 gives interface
 
-use data/list (contains, flatten)
+use data/list (contains, flatten, any)
+use data/order (sorted)
 use data/table
+use library/lines (place)
+use names/path (file_flaw, module_file, place_below)
 use names/resolve (ports_in)
 use names/scope (primitives, prelude_name)
 use names/similar (nearest)
-use std/data/list (zip)
-use std/text/text (lines, starts_with, trim, split_once)
+use std/data/list (unique_by)
+use std/system/file (file_facts)
+use std/text/text (split, starts_with, trim, split_once, holds)
 use syntax/parser (parse)
 use syntax/tree
-use tool/project (project_from, library_project)
+use tool/command (files_in, is_heron_file)
+use tool/packages/files (optional)
+use tool/packages/resolve as installed
+use tool/project (root_of, project_from, loaded, Reading, Project)
 use tool/show (Style)
 use tool/standard (standard_module, modules_giving, prelude, library_book)
 
-Header = Public Text ⊎ Opaque Text Text ⊎ Group Text
+Header = Public Text ⊎ Call Text (List Text) ⊎ Opaque Text Text ⊎ Group Text
+Answer = Display Text ⊎ Members Text Text
 
-interface : Text × Maybe Text → Text ✗ Text
-  "prelude", name  ↦ offered "prelude" name prelude
-  path, name       ↦ standard_module path ▷ (
-      Some source ↦ offered path name source;
-      None ✗ "No standard module `" ⧺ path ⧺ "`. Try `heron show std/data/list`.\n" when starts_with path "std/";
-      None ↦ located path when name = None;
-      None ✗ "Give a standard module such as `std/data/list`, or `prelude`.\n")
+interface : Text × Maybe Text ⇝¹ Text ✗ Text needs here, folder, file_facts, installed.Links
+  "prelude", name  ⇒ ! built_in name
+  path, name   when path = "std" ∨ starts_with path "std/" ⇒
+    source = standard_module path ▷ (Some t ↦ t; None ✗ "No standard module `" ⧺ path ⧺ "`. Try `heron show std/data/list`.\n")
+    ⇒ described path name source (project_from Plain "/" [(path, ".")])
+  path, name ⇒
+    home     ← () @ here
+    root     ← root_of home "."
+    packages ← installed.libraries [root] installed.empty
+    file     = module_file root path
+    source   ← file_flaw path ▷ (None ↦ optional (installed.source_at packages file); Some _ ↦ answer None)
+    ⇒ source ▷ (
+        Some t ↦ described path name t ((project_from Plain home [(file, root)]) {libraries = packages});
+        None ↦ located home root packages path when name = None ∧ ¬ holds path "/";
+        None ✗ "No module `" ⧺ path ⧺ "` in the project or its packages.\n")
 
-located : Text → Text ✗ Text
-  w ↦ modules_giving w ▷ (
-      [] ↦ offered "prelude" (Some w) prelude;
-      paths ↦ join (map paths (path ↦ "heron show " ⧺ path ⧺ " " ⧺ w ⧺ "\n")) "")
+located : Text × Text × installed.Libraries × Text ⇝¹ Text ✗ Text needs folder, read
+  home, root, packages, w ⇒
+    top   ← root @ folder ▷ (✗ e ✗ explained e)
+    files ← any top is_heron_file ∨ contains top "heron.packages" ▷ (True ↦ files_in [root] []; False ↦ answer [])
+    paths ← giving home root packages (files ⧺ map (entries packages.files) (path, _ ↦ path)) w []
+    ! sorted (unique_by (paths ⧺ modules_giving w) (path ↦ path)) ▷ (
+        [] ↦ built_in (Some w) ▷ (✗ _ ✗ "No module or public name `" ⧺ w ⧺ "` in this project, its packages or the standard library.\n");
+        found ↦ join (map found (path ↦ "heron show " ⧺ path ⧺ " " ⧺ w ⧺ "\n")) "")
 
-offered : Text × Maybe Text × Text → Text ✗ Text
-  path, wanted, source ↦ select path wanted names declared
-      where ds = parse source ▷ (ds ↦ ds; ✗ _ ✗ "Could not read `" ⧺ path ⧺ "`.\n"),
-            names = keep (flatten (map ds (Exports _ ws ↦ ws; _ ↦ []))) (Given name _ ↦ ¬ starts_with name "system_"),
-            declared = fold (zip ds (keep (lines source) (s ↦ s ≠ "" ∧ ¬ starts_with s " "))) Empty record
+giving : Text × Text × installed.Libraries × List Text × Text × List Text ⇝¹ List Text needs read
+  _, _, _, [], _, found                         ⇒ ! found
+  home, root, packages, file ∷ files, w, found  ⇒
+    path  = place_below home root file
+    found ← file_flaw path ▷ (None ↦ answer found when path = "std" ∨ starts_with path "std/"; None ↦ offered (installed.source_at packages file) path w found; Some _ ↦ answer found)
+    ⇒ giving home root packages files w found
 
-record : Table Header × (Definition × Text) → Table Header
-  table, (Signature _ w _ _, line)  ↦ put table w (Public line)
-  table, (Alias _ w _, line)        ↦ put table w (Public line)
-  table, (Ports _ w _, line)        ↦ put table w (Group line)
-  table, (ReadWith _ w _ _, line)   ↦ put table w (Public line)
-  table, (DataType _ w vs _, line)  ↦ put table w (Opaque line (join (w ∷ vs) " "))
-  table, (Value _ w _ _, line)      ↦ put table w (Public (split_once line "=" ▷ (Some (before, _) ↦ trim before; None ↦ w)))
-  table, _                          ↦ table
+offered : Text × Text × Text × List Text ⇝¹ List Text needs read
+  file, path, w, found ⇒
+    source ← file @ read ▷ (✗ _ ↦ "")
+    ! holds source w ∧ (parse source ▷ (ds ↦ any (public_names ds) (Given name _ ↦ name = w); ✗ _ ↦ False)) ▷ (True ↦ path ∷ found; False ↦ found)
 
-select : Text × Maybe Text × List Given × Table Header → Text ✗ Text
-  _, None, names, declared       ↦ join (map names (offering ↦ declaration declared offering)) ""
-  _, Some w, _, _                ↦ "`" ⧺ w ⧺ "` is built in. Use it directly.\n"   when contains primitives w
+built_in : Maybe Text → Text ✗ Text
+  name ↦ summary "prelude" name prelude ▷ (Display t ↦ t; Members line _ ↦ line)
+
+described : Text × Maybe Text × Text × Project ⇝¹ Text ✗ Text needs read
+  path, wanted, source, project ⇒ ⇒ summary path wanted source ▷ (
+      Display t ↦ answer t;
+      Members line w ↦ members project line w)
+
+members : Project × Text × Text ⇝¹ Text ✗ Text needs read
+  project, line, group ⇒
+    linked ← loaded FirstRead project
+    core   = library_book prelude_name ▷ (Some book ↦ book; None ✗ "Could not open the prelude.\n")
+    ! line ⧺ "needs " ⧺ join (ports_in (core.file ∷ linked.files) (project.roots ▷ (path ∷ _ ↦ path; [] ↦ "")) group) ", " ⧺ "\n"
+
+public_names : List Definition → List Given
+  ds ↦ keep (flatten (map ds (Exports _ ws ↦ ws; _ ↦ []))) (Given name _ ↦ ¬ starts_with name "system_")
+
+summary : Text × Maybe Text × Text → Answer ✗ Text
+  path, wanted, source ↦ select path wanted (public_names ds) (headers ds (split source "\n") 0 Empty)
+      where ds = parse source ▷ (ds ↦ ds; ✗ _ ✗ "Could not read `" ⧺ path ⧺ "`.\n")
+
+headers : List Definition × List Text × ℤ × Table Header → Table Header
+  [], _, _, table                  ↦ table
+  _, [], _, table                  ↦ table
+  d ∷ ds, line ∷ lines, at, table  ↦ place d < next ▷ (
+      True ↦ headers ds lines next (record table d (trim line));
+      False ↦ headers (d ∷ ds) lines next table)
+      where next = at + scalars line + 1
+
+record : Table Header × Definition × Text → Table Header
+  table, Signature _ w _ rules, line  ↦ put table w (Call line (arguments rules))
+  table, Alias _ w _, line            ↦ put table w (Public line)
+  table, Ports _ w _, line            ↦ put table w (Group line)
+  table, ReadWith _ w _ _, line       ↦ put table w (Public line)
+  table, DataType _ w vs _, line      ↦ put table w (Opaque line (join (w ∷ vs) " "))
+  table, Value _ w _ _, line          ↦ put table w (Public (split_once line "=" ▷ (Some (before, _) ↦ trim before; None ↦ w)))
+  table, _, _                         ↦ table
+
+arguments : List Rule → List Text
+  []           ↦ []
+  rule ∷ rest  ↦ #names > 1 ∧ ¬ contains names "_" ▷ (True ↦ names; False ↦ arguments rest)
+      where patterns = rule ▷ (Function (Clause _ _ ps _ _ _) ↦ ps; Script _ ps _ _ ↦ ps; _ ↦ []),
+            names = map patterns (Bind _ name ↦ name; _ ↦ "_")
+
+select : Text × Maybe Text × List Given × Table Header → Answer ✗ Text
+  _, None, names, declared       ↦ Display (join (map names (offering ↦ declaration declared offering)) "")
+  "prelude", Some w, _, _        ↦ Display ("`" ⧺ w ⧺ "` is built in. Use it directly.\n")   when contains primitives w
   path, Some w, names, declared  ↦ keep names (Given name _ ↦ name = w) ▷ (
       offering ∷ _ ↦ find declared w ▷ (
-          Some (Group line) ↦ line ⧺ "\nneeds " ⧺ join (members path w) ", " ⧺ "\n";
-          _ ↦ declaration declared offering);
+          Some (Group line) ↦ Members (line ⧺ "\n") w;
+          Some (Call line args) ↦ Display (line ⧺ "\n  " ⧺ w ⧺ " " ⧺ join args " " ⧺ "\n") when args ≠ [];
+          _ ↦ Display (declaration declared offering));
       [] ✗ "`" ⧺ path ⧺ "` does not give `" ⧺ w ⧺ "`." ⧺ hint ⧺ "\n"
       where hint = nearest w (map names (Given name _ ↦ name)) ▷ (Some found ↦ " Did you mean `" ⧺ found ⧺ "`?"; None ↦ ""))
 
 declaration : Table Header × Given → Text
   declared, Given w opened ↦ (find declared w ▷ (
       Some (Public line) ↦ line;
+      Some (Call line _) ↦ line;
       Some (Opaque full hidden) ↦ opened ▷ (True ↦ full; False ↦ hidden);
       Some (Group line) ↦ line;
       None ↦ w)) ⧺ "\n"
-
-members : Text × Text → List Text ✗ Text
-  path, group ↦ library_book prelude_name ▷ (
-      Some core ↦ ports_in (core.file ∷ project.files) path group;
-      None ✗ "Could not open the prelude.\n")
-      where project = library_project (project_from Plain "/" [(path, ".")])
