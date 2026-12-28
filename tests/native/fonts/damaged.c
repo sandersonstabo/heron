@@ -65,6 +65,35 @@ static void collection(uint8_t *file, uint32_t size) {
     free(packet);
 }
 
+static void checked_payload(uint8_t *packet, uint32_t size, uint8_t *tag, uint32_t at) {
+    uint32_t sum = be32(tag + 4);
+    uint8_t *byte = packet + 8 + be32(tag + 8) + at;
+    uint8_t was = *byte;
+    *byte ^= 0xff;
+    put_word(tag + 4, sum + ((uint32_t)(*byte - was) << (24 - 8 * (at % 4))));
+    font_book *book = NULL;
+    memcpy(packet + 4, &size, 4);
+    int status = load_fonts(packet, size + 16, &book);
+    if (!status) {
+        uint32_t run[] = {0, 0x41800000, 0, 0, 0, 0, 3, 0x636261};
+        heron_bytes bytes;
+        status = layout_runs(book, (uint8_t *)run, sizeof(run) - 1, &bytes);
+        if (!status) {
+            assert(bytes.size >= 16 && bytes.size % 28 == 16);
+            if (bytes.size >= 44) {
+                uint32_t request[] = {0, 0x41800000, 0};
+                memcpy(&request[2], bytes.data + 16, 4);
+                status = draw_paths(book, (uint8_t *)request, sizeof(request), &bytes);
+                if (!status) assert(bytes.size >= 4 && bytes.size % 4 == 0);
+            }
+        }
+    }
+    assert(status <= 0);
+    close_fonts(book);
+    *byte = was;
+    put_word(tag + 4, sum);
+}
+
 static void exercise(uint8_t *packet, uint32_t size) {
     uint8_t *file = packet + 8;
     collection(file, size);
@@ -81,6 +110,7 @@ static void exercise(uint8_t *packet, uint32_t size) {
             rejected(packet, size);
             tag[j] ^= 128;
         }
+        for (uint32_t j = 0; j < length; j += 1 + length / 8) checked_payload(packet, size, tag, j);
         for (uint32_t j = 0; j < length; j += 1 + length / 64) {
             if (!memcmp(tag, "head", 4) && j >= 8 && j < 12) continue;
             file[offset + j] ^= 1u << (j % 8);
