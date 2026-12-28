@@ -1,5 +1,7 @@
 gives to_hex, from_hex, NotHexText ⊎
 
+use std/data/array (array_by)
+use std/data/blocks (block_instructions, loaded, stored, permuted, windows)
 use std/data/words (load32, load64, store32, store64)
 
 Long       = ℤ mod 2^64
@@ -8,8 +10,28 @@ NotHexText = NotHexText ℤ
 
 digits : Array Byte = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102]
 
+repeated : Byte^8 → Byte^64
+  word ↦ word ⧺ word ⧺ word ⧺ word ⧺ word ⧺ word ⧺ word ⧺ word
+
+alphabet : Byte^64 = loaded (digits ⧺ digits ⧺ digits ⧺ digits) 0 64
+twice : Byte^64 = loaded (array_by 64 (i ↦ i / 2 mod 32)) 0 64
+high_then_low : Byte^64 = repeated [4, 8, 20, 24, 36, 40, 52, 56]
+
+nibble_indices : Byte^64 → Byte^64
+  data ↦ windows (permuted data twice) high_then_low
+
+groups : (Array Byte)¹ × Array Byte × ℤ × ℤ → (Array Byte)¹
+  made, b, i, j  ↦ groups (stored made j 64 (permuted alphabet (nibble_indices (loaded b i 32)))) b (i + 32) (j + 64)   when i + 32 ≤ #b
+  made, b, i, _  ↦ made   when i ≥ #b
+  made, b, i, j  ↦ stored made j (n * 2) (permuted alphabet (nibble_indices (loaded b i n)))   where n = #b - i
+
+law groups
+  ∀ b : Array Byte. freeze (groups (array (#b * 2) 0) b 0 0) = freeze (encoded (array (#b * 2) 0) b (#b - 4) 0)
+  ∀ b : Byte^65. freeze (groups (array 130 0) b 0 0) = freeze (encoded (array 130 0) b 61 0)
+
 to_hex : Array Byte → Text
-  content ↦ system_text (freeze (encoded (array (#content * 2) 0) content (#content - 4) 0))
+  content  ↦ system_text (freeze (groups (array (#content * 2) 0) content 0 0))   when block_instructions ()
+  content  ↦ system_text (freeze (encoded (array (#content * 2) 0) content (#content - 4) 0))
 
 encoded : (Array Byte)¹ × Array Byte × ℤ × ℤ → (Array Byte)¹
   made, content, last, at  ↦ encoded (store64 made (at * 2) letters) content last (at + 4)   when at ≤ last
@@ -25,8 +47,53 @@ last_digits : (Array Byte)¹ × Array Byte × ℤ → (Array Byte)¹
   made, content, at  ↦ made   when at ≥ #content
   made, content, at  ↦ last_digits (put_at (put_at made (at * 2) (item_at digits (n / 16))) (at * 2 + 1) (item_at digits (n mod 16))) content (at + 1)   where n = item_at content at
 
+digit_table : Bool → Byte^64
+  checking ↦ loaded (array_by 64 (i ↦ entry ((i + 16) mod 64 + 48) checking)) 0 64
+
+entry : 48‥111 × Bool → Byte
+  c, checking ↦ value_of c 0 ▷ (
+      _ ↦ c when checking;
+      n ↦ n;
+      ✗ _ ↦ c + 1)
+
+valid : Byte^64 = digit_table True
+codes : Byte^64 = digit_table False
+law digit_table
+  ∀ c : Byte. value_of c 0 ▷ (
+      n ↦ item_at (digit_table True) (c mod 64) = c ∧ item_at (digit_table False) (c mod 64) = n;
+      ✗ _ ↦ item_at (digit_table True) (c mod 64) ≠ c)
+
+swapped : Byte^64 = repeated [4, 0, 20, 16, 36, 32, 52, 48]
+pairs : Byte^64 = repeated [4, 20, 36, 52, 0, 0, 0, 0]
+together : Byte^64 = loaded (array_by 32 (i ↦ (i + i / 4 * 4) mod 64)) 0 32
+
+pairs_of : Byte^64 → Byte^64
+  data ↦ windows (permuted codes data) swapped
+
+joined : Byte^64 → Byte^64
+  data ↦ permuted (windows data pairs) together
+
+unpacked : (Array Byte)¹ × Array Byte × ℤ × ℤ → (Array Byte)¹ ✗ NotHexText
+  made, b, i, j  ↦ permuted valid data = data ▷ (
+      True ↦ unpacked (stored made j 32 (joined (pairs_of data))) b (i + 64) (j + 32);
+      False ↦ last_pairs made b j (#b / 2))   when i + 64 ≤ #b
+      where data = loaded b i 64
+  made, b, i, _  ↦ made   when i ≥ #b
+  made, b, i, j  ↦ loaded (permuted valid data) 0 n = data ▷ (
+      True ↦ stored made j m (joined (pairs_of data));
+      False ↦ last_pairs made b j (#b / 2))
+      where n = #b - i, m = n / 2, data = loaded b i n
+
+law unpacked
+  ∀ b : Byte^65. freeze (unpacked (array 65 0) (bytes (to_hex b)) 0 0) = b
+  ∀ b : Array Byte. freeze (unpacked (array (#b) 0) (bytes (to_hex b)) 0 0) = b
+
+read_into : (Array Byte)¹ × Array Byte → (Array Byte)¹ ✗ NotHexText
+  made, b  ↦ unpacked made b 0 0   when block_instructions ()
+  made, b  ↦ decoded made b 0 (#b / 2 - 4)
+
 from_hex : Text → Array Byte ✗ NotHexText
-  t ↦ #written mod 2 = 0 ▷ (True ↦ freeze (decoded (array (#written / 2) 0) written 0 (#written / 2 - 4)); False ✗ NotHexText (#written))   where written = bytes t
+  t ↦ #written mod 2 = 0 ▷ (True ↦ freeze (read_into (array (#written / 2) 0) written); False ✗ NotHexText (#written))   where written = bytes t
 
 decoded : (Array Byte)¹ × Array Byte × ℤ × ℤ → (Array Byte)¹ ✗ NotHexText
   made, written, at, last  ↦ (src ∧ high) = 0 ∧ ((letters ∨ numbers) ∧ high) = high ▷ (
