@@ -57,6 +57,7 @@ compared : Plan Sample → Text ✗ Text
 test("nullable array elements round-trip and malformed binary values fail", () => {
   const root = write_files({
     "laws.heron": `use std/database/binary
+use std/data/bytes (place_of)
 
 roundtrip : List (Maybe (-2147483648‥2147483647)) → Bool
   xs ↦ encoded (parameter (array (int4 ())) widened) ▷ (b, _ ↦ field (array (int4 ())) [b] 0 ▷ (actual ↦ actual = widened; ✗ _ ↦ False); ✗ _ ↦ False)
@@ -82,6 +83,12 @@ fits_small : ℤ → Bool
 
 law fits_small
   ∀ n. fits_small n = (n ∈ -32768‥32767)
+
+text_ok : Text → Bool
+  t ↦ encoded (parameter (array (varchar ())) [None, Some "", Some t]) ▷ (_, _ ↦ True; ✗ _ ↦ False)
+
+law text_ok
+  ∀ t. text_ok t = (place_of (bytes t) 0 0 = None)
 
 utf8 : Array Byte → Bool
   b ↦ field (string ()) [Some b] 0 ▷ (_ ↦ True; ✗ _ ↦ False)
