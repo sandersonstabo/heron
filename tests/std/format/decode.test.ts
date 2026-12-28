@@ -46,3 +46,19 @@ test("typed text decoders distinguish wrong fields from broken syntax and name t
     expect(syntax.stderr).toContain("^");
   }
 });
+
+test("typed CSV failures point into the original input across blank records, quotes and mixed newlines", () => {
+  const program = build_text(source, "build");
+  const message = (input: string) => run(program, input, "csv", "input").stderr;
+  for (const newline of ["\r", "\n", "\r\n"]) {
+    const rows = ["note,workers", "old,3", "", '""', '"first\nÅ\t""x""",0'];
+    expect(message(rows.join(newline))).toBe(
+      '[MISFIT]: 0 is not in 1‥, at `workers`\n\n  input:6:10\n  6 | Å ""x""",0\n    |          ^\n',
+    );
+    expect(message(["note,workers", "value"].join(newline))).toBe(
+      "[MISFIT]: the field `workers` is missing\n\n  input:2:1\n  2 | value\n    | ^\n",
+    );
+    expect(message(["workers,note,workers", "no,ok,3"].join(newline))).toContain("input:2:1\n  2 | no,ok,3\n    | ^");
+    expect(message(["note,workers", "a,", ""].join(newline))).toContain("input:2:3\n  2 | a,\n    |   ^");
+  }
+});

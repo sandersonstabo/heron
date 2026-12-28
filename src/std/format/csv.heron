@@ -5,15 +5,50 @@ use std/encoding/base64 (to_base64)
 use std/format/plain
 use std/format/scan
 use std/number/float (show_float)
-use std/text/text (characters, replace)
+use std/number/integer (whole, type NotNumber)
+use std/text/text (characters, from_characters, replace)
 
 decode : ∀ A. Text × Shape A → A ✗ BadText ⊎ Unfit
   t, wanted ↦ from_words (Row (named_rows (read_csv t))) wanted
 
 decode_at : ∀ A. Text × Text × Shape A → A ✗ Text
   name, source, wanted ↦ decode source wanted ▷ (
-      ✗ Unfit at why ✗ explain_misfit (Unfit at why) ⧺ "\n  " ⧺ name ⧺ "\n";
+      ✗ Unfit path why ✗ misfit_at name (bytes source) path why;
       ✗ error ✗ explain_text name source error)
+
+misfit_at : Text × Array Byte × List Text × Text → Text
+  name, src, index ∷ fields, why  ↦ field_position src index fields ▷ (
+      at ↦ explain_misfit (Unfit fields why) ⧺ location name src at;
+      ✗ _ ↦ explain_misfit (Unfit (index ∷ fields) why) ⧺ "\n  " ⧺ name ⧺ "\n")
+  name, _, [], why                ↦ explain_misfit (Unfit [] why) ⧺ "\n  " ⧺ name ⧺ "\n"
+
+location : Text × Array Byte × ℤ → Text
+  name, src, at ↦ text_location name displayed line column
+      where (start, end, line) = source_line src at 0 0 1, column = scalars (text_between src start at) + 1,
+            displayed = from_characters (map (characters (text_between src start end)) (c ↦ code c < 32 ∨ code c ∈ 127‥159 ▷ (True ↦ ' '; False ↦ c)))
+
+source_line : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ × ℤ
+  src, place, at, start, line  ↦ (start, at, line)   when at ≥ #src ∨ at ≥ place ∧ (byte_at src at = 10 ∨ byte_at src at = 13)
+  src, place, at, _, line      ↦ source_line src place (at + 1) (at + 1) (line + 1)   when byte_at src at = 10 ∨ byte_at src at = 13 ∧ byte_at src (at + 1) ≠ 10
+  src, place, at, start, line  ↦ source_line src place (at + 1) start line
+
+field_position : Array Byte × Text × List Text → ℤ ✗ Slip ⊎ NotNumber
+  src, index, fields ↦ fields ▷ (field ∷ _ ↦ cell_position src start names field; [] ↦ start)
+      where (names, first) = row_at src (bytes ",") 0, start = data_row src first (whole index)
+
+data_row : Array Byte × ℤ × ℤ → ℤ ✗ Slip
+  trust finishes
+  src, at, _      ✗ Slip at "the row is missing"   when at ≥ #src
+  src, at, index  ↦ row_at src (bytes ",") at ▷ (
+      [""], next ↦ data_row src next index;
+      _, _ ↦ at when index = 0;
+      _, next ↦ data_row src next (index - 1))
+
+cell_position : Array Byte × ℤ × List Text × Text → ℤ ✗ Slip
+  src, at, name ∷ rest, wanted  ↦ cell_at src (bytes ",") at ▷ (
+      _, Next next ↦ cell_position src next rest wanted;
+      _, Over _ ↦ at)   when name ≠ wanted
+  _, at, _, _                   ↦ at
 
 encode : ∀ A. A × Shape A → Text ✗ Unfit
   x, given_shape ↦ csv_text (columns_of given_shape ∷ cell_rows (to_plain x given_shape))
@@ -55,9 +90,12 @@ row_at : Array Byte × Array Byte × ℤ → List Text × ℤ ✗ Slip
 
 each_cell : Array Byte × Array Byte × ℤ × List Text → List Text × ℤ ✗ Slip
   trust finishes
-  src, mark, at, found  ↦ (byte_at src at = 34 ▷ (True ↦ quoted_cell src (at + 1) (at + 1) ""; False ↦ plain_end src mark at ▷ (end ↦ (text_part src at end, end)))) ▷ (cell, end ↦ cell_ending src mark end ▷ (
-      Next after ↦ each_cell src mark after (cell ∷ found);
-      Over after ↦ (reverse (cell ∷ found), after)))
+  src, mark, at, found  ↦ cell_at src mark at ▷ (
+      cell, Next after ↦ each_cell src mark after (cell ∷ found);
+      cell, Over after ↦ (reverse (cell ∷ found), after))
+
+cell_at : Array Byte × Array Byte × ℤ → Text × Ending ✗ Slip
+  src, mark, at ↦ (byte_at src at = 34 ▷ (True ↦ quoted_cell src (at + 1) (at + 1) ""; False ↦ plain_end src mark at ▷ (end ↦ (text_part src at end, end)))) ▷ (cell, end ↦ (cell, cell_ending src mark end))
 
 Ending = Next ℤ ⊎ Over ℤ
 
