@@ -56,6 +56,13 @@ test.each(["debug", "release"])("higher order library calls agree with source in
   compare_builds(file, profile);
 });
 
+test("release folds library tables and their callers as it would from source", () => {
+  const file = program(
+    "use std/compress/brotli (pack)\n\nmain : Text → Text\n  t ↦ decimal (#(pack (bytes t)))\n",
+  );
+  expect(compare_builds(file, "release")).toBe(0);
+});
+
 test("library diagnostics keep their positions even in unused definitions", () => {
   for (const expression of ["trim 0", "map 1 2", "nonexistent", "t"]) {
     const file = program(
