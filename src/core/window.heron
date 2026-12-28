@@ -1,0 +1,74 @@
+gives covered
+
+use core/alive (mentioned, is_live)
+use core/induction (opposite, condition)
+use core/rename (renamed)
+use core/term
+use core/summary
+use data/slots
+use data/list (any)
+use machine/encode (less, less_equal, greater, greater_equal)
+
+End    = End {size : ℤ, base : ℤ, last : ℤ}
+Window = Window {facts : Atom → Span, sizes : Slots ℤ, offsets : Slots (ℤ × ℤ), ends : List End, starts : List (ℤ × ℤ), reads : List (ℤ × ℤ × ℤ)}
+
+covered : Term × (Atom → Span) × Slots ℤ → Term
+  t, _, Vacant     ↦ t
+  t, facts, sizes  ↦ within (Window {facts, sizes, offsets = Vacant, ends = [], starts = [], reads = []}) t
+
+position : Window × ℤ → ℤ × ℤ
+  w, v ↦ slot_for w.offsets v ▷ (Some p ↦ p; None ↦ (v, 0))
+
+shifted : Window × ℤ × Op → Window
+  w, v, Math op (Var i) (Word n)  ↦ w {offsets = with_slot w.offsets v (base, delta + step)}
+      when (op = "+" ∨ op = "-") ∧ n mod 2 = 1
+      where (base, delta) = position w i, step = op = "+" ▷ (True ↦ n / 2; False ↦ -(n / 2))
+  w, _, _                         ↦ w
+
+bounded : Window × ℤ × Atom × Atom → Window
+  w, c, Var i, Var length  ↦ slot_for w.sizes length ▷ (
+      Some size ↦ w {ends = End {size, base, last = delta - margin} ∷ w.ends};
+      None ↦ w)
+      when c = less ∨ c = less_equal
+      where (base, delta) = position w i, margin = c = less ▷ (True ↦ 0; False ↦ 1)
+  w, c, Var i, limit       ↦ w.facts limit ▷ (
+      Between low _ ↦ w {starts = (base, delta - low - margin) ∷ w.starts};
+      _ ↦ w)
+      when c = greater ∨ c = greater_equal
+      where (base, delta) = position w i, margin = c = greater ▷ (True ↦ 1; False ↦ 0)
+  w, _, _, _               ↦ w
+
+guarded : Window × Test × Bool → Window
+  w, Ordered c a b, yes  ↦ bounded (bounded w code a b) (opposite code) b a   where code = condition c yes
+  w, _, _                ↦ w
+
+checked : Window × ℤ × ℤ → List Atom × Window
+  w, v, size ↦ (starts ∧ ends ▷ (True ↦ []; False ↦ [Var size]), w {ends = End {size, base, last = delta} ∷ w.ends, starts = (base, delta) ∷ w.starts})
+      where (base, delta) = position w v,
+            starts = (w.facts (Var base) ▷ (Between low _ ↦ low + delta ≥ 0; _ ↦ False)) ∨ any w.starts ((i, first) ↦ i = base ∧ first ≤ delta),
+            ends = any w.ends (e ↦ e.base = base ∧ e.size = size ∧ delta ≤ e.last)
+
+prior : List (ℤ × ℤ × ℤ) × ℤ × ℤ → Maybe ℤ
+  [], _, _                ↦ None
+  (x, y, v) ∷ rest, a, i  ↦ a = x ∧ i = y ▷ (True ↦ Some v; False ↦ prior rest a i)
+
+within : Window × Term → Term
+  w, Set v (Prim "%inside" [Var a, Var i, n, data, Var size]) t  ↦ prior w.reads a i ▷ (
+      Some k ↦ renamed (within w t) (x ↦ x = v ▷ (True ↦ k; False ↦ x)) (l ↦ l);
+      None ↦ Set v (Prim "%inside" (Var a ∷ Var i ∷ n ∷ data ∷ check)) (within (next {reads = (a, i, v) ∷ w.reads}) t))
+      where (check, next) = checked w i size
+  w, Set v (Prim "%store" [a, Var i, x, n, data, Var size]) t  ↦ Set v (Prim "%store" (a ∷ Var i ∷ x ∷ n ∷ data ∷ check)) (within next t)
+      where (check, next) = checked w i size
+  w, Set v op t             ↦ compared w v op (within (shifted w v op) t)
+  w, Branch q a b           ↦ Branch q (within (guarded w q True) a) (within (guarded w q False) b)
+  w, Join l vs a b          ↦ Join l vs (within w a) (within w b)
+  w, Loops blocks t         ↦ Loops (map blocks (Stage l vs body ↦ Stage l vs (within w body))) (within w t)
+  w, Invoke vs f xs fail t  ↦ Invoke vs f xs (fail ▷ (Some (v, other) ↦ Some (v, within w other); None ↦ None)) (within w t)
+  _, t                      ↦ t
+
+compared : Window × ℤ × Op × Term → Term
+  w, v, Math "+" (Var i) (Word k), Branch (Ordered c (Var j) (Var length)) yes no  ↦
+      Set flat (Math "-" (Var length) (Word k)) (Branch (Ordered c (Var i) (Var flat)) yes no)
+      when v = j ∧ is_pointer v ∧ ¬ is_pointer i ∧ slot_for w.sizes length ≠ None ∧ k > 0 ∧ k ≤ small largest_word ∧ k mod 2 = 1 ∧ ¬ is_live (mentioned yes (mentioned no [])) v
+      where flat = v + 1
+  _, v, op, t  ↦ Set v op t
