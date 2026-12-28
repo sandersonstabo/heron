@@ -18,9 +18,9 @@ Span       = Span {start : ℤ, end : ℤ}
 Tls        = Tls {start : ℤ, initialized : ℤ, end : ℤ, alignment : ℤ}
 Space      = Space {stubs : ℤ, metadata : ℤ, bindings : ℤ}
 SectionMap = SectionMap {at : ℤ, positions : Numbered ℤ, names : Table ℤ, parts : List Patch}
-Layout     = Layout {placed : SectionMap, code : Span, constants : Span, data : Span, file_end : ℤ, thread : Tls, got : ℤ, reserved : Space}
+Layout     = Layout {placed : SectionMap, code : Span, constants : Span, data : Span, file_end : ℤ, thread : Tls, got : ℤ, protected_end : ℤ, reserved : Space}
 
-Area   = Code ⊎ Constant ⊎ Value ⊎ Zero ⊎ LocalData ⊎ LocalZero ⊎ Initializer Text
+Area   = Code ⊎ Constant ⊎ Protected ⊎ Value ⊎ Zero ⊎ LocalData ⊎ LocalZero ⊎ Initializer Text
 Part   = Part {id : ℤ, section : Section, area : Area}
 Parts  = List Part
 Output = Output {name : Text, area : Area, alignment : ℤ, pieces : Parts}
@@ -43,8 +43,8 @@ identifier : Text → Bool
 
 layout : Selection × ℤ × ℤ × Space → Layout ✗ Text
   selection, after_code, count, extras ↦ Layout {placed = done, code = Span code_base code.end, constants = Span ro.at constants.end,
-      data = Span rw.at done.at, file_end = initialized.at, thread, got, reserved = Space stubs constants.start rw.at}
-      where parts = flat_map selection.units sections,
+      data = Span rw.at done.at, file_end = initialized.at, thread, got, protected_end, reserved = Space stubs constants.start rw.at}
+      where parts = flat_map selection.units (u ↦ sections u (extras.bindings > 0)),
             outputs = try_map (grouped_by (keep parts ordinary) (p ↦ p.section.name)) output,
             first = SectionMap {at = after_code, positions = Bare, names = put Empty "__ehdr_start" image_base, parts = []},
             functions = place first outputs Code, stubs = aligned functions.at 16, code = Span code_base (stubs + extras.stubs),
@@ -52,16 +52,21 @@ layout : Selection × ℤ × ℤ × Space → Layout ✗ Text
             read = place ro outputs Constant, pre = actions read parts "preinit", init = actions pre parts "init", fini = actions init parts "fini",
             got = aligned fini.at 8, constants = Span (got + count * 8) (got + count * 8 + extras.metadata),
             rw = fini {at = aligned constants.end page, names = put fini.names "_GLOBAL_OFFSET_TABLE_" got},
-            values = place (rw {at = rw.at + extras.bindings}) outputs Value, alignment = fold parts 1 largest_tls,
+            protected = place (rw {at = rw.at + extras.bindings}) outputs Protected,
+            protected_end = aligned protected.at page, values = place (protected {at = protected_end}) outputs Value, alignment = fold parts 1 largest_tls,
             start = aligned values.at alignment, initialized = place (values {at = start}) outputs LocalData,
             zeros = place initialized outputs LocalZero, thread = Tls {start, initialized = initialized.at, end = aligned zeros.at alignment, alignment},
             bss = place (zeros {at = thread.end}) outputs Zero, occupied = fold (entries selection.symbols) bss storage,
             done = with_limits occupied (extras.stubs = 0 ▷ (True ↦ functions.at; False ↦ code.end)) initialized.at thread.end,
             _ = required (after_code ≥ code_base ∧ done.at < 2^31) "the program does not fit the x86-64 small code model"
 
-sections : Unit → Parts
-  u ↦ map active (s ↦ Part {id = u.index, section = s, area = area s})
+sections : Unit × Bool → Parts
+  u, dynamic ↦ map active (s ↦ Part {id = u.index, section = s, area = region s dynamic})
       where active = keep (list_of u.file.sections) (s ↦ allocated s ∧ present u s.index)
+
+region : Section × Bool → Area
+  s, True  ↦ Protected   when writable s ∧ family s.name ".data.rel.ro" ∧ ¬ tls s ∧ ¬ executable s ∧ s.kind = 1
+  s, _     ↦ area s
 
 area : Section → Area
   s  ↦ Initializer "init"      when s.kind = 14

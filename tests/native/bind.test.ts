@@ -58,6 +58,59 @@ test.each(["debug", "release"])("a %s library is loaded only when called, with b
   expect(call("nul")).toMatchObject({ status: 1, stderr: expect.stringContaining("invalid native string") });
 });
 
+test("a frozen library can mix versioned calls, unversioned data, a pointer with an offset and the GOT", () => {
+  const dir = write_files({
+    "main.heron": `use std/language/c (c, NativeError)
+
+port score : ℤ64 → ℤ64 ✗ NativeError
+
+binding = c⟦
+  use scoring
+  score
+⟧
+
+main : List Text ⇝¹ 𝟙 ✗ Text needs print, score
+  _ ⇒
+    n ← 2 @ score ▷ (✗ e ✗ e.message)
+    ⇒ decimal n @ print
+`,
+    "data.c": "long values[] = {3, 4, 5};\n",
+    "scale.c": "long scale(long x) { return x * 10; }\n",
+    "scale.map": "SCALE_1 { global: scale; };\n",
+    "score.h": "int64_t score(int64_t);\n",
+    "score.api": "package scoring\nfunction score i64 -> i64\n",
+    "score.c": `#include <math.h>
+extern long values[], scale(long);
+long *const last = values + 2;
+long score(long x) { return scale((long)hypot(values[0], values[1])) + *last + x; }
+`,
+  });
+  const file = (name: string) => join(dir, name);
+  const library = (name: string, ...options: readonly string[]) =>
+    invoke("cc", "-shared", "-fPIC", file(name + ".c"), ...options, "-o", file("lib" + name + ".so.1"));
+  library("data");
+  library("scale", "-Wl,--version-script=" + file("scale.map"));
+  invoke("cc", "-fPIC", "-c", file("score.c"), "-o", file("score.o"));
+  const pins = invoke(tools.freeze, target, file("score.hni"), file("score.api"), "score.h",
+    "--link", "libscale.so.1", "--link", "libdata.so.1", "--link", "libm.so.6", "score.o", "--", "cc", "-I" + dir, "-B" + dir + "/");
+  const manifest = read(file("score.hni"));
+  expect(manifest).toContain("link libscale.so.1 scale SCALE_1\n");
+  expect(manifest).toContain("link-data libdata.so.1 values\n");
+  expect(manifest).toContain("link libm.so.6 hypot GLIBC_");
+  Effect.runSync(Effect.try(() => {
+    for (const name of ["runtime.hni", "runtime.hni.o", "crt1.o"]) copyFileSync(path(name), file(name));
+    writeFileSync(file("heron.native"), tools.pins.split("\n")[0] + "\n" + pins);
+  }));
+  const exe = file("score");
+  invoke("env", "PATH=", compiler(), "build", file("main.heron"), exe);
+  expect(invoke("env", "LD_LIBRARY_PATH=" + dir, exe)).toBe("57");
+  const changed = write_files({ "scale.map": "SCALE_2 { global: scale; };\n" });
+  library("scale", "-Wl,--version-script=" + join(changed, "scale.map"));
+  const refused = run("env", "", "LD_LIBRARY_PATH=" + dir, exe);
+  expect(refused.status).not.toBe(0);
+  expect(refused.stderr).toContain("SCALE_1");
+});
+
 test("bindings are checked at their declarations before any native code runs", () => {
   const src = read(path("library.heron"));
   for (const [before, after, problem] of [

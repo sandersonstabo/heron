@@ -3,7 +3,7 @@ gives Target ⊎, Manifest ⊎, File ⊎, Entry ⊎, fingerprint, pinned, verifi
 use data/table (Table, put, find)
 use native/binary
 use native/declarations
-use native/dynamic (Import, Kind)
+use native/dynamic (Import, Kind, from_libc, valid_library)
 use native/witness (fact_names)
 use std/data/list (every, any, unique_by, flat_map, try_fold, try_map, numbered)
 use std/encoding/hex (to_hex, from_hex)
@@ -13,7 +13,7 @@ use std/text/text (lines, split_once, split, trim_end, words, holds, sorted)
 
 Target   = Musl ⊎ Glibc
 File     = File {path : Text, hash : Text}
-Entry    = Object File ⊎ Libc Import ⊎ Fact Text ℤ ⊎ Load Text
+Entry    = Object File ⊎ Linked Import ⊎ Fact Text ℤ ⊎ Load Text
 Manifest = Manifest {target : Target, header : Text, source : Text, api : Api, entries : List Entry}
 
 target_name : Target → Text
@@ -51,18 +51,23 @@ chosen : Text → List File ✗ Text
       _ ✗ "expected `use file.hni sha256` on line " ⧺ decimal (i + 1) ⧺ " of heron.native")))
 
 entry_from : List Text → Entry ✗ Text
-  ["object", path, hash]        ↦ Object (file_from path hash)
-  ["libc", name, version]       ↦ Libc (Import name version Procedure)   when identifier name
-  ["libc-data", name, version]  ↦ Libc (Import name version Variable)    when identifier name
-  ["load", library]             ↦ Load library                           when valid_path library ∧ ¬ holds library "/"
-  ["fact", name, value]         ↦ whole value ▷ (n ↦ Fact name n when n ≥ -(2^63) ∧ n < 2^64; _ ✗ "a header fact exceeds 64 bits"; ✗ _ ✗ "a header fact needs a number")
-  parts                         ✗ "unknown entry `" ⧺ join parts " " ⧺ "` in a native package"
+  ["object", path, hash]           ↦ Object (file_from path hash)
+  ["libc", name, version]          ↦ Linked (from_libc name version Procedure)   when identifier name
+  ["libc-data", name, version]     ↦ Linked (from_libc name version Variable)    when identifier name
+  ["link", library, name]          ↦ Linked (Import library name "" Procedure)   when valid_library library ∧ identifier name
+  ["link", library, name, v]       ↦ Linked (Import library name v Procedure)    when valid_library library ∧ identifier name
+  ["link-data", library, name]     ↦ Linked (Import library name "" Variable)    when valid_library library ∧ identifier name
+  ["link-data", library, name, v]  ↦ Linked (Import library name v Variable)     when valid_library library ∧ identifier name
+  ["load", library]                ↦ Load library                                when valid_path library ∧ ¬ holds library "/"
+  ["fact", name, value]            ↦ whole value ▷ (n ↦ Fact name n when n ≥ -(2^63) ∧ n < 2^64; _ ✗ "a header fact exceeds 64 bits"; ✗ _ ✗ "a header fact needs a number")
+  parts                            ✗ "unknown entry `" ⧺ join parts " " ⧺ "` in a native package"
 
 entry_text : Entry → Text
-  Object file   ↦ "object " ⧺ file.path ⧺ " " ⧺ file.hash
-  Load library  ↦ "load " ⧺ library
-  Fact name n   ↦ "fact " ⧺ name ⧺ " " ⧺ decimal n
-  Libc symbol   ↦ (symbol.kind ▷ (Procedure ↦ "libc "; Variable ↦ "libc-data ")) ⧺ symbol.name ⧺ " " ⧺ symbol.version
+  Object file    ↦ "object " ⧺ file.path ⧺ " " ⧺ file.hash
+  Load library   ↦ "load " ⧺ library
+  Fact name n    ↦ "fact " ⧺ name ⧺ " " ⧺ decimal n
+  Linked symbol  ↦ (symbol.kind ▷ (Procedure ↦ "libc "; Variable ↦ "libc-data ")) ⧺ symbol.name ⧺ " " ⧺ symbol.version   when symbol.library = "libc.so.6"
+  Linked symbol  ↦ (symbol.kind ▷ (Procedure ↦ "link "; Variable ↦ "link-data ")) ⧺ symbol.library ⧺ " " ⧺ symbol.name ⧺ (symbol.version = "" ▷ (True ↦ ""; False ↦ " " ⧺ symbol.version))
 
 manifest_text : Manifest → Text
   m ↦ "heron-abi 2 " ⧺ target_name m.target ⧺ " " ⧺ m.header ⧺ "\n" ⧺ join (map m.entries entry_text) "\n" ⧺ "\napi\n" ⧺ trim_end m.source ⧺ "\n"
@@ -79,16 +84,16 @@ with_title : List Text × List Entry × Text → Manifest ✗ Text
   _, _, _  ✗ "expected version 2 of the Heron native package format"
 
 key : Entry → Text
-  Object file  ↦ "object " ⧺ file.path
-  Load _       ↦ "load"
-  Fact name _  ↦ "fact " ⧺ name
-  Libc symbol  ↦ "libc " ⧺ symbol.name
+  Object file    ↦ "object " ⧺ file.path
+  Load _         ↦ "load"
+  Fact name _    ↦ "fact " ⧺ name
+  Linked symbol  ↦ "link " ⧺ symbol.name
 
 validated : Manifest → Manifest ✗ Text
   m ↦ m
       where _ = required (#(unique_by m.entries key) = #m.entries) "a native package entry is repeated",
             _ = required (any m.entries (Object _ ↦ True; _ ↦ False)) "a native package needs an object or archive",
-            _ = required (m.target = Glibc ∨ every m.entries (Load _ ↦ False; Libc _ ↦ False; _ ↦ True)) "a static package cannot load system libraries",
+            _ = required (m.target = Glibc ∨ every m.entries (Load _ ↦ False; Linked _ ↦ False; _ ↦ True)) "a static package cannot load system libraries",
             _ = required (any m.entries (Fact "pointer" 8 ↦ True; _ ↦ False)) "expected 64-bit pointers in the header facts",
             facts = flat_map m.entries (Fact name n ↦ [(name, n)]; _ ↦ []),
             _ = required (sorted (map facts (name, _ ↦ name)) = sorted (fact_names m.api)) "the frozen header facts do not match the declared constants and records",

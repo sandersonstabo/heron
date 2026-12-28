@@ -55,7 +55,7 @@ The answer is 6. The application needs only the Heron compiler, source, pins, ma
 
 ```text
 freeze TARGET PATH.hni runtime STARTUP.o [ARCHIVE ...] -- CC [OPTION ...]
-freeze TARGET PATH.hni PLAN HEADER [--load SONAME] [OBJECT ...] -- CC [OPTION ...]
+freeze TARGET PATH.hni PLAN HEADER [--load SONAME] [--link SONAME]... [OBJECT ...] -- CC [OPTION ...]
 ```
 
 Object and archive names are relative to the manifest folder. Supply the header name as for a C include, using `-I` after the compiler when needed. The package tool runs the preprocessor and compiles one adapter with assertions about the C prototypes, fields, resource functions and callback types. It reads constants, sizes, alignments and offsets from an ELF section without running the target code. It writes the reviewable `.hni.c`, an object `.hni.o` and the manifest. For the system target it also reads the installed C library's symbol versions with `readelf`.
@@ -64,6 +64,10 @@ The printed `use` line pins the manifest with SHA-256. Keep paths relative to th
 
 - `x86_64-linux-musl` produces a static executable. Use a matching musl C toolchain, `crt1.o` and `libc.a` in the runtime package. Supply relocatable objects or regular archives in the library packages. Rebuild all dependencies for that target.
 - `x86_64-linux-gnu` produces an executable with the system ELF interpreter, versioned libc imports and eager relocations. Use the matching glibc startup object and relocatable inputs. Compile inputs that read data from libc, such as `stdout`, with `-fPIC`. The loader fills protected slots for the addresses. Add `--load libexample.so.1` to resolve the declared API from a shared object on first use. A missing library or symbol gives a port failure. The machine's loader chooses the installed implementation. The manifest pins the requested name. The installed driver remains a runtime dependency.
+
+For a wrapper that uses a shared library directly, name it at freeze time with `--link`. For example, a wrapper around `hypot` can use `--link libm.so.6 wrapper.o`. The tool looks up the library with the chosen compiler and records the referenced public functions, data and default symbol versions. Repeat the option before the objects for more libraries. Use the installed library's soname, without a path. Compile the wrapper with `-fPIC`. Pointers in const tables such as the ones from `wayland-scanner` are relocated before the loader protects the tables.
+
+A linked dependency goes into the executable's `DT_NEEDED` list. A missing library or version stops it before `main`. Use `--load` when the application should be able to answer a missing driver itself. Both choices require the system target. Neither stores a copy of a shared library in the program.
 
 The ordinary build invokes neither the C toolchain nor the system linker. Both native targets let libc perform startup, TLS initialization and process shutdown. Heron uses pthreads for its workers there.
 
