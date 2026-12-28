@@ -200,7 +200,7 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
   env, held, v, Math p a b, live, w                          ↦ (Ready (then spill (calculated env.features p held a b to (is_pointer v))) after, w)         where (to, after, spill) = placed held v live (likely held a)
   _, held, v, Read a at _, live, w                           ↦ (Ready (sequence [spill, code, load to from (at * 8)]) after, w)                             where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
   _, held, v, Truth (Equal a b), live, w                     ↦ (Ready (sequence [keeping, moves_code [(rdi, source_of held a), (rsi, source_of held b)], Call "%equal", truth_byte equal rax, spill, doubled to rax 1]) after, with_top w kept)
-      where (kept, keeping) = saved held live, (to, after, spill) = placed_with kept kept v live []
+      where (kept, keeping) = saved held live first_three, (to, after, spill) = placed_with kept kept v live []
   _, held, v, Truth (Shaped a kind n), live, w               ↦ (Ready (sequence [spill, code, constant rcx 0, low_bits from 7, skip not_equal (then (compare_half from 4 (shape_of kind n)) (truth_byte equal rcx)), doubled to rcx 1]) after, w)
       where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
   _, held, v, Truth (Compare c a b), live, w                 ↦ (Ready (sequence [spill, compared held a b, truth_byte c rax, doubled to rax 1]) after, w)   where (to, after, spill) = placed held v live []
@@ -222,7 +222,16 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
       where (to, after, spill) = placed held v live [], (other, w1) = fresh w, (end, w2) = fresh w1, (quick, slow) = array_use env held p atoms to (is_live live v) (is_pointer v) other
   env, held, v, Prim p atoms, live, w                        ↦ is_inline p ▷ (
       True ↦ (Ready (sequence [spill, inlined env held p atoms to (is_live live v ∧ is_pointer v)]) after, w) where (to, after, spill) = placed held v live [];
-      False ↦ (Ready (sequence [keeping, moves_code (zipped_places argument_registers args held), Call name, to = rax ▷ (True ↦ Nothing; False ↦ move to rax)]) after, with_top w kept) where (kept, keeping) = saved held live, (to, after, _) = placed_with kept kept v live [], (name, args) = primitive_call env.features p atoms)
+      False ↦ (Ready (sequence [keeping, moves_code (zipped_places argument_registers args held), Call name, to = rax ▷ (True ↦ Nothing; False ↦ move to rax)]) after, with_top w kept) where (name, args) = primitive_call env.features p atoms, (kept, keeping) = saved held live (overwritten name), (to, after, _) = placed_with kept kept v live [])
+
+first_three = Clobbers [rdi, rsi, rdx]
+
+overwritten : Text → Saving
+  "%length"       ↦ Clobbers [rdi]
+  "%hash_text"    ↦ first_three
+  "%scalars"      ↦ first_three
+  "%system_part"  ↦ first_three
+  _               ↦ SpillAll
 
 primitive_call : Features × Text × List Atom → Text × List Atom
   _, "%shelf", [count, x, Word layout]  ↦ (shelf_name (layout / 2), [count, x])
@@ -743,7 +752,7 @@ called : Env × List Held × List ℤ × Callee × List Atom × Maybe (ℤ × Te
   env, held, [c, next], Direct "%decode", at ∷ _, _, t, w  ↦ (sequence [spill, late, brought held at rax, shift_right_signed rax 1, load_byte rcx rax 0, compare_constant rcx 0x80, skip below (Call "%decode"), doubled to_next rax 3, doubled to_c rcx 1, rest], w1)
       where live = later_live t, (to_next, held1, spill) = placed held next live [], (to_c, held2, late) = placed_with held1 held1 c live [], (rest, w1) = term env held2 (past_live t) (with_top w held2)
   env, held, vs, f, atoms, failing, t, w                   ↦ (sequence [keeping, passed held (closure_arguments f atoms), entered f (#atoms) (name ↦ Call name) (call_register rax), jump, rest], w2)
-      where after = failing ▷ (Some (_, other) ↦ joined_live (later_live t) (later_live other); None ↦ later_live t), (kept, keeping) = saved held after,
+      where after = failing ▷ (Some (_, other) ↦ joined_live (later_live t) (later_live other); None ↦ later_live t), (kept, keeping) = saved held after SpillAll,
             (jump, w1) = failure_jump env kept failing (with_top w kept), (rest, w2) = term env (named_results vs argument_registers ⧺ kept) t w1
 
 named_results : List ℤ × List ℤ → List Held
@@ -771,7 +780,7 @@ asked_code : List Held × Test × List ℤ → Asked
   held, Compare c a b, live    ↦ Asked (compared held a b) None c (only_live held live)
   held, Ordered c a b, live    ↦ Asked (ordered held a b) None c (only_live held live)
   held, Shaped a kind n, live  ↦ Asked (then code (low_bits from 7)) (Some (compare_half from 4 (shape_of kind n))) equal (only_live held live)             where (code, from) = in_register held a rax
-  held, Equal a b, live        ↦ Asked (sequence [keeping, moves_code [(rdi, source_of held a), (rsi, source_of held b)], Call "%equal"]) None equal kept   where (kept, keeping) = saved held live
+  held, Equal a b, live        ↦ Asked (sequence [keeping, moves_code [(rdi, source_of held a), (rsi, source_of held b)], Call "%equal"]) None equal kept   where (kept, keeping) = saved held live first_three
 
 atoms_asked : Test → List Atom
   Compare _ a b  ↦ [a, b]
@@ -793,7 +802,7 @@ gone : List Held × ℤ × List Atom × Work → Code × Work
   held, l, atoms, w ↦ slot_for w.entries l ▷ (
       Some entry ↦ (then (moves_code (outer_moves held entry.held goal.params ⧺ spot_moves held entry.spots atoms)) (Go l), w);
       None ↦ (sequence [stored, moves_code (spot_moves held spots atoms), Go l], with_top (w {entries = with_slot w.entries l (Entry {held = entry, spots})}) entry)
-      where outer = keep (only_live held goal.live) (h ↦ ¬ has goal.params h.var), (kept, stored) = goal.loops ▷ (True ↦ with_slots held outer True; False ↦ (outer, Nothing)),
+      where outer = keep (only_live held goal.live) (h ↦ ¬ has goal.params h.var), (kept, stored) = goal.loops ▷ (True ↦ with_slots held outer Backup; False ↦ (outer, Nothing)),
       spots = spots_for goal.live goal.params atoms held (taken_registers kept) (slots_used kept), entry = spotted goal.params spots ⧺ kept)
       where goal = slot_for w.goals l ▷ (Some goal ↦ goal; None ↦ Goal {live = [], params = [], loops = False})
 
