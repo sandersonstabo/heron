@@ -1,4 +1,4 @@
-gives Function ⊎, Compiled ⊎, compile_again, empty
+gives Function ⊎, Compiled ⊎, compile_again, empty, Batch ⊎, released
 
 use core/borrow
 use core/forward
@@ -13,12 +13,26 @@ use generate/reach
 use machine/link (Piece)
 
 Function = Function {name : Text, closed : Bool, arity : ℤ, references : List Text, demands : List Facts, output : Piece × ℤ}
+Batch    = Batch {stamp : Def → Array Byte, lent : Lent, functions : Table (Array Byte × Function)}
 Compiled = Compiled {lent : Lent, groups : Table (List Function)}
 Source   = Lowered Def ⊎ CompiledIn Text Function
 Job      = Fresh Text Def (List Text) (List Facts) ⊎ Reuse Text Function
+Decision = Ready Function ⊎ Recompile Text Function
 Missing  = Missing
 
 empty = Compiled {lent = all_owned, groups = Empty}
+
+released : Batch × Build × List Def → List Function × Batch
+  before, build, defs ↦ (map rows (_, f ↦ f), Batch {stamp = before.stamp, lent, functions = fold rows Empty (table, (key, f) ↦ put table f.name (key, f))})
+      where jobs = map∥ defs (d ↦ identified before d),
+            lent = borrowed (flatten (map jobs (_, _, job ↦ demands job))), same = before.lent = lent,
+            rows = map∥ jobs (key, d, job ↦ (key, final build before.lent lent same job ▷ (Ready f ↦ f; Recompile _ f ↦ replaced build lent f d)))
+
+identified : Batch × Def → Array Byte × Def × Job
+  before, d ↦ (key, d, job)
+      where key = before.stamp d, job = find before.functions d.name ▷ (
+                Some (old, f) ↦ Reuse d.name f when key = old;
+                _ ↦ Fresh d.name body (names_in_term body.body []) (requirements body) where body = forward d)
 
 compile_again : ∀ A. Build × Compiled × Table Def × (Text → Maybe Def) × (Text → List Def) × List Text × Table A × (Text → Bool) → Maybe (List Function × Bool × List (Text × Text) × List Piece × Compiled)
   build, before, initial, wrap, lower, trace, values, selected ↦ checked build before initial wrap lower trace values selected ▷ (result ↦ Some result; ✗ _ ↦ None)
@@ -30,7 +44,7 @@ checked : ∀ A. Build × Compiled × Table Def × (Text → Maybe Def) × (Text
             raw = flatten (map sources (Lowered d ↦ [d]; _ ↦ [])), (settled, constants, _) = settled_using Debug raw selected (roots ↦ reached_from initial wrap lower roots),
             (fresh, _) = with_cells settled values,
             jobs = jobs_for sources fresh, lent = borrowed (flatten (map jobs demands)), same = before.lent = lent,
-            functions = try_map (map∥ jobs (job ↦ final build lower before.lent lent same job ▷ (got ↦ Some got; ✗ _ ↦ None))) (Some f ↦ f; None ✗ Missing),
+            functions = try_map (map∥ jobs (job ↦ finished build lower before.lent lent same job ▷ (got ↦ Some got; ✗ _ ↦ None))) (Some f ↦ f; None ✗ Missing),
             cells = flatten (map functions (f ↦ f.output ▷ (Piece w _, _ ↦ [(f.name, w)] when w ≠ f.name; _ ↦ []))),
             _ = (#cells < most_cells) ▷ (True ↦ (); False ✗ Missing),
             named = fold functions Empty (table, f ↦ put table f.name f)
@@ -60,10 +74,17 @@ demands : Job → List Facts
   Reuse _ f       ↦ f.demands
   Fresh _ _ _ ds  ↦ ds
 
-final : Build × (Text → List Def) × Lent × Lent × Bool × Job → Function ✗ Missing
-  build, _, _, lent, _, Fresh name d references demands  ↦ Function {name, closed = d.closed, arity = #d.params, references, demands, output = piece_of lent build d}
-  _, _, before, lent, same, Reuse _ f                    ↦ f   when same ∨ every (f.name ∷ f.references) (w ↦ lent_for before w = lent_for lent w)
-  build, lower, _, lent, _, Reuse w f                    ↦ f {output = piece_of lent build (forward (original {name = name}))}   where original = required f.name (lower w), (Piece name _, _) = f.output
+finished : Build × (Text → List Def) × Lent × Lent × Bool × Job → Function ✗ Missing
+  build, lower, before, lent, same, job ↦ final build before lent same job ▷ (
+      Ready f ↦ f;
+      Recompile w f ↦ replaced build lent f (required f.name (lower w)))
+
+final : Build × Lent × Lent × Bool × Job → Decision
+  build, _, lent, _, Fresh name d references demands  ↦ Ready (Function {name, closed = d.closed, arity = #d.params, references, demands, output = piece_of lent build d})
+  _, before, lent, same, Reuse w f                    ↦ same ∨ every (f.name ∷ f.references) (w ↦ lent_for before w = lent_for lent w) ▷ (True ↦ Ready f; False ↦ Recompile w f)
+
+replaced : Build × Lent × Function × Def → Function
+  build, lent, f, original ↦ f {output = piece_of lent build (forward (original {name = name}))}   where (Piece name _, _) = f.output
 
 required : Text × List Def → Def ✗ Missing
   w, d ∷ _     ↦ d   when w = d.name
