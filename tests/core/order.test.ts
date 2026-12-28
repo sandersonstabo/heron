@@ -31,6 +31,7 @@ main : Text → Text
       ⧺ wrong [narrow 1, part (narrow 0) 0 1 ⧺ narrow 1, part (narrow 1) 2 1 ⧺ narrow 9, loose (narrow 2) 200]
       ⧺ wrong [plain (-1), plain 1, loose (plain 1) 2, plain (2^70)]
       ⧺ wrong [Card Hearts 2, Card Hearts 3, Card (Joker 2 "x") 1]
+      ⧺ wrong [(-(2^90), t), (-1, "z"), (0, ""), (0, t), (2^70, "")]
       ⧺ wrong [(0, 'z'), (1, 'a'), (1, 'b')]
       ⧺ wrong [None, Some False, Some True]
       ⧺ map (keep known (yes ↦ ¬ yes)) (_ ↦ "known")) ", "
