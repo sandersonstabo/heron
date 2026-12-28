@@ -324,6 +324,38 @@ test("a changed import can add and remove data and move the first debug line", (
   expect(build("release").status).toBe(0);
 });
 
+test.each(["debug", "release"])("random helper additions, removals, renames and shadowing match clean %s builds", (profile) => {
+  const lead = "gives render\n\nuse leaf\n\n";
+  const body = "render : Text → Text\n  t ↦ decorate t ⧺ decimal (scalars t) ⧺ decimal width\n";
+  const local = 'decorate : Text → Text\n  t ↦ t ⧺ "!"\n';
+  const { change, check, build } = project({
+    "main.heron": "use row\nuse more\n\nmain : Text → Text\n  t ↦ render t ⧺ extra t\n",
+    "row.heron": lead + body,
+    "leaf.heron": 'gives decorate, width\n\ndecorate : Text → Text\n  t ↦ "?" ⧺ t\n\nwidth = 10\n',
+    "more.heron": "gives extra\n\nextra : Text → Text\n  t ↦ t\n",
+  });
+  expect(build(profile).status).toBe(0);
+  let seed = 4107;
+  const helpers = [local, 'decimal : ℤ → Text\n  n ↦ "number"\n', "scalars : Text → ℤ\n  _ ↦ 9\n", "width = 7\n"];
+  while (helpers.length) {
+    seed = (seed * 48271) % 2147483647;
+    const [added] = helpers.splice(seed % helpers.length, 1);
+    const renamed = added.replace(/^\w+/, "helper");
+    for (const helper of [added, renamed, ""]) {
+      const contents = seed % 2 ? helper + "\n" + body : body + "\n" + helper;
+      change("row.heron", lead + contents);
+      if (seed % 3) expect(check("--json").status).toBe(0);
+      expect(build(profile).status).toBe(0);
+    }
+  }
+  change("row.heron", lead + body + "\n" + local.replace('t ⧺ "!"', "render t"));
+  expect(check("--json").stderr).toContain("NOT_SHOWN_TO_FINISH");
+  change("row.heron", lead + local + "\n" + body);
+  expect(build(profile).status).toBe(0);
+  change("row.heron", lead + "decorate : ℤ → Text\n  n ↦ decimal n\n\n" + body);
+  expect(check("--json").stderr).toContain("TYPE_MISMATCH");
+});
+
 test("checks drop stale lowered definitions and the next build fills only the current record", () => {
   const main = "main : Text → Text\n  s ↦ left s\n";
   const left = 'left : Text → Text\n  t ↦ t ⧺ "left"\n\n';
