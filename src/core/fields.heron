@@ -1,0 +1,156 @@
+gives blanked, separated, spread, atom_at
+
+use core/alive (free_in, mentioned, is_live, made_in)
+use core/edges
+use core/rename
+use core/term
+use core/tidy (tidy)
+use core/visits (Visit)
+use data/list
+use data/slots
+use data/table
+
+Plan = Plan {label : ℤ, params : List ℤ, state : ℤ, shape : ℤ, defs : Table Visit}
+Env  = Env {plan : Plan, fields : Slots (List Atom), exit : ℤ, joins : Slots (List Bool)}
+Work = Work {next : ℤ, reads : List Text, removed : List ℤ, repeats : Bool}
+
+most_helpers = 4
+
+separated : ℤ × List ℤ × Term × List Atom × Table Visit × ℤ × (Test → Maybe Bool) → Maybe (Term × ℤ) × List Text
+  l, vs, body, start, defs, next, known ↦ found l vs body defs ▷ (
+      Some (state, shape), reads ↦ known check ▷ (
+      Some False ↦ (None, reads);
+      sure ↦ split p body start next (sure = None) ▷ (
+      result, after ↦ (Some (result, after.next), reads ⧺ after.reads);
+      ✗ failed ↦ (None, reads ⧺ failed)))
+      where p = Plan l vs state shape defs, check = Shaped (argument state vs start) (shape / 256) (shape mod 256);
+      None, reads ↦ (None, reads))
+
+eligible : ℤ → Bool
+  shape ↦ shape / 256 ≥ first_tag ∧ shape mod 256 ≥ 2
+
+arithmetic : ℤ × Term → Bool
+  v, Set _ (Math _ a b) _  ↦ a = Var v ∨ b = Var v
+  v, Set _ (Read _ _ _) t  ↦ arithmetic v t
+  _, _                     ↦ False
+
+found : ℤ × List ℤ × Term × Table Visit → Maybe (ℤ × ℤ) × List Text
+  trust finishes
+  _, vs, Set k (Read (Var x) _ n) t, _  ↦ (Some (x, n), [])   when eligible n ∧ any vs (v ↦ v = x) ∧ arithmetic k t
+  l, vs, Set _ _ t, defs                ↦ found l vs t defs
+  l, vs, Join _ _ a b, defs             ↦ either_side l vs a b defs
+  l, vs, Branch _ a b, defs             ↦ either_side l vs a b defs
+  l, vs, Invoke [u] (Direct w) args None t, defs  ↦ output l vs u t ▷ (
+      Some x ↦ find defs w ▷ (
+          Some (Visit _ _ d) ↦ (in_call x d.params args d.body, [w]);
+          None ↦ (None, [w])) when any args (a ↦ a = Var x);
+      _ ↦ found l vs t defs)
+  _, _, _, _                            ↦ (None, [])
+
+either_side : ℤ × List ℤ × Term × Term × Table Visit → Maybe (ℤ × ℤ) × List Text
+  trust finishes
+  l, vs, a, b, defs  ↦ found l vs a defs ▷ (
+      None, reads ↦ (other, reads ⧺ more) where (other, more) = found l vs b defs;
+      result, reads ↦ (result, reads))
+
+carried : List ℤ × List Atom × ℤ → Maybe ℤ
+  x ∷ vs, a ∷ args, u  ↦ a = Var u ▷ (True ↦ Some x; False ↦ carried vs args u)
+  _, _, _              ↦ None
+
+output : ℤ × List ℤ × ℤ × Term → Maybe ℤ
+  l, vs, u, Set _ _ t  ↦ output l vs u t
+  l, vs, u, Goto m xs  ↦ carried vs xs u   when l = m
+  _, _, _, _           ↦ None
+
+in_call : ℤ × List ℤ × List Atom × Term → Maybe (ℤ × ℤ)
+  x, ps, args, Set k (Read (Var v) _ n) t  ↦ Some (x, n)   when eligible n ∧ arithmetic k t ∧ argument v ps args = Var x
+  x, ps, args, Set _ _ t                   ↦ in_call x ps args t
+  x, ps, args, Branch _ a b                ↦ in_call x ps args a ▷ (None ↦ in_call x ps args b; found ↦ found)
+  x, ps, args, Join _ _ _ t                ↦ in_call x ps args t
+  _, _, _, _                               ↦ None
+
+spread : Atom × List ℤ × ℤ × ℤ × Term → Term
+  _, [], _, _, t          ↦ t
+  a, v ∷ vs, i, shape, t  ↦ Set v (Read a i shape) (spread a vs (i + 1) shape t)
+
+expanded : ∀ A. ℤ × List ℤ × List A × List A → List A
+  x, v ∷ vs, a ∷ rest, fields  ↦ x = v ▷ (True ↦ rest ⧺ fields; False ↦ a ∷ expanded x vs rest fields)
+  _, _, xs, _                  ↦ xs
+
+applied : Term × List ℤ × List Atom × ℤ × ℤ → Term
+  body, params, args, by, label ↦ tidy (Join label (map params (v ↦ v + by)) (shifted body by) (Goto label args))
+
+split : Plan × Term × List Atom × ℤ × Bool → Term × Work ✗ List Text
+  p, body, start, next, guard ↦ lowered env body initial ▷ (inner, w ↦
+      ¬ w.repeats ∨ any w.removed (v ↦ is_live used v) ▷ (
+      True ✗ w.reads;
+      False ↦ (fast, w) when ¬ guard;
+      False ↦ (Branch (Shaped a (p.shape / 256) width) fast other, w {next = w.next + width_of plain 0})
+      where plain = Loops [Stage p.label p.params body] (Goto p.label start), outside = free_in (made_in plain Vacant) plain [],
+      other = applied plain outside (map outside (v ↦ Var v)) w.next (w.next + next))
+      where simpler = tidy inner, used = mentioned simpler [], params = expanded p.state p.params p.params fields,
+      fast = spread a before 1 p.shape (Loops [Stage p.label params simpler] (Goto p.label (expanded p.state p.params start (map before (v ↦ Var v))))))
+      where width = p.shape mod 256, before = evens next width, fields = evens (next + 2 * width) width, a = argument p.state p.params start,
+            env = Env p (with_slot Vacant p.state (map fields (v ↦ Var v))) (-1) Vacant, initial = Work (next + 4 * width) [] [p.state] False
+
+known : Env × Atom → Maybe (List Atom)
+  env, Var v  ↦ slot_for env.fields v
+  _, _        ↦ None
+
+atom_at : List Atom × ℤ → Maybe Atom
+  [], _       ↦ None
+  a ∷ _, 1    ↦ Some a
+  _ ∷ as_, n  ↦ atom_at as_ (n - 1)
+
+lowered : Env × Term × Work → Term × Work ✗ List Text
+  trust finishes
+  env, Set v (Make kind xs (-1)) t, w  ↦ lowered (env {fields = with_slot env.fields v xs}) t (w {removed = v ∷ w.removed})
+      when shape_of kind (#xs) = env.plan.shape
+  env, Set v (Read a i n) t, w         ↦ known env a ▷ (
+      Some xs ↦ atom_at xs i ▷ (
+          Some value ↦ (Join w.next [v] inner (Goto w.next [value]), after) where (inner, after) = lowered env t (w {next = w.next + 2});
+          None ✗ w.reads);
+      None ↦ (Set v (Read a i n) inner, after) where (inner, after) = lowered env t w)   when n = env.plan.shape
+  env, Set v op t, w                   ↦ (Set v op inner, after)                where (inner, after) = lowered env t w
+  env, Branch asked a b, w             ↦ (Branch asked yes no, after)           where (yes, mid) = lowered env a w, (no, after) = lowered env b mid
+  env, Join l vs a b, w                ↦ (Join l vs inner rest, after)
+      where (fresh, passed, next) = shared env vs (gotos l b) w, (inner, mid) = lowered fresh a next, (rest, after) = lowered (env {joins = with_slot env.joins l passed}) b mid
+  env, Goto l args, w                  ↦ slot_for env.joins l ▷ (
+      Some passed ↦ (Goto l (blanked args passed), w);
+      None ↦ known env (argument p.state p.params args) ▷ (
+      Some xs ↦ (Goto l (expanded p.state p.params args xs), w {repeats = True});
+      None ✗ w.reads) when env.exit < 0 ∧ l = p.label;
+      None ✗ w.reads)
+      where p = env.plan
+  env, Give [a], w                     ↦ known env a ▷ (
+      Some xs ↦ (Goto env.exit xs, w) when env.exit ≥ 0;
+      Some xs ↦ (Set w.next (Make (env.plan.shape / 256) xs (-1)) (Give [Var w.next]), w {next = w.next + 2});
+      None ↦ (Give [a], w) when env.exit < 0;
+      _ ✗ w.reads)
+  env, Invoke [v] (Direct f) args None t, w  ↦ opened env v f args t w   when any args (a ↦ known env a ≠ None)
+  env, Invoke vs f args None t, w      ↦ (Invoke vs f args None inner, after)   where (inner, after) = lowered env t w
+  _, _, w                              ✗ w.reads
+
+blanked : List Atom × List Bool → List Atom
+  a ∷ atoms, yes ∷ steady  ↦ (yes ▷ (True ↦ Word unit_word; False ↦ a)) ∷ blanked atoms steady
+  _, _                     ↦ []
+
+shared : Env × List ℤ × List (List Atom) × Work → Env × List Bool × Work
+  env, v ∷ vs, (a ∷ first) ∷ more, w  ↦ known env a ▷ (
+      Some values ↦ (fresh {fields = with_slot fresh.fields v values}, True ∷ rest, after {removed = v ∷ after.removed}) when every more (xs ↦ xs ▷ (x ∷ _ ↦ x = a; [] ↦ False));
+      _ ↦ (fresh, False ∷ rest, after))
+      where (fresh, rest, after) = shared env vs (first ∷ map more (xs ↦ xs ▷ (_ ∷ others ↦ others; [] ↦ []))) w
+  env, _, _, w                        ↦ (env, [], w)
+
+opened : Env × ℤ × Text × List Atom × Term × Work → Term × Work ✗ List Text
+  trust finishes
+  env, v, f, args, Set k (Math op a b) t, w  ↦ (Set k (Math op a b) inner, after)   when (op = "+" ∨ op = "-") ∧ a ≠ Var v ∧ b ≠ Var v
+      where (inner, after) = opened env v f args t w
+  env, v, f, args, t, w                      ↦ find env.plan.defs f ▷ (
+      Some (Visit _ _ d) ↦ (Join out params inner call, after)
+      when ¬ d.closed ∧ ¬ d.fails ∧ d.results = 1 ∧ #w.reads < most_helpers ∧ #args = #d.params
+      where by = w.next, out = by + top_number d, width = env.plan.shape mod 256, params = evens (out + 2) width,
+      unpacked = applied d.body d.params args by out,
+      (call, mid) = lowered (env {exit = out, joins = Vacant}) unpacked (w {next = out + 2 + 2 * width, reads = f ∷ w.reads}),
+      (inner, after) = lowered (env {fields = with_slot env.fields v (map params (x ↦ Var x))}) t (mid {removed = v ∷ mid.removed});
+      _ ✗ f ∷ w.reads)
