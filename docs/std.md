@@ -400,6 +400,8 @@ transfer : Plan Account × Plan Account → Transaction (List Account)
 
 Use `execute db plan` for a single statement and `transaction db work` for a sequence. A transaction is data, so its continuation cannot keep a connection. `finish value` commits and `abort why` rolls back. Match `Server state message detail constraint` for SQLSTATE. A broken socket is discarded. When the connection fails during commit, `CommitUnknown` means the write might have succeeded. Check the outcome before retrying. Stopping a script closes the checked-out socket. If the server has already received COMMIT, stopping the script cannot undo it.
 
+Match `InvalidParameter number why` for a value the client cannot send. The number starts at 1, as in `$1`. For example, PostgreSQL text cannot contain a zero byte. Send binary data as `bytea`. The driver checks the first statement before taking a connection, and rolls back if a later statement has a bad parameter. `InvalidValue why` covers a result the client cannot read.
+
 Apply [the example schema](../examples/postgres/schema.sql) to an empty database and run the service with the socket, database, role and connection count. GET lists notes. POST accepts a JSON object with a nonempty title and returns the inserted row in a JSON array.
 
 ```sh

@@ -38,8 +38,8 @@ test.each(profiles)("PostgreSQL 17 replies give the same messages at every split
 });
 
 const client = `use std/database/postgres
+use std/data/bytes (lossy_text)
 use std/database/pg
-use std/language/code
 use std/system/tcp (connect_to, receive_within)
 use std/system/unix (connect_unix, listen_unix)
 use std/protocol/ip (place_from)
@@ -50,10 +50,11 @@ use std/system/entropy
 use std/format/json (encode)
 use "schema.sql" as schema
 
-pg : List Part → Code ✗ Flaw
-  parts ↦ checked_query schema "" parts
+reader pg = checked_query schema ""
 
 BadgeRow = BadgeRow {id : ℤ, label : Maybe Text}
+
+use pg "named.sql" as named
 
 badges : ℤ → Plan BadgeRow
   minimum ↦ pg⟦BadgeRow | select p.id, b.label from person p left join badge b on b.owner = p.id where p.id >= ⟨minimum⟩ order by p.id⟧
@@ -85,15 +86,22 @@ first : Pool × Text × Text ⇝¹ 𝟙 ✗ Text needs accept, print, listen_uni
     ← (result ⧺ "\\n") @ print
 
 run_first : Pool × Text ⇝¹ Text ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+  db, "bad input" ⇒
+    result ← execute db (named 1 (lossy_text [97, 0, 98]))
+    ! encode result shape
   db, mode ⇒
     plan = badges 1
-    work = mode ▷ ("abort" ↦ and_then plan (_ ↦ abort "undo"); _ ↦ rows plan)
+    work = mode ▷ (
+        "abort" ↦ and_then plan (_ ↦ abort "undo");
+        "bad next" ↦ and_then plan (_ ↦ rows (named 1 (lossy_text [0])));
+        _ ↦ rows plan)
     first ← transaction db work
     ! encode first shape
 
 problem : Error → Text
   Server state _ _ _ ↦ state
   Aborted why ↦ why
+  InvalidParameter n why ↦ decimal n ⧺ " " ⧺ why
   InvalidValue _ ↦ "invalid"
   CommitUnknown ↦ "uncertain"
   Changed _ ↦ "changed"
@@ -118,6 +126,8 @@ const again = [startup, begin, parsed, second, commit];
 const results = '[{"id":2,"label":null}]';
 const cases: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
   ["reuse", '[{"id":1,"label":"gold"},{"id":2,"label":null}]', normal],
+  ["bad input", "2 PostgreSQL text cannot contain a zero byte", []],
+  ["bad next", "2 PostgreSQL text cannot contain a zero byte", [startup, begin, parsed, first, rollback]],
   ["abort", "undo", [startup, begin, parsed, first, rollback]],
   ["portal failure", "42804", [startup, begin, parsed, "3200000004" + complaint("42804"), rollback]],
   ["failed", "23505", [startup, begin, parsed, complaint("23505"), rollback]],
@@ -169,6 +179,7 @@ const exchange = (path: string, seen: string[], replies: string[]) =>
 test("a failed or cancelled borrower never strands a waiter or lends a dirty session", async () => {
   const root = write_files({
     "main.heron": client,
+    "named.sql": readFileSync(new URL("./postgres/named.sql", import.meta.url), "utf8"),
     "schema.sql": "create table person(id integer primary key, name text not null); create table badge(owner integer primary key references person(id), label text not null);",
   });
   const program = build(join(root, "main.heron"), "build");
@@ -200,7 +211,8 @@ test("a failed or cancelled borrower never strands a waiter or lends a dirty ses
     expect(got, mode).toEqual({ status: 0, text: (outcome ? outcome + "\n" : "") + results });
     expect(replies, mode).toEqual([]);
     expect(seen.at(-1), mode).toBe("X");
-    expect(seen.filter((tag) => tag === "startup"), mode).toHaveLength(reusable ? 1 : 2);
+    expect(seen.filter((tag) => tag === "startup"), mode).toHaveLength(reusable || mode === "bad input" ? 1 : 2);
+    if (mode === "bad next") expect(seen.filter((tag) => tag === "P")).toHaveLength(2);
     if (reusable) expect(seen.filter((tag) => tag === "P")).toHaveLength(1);
     if (prefix.includes(rollback)) expect(seen).toContain("ROLLBACK");
   }
