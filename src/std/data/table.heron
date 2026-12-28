@@ -134,6 +134,71 @@ inserted : ∀ A. Table A × Text × Hash × A → Table A
   Entry h k old more, key, hashed, x  ↦ Entry h k old (inserted more key hashed x)
   table, key, hashed, x               ↦ updated table key hashed first_shift x (_ ↦ x) ▷ (result, _ ↦ result)
 
+Batch A = Unstarted ⊎ Single Text A ⊎ Buckets ℤ Shift (Array (Table A))
+
+accumulated : ∀ A. Batch A × Text × A × (A → A) → Batch A
+  trust finishes
+  Unstarted, key, start, f             ↦ Single key (f start)
+  Single k x, key, _, f                ↦ Single k (f x)   when key = k
+  Single k x, key, start, f            ↦ accumulated (Buckets (updates_before_growth width) first_shift (freeze nodes)) key start f
+      where h = hash_of k, nodes = put_at (array width Empty) (slot h first_shift) (Entry h k x Empty)
+  Buckets left n nodes, key, start, f  ↦ removed (thaw nodes) i ▷ (made, child ↦ updated child key h (next_shift n) start f ▷ (
+      next, extra ↦ freeze (put_at made i next) ▷ (
+      set ↦ Buckets left n set when extra ≠ 0;
+      set ↦ Buckets (left - 1) n set when left > 1;
+      set ↦ resized n set)))
+      where h = hash_of key, i = h ≫ n
+
+updates_before_growth : ℤ → ℤ
+  slots ↦ slots * width * 8
+
+crowded : ℤ × ℤ → Bool
+  slots, count  ↦ count > run_size   when slots = width
+  slots, count  ↦ count ≥ slots
+
+resized : ∀ A. Shift × Array (Table A) → Batch A
+  n, nodes  ↦ Buckets (updates_before_growth slots) below (freeze (spread nodes below 0 (array slots Empty)))   when n > 0 ∧ crowded (#nodes) (total nodes 0 0)
+      where slots = #nodes * width, below = next_shift n
+  n, nodes  ↦ Buckets (updates_before_growth (#nodes)) n nodes
+
+spread : ∀ A. Array (Table A) × Shift × ℤ × (Array (Table A))¹ → (Array (Table A))¹
+  trust finishes
+  nodes, n, i, out  ↦ spread nodes n (i + 1) (placed (item_at nodes i) n (i * width) out)   when i < #nodes
+  _, _, _, out      ↦ out
+
+placed : ∀ A. Table A × Shift × ℤ × (Array (Table A))¹ → (Array (Table A))¹
+  trust finishes
+  Fork _ nodes, _, at, out      ↦ copied nodes 0 at out
+  Entry h k x more, n, at, out  ↦ same_slot (Entry h k x more) n i ▷ (
+      chunk, _, rest ↦ placed rest n at (put_at out (at + i) chunk))   where i = slot h n
+  _, _, _, out                  ↦ out
+
+copied : ∀ A. Array (Table A) × ℤ × ℤ × (Array (Table A))¹ → (Array (Table A))¹
+  trust finishes
+  nodes, i, at, out  ↦ copied nodes (i + 1) at (put_at out (at + i) (item_at nodes i))   when i < #nodes
+  _, _, _, out       ↦ out
+
+assembled : ∀ A. Batch A → Table A
+  Unstarted          ↦ Empty
+  Single k x         ↦ Entry (hash_of k) k x Empty
+  Buckets _ n nodes  ↦ regrouped nodes n
+
+regrouped : ∀ A. Array (Table A) × Shift → Table A
+  trust finishes
+  nodes, n  ↦ regrouped (freeze (grouped nodes n 0 (array (#nodes / width) Empty))) ((n + digit_bits) mod 64)   when #nodes > width
+  nodes, _  ↦ compact first_shift (total nodes 0 0) nodes
+
+grouped : ∀ A. Array (Table A) × Shift × ℤ × (Array (Table A))¹ → (Array (Table A))¹
+  trust finishes
+  nodes, n, i, out  ↦ grouped nodes n (i + 1) (put_at out i (compact n (total piece 0 0) piece))   when i < #nodes / width
+      where piece = part nodes (i * width) width
+  _, _, _, out      ↦ out
+
+total : ∀ A. Array (Table A) × ℤ × ℤ → ℤ
+  trust finishes
+  nodes, i, count  ↦ total nodes (i + 1) (count + size (item_at nodes i))   when i < #nodes
+  _, _, count      ↦ count
+
 law put
   ∀ table : Table ℤ, key, x. find (put table key x) key = Some x
   ∀ table : Table ℤ, key, x, other. find (put table key x) other = find table other   when other ≠ key
@@ -154,3 +219,6 @@ law entries
 
 law changed
   ∀ table : Table ℤ, key, start, f. find (changed table key start f) key = Some (f (find table key ▷ (Some x ↦ x; None ↦ start)))
+
+law assembled
+  ∀ rows : List (Text × ℤ). assembled (fold rows Unstarted (batch, (k, x) ↦ accumulated batch k x (_ ↦ x))) = table_from rows
