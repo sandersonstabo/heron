@@ -67,6 +67,36 @@ test("a portable lock reads spaces in local names, uses the project folder and d
   expect(existsSync(p.path("salute.heron"))).toBe(false);
 });
 
+test("add and remove from below main use the same project root and keep local pins portable", () => {
+  const p = project();
+  const inner = p.path("work/inner");
+  mkdirSync(inner, { recursive: true });
+  const in_subfolder = (...args: string[]) =>
+    spawnSync(compiler(), args, { cwd: inner, env: p.env, encoding: "utf8" });
+  const data = library("shared from above");
+  p.save("library.tgz", data);
+  p.save("work/inner/local", data);
+  for (const [input, stored] of [
+    ["../../library.tgz", "library.tgz"],
+    ["local", "work/inner/local"],
+  ] as const) {
+    const added = in_subfolder("add", input);
+    expect(added.status, added.stderr).toBe(0);
+    expect(added.stdout).toContain("../../heron.packages");
+    expect(p.pins()).toEqual(pin("salute", data, stored));
+    expect(existsSync(join(inner, "heron.packages"))).toBe(false);
+    rmSync(p.store, { recursive: true });
+    expect(p.command("build").status).toBe(0);
+    expect(p.output()).toBe("shared from above");
+    expect(in_subfolder("remove", "salute").stdout).toContain("../../heron.packages");
+    expect(existsSync(p.path("heron.packages"))).toBe(false);
+  }
+  mkdirSync(join(inner, ".git"));
+  expect(in_subfolder("add", "local").status).toBe(0);
+  expect(readFileSync(join(inner, "heron.packages"), "utf8")).toBe(pin("salute", data, "local"));
+  expect(existsSync(p.path("heron.packages"))).toBe(false);
+});
+
 test("bad lock rows, duplicates and unknown packages fail without fetching or rewriting the file", () => {
   const p = project();
   const hash = digest("original");
