@@ -2,6 +2,7 @@ gives Archive ⊎, validated, remaining, previous, groups_for, refilled, persist
 
 use check/changes (binding)
 use check/known (Known, is_machine_named)
+use core/visits (type Visit)
 use core/term (type Def)
 use core/borrow (type Lent, all_owned)
 use data/lookup (type Index)
@@ -19,10 +20,11 @@ use tool/functions
 use tool/record (agrees)
 use tool/terms
 use tool/values as values
+use tool/visits as visits
 use std/data/bytes (joined)
 use std/hash/sha256 (digest)
 
-Layout  = Terms ⊎ Finished Batch (List Block) Text (Table Row) ⊎ Native Text (List Block) Lent (Array Text)
+Layout  = Terms ⊎ Finished Batch (List Block) Text (Table Row) (Table Row) ⊎ Native Text (List Block) Lent (Array Text)
 Row     = Row Text (Array Byte)
 Archive = Absent ⊎ Waiting Profile (Table 𝟙) Text (Array Byte) ⊎ Archive Layout (Table Row)
 
@@ -39,10 +41,10 @@ unpack : Profile × Array Byte × ℤ × Array Byte × Maybe Profile → Archive
   profile, _, _, _, Some other  ↦ Absent   when profile ≠ other
   profile, b, at, raw, None     ↦ Waiting profile (fold dirty Empty (table, w ↦ put table w ())) (slice b start (#b - start)) raw
       where (dirty, start) = list b at read_field
-  Release, b, at, raw, _        ↦ Archive (Finished batch blocks loans functions) (without terms dirty)
+  Release, b, at, raw, _        ↦ Archive (Finished batch blocks loans functions log) (without terms dirty)
       where (dirty, start) = list b at read_field, (index, end) = read_field b start, _ = agrees (end = #b), (blocks, plain) = reopened_blocks index raw,
-            (lower, i) = read_field plain 0, terms = entries_in read_field (bytes lower) 0 (bytes "") 0 Empty, (saved, j) = read_field plain i,
-            (batch, loans, functions) = read_batch saved (part plain j (#plain - j))
+            (lower, i) = read_field plain 0, terms = entries_in read_field (bytes lower) 0 (bytes "") 0 Empty, (events, at) = read_field plain i, log = entries_in read_field (bytes events) 0 (bytes "") 0 Empty, (saved, j) = read_field plain at,
+            (batch, loans, functions) = read_batch saved (part plain j (#plain - j)) log
   Debug, b, at, raw, _          ↦ Archive (Native loans blocks lent names) (without rows dirty)
       where (dirty, start) = list b at read_field, (loans, i) = read_field b start, (index, end) = read_field b i, (blocks, code) = reopened_blocks index raw, (lent, names) = read_loans loans, rows = entries_in (b, at ↦ read_symbol names b at) b end code 0 Empty
 
@@ -56,22 +58,22 @@ entries_in : (Array Byte × ℤ → Text × ℤ ✗ Invalid) × Array Byte × �
       where (w, i) = read b at, (s, j) = read_field b i, (n, next) = number b j, _ = agrees (n ≤ #raw - pos)
 
 has_functions : Archive → Bool
-  Archive (Native _ _ _ _) _    ↦ True
-  Archive (Finished _ _ _ _) _  ↦ True
-  _                             ↦ False
+  Archive (Native _ _ _ _) _      ↦ True
+  Archive (Finished _ _ _ _ _) _  ↦ True
+  _                               ↦ False
 
 remaining : Archive × Known × List Item → Archive
   archive, known, items ↦ archive ▷ (
       Waiting Release _ _ _ ↦ Absent when machine;
       Waiting profile earlier s raw ↦ Waiting profile (fold dirty earlier (table, w ↦ put table w ())) s raw;
-      Archive (Finished _ _ _ _) _ ↦ Absent when machine;
+      Archive (Finished _ _ _ _ _) _ ↦ Absent when machine;
       Archive layout before ↦ Archive layout (without before dirty);
       Absent ↦ Absent)
       where dirty = flatten (map items (item ↦ binding item ▷ (Some w ↦ [w]; None ↦ []))), machine = any dirty (w ↦ is_machine_named known w)
 
 previous : Archive × Profile × Text → Bool
   Archive Terms rows, Debug, w  ↦ present rows w
-  Archive (Finished _ _ _ _) rows, Release, w  ↦ present rows w
+  Archive (Finished _ _ _ _ _) rows, Release, w  ↦ present rows w
   Archive (Native _ _ _ _) rows, Debug, w  ↦ present rows w
   _, _, _                       ↦ False
 
@@ -79,7 +81,7 @@ present : Table Row × Text → Bool
   table, w ↦ find table w ▷ (Some (Row s _) ↦ s ≠ ""; None ↦ False)
 
 starting : Generation × Profile × EntryPoint → Generation
-  Stored Empty, Release, entry  ↦ Optimized entry Empty (Batch stamp empty_values all_owned Empty)
+  Stored Empty, Release, entry  ↦ Optimized entry Empty (Batch stamp empty_values Empty all_owned Empty)
   Stored Empty, Debug, entry    ↦ Objects entry compiled.empty
   g, _, _                       ↦ g
 
@@ -87,13 +89,13 @@ stamp : Def → Array Byte
   d ↦ digest (bytes (packed [d]))
 
 groups_for : Archive × Profile × EntryPoint → Generation ✗ Invalid
-  Archive (Finished batch _ _ _) rows, Release, entry  ↦ Optimized entry (restored rows (s, _ ↦ unpacked s)) batch
+  Archive (Finished batch _ _ _ _) rows, Release, entry  ↦ Optimized entry (restored rows (s, _ ↦ unpacked s)) batch
   Archive (Native _ _ lent names) rows, Debug, entry  ↦ Objects entry (Compiled {lent, groups = restored rows (s, raw ↦ read_functions names s raw)})
   Archive Terms rows, Debug, _  ↦ Stored (restored rows (s, _ ↦ unpacked s))
   _, _, _                       ↦ Stored Empty
 
-read_batch : Text × Array Byte → Batch × Text × Table Row ✗ Invalid
-  saved, code ↦ (Batch {stamp, values = values.opened labels (part code 0 size), lent, functions}, loans, rows)
+read_batch : Text × Array Byte × Table Row → Batch × Text × Table Row ✗ Invalid
+  saved, code, log ↦ (Batch {stamp, visits = restored log (s, _ ↦ visits.opened s), values = values.opened labels (part code 0 size), lent, functions}, loans, rows)
       where b = bytes saved, (labels, a) = read_field b 0, (size, c) = number b a, _ = agrees (size ≤ #code), (loans, k) = read_field b c, (lent, names) = read_loans loans,
             rows = entries_in (b, at ↦ read_symbol names b at) b k code size Empty,
             functions = restored rows (s, raw ↦ (#raw ≥ 32) ▷ (
@@ -119,7 +121,7 @@ section : List Text → List (Array Byte)
   rows ↦ bytes (natural (fold parts 0 (n, b ↦ n + #b))) ∷ parts   where parts = map rows bytes
 
 refilled : Archive × Profile × Generation → Bool
-  Archive (Finished _ _ _ _) rows, Release, Optimized _ table _  ↦ added rows table
+  Archive (Finished _ _ _ _ _) rows, Release, Optimized _ table _  ↦ added rows table
   Archive Terms rows, Debug, Stored table  ↦ added rows table
   Archive (Native _ _ _ _) rows, Debug, Objects _ built  ↦ added rows built.groups
   _, _, _  ↦ True
@@ -129,16 +131,17 @@ added : ∀ A. Table Row × Table A → Bool
 
 persisted : Text × Archive × Profile × Generation → Text × Array Byte
   prefix, earlier, Release, Optimized _ table built  ↦ (prefix ⧺ natural 1 ⧺ natural 0 ⧺ field index, raw)
-      where (old, blocks, reused) = earlier ▷ (
-            Archive (Finished batch saved prior rows) terms ↦ (terms, saved, (loans ↦ prior = loans ▷ (True ↦ (rows, batch.functions); False ↦ (Empty, Empty))));
-            _ ↦ (Empty, [], (_ ↦ (Empty, Empty)))),
+      where (old, blocks, reused, old_log, previous_visits) = earlier ▷ (
+            Archive (Finished batch saved prior rows log) terms ↦ (terms, saved, (loans ↦ prior = loans ▷ (True ↦ (rows, batch.functions); False ↦ (Empty, Empty))), log, batch.visits);
+            _ ↦ (Empty, [], (_ ↦ (Empty, Empty)), Empty, Empty)),
             terms = map∥ (root_first table []) (w, ds ↦ (w, find old w ▷ (Some (Row s b) ↦ Row s b when s ≠ ""; _ ↦ Row (packed ds) (bytes "")))),
+            log = map∥ (root_first built.visits []) (w, v ↦ (w, saved_visit old_log previous_visits w v)),
             functions = root_first built.functions [], extra = map (keep functions (_, (_, f) ↦ f.demands = [])) (w, _ ↦ w),
             (loans, names) = stored_loans built.lent extra, (old_rows, finished) = reused loans,
             rows = flatten (map∥ functions (w, pair ↦ saved_function names old_rows finished w pair)),
             (labels, data) = values.saved built.values,
             saved = (field labels ⧺ natural (#data) ⧺ field loans) ∷ map rows (w, Row s b ↦ symbol names w ⧺ field s ⧺ natural (#b)),
-            (index, raw) = stored_blocks (section (lowered terms) ⧺ section saved ⧺ (data ∷ map rows (_, Row _ b ↦ b))) blocks
+            (index, raw) = stored_blocks (section (lowered terms) ⧺ section (lowered log) ⧺ section saved ⧺ (data ∷ map rows (_, Row _ b ↦ b))) blocks
   prefix, earlier, Debug, Stored table     ↦ terms prefix (map∥ (root_first table []) (w, ds ↦ (w, find old w ▷ (Some (Row s b) ↦ Row s b when s ≠ ""; _ ↦ Row (packed ds) (bytes "")))))
       where old = earlier ▷ (Archive Terms rows ↦ rows; _ ↦ Empty)
   prefix, earlier, Debug, Objects _ built  ↦ (prefix ⧺ natural 2 ⧺ natural 0 ⧺ field loans ⧺ field index ⧺ join (map rows (w, Row s b ↦ symbol names w ⧺ field s ⧺ natural (#b))) "", raw)
@@ -151,3 +154,8 @@ saved_function : Index Text × Table Row × Table (Array Byte × Function) × Te
   names, rows, earlier, w, (key, f) ↦ (find rows w, find earlier w) ▷ (
       Some row, Some (old, previous) ↦ [(w, row)] when old = key ∧ previous = f;
       _, _ ↦ stored_functions names [f] ▷ (s, raw ↦ [(w, Row s (joined [key, raw]))]; ✗ _ ↦ []))
+
+saved_visit : Table Row × Table Visit × Text × Visit → Row
+  rows, earlier, w, v ↦ (find rows w, find earlier w) ▷ (
+      Some row, Some before ↦ row when before = v;
+      _, _ ↦ Row (visits.stored v) (bytes ""))
