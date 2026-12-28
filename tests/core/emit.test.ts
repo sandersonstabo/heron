@@ -205,3 +205,46 @@ test("packed updates preserve signed elements and use the width of each array", 
   });
   expect(answers_of(packed, "release")(inputs)).toEqual(expected);
 });
+
+const rearranged = String.raw`use std/text/text (lines)
+
+Node = Left Text Text ℤ Text ⊎ Right Text Text ℤ Text
+
+turn : Node × ℤ → Node
+  Left a b n c, i  ↦ Right a c (n + i) b
+  Right a b n c, i ↦ Left b a (n - i) c
+
+turns : Node × ℤ → Node
+  x, i ↦ x when i ≤ 0
+  x, i ↦ turns (turn x i) (i - 1)
+
+shown : Node → Text
+  Left a b n c  ↦ join ["L", a, b, decimal n, c] "|"
+  Right a b n c ↦ join ["R", a, b, decimal n, c] "|"
+
+row : Text → Text
+  t ↦ join [shown (turns (Left t "q" big "r") n), shown (turns saved n), shown saved] ":"
+      where n = scalars t, big = 2^70 + n, saved = Left t "s" big "t"
+
+main : Text → Text
+  t ↦ join (map (lines t) row) "\n"`;
+
+test.each(["debug", "release"])("rebuilding a node retains a field only in its original slot in %s", (profile) => {
+  const inputs = Array.from({ length: 80 }, (_, n) => "λ".repeat(n));
+  const expected = inputs.map((s, n) => {
+    const run = (b: string, c: string, times: number) => {
+      let left = true;
+      let a = s;
+      let value = 2n ** 70n + BigInt(n);
+      for (let i = times; i > 0; i--) {
+        value += BigInt(left ? i : -i);
+        if (left) [b, c] = [c, b];
+        else [a, b] = [b, a];
+        left = !left;
+      }
+      return [left ? "L" : "R", a, b, value, c].join("|");
+    };
+    return [run("q", "r", n), run("s", "t", n), run("s", "t", 0)].join(":");
+  });
+  expect(answers_of(rearranged, profile)(inputs)).toEqual(expected);
+});
