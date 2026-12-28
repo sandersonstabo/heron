@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, expect, onTestFinished, test } from "vitest";
@@ -176,6 +176,58 @@ test("the suggested declaration parses and the corrected binding checks", () => 
     save("suggestion.heron", invalid.replace(new RegExp("port " + name + " : .*"), declaration!));
     invoke(compiler(), "check", path("suggestion.heron"));
   }
+});
+
+test("a cached link follows the reachable ports and verifies every object, including the adapter and runtime", () => {
+  const initial = read(path("main.heron"));
+  const root = write_files({
+    "main.heron": initial,
+    "heron.native": tools.pins,
+    ...Object.fromEntries(["runtime.hni", "gates.hni", "atlas.hni"].map((name) => [name, read(path(name))])),
+  });
+  const objects = ["runtime.hni.o", "crt1.o", "gates.o", "gates.hni.o", "atlas.hni.o"];
+  const copy = (name: string) => Effect.runSync(Effect.try(() => copyFileSync(path(name), join(root, name))));
+  objects.forEach(copy);
+  const cache = new_path("cache");
+  const record = () => Effect.runSync(Effect.try(() => statSync(join(cache, "heron.checked")).ino));
+  const main = join(root, "main.heron");
+  const edit = (text: string) => Effect.runSync(Effect.try(() => writeFileSync(main, text)));
+  const compare = (profile: string) => {
+    const built = (folder: string, output: string) =>
+      run("env", "", "HERON_CACHE=" + folder, compiler(), "build", "--features=x86-64", "--profile=" + profile, main, output);
+    const saved = new_path("cached");
+    const fresh = new_path("fresh");
+    const actual = built(cache, saved);
+    expect(actual).toEqual(built("", fresh));
+    expect(actual.status, actual.stderr).toBe(0);
+    invoke("cmp", saved, fresh);
+  };
+  compare("debug");
+  const first = record();
+  compare("debug");
+  expect(record()).toBe(first);
+  edit(initial.replace('"right"', '"the record matched"'));
+  compare("debug");
+  edit(initial.replace("(a, b, t) ← (255, 18446744073709551615, 0.25) @ moved ▷ (✗ e ✗ e.message)", "(a, b, t) = (255, limit, 1.25)"));
+  compare("debug");
+  edit(initial);
+  compare("debug");
+  compare("release");
+  compare("release");
+  for (const name of objects) {
+    const file = join(root, name);
+    Effect.runSync(Effect.try(() => {
+      const data = readFileSync(file);
+      data[0] = data.readUInt8(0) ^ 1;
+      writeFileSync(file, data);
+    }));
+    const build = (folder: string) => run("env", "", "HERON_CACHE=" + folder, compiler(), "build", "--features=x86-64", main, new_path("refused"));
+    const refused = build(cache);
+    expect(refused).toEqual(build(""));
+    expect(refused).toMatchObject({ status: 1, stderr: expect.stringContaining(name) });
+    copy(name);
+  }
+  compare("debug");
 });
 
 test("a session rechecks the review pin and given tests run without any native objects", async () => {
