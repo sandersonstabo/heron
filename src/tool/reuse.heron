@@ -21,6 +21,7 @@ use data/list
 use data/table
 use guest/readers (readers_in)
 use library/index
+use library/alignment (rearranged)
 use library/outline
 use library/read (Book, local_book, required_body, signature_of, loaded_body, verified)
 use names/path (is_standard_path)
@@ -33,7 +34,8 @@ use tool/standard (library_book)
 
 Revision = Revision {project : Project, found : Checked, record : Text, plan : Text, changed : Bool, archive : Archive, generation : Generation}
 Index    = Index {doc : Source, base : ℤ, count : ℤ, used : List Text, head : Text}
-Edit     = Edit {file : File, book : Book, parts : List Part, dirty : Numbered (Definition × Definition)}
+Edit     = Edit {file : File, book : Book, parts : List Part, delta : Delta}
+Delta    = Bodies (Numbered (Definition × Definition)) ⊎ Rearranged File (Numbered Definition)
 
 remembered : Project × Checked → Revision
   project, found ↦ Revision {project, found, changed = True, record = stored project found.cached facts ⧺ field (feature_key project.features), plan = "", archive = Absent, generation = facts = "" ▷ (True ↦ Once; False ↦ Stored Empty)}
@@ -110,11 +112,13 @@ continued_with : Project × Snapshot × Maybe Profile → Revision ✗ Invalid
             active = (build ∨ readers ≠ "") ▷ (True ↦ None; False ↦ Some (needed uses (map record.edits (Change doc _ ↦ doc.name)) Empty)),
             (files, books) = documents indexes active eager edits [] (put Empty prelude_name (required_book prelude_name)),
             starts = active ▷ (None ↦ None; Some _ ↦ Some (fold indexes (put Empty prelude_name 0) (seen, index ↦ put seen index.doc.name index.base))),
-            project = base {files}, (found, next, marks, archive, generation) = revised project books starts graph readers edits goal saved,
-            changes = record.edits ▷ ([] ↦ record.prefix; _ ↦ stored project True (field readers ⧺ natural offset ⧺ field (join (map indexes (index ↦ current index edits marks)) "") ⧺ next))
+            gaps = active ▷ (Some paths ↦ (prelude_name, 0) ∷ map indexes (index ↦ (index.doc.name, find paths index.doc.name ▷ (Some _ ↦ 0; None ↦ index.count))) when moved_files edits; _ ↦ []),
+            project = base {files}, (found, next, marks, archive, generation) = revised project books starts graph gaps readers edits goal saved,
+            counts = moved_files edits ▷ (True ↦ Some (fold (vertices found.sound) Empty (seen, Item path _ ↦ put seen path (count_of seen path + 1))); False ↦ None),
+            changes = record.edits ▷ ([] ↦ record.prefix; _ ↦ stored project True (field readers ⧺ natural offset ⧺ field (join (map indexes (index ↦ current index edits marks counts)) "") ⧺ next))
 
-current : Index × Table Edit × Table (Numbered Text) → Text
-  index, edits, marks ↦ packed index.count index.used (find edits index.doc.name ▷ (Some edit ↦ updated edit.parts (marks_in marks index.doc.name); None ↦ index.head))
+current : Index × Table Edit × Table (Numbered Text) × Maybe (Table ℤ) → Text
+  index, edits, marks, counts ↦ packed (counts ▷ (Some table ↦ count_of table index.doc.name when find edits index.doc.name ≠ None; _ ↦ index.count)) index.used (find edits index.doc.name ▷ (Some edit ↦ updated edit.parts (marks_in marks index.doc.name); None ↦ index.head))
 
 opened : List Source × Array Byte × ℤ × ℤ → List Index ✗ Invalid
   [], b, at, _             ↦ []   where _ = agrees (at = #b)
@@ -148,17 +152,32 @@ document : Source × Text × Table Book × Bool → File × Table Book ✗ Inval
       where book = local_book doc.name doc.source head eager, File path source raw = book.file, definitions = try_map raw (d ↦ located doc.home d ▷ (found ↦ found; ✗ _ ✗ Invalid))
 
 edited : Source × Text × Table Text × Bool → Edit ✗ Invalid
-  doc, actual, outlines, eager ↦ Edit {file = File doc.name actual definitions, book, parts, dirty}
+  doc, actual, outlines, eager ↦ Edit {file = File doc.name actual definitions, book, parts, delta}
       where index = find outlines doc.name ▷ (Some t ↦ t; None ✗ Invalid),
-            (parts, dirty) = revision doc.source actual index, head = updated parts Bare,
+            (parts, delta) = revision doc.source actual index ▷ (
+            parts, dirty ↦ (parts, Bodies dirty);
+            ✗ _ ↦ (rows, Rearranged (File doc.name doc.source old) dirty)
+            where (before, rows, dirty) = rearranged doc.source actual index, old = try_map before (d ↦ located doc.home d ▷ (found ↦ found; ✗ _ ✗ Invalid))),
+            head = updated parts Bare,
             book = local_book doc.name actual head eager, File _ _ raw = book.file,
-            definitions = try_map raw (d ↦ located doc.home (find_number dirty (place d) ▷ (Some (_, current) ↦ current; None ↦ d)) ▷ (found ↦ found; ✗ _ ✗ Invalid))
+            definitions = try_map raw (d ↦ located doc.home (replacement delta (place d) ▷ (Some current ↦ current; None ↦ d)) ▷ (found ↦ found; ✗ _ ✗ Invalid))
+
+replacement : Delta × ℤ → Maybe Definition
+  Bodies dirty, at        ↦ find_number dirty at ▷ (Some (_, d) ↦ Some d; None ↦ None)
+  Rearranged _ dirty, at  ↦ find_number dirty at
+
+moved_files : Table Edit → Bool
+  edits ↦ any (entries edits) (_, edit ↦ edit.delta ▷ (Rearranged _ _ ↦ True; _ ↦ False))
+
+prior_items : Project × File × Table Edit → List Item ✗ Invalid
+  project, first, edits ↦ prepared_context None (project {files}) first ▷ (prior ↦ prior.items; ✗ _ ✗ Invalid)
+      where files = map project.files (File path source ds ↦ find edits path ▷ (Some (Edit _ _ _ (Rearranged file _)) ↦ file; _ ↦ File path source ds))
 
 changed : Table Edit × Item → Bool
-  edits, Item path d ↦ find edits path ▷ (Some edit ↦ find_number edit.dirty (place d) ≠ None; None ↦ False)
+  edits, Item path d ↦ find edits path ▷ (Some edit ↦ replacement edit.delta (place d) ≠ None; None ↦ False)
 
-revised : Project × Table Book × Maybe (Table ℤ) × Text × Text × Table Edit × Maybe Profile × Archive → Checked × Text × Table (Numbered Text) × Archive × Generation ✗ Invalid
-  project, books, starts, graph, readers, edits, goal, saved ↦ (found, next, marked_files results, archive, generation)
+revised : Project × Table Book × Maybe (Table ℤ) × Text × List (Text × ℤ) × Text × Table Edit × Maybe Profile × Archive → Checked × Text × Table (Numbered Text) × Archive × Generation ✗ Invalid
+  project, books, starts, graph, gaps, readers, edits, goal, saved ↦ (found, next, marked_files results, archive, generation)
       where first = find books prelude_name ▷ (Some book ↦ book; None ✗ Invalid), context = prepared_context None project first.file ▷ (found ↦ found; ✗ _ ✗ Invalid),
             items = context.items, resolve = context.resolve, base = known_with items (item ↦ signature_of books resolve item),
             local = (item ↦ changed edits item), fresh = keep items local,
@@ -172,7 +191,10 @@ revised : Project × Table Book × Maybe (Table ℤ) × Text × Text × Table Ed
                 True ↦ checked_page pages item ▷ (Some page ↦ (page, []); None ↦ inspection project context known item);
                 False ↦ (item, []))),
             sound = map results (item, _ ↦ item),
-            next = fresh ▷ ([] ↦ graph; _ ↦ updated_graph graph known starts sound local (item ↦ restored project context known books local item) (item ↦ previous_item project context known edits item)),
+            lookup = (item ↦ restored project context known books local item),
+            next = moved_files edits ▷ (
+                True ↦ rearranged_graph graph known gaps (prior_items project first.file edits) sound local lookup;
+                False ↦ fresh ▷ ([] ↦ graph; _ ↦ updated_graph graph known starts sound local lookup (item ↦ previous_item project context known edits item))),
             archive = remaining saved known fresh,
             generation = goal ▷ (None ↦ Once; Some profile ↦ groups_for archive profile (entry_for project)),
             available = (item ↦ (item, goal) ▷ (Item _ (Deferred _ _), _ ↦ True; Item _ (Signature _ w _ _), Some profile ↦ w ≠ "main@" ⧺ main_file project ∧ ¬ (profile = Release ∧ is_machine_named known w) ∧ previous archive profile w; _, _ ↦ False)),
@@ -194,7 +216,7 @@ for_output : Table Book × (Text × Definition → Maybe Item) × Known × (Item
 previous_item : Project × Context × Known × Table Edit × Item → Item ✗ Invalid
   project, context, known, edits, Item path d ↦ inspected project context known item
       where edit = find edits path ▷ (Some found ↦ found; None ✗ Invalid),
-            old = find_number edit.dirty (place d) ▷ (Some (earlier, _) ↦ earlier; None ✗ Invalid),
+            old = edit.delta ▷ (Bodies dirty ↦ find_number dirty (place d) ▷ (Some (earlier, _) ↦ earlier; None ✗ Invalid); _ ✗ Invalid),
             item = context.resolve path old ▷ (Some result ↦ result; None ✗ Invalid)
 
 restored : Project × Context × Known × Table Book × (Item → Bool) × Item → Item ✗ Invalid
