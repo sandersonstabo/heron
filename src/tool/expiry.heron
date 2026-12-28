@@ -1,4 +1,4 @@
-gives Retention, sweep, renewed, private_folder, locked_folder
+gives Retention, Use ⊎, prefix, use_of, due, sweep, renewed, private_folder, locked_folder
 
 use data/list (every)
 use library/index
@@ -10,15 +10,31 @@ use std/system/path (is_absolute, join_path)
 
 ports Retention = wall_time, folder_entries, file_facts, link_facts, open_at, lock_file, close_file, remove_folder, remove, map_file, file_size, set_size
 
-day = 86400 * 1000000000
+minute = 60 * 1000000000
+hour   = 60 * minute
+day    = 24 * hour
+
+Use   = Once ⊎ Returning
+Entry = Entry {root : Text, source : Text, visits : Use}
+
+prefix : Use → Text
+  Once       ↦ "Heron 1 new "
+  Returning  ↦ "Heron 1 "
+
+use_of : Array Byte → Use
+  b ↦ same_at b 0 (bytes (prefix Once)) ▷ (True ↦ Once; False ↦ Returning)
+
+expired : Use × ℤ × ℤ × ℤ → Bool
+  Once, last, published, now  ↦ last ≤ now - hour   when last ≤ published
+  _, last, _, now             ↦ last ≤ now - 30 * day
 
 private_folder : FileFacts × ℤ → Bool
   info, owner ↦ info.kind = Folder ∧ info.owner = owner ∧ info.mode / 64 mod 8 = 7 ∧ info.mode / 16 mod 2 = 0 ∧ info.mode / 2 mod 2 = 0
 
-renewed : Text × FileFacts ⇝¹ 𝟙 needs Retention
-  name, info ⇒
+renewed : Text × FileFacts × Use ⇝¹ 𝟙 needs Retention
+  name, info, visits ⇒
     now ← () @ wall_time
-    ⇒ (info.links = 1 ∧ info.modified ≤ now - day) ▷ (True ↦ touch name; False ↦ answer ()) ▷ (✗ _ ↦ ())
+    ⇒ (info.links = 1 ∧ info.modified ≤ now - (visits ▷ (Once ↦ minute; Returning ↦ day))) ▷ (True ↦ touch name; False ↦ answer ()) ▷ (✗ _ ↦ ())
 
 touch : Text ⇝¹ 𝟙 ✗ FileError needs open_at, close_file, file_size, set_size
   name ⇒
@@ -27,18 +43,20 @@ touch : Text ⇝¹ 𝟙 ✗ FileError needs open_at, close_file, file_size, set_
     ← (file, size) @ set_size
     ⇒ file @ close_file
 
-sweep : Text × Text × ℤ ⇝¹ 𝟙 needs Retention
-  parent, current, owner ⇒
+due : ℤ × ℤ × ℤ → Bool
+  parent, previous, now ↦ parent ≥ previous ∨ previous / minute ≠ now / minute
+
+sweep : Text × Text × ℤ × ℤ ⇝¹ 𝟙 needs Retention
+  parent, current, owner, now ⇒
     names ← parent @ folder_entries ▷ (✗ _ ↦ [])
-    now   ← () @ wall_time
-    ⇒ folders parent current owner (now - 30 * day) names
+    ⇒ folders parent current owner now names
 
 folders : Text × Text × ℤ × ℤ × List (Text × Kind) ⇝¹ 𝟙 needs Retention
   _, _, _, _, []  ⇒ ! ()
-  parent, current, owner, cutoff, (key, Folder) ∷ rest   when parent ⧺ "/" ⧺ key ≠ current ∧ every (characters key) is_digit ⇒
-    ← inspect (parent ⧺ "/" ⧺ key) key owner cutoff ▷ (✗ _ ↦ ())
-    ⇒ folders parent current owner cutoff rest
-  parent, current, owner, cutoff, _ ∷ rest ⇒ ⇒ folders parent current owner cutoff rest
+  parent, current, owner, now, (key, Folder) ∷ rest   when parent ⧺ "/" ⧺ key ≠ current ∧ every (characters key) is_digit ⇒
+    ← inspect (parent ⧺ "/" ⧺ key) key owner now ▷ (✗ _ ↦ ())
+    ⇒ folders parent current owner now rest
+  parent, current, owner, now, _ ∷ rest ⇒ ⇒ folders parent current owner now rest
 
 locked_folder : OpenFile × Text × FileFacts ⇝¹ Bool ✗ FileError needs lock_file, link_facts
   handle, path, before ⇒
@@ -47,19 +65,19 @@ locked_folder : OpenFile × Text × FileFacts ⇝¹ Bool ✗ FileError needs loc
     ! locked ∧ info.device = before.device ∧ info.number = before.number ∧ private_folder info before.owner
 
 inspect : Text × Text × ℤ × ℤ ⇝¹ 𝟙 ✗ FileError needs Retention
-  folder, key, owner, cutoff ⇒
+  folder, key, owner, now ⇒
     info   ← folder @ link_facts
     _      = private_folder info owner ▷ (True ↦ (); False ✗ NoAccess folder)
     handle ← (folder, Reading) @ open_at
     locked ← locked_folder handle folder info ▷ (✗ _ ↦ False)
-    ← locked ▷ (True ↦ examine folder key owner cutoff; False ↦ answer ()) ▷ (✗ _ ↦ ())
+    ← locked ▷ (True ↦ examine folder key info now; False ↦ answer ()) ▷ (✗ _ ↦ ())
     ⇒ handle @ close_file
 
-examine : Text × Text × ℤ × ℤ ⇝¹ 𝟙 ✗ FileError needs Retention
-  folder, key, owner, cutoff ⇒
+examine : Text × Text × FileFacts × ℤ ⇝¹ 𝟙 ✗ FileError needs Retention
+  folder, key, parent, now ⇒
     name = folder ⧺ "/heron.checked"
     file ← name @ link_facts ▷ (info ↦ Some info; ✗ NoFile _ ↦ None; ✗ e ✗ e)
-    ⇒ file ▷ (None ↦ unfinished folder key owner (name ⧺ ".next"); Some info ↦ examine_record folder key owner cutoff name info)
+    ⇒ file ▷ (None ↦ unfinished folder key parent.owner (name ⧺ ".next"); Some info ↦ examine_record folder key parent now name info)
 
 unfinished : Text × Text × ℤ × Text ⇝¹ 𝟙 ✗ FileError needs Retention
   folder, key, owner, name ⇒
@@ -69,20 +87,20 @@ unfinished : Text × Text × ℤ × Text ⇝¹ 𝟙 ✗ FileError needs Retentio
 
 discard_partial : Text × ℤ × Text × FileFacts ⇝¹ 𝟙 ✗ FileError needs Retention
   key, owner, name, info ⇒
-    _ ← recorded_root key owner name info
+    _ ← recorded_entry key owner name info
     ⇒ name @ remove
 
-recorded_root : Text × ℤ × Text × FileFacts ⇝¹ Text ✗ FileError needs Retention
+recorded_entry : Text × ℤ × Text × FileFacts ⇝¹ Entry ✗ FileError needs Retention
   key, owner, name, info ⇒
     _ = (info.kind = Plain ∧ info.owner = owner ∧ info.mode mod 64 = 0) ▷ (True ↦ (); False ✗ NoAccess name)
     b ← name @ map_file
-    ! project_folder b ▷ (path ↦ path when decimal (hash_text path) = key; _ ✗ NoAccess name; ✗ _ ✗ NoAccess name)
+    ! recorded_project b ▷ (entry ↦ entry when decimal (hash_text entry.root) = key; _ ✗ NoAccess name; ✗ _ ✗ NoAccess name)
 
-examine_record : Text × Text × ℤ × ℤ × Text × FileFacts ⇝¹ 𝟙 ✗ FileError needs Retention
-  folder, key, owner, cutoff, name, info ⇒
-    root ← recorded_root key owner name info
-    gone ← root @ file_facts ▷ (found ↦ found.kind ≠ Folder; ✗ NoFile _ ↦ True; ✗ NoFolder _ ↦ True; ✗ _ ↦ False)
-    ⇒ (gone ∨ info.modified ≤ cutoff) ▷ (True ↦ discard folder name owner; False ↦ answer ())
+examine_record : Text × Text × FileFacts × ℤ × Text × FileFacts ⇝¹ 𝟙 ✗ FileError needs Retention
+  folder, key, parent, now, name, info ⇒
+    entry ← recorded_entry key parent.owner name info
+    gone  ← entry.source @ file_facts ▷ (_ ↦ False; ✗ NoFile _ ↦ True; ✗ NoFolder _ ↦ True; ✗ _ ↦ False)
+    ⇒ (gone ∨ expired entry.visits info.modified parent.modified now) ▷ (True ↦ discard folder name parent.owner; False ↦ answer ())
 
 discard : Text × Text × ℤ ⇝¹ 𝟙 ✗ FileError needs link_facts, remove, remove_folder
   folder, name, owner ⇒
@@ -92,8 +110,8 @@ discard : Text × Text × ℤ ⇝¹ 𝟙 ✗ FileError needs link_facts, remove,
     ← stale ▷ (True ↦ next @ remove; False ↦ answer ())
     ⇒ folder @ remove_folder
 
-project_folder : Array Byte → Text ✗ Invalid
-  b  ↦ join_path here home   when same_at b 0 (bytes "Heron 1 ")
-      where line = place_of b 10 0 ▷ (Some n ↦ n; None ✗ Invalid), (size, start) = number b (line + 1), (here, i) = read_field b start, (_, j) = read_field b i, (home, k) = read_field b j,
-            _ = (is_absolute here ∧ k ≤ start + size) ▷ (True ↦ (); False ✗ Invalid)
+recorded_project : Array Byte → Entry ✗ Invalid
+  b  ↦ Entry (join_path here home) (join_path here path) (use_of b)   when same_at b 0 (bytes (prefix Returning))
+      where line = place_of b 10 0 ▷ (Some n ↦ n; None ✗ Invalid), (size, start) = number b (line + 1), (here, i) = read_field b start, (path, j) = read_field b i, (home, k) = read_field b j,
+            _ = (is_absolute here ∧ path ≠ "" ∧ k ≤ start + size) ▷ (True ↦ (); False ✗ Invalid)
   _  ✗ Invalid

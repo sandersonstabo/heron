@@ -1,4 +1,4 @@
-gives Cache, CacheFiles, available_cache, saved, publish
+gives Cache, CacheFiles, available_cache, saved, returning, publish
 
 use tool/expiry
 use std/system/path (join_path, is_absolute, folder_of)
@@ -10,12 +10,13 @@ use std/hash/xxh64 (digest)
 use std/crypto/processor (has_sha)
 use native/package as package
 use std/system/environment
+use std/system/clock (wall_time)
 use std/system/file
 
 ports CacheFiles = Retention, report, environment, make_folder, read, read_bytes, set_mode, write_at, rename
 
 Location = Automatic Text ⊎ Explicit
-Cache    = Cache {location : Location, folder : Text, name : Text, stamp : Text, owner : ℤ}
+Cache    = Cache {location : Location, folder : Text, name : Text, stamp : Text, owner : ℤ, visits : Use}
 
 available_cache : Text ⇝¹ Maybe Cache needs CacheFiles
   root ⇒
@@ -55,13 +56,13 @@ cache_at : Location × Text ⇝¹ Maybe Cache ✗ FileError needs file_facts, li
     ← location ▷ (Automatic parent ↦ available_folder parent me.owner; Explicit ↦ answer ())
     ← available_folder folder me.owner
     info ← "/proc/self/exe" @ file_facts
-    ! Some (Cache {location, folder, owner = me.owner, name = join_path folder "heron.checked", stamp = "Heron 1 " ⧺ join (map [info.device, info.number, info.changed, info.modified, info.size] decimal) " "})
+    ! Some (Cache {location, folder, owner = me.owner, name = join_path folder "heron.checked", visits = (location ▷ (Automatic _ ↦ Once; Explicit ↦ Returning)), stamp = join (map [info.device, info.number, info.changed, info.modified, info.size] decimal) " "})
 
-prepare : Text × ℤ ⇝¹ 𝟙 ✗ FileError needs make_folder, link_facts, set_mode
+prepare : Text × ℤ ⇝¹ Maybe FileFacts ✗ FileError needs make_folder, link_facts, set_mode
   parent, owner ⇒
     ← folder_of parent @ make_folder ▷ (✗ FileTrouble _ 17 ↦ (); ✗ e ✗ e)
-    _ ← ensure_folder parent owner
-    ! ()
+    info ← ensure_folder parent owner
+    ! Some info
 
 ensure_folder : Text × ℤ ⇝¹ FileFacts ✗ FileError needs make_folder, link_facts, set_mode
   path, owner ⇒
@@ -83,56 +84,63 @@ saved : Cache ⇝¹ Maybe Record needs CacheFiles
 
 contents : Cache ⇝¹ Maybe Record ✗ FileError needs CacheFiles
   cache ⇒
-    info  ← cache.name @ link_facts
-    found ← (info.kind = Plain ∧ info.owner = cache.owner ∧ info.mode mod 64 = 0) ▷ (True ↦ read_record cache; False ↦ answer None)
-    ← (found, cache.location) ▷ (Some _, Automatic _ ↦ renewed cache.name info; _, _ ↦ answer ())
+    info ← cache.name @ link_facts
+    ⇒ (info.kind = Plain ∧ info.owner = cache.owner ∧ info.mode mod 64 = 0) ▷ (True ↦ read_record cache info; False ↦ answer None)
+
+returning : Cache → Cache
+  cache ↦ cache {visits = Returning}
+
+read_record : Cache × FileFacts ⇝¹ Maybe Record ✗ FileError needs CacheFiles
+  cache, info ⇒
+    b      ← cache.name @ read_bytes
+    visits = use_of b
+    found  = place_of b 10 0 ▷ (None ↦ None; Some n ↦ slice b 0 n ▷ (line ↦ matching (prefix visits ⧺ cache.stamp) b (n + 1) line; ✗ _ ↦ None))
+    ← (found, cache.location) ▷ (Some _, Automatic _ ↦ renewed cache.name info visits; _, _ ↦ answer ())
     ! found
 
-read_record : Cache ⇝¹ Maybe Record ✗ FileError needs read_bytes
-  cache ⇒
-    b ← cache.name @ read_bytes
-    ! place_of b 10 0 ▷ (None ↦ None; Some n ↦ slice b 0 n ▷ (line ↦ matching cache b (n + 1) line; ✗ _ ↦ None))
-
-matching : Cache × Array Byte × ℤ × Text → Maybe Record
-  cache, b, start, line ↦ split line "\t" ▷ (
-      [stamp, size, _, _, _] ↦ whole size ▷ (n ↦ validated cache b start line n; ✗ _ ↦ None) when stamp = cache.stamp;
+matching : Text × Array Byte × ℤ × Text → Maybe Record
+  expected, b, start, line ↦ split line "\t" ▷ (
+      [stamp, size, _, _, _] ↦ whole size ▷ (n ↦ validated expected b start line n; ✗ _ ↦ None) when stamp = expected;
       _ ↦ None)
 
-validated : Cache × Array Byte × ℤ × Text × ℤ → Maybe Record
-  cache, b, start, line, size ↦ slice b start size ▷ (t ↦ check cache line (t, part b (start + size) (#b - start - size)); ✗ _ ↦ None)
+validated : Text × Array Byte × ℤ × Text × ℤ → Maybe Record
+  expected, b, start, line, size ↦ slice b start size ▷ (t ↦ check expected line (t, part b (start + size) (#b - start - size)); ✗ _ ↦ None)
 
-check : Cache × Text × Record → Maybe Record
-  cache, line, record ↦ line = cache.stamp ⧺ "\t" ⧺ fingerprint record ▷ (True ↦ Some record; False ↦ None)
+check : Text × Text × Record → Maybe Record
+  expected, line, record ↦ line = expected ⧺ "\t" ⧺ fingerprint record ▷ (True ↦ Some record; False ↦ None)
 
 publish : Cache × Record ⇝¹ 𝟙 needs CacheFiles
   cache, payload ⇒
-    published ← written cache payload ▷ (done ↦ Some done; ✗ _ ↦ None)
-    ⇒ (published, cache.location) ▷ (None, Explicit ↦ unavailable cache.folder; Some True, Automatic parent ↦ sweep parent cache.folder cache.owner; _, _ ↦ answer ())
+    action ← written cache payload ▷ (✗ _ ↦ Failed)
+    ⇒ (action, cache.location) ▷ (Failed, Explicit ↦ unavailable cache.folder; Collect now, Automatic parent ↦ sweep parent cache.folder cache.owner now; _, _ ↦ answer ())
 
-written : Cache × Record ⇝¹ Bool ✗ FileError needs CacheFiles
+Action = Failed ⊎ Done ⊎ Collect ℤ
+
+written : Cache × Record ⇝¹ Action ✗ FileError needs CacheFiles
   cache, payload ⇒
-    ← cache.location ▷ (Automatic parent ↦ prepare parent cache.owner; Explicit ↦ answer ())
+    outer     ← cache.location ▷ (Automatic parent ↦ prepare parent cache.owner; Explicit ↦ answer None)
     info      ← ensure_folder cache.folder cache.owner
     directory ← (cache.folder, Reading) @ open_at
     locked    ← locked_folder directory cache.folder info
-    ← locked ▷ (True ↦ committed cache payload; False ↦ answer ())
+    now       ← () @ wall_time
+    first     ← locked ▷ (True ↦ committed cache payload; False ↦ answer False)
     ← directory @ close_file
-    ! locked
+    ! outer ▷ (Some parent ↦ Collect now when locked ∧ (first ∨ due parent.modified info.modified now); _ ↦ Done)
 
-committed : Cache × Record ⇝¹ 𝟙 ✗ FileError needs CacheFiles
+committed : Cache × Record ⇝¹ Bool ✗ FileError needs CacheFiles
   cache, payload ⇒
     path         = cache.name ⧺ ".next"
-    replace      ← cache.name @ link_facts ▷ (f ↦ f.kind = Plain; ✗ NoFile _ ↦ True; ✗ e ✗ e)
-    _            = replace ▷ (True ↦ (); False ✗ NoAccess cache.name)
+    first        ← cache.name @ link_facts ▷ (f ↦ False when f.kind = Plain; _ ✗ NoAccess cache.name; ✗ NoFile _ ↦ True; ✗ e ✗ e)
     ← stale path
     file         ← (path, Only) @ open_at
     ← (path, 384) @ set_mode
     (text, code) = payload
-    data         = bytes (cache.stamp ⧺ "\t" ⧺ fingerprint payload ⧺ "\n" ⧺ text)
+    data         = bytes (prefix cache.visits ⧺ cache.stamp ⧺ "\t" ⧺ fingerprint payload ⧺ "\n" ⧺ text)
     ← (file, 0, data) @ write_at
     ← (file, #data, code) @ write_at
     ← file @ close_file
-    ⇒ (path, cache.name) @ rename
+    ← (path, cache.name) @ rename
+    ! first
 
 stale : Text ⇝¹ 𝟙 ✗ FileError needs link_facts, remove
   path ⇒

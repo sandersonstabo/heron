@@ -246,7 +246,7 @@ test("failed checks leave no directory and publication collects only empty priva
   expect(readFileSync(join(occupied, "keep"), "utf8")).toBe("untouched");
 });
 
-test("only a publication collects missing projects and records idle for thirty days", () => {
+test("a publication collects missing sources, short visits and idle projects but keeps projects in use", () => {
   const files = { "main.heron": "main : Text → Text\n  t ↦ t\n" };
   const { change, check, env, home } = project(files);
   const parent = join(home, "heron");
@@ -262,14 +262,33 @@ test("only a publication collects missing projects and records idle for thirty d
   };
   expect(check().status).toBe(0);
   const missing = add();
+  const abandoned = add();
+  const scratch = add();
+  const revisited = add();
+  const editing = add();
   const expired = add();
   const active = add();
   const recent = add();
   const interrupted = add();
   const unrelated = add();
+  for (const project of [recent, expired]) {
+    writeFileSync(join(project.root, "main.heron"), "\n" + files["main.heron"]);
+    expect(project.run().status).toBe(0);
+  }
   renameSync(interrupted.path, interrupted.path + ".next");
   renameSync(unrelated.path, unrelated.path + ".next");
   writeFileSync(unrelated.path + ".next", readFileSync(missing.path));
+  const an_hour_ago = new Date(Date.now() - 61 * 60000);
+  const fresh = new Date(Date.now() - 59 * 60000);
+  utimesSync(scratch.path, an_hour_ago, an_hour_ago);
+  utimesSync(revisited.path, an_hour_ago, an_hour_ago);
+  utimesSync(revisited.folder, an_hour_ago, an_hour_ago);
+  expect(revisited.run().status).toBe(0);
+  expect(statSync(revisited.path).mtimeMs).toBeGreaterThan(statSync(revisited.folder).mtimeMs);
+  const before = new Date(Date.now() - 62 * 60000);
+  utimesSync(revisited.folder, before, before);
+  utimesSync(revisited.path, an_hour_ago, an_hour_ago);
+  utimesSync(editing.path, fresh, fresh);
   const old = new Date(Date.now() - 31 * 86400000);
   const earlier = new Date(Date.now() - 29 * 86400000);
   utimesSync(recent.path, earlier, earlier);
@@ -277,15 +296,22 @@ test("only a publication collects missing projects and records idle for thirty d
   utimesSync(active.path, old, old);
   utimesSync(expired.path, old, old);
   rmSync(missing.root, { recursive: true });
+  rmSync(join(abandoned.root, "main.heron"));
   expect(active.run().status).toBe(0);
   expect(readFileSync(active.path)).toEqual(bytes);
   expect(check().status).toBe(0);
   expect(existsSync(missing.path)).toBe(true);
+  expect(existsSync(abandoned.path)).toBe(true);
+  expect(existsSync(scratch.path)).toBe(true);
   expect(existsSync(expired.path)).toBe(true);
   expect(existsSync(interrupted.path + ".next")).toBe(true);
   change("main.heron", "\n" + files["main.heron"]);
   expect(check().status).toBe(0);
   expect(existsSync(missing.folder)).toBe(false);
+  expect(existsSync(abandoned.folder)).toBe(false);
+  expect(existsSync(scratch.folder)).toBe(false);
+  expect(existsSync(revisited.path)).toBe(true);
+  expect(existsSync(editing.path)).toBe(true);
   expect(existsSync(expired.folder)).toBe(false);
   expect(existsSync(interrupted.folder)).toBe(false);
   expect(existsSync(unrelated.path + ".next")).toBe(true);
