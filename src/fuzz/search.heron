@@ -2,6 +2,7 @@ gives Trial ⊎, Found ⊎, Break ⊎, Search ⊎, is_fault, searched, looked, t
 
 use check/type
 use core/evaluate
+use core/execute (Covered, Program, SearchResult, empty_covered, run_boxed_quiet, run_searched)
 use fuzz/every
 use fuzz/shrink
 use fuzz/tape
@@ -9,7 +10,7 @@ use fuzz/value
 use std/data/list (take, drop, flatten)
 
 Trial  = Fine ⊎ Passed ⊎ Broken Text ⊎ Slow ⊎ Cannot Text
-Found  = Found {tried : ℤ, useful : ℤ, slow : ℤ, spent : ℤ, rows : List (List Data), seen : Numbered 𝟙, broken : Maybe Break, stuck : Maybe (List Data), waiting : List (List Data), all_tried : Bool, blocked : Maybe Text}
+Found  = Found {tried : ℤ, useful : ℤ, slow : ℤ, spent : ℤ, rows : List (List Data), seen : Covered, broken : Maybe Break, stuck : Maybe (List Data), waiting : List (List Data), all_tried : Bool, blocked : Maybe Text}
 Break  = Break {reason : Text, inputs : List Data, tape : List ℤ}
 Search = Search {name : Text, types : List Type, judge : List Data → Trial, cases : ℤ, steps : ℤ, seed : ℤ, saved : List (List ℤ), mend : List Data → List Data, near : List ℤ}
 Walk   = Walk {corpus : List (List ℤ), found : Found, tape : Tape}
@@ -21,7 +22,8 @@ most_near   = 24
 most_places = 6
 most_extra  = 40
 
-nothing_found = Found {tried = 0, useful = 0, slow = 0, spent = 0, rows = [], seen = Bare, broken = None, stuck = None, waiting = [], blocked = None, all_tried = False}
+nothing_found : Program → Found
+  program ↦ Found {tried = 0, useful = 0, slow = 0, spent = 0, rows = [], seen = empty_covered program, broken = None, stuck = None, waiting = [], blocked = None, all_tried = False}
 
 most_inputs = 2000
 
@@ -36,7 +38,7 @@ looked : Setting × Search → Found
   setting, search ↦ every_input setting search.types most_inputs ▷ (Some rows ↦ each_tried setting search rows; None ↦ sampled setting search)
 
 each_tried : Setting × Search × List (List Data) → Found
-  setting, search, rows ↦ tried_all setting search (take rows most_slow) (Walk {corpus = [], found = nothing_found, tape = new_tape 0}) ▷ (first ↦ first.found.slow = most_slow ▷ (
+  setting, search, rows ↦ tried_all setting search (take rows most_slow) (Walk {corpus = [], found = nothing_found setting.program, tape = new_tape 0}) ▷ (first ↦ first.found.slow = most_slow ▷ (
       True ↦ first {found = first.found {tried = #rows, slow = #rows, waiting = rows}};
       False ↦ tried_all setting search (drop rows most_slow) first)) ▷ (walk ↦ walk.found {all_tried = walk.found.slow = 0 ∨ walk.found.broken ≠ None})
 
@@ -46,7 +48,7 @@ tried_all : Setting × Search × List (List Data) × Walk → Walk
   setting, search, xs ∷ rest, walk  ↦ tried_all setting search rest (judged setting search xs [] walk)
 
 sampled : Setting × Search → Found
-  setting, search ↦ walked setting search (search.cases * (1 + most_extra)) (replayed_all setting search (search.saved ⧺ swept (first_tape setting search) search.near) (Walk {corpus = [], found = nothing_found, tape = new_tape search.seed})) ▷ (walk ↦ walk.found)
+  setting, search ↦ walked setting search (search.cases * (1 + most_extra)) (replayed_all setting search (search.saved ⧺ swept (first_tape setting search) search.near) (Walk {corpus = [], found = nothing_found setting.program, tape = new_tape search.seed})) ▷ (walk ↦ walk.found)
 
 first_tape : Setting × Search → List ℤ
   setting, search ↦ sized (new_tape search.seed) 0 ▷ (depth, rest ↦ values_of setting search.types depth rest) ▷ (_, last ↦ take (reverse last.made) most_places; ✗ _ ↦ [])
@@ -108,16 +110,16 @@ sized : Tape × ℤ → ℤ × Tape
       _ ↦ drawn tape) ▷ (c, rest ↦ (c mod 5, rest))
 
 judged : Setting × Search × List Data × List ℤ × Walk → Walk
-  setting, search, xs, tape, walk ↦ evaluated_boxed setting.defs search.name xs ((new_run most_steps) {seen = found.seen}) ▷ (
-      made, run ↦ search.judge made ▷ (
-          Fine ↦ walk {corpus = with_new run.is_new tape walk.corpus} {found = more {spent = found.spent + most_steps - run.fuel} {useful = found.useful + 1, seen = run.seen, rows = with_row run.is_new xs found.rows}};
-          Passed ↦ walk {corpus = with_new run.is_new tape walk.corpus} {found = more {spent = found.spent + most_steps - run.fuel} {seen = run.seen}};
+  setting, search, xs, tape, walk ↦ run_searched setting.program search.name xs most_steps found.seen ▷ (
+      SearchValue made fuel is_new seen ↦ search.judge made ▷ (
+          Fine ↦ walk {corpus = with_new is_new tape walk.corpus} {found = more {spent = found.spent + most_steps - fuel} {useful = found.useful + 1, seen, rows = with_row is_new xs found.rows}};
+          Passed ↦ walk {corpus = with_new is_new tape walk.corpus} {found = more {spent = found.spent + most_steps - fuel} {seen}};
           Broken reason ↦ walk {found = more {useful = found.useful + 1, broken = Some (Break {reason, inputs = xs, tape})}};
           Slow ↦ walk {found = slowed more xs};
           Cannot w ↦ walk {found = more {blocked = Some w}});
-      ✗ Raised _ run ↦ search.judge [] ▷ (Broken reason ↦ walk {found = more {useful = found.useful + 1, broken = Some (Break {reason, inputs = xs, tape})}}; _ ↦ walk {corpus = with_new run.is_new tape walk.corpus} {found = more {spent = found.spent + most_steps - run.fuel} {useful = found.useful + 1, seen = run.seen, rows = with_row run.is_new xs found.rows}});
-      ✗ Tired _ ↦ walk {found = slowed more xs};
-      ✗ Stuck t ↦ is_fault t ▷ (True ↦ walk {found = more {useful = found.useful + 1, broken = Some (Break {reason = t, inputs = xs, tape})}}; False ↦ is_deep t ▷ (True ↦ walk {found = slowed more xs}; False ↦ walk {found = more {blocked = Some t}})))
+      SearchRaised _ fuel is_new seen ↦ search.judge [] ▷ (Broken reason ↦ walk {found = more {useful = found.useful + 1, broken = Some (Break {reason, inputs = xs, tape})}}; _ ↦ walk {corpus = with_new is_new tape walk.corpus} {found = more {spent = found.spent + most_steps - fuel} {useful = found.useful + 1, seen, rows = with_row is_new xs found.rows}});
+      SearchTired ↦ walk {found = slowed more xs};
+      SearchStuck t ↦ is_fault t ▷ (True ↦ walk {found = more {useful = found.useful + 1, broken = Some (Break {reason = t, inputs = xs, tape})}}; False ↦ is_deep t ▷ (True ↦ walk {found = slowed more xs}; False ↦ walk {found = more {blocked = Some t}})))
       where found = walk.found, more = found {tried = found.tried + 1} {spent = found.spent + most_steps}
 
 slowed : Found × List Data → Found
@@ -145,7 +147,7 @@ inputs_from : Setting × List Type × List ℤ → Maybe (List Data × List ℤ)
 tried_again : Setting × Search × List ℤ × Text → Maybe (List ℤ)
   setting, search, tape, reason ↦ inputs_from setting search.types tape ▷ (
       None ↦ None;
-      Some (xs, used) ↦ evaluated_boxed setting.defs search.name (xs ▷ search.mend) (new_run most_steps) ▷ (
+      Some (xs, used) ↦ run_boxed_quiet setting.program search.name (xs ▷ search.mend) most_steps ▷ (
       made, _ ↦ search.judge made ▷ (Broken other ↦ other = reason; _ ↦ False);
       ✗ Raised _ _ ↦ search.judge [] ▷ (Broken other ↦ other = reason; _ ↦ False);
       ✗ Stuck t ↦ t = reason;
