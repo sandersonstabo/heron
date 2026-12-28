@@ -138,15 +138,38 @@ For a graphical example that links shared libraries and uses a window as a once-
 
 ## Callbacks kept by C
 
-A package can declare a status-returning callback and keep it while a resource lives.
+The `panel` package below declares a status-returning callback and keeps it while a resource lives.
 
 ```text
+package panel
 callback Visit i64 -> i32 status
 resource Hook hook unhook -> void
 status install keep:Visit -> new:Hook
 ```
 
 The header has `typedef int32_t (*Visit)(void *context, int64_t n, int32_t *out);`. The Heron port takes a pure function of type `ℤ64 → -2147483648‥2147483647 ✗ Text` and returns a once-only `Handle Hook`. An infallible function fits too. The existing scoped callback form keeps its lifetime and ABI.
+
+Declare the port in the same file as the binding. A function passed to `install` can use immutable values from its enclosing scope.
+
+```heron
+use std/language/c (c, Handle, NativeError)
+
+Hook = Hook
+
+port install : (ℤ64 → -2147483648‥2147483647 ✗ Text) → Handle Hook ✗ NativeError
+port unhook : Handle Hook → 𝟙 ✗ NativeError
+
+events = c⟦
+  use panel
+  install
+  unhook
+⟧
+
+listen_from : Byte ⇝¹ Handle Hook ✗ NativeError needs install
+  offset ⇒ ⇒ (n ↦ (n + offset) mod 256) @ install
+```
+
+Use a runtime frozen with support for `keep:`. The [example declarations](../tests/native/kept.api), [C event source](../tests/native/kept.c) and [Heron client](../tests/native/kept.heron) show calls during installation, on other threads and after a refusal. Each kept callback takes scalar arguments and returns a scalar through a writable output slot. A null output slot returns `HERON_INVALID` (2). If a C API expects a different signature, adapt it in the reviewed package.
 
 ### Lifetime and races
 
