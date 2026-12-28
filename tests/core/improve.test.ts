@@ -57,3 +57,42 @@ test.each(["debug", "release"])("an earlier mapping finishes before faults in a 
   expect(built.stderr).toBe("");
   expect(run(binary, "").stderr).toContain("DIVISION_BY_ZERO");
 });
+
+const emptiness = String.raw`use std/text/text (lines, characters)
+
+mark : Bool → Text
+  True   ↦ "1"
+  False  ↦ "0"
+
+check : List Char × ℤ → Text
+  xs, n ↦ mark (keep [(3, 6), (1, 4), (3, 9), (7, 15)] (a, b ↦ a = n mod 8 ∧ b ≠ n) = []) ⧺
+      mark (map (keep (map xs (x ↦ x = 'λ')) (b ↦ b)) (b ↦ ¬ b) ≠ []) ⧺
+      mark (map xs (c ↦ c = '-') = []) ⧺ (saved = [] ▷ (True ↦ "-"; False ↦ decimal (#saved)))
+      where saved = keep xs (c ↦ c ≠ '-')
+
+main : Text → Text
+  t ↦ join (map (lines t) (s ↦ check (characters s) (scalars s))) "\n"
+`;
+
+test.each(["debug", "release"])("list emptiness respects captured tuple predicates, mapped elements and other uses in %s", (profile) => {
+  const inputs = Array.from({ length: 50 }, (_, n) => n % 4 === 0 ? "-".repeat(n) : "λ".repeat(n % 3) + "🍃".repeat(n - n % 3));
+  const expected = inputs.map((s) => {
+    const n = [...s].length;
+    const none = [[3, 6], [1, 4], [3, 9], [7, 15]].every(([a, b]) => a !== n % 8 || b === n);
+    return [Number(none), Number(s.includes("λ")), Number(!n), [...s].filter((c) => c !== "-").length || "-"].join("");
+  });
+  expect(answers_of(emptiness, profile)(inputs)).toEqual(expected);
+});
+
+test("a match cannot hide a fault in the rest of a filter", () => {
+  const root = write_files({
+    "main.heron": `main : Text → Text
+  t ↦ keep [2, 1, 0] (x ↦ 10 / (x + scalars t) > 0) = [] ▷ (True ↦ "empty"; False ↦ "found")
+`,
+  });
+  const binary = root + "/main";
+  const built = run(compiler(), "", "build", "--profile=release", root + "/main.heron", binary);
+  expect(built.stderr).toBe("");
+  expect(run(binary, "").stderr).toContain("DIVISION_BY_ZERO");
+  expect(run(binary, "x").stdout).toBe("found");
+});
