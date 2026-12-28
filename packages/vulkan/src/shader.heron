@@ -1,22 +1,95 @@
-gives Shader, Texture ⊎, compile, spirv
+gives Shader, Texture ⊎, Geometry ⊎, Batch, compile, spirv, batch, pipeline, payload
 
 use shader/parse (parse)
-use shader/interface (checked, Layout)
+use shader/interface (checked, Layout, Attribute)
 use shader/module (emit)
 use shader/spirv (Word)
-use std/data/words (store32)
+use std/data/words (store32, copied_in)
+use std/data/list (flat_map)
 
-Texture      = Texture {width : ℤ, height : ℤ, pixels : Array Byte}
+Bytes        = Array Byte
+Texture      = Texture {width : ℤ, height : ℤ, pixels : Bytes}
 Shader V U T = Shader {vertex : Shape V, uniforms : Shape U, textures : Shape T, layout : Layout, words : Array Word}
+Geometry V   = Triangles (List V) ⊎ Instances (List V)
+Batch        = Batch Bytes Bytes
+Colour       = (F64 × F64 × F64 × F64)
 
 compile : ∀ V U T. Text × Text × Shape V × Shape U × Shape T × List Part → Shader V U T ✗ Flaw
   vs, fs, vertex, uniforms, textures, parts ↦ Shader {vertex, uniforms, textures, layout = io.layout, words = emit declarations io}
       where declarations = parse parts, io = checked declarations vs fs (description vertex) (description uniforms) (description textures)
 
-spirv : ∀ V U T. Shader V U T → Array Byte
-  shader ↦ freeze (written shader.words 0 (array (4 * #shader.words) 0))
+spirv : ∀ V U T. Shader V U T → Bytes
+  shader ↦ freeze (written shader.words 0 0 (array (4 * #shader.words) 0))
 
-written : Array Word × ℤ × (Array Byte)¹ → (Array Byte)¹
+written : Array Word × ℤ × ℤ × Bytes¹ → Bytes¹
   trust finishes
-  words, at, output  ↦ output   when at ≥ #words
-  words, at, output  ↦ written words (at + 1) (store32 output (4 * at) (item_at words at))
+  words, i, at, output  ↦ output   when i ≥ #words
+  words, i, at, output  ↦ written words (i + 1) (at + 4) (store32 output at (item_at words i))
+
+pipeline : Batch → Bytes
+  Batch plan _ ↦ plan
+
+payload : Batch → Bytes
+  Batch _ bytes ↦ bytes
+
+batch : ∀ V U T. Shader V U T × Geometry V × Colour × U × T → Batch
+  shader, geometry, colour, uniforms, textures ↦ Batch (specification layout mode shader.words) (freeze output)
+      where layout = shader.layout, (mode, rows) = geometry ▷ (Triangles vs ↦ (0, vs); Instances vs ↦ (1, vs)),
+            images = map (fields (taken_apart textures shader.textures)) image,
+            start = 20 + layout.bytes, end = start + #rows * layout.stride,
+            size = fold images end (n, texture ↦ n + 8 + #texture.pixels),
+            clear = background (array size 0) colour (#rows),
+            block = aligned clear layout.offsets (fields (taken_apart uniforms shader.uniforms)),
+            data = vertices block start layout.stride shader.vertex rows,
+            output = uploaded data end images
+
+specification : Layout × ℤ × Array Word → Bytes
+  layout, mode, words ↦ freeze (written words 0 (4 * #prefix) packed)
+      where prefix = [mode, layout.stride, #layout.attributes, layout.uniform, layout.bytes, #layout.images, layout.components] ⧺ flat_map layout.attributes attribute ⧺ layout.images,
+            packed = header (array (4 * (#prefix + #words)) 0) 0 prefix
+
+attribute : Attribute → List ℤ
+  Attribute location format offset ↦ [location, format, offset]
+
+header : Bytes¹ × ℤ × List ℤ → Bytes¹
+  output, _, []         ↦ output
+  output, at, n ∷ rest  ↦ header (store32 output at (n mod Word)) (at + 4) rest
+
+background : Bytes¹ × Colour × ℤ → Bytes¹
+  output, (r, g, b, a), count ↦ store32 values 16 (count mod Word)
+      where values = put (put (put (put output 0 r) 4 g) 8 b) 12 a
+
+fields : Value → List Value
+  TagValue _ parts  ↦ map parts (_, value ↦ value)
+  _                 ↦ []
+
+aligned : Bytes¹ × List ℤ × List Value → Bytes¹
+  output, offset ∷ rest, value ∷ vs  ↦ aligned next rest vs   where (next, _) = component output (20 + offset) value
+  output, _, _                       ↦ output
+
+vertices : ∀ V. Bytes¹ × ℤ × ℤ × Shape V × List V → Bytes¹
+  output, _, _, _, []                     ↦ output
+  output, at, stride, vertex, row ∷ rest  ↦ vertices next (at + stride) stride vertex rest
+      where (next, _) = components output at (fields (taken_apart row vertex))
+
+components : Bytes¹ × ℤ × List Value → Bytes¹ × ℤ
+  output, at, []      ↦ (output, at)
+  output, at, x ∷ xs  ↦ components next past xs   where (next, past) = component output at x
+
+component : Bytes¹ × ℤ × Value → Bytes¹ × ℤ
+  output, at, FloatValue x  ↦ (put output at x, at + 4)
+  output, at, WholeValue n  ↦ (store32 output at (n mod Word), at + 4)
+  output, at, ListValue xs  ↦ components output at xs
+  output, at, _             ↦ (output, at)
+
+put : Bytes¹ × ℤ × F64 → Bytes¹
+  output, at, x ↦ store32 output at (single_bits (single x))
+
+image : Value → Texture
+  TagValue _ [(_, WholeValue w), (_, WholeValue h), (_, BytesValue pixels)]  ↦ Texture w h pixels   when w ∈ 1‥4294967295 ∧ h ∈ 1‥4294967295 ∧ #pixels = w * h * 4
+  _  ↦ Texture 0 0 []
+
+uploaded : Bytes¹ × ℤ × List Texture → Bytes¹
+  output, _, []                          ↦ output
+  output, at, Texture w h pixels ∷ rest  ↦ uploaded (copied_in dimensions (at + 8) pixels 0 (#pixels)) (at + 8 + #pixels) rest
+      where dimensions = store32 (store32 output at (w mod Word)) (at + 4) (h mod Word)

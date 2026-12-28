@@ -16,9 +16,16 @@ const source = library("main");
 const renderer = library("drawing");
 const scene = library("scene");
 
+const source_folder = (files: Files) =>
+  Effect.runSync(Effect.try(() => {
+    const root = write_files({ "scene.heron": scene, "shader.heron": library("shader"), "triangle.wgsl": read("packages/vulkan/src/triangle.wgsl"), ...files });
+    cpSync("packages/vulkan/src/shader", join(root, "shader"), { recursive: true });
+    return root;
+  }));
+
 const project = (location: string, files: Files) =>
   Effect.runSync(Effect.try(() => {
-    const root = write_files({ "scene.heron": scene, ...files });
+    const root = source_folder(files);
     chmodSync(root, 0o700);
     copyFileSync(join(location, "heron.native"), join(root, "heron.native"));
     cpSync(join(location, "vendor"), join(root, "vendor"), { recursive: true });
@@ -42,15 +49,17 @@ const program = (profile: string, main = source, drawing = renderer) => {
 const ink = (i: number) => [i % 11 / 10, i % 7 / 6, i % 5 / 4];
 const batch = (n: number) => {
   const cleared = n - n % 13;
-  const shape = (i: number) => [i, i + 3, 2 * i].flatMap((v) => [2 * (v - 5) / (n + 1) - 1, 2 * (v * v / 9) / (n + 7) - 1, ...ink(v)]);
-  return [...ink(cleared), ...Array.range(0, n).slice(cleared + 1).flatMap(shape)];
+  const shape = (i: number) => [i, i + 3, 2 * i].flatMap((v) => [2 * (v - 5) / (n + 1) - 1, 1 - 2 * (v * v / 9) / (n + 7), ...ink(v)]);
+  const values = [...ink(cleared), 1, 0, ...Array.range(0, n).slice(cleared + 1).flatMap(shape)];
+  const bytes = Buffer.alloc(4 * values.length);
+  values.forEach((value, i) => bytes.writeFloatLE(value, i * 4));
+  bytes.writeUInt32LE(3 * (n - cleared), 16);
+  return bytes;
 };
 
 test.each(["debug", "release"])("the %s encoder preserves draw order, logical coordinates and only the last clear", (profile) => {
-  const root = write_files({ "main.heron": read("tests/native/vulkan/commands.heron"), "scene.heron": scene });
-  const frames = Array.range(0, 64).flatMap(batch);
-  const expected = Buffer.alloc(4 * frames.length);
-  frames.forEach((value, i) => expected.writeFloatLE(value, i * 4));
+  const root = source_folder({ "main.heron": read("tests/native/vulkan/commands.heron") });
+  const expected = Buffer.concat(Array.range(0, 64).map(batch));
   const result = run(built(root, profile));
   expect(result.status, result.stderr).toBe(0);
   expect(result.bytes.length).toBe(expected.length);
@@ -123,10 +132,11 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
   });
 
   test("readback survives growing and reusing the vertex buffer and clearing the scene", () => {
-    const several = renderer.replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    more = commands ▷ (_ ∷ rest ↦ commands ⧺ rest; [] ↦ [])
-    (gpu, larger) ← (gpu, encoded width height more) @ draw_scene
-    (gpu, again) ← (gpu, encoded width height commands) @ draw_scene
-    (gpu, blank) ← (gpu, encoded width height []) @ draw_scene
+    const several = renderer.replace("use scene (Command, draw)", "use scene (Command, draw, example)\nuse std/data/list (rest_of)").replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    commands = example width height
+    more = draw width height (commands ⧺ rest_of (example width height))
+    (gpu, larger) ← (gpu, pipeline more, payload more) @ draw_scene
+    (gpu, again) ← (gpu, pipeline frame, payload frame) @ draw_scene
+    (gpu, blank) ← (gpu, pipeline frame, payload (draw width height [])) @ draw_scene
     ← gpu @ close_renderer
     ! (pixels = larger ∧ pixels = again ∧ pixels ≠ blank ▷ (True ↦ name; False ↦ "corrupt image"), pixels)`);
     expect(several).not.toBe(renderer);
@@ -137,10 +147,10 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
   });
 
   test.each([
-    ["[0, 0]", "expected a background followed by complete triangles"],
-    ["freeze (array 12 255)", "coordinates and colours must be finite"],
+    ["[0, 0]", "missing background, draw count or uniform data"],
+    ["freeze (array 20 255)", "coordinates and colours must be finite"],
   ])("refused commands (%s) release the device without returning a partial image", (bytes, error) => {
-    const invalid = renderer.replace("encoded width height commands", bytes);
+    const invalid = renderer.replace("payload frame", bytes);
     const image = new_path("invalid.png");
     expect(program(profile, source, invalid)(image)).toMatchObject({ status: 1, stderr: error + " (-22)\n" });
     expect(existsSync(image)).toBe(false);

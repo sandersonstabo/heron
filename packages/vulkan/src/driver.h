@@ -36,6 +36,14 @@
     X(vkDestroyFramebuffer) \
     X(vkCreateShaderModule) \
     X(vkDestroyShaderModule) \
+    X(vkCreateDescriptorSetLayout) \
+    X(vkDestroyDescriptorSetLayout) \
+    X(vkCreateDescriptorPool) \
+    X(vkDestroyDescriptorPool) \
+    X(vkAllocateDescriptorSets) \
+    X(vkUpdateDescriptorSets) \
+    X(vkCmdBindDescriptorSets) \
+    X(vkCmdCopyBufferToImage) \
     X(vkCreatePipelineLayout) \
     X(vkDestroyPipelineLayout) \
     X(vkCreateGraphicsPipelines) \
@@ -82,13 +90,12 @@ struct renderer {
     VkExtent2D extent;
     VkFormat format;
     VkSampleCountFlagBits samples;
+    bool multisample;
     Target colour, resolved;
     Mapping pixels, vertices;
     VkRenderPass pass;
     VkFramebuffer frame;
-    VkShaderModule vertex, fragment;
-    VkPipelineLayout layout;
-    VkPipeline pipeline;
+    struct program *program;
     VkCommandPool pool;
     VkCommandBuffer command;
 };
@@ -106,7 +113,7 @@ struct renderer {
     (handle) = created; \
 } while (0)
 
-#define CHECK(expr) do { int code = (expr); if (code) return code; } while (0)
+#define CHECK(expr) do { int checked_result = (expr); if (checked_result) return checked_result; } while (0)
 
 typedef bool (*supports_queue)(void *, VkPhysicalDevice, uint32_t);
 
@@ -115,7 +122,13 @@ int open_device(renderer *r, supports_queue supports, void *context);
 int prepare_pass(renderer *r, VkExtent2D extent, VkFormat format, bool present);
 int image_view(renderer *r, VkImage image, VkImageView *out);
 int framebuffer(renderer *r, VkImageView output, VkFramebuffer *out);
-int record(renderer *r, VkFramebuffer frame, const uint8_t *commands, size_t size);
+int mapped_buffer(renderer *r, Mapping *m, size_t size, VkBufferUsageFlags usage);
+void unmap(renderer *r, Mapping *m);
+int make_image(renderer *r, Target *t, const VkImageCreateInfo *info);
+void release_image(renderer *r, Target t);
+int record(renderer *r, VkFramebuffer frame, const uint8_t *plan, size_t length, const uint8_t *data, size_t size);
+void completed(renderer *r);
+void release_program(renderer *r);
 void release_pass(renderer *r);
 
 #endif

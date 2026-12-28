@@ -1,16 +1,6 @@
 #include "driver.h"
-#include "vert.h"
-#include "frag.h"
 #include <errno.h>
 #include <stdlib.h>
-#include <math.h>
-#include <string.h>
-
-typedef struct {
-    float x, y, r, g, b;
-} Vertex;
-
-_Static_assert(sizeof(Vertex) == 20, "a vertex is five floats");
 
 #define RESOLVE(name) \
     r->name = (PFN_##name)get(r->instance, #name); \
@@ -100,6 +90,8 @@ static int allocate(renderer *r, VkMemoryRequirements request, VkMemoryPropertyF
     return heron_error(-ENOMEM, "no matching Vulkan memory type");
 }
 
+static int view_for(renderer *r, VkImage image, VkFormat format, VkImageView *out);
+
 static int target(renderer *r, Target *t, VkSampleCountFlagBits samples) {
     VkImageCreateInfo image = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -109,18 +101,26 @@ static int target(renderer *r, Target *t, VkSampleCountFlagBits samples) {
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (samples == VK_SAMPLE_COUNT_1_BIT ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0)
     };
-    CREATE(vkCreateImage, t->image, r->device, &image, NULL);
+    return make_image(r, t, &image);
+}
+
+int make_image(renderer *r, Target *t, const VkImageCreateInfo *info) {
+    CREATE(vkCreateImage, t->image, r->device, info, NULL);
     VkMemoryRequirements request;
     r->vkGetImageMemoryRequirements(r->device, t->image, &request);
     CHECK(allocate(r, request, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &t->memory));
     VK(vkBindImageMemory, r->device, t->image, t->memory, 0);
-    return image_view(r, t->image, &t->view);
+    return view_for(r, t->image, info->format, &t->view);
 }
 
 int image_view(renderer *r, VkImage image, VkImageView *out) {
+    return view_for(r, image, r->format, out);
+}
+
+static int view_for(renderer *r, VkImage image, VkFormat format, VkImageView *out) {
     VkImageViewCreateInfo view = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = r->format,
+        .image = image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
     };
     CREATE(vkCreateImageView, *out, r->device, &view, NULL);
@@ -131,14 +131,14 @@ static size_t pixel_bytes(renderer *r) {
     return (size_t)r->extent.width * r->extent.height * 4;
 }
 
-static void unmap(renderer *r, Mapping *m) {
+void unmap(renderer *r, Mapping *m) {
     if (m->data) r->vkUnmapMemory(r->device, m->memory);
     if (m->buffer) r->vkDestroyBuffer(r->device, m->buffer, NULL);
     if (m->memory) r->vkFreeMemory(r->device, m->memory, NULL);
     *m = (Mapping){0};
 }
 
-static int mapped_buffer(renderer *r, Mapping *m, size_t size, VkBufferUsageFlags usage) {
+int mapped_buffer(renderer *r, Mapping *m, size_t size, VkBufferUsageFlags usage) {
     VkBufferCreateInfo buffer = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage
     };
@@ -197,75 +197,6 @@ int framebuffer(renderer *r, VkImageView output, VkFramebuffer *out) {
     return 0;
 }
 
-static int shader(renderer *r, const uint32_t *spirv, size_t size, VkShaderModule *out) {
-    VkShaderModuleCreateInfo info = {
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = size, .pCode = spirv
-    };
-    CREATE(vkCreateShaderModule, *out, r->device, &info, NULL);
-    return 0;
-}
-
-static int graphics(renderer *r) {
-    CHECK(shader(r, vert, sizeof vert, &r->vertex));
-    CHECK(shader(r, frag, sizeof frag, &r->fragment));
-    VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    CREATE(vkCreatePipelineLayout, r->layout, r->device, &layout, NULL);
-    VkPipelineShaderStageCreateInfo stages[] = {
-        {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-            .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = r->vertex, .pName = "main"
-        }, {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-            .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = r->fragment, .pName = "main"
-        }
-    };
-    VkVertexInputBindingDescription binding = {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription attributes[] = {
-        {0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, x)},
-        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, r)}
-    };
-    VkPipelineVertexInputStateCreateInfo input = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = 2, .pVertexAttributeDescriptions = attributes
-    };
-    VkPipelineInputAssemblyStateCreateInfo assembly = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
-    };
-    VkViewport area = {0, 0, r->extent.width, r->extent.height, 0, 1};
-    VkRect2D rect = {.extent = r->extent};
-    VkPipelineViewportStateCreateInfo viewport = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
-        .viewportCount = 1, .pViewports = &area, .scissorCount = 1, .pScissors = &rect
-    };
-    VkPipelineRasterizationStateCreateInfo raster = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-        .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE, .lineWidth = 1
-    };
-    VkPipelineMultisampleStateCreateInfo samples = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = r->samples
-    };
-    VkPipelineColorBlendAttachmentState attachment = {
-        .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT
-    };
-    VkPipelineColorBlendStateCreateInfo blending = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .attachmentCount = 1, .pAttachments = &attachment
-    };
-    VkGraphicsPipelineCreateInfo pipeline = {
-        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-        .stageCount = 2, .pStages = stages, .pVertexInputState = &input, .pInputAssemblyState = &assembly,
-        .pViewportState = &viewport, .pRasterizationState = &raster, .pMultisampleState = &samples,
-        .pColorBlendState = &blending, .layout = r->layout, .renderPass = r->pass
-    };
-    CREATE(vkCreateGraphicsPipelines, r->pipeline, r->device, VK_NULL_HANDLE, 1, &pipeline, NULL);
-    return 0;
-}
-
 int open_instance(PFN_vkGetInstanceProcAddr get, uint32_t count, const char *const *extensions, renderer **out) {
     PFN_vkCreateInstance create = (PFN_vkCreateInstance)get(VK_NULL_HANDLE, "vkCreateInstance");
     if (!create) return heron_error(-ENOENT, "loader has no vkCreateInstance");
@@ -294,17 +225,17 @@ int prepare_pass(renderer *r, VkExtent2D extent, VkFormat format, bool present) 
         r->extent.width > r->properties.limits.maxFramebufferWidth ||
         r->extent.height > r->properties.limits.maxFramebufferHeight)
         return heron_error(-EINVAL, "image exceeds device limits");
-    r->samples = (image.sampleCounts & r->properties.limits.framebufferColorSampleCounts & VK_SAMPLE_COUNT_4_BIT)
+    r->samples = r->multisample && (image.sampleCounts & r->properties.limits.framebufferColorSampleCounts & VK_SAMPLE_COUNT_4_BIT)
         ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
-    CHECK(render_pass(r, present));
-    return graphics(r);
+    return render_pass(r, present);
 }
 
-int open_renderer(PFN_vkGetInstanceProcAddr get, uint32_t width, uint32_t height, renderer **out) {
+int open_renderer(PFN_vkGetInstanceProcAddr get, uint32_t width, uint32_t height, uint32_t samples, renderer **out) {
     if (!width || !height || width > SIZE_MAX / 4 / height)
         return heron_error(-EINVAL, "invalid picture size");
     CHECK(open_instance(get, 0, NULL, out));
     renderer *r = *out;
+    r->multisample = samples > 1;
     CHECK(open_device(r, NULL, NULL));
     CHECK(prepare_pass(r, (VkExtent2D){width, height}, VK_FORMAT_R8G8B8A8_UNORM, false));
     CHECK(framebuffer(r, r->resolved.view ? r->resolved.view : r->colour.view, &r->frame));
@@ -337,63 +268,8 @@ static void copy_pixels(renderer *r) {
                              0, 0, NULL, 1, &buffer, 0, NULL);
 }
 
-static int begin_pass(renderer *r, VkFramebuffer frame, const uint8_t *commands) {
-    VkCommandBufferBeginInfo begin = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
-    };
-    VK(vkBeginCommandBuffer, r->command, &begin);
-    VkClearValue background = {.color.float32 = {0, 0, 0, 1}};
-    memcpy(background.color.float32, commands, 3 * sizeof(float));
-    VkRenderPassBeginInfo pass = {
-        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = r->pass, .framebuffer = frame, .renderArea.extent = r->extent,
-        .clearValueCount = 1, .pClearValues = &background
-    };
-    r->vkCmdBeginRenderPass(r->command, &pass, VK_SUBPASS_CONTENTS_INLINE);
-    r->vkCmdBindPipeline(r->command, VK_PIPELINE_BIND_POINT_GRAPHICS, r->pipeline);
-    return 0;
-}
-
-static int upload(renderer *r, const uint8_t *data, size_t size) {
-    Mapping *m = &r->vertices;
-    if (size > m->capacity) {
-        size_t grown = m->capacity * 2;
-        unmap(r, m);
-        CHECK(mapped_buffer(r, m, size > grown ? size : grown, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT));
-    }
-    memcpy(m->data, data, size);
-    VkMappedMemoryRange range = {
-        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = m->memory, .size = VK_WHOLE_SIZE
-    };
-    VK(vkFlushMappedMemoryRanges, r->device, 1, &range);
-    return 0;
-}
-
-int record(renderer *r, VkFramebuffer frame, const uint8_t *commands, size_t size) {
-    size_t header = 3 * sizeof(float);
-    if (size < header || (size - header) % (3 * sizeof(Vertex)))
-        return heron_error(-EINVAL, "expected a background followed by complete triangles");
-    size_t count = (size - header) / sizeof(Vertex);
-    if (count > UINT32_MAX) return heron_error(-E2BIG, "too many vertices for one Vulkan draw");
-    for (size_t i = 0; i < size; i += sizeof(float)) {
-        float value;
-        memcpy(&value, commands + i, sizeof value);
-        if (!isfinite(value)) return heron_error(-EINVAL, "coordinates and colours must be finite");
-    }
-    if (count) CHECK(upload(r, commands + header, size - header));
-    CHECK(begin_pass(r, frame, commands));
-    if (count) {
-        VkDeviceSize offset = 0;
-        r->vkCmdBindVertexBuffers(r->command, 0, 1, &r->vertices.buffer, &offset);
-        r->vkCmdDraw(r->command, count, 1, 0, 0);
-    }
-    r->vkCmdEndRenderPass(r->command);
-    return 0;
-}
-
-int draw_scene(renderer *r, const uint8_t *commands, size_t size, heron_bytes *out) {
-    CHECK(record(r, r->frame, commands, size));
+int draw_scene(renderer *r, const uint8_t *plan, size_t length, const uint8_t *commands, size_t size, heron_bytes *out) {
+    CHECK(record(r, r->frame, plan, length, commands, size));
     copy_pixels(r);
     VK(vkEndCommandBuffer, r->command);
     VkSubmitInfo submit = {
@@ -402,6 +278,7 @@ int draw_scene(renderer *r, const uint8_t *commands, size_t size, heron_bytes *o
     };
     VK(vkQueueSubmit, r->queue, 1, &submit, VK_NULL_HANDLE);
     VK(vkQueueWaitIdle, r->queue);
+    completed(r);
     VkMappedMemoryRange pixels = {
         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
         .memory = r->pixels.memory, .size = VK_WHOLE_SIZE
@@ -411,24 +288,18 @@ int draw_scene(renderer *r, const uint8_t *commands, size_t size, heron_bytes *o
     return 0;
 }
 
-static void release_image(renderer *r, Target t) {
+void release_image(renderer *r, Target t) {
     if (t.view) r->vkDestroyImageView(r->device, t.view, NULL);
     if (t.image) r->vkDestroyImage(r->device, t.image, NULL);
     if (t.memory) r->vkFreeMemory(r->device, t.memory, NULL);
 }
 
 void release_pass(renderer *r) {
-    if (r->pipeline) r->vkDestroyPipeline(r->device, r->pipeline, NULL);
-    if (r->layout) r->vkDestroyPipelineLayout(r->device, r->layout, NULL);
-    if (r->fragment) r->vkDestroyShaderModule(r->device, r->fragment, NULL);
-    if (r->vertex) r->vkDestroyShaderModule(r->device, r->vertex, NULL);
+    release_program(r);
     if (r->frame) r->vkDestroyFramebuffer(r->device, r->frame, NULL);
     if (r->pass) r->vkDestroyRenderPass(r->device, r->pass, NULL);
     release_image(r, r->resolved);
     release_image(r, r->colour);
-    r->pipeline = VK_NULL_HANDLE;
-    r->layout = VK_NULL_HANDLE;
-    r->fragment = r->vertex = VK_NULL_HANDLE;
     r->frame = VK_NULL_HANDLE;
     r->pass = VK_NULL_HANDLE;
     r->resolved = r->colour = (Target){0};

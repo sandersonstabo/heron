@@ -45,7 +45,7 @@ struct screen {
     page *pages;
     uint32_t count, current;
     enum { Vacant, Drawing, Skipped } image;
-    bool replace, presented;
+    bool replace, presented, multisample;
 };
 
 #define INSTANCE(name) \
@@ -101,6 +101,7 @@ static int start_driver(screen *s) {
     const char *extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME};
     CHECK(open_instance(s->get, 2, extensions, &s->driver));
     renderer *r = s->driver;
+    r->multisample = s->multisample;
     SURFACE(INSTANCE)
     VkWaylandSurfaceCreateInfoKHR info = {
         .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
@@ -237,11 +238,12 @@ static int next_page(screen *s) {
     return 0;
 }
 
-int open_screen(PFN_vkGetInstanceProcAddr get, const char *title, uint32_t width, uint32_t height, screen **out) {
+int open_screen(PFN_vkGetInstanceProcAddr get, const char *title, uint32_t width, uint32_t height, uint32_t samples, screen **out) {
     screen *s = calloc(1, sizeof *s);
     if (!s) return heron_error(-ENOMEM, "cannot allocate a Vulkan window");
     *out = s;
     s->get = get;
+    s->multisample = samples > 1;
     return connect_window(title, width, height, &s->window);
 }
 
@@ -263,10 +265,10 @@ int refresh_screen(screen *s) {
     return redraw_window(s->window);
 }
 
-int present_image(screen *s, const uint8_t *commands, size_t size) {
+int present_image(screen *s, const uint8_t *plan, size_t length, const uint8_t *commands, size_t size) {
     if (s->image != Drawing) return heron_error(-EINVAL, "acquire an image before presenting");
     renderer *r = s->driver;
-    CHECK(record(r, s->pages[s->current].frame, commands, size));
+    CHECK(record(r, s->pages[s->current].frame, plan, length, commands, size));
     VK(vkEndCommandBuffer, r->command);
     VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -274,6 +276,7 @@ int present_image(screen *s, const uint8_t *commands, size_t size) {
     };
     VK(vkQueueSubmit, r->queue, 1, &submit, s->ready);
     CHECK(wait_for_image(s));
+    completed(r);
     s->image = Vacant;
     CHECK(prepare_frame(s->window));
     VkPresentInfoKHR info = {
