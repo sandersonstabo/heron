@@ -1,9 +1,9 @@
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
-import { compiler, new_path, run, run_beside, write_files } from "../../heron.ts";
-import { built, distribution, driver, library, project, read, source_folder } from "./project.ts";
+import { compiler, run, run_beside, write_files } from "../../heron.ts";
+import { assembled, built, distribution, driver, library, plan_from, project, read, source_folder, tools } from "./project.ts";
 
 test("decimal literals round correctly and uniforms and vertices respect their layouts", async () => {
   const root = write_files({ "layout.heron": read("tests/native/vulkan/layout.heron") });
@@ -66,22 +66,6 @@ test.each([
   expect(result.stderr).toContain("needs " + hint + " in Heron");
 });
 
-const tools = (name: string) => run("which", "", name).status === 0;
-
-const checked = (bytes: Buffer) => {
-  const result = run("spirv-val", bytes, "--target-env", "vulkan1.0", "-");
-  expect(result.status, result.stderr).toBe(0);
-};
-
-const plan_from = (executable: string, name: string) => {
-  const result = run(executable, "", name);
-  expect(result.status, result.stderr).toBe(0);
-  const plan = result.bytes;
-  const offset = 28 + 12 * plan.readUInt32LE(8) + 4 * plan.readUInt32LE(20);
-  checked(plan.subarray(offset));
-  return plan.subarray(0, offset);
-};
-
 const fixtures = {
   "limits.heron": read("tests/native/vulkan/limits.heron"),
   "limits.wgsl": read("tests/native/vulkan/limits.wgsl"),
@@ -91,17 +75,6 @@ const fixtures = {
 
 const validate = tools("spirv-val") || distribution !== "";
 const compare = tools("naga") && distribution !== "";
-
-const assembled = (which: string, prefix: Buffer, root: string) => {
-  const path = new_path("naga.spv");
-  const naga = run("naga", "", join(root, which + ".wgsl"), path);
-  expect(naga.status, naga.stderr).toBe(0);
-  const spirv = Effect.runSync(Effect.try(() => readFileSync(path)));
-  checked(spirv);
-  const plan = new_path("naga.plan");
-  Effect.runSync(Effect.try(() => writeFileSync(plan, Buffer.concat([prefix, spirv]))));
-  return plan;
-};
 
 const pictures = (root: string, executable: string, which: string, reference: string, length: number, ...other: string[]) => {
   const result = run("env", "", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + driver, "LP_NUM_THREADS=2", executable, which, reference, ...other);
