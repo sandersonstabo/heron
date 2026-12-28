@@ -1,7 +1,11 @@
-gives encoded, decoded, cache_root, agrees, Snapshot ⊎, Source ⊎, Change ⊎, stored, reopened
+gives encoded, decoded, cache_root, agrees, Snapshot ⊎, Image ⊎, signed_image, reusable, Source ⊎, Change ⊎, stored, reopened
 
 use data/table
 use library/index
+use generate/profile
+use machine/features (feature_key)
+use native/package (fingerprint)
+use std/system/file (Kind, link_facts)
 use native/catalog (Catalog, reviewed)
 use names/path (is_standard_path)
 use names/scope (File)
@@ -11,7 +15,8 @@ use std/system/path (join_path)
 
 Source   = Source {name : Text, home : Text, source : Text}
 Change   = Change Source Text
-Snapshot = Snapshot {files : List Source, texts : Table Text, modules : Table Bool, edits : List Change, catalog : Maybe Catalog, facts : Text, prefix : Text, target : Text, plan : Text, previous : Text × Array Byte}
+Image    = NoImage ⊎ Image Profile Text ℤ Text
+Snapshot = Snapshot {files : List Source, texts : Table Text, modules : Table Bool, edits : List Change, catalog : Maybe Catalog, facts : Text, prefix : Text, target : Text, plan : Text, image : Image, previous : Text × Array Byte}
 
 cache_root : Project → Text
   project ↦ project.roots ▷ (path ∷ _ ↦ join_path project.here (root project path); [] ↦ project.here)
@@ -72,8 +77,40 @@ validated : Project × (Text × Array Byte) ⇝¹ Maybe Snapshot ✗ Invalid nee
     (files, edits)      ← checked_files (bytes docs) 0 [] []
     (facts, prefix_end) = read_field b start
     (target, after)     = read_field b prefix_end
-    (plan, end)         = read_field b after
-    ! Some (Snapshot {files, texts, modules, edits, catalog, facts, prefix = slice b 0 prefix_end, target, plan, previous = (slice b end (#b - end), code)})
+    (plan, next_plan)   = read_field b after
+    (image, end)        = image_at b next_plan
+    ! Some (Snapshot {files, texts, modules, edits, catalog, facts, prefix = slice b 0 prefix_end, target, plan, image, previous = (slice b end (#b - end), code)})
+
+signed_image : Profile × Text × Array Byte → Text
+  profile, path, code ↦ natural (profile ▷ (Debug ↦ 1; Release ↦ 2)) ⧺ field path ⧺ natural (#code) ⧺ field (fingerprint code)
+
+image_at : Array Byte × ℤ → Image × ℤ ✗ Invalid
+  b, i ↦ number b i ▷ (0, j ↦ (NoImage, j); tag, j ↦ image_for b j (tag ▷ (1 ↦ Debug; 2 ↦ Release; _ ✗ Invalid)))
+
+image_for : Array Byte × ℤ × Profile → Image × ℤ ✗ Invalid
+  b, i, profile ↦ (Image profile path size hash, end)   where (path, k) = read_field b i, (size, j) = number b k, (hash, end) = read_field b j
+
+reusable : Project × Snapshot × Profile × Text ⇝¹ Maybe (Array Byte) needs link_facts, read_bytes
+  project, record, profile, path ⇒
+    ⇒ record.image ▷ (
+        Image previous prior size hash ↦ matching (path = prior ▷ (True ↦ [path]; False ↦ [path, prior])) size hash when profile = previous ∧ record.edits = [] ∧ record.target = feature_key project.features;
+        _ ↦ answer None)
+
+matching : List Text × ℤ × Text ⇝¹ Maybe (Array Byte) needs link_facts, read_bytes
+  [], _, _                 ⇒ ! None
+  path ∷ rest, size, hash  ⇒
+    code ← existing path size hash ▷ (✗ _ ↦ None)
+    ⇒ code ▷ (Some b ↦ answer (Some b); None ↦ matching rest size hash)
+
+existing : Text × ℤ × Text ⇝¹ Maybe (Array Byte) ✗ FileError needs link_facts, read_bytes
+  path, size, hash ⇒
+    info ← path @ link_facts
+    ⇒ (info.kind = Plain ∧ info.size = size) ▷ (True ↦ verified_bytes path hash; False ↦ answer None)
+
+verified_bytes : Text × Text ⇝¹ Maybe (Array Byte) ✗ FileError needs read_bytes
+  path, hash ⇒
+    code ← path @ read_bytes
+    ! (fingerprint code = hash ▷ (True ↦ Some code; False ↦ None))
 
 checked_modules : Array Byte × ℤ × Table Bool ⇝¹ Table Bool ✗ Invalid needs read
   b, at, table   when at = #b ⇒ ! table
