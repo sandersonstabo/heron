@@ -181,7 +181,9 @@ test.each(["x86-64", "bmi2", "avx", "avx2", "avx512bw"])("only live AVX code cle
   expect(run(tools.link, "", "calls", target, image)).toMatchObject({ status: 0, stderr: "" });
   const dump = run("objdump", "", "-d", "--no-show-raw-insn", image);
   expect(dump.status, dump.stderr).toBe(0);
-  const lines = dump.stdout.split("\n");
+  const end = dump.stdout.indexOf("<%stubs>:");
+  expect(end).toBeGreaterThan(0);
+  const lines = dump.stdout.slice(0, end).split("\n");
   const calls = lines.flatMap((line, i) => /\bcallq?\s/u.test(line) ? [{ line, previous: lines[i - 1] }] : []);
   const external = calls.filter(({ line }) => line.includes("<c:"));
   expect(external.length).toBeGreaterThanOrEqual(8);
