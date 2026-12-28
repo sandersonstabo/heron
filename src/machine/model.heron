@@ -1,19 +1,20 @@
-gives Cpu ⊎, Flags ⊎, Ran ⊎, ran, idle, register, with_register, word_at
+gives Cpu ⊎, Flags ⊎, Ran ⊎, Step ⊎, ran, one, idle, register, with_register, word_at, with_word, number, signed_number, decided, value
 
+use data/list (any)
 use data/slots
 use machine/code (Code)
 use machine/decode
 use machine/encode (rax, rcx, rdx)
 
 Flags = Flags {carry : Maybe Bool, zero : Maybe Bool, sign : Maybe Bool, over : Maybe Bool}
-Cpu   = Cpu {registers : Slots ℤ, memory : Slots ℤ, flags : Flags}
+Cpu   = Cpu {registers : Slots ℤ, memory : Slots ℤ, flags : Flags, room : List (ℤ × ℤ)}
 Step  = Went (List ℤ) Cpu ⊎ Ended Ran
 Ran   = Done Cpu ⊎ Called Cpu ⊎ Lost Text
 
 unknown = Flags {carry = None, zero = None, sign = None, over = None}
 
 idle : List (ℤ × ℤ) × List (ℤ × ℤ) → Cpu
-  registers, memory ↦ Cpu {registers = filled registers, memory = fold memory Vacant (bytes, (at, x) ↦ stored bytes at x 8), flags = unknown}
+  registers, memory ↦ Cpu {registers = filled registers, memory = fold memory Vacant (bytes, (at, x) ↦ stored bytes at x 8), flags = unknown, room = []}
 
 filled : List (ℤ × ℤ) → Slots ℤ
   pairs ↦ fold pairs Vacant (slots, (n, x) ↦ with_slot slots n (x mod 2^64))
@@ -61,7 +62,7 @@ number : List ℤ × ℤ → ℤ
   _, _         ↦ 0
 
 constant_size : Seen → ℤ
-  s ↦ s.opcode ▷ ([0x83] ↦ 1; [0xC1] ↦ 1; [0xC0] ↦ 1; [0xF6] ↦ 1; [0x81] ↦ 4; [0x69] ↦ 4; [0xC7] ↦ 4; _ ↦ 0)
+  s ↦ s.opcode ▷ ([0x80] ↦ 1; [0x83] ↦ 1; [0xC1] ↦ 1; [0xC0] ↦ 1; [0xF6] ↦ 1; [0x81] ↦ 4; [0x69] ↦ 4; [0xC7] ↦ 4; _ ↦ 0)
 
 constant_in : Seen → Maybe ℤ
   s ↦ constant_size s ▷ (0 ↦ None; 1 ↦ Some (signed (number s.rest 1) 8); n ↦ Some (signed (number s.rest n) 32))
@@ -113,7 +114,16 @@ written : Cpu × ℤ × Place × ℤ → Maybe Cpu
   cpu, 32, Whole n, x     ↦ Some (with_register cpu n (x mod 2^32))
   cpu, width, Whole n, x  ↦ Some (with_register cpu n (before - low before width + low x width))   where before = register cpu n
   _, 64, High _, _        ↦ None
-  cpu, width, place, x    ↦ address cpu place ▷ (Some at ↦ fetched cpu.memory at (width / 8) ▷ (Some _ ↦ Some (cpu {memory = stored cpu.memory at x (width / 8)}); None ↦ None); None ↦ None)
+  cpu, width, place, x    ↦ address cpu place ▷ (Some at ↦ may_write cpu at (width / 8) ▷ (True ↦ Some (cpu {memory = stored cpu.memory at x (width / 8)}); False ↦ None); None ↦ None)
+
+may_write : Cpu × ℤ × ℤ → Bool
+  cpu, at, n ↦ any cpu.room (from, end ↦ at ≥ from ∧ at + n ≤ end) ∨ fetched cpu.memory at n ≠ None
+
+with_word : Cpu × ℤ × ℤ → Maybe Cpu
+  cpu, at, x ↦ may_write cpu at 8 ▷ (True ↦ Some (cpu {memory = stored cpu.memory at x 8}); False ↦ None)
+
+signed_number : List ℤ × ℤ → ℤ
+  bytes, n ↦ signed (number bytes n) ((8 * n - 1) mod 64 + 1)
 
 is_negative : ℤ × ℤ → Bool
   x, width ↦ low x width ≠ low x width mod (half width)
@@ -143,7 +153,31 @@ worked : Act × Maybe ℤ × Cpu → Maybe Cpu
   Act "imul" width to from _, constant, cpu  ↦ (value cpu width to, value cpu width from) ▷ (
       Some a, Some b ↦ product cpu width to b (constant ▷ (Some n ↦ n; None ↦ valued a width));
       _, _ ↦ None)
+  Act "mov" width to from _, constant, cpu   ↦ second "mov" constant width from cpu ▷ (Some b ↦ written cpu width to b; None ↦ None)
+  Act "inc" width to _ _, _, cpu             ↦ counted_by cpu width to 1
+  Act "dec" width to _ _, _, cpu             ↦ counted_by cpu width to (-1)
+  Act "bsr" 64 to from _, _, cpu             ↦ value cpu 64 from ▷ (Some b ↦ b = 0 ▷ (True ↦ None; False ↦ written (cpu {flags = unknown {zero = Some False}}) 64 to (highest b 63)); None ↦ None)
+  Act w width to from _, None, cpu           ↦ (decided cpu.flags (moving w), value cpu width to, value cpu width from) ▷ (Some taken, Some a, Some b ↦ written cpu width to (taken ▷ (True ↦ b; False ↦ a)); _, _, _ ↦ None)   when moving w ≥ 0
   Act w width to from _, constant, cpu       ↦ (value cpu width to, second w constant width from cpu) ▷ (Some a, Some b ↦ operated w width to a b cpu; _, _ ↦ None)
+
+moving : Text → ℤ
+  "cmov2"   ↦ 2
+  "cmov3"   ↦ 3
+  "cmov4"   ↦ 4
+  "cmov5"   ↦ 5
+  "cmov6"   ↦ 6
+  "cmov7"   ↦ 7
+  "cmov12"  ↦ 12
+  "cmov13"  ↦ 13
+  "cmov14"  ↦ 14
+  "cmov15"  ↦ 15
+  _         ↦ -1
+
+counted_by : Cpu × ℤ × Place × ℤ → Maybe Cpu
+  cpu, width, to, step ↦ value cpu width to ▷ (Some a ↦ written (cpu {flags = shown (cpu.flags {over = Some (valued a width + step ≠ valued (a + step) width)}) (a + step) width}) width to (a + step); None ↦ None)
+
+highest : ℤ × ℤ → ℤ
+  b, n ↦ n ≤ 0 ∨ b ≥ 2^(n mod 64) ▷ (True ↦ n; False ↦ highest b (n - 1))
 
 second : Text × Maybe ℤ × ℤ × Place × Cpu → Maybe ℤ
   _, Some n, width, _, _     ↦ Some (low n width)
@@ -171,7 +205,6 @@ product : Cpu × ℤ × Place × ℤ × ℤ → Maybe Cpu
       where exact = valued a width * b, lost = exact ≠ valued exact width
 
 operated : Text × ℤ × Place × ℤ × ℤ × Cpu → Maybe Cpu
-  "mov", width, to, _, b, cpu  ↦ written cpu width to b
   "add", width, to, a, b, cpu  ↦ written (cpu {flags = shown (unknown {carry = Some (a + b ≥ 2 * half width), over = Some (valued a width + valued b width ≠ valued (a + b) width)}) (a + b) width}) width to (a + b)
   "sub", width, to, a, b, cpu  ↦ written (cpu {flags = difference a b width}) width to (a - b)
   "cmp", width, _, a, b, cpu   ↦ Some (cpu {flags = difference a b width})
