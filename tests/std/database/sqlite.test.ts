@@ -49,6 +49,13 @@ main : Text → Text
   }
 });
 
+test("coalesce widens integer results and stays optional when every alternative can be null", () => {
+  const main = source(`main : Text → Text
+  _ ↦ decoded notes [Whole 0, Null, Null] ▷ (Stats n None None ↦ decimal n; _ ↦ "unexpected"; ✗ why ↦ why)
+`, query_file("sums"));
+  expect(run(build(main, "build"))).toMatchObject({ status: 0, stdout: "0" });
+});
+
 test("decimal literals work as values and on either side of a real column", () => {
   const query = query_file("discount");
   const body = `prices : Plan Note = sqlite⟦${query_file("prices")}⟧
@@ -85,6 +92,7 @@ test.each([
   [select.replace("?2", "?0"), /number parameters/u],
   [select.replace("price", "price::int4"), /outside the checked/u],
   [select + "; delete from notes", /one statement/u],
+  [query_file("mixed"), /mixed coalesce types/u],
   [query_file("missing"), /needs column .title/u],
   [query_file("unknown"), /compare this parameter/u],
 ] as const)("SQLite errors point once into the query in %s", (sql, message) => {

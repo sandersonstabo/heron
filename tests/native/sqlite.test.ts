@@ -101,6 +101,17 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
     return path;
   };
 
+  test("integer sums use the fallback only for NULL and report SQLite overflow", () => {
+    const path = database();
+    expect(invoke(exe, path, "total")).toBe("0\n");
+    invoke(exe, path, "empty");
+    expect(invoke(exe, path, "total")).toBe("3\n");
+    independent(path, "last");
+    expect(invoke(exe, path, "total")).toBe("9223372036854775807\n");
+    independent(path, "past");
+    expect(run(exe, "", path, "total")).toMatchObject({ status: 1, stderr: expect.stringContaining("integer overflow") });
+  });
+
   test("ordered and reused parameters preserve embedded zeroes, empty values and NULL", () => {
     const path = database();
     expect(invoke(exe, path, "first")).toBe("none\n");
