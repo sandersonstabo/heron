@@ -4,7 +4,7 @@ use data/slots
 use machine/code
 use machine/encode (add_constant, little, subtract_constant, word)
 use machine/link (plain_code, Piece)
-use std/data/array (array_of)
+use std/data/array (array_of, list_of)
 use std/data/words (store32, store64)
 
 Long = ℤ mod 2^64
@@ -16,25 +16,26 @@ fixed_piece : Text × Code → Piece
   name, code ↦ Piece name (settled code 0)
 
 settled : Code × ℤ → Code
-  c, frame ↦ reduced (Spots {marks, frame}) (far = [] ▷ (True ↦ parts; False ↦ parts ⧺ far)) 0 0 Vacant (array (limit + 7) 0) []
-      where parts = leaves c [], (found, end) = marks_in parts 0 Vacant,
-            (far, marks, limit) = fold far_places ([], found, end) ((extra, table, at), w ↦ with_far found extra table at w)
+  c, frame ↦ reduced (Spots {marks, frame}) (then c far) 0 0 Vacant (array (limit + 7) 0) [] ▷ (
+      _, pos, places, out, done ↦ fixed places done pos out [])
+      where (found, end) = marks_in c 0 Vacant,
+            (far, marks, limit) = fold far_places (Nothing, found, end) ((extra, table, at), w ↦ with_far found extra table at w)
 
 law settled
   ∀ width : 1‥7, a : ℤ, b : ℤ. settled (sequence [Octets width a, Call "next", Octets width b]) 0 = Chunk (array_of (map expected (n ↦ n mod 256))) [(width, Call "next")]
       where expected = little a width ⧺ [0, 0, 0, 0, 0] ⧺ little b width
   ∀ width : 1‥7, value : ℤ. plain_code (settled (Octets width value) 0) = bytes (little value width)
   ∀ ns : List Byte. plain_code (settled (sequence [Go 1, bytes ns, Mark 1]) 0) = bytes (jump_over (#ns) ⧺ ns)
+  ∀ n : 0‥180. settled code 0 = Chunk (array_of (map expected (x ↦ x mod 256))) [(#jump, Call "next"), (#jump + n + 7, Call "%zero")]
+      where padding = list_of (freeze (array n 42)),
+            code = Then (Then (Go 1) (Then Grow (Call "next"))) (Then (bytes padding) (sequence [Mark 1, Go 2, Mark 2, TailIf 4 "%zero"])),
+            jump = n + 12 ≤ 120 ▷ (True ↦ [0xEB, n + 5]; False ↦ 0xE9 ∷ word (n + 5)),
+            blank = [0, 0, 0, 0, 0], expected = jump ⧺ blank ⧺ padding ⧺ [0x74, 0] ⧺ blank
 
 jump_over : ℤ → List ℤ
   0  ↦ []
   n  ↦ [0xEB, n]   when n ≤ 120
   n  ↦ 0xE9 ∷ word n
-
-leaves : Code × List Code → List Code
-  Then a b, rest    ↦ leaves a (leaves b rest)
-  Bytes _ ns, rest  ↦ bytes ns ∷ rest
-  code, rest        ↦ code ∷ rest
 
 far_places = ["%zero", "%outside"]
 
@@ -43,16 +44,20 @@ far_label : Text → ℤ
   "%outside"  ↦ 1048575
   _           ↦ -1
 
-with_far : Slots ℤ × List Code × Slots ℤ × ℤ × Text → List Code × Slots ℤ × ℤ
-  found, extra, marks, at, w ↦ slot_for found label ▷ (Some _ ↦ (extra ⧺ [Mark label, Call w], with_slot marks label at, at + 5); None ↦ (extra, marks, at))   where label = far_label w
+with_far : Slots ℤ × Code × Slots ℤ × ℤ × Text → Code × Slots ℤ × ℤ
+  found, extra, marks, at, w ↦ slot_for found label ▷ (Some _ ↦ (then extra (Then (Mark label) (Call w)), with_slot marks label at, at + 5); None ↦ (extra, marks, at))   where label = far_label w
 
-marks_in : List Code × ℤ × Slots ℤ → Slots ℤ × ℤ
-  [], end, found                ↦ (found, end)
-  Octets n _ ∷ rest, at, found  ↦ marks_in rest (at + n) found
-  Bytes n _ ∷ rest, at, found   ↦ marks_in rest (at + n) found
-  Mark l ∷ rest, at, found      ↦ marks_in rest at (with_slot found l at)
-  TailIf _ w ∷ rest, at, found  ↦ marks_in rest (at + 6) (with_slot found (far_label w) 0)
-  c ∷ rest, at, found           ↦ marks_in rest (at + size c) found
+marks_in : Code × ℤ × Slots ℤ → Slots ℤ × ℤ
+  Then (Octets n _) b, at, found  ↦ marks_in b (at + n) found
+  Then a b, at, found             ↦ marks_in a at found ▷ (next, pos ↦ marks_in b pos next)
+  Octets n _, at, found           ↦ (found, at + n)
+  Bytes _ xs, at, found           ↦ (found, at + #xs)
+  Mark l, at, found               ↦ (with_slot found l at, at)
+  TailIf _ w, at, found           ↦ (with_slot found (far_label w) 0, at + 6)
+  Go _, at, found                 ↦ (found, at + 5)
+  GoIf _ _, at, found             ↦ (found, at + 6)
+  Call _, at, found               ↦ (found, at + 5)
+  c, at, found                    ↦ (found, at + size c)
 
 place_in : Slots ℤ × ℤ → ℤ
   marks, l ↦ slot_for marks l ▷ (Some at ↦ at; None ↦ 0)
@@ -60,24 +65,32 @@ place_in : Slots ℤ × ℤ → ℤ
 is_near : ℤ → Bool
   distance ↦ distance ≥ -120 ∧ distance ≤ 120
 
-shortened : Spots × Code × ℤ → Code
-  spots, Go l, at        ↦ place_in spots.marks l - at - 5 ▷ (0 ↦ Nothing; away ↦ is_near away ▷ (True ↦ GoNear l; False ↦ Go l))
-  spots, GoIf c l, at    ↦ is_near (place_in spots.marks l - at - 6) ▷ (True ↦ GoNearIf c l; False ↦ GoIf c l)
-  spots, TailIf c w, at  ↦ slot_for spots.marks (far_label w) ▷ (Some target ↦ is_near (target - at - 6) ▷ (True ↦ GoNearIf c (far_label w); False ↦ GoIf c (far_label w)); None ↦ TailIf c w)
-  spots, Grow, _         ↦ spots.frame = 0 ▷ (True ↦ Nothing; False ↦ subtract_constant 4 (spots.frame * 8))
-  spots, Shrink, _       ↦ spots.frame = 0 ▷ (True ↦ Nothing; False ↦ add_constant 4 (spots.frame * 8))
-  _, c, _                ↦ c
+shortened : Spots × Code × ℤ → Code × ℕ × ℕ
+  spots, Go l, at        ↦ place_in spots.marks l - at - 5 ▷ (
+      0 ↦ (Nothing, 5, 0);
+      away ↦ (GoNear l, 5, 2) when is_near away;
+      _ ↦ (Go l, 5, 5))
+  spots, GoIf c l, at    ↦ conditional (place_in spots.marks l) l c at
+  spots, TailIf c w, at  ↦ slot_for spots.marks label ▷ (
+      Some target ↦ conditional target label c at;
+      None ↦ (TailIf c w, 6, 6))   where label = far_label w
+  spots, Grow, _         ↦ (code, 7, size code)   where code = spots.frame = 0 ▷ (True ↦ Nothing; False ↦ subtract_constant 4 (spots.frame * 8))
+  spots, Shrink, _       ↦ (code, 7, size code)   where code = spots.frame = 0 ▷ (True ↦ Nothing; False ↦ add_constant 4 (spots.frame * 8))
+  _, c, _                ↦ (c, n, n)              where n = size c
 
-reduced : Spots × List Code × ℤ × ℤ × Slots ℤ × (Array Byte)¹ × List (ℤ × Code) → Code
-  _, [], _, pos, marks, out, done                      ↦ fixed marks done pos out []
-  spots, Mark l ∷ rest, at, pos, marks, out, done      ↦ reduced spots rest at pos (with_slot marks l pos) out done
-  spots, Octets n v ∷ rest, at, pos, marks, out, done  ↦ reduced spots rest (at + n) (pos + n) marks (stored out pos n v) done
-  spots, Bytes n xs ∷ rest, at, pos, marks, out, done  ↦ reduced spots rest (at + n) (pos + n) marks (written out pos xs) done
-  spots, c ∷ rest, at, pos, marks, out, done           ↦ shortened spots c at ▷ (
-      Nothing ↦ reduced spots rest next pos marks out done;
-      Octets n v ↦ reduced spots rest next (pos + n) marks (stored out pos n v) done;
-      short ↦ reduced spots rest next (pos + size short) marks out ((pos, short) ∷ done))
-      where next = at + size c
+conditional : ℤ × ℤ × ℤ × ℤ → Code × ℕ × ℕ
+  target, l, c, at ↦ is_near (target - at - 6) ▷ (True ↦ (GoNearIf c l, 6, 2); False ↦ (GoIf c l, 6, 6))
+
+reduced : Spots × Code × ℤ × ℤ × Slots ℤ × (Array Byte)¹ × List (ℤ × Code) → ℤ × ℤ × Slots ℤ × (Array Byte)¹ × List (ℤ × Code)
+  spots, Then (Octets n v) b, at, pos, marks, out, done  ↦ reduced spots b (at + n) (pos + n) marks (stored out pos n v) done
+  spots, Then a b, at, pos, marks, out, done             ↦ reduced spots a at pos marks out done ▷ (next, written_to, seen, out, fixes ↦ reduced spots b next written_to seen out fixes)
+  _, Mark l, at, pos, marks, out, done                   ↦ (at, pos, with_slot marks l pos, out, done)
+  _, Octets n v, at, pos, marks, out, done               ↦ (at + n, pos + n, marks, stored out pos n v, done)
+  _, Bytes _ xs, at, pos, marks, out, done               ↦ written out pos xs ▷ (out, end ↦ (at + (end - pos), end, marks, out, done))
+  spots, c, at, pos, marks, out, done                    ↦ shortened spots c at ▷ (
+      Nothing, before, _ ↦ (at + before, pos, marks, out, done);
+      Octets n v, before, _ ↦ (at + before, pos + n, marks, stored out pos n v, done);
+      short, before, after ↦ (at + before, pos + after, marks, out, (pos, short) ∷ done))
 
 fixed : Slots ℤ × List (ℤ × Code) × ℤ × (Array Byte)¹ × List (ℤ × Code) → Code
   _, [], n, out, fixes                             ↦ Chunk (part (freeze out) 0 n) fixes
@@ -90,6 +103,6 @@ fixed : Slots ℤ × List (ℤ × Code) × ℤ × (Array Byte)¹ × List (ℤ ×
 stored : (Array Byte)¹ × ℤ × (1‥7) × ℤ → (Array Byte)¹
   out, at, n, v ↦ store64 out at ((v mod Long) ∧ (0xffffffffffffffff ≫ (64 - n * 8)))
 
-written : (Array Byte)¹ × ℤ × List ℤ → (Array Byte)¹
-  out, _, []       ↦ out
+written : (Array Byte)¹ × ℤ × List ℤ → (Array Byte)¹ × ℤ
+  out, at, []      ↦ (out, at)
   out, at, n ∷ ns  ↦ written (put_at out at (n mod 256)) (at + 1) ns
