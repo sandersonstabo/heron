@@ -260,6 +260,11 @@ test query from "library.heron"
   }));
   expect(await ask("check", program)).toMatchObject({ status: 0 });
   expect(await ask("build", program, bin)).toMatchObject({ status: 1, stderr: expect.stringContaining("runtime.hni.o") });
+  Effect.runSync(Effect.try(() => writeFileSync(program, source.replace("echo = mirrored", "echo = missing"))));
+  const diagnostic = run(compiler(), "", "build", program, bin);
+  expect(diagnostic.stderr).toContain("NATIVE_SYMBOL");
+  expect(await ask("build", program, bin)).toMatchObject({ status: diagnostic.status, stderr: diagnostic.stderr });
+  Effect.runSync(Effect.try(() => writeFileSync(program, source)));
   Effect.runSync(Effect.try(() => writeFileSync(join(folder, "atlas.hni"), read(path("atlas.hni")) + "\n")));
   const refused = { status: 1, stderr: expect.stringContaining("changed since review") };
   expect(await ask("check", program)).toMatchObject(refused);
