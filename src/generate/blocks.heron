@@ -1,0 +1,46 @@
+gives with_blocks, expand
+
+use core/rename (top_number)
+use core/term
+use generate/vectors
+use machine/code
+use machine/encode
+use machine/vector
+use generate/profile (Build, Profile)
+use machine/features (has, Feature)
+
+with_blocks : Build × List Def → List Def
+  Build Release target, ds  ↦ map ds prepared   when has target Avx512vbmi
+  _, ds                     ↦ ds
+
+prepared : Def → Def
+  d ↦ d.name ▷ (
+      "permuted@std/data/blocks" ↦ packed d "%permuted" d.params;
+      "windows@std/data/blocks" ↦ packed d "%windows" d.params;
+      "selected@std/data/blocks" ↦ packed d "%selected" d.params;
+      "loaded@std/data/blocks" ↦ d.params ▷ (src ∷ _ ↦ packed d "%loaded" [src]; [] ↦ d);
+      "stored@std/data/blocks" ↦ d.params ▷ ([dst, _, _, src] ↦ packed d "%stored" [dst, src]; _ ↦ d);
+      _ ↦ d)
+
+packed : Def × Text × List ℤ → Def
+  d, primitive, arrays ↦ d {body = Join next [] d.body guarded}
+      where next = top_number d, output = next + 2, fast = operation primitive (map d.params (v ↦ Var v)) output,
+            guarded = fold arrays fast (body, v ↦ Branch (Shaped (Var v) text_kind 4) body (Goto next []))
+
+operation : Text × List Atom × ℤ → Term
+  "%stored", dst ∷ args, n  ↦ Set (n + 1) (Prim "%stored" (dst ∷ args)) (Give [dst])
+  f, args, n                ↦ Set n (Prim "%shelf" [Word 129, Word 1, Word 9]) (Set (n + 1) (Prim f (Var n ∷ args)) (Give [Var n]))
+
+expand : Code → Code
+  Then _ a b        ↦ then (expand a) (expand b)
+  Call "%stored"    ↦ sequence [load rax r8 8, byte_load 0 Unmasked (Memory rax 0), stored rdi rsi rdx, clear_upper]
+  Call "%loaded"    ↦ result (loaded rsi rdx r8)
+  Call "%permuted"  ↦ result (sequence [both_tables, permute 1 (Memory rax 0)])
+  Call "%windows"   ↦ result (sequence [both_tables, take_window 1 (Memory rax 0)])
+  Call "%selected"  ↦ result (sequence [load rax r8 8, byte_load 0 Unmasked (Memory rax 0), load rax rsi 8, byte_load 1 Unmasked (Memory rax 0), load rax rdx 8, select 1 (Memory rax 0)])
+  c                 ↦ c
+
+both_tables = sequence [load rax rdx 8, byte_load 1 Unmasked (Memory rax 0), load rax rsi 8]
+
+result : Code → Code
+  code ↦ sequence [code, load rax rdi 8, byte_store Unmasked (Memory rax 0), clear_upper]
