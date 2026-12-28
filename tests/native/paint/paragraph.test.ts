@@ -208,6 +208,52 @@ describe.skipIf(!fonts || !harfbuzz).each(["debug", "release"])("paragraphs in %
     expect(tabs.page.lines.flatMap((l) => l.spans).map((s) => s.x)).toEqual([0, 48, 96]);
   });
 
+  test("hard, soft and final breaks measure the same text but keep the hanging tab selectable", () => {
+    for (const direction of ["Ltr", "Rtl"]) {
+      const settings = { width: 80, align: "End" };
+      const text = "שלום";
+      const end = Buffer.byteLength(text);
+      const reference = layout(text, settings, { direction }).page.lines[0]!;
+      for (const suffix of ["\t\r\nx", "\t\u2028x", "\t x", "\t"]) {
+        const { page, selected, carets } = layout(text + suffix, settings, {
+          direction,
+          range: [end, end + 1],
+          positions: [cursor(end), cursor(end + 1, "Upstream")],
+        });
+        const first = page.lines[0]!;
+        expect([first.width, first.x]).toEqual([reference.width, reference.x]);
+        expect(first.slots.filter((s) => s.end <= end)).toEqual(reference.slots);
+        const tab = first.slots.find((s) => s.start === end)!;
+        expect(carets.map((c) => c?.x)).toEqual([tab.before, tab.after]);
+        expect(selected[0]?.width).toBeCloseTo(96 - reference.width);
+        expect(direction === "Ltr" ? tab.after > 80 : tab.after < 0).toBe(true);
+      }
+    }
+  });
+
+  test("a trailing space hangs through zero advances, including an unused soft hyphen", () => {
+    const opts = { direction: "Ltr" };
+    const settings = { width: 45, align: "Center" };
+    const plain = layout("abcdef,", settings, opts).page.lines;
+    const full = layout("abcdef, \u00ad", settings, opts).page.lines;
+    expect(full.map((l) => [l.width, l.x])).toEqual(plain.map((l) => [l.width, l.x]));
+    expect(full[1]?.slots.at(-2)?.after).toBeGreaterThan(45);
+    for (const [word, direction, mark] of [
+      ["אב", "Ltr", "\u200f"],
+      ["ab", "Rtl", "\u200e"],
+    ] as const) {
+      const settings = { align: "Right" };
+      const line = layout(word, settings, { direction }).page.lines[0]!;
+      for (const suffix of [" \u00ad", " \u200b", " \u2060", " " + mark]) {
+        const tail = layout(word + suffix, settings, { direction }).page.lines[0]!;
+        expect(tail.width).toBe(line.width);
+        expect(tail.slots.filter((s) => s.end <= line.end)).toEqual(line.slots);
+      }
+    }
+    expect(layout("  \t\u200b").page.width).toBe(0);
+    expect(layout("a\u00a0").page.width).toBeGreaterThan(layout("a").page.width);
+  });
+
   test("equal runs reuse relative clusters while face, direction and absolute offsets stay distinct", () => {
     const text = "abc\n\u202e\tabc\t\u202c\nabc\nأحب القراءة\nأحب القراءة";
     const spans = layout(text, { width: 560, tab_width: 24 }).page.lines.flatMap((l) => l.spans);
