@@ -179,6 +179,12 @@ size_of : List Char → ℤ
   cs ↦ #cs
 ```
 
+## CPU_UNSUPPORTED
+
+The running program would need instructions this CPU or operating system cannot use.
+
+Fix: build on this machine to use its CPU automatically, or rebuild with `--features=x86-64` to run on any x86-64 CPU.
+
 ## DATA_NOT_POSITIVE
 
 A type that holds a function from itself could be used to loop forever without any recursion in sight.
@@ -290,6 +296,12 @@ share : ℤ × ℤ → ℤ
 share : ℤ × 1‥ → ℤ
   all, people ↦ all / people
 ```
+
+## FEATURE_UNKNOWN
+
+A CPU target names one level or a comma-separated list of features.
+
+Fix: use `--features=native` for this machine, `--features=x86-64` for portability, or a list such as `--features=avx2,bmi2`.
 
 ## FIELD_COUNT
 
