@@ -84,9 +84,12 @@ bit : Bool → Text
 matching : Text × Text → Text
   a, b ↦ bit (a = b) ⧺ bit (a ≠ b) ⧺ (a ≠ b ▷ (True ↦ "!"; False ↦ "="))
 
+directions : Text × Text → Text
+  a, b ↦ join [bit (a < b), bit (b ≤ a), decimal (order a b), decimal (order b a)] ","
+
 pair : Text → Text
   t ↦ split_once t "|" ▷ (
-      Some (a, b) ↦ relation a b ⧺ relation (bytes a) (bytes b) ⧺ relation b a ⧺ relation (bytes b) (bytes a) ⧺ matching a b;
+      Some (a, b) ↦ relation a b ⧺ relation (bytes a) (bytes b) ⧺ relation b a ⧺ relation (bytes b) (bytes a) ⧺ matching a b ⧺ "|" ⧺ directions a b;
       None ↦ "missing")
 
 main : Text → Text
@@ -107,7 +110,8 @@ test.each(["debug", "release"])("the first unequal byte or the shorter prefix de
   }).flat();
   const expected = pairs.map(([a, b]) => {
     const order = Buffer.compare(Buffer.from(a), Buffer.from(b));
-    return order === 0 ? "====10=" : order < 0 ? "<<>>01!" : ">><<01!";
+    const relations = order === 0 ? "====10=" : order < 0 ? "<<>>01!" : ">><<01!";
+    return relations + "|" + [Number(order < 0), Number(order >= 0), order, -order].join(",");
   });
   expect(answers_of(comparisons, profile)(pairs.map(([a, b]) => a + "|" + b))).toEqual(expected);
 });
