@@ -98,3 +98,35 @@ test.each(["debug", "release"])("the shortest possible array bounds every access
     expect(result.stdout).toBe([...filled(5), ...filled(n % 2 === 0 ? 7 : -3)].join(" "));
   }
 });
+
+const packed = String.raw`short = bytes "abcdefgh"
+long = bytes "0123456789ABCDEF"
+
+picked : Array Byte × ℤ → Text
+  a, n ↦ join (map [#a, item_at a i, x ≫ (n mod 64), x ≫ (n mod 65), (x ≪ (n mod 7)) ∧ 65535] decimal) " "
+      where x = (n mod 128) - 62, i = ((n mod 16 ∨ 32) ⊕ 32) ∧ 15
+
+main : Text → Text
+  t ↦ picked (n / 16 mod 2 = 0 ▷ (True ↦ short; False ↦ long)) n
+      where n = scalars t
+`;
+
+test.each(["release", "debug"])("array lengths and shift counts keep both incoming ranges in %s", (profile) => {
+  const root = write_files({ "main.heron": packed });
+  const binary = root + "/main";
+  const built = run(compiler(), "", "build", "--profile=" + profile, root + "/main.heron", binary);
+  expect(built.stderr).toBe("");
+  for (const n of [0, 1, 7, 8, 15, 16, 23, 24, 31, 32, 52, 61, 62, 63, 64, 65, 127, 128, 129, 193, 194, 195]) {
+    const result = run(binary, "a".repeat(n));
+    const letters = n % 32 < 16 ? "abcdefgh" : "0123456789ABCDEF";
+    const i = n % 16;
+    if (i >= letters.length) {
+      expect(result.stderr).toContain("INDEX_OUTSIDE");
+      continue;
+    }
+    const x = BigInt((n % 128) - 62);
+    expect(result.stdout).toBe(
+      [letters.length, letters.charCodeAt(i), x >> BigInt(n % 64), x >> BigInt(n % 65), (x << BigInt(n % 7)) & 65535n].join(" "),
+    );
+  }
+});

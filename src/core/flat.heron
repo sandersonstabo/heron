@@ -1,6 +1,7 @@
 gives sharpened
 
 use data/slots
+use core/bounds (all_ones)
 use core/induction (opposite)
 use core/layout (step_of, is_signed)
 use core/reciprocal (short_reciprocal)
@@ -10,11 +11,11 @@ use data/list (flatten)
 use data/table
 use machine/encode (less, less_equal, greater, greater_equal, equal, not_equal)
 
-Span  = Unseen ⊎ Wide ⊎ Between ℤ ℤ ⊎ Packed ℤ ℤ
+Span  = Unseen ⊎ Wide ⊎ Between ℤ ℤ ⊎ Packed ℤ ℤ Bool
 Input = Known Span ⊎ From ℤ ⊎ Under Input ℤ Input
-Rule  = Send ℤ Input ⊎ Calculate ℤ Text Input Input ⊎ Shelf ℤ ℤ Input ⊎ Stored ℤ ℤ Input
+Rule  = Send ℤ Input ⊎ Calculate ℤ Text Input Input ⊎ Length ℤ Input ⊎ Shelf ℤ ℤ Input ⊎ Stored ℤ ℤ Input
 Cell  = Cell Span (List Rule)
-Place = Place {base : ℤ, top : ℤ, params : List ℤ, results : List ℤ}
+Place = Place {rows : Table (ℤ × ℤ), base : ℤ, top : ℤ, params : List ℤ, results : List ℤ}
 Env   = Env {known : Table Place, place : Place, labels : Slots (List ℤ), tests : List (ℤ × Input)}
 
 high   = 2^62 - 1
@@ -22,15 +23,15 @@ low    = -(2^62)
 tagged = Between low high
 sized  = Between 0 largest_word
 
-sharpened : List Def → List Def
-  defs ↦ map∥ placed ((d, place) ↦ sharper d place facts)
-      where (placed, count) = located defs 0, known = fold placed Empty (table, (d, p) ↦ put table d.name p), rules = flatten (map∥ placed ((d, p) ↦ rules_of d p known)),
+sharpened : Table (ℤ × ℤ) × List Def → List Def
+  rows, defs ↦ map∥ placed ((d, place) ↦ sharper d place facts)
+      where (placed, count) = located rows defs 0, known = fold placed Empty (table, (d, p) ↦ put table d.name p), rules = flatten (map∥ placed ((d, p) ↦ rules_of d p known)),
             facts = solved rules (array count (Cell Unseen []))
 
-located : List Def × ℤ → List (Def × Place) × ℤ
-  [], n      ↦ ([], n)
-  d ∷ ds, n  ↦ ((d, place) ∷ rest, total)
-      where top = top_number d, start = n + top / 2, place = Place {base = n, top, params = map d.params (v ↦ n + larger 0 (v / 2)), results = indexes start d.results}, (rest, total) = located ds (start + #place.results)
+located : Table (ℤ × ℤ) × List Def × ℤ → List (Def × Place) × ℤ
+  _, [], n         ↦ ([], n)
+  rows, d ∷ ds, n  ↦ ((d, place) ∷ rest, total)
+      where top = top_number d, start = n + top / 2, place = Place {rows, base = n, top, params = map d.params (v ↦ n + larger 0 (v / 2)), results = indexes start d.results}, (rest, total) = located rows ds (start + #place.results)
 
 indexes : ℤ × ℤ → List ℤ
   _, n  ↦ []   when n ≤ 0
@@ -49,25 +50,30 @@ small_at : Array Cell × ℤ → Bool
 
 span : Place × Array Cell × Atom → Span
   place, facts, Var v  ↦ item_at facts (position place v) ▷ (Cell r _ ↦ r)   when v ≥ 0 ∧ v < place.top
+  place, _, Fixed w    ↦ fixed_row place w
   _, _, Word n         ↦ Between (n / 2) (n / 2)                             when n mod 2 = 1
   _, _, _              ↦ Wide
 
 inside : Place × Array Cell × Atom × Atom × ℤ → Bool
   place, facts, a, i, n ↦ (span place facts a, span place facts i) ▷ (
-      Packed layout count, Between x y ↦ layout = n ∧ x ≥ 0 ∧ y < count;
+      Packed layout count _, Between x y ↦ layout = n ∧ x ≥ 0 ∧ y < count;
       _ ↦ False)
 
 direct : Place × Array Cell × Op → Op
-  p, f, Prim "%item_at" [a, i, Word n]    ↦ Prim "%inside" [a, i, Word n]     when inside p f a i n
-  p, f, Prim "%put_at" [a, i, x, Word n]  ↦ Prim "%store" [a, i, x, Word n]   when inside p f a i n
-  p, f, Math w a (Word n)                 ↦ short w a n (span p f a)          when n > 3 ∧ (w = "mod" ∨ w = "/")
+  p, f, Prim "%size" [a, n]               ↦ span p f a ▷ (Packed _ count True ↦ Prim "%known" [Word (small count)]; _ ↦ Prim "%size" [a, n])
+  p, f, Prim "%item_at" [a, i, Word n]    ↦ Prim "%inside" [a, i, Word n]      when inside p f a i n
+  p, f, Prim "%put_at" [a, i, x, Word n]  ↦ Prim "%store" [a, i, x, Word n]    when inside p f a i n
+  p, f, Math "≫" a (Var v)                ↦ Prim "%bounded_right" [a, Var v]   when shift_fits (span p f a) (span p f (Var v))
+  p, f, Math "and" a (Word n)             ↦ Prim "%known" [a]                  when n ≥ 1 ∧ keeps (n / 2) (span p f a)
+  p, f, Math w a (Word n)                 ↦ short w a n (span p f a)           when n > 3 ∧ (w = "mod" ∨ w = "/")
   _, _, op                                ↦ op
 
 short : Text × Atom × ℤ × Span → Op
-  w, a, n, Between x y  ↦ short_reciprocal (n / 2) x y ▷ (
+  "mod", a, n, Between x y  ↦ Prim "%known" [a]   when x ≥ 0 ∧ y < n / 2
+  w, a, n, Between x y      ↦ short_reciprocal (n / 2) x y ▷ (
       Some (m, shift) ↦ w = "/" ▷ (True ↦ Prim "%quotient" [a, Word m, Word shift]; False ↦ Prim "%remainder" [a, Word m, Word (shift + 1), Word (1 - n)]);
       None ↦ Math w a (Word n))
-  w, a, n, _            ↦ Math w a (Word n)
+  w, a, n, _                ↦ Math w a (Word n)
 
 rules_of : Def × Place × Table Place → List Rule
   d, place, known ↦ collected (Env {known, place, labels = Vacant, tests = []}) d.body implicit
@@ -81,9 +87,10 @@ index : Env × ℤ → ℤ
   env, v ↦ position env.place v
 
 source : Env × Atom → Input
-  env, Var v  ↦ tested env.tests v (From (index env v))
-  _, Word n   ↦ Known (clipped (n / 2) (n / 2))
-  _, _        ↦ Known Wide
+  env, Var v    ↦ tested env.tests v (From (index env v))
+  env, Fixed w  ↦ Known (fixed_row env.place w)
+  _, Word n     ↦ Known (clipped (n / 2) (n / 2))
+  _, _          ↦ Known Wide
 
 tested : List (ℤ × Input) × ℤ × Input → Input
   [], _, other             ↦ other
@@ -128,13 +135,14 @@ from_layout : ℤ → Span
       where width = step_of n ▷ (0 ↦ 2^8; 1 ↦ 2^16; _ ↦ 2^32)
 
 calculation : Env × ℤ × Op → Rule
-  env, v, Math w a b                      ↦ Calculate (index env v) w (source env a) (source env b)   when w = "+" ∨ w = "-" ∨ w = "*" ∨ w = "/"
+  env, v, Math w a b                      ↦ Calculate (index env v) w (source env a) (source env b)   when w = "+" ∨ w = "-" ∨ w = "*" ∨ w = "/" ∨ w = "and" ∨ w = "or" ∨ w = "xor" ∨ w = "≫" ∨ w = "≪"
   env, v, Math "mod" _ (Word n)           ↦ Send (index env v) (Known (Between 0 (n / 2 - 1)))        when n > 1 ∧ n ≤ small high ∧ n mod 2 = 1
+  env, v, Prim "%size" [a, _]             ↦ Length (index env v) (source env a)
   env, v, Prim "%shelf" [count, _, Word n]  ↦ Shelf (index env v) n (source env count)                when n ≥ 9 ∧ n ≤ 19
   env, v, Prim "%put_at" [a, _, _, Word n]  ↦ Stored (index env v) n (source env a)                   when n ≥ 9 ∧ n ≤ 19
   env, v, Prim "%item_at" [_, _, Word n]  ↦ Send (index env v) (Known (from_layout (n / 2)))          when n ≥ small 4 ∧ n ≤ small 9
   env, v, Prim "%system_byte" _           ↦ Send (index env v) (Known (Between 0 255))
-  env, v, Prim w _                        ↦ Send (index env v) (Known sized)                          when w = "%size" ∨ w = "%system_size" ∨ w = "%length"
+  env, v, Prim w _                        ↦ Send (index env v) (Known sized)                          when w = "%system_size" ∨ w = "%length"
   env, v, _                               ↦ Send (index env v) (Known (is_pointer v ▷ (True ↦ Wide; False ↦ tagged)))
 
 collected : Env × Term × List Rule → List Rule
@@ -177,13 +185,21 @@ quotients : ℤ × ℤ × ℤ × ℤ → Span
   _, _, _, _  ↦ Wide
 
 calculated : Text × Span × Span → Span
-  _, Unseen, _                   ↦ Unseen
-  _, _, Unseen                   ↦ Unseen
-  "/", Between a b, Between x y  ↦ y < 0 ▷ (True ↦ quotients (-b) (-a) (-y) (-x); False ↦ quotients a b x y)
-  "+", Between a b, Between x y  ↦ clipped (a + x) (b + y)
-  "-", Between a b, Between x y  ↦ clipped (a - y) (b - x)
-  "*", Between a b, Between x y  ↦ clipped (lesser (lesser (a * x) (a * y)) (lesser (b * x) (b * y))) (larger (larger (a * x) (a * y)) (larger (b * x) (b * y)))
-  _, _, _                        ↦ Wide
+  _, Unseen, _                     ↦ Unseen
+  _, _, Unseen                     ↦ Unseen
+  "and", Between a b, Between x y  ↦ Between 0 (lesser b y)   when a ≥ 0 ∧ x ≥ 0
+  "and", Between a b, _            ↦ Between 0 b              when a ≥ 0
+  "and", _, Between x y            ↦ Between 0 y              when x ≥ 0
+  w, Between a b, Between x y      ↦ joined_bits w a b x y    when a ≥ 0 ∧ x ≥ 0 ∧ (w = "or" ∨ w = "xor")
+  "≫", Between a b, Between x y    ↦ Between (a ≫ (a < 0 ▷ (True ↦ near; False ↦ far))) (b ≫ (b < 0 ▷ (True ↦ far; False ↦ near)))   when x ≥ 0
+      where near = lesser 63 x mod 64, far = lesser 63 y mod 64
+  "≪", Between a b, Between x y    ↦ clipped (a ≪ (a < 0 ▷ (True ↦ far; False ↦ near))) (b ≪ (b < 0 ▷ (True ↦ near; False ↦ far)))   when x ≥ 0 ∧ y ≤ 62
+      where near = x mod 64, far = y mod 64
+  "/", Between a b, Between x y    ↦ y < 0 ▷ (True ↦ quotients (-b) (-a) (-y) (-x); False ↦ quotients a b x y)
+  "+", Between a b, Between x y    ↦ clipped (a + x) (b + y)
+  "-", Between a b, Between x y    ↦ clipped (a - y) (b - x)
+  "*", Between a b, Between x y    ↦ clipped (lesser (lesser (a * x) (a * y)) (lesser (b * x) (b * y))) (larger (larger (a * x) (a * y)) (larger (b * x) (b * y)))
+  _, _, _                          ↦ Wide
 
 boundaries : Input × List ℤ → List ℤ
   Under _ _ (Known (Between x _)), ns  ↦ x ∷ ns
@@ -206,9 +222,10 @@ widen_low : ℤ × ℤ × List ℤ → ℤ
 combined : Span × Span × Rule × List Rule → Span
   Unseen, r, _, _                        ↦ r
   r, Unseen, _, _                        ↦ r
-  Packed n size, Packed m length, _, _   ↦ Packed n (lesser size length)   when n = m
+  Packed n size exact, Packed m length same, _, _  ↦ Packed n (lesser size length) (size = length ∧ exact ∧ same)   when n = m
+  Between a b, Between x y, Send _ (Known _), _  ↦ Between (lesser a x) (larger b y)
   Between a b, Between x y, Calculate _ _ _ _, _  ↦ Between (lesser a x) (larger b y)
-  Between a b, Between x y, _, _         ↦ Between a b                     when x ≥ a ∧ y ≤ b
+  Between a b, Between x y, _, _         ↦ Between a b   when x ≥ a ∧ y ≤ b
   Between a b, Between x y, _, affected  ↦ Between (widen_low a x cuts) (widen_high b y cuts)   where cuts = 0 ∷ largest_word ∷ (-largest_word) ∷ limits affected
   _, _, _, _                             ↦ Wide
 
@@ -217,6 +234,7 @@ solved : List Rule × (Array Cell)¹ → Array Cell
 
 watching : (Array Cell)¹ × Rule → (Array Cell)¹
   cells, Send k x           ↦ watch cells x (Send k x)
+  cells, Length k x         ↦ watch cells x (Length k x)
   cells, Shelf k n x        ↦ watch cells x (Shelf k n x)
   cells, Stored k n x       ↦ watch cells x (Stored k n x)
   cells, Calculate k w x y  ↦ watch (watch cells x rule) y rule   where rule = Calculate k w x y
@@ -233,17 +251,38 @@ read : (Array Cell)¹ × Input → (Array Cell)¹ × Span
 
 evaluated : (Array Cell)¹ × Rule → (Array Cell)¹ × ℤ × Span
   cells, Send k x           ↦ read cells x ▷ (next, r ↦ (next, k, r))
-  cells, Shelf k n x        ↦ read cells x ▷ (next, r ↦ (next, k, r ▷ (Unseen ↦ Unseen; Between size _ ↦ Packed n (larger 0 size); _ ↦ Packed n 0)))
-  cells, Stored k n x       ↦ read cells x ▷ (next, r ↦ (next, k, r ▷ (Unseen ↦ Unseen; Packed m _ ↦ r when n = m; _ ↦ Wide)))
+  cells, Length k x         ↦ read cells x ▷ (next, r ↦ (next, k, r ▷ (Unseen ↦ Unseen; Packed _ n True ↦ Between n n; _ ↦ sized)))
+  cells, Shelf k n x        ↦ read cells x ▷ (next, r ↦ (next, k, r ▷ (Unseen ↦ Unseen; Between a b ↦ Packed n (larger 0 a) (a = b); _ ↦ Packed n 0 False)))
+  cells, Stored k n x       ↦ read cells x ▷ (next, r ↦ (next, k, r ▷ (Unseen ↦ Unseen; Packed m _ _ ↦ r when n = m; _ ↦ Wide)))
   cells, Calculate k w x y  ↦ read cells x ▷ (next, a ↦ read next y ▷ (after, b ↦ (after, k, calculated w a b)))
 
 propagated : List Rule × (Array Cell)¹ → Array Cell
   trust finishes
   [], cells            ↦ freeze cells
   rule ∷ rules, cells  ↦ evaluated cells rule ▷ (next, k, r ↦ look_at next k ▷ (after, Cell was affected ↦
-      now = was ▷ (True ↦ propagated rules after; False ↦ propagated (affected ⧺ rules) (put_at after k (Cell now affected)))
+      now = was ▷ (True ↦ propagated rules after; False ↦ propagated (notified was now affected rules) (put_at after k (Cell now affected)))
       where now = combined was r rule affected))
 
 watching_all : List Rule × (Array Cell)¹ → (Array Cell)¹
   [], cells      ↦ cells
   x ∷ xs, cells  ↦ watching_all xs (watching cells x)
+
+notified : Span × Span × List Rule × List Rule → List Rule
+  Unseen, now, Send k (From _) ∷ more, rules  ↦ Send k (Known now) ∷ notified Unseen now more rules
+  Unseen, now, r ∷ more, rules                ↦ r ∷ notified Unseen now more rules
+  _, _, more, rules                           ↦ more ⧺ rules
+
+fixed_row : Place × Text → Span
+  place, w ↦ find place.rows w ▷ (Some (layout, n) ↦ Packed layout n True; None ↦ Wide)
+
+shift_fits : Span × Span → Bool
+  Between _ _, Between x y  ↦ x ≥ 0 ∧ y < 64
+  _, _                      ↦ False
+
+keeps : ℤ × Span → Bool
+  mask, Between x y  ↦ x ≥ 0 ∧ ((x ∨ all_ones 1 (x ⊕ y)) ∧ ¬ mask) = 0
+  _, _               ↦ False
+
+joined_bits : Text × ℤ × ℤ × ℤ × ℤ → Span
+  w, a, b, x, y ↦ Between (either ∧ ¬ changed) (either ∨ changed)
+      where either = w = "or" ▷ (True ↦ a ∨ x; False ↦ a ⊕ x), changed = all_ones 1 ((a ⊕ b) ∨ (x ⊕ y))
