@@ -1,0 +1,90 @@
+gives Wayland, Window, Frame, Turn ⊎, open_window, replay, next, resize, redraw, present, skip, close_window
+
+use events
+use std/language/c (c, Handle, NativeError, Refused)
+
+Surface = Surface
+Session = (Handle Surface)
+Word    = 0‥4294967295
+Tape    = Tape (List Signal)
+Window  = Live Session ⊎ Recorded (Tape¹)
+Frame   = Frame Window View
+Turn    = Input Window Event ⊎ Paint Frame View (Maybe ℤ)
+
+ports Wayland = connect_window, wait_event, resize_window, redraw_window, attach_pixels, skip_frame, disconnect_window
+
+port connect_window : Text × Word × Word → Session ✗ NativeError
+port wait_event : Session → Session × Notice ✗ NativeError ⊎ Refused Surface
+port resize_window : Session × Word × Word → Session ✗ NativeError ⊎ Refused Surface
+port redraw_window : Session → Session ✗ NativeError ⊎ Refused Surface
+port attach_pixels : Session × Array Byte → Session ✗ NativeError ⊎ Refused Surface
+port skip_frame : Session → Session ✗ NativeError ⊎ Refused Surface
+port disconnect_window : Session → 𝟙 ✗ NativeError
+
+binding = c⟦
+  use wayland
+  connect_window
+  wait_event
+  resize_window
+  redraw_window
+  attach_pixels
+  skip_frame
+  disconnect_window
+⟧
+
+open_window : Text × Word × Word ⇝¹ Window ✗ Text needs connect_window
+  title, w, h ⇒
+    session ← (title, w, h) @ connect_window ▷ (✗ e ✗ e.message)
+    ! Live session
+
+replay : List Signal → Window
+  events ↦ Recorded (once (Tape events))
+
+next : Window ⇝¹ Turn ✗ Text needs wait_event, disconnect_window
+  Recorded tape  ⇒ ! spent tape ▷ (Tape (signal ∷ rest) ↦ turn (replay rest) signal; Tape [] ✗ "the window trace ended before close")
+  Live session   ⇒
+    ⇒ session @ wait_event ▷ (live, notice ⇒ interpret live notice; ✗ Refused live e ⇒ ended live e.message; ✗ e ✗ e.message)
+
+interpret : Session × Notice ⇝¹ Turn ✗ Text needs disconnect_window
+  session, notice ⇒ ⇒ read_notice notice ▷ (signal ↦ turn (Live session) signal; ✗ why ⇒ ended session why)
+
+read_notice : Notice ⇝¹ Signal ✗ Text
+  notice ⇒ ! decoded notice
+
+ended : Session × Text ⇝¹ Turn ✗ Text needs disconnect_window
+  session, why ⇒
+    ← close_window (Live session) ▷ (✗ _ ✗ why)
+    ✗ why
+
+turn : Window × Signal → Turn
+  window, Received e     ↦ Input window e
+  window, Ready view at  ↦ Paint (Frame window view) view at
+
+resize : Window × Word × Word ⇝¹ Window ✗ Text needs resize_window, disconnect_window
+  Recorded tape, _, _  ⇒ ! Recorded tape
+  Live session, w, h   ⇒ ⇒ (session, w, h) @ resize_window ▷ (live ↦ Live live; ✗ Refused live e ⇒ failed live e.message; ✗ e ✗ e.message)
+
+redraw : Window ⇝¹ Window ✗ Text needs redraw_window, disconnect_window
+  Recorded tape  ⇒ ! Recorded tape
+  Live session   ⇒ ⇒ session @ redraw_window ▷ (live ↦ Live live; ✗ Refused live e ⇒ failed live e.message; ✗ e ✗ e.message)
+
+present : Frame × Array Byte ⇝¹ Window ✗ Text needs attach_pixels, disconnect_window
+  Frame (Recorded tape) view, pixels ⇒
+    _ = #pixels = width_in_pixels view * height_in_pixels view * 4 ▷ (True ↦ (); False ✗ "supply four bytes per pixel at the window's buffer scale")
+    ! Recorded tape
+  Frame (Live session) _, pixels ⇒ ⇒ (session, pixels) @ attach_pixels ▷ (live ↦ Live live; ✗ Refused live e ⇒ failed live e.message; ✗ e ✗ e.message)
+
+skip : Frame ⇝¹ Window ✗ Text needs skip_frame, disconnect_window
+  Frame (Recorded tape) _  ⇒ ! Recorded tape
+  Frame (Live session) _   ⇒ ⇒ session @ skip_frame ▷ (live ↦ Live live; ✗ Refused live e ⇒ failed live e.message; ✗ e ✗ e.message)
+
+close_window : Window ⇝¹ 𝟙 ✗ Text needs disconnect_window
+  Recorded tape ⇒
+    _ = spent tape
+    ! ()
+  Live session ⇒ ⇒ session @ disconnect_window ▷ (✗ e ✗ e.message)
+
+failed : Session × Text ⇝¹ Window ✗ Text needs disconnect_window
+  session, why ⇒
+    ← session @ disconnect_window ▷ (✗ _ ✗ why)
+    ✗ why
