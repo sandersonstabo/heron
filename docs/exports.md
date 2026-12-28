@@ -151,7 +151,9 @@ A returned handle owns a snapshot of the reachable value in one host allocation.
 
 Calls from foreign threads, simultaneous calls and nested calls have independent state. An integer leaf can run directly in registers. Other calls use a checked private stack and heap. Each library creates its own pthread key on first use after checking CPU features. The outermost call on a thread reuses its storage. A nested call gets separate storage. If either area fills, the runtime can grow it and restart the pure computation from the original inputs. A refused allocation is a status. It needs no error allocation.
 
-Thread exit releases the cache. Before `dlclose`, let workers finish and join them, then unload from the remaining caller. Unloading releases that thread's cache and the key. A single-threaded host can fork and continue to call either copy without an exec. Observe the usual restrictions on a child of a multithreaded process until exec.
+A top-level constant that needs work at run time is computed on first use. The library keeps an immutable snapshot shared by all calls, including reentrant calls and calls on other threads. Two callers can race to compute the same value. The first complete snapshot wins and the other is freed. A fault or allocation failure publishes nothing for that constant, so the next call can retry. Already finished dependencies stay available.
+
+Thread exit releases that thread’s private storage. Before `dlclose`, let workers finish and join them, then unload from the remaining caller. Unloading releases the remaining private storage, the key and the constant snapshots. A single-threaded host can fork and continue to call either copy without an exec. Observe the usual restrictions on a child of a multithreaded process until exec.
 
 The library keeps its runtime symbols local, preserves the host stack, callee-saved registers, direction flag, MXCSR and `errno`, and installs no signal handlers. Use valid C pointers and call from ordinary code. Signal-handler entry, unwinding or jumping out through an adapter, hardware faults in native code and a kernel OOM kill are outside the status contract.
 
