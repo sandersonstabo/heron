@@ -18,8 +18,10 @@ use core/induction (walk)
 use core/term
 use core/tidy
 
+Projections = NoReads ⊎ FirstField ℤ Atom ℤ Term Projections
+
 Fact    = Built ℤ (List Atom) ⊎ Function Text ℤ (List Atom) ⊎ Kind ℤ ℤ ⊎ NotKinds (List (ℤ × ℤ)) ⊎ Answer Test ⊎ Packed Atom ⊎ Extent Atom
-Env     = Env {atoms : Slots Atom, facts : Slots Fact, arithmetic : Slots (List (Op × ℤ))}
+Env     = Env {atoms : Slots Atom, facts : Slots Fact, arithmetic : Slots (List (Op × ℤ)), projections : Projections}
 Shop    = Shop {source : Table (𝟙 → Def), done : Table Def, active : Table 𝟙, next : ℤ, room : ℤ, version : ℤ, history : History, reads : List Request, prefix : List (Text × Shop)}
 History = Fresh ⊎ Local (Table 𝟙) ⊎ Tracking {prior : Table Visit, inputs : Table Origin, same : Table 𝟙, next : Table Visit, changed : Table 𝟙}
 Replay  = Hit Shop ⊎ Miss (List (Text × Shop))
@@ -235,7 +237,7 @@ rounds : Def × ℤ × Shop → Def × Shop
   trust finishes
   d, 0, shop  ↦ (d, shop)
   d, n, shop  ↦ n > 1 ∧ after.version = shop.version ∧ after.next = shop.next ∧ after.room = shop.room ∧ d.body = next ▷ (True ↦ (d, after); False ↦ rounds (d {body = next}) (n - 1) after)
-      where (body, after) = better (Env {atoms = Vacant, facts = Vacant, arithmetic = Vacant}) d.body shop, next = tidy body
+      where (body, after) = better (Env {atoms = Vacant, facts = Vacant, arithmetic = Vacant, projections = NoReads}) d.body shop, next = tidy body
 
 throws : Term → Bool
   Throw _                 ↦ True
@@ -290,9 +292,9 @@ better : Env × Term × Shop → Term × Shop
   _, Stop t, shop                         ↦ (Stop t, shop)
   env, Alive _ t, shop                    ↦ better env t shop
   env, Mind _ t, shop                     ↦ better env t shop
-  env, Set v op t, shop                   ↦ simplified env v new ▷ (
+  env, Set v op t, shop                   ↦ simplified env v new t ▷ (
       Some a ↦ better (known_as env v a) t shop;
-      None ↦ (Set v new inner, after) where (inner, after) = better (recorded env v new) t shop)
+      None ↦ (Set v new inner, after) where (inner, after) = better (recorded env v new t) t shop)
       where new = op_in env op
   env, Branch asked a b, shop             ↦ (decided env (test_in env asked), asked_before env (test_in env asked)) ▷ (
       Some True, _ ↦ better env a shop;
@@ -358,7 +360,7 @@ joins : ℤ × Term → Bool
 
 consumed : Env × Shop × Atom × ℤ × List (Bool × Atom) × Term → Maybe (Term × ℤ) × Shop
   env, shop, xs, v, steps, Set fn (Lambda name arity args) t  ↦
-      consumed (recorded env fn (Lambda name arity args)) shop xs v steps t ▷ (Some (body, n), after ↦ (Some (Set fn (Lambda name arity args) body, n), after); None, after ↦ (None, after))
+      consumed (after_set env fn (Lambda name arity args)) shop xs v steps t ▷ (Some (body, n), after ↦ (Some (Set fn (Lambda name arity args) body, n), after); None, after ↦ (None, after))
       when ¬ any args (a ↦ a = Var v)
   env, shop, xs, v, steps, Invoke [y] (Direct p) [Var w, f] None t  ↦ movable env f shop y t ▷ (
       True, after ↦ consumed env after xs y ((p = "map@", f) ∷ steps) t;
@@ -465,13 +467,32 @@ prior : List (Op × ℤ) × Op → Maybe Atom
 shareable : ℤ × Text → Bool
   v, w ↦ is_pointer v ∧ (w = "+" ∨ w = "-" ∨ w = "*")
 
-simplified : Env × ℤ × Op → Maybe Atom
-  env, v, Math w (Var x) b  ↦ simpler env op ▷ (None ↦ prior (arithmetic_at env x) op; found ↦ found)   when shareable v w   where op = Math w (Var x) b
-  env, _, op                ↦ simpler env op
+simplified : Env × ℤ × Op × Term → Maybe Atom
+  env, made, Make kind (Var v ∷ more) (-1), t  ↦ original env.projections v more (shape_of kind (1 + #more))               when env.projections ≠ NoReads ∧ passed_directly t made
+  env, v, Math w (Var x) b, _                  ↦ simpler env op ▷ (None ↦ prior (arithmetic_at env x) op; found ↦ found)   when shareable v w   where op = Math w (Var x) b
+  env, _, op, _                                ↦ simpler env op
 
-recorded : Env × ℤ × Op → Env
-  env, v, Math w (Var x) b  ↦ env {arithmetic = with_slot env.arithmetic x ((Math w (Var x) b, v) ∷ arithmetic_at env x)}   when shareable v w
-  env, v, op                ↦ after_set env v op
+recorded : Env × ℤ × Op × Term → Env
+  env, v, Read a 1 n, t        ↦ env {projections = FirstField v a n t env.projections}
+  env, v, Math w (Var x) b, _  ↦ env {arithmetic = with_slot env.arithmetic x ((Math w (Var x) b, v) ∷ arithmetic_at env x)}   when shareable v w
+  env, v, op, _                ↦ after_set env v op
+
+same_fields : Atom × Term × ℤ × List Atom × ℤ → Bool
+  _, _, _, [], _  ↦ True
+  a, Set v (Read b at m) t, i, Var x ∷ more, n  ↦ x = v ∧ b = a ∧ i = at ∧ n = m ∧ same_fields a t (i + 1) more n
+  _, _, _, _, _   ↦ False
+
+passed_directly : Term × ℤ → Bool
+  Give atoms, v            ↦ any atoms (a ↦ a = Var v)
+  Throw a, v               ↦ a = Var v
+  Goto _ atoms, v          ↦ any atoms (a ↦ a = Var v)
+  Invoke _ _ atoms _ _, v  ↦ any atoms (a ↦ a = Var v)
+  _, _                     ↦ False
+
+original : Projections × ℤ × List Atom × ℤ → Maybe Atom
+  NoReads, _, _, _                          ↦ None
+  FirstField v a shape t _, first, more, n  ↦ Some a   when first = v ∧ n = shape ∧ same_fields a t 2 more n
+  FirstField _ _ _ _ later, first, more, n  ↦ original later first more n
 
 simpler : Env × Op → Maybe Atom
   env, Read a at _                ↦ fact_of env a ▷ (Some (Built _ atoms) ↦ atom_at atoms at; Some (Function _ _ atoms) ↦ atom_at atoms (at - 1); _ ↦ None)
