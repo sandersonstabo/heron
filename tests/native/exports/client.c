@@ -27,6 +27,25 @@ static void integers(void) {
     }
 }
 
+static void total(void) {
+    uint64_t values[] = {0, 1, 3, 5, INT64_MAX, (uint64_t)INT64_MAX + 1, UINT64_MAX};
+    uint64_t result;
+    assert(labels_less(3, 5, &result, NULL) == LABELS_INVALID && !result);
+    for (size_t i = 0; i < sizeof values / sizeof *values; i++) {
+        for (size_t j = 0; j < sizeof values / sizeof *values; j++) {
+            uint64_t a = values[i], b = values[j];
+            labels_text error = {NULL, 7};
+            labels_pair p, q, failure = {1, 2};
+            assert(labels_less(a, b, &result, &error) == LABELS_OK && result == a - b);
+            assert(!error.data && !error.size);
+            assert(labels_plus(a, b, &result, &failure) == LABELS_OK && result == a + b);
+            assert(!failure.x && !failure.y);
+            assert(labels_both(a, b, &p, &error) == LABELS_OK && p.x == a && p.y == b);
+            assert(labels_flipped(p, &q, &error) == LABELS_OK && q.x == b && q.y == a);
+        }
+    }
+}
+
 static void records(void) {
     labels_small s = {0.125f, -1.5f}, t;
     assert(labels_swapped(s, &t) == LABELS_OK);
@@ -88,6 +107,7 @@ int main(void) {
     _mm_setcsr(0x3f80);
     errno = EBUSY;
     integers();
+    total();
     records();
     double a, b;
     assert(labels_rounded(1.75, &a, &b) == LABELS_OK && a == 2.0 && b == 0.0);
