@@ -1,5 +1,6 @@
-gives improved
+gives improved, improved_again
 
+use core/visits
 use data/slots
 use check/float (float_step)
 use core/float
@@ -16,16 +17,49 @@ use core/induction (walk)
 use core/term
 use core/tidy
 
-Fact   = Built ℤ (List Atom) ⊎ Function Text ℤ (List Atom) ⊎ Kind ℤ ℤ ⊎ NotKinds (List (ℤ × ℤ)) ⊎ Answer Test ⊎ Packed Atom
-Env    = Env {atoms : Slots Atom, facts : Slots Fact, arithmetic : Slots (List (Op × ℤ))}
-Shop   = Shop {source : Table Def, done : Table Def, active : Table 𝟙, next : ℤ, room : ℤ}
-Target = Target Text (List Atom) (Maybe (List ℤ)) ⊎ Open Def (List Atom) (List Atom)
-Chosen = Chosen {name : Text, atoms : List Atom}
-Place  = Place {at : ℤ, function : Text, held : List Atom, arity : ℤ, atom : Atom}
+Fact    = Built ℤ (List Atom) ⊎ Function Text ℤ (List Atom) ⊎ Kind ℤ ℤ ⊎ NotKinds (List (ℤ × ℤ)) ⊎ Answer Test ⊎ Packed Atom
+Env     = Env {atoms : Slots Atom, facts : Slots Fact, arithmetic : Slots (List (Op × ℤ))}
+Shop    = Shop {source : Table Def, done : Table Def, active : Table 𝟙, next : ℤ, room : ℤ, history : History, reads : List Request, prefix : List (Text × Shop)}
+History = Fresh ⊎ Tracking {prior : Table Visit, inputs : Table Origin, same : Table 𝟙, next : Table Visit, changed : Table 𝟙}
+Replay  = Hit Shop ⊎ Miss (List (Text × Shop))
+Target  = Target Text (List Atom) (Maybe (List ℤ)) ⊎ Open Def (List Atom) (List Atom)
+Chosen  = Chosen {name : Text, atoms : List Atom}
 
 improved : List Def × List Text → Table Def
-  defs, roots ↦ mapped_values shop.done (d ↦ d {body = sure_calls shop.done d.body})
-      where source = fold defs Empty (table, d ↦ put table d.name d), shop = fold roots (Shop {source, done = Empty, active = Empty, next = 0, room = 0}) with_def
+  defs, roots ↦ completed (improving defs roots Fresh).done
+
+improved_again : Table Visit × Table Def × Table Def × (Def → Array Byte) × List Def → Table Def × Table Visit
+  prior, old, lowered, stamp, defs ↦ (completed shop.done, shop.history ▷ (Tracking _ _ _ next _ ↦ next; Fresh ↦ Empty))
+      where inputs = map∥ defs (d ↦ input d prior old lowered stamp),
+            history = Tracking {prior, inputs = fold inputs Empty (t, (w, key, _) ↦ put t w key), same = fold inputs Empty (t, (w, _, same) ↦ same ▷ (True ↦ put t w (); False ↦ t)), next = Empty, changed = Empty},
+            shop = improving defs (map defs (d ↦ d.name)) history
+
+input : Def × Table Visit × Table Def × Table Def × (Def → Array Byte) → Text × Origin × Bool
+  d, prior, old, lowered, stamp ↦ (d.name, key, find prior d.name ▷ (
+      Some before ↦ before.origin = key ∧ (key ≠ Lowered ∨ find old d.name = Some d);
+      None ↦ False))
+      where key = find lowered d.name = Some d ▷ (True ↦ Lowered; False ↦ Supplied (stamp d))
+
+improving : List Def × List Text × History → Shop
+  defs, roots, history ↦ fold roots (Shop {source, done = Empty, active = Empty, next = 0, room = 0, history, reads = [], prefix = []}) with_def
+      where source = fold defs Empty (table, d ↦ put table d.name d)
+
+completed : Table Def → Table Def
+  done ↦ mapped_values done (d ↦ d {body = sure_calls done d.body})
+
+noted : Shop × Request → Shop
+  shop, request ↦ (shop.history, shop.reads, request) ▷ (
+      Fresh, _, _ ↦ shop;
+      _, Again ∷ _, _ ↦ shop;
+      _, _, Again ↦ shop {reads = [Again]};
+      _, _, _ ↦ shop {reads = request ∷ shop.reads})
+
+access : Shop × Text → Access
+  shop, w ↦ find shop.done w ▷ (Some _ ↦ Available; None ↦ find shop.source w ▷ (Some _ ↦ Active; None ↦ Missing))
+
+visited : Shop × Text → Shop
+  trust finishes
+  shop, w  ↦ after.history ▷ (Fresh ↦ after; _ ↦ noted after (Result w (access after w)))   where after = with_def shop w
 
 most_inlined   = 12
 most_grown     = 6000
@@ -35,12 +69,73 @@ largest_whole  = 1000000000000000000
 
 with_def : Shop × Text → Shop
   trust finishes
-  shop, w  ↦ (find shop.done w, find shop.active w, find shop.source w) ▷ (
-      None, None, Some d ↦ finished (rounds d 3 (shop {active = put shop.active w (), next = top_number d, room = most_grown})) shop;
-      _, _, _ ↦ shop)
+  shop, w  ↦ find shop.active w ▷ (
+      Some _ ↦ shop;
+      None ↦ find shop.source w ▷ (
+          Some d ↦ shop.prefix ▷ (
+              (name, ready) ∷ later ↦ returned ready shop later when name = w;
+              _ ↦ started d shop);
+          None ↦ shop))
 
-finished : (Def × Shop) × Shop → Shop
-  (d, shop), before ↦ shop {done = put shop.done d.name (d {fails = d.closed ∨ d.fails ∧ throws d.body}), next = before.next, room = before.room}
+started : Def × Shop → Shop
+  trust finishes
+  d, before  ↦ begun.history ▷ (
+      Tracking prior _ same _ _ ↦ find prior d.name ▷ (
+          Some old ↦ replayed begun old.reads [] ▷ (
+          Hit after ↦ finished after before old True;
+          Miss prefix ↦ optimized d (begun {prefix}) before)
+          when find same d.name ≠ None;
+          _ ↦ optimized d begun before);
+      Fresh ↦ optimized d begun before)
+      where begun = before {active = put before.active d.name (), reads = [], prefix = []}
+
+optimized : Def × Shop × Shop → Shop
+  trust finishes
+  d, begun, before  ↦ finished after before (Visit {answer = result, reads = reverse after.reads, origin}) False
+      where (changed, after) = rounds d 3 (begun {next = top_number d, room = most_grown}), result = changed {fails = changed.closed ∨ changed.fails ∧ throws changed.body},
+            origin = after.history ▷ (Tracking _ inputs _ _ _ ↦ find inputs d.name ▷ (Some key ↦ key; None ↦ Synthetic); Fresh ↦ Synthetic)
+
+returned : Shop × Shop × List (Text × Shop) → Shop
+  after, caller, prefix ↦ after {next = caller.next, room = caller.room, reads = caller.reads, prefix}
+
+finished : Shop × Shop × Visit × Bool → Shop
+  shop, before, decision, reused ↦ returned (shop {done = put shop.done w d, history}) before before.prefix
+      where d = decision.answer, w = d.name,
+            history = shop.history ▷ (
+                Fresh ↦ Fresh;
+                Tracking prior inputs same next changed ↦ Tracking {prior, inputs, same, next = put next w decision,
+                    changed = reused ∨ (find prior w ▷ (Some old ↦ old.answer = d; None ↦ False)) ▷ (True ↦ changed; False ↦ put changed w ())})
+
+unchanged : Shop × Text → Bool
+  shop, w ↦ shop.history ▷ (Tracking _ _ same _ _ ↦ find same w ≠ None; Fresh ↦ False)
+
+introduced : Shop × Text → Shop
+  shop, w ↦ shop.history ▷ (
+      Fresh ↦ shop;
+      Tracking prior inputs same next changed ↦ shop {history = Tracking {prior, inputs, next, changed, same = put same w ()}})
+
+replayed : Shop × List Request × List (Text × Shop) → Replay
+  trust finishes
+  shop, [], _                    ↦ Hit shop
+  shop, request ∷ later, before  ↦ request ▷ (
+      Absent w ↦ replayed shop later before when find shop.source w = None;
+      Present w ↦ replayed shop later before when find shop.source w ≠ None;
+      Source w ↦ replayed shop later before when unchanged shop w;
+      Result w observed ↦ same_result after w observed ▷ (
+          True ↦ replayed after later steps;
+          False ↦ Miss (reverse steps))
+      where after = with_def shop w, steps = (find shop.active w = None ∧ find after.active w ≠ None) ▷ (True ↦ (w, after) ∷ before; False ↦ before);
+      Opened w held ↦ find shop.source w ▷ (
+          Some d ↦ replayed (introduced (opened d held shop) (opened_name w)) later before when unchanged shop w ∧ find shop.source (opened_name w) = None;
+          _ ↦ Miss (reverse before));
+      Specialized w places ↦ find shop.source w ▷ (
+          Some d ↦ replayed (introduced (added shop d name places) name) later before when unchanged shop w ∧ find shop.source name = None;
+          _ ↦ Miss (reverse before))
+      where name = specialized_name w places;
+      _ ↦ Miss (reverse before))
+
+same_result : Shop × Text × Access → Bool
+  shop, w, observed ↦ access shop w = observed ∧ (shop.history ▷ (Tracking _ _ _ _ changed ↦ find changed w = None; Fresh ↦ False))
 
 rounds : Def × ℤ × Shop → Def × Shop
   trust finishes
@@ -94,17 +189,17 @@ fact_of : Env × Atom → Maybe Fact
 
 better : Env × Term × Shop → Term × Shop
   trust finishes
-  env, Give atoms, shop                         ↦ (Give (atoms_in env atoms), shop)
-  env, Throw a, shop                            ↦ (Throw (atom env a), shop)
-  env, Goto l atoms, shop                       ↦ (Goto l (atoms_in env atoms), shop)
-  _, Stop t, shop                               ↦ (Stop t, shop)
-  env, Alive _ t, shop                          ↦ better env t shop
-  env, Mind _ t, shop                           ↦ better env t shop
-  env, Set v op t, shop                         ↦ simplified env v new ▷ (
+  env, Give atoms, shop                   ↦ (Give (atoms_in env atoms), shop)
+  env, Throw a, shop                      ↦ (Throw (atom env a), shop)
+  env, Goto l atoms, shop                 ↦ (Goto l (atoms_in env atoms), shop)
+  _, Stop t, shop                         ↦ (Stop t, shop)
+  env, Alive _ t, shop                    ↦ better env t shop
+  env, Mind _ t, shop                     ↦ better env t shop
+  env, Set v op t, shop                   ↦ simplified env v new ▷ (
       Some a ↦ better (known_as env v a) t shop;
       None ↦ (Set v new inner, after) where (inner, after) = better (recorded env v new) t shop)
       where new = op_in env op
-  env, Branch asked a b, shop                   ↦ (decided env (test_in env asked), asked_before env (test_in env asked)) ▷ (
+  env, Branch asked a b, shop             ↦ (decided env (test_in env asked), asked_before env (test_in env asked)) ▷ (
       Some True, _ ↦ better env a shop;
       Some False, _ ↦ better env b shop;
       None, Some (before, True) ↦ better env (Branch before a b) shop;
@@ -114,29 +209,35 @@ better : Env × Term × Shop → Term × Shop
       better env (Join l [] yes (Join other [] no (gotos_changed body l (args ↦ decided_exit l other c k args)))) (shop {next = other + 2})
       when v = w ∧ (c = equal ∨ c = not_equal) ∧ ¬ is_live (mentioned yes []) v ∧ ¬ is_live (mentioned no []) v
       where other = shop.next
-  env, Join l vs a b, shop                      ↦ (Join l vs first second, s2)   where (first, s1) = better env a shop, (second, s2) = better env b s1
+  env, Join l vs a b, shop                ↦ (Join l vs first second, s2)   where (first, s1) = better env a shop, (second, s2) = better env b s1
   env, Loops [Stage l vs body] (Goto m atoms), shop  ↦ fused l vs inner start after.done after.next ▷ (
       Some (result, next) ↦ better env result (after {next = next});
       None ↦ collapsed l vs inner start after.next ▷ (
           Some (result, next) ↦ better env (tidy result) (after {next = next});
           None ↦ (Loops [Stage l vs inner] (Goto m start), after)))   when l = m
       where given_atoms = atoms_in env atoms, steady = steady_params l vs body, start = blanked given_atoms steady,
-            (inner, after) = better (fold (steady_pairs vs given_atoms steady) env (e, (v, a) ↦ known_as e v a)) (with_blanks body l steady) shop
-  env, Loops blocks t, shop                     ↦ (Loops found start, s2)        where (found, s1) = better_blocks env blocks shop, (start, s2) = better env t s1
-  env, Invoke [v] (Direct w) [xs, f] None t, shop  ↦ consumed env shop xs v [(w = "map@", f)] t ▷ (
-      Some (loop, next) ↦ better env loop (shop {next = next});
-      None ↦ direct env [v] w (atoms_in env [xs, f]) None t shop)
-      when (w = "map@" ∨ w = "keep@") ∧ (joins v t ∨ movable env f shop)
-  env, Invoke [v] (Direct w) args None t, shop  ↦ streamed ready.done w atoms v t ready.next ▷ (
+            (inner, visited_loop) = better (fold (steady_pairs vs given_atoms steady) env (e, (v, a) ↦ known_as e v a)) (with_blanks body l steady) shop, after = might_fuse inner start ▷ (True ↦ noted visited_loop Again; False ↦ visited_loop)
+  env, Loops blocks t, shop               ↦ (Loops found start, s2)        where (found, s1) = better_blocks env blocks shop, (start, s2) = better env t s1
+  env, Invoke [v] (Direct w) [xs, f] None t, shop  ↦ movable env f shop v t ▷ (
+      True, ready ↦ consumed env ready xs v [(w = "map@", f)] t ▷ (
+      Some (loop, next), after ↦ better env loop (after {next = next});
+      None, after ↦ direct env [v] w (atoms_in env [xs, f]) None t after);
+      False, ready ↦ call_in env [v] (Direct w) [xs, f] None t ready)
+      when w = "map@" ∨ w = "keep@"
+  env, Invoke vs f atoms failing t, shop  ↦ call_in env vs f atoms failing t shop
+
+call_in : Env × List ℤ × Callee × List Atom × Maybe (ℤ × Term) × Term × Shop → Term × Shop
+  trust finishes
+  env, [v], Direct w, args, None, t, shop  ↦ streamed ready.done w atoms v t ready.next ▷ (
       Some (body, next) ↦ better env (tidy body) (ready {next = next});
       None ↦ direct env [v] w atoms None t ready)
       when feeds_fold v t
-      where ready = with_def shop w, atoms = atoms_in env args
-  env, Invoke vs f atoms failing t, shop        ↦ target_of env f (atoms_in env atoms) shop ▷ (
-      Target "" _ _ ↦ (Invoke vs callee (atoms_in env atoms) handler inner, s2) where callee = f ▷ (Direct w ↦ Direct w; Through a ↦ Through (atom env a); Feeding a ↦ Feeding (atom env a)), (handler, s1) = better_handler env failing shop, (inner, s2) = better env t s1;
-      Open d held args ↦ direct env vs (opened_name d.name) (held ⧺ args) failing t (with_opened shop d (#held));
-      Target w given_atoms (Some parts) ↦ invoked env (vs ▷ (v ∷ _ ↦ v; [] ↦ 0)) parts w given_atoms failing t shop;
-      Target w given_atoms None ↦ direct env vs w given_atoms failing t shop)
+      where ready = with_def (noted shop Again) w, atoms = atoms_in env args
+  env, vs, f, atoms, failing, t, before    ↦ target_of env f (atoms_in env atoms) before ▷ (
+      Target "" _ _, shop ↦ (Invoke vs callee (atoms_in env atoms) handler inner, s2) where callee = f ▷ (Direct w ↦ Direct w; Through a ↦ Through (atom env a); Feeding a ↦ Feeding (atom env a)), (handler, s1) = better_handler env failing shop, (inner, s2) = better env t s1;
+      Open d held args, shop ↦ direct env vs (opened_name d.name) (held ⧺ args) failing t (with_opened shop d (#held));
+      Target w given_atoms (Some parts), shop ↦ invoked env (vs ▷ (v ∷ _ ↦ v; [] ↦ 0)) parts w given_atoms failing t shop;
+      Target w given_atoms None, shop ↦ direct env vs w given_atoms failing t shop)
 
 decided_exit : ℤ × ℤ × ℤ × ℤ × List Atom → Term
   yes, no, c, k, a ∷ _  ↦ Branch (Compare c a (Word k)) (Goto yes []) (Goto no [])
@@ -150,8 +251,9 @@ harmless : Term → Bool
   Branch _ a b          ↦ harmless a ∧ harmless b
   _                     ↦ False
 
-movable : Env × Atom × Shop → Bool
-  env, f, shop ↦ function_named env (atom env f) shop ▷ (Some (_, _, d) ↦ harmless d.body; None ↦ False)
+movable : Env × Atom × Shop × ℤ × Term → Bool × Shop
+  _, _, shop, v, t    ↦ (True, shop)   when joins v t
+  env, f, shop, _, _  ↦ function_named env (atom env f) shop ▷ (Some (_, _, d), after ↦ (harmless d.body, after); None, after ↦ (False, after))
 
 Reduction = Reduce Atom Atom ⊎ Separate Atom
 
@@ -159,18 +261,19 @@ joins : ℤ × Term → Bool
   v, Invoke [_] (Direct "join@") [Var w, _] None _  ↦ v = w
   _, _  ↦ False
 
-consumed : Env × Shop × Atom × ℤ × List (Bool × Atom) × Term → Maybe (Term × ℤ)
+consumed : Env × Shop × Atom × ℤ × List (Bool × Atom) × Term → Maybe (Term × ℤ) × Shop
   env, shop, xs, v, steps, Set fn (Lambda name arity args) t  ↦
-      consumed (recorded env fn (Lambda name arity args)) shop xs v steps t ▷ (Some (body, n) ↦ Some (Set fn (Lambda name arity args) body, n); None ↦ None)
+      consumed (recorded env fn (Lambda name arity args)) shop xs v steps t ▷ (Some (body, n), after ↦ (Some (Set fn (Lambda name arity args) body, n), after); None, after ↦ (None, after))
       when ¬ any args (a ↦ a = Var v)
-  env, shop, xs, v, steps, Invoke [y] (Direct p) [Var w, f] None t  ↦
-      consumed env shop xs y ((p = "map@", f) ∷ steps) t
-      when v = w ∧ (p = "map@" ∨ p = "keep@") ∧ (joins y t ∨ movable env f shop) ∧ f ≠ Var v ∧ ¬ is_live (mentioned t []) v
-  _, shop, xs, v, steps, Invoke [result] (Direct "fold@") [Var w, init, f] None t  ↦ Some (reduced shop.next xs steps (Reduce init f) result t)
+  env, shop, xs, v, steps, Invoke [y] (Direct p) [Var w, f] None t  ↦ movable env f shop y t ▷ (
+      True, after ↦ consumed env after xs y ((p = "map@", f) ∷ steps) t;
+      False, after ↦ (None, after))
+      when v = w ∧ (p = "map@" ∨ p = "keep@") ∧ f ≠ Var v ∧ ¬ is_live (mentioned t []) v
+  _, shop, xs, v, steps, Invoke [result] (Direct "fold@") [Var w, init, f] None t  ↦ (Some (reduced shop.next xs steps (Reduce init f) result t), shop)
       when v = w ∧ init ≠ Var v ∧ f ≠ Var v ∧ ¬ is_live (mentioned t []) v
-  _, shop, xs, v, steps, Invoke [result] (Direct "join@") [Var w, middle] None t  ↦ Some (reduced shop.next xs steps (Separate middle) result t)
+  _, shop, xs, v, steps, Invoke [result] (Direct "join@") [Var w, middle] None t  ↦ (Some (reduced shop.next xs steps (Separate middle) result t), shop)
       when v = w ∧ middle ≠ Var v ∧ ¬ is_live (mentioned t []) v
-  _, _, _, _, _, _  ↦ None
+  _, shop, _, _, _, _  ↦ (None, shop)
 
 reduced : ℤ × Atom × List (Bool × Atom) × Reduction × ℤ × Term → Term × ℤ
   l, xs, steps, how, result, t ↦ (Join done [result] t (Loops [Stage l fields body] (Goto l initial)), next)
@@ -365,24 +468,24 @@ until_value : Char ⇝¹ Text
   Kept w p  ? ⊣    ! p ▷ (":value" ↦ w; _ ↦ "")
   Kept w p  ? c    ⇒ Kept w (p ⧺ text c)
 
-function_named : Env × Atom × Shop → Maybe (Text × List Atom × Def)
+function_named : Env × Atom × Shop → Maybe (Text × List Atom × Def) × Shop
   env, a, shop ↦ fact_of env a ▷ (
       Some (Function w _ atoms) ↦ a ▷ (
       Fixed _ ↦ found_def (value_base w) [] shop;
-      _ ↦ found_def w atoms shop) ▷ (Some (w, held, d) ↦ d.raw ▷ (True ↦ found_def (w ⧺ ":boxed") held shop; False ↦ Some (w, held, d)); None ↦ None);
-      _ ↦ None)
+      _ ↦ found_def w atoms shop) ▷ (Some (w, held, d), after ↦ found_def (w ⧺ ":boxed") held after when d.raw; result, after ↦ (result, after));
+      _ ↦ (None, shop))
 
-found_def : Text × List Atom × Shop → Maybe (Text × List Atom × Def)
-  w, atoms, shop ↦ find shop.source w ▷ (Some d ↦ Some (w, atoms, d); None ↦ None)
+found_def : Text × List Atom × Shop → Maybe (Text × List Atom × Def) × Shop
+  w, atoms, shop ↦ find shop.source w ▷ (Some d ↦ (Some (w, atoms, d), noted shop (Source w)); None ↦ (None, noted shop (Absent w)))
 
-target_of : Env × Callee × List Atom × Shop → Target
-  _, Direct w, atoms, shop     ↦ find shop.source w ▷ (Some _ ↦ Target w atoms None; None ↦ Target "" [] None)
+target_of : Env × Callee × List Atom × Shop → Target × Shop
+  _, Direct w, atoms, shop     ↦ find shop.source w ▷ (Some _ ↦ (Target w atoms None, shop); None ↦ (Target "" [] None, noted shop (Absent w)))
   env, Through a, atoms, shop  ↦ function_named env (atom env a) shop ▷ (
-      Some (w, held, d) ↦ d.closed ▷ (
+      Some (w, held, d), after ↦ (d.closed ▷ (
       True ↦ #d.params = #atoms + 1 ▷ (True ↦ Open d held atoms; False ↦ Target "" [] None);
-      False ↦ #d.params = #atoms ▷ (True ↦ Target w atoms (d.results = 1 ▷ (True ↦ None; False ↦ Some (evens 0 d.results))); False ↦ Target "" [] None));
-      None ↦ Target "" [] None)
-  _, _, _, _                   ↦ Target "" [] None
+      False ↦ #d.params = #atoms ▷ (True ↦ Target w atoms (d.results = 1 ▷ (True ↦ None; False ↦ Some (evens 0 d.results))); False ↦ Target "" [] None)), after);
+      None, after ↦ (Target "" [] None, after))
+  _, _, _, shop                ↦ (Target "" [] None, shop)
 
 evens : ℤ × ℤ → List ℤ
   _, n   ↦ []   when n ≤ 0
@@ -392,7 +495,7 @@ opened_name : Text → Text
   w ↦ w ⧺ ":open"
 
 with_opened : Shop × Def × ℤ → Shop
-  shop, d, held ↦ find shop.source (opened_name d.name) ▷ (Some _ ↦ shop; None ↦ opened d held shop)
+  shop, d, held ↦ find shop.source (opened_name d.name) ▷ (Some _ ↦ noted shop (Present (opened_name d.name)); None ↦ opened d held (noted shop (Opened d.name held)))
 
 opened : Def × ℤ × Shop → Shop
   d, held, shop ↦ d.params ▷ (
@@ -406,7 +509,7 @@ direct : Env × List ℤ × Text × List Atom × Maybe (ℤ × Term) × Term × 
       where by = s2.next, out = by + top_number d, wrong = out + 2, (inner, s3) = better (fold (arguments d.params chosen.atoms by) env (e, (v, a) ↦ known_as e v a)) (ends_changed (shifted d.body by) (found ↦ Goto out found) (e ↦ failing ▷ (Some _ ↦ Goto wrong [e]; None ↦ Throw e))) (s2 {next = wrong + 2}),
       (handled, s4) = failing ▷ (Some (_, other) ↦ better env other s3; None ↦ (Stop "", s3)), (after, s5) = better env t s4;
       None ↦ (Invoke vs (Direct chosen.name) chosen.atoms handler after, s4) where (handler, s3) = better_handler env failing s2, (after, s4) = better env t s3)
-      where (chosen, s1) = specialised env w atoms shop, s2 = with_def s1 chosen.name
+      where (chosen, s1) = specialised env w atoms shop, s2 = visited s1 chosen.name
 
 arguments : List ℤ × List Atom × ℤ → List (ℤ × Atom)
   v ∷ vs, a ∷ atoms, by  ↦ (v + by, a) ∷ arguments vs atoms by
@@ -478,18 +581,29 @@ size_of : Term × ℤ → ℤ
   _, n                           ↦ n + 1
 
 specialised : Env × Text × List Atom × Shop → Chosen × Shop
-  env, w, atoms, shop ↦ find shop.source w ▷ (
-      Some d ↦ (d.params ≠ [] ∧ any atoms (a ↦ fact_of env a ▷ (Some (Function _ _ _) ↦ True; _ ↦ False)) ∧ scalars w < longest_name ▷ (True ↦ function_places env atoms (called_in d) d.params shop 0; False ↦ [])) ▷ (
-      [] ↦ (Chosen {name = w, atoms}, shop);
-      places ↦ (Chosen {name = name, atoms = spread_atoms atoms places 0}, find shop.source name ▷ (Some _ ↦ shop; None ↦ shop {source = put shop.source name (narrowed d name places)}))
-      where name = w ⧺ "|" ⧺ join (map places (place ↦ decimal place.at ⧺ "=" ⧺ place.function ⧺ "+" ⧺ decimal (#(place.held)))) ",");
-      None ↦ (Chosen {name = w, atoms}, shop))
+  env, w, atoms, shop  ↦ find shop.source w ▷ (
+      Some d ↦ function_places env atoms (called_in d) d.params (noted shop (Source w)) 0 ▷ (
+      [], after ↦ (Chosen {name = w, atoms}, after);
+      places, after ↦ (Chosen {name = name, atoms = spread_atoms atoms places 0}, find after.source name ▷ (
+          Some _ ↦ noted after (Present name);
+          None ↦ added (noted after (Specialized w places)) d name places))
+      where name = specialized_name w places);
+      None ↦ (Chosen {name = w, atoms}, noted shop (Absent w)))
+      when any atoms (a ↦ fact_of env a ▷ (Some (Function _ _ _) ↦ True; _ ↦ False)) ∧ scalars w < longest_name
+  _, w, atoms, shop    ↦ (Chosen {name = w, atoms}, shop)
 
-function_places : Env × List Atom × List ℤ × List ℤ × Shop × ℤ → List Place
-  env, a ∷ atoms, called, v ∷ vs, shop, at  ↦ (any called (x ↦ x = v) ▷ (True ↦ function_named env a shop; False ↦ None)) ▷ (
-      Some (g, held, d) ↦ Place {at, function = g, held, arity = d.closed ▷ (True ↦ #d.params - 1; False ↦ #d.params), atom = a} ∷ function_places env atoms called vs shop (at + 1);
-      None ↦ function_places env atoms called vs shop (at + 1))
-  _, _, _, _, _, _                          ↦ []
+specialized_name : Text × List Place → Text
+  w, places ↦ w ⧺ "|" ⧺ join (map places (place ↦ decimal place.at ⧺ "=" ⧺ place.function ⧺ "+" ⧺ decimal (#(place.held)))) ","
+
+added : Shop × Def × Text × List Place → Shop
+  shop, d, name, places ↦ shop {source = put shop.source name (narrowed d name places)}
+
+function_places : Env × List Atom × List ℤ × List ℤ × Shop × ℤ → List Place × Shop
+  env, a ∷ atoms, called, v ∷ vs, shop, at  ↦ (any called (x ↦ x = v) ▷ (True ↦ function_named env a shop; False ↦ (None, shop))) ▷ (
+      Some (g, held, d), next ↦ (Place {at, function = g, held, arity = d.closed ▷ (True ↦ #d.params - 1; False ↦ #d.params), atom = a} ∷ rest, after)
+      where (rest, after) = function_places env atoms called vs next (at + 1);
+      None, next ↦ function_places env atoms called vs next (at + 1))
+  _, _, _, _, shop, _                       ↦ ([], shop)
 
 place_at : List Place × ℤ → Maybe Place
   [], _             ↦ None
