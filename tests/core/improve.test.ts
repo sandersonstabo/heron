@@ -96,3 +96,35 @@ test("a match cannot hide a fault in the rest of a filter", () => {
   expect(run(binary, "").stderr).toContain("DIVISION_BY_ZERO");
   expect(run(binary, "x").stdout).toBe("found");
 });
+
+const rebuilt = String.raw`use std/text/text (lines)
+
+Pair = Left Text Text ⊎ Right Text Text
+
+choose : Pair × Pair × ℤ → Pair
+  Left a b, _, n         ↦ Left a b    when n mod 4 = 0
+  Left a b, _, n         ↦ Right a b   when n mod 4 = 1
+  Left a b, _, n         ↦ Left b a    when n mod 4 = 2
+  Left a _, Right _ d, _ ↦ Left a d
+  x, _, _                ↦ x
+
+shown : Pair → Text
+  Left a b  ↦ a ⧺ "<" ⧺ b
+  Right a b ↦ a ⧺ ">" ⧺ b
+
+both : Pair × Pair × ℤ → Text
+  x, y, n ↦ shown (choose x y n) ⧺ "/" ⧺ shown x
+
+main : Text → Text
+  t ↦ join (map (lines t) (s ↦ both (Left s (s ⧺ "x")) (Right "y" (s ⧺ "z")) (scalars s))) "\n"
+`;
+
+test.each(["debug", "release"])("rebuilding a value keeps the constructor, field order and field sources in %s", (profile) => {
+  const inputs = Array.from({ length: 44 }, (_, n) => "🍃".repeat(n));
+  const expected = inputs.map((s, n) => {
+    const original = `${s}<${s}x`;
+    const result = [original, `${s}>${s}x`, `${s}x<${s}`, `${s}<${s}z`][n % 4];
+    return `${result}/${original}`;
+  });
+  expect(answers_of(rebuilt, profile)(inputs)).toEqual(expected);
+});
