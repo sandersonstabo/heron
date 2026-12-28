@@ -7,7 +7,7 @@ use machine/code as m (Code, size, sequence, then, then3, then4, then5, then6)
 use machine/features as cpu (Feature, Features, x86_64)
 use machine/scalar (extract, zero_high)
 use machine/encode
-use machine/model (Ran)
+use machine/model (Cpu, Ran)
 use machine/model as model
 use core/alive
 use core/layout
@@ -513,6 +513,8 @@ math : Text × List Held × Atom × Atom × ℤ × Bool → Code
 
 Trial = Right ⊎ Slow ⊎ Wrong Text ⊎ Disturbed (List ℤ)
 
+stack_top = 0x600000
+
 trial : Text × ℤ × ℤ × ℤ × ℤ × ℤ × Bool → Trial
   w, a, b, x, y, to, grows ↦ tried w a b (Var (grows ▷ (True ↦ 2; False ↦ 1))) (Var (grows ▷ (True ↦ 4; False ↦ 3))) x y to grows
 
@@ -520,27 +522,35 @@ constant_trial : Text × ℤ × ℤ × ℤ × ℤ → Trial
   w, a, k, x, to ↦ tried w a k (Var 1) (Word k) x (pool_register (x = pool_register 0 ▷ (True ↦ 1; False ↦ 0))) to False
 
 tried : Text × ℤ × ℤ × Atom × Atom × ℤ × ℤ × ℤ × Bool → Trial
-  w, a, b, left, right, x, y, to, grows ↦ model.ran (math w held left right to grows) (model.idle ((x, a) ∷ (y, b) ∷ others) [(0x100000 + scratch_place, 0)]) ▷ (
+  w, a, b, left, right, x, y, to, grows ↦ model.ran (math w held left right to grows) (model.idle ((x, a) ∷ (y, b) ∷ others) [(0x100000 + scratch_place, 0), (stack_top, a), (stack_top + 8, b)]) ▷ (
       Lost why ↦ Wrong why;
       Called _ ↦ Slow;
       Done after ↦ evaluator.math w (Number a) (Number b) ▷ (
       Number n ↦ keep others (reg, before ↦ reg ≠ to ∧ model.register after reg ≠ before) ▷ (
-      [] ↦ n ≥ -(2^63) ∧ n < 2^63 ∧ model.register after to = n mod 2^64 ▷ (True ↦ Right; False ↦ Wrong ("gave " ⧺ decimal (model.register after to)));
+      [] ↦ n ≥ -(2^63) ∧ n < 2^63 ∧ model.word_at after stack_top = Some (a mod 2^64) ∧ model.word_at after (stack_top + 8) = Some (b mod 2^64) ∧ model.register after to = n mod 2^64 ▷ (True ↦ Right; False ↦ Wrong ("gave " ⧺ decimal (model.register after to)));
       changed ↦ Disturbed (map changed (reg, _ ↦ reg)));
       _ ↦ Wrong "no number";
       ✗ _ ↦ Slow))
-      where held = [Held {var = grows ▷ (True ↦ 2; False ↦ 1), reg = x, slot = -1}, Held {var = grows ▷ (True ↦ 4; False ↦ 3), reg = y, slot = -1}],
+      where held = [Held {var = grows ▷ (True ↦ 2; False ↦ 1), reg = x, slot = 0}, Held {var = grows ▷ (True ↦ 4; False ↦ 3), reg = y, slot = 1}],
             others = keep (map (rsp ∷ r14 ∷ pool) (reg ↦ (reg, 0x100000 * (reg = r14 ▷ (True ↦ 1; False ↦ reg + 2))))) (reg, _ ↦ reg ≠ x ∧ reg ≠ y)
 
 Near = -1152921504606846976‥1152921504606846975
 Half = -1073741824‥1073741823
 Raw  = -9223372036854775808‥9223372036854775807
 Spot = 0‥9
+Home = 0‥10
 
 pool_register : Spot → ℤ
   n ↦ item_at pool_registers n
 
 pool_registers = array_of pool
+
+home : Home → ℤ
+  10  ↦ -1
+  n   ↦ item_at pool_registers n
+
+are_apart : Home × Home → Bool
+  x, y ↦ x ≠ y ∨ x = 10
 
 near_operation : 0‥6 → Text
   0  ↦ "+"
@@ -562,12 +572,12 @@ raw_operation : 0‥6 → Text
 
 law trial
   ∀ which : 0‥2, value : 0‥7, k : 0‥70. trial (shifting which) (telling value) (small k) rsi r8 rdi False = Right
-  ∀ which : 0‥6, n : Near, m : Near, x : Spot, y : Spot, to : Spot. trial (near_operation which) (small n) (small m) (pool_register x) (pool_register y) (pool_register to) False = Right   when x ≠ y ∧ m ≠ 0
-  ∀ n : Half, m : Half, x : Spot, y : Spot, to : Spot. trial "*" (small n) (small m) (pool_register x) (pool_register y) (pool_register to) False = Right                           when x ≠ y
-  ∀ which : 0‥6, a : Raw, b : Raw, x : Spot, y : Spot, to : Spot. trial (raw_operation which) a b (pool_register x) (pool_register y) (pool_register to) False = Right              when x ≠ y
-  ∀ which : 0‥2, a : Raw, k : 0‥70, x : Spot, y : Spot, to : Spot. trial (which ▷ (0 ↦ "%≫"; 1 ↦ "%≪"; _ ↦ "%⋘")) a (small k) (pool_register x) (pool_register y) (pool_register to) False = Right   when x ≠ y
-  ∀ n : Near, k : 0‥70, x : Spot, y : Spot, to : Spot. trial "≫" (small n) (small k) (pool_register x) (pool_register y) (pool_register to) False = Right                           when x ≠ y
-  ∀ which : 0‥2, n : Half, m : Half, x : Spot, y : Spot, to : Spot. trial (growing which) (small n) (small m) (pool_register x) (pool_register y) (pool_register to) True = Right   when x ≠ y
+  ∀ which : 0‥6, n : Near, m : Near, x : Home, y : Home, to : Spot. trial (near_operation which) (small n) (small m) (home x) (home y) (pool_register to) False = Right   when are_apart x y ∧ m ≠ 0
+  ∀ n : Half, m : Half, x : Home, y : Home, to : Spot. trial "*" (small n) (small m) (home x) (home y) (pool_register to) False = Right                           when are_apart x y
+  ∀ which : 0‥6, a : Raw, b : Raw, x : Home, y : Home, to : Spot. trial (raw_operation which) a b (home x) (home y) (pool_register to) False = Right              when are_apart x y
+  ∀ which : 0‥2, a : Raw, k : 0‥70, x : Home, y : Home, to : Spot. trial (which ▷ (0 ↦ "%≫"; 1 ↦ "%≪"; _ ↦ "%⋘")) a (small k) (home x) (home y) (pool_register to) False = Right   when are_apart x y
+  ∀ n : Near, k : 0‥70, x : Home, y : Home, to : Spot. trial "≫" (small n) (small k) (home x) (home y) (pool_register to) False = Right                           when are_apart x y
+  ∀ which : 0‥2, n : Half, m : Half, x : Home, y : Home, to : Spot. trial (growing which) (small n) (small m) (home x) (home y) (pool_register to) True = Right   when are_apart x y
 
 shifting : 0‥2 → Text
   0  ↦ "≫"
@@ -586,13 +596,13 @@ telling : 0‥7 → ℤ
 
 law constant_trial
   ∀ which : 0‥2, value : 0‥7, k : 0‥70. constant_trial (shifting which) (telling value) (small k) rsi rdi = Right
-  ∀ which : 0‥6, n : Near, k : Half, x : Spot, to : Spot. constant_trial (near_operation which) (small n) (small k) (pool_register x) (pool_register to) = Right   when k ≠ 0
-  ∀ which : 0‥6, n : Near, k : 1‥0x1FFFFFFFFFFFFFFF, x : Spot, to : Spot. constant_trial (near_operation which) (small n) (small k) (pool_register x) (pool_register to) = Right
-  ∀ which : 5‥6, n : Near, e : 0‥59, x : Spot, to : Spot. constant_trial (near_operation which) (small n) (small (2^e)) (pool_register x) (pool_register to) = Right
-  ∀ n : Half, k : Half, x : Spot, to : Spot. constant_trial "*" (small n) (small k) (pool_register x) (pool_register to) = Right
-  ∀ which : 0‥5, a : Raw, k : Raw, x : Spot, to : Spot. constant_trial (raw_operation which) a k (pool_register x) (pool_register to) = Right
-  ∀ right : Bool, a : Raw, k : 0‥70, x : Spot, to : Spot. constant_trial (right ▷ (True ↦ "%≫"; False ↦ "%≪")) a (small k) (pool_register x) (pool_register to) = Right
-  ∀ n : Near, k : 0‥70, x : Spot, to : Spot. constant_trial "≫" (small n) (small k) (pool_register x) (pool_register to) = Right
+  ∀ which : 0‥6, n : Near, k : Half, x : Home, to : Spot. constant_trial (near_operation which) (small n) (small k) (home x) (pool_register to) = Right   when k ≠ 0
+  ∀ which : 0‥6, n : Near, k : 1‥0x1FFFFFFFFFFFFFFF, x : Home, to : Spot. constant_trial (near_operation which) (small n) (small k) (home x) (pool_register to) = Right
+  ∀ which : 5‥6, n : Near, e : 0‥59, x : Home, to : Spot. constant_trial (near_operation which) (small n) (small (2^e)) (home x) (pool_register to) = Right
+  ∀ n : Half, k : Half, x : Home, to : Spot. constant_trial "*" (small n) (small k) (home x) (pool_register to) = Right
+  ∀ which : 0‥5, a : Raw, k : Raw, x : Home, to : Spot. constant_trial (raw_operation which) a k (home x) (pool_register to) = Right
+  ∀ right : Bool, a : Raw, k : 0‥70, x : Home, to : Spot. constant_trial (right ▷ (True ↦ "%≫"; False ↦ "%≪")) a (small k) (home x) (pool_register to) = Right
+  ∀ n : Near, k : 0‥70, x : Home, to : Spot. constant_trial "≫" (small n) (small k) (home x) (pool_register to) = Right
 
 growing : 0‥2 → Text
   0  ↦ "+"
@@ -606,7 +616,7 @@ is_safe : Trial × Bool → Bool
 
 law is_safe
   ∀ which : 0‥2, left : 0‥7, right : 0‥7, to : Spot. is_safe (trial (growing which) (telling left) (telling right) rsi r8 (pool_register to) True) True
-  ∀ which : 0‥2, a : Raw, b : Raw, x : Spot, y : Spot, to : Spot. is_safe (trial (growing which) a b (pool_register x) (pool_register y) (pool_register to) True) (a mod 2 = 1 ∧ b mod 2 = 1)   when x ≠ y
+  ∀ which : 0‥2, a : Raw, b : Raw, x : Home, y : Home, to : Spot. is_safe (trial (growing which) a b (home x) (home y) (pool_register to) True) (a mod 2 = 1 ∧ b mod 2 = 1)   when are_apart x y
 
 right_operand : List Held × Text × Atom → Code × ℤ
   _, w, Word n  ↦ (Nothing, rcx)   when fits_word n ∨ takes_constant w n
@@ -880,6 +890,64 @@ array_base : List Held × Atom × List Atom → Code × ℤ
 packed_index : List Held × Atom × ℤ → Code × ℤ × ℤ × ℤ
   held, i, 0     ↦ (then (brought held i rcx) (shift_right rcx 1), rcx, 0, 0)
   held, i, step  ↦ (code, index, step - 1, -(1 ≪ ((step - 1) mod 4)))   where (code, index) = in_register held i rcx
+
+Kept = Kept {base : ℤ, index : ℤ, value : ℤ}
+
+window       = 0x123456789ABCDEF0FEDCBA9876543210A5A5A5A5C3C3C3C391A2B3C455667788
+window_start = 0x200000
+
+placed_at : Kept → List Held
+  k ↦ [Held {var = 1, reg = k.base, slot = 0}, Held {var = 3, reg = k.index, slot = 1}, Held {var = 5, reg = k.value, slot = 2}]
+
+around : Kept × ℤ × ℤ → Cpu
+  k, i, x ↦ model.idle ((k.base, window_start) ∷ (k.index, i) ∷ (k.value, x) ∷ untouched k) ([(stack_top, window_start), (stack_top + 8, i), (stack_top + 16, x)] ⧺ map [0, 1, 2, 3] (n ↦ (window_start + n * 8, window / 2^(n * 64 mod 256))))
+
+untouched : Kept → List (ℤ × ℤ)
+  k ↦ keep (map (rsp ∷ r14 ∷ pool) (reg ↦ (reg, reg = rsp ▷ (True ↦ stack_top; False ↦ reg + 77)))) (reg, _ ↦ reg ≠ k.base ∧ reg ≠ k.index ∧ reg ≠ k.value)
+
+window_after : Cpu → ℤ
+  cpu ↦ fold [3, 2, 1, 0] 0 (found, n ↦ found * 2^64 + (model.word_at cpu (window_start + n * 8) ▷ (Some x ↦ x; None ↦ 0)))
+
+changed_window : (0‥3) × ℤ × ℤ → ℤ
+  step, i, x ↦ window + (x mod size - window / place mod size) * place   where size = 2^(8 * 2^step mod 256), place = 2^(8 * i * 2^step mod 256)
+
+store_trial : Bool × (0‥3) × Kept × ℤ × ℤ → Trial
+  is_tagged, step, k, i, x ↦ model.ran code (around k (shown_as i) (shown_as x)) ▷ (
+      Lost why ↦ Wrong why;
+      Called _ ↦ Slow;
+      Done after ↦ keep (untouched k) (reg, before ↦ model.register after reg ≠ before) ▷ (
+      [] ↦ window_after after = changed_window step i x ▷ (True ↦ Right; False ↦ Wrong "other bytes");
+      changed ↦ Disturbed (map changed (reg, _ ↦ reg))))
+      where held = placed_at k, shown_as = (n ↦ is_tagged ▷ (True ↦ small n; False ↦ n)), (first, base) = in_register held (Var 1) rax,
+            code = is_tagged ▷ (
+                True ↦ packed_index held (Var 3) step ▷ (at, index, scale, disp ↦ then3 first at (packed_write held (Var 5) step base index scale disp));
+                False ↦ in_register held (Var 3) rcx ▷ (at, index ↦ then3 first at (word_write held (Var 5) step base index step 0)))
+
+apart : Home × Home × Home → Bool
+  a, b, c ↦ are_apart a b ∧ are_apart b c ∧ are_apart a c
+
+is_made : Bool × (0‥3) → Bool
+  is_tagged, step ↦ step < 3 ∨ ¬ is_tagged
+
+law store_trial
+  ∀ a : Home, b : Home, c : Home. store_trial False 0 (Kept {base = home a, index = home b, value = home c}) 2 0x5A6B7C8D = Right                     when apart a b c
+  ∀ is_tagged : Bool, step : 0‥3, a : Home, b : Home, c : Home, i : 0‥3, x : Half. store_trial is_tagged step (Kept {base = home a, index = home b, value = home c}) i x = Right   when apart a b c ∧ is_made is_tagged step
+  ∀ is_tagged : Bool, step : 0‥3, c : Home, i : 0‥3. store_trial is_tagged step (Kept {base = -1, index = -1, value = home c}) i 0x5A6B7C8D = Right   when is_made is_tagged step
+  ∀ is_tagged : Bool, step : 0‥3, c : Home, place : 0‥3. store_trial is_tagged step (Kept {base = place mod 2 = 0 ▷ (True ↦ -1; False ↦ r10), index = place / 2 = 0 ▷ (True ↦ -1; False ↦ r11), value = home c}) 2 (-3) = Right   when c ≠ 5 ∧ c ≠ 6 ∧ is_made is_tagged step
+
+load_trial : Bool × (0‥3) × Kept × ℤ × ℤ → Trial
+  signed, step, k, i, to ↦ model.ran (then3 first at (load_indexed step signed to base index step 0)) (around k i 0) ▷ (
+      Lost why ↦ Wrong why;
+      Called _ ↦ Slow;
+      Done after ↦ keep (untouched k) (reg, before ↦ reg ≠ to ∧ model.register after reg ≠ before) ▷ (
+      [] ↦ window_after after = window ∧ model.register after to = wanted mod 2^64 ▷ (True ↦ Right; False ↦ Wrong "another number");
+      changed ↦ Disturbed (map changed (reg, _ ↦ reg))))
+      where held = placed_at k, (first, base) = in_register held (Var 1) rax, (at, index) = in_register held (Var 3) rcx, size = 2^(8 * 2^step mod 256), found = window / 2^(8 * i * 2^step mod 256) mod size,
+            wanted = signed ∧ found ≥ size / 2 ▷ (True ↦ found - size; False ↦ found)
+
+law load_trial
+  ∀ signed : Bool, step : 0‥3, a : Home, b : Home, i : 0‥3, to : Spot. load_trial signed step (Kept {base = home a, index = home b, value = -1}) i (pool_register to) = Right   when are_apart a b
+  ∀ signed : Bool, step : 0‥3, i : 0‥3, to : Spot. load_trial signed step (Kept {base = -1, index = -1, value = -1}) i (pool_register to) = Right
 
 packed_write : List Held × Atom × ℤ × ℤ × ℤ × ℤ × ℤ → Code
   held, x, step, base, index, scale, disp  ↦ then4 (scaled_address rcx base index scale disp) (brought held x rax) (shift_right rax 1) (store_plain step rcx rax)   when base = rax ∧ index = rcx
