@@ -1,0 +1,250 @@
+gives projected, Retry ⊎
+
+use std/format/plain
+use std/format/plain/form
+use std/number/integer (whole)
+use std/number/float (read_float)
+use std/data/words (load64)
+
+Retry = Retry
+Step  = BeforeValue ⊎ AfterValue
+
+byte : Array Byte × ℤ → ℤ
+  b, at  ↦ item_at b at   when at < #b
+  _, _   ↦ -1
+
+space : Array Byte × ℤ → ℤ
+  b, at  ↦ space b (at + 1)   when at < #b ∧ item_at b at ∈ 9‥10 ∪ 13‥13 ∪ 32‥32
+  _, at  ↦ at
+
+after : Array Byte × ℤ × Byte → ℤ ✗ Retry
+  b, at, c  ↦ at + 1   when byte b at = c
+  _, _, _   ✗ Retry
+
+digit_end : Array Byte × ℤ → ℤ
+  b, at  ↦ digit_end b (at + 1)   when at < #b ∧ item_at b at ∈ 48‥57
+  _, at  ↦ at
+
+digits : Array Byte × ℤ → ℤ ✗ Retry
+  b, at  ↦ digit_end b (at + 1)   when at < #b ∧ item_at b at ∈ 48‥57
+  _, _   ✗ Retry
+
+number_end : Array Byte × ℤ → ℤ ✗ Retry
+  b, at ↦ byte b point ▷ (
+      69 ↦ power b (point + 1);
+      101 ↦ power b (point + 1);
+      _ ↦ point)
+      where start = byte b at = 45 ▷ (True ↦ at + 1; False ↦ at),
+            integral = byte b start = 48 ▷ (True ↦ start + 1; False ↦ digits b start),
+            point = byte b integral = 46 ▷ (True ↦ digits b (integral + 1); False ↦ integral)
+
+power : Array Byte × ℤ → ℤ ✗ Retry
+  b, at ↦ byte b at ▷ (43 ↦ digits b (at + 1); 45 ↦ digits b (at + 1); _ ↦ digits b at)
+
+hex : ℤ → ℤ ✗ Retry
+  c  ↦ c - 48   when c ∈ 48‥57
+  c  ↦ c - 55   when c ∈ 65‥70
+  c  ↦ c - 87   when c ∈ 97‥102
+  _  ✗ Retry
+
+unit : Array Byte × ℤ → ℤ ✗ Retry
+  b, at ↦ hex (byte b at) * 4096 + hex (byte b (at + 1)) * 256 + hex (byte b (at + 2)) * 16 + hex (byte b (at + 3))
+
+escaped : Array Byte × ℤ → ℤ × ℤ ✗ Retry
+  b, at ↦ byte b at ▷ (
+      117 ↦ unicode b (at + 1);
+      c ↦ (simple c, at + 1))
+
+simple : ℤ → ℤ ✗ Retry
+  34   ↦ code '"'
+  92   ↦ code '\\'
+  47   ↦ code '/'
+  98   ↦ code '\b'
+  102  ↦ code '\f'
+  110  ↦ code '\n'
+  114  ↦ code '\r'
+  116  ↦ code '\t'
+  _    ✗ Retry
+
+unicode : Array Byte × ℤ → ℤ × ℤ ✗ Retry
+  b, at ↦ unit b at ▷ (
+      n ↦ pair b (at + 4) n when n ∈ 0xd800‥0xdbff;
+      n ✗ Retry when n ∈ 0xdc00‥0xdfff;
+      n ↦ (n, at + 4))
+
+pair : Array Byte × ℤ × ℤ → ℤ × ℤ ✗ Retry
+  b, at, high ↦ unit b (after b (after b at (code '\\')) (code 'u')) ▷ (
+      low ↦ ((high - 0xd800) * 1024 + low - 0xdc00 + 0x10000, at + 6) when low ∈ 0xdc00‥0xdfff;
+      _ ✗ Retry)
+
+end_of_run : Array Byte × ℤ → ℤ
+  b, at  ↦ (found ∧ ¬ x ∧ 0x8080808080808080) = 0 ▷ (True ↦ end_of_run b (at + 8); False ↦ near b at)   when at + 8 ≤ #b
+      where x = load64 b at, found = (x - 0x2020202020202020) ∨ ((x ⊕ 0x2222222222222222) - 0x0101010101010101) ∨ ((x ⊕ 0x5c5c5c5c5c5c5c5c) - 0x0101010101010101)
+  b, at  ↦ near b at
+
+near : Array Byte × ℤ → ℤ
+  b, at  ↦ near b (at + 1)   when at < #b ∧ item_at b at ∈ 32‥33 ∪ 35‥91 ∪ 93‥255
+  _, at  ↦ at
+
+quoted : Source × ℤ → Text × ℤ ✗ Retry
+  src, at ↦ string src (after src.content at (code '"')) ""
+
+string : Source × ℤ × Text → Text × ℤ ✗ Retry
+  trust finishes
+  src, start, kept  ↦ byte src.content end ▷ (
+      34 ↦ (append_run src start end kept, end + 1);
+      92 ↦ escaped src.content (end + 1) ▷ (n, next ↦ string src next (append_run src start end kept ⧺ text (scalar n)));
+      _ ✗ Retry)   where end = end_of_run src.content start
+
+append_run : Source × ℤ × ℤ × Text → Text
+  _, start, end, t     ↦ t   when start = end
+  src, start, end, ""  ↦ src.span start end
+  src, start, end, t   ↦ t ⧺ src.span start end
+
+past_string : Array Byte × ℤ → ℤ ✗ Retry
+  trust finishes
+  b, start  ↦ past_string b (past_escape b (start + 1))   when byte b start = 92
+  b, start  ↦ byte b end ▷ (34 ↦ end + 1; 92 ↦ past_string b (past_escape b (end + 1)); _ ✗ Retry)   where end = end_of_run b start
+
+past_escape : Array Byte × ℤ → ℤ ✗ Retry
+  b, at ↦ byte b at ▷ (117 ↦ unicode b (at + 1) ▷ (_, end ↦ end); c ↦ at + 1 where _ = simple c)
+
+member : Array Byte × ℤ → ℤ ✗ Retry
+  b, at ↦ space b (after b (space b (past_string b (after b at (code '"')))) 58)
+
+ignored : Array Byte × ℤ → ℤ ✗ Retry
+  b, at ↦ skip b at [] BeforeValue
+
+skip : Array Byte × ℤ × List Byte × Step → ℤ ✗ Retry
+  trust finishes
+  _, at, [], AfterValue             ↦ at
+  b, at, close ∷ stack, AfterValue  ↦ byte b next ▷ (
+      c ↦ skip b (next + 1) stack AfterValue when c = close;
+      44 ↦ skip b (close = 125 ▷ (True ↦ member b start; False ↦ start)) (close ∷ stack) BeforeValue where start = space b (next + 1);
+      _ ✗ Retry)   where next = space b at
+  b, at, stack, BeforeValue         ↦ byte b at ▷ (
+      123 ↦ byte b start = 125 ▷ (True ↦ skip b (start + 1) stack AfterValue; False ↦ skip b (member b start) (125 ∷ stack) BeforeValue) where start = space b (at + 1);
+      91 ↦ byte b start = 93 ▷ (True ↦ skip b (start + 1) stack AfterValue; False ↦ skip b start (93 ∷ stack) BeforeValue) where start = space b (at + 1);
+      34 ↦ skip b (past_string b (at + 1)) stack AfterValue;
+      116 ↦ skip b (after_true b at) stack AfterValue;
+      102 ↦ skip b (after_false b at) stack AfterValue;
+      110 ↦ skip b (after_null b at) stack AfterValue;
+      _ ↦ skip b (number_end b at) stack AfterValue)
+
+after_true : Array Byte × ℤ → ℤ ✗ Retry
+  b, at  ↦ at + 4   when at + 4 ≤ #b ∧ item_at b (at + 1) = code 'r' ∧ item_at b (at + 2) = code 'u' ∧ item_at b (at + 3) = code 'e'
+  _, _   ✗ Retry
+
+after_false : Array Byte × ℤ → ℤ ✗ Retry
+  b, at  ↦ at + 5   when at + 5 ≤ #b ∧ item_at b (at + 1) = code 'a' ∧ item_at b (at + 2) = code 'l' ∧ item_at b (at + 3) = code 's' ∧ item_at b (at + 4) = code 'e'
+  _, _   ✗ Retry
+
+after_null : Array Byte × ℤ → ℤ ✗ Retry
+  b, at  ↦ at + 4   when at + 4 ≤ #b ∧ item_at b (at + 1) = code 'u' ∧ item_at b (at + 2) = code 'l' ∧ item_at b (at + 3) = code 'l'
+  _, _   ✗ Retry
+
+Source   = Source {content : Array Byte, span : ℤ × ℤ → Text, named : Array Definition}
+Sequence = Same Described ⊎ Different (List Described)
+
+projected : ∀ A. Text × Shape A × (ℤ × ℤ → Text) → Plain ✗ Retry
+  t, shape_wanted, span ↦ space b end = #b ▷ (True ↦ value; False ✗ Retry)
+      where b = bytes t, d = description shape_wanted, src = Source b span d.named, (value, end) = read_value src (space b 0) d.root
+
+read_value : Source × ℤ × Described → Plain × ℤ ✗ Retry
+  trust finishes
+  src, at, d  ↦ byte src.content at ▷ (
+      123 ↦ start_object src at (container d src.named (#src.named));
+      91 ↦ start_array src (space src.content (at + 1)) (sequence_of (container d src.named (#src.named)) src.named);
+      34 ↦ quoted src at ▷ (s, end ↦ (Words s, end));
+      116 ↦ (Truth True, after_true src.content at);
+      102 ↦ (Truth False, after_false src.content at);
+      110 ↦ (NoValue, after_null src.content at);
+      _ ↦ number_end src.content at ▷ (end ↦ (number (src.span at end), end)))
+
+number : Text → Plain
+  "-0"  ↦ fraction "-0"
+  t     ↦ whole t ▷ (n ↦ Number n; ✗ _ ↦ fraction t)
+
+fraction : Text → Plain
+  t ↦ read_float t ▷ (n ↦ Fraction n; ✗ _ ↦ Words t)
+
+container : Described × Array Definition × ℤ → Described ✗ Retry
+  DataShape i, named, left  ↦ form_of i named ▷ (
+      Optional d ↦ container d named (left - 1);
+      Wrapper _ d ↦ container d named (left - 1);
+      _ ↦ DataShape i)   when left > 0
+  DataShape _, _, _         ✗ Retry
+  d, _, _                   ↦ d
+
+sequence_of : Described × Array Definition → Sequence ✗ Retry
+  ListShape d, _       ↦ Same d
+  ArrayShape d _ _, _  ↦ Same d
+  TupleShape ds, _     ↦ Different ds
+  DataShape n, named   ↦ form_of n named ▷ (Positions c ↦ Different c.fields; _ ✗ Retry)
+  _, _                 ✗ Retry
+
+start_array : Source × ℤ × Sequence → Plain × ℤ ✗ Retry
+  trust finishes
+  src, at, _      ↦ (Row [], at + 1)   when byte src.content at = 93
+  src, at, items  ↦ read_items src at items []
+
+read_items : Source × ℤ × Sequence × List Plain → Plain × ℤ ✗ Retry
+  trust finishes
+  src, at, items, found  ↦ byte src.content next ▷ (
+      44 ↦ read_items src (space src.content (next + 1)) more (v ∷ found);
+      93 ↦ (Row (reverse (v ∷ found)), next + 1);
+      _ ✗ Retry)
+      where (d, more) = items ▷ (Same d ↦ (d, items); Different (d ∷ rest) ↦ (d, Different rest); Different [] ✗ Retry),
+            (v, end) = read_value src at d, next = space src.content end
+
+start_object : Source × ℤ × Described → Plain × ℤ ✗ Retry
+  trust finishes
+  src, at, DataShape i  ↦ form_of i src.named ▷ (
+      Record c ↦ object src at c.labels c.fields [];
+      Several choices ↦ tagged src at (tag src (space src.content (at + 1)) choices);
+      _ ✗ Retry)
+  _, _, _               ✗ Retry
+
+tagged : Source × ℤ × Choice → Plain × ℤ ✗ Retry
+  trust finishes
+  src, at, c  ↦ (c.labels, c.fields) ▷ (
+      [], [] ↦ (Fields found, ignored src.content at);
+      [], ds ↦ object src at ["fields"] [TupleShape ds] found;
+      names, ds ↦ object src at names ds found)   where found = [("tag", Words c.tag)]
+
+key : Source × ℤ → Text × ℤ ✗ Retry
+  src, at ↦ quoted src at ▷ (name, end ↦ (name, space src.content (after src.content (space src.content end) 58)))
+
+tag : Source × ℤ × Array Choice → Choice ✗ Retry
+  trust finishes
+  src, at, choices  ↦ key src at ▷ (
+      "tag", start ↦ quoted src start ▷ (w, _ ↦ tag_in choices w 0 ▷ (Some c ↦ c; None ✗ Retry));
+      _, start ↦ tag src (space src.content (after src.content (space src.content (ignored src.content start)) 44)) choices)
+
+object : Source × ℤ × List Text × List Described × List (Text × Plain) → Plain × ℤ ✗ Retry
+  trust finishes
+  src, at, names, ds, found  ↦ byte src.content first = 125 ▷ (
+      True ↦ (Fields found, first + 1);
+      False ↦ read_members src first names ds found (#names))   where first = space src.content (at + 1)
+
+read_members : Source × ℤ × List Text × List Described × List (Text × Plain) × ℤ → Plain × ℤ ✗ Retry
+  trust finishes
+  src, at, names, ds, found, left  ↦ wanted name names ds ▷ (
+      Some d ↦ read_value src start d ▷ (v, end ↦ more_members src end names ds ((name, v) ∷ found) (left - 1)) when ¬ seen name found;
+      _ ↦ more_members src (ignored src.content start) names ds found left)   where (name, start) = key src at
+
+more_members : Source × ℤ × List Text × List Described × List (Text × Plain) × ℤ → Plain × ℤ ✗ Retry
+  trust finishes
+  src, end, _, _, found, 0          ↦ (Fields found, skip src.content end [125] AfterValue)
+  src, end, names, ds, found, left  ↦ byte src.content next ▷ (
+      44 ↦ read_members src (space src.content (next + 1)) names ds found left;
+      125 ↦ (Fields found, next + 1);
+      _ ✗ Retry)   where next = space src.content end
+
+seen : Text × List (Text × Plain) → Bool
+  _, []                ↦ False
+  name, (w, _) ∷ rest  ↦ w = name ∨ seen name rest
+
+wanted : Text × List Text × List Described → Maybe Described
+  name, w ∷ ws, d ∷ ds  ↦ name = w ▷ (True ↦ Some d; False ↦ wanted name ws ds)
+  _, _, _               ↦ None
