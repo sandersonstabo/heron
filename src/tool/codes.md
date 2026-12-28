@@ -693,6 +693,32 @@ law twice
   ∀ n. twice n - n = n
 ```
 
+## LAW_UNFINISHED
+
+For the input that is shown, the law was still being worked out after very many steps. A function that is trusted to finish may never do so, and then nothing is known about the law for that input.
+
+Fix: look at the input. If a function never ends for it, give that function a rule that ends it. If it only takes long, limit the law to smaller inputs.
+
+```wrong in heron test
+halved : ℤ → ℤ
+  trust finishes
+  0  ↦ 0
+  n  ↦ halved (n / 2)
+
+law halved
+  ∀ n. halved n = 0
+```
+
+```right in heron test
+halved : ℤ → ℤ
+  trust finishes
+  n  ↦ 0              when n ≤ 0
+  n  ↦ halved (n / 2)
+
+law halved
+  ∀ n : -100‥100. halved n = 0
+```
+
 ## LAW_UNREACHED
 
 No input meets the condition after `when`, so the law was never tried.
