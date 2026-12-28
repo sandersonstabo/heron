@@ -1,0 +1,168 @@
+gives update_loop
+
+use core/alive (is_live)
+use core/edges (argument)
+use core/layout (boxed_shape)
+use core/place
+use core/term
+use data/list
+use data/slots
+use machine/code
+use machine/encode
+use machine/features as cpu (Feature, Features)
+use machine/lanes
+use machine/vector
+
+Bound  = Count Atom ⊎ Size ℤ
+Cell   = Cell ℤ Atom
+Update = Update {out : Cell, source : Cell, scale : Atom, minus : Bool}
+Value  = Outside Atom ⊎ Offset Atom ⊎ ReadAt Cell Atom ⊎ Sum Cell Atom Cell Atom Bool ⊎ Other
+Trace  = Trace {label : ℤ, params : List ℤ, live : List ℤ, index : ℤ, known : Slots Value, reads : ℤ, write : Maybe (ℤ × Update)}
+
+update_loop : Features × ℤ × List ℤ × Term × List Held × ℤ → Maybe (Code × ℤ × ℤ)
+  target, l, vs, Alive live (Set n (Prim "%size" [Var a, Word 1]) (Alive _ (Branch (Ordered c (Var i) (Var v)) yes no))), held, next  ↦
+      planned target l vs live i (Size a) c yes no held next   when n = v
+  target, l, vs, Alive live (Branch (Ordered c (Var i) limit) yes no), held, next  ↦
+      planned target l vs live i (Count limit) c yes no held next   when ¬ any vs (v ↦ limit = Var v)
+  _, _, _, _, _, _  ↦ None
+
+planned : Features × ℤ × List ℤ × List ℤ × ℤ × Bound × ℤ × Term × Term × List Held × ℤ → Maybe (Code × ℤ × ℤ)
+  target, l, vs, live, i, limit, c, yes, no, held, next  ↦ traced start (c = less ▷ (True ↦ yes; False ↦ no)) ▷ (
+      Some step ↦ generated target step held (reg held i) limit live next;
+      None ↦ None)
+      when (c = less ∨ c = greater_equal) ∧ has vs i
+      where start = Trace {label = l, params = vs, live, index = i, known = with_slot Vacant i (Offset (Word 1)), reads = 0, write = None}
+  _, _, _, _, _, _, _, _, _, _, _                        ↦ None
+
+value : Trace × Atom → Value
+  p, Var v   ↦ slot_for p.known v ▷ (Some x ↦ x; None ↦ Outside (Var v))
+  _, Word k  ↦ Outside (Word k)   when k mod 2 = 1
+  _, _       ↦ Other
+
+combined : Text × Value × Value → Value
+  "+", Offset (Word 1), Outside a    ↦ Offset a
+  "*", ReadAt x (Word 3), Outside a  ↦ ReadAt x a
+  w, ReadAt x a, ReadAt y b          ↦ Sum x a y b (w = "-")   when w = "+" ∨ w = "-"
+  _, _, _                            ↦ Other
+
+calculated : Text × Value × Value → Value
+  w, a, b ↦ combined w a b ▷ (Other ↦ combined w b a when w = "+" ∨ w = "*"; v ↦ v)
+
+stored : ℤ × Value × Value → Maybe Update
+  a, Offset i, Sum (Cell x j) (Word 3) (Cell y k) scale minus  ↦ Some (Update {out = Cell a i, source = Cell y k, scale, minus})           when a = x ∧ i = j ∧ a ≠ y
+  a, Offset i, Sum (Cell y k) scale (Cell x j) (Word 3) False  ↦ Some (Update {out = Cell a i, source = Cell y k, scale, minus = False})   when a = x ∧ i = j ∧ a ≠ y
+  _, _, _  ↦ None
+
+traced : Trace × Term → Maybe Update
+  p, Alive _ t             ↦ traced p t
+  p, Mind (Drop v) t       ↦ traced p t   when slot_for p.known v ≠ None
+  p, Set v (Math w a b) t  ↦ calculated w (value p a) (value p b) ▷ (
+      Other ↦ None;
+      result ↦ traced (p {known = with_slot p.known v result}) t)
+  p, Set v (Prim "%item_at" [Var a, i, Word 1]) t  ↦ value p i ▷ (
+      Offset base ↦ traced (p {known = with_slot p.known v (ReadAt (Cell a base) (Word 3)), reads = p.reads + 1}) t;
+      _ ↦ None)   when p.reads < 2
+  p, Set v (Prim "%put_at" [Var a, i, x, Word 1]) t  ↦ stored a (value p i) (value p x) ▷ (
+      Some step ↦ traced (p {write = Some (v, step)}) t;
+      None ↦ None)   when p.reads = 2 ∧ p.write = None
+  p, Goto l xs             ↦ p.write ▷ (
+      Some (v, step) ↦ returned p xs v step;
+      None ↦ None)   when l = p.label
+  _, _                     ↦ None
+
+returned : Trace × List Atom × ℤ × Update → Maybe Update
+  p, xs, v, step ↦ back a = Var v ∧ value p (back p.index) = Offset (Word 3) ∧ every p.params (k ↦ k = a ∨ k = p.index ∨ ¬ is_live p.live k ∨ back k = Var k) ▷ (
+      True ↦ Some step;
+      False ↦ None)
+      where Cell a _ = step.out, back = (k ↦ argument k p.params xs)
+
+reg : List Held × ℤ → ℤ
+  held, v ↦ (held_for held v).reg
+
+available : List Held × Atom → Bool
+  held, Var v  ↦ reg held v ≥ 0
+  _, Word n    ↦ fits_word (n - 1) ∧ fits_word (2 - n)
+  _, _         ↦ False
+
+small_input : ℤ × ℤ → Code
+  r, slow ↦ then (low_bits r 1) (GoIf equal slow)
+
+address : List Held × ℤ × Atom × ℤ × ℤ × ℤ × ℤ → Code
+  held, a, base, i, end, to, slow ↦ sequence [compare_half a 4 boxed_shape, GoIf not_equal slow, at, compare_memory to a 16, GoIf above slow, scaled_address to a to 2 20]
+      where at = base ▷ (
+                Var v ↦ sequence [small_input r slow, scaled_address to i r 0 (-1), test_bits to to, GoIf less slow, scaled_address to end r 0 (-1)] where r = reg held v;
+                Word n ↦ then3 (compare_constant i (2 - n)) (GoIf less slow) (offset_address to end (n - 1)) when n < 1;
+                Word n ↦ offset_address to end (n - 1);
+                _ ↦ Go slow)
+
+factor : List Held × Atom × ℤ → Code × Code × Code × Code
+  held, Var v, slow  ↦ (small_input r slow, subtract_constant r 1, multiply rax r, add_constant r 1)   where r = reg held v
+  _, Word 3, _       ↦ (Nothing, Nothing, add rax rax, Nothing)
+  _, Word k, _       ↦ (Nothing, Nothing, multiply_constant rax rax (k - 1), Nothing)
+  _, _, slow         ↦ (Go slow, Nothing, Nothing, Nothing)
+
+limit_in : List Held × Bound × ℤ → ℤ × Code
+  held, Count (Var v), slow  ↦ (r, small_input r slow)                        where r = reg held v
+  held, Count (Word n), _    ↦ (r, constant r n)   when n ≥ 1 ∧ n mod 2 = 1   where r = first_free pool (taken_registers held)
+  held, Size a, slow         ↦ (r, then3 (compare_half base 4 boxed_shape) (GoIf not_equal slow) (load r base 16))   when reg held a ≥ 0
+      where r = first_free pool (taken_registers held), base = reg held a
+  _, _, _                    ↦ (-1, Nothing)
+
+generated : Features × Update × List Held × ℤ × Bound × List ℤ × ℤ → Maybe (Code × ℤ × ℤ)
+  target, Update (Cell a x) (Cell b y) scale minus, before, i, limit, live, start ↦
+      i ≥ 0 ∧ end ≥ 0 ∧ every [Var a, Var b, x, y, scale] (v ↦ available held v) ▷ (
+      True ↦ Some (sequence [
+          warm, small_input i slow, bound, test_bits i i, GoIf less slow, compare i end, GoIf greater_equal slow, guard, compare out source, GoIf equal slow,
+          address held out x i end rax slow, address held source y i end rcx slow,
+          push out, push source, move out rax, move source rcx, subtract i end, setup,
+          blocks target held out source i scale minus start,
+          Mark start, load_scaled rax source i 2 0, load_scaled rcx out i 2 0, shift_right_signed rax 1, GoIf above_equal done,
+          small_input rcx done, product, GoIf overflow done, minus ▷ (True ↦ subtract rcx rax; False ↦ add rcx rax), GoIf overflow done,
+          store_scaled out i 2 0 rcx, add_constant i 2, GoIf not_equal start,
+          Mark done, restore, add i end, pop source, pop out, Mark slow], slow, start + 5);
+      False ↦ None)
+      where input = limit ▷ (Size v ↦ Var v; Count n ↦ n), (warm, held) = warmed before [Var a, Var b, x, y, scale, input] live,
+            out = reg held a, source = reg held b, done = start + 1, slow = start + 2,
+            (end, bound) = limit_in held limit slow, (guard, setup, product, restore) = factor held scale slow
+
+broadcast : Bool × ℤ → Code
+  True, to   ↦ evex (Opcode Map38 P66 True 0x7C) Zmm Unmasked Full to 0 (Register rax)
+  False, to  ↦ then (vex (Opcode Map0f P66 True 0x6E) False to 0 (Register rax)) (vex (Opcode Map38 P66 False 0x59) True to 0 (Register to))
+
+packed : Bool × Page × Byte × ℤ × ℤ × ℤ → Code
+  True, page, op, to, a, b   ↦ evex (Opcode page P66 True op) Zmm Unmasked Full to a (Register b)
+  False, page, op, to, a, b  ↦ vex (Opcode page P66 False op) True to a (Register b)
+
+lane_check : 1‥64 → ℤ × ℤ
+  bits ↦ (2^(bits - 1) - 1, 2^64 - 2^bits + 1)
+
+law lane_check
+  ∀ x : -9223372036854775808‥9223372036854775807. (((x + bias) ∧ mask) = 0) = (x mod 2 = 1 ∧ x ∈ -2147483648‥2147483647)
+      where (bias, mask) = lane_check 32
+  ∀ x : -1073741824‥1073741823. ((small x + bias) ∧ mask) = 0
+      where (bias, mask) = lane_check 32
+
+test_lanes : Bool → Code
+  True   ↦ then (packed True Map38 0x27 1 5 2) (vex (Opcode Map0f NoPrefix False 0x98) False 1 0 (Register 1))
+  False  ↦ vex (Opcode Map38 P66 False 0x17) True 5 0 (Register 2)
+
+scale_input : List Held × Atom × ℤ → Code
+  held, Var v, scalar  ↦ sequence [move rax (reg held v), shift_right_signed rax 1, constant rcx 0x80000000, add rcx rax, shift_right rcx 32, GoIf not_equal scalar]
+  _, Word n, _         ↦ constant rax (n / 2)
+  _, _, scalar         ↦ Go scalar
+
+blocks : Features × List Held × ℤ × ℤ × ℤ × Atom × Bool × ℤ → Code
+  target, held, out, source, i, scale, minus, scalar  ↦ requiring (wide ▷ (True ↦ Avx512f; False ↦ Avx2)) (sequence [
+      compare_constant i (-step), GoIf greater scalar, scale_input held scale scalar,
+      broadcast wide 0, constant rax bias, broadcast wide 1, constant rax mask, broadcast wide 2,
+      Mark again, read 3 src, read 4 dest,
+      packed wide Map0f 0xD4 5 3 1, packed wide Map0f 0xD4 6 4 1, packed wide Map0f 0xEB 5 5 6, test_lanes wide,
+      GoIf not_equal tail, packed wide Map38 0x28 3 3 0, packed wide Map0f (minus ▷ (True ↦ 0xD4; False ↦ 0xFB)) 4 4 0,
+      packed wide Map0f (minus ▷ (True ↦ 0xFB; False ↦ 0xD4)) 4 4 3, write, add_constant i step, compare_constant i (-step), GoIf less_equal again,
+      Mark tail, clear_upper, test_bits i i, GoIf equal (scalar + 1)])
+      when cpu.has target Avx2
+      where (bias, mask) = lane_check 32, wide = cpu.has target Avx512f, step = wide ▷ (True ↦ 16; False ↦ 8), again = scalar + 3, tail = scalar + 4,
+            src = Indexed source i 2 0, dest = Indexed out i 2 0,
+            read = (r, at ↦ wide ▷ (True ↦ load_512 2 Unmasked r at; False ↦ load_256 True r at)),
+            write = wide ▷ (True ↦ store_512 2 Unmasked dest 4; False ↦ store_256 dest 4)
+  _, _, _, _, _, _, _, _                              ↦ Nothing
