@@ -253,12 +253,12 @@ When any operation uses `through:`, only the named entry points come from the sh
 
 The [program](../packages/vulkan/src/main.heron) passes a list of [draw commands](../packages/vulkan/src/scene.heron) to `rendered width height commands`. This [script](../packages/vulkan/src/drawing.heron) returns the device name and a packed array of RGBA bytes, top row first. It owns the renderer and closes it on success or refusal. The [Wayland example](graphics.md#draw-with-vulkan) uses the same scene. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write.
 
-The [68,584-byte package](https://github.com/sandersonstabo/heron/blob/3c9bc34ae0d9da8773461fb245c97de039c36673/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
+The [69,852-byte package](https://github.com/sandersonstabo/heron/blob/47a96d3e3cf48aa62651ee90174ff892da26562b/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 3c9bc34ae0d9da8773461fb245c97de039c36673:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
-echo '8b9175236eb977ed4373c76a0a2e826ab03272ee335d2ae2f2a683dc7e28c48c  drawing.tar.xz' | sha256sum -c -
+git -C "$HERON" show 47a96d3e3cf48aa62651ee90174ff892da26562b:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
+echo '0bf99613cdeb4c50fa980e4a1f61748ec02de85fc2d72c905be41324042aa373  drawing.tar.xz' | sha256sum -c -
 tar -xJf drawing.tar.xz
 ```
 
