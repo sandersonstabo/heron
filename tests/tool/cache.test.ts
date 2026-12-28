@@ -356,6 +356,22 @@ test.each(["debug", "release"])("random helper additions, removals, renames and 
   expect(check("--json").stderr).toContain("TYPE_MISMATCH");
 });
 
+test.each(["debug", "release"])("a new %s export can hide a field or a prelude binding in an unchanged importer", (profile) => {
+  const start = 'gives text_id\n\ntext_id : Text → Text\n  t ↦ t\n';
+  const end = 'gives text_id, label, decimal\n\ntext_id : Text → Text\n  t ↦ t\n\nlabel = "export"\n\ndecimal : ℤ → Text\n  n ↦ "integer"\n';
+  const { change, check, build } = project({
+    "main.heron": "use row\nuse word\n\nmain : Text → Text\n  t ↦ render t ⧺ decimal 3\n",
+    "row.heron": 'gives render\n\nuse word as x\n\nRow = Row {label : Text}\n\nx = Row "field"\n\nrender : Text → Text\n  t ↦ x.label ⧺ x.text_id t\n',
+    "word.heron": start,
+  });
+  expect(build(profile).status).toBe(0);
+  for (const source of [end, start, end]) {
+    change("word.heron", source);
+    expect(check().status).toBe(0);
+    expect(build(profile).status).toBe(0);
+  }
+});
+
 test("checks drop stale lowered definitions and the next build fills only the current record", () => {
   const main = "main : Text → Text\n  s ↦ left s\n";
   const left = 'left : Text → Text\n  t ↦ t ⧺ "left"\n\n';
