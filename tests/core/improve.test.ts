@@ -175,3 +175,34 @@ main : Text → Text
   expect(answers(keys.toReversed())).toEqual(keys);
   expect(answers(keys.slice(2))).toEqual(["missing", "missing", ...keys.slice(2)]);
 });
+
+const choices = String.raw`use std/text/text (lines, words)
+
+step : List Text → Maybe (Text × List Text × Text)
+  []        ↦ None
+  x ∷ rest  ↦ Some (x, rest, join rest ".")
+
+forward : List Text → Text
+  xs ↦ step xs ▷ (None ↦ "-"; Some (x, rest, joined) ↦ x ⧺ ":" ⧺ joined ⧺ ":" ⧺ join rest "/")
+
+backward : List Text → Text
+  xs ↦ step xs ▷ (Some (x, rest, joined) ↦ joined ⧺ ":" ⧺ join (reverse rest) "/" ⧺ ":" ⧺ x; None ↦ "+")
+
+answer : List Text → Text
+  xs ↦ join [forward xs, backward xs, join xs "#"] "|"
+
+main : Text → Text
+  t ↦ join (map (lines t) (s ↦ answer (words s))) "\n"
+`;
+
+test.each(["debug", "release"])("a matched result keeps its payload in either arm and leaves shared inputs intact in %s", (profile) => {
+  const rows = Array.from({ length: 72 }, (_, i) => Array.from({ length: i % 11 }, (_, j) => "λ" + (i * 11 + j)));
+  const expected = rows.map((row) => {
+    const [head, ...tail] = row;
+    const joined = tail.join(".");
+    const forward = head === undefined ? "-" : [head, joined, tail.join("/")].join(":");
+    const backward = head === undefined ? "+" : [joined, tail.toReversed().join("/"), head].join(":");
+    return [forward, backward, row.join("#")].join("|");
+  });
+  expect(answers_of(choices, profile)(rows.map((row) => " " + row.join(" ")))).toEqual(expected);
+});
