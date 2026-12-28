@@ -45,6 +45,8 @@ struct window {
     struct xdg_wm_base *shell;
     struct xdg_surface *role;
     struct xdg_toplevel *top;
+    struct zxdg_decoration_manager_v1 *decorations;
+    struct zxdg_toplevel_decoration_v1 *decoration;
     input *input;
     uint32_t seat_name;
     output *outputs;

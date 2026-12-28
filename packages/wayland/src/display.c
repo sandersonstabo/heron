@@ -6,6 +6,7 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 #include "display.h"
+#include "decoration.h"
 
 void notify_window(window *w, Notice notice) {
     if (w->error) return;
@@ -204,6 +205,8 @@ static void global(void *data, struct wl_registry *registry, uint32_t name, cons
     } else if (!strcmp(kind, "xdg_wm_base") && !w->shell) {
         w->shell = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
         if (w->shell) xdg_wm_base_add_listener(w->shell, &shell_listener, w);
+    } else if (!strcmp(kind, "zxdg_decoration_manager_v1") && !w->decorations) {
+        w->decorations = wl_registry_bind(registry, name, &zxdg_decoration_manager_v1_interface, 1);
     } else if (!strcmp(kind, "wl_output") && version >= 2) {
         bind_output(w, name, version);
     } else if (!strcmp(kind, "wl_seat") && !w->input) {
@@ -243,6 +246,11 @@ static void start(void *data, struct wl_callback *cb, uint32_t serial) {
     wl_surface_add_listener(w->surface, &surface_listener, w);
     xdg_surface_add_listener(w->role, &role_listener, w);
     xdg_toplevel_add_listener(w->top, &top_listener, w);
+    if (w->decorations) {
+        w->decoration = zxdg_decoration_manager_v1_get_toplevel_decoration(w->decorations, w->top);
+        if (w->decoration)
+            zxdg_toplevel_decoration_v1_set_mode(w->decoration, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    }
     xdg_toplevel_set_title(w->top, w->title);
     xdg_toplevel_set_app_id(w->top, "org.heron.window");
     wl_surface_commit(w->surface);
@@ -337,6 +345,8 @@ void disconnect_window(window *w) {
     release_seat(w);
     release_buffers(w);
     while (w->outputs) drop_output(&w->outputs);
+    if (w->decoration) zxdg_toplevel_decoration_v1_destroy(w->decoration);
+    if (w->decorations) zxdg_decoration_manager_v1_destroy(w->decorations);
     if (w->top) xdg_toplevel_destroy(w->top);
     if (w->role) xdg_surface_destroy(w->role);
     if (w->surface) wl_surface_destroy(w->surface);
