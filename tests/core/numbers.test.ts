@@ -71,3 +71,34 @@ test.each(["debug", "release"])("a guard may let through less than a number hold
   const wanted = steps.map((n) => [n === 0n ? -5n : 0n, n === 0n ? 1n : n > 0n ? 2n : 3n, n === 0n ? -4n : n * 2n ** 70n - 6n].join(" "));
   expect(run(`${folder}/a`, steps.join("\n")).stdout.split("\n")).toEqual(wanted);
 });
+
+const samples = [...numbers, -17n, -16n, 63n, 64n, 50_000_000n, 50_000_001n];
+const membership = `use std/number/integer (whole)
+use std/text/text (lines)
+
+samples = [${samples.join(", ")}]
+
+small : ℤ → Text
+  n ↦ "y" when n ∈ -16‥63
+  _ ↦ "n"
+
+stored : ℤ → Text
+  n ↦ "y" when n ∈ -16‥63 ∪ 128‥50000000
+  _ ↦ "n"
+
+folded = join (map samples small) ""
+
+main : Text → Text
+  t ↦ join [folded, join (map samples stored) "", join (map (lines t) (line ↦ whole line ▷ (n ↦ stored n; ✗ _ ↦ "?"))) ""] "\\n"
+`;
+
+test.each(["debug", "release"])("integer ranges agree for folded, stored and parsed large numbers in %s", (profile) => {
+  const folder = write_files({ "a.heron": membership });
+  const small = (n: bigint) => -16n <= n && n <= 63n;
+  const folded = samples.map((n) => (small(n) ? "y" : "n")).join("");
+  const stored = samples.map((n) => (small(n) || (128n <= n && n <= 50_000_000n) ? "y" : "n")).join("");
+  expect(run(compiler(), samples.join("\n"), "run", `--profile=${profile}`, "--features=x86-64", `${folder}/a.heron`)).toMatchObject({
+    status: 0,
+    stdout: [folded, stored, stored].join("\n"),
+  });
+});
