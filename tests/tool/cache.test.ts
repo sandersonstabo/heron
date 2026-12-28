@@ -397,3 +397,21 @@ test("a damaged binary tail is discarded even when the source record matches", (
   expect(build("debug").status).toBe(0);
   expect(readFileSync(path).equals(bytes)).toBe(false);
 });
+
+test("a check shares a CPU-specific record without relabelling lowered or emitted code", () => {
+  const { build, check, record, root } = project({ "main.heron": "main : Text → Text\n  t ↦ decimal (residue (float_bits (floor (float (scalars t) / 3.0))))\n" });
+  for (const profile of ["debug", "release"]) {
+    const compiled = (target: string) => {
+      expect(build(profile, target).status).toBe(0);
+      const saved = readFileSync(record());
+      expect(check().status).toBe(0);
+      expect(readFileSync(record()).equals(saved)).toBe(true);
+      return readFileSync(join(root, "program"));
+    };
+    const plain = compiled("x86-64");
+    const fast = compiled("sse4.1");
+    expect(fast.equals(plain)).toBe(false);
+    expect(compiled("sse4.1").equals(fast)).toBe(true);
+    expect(compiled("x86-64").equals(plain)).toBe(true);
+  }
+});

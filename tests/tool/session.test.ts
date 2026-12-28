@@ -223,3 +223,11 @@ repeat : ℤ ⇝¹ 𝟙 needs print, sleep
   writeFileSync(path, ordinary);
   await dev.until("ordinary item 1item 2item 3item 4item 520302025\n");
 });
+
+test("a session keeps checked bodies across CPU changes but uses the new instruction set", async () => {
+  const { check, build } = session({ "main.heron": "main : Text → Text\n  t ↦ decimal (residue (float_bits (floor (float (scalars t) / 3.0))))\n" });
+  for (const target of ["x86-64", "sse4.1", "x86-64", "v3"]) {
+    expect(await check()).toBe("");
+    expect(await build("debug", "main.heron", target)).toBe("");
+  }
+});
