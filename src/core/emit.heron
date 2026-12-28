@@ -1125,3 +1125,92 @@ unread : Env × ℤ × ℤ × List (ℤ × ℤ) × ℤ → Code
 
 views_shared : Env × List Held × List (ℤ × ℤ) → Code
   env, held, views ↦ sequence (map (keep views (w, _ ↦ is_pointer w)) (w, _ ↦ in_register held (Var w) rax ▷ (code, from ↦ then code (shared env from))))
+
+passed_atoms : List Held × List ℕ × ℤ → List Atom
+  held, n ∷ rest, left  ↦ passed_atom held n ∷ passed_atoms held rest (left - 1)   when left > 0
+  _, _, _               ↦ []
+
+passed_atom : List Held × ℕ → Atom
+  _, 3     ↦ Word (-1)
+  _, 7     ↦ Word 0x123456789ABCDEF
+  _, 11    ↦ Word 0x7FFFFFFF
+  held, n  ↦ nth_variable held (n mod 12)
+
+nth_variable : List Held × ℤ → Atom
+  [], _        ↦ Word 0
+  h ∷ rest, n  ↦ n ≤ 0 ▷ (True ↦ Var h.var; False ↦ nth_variable rest (n - 1))
+
+atom_value : Atom → ℤ
+  Var v   ↦ marked (40 + v)
+  Word n  ↦ n mod 2^64
+  _       ↦ 0
+
+beside = map (count_to 14) (n ↦ (0x100000 + extra_place + n * 8, 0))
+
+count_to : ℤ → List ℤ
+  n ↦ n ≤ 0 ▷ (True ↦ []; False ↦ count_to (n - 1) ⧺ [n - 1])
+
+are_passed : List Held × List Atom × Code → Bool
+  held, atoms, code ↦ model.ran code (started_beside beside tried_places (p ↦ value_in held p)) ▷ (
+      Done cpu ↦ arrive_in_order cpu atoms 0;
+      _ ↦ False)
+
+arrive_in_order : Cpu × List Atom × ℤ → Bool
+  _, [], _          ↦ True
+  cpu, a ∷ rest, n  ↦ (register_at argument_registers n ▷ (-1 ↦ model.word_at cpu (0x100000 + extra_place + n * 8); r ↦ Some (model.register cpu r))) = Some (atom_value a) ∧ arrive_in_order cpu rest (n + 1)
+
+scattered : ℤ × ℤ × ℤ → List Held
+  n, count, turn ↦ held_from (digits n count) turn 40 0 0
+
+passing : 0‥299 → List Held × List Atom
+  n ↦ (held, passed_atoms held (map (count_to (n mod 14)) (k ↦ (n * 31 + k * (7 + n mod 5)) mod 14)) 13)   where held = scattered (n * 7919) (n mod 9 + 3) (n / 10 mod 10)
+
+law passed
+  ∀ n : 0‥299. (passing n ▷ (held, atoms ↦ are_passed held atoms (passed held atoms))) = True
+
+digits : ℤ × ℤ → List ℕ
+  _, count  ↦ []   when count ≤ 0
+  n, count  ↦ n mod 6 ∷ digits (n / 6) (count - 1)
+
+without_jump : Code → Code
+  Then a b  ↦ then (without_jump a) (without_jump b)
+  Go _      ↦ Nothing
+  code      ↦ code
+
+Arrival = Arrival {before : List Held, code : Code, after : List Held, atoms : List Atom}
+
+has_arrived : Arrival × List ℤ × List ℤ → Bool
+  arrival, params, live ↦ model.ran (without_jump arrival.code) (started_beside [] (pool ⧺ map (slots_used arrival.before ⧺ slots_used arrival.after) (n ↦ 16 + n)) (p ↦ value_in arrival.before p)) ▷ (
+      Done cpu ↦ every live (v ↦ is_placed_as cpu (held_for arrival.after v) (given_value params arrival.atoms v));
+      _ ↦ False)
+
+given_value : List ℤ × List Atom × ℤ → ℤ
+  p ∷ params, a ∷ atoms, v  ↦ p = v ▷ (True ↦ atom_value a; False ↦ given_value params atoms v)
+  _, _, v                   ↦ marked (40 + v)
+
+arrival_params = [106, 104, 102, 100]
+
+Meeting = Meeting {first : List Held, second : List Held, atoms : List Atom, others : List Atom, live : List ℤ, work : Work}
+
+meeting : List Held × List Held × List ℕ × List ℕ × ℤ × Bool → Meeting
+  first, second, one, other, mask, loops ↦ Meeting {first, second, atoms = passed_atoms first one 4, others = passed_atoms second other 4, live, work = Work {top = 0, next = 9, goals = with_slot Vacant 5 (Goal {live, params = arrival_params, loops}), entries = Vacant, cold = Nothing}}
+      where live = [106, 104, 100] ⧺ some_live (keep first (h ↦ has (variables second) h.var)) mask
+
+has_met : Meeting × Bool × Code × Work × Code → Bool
+  m, late, code, between, again ↦ slot_for between.entries 5 ▷ (
+      Some entry ↦ has_arrived (late ▷ (True ↦ Arrival {before = m.second, code = again, after = entry.held, atoms = m.others}; False ↦ Arrival {before = m.first, code, after = entry.held, atoms = m.atoms})) arrival_params m.live;
+      None ↦ False)
+
+met_by : 0‥399 → Meeting
+  n ↦ meeting (scattered (n * 7919) count (n mod 10)) (scattered (n * 104729) count (n / 3 mod 10)) (kinds n) (kinds (n * 5 + 1)) (n * 37 + 6) (n mod 2 = 1)
+      where count = n mod 8 + 2
+
+kinds : ℕ → List ℕ
+  n ↦ [n mod 12, n / 2 mod 12, n / 5 mod 12, n / 7 mod 12]
+
+law gone
+  ∀ n : 0‥399, late. (met_by n ▷ (m ↦ gone m.first 5 m.atoms m.work ▷ (code, between ↦ gone m.second 5 m.others between ▷ (back, _ ↦ has_met m late code between back)))) = True
+  ∀ n : 0‥159, late. (crowded_by n ▷ (m ↦ gone m.first 5 m.atoms m.work ▷ (code, between ↦ gone m.second 5 m.others between ▷ (back, _ ↦ has_met m late code between back)))) = True
+
+crowded_by : 0‥159 → Meeting
+  n ↦ meeting (held_from (full_from (n / 40 mod 2) 10) (n mod 10) 40 0 0) (held_from (full_from (n mod 3) 10) (n / 3 mod 10) 40 0 0) (kinds n) (kinds (n * 5 + 1)) (1023 - 2^(n mod 5) * (n mod 3)) False
