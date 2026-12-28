@@ -7,7 +7,7 @@ use machine/code
 use machine/encode
 use machine/features (Feature)
 use native/binary (aligned)
-use native/exports/code (host, finalizer, globals)
+use native/exports/code (host, finalizer, globals, cells_start)
 use runtime/layout
 use runtime/processor (unsupported)
 use runtime/start (largest_heap)
@@ -80,8 +80,8 @@ support : List Feature × ℤ × ℤ → List Piece
 
 support_for : Text × List Feature × ℤ × ℤ → List Piece
   state, used, frame_words, count ↦ [
-      Piece prepare (initialization state used), Piece finalizer finished, Piece begin (started state minimum), Piece enter (entered count margin),
-      Piece allocate (allocated state count), Piece leave returned, Piece restore restored,
+      Piece prepare (initialization state used), Piece finalizer (finished count), Piece begin (started state minimum), Piece enter (entered margin),
+      Piece allocate (allocated state), Piece leave returned, Piece restore restored,
       Piece "%exhausted" (grown capacity largest_heap 3), Piece overflowed (grown depth largest_stack 4),
       Piece "%trap" (then unwind (completed 6)), Piece "%system_busy" (then (constant rax 3) give_back), Piece "%system_spread" (completed 6)]
       where margin = aligned (4096 + frame_words * 8) 16, minimum = margin + 16384
@@ -93,9 +93,16 @@ initialization : Text × List Feature → Code
       Mark 1, set_half rbx initialized 5, pop rbx, give_back,
       Mark 2, set_half rbx initialized 3, pop rbx, give_back]
 
-finished = sequence [push rbx, Address rbx globals, compare_half rbx initialized 1, GoIf not_equal 1,
-    load_half rdi rbx key, host_call "pthread_getspecific", move rdi rax, host_call "free",
-    load_half rdi rbx key, host_call "pthread_key_delete", set_half rbx initialized 0, Mark 1, pop rbx, give_back]
+finished : ℤ → Code
+  count ↦ sequence [push rbx, Address rbx globals, compare_half rbx initialized 1, GoIf not_equal 1,
+      load_half rdi rbx key, host_call "pthread_getspecific", move rdi rax, host_call "free",
+      load_half rdi rbx key, host_call "pthread_key_delete", set_half rbx initialized 0,
+      count = 0 ▷ (True ↦ Nothing; False ↦ released count), Mark 1, pop rbx, give_back]
+
+released : ℤ → Code
+  count ↦ sequence [push rbp, push r12, offset_address r12 rbx cells_start, constant rbp count, Mark 2, subtract_constant rbp 1,
+      load_scaled rdi r12 rbp 3 0, test_bits rdi rdi, skip equal (host_call "free"),
+      test_bits rbp rbp, GoIf not_equal 2, pop r12, pop rbp]
 
 started : Text × ℤ → Code
   state, stack ↦ sequence [preserved, Address rbx state, compare_half rbx initialized 0, GoIf not_equal 1,
@@ -113,11 +120,10 @@ grown : ℤ × ℤ × ℤ → Code
       skip above (then (move rax r15) (Tail leave)), add size size, compare size rax, skip below_equal (move size rax), Tail allocate]
       where size = part = capacity ▷ (True ↦ rbx; False ↦ rbp)
 
-pool_start : ℤ → ℤ
-  count ↦ aligned (control + cells_place + count * 8) 16
+pool_start = aligned (control + cells_place) 16
 
-allocated : Text × ℤ → Code
-  state, count ↦ sequence [scaled_address rdi rbx rbp 0 (pool_start count), host_call "malloc", test_bits rax rax, GoIf equal 2,
+allocated : Text → Code
+  state ↦ sequence [scaled_address rdi rbx rbp 0 pool_start, host_call "malloc", test_bits rax rax, GoIf equal 2,
       offset_address r14 rax control, store r14 capacity rbx, store r14 depth rbp, store r14 active r12,
       compare_constant r12 1, GoIf not_equal 1, Address rdi state, load_half rdi rdi key, move rsi rax, host_call "pthread_setspecific",
       test_bits rax rax, GoIf not_equal 3,
@@ -125,11 +131,10 @@ allocated : Text × ℤ → Code
       Mark 3, offset_address rdi r14 (-control), host_call "free",
       Mark 2, move rax r15, test_bits r13 r13, TailIf equal restore, offset_address r14 r13 control, Tail leave]
 
-entered : ℤ × ℤ → Code
-  count, margin ↦ sequence [store r14 caller rsp, move r12 rsp, zero rax,
+entered : ℤ → Code
+  margin ↦ sequence [store r14 caller rsp, move r12 rsp, zero rax,
       offset_address rdi r14 heap_words, constant rcx ((words_place - heap_words) / 8), fill_words,
-      count > 0 ▷ (True ↦ sequence [offset_address rdi r14 cells_place, constant rcx count, fill_words, store r14 first_core_place r14]; False ↦ Nothing),
-      set_word r14 own_place 1, offset_address r13 r14 (pool_start count - control), offset_address r15 r13 16,
+      set_word r14 own_place 1, offset_address r13 r14 (pool_start - control), offset_address r15 r13 16,
       load rcx r14 capacity, shift_right rcx 3, store r14 heap_words rcx, scaled_address rax r13 rcx 3 0, store r14 limit_place rax,
       offset_address rcx rax margin, store r14 stack_place rcx, load rcx r14 depth, scaled_address rsp rax rcx 0 0,
       load rax r12 entry, jump_register rax]
