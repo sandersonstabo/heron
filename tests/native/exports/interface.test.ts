@@ -33,6 +33,14 @@ test.each([
   expect(result.stderr).toContain("export copy");
 });
 
+test("one library has a single owner of its public names", () => {
+  const file = source("copy : Byte → Byte\n  x ↦ x") + "\nmore = c⟦\n  package other\n  export copy\n⟧\n";
+  const root = write_files({ "labels.heron": file });
+  const result = run(compiler(), "", "check", join(root, "labels.heron"));
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("a single c⟦…⟧ block");
+});
+
 test("rechecks the C layout when only a type changes between checks", () => {
   const root = write_files({ "labels.heron": source("copy : Array Byte → Array Byte\n  x ↦ x") });
   const path = join(root, "labels.heron");
