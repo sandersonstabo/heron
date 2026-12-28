@@ -1,9 +1,17 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
-import { compiler, new_path, run } from "../../heron.ts";
+import { compiler, new_path, run, run_beside, write_files } from "../../heron.ts";
 import { built, distribution, driver, library, project, read, source_folder } from "./project.ts";
+
+test("decimal literals round correctly and uniforms and vertices respect their layouts", async () => {
+  const root = write_files({ "layout.heron": read("tests/native/vulkan/layout.heron") });
+  Effect.runSync(Effect.try(() => cpSync("packages/vulkan/src/shader", join(root, "shader"), { recursive: true })));
+  const result = await run_beside(compiler(), "test", join(root, "layout.heron"));
+  expect(result.status, result.text).toBe(0);
+  expect(result.text).toContain("4 laws hold");
+});
 
 const landscape = read("packages/vulkan/src/fjord.wgsl");
 const vertex = "struct Tile {";
@@ -38,6 +46,18 @@ test.each(cases)("a shader with %s changed to %s fails in the guest file", (from
   expect(result.status, result.stderr).toBe(1);
   expect(result.stderr).toContain(detail);
   expect(result.stderr.match(/fjord\.wgsl:\d+:/gu)).toHaveLength(1);
+});
+
+test.each([
+  ["grain : Texture", "grain : Array Byte", "texture", "Texture"],
+  ["layer : 0‥4294967295", "layer : ℤ", "vertex", "0‥4294967295"],
+  ["tide : F32", "tide : F64", "uniform", "F32"],
+])("a host field %s cannot be supplied as %s", (field, other, context, hint) => {
+  const root = source_folder({ "fjord.heron": library("fjord").replace(field, other) });
+  const result = run(compiler(), "", "check", join(root, "fjord.heron"));
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("shader " + context);
+  expect(result.stderr).toContain("needs " + hint + " in Heron");
 });
 
 const tools = (name: string) => run("which", "", name).status === 0;

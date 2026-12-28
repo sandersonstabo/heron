@@ -52,7 +52,12 @@ fn fs(i: Output) -> @location(0) vec4<f32> {
     let texel = textureLoad(original, p, 0);
     let over = textureLoad(overlay, p, 0);
     let k = params.ramp[1].y & ~i.mask;
-    let a = chooses(params.entry, i.offset.x);
+    let low = -2147483648;
+    let integers = vec2<i32>(low, -11) / i.offset;
+    let remainder = low % i.offset.y;
+    let bits = (i.mask >> (i.mask & 31u)) << 1u;
+    let correct = integers.x == low && integers.y == 11 && remainder == 0 && bits == 2u;
+    let a = select(0.0, chooses(params.entry, i.offset.x), correct);
     let opacity = select(vec3<f32>(a), params.scale, k > 0u);
     return vec4<f32>((texel.rgb + over.rgb) * opacity + params.epsilon, 1.0);
 }
