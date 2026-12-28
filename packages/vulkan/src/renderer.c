@@ -3,6 +3,14 @@
 #include "frag.h"
 #include <errno.h>
 #include <stdlib.h>
+#include <math.h>
+#include <string.h>
+
+typedef struct {
+    float x, y, r, g, b;
+} Vertex;
+
+_Static_assert(sizeof(Vertex) == 20, "a vertex is five floats");
 
 typedef struct {
     float positions[3][4];
@@ -322,13 +330,14 @@ static void copy_pixels(renderer *r) {
                              0, 0, NULL, 1, &buffer, 0, NULL);
 }
 
-int begin_pass(renderer *r, VkFramebuffer frame) {
+static int begin_pass(renderer *r, VkFramebuffer frame, const uint8_t *commands) {
     VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
     };
     VK(vkBeginCommandBuffer, r->command, &begin);
-    VkClearValue background = {.color.float32 = {0.035f, 0.063f, 0.129f, 1.0f}};
+    VkClearValue background = {.color.float32 = {0, 0, 0, 1}};
+    memcpy(background.color.float32, commands, 3 * sizeof(float));
     VkRenderPassBeginInfo pass = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = r->pass, .framebuffer = frame, .renderArea.extent = r->extent,
@@ -339,7 +348,7 @@ int begin_pass(renderer *r, VkFramebuffer frame) {
     return 0;
 }
 
-void triangle(renderer *r, Vertex a, Vertex b, Vertex c) {
+static void triangle(renderer *r, Vertex a, Vertex b, Vertex c) {
     Triangle shape = {
         .positions = {{a.x, a.y, 0, 1}, {b.x, b.y, 0, 1}, {c.x, c.y, 0, 1}},
         .colours = {{a.r, a.g, a.b, 1}, {b.r, b.g, b.b, 1}, {c.r, c.g, c.b, 1}}
@@ -348,10 +357,27 @@ void triangle(renderer *r, Vertex a, Vertex b, Vertex c) {
     r->vkCmdDraw(r->command, 3, 1, 0, 0);
 }
 
-int draw_triangle(renderer *r, Vertex a, Vertex b, Vertex c, heron_bytes *out) {
-    CHECK(begin_pass(r, r->frame));
-    triangle(r, a, b, c);
+int record(renderer *r, VkFramebuffer frame, const uint8_t *commands, size_t size) {
+    size_t header = 3 * sizeof(float);
+    if (size < header || (size - header) % (3 * sizeof(Vertex)))
+        return heron_error(-EINVAL, "expected a background followed by complete triangles");
+    for (size_t i = 0; i < size; i += sizeof(float)) {
+        float value;
+        memcpy(&value, commands + i, sizeof value);
+        if (!isfinite(value)) return heron_error(-EINVAL, "coordinates and colours must be finite");
+    }
+    CHECK(begin_pass(r, frame, commands));
+    for (size_t i = header; i < size; i += 3 * sizeof(Vertex)) {
+        Vertex vertices[3];
+        memcpy(vertices, commands + i, sizeof vertices);
+        triangle(r, vertices[0], vertices[1], vertices[2]);
+    }
     r->vkCmdEndRenderPass(r->command);
+    return 0;
+}
+
+int draw_scene(renderer *r, const uint8_t *commands, size_t size, heron_bytes *out) {
+    CHECK(record(r, r->frame, commands, size));
     copy_pixels(r);
     VK(vkEndCommandBuffer, r->command);
     VkSubmitInfo submit = {

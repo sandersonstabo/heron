@@ -218,7 +218,6 @@ static int next_page(screen *s) {
     WSI(vkWaitForFences, r->device, count, fences, VK_TRUE, UINT64_MAX);
     WSI(vkResetFences, r->device, count, fences);
     s->submitted = false;
-    CHECK(begin_pass(r, s->pages[s->current].frame));
     s->drawing = true;
     return 0;
 }
@@ -249,17 +248,11 @@ int refresh_screen(screen *s) {
     return redraw_window(s->window);
 }
 
-int add_triangle(screen *s, Vertex a, Vertex b, Vertex c) {
-    if (!s->drawing) return heron_error(-EINVAL, "acquire an image before drawing");
-    triangle(s->driver, a, b, c);
-    return 0;
-}
-
-int present_image(screen *s) {
+int present_image(screen *s, const uint8_t *commands, size_t size) {
     if (!s->drawing) return heron_error(-EINVAL, "acquire an image before presenting");
     renderer *r = s->driver;
     VkSemaphore *finished = &s->pages[s->current].finished;
-    r->vkCmdEndRenderPass(r->command);
+    CHECK(record(r, s->pages[s->current].frame, commands, size));
     VK(vkEndCommandBuffer, r->command);
     VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -289,9 +282,6 @@ int present_image(screen *s) {
 
 int discard_image(screen *s) {
     if (!s->drawing) return heron_error(-EINVAL, "acquire an image before discarding it");
-    s->driver->vkCmdEndRenderPass(s->driver->command);
-    renderer *r = s->driver;
-    VK(vkEndCommandBuffer, r->command);
     s->drawing = false;
     s->replace = true;
     return skip_frame(s->window);

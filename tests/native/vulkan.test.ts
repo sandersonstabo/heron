@@ -82,7 +82,7 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
   });
 
   test("drawing a second frame leaves the first independent of the mapped buffer", () => {
-    const twice = source.replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    (gpu, blank) ← (gpu, top, top, top) @ draw_triangle
+    const twice = source.replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    (gpu, blank) ← (gpu, encoded width height []) @ draw_scene
     ← gpu @ close_renderer
     ! (pixels = blank ▷ (True ↦ "same image"; False ↦ name), pixels)`);
     expect(twice).not.toBe(source);
