@@ -345,6 +345,26 @@ test("checks drop stale lowered definitions and the next build fills only the cu
   }
 });
 
+test("cached constant arrays keep their length for range analysis after another edit", () => {
+  const main = (divisor: number) => `use letters
+
+main : Text → Text
+  t ↦ decimal (item_at letters (scalars t mod ${divisor}))
+`;
+  const letters = (text: string) => `gives letters\n\nletters = bytes "${text}"\n`;
+  const { change, check, build } = project({ "main.heron": main(16), "letters.heron": letters("0123456789abcdef") });
+  expect(build("release").status).toBe(0);
+  for (const text of ["abcdefgh", "0123456789abcdef", "abcdefghijklmnop"]) {
+    change("letters.heron", letters(text));
+    expect(check().status).toBe(0);
+    expect(build("release").status).toBe(0);
+    for (const divisor of [8, 16]) {
+      change("main.heron", main(divisor));
+      expect(build("release").status).toBe(0);
+    }
+  }
+});
+
 test("a release constant follows the helper selected by a closure across checks", () => {
   const main = `use leaf
 
