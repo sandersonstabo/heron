@@ -92,6 +92,13 @@ describe.each(["debug", "release"])("2D drawing in %s", (profile) => {
     expect(a.readUInt32LE(16) === 0).toBe(right === "empty");
   });
 
+  test("adjacent runs merge while a clipped triangle stays between the two shape draws", () => {
+    const groups = output(plans, "", "groups");
+    expect(groups.equals(output(plans, "", "manual"))).toBe(true);
+    expect(groups.readUInt32LE(16)).toBe(3);
+    expect(groups.readUInt32LE(20)).toBe(2);
+  });
+
   const pixels = (name: string, ...other: string[]) =>
     output("env", "", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + driver, "LP_NUM_THREADS=2", gpu, name, ...other);
 
