@@ -1,6 +1,8 @@
-gives encoded, decoded, cache_root, agrees, Snapshot ⊎, Image ⊎, image_of, described_image, needs_image, reusable, Source ⊎, Change ⊎, stored, reopened
+gives Header ⊎, combined, encoded, decoded, cache_root, agrees, Snapshot ⊎, Image ⊎, image_of, described_image, needs_image, reusable, Source ⊎, Change ⊎, stored, reopened
 
 use data/table
+use tool/blocks (fast_block, expanded)
+use std/data/bytes (joined)
 use library/index
 use generate/profile
 use machine/features (feature_key)
@@ -14,10 +16,11 @@ use std/crypto/processor (has_sha)
 use std/system/file (Kind, link_facts)
 use std/system/path (join_path)
 
-Source   = Source {name : Text, home : Text, source : Text}
+Header   = Header {index : Text, data : Array Byte}
+Source   = Source {name : Text, home : Text, source : Text, stored : Header}
 Change   = Change Source Text
 Image    = NoImage ⊎ Image Profile Text ℤ Text
-Snapshot = Snapshot {files : List Source, texts : Table Text, modules : Table Bool, edits : List Change, catalog : Maybe Catalog, facts : Text, prefix : Text, target : Text, plan : Text, image : Image, previous : Text × Array Byte}
+Snapshot = Snapshot {files : List Source, texts : Table Text, modules : Table Bool, edits : List Change, catalog : Maybe Catalog, facts : Text, prefix : Header, target : Text, plan : Text, image : Image, previous : Text × Array Byte}
 
 cache_root : Project → Text
   project ↦ project.roots ▷ (path ∷ _ ↦ join_path project.here (root project path); [] ↦ project.here)
@@ -28,11 +31,30 @@ key : Project → Text
 root : Project × Text → Text
   project, path ↦ find project.homes path ▷ (Some home ↦ home; None ↦ ".")
 
-stored : Project × Bool × Text → Text
-  project, bundled, facts ↦ field (key project) ⧺ field docs ⧺ field embeds ⧺ field probes ⧺ field (pins project.catalog) ⧺ field facts
-      where docs = join (map project.files (File path source _ ↦ field path ⧺ field (root project path) ⧺ (bundled ∧ is_standard_path path ▷ (True ↦ "i"; False ↦ encoded source)))) "",
+stored : Project × Bool × Text × List Source → Header
+  project, bundled, facts, before ↦ Header (field (key project) ⧺ field docs ⧺ field embeds ⧺ field probes ⧺ field (pins project.catalog) ⧺ field facts) (joined (map rows (row ↦ row.data)))
+      where old = fold before Empty (table, doc ↦ put table doc.name doc),
+            rows = map∥ project.files (File path source _ ↦ saved_source path (root project path) (contents path source bundled old)),
+            docs = join (map rows (row ↦ row.index)) "",
             embeds = join (map (entries project.texts) (path, t ↦ field path ⧺ encoded t)) "",
             probes = join (map (entries project.modules) (path, present ↦ field path ⧺ (present ▷ (True ↦ "+"; False ↦ "-")))) ""
+
+combined : Header × (Text × Array Byte) → Text × Array Byte
+  header, (s, code) ↦ (header.index ⧺ s, joined [header.data, code])
+
+saved_source : Text × Text × Header → Header
+  path, home, row ↦ Header (field path ⧺ field home ⧺ row.index) row.data
+
+contents : Text × Text × Bool × Table Source → Header
+  path, _, True, _      ↦ Header "i" (bytes "")   when is_standard_path path
+  path, source, _, old  ↦ find old path ▷ (
+      Some doc ↦ doc.stored when doc.source = source;
+      _ ↦ compact source)
+
+compact : Text → Header
+  source  ↦ (#saved + #(bytes index) < #plain) ▷ (True ↦ Header index saved; False ↦ Header (encoded source) (bytes ""))   when has_sha
+      where plain = bytes source, saved = fast_block plain, index = "z" ⧺ natural (#saved) ⧺ natural (#plain) ⧺ field (fingerprint plain)
+  source  ↦ Header (encoded source) (bytes "")
 
 pins : Maybe Catalog → Text
   None          ↦ ""
@@ -75,12 +97,12 @@ validated : Project × (Text × Array Byte) ⇝¹ Maybe Snapshot ✗ Invalid nee
     catalog             ← checked_pins initial packages
     modules             ← checked_modules (bytes probes) 0 Empty
     texts               ← checked_texts (bytes embeds) 0 Empty
-    (files, edits)      ← checked_files (bytes docs) 0 [] []
+    (files, edits, n)   ← checked_files (bytes docs) 0 code 0 [] []
     (facts, prefix_end) = read_field b start
     (target, after)     = read_field b prefix_end
     (plan, next_plan)   = read_field b after
     (image, end)        = image_at b next_plan
-    ! Some (Snapshot {files, texts, modules, edits, catalog, facts, prefix = slice b 0 prefix_end, target, plan, image, previous = (slice b end (#b - end), code)})
+    ! Some (Snapshot {files, texts, modules, edits, catalog, facts, prefix = Header (slice b 0 prefix_end) (part code 0 n), target, plan, image, previous = (slice b end (#b - end), part code n (#code - n))})
 
 needs_image : Snapshot → Bool
   record ↦ has_sha ∧ record.image = NoImage
@@ -142,17 +164,26 @@ checked_texts : Array Byte × ℤ × Table Text ⇝¹ Table Text ✗ Invalid nee
     _             = agrees (prior = text)
     ⇒ checked_texts b next (put table path text)
 
-checked_files : Array Byte × ℤ × List Source × List Change ⇝¹ List Source × List Change ✗ Invalid needs read
-  b, at, files, edits   when at = #b ⇒ ! (reverse files, reverse edits)
-  b, at, files, edits  ⇒
-    (name, i)      = read_field b at
-    (home, j)      = read_field b i
-    _              = agrees (j < #b)
-    bundled        = item_at b j = 105
-    (source, next) = bundled ▷ (True ↦ ("", j + 1); False ↦ decoded b j)
-    file           = Source {name, home, source}
-    actual         ← bundled ▷ (True ↦ answer ""; False ↦ value_of name)
-    ⇒ checked_files b next (file ∷ files) (source = actual ▷ (True ↦ edits; False ↦ Change file actual ∷ edits))
+checked_files : Array Byte × ℤ × Array Byte × ℤ × List Source × List Change ⇝¹ List Source × List Change × ℤ ✗ Invalid needs read
+  b, at, _, pos, files, edits   when at = #b ⇒ ! (reverse files, reverse edits, pos)
+  b, at, raw, pos, files, edits  ⇒
+    (name, i)         = read_field b at
+    (home, j)         = read_field b i
+    _                 = agrees (j < #b)
+    actual            ← (item_at b j = 105) ▷ (True ↦ answer ""; False ↦ value_of name)
+    (source, next, n) = prior b j raw pos actual
+    file              = Source {name, home, source, stored = Header (slice b j (next - j)) (part raw pos n)}
+    ⇒ checked_files b next raw (pos + n) (file ∷ files) (source = actual ▷ (True ↦ edits; False ↦ Change file actual ∷ edits))
+
+prior : Array Byte × ℤ × Array Byte × ℤ × Text → Text × ℤ × ℤ ✗ Invalid
+  b, at, raw, pos, actual ↦ item_at b at ▷ (
+      105 ↦ ("", at + 1, 0);
+      122 ↦ (source, next, n)
+      where (n, i) = number b (at + 1), (size, j) = number b i, (hash, next) = read_field b j, _ = agrees (n ≤ #raw - pos),
+      source = #(bytes actual) = size ∧ fingerprint (bytes actual) = hash ▷ (
+      True ↦ actual;
+      False ↦ slice (expanded (part raw pos n) size) 0 size);
+      _ ↦ decoded b at ▷ (source, next ↦ (source, next, 0)))
 
 value_of : Text ⇝¹ Text ✗ Invalid needs read
   path ⇒ ⇒ standard.standard_module path ▷ (Some source ↦ answer source; None ↦ path @ read) ▷ (✗ _ ✗ Invalid)
