@@ -159,7 +159,7 @@ describe.skipIf(!validate).each(["debug", "release"])("SPIR-V in %s", (profile) 
     root = project(distribution, {
       ...fixtures,
       "drawing.heron": library("drawing"),
-      "shader.heron": library("shader").replace("Batch, compile", "Batch ⊎, Layer ⊎, compile"),
+      "shader.heron": library("shader").replace("Batch, compile", "Batch ⊎, Layer ⊎, Plan ⊎, compile"),
       "main.heron": read("tests/native/vulkan/reference.heron"),
     });
     executable = built(root, profile);

@@ -5,26 +5,28 @@ use shader/interface (checked, Layout, Attribute)
 use shader/module (emit)
 use shader/spirv (Word)
 use std/data/words (store32, copied_in)
-use std/data/list (flat_map)
-use std/data/set (Set)
-use std/data/set as sets
+use std/data/list (flat_map, sorted)
+use std/data/array (array_of)
+use std/algorithm/search (lower_place)
 use std/number/integer (larger, smaller)
 
 Bytes        = Array Byte
 Texture      = Texture {width : ℤ, height : ℤ, pixels : Bytes}
-Shader V U T = Shader {vertex : Shape V, uniforms : Shape U, textures : Shape T, layout : Layout, words : Array Word}
+Shader V U T = Shader {vertex : Shape V, uniforms : Shape U, textures : Shape T, layout : Layout, code : Bytes}
 Geometry V   = Triangles (List V) ⊎ Instances (List V)
 Batch        = Batch Colour (List Layer)
-Layer        = Layer {plan : Bytes, data : Bytes, images : List Texture, clip : Clip}
+Plan         = Plan {mode : ℤ, code : Bytes}
+Layer        = Layer {plan : Plan, data : Bytes, images : List Texture, clip : Clip}
 Clip         = Clip {x : ℤ, y : ℤ, width : ℤ, height : ℤ}
 Colour       = (F64 × F64 × F64 × F64)
 
 compile : ∀ V U T. Text × Text × Shape V × Shape U × Shape T × List Part → Shader V U T ✗ Flaw
-  vs, fs, vertex, uniforms, textures, parts ↦ Shader {vertex, uniforms, textures, layout = io.layout, words = emit declarations io}
+  vs, fs, vertex, uniforms, textures, parts ↦ Shader {vertex, uniforms, textures, layout = io.layout, code = specification io.layout (emit declarations io)}
       where declarations = parse parts, io = checked declarations vs fs (description vertex) (description uniforms) (description textures)
 
 spirv : ∀ V U T. Shader V U T → Bytes
-  shader ↦ freeze (written shader.words 0 0 (array (4 * #shader.words) 0))
+  shader ↦ freeze (copied_in (array length 0) 0 shader.code at length)
+      where at = 28 + 12 * #shader.layout.attributes + 4 * #shader.layout.images, length = #shader.code - at
 
 written : Array Word × ℤ × ℤ × Bytes¹ → Bytes¹
   trust finishes
@@ -45,38 +47,40 @@ inside : Clip × Clip → Clip
             right = smaller (a.x + a.width) (b.x + b.width), bottom = smaller (a.y + a.height) (b.y + b.height)
 
 pipeline : Batch → Bytes
-  Batch _ [d]  ↦ d.plan   when d.clip = whole
+  Batch _ [d]  ↦ freeze (store32 (thaw d.plan.code) 0 (d.plan.mode mod Word))   when d.clip = whole
   _            ↦ [2, 0, 0, 0]
 
 payload : Batch → Bytes
   Batch clear [d]    ↦ freeze (cleared (thaw d.data) clear)                          when d.clip = whole ∧ #d.images = 0
   Batch clear [d]    ↦ freeze (uploaded (cleared packed clear) (#d.data) d.images)   when d.clip = whole
       where packed = copied_in (array (image_end d.images (#d.data)) 0) 0 d.data 0 (#d.data)
-  Batch clear draws  ↦ freeze (commands textures start draws programs images)
-      where programs = sets.set_from (map draws (d ↦ d.plan)), images = sets.set_from (flat_map draws (d ↦ d.images)),
-            plans = sets.items programs, unique = sets.items images,
-            at = fold plans 28 (n, plan ↦ n + 4 + #plan), start = image_end unique at,
+  Batch clear draws  ↦ freeze (commands textures start draws (array_of plans) (array_of images))
+      where plans = distinct (map draws (d ↦ d.plan)), images = distinct (flat_map draws (d ↦ d.images)),
+            at = fold plans 28 (n, plan ↦ n + 4 + #plan.code), start = image_end images at,
             bytes = fold draws start (n, d ↦ n + 4 + #d.data + 4 * #d.images),
-            prefix = header (cleared (array bytes 0) clear) 16 [#draws, #plans, #unique],
-            textures = uploaded (programs_at prefix 28 plans) at unique
+            prefix = header (cleared (array bytes 0) clear) 16 [#draws, #plans, #images],
+            textures = uploaded (programs_at prefix 28 plans) at images
+
+distinct : ∀ (A =). List A → List A
+  values ↦ fold (reverse (sorted values)) [] (seen, x ↦ seen ▷ (first ∷ _ ↦ seen when first = x; _ ↦ x ∷ seen))
 
 image_end : List Texture × ℤ → ℤ
   images, start ↦ fold images start (n, texture ↦ n + 8 + #texture.pixels)
 
-programs_at : Bytes¹ × ℤ × List Bytes → Bytes¹
-  output, _, []            ↦ output
-  output, at, code ∷ rest  ↦ programs_at (copied_in sized (at + 4) code 0 (#code)) (at + 4 + #code) rest
-      where sized = store32 output at (#code mod Word)
+programs_at : Bytes¹ × ℤ × List Plan → Bytes¹
+  output, _, []                      ↦ output
+  output, at, Plan mode code ∷ rest  ↦ programs_at (copied_in sized (at + 8) code 4 (#code - 4)) (at + 4 + #code) rest
+      where sized = header output at [#code, mode]
 
-commands : Bytes¹ × ℤ × List Layer × Set Bytes × Set Texture → Bytes¹
+commands : Bytes¹ × ℤ × List Layer × Array Plan × Array Texture → Bytes¹
   output, _, [], _, _  ↦ output
   output, at, Layer plan data images (Clip x y w h) ∷ rest, programs, textures  ↦ commands packed (at + 4 + #data + 4 * #images) rest programs textures
-      where prefix = header output at [sets.place_of programs plan, x, y, w, h],
+      where prefix = header output at [lower_place programs plan, x, y, w, h],
             vertices = copied_in prefix (at + 20) data 16 (#data - 16),
-            packed = header vertices (at + 4 + #data) (map images (t ↦ sets.place_of textures t))
+            packed = header vertices (at + 4 + #data) (map images (t ↦ lower_place textures t))
 
 batch : ∀ V U T. Shader V U T × Geometry V × Colour × U × T → Batch
-  shader, geometry, colour, uniforms, textures ↦ Batch colour [Layer (specification layout mode shader.words) data images whole]
+  shader, geometry, colour, uniforms, textures ↦ Batch colour [Layer (Plan mode shader.code) data images whole]
       where layout = shader.layout, (mode, rows) = geometry ▷ (Triangles vs ↦ (0, vs); Instances vs ↦ (1, vs)),
             images = map (fields (taken_apart textures shader.textures)) image,
             start = 20 + layout.bytes, end = start + #rows * layout.stride,
@@ -84,9 +88,9 @@ batch : ∀ V U T. Shader V U T × Geometry V × Colour × U × T → Batch
             block = aligned counted layout.offsets (fields (taken_apart uniforms shader.uniforms)),
             data = freeze (vertices block start layout.stride shader.vertex rows)
 
-specification : Layout × ℤ × Array Word → Bytes
-  layout, mode, words ↦ freeze (written words 0 (4 * #prefix) packed)
-      where prefix = [mode, layout.stride, #layout.attributes, layout.uniform, layout.bytes, #layout.images, layout.components] ⧺ flat_map layout.attributes attribute ⧺ layout.images,
+specification : Layout × Array Word → Bytes
+  layout, words ↦ freeze (written words 0 (4 * #prefix) packed)
+      where prefix = [0, layout.stride, #layout.attributes, layout.uniform, layout.bytes, #layout.images, layout.components] ⧺ flat_map layout.attributes attribute ⧺ layout.images,
             packed = header (array (4 * (#prefix + #words)) 0) 0 prefix
 
 attribute : Attribute → List ℤ
