@@ -1,18 +1,23 @@
-gives Catalog ⊎, catalog, reviewed, contents
+gives Catalog ⊎, catalog, reviewed, including, contents, linked
 
 use data/table
 use native/binary
 use native/declarations (Api)
 use native/dynamic (Import, imports)
 use native/package
-use std/data/list (try_fold, unique_by)
+use std/data/list (try_fold, unique_by, any)
 use std/text/text (split)
 
-Catalog = Catalog {target : Target, packages : Table Api, facts : Table ℤ, objects : List File, imports : List Import, sources : List (Text × Text)}
+Catalog = Catalog {target : Target, packages : Table Api, facts : Table ℤ, objects : List File, prebuilt : List File, imports : List Import, sources : List (Text × Text)}
 
 catalog : List (Text × Manifest) → Catalog ✗ Text
-  []                ✗ "choose a runtime and packages in heron.native"
-  (path, m) ∷ rest  ↦ complete (try_fold ((path, m) ∷ rest) (Catalog m.target Empty Empty [] [] []) included)
+  local ↦ combined local []
+
+combined : List (Text × Manifest) × List (Text × Manifest) → Catalog ✗ Text
+  local, extra ↦ complete (both {objects = manual.objects, prebuilt = unique_by (reverse both.objects) (f ↦ f.hash)})
+      where target = local ⧺ extra ▷ ([] ✗ "choose a runtime and packages in heron.native"; (_, m) ∷ _ ↦ m.target),
+            manual = try_fold local (Catalog target Empty Empty [] [] [] []) included,
+            both = try_fold extra (manual {objects = []}) included
 
 complete : Catalog → Catalog ✗ Text
   c ↦ c {objects = reverse c.objects, imports = symbols}
@@ -41,27 +46,51 @@ base : Text → Text
   path ↦ reverse (split path "/") ▷ (_ ∷ rest ↦ join (reverse rest) "/" ⧺ "/" when rest ≠ []; _ ↦ "")
 
 reviewed : Text ⇝¹ Catalog ✗ Text needs read
-  root ⇒
+  root ⇒ ⇒ including root []
+
+including : Text × List Text ⇝¹ Catalog ✗ Text needs read
+  root, paths ⇒
     path     = root ⧺ "/heron.native"
-    source   ← path @ read ▷ (✗ e ✗ explained e)
-    packages ← imports_at root (chosen source)
-    known    = catalog (map packages (file, _, m ↦ (file, m)))
+    source   ← path @ read ▷ (✗ NoFile _ ↦ "" when paths ≠ []; ✗ e ✗ explained e)
+    local    = chosen source
+    packages ← imports_at (root ⧺ "/") True local
+    extra    ← bundled paths
+    needed   = keep (unique_by extra (f ↦ f.hash)) (f ↦ ¬ any local (l ↦ l.hash = f.hash))
+    active   ← imports_at "" False needed
+    known    = combined (map packages (file, _, m ↦ (file, m))) (map active (file, _, m ↦ (file, m)))
     ! known {sources = (path, source) ∷ map packages (file, text, _ ↦ (file, text))}
 
-imports_at : Text × List File ⇝¹ List (Text × Text × Manifest) ✗ Text needs read
-  _, []              ⇒ ! []
-  root, file ∷ rest  ⇒
-    path   = root ⧺ "/" ⧺ file.path
+bundled : List Text ⇝¹ List File ✗ Text needs read
+  []           ⇒ ! []
+  path ∷ rest  ⇒
     source ← path @ read ▷ (✗ e ✗ explained e)
-    _      = verified file (bytes source)
+    pins   = chosen source
+    more   ← bundled rest
+    ! map pins (file ↦ file {path = base path ⧺ file.path}) ⧺ more
+
+imports_at : Text × Bool × List File ⇝¹ List (Text × Text × Manifest) ✗ Text needs read
+  _, _, []                       ⇒ ! []
+  prefix, checking, file ∷ rest  ⇒
+    path   = prefix ⧺ file.path
+    source ← path @ read ▷ (✗ e ✗ explained e)
+    _      = checking ▷ (True ↦ verified file (bytes source) ▷ (_ ↦ ()); False ↦ ())
     m      = frozen source ▷ (x ↦ x; ✗ why ✗ path ⧺ " " ⧺ why)
-    more   ← imports_at root rest
+    more   ← imports_at prefix checking rest
     ! (path, source, m) ∷ more
 
 contents : List File ⇝¹ List (Text × Bin) ✗ Text needs read_bytes
-  []           ⇒ ! []
-  file ∷ rest  ⇒
+  files ⇒ ⇒ loaded True files
+
+linked : Catalog ⇝¹ List (Text × Bin) ✗ Text needs read_bytes
+  known ⇒
+    local  ← contents known.objects
+    extras ← loaded False known.prebuilt
+    ! local ⧺ extras
+
+loaded : Bool × List File ⇝¹ List (Text × Bin) ✗ Text needs read_bytes
+  _, []                  ⇒ ! []
+  checking, file ∷ rest  ⇒
     content ← file.path @ read_bytes ▷ (✗ e ✗ explained e)
-    checked = verified file content
-    more    ← contents rest
+    checked = checking ▷ (True ↦ verified file content; False ↦ content)
+    more    ← loaded checking rest
     ! (file.path, checked) ∷ more

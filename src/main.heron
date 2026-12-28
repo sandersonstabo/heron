@@ -9,6 +9,9 @@ use tool/session
 use tool/codes (explained_code)
 use tool/command
 use tool/packages/edit as packages
+use tool/packages/resolve as installed
+use native/catalog as native
+use std/data/list (unique_by)
 use tool/target
 use machine/features (Features, x86_64)
 use machine/processor (detected)
@@ -21,14 +24,14 @@ use fuzz/breaking (Breaker)
 use fuzz/saved
 use fuzz/trials
 use fuzz/world (World)
-use std/system/file (write_executable)
+use std/system/file (file_facts, write_executable)
 use std/text/text (holds, starts_with)
 use tool/show (Style, in_style)
 
 ports RunProgram   = write_executable, run, scratch
 ports ProjectFiles = read, read_bytes, write, print
-ports Reload       = read, read_bytes, here, write, report, RunProgram, discard, watch, changed
-ports SessionIo    = cpu_registers, line, read, read_bytes, here, folder, write_executable, print
+ports Reload       = installed.Links, read, read_bytes, here, write, report, RunProgram, discard, watch, changed
+ports SessionIo    = installed.Links, cpu_registers, line, read, read_bytes, here, folder, write_executable, print
 ports Compiler     = packages.Edit, CacheFiles, Reload, print, folder, channel, watcher
 
 Development = Development {source : Text, words : List Text, eye : Watcher, line : Channel, target : Features, host : Features}
@@ -64,7 +67,7 @@ answered : Session × Text ⇝¹ ℤ ✗ Text needs SessionIo
     ← response @ print
     ⇒ serving next
 
-requested : Session × Text ⇝¹ Session × Text ✗ Text needs cpu_registers, read, read_bytes, here, folder, write_executable
+requested : Session × Text ⇝¹ Session × Text ✗ Text needs installed.Links, cpu_registers, read, read_bytes, here, folder, write_executable
   session, t ⇒
     Request style target (Command goal paths) = request_from t
     sources         ← project_for session paths style ▷ (✗ problem ✗ in_style style problem)
@@ -73,12 +76,13 @@ requested : Session × Text ⇝¹ Session × Text ✗ Text needs cpu_registers, 
     host            ← host_cpu target goal
     ⇒ reply next (project {features = chosen target host}) goal verdict ▷ (✗ problem ↦ (next, failure (in_style style problem)))
 
-project_for : Session × List Text × Style ⇝¹ Project ✗ Text needs read, here, folder
+project_for : Session × List Text × Style ⇝¹ Project ✗ Text needs installed.Links, here, folder
   session, paths, style ⇒
-    files  ← files_in (keep paths (path ↦ ¬ is_heron_file path)) (keep paths is_heron_file)
-    place  ← () @ here
-    placed ← with_roots (sorted files) place Empty []
-    ⇒ loaded (reading session) (project_from style place placed)
+    files   ← files_in (keep paths (path ↦ ¬ is_heron_file path)) (keep paths is_heron_file)
+    place   ← () @ here
+    placed  ← with_roots (sorted files) place Empty []
+    initial ← project_at style place placed
+    ⇒ loaded (reading session) initial
 
 reply : Session × Project × Goal × Verdict ⇝¹ Session × Text ✗ Text needs read_bytes, write_executable
   _, _, _, Rejected why          ⇒ ✗ why
@@ -118,12 +122,19 @@ edited : packages.Action × Style ⇝¹ ℤ ✗ Text needs packages.Edit, print
     ← (style ▷ (Plain ↦ message; InJson ↦ "[]\n")) @ print
     ! 0
 
-with_files : Goal × List Text × Style × Features ⇝¹ ℤ ✗ Text needs CacheFiles, here, ProjectFiles, RunProgram
+with_files : Goal × List Text × Style × Features ⇝¹ ℤ ✗ Text needs installed.Links, CacheFiles, here, ProjectFiles, RunProgram
   Formatting looks, files, style, _  ⇒ ⇒ tidied looks files 0 style
   goal, files, style, features       ⇒
-    place  ← () @ here
-    placed ← with_roots files place Empty []
-    ⇒ started goal ((project_from style place placed) {features})
+    place   ← () @ here
+    placed  ← with_roots files place Empty []
+    initial ← project_at style place placed
+    ⇒ started goal (initial {features})
+
+project_at : Style × Text × List (Text × Text) ⇝¹ Project ✗ Text needs installed.Links
+  style, place, placed ⇒
+    homes     = unique_by (map placed (_, root ↦ root)) (root ↦ root)
+    libraries ← installed.libraries homes installed.empty
+    ! (project_from style place placed) {libraries}
 
 started : Goal × Project ⇝¹ ℤ ✗ Text needs CacheFiles, ProjectFiles, RunProgram
   Checking, initial                 ⇒ ⇒ cached Checking initial
@@ -167,7 +178,7 @@ remembered_goal : Cache × Goal × Project × Snapshot ⇝¹ ℤ ✗ Text needs 
 
 copied : Project × Text × Array Byte ⇝¹ ℤ ✗ Text needs read_bytes, write_executable
   project, path, code ⇒
-    _ ← with_objects project
+    _ ← project.catalog ▷ (Some catalog ↦ native.contents catalog.objects; None ↦ answer []) ▷ (✗ why ✗ "[NATIVE_PACKAGE]: " ⧺ why ⧺ "\n")
     ⇒ written path code
 
 continuing : Cache × Goal × Project × Snapshot × Maybe Profile ⇝¹ ℤ ✗ Text needs CacheFiles, read_bytes, print, write_executable
@@ -197,7 +208,7 @@ recorded : Maybe Cache × Goal × Project ⇝¹ ℤ ✗ Text needs CacheFiles, r
     found   = checked project
     ⇒ target ▷ (Some folder ↦ resumed folder goal (remembered project found); None ↦ accepted goal project found)
 
-with_roots : List Text × Text × Table Text × List (Text × Text) ⇝¹ List (Text × Text) ✗ Text needs read
+with_roots : List Text × Text × Table Text × List (Text × Text) ⇝¹ List (Text × Text) ✗ Text needs file_facts
   [], _, _, placed                   ⇒ ! reverse placed
   file ∷ files, here, roots, placed  ⇒
     path   = shown_from here file
@@ -205,7 +216,7 @@ with_roots : List Text × Text × Table Text × List (Text × Text) ⇝¹ List (
     root   ← find roots folder ▷ (Some root ↦ answer root; None ↦ root_of here folder)
     ⇒ with_roots files here (put roots folder root) ((named_from_root here root path, root) ∷ placed)
 
-root_of : Text × Text ⇝¹ Text ✗ Text needs read
+root_of : Text × Text ⇝¹ Text ✗ Text needs file_facts
   here, folder ⇒
     found ← roots_among (ancestors here folder) []
     ! one_root folder found
@@ -215,11 +226,14 @@ one_root : Text × List Text → Text ✗ Text
   _, [root]           ↦ root
   _, top ∷ lower ∷ _  ✗ "[MAIN_TWICE]: `" ⧺ text_file lower "main.heron" ⧺ "` is inside the project of `" ⧺ text_file top "main.heron" ⧺ "`, and a project has one `main.heron`\n"
 
-roots_among : List Text × List Text ⇝¹ List Text needs read
+present : Text ⇝¹ Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (_ ↦ True; ✗ NoFile _ ↦ False; ✗ _ ↦ True)
+
+roots_among : List Text × List Text ⇝¹ List Text needs file_facts
   [], found              ⇒ ! found
   folder ∷ above, found  ⇒
-    is_root ← exists (text_file folder "main.heron")
-    is_top  ← exists (text_file folder ".git")
+    is_root ← present (text_file folder "main.heron")
+    is_top  ← present (text_file folder ".git")
     ⇒ roots_among (is_top ▷ (True ↦ []; False ↦ above)) (is_root ▷ (True ↦ folder ∷ found; False ↦ found))
 
 loaded : Reading × Project ⇝¹ Project ✗ Text needs read
@@ -228,7 +242,7 @@ loaded : Reading × Project ⇝¹ Project ✗ Text needs read
 with_modules : Project × List Text ⇝¹ Project needs read
   project, []            ⇒ ! project
   project, path ∷ paths  ⇒
-    found ← is_loaded project path ▷ (True ↦ answer True; False ↦ exists path)
+    found ← is_loaded project path ▷ (True ↦ answer True; False ↦ exists (installed.source_at project.libraries path))
     ⇒ with_modules (with_module_file project path found) paths
 
 extended : Reading × Project ⇝¹ Project ✗ Text needs read
@@ -374,13 +388,14 @@ watched_more : Reading × Project × Watcher ⇝¹ Project ✗ Text needs read, 
 read_batch : Reading × Project ⇝¹ Project ✗ Wrong needs read
   earlier, project ⇒ ⇒ from_files earlier project ▷ (✗ t ✗ Wrong t)
 
-rebuilt : ℤ × Development × Scratch × Session ⇝¹ Session × Version ✗ Text needs read, read_bytes, here, write_executable, watch
+rebuilt : ℤ × Development × Scratch × Session ⇝¹ Session × Version ✗ Text needs installed.Links, here, write_executable, watch
   version, dev, Scratch _ path, session ⇒
     Channel file _ _ _ = dev.line
     eye                = dev.eye
     place              ← () @ here
     placed             ← with_roots [dev.source] place Empty []
-    sources            ← observed (reading session) (project_from Plain place placed) eye
+    initial            ← project_at Plain place placed
+    sources            ← observed (reading session) initial eye
     selected           ← with_catalog sources
     ← (eye, watched_folders selected) @ watch
     project            ← with_objects selected
