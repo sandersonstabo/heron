@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "labels.h"
 #include "notes.h"
+#include "paper.h"
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
@@ -12,6 +13,7 @@
 #include <unistd.h>
 
 static _Atomic int live;
+static _Thread_local const paper_document *nested;
 static _Thread_local int refuse, reenter;
 static _Thread_local unsigned allocations;
 static pthread_barrier_t start;
@@ -22,6 +24,14 @@ void __real_free(void *);
 
 void *__wrap_malloc(size_t n) {
     if (refuse) return NULL;
+    if (nested) {
+        const paper_document *doc = nested;
+        nested = NULL;
+        paper_text text, error;
+        assert(paper_line(doc, 1, &text, &error) == PAPER_OK);
+        assert(text.size == 3 && !memcmp(text.data, "two", 3));
+        paper_drop(&text);
+    }
     if (reenter) {
         reenter = 0;
         labels_text out, error;
@@ -63,6 +73,41 @@ static void both(void) {
     labels_drop(&a);
     assert(b.size == 5 && memcmp(b.data, "!#one", 5) == 0);
     notes_drop(&b);
+}
+
+static void ownership(void) {
+    paper_document *doc, *copy, *error;
+    paper_text why;
+    unsigned before = live;
+    assert(paper_parse("one\ntwo", 7, &doc, &why) == PAPER_OK && !why.data);
+    assert(live == before + 2);
+    unsigned paid = allocations;
+    uint32_t count;
+    refuse = 1;
+    assert(paper_count(doc, &count) == PAPER_OK && count == 2);
+    assert(paper_edit(doc, 0, "x", 1, &copy, &error) == PAPER_NOMEM && !copy && !error);
+    assert(paper_edit(doc, 5, "x", 1, &copy, &error) == PAPER_NOMEM && !copy && !error);
+    assert(live == before + 2 && allocations == paid);
+    refuse = 0;
+    assert(notes_count((notes_document *)doc, &count) == NOTES_INVALID && !count);
+    nested = doc;
+    assert(paper_edit(doc, 0, "x", 1, &copy, &error) == PAPER_OK && !nested && !error);
+    assert(live == before + 3);
+    paper_drop_document(&copy);
+    paper_drop_document(&copy);
+    assert(!copy && live == before + 2);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child) {
+        assert(paper_count(doc, &count) == PAPER_OK && count == 2);
+        paper_drop_document(&doc);
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    assert(paper_count(doc, &count) == PAPER_OK && count == 2);
+    paper_drop_document(&doc);
+    assert(live == before + 1);
 }
 
 int main(void) {
@@ -118,6 +163,7 @@ int main(void) {
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     both();
     assert(live == 2);
+    ownership();
     assert(sigaction(SIGSEGV, NULL, &after) == 0 && after.sa_handler == caught);
     assert(sigaction(SIGPIPE, NULL, &after) == 0 && after.sa_handler == caught);
     return 0;

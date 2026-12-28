@@ -36,6 +36,21 @@ test.each([
   expect(result.stderr).toContain("export copy");
 });
 
+test.each([
+  ["", "type Missing", "concrete data type"],
+  ["Listing = List Text", "type Listing", "concrete data type"],
+  ["Box A = Box A", "type Box", "concrete data type"],
+  ["Buffer = Buffer {data : (Array Byte)¹}\nDoc = Doc Buffer", "type Doc", "once-value"],
+  ["Doc = Doc Text", "type Doc\n  export type Doc", "labels_doc"],
+  ["Doc = Doc Text\ndrop_doc : Text → Text\n  x ↦ x", "type Doc\n  export drop_doc", "labels_drop_doc"],
+])("refuses ambiguous or unshareable handles, %s", (signature, declaration, why) => {
+  const file = source(signature + "\ncopy : Byte → Byte\n  x ↦ x", declaration + "\n  export copy");
+  const result = run(compiler(), "", "check", join(write_files({ "labels.heron": file }), "labels.heron"));
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toContain("[NATIVE_EXPORT]");
+  expect(result.stderr).toContain(why);
+});
+
 test("one library has a single owner of its public names", () => {
   const file = source("copy : Byte → Byte\n  x ↦ x") + "\nmore = c⟦\n  package other\n  export copy\n⟧\n";
   const root = write_files({ "labels.heron": file });
