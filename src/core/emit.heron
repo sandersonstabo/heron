@@ -19,13 +19,13 @@ Goal        = Goal {live : List ℤ, params : List ℤ, loops : Bool}
 Entry       = Entry {held : List Held, spots : List ℤ}
 Asked       = Asked Code (Maybe Code) ℤ (List Held)
 Work        = Work {top : ℤ, next : ℤ, goals : Slots Goal, entries : Slots Entry, cold : Code}
-Env         = Env {results : ℤ, fails : Bool, quick : Bool, rethrow : ℤ, features : Features}
+Env         = Env {results : ℤ, fails : Bool, quick : Bool, rethrow : ℤ, features : Features, flat_slots : Slots Atom}
 Ready       = Ready Code (List Held)
 Form        = Tagged ⊎ Doubled
 Calculation = Calculation {setup : Code, step : Code, form : Form, tests : List ℤ, overflow : Bool, slow : Code}
 Chain       = Chain Code Code ℤ Term
 
-plain = Env {results = 0, fails = False, quick = True, rethrow = 0, features = x86_64}
+plain = Env {results = 0, fails = False, quick = True, rethrow = 0, features = x86_64, flat_slots = Vacant}
 
 heap_words  = -128
 debt_place  = -120
@@ -39,7 +39,7 @@ emit : Def × Bool × Features → Code × ℤ
       v ∷ _ ↦ (Refuse ("undefined variable " ⧺ decimal v ⧺ " in " ⧺ d.name), 0);
       [] ↦ (sequence [Grow, late, body, w1.cold, Mark rethrow, Shrink, set_carry, give_back], w1.top)
       where rethrow = highest_label d.body (fold d.params 0 larger) + 1, (held, late) = arrivals d.params 0 [], start = Work {top = fold held 0 (top, h ↦ larger top (h.slot + 1)), next = rethrow + 1, goals = Vacant, entries = Vacant, cold = Nothing},
-      (body, w1) = term (Env {results = d.results, fails = d.fails ∨ d.closed, quick, rethrow, features}) held d.body start)
+      (body, w1) = term (Env {results = d.results, fails = d.fails ∨ d.closed, quick, rethrow, features, flat_slots = Vacant}) held d.body start)
 
 highest_label : Term × ℤ → ℤ
   Set _ _ t, n               ↦ highest_label t n
@@ -102,9 +102,9 @@ term : Env × List Held × Term × Work → Code × Work
             (first, from) = in_register held (Var a) rax, (second, index) = in_register held i rcx, (value, reg) = in_register middle x rcx,
             (other, w1) = fresh w, (end, w2) = fresh w1, (_, read) = array_use env held "%item_at" [Var a, i, Word 1] old True (is_pointer v) other,
             (_, write) = array_use env middle "%put_at" [Var c, j, x, Word 1] to True True other, cold = sequence [w2.cold, Mark other, read, save, write, Go end],
-            (rest, done) = term env after (past_live t) (with_top (with_top (w2 {cold}) middle) after)
+            (rest, done) = term (remember_write env b j x) after (past_live t) (with_top (with_top (w2 {cold}) middle) after)
   env, held, Set v op t, w                   ↦ (sequence [warm, code, rest], w3)
-      where (warm, held0) = warmed held (operands op) (later_live t), (Ready code after, w1) = operation env held0 v op (later_live t) (with_top w held0), (rest, w3) = term env after (past_live t) (with_top w1 after)
+      where (warm, held0) = warmed held (operands op) (later_live t), (Ready code after, w1) = operation env held0 v op (later_live t) (with_top w held0), (rest, w3) = term (after_write env v op) after (past_live t) (with_top w1 after)
   env, held, Mind care t, w                  ↦ (then code rest, w3)
       where (Ready code after, w1) = cared env held care (later_live t) w, (rest, w3) = term env after (care ▷ (Dup _ ↦ t; _ ↦ past_live t)) (with_top w1 after)
   env, held, Invoke vs f atoms failing t, w  ↦ is_tail env vs failing t ▷ (True ↦ (tail_call held f atoms, w); False ↦ called env held vs f atoms failing t w)
@@ -210,6 +210,23 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
       True ↦ (Ready (sequence [spill, inlined env held p atoms to (is_live live v ∧ is_pointer v)]) after, w) where (to, after, spill) = placed held v live [];
       False ↦ (Ready (sequence [keeping, moves_code (zipped_places argument_registers args held), Call name, to = rax ▷ (True ↦ Nothing; False ↦ move to rax)]) after, with_top w kept) where (kept, keeping) = saved held live, (to, after, _) = placed_with kept kept v live [], (name, args) = search_call env.features p atoms)
 
+remember_write : Env × ℤ × Atom × Atom → Env
+  env, v, i, x  ↦ env {flat_slots = with_slot env.flat_slots v i}   when env.quick ∧ is_flat_atom x
+  env, _, _, _  ↦ env
+
+after_write : Env × ℤ × Op → Env
+  env, v, Prim "%put_at" [_, i, x, Word 1]  ↦ remember_write env v i x
+  env, _, _  ↦ env
+
+write_item : Env × List Held × ℤ × Atom × Atom × Atom × ℤ → Code
+  env, held, 0, Var a, i, x, to   ↦ in_register held x rcx ▷ (
+      Nothing, value ↦ then (store_scaled rax rcx 2 20 value) (copied to rax);
+      load_value, value ↦ sequence [scaled_address rax rax rcx 2 20, load_value, store rax 0 value, brought held (Var a) to])   when slot_for env.flat_slots a = Some i
+  env, held, layout, a, _, x, to  ↦ sequence [in_bounds layout rax rcx, layout = 0 ▷ (
+      True ↦ sequence [scaled_address rax rax rcx 2 20, load rcx rax 0, store r14 scratch_place rcx, second, store rax 0 value, load rax r14 scratch_place, dropped env rax];
+      False ↦ sequence [load rax rax 8, add rcx rax, brought held x rax, is_raw_layout layout ▷ (True ↦ Nothing; False ↦ shift_right rax 1), store_plain (step_of layout) rcx rax]), to = rax ▷ (True ↦ Nothing; False ↦ brought held a to)]
+      where (second, value) = in_register held x rcx
+
 is_array_use : Text → Bool
   p ↦ contains ["%item_at", "%put_at", "%size", "%raw_word", "%box_word", "%raw_float", "%box_float", "%raw_secret", "%box_secret", "%system_word_at", "%system_put_word"] p
 
@@ -253,11 +270,9 @@ array_use : Env × List Held × Text × List Atom × ℤ × Bool × Bool × ℤ 
       False ↦ sequence [load rax from 8, load_sized (step_of layout) (is_signed layout) rax rax rcx, is_raw_layout layout ▷ (True ↦ move to rax; False ↦ doubled to rax 1)])],
       sequence [moves_code [(rax, Loc from), (rcx, Loc index)], Call (layout ▷ (10 ↦ "%item_raw"; 12 ↦ "%item_raw"; 11 ↦ "%item_float"; _ ↦ "%item_any")), live ∨ ¬ counts ▷ (True ↦ move to rax; False ↦ dropped (env {quick = False}) rax)])
       where (first, from) = in_register held a rax, (second, index) = in_register held i rcx, layout = n / 2
-  env, held, "%put_at", [a, i, x, Word n], to, _, _, other  ↦ (sequence [moves_code [(rax, source_of held a), (rcx, source_of held i)], compare_half rax 4 (shape_for layout), GoIf not_equal other, in_bounds layout rax rcx, layout = 0 ▷ (
-      True ↦ sequence [scaled_address rax rax rcx 2 20, load rcx rax 0, store r14 scratch_place rcx, second, store rax 0 value, load rax r14 scratch_place, dropped env rax];
-      False ↦ sequence [load rax rax 8, add rcx rax, brought held x rax, is_raw_layout layout ▷ (True ↦ Nothing; False ↦ shift_right rax 1), store_plain (step_of layout) rcx rax]), to = rax ▷ (True ↦ Nothing; False ↦ brought held a to)],
+  env, held, "%put_at", [a, i, x, Word n], to, _, _, other  ↦ (sequence [moves_code [(rax, source_of held a), (rcx, source_of held i)], compare_half rax 4 (shape_for layout), GoIf not_equal other, write_item env held layout a i x to],
       sequence [is_raw_layout layout ▷ (True ↦ sequence [brought held x rax, Call (layout = float_layout ▷ (True ↦ "%float_kept"; False ↦ layout = secret_layout ▷ (True ↦ "%box_any"; False ↦ "%box_kept"))), store r14 scratch_place rax]; False ↦ then (brought held x rcx) (store r14 scratch_place rcx)), moves_code [(rax, source_of held a), (rcx, source_of held i)], Call "%put_any", move to rax])
-      where (second, value) = in_register held x rcx, layout = n / 2
+      where layout = n / 2
   _, held, "%system_word_at", [a, i, Word n], to, _, _, other  ↦ (sequence [first, second, compare_half from 4 (packed_shape 4), GoIf not_equal other, copied rcx index, word_start form from, load rax from 8, load_sized (form mod 4) False rax rax rcx, in_order form, move to rax],
       sequence [moves_code [(rax, Loc from), (rcx, Loc index)], Call ("%word_at:" ⧺ decimal form), move to rax])
       where (first, from) = in_register held a rax, (second, index) = in_register held i rcx, form = n / 2
