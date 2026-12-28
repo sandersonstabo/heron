@@ -365,6 +365,27 @@ main : Text → Text
   }
 });
 
+test("a release loop follows the length and packed layout of a constant in another module", () => {
+  const main = `use samples
+
+sum : Array (0‥65535) × ℤ × ℤ → ℤ
+  a, n, acc ↦ sum a (n - 1) (acc + #a + item_at a (n mod 16) + item_at a (n mod 8)) when n > 0
+  _, _, acc ↦ acc
+
+main : Text → Text
+  t ↦ decimal (sum samples (scalars t) 0)
+`;
+  const data = (n: number, wide: boolean) =>
+    `gives samples\n\nsamples : Array (0‥65535) = ${wide ? `[${Array(n).fill(97).join(", ")}]` : `bytes "${"a".repeat(n)}"`}\n`;
+  const { change, check, build } = project({ "main.heron": main, "samples.heron": data(16, false) });
+  expect(build("release").status).toBe(0);
+  for (const [n, wide] of [[16, true], [8, true], [8, false], [16, false]] as const) {
+    change("samples.heron", data(n, wide));
+    expect(check().status).toBe(0);
+    expect(build("release").status).toBe(0);
+  }
+});
+
 test("a release constant follows the helper selected by a closure across checks", () => {
   const main = `use leaf
 
