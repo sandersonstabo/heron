@@ -53,8 +53,9 @@ static void strings(void) {
     assert(labels_label(input, SIZE_MAX, &out, &error) == LABELS_INVALID);
     assert(labels_label("\xed\xa0\x80", 3, &out, &error) == LABELS_INVALID);
     assert(labels_label("\xc3", 1, &out, &error) == LABELS_INVALID);
-    assert(labels_label(input, 0, NULL, &error) == LABELS_INVALID);
-    assert(labels_label(input, 0, &out, NULL) == LABELS_INVALID);
+    error.size = out.size = 42;
+    assert(labels_label(input, 0, NULL, &error) == LABELS_INVALID && !error.size);
+    assert(labels_label(input, 0, &out, NULL) == LABELS_INVALID && !out.size);
     assert(labels_label(NULL, 0, &out, &error) == LABELS_FAILED);
     assert(!out.data && !out.size && error.size == 11 && memcmp(error.data, "empty label", 11) == 0);
     labels_drop(&error);
