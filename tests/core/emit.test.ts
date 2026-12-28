@@ -163,3 +163,45 @@ test.each(["x86-64", "native"])("field extraction preserves sign bits and later 
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout.split("\n")).toEqual(expected);
 });
+
+const packed = String.raw`use std/text/text (lines)
+
+Tiny = -128‥127
+Half = 0‥65535
+Signed = -2147483648‥2147483647
+
+fill : (Array Tiny)¹ × (Array Half)¹ × (Array Signed)¹ × ℤ → Array Tiny × Array Half × Array Signed
+  a, b, c, n ↦ look_at a j ▷ (aa, x ↦ look_at b j ▷ (bb, y ↦ look_at c j ▷ (cc, z ↦
+      fill (put_at aa i ((z * 13 + n) mod 256 - 128)) (put_at bb i ((x * 37 + n) mod 65536)) (put_at cc i ((y * 65537 - n) mod 4294967296 - 2147483648)) (n - 1)))) when n > 0
+      where i = n mod 13, j = (7 * n + 1) mod 13
+  a, b, c, _ ↦ (freeze a, freeze b, freeze c)
+
+one : Text → Text
+  t ↦ fill (array 13 0) (array 13 0) (array 13 0) n ▷ (a, b, c ↦ join (map [item_at a i, item_at b i, item_at c i] decimal) " ")
+      where n = scalars t, i = (3 * n) mod 13
+
+main : Text → Text
+  t ↦ join (map (lines t) one) "\n"
+`;
+
+test("packed updates preserve signed elements and use the width of each array", () => {
+  const inputs = Array.from({ length: 151 }, (_, i) => "x".repeat(i + 1));
+  const expected = inputs.map(({ length }) => {
+    const a = new Int8Array(13);
+    const b = new Uint16Array(13);
+    const c = new Int32Array(13);
+    for (let n = length; n > 0; n--) {
+      const i = n % 13;
+      const j = (7 * n + 1) % 13;
+      const x = a[j]!;
+      const y = b[j]!;
+      const z = c[j]!;
+      a[i] = z * 13 + n - 128;
+      b[i] = x * 37 + n;
+      c[i] = y * 65537 - n - 2147483648;
+    }
+    const i = (3 * length) % 13;
+    return [a[i], b[i], c[i]].join(" ");
+  });
+  expect(answers_of(packed, "release")(inputs)).toEqual(expected);
+});
