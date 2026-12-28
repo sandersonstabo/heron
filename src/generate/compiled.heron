@@ -1,11 +1,12 @@
 gives Function ⊎, Compiled ⊎, compile_again, empty, Batch ⊎, Proof ⊎, released
 
-use core/flat (ranged)
+use core/flat (ranged, same_rules, sharpened_with)
+use core/unbox (unboxed)
 use core/summary (type Span)
 use core/borrow
 use core/forward
 use core/term
-use core/visits (type Visit)
+use core/visits (type Visit, Effect)
 use data/list
 use data/table
 use generate/constant (settled_using, type Values, stored_rows)
@@ -17,7 +18,7 @@ use machine/link (Piece)
 
 Function = Function {name : Text, closed : Bool, arity : ℤ, references : List Text, demands : List Facts, output : Piece × ℤ}
 Proof    = Proof {term : Array Byte, ranges : Text}
-Batch    = Batch {stamp : Def → Array Byte, describe : ℤ × (ℤ → Span) → Text, values : Values, visits : Table Visit, lent : Lent, functions : Table (Proof × Function)}
+Batch    = Batch {stamp : Def → Array Byte, describe : ℤ × (ℤ → Span) → Text, restore : Text → Maybe (List Span), values : Values, visits : Table Visit, lent : Lent, functions : Table (Proof × Function)}
 Compiled = Compiled {lent : Lent, groups : Table (List Function)}
 Source   = Lowered Def ⊎ CompiledIn Text Function
 Job      = Fresh Text Def (List Text) (List Facts) ⊎ Reuse Text Function
@@ -26,10 +27,31 @@ Missing  = Missing
 
 empty = Compiled {lent = all_owned, groups = Empty}
 
-released : Batch × Build × Table (ℤ × ℤ) × List Def × (Text → Bool) → List Function × Batch
-  before, build, shapes, defs, unchanged ↦ (map rows (_, f ↦ f), before {lent, functions = fold rows Empty (table, (key, f) ↦ put table f.name (key, f))})
-      where fixed = entries (stored_rows before.values) = entries shapes,
-            jobs = ranged shapes defs (d, count, at, finish ↦ identified before d.name (before.describe count at) (fixed ∧ unchanged d.name) finish),
+released : Batch × Build × Table (ℤ × ℤ) × List Def × Effect → List Function × Batch
+  before, build, shapes, defs, effect ↦ (map rows (_, f ↦ f), before {lent, functions = fold rows Empty (table, (key, f) ↦ put table f.name (key, f))})
+      where fixed = entries (stored_rows before.values) = entries shapes, plain = map∥ defs unboxed,
+            (rows, lent) = reused before build shapes plain fixed effect ▷ (
+            Some ready ↦ ready;
+            None ↦ compiled before build shapes plain fixed effect)
+
+reused : Batch × Build × Table (ℤ × ℤ) × List Def × Bool × Effect → Maybe (List (Proof × Function) × Lent)
+  before, build, shapes, defs, True, Effect unchanged (Some changes)  ↦ try_map defs (d ↦ find before.functions d.name ▷ (
+      Some (key, f) ↦ (key, (_ ↦ d), Reuse d.name f) when unchanged d.name;
+      Some (key, _) ↦ before.restore key.ranges ▷ (
+      Some spans ↦ sharpened_with shapes d spans ▷ (Some body ↦ identified before d.name key.ranges False (_ ↦ body); None ✗ Missing);
+      None ✗ Missing);
+      None ✗ Missing)) ▷ (
+          jobs ↦ (lent = before.lent) ▷ (
+          True ↦ Some (map jobs (key, _, job ↦ (key, final build before.lent lent True job ▷ (Ready f ↦ f; Recompile _ f ↦ f))), lent);
+          False ↦ None)
+          where lent = borrowed (flatten (map jobs (_, _, job ↦ demands job)));
+          ✗ _ ↦ None)
+      when every changes (old, d ↦ old.closed = d.closed ∧ names_in_term old.body [] = names_in_term d.body []) ∧ same_rules shapes defs (map changes (old, d ↦ (unboxed old, unboxed d)))
+  _, _, _, _, _, _  ↦ None
+
+compiled : Batch × Build × Table (ℤ × ℤ) × List Def × Bool × Effect → List (Proof × Function) × Lent
+  before, build, shapes, defs, fixed, effect ↦ (rows, lent)
+      where jobs = ranged shapes defs (d, count, at, finish ↦ identified before d.name (before.describe count at) (fixed ∧ effect.unchanged d.name) finish),
             lent = borrowed (flatten (map jobs (_, _, job ↦ demands job))), same = before.lent = lent,
             rows = map∥ jobs (key, lower, job ↦ (key, final build before.lent lent same job ▷ (Ready f ↦ f; Recompile _ f ↦ replaced build lent f (lower ()))))
 
