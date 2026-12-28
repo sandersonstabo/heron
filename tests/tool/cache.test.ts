@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   readdirSync,
   rmSync,
   statSync,
@@ -264,6 +265,11 @@ test("only a publication collects missing projects and records idle for thirty d
   const expired = add();
   const active = add();
   const recent = add();
+  const interrupted = add();
+  const unrelated = add();
+  renameSync(interrupted.path, interrupted.path + ".next");
+  renameSync(unrelated.path, unrelated.path + ".next");
+  writeFileSync(unrelated.path + ".next", readFileSync(missing.path));
   const old = new Date(Date.now() - 31 * 86400000);
   const earlier = new Date(Date.now() - 29 * 86400000);
   utimesSync(recent.path, earlier, earlier);
@@ -276,10 +282,13 @@ test("only a publication collects missing projects and records idle for thirty d
   expect(check().status).toBe(0);
   expect(existsSync(missing.path)).toBe(true);
   expect(existsSync(expired.path)).toBe(true);
+  expect(existsSync(interrupted.path + ".next")).toBe(true);
   change("main.heron", "\n" + files["main.heron"]);
   expect(check().status).toBe(0);
   expect(existsSync(missing.folder)).toBe(false);
   expect(existsSync(expired.folder)).toBe(false);
+  expect(existsSync(interrupted.folder)).toBe(false);
+  expect(existsSync(unrelated.path + ".next")).toBe(true);
   expect(existsSync(active.path)).toBe(true);
   expect(existsSync(recent.path)).toBe(true);
 });
