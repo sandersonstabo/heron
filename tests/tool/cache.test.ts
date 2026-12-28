@@ -574,6 +574,45 @@ picked : Array Byte × 0‥ → Text
   }
 });
 
+test.each(["debug", "release"])("a changed guest file updates its answer, type and reader inputs in %s", (profile) => {
+  const main = `use std/language/code
+use "prefix.txt" as prefix
+
+value : Text × List Part → Code ✗ Flaw
+  _, [Raw "number"] ↦ Count 17
+  p, [Raw t] ↦ Letters (p ⧺ t)
+  _, _ ✗ Flaw 0 0 "expected one word"
+
+reader word = value prefix
+use word "first.txt" as first
+use word "last.txt" as last
+
+main : Text → Text
+  t ↦ first ⧺ t ⧺ last
+`;
+  const { change, build, check } = project({
+    "main.heron": main,
+    "prefix.txt": "before",
+    "first.txt": "one",
+    "last.txt": "two",
+  });
+  expect(build(profile).status).toBe(0);
+  change("first.txt", "two");
+  expect(check().status).toBe(0);
+  expect(build(profile).status).toBe(0);
+  change("last.txt", "three");
+  expect(build(profile).status).toBe(0);
+  change("first.txt", "number");
+  expect(check().stderr).toContain("TYPE_MISMATCH");
+  change("first.txt", "four");
+  change("prefix.txt", "after");
+  expect(build(profile).status).toBe(0);
+  change("last.txt", "⟨7⟩");
+  expect(build(profile).stderr).toContain("GUEST_WRONG");
+  change("last.txt", "two");
+  expect(build(profile).status).toBe(0);
+});
+
 test("a release constant follows the helper selected by a closure across checks", () => {
   const main = `use leaf
 
