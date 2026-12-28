@@ -345,6 +345,27 @@ test("checks drop stale lowered definitions and the next build fills only the cu
   }
 });
 
+test("a release constant follows the helper selected by a closure across checks", () => {
+  const main = `use leaf
+
+apply_to : (Text → Text) × Text → Text
+  f, t ↦ f t
+
+message = apply_to decorate "hello"
+
+main : Text → Text
+  t ↦ message ⧺ t
+`;
+  const leaf = (body: string) => `gives decorate\n\ndecorate : Text → Text\n  t ↦ ${body}\n`;
+  const { change, check, build } = project({ "main.heron": main, "leaf.heron": leaf('t ⧺ "!"') });
+  expect(build("release").status).toBe(0);
+  for (const body of ['"[" ⧺ t ⧺ "]"', "t", 't ⧺ "!"']) {
+    change("leaf.heron", leaf(body));
+    expect(check().status).toBe(0);
+    expect(build("release").status).toBe(0);
+  }
+});
+
 test.each(["debug", "release"])("%s callers and shared values follow callee ownership across intervening checks", (profile) => {
   const header = "use leaf\n\ncall : Text → Text\n  t ↦ leaf t\n\n";
   const main = 'greeting = call "🍂"\n\nmain : Text → Text\n  t ↦ call t ⧺ t ⧺ greeting\n';
