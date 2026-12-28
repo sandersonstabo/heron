@@ -1,0 +1,91 @@
+gives emit
+
+use shader/syntax
+use shader/interface
+use shader/spirv
+use shader/literal (number)
+use shader/expressions
+use shader/operators (compatible)
+use shader/statements (definition)
+use std/data/list (numbered, try_fold, zip)
+
+Module = Module Writer Scope
+
+emit : List Declaration × Interface → Array Word ✗ Flaw
+  ds, io ↦ to_words both fragment
+      where made = try_fold ds (Module first_writer []) declared, (_, a) = wrapped made io.vertex io.inputs io.varying,
+            (fragment, both) = wrapped a io.fragment io.varying [Field io.fragment.name f4 (Location 0 False)]
+
+to_words : Module × ℤ → Array Word
+  Module s _, id ↦ binary s id
+
+declared : Module × Declaration → Module ✗ Flaw
+  Module s env, d ↦ Module a (((named d).word, binding) ∷ env)
+      where (binding, a) = add s env d
+
+add : Writer × Scope × Declaration → Binding × Writer ✗ Flaw
+  s, _, Struct t fields             ↦ (Structure fields, declare_record a t.word fields)
+      where _ = require (fields ≠ []) t "a shader struct cannot be empty", _ = try_fold fields [] checked_field, a = fold fields s (w, f ↦ declare_array w f.kind)
+  s, env, Resource f binding        ↦ (Global ptr, decorate (decorate b ptr.id [34, 0]) ptr.id [33, binding])
+      where (storage, a) = f.kind = Texture2D ▷ (True ↦ (0, s); False ↦ (2, uniform_block s env f)), (ptr, b) = variable a storage f.kind
+  s, _, Constant t ty (Leaf value)  ↦ (Bound x, a)
+      where (kind, bits) = number value, _ = compatible t ty kind, (x, a) = literal s ty bits
+  _, _, Constant t _ _              ✗ wrong t "a shader const needs one numeric literal"
+  s, env, Routine f                 ↦ (Callable f id, a)   where (id, a) = definition s env f
+
+checked_field : List Text × Field → List Text ✗ Flaw
+  names, f ↦ f.name.word ∷ names
+      where _ = require (¬ contains names f.name.word) f.name "this field was already declared",
+            _ = require (f.kind ▷ (Lanes _ _ ↦ True; Fixed (Lanes b 4) _ ↦ b ≠ Truth; _ ↦ False)) f.name "expected a scalar, vector or array of four-lane vectors"
+
+contains : List Text × Text → Bool
+  [], _         ↦ False
+  n ∷ ns, name  ↦ n = name ∨ contains ns name
+
+uniform_block : Writer × Scope × Field → Writer ✗ Flaw
+  s, env, Field t (Record name) _  ↦ lookup env name ▷ (
+      Some (Structure fields) ↦ offsets fields True ▷ (_, positions ↦ fold (numbered positions) (block_type s (Record name)) (w, (i, offset) ↦ member_offset w (Record name) i offset));
+      _ ✗ wrong t "declare the uniform struct before the binding")
+  _, _, f                          ✗ wrong f.name "expected a uniform struct"
+
+wrapped : Module × Function × List Field × List Field → ℤ × Module ✗ Flaw
+  Module s env, f, inputs, outputs ↦ (id, Module done env)
+      where (input_variables, a) = stage_variables s inputs 1, (output_variables, b) = stage_variables a outputs 3, (id, _, head, c) = begin b Void [],
+            (values, d) = loaded c input_variables, (param, g) = result d (input_type f) 80 (ids values),
+            (answer, h) = call_stage g env f param, last = f.stage = Vertex ▷ (
+            True ↦ fold (numbered (zip outputs output_variables)) h (builder, (index, (field, ptr)) ↦ saved_field builder answer index field ptr);
+            False ↦ fold output_variables h (builder, ptr ↦ save builder ptr answer)),
+            done = entry (finish (statement last 253 []) head) f.stage id (input_variables ⧺ output_variables)
+
+input_type : Function → Type
+  f ↦ f.params ▷ ([field] ↦ field.kind; _ ↦ Void)
+
+call_stage : Writer × Scope × Function × ValueId → ValueId × Writer ✗ Flaw
+  s, env, fn, arg ↦ lookup env fn.name.word ▷ (
+      Some (Callable _ id) ↦ function_call s fn.name fn id [arg];
+      _ ✗ wrong fn.name "missing shader entry point")
+
+stage_variables : Writer × List Field × ℤ → List ValueId × Writer
+  s, [], _            ↦ ([], s)
+  s, f ∷ fs, storage  ↦ (x ∷ rest, b)
+      where (x, a) = variable s storage f.kind, (rest, b) = stage_variables (at_slot a x.id f.slot storage) fs storage
+
+at_slot : Writer × ℤ × Slot × ℤ → Writer
+  s, id, Position, 1         ↦ decorate s id [11, 15]
+  s, id, Position, _         ↦ decorate s id [11, 0]
+  s, id, VertexIndex, _      ↦ decorate s id [11, 42]
+  s, id, InstanceIndex, _    ↦ decorate s id [11, 43]
+  s, id, Location n flat, _  ↦ decorate (flat ▷ (True ↦ decorate s id [14]; False ↦ s)) id [30, n]
+  s, _, Plain, _             ↦ s
+
+loaded : Writer × List ValueId → List ValueId × Writer
+  s, []          ↦ ([], s)
+  s, ptr ∷ ptrs  ↦ (x ∷ xs, b)   where (x, a) = load s ptr, (xs, b) = loaded a ptrs
+
+saved_field : Writer × ValueId × ℤ × Field × ValueId → Writer
+  s, answer, index, field, ptr ↦ save b ptr x
+      where (part, a) = extract s answer field.kind index,
+            (x, b) = field.slot = Position ▷ (True ↦ clip_position a part; False ↦ (part, a))
+
+clip_position : Writer × ValueId → ValueId × Writer
+  s, position ↦ insert b position reflected 1   where (y, a) = extract s position f32 1, (reflected, b) = result a f32 127 [y.id]
