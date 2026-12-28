@@ -104,3 +104,30 @@ test.each(["debug", "release"])("the first unequal byte or the shorter prefix de
   });
   expect(answers_of(comparisons, profile)(pairs.map(([a, b]) => a + "|" + b))).toEqual(expected);
 });
+
+const copies = String.raw`use std/data/words (copied_in)
+use std/encoding/hex (to_hex)
+use std/text/text (lines)
+
+copy : Text → Text
+  t ↦ to_hex (freeze (copied_in (thaw src) to src from n)) ⧺ " " ⧺ to_hex src
+      where n = #(bytes t), src = bytes (t ⧺ "0123456789abcdef"), from = n mod 16, to = 16 - from
+
+main : Text → Text
+  t ↦ join (map (lines t) copy) "\n"
+`;
+
+test.each(["debug", "release"])("copying a slice preserves the source and both neighbours in %s", (profile) => {
+  const sizes = [8, 32, 64, 128, 192, 256, 512, 2048, 4096].flatMap((n) =>
+    Array.from({ length: 17 }, (_, i) => n - 8 + i),
+  );
+  const inputs = sizes.map((n) => "abcdefghijklmnopqrstuvwxyz".repeat(Math.ceil(n / 26)).slice(0, n));
+  const expected = inputs.map((t) => {
+    const src = Buffer.from(t + "0123456789abcdef");
+    const dest = Buffer.from(src);
+    const from = t.length % 16;
+    src.copy(dest, 16 - from, from, from + t.length);
+    return dest.toString("hex") + " " + src.toString("hex");
+  });
+  expect(answers_of(copies, profile)(inputs)).toEqual(expected);
+});
