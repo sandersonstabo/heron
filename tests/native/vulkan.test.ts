@@ -114,6 +114,14 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
     check_image(image);
   });
 
+  test("overlapping triangles cover a shared edge and later commands cover earlier ones", () => {
+    const draw = program(profile, read("tests/native/vulkan/layers.heron"));
+    const result = draw("");
+    expect(result.status, result.stderr).toBe(0);
+    const row = "ff0000ff".repeat(13) + "00ff00ff".repeat(18) + "0000ffff".repeat(6);
+    expect(result.bytes.toString("hex")).toBe(row.repeat(23));
+  });
+
   test("drawing a second frame leaves the first independent of the mapped buffer", () => {
     const twice = renderer.replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    (gpu, blank) ← (gpu, encoded width height []) @ draw_scene
     ← gpu @ close_renderer
@@ -223,6 +231,13 @@ describe.each(["debug", "release"])("Wayland swapchain in a %s build", { skip: w
     expect(await app.read(), app.errors()).toBe("closed");
     expect(await app.status(), app.errors()).toBe(0);
     expect(app.errors()).toBe("");
+  });
+
+  test("a missing driver at the first paint reports the Vulkan error", async () => {
+    const result = run("env", "", "-u", "WAYLAND_SOCKET", "-u", "VK_ICD_FILENAMES", ...await desktop(), "VK_DRIVER_FILES=/absent", exe);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("vkCreateInstance failed");
+    expect(result.stderr).not.toMatch(/VUID-|Validation Error/u);
   });
 
   test("cancelling with an acquired image closes the connection without presenting", async () => {
