@@ -1,17 +1,17 @@
 # A window on Wayland
 
-Set `HERON` to the absolute path of the Heron checkout and run `pnpm build` there. In an empty directory, fetch the [frozen window package](https://github.com/sandersonstabo/heron/blob/7f21047702f1f1bcbdc6dd796ad68da0e714502d/wayland-x86_64-linux-gnu.tar.xz). It includes the [example](../packages/wayland/src/main.heron), [software drawing code](../packages/wayland/src/picture.heron), application modules, adapters, objects and pins. Review the contents before use.
+Set `HERON` to the absolute path of the Heron checkout and run `pnpm build` there. In an empty directory, fetch the [frozen window package](https://github.com/sandersonstabo/heron/blob/0551f1f368cec1e2d927dbb82bd215c0c9c234e9/wayland-x86_64-linux-gnu.tar.xz). It includes the [example](../packages/wayland/src/main.heron), [software drawing code](../packages/wayland/src/picture.heron), application modules, adapters, objects and pins. Review the contents before use.
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 7f21047702f1f1bcbdc6dd796ad68da0e714502d:wayland-x86_64-linux-gnu.tar.xz > wayland.tar.xz
-echo 'c162fc400f241d44f063f5f19031dc9b57c22818939cc1e05019db29022a4776  wayland.tar.xz' | sha256sum -c -
+git -C "$HERON" show 0551f1f368cec1e2d927dbb82bd215c0c9c234e9:wayland-x86_64-linux-gnu.tar.xz > wayland.tar.xz
+echo '893800d6583a5df408c7a823d4b70a315b37bc2477aca8d48054207694137fe6  wayland.tar.xz' | sha256sum -c -
 tar -xJf wayland.tar.xz
 "$HERON/build/heron" build --profile=release main.heron lake
 ./lake
 ```
 
-The package targets x86-64 Linux with glibc 2.34 or newer, `libwayland-client.so.0`, `libwayland-cursor.so.0` and `libxkbcommon.so.0`. It was built on Ubuntu 24.04. Use a Wayland session with `wl_compositor` version 3 or newer, `wl_shm` and `xdg_wm_base`. The client uses the session's usual `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`. Press Escape or close the window to finish. Title bars depend on the compositor.
+The package targets x86-64 Linux with glibc 2.34 or newer, `libwayland-client.so.0`, `libwayland-cursor.so.0` and `libxkbcommon.so.0`. It was built on Ubuntu 24.04. Use a Wayland session with `wl_compositor` version 3 or newer, `wl_shm` and `xdg_wm_base`. The client uses the session's usual `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`. The client asks for a compositor title bar when the protocol is available. Sway supplies one. [WSLg](https://github.com/microsoft/wslg/issues/1064) and [GNOME on Wayland](https://discourse.gnome.org/t/proper-way-to-render-window-decorations-on-wayland-for-non-gtk-apps/6734/5) expect clients to draw their own. Both examples therefore appear without a title bar or a close button there. Use the compositor’s window controls to move or resize the window. Press Escape to close either example.
 
 ## The event loop
 
