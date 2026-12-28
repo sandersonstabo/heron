@@ -7,6 +7,8 @@ use machine/code as m (Code, size, sequence, then, then3, then4, then5, then6)
 use machine/features as cpu (Feature, Features, x86_64)
 use machine/scalar (extract, zero_high)
 use machine/encode
+use machine/model (Ran)
+use machine/model as model
 use core/alive
 use core/layout
 use core/slide (slide)
@@ -17,7 +19,9 @@ use core/prefix (prefix_code)
 use core/reciprocal
 use core/rename (larger)
 use core/search (search_call)
+use core/evaluate as evaluator (Data)
 use core/term
+use std/data/array (array_of)
 use std/data/words (load16, load32, load64)
 
 Goal        = Goal {live : List ℤ, params : List ℤ, loops : Bool}
@@ -506,6 +510,103 @@ math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   "%≫", held, a, Word n, to, _     ↦ then (brought held a to) (shift_right to (n / 2))   when n ≤ 127
   "%⊕", held, a, b, to, _          ↦ then3 first second (to = y ▷ (True ↦ differing_bits to x; False ↦ then (copied to x) (differing_bits to y)))   where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
   w, held, a, b, to, grows         ↦ then (single (arithmetic w held a b grows Nothing)) (move to rax)
+
+Trial = Right ⊎ Slow ⊎ Wrong Text ⊎ Disturbed (List ℤ)
+
+trial : Text × ℤ × ℤ × ℤ × ℤ × ℤ × Bool → Trial
+  w, a, b, x, y, to, grows ↦ tried w a b (Var (grows ▷ (True ↦ 2; False ↦ 1))) (Var (grows ▷ (True ↦ 4; False ↦ 3))) x y to grows
+
+constant_trial : Text × ℤ × ℤ × ℤ × ℤ → Trial
+  w, a, k, x, to ↦ tried w a k (Var 1) (Word k) x (pool_register (x = pool_register 0 ▷ (True ↦ 1; False ↦ 0))) to False
+
+tried : Text × ℤ × ℤ × Atom × Atom × ℤ × ℤ × ℤ × Bool → Trial
+  w, a, b, left, right, x, y, to, grows ↦ model.ran (math w held left right to grows) (model.idle ((x, a) ∷ (y, b) ∷ others) [(0x100000 + scratch_place, 0)]) ▷ (
+      Lost why ↦ Wrong why;
+      Called _ ↦ Slow;
+      Done after ↦ evaluator.math w (Number a) (Number b) ▷ (
+      Number n ↦ keep others (reg, before ↦ reg ≠ to ∧ model.register after reg ≠ before) ▷ (
+      [] ↦ n ≥ -(2^63) ∧ n < 2^63 ∧ model.register after to = n mod 2^64 ▷ (True ↦ Right; False ↦ Wrong ("gave " ⧺ decimal (model.register after to)));
+      changed ↦ Disturbed (map changed (reg, _ ↦ reg)));
+      _ ↦ Wrong "no number";
+      ✗ _ ↦ Slow))
+      where held = [Held {var = grows ▷ (True ↦ 2; False ↦ 1), reg = x, slot = -1}, Held {var = grows ▷ (True ↦ 4; False ↦ 3), reg = y, slot = -1}],
+            others = keep (map (rsp ∷ r14 ∷ pool) (reg ↦ (reg, 0x100000 * (reg = r14 ▷ (True ↦ 1; False ↦ reg + 2))))) (reg, _ ↦ reg ≠ x ∧ reg ≠ y)
+
+Near = -1152921504606846976‥1152921504606846975
+Half = -1073741824‥1073741823
+Raw  = -9223372036854775808‥9223372036854775807
+Spot = 0‥9
+
+pool_register : Spot → ℤ
+  n ↦ item_at pool_registers n
+
+pool_registers = array_of pool
+
+near_operation : 0‥6 → Text
+  0  ↦ "+"
+  1  ↦ "-"
+  2  ↦ "and"
+  3  ↦ "or"
+  4  ↦ "xor"
+  5  ↦ "/"
+  _  ↦ "mod"
+
+raw_operation : 0‥6 → Text
+  0  ↦ "%+"
+  1  ↦ "%-"
+  2  ↦ "%*"
+  3  ↦ "%∧"
+  4  ↦ "%∨"
+  5  ↦ "%⊕"
+  _  ↦ "%⊠"
+
+law trial
+  ∀ which : 0‥2, value : 0‥7, k : 0‥70. trial (shifting which) (telling value) (small k) rsi r8 rdi False = Right
+  ∀ which : 0‥6, n : Near, m : Near, x : Spot, y : Spot, to : Spot. trial (near_operation which) (small n) (small m) (pool_register x) (pool_register y) (pool_register to) False = Right   when x ≠ y ∧ m ≠ 0
+  ∀ n : Half, m : Half, x : Spot, y : Spot, to : Spot. trial "*" (small n) (small m) (pool_register x) (pool_register y) (pool_register to) False = Right                           when x ≠ y
+  ∀ which : 0‥6, a : Raw, b : Raw, x : Spot, y : Spot, to : Spot. trial (raw_operation which) a b (pool_register x) (pool_register y) (pool_register to) False = Right              when x ≠ y
+  ∀ which : 0‥2, a : Raw, k : 0‥70, x : Spot, y : Spot, to : Spot. trial (which ▷ (0 ↦ "%≫"; 1 ↦ "%≪"; _ ↦ "%⋘")) a (small k) (pool_register x) (pool_register y) (pool_register to) False = Right   when x ≠ y
+  ∀ n : Near, k : 0‥70, x : Spot, y : Spot, to : Spot. trial "≫" (small n) (small k) (pool_register x) (pool_register y) (pool_register to) False = Right                           when x ≠ y
+  ∀ which : 0‥2, n : Half, m : Half, x : Spot, y : Spot, to : Spot. trial (growing which) (small n) (small m) (pool_register x) (pool_register y) (pool_register to) True = Right   when x ≠ y
+
+shifting : 0‥2 → Text
+  0  ↦ "≫"
+  1  ↦ "%≫"
+  _  ↦ "%≪"
+
+telling : 0‥7 → ℤ
+  0  ↦ 1
+  1  ↦ -1
+  2  ↦ 3
+  3  ↦ -3
+  4  ↦ 0x7FFFFFFFFFFFFFFF
+  5  ↦ -0x7FFFFFFFFFFFFFFF
+  6  ↦ 0x5555555555555555
+  _  ↦ 0x123456789ABCDEF
+
+law constant_trial
+  ∀ which : 0‥2, value : 0‥7, k : 0‥70. constant_trial (shifting which) (telling value) (small k) rsi rdi = Right
+  ∀ which : 0‥6, n : Near, k : Half, x : Spot, to : Spot. constant_trial (near_operation which) (small n) (small k) (pool_register x) (pool_register to) = Right   when k ≠ 0
+  ∀ which : 0‥6, n : Near, k : 1‥0x1FFFFFFFFFFFFFFF, x : Spot, to : Spot. constant_trial (near_operation which) (small n) (small k) (pool_register x) (pool_register to) = Right
+  ∀ which : 5‥6, n : Near, e : 0‥59, x : Spot, to : Spot. constant_trial (near_operation which) (small n) (small (2^e)) (pool_register x) (pool_register to) = Right
+  ∀ n : Half, k : Half, x : Spot, to : Spot. constant_trial "*" (small n) (small k) (pool_register x) (pool_register to) = Right
+  ∀ which : 0‥5, a : Raw, k : Raw, x : Spot, to : Spot. constant_trial (raw_operation which) a k (pool_register x) (pool_register to) = Right
+  ∀ right : Bool, a : Raw, k : 0‥70, x : Spot, to : Spot. constant_trial (right ▷ (True ↦ "%≫"; False ↦ "%≪")) a (small k) (pool_register x) (pool_register to) = Right
+  ∀ n : Near, k : 0‥70, x : Spot, to : Spot. constant_trial "≫" (small n) (small k) (pool_register x) (pool_register to) = Right
+
+growing : 0‥2 → Text
+  0  ↦ "+"
+  1  ↦ "-"
+  _  ↦ "*"
+
+is_safe : Trial × Bool → Bool
+  Right, may_be_quick  ↦ may_be_quick
+  Slow, _              ↦ True
+  _, _                 ↦ False
+
+law is_safe
+  ∀ which : 0‥2, left : 0‥7, right : 0‥7, to : Spot. is_safe (trial (growing which) (telling left) (telling right) rsi r8 (pool_register to) True) True
+  ∀ which : 0‥2, a : Raw, b : Raw, x : Spot, y : Spot, to : Spot. is_safe (trial (growing which) a b (pool_register x) (pool_register y) (pool_register to) True) (a mod 2 = 1 ∧ b mod 2 = 1)   when x ≠ y
 
 right_operand : List Held × Text × Atom → Code × ℤ
   _, w, Word n  ↦ (Nothing, rcx)   when fits_word n ∨ takes_constant w n

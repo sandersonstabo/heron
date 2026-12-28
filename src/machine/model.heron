@@ -1,0 +1,193 @@
+gives Cpu ⊎, Flags ⊎, Ran ⊎, ran, idle, register, with_register
+
+use data/slots
+use machine/code (Code)
+use machine/decode
+use machine/encode (rax, rcx, rdx)
+
+Flags = Flags {carry : Maybe Bool, zero : Maybe Bool, sign : Maybe Bool, over : Maybe Bool}
+Cpu   = Cpu {registers : Slots ℤ, memory : Slots ℤ, flags : Flags}
+Step  = Went (List ℤ) Cpu ⊎ Ended Ran
+Ran   = Done Cpu ⊎ Called Cpu ⊎ Lost Text
+
+unknown = Flags {carry = None, zero = None, sign = None, over = None}
+
+idle : List (ℤ × ℤ) × List (ℤ × ℤ) → Cpu
+  registers, memory ↦ Cpu {registers = filled registers, memory = filled memory, flags = unknown}
+
+filled : List (ℤ × ℤ) → Slots ℤ
+  pairs ↦ fold pairs Vacant (slots, (n, x) ↦ with_slot slots n (x mod 2^64))
+
+register : Cpu × ℤ → ℤ
+  cpu, n ↦ slot_for cpu.registers n ▷ (Some x ↦ x; None ↦ 0)
+
+with_register : Cpu × ℤ × ℤ → Cpu
+  cpu, n, x ↦ cpu {registers = with_slot cpu.registers n (x mod 2^64)}
+
+ran : Code × Cpu → Ran
+  code, cpu ↦ octets code ▷ (bytes ↦ stepped bytes cpu (#bytes + 1))
+
+stepped : List ℤ × Cpu × ℤ → Ran
+  bytes, cpu, left  ↦ one bytes cpu ▷ (Went rest next ↦ stepped rest next (left - 1); Ended result ↦ result)   when left > 0
+  _, _, _           ↦ Lost "too many steps"
+
+one : List ℤ × Cpu → Step
+  [], cpu                  ↦ Ended (Done cpu)
+  0xE8 ∷ _, cpu            ↦ Ended (Called cpu)
+  0x48 ∷ 0x99 ∷ rest, cpu  ↦ Went rest (with_register cpu rdx (register cpu rax ≥ 2^63 ▷ (True ↦ -1; False ↦ 0)))
+  0xEB ∷ d ∷ rest, cpu     ↦ jumped True d rest cpu
+  op ∷ d ∷ rest, cpu       ↦ decided cpu.flags (op - 0x70) ▷ (Some taken ↦ jumped taken d rest cpu; None ↦ Ended (Lost "a jump on an unknown flag"))   when op / 16 = 7
+  rex ∷ op ∷ rest, cpu     ↦ Went (dropped (constant_width rex) rest) (with_register cpu (op mod 8 + rex mod 2 * 8) (number rest (constant_width rex)))   when rex / 16 = 4 ∧ op / 8 = 23
+  op ∷ rest, cpu           ↦ Went (dropped 4 rest) (with_register cpu (op mod 8) (number rest 4))   when op / 8 = 23
+  bytes, cpu               ↦ seen_in bytes ▷ (
+      Some s ↦ meaning s ▷ (
+          Some act ↦ worked act (constant_in s) cpu ▷ (Some next ↦ Went (dropped (constant_size s) s.rest) next; None ↦ Ended (Lost "an instruction the model does not run"));
+          None ↦ Ended (Lost "an unknown instruction"));
+      None ↦ Ended (Lost "bytes that are no instruction"))
+
+jumped : Bool × ℤ × List ℤ × Cpu → Step
+  False, _, rest, cpu  ↦ Went rest cpu
+  _, d, rest, cpu      ↦ d ≥ 128 ∨ d > #rest ▷ (True ↦ Ended (Lost "a jump out of the code"); False ↦ Went (dropped d rest) cpu)
+
+constant_width : ℤ → ℤ
+  rex ↦ rex / 8 mod 2 = 1 ▷ (True ↦ 8; False ↦ 4)
+
+dropped : ℤ × List ℤ → List ℤ
+  n, _ ∷ rest  ↦ dropped (n - 1) rest   when n > 0
+  _, xs        ↦ xs
+
+number : List ℤ × ℤ → ℤ
+  x ∷ rest, n  ↦ x + 256 * number rest (n - 1)   when n > 0
+  _, _         ↦ 0
+
+constant_size : Seen → ℤ
+  s ↦ s.opcode ▷ ([0x83] ↦ 1; [0xC1] ↦ 1; [0xC0] ↦ 1; [0xF6] ↦ 1; [0x81] ↦ 4; [0x69] ↦ 4; [0xC7] ↦ 4; _ ↦ 0)
+
+constant_in : Seen → Maybe ℤ
+  s ↦ constant_size s ▷ (0 ↦ None; 1 ↦ Some (signed (number s.rest 1) 8); n ↦ Some (signed (number s.rest n) 32))
+
+decided : Flags × ℤ → Maybe Bool
+  flags, condition ↦ condition / 2 ▷ (
+      0 ↦ flags.over;
+      1 ↦ flags.carry;
+      2 ↦ flags.zero;
+      3 ↦ joined flags.carry flags.zero (a, b ↦ a ∨ b);
+      4 ↦ flags.sign;
+      6 ↦ joined flags.sign flags.over (a, b ↦ a ≠ b);
+      7 ↦ joined (joined flags.sign flags.over (a, b ↦ a ≠ b)) flags.zero (a, b ↦ a ∨ b);
+      _ ↦ None) ▷ (Some holds ↦ Some (holds = (condition mod 2 = 0)); None ↦ None)
+
+joined : Maybe Bool × Maybe Bool × (Bool × Bool → Bool) → Maybe Bool
+  Some a, Some b, f  ↦ Some (f a b)
+  _, _, _            ↦ None
+
+address : Cpu × Place → Maybe ℤ
+  cpu, At base offset  ↦ Some ((register cpu base + offset) mod 2^64)
+  cpu, Indexed base index scale offset  ↦ Some ((register cpu base + (register cpu index ≪ (scale mod 4)) + offset) mod 2^64)
+  _, _                 ↦ None
+
+value : Cpu × ℤ × Place → Maybe ℤ
+  cpu, width, Whole n  ↦ Some (low (register cpu n) width)
+  cpu, _, High n       ↦ Some (register cpu n / 256 mod 256)
+  cpu, width, place    ↦ address cpu place ▷ (Some at ↦ slot_for cpu.memory at ▷ (Some x ↦ Some (low x width); None ↦ None); None ↦ None)
+
+low : ℤ × ℤ → ℤ
+  x, 8   ↦ x mod 2^8
+  x, 16  ↦ x mod 2^16
+  x, 32  ↦ x mod 2^32
+  x, _   ↦ x mod 2^64
+
+written : Cpu × ℤ × Place × ℤ → Maybe Cpu
+  cpu, 64, Whole n, x     ↦ Some (with_register cpu n x)
+  cpu, 32, Whole n, x     ↦ Some (with_register cpu n (x mod 2^32))
+  cpu, width, Whole n, x  ↦ Some (with_register cpu n (before - low before width + low x width))   where before = register cpu n
+  _, 64, High _, _        ↦ None
+  cpu, 64, place, x       ↦ address cpu place ▷ (Some at ↦ Some (cpu {memory = with_slot cpu.memory at (x mod 2^64)}); None ↦ None)
+  _, _, _, _              ↦ None
+
+is_negative : ℤ × ℤ → Bool
+  x, width ↦ low x width ≠ low x width mod (half width)
+
+half : ℤ → 1‥0x8000000000000000
+  8   ↦ 2^7
+  16  ↦ 2^15
+  32  ↦ 2^31
+  _   ↦ 2^63
+
+valued : ℤ × ℤ → ℤ
+  x, width ↦ is_negative x width ▷ (True ↦ low x width - 2 * half width; False ↦ low x width)
+
+shown : Flags × ℤ × ℤ → Flags
+  flags, x, width ↦ flags {zero = Some (low x width = 0), sign = Some (is_negative x width)}
+
+worked : Act × Maybe ℤ × Cpu → Maybe Cpu
+  Act "lea" width to from _, _, cpu          ↦ address cpu from ▷ (Some at ↦ written cpu width to at; None ↦ None)
+  Act "wide imul" 64 _ from _, _, cpu        ↦ value cpu 64 from ▷ (Some b ↦ Some (widened cpu (valued (register cpu rax) 64 * valued b 64)); None ↦ None)
+  Act "wide mul" 64 _ from _, _, cpu         ↦ value cpu 64 from ▷ (Some b ↦ Some (widened cpu (register cpu rax * b)); None ↦ None)
+  Act "wide idiv" 64 _ from _, _, cpu        ↦ value cpu 64 from ▷ (Some b ↦ divided cpu (valued b 64); None ↦ None)
+  Act "imul" width to from _, constant, cpu  ↦ (value cpu width to, value cpu width from) ▷ (
+      Some a, Some b ↦ product cpu width to b (constant ▷ (Some n ↦ n; None ↦ valued a width));
+      _, _ ↦ None)
+  Act w width to from _, constant, cpu       ↦ (value cpu width to, second w constant width from cpu) ▷ (Some a, Some b ↦ operated w width to a b cpu; _, _ ↦ None)
+
+second : Text × Maybe ℤ × ℤ × Place × Cpu → Maybe ℤ
+  _, Some n, width, _, _     ↦ Some (low n width)
+  w, None, width, from, cpu  ↦ value cpu (is_shift w ▷ (True ↦ 8; False ↦ width)) (is_shift w ▷ (True ↦ Whole rcx; False ↦ from))
+
+is_shift : Text → Bool
+  w ↦ w = "shl" ∨ w = "shr" ∨ w = "sar" ∨ w = "rol" ∨ w = "ror"
+
+widened : Cpu × ℤ → Cpu
+  cpu, n ↦ with_register (with_register cpu rax n) rdx (n / 2^64) ▷ (after ↦ after {flags = unknown})
+
+divided : Cpu × ℤ → Maybe Cpu
+  _, 0    ↦ None
+  cpu, d  ↦ quotient ≥ -(2^63) ∧ quotient < 2^63 ▷ (True ↦ Some (with_register (with_register cpu rax quotient) rdx (n - quotient * d) ▷ (after ↦ after {flags = unknown})); False ↦ None)
+      where n = valued (register cpu rdx) 64 * 2^64 + register cpu rax, quotient = toward_zero n d
+
+toward_zero : ℤ × ℤ → ℤ
+  n, d ↦ (n < 0) = (d < 0) ▷ (True ↦ size n / size d; False ↦ -(size n / size d))
+
+size : ℤ → ℤ
+  n ↦ n < 0 ▷ (True ↦ -n; False ↦ n)
+
+product : Cpu × ℤ × Place × ℤ × ℤ → Maybe Cpu
+  cpu, width, to, a, b ↦ written (cpu {flags = unknown {carry = Some lost, over = Some lost}}) width to exact
+      where exact = valued a width * b, lost = exact ≠ valued exact width
+
+operated : Text × ℤ × Place × ℤ × ℤ × Cpu → Maybe Cpu
+  "mov", width, to, _, b, cpu  ↦ written cpu width to b
+  "add", width, to, a, b, cpu  ↦ written (cpu {flags = shown (unknown {carry = Some (a + b ≥ 2 * half width), over = Some (valued a width + valued b width ≠ valued (a + b) width)}) (a + b) width}) width to (a + b)
+  "sub", width, to, a, b, cpu  ↦ written (cpu {flags = difference a b width}) width to (a - b)
+  "cmp", width, _, a, b, cpu   ↦ Some (cpu {flags = difference a b width})
+  "and", width, to, a, b, cpu  ↦ written (cpu {flags = plain (a ∧ b) width}) width to (a ∧ b)
+  "or", width, to, a, b, cpu   ↦ written (cpu {flags = plain (a ∨ b) width}) width to (a ∨ b)
+  "xor", width, to, a, b, cpu  ↦ written (cpu {flags = plain (a ⊕ b) width}) width to (a ⊕ b)
+  "test", width, _, a, b, cpu  ↦ Some (cpu {flags = plain (a ∧ b) width})
+  "neg", width, to, a, _, cpu  ↦ written (cpu {flags = difference 0 a width}) width to (-a)
+  w, width, to, a, count, cpu  ↦ (counted = 0 ▷ (True ↦ written cpu width to a; False ↦ written (cpu {flags = w = "rol" ∨ w = "ror" ▷ (True ↦ unknown; False ↦ shown unknown result width)}) width to result))
+      when is_shift w
+      where counted = count mod (width = 64 ▷ (True ↦ 64; False ↦ 32)), result = shifted w width a counted
+  _, _, _, _, _, _             ↦ None
+
+shifted : Text × ℤ × ℤ × ℤ → ℤ
+  "shl", _, a, n      ↦ a * 2^(n mod 64)
+  "shr", width, a, n  ↦ low a width / 2^(n mod 64)
+  "sar", width, a, n  ↦ valued a width / 2^(n mod 64)
+  "rol", width, a, n  ↦ turned a (n mod width_from width) width
+  _, width, a, n      ↦ turned a ((width - n) mod width_from width) width
+
+width_from : ℤ → 1‥64
+  8   ↦ 8
+  16  ↦ 16
+  32  ↦ 32
+  _   ↦ 64
+
+turned : ℤ × ℤ × ℤ → ℤ
+  a, n, width ↦ low a width * 2^(n mod 64) + low a width / 2^((width - n) mod 128)
+
+difference : ℤ × ℤ × ℤ → Flags
+  a, b, width ↦ shown (unknown {carry = Some (a < b), over = Some (valued a width - valued b width ≠ valued (a - b) width)}) (a - b) width
+
+plain : ℤ × ℤ → Flags
+  x, width ↦ shown (unknown {carry = Some False, over = Some False}) x width
