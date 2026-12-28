@@ -99,3 +99,36 @@ test.each(["debug", "release"])("compacting overlapping hash prefixes preserves 
   const inputs = Array.from({ length: 25 }, (_, n) => "x".repeat(n));
   expect(answers_of(colliding_prefixes, profile)(inputs)).toEqual(inputs.map(() => "ok"));
 });
+
+const folded = String.raw`use std/data/table
+use std/text/text (lines, words)
+
+main : Text → Text
+  t ↦ join (map (lines t) (s ↦ checked (words s))) "\n"
+
+checked : List Text → Text
+  xs ↦ "changed order" when ¬ preserved xs
+  xs ↦ join (map (words "a b c") (k ↦ find seen k ▷ (Some n ↦ decimal n; None ↦ "-"))) ","
+      where seen = fold xs empty (table, k ↦ changed table k (size table) (n ↦ n + size table))
+
+preserved : List Text → Bool
+  xs ↦ counted = expected ∧ entries counted = entries expected ∧ drop more "extra" = counted ∧ find more "extra" = Some 7
+      where counted = fold xs empty (table, k ↦ changed table k (2^80) (n ↦ n + scalars k)), expected = fold xs empty step, more = put counted "extra" 7
+
+step : Table ℤ × Text → Table ℤ
+  table, k ↦ changed table k (2^80) (n ↦ n + scalars k)
+`;
+
+test.each(["debug", "release"])("folded updates retain hash order and let callbacks read the previous table in %s", (profile) => {
+  const rows = [0, 1, 8, 13, 14, 16, 255, 256, 1024, 2049].map((n) => {
+    const keys = Array.from({ length: n }, (_, i) => ["a", "b", "c"][i] ?? "🌿" + i);
+    const repeats = n === 256 ? Array.from({ length: 140 }, () => keys).flat() : [];
+    return n === 0 ? keys : [...keys, ...keys.toReversed(), ...repeats, "a", "a"];
+  });
+  const expected = rows.map((items) => {
+    const seen = new Map<string, number>();
+    for (const k of items) seen.set(k, (seen.get(k) ?? seen.size) + seen.size);
+    return ["a", "b", "c"].map((k) => seen.get(k) ?? "-").join(",");
+  });
+  expect(answers_of(folded, profile)(rows.map((items) => items.join(" ")))).toEqual(expected);
+});
