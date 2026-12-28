@@ -253,12 +253,12 @@ When any operation uses `through:`, only the named entry points come from the sh
 
 The [program](../packages/vulkan/src/main.heron) passes a list of [draw commands](../packages/vulkan/src/scene.heron) to `rendered width height commands`. This [script](../packages/vulkan/src/drawing.heron) returns the device name and a packed array of RGBA bytes, top row first. It owns the renderer and closes it on success or refusal. The [Wayland example](graphics.md#draw-with-vulkan) uses the same scene. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write.
 
-The [44,648-byte package](https://github.com/sandersonstabo/heron/blob/14d2c1607e5b46f23f613e7ead1f73f28ce148f0/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
+The [44,692-byte package](https://github.com/sandersonstabo/heron/blob/e3ab3308e68d5ba3b2175a05955ff1de6618134e/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 14d2c1607e5b46f23f613e7ead1f73f28ce148f0:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
-echo 'a9fad985fab5bd4f870b7a1ed0b180ba53a393e9cfad64d816f745f5063493d4  drawing.tar.xz' | sha256sum -c -
+git -C "$HERON" show e3ab3308e68d5ba3b2175a05955ff1de6618134e:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
+echo '7f8f5279a947f793099a71d187f737e157378a363d9569c14dacceeda882af46  drawing.tar.xz' | sha256sum -c -
 tar -xJf drawing.tar.xz
 ```
 
@@ -299,7 +299,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c vendor/renderer.c -o vendor/rende
   --load libvulkan.so.1 renderer.o -- cc -Ivendor >> proposed
 ```
 
-Review the manifests, adapters and objects, then move `proposed` to `heron.native`. Run the tests from the checkout with either package. Set `VK_DRIVER_FILES` as above. The tests use ImageMagick to decode the PNG. They calculate coverage from the four [standard sample locations](https://docs.vulkan.org/spec/latest/chapters/primsrast.html#primsrast-multisampling) and interpolate colour at the pixel centre. Each RGB channel may differ by one after rounding. Empty background pixels and every alpha byte must match exactly. The tests also cover overlapping triangles, a second draw on the same device, malformed commands and driver errors.
+Review the manifests, adapters and objects, then move `proposed` to `heron.native`. Run the tests from the checkout with either package. Set `VK_DRIVER_FILES` as above. The tests use ImageMagick to decode the PNG. They calculate coverage from the four [standard sample locations](https://docs.vulkan.org/spec/latest/chapters/primsrast.html#primsrast-multisampling) and interpolate colour at the pixel centre. Each RGB channel may differ by one after rounding. Empty background pixels and every alpha byte must match exactly. The tests also cover overlapping triangles, growing and reusing a vertex buffer, malformed commands and driver errors.
 
 ```sh
 export HERON_VULKAN="$PWD"
