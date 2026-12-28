@@ -8,7 +8,7 @@ export type Goal = "build" | "test";
 export type Files = Readonly<Record<string, string>>;
 
 const folder = mkdtempSync(join(tmpdir(), "heron-"));
-afterAll(() => rmSync(folder, { recursive: true, force: true }), 120_000);
+afterAll(() => rmSync(folder, { recursive: true, force: true }));
 const names = { count: 0 };
 export const new_path = (name: string): string => join(folder, `${(names.count += 1)}-${name}`);
 
