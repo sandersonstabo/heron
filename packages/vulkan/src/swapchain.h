@@ -10,6 +10,7 @@ int open_screen(PFN_vkGetInstanceProcAddr get, const char *title, uint32_t width
 int next_image(screen *s, Notice *out);
 int resize_screen(screen *s, uint32_t width, uint32_t height);
 int refresh_screen(screen *s);
+int screen_pages(screen *s, uint32_t *out);
 int present_image(screen *s, const uint8_t *plan, size_t length, const uint8_t *commands, size_t size);
 int discard_image(screen *s);
 void wake_screen(screen *s);

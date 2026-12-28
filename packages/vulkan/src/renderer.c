@@ -321,6 +321,7 @@ void close_renderer(renderer *r) {
         if (r->pool) r->vkDestroyCommandPool(r->device, r->pool, NULL);
         release_programs(r);
         release_textures(r);
+        release_pages(r);
         release_pass(r);
         unmap(r, &r->pixels);
         unmap(r, &r->stream);

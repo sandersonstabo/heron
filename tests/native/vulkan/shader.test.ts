@@ -59,7 +59,7 @@ test.each(cases)("a shader with %s changed to %s fails in the guest file", (from
 });
 
 test.each([
-  ["grain : Texture", "grain : Array Byte", "texture", "Texture"],
+  ["grain : Texture", "grain : Array Byte", "texture", "Texture or Page"],
   ["layer : 0‥4294967295", "layer : ℤ", "vertex", "0‥4294967295"],
   ["tide : F32", "tide : F64", "uniform", "F32"],
 ])("a host field %s cannot be supplied as %s", (field, other, context, hint) => {

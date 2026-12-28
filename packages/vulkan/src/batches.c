@@ -17,6 +17,7 @@ typedef struct {
     VkExtent2D extent;
     const uint8_t *pixels;
     Texture *texture;
+    VkImageView page;
     bool used;
 } Source;
 
@@ -36,25 +37,6 @@ typedef struct {
     Draw *draws;
     size_t bytes;
 } Frame;
-
-typedef struct {
-    const uint8_t *data;
-    size_t size;
-} Input;
-
-static uint32_t word(const uint8_t *data) {
-    uint32_t n;
-    memcpy(&n, data, 4);
-    return n;
-}
-
-static const uint8_t *take(Input *input, size_t size) {
-    if (size > input->size) return NULL;
-    const uint8_t *data = input->data;
-    input->data += size;
-    input->size -= size;
-    return data;
-}
 
 static int storage(renderer *r, Frame *f) {
     size_t size = f->count * sizeof(Draw) + f->images * sizeof(Source) + f->programs * sizeof(Program *);
@@ -88,6 +70,10 @@ static int sources(renderer *r, Frame *f, Input *input) {
         const uint8_t *p = take(input, 8);
         if (!p) return heron_error(-EINVAL, "missing shader texture");
         uint32_t w = word(p), h = word(p + 4);
+        if (!w && h) {
+            CHECK(page_view(r, h, input, &f->sources[i].page));
+            continue;
+        }
         if (!w || !h || w > max || h > max || w > input->size / 4 / h)
             return heron_error(-EINVAL, "expected a texture with four bytes per pixel within device limits");
         f->sources[i].extent = (VkExtent2D){w, h};
@@ -181,7 +167,8 @@ static int decode(renderer *r, Frame *f, const uint8_t *plan, size_t length, Inp
     CHECK(finite_floats(header, 16));
     memcpy(f->background.color.float32, header, 16);
     uint32_t count = word(header + 16);
-    if (length == 4 && word(plan) == 2) {
+    if (length == 4 && (word(plan) == 2 || word(plan) == 3)) {
+        if (word(plan) == 3) CHECK(changes(r, &input, &f->bytes));
         CHECK(many(r, f, &input, count));
     } else {
         Program *p;
@@ -217,6 +204,7 @@ void release_textures(renderer *r) {
 }
 
 void completed(renderer *r) {
+    finish_pages(r, true);
     Texture **entry = &r->textures;
     while (*entry) {
         Texture *t = *entry;
@@ -269,7 +257,7 @@ static int fresh(renderer *r, Source *source) {
 static int textures(renderer *r, Frame *f) {
     for (uint32_t i = 0; i < f->images; ++i) {
         Source *s = &f->sources[i];
-        if (!s->used) continue;
+        if (!s->used || s->page) continue;
         for (Texture *t = r->textures; t; t = t->next) {
             if (same_size(t, s->extent) && !memcmp(t->pixels, s->pixels, size_of(s->extent))) {
                 s->texture = t;
@@ -280,7 +268,7 @@ static int textures(renderer *r, Frame *f) {
     }
     for (uint32_t i = 0; i < f->images; ++i) {
         Source *s = &f->sources[i];
-        if (!s->used || s->texture) continue;
+        if (!s->used || s->page || s->texture) continue;
         size_t size = size_of(s->extent);
         CHECK(fresh(r, s));
         Texture *t = s->texture;
@@ -339,8 +327,10 @@ static void bind_inputs(renderer *r, Frame *f, Draw *draw) {
     }
     write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     for (uint32_t i = 0; i < p->layout.images; ++i) {
-        Texture *t = f->sources[image_index(draw, i)].texture;
-        VkDescriptorImageInfo image = {.imageView = t->target.view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        Source *s = &f->sources[image_index(draw, i)];
+        VkDescriptorImageInfo image = {
+            .imageView = s->page ? s->page : s->texture->target.view, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
         write.dstBinding = p->bindings[i].binding;
         write.pImageInfo = &image;
         r->vkUpdateDescriptorSets(r->device, 1, &write, 0, NULL);
@@ -360,6 +350,7 @@ static int prepare(renderer *r, Frame *f) {
         if (f->draws[i].count) bind_inputs(r, f, &f->draws[i]);
     for (Texture *t = r->textures; t; t = t->next)
         if (t->active && !t->resident) memcpy((uint8_t *)r->stream.data + t->offset, t->pixels, size_of(t->extent));
+    stage_pages(r);
     if (f->bytes) {
         VkMappedMemoryRange range = {
             .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = r->stream.memory, .size = VK_WHOLE_SIZE
@@ -395,6 +386,7 @@ static void commands(renderer *r, Frame *f) {
 }
 
 int record(renderer *r, VkFramebuffer frame, const uint8_t *plan, size_t length, const uint8_t *data, size_t size) {
+    finish_pages(r, false);
     for (Program *p = r->programs; p; p = p->next) p->uses = 0;
     Texture **entry = &r->textures;
     while (*entry) {
@@ -414,6 +406,7 @@ int record(renderer *r, VkFramebuffer frame, const uint8_t *plan, size_t length,
     VK(vkBeginCommandBuffer, r->command, &begin);
     for (Texture *t = r->textures; t; t = t->next)
         if (t->active && !t->resident) copy_texture(r, t);
+    copy_pages(r);
     VkRenderPassBeginInfo pass = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = r->pass, .framebuffer = frame, .renderArea.extent = r->extent,

@@ -1,6 +1,7 @@
 #include "driver.h"
 #include <assert.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +23,7 @@ static Packet read_packet(void) {
     return p;
 }
 
-static unsigned pipelines, copies, passes, draws, sets;
+static unsigned pipelines, copies, passes, draws, sets, texels;
 static bool refuse;
 static PFN_vkCreateGraphicsPipelines create;
 static PFN_vkCmdCopyBufferToImage upload;
@@ -39,6 +40,10 @@ static VkResult created(VkDevice device, VkPipelineCache cache, uint32_t count,
 static void copied(VkCommandBuffer command, VkBuffer from, VkImage to, VkImageLayout layout,
                    uint32_t count, const VkBufferImageCopy *parts) {
     copies += count;
+    for (uint32_t i = 0; i < count; i++) {
+        assert(!(parts[i].bufferOffset & 3));
+        texels += parts[i].imageExtent.width * parts[i].imageExtent.height;
+    }
     upload(command, from, to, layout, count, parts);
 }
 
@@ -75,10 +80,49 @@ static void check(renderer *r, Packet p, unsigned expected_draws, unsigned uploa
     assert(fwrite(out.data, 1, out.size, stdout) == out.size);
 }
 
-static uint32_t word(const uint8_t *address) {
-    uint32_t n;
-    memcpy(&n, address, sizeof n);
-    return n;
+static void pages(renderer *r, Packet clear) {
+    Packet first = read_packet(), same = read_packet(), next = read_packet(), both = read_packet();
+    Packet reset = read_packet(), last = read_packet();
+    uint32_t id;
+    heron_bytes out;
+    assert(!begin_pages(r, &id) && id == 1);
+    assert(draw_scene(r, same.plan, same.length, same.data, same.size, &out) == -ESTALE);
+    texels = 0;
+    check(r, first, 1, 2);
+    assert(texels == 5);
+    assert(draw_scene(r, first.plan, first.length, first.data, first.size, &out) == -ESTALE);
+    check(r, same, 1, 0);
+    check(r, clear, 0, 0);
+    check(r, clear, 0, 0);
+    unsigned before = passes;
+    for (uint32_t offset = 20; offset < 64; offset += 4) {
+        next.data[offset + 3] ^= 128;
+        assert(draw_scene(r, next.plan, next.length, next.data, next.size, &out));
+        next.data[offset + 3] ^= 128;
+    }
+    next.data[52] = 2;
+    assert(draw_scene(r, next.plan, next.length, next.data, next.size, &out) == -EINVAL);
+    next.data[52] = 5;
+    assert(draw_scene(r, next.plan, next.length, next.data, next.size - 1, &out) == -EINVAL);
+    assert(passes == before);
+    check(r, same, 1, 0);
+    check(r, next, 1, 1);
+    assert(texels == 6);
+    assert(draw_scene(r, same.plan, same.length, same.data, same.size, &out) == -ESTALE);
+    check(r, both, 1, 0);
+    check(r, reset, 1, 1);
+    assert(texels == 7);
+    assert(draw_scene(r, both.plan, both.length, both.data, both.size, &out) == -ESTALE);
+    check(r, last, 1, 0);
+    assert(!begin_pages(r, &id) && id != 1);
+    assert(draw_scene(r, first.plan, first.length, first.data, first.size, &out) == -ESTALE);
+    assert(draw_scene(r, last.plan, last.length, last.data, last.size, &out) == -ESTALE);
+    free(first.plan - 1);
+    free(same.plan - 1);
+    free(next.plan - 1);
+    free(both.plan - 1);
+    free(reset.plan - 1);
+    free(last.plan - 1);
 }
 
 int main(void) {
@@ -134,6 +178,8 @@ int main(void) {
     check(r, clear, 0, 0);
     check(r, clear, 0, 0);
     check(r, reverse, 5, 3);
+    assert(pipelines == 2);
+    pages(r, clear);
     assert(pipelines == 2);
     close_renderer(r);
     dlclose(loader);

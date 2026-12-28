@@ -211,7 +211,7 @@ for file in window.h heron.h crt1.o LGPL-2.1 glibc-COPYRIGHT
 do
   cp "$WINDOW/vendor/$file" vendor/
 done
-for file in renderer.h renderer.c renderer.o driver.h pipeline.c pipeline.o batches.c batches.o
+for file in renderer.h renderer.c renderer.o driver.h pipeline.c pipeline.o batches.c batches.o pages.c pages.o
 do
   cp "$DRAWING/vendor/$file" vendor/
 done
@@ -220,7 +220,7 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -c vendor/swapchain.c -o vendor/swap
 ./freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
 ./freeze x86_64-linux-gnu vendor/swapchain.hni vendor/swapchain.api swapchain.h \
   --load libvulkan.so.1 --link libwayland-client.so.0 --link libwayland-cursor.so.0 --link libxkbcommon.so.0 \
-  xdg-shell.o decoration.o display.o seat.o shm.o renderer.o pipeline.o batches.o swapchain.o -- cc -Ivendor >> proposed
+  xdg-shell.o decoration.o display.o seat.o shm.o renderer.o pipeline.o batches.o pages.o swapchain.o -- cc -Ivendor >> proposed
 ```
 
 Review the manifests, adapters and objects, then move `proposed` to `heron.native`. To run both sets of tests, install Sway, grim, ImageMagick, lavapipe, SPIR-V Tools and Naga CLI (`cargo install naga-cli --version 29.0.4 --locked`). The [shader tests](../tests/native/vulkan/shader.test.ts) use `spirv-val` for every shader and run the same source through `naga` when it is on `PATH`. They compare every output byte on lavapipe. With a C compiler and Vulkan headers, the [batch tests](../tests/native/vulkan/batches.test.ts) also count pipeline creations, render passes and texture transfers over a sequence of frames. Adjust the driver path if needed.
