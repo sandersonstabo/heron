@@ -1,0 +1,61 @@
+gives Placement ⊎, Position ⊎, placement, field_at, step
+
+use machine/code
+use machine/encode
+use native/binary (aligned)
+use native/declarations as c
+use native/exports/interface
+use native/exports/layout
+use runtime (stack_arguments)
+use std/data/list (any, numbered, range, take)
+
+Position  = At ℤ ⊎ Pair ℤ ℤ
+Registers = Registers {integer : ℤ, vector : ℤ, stack : ℤ}
+Placement = Placement {inputs : List (c.Value × Position), success : ℤ, failure : ℤ, save : Code}
+
+integer_registers = [rdi, rsi, rdx, rcx, r8, r9]
+
+placement : Entry → Placement
+  f ↦ Placement (reverse parts) success failure (save regs)
+      where (inputs, parts) = fold f.inputs (Registers 0 0 stack_arguments, []) ((regs, seen), v ↦ (next, (v, at) ∷ seen) where (next, at) = placed regs v),
+            (with_value, success) = pointer inputs f.output,
+            (regs, failure) = f.refusal ▷ (None ↦ (with_value, 0); Some e ↦ pointer with_value e)
+
+step : c.Scalar → ℤ
+  c.Scalar _ 8   ↦ 0
+  c.Scalar _ 16  ↦ 1
+  c.Scalar _ 32  ↦ 2
+  _              ↦ 3
+
+field_at : Position × ℤ → ℤ
+  At at, i     ↦ at + i
+  Pair a _, i  ↦ a + i   when i < 8
+  Pair _ b, i  ↦ b + i - 8
+
+save : Registers → Code
+  regs ↦ then (sequence (map (numbered (take integer_registers regs.integer)) (i, r ↦ store rsp (8 * i) r)))
+      (sequence (map (range 0 (regs.vector - 1)) (i ↦ then (bytes [0x66, 0x48, 0x0F, 0x7E, both 192 i 0]) (store rsp (48 + 8 * i) rax))))
+
+pointer : Registers × c.Result → Registers × ℤ
+  regs, c.Nothing  ↦ (regs, 0)
+  regs, _          ↦ slot regs False
+
+slot : Registers × Bool → Registers × ℤ
+  r, False  ↦ (r {integer = r.integer + 1}, 8 * r.integer)     when r.integer < 6
+  r, True   ↦ (r {vector = r.vector + 1}, 48 + 8 * r.vector)   when r.vector < 8
+  r, _      ↦ (r {stack = r.stack + 8}, r.stack)
+
+vector : c.Scalar → Bool
+  c.Scalar c.Floating _  ↦ True
+  _                      ↦ False
+
+placed : Registers × c.Value → Registers × Position
+  regs, c.Numeric n  ↦ (next, At at)      where (next, at) = slot regs (vector n)
+  regs, c.String _   ↦ (next, Pair a b)   where (mid, a) = slot regs False, (next, b) = slot mid False
+  regs, c.Struct r   ↦ record regs (layout r)
+
+record : Registers × Layout → Registers × Position
+  regs, l  ↦ (regs {stack = regs.stack + aligned l.size 8}, At regs.stack)   when l.size > 16
+  regs, l  ↦ l.size ≤ 8 ▷ (True ↦ (mid, At a); False ↦ next.stack = regs.stack ▷ (True ↦ (next, Pair a b); False ↦ (regs {stack = regs.stack + 16}, At regs.stack)))
+      where floating = (i ↦ ¬ any l.fields (at, f ↦ at / 8 = i ∧ ¬ vector f.kind)),
+            (mid, a) = slot regs (floating 0), (next, b) = slot mid (floating 1)

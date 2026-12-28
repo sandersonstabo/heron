@@ -1,0 +1,56 @@
+gives fast, entries
+
+use core/lower (Global)
+use core/place (argument_registers, extra_place)
+use data/list (contains, every)
+use machine/code
+use machine/encode
+use machine/link (Piece)
+use native/declarations as c
+use native/exports/arguments
+use native/exports/header
+use native/exports/interface
+use native/exports/values
+use runtime (library_entry, discard_result, zero, tagged)
+use std/data/list (flat_map, item, numbered, zip_with)
+
+simple : c.Value → Bool
+  c.Numeric (c.Scalar c.Floating _)  ↦ False
+  c.Numeric (c.Scalar c.Signed 64)  ↦ False
+  c.Numeric _  ↦ True
+  _            ↦ False
+
+fast : List Text × Entry → Bool
+  leaves, f ↦ f.refusal = None ∧ #f.inputs ≤ 3 ∧ every (f.inputs ⧺ results f) simple ∧ contains leaves f.target
+
+entries : Library × Global × List Text → List Piece
+  lib, g, leaves ↦ flat_map lib.functions (f ↦ entry g f (symbol lib f.name) (fast leaves f)) ⧺
+      map (spans lib) (k ↦ Piece (drop_name lib k) discard_result)
+
+entry : Global × Entry × Text × Bool → List Piece
+  _, f, name, True   ↦ [Piece name (direct f)]
+  g, f, name, False  ↦ [Piece name (library_entry target (sequence [args.save, cleared f.output args.success, cleared error args.failure])), Piece target (called g f args)]
+      where args = placement f, target = "%library:" ⧺ f.target, error = f.refusal ▷ (None ↦ c.Nothing; Some e ↦ e)
+
+called : Global × Entry × Placement → Code
+  g, f, args ↦ sequence [sequence (map (numbered args.inputs) (i, (v, at) ↦ then (sent g v at) (store r14 (extra_place + 8 * i) rax))),
+      first, Call f.target, answer]
+      where first = args.inputs ▷ ([] ↦ constant rdi 1; _ ↦ sequence (zip_with (numbered argument_registers) args.inputs ((i, reg), _ ↦ load reg r14 (extra_place + 8 * i)))),
+            success = received f.output args.success 0,
+            answer = f.refusal ▷ (None ↦ success; Some e ↦ sequence [GoIf below 1, success, Mark 1, received e args.failure 1])
+
+direct : Entry → Code
+  f ↦ sequence [before, push rbx, push rbp, push r12, passed, Call f.target, pop r12, pop rbp, pop rbx, after, zero rax, give_back]
+      where out = item [rdi, rsi, rdx, rcx] (#f.inputs) ▷ (Some r ↦ r; None ↦ rax),
+            (before, after) = f.output ▷ (
+            c.Return (c.Numeric n) ↦ (sequence [test_bits out out, skip not_equal (then (constant rax 2) give_back), push out],
+            sequence [pop rdx, move rax rdi, decoded n False, store_plain (step n) rdx rax]);
+            _ ↦ (Nothing, Nothing)),
+            passed = f.inputs ▷ ([] ↦ constant rdi 1; _ ↦ sequence (zip_with argument_registers f.inputs sending))
+
+sending : ℤ × c.Value → Code
+  _, c.Numeric (c.Scalar _ 64)    ↦ Nothing
+  r, c.Numeric (c.Scalar k bits)  ↦ then (k = c.Unsigned ∧ bits = 32 ▷ (
+      True ↦ move_half r r;
+      False ↦ then (shift_left r (64 - bits)) (k = c.Signed ▷ (True ↦ shift_right_signed r (64 - bits); False ↦ shift_right r (64 - bits))))) (tagged r r)
+  _, _                            ↦ Refuse "only integers can use a direct library entry"

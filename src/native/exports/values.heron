@@ -1,0 +1,82 @@
+gives sent, received, cleared, conversions, decoded, encoded
+
+use check/known (DataFacts, Shape)
+use core/layout (packed_shape)
+use core/lower (Global, tag_number)
+use core/term (shape_of, largest_word)
+use data/table (find)
+use machine/code
+use machine/encode
+use machine/link (Piece)
+use native/declarations as c
+use native/exports/arguments
+use native/exports/layout
+use runtime (zero, new, tagged, untagged, text_shape, caller, invalid_slot, completed, host_call)
+use std/data/list (numbered)
+
+signed_word = "%library:i64"
+bytes_out   = "%library:bytes"
+copy_out    = "%library:copy"
+
+conversions = [Piece signed_word integer, Piece bytes_out packed, Piece copy_out copied]
+
+integer = sequence [move rcx rax, add rcx rcx, GoIf overflow 1, or_constant rcx 1, move rax rcx, give_back,
+    Mark 1, test_bits rax rax, TailIf greater "%box_any", negate rax, Call "%box_any", set_word rax 8 3, give_back]
+
+encoded : c.Scalar × Bool → Code
+  c.Scalar c.Signed 64, _       ↦ Call signed_word
+  c.Scalar c.Floating 64, True  ↦ Call "%float_kept"
+  c.Scalar c.Unsigned 64, True  ↦ Call "%box_kept"
+  c.Scalar _ 64, _              ↦ Nothing
+  _, _                          ↦ tagged rax rax
+
+decoded : c.Scalar × Bool → Code
+  c.Scalar c.Signed 64, _       ↦ Call "%raw_any"
+  c.Scalar c.Floating 64, True  ↦ Call "%float_any"
+  c.Scalar c.Unsigned 64, True  ↦ Call "%raw_any"
+  c.Scalar _ 64, _              ↦ Nothing
+  _, _                          ↦ untagged rax
+
+number : ℤ × c.Scalar × Bool → Code
+  at, n, boxed ↦ sequence [zero rcx, load_indexed (step n) signed rax r12 rcx 0 at, encoded n boxed]
+      where signed = n ▷ (c.Scalar c.Signed _ ↦ True; _ ↦ False)
+
+sent : Global × c.Value × Position → Code
+  _, c.Numeric n, at  ↦ number (field_at at 0) n False
+  _, c.String k, at   ↦ borrowed at (k ≠ c.Binary)
+  g, c.Struct r, at   ↦ find g.known.data r.name ▷ (
+      Some (DataFacts _ [Shape tag _] _) ↦ sequence [new (#r.fields + 1) (shape_of (tag_number g tag) (#r.fields)), push rax,
+      sequence (map (numbered (layout r).fields) (i, (place, field) ↦ sequence [number (field_at at place) field.kind True, load rcx rsp 0, store rcx (8 + 8 * i) rax])), pop rax];
+      _ ↦ Refuse "unknown record tag in an exported function")
+
+borrowed : Position × Bool → Code
+  at, text ↦ sequence [new 4 (text ▷ (True ↦ text_shape; False ↦ packed_shape 4)),
+      load rdi r12 (field_at at 0), load rsi r12 (field_at at 8), constant rcx largest_word, compare rsi rcx, skip below_equal (completed 2),
+      move rcx rdi, add rcx rsi, skip above_equal (completed 2), test_bits rdi rdi, skip not_equal (then (test_bits rsi rsi) (skip equal (completed 2))),
+      store rax 8 rdi, store rax 16 rsi, set_word rax 24 0,
+      text ▷ (True ↦ sequence [move rdi rax, Call "%system_is_unicode", compare_constant rax 3, skip equal (completed 2), move rax rdi]; False ↦ Nothing)]
+
+cleared : c.Result × ℤ → Code
+  c.Nothing, _    ↦ Nothing
+  c.Return v, at  ↦ sequence [load rdi rsp at, test_bits rdi rdi, skip not_equal invalid_slot,
+      v ▷ (c.Numeric n ↦ then (zero rax) (store_plain (step n) rdi rax);
+          c.Struct r ↦ sequence [zero rax, constant rcx (layout r).size, fill_sized 0];
+          c.String _ ↦ then (set_word rdi 0 0) (set_word rdi 8 0))]
+
+received : c.Result × ℤ × ℤ → Code
+  c.Nothing, _, status    ↦ completed status
+  c.Return v, at, status  ↦ sequence [load r12 r14 caller, load r12 r12 at, returned v status]
+
+returned : c.Value × ℤ → Code
+  c.Numeric n, status  ↦ sequence [move rax rdi, decoded n (status = 1), store_plain (step n) r12 rax, completed status]
+  c.Struct r, status   ↦ then (sequence (map (numbered (layout r).fields) (i, (place, f) ↦ sequence [load rax rdi (8 + 8 * i), decoded f.kind True, zero rcx, store_indexed (step f.kind) r12 rcx 0 place rax]))) (completed status)
+  c.String k, status   ↦ then (constant rbp status) (Tail (k = c.Binary ▷ (True ↦ bytes_out; False ↦ copy_out)))
+
+packed = sequence [compare_half rdi 4 (packed_shape 4), TailIf equal copy_out,
+    move rax rdi, Call "%count_any", move rbx rax, move rcx rax, push rdi, Call "%room", pop rdi, move r8 rax, zero rdx,
+    Mark 1, compare rdx rbx, GoIf equal 2, tagged rcx rdx, move rax rdi, Call "%item_any", untagged rax, store_indexed 0 r8 rdx 0 24 rax, add_constant rdx 1, Go 1,
+    Mark 2, offset_address rcx r8 24, store r8 8 rcx, store r8 16 rbx, move rdi r8, Tail copy_out]
+
+copied = sequence [load rbx rdi 16, test_bits rbx rbx, GoIf equal 1, load r13 rdi 8, load rsp r14 caller, move rdi rbx, host_call "malloc", test_bits rax rax, skip not_equal (completed 3),
+    store r12 0 rax, store r12 8 rbx, move rdi rax, move rsi r13, move rcx rbx, copy_bytes,
+    Mark 1, move rax rbp, Tail "%library:leave"]
