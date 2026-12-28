@@ -1,0 +1,127 @@
+gives Printer, Pen ⊎, Item ⊎, open_printer, measure, printed, close_printer
+
+use fonts
+use atlas
+use outlines (Segment)
+use raster (quarter, rasterise, Mask)
+use stamps
+use shader (Batch, Update, updated)
+use paint (Group, Rect, Colour)
+use std/data/list (try_fold, try_map, flat_map, zip)
+use std/number/float (maximum, minimum)
+
+Pen     = Pen {x : F64, baseline : F64, colour : Colour, clip : Maybe Rect}
+Item    = Picture Group ⊎ Write Pen Run ⊎ Typeset Pen Run (List Glyph)
+Printer = Printer Book State
+Invalid = Invalid Text
+State   = State {pages : Atlas, runs : List Run, shaped : List Shaped}
+Entry   = Drawing Group ⊎ Letter Key ℤ ℤ Tint Rect
+Line    = Line (List Shaped) (List Entry)
+Print   = Print {width : ℤ, height : ℤ, entries : List Entry, keys : List Key}
+
+open_printer : 0‥4294967295 × ℤ × ℤ × List Face ⇝¹ Printer ✗ Text needs Fonts
+  owner, side, limit, faces ⇒
+    pages = atlas owner side limit
+    book  ← open_fonts faces
+    ! Printer book (State pages [] [])
+
+close_printer : Printer ⇝¹ 𝟙 ✗ Text needs Fonts
+  Printer book _ ⇒ ⇒ close_fonts book
+
+failed : ∀ A. Book × Text ⇝¹ Printer × A ✗ Text needs Fonts
+  book, why ⇒
+    ← close_fonts book
+    ✗ why
+
+measure : Printer × List Run ⇝¹ Printer × List Shaped ✗ Text needs Fonts
+  printer, []               ⇒ ! (printer, [])
+  Printer book state, runs   when same runs state.runs ⇒ ! (Printer book state, state.shaped)
+  Printer book state, runs  ⇒
+    ⇒ shape_runs book runs ▷ (
+        live, shaped ↦ (Printer live (state {runs, shaped}), shaped);
+        ✗ FontError live why ⇒ failed live why;
+        ✗ Unavailable why ✗ why)
+
+same : List Run × List Run → Bool
+  [], []               ↦ True
+  a ∷ rest, b ∷ other  ↦ a.face = b.face ∧ single_bits (single a.pixels) = single_bits (single b.pixels)
+      ∧ a.direction = b.direction ∧ a.script = b.script ∧ a.language = b.language ∧ a.features = b.features ∧ a.text = b.text ∧ same rest other
+  _, _                 ↦ False
+
+printed : Printer × ℤ × ℤ × List Item ⇝¹ Printer × Batch ✗ Text needs Fonts
+  printer, w, h, items ⇒
+    runs              = flat_map items (Write _ r ↦ [r]; _ ↦ [])
+    (printer, shapes) ← measure printer runs
+    ⇒ prepare printer w h items shapes
+
+prepare : Printer × ℤ × ℤ × List Item × List Shaped ⇝¹ Printer × Batch ✗ Text needs Fonts
+  Printer book state, w, h, items, shapes ⇒
+    ⇒ arranged w h items shapes ▷ (page ⇒ painted book state page True; ✗ why ⇒ failed book why)
+
+arranged : ℤ × ℤ × List Item × List Shaped ⇝¹ Print ✗ Text
+  w, h, items, shapes ⇒
+    viewport        = Rect 0.0 0.0 (float w) (float h)
+    Line _ reversed = try_fold items (Line shapes []) (state, item ↦ place viewport state item)
+    entries         = reverse reversed
+    ! Print w h entries (flat_map entries (Letter k _ _ _ _ ↦ [k]; _ ↦ []))
+
+place : Rect × Line × Item → Line ✗ Text
+  _, Line pending done, Picture group  ↦ Line pending (Drawing group ∷ done)
+  view, Line (s ∷ pending) done, Write pen run  ↦ Line pending (line view done pen run s.glyphs)
+  view, Line pending done, Typeset pen run glyphs  ↦ Line pending (line view done pen run glyphs)
+  _, _, _                              ✗ "missing shaped run"
+
+line : Rect × List Entry × Pen × Run × List Glyph → List Entry ✗ Text
+  view, done, pen, run, glyphs  ↦ positioned done (tint pen.colour) run glyphs pen.x pen.baseline (clip view pen.clip)   when pen.colour.alpha > 0.0
+  _, done, _, _, _              ↦ done
+
+clip : Rect × Maybe Rect → Rect
+  view, None      ↦ view
+  view, Some box  ↦ Rect x y (minimum view.width (box.x + box.width) - x) (minimum view.height (box.y + box.height) - y)
+      where x = maximum 0.0 box.x, y = maximum 0.0 box.y
+
+positioned : List Entry × Tint × Run × List Glyph × F64 × F64 × Rect → List Entry ✗ Text
+  done, colour, run, g ∷ rest, x, y, box  ↦ positioned (item ∷ done) colour run rest (x + g.advance) (y - g.rise) box   when box.width > 0.0 ∧ box.height > 0.0
+      where (left, p) = quarter (x + g.x),
+            baseline = whole_part (floor (y - g.y + 0.5)) ▷ (Some n ↦ n; None ✗ "a glyph baseline must be finite"),
+            item = Letter (key (Request run.face run.pixels g.id) p) left baseline colour box
+  done, _, _, _, _, _, _                  ↦ done
+
+painted : Book × State × Print × Bool ⇝¹ Printer × Batch ✗ Text needs Fonts
+  book, state, page, retry ⇒
+    (pages, keys) = missing state.pages page.keys
+    ⇒ drawn book (state {pages}) page retry keys
+
+drawn : Book × State × Print × Bool × List Key ⇝¹ Printer × Batch ✗ Text needs Fonts
+  book, state, page, _, []        ⇒ ! (Printer book state, commands state.pages page [])
+  book, state, page, retry, keys  ⇒
+    ⇒ outlines book (map keys request) ▷ (
+        live, paths ⇒ uploaded live state page retry keys paths;
+        ✗ FontError live why ⇒ failed live why;
+        ✗ Unavailable why ✗ why)
+
+uploaded : Book × State × Print × Bool × List Key × List (List Segment) ⇝¹ Printer × Batch ✗ Text needs Fonts
+  book, state, page, retry, keys, paths ⇒
+    ⇒ rendered state.pages keys paths ▷ (
+        pages, edits ↦ (Printer book (state {pages}), commands pages page edits);
+        ✗ Full ⇒ overflow book state page retry;
+        ✗ Exhausted ⇒ failed book "mask page generation exhausted";
+        ✗ Invalid why ⇒ failed book why)
+
+overflow : Book × State × Print × Bool ⇝¹ Printer × Batch ✗ Text needs Fonts
+  book, state, page, True  ⇒ ⇒ painted book (state {pages = emptied state.pages}) page False
+  book, _, _, _            ⇒ ⇒ failed book "the visible glyphs need more mask pages"
+
+rendered : Atlas × List Key × List (List Segment) ⇝¹ Atlas × List Update ✗ Invalid ⊎ Fault
+  pages, keys, paths ⇒
+    masks = try_map (zip keys paths) (k, path ↦ (k, rasterise (space pages) (phase k) path)) ▷ (✗ why ✗ Invalid why)
+    ! filled pages masks
+
+commands : Atlas × Print × List Update → Batch
+  pages, page, changes ↦ updated changes (set_in_order page.width page.height (flat_map page.entries (e ↦ stamp pages e)))
+
+stamp : Atlas × Entry → List Element
+  _, Drawing group               ↦ [Art group]
+  pages, Letter k x y color box  ↦ lookup pages k ▷ (
+      Some (page, t) ↦ [mark page (x + t.left) (y + t.top) t.width t.height t.x t.y color box];
+      None ↦ [])
