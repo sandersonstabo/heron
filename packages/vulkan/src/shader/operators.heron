@@ -2,7 +2,7 @@ gives unary, combine, construct, builtin, swizzle, compatible
 
 use shader/syntax
 use shader/spirv
-use std/data/list (any, every, sum, repeated, try_map)
+use std/data/list (any, every, sum, repeated, try_map, zip)
 use std/text/text (characters)
 
 compatible : Token × Type × Type → 𝟙 ✗ Flaw
@@ -65,7 +65,7 @@ splat : Writer × ValueId × Type → ValueId × Writer
 
 unary : Writer × Token × ValueId → ValueId × Writer ✗ Flaw
   s, Token _ "-", ValueId (Lanes Real n) id  ↦ constants s id ▷ ([bits] ↦ literal s f32 ((bits + 0x80000000) mod 0x100000000); _ ↦ result s (Lanes Real n) 127 [id])
-  s, Token _ "-", ValueId (Lanes Signed n) id  ↦ result s (Lanes Signed n) 126 [id]
+  s, Token _ "-", ValueId (Lanes Signed n) id  ↦ constants s id ▷ ([bits] ↦ literal s i32 ((-bits) mod 0x100000000); _ ↦ result s (Lanes Signed n) 126 [id])
   s, Token _ "!", ValueId (Lanes Truth n) id  ↦ result s (Lanes Truth n) 168 [id]
   s, Token _ "~", ValueId (Lanes base n) id  ↦ result s (Lanes base n) 200 [id]   when integral base
   _, t, x  ✗ wrong t ("cannot use " ⧺ t.word ⧺ " on " ⧺ show x.kind)
@@ -78,10 +78,15 @@ combine : Writer × Token × ValueId × ValueId → ValueId × Writer ✗ Flaw
       where (x, a) = splat s left right.kind, (y, b) = splat a right left.kind
 
 binary_op : Writer × Token × ValueId × ValueId → ValueId × Writer ✗ Flaw
-  s, t, ValueId (Lanes base n) x, ValueId (Lanes other m) y  ↦ result ready (Lanes (compares t.word ▷ (True ↦ Truth; False ↦ base)) n) op [x, rhs]
+  s, t, ValueId (Lanes base n) x, ValueId (Lanes other m) y  ↦ binary_result ready (Lanes (compares t.word ▷ (True ↦ Truth; False ↦ base)) n) op x rhs
       when n = m ∧ (shift t.word ▷ (True ↦ integral base ∧ other = Unsigned; False ↦ base = other))
       where op = opcode t.word base, (rhs, ready) = right_operand s op base n x y, _ = require (op ≠ 0) t ("cannot use " ⧺ t.word ⧺ " on " ⧺ show (Lanes base n))
   _, t, x, y  ✗ wrong t ("cannot combine " ⧺ show x.kind ⧺ " and " ⧺ show y.kind ⧺ " with " ⧺ t.word)
+
+binary_result : Writer × Type × ℤ × ℤ × ℤ → ValueId × Writer
+  s, ty, 138, x, y  ↦ result b ty 130 [x, product.id]
+      where (quotient, a) = result s ty 135 [x, y], (product, b) = result a ty 132 [quotient.id, y]
+  s, ty, op, x, y   ↦ result s ty op [x, y]
 
 right_operand : Writer × ℤ × Scalar × ℤ × ℤ × ℤ → ℤ × Writer
   s, op, _, n, _, y     ↦ (amount.id, b)    when op ∈ 194‥196
@@ -146,10 +151,54 @@ builtin : Writer × Token × List ValueId → ValueId × Writer ✗ Flaw
   s, Token _ "dot", [ValueId (Lanes Real n) x, ValueId (Lanes Real m) y]  ↦ result s f32 148 [x, y]   when n = m ∧ n > 1
   s, Token _ "mix", [x, y, z]            ↦ extended a x.kind 46 [x.id, y.id, w.id]   when x.kind = y.kind ∧ floating x.kind ∧ (z.kind = f32 ∨ z.kind = x.kind)
       where (w, a) = splat s z x.kind
-  s, t, ValueId (Lanes base n) k ∷ rest  ↦ extended s (t.word = "length" ▷ (True ↦ f32; False ↦ ty)) op (k ∷ ids rest)
+  s, t, ValueId (Lanes base n) k ∷ rest  ↦ math s t base n (k ∷ ids rest)
       when base ≠ Truth ∧ intrinsic t.word base (#rest + 1) ≠ 0 ∧ every rest (x ↦ x.kind = Lanes base n)
-      where op = intrinsic t.word base (#rest + 1), ty = Lanes base n
   _, t, xs                               ✗ wrong t ("no shader function " ⧺ t.word ⧺ "(" ⧺ join (map xs (x ↦ show x.kind)) ", " ⧺ ") matches here")
+
+math : Writer × Token × Scalar × ℤ × List ℤ → ValueId × Writer ✗ Flaw
+  s, t, b, n, [x, low, high]     ↦ limits ▷ (
+      [] ↦ bounded s b n x low high;
+      _ ↦ extended s (Lanes b n) (intrinsic "clamp" b 3) [x, low, high])   when t.word = "clamp"
+      where limits = zip (constants s low) (constants s high),
+            _ = require (every limits (l, h ↦ ordered b l ≤ ordered b h)) t "clamp needs its lower bound first"
+  s, t, Real, n, [low, high, x]  ↦ limits ▷ (
+      [] ↦ hermite s n low high x;
+      bounds ↦ extended s (Lanes Real n) 49 [low, high, x] when every bounds (l, h ↦ ordered Real l < ordered Real h);
+      _ ↦ hermite s n low high x)   when t.word = "smoothstep"
+      where limits = zip (constants s low) (constants s high),
+            _ = require (every limits (l, h ↦ ordered Real l ≠ ordered Real h)) t "smoothstep needs two different edges"
+  s, t, Real, n, [x, y]          ↦ power s n x y (constants s y)            when t.word = "pow"
+      where _ = require (constants s y = [] ∨ nonnegative (constants s x)) t "pow needs a non-negative base"
+  s, t, Real, n, [x]             ↦ extended a (Lanes Real n) 31 [safe.id]   when t.word = "sqrt"
+      where _ = require (nonnegative (constants s x)) t "sqrt needs a non-negative input",
+            (safe, a) = positive_part s (Lanes Real n) x
+  s, t, b, n, args               ↦ extended s (t.word = "length" ▷ (True ↦ f32; False ↦ Lanes b n)) (intrinsic t.word b (#args)) args
+
+bounded : Writer × Scalar × ℤ × ℤ × ℤ × ℤ → ValueId × Writer
+  s, b, n, x, low, high ↦ extended a ty (intrinsic "min" b 2) [raised.id, high]
+      where ty = Lanes b n, (raised, a) = extended s ty (intrinsic "max" b 2) [x, low]
+
+hermite : Writer × ℤ × ℤ × ℤ × ℤ → ValueId × Writer
+  s, n, low, high, x ↦ extended g ty 49 [nil.id, one.id, ratio.id]
+      where ty = Lanes Real n, (nil, a) = zero s ty, (one, b) = broadcast a Real n 0x3f800000,
+            (width, c) = result b ty 131 [high, low], (offset, d) = result c ty 131 [x, low],
+            (same, e) = result d (Lanes Truth n) 180 [width.id, nil.id],
+            (divisor, f) = selected e width one same, (numerator, ready) = selected f offset nil same,
+            (ratio, g) = result ready ty 136 [numerator.id, divisor.id]
+
+nonnegative : List ℤ → Bool
+  bits ↦ every bits (x ↦ ordered Real x ≥ 0)
+
+positive_part : Writer × Type × ℤ → ValueId × Writer
+  s, ty, x ↦ extended a ty 40 [x, nil.id]   where (nil, a) = zero s ty
+
+power : Writer × ℤ × ℤ × ℤ × List ℤ → ValueId × Writer
+  s, n, x, y, exponent  ↦ extended a (Lanes Real n) 26 [base.id, y]   when #exponent = n ∧ every exponent (v ↦ ordered Real v > 0)
+      where (base, a) = positive_part s (Lanes Real n) x
+  s, n, x, y, _         ↦ selected g value one exponent_zero
+      where ty = Lanes Real n, (base, a) = positive_part s ty x, (nil, b) = zero a ty, (one, c) = broadcast b Real n 0x3f800000,
+            (base_zero, d) = result c (Lanes Truth n) 180 [base.id, nil.id], (exponent, e) = selected d (ValueId ty y) one base_zero,
+            (value, f) = extended e ty 26 [base.id, exponent.id], (exponent_zero, g) = result f (Lanes Truth n) 180 [y, nil.id]
 
 texel : Writer × ℤ × ℤ × ℤ → ValueId × Writer
   s, image, coords, level ↦ selected g empty pixel inside

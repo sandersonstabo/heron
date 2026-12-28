@@ -21,6 +21,12 @@ const cases = [
   [vertex, vertex + " @location(2) scale: f32,", "field here is `bounds`"],
   ["tide: f32,", "", "field here is `tide`"],
   ["palette: array<vec4<f32>, 4>", "palette: array<vec4<f32>, 3>", "needs (F32^4)^3"],
+  ["light.palette[0]", "light.palette[1 + 2]", "integer literal"],
+  ["light.palette[0].rgb", "light.palette[0].rgb[1 + 2]", "integer literal"],
+  ["light.tide, 0.0, 1.0", "light.tide, 2.0, 1.0", "lower bound"],
+  ["0.143, 0.145", "0.143, 0.143", "two different edges"],
+  ["sqrt(d)", "sqrt(-1.0)", "non-negative input"],
+  ["sqrt(d)", "pow(-1.0, 0.5)", "non-negative base"],
   ["grain: texture", "cloud: texture", "field here is `grain`"],
   ["@binding(1)", "@binding(0)", "binding 0 is already taken"],
   ["@location(1) layer", "@location(0) layer", "location or builtin is already taken"],
@@ -107,6 +113,22 @@ const pictures = (root: string, executable: string, which: string, reference: st
   return actual;
 };
 
+const corner_cases = Array.from({ length: 4 }, (_, group) => {
+  const values = [0, 1, 2, 3];
+  const low = 3 - group;
+  const high = group - 1;
+  const divisor = group - 2;
+  return [
+    ...[divisor === 0 ? 0 : -23 % divisor, -17 % (group + 2), 0, 25 % -3].map((n) => n >>> 0),
+    ...values.map((k) => {
+      const t = low === high ? 0 : Math.min(1, Math.max(0, (k - low) / (high - low)));
+      return Math.trunc(t * t * (3 - 2 * t) * 64);
+    }),
+    ...values.map((k) => (Math.min(high, Math.max(k, low)) + 1) * 0x10101),
+    ...values.map((k) => Math.pow(Math.max(0, k - 1), group) * 16 + Math.trunc(Math.sqrt(Math.max(0, k - 1)) * 16)),
+  ];
+}).flat();
+
 const words = (image: Buffer) => Array.from({ length: image.length / 8 }, (_, i) => image.readUInt16LE(8 * i) + 65536 * image.readUInt16LE(8 * i + 4));
 
 const converted = (special: boolean) => [
@@ -152,11 +174,14 @@ describe.skipIf(!validate).each(["debug", "release"])("SPIR-V in %s", (profile) 
     expect(words(pictures(root, executable, "limits", ref, 8 * 16 * 4))).toEqual(converted(false));
   });
 
-  test.skipIf(distribution === "")("NaN becomes zero and infinities saturate in scalar and vector conversions", () => {
-    const result = run("env", "", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + driver, "LP_NUM_THREADS=2", executable, "specials");
+  test.skipIf(distribution === "").each([
+    ["specials", converted(true)],
+    ["arithmetic", corner_cases],
+  ] as const)("each lane matches the expected bits for %s", (name, expected) => {
+    const result = run("env", "", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + driver, "LP_NUM_THREADS=2", executable, name);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toBe("");
-    expect(words(result.bytes)).toEqual(converted(true));
+    expect(words(result.bytes)).toEqual(expected);
   });
 
   test.skipIf(!compare)("the fjord agrees with Naga at every pixel", () => {
