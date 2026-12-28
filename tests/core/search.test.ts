@@ -18,8 +18,16 @@ delimiter : Array Byte × ℤ × ℤ → ℤ
   a, i, end  ↦ delimiter a (i + 1) end   when i < end ∧ item_at a i ≠ 33 ∧ item_at a i ≠ 35
   _, i, _    ↦ i
 
+marker : Array Byte × ℤ → ℤ
+  a, i  ↦ marker a (i + 1)   when i < #a ∧ item_at a i ≠ 0 ∧ item_at a i ≠ 63
+  _, i  ↦ i
+
+collision : Array Byte × ℤ → ℤ
+  a, i  ↦ collision a (i + 1)   when i < #a ∧ item_at a i ≠ 17 ∧ item_at a i ≠ 33
+  _, i  ↦ i
+
 line : Text → Text
-  s ↦ join [decimal (until t 0), decimal (delimiter t 0 (#t)), decimal (prefix t t 0 1 0), join (words s) ":"] "|"
+  s ↦ join [decimal (until t 0), decimal (delimiter t 0 (#t)), decimal (marker t 0), decimal (collision t 0), decimal (prefix t t 0 1 0), join (words s) ":"] "|"
       where t = bytes s
 
 main : Text → Text
@@ -29,7 +37,7 @@ main : Text → Text
 test.each(["debug", "release"])("byte searches stop at the first matching lane or the exact end in %s", (profile) => {
   const inputs = Array.from({ length: 98 }, (_, n) => {
     const run = "a".repeat(n);
-    return [run, run + "🐀#\t ab! " + run, run + "!\rλ\u0080#" + run, run + "\u0000#é"];
+    return [run, run + "🐀#\t ab! " + run, run + "!\rλ\u0080#" + run, run + "\u0000#é", run + "?\u0011!" + run, "!".repeat(n) + "?"];
   }).flat();
   const expected = inputs.map((s) => {
     const bytes = Buffer.from(s);
@@ -39,7 +47,7 @@ test.each(["debug", "release"])("byte searches stop at the first matching lane o
     };
     let matched = 0;
     while (matched < 65 && matched + 1 < bytes.length && bytes[matched] === bytes[matched + 1]) matched++;
-    return [found([128]), found([33, 35]), matched, s.split(/[ \t\r]+/).filter(Boolean).join(":")].join("|");
+    return [found([128]), found([33, 35]), found([0, 63]), found([17, 33]), matched, s.split(/[ \t\r]+/).filter(Boolean).join(":")].join("|");
   });
   expect(answers_of(program, profile)(inputs)).toEqual(expected);
 });
