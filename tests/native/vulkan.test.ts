@@ -1,43 +1,15 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, copyFileSync, cpSync, existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Array, Effect } from "effect";
 import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
-import { compiler, new_path, run, write_files, type Files } from "../heron.ts";
+import { compiler, new_path, run, write_files } from "../heron.ts";
+import { distribution, windows, driver, read, library, source_folder, project, built } from "./vulkan/project.ts";
 
-const distribution = process.env["HERON_VULKAN"] ?? "";
-const windows = process.env["HERON_VULKAN_WINDOW"] ?? "";
-const driver = process.env["VK_DRIVER_FILES"] ?? "/usr/share/vulkan/icd.d/lvp_icd.json";
-const read = (path: string) => Effect.runSync(Effect.try(() => readFileSync(path, "utf8")));
-const library = (name: string) => read("packages/vulkan/src/" + name + ".heron");
 const source = library("main");
 const renderer = library("drawing");
-const scene = library("scene");
-
-const source_folder = (files: Files) =>
-  Effect.runSync(Effect.try(() => {
-    const root = write_files({ "scene.heron": scene, "shader.heron": library("shader"), "triangle.wgsl": read("packages/vulkan/src/triangle.wgsl"), ...files });
-    cpSync("packages/vulkan/src/shader", join(root, "shader"), { recursive: true });
-    return root;
-  }));
-
-const project = (location: string, files: Files) =>
-  Effect.runSync(Effect.try(() => {
-    const root = source_folder(files);
-    chmodSync(root, 0o700);
-    copyFileSync(join(location, "heron.native"), join(root, "heron.native"));
-    cpSync(join(location, "vendor"), join(root, "vendor"), { recursive: true });
-    return root;
-  }));
-
-const built = (root: string, profile: string) => {
-  const path = join(root, "app");
-  const result = run("env", "", "PATH=", compiler(), "build", "--profile=" + profile, join(root, "main.heron"), path);
-  expect(result.status, result.stderr).toBe(0);
-  return path;
-};
 
 const program = (profile: string, main = source, drawing = renderer) => {
   const root = project(distribution, { "main.heron": main, "drawing.heron": drawing });
