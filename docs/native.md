@@ -136,6 +136,34 @@ See the complete [header](../tests/native/adapter.h), [declarations](../tests/na
 
 For a graphical example that links shared libraries and uses a window as a once-value, see [A window on Wayland](graphics.md).
 
+## Callbacks kept by C
+
+A package can declare a status-returning callback and keep it while a resource lives.
+
+```text
+callback Visit i64 -> i32 status
+resource Hook hook unhook -> void
+status install keep:Visit -> new:Hook
+```
+
+The header has `typedef int32_t (*Visit)(void *context, int64_t n, int32_t *out);`. The Heron port takes a pure function of type `ℤ64 → -2147483648‥2147483647 ✗ Text` and returns a once-only `Handle Hook`. An infallible function fits too. The existing scoped callback form keeps its lifetime and ABI.
+
+### Lifetime and races
+
+The registration owns an immutable snapshot of the closure, including reachable text, arrays and shared captures. A closure cannot capture a once-value. The C adapter receives a function pointer and an opaque, nonzero context token. The pair can be copied. Each invocation independently acquires a reference under the registry lock, then runs Heron on the calling thread, with private stack and heap state and no registry lock held. Registration precedes the call to the installer, so the installer can invoke the callback immediately.
+
+| Event | Contract |
+| --- | --- |
+| Closing the hook | At acceptance of close, admission stops under the same lock as entry. The owner calls the C unregister function once. Close waits for that operation to return. It never waits for admitted invocations. Closing by cancellation or a failed installation has the same lifetime rule. |
+| Closing from inside a callback | The same rule applies. A pure Heron callback cannot consume its own registration or run a port. A C caller can cause a close while it holds a callback reference. That call keeps its captures and returns normally. The last admitted call releases the captures when the registration is retired. |
+| Concurrent or mutually closing callbacks | Each close stops admission independently. Neither waits for the other callback. The C unregister operation must detach the event source without waiting for these invocations or holding a lock they need. The runtime holds no registry lock while invoking Heron or unregistering. An optional interrupt runs under the job lock and must never call back or wait. |
+| Call arriving after close | A call through a still loaded trampoline with a retired token gets `RETIRED` (7) and a zero result. A token is never reused even if a descriptor or allocation address is reused. C must stop scheduling new calls on unregister. |
+| Refusal or fault | A typed refusal returns `FAILED` (1). The callback ABI carries the status, so the refusal text stays private. A checked fault returns `FAULT` (6), refused storage `NOMEM` (3) or `STACK` (4). Output is zero on failure. Each call stands alone. The registration remains usable. C translates the status for its API and decides whether installation or the surrounding operation should fail. |
+| User data | The runtime owns the token and captures. C must never dereference or free the token. C owns its `hook *` and any application user pointer. Unregister detaches the source and releases the owner's C reference. Before calling, copy the function and token under the source's lock and release the lock. If a worker also needs C data, give it its own reference. The final C user frees that data after the last use. |
+| Unloading | The generated trampoline is linked into the Heron application. A library loaded with `--load` stays resident for its lifetime. Before unloading any module that owns callable code, stop the sources, unregister and join all calling threads. Calling a pointer to unloaded code is outside the ABI. It cannot return `RETIRED` because there is no entry left to check the token. |
+
+A callback can run on a foreign thread, concurrently or nested. Checked Heron faults stay inside the call. Invalid C pointers, signals raised by native code, foreign unwinding across the boundary and a kernel OOM kill are outside the contract. Program shutdown unregisters and waits for active callbacks before tearing the runtime down.
+
 ## SQLite on a real file
 
 In a new folder, [add the package](packages.md). This selects SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron) and its reviewed native bindings for x86-64 Linux.
