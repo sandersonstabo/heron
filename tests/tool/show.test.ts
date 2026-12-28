@@ -84,6 +84,25 @@ describe("the reasons for a problem", () => {
     expect(checked(script(right))).toMatchObject({ status: 0, stderr: "" });
   });
 
+  test.each([
+    ["Counter = ℤ mod 2^64\n", "2^64", "18446744073709551616", "", "Counter"],
+    ["", "2^64", "2^64", "W64 = ℤ mod 2^64", "W64"],
+    ["W64 = ℤ mod 7\n", "2^64", "2^64", "W64Value = ℤ mod 2^64", "W64Value"],
+    ["", "255", "(2^8 - 1)", "Residue = ℤ mod 255", "Residue"],
+  ])("a number after mod needs the matching type name, with %s and modulus %s", (before, type, number, declaration, name) => {
+    const source = `${before}\ncombine : (ℤ mod ${type}) × ℤ → ℤ mod ${type}\n  s, n ↦ s + (n mod ${number})\n`;
+    const { fix, why } = reasons(source);
+    expect(why?.[0]).toContain("integer remainder");
+    expect(fix).toContain(`\`n mod ${name}\``);
+    expect(fix?.includes("add ")).toBe(declaration !== "");
+    expect(fix).toContain(declaration);
+    expect(checked(`${declaration}\n${source.replace(`n mod ${number}`, `n mod ${name}`)}`).status).toBe(0);
+  });
+
+  test.each(["n mod 7", "n mod k", "n + 256"])("a different or unknown modulus gets no conversion hint for %s", expression => {
+    expect(reasons(`convert : ℤ × ℤ → ℤ mod 256\n  n, k ↦ ${expression}\n`).fix).toBeNull();
+  });
+
   test("the end of the file is where a missing bracket belongs", () => {
     expect(checked("f : ℤ → ℤ\n  n ↦ (n\n").stderr).toContain("a.heron:2:9\n");
   });
