@@ -1,0 +1,66 @@
+gives Edit, Action ⊎, edited
+
+use std/data/list (find_first)
+use std/system/entropy (entropy)
+use std/system/file (write_at)
+use std/text/text (holds, split_once)
+use tool/packages/builtin
+use tool/packages/files
+use tool/packages/manifest
+use tool/packages/resolve
+use tool/packages/store
+
+ports Edit = Store, entropy, write_at
+
+Action = Add Text ⊎ Remove Text
+
+edited : Action ⇝¹ Text ✗ Text needs Edit
+  action ⇒
+    lock    ← locked "."
+    outcome ← changed action ▷ (v ↦ Done v; ✗ e ↦ Failed e)
+    ⇒ finished lock outcome
+
+changed : Action ⇝¹ Text ✗ Text needs Edit
+  action ⇒
+    before ← read_sheet "."
+    ⇒ action ▷ (Add spec ↦ added before spec; Remove name ↦ removed before (package_name name))
+
+added : Sheet × Text ⇝¹ Text ✗ Text needs Edit
+  before, spec ⇒
+    pin      ← requested spec before.pins
+    fresh    = find_first before.pins (old ↦ old.name = pin.name) ▷ (
+        None ↦ True;
+        Some old ↦ False when pin.hash = old.hash;
+        Some old ✗ conflict "heron.packages" old "heron add" pin)
+    after    = fresh ▷ (True ↦ before {pins = pin ∷ before.pins}; False ↦ before)
+    solution ← resolved "." after empty
+    ← fresh ▷ (True ↦ replace "heron.packages" (written after); False ↦ answer ())
+    ! (fresh ▷ (True ↦ "Added " ⧺ pin.name ⧺ " to heron.packages.\n"; False ↦ pin.name ⧺ " is already in heron.packages.\n")) ⧺ (names solution ▷ (
+        all ↦ "Available here are " ⧺ join all ", " ⧺ ".\n" when #all > 1;
+        _ ↦ ""))
+
+requested : Text × List Pin ⇝¹ Pin ✗ Text needs Edit
+  spec, _   when ¬ holds spec "/" ∧ ¬ holds spec "." ∧ ¬ holds spec "#" ⇒
+    ! known spec ▷ (Some pin ↦ pin; None ✗ "[PACKAGE_UNKNOWN]: unknown package." ⧺ suggesting spec (map catalog (p ↦ p.name)) ⧺ "\n")
+  spec, pins ⇒
+    (source, expected) = split_once spec "#sha256=" ▷ (None ↦ (location spec, None); Some (path, hash) ↦ (location path, Some (digest_of hash)))
+    old                = find_first pins (p ↦ p.source = source ∧ (expected = None ∨ expected = Some p.hash))
+    ⇒ old ▷ (Some pin ↦ answer pin; None ↦ identified source expected)
+
+identified : Text × Maybe Text ⇝¹ Pin ✗ Text needs Edit
+  source, expected ⇒
+    store ← cache_folder ()
+    entry ← installed store source expected
+    ! Pin entry.index.name entry.hash source
+
+removed : Sheet × Text ⇝¹ Text ✗ Text needs Edit
+  before, name ⇒
+    kept = keep before.pins (pin ↦ pin.name ≠ name)
+    _    = #kept < #before.pins ▷ (True ↦ (); False ✗ refuse ("`" ⧺ name ⧺ "` is not a direct dependency in heron.packages." ⧺ suggesting name (map before.pins (p ↦ p.name))))
+    ← (kept = [] ∧ before.name = None) ▷ (
+        True ↦ forgotten ();
+        False ↦ replace "heron.packages" (written (before {pins = kept})))
+    ! "Removed " ⧺ name ⧺ " from heron.packages.\n"
+
+forgotten : 𝟙 ⇝¹ 𝟙 ✗ Text needs remove
+  () ⇒ ⇒ "heron.packages" @ remove ▷ (✗ e ✗ explained e)
