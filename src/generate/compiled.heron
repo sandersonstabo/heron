@@ -9,11 +9,13 @@ use core/term
 use core/visits (type Visit, Effect)
 use data/list
 use data/table
-use generate/constant (settled_using, type Values, stored_rows)
+use generate/constant (settled_using, type Values, stored_rows, empty_values)
 use generate/once
 use generate/output (piece_of)
 use generate/profile
 use generate/reach
+use machine/code (Code)
+use machine/features (x86_64)
 use machine/link (Piece)
 
 Function = Function {name : Text, closed : Bool, arity : ℤ, references : List Text, demands : List Facts, output : Piece × ℤ}
@@ -21,6 +23,7 @@ Batch    = Batch {stamp : Def → Array Byte, describe : ℤ × (ℤ → Span) �
 Compiled = Compiled {lent : Lent, groups : Table (List Function)}
 Source   = Lowered Def ⊎ CompiledIn Text Function
 Job      = Fresh Text Def (List Text) (List Facts) ⊎ Reuse Text Function
+Step     = Present Text Job ⊎ Omitted Text
 Decision = Ready Function ⊎ Recompile Text Function
 Missing  = Missing
 
@@ -38,22 +41,33 @@ reused : Batch × Build × Table (ℤ × ℤ) × List Def × Bool × Effect → 
       False ↦ None;
       True ↦ try_map defs (d ↦ find before.functions d.name ▷ (
           Some (key, f) ↦ find bodies d.name ▷ (
-          None ↦ (key, Reuse d.name f);
+          None ↦ Present key (Reuse d.name f);
           Some body ↦ before.restore key ▷ (
               Some spans ↦ sharpened_with shapes body spans ▷ (
-                  Some next ↦ identified before shapes previous d.name key False (_ ↦ next) ▷ (proof, _, job ↦ (proof, job));
+                  Some next ↦ identified before shapes previous d.name key False (_ ↦ next) ▷ (proof, _, job ↦ Present proof job);
                   None ✗ Missing);
               None ✗ Missing));
+          None ↦ Omitted d.name when anonymous d;
           None ✗ Missing)) ▷ (
-          jobs ↦ (lent = before.lent) ▷ (
-          True ↦ Some (map jobs (key, job ↦ (key, emitted build lent job)), lent);
-          False ↦ None)
-          where lent = every jobs (_, job ↦ same_demands before job) ▷ (True ↦ before.lent; False ↦ borrowed (flatten (map jobs (_, job ↦ demands job))));
+          steps ↦ updated steps before build;
           ✗ _ ↦ None))
       when every changes (old, d ↦ old.closed = d.closed ∧ names_in_term old.body [] = names_in_term d.body [])
       where plain = map changes (old, d ↦ (unboxed old, unboxed d)), bodies = fold plain Empty (table, (_, d) ↦ put table d.name d),
             placed = map defs (d ↦ find bodies d.name ▷ (Some body ↦ body; None ↦ d))
   _, _, _, _, _, _  ↦ None
+
+law reused
+  ∀ w : Text. attempt Nothing ≠ None ∧ attempt (Address 0 name) = None ∧ attempt (Place (value_name name)) = None
+      where name = w ⧺ "\\1", root = Def w [] 1 False False False (Give []), closure = Def name [0] 1 True True False (Give []),
+            attempt = (code ↦ reused earlier (Build Release x86_64) Empty [root, closure] True (Effect (_ ↦ True) (_ ↦ None) (Some []))
+                where f = Function w False 0 [] [] (Piece w code, 0), earlier = Batch (_ ↦ bytes "") (_, _ ↦ "") (_ ↦ None) empty_values [] Empty all_owned (put Empty w ("", f)))
+
+updated : List Step × Batch × Build → Maybe (List (Text × Function) × Lent)
+  steps, before, build ↦ (lent = before.lent) ▷ (
+      False ↦ None;
+      True ↦ try_map (completed_jobs plans (Some row ↦ function_code row; None ↦ Nothing)) (Some row ↦ row; None ✗ Missing) ▷ (rows ↦ Some (rows, lent); ✗ _ ↦ None)
+      where plans = map steps (Omitted w ↦ Waiting w (_ ↦ None); Present key job ↦ Available (Some (key, emitted build lent job))))
+      where lent = every steps (Present _ job ↦ same_demands before job; _ ↦ True) ▷ (True ↦ before.lent; False ↦ borrowed (flatten (map steps (Present _ job ↦ demands job; _ ↦ []))))
 
 same_demands : Batch × Job → Bool
   _, Reuse _ _               ↦ True
@@ -61,9 +75,13 @@ same_demands : Batch × Job → Bool
 
 compiled : Batch × Build × Table (ℤ × ℤ) × Table (ℤ × ℤ) × List Def × Bool × Effect → List (Text × Function) × Lent
   before, build, earlier, shapes, defs, fixed, effect ↦ (rows, lent)
-      where jobs = ranged shapes defs (d, count, at, finish ↦ identified before earlier effect.previous d.name (before.describe count at) (fixed ∧ effect.unchanged d.name) finish),
-            lent = borrowed (flatten (map jobs (_, _, job ↦ demands job))), same = before.lent = lent,
-            rows = map∥ jobs (key, lower, job ↦ (key, final build before.lent lent same job ▷ (Ready f ↦ f; Recompile _ f ↦ replaced build lent f (lower ()))))
+      where jobs = ranged shapes defs (d, count, at, finish ↦ planned d (_ ↦ identified before earlier effect.previous d.name (before.describe count at) (fixed ∧ effect.unchanged d.name) finish)),
+            lent = borrowed (flatten (map jobs (Available (_, _, job) ↦ demands job; _ ↦ []))), same = before.lent = lent,
+            complete = (key, lower, job ↦ (key, final build before.lent lent same job ▷ (Ready f ↦ f; Recompile _ f ↦ replaced build lent f (lower ())))),
+            rows = completed_jobs (map∥ jobs (job ↦ mapped_job job complete)) function_code
+
+function_code : Text × Function → Code
+  _, f ↦ f.output ▷ (Piece _ c, _ ↦ c)
 
 identified : Batch × Table (ℤ × ℤ) × (Text → Maybe Def) × Text × Text × Bool × (𝟙 → Def) → Text × (𝟙 → Def) × Job
   before, earlier, previous, name, ranges, same, lower ↦ find before.functions name ▷ (
