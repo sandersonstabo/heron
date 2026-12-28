@@ -377,6 +377,18 @@ A hole binds a value. For a separate file, put the same row name and bar in the 
 
 The reader understands `create table`, aliases, inner, outer and cross joins, projections, boolean and arithmetic expressions, comparisons, grouping by columns, ordering, limits, `count`, `min`, `max`, `avg`, `sum`, `coalesce`, `insert into … (…) values …`, `update`, `delete` and `returning`. A primary key or `not null` proves a required field until an outer join can remove its row. An aggregate over an empty input can give null, except for `count`. Use `Maybe` for nullable fields. SQL integer widths all use ℤ with range checking before binding. Use F64 for float8, Bool for boolean, Text for text and varchar, Array Byte for bytea, Uuid for uuid, Day for date, Instant for timestamptz at whole microseconds, Decimal for finite numeric and Json for jsonb. One-dimensional arrays use `List (Maybe A)`. Name each column explicitly.
 
+### Apply a PostgreSQL migration
+
+Put schema changes in SQL files without a row name or `Command |`. Apply them with your migration tool or run a migration once with `psql -v ON_ERROR_STOP=1 -f migrations/001-tickets.sql` against the intended database. If that file contains the table definitions, use it for checking too.
+
+```heron
+use "migrations/001-tickets.sql" as schema
+
+reader pg = checked_query schema ""
+```
+
+After later migrations, keep the schema input up to date with the resulting `create table` definitions. The reader checks queries against those definitions offline. Refreshing query descriptions does not migrate your database.
+
 ### Refresh a query
 
 For an expression outside this subset, save the numbered query with its row name in a file. Run the following from the repository, using the path to a local PostgreSQL Unix socket and the name of a role that can create databases. Use a disposable server you control. The command executes the supplied schema in a fresh database based on template0. It sends Parse and Describe for each query, then drops the database. It reads PGPASSWORD from the environment when needed.

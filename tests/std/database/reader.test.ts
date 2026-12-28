@@ -106,6 +106,25 @@ test.each(["p.id = $2", "p.id = $1 and p.name = $1", "p.id = $1; commit", "p.id 
   expect(check(query.replace("p.id >= $1", bad)).status).toBe(1);
 });
 
+test.each([
+  "create table ticket (id integer primary key)",
+  "-- select a migration\n  AlTeR table ticket add title text",
+  "DROP index \"ticket_by_time\"",
+  "comment on table ticket is 'notes'",
+])("a migration gets instructions for applying the SQL in %s", (statement) => {
+  const { status, stderr } = check("Command | " + statement);
+  expect(status).toBe(1);
+  expect(stderr).toMatch(/after `\|` in a migration.*psql.*checked_query/u);
+  expect(stderr).not.toContain("refresh");
+  expect(stderr).toContain("badges.sql:");
+});
+
+test("a comment containing a migration does not send a query to psql", () => {
+  const { stderr } = check("BadgeRow | -- create table person\nselect id from public.person where id >= $1");
+  expect(stderr).toContain("a schema-qualified table");
+  expect(stderr).not.toMatch(/psql|migration/u);
+});
+
 describe("an unsupported query needs a matching description, schema, parameters and supported codecs", () => {
   const sql = "with chosen as (select id from person where id >= $1) select id from chosen";
   const text = "BadgeRow | " + sql;
@@ -119,6 +138,7 @@ describe("an unsupported query needs a matching description, schema, parameters 
     "select id from (select id from person where id >= $1) as x",
     "select distinct on (id) id from person where id >= $1",
     "select id from public.person where id >= $1",
+    "select id from public.person where id >= $1 -- create table person",
   ])("requires the saved description for %s", (statement) => {
     const source = "BadgeRow | " + statement;
     expect(check(source, body).stderr).toMatch(/outside.*refresh/u);
