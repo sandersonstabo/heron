@@ -54,3 +54,27 @@ main : Text → Text
   });
   expect(answers_of(source, profile)(sizes.map((n) => "a".repeat(n)))).toEqual(expected);
 });
+
+test.each(["debug", "release"])("text concatenation preserves operands, shared input and the first failure in %s", (profile) => {
+  const source = `use std/text/text (lines, split)
+use std/number/integer (whole, NotNumber)
+
+row : Text → Text
+  s ↦ split s "," ▷ (
+      [a, b] ↦ (s ⧺ " → " ⧺ decimal (whole a) ⧺ " + " ⧺ decimal (whole b) ⧺ " " ⧺ "✓" ⧺ s) ▷ (
+          t ↦ t;
+          ✗ NotNumber bad ↦ "bad " ⧺ bad);
+      _ ↦ "")
+
+main : Text → Text
+  t ↦ join (map (lines t) row) "\\n"
+`;
+  const rows = ["+01,3", "字,雪", "-2,é", ",-", "9223372036854775808,0001"];
+  expect(answers_of(source, profile)(rows)).toEqual([
+    "+01,3 → 1 + 3 ✓+01,3",
+    "bad 字",
+    "bad é",
+    "bad ",
+    "9223372036854775808,0001 → 9223372036854775808 + 1 ✓9223372036854775808,0001",
+  ]);
+});
