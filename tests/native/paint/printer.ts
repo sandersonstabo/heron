@@ -34,3 +34,9 @@ export const printer = (distribution: string, files: Files) => Effect.runSync(Ef
   for (const file of ["fonts.hni", "fonts.hni.o", "fonts.o"]) copyFileSync(join(fonts, "vendor", file), join(root, "vendor", file));
   return root;
 }));
+
+export const bidi = {
+  "paragraph/properties.heron": read("packages/paint/src/paragraph/properties.heron"),
+  "paragraph/bidi.heron": read("packages/paint/src/paragraph/bidi.heron"),
+  "paragraph/implicit.heron": read("packages/paint/src/paragraph/implicit.heron"),
+};
