@@ -55,3 +55,17 @@ test.each(["debug", "release"])("repeatedly grown short buffers return to use in
   const warm = peak(5);
   expect(peak(150)).toBeLessThan(2 * warm);
 });
+
+const counts = String.raw`use std/text/text (lines)
+
+main : Text → Text
+  t ↦ join (map (lines t) (s ↦ decimal (scalars s))) "\n"
+`;
+
+test.each(["debug", "release"])("scalar counts ignore continuation bytes across every lane and tail in %s", (profile) => {
+  const inputs = Array.from({ length: 130 }, (_, n) => {
+    const prefix = "a".repeat(n);
+    return [prefix, prefix + "é", prefix + "文", prefix + "🐦", "🌿文ø".repeat(n) + prefix];
+  }).flat();
+  expect(answers_of(counts, profile)(inputs)).toEqual(inputs.map((s) => String([...s].length)));
+});

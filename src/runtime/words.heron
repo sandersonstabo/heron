@@ -2,6 +2,8 @@ gives words
 
 use core/emit
 use machine/code
+use machine/features (Feature, Features, has)
+use machine/vector
 use machine/encode
 use machine/link (Piece)
 use runtime/layout
@@ -9,8 +11,9 @@ use runtime/ledger (available)
 use core/layout
 use core/term (nil_word, order_function, slow_name, shape_of, buffer_kind)
 
-words = [Piece "%equal" equal_values, Piece "%system_order" order_values, Piece "%system_tag" tag_of, Piece "%system_field" field_of, Piece "%system_made" made_of, Piece "%system_hash" hash_values, Piece "%hash_on" hash_on, Piece "%append" append, Piece "%spliced" spliced, Piece "%copy_run" copy_run, Piece "%copy" copy, Piece "%length" length, Piece "%scalars" count_scalars, Piece "%hash_text" hash_of_text, Piece "%text" text_of, Piece "%ascii" (sequence (ascii_from 0)),
-    Piece "%scalar" make_scalar, Piece "%reverse" (reversed (constant rdx 1)), Piece "%reverse_onto" (reversed (move rdx rsi)), Piece "%decode" decode, Piece "%room" room, Piece "%header" fresh_header]
+words : Features → List Piece
+  target ↦ [Piece "%equal" equal_values, Piece "%system_order" order_values, Piece "%system_tag" tag_of, Piece "%system_field" field_of, Piece "%system_made" made_of, Piece "%system_hash" hash_values, Piece "%hash_on" hash_on, Piece "%append" append, Piece "%spliced" spliced, Piece "%copy_run" copy_run, Piece "%copy" copy, Piece "%length" length, Piece "%scalars" (count_scalars target), Piece "%hash_text" hash_of_text, Piece "%text" text_of, Piece "%ascii" (sequence (ascii_from 0)),
+      Piece "%scalar" make_scalar, Piece "%reverse" (reversed (constant rdx 1)), Piece "%reverse_onto" (reversed (move rdx rsi)), Piece "%decode" decode, Piece "%room" room, Piece "%header" fresh_header]
 
 unequal = sequence [test_bits rsp rsp, give_back]
 
@@ -144,8 +147,37 @@ append_to_nonempty = sequence [zero rcx, push rcx, push r9, push rdx, push rcx, 
 
 length = sequence [constant rax 1, Mark 1, compare_constant rdi 1, GoIf equal 2, load rdi rdi 16, add_constant rax 2, Go 1, Mark 2, give_back]
 
-count_scalars = sequence [load rcx rdi 16, load rdi rdi 8, constant rax 1,
-    Mark 1, subtract_constant rcx 1, GoIf below 2, load_byte rdx rdi 0, add_constant rdi 1, and_constant rdx 0xC0, compare_constant rdx 0x80, GoIf equal 1, add_constant rax 2, Go 1, Mark 2, give_back]
+count_scalars : Features → Code
+  target ↦ sequence [load rcx rdi 16, load rdi rdi 8, scalar_counter target]
+
+scalar_counter : Features → Code
+  target  ↦ requiring Avx512bw (sequence [move rsi rcx, count_512, tagged rax rsi, clear_upper, give_back])   when has target Avx512bw
+  target  ↦ requiring Avx2 (sequence [compare_constant rcx 16, GoIf below 6, move rsi rcx, count_256, tagged rax rsi, clear_upper, give_back, Mark 6, count_short])   when has target Avx2
+  _       ↦ count_short
+
+count_short = sequence [constant rax 1, Mark 10, subtract_constant rcx 1, GoIf below 11, load_byte rdx rdi 0, add_constant rdi 1, and_constant rdx 0xC0, compare_constant rdx 0x80, GoIf equal 10, add_constant rax 2, Go 10, Mark 11, give_back]
+
+count_256 = sequence [constant rax 0xC0, vex (Opcode Map0f P66 False 0x6E) False 0 0 (Register rax), vex (Opcode Map38 P66 False 0x78) True 0 0 (Register 0),
+    subtract_constant rcx 32, GoIf below 2,
+    Mark 1, continuations_256 True (Indexed rdi rcx 0 0), remove_continuations, subtract_constant rcx 32, GoIf above_equal 1,
+    Mark 2, add_constant rcx 16, GoIf above_equal 3, continuations_256 False (Indexed rdi rcx 0 0), remove_continuations, Go 4,
+    Mark 3, add_constant rcx 16, Mark 4, test_bits rcx rcx, GoIf equal 5, continuations_256 False (Memory rdi 0),
+    prefix_bits, both_bits rdx rax, remove_continuations, Mark 5]
+
+remove_continuations = then (count_bits rdx) (subtract rsi rdx)
+
+continuations_256 : Bool × Operand → Code
+  full, address ↦ sequence [vex (Opcode Map0f P66 False 0x64) full 1 0 address,
+      vex (Opcode Map0f P66 False 0xD7) full rdx 0 (Register 1)]
+
+count_512 = sequence [constant rax 0xC0, evex (Opcode Map38 P66 False 0x7A) Zmm Unmasked Full 0 0 (Register rax),
+    subtract_constant rcx 64, GoIf below 2,
+    Mark 1, continuations_512 Unmasked, subtract_constant rcx 64, GoIf above_equal 1,
+    Mark 2, add_constant rcx 64, GoIf equal 3, prefix_mask 1, zero rcx, continuations_512 (Merge 1), Mark 3]
+
+continuations_512 : Mask → Code
+  mask ↦ sequence [evex (Opcode Map0f P66 False 0x64) Zmm mask Full 2 0 (Indexed rdi rcx 0 0),
+      mask_to_word rdx 2, remove_continuations]
 
 mixed_in = sequence [differing_bits rax rdx, multiply rax rsi, move rdx rax, shift_right rdx 32, differing_bits rax rdx]
 
