@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { compiler, run, write_files } from "../../heron.ts";
 
-const source = `use std/text/text (split, split_once, take, drop, words, lines, trim, without_start, without_end)
+const source = `use std/text/text (split, split_once, replace, take, drop, words, lines, trim, without_start, without_end)
 
 pack : List Text → Text
   xs ↦ join (map xs (x ↦ decimal (scalars x) ⧺ ":" ⧺ x)) ""
@@ -11,7 +11,7 @@ some : Maybe Text → Text
   Some t  ↦ pack [t]
 
 inspect : Text × Text → Text
-  t, mark ↦ pack [pack (lines t), pack (words t), pack (split t mark), first, take t n, drop t n, trim t, some (without_start t mark), some (without_end t mark)]
+  t, mark ↦ pack [pack (lines t), pack (words t), pack (split t mark), first, replace t mark "a🐦", take t n, drop t n, trim t, some (without_start t mark), some (without_end t mark)]
       where n = scalars t / 2, first = split_once t mark ▷ (None ↦ "-"; Some (a, b) ↦ pack [a, b])
 
 row : Text → Text
@@ -34,7 +34,7 @@ const expected = (t: string, mark: string) => {
   const at = t.indexOf(mark);
   const first = at < 0 ? "-" : pack([t.slice(0, at), t.slice(at + mark.length)]);
   return pack([
-    pack(lines), pack(words), pack(mark ? t.split(mark) : chars), first,
+    pack(lines), pack(words), pack(mark ? t.split(mark) : chars), first, mark ? t.split(mark).join("a🐦") : t,
     chars.slice(0, n).join(""), chars.slice(n).join(""), t.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ""),
     t.startsWith(mark) ? pack([t.slice(mark.length)]) : "-",
     t.endsWith(mark) ? pack([t.slice(0, t.length - mark.length)]) : "-",
