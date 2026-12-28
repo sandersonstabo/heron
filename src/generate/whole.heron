@@ -1,0 +1,121 @@
+gives outcome, Outcome ⊎
+
+use core/borrow
+use core/emit (clean_place, debt_place, heap_words, limit_place)
+use core/evaluate (Data)
+use core/ledger
+use core/term
+use data/list
+use generate/output (piece_of)
+use generate/profile
+use machine/encode (rdi, rsi, rsp, r13, r14, r15)
+use machine/link (Piece, Unlinked, link)
+use machine/code (bytes)
+use machine/features (x86_64)
+use machine/model (Cpu, Ran)
+use machine/model as model
+use machine/program
+use runtime (ledger, prepared)
+use data/table
+use std/data/array (array_of)
+
+Outcome = Same ⊎ Left ℤ ⊎ Unlike Text
+Loaded  = Loaded {program : Program, places : Table ℤ}
+
+code_base    = 0x401000
+stack_low    = 0x700000
+stack_high   = 0x7F0000
+control      = 0x800000
+heap_low     = 0x1000000
+heap_size    = 0x100000
+most_steps   = 100000
+last_cleaned = 100
+
+outcome : List ℕ × List ℕ × Tree × Tree × Bool × Bool → Outcome
+  first, second, a, b, is_shared, is_release ↦ compared (first_few first 7) (first_few second 5) a b is_shared (is_release ▷ (True ↦ Release; False ↦ Debug)) ▷ (found ↦ found; ✗ why ↦ Unlike why)
+
+compared : List ℕ × List ℕ × Tree × Tree × Bool × Profile → Outcome ✗ Text
+  first, second, a, b, is_shared, profile ↦ (find loaded.places "main", held_back) ▷ (
+      Some at, rest ↦ judged loaded rest (answered defs (data_of a) (data_of other)) (called loaded.program cpu at most_steps);
+      _, _ ✗ "main has no place")
+      where defs = [written "main" first True, written "helper" second False], lent = lent_table defs,
+            loaded = loaded_from (map defs (d ↦ piece_of lent (Build {profile, features = x86_64}) d ▷ (piece, _ ↦ piece))), other = is_shared ▷ (True ↦ a; False ↦ b),
+            (x, planted_first) = planted a at_start, (y, planted_both) = is_shared ▷ (True ↦ (x, raised planted_first x); False ↦ planted b planted_first),
+            cpu = model.with_register (model.with_register planted_both rdi x) rsi y, held_back = lent_back (lent_for lent "main") [x, y]
+
+lent_back : List Bool × List ℤ → List ℤ
+  True ∷ flags, x ∷ xs  ↦ x ∷ lent_back flags xs
+  _ ∷ flags, _ ∷ xs     ↦ lent_back flags xs
+  _, _                  ↦ []
+
+loaded_from : List Piece → Loaded ✗ Text
+  functions ↦ link (functions ⧺ map ledger prepared ⧺ map ["%trap", "%zero", "%outside"] (w ↦ Piece w (bytes [0x06]))) code_base ▷ (
+      code, places ↦ Loaded {program = Program {bytes = array_of (map code (n ↦ n mod 256)), base = code_base}, places};
+      ✗ NoPiece w ✗ "no piece called " ⧺ w;
+      ✗ NoBlock _ ✗ "a block is missing";
+      ✗ InvalidCode why ✗ why)
+
+at_start = idle_words ▷ (cpu ↦ cpu {room = [(stack_low, stack_high), (control - 104, control + 0x4000), (heap_low, heap_low + heap_size)]})
+
+idle_words = model.idle ((rsp, stack_high) ∷ (r13, heap_low) ∷ (r14, control) ∷ (r15, heap_low + 16) ∷ map [0, 1, 2, 3, 5, 8, 9, 10, 11, 12] (r ↦ (r, 0x5A5A5A5A5A5A5A5A)))
+    ((control + heap_words, heap_size / 8) ∷ (control + limit_place, heap_low + heap_size) ∷ (control + debt_place, 0) ∷ map (counted_up 2 last_cleaned) (n ↦ (control + clean_place 0 + n * 8, 0)))
+
+counted_up : ℤ × ℤ → List ℤ
+  n, end  ↦ n ∷ counted_up (n + 1) end   when n < end
+  _, _    ↦ []
+
+planted : Tree × Cpu → ℤ × Cpu ✗ Text
+  Leaf, cpu      ↦ (nil_word, cpu)
+  Fork a b, cpu  ↦ planted a cpu ▷ (x, one ↦ planted b one ▷ (y, two ↦ model.register two r15 ▷ (at ↦
+      (at, model.with_register (put (put (put two at (1 + shape_of tuple_kind 2 * 2^32)) (at + 8) x) (at + 16) y) r15 (at + 24)))))
+
+put : Cpu × ℤ × ℤ → Cpu ✗ Text
+  cpu, at, x ↦ model.with_word cpu at x ▷ (Some after ↦ after; None ✗ "no room to plant")
+
+word : Cpu × ℤ → ℤ ✗ Text
+  cpu, at ↦ model.word_at cpu at ▷ (Some x ↦ x; None ✗ "a word was never written")
+
+raised : Cpu × ℤ → Cpu ✗ Text
+  cpu, 1   ↦ cpu
+  cpu, at  ↦ put cpu at (word cpu at + 1)
+
+judged : Loaded × List ℤ × Wanted × Ran → Outcome ✗ Text
+  loaded, rest, wanted, Done cpu  ↦ model.register cpu rsp ≠ stack_high ▷ (
+      True ✗ "the stack is not where it was";
+      False ↦ model.register cpu rdi ▷ (x ↦ (cpu.flags.carry, wanted) ▷ (
+          Some False, Answer data ↦ read_back cpu x most_deep = data ▷ (True ↦ emptied loaded (x ∷ rest) cpu; False ✗ "another answer");
+          Some True, Failure data ↦ read_back cpu x most_deep = data ▷ (True ↦ emptied loaded (x ∷ rest) cpu; False ✗ "another failure");
+          None, _ ✗ "nothing says whether it failed";
+          _, _ ✗ "an answer instead of a failure, or the other way round")))
+  _, _, _, Called _               ✗ "a call was not followed"
+  _, _, _, Lost why               ✗ why
+
+most_deep = 200
+
+read_back : Cpu × ℤ × ℤ → Data ✗ Text
+  _, _, left    ✗ "too deep"   when left ≤ 0
+  cpu, x, left  ↦ x mod 2 = 1 ▷ (
+      True ↦ Number x;
+      False ↦ word cpu x / 2^32 ▷ (shape ↦ Cell (shape / 256) (try_map (counted_up 1 (shape mod 256 + 1)) (n ↦ read_back cpu (word cpu (x + 8 * n)) (left - 1)))))
+
+emptied : Loaded × List ℤ × Cpu → Outcome ✗ Text
+  loaded, xs, cpu ↦ paid loaded (try_fold xs cpu (now, x ↦ x mod 2 = 1 ▷ (True ↦ now; False ↦ helped loaded "%drop:7" (model.with_register now rdi x)))) most_paid ▷ (after ↦
+      (model.register after r15 - heap_low - 16) / 8 - cleaned after 2 ▷ (0 ↦ Same; n ↦ Left n))
+
+most_paid = 10000
+
+helped : Loaded × Text × Cpu → Cpu ✗ Text
+  loaded, w, cpu ↦ find loaded.places w ▷ (Some at ↦ called loaded.program cpu at most_steps ▷ (Done after ↦ after; Lost why ✗ why; Called _ ✗ "a call was not followed"); None ✗ "a helper is missing")
+
+paid : Loaded × Cpu × ℤ → Cpu ✗ Text
+  _, _, left         ✗ "the debt is never paid"   when left ≤ 0
+  loaded, cpu, left  ↦ word cpu (control + debt_place) mod 2^32 = 0 ▷ (True ↦ cpu; False ↦ paid loaded (helped loaded "%pay" cpu) (left - 1))
+
+cleaned : Cpu × ℤ → ℤ ✗ Text
+  _, words    ↦ 0   when words > 40
+  cpu, words  ↦ words * listed cpu (word cpu (control + clean_place words)) most_paid + cleaned cpu (words + 1)
+
+listed : Cpu × ℤ × ℤ → ℤ ✗ Text
+  _, 0, _        ↦ 0
+  _, _, left     ✗ "a list of free cells goes round"   when left ≤ 0
+  cpu, at, left  ↦ 1 + listed cpu (word cpu at) (left - 1)
