@@ -1,0 +1,86 @@
+gives unpack
+
+use data/table (Table, put, find, entries)
+use std/compress/gzip as gzip
+use std/compress/output (explain_pack)
+use std/data/bytes (same_at)
+use std/data/list (every, try_fold)
+use std/data/words (load32)
+use std/format/tar as tar
+use std/text/text (characters, split, starts_with, holds, ends_with)
+use tool/packages/manifest (refuse)
+
+Node = Parent ⊎ Directory ⊎ Regular
+
+unpack : Array Byte → Table (Array Byte) ✗ Text
+  b ↦ expanded b ▷ (src ↦ tar.unpack src ▷ (
+      items ↦ checked src 0 items False ▷ (_ ↦ try_fold items (Empty, Empty) inserted ▷ (_, files ↦ files));
+      ✗ e ✗ explain_pack e))
+
+expanded : Array Byte → Array Byte ✗ Text
+  b  ↦ gzip.unpack_from b 0 (residue (load32 b (#b - 4))) ▷ (
+      content, end ↦ content when end = #b;
+      _, _ ✗ refuse "data follows the gzip member";
+      ✗ e ✗ explain_pack e)   when #b ≥ 18 ∧ same_at b 0 [31, 139]
+  b  ✗ refuse "use a .tar or .tar.gz package instead of xz"   when same_at b 0 [253, 55, 122, 88, 90, 0]
+  b  ↦ b
+
+checked : Array Byte × ℤ × List tar.Entry × Bool → 𝟙 ✗ Text
+  trust finishes
+  b, at, _, _            ✗ wrong_size   when #b mod 512 ≠ 0 ∨ at + 1024 > #b
+  b, at, pending, extra  ↦ (pending = [] ∧ ¬ extra ∧ zeroes b (at + 512) (#b)) ▷ (True ↦ (); False ✗ wrong_size)   when zeroes b at (at + 512)
+  b, at, pending, _      ↦ octal b (at + 124) (at + 136) 0 False ▷ (size ↦ item_at b (at + 156) ▷ (
+      kind ↦ extent b (at + 512) size pending True when kind = 120 ∨ kind = 76;
+      kind ↦ pending ▷ (
+          item ∷ rest ↦ extent b (at + 512) size rest False when size = #item.content;
+          _ ✗ wrong_size) when kind = 0 ∨ kind = 48 ∨ kind = 53;
+      _ ✗ refuse "a package may contain only regular files and folders. Links, devices and special entries are refused"))
+
+extent : Array Byte × ℤ × ℤ × List tar.Entry × Bool → 𝟙 ✗ Text
+  trust finishes
+  b, start, size, rest, extra  ↦ (after ≤ #b ∧ zeroes b (start + size) after) ▷ (True ↦ checked b after rest extra; False ✗ wrong_size)   where after = start + (size + 511) / 512 * 512
+
+wrong_size = refuse "the tar sizes, padding or end of archive do not match"
+
+zeroes : Array Byte × ℤ × ℤ → Bool
+  _, at, end  ↦ True   when at ≥ end
+  b, at, end  ↦ item_at b at = 0 ∧ zeroes b (at + 1) end
+
+octal : Array Byte × ℤ × ℤ × ℤ × Bool → ℤ ✗ Text
+  _, at, end, n, _       ↦ n   when at ≥ end
+  b, at, end, n, digits  ↦ item_at b at ▷ (
+      c ↦ octal b (at + 1) end (n * 8 + c - 48) True when c ∈ 48‥55;
+      32 ↦ octal b (at + 1) end n False when ¬ digits;
+      c ↦ n when (c = 0 ∨ c = 32) ∧ zeroes b (at + 1) end;
+      _ ✗ wrong_size)
+
+inserted : (Table Node × Table (Array Byte)) × tar.Entry → Table Node × Table (Array Byte) ✗ Text
+  (names, files), item ↦ path_for item ▷ (path ↦ checked_name names path item.kind ▷ (seen ↦ (seen, item.kind ▷ (tar.File ↦ put files path item.content; _ ↦ files))))
+
+path_for : tar.Entry → Text ✗ Text
+  e  ✗ bad_path   when e.name = "" ∨ starts_with e.name "/" ∨ holds e.name ":" ∨ holds e.name "\\" ∨ ¬ every (characters e.name) (c ↦ code c ≥ 32 ∧ code c ≠ 127)
+  e  ✗ bad_path   when e.kind = tar.File ∧ (ends_with e.name "/" ∨ ends_with e.name "/.")
+  e  ↦ keep (split e.name "/") (part ↦ part ≠ "" ∧ part ≠ ".") ▷ (parts ↦ join parts "/" when (parts ≠ [] ∨ e.kind = tar.Folder) ∧ every parts (part ↦ part ≠ ".."); _ ✗ bad_path)
+
+bad_path = refuse "unsafe archive path. Names must be relative and must not contain `..` or control characters"
+
+checked_name : Table Node × Text × tar.Kind → Table Node ✗ Text
+  seen, path, kind ↦ find seen path ▷ (
+      None ↦ parents (put seen path (kind ▷ (tar.File ↦ Regular; _ ↦ Directory))) (reverse (split path "/"));
+      Some Parent ↦ put seen path Directory when kind = tar.Folder;
+      _ ✗ duplicate)
+
+duplicate = refuse "duplicate archive path or a file used as a folder"
+
+parents : Table Node × List Text → Table Node ✗ Text
+  seen, _ ∷ first ∷ rest  ↦ find seen parent ▷ (
+      None ↦ parents (put seen parent Parent) (first ∷ rest);
+      Some Regular ✗ duplicate;
+      _ ↦ seen)   where parent = join (reverse (first ∷ rest)) "/"
+  seen, _                 ↦ seen
+
+law inserted
+  ∀ n : ℕ. inserted (Empty, Empty) (tar.file "./src/one.heron" (bytes (decimal n))) ▷ (seen, files ↦ entries files = [("src/one.heron", bytes (decimal n))] ∧ (inserted (seen, files) (tar.file "src/one.heron" []) ▷ (_ ↦ False; ✗ _ ↦ True)); ✗ _ ↦ False)
+
+law path_for
+  ∀ name : Text. path_for (tar.file ("root/../" ⧺ name) []) ▷ (_ ↦ False; ✗ _ ↦ True)
