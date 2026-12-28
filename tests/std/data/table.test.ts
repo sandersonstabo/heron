@@ -16,7 +16,12 @@ edit : Table ℤ × Text × Text → Table ℤ
   table, "=", key ↦ put table key (-7)
   table, _, key ↦ drop table key
 
+ordered : List (Text × ℤ) × ℤ → Bool
+  [], _ ↦ True
+  (key, _) ∷ rest, last ↦ last ≤ h ∧ ordered rest h where h = hash_text key
+
 report : Table ℤ → Text
+  table ↦ "out of order" when ¬ ordered (entries table) 0
   table ↦ decimal (size table) ⧺ ":" ⧺ join (map (entries table) (key, value ↦ find table key = Some value ▷ (True ↦ key ⧺ "=" ⧺ decimal value; False ↦ "!"))) ","
 `;
 
@@ -39,7 +44,7 @@ const expected = () => {
   return result;
 };
 
-test.each(["debug", "release"])("updates and removal preserve every previous table in %s", (profile) => {
+test.each(["debug", "release"])("updates and removal preserve the contents and hash order of every previous table in %s", (profile) => {
   const actual = answers_of(program, profile)(edits).map((line) => {
     const end = line.indexOf(":") + 1;
     return line.slice(0, end) + line.slice(end).split(",").sort().join(",");
