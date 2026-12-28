@@ -1,0 +1,147 @@
+gives unary, combine, construct, builtin, swizzle, compatible
+
+use shader/syntax
+use shader/spirv
+use std/data/list (any, every, sum, repeated, try_map)
+use std/text/text (characters)
+
+compatible : Token × Type × Type → 𝟙 ✗ Flaw
+  t, expected, actual ↦ require (expected = actual) t ("expected " ⧺ show expected ⧺ ", found " ⧺ show actual)
+
+swizzle : Writer × ValueId × Token → ValueId × Writer ✗ Flaw
+  s, ValueId (Lanes base n) id, t  ↦ parts ▷ (
+      [index] ↦ extract s (ValueId (Lanes base n) id) (Lanes base 1) index;
+      _ ↦ result s (Lanes base (#parts)) 79 (id ∷ id ∷ parts))   when n > 1
+      where cs = characters t.word, _ = require (#cs ∈ 1‥4 ∧ (every cs (c ↦ c ∈ "xyzw") ∨ every cs (c ↦ c ∈ "rgba"))) t "use one to four letters from xyzw or rgba",
+            parts = map cs component, _ = require (every parts (index ↦ index < n)) t ("this vector only has " ⧺ decimal n ⧺ " components")
+  _, x, t                          ✗ wrong t (show x.kind ⧺ " has no fields")
+
+component : Char → ℤ
+  'x'  ↦ 0
+  'r'  ↦ 0
+  'y'  ↦ 1
+  'g'  ↦ 1
+  'z'  ↦ 2
+  'b'  ↦ 2
+  _    ↦ 3
+
+construct : Writer × Token × Type × List ValueId → ValueId × Writer ✗ Flaw
+  s, _, t, [x]            ↦ (x, s)                                when t = x.kind
+  s, _, Lanes base n, [ValueId (Lanes other m) id]  ↦ result s (Lanes base n) (conversion base other) [id]   when n = m ∧ base ≠ Truth ∧ other ≠ Truth
+  s, _, Lanes base n, [ValueId (Lanes other 1) id]  ↦ splat s (ValueId (Lanes other 1) id) (Lanes base n)   when base = other
+  s, t, Lanes base n, xs  ↦ result s (Lanes base n) 80 (ids xs)   when n > 1
+      where widths = try_map xs (x ↦ x.kind ▷ (Lanes b k ↦ k when b = base; _ ✗ wrong t ("each component must be " ⧺ show (Lanes base 1)))),
+            _ = require (sum widths = n) t ("this vector needs " ⧺ decimal n ⧺ " components")
+  _, t, ty, _             ✗ wrong t ("expected one number for " ⧺ show ty)
+
+conversion : Scalar × Scalar → ℤ
+  Unsigned, Real  ↦ 109
+  Signed, Real    ↦ 110
+  Real, Signed    ↦ 111
+  Real, Unsigned  ↦ 112
+  _, _            ↦ 124
+
+splat : Writer × ValueId × Type → ValueId × Writer
+  s, x, Lanes b n  ↦ result s (Lanes b n) 80 (repeated x.id n)   when x.kind = Lanes b 1 ∧ n > 1
+  s, x, _          ↦ (x, s)
+
+unary : Writer × Token × ValueId → ValueId × Writer ✗ Flaw
+  s, Token _ "-", ValueId (Lanes Real n) id  ↦ result s (Lanes Real n) 127 [id]
+  s, Token _ "-", ValueId (Lanes Signed n) id  ↦ result s (Lanes Signed n) 126 [id]
+  s, Token _ "!", ValueId (Lanes Truth n) id  ↦ result s (Lanes Truth n) 168 [id]
+  s, Token _ "~", ValueId (Lanes base n) id  ↦ result s (Lanes base n) 200 [id]   when integral base
+  _, t, x  ✗ wrong t ("cannot use " ⧺ t.word ⧺ " on " ⧺ show x.kind)
+
+integral : Scalar → Bool
+  b ↦ b = Unsigned ∨ b = Signed
+
+combine : Writer × Token × ValueId × ValueId → ValueId × Writer ✗ Flaw
+  s, t, left, right ↦ binary_op b t x y
+      where (x, a) = splat s left right.kind, (y, b) = splat a right left.kind
+
+binary_op : Writer × Token × ValueId × ValueId → ValueId × Writer ✗ Flaw
+  s, t, ValueId (Lanes base n) x, ValueId (Lanes other m) y  ↦ result s (Lanes (compares t.word ▷ (True ↦ Truth; False ↦ base)) n) op [x, y]
+      when n = m ∧ (shift t.word ▷ (True ↦ integral base ∧ other = Unsigned; False ↦ base = other))
+      where op = opcode t.word base, _ = require (op ≠ 0) t ("cannot use " ⧺ t.word ⧺ " on " ⧺ show (Lanes base n))
+  _, t, x, y  ✗ wrong t ("cannot combine " ⧺ show x.kind ⧺ " and " ⧺ show y.kind ⧺ " with " ⧺ t.word)
+
+shift : Text → Bool
+  op ↦ op = ">>" ∨ op = "<<"
+
+compares : Text → Bool
+  op ↦ any ["==", "!=", "<", ">", "<=", ">="] (s ↦ s = op)
+
+opcode : Text × Scalar → ℤ
+  "==", Truth  ↦ 164
+  "!=", Truth  ↦ 165
+  _, Truth     ↦ 0
+  "+", b       ↦ arithmetic b 128 129
+  "-", b       ↦ arithmetic b 130 131
+  "*", b       ↦ arithmetic b 132 133
+  "/", b       ↦ numeric b 134 135 136
+  "%", b       ↦ numeric b 137 138 140
+  "==", b      ↦ arithmetic b 170 180
+  "!=", b      ↦ arithmetic b 171 183
+  ">", b       ↦ numeric b 172 173 186
+  ">=", b      ↦ numeric b 174 175 190
+  "<", b       ↦ numeric b 176 177 184
+  "<=", b      ↦ numeric b 178 179 188
+  ">>", b      ↦ numeric b 194 195 0
+  "<<", b      ↦ arithmetic b 196 0
+  "|", b       ↦ arithmetic b 197 0
+  "^", b       ↦ arithmetic b 198 0
+  "&", b       ↦ arithmetic b 199 0
+  _, _         ↦ 0
+
+numeric : Scalar × ℤ × ℤ × ℤ → ℤ
+  Unsigned, u, _, _  ↦ u
+  Signed, _, i, _    ↦ i
+  _, _, _, f         ↦ f
+
+arithmetic : Scalar × ℤ × ℤ → ℤ
+  Real, _, f  ↦ f
+  _, i, _     ↦ i
+
+builtin : Writer × Token × List ValueId → ValueId × Writer ✗ Flaw
+  s, Token _ "textureLoad", [ValueId Texture2D image, ValueId (Lanes Signed 2) coords, ValueId (Lanes Signed 1) level]  ↦ result s f4 95 [image, coords, 2, level]
+  s, Token _ "select", [x, y, z]         ↦ selected s x y z                          when x.kind = y.kind ∧ selectable x.kind z.kind
+  s, Token _ "dot", [ValueId (Lanes Real n) x, ValueId (Lanes Real m) y]  ↦ result s f32 148 [x, y]   when n = m ∧ n > 1
+  s, Token _ "mix", [x, y, z]            ↦ extended a x.kind 46 [x.id, y.id, w.id]   when x.kind = y.kind ∧ floating x.kind ∧ (z.kind = f32 ∨ z.kind = x.kind)
+      where (w, a) = splat s z x.kind
+  s, t, ValueId (Lanes base n) k ∷ rest  ↦ extended s (t.word = "length" ▷ (True ↦ f32; False ↦ ty)) op (k ∷ ids rest)
+      when base ≠ Truth ∧ intrinsic t.word base (#rest + 1) ≠ 0 ∧ every rest (x ↦ x.kind = Lanes base n)
+      where op = intrinsic t.word base (#rest + 1), ty = Lanes base n
+  _, t, xs                               ✗ wrong t ("no shader function " ⧺ t.word ⧺ "(" ⧺ join (map xs (x ↦ show x.kind)) ", " ⧺ ") matches here")
+
+floating : Type → Bool
+  Lanes Real _  ↦ True
+  _             ↦ False
+
+selectable : Type × Type → Bool
+  Lanes _ n, Lanes Truth m  ↦ m = 1 ∨ n = m
+  _, _                      ↦ False
+
+selected : Writer × ValueId × ValueId × ValueId → ValueId × Writer
+  s, x, y, z ↦ result a x.kind 169 [condition.id, y.id, x.id]
+      where (condition, a) = x.kind ▷ (Lanes _ n ↦ splat s z (Lanes Truth n); _ ↦ (z, s))
+
+extended : Writer × Type × ℤ × List ℤ → ValueId × Writer
+  s, t, op, args ↦ result s t 12 (1 ∷ op ∷ args)
+
+intrinsic : Text × Scalar × ℤ → ℤ
+  "abs", Real, 1         ↦ 4
+  "abs", Signed, 1       ↦ 5
+  "floor", Real, 1       ↦ 8
+  "ceil", Real, 1        ↦ 9
+  "fract", Real, 1       ↦ 10
+  "sin", Real, 1         ↦ 13
+  "cos", Real, 1         ↦ 14
+  "pow", Real, 2         ↦ 26
+  "exp", Real, 1         ↦ 27
+  "sqrt", Real, 1        ↦ 31
+  "min", b, 2            ↦ numeric b 38 39 37
+  "max", b, 2            ↦ numeric b 41 42 40
+  "clamp", b, 3          ↦ numeric b 44 45 43
+  "smoothstep", Real, 3  ↦ 49
+  "length", Real, 1      ↦ 66
+  _, _, _                ↦ 0
