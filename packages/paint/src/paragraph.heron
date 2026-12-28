@@ -33,15 +33,41 @@ dimension : F64 → Bool
   v ↦ is_finite v ∧ v ≥ 0.0
 
 set_lines : Printer × Column × Run × List (Row Letter) ⇝¹ Printer × Paragraph ✗ Text needs Fonts
-  trust finishes
-  printer, c, r, rows  ⇒
+  printer, c, r, rows ⇒
     (printer, measured) ← shaped printer r rows
-    ⇒ set_widths printer c r measured
+    ⇒ wrap printer c r measured
 
-set_widths : Printer × Column × Run × List Measured ⇝¹ Printer × Paragraph ✗ Text needs Fonts
+wrap : Printer × Column × Run × List Measured ⇝¹ Printer × Paragraph ✗ Text needs Fonts
   printer, c, r, measured   when c.wrap ≠ NoWrap ∧ any_split c measured ⇒
-    ⇒ set_lines printer c r (flat_map measured (m ↦ split c m.row.start m.row m.row.cells []))
+    original         = map measured (m ↦ m.row)
+    (printer, lines) ← shaped printer r (flat_map original (row ↦ split c row []))
+    ⇒ fit printer c r original lines []
   printer, c, _, measured ⇒ ! (printer, stacked c measured 0.0 0.0 [])
+
+Fitting = Fitting {row : Row Cell, rows : List (Row Cell), later : List Measured, done : List Measured}
+
+fit : Printer × Column × Run × List (Row Cell) × List Measured × List Measured ⇝¹ Printer × Paragraph ✗ Text needs Fonts
+  trust finishes
+  printer, c, _, [], _, done  ⇒ ! (printer, stacked c (reverse done) 0.0 0.0 [])
+  printer, c, r, row ∷ rows, line ∷ rest, done   when line.row.start < row.start ⇒
+    ⇒ fit printer c r (row ∷ rows) rest done
+  printer, c, r, row ∷ rows, line ∷ rest, done   when line.row.start = row.start ⇒
+    ⇒ accept printer c r (Fitting row rows rest done) line (boundary c line.row.cells 0.0 0 0)
+  printer, c, r, row ∷ rows, later, done ⇒
+    ⇒ recut printer c r (Fitting row rows later done) (boundary c row.cells 0.0 0 0)
+
+accept : Printer × Column × Run × Fitting × Measured × ℤ ⇝¹ Printer × Paragraph ✗ Text needs Fonts
+  printer, c, r, state, line, n   when n < #line.row.cells ⇒
+    ⇒ recut printer c r state n
+  printer, c, r, Fitting row rows later done, line, n ⇒
+    after = line.row.last ▷ (True ↦ rows; False ↦ row {start = line.row.end, cells = drop row.cells n} ∷ rows)
+    ⇒ fit printer c r after later (line ∷ done)
+
+recut : Printer × Column × Run × Fitting × ℤ ⇝¹ Printer × Paragraph ✗ Text needs Fonts
+  printer, c, r, Fitting row rows later done, n ⇒
+    (head, _)        = cut row n
+    (printer, piece) ← shaped printer r [head]
+    ⇒ fit printer c r (row ∷ rows) (piece ⧺ later) done
 
 any_split : Column × List Measured → Bool
   _, []      ↦ False
@@ -53,10 +79,10 @@ step : Column × F64 × Cell → F64
 
 boundary : Column × List Cell × F64 × ℤ × ℤ → ℤ
   _, [], _, i, _           ↦ i
-  c, a ∷ rest, x, i, best  ↦ beyond c a rest i best
-      when i > 0 ∧ ¬ blank a.letter ∧ x + step c x a > c.width
-  c, a ∷ rest, x, i, best  ↦ boundary c rest (x + step c x a) (i + 1) next
-      where next = a.letter.opportunity ▷ (True ↦ i + 1; False ↦ best)
+  c, a ∷ rest, x, i, best  ↦ end > c.width ∧ end > x ∧ x > 0.0 ∧ ¬ blank a.letter ▷ (
+      True ↦ beyond c a rest i best;
+      False ↦ boundary c rest end (i + 1) next)
+      where end = x + step c x a, next = a.letter.opportunity ∧ end > 0.0 ▷ (True ↦ i + 1; False ↦ best)
 
 beyond : Column × Cell × List Cell × ℤ × ℤ → ℤ
   c, _, _, _, best  ↦ best                        when best > 0 ∧ c.wrap ≠ Graphemes
@@ -68,12 +94,21 @@ through_word : List Cell × ℤ → ℤ
   a ∷ _, i     ↦ i + 1   when a.letter.opportunity
   _ ∷ rest, i  ↦ through_word rest (i + 1)
 
-split : Column × ℤ × Row Cell × List Cell × List (Row Letter) → List (Row Letter)
+split : Column × Row Cell × List (Row Letter) → List (Row Letter)
   trust finishes
-  c, start, row, cells, done  ↦ drop cells n ▷ (
-      a ∷ rest ↦ split c a.letter.start row (a ∷ rest) (Row start a.letter.start row.base False (map (take cells n) (x ↦ x.letter)) ∷ done);
-      [] ↦ reverse (Row start row.end row.base row.last (map cells (x ↦ x.letter)) ∷ done))
-      where n = boundary c cells 0.0 0 0
+  c, row, done  ↦ cut row (boundary c row.cells 0.0 0 0) ▷ (
+      head, Some rest ↦ split c rest (head ∷ done);
+      head, None ↦ reverse (head ∷ done))
+
+cut : Row Cell × ℤ → Row Letter × Maybe (Row Cell)
+  row, n ↦ drop row.cells n ▷ (
+      a ∷ rest ↦ (Row row.start a.letter.start row.base False (map (take row.cells n) (x ↦ at_break x.letter a.letter.start)),
+          Some (row {start = a.letter.start, cells = a ∷ rest}));
+      [] ↦ (Row row.start row.end row.base True (map row.cells (x ↦ x.letter)), None))
+
+at_break : Letter × ℤ → Letter
+  l, end  ↦ l {text = "-"}   when l.end = end ∧ l.text = "\u{ad}"
+  l, _    ↦ l
 
 stacked : Column × List Measured × F64 × F64 × List Line → Paragraph
   _, [], y, width, done        ↦ Paragraph width y (reverse done)
