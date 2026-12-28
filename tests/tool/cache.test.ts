@@ -434,6 +434,32 @@ main : Text → Text
   }
 });
 
+test("an unchanged release callee follows the ranges supplied by its callers", () => {
+  const main = (divisor: number, source: string) => `use reader
+
+short = bytes "abcdefgh"
+long = bytes "abcdefghijklmnop"
+
+main : Text → Text
+  t ↦ picked ${source} (n mod ${divisor}) ⧺ picked long (n mod 8) ⧺ decimal (item_at short (n mod 8))
+      where n = scalars t
+`;
+  const reader = `gives picked
+
+picked : Array Byte × 0‥ → Text
+  a, i ↦ join (map [#a, item_at a i, i mod 8, i / 3, i + 2, i ∧ 15, 1024 ≫ i] decimal) " "
+`;
+  const { change, check, build } = project({ "main.heron": main(8, "long"), "reader.heron": reader });
+  expect(build("release").status).toBe(0);
+  for (const source of ["long", "short", "long"]) {
+    for (const divisor of [16, 65, 8]) {
+      change("main.heron", main(divisor, source));
+      expect(check().status).toBe(0);
+      expect(build("release").status).toBe(0);
+    }
+  }
+});
+
 test("a release constant follows the helper selected by a closure across checks", () => {
   const main = `use leaf
 
