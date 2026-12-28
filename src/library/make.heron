@@ -16,6 +16,7 @@ use tool/blocks (fast_block)
 use std/data/bytes (joined)
 use library/trace
 use library/index
+use library/packing (packed)
 use library/lines
 use library/sources
 use library/read (Book, book, full_text, loaded_body, signature_of)
@@ -26,8 +27,6 @@ use syntax/mention (mentioned_in)
 use syntax/parser
 use syntax/token
 use syntax/tree
-use std/compress/deflate (pack)
-use std/compress/lz4 (pack_block)
 use std/encoding/base64 (to_base64)
 
 Dictionary = Dictionary {offsets : Table ℤ, words : Text}
@@ -68,7 +67,7 @@ verified_entries : List Entry × List File × List Item → 𝟙 ✗ Text
 
 restored_book : Table Text × Entry → Text × Book ✗ Invalid
   sources, Entry path source index ↦ find sources path = Some original ▷ (True ↦ (path, book path content index); False ✗ Invalid)
-      where content = path = prelude_name ▷ (True ↦ bytes prelude; False ↦ bytes source), original = path = prelude_name ▷ (True ↦ prelude; False ↦ full_text content 0)
+      where content = path = prelude_name ▷ (True ↦ bytes prelude; False ↦ bytes source), original = path = prelude_name ▷ (True ↦ prelude; False ↦ full_text content)
 
 parsed : Text × Text → File ✗ Text
   path, source ↦ parse source ▷ (ds ↦ File path source ds; ✗ Mistake at why ✗ path ⧺ " at " ⧺ decimal at ⧺ " expected " ⧺ why ⧺ "\n")
@@ -98,25 +97,32 @@ in_file : Table (Numbered (List Chosen)) × Text → Numbered (List Chosen)
 
 entry_for : Known × Table (Numbered (List Chosen)) × File → Entry ✗ Invalid
   known, notes, File path t ds ↦ Entry path source (field version ⧺ field (decimal (hash_text content)) ⧺ field (decimal (hash_text index)) ⧺ index)
-      where (raw, tails, records, dict) = rows known path (in_file notes path) (bytes t) ds (starts t) "" "" "" (Dictionary Empty ""), index = field dict.words ⧺ records, heads = packed_headers raw, source = field heads ⧺ tails, content = path = prelude_name ▷ (True ↦ t; False ↦ heads)
+      where (raw, tails, records, dict) = rows known path (in_file notes path) (bytes t) ds (starts t) "" (Pages "" "") "" (Dictionary Empty ""), index = field dict.words ⧺ records, heads = packed_headers raw, source = field heads ⧺ tails, content = path = prelude_name ▷ (True ↦ t; False ↦ heads)
 
-rows : Known × Text × Numbered (List Chosen) × Array Byte × List Definition × List (ℤ × ℤ) × Text × Text × Text × Dictionary → Text × Text × Text × Dictionary ✗ Invalid
-  _, _, _, _, [], [], heads, tails, index, dict  ↦ (heads, tails, index, dict)
-  known, path, notes, src, d ∷ ds, (p, i) ∷ rest, heads, tails, index, dict  ↦ rows known path notes src ds rest (heads ⧺ block) (tails ⧺ tail) (index ⧺ row) updated
+page_size = 8192
+Pages     = Pages Text Text
+
+rows : Known × Text × Numbered (List Chosen) × Array Byte × List Definition × List (ℤ × ℤ) × Text × Pages × Text × Dictionary → Text × Text × Text × Dictionary ✗ Invalid
+  _, _, _, _, [], [], heads, tails, index, dict  ↦ (heads, closed tails, index, dict)
+  known, path, notes, src, d ∷ ds, (p, i) ∷ rest, heads, tails, index, dict  ↦ rows known path notes src ds rest (heads ⧺ block) (appended tails tail) (index ⧺ row) updated
       where end = rest ▷ ((_, at) ∷ _ ↦ at; [] ↦ #src), kind = kind_of known path d, mid = kind ▷ ("d" ↦ end; "t" ↦ i; "a" ↦ before_array src i; _ ↦ line_end src i),
-            (block, tail) = path = prelude_name ▷ (True ↦ ("", ""); False ↦ (field (slice src i (mid - i)) ⧺ natural (#(bytes encoded)), encoded) where encoded = packed (slice src mid (end - mid))),
+            (block, tail) = path = prelude_name ▷ (True ↦ ("", ""); False ↦ (field (slice src i (mid - i)) ⧺ natural (end - mid), slice src mid (end - mid))),
             extent = path = prelude_name ▷ (True ↦ natural i ⧺ natural (mid - i) ⧺ natural (end - mid); False ↦ ""),
             (proof, updated) = evidence notes (place d) dict, row = natural p ⧺ extent ⧺ kind ⧺ proof
   _, _, _, _, _, _, _, _, _, _                   ✗ Invalid
 
 packed_headers : Text → Text ✗ Invalid
   ""  ↦ ""
-  t   ↦ field first ⧺ (#(bytes compressed) < #rest ▷ (True ↦ compressed; False ↦ natural 0 ⧺ slice b start (#rest)))
-      where b = bytes t, (first, start) = read_field b 0, rest = part b start (#b - start), compressed = natural (#rest) ⧺ to_base64 (pack_block rest)
+  t   ↦ field first ⧺ (#(bytes compressed) < #(bytes rest) ▷ (True ↦ compressed; False ↦ natural 0 ⧺ rest))
+      where b = bytes t, (first, start) = read_field b 0, rest = slice b start (#b - start), compressed = natural (#(bytes rest)) ⧺ packed rest
 
-packed : Text → Text
-  ""  ↦ ""
-  t   ↦ to_base64 (pack b) ▷ (s ↦ #(bytes s) < #b ▷ (True ↦ "*" ⧺ s; False ↦ "." ⧺ t))   where b = bytes t
+appended : Pages × Text → Pages ✗ Invalid
+  Pages done pending, t  ↦ Pages (closed (Pages done pending)) t   when pending ≠ "" ∧ #(bytes pending) + #(bytes t) > page_size
+  Pages done pending, t  ↦ Pages done (pending ⧺ t)
+
+closed : Pages → Text ✗ Invalid
+  Pages done ""       ↦ done
+  Pages done pending  ↦ done ⧺ natural (#(bytes pending)) ⧺ field (packed pending)
 
 before_array : Array Byte × ℤ → ℤ
   b, at  ↦ at   when at < 0 ∨ at ≥ #b ∨ item_at b at = 91
