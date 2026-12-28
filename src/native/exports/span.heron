@@ -1,0 +1,64 @@
+gives direct_span
+
+use core/layout (packed_shape)
+use core/term (type Def, Atom, Term, Op, Test, largest_word, unit_word)
+use data/list (every)
+use machine/code (Code, then, sequence)
+use machine/encode
+use native/declarations as c
+use native/exports/arguments (type Placement)
+use native/exports/interface
+use native/exports/values (valid_input)
+use runtime (immediate, invalid_slot, owned_span)
+
+Span = Literal Text ⊎ Around Text Text
+
+direct_span : Entry × Placement × Def → Maybe Code
+  f, args, d ↦ (f.inputs, d.params) ▷ (
+      [Plain (c.String k)], [v] ↦ body args v d.body ▷ (
+      Some code ↦ Some (sequence [load rdi rsp 0, load rsi rsp 8, valid_input invalid_slot, validate k, code]);
+      None ↦ None) when ¬ d.raw ∧ every (results f) (Plain (c.String _) ↦ True; _ ↦ False);
+      _ ↦ None)
+
+validate : c.StringKind → Code
+  c.Binary  ↦ Nothing
+  _         ↦ sequence [offset_address rdi rsp (-8), Call "%system_is_unicode", compare_constant rax 3, skip equal invalid_slot]
+
+body : Placement × ℤ × Term → Maybe Code
+  args, v, Branch (Equal (Var x) (Quoted "")) yes no  ↦ choose args v yes no   when x = v
+  args, v, Branch (Equal (Quoted "") (Var x)) yes no  ↦ choose args v yes no   when x = v
+  args, v, t  ↦ ending args v [] [] t
+
+choose : Placement × ℤ × Term × Term → Maybe Code
+  args, v, yes, no ↦ (ending args v [] [] yes, ending args v [] [] no) ▷ (
+      Some a, Some b ↦ Some (sequence [compare_word rsp 8 0, skip not_equal a, b]);
+      _ ↦ None)
+
+ending : Placement × ℤ × List Text × List Text × Term → Maybe Code
+  args, v, left, right, Set w (Prim "%spliced" [Quoted t, Var x]) rest  ↦ ending args w (t ∷ left) right rest   when x = v
+  args, v, left, right, Set w (Prim "%spliced" [Var x, Quoted t]) rest  ↦ ending args w left (t ∷ right) rest   when x = v
+  args, v, left, right, Set w (Prim "%relabel" [Var x, Word k]) rest  ↦ ending args w left right rest           when x = v ∧ k = packed_shape 4
+  args, v, left, right, Give [a]  ↦ result args.success 0 v left right a
+  args, v, left, right, Throw a   ↦ result args.failure 1 v left right a
+  _, _, _, _, _                   ↦ None
+
+result : ℤ × ℤ × ℤ × List Text × List Text × Atom → Maybe Code
+  0, status, _, [], [], Word n       ↦ Some (immediate status)               when n = unit_word
+  at, status, _, [], [], Quoted t    ↦ Some (output at status (Literal t))   when at ≠ 0
+  at, status, v, left, right, Var x  ↦ Some (output at status (Around (join left "") (join (reverse right) "")))   when at ≠ 0 ∧ x = v
+  _, _, _, _, _, _                   ↦ None
+
+output : ℤ × ℤ × Span → Code
+  _, status, Literal ""             ↦ immediate status
+  at, status, Literal t             ↦ sequence [load r12 rsp at, constant rbx (#(bytes t)), owned_span status (literal t)]
+  at, status, Around prefix suffix  ↦ sequence [load r12 rsp at, load rbx rsp 8, length, owned_span status write]
+      where extra = #(bytes prefix) + #(bytes suffix),
+            length = extra ▷ (
+                0 ↦ then (test_bits rbx rbx) (skip not_equal (immediate status));
+                _ ↦ sequence [constant rcx (largest_word - extra), compare rbx rcx, skip below_equal (immediate 3), add_constant rbx extra]),
+            write = sequence [literal prefix, load rsi rsp 0, load rcx rsp 8, Call "%copy", literal suffix]
+
+literal : Text → Code
+  ""  ↦ Nothing
+  t   ↦ sequence [constant rcx (item_at (bytes t) 0), store_byte rdi 0 rcx, add_constant rdi 1]   when #(bytes t) = 1
+  t   ↦ sequence [Quote rsi t, load rsi rsi 8, constant rcx (#(bytes t)), Call "%copy"]
