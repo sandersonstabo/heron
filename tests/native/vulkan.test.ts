@@ -14,8 +14,8 @@ const renderer = library("drawing");
 const program = (profile: string, main = source, drawing = renderer) => {
   const root = project(distribution, { "main.heron": main, "drawing.heron": drawing });
   const path = built(root, profile);
-  return (image: string, icd = driver) =>
-    run("env", "", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", "-u", "VK_ICD_FILENAMES", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + icd, "LP_NUM_THREADS=2", path, image);
+  return (image: string, icd = driver, ...options: string[]) =>
+    run("env", "", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", "-u", "VK_ICD_FILENAMES", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + icd, "LP_NUM_THREADS=2", path, ...options, image);
 };
 
 const ink = (i: number) => [i % 11 / 10, i % 7 / 6, i % 5 / 4];
@@ -174,8 +174,8 @@ const start = (...words: string[]) => {
   };
 };
 
-const desktop = async () => {
-  const config = `output * mode 768x640
+const desktop = async (width = 768) => {
+  const config = `output * mode ${width}x640
 default_border none
 default_floating_border none
 for_window [app_id="org.heron.window"] floating enable, move position center
@@ -203,14 +203,21 @@ describe.each(["debug", "release"])("Wayland swapchain in a %s build", { skip: w
     expect(result).toMatchObject({ status: 0, stderr: "", stdout: "15 remaining\n" });
   });
 
-  test("skip, reuse the swapchain, capture a full frame, then draw at the new size", async () => {
-    const env = await desktop();
-    const app = start(...env, exe);
+  test.each(distribution ? ["triangle", "almanac"] : ["triangle"])("capture %s after swapchain reuse, then draw at the new size", async (scene) => {
+    const panels = scene === "almanac";
+    const env = await desktop(panels ? 960 : 768);
+    const app = start(...env, exe, scene);
     expect(await app.read(), app.errors()).toBe("capture");
     const image = new_path("screen.png");
     const shot = run("env", "", "-u", "WAYLAND_SOCKET", ...env, "grim", "-o", "HEADLESS-1", image);
     expect(shot.status, shot.stderr).toBe(0);
-    check_image(image);
+    if (panels) {
+      const offscreen = new_path("readback.png");
+      const result = program(profile)(offscreen, driver, scene);
+      expect(result.status, result.stderr).toBe(0);
+      const difference = run("compare", "", "-metric", "AE", image, offscreen, "null:");
+      expect(difference.status, difference.stderr).toBe(0);
+    } else check_image(image);
     app.resume();
     expect(await app.read(), app.errors()).toBe("420 310");
     expect(await app.read(), app.errors()).toBe("closed");

@@ -14,6 +14,9 @@ struct Light {
     viewport: vec2<f32>,
     tide: f32,
     sun: vec2<f32>,
+    radius: f32,
+    warmth: f32,
+    boat: f32,
     palette: array<vec4<f32>, 4>,
 }
 
@@ -40,26 +43,31 @@ fn sky(p: vec2<f32>, noise: vec4<f32>) -> vec3<f32> {
     let blue = mix(light.palette[0].rgb, light.palette[1].rgb, smoothstep(0.0, 0.77, h));
     let twilight = mix(blue, light.palette[2].rgb, smoothstep(0.35, 0.90, h));
     let stars = select(0.0, noise.g, noise.r > 0.995) * (1.0 - smoothstep(0.1, 0.6, h));
-    let disk = 1.0 - smoothstep(0.143, 0.145, distance);
+    var disk = 1.0 - smoothstep(light.radius, light.radius + 0.002, distance);
+    if (light.warmth == 0.0) {
+        let phase = (p - light.sun) * light.viewport / light.viewport.y + vec2<f32>(0.028, 0.017);
+        disk *= smoothstep(light.radius, light.radius + 0.002, length(phase));
+    }
     let veil = 0.06 * smoothstep(0.53, 0.65, h) * sin(245.0 * p.y + 1.8 * sin(p.x * 14.0));
-    return mix(twilight + glow * vec3<f32>(0.58, 0.22, 0.0) + stars + veil, light.palette[3].rgb, disk);
+    return mix(twilight + glow * mix(vec3<f32>(0.0, 0.125, 0.21), vec3<f32>(0.58, 0.22, 0.0), light.warmth) + stars + veil, light.palette[3].rgb, disk);
 }
 
 fn hills(p: vec2<f32>, background: vec3<f32>) -> vec3<f32> {
     var color = background;
+    let tint = mix(vec3<f32>(0.24, 0.47, 0.83), vec3<f32>(1.0), light.warmth);
     for (var n = 0; n < 4; n += 1) {
         let level = f32(n);
         let line = light.tide - 0.17 + 0.066 * level + ridge(p.x, level * 1.24) - abs(p.x - light.sun.x) * 0.18;
         let weight = smoothstep(line, line + 0.002, p.y);
         let ink = mix(vec3<f32>(0.67, 0.36, 0.48), vec3<f32>(0.065, 0.103, 0.209), level / 3.0);
-        color = mix(color, ink + (light.tide - p.y) * 0.24, weight);
+        color = mix(color, (ink + (light.tide - p.y) * 0.24) * tint, weight);
     }
     return color;
 }
 
 fn boat_shadow(p: vec2<f32>, gust: f32) -> f32 {
     let depth = clamp((p.y - 0.7846) / 0.18, 0.0, 1.0);
-    let dx = abs(p.x - 0.31 + (gust - 0.5) * (0.016 + depth * 0.05));
+    let dx = abs(p.x - light.boat + (gust - 0.5) * (0.016 + depth * 0.05));
     let spread = 0.042 * (1.0 - depth);
     return (1.0 - smoothstep(spread - 0.014, spread, dx)) * (1.0 - depth) * 0.8 * select(0.0, 1.0, depth > 0.0);
 }
@@ -69,7 +77,8 @@ fn water(p: vec2<f32>, noise: vec4<f32>) -> vec3<f32> {
     let axis = p.x - light.sun.x;
     let shimmer = abs(axis + (noise.g - 0.5) * (0.055 + d * 0.19));
     let ink = mix(vec3<f32>(0.27, 0.36, 0.54), light.palette[0].rgb, sqrt(d));
-    let reflected = ink + vec3<f32>(0.76, 0.20, 0.10) * exp(-shimmer * 6.0);
+    let reflection = mix(vec3<f32>(0.036, 0.15, 0.37), vec3<f32>(0.76, 0.20, 0.10), light.warmth);
+    let reflected = ink + reflection * exp(-shimmer * 6.0);
     let fire = (1.0 - smoothstep(0.026, 0.088, shimmer)) * smoothstep(0.03 + d, 0.65 + d, noise.r);
     let shadow = boat_shadow(p, noise.r);
     let water_color = mix(reflected + noise.b * 0.055, light.palette[3].rgb, fire);
