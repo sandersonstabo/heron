@@ -1,0 +1,75 @@
+gives Seen ⊎, Place ⊎, seen, octets
+
+use machine/code
+
+Place = Whole ℤ ⊎ High ℤ ⊎ At ℤ ℤ ⊎ Indexed ℤ ℤ ℤ ℤ
+Seen  = Seen {prefixes : List ℤ, width : ℤ, opcode : List ℤ, reg : Place, place : Place, rest : List ℤ}
+Rex   = Rex {present : Bool, w : ℤ, r : ℤ, x : ℤ, b : ℤ}
+
+octets : Code → List ℤ
+  Then a b    ↦ octets a ⧺ octets b
+  Octets n v  ↦ split_up v n
+  Bytes _ xs  ↦ map xs (x ↦ x mod 256)
+  Requires _  ↦ []
+  _           ↦ []
+
+split_up : ℤ × ℤ → List ℤ
+  _, n  ↦ []   when n ≤ 0
+  v, n  ↦ v mod 256 ∷ split_up (v / 256) (n - 1)
+
+seen : Code → Maybe Seen
+  c ↦ after_prefixes (octets c) []
+
+after_prefixes : List ℤ × List ℤ → Maybe Seen
+  x ∷ rest, found  ↦ after_prefixes rest (found ⧺ [x])   when is_prefix x
+  x ∷ rest, found  ↦ operation found (Rex {present = True, w = x / 8 mod 2, r = x / 4 mod 2, x = x / 2 mod 2, b = x mod 2}) rest   when x / 16 = 4
+  xs, found        ↦ operation found (Rex {present = False, w = 0, r = 0, x = 0, b = 0}) xs
+
+is_prefix : ℤ → Bool
+  x ↦ x = 0x66 ∨ x = 0xF0 ∨ x = 0xF2 ∨ x = 0xF3
+
+is_byte_operation : ℤ → Bool
+  op ↦ op = 0x80 ∨ op = 0x88 ∨ op = 0x8A ∨ op = 0xF6
+
+is_short : List ℤ → Bool
+  []        ↦ False
+  x ∷ rest  ↦ x = 0x66 ∨ is_short rest
+
+operation : List ℤ × Rex × List ℤ → Maybe Seen
+  found, rex, 0x0F ∷ op ∷ m ∷ rest  ↦ operands found rex [0x0F, op] (extended_width op (width_of found rex)) m rest
+  found, rex, op ∷ m ∷ rest         ↦ operands found rex [op] (is_byte_operation op ▷ (True ↦ 8; False ↦ width_of found rex)) m rest
+  _, _, _                           ↦ None
+
+extended_width : ℤ × ℤ → ℤ
+  op, width ↦ op / 16 = 9 ▷ (True ↦ 8; False ↦ width)
+
+width_of : List ℤ × Rex → ℤ
+  found, rex ↦ rex.w = 1 ▷ (True ↦ 64; False ↦ is_short found ▷ (True ↦ 16; False ↦ 32))
+
+operands : List ℤ × Rex × List ℤ × ℤ × ℤ × List ℤ → Maybe Seen
+  prefixes, rex, opcode, width, m, rest ↦ place_from rex width (m / 64) (m mod 8) rest ▷ (
+      Some (place, after) ↦ Some (Seen {prefixes, width, opcode, reg = named rex width (m / 8 mod 8 + rex.r * 8), place, rest = after});
+      None ↦ None)
+
+named : Rex × ℤ × ℤ → Place
+  rex, 8, n  ↦ High (n - 4)   when ¬ rex.present ∧ n ≥ 4
+  _, _, n    ↦ Whole n
+
+place_from : Rex × ℤ × ℤ × ℤ × List ℤ → Maybe (Place × List ℤ)
+  rex, width, 3, low, rest   ↦ Some (named rex width (low + rex.b * 8), rest)
+  rex, _, mode, 4, s ∷ rest  ↦ moved mode (s mod 8 = 5) rest ▷ (
+      Some (Some offset, after) ↦ Some (s / 8 mod 8 + rex.x * 8 = 4 ▷ (True ↦ At (s mod 8 + rex.b * 8) offset; False ↦ Indexed (s mod 8 + rex.b * 8) (s / 8 mod 8 + rex.x * 8) (s / 64) offset), after);
+      _ ↦ None)
+  _, _, _, 4, []             ↦ None
+  rex, _, mode, low, rest    ↦ moved mode (low = 5) rest ▷ (Some (Some offset, after) ↦ Some (At (low + rex.b * 8) offset, after); _ ↦ None)
+
+moved : ℤ × Bool × List ℤ → Maybe (Maybe ℤ × List ℤ)
+  0, True, rest               ↦ Some (None, rest)
+  0, False, rest              ↦ Some (Some 0, rest)
+  1, _, a ∷ rest              ↦ Some (Some (signed a 8), rest)
+  2, _, a ∷ b ∷ c ∷ d ∷ rest  ↦ Some (Some (signed (a + b * 256 + c * 65536 + d * 16777216) 32), rest)
+  _, _, _                     ↦ None
+
+signed : ℤ × (1‥64) → ℤ
+  n, bits  ↦ n - 2^bits   when n ≥ 2^(bits - 1)
+  n, _     ↦ n
