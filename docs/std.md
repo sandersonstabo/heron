@@ -322,7 +322,7 @@ law zero_groups
   ∀ c : Byte, i : 0‥128. zero_groups (freeze (put_at (array 129 0) i c)) 0 = (c = 0)
 ```
 
-When a project uses this choice, `heron test` replays the same cases with each branch selected. On a machine without the instructions, the block algorithm uses the scalar definitions. Give the two implementations a law comparing their results directly, including short inputs and partial final blocks. Replaying a sample can catch a difference but cannot prove equality for every input.
+When your code or one of your packages uses `block_instructions`, `heron test` and `heron fuzz` replay the same cases with each branch selected. If only the standard library uses it, your tests run once per profile. On a machine without the instructions, the block algorithm uses the scalar definitions. Give the two implementations a law comparing their results directly, including short inputs and partial final blocks. Replaying a sample can catch a difference but cannot prove equality for every input.
 
 ## Hashes and keys
 
