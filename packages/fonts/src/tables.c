@@ -74,7 +74,7 @@ int check_font(const uint8_t *file, size_t size, uint32_t index) {
         uint32_t sum = checksum(t.start, length);
         if (!memcmp(tag, "head", 4)) {
             head = t;
-            if (length >= 12) sum -= word_at(t.start + 8);
+            if (length >= 12 && (!start || sum != word_at(tag + 4))) sum -= word_at(t.start + 8);
         } else if (!memcmp(tag, "maxp", 4)) maxp = t;
         else if (!memcmp(tag, "hhea", 4)) hhea = t;
         else if (!memcmp(tag, "hmtx", 4)) hmtx = t;
