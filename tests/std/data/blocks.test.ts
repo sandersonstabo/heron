@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { compiler, run, write_files } from "../../heron.ts";
 
@@ -90,4 +91,44 @@ test.each(["x86-64", "native"])("block operations, clipped transfers and repeate
   const lines = result.stdout.trimEnd().split("\n");
   expect(lines).toHaveLength(cases.length);
   cases.forEach((b, i) => expect(lines[i], `row ${i}`).toBe(answer(b)));
+});
+
+const disagreeing = `use std/data/blocks as blocks
+
+starts : Bool = blocks.block_instructions ()
+
+asked : (𝟙 → Bool) → Bool
+  f ↦ f ()
+
+block_instructions : 𝟙 → Bool
+  () ↦ False
+
+main : Text → Text
+  _ ↦ "uses the block branch" when blocks.block_instructions () ∧ starts ∧ asked blocks.block_instructions ∧ ¬ block_instructions ()
+  _ ↦ "uses the plain branch"
+`;
+
+test("the compiler folds the target choice through constants, aliases and function arguments", () => {
+  const root = write_files({ "picked.heron": disagreeing });
+  const executable = `${root}/picked`;
+  const branches = ["uses the plain branch", "uses the block branch"];
+  const builds = [
+    ["release", "x86-64", 0],
+    ["release", "avx512vbmi", 1],
+    ["release", "x86-64-v4", 0],
+    ["debug", "avx512vbmi", 0],
+  ] as const;
+  for (const [profile, features, chosen] of builds) {
+    const built = run(compiler(), "", "build", `--profile=${profile}`, `--features=${features}`, `${root}/picked.heron`, executable);
+    expect(built.status, built.stderr).toBe(0);
+    const image = readFileSync(executable);
+    expect(branches.map((branch) => image.includes(branch))).toEqual([chosen === 0, chosen === 1]);
+  }
+});
+
+test.each(["debug", "release"])("replaying the same cases detects disagreement in %s even on a plain CPU", (profile) => {
+  const root = write_files({ "picked.heron": disagreeing });
+  const tested = run(compiler(), "", "test", `--profile=${profile}`, `${root}/picked.heron`);
+  expect(tested.status).toBe(1);
+  expect(tested.stdout).toMatch(/Without byte blocks\n\d+ passed\nWith byte blocks\nfailed .*picked\.heron\n  main .* ↦ "uses the plain branch"/u);
 });
