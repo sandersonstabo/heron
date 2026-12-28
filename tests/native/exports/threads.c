@@ -11,10 +11,11 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <xmmintrin.h>
 
 static _Atomic int live;
 static _Thread_local const paper_document *nested;
-static _Thread_local int refuse, reenter;
+static _Thread_local int refuse, reenter, disturb;
 static _Thread_local unsigned allocations;
 static pthread_barrier_t start;
 static void caught(int n) { (void)n; }
@@ -23,6 +24,10 @@ void *__real_malloc(size_t);
 void __real_free(void *);
 
 void *__wrap_malloc(size_t n) {
+    if (disturb) {
+        errno = ENOMEM;
+        _mm_setcsr(0x5f80);
+    }
     if (refuse) return NULL;
     if (nested) {
         const paper_document *doc = nested;
@@ -38,6 +43,9 @@ void *__wrap_malloc(size_t n) {
         assert(labels_label("inside", 6, &out, &error) == LABELS_OK);
         assert(out.size == 7 && memcmp(out.data, "#inside", 7) == 0);
         labels_drop(&out);
+        assert(labels_digits(123, &out) == LABELS_OK);
+        assert(out.size == 3 && !memcmp(out.data, "123", 3));
+        labels_drop(&out);
     }
     void *memory = __real_malloc(n);
     if (memory) {
@@ -48,6 +56,10 @@ void *__wrap_malloc(size_t n) {
 }
 
 void __wrap_free(void *p) {
+    if (disturb) {
+        errno = EAGAIN;
+        _mm_setcsr(0x7f80);
+    }
     if (p) live--;
     __real_free(p);
 }
@@ -73,6 +85,39 @@ static void both(void) {
     labels_drop(&a);
     assert(b.size == 5 && memcmp(b.data, "!#one", 5) == 0);
     notes_drop(&b);
+    assert(notes_render(-417, &b) == NOTES_OK);
+    assert(b.size == 4 && !memcmp(b.data, "-417", 4));
+    notes_drop(&b);
+}
+
+static void direct(void) {
+    labels_text out, error;
+    labels_bytes bytes;
+    unsigned state = _mm_getcsr();
+    _mm_setcsr(0x3f80);
+    errno = EBUSY;
+    disturb = 1;
+    refuse = 1;
+    assert(labels_label("x", 1, &out, &error) == LABELS_NOMEM);
+    assert(!out.data && !error.data && errno == EBUSY && _mm_getcsr() == 0x3f80);
+    assert(labels_label(NULL, 0, &out, &error) == LABELS_NOMEM && !out.data && !error.data);
+    assert(labels_rejected(NULL, 0, &error) == LABELS_OK && !error.data);
+    assert(labels_echo(NULL, 0, &bytes) == LABELS_OK && !bytes.data);
+    assert(labels_label("\xff", 1, &out, &error) == LABELS_INVALID);
+    refuse = 0;
+    assert(labels_label("x", 1, &out, &error) == LABELS_OK && allocations == 1);
+    assert(errno == EBUSY && _mm_getcsr() == 0x3f80);
+    labels_drop(&out);
+    assert(errno == EBUSY && _mm_getcsr() == 0x3f80 && !live);
+    assert(labels_label(NULL, 0, &out, &error) == LABELS_FAILED && allocations == 2);
+    labels_drop(&error);
+    assert(labels_framed("x", 1, &bytes) == LABELS_OK && allocations == 3);
+    labels_drop_bytes(&bytes);
+    assert(labels_rejected("x", 1, &error) == LABELS_FAILED && allocations == 4);
+    labels_drop(&error);
+    assert(!live);
+    disturb = 0;
+    _mm_setcsr(state);
 }
 
 static void ownership(void) {
@@ -121,7 +166,7 @@ int main(void) {
     assert(labels_double_it(9, &n) == LABELS_OK && n == 18 && !allocations);
     assert(labels_label("x", 1, &out, &error) == LABELS_NOMEM);
     assert(!out.data && !out.size && !error.data && !error.size && !live);
-    refuse = 0;
+    direct();
     int64_t v;
     assert(labels_depth(10, &v) == LABELS_OK && v == 55 && live == 1);
     refuse = 1;
@@ -135,6 +180,10 @@ int main(void) {
     reenter = 1;
     assert(labels_label("outside", 7, &out, &error) == LABELS_OK && !reenter);
     assert(out.size == 8 && memcmp(out.data, "#outside", 8) == 0);
+    labels_drop(&out);
+    reenter = 1;
+    assert(labels_digits(7823, &out) == LABELS_OK && !reenter);
+    assert(out.size == 4 && !memcmp(out.data, "7823", 4));
     labels_drop(&out);
     both();
     assert(live == 2);

@@ -85,6 +85,32 @@ static void strings(void) {
     labels_drop(&out);
 }
 
+static void spans(void) {
+    labels_text error;
+    labels_bytes out;
+    assert(labels_rejected(NULL, 0, &error) == LABELS_OK && !error.data && !error.size);
+    assert(labels_rejected("\xff", 1, &error) == LABELS_INVALID && !error.data);
+    assert(labels_framed(NULL, 0, &out) == LABELS_OK);
+    assert(out.size == 7 && memcmp(out.data, "«a\0b»", 7) == 0);
+    labels_drop_bytes(&out);
+    char input[2051];
+    for (size_t n = 1; n <= sizeof input; n++) {
+        input[n - 1] = (char)(n % 128);
+        assert(labels_rejected(input, n, &error) == LABELS_FAILED);
+        assert(error.data != input && error.size == n && !memcmp(error.data, input, n));
+        labels_drop(&error);
+        assert(labels_framed(input, n, &out) == LABELS_OK);
+        assert(out.size == n + 7 && !memcmp(out.data, "«a\0", 4));
+        assert(!memcmp(out.data + 4, input, n) && !memcmp(out.data + 4 + n, "b»", 3));
+        labels_drop_bytes(&out);
+    }
+    uint8_t raw[] = {0xff, 0, 0xc0, 0xfe};
+    assert(labels_echo(raw, sizeof raw, &out) == LABELS_OK && out.data != raw);
+    assert(out.size == sizeof raw && !memcmp(out.data, raw, sizeof raw));
+    labels_drop_bytes(&out);
+    assert(labels_echo(NULL, 0, &out) == LABELS_OK && !out.data && !out.size);
+}
+
 static void tables(void) {
     labels_text result;
     const char json[] = "[\"\\\"ø\\n\",-9223372036854775808]";
@@ -135,6 +161,7 @@ int main(void) {
     assert(labels_rounded(1.75, &a, &b) == LABELS_OK && a == 2.0 && b == 0.0);
     assert(labels_rounded(-1.75, &a, &b) == LABELS_FAILED && a == 0.0 && b == -1.75);
     strings();
+    spans();
     tables();
     buffers();
     int64_t value;
