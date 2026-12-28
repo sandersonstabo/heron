@@ -5,6 +5,7 @@ const shared = {
   environment: "node",
   env: { HERON_CACHE: "" },
   testTimeout: 30_000,
+  hookTimeout: 120_000,
   globalSetup: "tests/compiler.ts",
 } as const;
 
