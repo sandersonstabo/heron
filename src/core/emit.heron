@@ -3,7 +3,7 @@ gives emit, straight, byte_offset, stub_register, stub_words, clean_place, heap_
 use data/slots
 use data/list
 use data/table
-use machine/code
+use machine/code as m (Code, size, sequence, then, then3, then4, then5, then6)
 use machine/features as cpu (Feature, Features, x86_64)
 use machine/scalar (extract, zero_high)
 use machine/encode
@@ -17,6 +17,7 @@ use core/reciprocal
 use core/rename (larger)
 use core/search (search_call)
 use core/term
+use std/data/words (load16, load32, load64)
 
 Goal        = Goal {live : List ℤ, params : List ℤ, loops : Bool}
 Entry       = Entry {held : List Held, spots : List ℤ}
@@ -206,19 +207,38 @@ likely : List Held × Atom → List ℤ
   held, Var v  ↦ held_for held v ▷ (h ↦ h.reg ≥ 0 ▷ (True ↦ [h.reg]; False ↦ []))
   _, _         ↦ []
 
-equal_call : List Held × List ℤ × Atom × Atom × Text → Code × List Held
-  held, live, a, b, name ↦ (then3 keeping (moves_code [(rdi, source_of held a), (rsi, source_of held b)]) (Call name), kept)
+equal_call : List Held × List ℤ × Atom × Atom × Text → Asked
+  held, live, a, b, name ↦ Asked (then3 keeping (moves_code [(rdi, source_of held a), (rsi, source_of held b)]) (Call name)) None equal kept
       where (kept, keeping) = saved held live first_three
 
-equal_result : (Code × List Held) × ℤ × List ℤ × Work → Ready × Work
-  (code, kept), v, live, w ↦ (Ready (then4 code (truth_byte equal rax) spill (doubled to rax 1)) after, with_top w kept)
-      where (to, after, spill) = placed_with kept kept v live []
+both_ends : ℤ × ℤ × (ℤ → Code) → Code
+  n, width, check  ↦ check 0   when n = width
+  n, width, check  ↦ then (check 0) (skip not_equal (check (n - width)))
+
+literal_bytes : Array Byte → Code
+  b  ↦ compare_byte rax 0 (item_at b 0)   when #b = 1
+  b  ↦ both_ends (#b) 2 (i ↦ then (load_short rcx rax i) (compare_constant rcx (residue (load16 b i))))   when #b < 4
+  b  ↦ both_ends (#b) 4 (i ↦ compare_half rax i (residue (load32 b i)))   when #b < 8
+  b  ↦ both_ends (#b) 8 (i ↦ then (constant rcx (residue (load64 b i))) (compare_memory rcx rax i))
+
+literal_test : List Held × List ℤ × Atom × Array Byte → Asked
+  held, live, a, b ↦ Asked (then code (compare_word from 16 (#b))) rest equal (only_live held live)
+      where (code, from) = in_register held a rax, rest = #b = 0 ▷ (True ↦ None; False ↦ Some (then (load rax from 8) (literal_bytes b)))
+
+text_test : List Held × List ℤ × Atom × Atom → Asked
+  held, live, a, Quoted t  ↦ literal_test held live a (bytes t)   when #(bytes t) ≤ 16
+  held, live, Quoted t, b  ↦ literal_test held live b (bytes t)   when #(bytes t) ≤ 16
+  held, live, a, b         ↦ equal_call held live a b "%same_text"
+
+equal_result : Asked × ℤ × List ℤ × Work → Ready × Work
+  Asked code rest c kept, v, live, w ↦ (Ready (then5 code checked (truth_byte c rax) spill (doubled to rax 1)) after, with_top w kept)
+      where checked = rest ▷ (None ↦ Nothing; Some more ↦ skip not_equal more), (to, after, spill) = placed_with kept kept v live []
 
 operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
   env, held, v, Math p a b, live, w                          ↦ (Ready (then spill (calculated env.features p held a b to (is_pointer v))) after, w)        where (to, after, spill) = placed held v live (likely held a)
   _, held, v, Read a at _, live, w                           ↦ (Ready (then3 spill code (load to from (at * 8))) after, w)                                 where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
   _, held, v, Truth (Equal a b), live, w                     ↦ equal_result (equal_call held live a b "%equal") v live w
-  _, held, v, Truth (SameText a b), live, w                  ↦ equal_result (equal_call held live a b "%same_text") v live w
+  _, held, v, Truth (SameText a b), live, w                  ↦ equal_result (text_test held live a b) v live w
   _, held, v, Truth (Shaped a kind n), live, w               ↦ (Ready (then6 spill code (constant rcx 0) (low_bits from 7) (skip not_equal (then (compare_half from 4 (shape_of kind n)) (truth_byte equal rcx))) (doubled to rcx 1)) after, w)
       where (code, from) = in_register held a rax, (to, after, spill) = placed held v live []
   _, held, v, Truth (Compare c a b), live, w                 ↦ (Ready (then4 spill (compared held a b) (truth_byte c rax) (doubled to rax 1)) after, w)    where (to, after, spill) = placed held v live []
@@ -580,7 +600,7 @@ unsure : List (Atom × ℤ) → List ℤ
 
 guarded : List ℤ × Code × Bool × Code → Code
   [], quick, False, _           ↦ quick
-  regs, quick, overflows, slow  ↦ then (fold regs (then quick (bytes [overflows ▷ (True ↦ 0x71; False ↦ 0xEB), size slow])) (code, reg ↦ then (low_bits reg 1) (skip equal code))) slow
+  regs, quick, overflows, slow  ↦ then (fold regs (then quick (m.bytes [overflows ▷ (True ↦ 0x71; False ↦ 0xEB), size slow])) (code, reg ↦ then (low_bits reg 1) (skip equal code))) slow
 
 quick_math : Text × List Held × (Atom × ℤ) × (Atom × ℤ) → Code
   "%+", _, (_, x), (Word n, _)      ↦ then (copied rax x) (add_constant rax n)            when fits_word n
@@ -832,8 +852,8 @@ asked_code : List Held × Test × List ℤ → Asked
   held, Compare c a b, live    ↦ Asked (compared held a b) None c (only_live held live)
   held, Ordered c a b, live    ↦ Asked (ordered held c a b) None c (only_live held live)
   held, Shaped a kind n, live  ↦ Asked (then code (low_bits from 7)) (Some (compare_half from 4 (shape_of kind n))) equal (only_live held live)   where (code, from) = in_register held a rax
-  held, Equal a b, live        ↦ Asked code None equal kept   where (code, kept) = equal_call held live a b "%equal"
-  held, SameText a b, live     ↦ Asked code None equal kept   where (code, kept) = equal_call held live a b "%same_text"
+  held, Equal a b, live        ↦ equal_call held live a b "%equal"
+  held, SameText a b, live     ↦ text_test held live a b
 
 atoms_asked : Test → List Atom
   Compare _ a b  ↦ [a, b]
