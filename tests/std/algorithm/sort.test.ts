@@ -23,7 +23,10 @@ truth : Bool → ℤ
   False  ↦ 0
 
 answered : Text → Text
-  line ↦ split line " " ▷ (name ∷ rest ↦ asked name (arrays.array_of (map rest number)); [] ↦ "")
+  line ↦ split line " " ▷ (
+      "text" ∷ rest ↦ join (arrays.list_of (merge_sorted (arrays.array_of rest) (x, y ↦ x < y))) " ";
+      name ∷ rest ↦ asked name (arrays.array_of (map rest number));
+      [] ↦ "")
 
 asked : Text × Array ℤ → Text
   "sort", a    ↦ shown (arrays.list_of (arrays.sorted a))
@@ -66,6 +69,14 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
 
 describe.each(["debug", "release"])("sorting in a %s build", (profile) => {
   const answers = answers_of(program, profile);
+
+  test("keeps every occurrence across repeated keys, colliding slots and a change to distinct keys", () => {
+    const repeated = ["word42", "a", "aa", "a\0", "a", "Ö", "word15", "aa", "a", "a\0", "a", "Ö"];
+    const grouped = Array.from({ length: 1024 }, () => repeated).flat();
+    const mixed = grouped.map((word, i) => i % 48 < 2 ? word : String(i));
+    const inputs = [grouped, mixed];
+    expect(answers(inputs.map((items) => `text ${items.join(" ")}`))).toEqual(inputs.map((items) => items.toSorted().join(" ")));
+  });
 
   test.each(Object.entries(known))("%s", (_, cases) => {
     expect(answers(cases.map(([question]) => question))).toEqual(cases.map(([, answer]) => answer));
