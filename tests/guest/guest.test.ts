@@ -36,6 +36,36 @@ const place = (source: string, files: Readonly<Record<string, string>> = {}) => 
 };
 
 describe("guest languages", () => {
+  test("a reader can use the integer operations behind IEEE rounding and packing", () => {
+    const values = ["", "a", "word", "1234567", "word".repeat(6), "a".repeat(63)];
+    const source = `use std/number/ieee (bits_of_decimal, narrow)
+
+Prime = ℤ mod 31
+Word = ℤ mod 2^64
+Field = ℤ mod 2^63
+
+powers : List Part → Text
+  [Raw t] ↦ describe (scalars t mod 64)
+  _ ↦ ""
+
+describe : ℕ → Text
+  n ↦ join (map [3^n, 2^n, 13 ≪ n, residue ((5 mod Prime)^n), residue ((7 mod Word)^n), residue ((11 mod Field) ⋘ n), bits_of_decimal 15 n narrow] decimal) " "
+
+main : Text → Text
+  _ ↦ join [${values.map((v) => `powers⟦${v}⟧`).join(", ")}] "\\n"
+`;
+    const binary = build(join(write_files({ "main.heron": source }), "main.heron"), "build");
+    const expected = values.map((value) => {
+      const n = BigInt(value.length);
+      const bits = Buffer.alloc(4);
+      bits.writeFloatLE(Number("15e-" + n));
+      const mask = (1n << 63n) - 1n;
+      return [3n ** n, 2n ** n, 13n << n, 5n ** n % 31n, BigInt.asUintN(64, 7n ** n),
+        (11n << n | 11n >> (63n - n)) & mask, bits.readUInt32LE()].join(" ");
+    });
+    expect(run(binary, "")).toMatchObject({ status: 0, stdout: expected.join("\n") });
+  });
+
   test("binding ordinary inputs agrees with a wrapper for inline text, files and typed holes", () => {
     const decorator = `gives decorate
 
