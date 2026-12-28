@@ -345,27 +345,27 @@ test("checks drop stale lowered definitions and the next build fills only the cu
   }
 });
 
-test("debug callers and shared values follow callee ownership across intervening checks", () => {
+test.each(["debug", "release"])("%s callers and shared values follow callee ownership across intervening checks", (profile) => {
   const header = "use leaf\n\ncall : Text → Text\n  t ↦ leaf t\n\n";
   const main = 'greeting = call "🍂"\n\nmain : Text → Text\n  t ↦ call t ⧺ t ⧺ greeting\n';
   const leaf = (body: string) => `gives leaf\n\nleaf : Text → Text\n  t ↦ ${body}\n`;
   const { change, check, build, record } = project({ "main.heron": header + main, "leaf.heron": leaf("t") });
-  expect(build("debug").status).toBe(0);
+  expect(build(profile).status).toBe(0);
   for (const body of ["decimal (scalars t)", 'join (map [t] (s ↦ s ⧺ s)) ""', "t"]) {
     change("leaf.heron", leaf(body));
     expect(check().status).toBe(0);
     change("main.heron", header + "\n" + main);
     expect(check().status).toBe(0);
-    expect(build("debug").status).toBe(0);
+    expect(build(profile).status).toBe(0);
     const path = record();
     const stamp = statSync(path).ino;
-    expect(build("debug").status).toBe(0);
+    expect(build(profile).status).toBe(0);
     expect(statSync(path).ino).toBe(stamp);
     change("main.heron", header + main);
   }
 });
 
-test("forming and breaking a tail call cycle updates unchanged debug callers", () => {
+test.each(["debug", "release"])("forming and breaking a tail call cycle updates unchanged %s callers", (profile) => {
   const source = (target: string) => `first : ℤ × Text → ℤ
   n, t ↦ second (n - 1) t when n > 0
   _, t ↦ scalars t
@@ -378,23 +378,23 @@ main : Text → Text
   t ↦ decimal (first (scalars t) t) ⧺ t
 `;
   const { build, change, check } = project({ "main.heron": source("scalars t") });
-  expect(build("debug").status).toBe(0);
+  expect(build(profile).status).toBe(0);
   for (const target of ["first (n - 1) t", "scalars t"]) {
     change("main.heron", source(target));
     expect(check().status).toBe(0);
-    expect(build("debug").status).toBe(0);
-    expect(build("debug").status).toBe(0);
+    expect(build(profile).status).toBe(0);
+    expect(build(profile).status).toBe(0);
   }
 });
 
-test("a damaged binary tail is discarded even when the source record matches", () => {
+test.each(["debug", "release"])("a damaged %s binary tail is discarded even when the source record matches", (profile) => {
   const { build, record } = project({ "main.heron": 'f : Text → Text\n  s ↦ s ⧺ "λ"\n\nmain : Text → Text\n  t ↦ f t\n' });
-  expect(build("debug").status).toBe(0);
+  expect(build(profile).status).toBe(0);
   const path = record();
   const bytes = readFileSync(path);
   bytes.writeUInt8(bytes.readUInt8(bytes.length - 1) ^ 1, bytes.length - 1);
   writeFileSync(path, bytes);
-  expect(build("debug").status).toBe(0);
+  expect(build(profile).status).toBe(0);
   expect(readFileSync(path).equals(bytes)).toBe(false);
 });
 
