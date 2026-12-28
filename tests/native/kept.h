@@ -6,3 +6,8 @@ int attach(Visit, void *, hook **);
 int emit(hook *, int64_t, int64_t *);
 int detach(hook *);
 int64_t retired(void);
+
+typedef struct filter filter;
+typedef int32_t (*Scale)(void *, float, float *);
+int filter_on(Scale, void *, filter **);
+void discard_filter(filter *);
