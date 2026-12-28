@@ -1,6 +1,6 @@
 # Add a library
 
-Run `heron add` beside your program's `main.heron`. For example, start with the [notes example](../packages/sqlite/example) and run these commands in that directory.
+Run `heron add` beside your program's `main.heron` or in a folder below it. `add` and `remove` look for the same root as `build` and print the path of the project file they edit. For example, start with the [notes example](../packages/sqlite/example) and run these commands in that directory.
 
 ```sh
 heron add sqlite
@@ -48,7 +48,7 @@ heron add https://example.org/releases/shapes-1.tgz
 
 Use stable versioned URLs. For a new source, add computes the SHA-256 and pins the first archive it accepts. If you have the publisher's digest, append `#sha256=` and its 64 lower-case hex digits to the argument. This suffix stays local. Heron checks the digest **before** unpacking. Use HTTPS or a trusted digest when getting packages over a network. A hash identifies the bytes. Review the publisher and code before using a library, especially one with native objects.
 
-Local paths are relative to the project file. A dependency inside an archive is relative to the containing archive's URL or location on disk. A checkout on another computer needs access to the same sources on its first build. Use a shared URL or check the local archive into the project if it has to travel with the sources.
+Pass a local path from your working directory. Heron saves it relative to the project file. A dependency inside an archive is relative to the containing archive's URL or location on disk. A checkout on another computer needs access to the same sources on its first build. Use a shared URL or check the local archive into the project if it has to travel with the sources.
 
 ## Cache and offline builds
 
@@ -59,6 +59,8 @@ Adds of the same URL reuse the verified download across projects. A fresh instal
 ## Publish an archive
 
 Put modules and their embedded files in `src/`, using the same paths they use in their imports. Put `heron.packages` beside that folder. Start the file with a name, for example `package colours`, followed by any dependency pins. A library with one top-level module can omit the name and take it from the module. An archive may also place its modules at the root. A single outer folder is allowed. The application owns `main.heron`.
+
+Only importable `.heron` modules claim shared names. A quoted file such as `use "README.md" as readme` or `use wgsl "paint.wgsl" as shader` belongs to the library that reads it. Its path starts at that library's `src/` (or the archive root for a library without `src/`). If the file is missing there, the build fails even if the application or another library has it.
 
 For example, run this in a folder containing `src/colours.heron` and `heron.packages` to make a repeatable archive with GNU tar and gzip.
 
