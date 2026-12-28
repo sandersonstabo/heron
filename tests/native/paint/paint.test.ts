@@ -1,0 +1,119 @@
+import { join, resolve } from "node:path";
+import { beforeAll, describe, expect, test } from "vitest";
+import { run, run_beside, write_files } from "../../heron.ts";
+import { assembled, built, distribution, driver, library, plan_from, project, read, source_folder, substitute, tools } from "../vulkan/project.ts";
+
+const fixtures = {
+  "paint.heron": read("packages/paint/src/paint.heron"),
+  "paint.wgsl": read("packages/paint/src/paint.wgsl"),
+  "radio.heron": read("packages/paint/src/radio.heron"),
+  "figures.heron": read("tests/native/paint/figures.heron"),
+};
+
+const aqua = process.env["HERON_AQUA"] ?? "";
+const device = distribution !== "";
+const compare = device && tools("naga");
+const scenes = [
+  ["panel", 480, 320, 0, 0],
+  ["shadow", 480, 320, 2, 0.005],
+  ["edges", 480, 320, 1, 0.004],
+  ["all", 480, 320, 2, 0.19],
+  ["radio", 960, 640, 3, 0.11],
+] as const;
+
+const reference = async () => {
+  const crates = ["aqua-core", "aqua-gpu-ref", "aqua-graph"].map((name) =>
+    name + " = { path = " + JSON.stringify(resolve(aqua, "crates", name)) + " }");
+  const root = write_files({
+    "Cargo.toml": '[package]\nname = "paint-reference"\nversion = "0.1.0"\nedition = "2024"\n[dependencies]\n' + crates.join("\n"),
+    "src/main.rs": read("tests/native/paint/reference.rs"),
+  });
+  const target = process.env["CARGO_TARGET_DIR"] ?? join(root, "target");
+  const result = await run_beside("cargo", "build", "--release", "--offline", "--manifest-path", join(root, "Cargo.toml"), "--target-dir", target);
+  expect(result.status, result.text).toBe(0);
+  return join(target, "release", "paint-reference");
+};
+
+const output = (app: string, input: Buffer | string, ...args: string[]) => {
+  const result = run(app, input, ...args);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  return result.bytes;
+};
+
+const difference = (image: Buffer, expected: Buffer) => {
+  expect(image.length).toBe(expected.length);
+  let total = 0;
+  let worst = 0;
+  for (const [at, value] of image.entries()) {
+    const error = Math.abs(value - expected.readUInt8(at));
+    total += error;
+    worst = Math.max(worst, error);
+  }
+  return [worst, total / image.length] as const;
+};
+
+let oracle: string;
+beforeAll(async () => {
+  if (device && aqua) oracle = await reference();
+});
+
+describe.each(["debug", "release"])("2D drawing in %s", (profile) => {
+  let plans: string;
+  let gpu: string;
+  let root: string;
+  let shader: string;
+  beforeAll(() => {
+    plans = built(source_folder({ ...fixtures, "main.heron": read("tests/native/paint/plans.heron") }), profile);
+    if (!device) return;
+    root = project(distribution, {
+      ...fixtures,
+      "drawing.heron": library("drawing"),
+      ...substitute,
+      "main.heron": read("tests/native/paint/readback.heron"),
+    });
+    gpu = built(root, profile);
+    if (compare) shader = assembled("paint", plan_from(plans, "plan"), root);
+  });
+
+  test.skipIf(!device && !tools("spirv-val"))("the shared panel and shadow module passes spirv-val for Vulkan 1.0", () => {
+    plan_from(plans, "plan");
+  });
+
+  test.each([
+    ["left", "right", "intersecting 1,681 pairs of clips commutes"],
+    ["twice", "once", "two placements compose for panels, clips, gradients, borders and shadows"],
+    ["layers", "product", "opacity composes by multiplication"],
+    ["culled", "empty", "invisible, distant and fully clipped marks contribute no instances"],
+  ])("%s and %s agree because %s", (left, right) => {
+    const a = output(plans, "", "test", left);
+    const b = output(plans, "", "test", right);
+    expect(a.equals(b)).toBe(true);
+    expect(a.readUInt32LE(16) === 0).toBe(right === "empty");
+  });
+
+  const pixels = (name: string, ...other: string[]) =>
+    output("env", "", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + driver, "LP_NUM_THREADS=2", gpu, name, ...other);
+
+  test.skipIf(!device)("subpixel clips, adjacent stops and opacity survive readback", () => {
+    const image = pixels("edges");
+    const alpha = (x: number, y: number) => image.readUInt8(4 * (480 * y + x) + 3);
+    expect([alpha(99, 60), alpha(100, 60), alpha(280, 60), alpha(470, 1)]).toEqual([255, 240, 255, 0]);
+    expect([alpha(10, 145), alpha(11, 145), alpha(100, 230)]).toEqual([105, 209, 92]);
+  });
+
+  test.skipIf(!compare).each(scenes)("%s at %d × %d matches Naga in every channel", (name, w, h) => {
+    const image = pixels(name);
+    expect(image.length).toBe(w * h * 4);
+    expect(difference(image, pixels(name, shader))).toEqual([0, 0]);
+  });
+
+  test.skipIf(!device || !aqua).each(scenes)("%s at %d × %d agrees with the Aqua CPU rasteriser", (name, w, h, peak, mean) => {
+    const commands = output(plans, "", name);
+    const image = pixels(name);
+    expect(image.length).toBe(w * h * 4);
+    const [worst, average] = difference(image, output(oracle, commands));
+    expect(worst).toBeLessThanOrEqual(peak);
+    expect(average).toBeLessThanOrEqual(mean);
+  });
+});

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
 import { compiler, run, run_beside, write_files } from "../../heron.ts";
-import { assembled, built, distribution, driver, library, plan_from, project, read, source_folder, tools } from "./project.ts";
+import { assembled, built, distribution, driver, library, plan_from, project, read, source_folder, substitute, tools } from "./project.ts";
 
 test("decimal literals round correctly and uniforms and vertices respect their layouts", async () => {
   const root = write_files({ "layout.heron": read("tests/native/vulkan/layout.heron") });
@@ -132,7 +132,7 @@ describe.skipIf(!validate).each(["debug", "release"])("SPIR-V in %s", (profile) 
     root = project(distribution, {
       ...fixtures,
       "drawing.heron": library("drawing"),
-      "shader.heron": library("shader").replace("Batch, compile", "Batch ⊎, Layer ⊎, Plan ⊎, compile"),
+      ...substitute,
       "main.heron": read("tests/native/vulkan/reference.heron"),
     });
     executable = built(root, profile);

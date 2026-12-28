@@ -11,6 +11,11 @@ export const read = (path: string) => Effect.runSync(Effect.try(() => readFileSy
 export const library = (name: string) => read("packages/vulkan/src/" + name + ".heron");
 const scene = library("scene");
 
+export const substitute = {
+  "shader.heron": library("shader").replace("Batch, compile", "Batch ⊎, Layer ⊎, Plan ⊎, compile"),
+  "substitute.heron": read("tests/native/vulkan/substitute.heron"),
+};
+
 export const source_folder = (files: Files) =>
   Effect.runSync(Effect.try(() => {
     const root = write_files({ "scene.heron": scene, "almanac.heron": library("almanac"), "fjord.heron": library("fjord"), "fjord.wgsl": read("packages/vulkan/src/fjord.wgsl"), "shader.heron": library("shader"), "triangle.wgsl": read("packages/vulkan/src/triangle.wgsl"), ...files });
