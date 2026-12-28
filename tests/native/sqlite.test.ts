@@ -13,7 +13,8 @@ const library = "packages/sqlite/src";
 const fixtures = "tests/native/sqlite";
 const read = (name: string) => Effect.runSync(Effect.try(() => readFileSync(name, "utf8")));
 const contents = Effect.runSync(Effect.try(() => Object.fromEntries(readdirSync(fixtures).map((file) => [file, read(join(fixtures, file))]))));
-const root = write_files({ ...contents, "sqlite.heron": read(join(library, "sqlite.heron")) });
+const driver = ["sqlite.heron", "many/start.sql", "many/finish.sql", "many/undo.sql"];
+const root = write_files({ ...contents, ...Object.fromEntries(driver.map((file) => [file, read(join(library, file))])) });
 const invoke = (program: string, ...args: string[]) => {
   const result = run(program, "", ...args);
   expect(result.status, result.stderr).toBe(0);
@@ -111,6 +112,14 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
     invoke(exe, path, "initialize");
     invoke(exe, path, "empty");
     expect(invoke(exe, path, "existing")).toBe("2 3\n");
+  });
+
+  test("an import undoes its own commands on a constraint or conversion error and returns a usable connection", () => {
+    const path = database();
+    expect(invoke(exe, path, "import")).toBe("3 8\n");
+    expect(independent(path, "inspect").map((row) => row.id)).toEqual([1, 2, 5]);
+    expect(run(exe, "", path, "duplicate import")).toMatchObject({ status: 1, stderr: expect.stringContaining("UNIQUE") });
+    expect(invoke(exe, path, "existing")).toBe("3 8\n");
   });
 
   test("integer sums use the fallback only for NULL and report SQLite overflow", () => {
