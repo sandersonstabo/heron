@@ -1,0 +1,53 @@
+gives Opcode ⊎, Page ⊎, Prefix ⊎, Operand ⊎, Width ⊎, Mask ⊎, Tuple ⊎, vex, evex, clear_upper
+
+use machine/code
+use machine/encode (both, word)
+
+Page    = Map0f ⊎ Map38 ⊎ Map3a
+Prefix  = NoPrefix ⊎ P66 ⊎ Pf3 ⊎ Pf2
+Opcode  = Opcode Page Prefix Bool Byte
+Operand = Register ℤ ⊎ Memory ℤ ℤ ⊎ Indexed ℤ ℤ (0‥3) ℤ
+Width   = Xmm ⊎ Ymm ⊎ Zmm
+Mask    = Unmasked ⊎ Merge (1‥7) ⊎ Zeroed (1‥7)
+Tuple   = Full ⊎ Part (1‥64) ⊎ Broadcast (1‥8)
+
+clear_upper = Octets 3 0x77F8C5
+
+page_number : Page → ℤ
+  Map0f  ↦ 1
+  Map38  ↦ 2
+  Map3a  ↦ 3
+
+fields : Prefix × Bool × ℤ → ℤ
+  p, wide, source ↦ (wide ▷ (True ↦ 128; False ↦ 0)) + (15 - source mod 16) * 8 + (p ▷ (NoPrefix ↦ 0; P66 ↦ 1; Pf3 ↦ 2; Pf2 ↦ 3))
+
+extensions : ℤ × Operand → ℤ
+  reg, Register r              ↦ 224 - reg / 8 mod 2 * 128 - r / 8 * 32
+  reg, Memory base _           ↦ 224 - reg / 8 mod 2 * 128 - base / 8 * 32
+  reg, Indexed base index _ _  ↦ 224 - reg / 8 mod 2 * 128 - index / 8 * 64 - base / 8 * 32
+
+vex : Opcode × Bool × ℤ × ℤ × Operand → Code
+  Opcode page p wide op, long, reg, source, rm ↦ (page = Map0f ∧ ¬ wide ∧ high mod 128 = 96) ▷ (
+      True ↦ encoded [0xC5, high - 96 + low, op] reg rm 1;
+      False ↦ encoded [0xC4, high + page_number page, low, op] reg rm 1)
+      where high = extensions reg rm, low = fields p wide source + (long ▷ (True ↦ 4; False ↦ 0))
+
+evex : Opcode × Width × Mask × Tuple × ℤ × ℤ × Operand → Code
+  Opcode page p wide op, width, mask, tuple, reg, source, rm ↦ encoded [0x62, first, second, third, op] reg rm unit
+      where first = extensions reg rm + (1 - reg / 16) * 16 + page_number page, second = fields p wide source + 4,
+            (length, size) = width ▷ (Xmm ↦ (0, 16); Ymm ↦ (32, 32); Zmm ↦ (64, 64)),
+            (broadcast, unit) = tuple ▷ (Full ↦ (0, size); Part n ↦ (0, n); Broadcast n ↦ (16, n)),
+            third = length + broadcast + (1 - source / 16) * 8 + (mask ▷ (Unmasked ↦ 0; Merge k ↦ k; Zeroed k ↦ 128 + k))
+
+encoded : List ℤ × ℤ × Operand × ℤ → Code
+  prefix, reg, Register r, _                          ↦ bytes (prefix ⧺ [both 192 reg r])
+  prefix, reg, Memory base offset, unit               ↦ address prefix reg base offset unit (base mod 8 = 4 ▷ (True ↦ [0x24]; False ↦ []))
+  prefix, reg, Indexed base index scale offset, unit  ↦ address prefix reg base offset unit [both (scale * 64) index base]
+
+address : List ℤ × ℤ × ℤ × ℤ × ℤ × List ℤ → Code
+  prefix, reg, base, offset, unit, sib ↦ bytes (prefix ⧺ (both mode reg rm ∷ sib) ⧺ displacement)
+      where rm = sib ▷ ([] ↦ base; _ ↦ 4), scaled = offset / unit,
+            (mode, displacement) = offset = 0 ∧ base mod 8 ≠ 5 ▷ (
+            True ↦ (0, []);
+            False ↦ (64, [scaled mod 256]) when scaled ≥ -128 ∧ scaled ≤ 127 ∧ offset mod unit = 0;
+            False ↦ (128, word offset))
