@@ -32,7 +32,7 @@ Heron sends this credential only to the repository's HTTPS Git blob endpoint. It
 Each line gives a direct dependency, the SHA-256 of its **archive bytes** and its source. This is the entire lock for the notes example.
 
 ```text
-use sqlite cbef2865a896aa6984dd75368216e7d04fd044ebd04b34aa820eeb455821e6fe https://api.github.com/repos/sandersonstabo/heron/git/blobs/439430861e0274d3b4a50c2a2d0282e48766e4ce
+use sqlite 0bc80a9e5ead9b18fc7b2b736d242faecd15244d20f862976ad45d03fba11fc2 https://api.github.com/repos/sandersonstabo/heron/git/blobs/cfc503a30fa20b3e48bafc3b4a8afaa886e74a67
 ```
 
 You can edit the file yourself. Each archive pins its own direct dependencies in the same format. Changing a dependency changes its parent's archive hash. A build checks that every path to a package agrees on its digest. If two digests disagree, Heron names the packages that require them. Two providers of the same module also conflict, including a copy in your own project.
