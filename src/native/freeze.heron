@@ -6,7 +6,7 @@ use "native/values.c" as values_source
 use native/adapter
 use native/binary
 use native/declarations
-use native/dynamic (Import, Kind)
+use native/dynamic (Import, Kind, valid_library)
 use native/select (Definition, selected_with)
 use data/table (entries)
 use native/package
@@ -16,9 +16,9 @@ use std/data/list (any, every, flat_map, take_while, drop_while, unique_by)
 use std/system/process
 use std/text/text (holds, lines, replace, split, split_once, starts_with, trim, words)
 
-Plan = Plan {target : Target, path : Text, source : Text, api : Api, program : Text, library : Maybe Text, files : List Text, compiler : List Text}
+Plan = Plan {target : Target, path : Text, source : Text, api : Api, program : Text, library : Maybe Text, dependencies : List Text, files : List Text, compiler : List Text}
 
-usage = "expected TARGET PATH.hni (runtime | PLAN HEADER [--load SONAME]) [OBJECT ...] -- CC [OPTION ...]\n"
+usage = "expected TARGET PATH.hni (runtime | PLAN HEADER [--load SONAME] [--link SONAME]...) [OBJECT ...] -- CC [OPTION ...]\n"
 
 main : List Text ⇝¹ 𝟙 ✗ Text needs Processes, read, read_bytes, write, print
   target ∷ path ∷ args ⇒
@@ -31,17 +31,24 @@ planned : Target × Text × List Text × List Text ⇝¹ Plan ✗ Text needs rea
     source  = "package runtime\n"
     api     = declarations source
     program = host_source ⧺ "\n" ⧺ internal_header ⧺ without_includes jobs_source ⧺ without_includes values_source ⧺ witness api
-    ! Plan target path source api program None files (cc ∷ flags)
+    ! Plan target path source api program None [] files (cc ∷ flags)
   target, path, contract ∷ header ∷ args, "--" ∷ cc ∷ flags ⇒
-    source           ← contract @ read ▷ (✗ e ✗ explained e)
-    api              = declarations source
-    _                = required (api.name ≠ "runtime") "the name runtime is reserved"
-    _                = required (every ["\"", "\n", "\r", "\\", "\0"] (invalid ↦ ¬ holds header invalid)) "expected the path of a header"
-    (library, files) = args ▷ ("--load" ∷ name ∷ files ↦ (Some name, files); _ ↦ (None, args))
-    _                = required (library = None ∨ target = Glibc) "runtime loading needs x86_64-linux-gnu"
-    program          = internal_header ⧺ "#include \"" ⧺ header ⧺ "\"\n" ⧺ adapter api library
-    ! Plan target path source api program library files (cc ∷ flags)
+    source             ← contract @ read ▷ (✗ e ✗ explained e)
+    api                = declarations source
+    _                  = required (api.name ≠ "runtime") "the name runtime is reserved"
+    _                  = required (every ["\"", "\n", "\r", "\\", "\0"] (invalid ↦ ¬ holds header invalid)) "expected the path of a header"
+    (library, inputs)  = args ▷ ("--load" ∷ name ∷ files ↦ (Some name, files); _ ↦ (None, args))
+    (libraries, files) = dependencies inputs
+    _                  = required ((library = None ∧ libraries = []) ∨ target = Glibc) "runtime loading needs x86_64-linux-gnu"
+    program            = internal_header ⧺ "#include \"" ⧺ header ⧺ "\"\n" ⧺ adapter api library
+    ! Plan target path source api program library libraries files (cc ∷ flags)
   _, _, _, _ ⇒ ✗ usage
+
+dependencies : List Text → List Text × List Text ✗ Text
+  "--link" ∷ name ∷ rest  ↦ (name ∷ names, files)
+      where _ = required (valid_library name) "expected a library name after --link", (names, files) = dependencies rest
+  ["--link"]              ✗ usage
+  files                   ↦ ([], files)
 
 internal_header = public_header ⧺ "\n" ⧺ without_includes jobs_header
 
@@ -61,9 +68,9 @@ packaged : Plan ⇝¹ 𝟙 ✗ Text needs Processes, read_bytes, write, print
     header_facts = map (facts p.api content) (name, n ↦ Fact name n)
     others       ← inputs dir p.files
     objects      = (object_name, content) ∷ others
-    libc         ← versions p.target p.compiler objects
+    linked       ← versions p.target p.compiler p.dependencies objects
     loader       = p.library ▷ (None ↦ []; Some name ↦ [Load name])
-    entries      = map objects (path, b ↦ Object (pinned path b)) ⧺ loader ⧺ libc ⧺ header_facts
+    entries      = map objects (path, b ↦ Object (pinned path b)) ⧺ loader ⧺ linked ⧺ header_facts
     text         = manifest_text (Manifest p.target (fingerprint source) p.source p.api entries)
     _            = frozen text
     ← (p.path ⧺ ".c", program) @ write ▷ (✗ e ✗ explained e)
@@ -81,28 +88,39 @@ inputs : Text × List Text ⇝¹ List (Text × Bin) ✗ Text needs read_bytes
     more ← inputs dir rest
     ! (file, b) ∷ more
 
-versions : Target × List Text × List (Text × Bin) ⇝¹ List Entry ✗ Text needs Processes
-  Musl, _, _              ⇒ ! []
-  Glibc, compiler, files  ⇒
+versions : Target × List Text × List Text × List (Text × Bin) ⇝¹ List Entry ✗ Text needs Processes
+  Musl, _, _, _                      ⇒ ! []
+  Glibc, compiler, libraries, files  ⇒
     selection = selected_with files [] [] (_, _ ↦ True)
     names     = flat_map (entries selection.symbols) (name, definition ↦ definition ▷ (Provided ↦ [name]; _ ↦ []))
     libc      ← exports compiler "libc.so.6" names
     tls       ← any names (w ↦ w = "__tls_get_addr") ▷ (
         True ↦ exports compiler "ld-linux-x86-64.so.2" ["__tls_get_addr"];
         False ↦ answer [])
-    ! unique_by (libc ⧺ tls) (e ↦ e ▷ (Libc symbol ↦ symbol.name; _ ↦ ""))
+    others    ← dependencies_of compiler libraries names
+    ! map (unique_by (libc ⧺ tls ⧺ others) (symbol ↦ symbol.name)) (symbol ↦ Linked symbol)
 
-exports : List Text × Text × List Text ⇝¹ List Entry ✗ Text needs Processes
+dependencies_of : List Text × List Text × List Text ⇝¹ List Import ✗ Text needs Processes
+  _, [], _                     ⇒ ! []
+  compiler, lib ∷ rest, names  ⇒
+    found ← exports compiler lib names
+    more  ← dependencies_of compiler rest names
+    ! found ⧺ more
+
+exports : List Text × Text × List Text ⇝¹ List Import ✗ Text needs Processes
   compiler, library, names ⇒
     path    ← checked (compiler ⧺ ["-print-file-name=" ⧺ library]) (bytes "")
     symbols ← checked ["readelf", "-W", "--dyn-syms", trim (lossy_text path)] (bytes "")
-    ! flat_map (lines (lossy_text symbols)) (line ↦ version names (words line))
+    owner   = library = "ld-linux-x86-64.so.2" ▷ (True ↦ "libc.so.6"; False ↦ library)
+    ! flat_map (lines (lossy_text symbols)) (line ↦ version owner names (words line))
 
-version : List Text × List Text → List Entry
-  names, [_, _, _, kind, _, _, _, word]  ↦ split_once word "@@" ▷ (
-      Some (name, v) ↦ [Libc (Import name v (kind ▷ ("OBJECT" ↦ Variable; _ ↦ Procedure)))] when starts_with v "GLIBC_" ∧ any names (w ↦ name = w);
-      _ ↦ [])   when kind = "FUNC" ∨ kind = "IFUNC" ∨ kind = "OBJECT"
-  _, _  ↦ []
+version : Text × List Text × List Text → List Import
+  library, names, [_, _, _, kind, binding, _, section, word]  ↦
+      ((library ≠ "libc.so.6" ∨ starts_with v "GLIBC_") ∧ any names (w ↦ w = name)) ▷ (
+      True ↦ [Import library name v (kind ▷ ("OBJECT" ↦ Variable; _ ↦ Procedure))]; False ↦ [])
+      when section ≠ "UND" ∧ (binding = "GLOBAL" ∨ binding = "WEAK") ∧ (kind = "FUNC" ∨ kind = "IFUNC" ∨ kind = "OBJECT")
+      where (name, v) = split_once word "@@" ▷ (Some pair ↦ pair; None ↦ (word, ""))
+  _, _, _  ↦ []
 
 checked : List Text × Bin ⇝¹ Bin ✗ Text needs Processes
   args, input ⇒

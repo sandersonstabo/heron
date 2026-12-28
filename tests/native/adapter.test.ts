@@ -59,6 +59,9 @@ test.each(["gcc", "clang"])("%s keeps the record and constant checks through pre
 test("a system loader is a target decision and requires a single soname", () => {
   const rejected = (platform: string, name: string) => run(tools.freeze, "", platform, new_path("bad.hni"), ...plan, "--load", name, "--", "cc");
   expect(rejected("x86_64-linux-musl", "libvulkan.so.1")).toMatchObject({ status: 1, stderr: expect.stringContaining(target) });
+  const linked = (platform: string, name: string) => run(tools.freeze, "", platform, new_path("bad.hni"), ...plan, "--link", name, "--", "cc");
+  expect(linked("x86_64-linux-musl", "libm.so.6")).toMatchObject({ status: 1, stderr: expect.stringContaining(target) });
+  expect(linked(target, "../libm.so.6")).toMatchObject({ status: 1, stderr: expect.stringContaining("library name") });
   expect(rejected(target, "../trick.so")).toMatchObject({ status: 1, stderr: expect.stringContaining("library name") });
 });
 
