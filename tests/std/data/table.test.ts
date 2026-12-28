@@ -79,3 +79,23 @@ test.each(["debug", "release"])("tables keep the last value through growth and s
   });
   expect(answers_of(round_trip, profile)(inputs)).toEqual(expected);
 });
+
+const colliding_prefixes = String.raw`use std/data/table
+use std/data/list (range, take)
+use std/text/text (lines)
+
+main : Text → Text
+  t ↦ join (map (lines t) (line ↦ check keys (scalars line))) "\n"
+      where keys = keep (map (range 0 1024) decimal) (k ↦ hash_text k ≫ 56 = 0)
+
+check : List Text × ℤ → Text
+  keys, n ↦ "lost" when #keys < n
+  keys, n ↦ (reduced = initial ∧ repeated = initial ∧ size reduced = n ∧ entries reduced = entries initial) ▷ (True ↦ "ok"; False ↦ "changed")
+      where pairs = map (take keys n) (k ↦ (k, k)), initial = table_from pairs,
+            repeated = table_from (pairs ⧺ pairs), reduced = drop (put initial "extra" "v") "extra"
+`;
+
+test.each(["debug", "release"])("compacting overlapping hash prefixes preserves every key and its order in %s", (profile) => {
+  const inputs = Array.from({ length: 25 }, (_, n) => "x".repeat(n));
+  expect(answers_of(colliding_prefixes, profile)(inputs)).toEqual(inputs.map(() => "ok"));
+});
