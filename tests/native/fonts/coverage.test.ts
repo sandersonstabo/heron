@@ -81,6 +81,24 @@ describe.each(["debug", "release"])("coverage in %s", (profile) => {
     expect(errors.slice(0, 2)).toEqual([]);
   });
 
+  test("a dense winding and its reverse cancel at every crossing, including the outline of a hole", () => {
+    const box = rectangle(0, 0, 60, 60);
+    const hole = [...rectangle(9.25, 7.5, 48.75, 51.25)].reverse();
+    const tangled = Arr.range(0, 599).map((i) => [30 + 7 * coordinate(i), 30 + 7 * coordinate(i + 600)]);
+    const [expected, actual] = raster(app, [
+      { x: 0, paths: [box, hole] },
+      { x: 0, paths: [box, tangled, hole, [...tangled].reverse()] },
+    ]);
+    expect(actual).toEqual(expected);
+  });
+
+  test("a folded contour crosses the centre of each row many times with a quarter of each pixel covered", () => {
+    const pleats = Arr.range(0, 2048).map((i) => [2 * (i % 2), i / 32]);
+    const path = [...pleats, [1, 64], [1, 0]];
+    const [image] = raster(app, [{ x: 0, paths: [path] }]);
+    expect(image).toEqual({ left: 0, top: -64, width: 2, height: 64, alpha: Buffer.alloc(128, 64) });
+  });
+
   test("moving the origin by a whole pixel and putting that offset in every point are equivalent", () => {
     const trials = Arr.range(-10, 10).flatMap((x) => Arr.range(0, 3).map((phase) => ({ x, phase })));
     const images = raster(app, trials.flatMap(({ x, phase }) => [

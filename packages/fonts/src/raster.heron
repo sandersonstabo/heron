@@ -2,8 +2,10 @@ gives Phase, Mask ⊎, quarter, rasterise
 
 use outlines (Segment)
 use curves (Edge, edges)
+use std/number/integer (larger)
 use std/data/list (sorted_by)
-use std/number/float (equal)
+use std/data/bits (bit_length)
+use std/number/float (equal, infinity)
 
 Phase  = 0‥3
 Mask   = Mask {left : ℤ, top : ℤ, width : ℤ, height : ℤ, alpha : Array Byte}
@@ -18,7 +20,7 @@ rasterise : (ℤ × ℤ) × Phase × List Segment → Mask ✗ Text
   room, phase, path ↦ scanned room (edges (float phase * 0.25) path)
 
 scanned : (ℤ × ℤ) × List Edge → Mask ✗ Text
-  room, lines ↦ walks lines [] ▷ ([] ↦ empty; w ∷ rest ↦ bounded room (w ∷ rest) (bounds w rest (Bounds w.left w.top w.right w.bottom)))
+  room, lines ↦ walks lines (2 * bit_length (#lines)) [] ▷ ([] ↦ empty; w ∷ rest ↦ bounded room (w ∷ rest) (bounds w rest (Bounds w.left w.top w.right w.bottom)))
 
 empty : Mask = Mask 0 0 0 0 []
 
@@ -33,108 +35,196 @@ paint : (ℤ × ℤ) × List Walk × ℤ × ℤ × ℤ × ℤ → Mask ✗ Text
   _, _, _, _, 0, _                    ↦ empty
   (w, h), lines, x, y, width, height  ↦ Mask x y width height pixels   when width ≤ w ∧ height ≤ h
       where stride = width + 2, count = width * height,
-            ordered = sorted_by (levels lines []) (a, b ↦ a ≤ b),
-            sums = freeze (scan (array (stride * height) 0.0) lines (float x) (float y) stride ordered),
+            grid = Grid (float x) (float y) stride,
+            sums = freeze (sweep (array (stride * height) 0.0) grid (sorted_by lines earlier) None grid.y),
             pixels = freeze (shade (array count 0) sums width count 0 0 width 0.0)
   _, _, _, _, _, _                    ✗ "glyph mask does not fit in the available space"
 
-Walk = Walk {top : F64, bottom : F64, left : F64, right : F64, edges : List Edge}
-Cut  = Cut {x : F64, delta : ℤ, edges : List Edge}
+Walk = Walk {top : F64, bottom : F64, left : F64, right : F64, start : F64, delta : ℤ, edges : List Edge}
 
-walks : List Edge × List Walk → List Walk
+walks : List Edge × ℤ × List Walk → List Walk
   trust finishes
-  [], made        ↦ made
-  e ∷ rest, made  ↦ gather rest e e (minimum e.first e.last) (maximum e.first e.last) [e] made
+  [], _, made            ↦ made
+  e ∷ rest, group, made  ↦ gather rest group (group - 1) e e (minimum e.first e.last) (maximum e.first e.last) [e] made
 
-gather : List Edge × Edge × Edge × F64 × F64 × List Edge × List Walk → List Walk
+gather : List Edge × ℤ × ℤ × Edge × Edge × F64 × F64 × List Edge × List Walk → List Walk
   trust finishes
-  e ∷ rest, start, prev, l, r, acc, made  ↦ gather rest start e (minimum l e.first) (maximum r e.first) (e ∷ acc) made
-      when prev.delta > 0 ∧ e.delta > 0 ∧ equal e.bottom prev.top ∧ equal e.last prev.first
-  e ∷ rest, start, prev, l, r, acc, made  ↦ gather rest start e (minimum l e.last) (maximum r e.last) (e ∷ acc) made
-      when prev.delta < 0 ∧ e.delta < 0 ∧ equal e.top prev.bottom ∧ equal e.first prev.last
-  rest, start, prev, l, r, acc, made      ↦ walks rest (Walk prev.top start.bottom l r acc ∷ made)                       when prev.delta > 0
-  rest, start, prev, l, r, acc, made      ↦ walks rest (Walk start.top prev.bottom l r (reverse acc) ∷ made)
+  e ∷ rest, group, left, start, prev, l, r, acc, made  ↦ gather rest group (left - 1) start e (minimum l e.first) (maximum r e.first) (e ∷ acc) made
+      when left > 0 ∧ prev.delta > 0 ∧ e.delta > 0 ∧ equal e.bottom prev.top ∧ equal e.last prev.first
+  e ∷ rest, group, left, start, prev, l, r, acc, made  ↦ gather rest group (left - 1) start e (minimum l e.last) (maximum r e.last) (e ∷ acc) made
+      when left > 0 ∧ prev.delta < 0 ∧ e.delta < 0 ∧ equal e.top prev.bottom ∧ equal e.first prev.last
+  rest, group, _, start, prev, l, r, acc, made         ↦ walks rest group (Walk prev.top start.bottom l r prev.first prev.delta acc ∷ made)            when prev.delta > 0
+  rest, group, _, start, prev, l, r, acc, made         ↦ walks rest group (Walk start.top prev.bottom l r start.first start.delta (reverse acc) ∷ made)
 
 bounds : Walk × List Walk × Bounds → Bounds
   w, [], Bounds l t r b        ↦ Bounds (minimum l w.left) (minimum t w.top) (maximum r w.right) (maximum b w.bottom)
   w, n ∷ rest, Bounds l t r b  ↦ bounds n rest (Bounds (minimum l w.left) (minimum t w.top) (maximum r w.right) (maximum b w.bottom))
 
-levels : List Walk × List F64 → List F64
-  [], ys        ↦ ys
-  a ∷ rest, ys  ↦ levels rest (meets a rest (a.top ∷ a.bottom ∷ ys))
+Grid = Grid {x : F64, y : F64, stride : ℤ}
+Tree = Tree {
+    height : ℤ, first : Walk, last : Walk, before : ℤ, after : ℤ, finish : F64, contact : F64, next : F64, part : Part}
+Part = Trace F64 ⊎ Join Tree Tree
 
-meets : Walk × List Walk × List F64 → List F64
-  _, [], ys        ↦ ys
-  a, b ∷ rest, ys  ↦ meets a rest (crossings a.edges b.edges ys)   when a.left ≤ b.right ∧ b.left ≤ a.right ∧ a.top < b.bottom ∧ b.top < a.bottom
-  a, _ ∷ rest, ys  ↦ meets a rest ys
+earlier : Walk × Walk → Bool
+  a, b ↦ a.top < b.top ∨ equal a.top b.top ∧ a.start ≤ b.start
 
-crossings : List Edge × List Edge × List F64 → List F64
-  trust finishes
-  a ∷ rest, b ∷ more, ys  ↦ crossings rest (b ∷ more) ys                 when a.bottom ≤ b.top
-  a ∷ rest, b ∷ more, ys  ↦ crossings (a ∷ rest) more ys                 when b.bottom ≤ a.top
-  a ∷ rest, b ∷ more, ys  ↦ crossings rest (b ∷ more) (meeting a b ys)   when a.bottom < b.bottom
-  a ∷ rest, b ∷ more, ys  ↦ crossings (a ∷ rest) more (meeting a b ys)
-  _, _, ys                ↦ ys
+leaf : Walk × ℤ × F64 → Tree
+  w, depth, y ↦ Tree 1 w w depth (depth + w.delta) w.bottom infinity infinity (Trace y)
 
-meeting : Edge × Edge × List F64 → List F64
-  a, b, ys  ↦ ys   when apart a.first a.last b.first b.last ∨ apart b.first b.last a.first a.last
-  a, b, ys  ↦ crossing a b (maximum a.top b.top) (minimum a.bottom b.bottom) ys
-
-apart : F64 × F64 × F64 × F64 → Bool
-  a, b, c, d ↦ a < c ∧ a < d ∧ b < c ∧ b < d
+resume : Walk × ℤ × F64 → Tree
+  w, depth, y ↦ leaf (w {edges = after w.edges y}) depth y
 
 after : List Edge × F64 → List Edge
   e ∷ rest, y  ↦ after rest y   when e.bottom ≤ y
   edges, _     ↦ edges
 
-crossing : Edge × Edge × F64 × F64 × List F64 → List F64
-  a, b, y, z, ys ↦ between y z (at a y - at b y) (at a z - at b z) ys
+node : Tree × Tree → Tree
+  a, b ↦ branch a b (crossing a.last b.first)
 
-between : F64 × F64 × F64 × F64 × List F64 → List F64
-  a, b, u, v, ys  ↦ a + (b - a) * (u / (u - v)) ∷ ys   when u < 0.0 ∧ v > 0.0 ∨ u > 0.0 ∧ v < 0.0
-  a, b, u, v, ys  ↦ a ∷ b ∷ ys                         when equal u 0.0 ∧ equal v 0.0
-  a, _, u, _, ys  ↦ a ∷ ys                             when equal u 0.0
-  _, b, _, v, ys  ↦ b ∷ ys                             when equal v 0.0
-  _, _, _, _, ys  ↦ ys
+branch : Tree × Tree × F64 → Tree
+  a, b, contact ↦ Tree height a.first b.last a.before b.after (minimum a.finish b.finish) contact next (Join a b)
+      where height = 1 + larger a.height b.height,
+            next = minimum (minimum a.next b.next) contact
+
+crossing : Walk × Walk → F64
+  a, b  ↦ infinity   when a.right ≤ b.left
+  a, b  ↦ meet a.edges b.edges
+
+meet : List Edge × List Edge → F64
+  trust finishes
+  a ∷ rest, b ∷ more  ↦ meet rest (b ∷ more)   when a.bottom ≤ b.top
+  a ∷ rest, b ∷ more  ↦ meet (a ∷ rest) more   when b.bottom ≤ a.top
+  a ∷ rest, b ∷ more  ↦ meet rest (b ∷ more)   when a.bottom < b.bottom ∧ a.last ≤ b.first ∧ a.last ≤ b.last
+  a ∷ rest, b ∷ more  ↦ meet (a ∷ rest) more   when b.bottom ≤ a.bottom ∧ a.first ≤ b.last ∧ a.last ≤ b.last
+  a ∷ rest, b ∷ more  ↦ right ▷ (
+      x ↦ collision a b end x when x > 0.0;
+      _ ↦ meet rest (b ∷ more) when a.bottom < b.bottom;
+      _ ↦ meet (a ∷ rest) more)
+      where end = minimum a.bottom b.bottom, right = at a end - at b end
+  _, _                ↦ infinity
+
+collision : Edge × Edge × F64 × F64 → F64
+  a, b, end, right ↦ start + (end - start) * (left / (left + right))
+      where start = maximum a.top b.top, left = maximum 0.0 (at b start - at a start)
+
+position : List Edge × F64 → F64
+  e ∷ rest, y  ↦ position rest y   when e.bottom ≤ y
+  e ∷ _, y     ↦ at e y
+  [], _        ↦ 0.0
+
+join_trees : Tree × Tree → Tree
+  trust finishes
+  a, b  ↦ a.part ▷ (Join l r ↦ balanced l (join_trees r b); _ ↦ node a b)   when a.height > b.height + 1
+  a, b  ↦ b.part ▷ (Join l r ↦ balanced (join_trees a l) r; _ ↦ node a b)   when b.height > a.height + 1
+  a, b  ↦ node a b
+
+balanced : Tree × Tree → Tree
+  a, b  ↦ a.part ▷ (
+      Join l r ↦ node l (node r b) when l.height ≥ r.height;
+      Join l r ↦ r.part ▷ (Join u v ↦ node (node l u) (node v b); _ ↦ node a b);
+      _ ↦ node a b)   when a.height > b.height + 1
+  a, b  ↦ b.part ▷ (
+      Join l r ↦ node (node a l) r when r.height ≥ l.height;
+      Join l r ↦ l.part ▷ (Join u v ↦ node (node a u) (node v r); _ ↦ node a b);
+      _ ↦ node a b)   when b.height > a.height + 1
+  a, b  ↦ node a b
+
+combine : Maybe Tree × Maybe Tree → Maybe Tree
+  None, t         ↦ t
+  t, None         ↦ t
+  Some a, Some b  ↦ Some (join_trees a b)
+
+sweep : Areas¹ × Grid × List Walk × Maybe Tree × F64 → Areas¹
+  trust finishes
+  out, _, [], None, _             ↦ out
+  out, g, e ∷ rest, None, _       ↦ sweep out g rest (Some (leaf e 0 e.top)) e.top
+  out, g, starts, Some active, y  ↦ sweep next g starts (Some changed) at_y   when active.next < active.finish ∧ begins starts > active.next
+      where at_y = maximum y active.next, (next, changed, _, _) = swap out g active at_y
+  out, g, starts, Some active, _  ↦ sweep next g waiting (combine left right) y
+      where y = minimum active.finish (begins starts),
+            (next, left, pending, level) = endpoints out g active starts 0 y,
+            (right, waiting, _) = entering pending y infinity level None
+
+begins : List Walk → F64
+  []     ↦ infinity
+  e ∷ _  ↦ e.top
+
+endpoints : Areas¹ × Grid × Tree × List Walk × ℤ × F64 → Areas¹ × Maybe Tree × List Walk × ℤ
+  trust finishes
+  out, _, t, starts, depth, y  ↦ (out, Some t, starts, t.after)
+      when t.finish > y ∧ t.before = depth ∧ later starts t.last y
+  out, g, t, starts, depth, y  ↦ t.part ▷ (
+      Join left right ↦ (done, combine a b, rest, after)
+      where (next, a, waiting, level) = endpoints out g left starts depth y,
+      (done, b, rest, after) = endpoints next g right waiting level y;
+      Trace since ↦ (emit out g t since y, None, starts, depth) when t.finish ≤ y;
+      Trace since ↦ entering starts y (position t.first.edges y) depth None ▷ (incoming, rest, level ↦ retained out g t since y incoming rest level))
+
+later : List Walk × Walk × F64 → Bool
+  e ∷ _, last, y  ↦ e.top > y ∨ e.start > last.right ∨ e.start > position last.edges y
+  _, _, _         ↦ True
+
+retained : Areas¹ × Grid × Tree × F64 × F64 × Maybe Tree × List Walk × ℤ → Areas¹ × Maybe Tree × List Walk × ℤ
+  out, _, t, _, _, added, starts, d     ↦ (out, combine added (Some t), starts, t.after)   when d = t.before
+  out, g, t, from, y, added, starts, d  ↦ (emit out g t from y, combine added (Some updated), starts, updated.after)
+      where updated = resume t.first d y
+
+entering : List Walk × F64 × F64 × ℤ × Maybe Tree → Maybe Tree × List Walk × ℤ
+  e ∷ rest, y, x, d, tree  ↦ entering rest y x (d + e.delta) (combine tree (Some (leaf e d y)))   when e.top ≤ y ∧ e.start ≤ x
+  starts, _, _, d, tree    ↦ (tree, starts, d)
+
+swap : Areas¹ × Grid × Tree × F64 → Areas¹ × Tree × Bool × Bool
+  trust finishes
+  out, g, t, y  ↦ t.part ▷ (
+      Join a b ↦ swap out g a y ▷ (next, l, first, last ↦ (next, renewed t l b last, first, False)) when a.next ≤ t.next;
+      Join a b ↦ swap out g b y ▷ (next, r, first, last ↦ (next, renewed t a r first, False, last)) when b.next ≤ t.next;
+      Join a b ↦ exchanged out g a b y ▷ (next, tree ↦ (next, tree, a.height = 1, b.height = 1));
+      _ ↦ (out, t, False, False))
+
+renewed : Tree × Tree × Tree × Bool → Tree
+  _, a, b, True   ↦ node a b
+  t, a, b, False  ↦ branch a b t.contact
+
+exchanged : Areas¹ × Grid × Tree × Tree × F64 → Areas¹ × Tree
+  out, g, a, b, y ↦ (done, node l r)
+      where before = a.after - a.last.delta,
+            (next, l) = replace out g a y (resume b.first before y) True,
+            (done, r) = replace next g b y (resume a.last (before + b.first.delta) y) False
+
+replace : Areas¹ × Grid × Tree × F64 × Tree × Bool → Areas¹ × Tree
+  trust finishes
+  out, g, t, y, added, right  ↦ t.part ▷ (
+      Trace from ↦ (emit out g t from y, added);
+      Join a b ↦ replace out g b y added right ▷ (next, tail ↦ (next, renewed t a tail (b.height = 1))) when right;
+      Join a b ↦ replace out g a y added right ▷ (next, head ↦ (next, renewed t head b (a.height = 1))))
+
+emit : Areas¹ × Grid × Tree × F64 × F64 → Areas¹
+  out, _, t, from, y  ↦ out   when from ≥ y ∨ t.before ≠ 0 ∧ t.after ≠ 0
+  out, g, t, from, y  ↦ walk out g from y t.first.edges sign
+      where sign = t.before ▷ (0 ↦ 1.0; _ ↦ -1.0)
+
+walk : Areas¹ × Grid × F64 × F64 × List Edge × F64 → Areas¹
+  out, g, a, b, e ∷ rest, sign  ↦ cell out g b sign e rest (floor e.first) (floor e.top)   when e.top ≥ a ∧ e.bottom ≤ b
+  out, g, a, b, e ∷ rest, sign  ↦ walk (piece out e g.x a (at e a) (floor a + 1.0) (integer (floor a - g.y) * g.stride) g.stride (minimum e.bottom b) sign) g e.bottom b rest sign
+      when a < b
+  out, _, _, _, _, _            ↦ out
+
+cell : Areas¹ × Grid × F64 × F64 × Edge × List Edge × F64 × F64 → Areas¹
+  out, g, b, sign, e, rest, l, t  ↦ inside out g b sign e.top e.bottom ((e.first + e.last - l * 2.0) * (e.bottom - e.top)) rest l (l + 1.0) t (t + 1.0)
+      when e.bottom ≤ t + 1.0 ∧ e.last ≥ l ∧ e.last ≤ l + 1.0
+  out, g, b, sign, e, rest, _, t  ↦ walk (piece out e g.x e.top e.first (t + 1.0) (integer (t - g.y) * g.stride) g.stride e.bottom sign) g e.bottom b rest sign
+
+inside : Areas¹ × Grid × F64 × F64 × F64 × F64 × F64 × List Edge × F64 × F64 × F64 × F64 → Areas¹
+  out, g, b, sign, start, end, area, e ∷ rest, l, r, t, bottom  ↦ inside out g b sign start e.bottom (area + (e.first + e.last - l * 2.0) * (e.bottom - end)) rest l r t bottom
+      when e.bottom ≤ b ∧ e.bottom ≤ bottom ∧ e.last ≥ l ∧ e.last ≤ r
+  out, g, b, sign, start, end, area, rest, l, _, t, _           ↦ walk (add (add out i ((end - start) * sign - right)) (i + 1) right) g end b rest sign
+      where i = integer (t - g.y) * g.stride + integer (l - g.x), right = 0.5 * sign * area
 
 at : Edge × F64 → F64
   e, y  ↦ e.first   when y ≤ e.top
   e, y  ↦ e.last    when y ≥ e.bottom
   e, y  ↦ e.first + (e.last - e.first) * ((y - e.top) / (e.bottom - e.top))   when y - e.top ≤ e.bottom - y
   e, y  ↦ e.last + (e.first - e.last) * ((e.bottom - y) / (e.bottom - e.top))
-
-scan : Areas¹ × List Walk × F64 × F64 × ℤ × List F64 → Areas¹
-  out, walks, x, y, stride, a ∷ b ∷ rest  ↦ scan out walks x y stride (b ∷ rest)   when a ≥ b
-  out, walks, x, y, stride, a ∷ b ∷ rest  ↦ scan (fill out x y stride a b cuts 0) walks x y stride (b ∷ rest)   where cuts = active walks a ((a + b) * 0.5) []
-  out, _, _, _, _, _                      ↦ out
-
-active : List Walk × F64 × F64 × List Cut → List Cut
-  [], _, _, cuts             ↦ cuts
-  w ∷ rest, y, center, cuts  ↦ active rest y center (cut (after w.edges y) center cuts)   when w.top ≤ y ∧ w.bottom > y
-  _ ∷ rest, y, center, cuts  ↦ active rest y center cuts
-
-cut : List Edge × F64 × List Cut → List Cut
-  [], _, cuts             ↦ cuts
-  e ∷ rest, center, cuts  ↦ insert (Cut (position e rest center) e.delta (e ∷ rest)) cuts
-
-position : Edge × List Edge × F64 → F64
-  e, n ∷ rest, y  ↦ position n rest y   when y > e.bottom
-  e, _, y         ↦ at e y
-
-insert : Cut × List Cut → List Cut
-  s, e ∷ rest  ↦ e ∷ insert s rest   when e.x < s.x
-  s, rest      ↦ s ∷ rest
-
-fill : Areas¹ × F64 × F64 × ℤ × F64 × F64 × List Cut × ℤ → Areas¹
-  out, _, _, _, _, _, [], _                 ↦ out
-  out, x, y, stride, a, b, s ∷ rest, 0      ↦ fill (walk out x y stride a b s.edges 1.0) x y stride a b rest s.delta
-  out, x, y, stride, a, b, s ∷ rest, depth  ↦ fill (walk out x y stride a b s.edges (-1.0)) x y stride a b rest 0   when depth + s.delta = 0
-  out, x, y, stride, a, b, s ∷ rest, depth  ↦ fill out x y stride a b rest (depth + s.delta)
-
-walk : Areas¹ × F64 × F64 × ℤ × F64 × F64 × List Edge × F64 → Areas¹
-  out, x, y, stride, a, b, e ∷ rest, sign  ↦ walk (piece out e x start (at e start) (floor start + 1.0) (integer (floor start - y) * stride) stride (minimum e.bottom b) sign) x y stride a b rest sign
-      when e.top < b   where start = maximum e.top a
-  out, _, _, _, _, _, _, _                 ↦ out
 
 piece : Areas¹ × Edge × F64 × F64 × F64 × F64 × ℤ × ℤ × F64 × F64 → Areas¹
   trust finishes
