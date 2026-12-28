@@ -55,6 +55,33 @@ test("an old database or statement cannot be used after handing it to the driver
   }
 });
 
+test("cached query checks follow the bound schema, inline SQL and external query text", () => {
+  const source = read(join(root, "main.heron"));
+  const schema = read(join(root, "schema.sql"));
+  const query = read(join(root, "find.sql"));
+  const project = new_path("queries");
+  const cache = new_path("cache");
+  Effect.runSync(Effect.try(() => cpSync(root, project, { recursive: true })));
+  const check = (folder: string) => run("env", "", "HERON_CACHE=" + folder, compiler(), "check", "--json", join(project, "main.heron"));
+  for (const [program, tables, sql, status] of [
+    [source, schema, query, 0],
+    [source.replace("give a database path", "missing path"), schema, query, 0],
+    [source.replace("into notes", "into absent"), schema, query, 1],
+    [source, schema, query.replace("title", "absent"), 1],
+    [source, schema.replace("price real", "amount real"), query, 1],
+    [source, schema, query, 0],
+  ] as const) {
+    Effect.runSync(Effect.try(() => {
+      writeFileSync(join(project, "main.heron"), program);
+      writeFileSync(join(project, "schema.sql"), tables);
+      writeFileSync(join(project, "find.sql"), sql);
+    }));
+    const actual = check(cache);
+    expect(actual).toEqual(check(""));
+    expect(actual.status, actual.stderr).toBe(status);
+  }
+});
+
 const independent = (path: string, name: string) => Effect.runSync(Effect.acquireUseRelease(
   Effect.try(() => new DatabaseSync(path)),
   (db) => Effect.try(() => db.prepare(read(join(fixtures, name + ".sql"))).all()),
