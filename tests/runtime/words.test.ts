@@ -69,3 +69,38 @@ test.each(["debug", "release"])("scalar counts ignore continuation bytes across 
   }).flat();
   expect(answers_of(counts, profile)(inputs)).toEqual(inputs.map((s) => String([...s].length)));
 });
+
+const comparisons = String.raw`use std/text/text (lines, split_once)
+
+relation : ∀ (A =). A × A → Text
+  a, b ↦ "=" when a = b
+  a, b ↦ "<" when a < b
+  _, _ ↦ ">"
+
+pair : Text → Text
+  t ↦ split_once t "|" ▷ (
+      Some (a, b) ↦ relation a b ⧺ relation (bytes a) (bytes b) ⧺ relation b a ⧺ relation (bytes b) (bytes a);
+      None ↦ "missing")
+
+main : Text → Text
+  t ↦ join (map (lines t) pair) "\n"
+`;
+
+test.each(["debug", "release"])("the first unequal byte or the shorter prefix decides the order in %s", (profile) => {
+  const pairs = Array.from({ length: 131 }, (_, n) => {
+    const prefix = "a".repeat(n);
+    const rest = "🐦".repeat(130 - n);
+    return [
+      [prefix, prefix],
+      [prefix, prefix + "é"],
+      [prefix + "az" + rest, prefix + "ba" + rest],
+      [prefix + "🐦", prefix + "🐥"],
+      [prefix + "z", prefix + "ø"],
+    ] as const;
+  }).flat();
+  const expected = pairs.map(([a, b]) => {
+    const order = Buffer.compare(Buffer.from(a), Buffer.from(b));
+    return order === 0 ? "====" : order < 0 ? "<<>>" : ">><<";
+  });
+  expect(answers_of(comparisons, profile)(pairs.map(([a, b]) => a + "|" + b))).toEqual(expected);
+});
