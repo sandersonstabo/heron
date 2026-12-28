@@ -11,17 +11,19 @@ rounds : ℤ × ℤ → ℤ
 
 const mixed = `use std/data/array (array_of)
 
-Entry = Bare Text ⊎ Bound Text Text ⊎ View Text Text (Array Byte)
+Entry = Bare Text ⊎ Bound Text Text ⊎ View Text Text (Array Byte) ⊎ Repeated Text Text Text Text Text
 
 entry : ℤ × Text → Entry
-  i, word  ↦ Bare word   when i mod 3 = 0
-  i, word  ↦ Bound (decimal i) word   when i mod 3 = 1
-  i, word  ↦ View word value (bytes value)   where value = decimal i
+  i, word  ↦ Bare word   when i mod 4 = 0
+  i, word  ↦ Bound (decimal i) word   when i mod 4 = 1
+  i, word  ↦ View word value (bytes value)   when i mod 4 = 2   where value = decimal i
+  i, word  ↦ Repeated value word value word value   where value = decimal i
 
 key : Entry → Text
-  Bare word      ↦ word
-  Bound _ word   ↦ word
-  View word _ _  ↦ word
+  Bare word              ↦ word
+  Bound _ word           ↦ word
+  View word _ _          ↦ word
+  Repeated _ _ _ word _  ↦ word
 
 made : ℤ × Text × List Entry → Array Entry
   i, word, entries  ↦ made (i - 1) word (entry i word ∷ entries)   when i > 0
