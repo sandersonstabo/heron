@@ -1,0 +1,70 @@
+gives Fetch, fetch, resolved_from, github
+
+use native/package (fingerprint)
+use std/data/list (any)
+use std/encoding/hex (from_hex, to_hex)
+use std/protocol/http as http
+use std/protocol/url (Url, url_from, url_text, resolved)
+use std/system/environment (environment, variable)
+use std/system/file (file_facts, Kind)
+use std/system/path (folder_of, join_path)
+use std/text/text (starts_with, holds, without_start)
+use tool/packages/manifest (refuse, location)
+
+ports Fetch = http.Client, environment, read_bytes, file_facts
+
+github = "https://api.github.com/repos/sandersonstabo/heron/git/blobs/"
+
+resolved_from : Text × Text → Text ✗ Text
+  _, source       ↦ source                              when holds source "://"
+  parent, source  ↦ location (redirect parent source)   when holds parent "://"
+  parent, source  ↦ join_path (folder_of parent) source
+
+redirect : Text × Text → Text ✗ Text
+  from, to ↦ resolved (as_url from) (as_url to) ▷ (r ↦ url_text r when r.user = None ∧ r.host ≠ None ∧ (r.scheme = "https" ∨ (starts_with from "http://" ∧ r.scheme = "http"));
+      _ ✗ refuse "a package redirect must keep HTTPS and have no credentials")
+
+as_url : Text → Url ✗ Text
+  s ↦ url_from s ▷ (✗ _ ✗ refuse "invalid package URL")
+
+fetch : Text × Maybe Text ⇝¹ Text × Array Byte ✗ Text needs Fetch
+  source, expected ⇒
+    b    ← (holds source "://" ▷ (True ↦ download source; False ↦ local_file source))
+    hash = fingerprint b
+    ! expected ▷ (
+        Some required ✗ "[PACKAGE_HASH]: the archive does not match its SHA-256 pin\n  expected " ⧺ required ⧺ "\n  received " ⧺ hash ⧺ "\n" when hash ≠ required;
+        _ ↦ (hash, b))
+
+local_file : Text ⇝¹ Array Byte ✗ Text needs file_facts, read_bytes
+  path ⇒
+    info ← path @ file_facts ▷ (✗ e ✗ explained e)
+    _    = info.kind = Plain ▷ (True ↦ (); False ✗ refuse "give the path of a regular .tar or .tar.gz file")
+    b    ← path @ read_bytes ▷ (✗ e ✗ explained e)
+    ! #b = info.size ▷ (True ↦ b; False ✗ refuse "the archive changed size while being read")
+
+download : Text ⇝¹ Array Byte ✗ Text needs http.Client, environment
+  url ⇒
+    env      ← () @ environment
+    official = without_start url github ▷ (Some id ↦ from_hex id ▷ (b ↦ #b = 20 ∧ to_hex b = id; ✗ _ ↦ False); None ↦ False)
+    token    = variable env "GH_TOKEN" ▷ (None ↦ variable env "GITHUB_TOKEN"; t ↦ t)
+    auth     = (official, token) ▷ (True, Some value ↦ [("authorization", "Bearer " ⧺ value)] when value ≠ ""; _, _ ↦ [])
+    headers  = official ▷ (True ↦ ("accept", "application/vnd.github.raw+json") ∷ auth; False ↦ [])
+    ⇒ request url headers [] official
+
+request : Text × List (Text × Text) × List Text × Bool ⇝¹ Array Byte ✗ Text needs http.Client
+  url, fields, seen, official ⇒
+    _        = any seen (old ↦ old = url) ▷ (True ✗ refuse "package redirects form a loop"; False ↦ ())
+    response ← http.ask_bytes "GET" url (("user-agent", "Heron") ∷ fields) [] ▷ (✗ _ ✗ "[PACKAGE_OFFLINE]: could not download the package. Check the network and the server, or populate the package cache before working offline.\n")
+    ⇒ received response url seen official
+
+received : http.Answer × Text × List Text × Bool ⇝¹ Array Byte ✗ Text needs http.Client
+  http.Answer 200 _ b, _, _, _  ⇒ ! b
+  http.Answer status headers _, url, seen, official   when status ∈ 301‥303 ∪ 307‥308 ⇒
+    target = http.header headers "location" ▷ (Some s ↦ s; None ✗ refuse "the server redirected without giving an address")
+    next   = redirect url target
+    ⇒ request next [] (url ∷ seen) official
+  http.Answer status _ _, _, _, official ⇒ ✗ failed status official
+
+failed : ℤ × Bool → Text
+  status, official  ↦ refuse ("the package URL is private or missing (HTTP " ⧺ decimal status ⧺ "). " ⧺ help)   when status = 401 ∨ status = 403 ∨ status = 404   where help = official ▷ (True ↦ "Set GH_TOKEN or GITHUB_TOKEN with read access to sandersonstabo/heron."; False ↦ "Check the address or add a local archive.")
+  status, _         ↦ refuse ("the package server returned HTTP " ⧺ decimal status)
