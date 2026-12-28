@@ -62,6 +62,65 @@ test("a fault in the producer precedes a fault in an earlier fold step", () => {
   expect(run(dir + "/main", "abc").stderr).toContain("DIVISION_BY_ZERO");
 });
 
+const fields = `use std/text/text (words, lines)
+
+selected : List Text → Text
+  [_, _, a, _, b, c] ↦ join [b, a, c, a] "|"
+  _ ↦ "miss"
+
+values : ℤ × ℤ → List ℤ
+  n, _ ↦ [] when n ≤ 0
+  n, x ↦ y ∷ values (n - 1) y
+      where y = n mod 2 = 0 ▷ (True ↦ x * 11 + n; False ↦ x - n)
+
+digits : List ℤ → Text
+  [_, _, a, _, b, c] ↦ join [decimal b, decimal a, decimal c, decimal a] "|"
+  _ ↦ "miss"
+
+shared : List Text → Text
+  xs ↦ selected xs ⧺ ":" ⧺ join xs ","
+
+row : Text → Text
+  t ↦ selected (words t) ⧺ ";" ⧺ digits (values (scalars t) (-2305843009213693952)) ⧺ ";" ⧺ shared (words t)
+
+main : Text → Text
+  t ↦ join (map (lines t) row) "\\n"
+`;
+
+test.each(["debug", "release"])("exact list matches keep the selected fields, loop inputs and shared cells in %s", (profile) => {
+  const inputs = Array.from({ length: 55 }, (_, n) => [..."a β 乙\t🐦 d e   ".repeat(4)].slice(0, n).join(""));
+  const select = (xs: readonly (bigint | string)[]) => xs.length === 6 ? [xs[4], xs[2], xs[5], xs[2]].join("|") : "miss";
+  const expected = inputs.map((t) => {
+    const words = t.split(/[ \t]+/).filter(Boolean);
+    let x = -(2n ** 61n);
+    const numbers: bigint[] = [];
+    for (let n = BigInt([...t].length); n > 0n; n--) {
+      x = n % 2n === 0n ? x * 11n + n : x - n;
+      numbers.push(x);
+    }
+    return `${select(words)};${select(numbers)};${select(words)}:${words.join(",")}`;
+  });
+  expect(answers_of(fields, profile)(inputs)).toEqual(expected);
+});
+
+test("a surplus element cannot hide a later producer fault", () => {
+  const source = `values : ℤ → List ℤ
+  n ↦ [] when n ≤ 0
+  n ↦ (91 / (n - 2)) ∷ values (n - 1)
+
+select : List ℤ → Text
+  [_, _, a, _, b, c] ↦ join [decimal b, decimal a, decimal c] "|"
+  _ ↦ "miss"
+
+main : Text → Text
+  t ↦ select (values (scalars t))
+`;
+  const dir = write_files({ "main.heron": source });
+  const built = run(compiler(), "", "build", "--profile=release", dir + "/main.heron", dir + "/main");
+  expect(built.stderr).toBe("");
+  expect(run(dir + "/main", "1234567890").stderr).toContain("DIVISION_BY_ZERO");
+});
+
 const expanded = String.raw`use std/data/list (flat_map)
 use std/text/text (lines)
 

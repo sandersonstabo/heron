@@ -479,6 +479,43 @@ numbers : ℤ → List ℤ
   }
 });
 
+test("a release list match follows edits to the selected fields and to calls in the producer", () => {
+  const main = `use leaf
+use select
+
+numbers : ℤ → List ℤ
+  n ↦ [] when n ≤ 0
+  n ↦ amount n ∷ numbers (n - 1)
+
+main : Text → Text
+  t ↦ selected (numbers (scalars t))
+`;
+  const leaf = (expr: string) => `gives amount
+
+amount : ℤ → ℤ
+  n ↦ ${expr}
+`;
+  const select = (fields: string) => `gives selected
+
+selected : List ℤ → Text
+  [${fields}] ↦ join [decimal a, decimal b, decimal a] "|"
+  _ ↦ "miss"
+`;
+  const safe = leaf("n + 1");
+  const initial = select("_, _, a, _, b, _");
+  const { change, build } = project({ "main.heron": main, "leaf.heron": safe, "select.heron": initial });
+  expect(build("release").status).toBe(0);
+  for (const [name, text] of [
+    ["leaf.heron", leaf("20 / (n - 1)")],
+    ["select.heron", select("b, a, _, _, _, _")],
+    ["leaf.heron", safe],
+    ["select.heron", initial],
+  ] as const) {
+    change(name, text);
+    expect(build("release").status).toBe(0);
+  }
+});
+
 test("an unchanged release callee follows the ranges supplied by its callers", () => {
   const main = (divisor: number, source: string) => `use reader
 
