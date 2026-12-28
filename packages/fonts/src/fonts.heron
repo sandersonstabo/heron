@@ -1,0 +1,119 @@
+gives Fonts, Face ⊎, Variation ⊎, face, Direction ⊎, Run ⊎, run, Glyph ⊎, Shaped ⊎, Request ⊎, Book, FontError ⊎, open_fonts, close_fonts, with_fonts, shape_runs, outlines
+
+use outlines (Segment)
+use outlines as paths
+use std/data/bytes (joined, little_bytes)
+use std/data/words (load32)
+use std/data/list (flat_map)
+use std/language/c (c, Handle, NativeError, Refused)
+
+Bytes     = Array Byte
+Face      = Face {data : Bytes, index : ℤ, variations : List Variation}
+Variation = Variation {tag : Text, value : F64}
+Direction = Detect ⊎ Ltr ⊎ Rtl
+Run       = Run {face : ℤ, pixels : F64, direction : Direction, script : Text, language : Text, features : List Text, text : Text}
+Glyph     = Glyph {id : ℤ, cluster : ℤ, advance : F64, rise : F64, x : F64, y : F64, unsafe_break : Bool}
+Shaped    = Shaped {ascent : F64, descent : F64, gap : F64, glyphs : List Glyph}
+Request   = Request {face : ℤ, pixels : F64, glyph : ℤ}
+Library   = Library
+Session   = (Handle Library)
+Book      = Book Session
+FontError = FontError Book Text ⊎ Unavailable Text
+
+face : Bytes → Face
+  file ↦ Face file 0 []
+
+run : ℤ × F64 × Text → Run
+  index, pixels, text ↦ Run index pixels Detect "" "und" [] text
+
+ports Fonts = opened, closed, layout_runs, draw_paths
+
+port opened : Bytes → Session ✗ NativeError
+port closed : Session → 𝟙 ✗ NativeError
+port layout_runs : Session × Bytes → Session × Bytes ✗ NativeError ⊎ Refused Library
+port draw_paths : Session × Bytes → Session × Bytes ✗ NativeError ⊎ Refused Library
+
+binding = c⟦
+  use fonts
+  opened = load_fonts
+  closed = close_fonts
+  layout_runs
+  draw_paths
+⟧
+
+open_fonts : List Face ⇝¹ Book ✗ Text needs opened
+  faces ⇒
+    session ← joined (number (#faces) ∷ flat_map faces file_parts) @ opened ▷ (✗ e ✗ e.message)
+    ! Book session
+
+close_fonts : Book ⇝¹ 𝟙 ✗ Text needs closed
+  Book session ⇒ ⇒ session @ closed ▷ (✗ e ✗ e.message)
+
+with_fonts : ∀ A B. List Face × A × (Book × A ⇝¹ Book × B ✗ FontError) ⇝¹ B ✗ Text needs Fonts
+  files, input, body ⇒
+    fonts ← open_fonts files
+    ⇒ body fonts input ▷ (live, answer ⇒ released live answer; ✗ FontError live why ⇒ failed live why; ✗ Unavailable why ✗ why)
+
+released : ∀ A. Book × A ⇝¹ A ✗ Text needs closed
+  live, value ⇒
+    ← close_fonts live
+    ! value
+
+failed : ∀ A. Book × Text ⇝¹ A ✗ Text needs closed
+  live, why ⇒
+    ← close_fonts live
+    ✗ why
+
+shape_runs : Book × List Run ⇝¹ Book × List Shaped ✗ FontError needs layout_runs
+  Book session, runs ⇒
+    (next, data) ← (session, joined (flat_map runs run_parts)) @ layout_runs ▷ (
+        ✗ Refused live e ✗ FontError (Book live) e.message;
+        ✗ e ✗ Unavailable e.message)
+    ! runs_at data 0 (#runs) [] ▷ (items ↦ (Book next, items); ✗ why ✗ FontError (Book next) why)
+
+outlines : Book × List Request ⇝¹ Book × List (List Segment) ✗ FontError needs draw_paths
+  Book session, requests ⇒
+    (next, data) ← (session, joined (flat_map requests request_parts)) @ draw_paths ▷ (
+        ✗ Refused live e ✗ FontError (Book live) e.message;
+        ✗ e ✗ Unavailable e.message)
+    ! paths.decoded data (#requests) ▷ (items ↦ (Book next, items); ✗ why ✗ FontError (Book next) why)
+
+number : ℤ → Bytes
+  n  ↦ little_bytes n 4   when 0 ≤ n ∧ n < 2^32
+  _  ↦ [255, 255, 255, 255]
+
+scale : F64 → Bytes
+  x ↦ little_bytes (residue (single_bits (single x))) 4
+
+field : Text → List Bytes
+  text ↦ [number (#(bytes text)), bytes text]
+
+file_parts : Face → List Bytes
+  Face data index axes ↦ number (#data) ∷ data ∷ number index ∷ number (#axes) ∷ flat_map axes (Variation tag x ↦ field tag ⧺ [scale x])
+
+run_parts : Run → List Bytes
+  Run index pixels dir script lang features text ↦ [number index, scale pixels, number (dir ▷ (Detect ↦ 0; Ltr ↦ 1; Rtl ↦ 2))] ⧺ field script ⧺ field lang ⧺ [number (#features)] ⧺ flat_map features field ⧺ field text
+
+request_parts : Request → List Bytes
+  Request index pixels glyph ↦ [number index, scale pixels, number glyph]
+
+word : Bytes × ℤ → ℤ
+  data, at ↦ residue (load32 data at)
+
+position : Bytes × ℤ → F64
+  data, at ↦ float (word data at ▷ (n ↦ n - 2^32 when n ≥ 2^31; n ↦ n)) / 64.0
+
+runs_at : Bytes × ℤ × ℤ × List Shaped → List Shaped ✗ Text
+  data, at, 0, made  ↦ reverse made                             when at = #data
+  data, at, n, made  ↦ runs_at data end (n - 1) (line ∷ made)   when n > 0 ∧ at + 16 ≤ #data
+      where count = word data at, end = at + 16 + 28 * count,
+            _ = end ≤ #data ▷ (True ↦ (); False ✗ "incomplete glyph positions"),
+            line = Shaped (position data (at + 4)) (position data (at + 8)) (position data (at + 12)) (glyphs_at data (at + 16) count [])
+  _, _, _, _         ✗ "unexpected font run data"
+
+glyphs_at : Bytes × ℤ × ℤ × List Glyph → List Glyph
+  _, _, 0, made      ↦ reverse made
+  data, at, n, made  ↦ glyphs_at data (at + 28) (n - 1) (item ∷ made)   when n > 0
+      where item = Glyph (word data at) (word data (at + 4)) (position data (at + 8)) (position data (at + 12))
+            (position data (at + 16)) (position data (at + 20)) (word data (at + 24) mod 2 = 1)
+  _, _, _, _         ↦ []
