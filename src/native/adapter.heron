@@ -4,7 +4,7 @@ use data/table
 use native/binary (required)
 use native/declarations
 use native/witness
-use std/data/list (every, flat_map, numbered, unique_by)
+use std/data/list (any, every, flat_map, numbered, unique_by)
 use std/text/text (characters, is_digit, is_letter)
 
 adapter : Api × Maybe Text → Text ✗ Text
@@ -107,16 +107,27 @@ send_number : Scalar × Text → Text
   _, w                  ↦ "    heron_put_number(call, " ⧺ w ⧺ ");\n"
 
 reverse_call : Text × Callback → Text
-  w, cb ↦ "static " ⧺ result ⧺ " heron_callback_" ⧺ w ⧺ "(void *context" ⧺
-      join (map inputs (i, n ↦ ", " ⧺ scalar_type n ⧺ " " ⧺ parameter i)) "" ⧺ slot ⧺ ") {\n" ⧺
+  w, cb ↦ cb.passing = Status ∧ any (cb.output ∷ cb.inputs) (x ↦ x = Scalar Floating 32) ▷ (
+      False ↦ "static " ⧺ trampoline ("heron_callback_" ⧺ w) cb;
+      True ↦ "static __attribute__((noinline)) " ⧺ trampoline ("heron_normal_" ⧺ w) cb ⧺
+      "static int32_t heron_callback_" ⧺ w ⧺ "(" ⧺ parameters cb ⧺ ") {\n" ⧺
+      "    unsigned saved = __builtin_ia32_stmxcsr();\n    __builtin_ia32_ldmxcsr(0x1f80);\n" ⧺
+      "    int32_t status = heron_normal_" ⧺ w ⧺ "(context" ⧺ join (map (numbered cb.inputs) (i, _ ↦ ", " ⧺ parameter i)) "" ⧺ ", out);\n" ⧺
+      "    __builtin_ia32_ldmxcsr(saved);\n    return status;\n}\n")
+
+parameters : Callback → Text
+  cb ↦ "void *context" ⧺ join (map (numbered cb.inputs) (i, n ↦ ", " ⧺ scalar_type n ⧺ " " ⧺ parameter i)) "" ⧺
+      (cb.passing ▷ (Direct ↦ ""; Status ↦ ", " ⧺ scalar_type cb.output ⧺ " *out"))
+
+trampoline : Text × Callback → Text
+  name, cb ↦ result ⧺ " " ⧺ name ⧺ "(" ⧺ parameters cb ⧺ ") {\n" ⧺
       (inputs ▷ ([] ↦ ""; _ ↦ "    const uint64_t words[] = {" ⧺ join (map inputs callback_argument) ", " ⧺ "};\n")) ⧺
       body ⧺ "}\n"
       where inputs = numbered cb.inputs, args = "context, " ⧺ (inputs ▷ ([] ↦ "NULL"; _ ↦ "words")) ⧺ ", " ⧺ decimal (#inputs),
             converted = (value ↦ cb.output ▷ (Scalar Floating _ ↦ "heron_as_real(" ⧺ value ⧺ ")"; _ ↦ value)),
-            (result, slot, body) = cb.passing ▷ (
-            Direct ↦ (scalar_type cb.output, "", "    return " ⧺ converted ("heron_callback(" ⧺ args ⧺ ")") ⧺ ";\n");
-            Status ↦ ("int32_t", ", " ⧺ scalar_type cb.output ⧺ " *out",
-                "    if (!out) return HERON_INVALID;\n    uint64_t value;\n    int32_t status = heron_retained(" ⧺ args ⧺ ", &value);\n    *out = status ? 0 : " ⧺ converted "value" ⧺ ";\n    return status;\n"))
+            (result, body) = cb.passing ▷ (
+            Direct ↦ (scalar_type cb.output, "    return " ⧺ converted ("heron_callback(" ⧺ args ⧺ ")") ⧺ ";\n");
+            Status ↦ ("int32_t", "    if (!out) return HERON_INVALID;\n    uint64_t value;\n    int32_t status = heron_retained(" ⧺ args ⧺ ", &value);\n    *out = status ? 0 : " ⧺ converted "value" ⧺ ";\n    return status;\n"))
 
 callback_argument : ℤ × Scalar → Text
   i, Scalar Floating _  ↦ "heron_real_bits(" ⧺ parameter i ⧺ ")"

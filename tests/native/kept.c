@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <string.h>
 
 struct hook {
     Visit visit;
@@ -75,4 +76,29 @@ int detach(hook *h) {
 int64_t retired(void) {
     int64_t out;
     return invoke(&previous, 0, &out) == HERON_RETIRED ? releases : -1;
+}
+
+struct filter {
+    Scale scale;
+    void *context;
+};
+
+int filter_on(Scale scale, void *context, filter **out) {
+    filter *f = malloc(sizeof *f);
+    if (!f) return -ENOMEM;
+    *out = f;
+    *f = (filter){scale, context};
+    unsigned prior = __builtin_ia32_stmxcsr();
+    __builtin_ia32_ldmxcsr(0xffc0);
+    float x = 0x1p-149f;
+    int status = scale(context, x, &x);
+    unsigned after = __builtin_ia32_stmxcsr();
+    __builtin_ia32_ldmxcsr(prior);
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof bits);
+    return !status && after == 0xffc0 && bits == 2 ? 0 : -EINVAL;
+}
+
+void discard_filter(filter *f) {
+    free(f);
 }
