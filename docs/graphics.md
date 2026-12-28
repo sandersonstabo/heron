@@ -80,3 +80,90 @@ export HERON_WAYLAND="$PWD"
 cd "$HERON"
 npx vp test run --project tests tests/native/wayland.test.ts
 ```
+
+## Draw with Vulkan
+
+Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/14d2c1607e5b46f23f613e7ead1f73f28ce148f0/vulkan-window-x86_64-linux-gnu.tar.xz).
+
+```sh
+git -C "$HERON" fetch origin native-packages
+git -C "$HERON" show 14d2c1607e5b46f23f613e7ead1f73f28ce148f0:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
+echo '8017688b82ade5b4c43456217d7904d134cc86a58ec961cbb9b48eac37d0b710  window.tar.xz' | sha256sum -c -
+tar -xJf window.tar.xz
+```
+
+Review the files. Run this in the same directory. To use Mesa's software Vulkan driver, set `VK_DRIVER_FILES` to the path of your lavapipe JSON file.
+
+```sh
+PATH= "$HERON/build/heron" build --profile=release main.heron triangle
+./triangle
+```
+
+### Describe a frame with values
+
+Keep the application model and draw commands in ordinary Heron values. A pure function can take the model and a `View` and produce a `List Command`. These are the types in [scene.heron](../packages/vulkan/src/scene.heron).
+
+```heron
+Colour  = RGB F64 F64 F64
+Vertex  = Vertex F64 F64 Colour
+Command = Clear Colour ⊎ Triangle Vertex Vertex Vertex
+```
+
+Use logical coordinates from the top left, with y increasing downwards. The viewport scales them to the buffer. Use colour components from 0.0 to 1.0. The initial background is opaque black. A clear replaces all earlier drawing. Later triangles cover earlier ones and interpolate the three vertex colours.
+
+The [window program](../packages/vulkan/src/window.heron) uses `screen` and `scene` with `needs Graphics`. Its `Input` cases work like the software loop. Its paint case builds and submits the whole list.
+
+```heron
+  Paint frame view _ ⇒
+    surface ← present frame (example view.width view.height)
+    ⇒ watch surface
+```
+
+`next` consumes the window and returns a `Turn`. A paint gives the script one `Frame`. Either `present frame commands` or `skip frame` returns the window. One native call takes the entire encoded scene. The owner can reuse an undrawn image after a skip. A resize, scale change or stale swapchain can replace it. Neither a device pointer nor a mapped buffer enters the application. Cancellation wakes a pending Wayland wait. If a driver call is in progress, the owner waits for it to return before releasing the resources.
+
+Test the pure builder directly, then use `replay` with a list of signals to test the script. Replay consumes frames without drawing or opening a display. For a pixel comparison use `rendered width height commands` from `drawing` in the offscreen package. The [tests](../tests/native/vulkan.test.ts) also capture the window in a private Sway session.
+
+### What loads where
+
+These two packages select a dynamic glibc executable. Heron still links the executable itself. The window package links Wayland and XKB at startup. The [typed Vulkan entry point](native.md#use-a-driver-entry-point) loads on demand. Vulkan gets the actual [Wayland display and surface](https://docs.vulkan.org/refpages/latest/refpages/source/VkWaylandSurfaceCreateInfoKHR.html) in the same process. No helper or interprocess copy is needed for each frame. The installed loader and driver are outside the frozen package. A driver crash can affect the whole process. An application using a static musl package would need to rebuild it for glibc or put it in another process.
+
+The renderer uses one graphics queue and four samples where available. The window needs a queue that also presents to Wayland and an RGBA8 or BGRA8 UNORM surface. It waits for the draw fence before presenting. This keeps one frame in flight and avoids a [semaphore lifetime problem](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html) at shutdown.
+
+### Rebuild and test the window renderer
+
+Use the two packages above, either extracted or rebuilt. Set `WINDOW` to the absolute path of the software window package and `DRAWING` to the offscreen package. In an empty directory with development headers for all three libraries and Vulkan, run the following commands.
+
+```sh
+src="$HERON/packages/vulkan/src"
+mkdir vendor
+"$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
+cp "$WINDOW/events.heron" "$src/screen.heron" "$src/scene.heron" .
+cp "$src/window.heron" main.heron
+for file in xdg-shell decoration display seat shm
+do
+  cp "$WINDOW/vendor/$file".* vendor/
+done
+for file in window.h heron.h crt1.o LGPL-2.1 glibc-COPYRIGHT
+do
+  cp "$WINDOW/vendor/$file" vendor/
+done
+for file in renderer.h renderer.c renderer.o driver.h vert.h frag.h triangle.vert triangle.frag
+do
+  cp "$DRAWING/vendor/$file" vendor/
+done
+cp "$src/swapchain.h" "$src/swapchain.c" "$src/swapchain.api" vendor/
+cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -c vendor/swapchain.c -o vendor/swapchain.o
+./freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
+./freeze x86_64-linux-gnu vendor/swapchain.hni vendor/swapchain.api swapchain.h \
+  --load libvulkan.so.1 --link libwayland-client.so.0 --link libwayland-cursor.so.0 --link libxkbcommon.so.0 \
+  xdg-shell.o decoration.o display.o seat.o shm.o renderer.o swapchain.o -- cc -Ivendor >> proposed
+```
+
+Review the manifests, adapters and objects, then move `proposed` to `heron.native`. To run both sets of tests, install Sway, grim, ImageMagick and lavapipe. Adjust the driver path if needed.
+
+```sh
+export HERON_VULKAN="$DRAWING" HERON_VULKAN_WINDOW="$PWD"
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
+cd "$HERON"
+npx vp test run --project tests tests/native/vulkan.test.ts
+```
