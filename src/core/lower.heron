@@ -18,6 +18,7 @@ use syntax/tree
 use syntax/mention (mentioned_in, bound_in)
 use core/bounds
 use core/layout
+use core/fitting
 use core/float
 use core/script
 use core/names
@@ -46,7 +47,6 @@ Arm       = Arm {position : ℤ, pattern : Pattern, before : List (Pattern × He
 Cases     = Cases {keys : List (Pattern × Key), arms : Map Key (List Arm), rest : List (ℤ × Row)}
 Arguments = Concrete ⊎ Inferred (List Text) (Table Type)
 
-unknown    = Open 0
 word_sized = Range (Some (-largest_word)) (Some largest_word)
 
 instance_shape = shape_of instance_kind 3
@@ -251,7 +251,7 @@ lower : Ctx × Expr × ℤ × Work → Value × Type × Work
   ctx, Unary _ _ e, _, s                          ↦ done_op ctx (Math "-" (Word 1) a) (bounded "-" (Word 1) integer a t) s2   where (v, t, s1) = lower ctx e 1 s, (a, s2) = atom_of ctx v s1
   _, Tuple _ [], _, s                             ↦ one (Word unit_word) nothing s
   ctx, Tuple _ es, _, s                           ↦ (Many atoms, Con "×" ts, s1)                       where (atoms, ts, s1) = lower_atoms ctx es s
-  _, Items _ [], _, s                             ↦ one (Word nil_word) (list_of unknown) s
+  _, Items _ [], _, s                             ↦ one (Word nil_word) (list_of no_value) s
   ctx, Items _ es, _, s                           ↦ lower_items ctx es s
   ctx, Choice _ cs, _, s                          ↦ lower_lambda ctx cs None s
   ctx, Binary _ "@" a (Name _ [w]), _, s          ↦ made_task ctx "Ask@" [Quoted w, Fixed (w ⧺ ":value"), x] s1   when is_port ctx w   where (x, s1) = lower_boxed ctx [a] s
@@ -259,7 +259,7 @@ lower : Ctx × Expr × ℤ × Work → Value × Type × Work
   ctx, Binary _ "given" e (Unary _ w with), _, s  ↦ made_task ctx "With@" [Quoted w, f, task] s2       where (f, s1) = lower_boxed ctx [with] s, (task, s2) = lower_boxed ctx [e] s1
   ctx, Binary at "▷" e (Choice b cs), want, s     ↦ lower_joined ctx (Binary at "▷" e (Choice b cs)) want s
   ctx, Binary _ "∷" a b, _, s                     ↦ (v, list_of t, s2)
-      where (atoms, ts, s1) = lower_atoms ctx [a, b] s, t = ts ▷ (u ∷ Con "List" [w] ∷ _ ↦ either u w; u ∷ _ ↦ u; [] ↦ unknown), (v, _, s2) = done_op ctx (Make cons_kind atoms (-1)) unknown s1
+      where (atoms, ts, s1) = lower_atoms ctx [a, b] s, t = ts ▷ (u ∷ Con "List" [w] ∷ _ ↦ either u w; _ ↦ unknown), (v, _, s2) = done_op ctx (Make cons_kind atoms (-1)) unknown s1
   ctx, Binary _ "⧺" a b, _, s                     ↦ append_to ctx x t b s2                             where (v, t, s1) = lower ctx a 1 s, (x, s2) = atom_of ctx v s1
   ctx, Binary at w a b, want, s                   ↦ lower_binary ctx at w a b want s
   _, Name _ [], _, s                              ↦ one (Word unit_word) nothing s
@@ -457,12 +457,12 @@ lower_boxed : Ctx × List Expr × Work → Atom × Work
   ctx, es, s   ↦ bound_op ctx (Make tuple_kind atoms (-1)) unknown s1   where (atoms, _, s1) = lower_atoms ctx es s
 
 lower_items : Ctx × List Expr × Work → Value × Type × Work
-  ctx, es, s ↦ (One list, list_of (fold ts unknown either), s2)
+  ctx, es, s ↦ (One list, list_of (fold ts no_value either), s2)
       where (atoms, ts, s1) = lower_atoms ctx es s, (list, s2) = fold (reverse atoms) (Word nil_word, s1) ((rest, work), a ↦ bound_op ctx (Make cons_kind [a, rest] (-1)) unknown work)
 
 owner_of : Ctx × Text × List Type → Type
   ctx, w, ts ↦ find_facts (known_in ctx) w ▷ (
-      Some (TagFacts owner params fields _) ↦ Con owner (map params (p ↦ find table p ▷ (Some t ↦ t; None ↦ unknown))) where table = matched_all fields ts Empty;
+      Some (TagFacts owner params fields _) ↦ Con owner (map params (p ↦ find table p ▷ (Some t ↦ t; None ↦ no_value))) where table = matched_all fields ts Empty;
       None ↦ unknown)
 
 matched_all : List Type × List Type × Table Type → Table Type
@@ -470,10 +470,24 @@ matched_all : List Type × List Type × Table Type → Table Type
   _, _, table             ↦ table
 
 matched : Type × Type × Table Type → Table Type
-  Rigid w, t, table                ↦ put table w (find table w ▷ (Some u ↦ either u t; None ↦ t))
+  Rigid w, t, table                ↦ with_part table w t
+  _, Open 1, table                 ↦ table
   Con a as_, Con b bs, table       ↦ matched_all as_ bs table   when a = b
   Fun _ b _ _, Fun _ d _ _, table  ↦ matched b d table
-  _, _, table                      ↦ table
+  t, _, table                      ↦ fold (given_in t) table (found, w ↦ with_part found w unknown)
+
+law matched
+  ∀ shape : 0‥3, i : 0‥35. every samples (x ↦ (has_shape (filled_in t Empty) x ∧ belongs found x no_value) ⊃ belongs (filled_in t (matched t found Empty)) x no_value)
+      where open = Rigid "A", t = shape ▷ (0 ↦ open; 1 ↦ list_of open; 2 ↦ Con "Maybe" [open]; _ ↦ Con "Maybe" [list_of open]), found = sample_type i no_value unknown
+  ∀ i : 0‥8, j : 0‥8. every samples (x ↦ (belongs integer x no_value ∧ (belongs t x no_value ∨ belongs u x no_value)) ⊃ belongs (filled_in (Rigid "A") (matched (Rigid "A") u (matched (Rigid "A") t Empty))) x no_value)
+      where t = sample_type i no_value unknown, u = sample_type j no_value unknown
+  ∀ i : 0‥9, j : 0‥8. every samples (x ↦ (has_shape integer (first_item x) ∧ (belongs t x no_value ∨ belongs u (first_item x) no_value)) ⊃ belongs (filled_in (Rigid "A") (matched (Rigid "A") u (matched (list_of (Rigid "A")) t Empty))) (first_item x) no_value)
+      where t = i ▷ (9 ↦ unknown; _ ↦ sample_type (i + 9) no_value unknown), u = sample_type j no_value unknown
+  ∀ i : 0‥8. filled_in (Rigid "A") (matched (list_of (Rigid "A")) no_value (matched (Rigid "A") (sample_type i no_value unknown) Empty)) = sample_type i no_value unknown
+  ∀ i : 0‥8. filled_in (Rigid "A") (matched (list_of (Rigid "A")) (list_of (sample_type i no_value unknown)) Empty) = sample_type i no_value unknown
+
+with_part : Table Type × Text × Type → Table Type
+  table, w, t ↦ put table w (find table w ▷ (Some u ↦ either u t; None ↦ t))
 
 filled_in : Type × Table Type → Type
   Rigid w, table          ↦ find table w ▷ (Some t ↦ t; None ↦ unknown)
@@ -642,7 +656,7 @@ spread_out : Text × List Expr → List Expr
 
 primitive_done : Ctx × Text × List Atom × List Type × Work → Value × Type × Work
   _, "%code", a ∷ _, _, s                             ↦ one a (Range (Some 0) (Some 0x10FFFF)) s
-  ctx, "%row", Word layout ∷ atoms, _ ∷ ts, s         ↦ row_built ctx atoms layout (array_of (item_type (layout / 2) (fold ts unknown either)) (exactly (#atoms))) s
+  ctx, "%row", Word layout ∷ atoms, _ ∷ ts, s         ↦ row_built ctx atoms layout (array_of (item_type (layout / 2) (fold ts no_value either)) (exactly (#atoms))) s
   ctx, "%shelf", [Word layout, n, x], [_, _, t], s    ↦ done_op ctx (Prim "%shelf" [n, x, Word layout]) (Con "¹" [array_of (item_type (layout / 2) t) natural]) s
   ctx, "%item_at", [a, i], t ∷ _, s                   ↦ item_read ctx a i (item_of t) s
   ctx, "%put_at", [a, i, x], t ∷ _, s                 ↦ item_put ctx a i x (layout_of (item_of t)) t s
@@ -657,7 +671,7 @@ primitive_done : Ctx × Text × List Atom × List Type × Work → Value × Type
   ctx, "%part", [a, from, n], t ∷ _, s                ↦ done_op ctx (Prim "%part" [a, from, n]) (resized t) s
   ctx, "%bytes", [a], _, s                            ↦ done_op ctx (Prim "%relabel" [a, Word (packed_shape 4)]) (array_of (Range (Some 0) (Some 255)) natural) s
   ctx, "%system_text", [a], _, s                      ↦ done_op ctx (Prim "%relabel" [a, Word (shape_of text_kind 3)]) words s
-  ctx, "%join", atoms, ts, s                          ↦ done_op ctx (Prim "%join" atoms) (resized (fold ts unknown either)) s
+  ctx, "%join", atoms, ts, s                          ↦ done_op ctx (Prim "%join" atoms) (resized (fold ts no_value either)) s
   ctx, "%thaw", [a], t ∷ _, s                         ↦ done_op ctx (Prim "%thaw" [a]) (Con "¹" [t]) s
   _, "%system_as", [a], _, s                          ↦ one a unknown s
   ctx, "%system_as", atoms, _, s                      ↦ done_op ctx (Make tuple_kind atoms (-1)) unknown s
@@ -804,7 +818,7 @@ lower_joined : Ctx × Expr × ℤ × Work → Value × Type × Work
       where (label, s1) = fresh_label s, (term, s2) = lower_to ctx e (Into label want) (inside s1), t = type_reached s2.types label, (vs, v, s3) = results_for ctx t want s2
 
 type_reached : List (ℤ × Type) × ℤ → Type
-  [], _                 ↦ unknown
+  [], _                 ↦ no_value
   (l, t) ∷ rest, label  ↦ l = label ▷ (True ↦ either t (type_reached rest label); False ↦ type_reached rest label)
 
 deliver : Ctx × Aim × Value × Type × Work → Term × Work
