@@ -463,10 +463,10 @@ For another machine, give `--features` before the source path, for example `hero
 | `x86-64-v2` or `v2` | Also CX16, LAHF, POPCNT, SSE3, SSSE3, SSE4.1 and SSE4.2 |
 | `x86-64-v3` or `v3` | Also AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE and XSAVE |
 | `x86-64-v4` or `v4` | Also AVX-512 F, BW, CD, DQ and VL |
-| `avx512` | Just those five AVX-512 extensions and their prerequisites, including AVX2 |
+| `avx512` | The five AVX-512 extensions above, plus AVX2, FMA, F16C and their prerequisites |
 | `avx2,bmi2` | The named extensions and their prerequisites. Use lowercase names such as `sse4.1` and `avx512bw`. |
 
-Only instructions used in the linked program add requirements. A program needing extra instructions checks them at startup. If any are unavailable, it names them and stops. A change of target leaves the results of checking intact. It cannot change arithmetic, floating-point evaluation order, hashes or iteration order.
+AVX includes SSE4.2, which includes POPCNT and the earlier SSE levels. The native target requires the CPU to report each prerequisite separately. Only instructions used in the linked program add requirements. A program needing extra instructions checks them at startup. If any are unavailable, it names them and stops. A change of target leaves the results of checking intact. It cannot change arithmetic, floating-point evaluation order, hashes or iteration order.
 
 ## Replacing code while it runs
 

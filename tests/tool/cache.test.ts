@@ -412,6 +412,9 @@ test("a check shares a CPU-specific record without relabelling lowered or emitte
     const fast = compiled("sse4.1");
     expect(fast.equals(plain)).toBe(false);
     expect(compiled("sse4.1").equals(fast)).toBe(true);
+    const vector = compiled("avx2,avx512");
+    expect(vector.equals(plain)).toBe(false);
+    expect(compiled("avx2,avx512,sse4.1").equals(vector)).toBe(true);
     expect(compiled("x86-64").equals(plain)).toBe(true);
   }
 });
