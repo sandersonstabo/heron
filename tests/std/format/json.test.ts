@@ -112,3 +112,22 @@ test.each(profiles)("JSON keys and values keep their exact escaping across word 
     .replace(/\\\\|\\[bf]/gu, (pair) => controls.get(pair) ?? pair);
   expect(ran(profile, writing, input)).toBe(expected);
 });
+
+const scan = String.raw`use std/format/json/read (end_of_run)
+use std/text/text (split)
+
+main : Text → Text
+  input ↦ join (map (split input "\u{FFFF}") (s ↦ decimal (end_of_run (bytes s) 1))) " "
+`;
+
+test.each(profiles)("the first JSON string stop is exact in every lane in %s", (profile) => {
+  const prefix = "é雪🌲".repeat(12);
+  const fields = Array.from({ length: 256 }, (_, i) => prefix + "a".repeat(i % 64) + String.fromCharCode(i) + "#]" + prefix + '"');
+  const controls = Array.from({ length: 128 }, (_, i) =>
+    prefix + "a".repeat(i) + ["\0", "\u001f", '"', "\\"][i % 4]! + prefix,
+  );
+  const inputs = [...fields, ...controls, prefix, prefix + "#]" + prefix];
+  const expected = inputs.map((s) => Buffer.byteLength(s.split(/[\u0000-\u001f"\\]/u, 1)[0]!) + 1);
+  const output = ran(profile, scan, inputs.map((s) => ":" + s).join("\uffff"));
+  expect(output.split(" ").map(Number)).toEqual(expected);
+});
