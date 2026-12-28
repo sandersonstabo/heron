@@ -43,6 +43,7 @@ const output = (app: string, input: Buffer | string, ...args: string[]) => {
 
 const difference = (image: Buffer, expected: Buffer) => {
   expect(image.length).toBe(expected.length);
+  if (image.equals(expected)) return [0, 0] as const;
   let total = 0;
   let worst = 0;
   for (const [at, value] of image.entries()) {
@@ -109,18 +110,22 @@ describe.each(["debug", "release"])("2D drawing in %s", (profile) => {
     expect([alpha(10, 145), alpha(11, 145), alpha(100, 230)]).toEqual([105, 209, 92]);
   });
 
-  test.skipIf(!compare).each(scenes)("%s at %d × %d matches Naga in every channel", (name, w, h) => {
-    const image = pixels(name);
-    expect(image.length).toBe(w * h * 4);
-    expect(difference(image, pixels(name, shader))).toEqual([0, 0]);
-  });
+  describe.skipIf(!device || (!compare && !aqua)).each(scenes)("%s at %d × %d", (name, w, h, peak, mean) => {
+    let image: Buffer;
+    beforeAll(() => {
+      image = pixels(name);
+      expect(image.length).toBe(w * h * 4);
+    });
 
-  test.skipIf(!device || !aqua).each(scenes)("%s at %d × %d agrees with the Aqua CPU rasteriser", (name, w, h, peak, mean) => {
-    const commands = output(plans, "", name);
-    const image = pixels(name);
-    expect(image.length).toBe(w * h * 4);
-    const [worst, average] = difference(image, output(oracle, commands));
-    expect(worst).toBeLessThanOrEqual(peak);
-    expect(average).toBeLessThanOrEqual(mean);
+    test.skipIf(!compare)("matches Naga in every channel", () => {
+      expect(difference(image, pixels(name, shader))).toEqual([0, 0]);
+    });
+
+    test.skipIf(!aqua)("agrees with the Aqua CPU rasteriser", () => {
+      const commands = output(plans, "", name);
+      const [worst, average] = difference(image, output(oracle, commands));
+      expect(worst).toBeLessThanOrEqual(peak);
+      expect(average).toBeLessThanOrEqual(mean);
+    });
   });
 });
