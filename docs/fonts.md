@@ -1,0 +1,118 @@
+# Shape text and read outlines
+
+Use the [font package](../packages/fonts/src/fonts.heron) with an ordered list of TrueType or OpenType files supplied by the application. One owner keeps the bytes, faces, HarfBuzz buffer and pen alive. The application gets ordinary Heron values back. No font, display, Vulkan loader or system font discovery is part of the package.
+
+## Try it
+
+Build the compiler with `pnpm build` and set `HERON` to the absolute path of the checkout. In an empty directory, fetch and review the [x86-64 Linux archive](https://github.com/sandersonstabo/heron/blob/28a74a0d30d1f57ac86355aefcc89bd39d636cb1/fonts-15.2.0-x86_64-linux-gnu.tar.xz). The [example](../packages/fonts/src/main.heron) prints runs and their outlines as JSON. Substitute your own font path.
+
+```sh
+git -C "$HERON" fetch origin native-packages
+git -C "$HERON" show 28a74a0d30d1f57ac86355aefcc89bd39d636cb1:fonts-15.2.0-x86_64-linux-gnu.tar.xz > fonts.tar.xz
+echo '3d6ca133e67d172cfa6fb716d30a55f801ef4c20a36fa66d79ca250e7679e5a6  fonts.tar.xz' | sha256sum -c -
+tar -xJf fonts.tar.xz
+PATH= "$HERON/build/heron" build --profile=release main.heron inspect
+./inspect /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf 'á' 'office' 'سلام'
+```
+
+To use it in a [graphics project](graphics.md), take `fonts.heron`, `outlines.heron` and the `vendor/fonts*` files. Keep the licence files alongside them. Add just the `use vendor/fonts.hni …` line to the project's `heron.native`. Use the same GNU runtime pin once. For a fresh project keep the entire archive and replace `main.heron`.
+
+```heron
+use fonts
+
+measure : Book × Text ⇝¹ Book × F64 ✗ FontError needs Fonts
+  book, text ⇒
+    (book, results) ← shape_runs book [run 0 16.0 text]
+    ! (book, results ▷ ([r] ↦ fold r.glyphs 0.0 (x, g ↦ x + g.advance); _ ↦ 0.0))
+```
+
+Call `width ← with_fonts [face data] text measure` where `data` came from `read_bytes`. For many frames, open the book once. `shape_runs` and `outlines` each pass a whole batch to the owner. Both return the next once-only `Book`. On refusal `FontError live why` also returns it for recovery. `Unavailable why` means no live handle remains. `with_fonts` closes the book on either normal return or refusal. When managing it explicitly use `open_fonts` and `close_fonts`.
+
+## Coordinates and clusters
+
+- `face data` selects face zero. Use `Face data index [Variation "wght" 630.0]` for a collection member or a variable instance. The order in this list sets the zero-based face numbers used in runs and requests.
+- `run 0 16.0 text` sets 16 physical pixels per em. Scale is rounded to 1/64 px. The defaults guess script and direction with language `und`. For one script run, override them with e.g. `r {direction = Rtl, script = "Arab", language = "ar", features = ["-liga"]}`. Features follow HarfBuzz syntax. This call shapes one directional run at a time.
+- Each result contains ascent, signed descent (usually negative), line gap and glyphs in drawing order. `cluster` is a UTF-8 byte offset within the input run. Several glyphs can share it and a ligature can cover several characters. `unsafe_break` indicates a boundary requiring reshaping on a line break. A missing glyph has id zero.
+- Start at the baseline. Add `(g.x, g.y)` to place a glyph, then advance the pen by `(g.advance, g.rise)`. All four lengths are pixels, with positive y upwards. In a top-down image subtract the vertical coordinates.
+- Request `Request 0 16.0 g.id` at the same scale. Each request yields a list of [path segments](../packages/fonts/src/outlines.heron) relative to that glyph origin. Quadratic and cubic control points precede the endpoint. Spaces can have empty paths. The points are unhinted and keep fractional precision.
+
+## Size and limits
+
+The [official HarfBuzz 15.2.0 release](https://github.com/harfbuzz/harfbuzz/releases/tag/15.2.0) supplies OpenType shaping and [glyph drawing](https://harfbuzz.github.io/harfbuzz-hb-font.html#hb-font-draw-glyph-or-fail). Both use the selected variations. Tests cover quadratic TrueType, cubic CFF and variable CFF2. The object has no dependency on FreeType, ICU, GLib, the subsetter, libstdc++ or a shared HarfBuzz. It contains the small set of math routines used from musl and uses the host's existing GNU libc and pthreads. A stand-alone example needs only `libc.so.6` at startup.
+
+On x86-64 the release paint window was 463,144 bytes. Adding the native pin made it 947,976. Opening a file, shaping a run and counting its outlines brought it to 972,552, an increase of 509,408 bytes. Even an unused pin includes the object in a native program. Projects without the pin pay nothing.
+
+The loader checks directory and table bounds, checksums, metrics and TrueType locations before giving the face to HarfBuzz. Some collections include the checksum adjustment in the head checksum. Both encodings are accepted in collections. A failed check, unknown axis or unreadable outline reports an error. This is no guarantee that every damaged glyph is detectable. HarfBuzz can ignore malformed optional tables. Supply outline fonts in sfnt or TTC form. Bitmap-only fonts, colour painting and AAT shaping are outside this package.
+
+## Rebuild from source
+
+In a new directory with Bash, Clang 18, binutils 2.42, glibc development files and GCC 13 on Ubuntu 24.04, run the following. The C++ translation unit uses pthread locks. The partial link keeps only reachable code and data, and localises the math and C++ symbols. Heron links the application.
+
+```bash
+src="$HERON/packages/fonts/src"
+curl -fLO https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz
+echo 'e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb  harfbuzz-15.2.0.tar.xz' | sha256sum -c -
+tar -xf harfbuzz-15.2.0.tar.xz
+hb="$PWD/harfbuzz-15.2.0"
+curl -fLo musl-dev.deb https://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl-dev_1.2.4-2_amd64.deb
+echo '4b451ecb6a0f8469883058cf22a807f3bd9cc16d115cc08b7efc35fe8eb44db2  musl-dev.deb' | sha256sum -c -
+dpkg-deb -x musl-dev.deb sysroot
+mkdir -p math project/vendor
+(
+  cd math
+  ar x ../sysroot/usr/lib/x86_64-linux-musl/libc.a ceilf.lo cosf.lo floor.lo floorf.lo hypotf.lo \
+    round.lo roundf.lo sinf.lo tanf.lo __cosdf.lo __rem_pio2f.lo __sindf.lo __tandf.lo \
+    sqrtf.lo __rem_pio2_large.lo scalbn.lo
+  ld -r *.lo -o math.o
+)
+build_core() {
+  clang++ -std=c++17 -Oz -fPIC -fno-rtti -fno-exceptions -fno-unwind-tables \
+    -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -fvisibility=hidden \
+    -DNDEBUG -DHAVE_PTHREAD -DHB_LEAN -DHB_NO_AAT -DHB_OPTIMIZE_SIZE_MORE -DHB_NO_SVG \
+    -DHB_CONFIG_OVERRIDE_H='"features.hh"' -I"$src" -I"$hb/src" -c "$hb/src/harfbuzz.cc" "$@"
+}
+build_core -o core.o
+for f in fonts tables; do
+  clang -Wall -Wextra -Werror -std=c11 -O2 -fPIC -ffunction-sections -fdata-sections \
+    -I"$HERON/src/native" -I"$hb/src" -I"$src" -c "$src/$f.c" -o "$f.o"
+done
+ld -r --gc-sections --force-group-allocation -T "$src/fonts.ld" \
+  -u load_fonts -u stop_fonts -u close_fonts -u layout_runs -u draw_paths \
+  fonts.o tables.o core.o math/math.o -o joined.o
+objcopy --strip-unneeded -G load_fonts -G stop_fonts -G close_fonts -G layout_runs -G draw_paths \
+  joined.o project/vendor/fonts.o
+nm -u project/vendor/fonts.o
+cp "$src/"*.heron project/
+cp "$src/"{fonts.api,fonts.h,fonts.c,tables.h,tables.c,features.hh,fonts.ld} "$HERON/src/native/heron.h" project/vendor/
+cp "$hb/COPYING" project/vendor/harfbuzz-COPYING
+cp sysroot/usr/share/doc/musl-dev/copyright project/vendor/musl-COPYRIGHT
+cp "$(cc -print-file-name=crt1.o)" /usr/share/common-licenses/LGPL-2.1 project/vendor/
+cp /usr/share/doc/libc6-dev/copyright project/vendor/glibc-COPYRIGHT
+"$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
+(
+  cd project
+  ../freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
+  ../freeze x86_64-linux-gnu vendor/fonts.hni vendor/fonts.api fonts.h fonts.o -- cc -Ivendor >> proposed
+  cat proposed
+)
+```
+
+Review the generated manifests and objects, check `nm -u` for only libc and `heron_error`, then move `project/proposed` to `project/heron.native`. Run [the tests](../tests/native/fonts/shape.test.ts) with an independent `hb-shape` on PATH. Set `HERON_FONTS` to the absolute project directory and `HARFBUZZ_SRC` to the extracted source directory. The source release supplies all font fixtures.
+
+```sh
+export HERON_FONTS="$PWD/project" HARFBUZZ_SRC="$hb"
+(cd "$HERON" && npx vp test run --project tests tests/native/fonts)
+```
+
+To instrument the package and HarfBuzz together, use the same shell. The harness truncates files, mutates tables with and without recomputing checksums, exercises failed batches, then checks reuse and cancellation.
+
+```bash
+flags=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -gline-tables-only -O1)
+build_core "${flags[@]}" -o san.o
+clang -std=c11 -Wall -Wextra -Werror "${flags[@]}" -I"$HERON/src/native" -I"$src" -I"$hb/src" \
+  "$src/"{fonts,tables}.c "$HERON/tests/native/fonts/damaged.c" san.o -lm -o damaged
+ASAN_OPTIONS=detect_leaks=1 ./damaged \
+  "$hb"/perf/fonts/{Amiri-Regular.ttf,Roboto-Regular.ttf,NotoSansDuployan-Regular.otf} \
+  "$hb"/test/api/fonts/{Roboto-Variable.abc.ttf,AdobeVFPrototype.abc.otf} \
+  "$hb"/test/subset/data/fonts/NotoSansDevanagari-Regular.ttf
+```
