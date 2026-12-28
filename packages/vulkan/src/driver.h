@@ -109,8 +109,7 @@ int open_device(renderer *r, supports_queue supports, void *context);
 int prepare_pass(renderer *r, VkExtent2D extent, VkFormat format, bool present);
 int image_view(renderer *r, VkImage image, VkImageView *out);
 int framebuffer(renderer *r, VkImageView output, VkFramebuffer *out);
-int begin_pass(renderer *r, VkFramebuffer frame);
-void triangle(renderer *r, Vertex a, Vertex b, Vertex c);
+int record(renderer *r, VkFramebuffer frame, const uint8_t *commands, size_t size);
 void release_pass(renderer *r);
 
 #endif
