@@ -12,6 +12,62 @@ const direct = (name: string, value: Buffer, source: string) =>
     [name + ".heron"]: "gives value\n\nuse salute\n\nvalue = message\n",
   });
 
+test("only modules claim names, and each embed belongs to its own project or library", () => {
+  const p = project(`use red as r
+use blue as b
+use "README.md" as own
+
+main : Text → Text
+  _ ↦ own ⧺ r.message ⧺ b.message
+`);
+  p.save("README.md", "project");
+  p.save("LICENSE", "application");
+  for (const [name, base] of [
+    ["red", ""],
+    ["blue", "src/"],
+  ] as const) {
+    const data = pack({
+      [base + name + ".heron"]: 'gives message\n\nuse "README.md" as note\n\nmessage = note\n',
+      [base + "README.md"]: name,
+      [base + "LICENSE"]: "library",
+    });
+    p.save(name + ".tgz", data);
+    const added = p.command("add", name + ".tgz");
+    expect(added.status, added.stderr).toBe(0);
+  }
+  for (const word of ["project", "local", "again"]) {
+    p.save("README.md", word);
+    const built = p.command("build");
+    expect(built.status, built.stderr).toBe(0);
+    expect(p.output()).toBe(word + "redblue");
+  }
+  rmSync(p.path("README.md"));
+  const missing = p.command("check");
+  expect(missing.status).toBe(1);
+  expect(missing.stderr).toContain("main.heron:3");
+});
+
+test("a library cannot fill a missing embed with data from the application or another package", () => {
+  const p = project();
+  p.save("word", "private");
+  p.save("other.tar", pack({ "other.heron": module_text("declared"), word: "other data" }));
+  expect(p.command("add", "other.tar").status).toBe(0);
+  for (const source of ['use "word" as text', 'use html "word" as text']) {
+    p.save(
+      "salute.tgz",
+      pack({ "salute.heron": "gives message\n\n" + source + "\n\nmessage = text\n" }),
+    );
+    expect(p.command("add", "salute.tgz").status).toBe(0);
+    const missing = p.command("build");
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("[FILE_MISSING]");
+    expect(missing.stderr).toContain("salute.heron:3");
+    expect(missing.stderr).toContain("package `salute`");
+    expect(missing.stderr).not.toContain("private");
+    expect(p.command("remove", "salute").status).toBe(0);
+  }
+});
+
 test("editing a direct pin replaces both compiled modules and embedded guest files with a warm compiler cache", () => {
   const p = project(program("salute"));
   const archive = (value: string, suffix: string) =>
