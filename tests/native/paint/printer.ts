@@ -40,3 +40,13 @@ export const bidi = {
   "paragraph/bidi.heron": read("packages/paint/src/paragraph/bidi.heron"),
   "paragraph/implicit.heron": read("packages/paint/src/paragraph/implicit.heron"),
 };
+
+export const paragraphs = {
+  ...bidi,
+  "fonts.heron": read("packages/fonts/src/fonts.heron"),
+  "lettering.heron": read("packages/paint/src/lettering.heron"),
+  "paragraph/segments.heron": read("packages/paint/src/paragraph/segments.heron"),
+  "paragraph/shaping.heron": read("packages/paint/src/paragraph/shaping.heron"),
+  "paragraph.heron": read("packages/paint/src/paragraph.heron"),
+  "cursor.heron": read("packages/paint/src/cursor.heron"),
+};
