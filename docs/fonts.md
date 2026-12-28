@@ -44,6 +44,51 @@ On x86-64 the release paint window was 463,144 bytes. Adding the native pin made
 
 The loader checks directory and table bounds, checksums, metrics and TrueType locations before giving the face to HarfBuzz. Some collections include the checksum adjustment in the head checksum. Both encodings are accepted in collections. A failed check, unknown axis or unreadable outline reports an error. This is no guarantee that every damaged glyph is detectable. HarfBuzz can ignore malformed optional tables. Supply outline fonts in sfnt or TTC form. Bitmap-only fonts, colour painting and AAT shaping are outside this package.
 
+## Make an unhinted mask in Heron
+
+Copy [raster.heron](../packages/fonts/src/raster.heron) and [curves.heron](../packages/fonts/src/curves.heron) into the project alongside `outlines.heron`. They are pure Heron. For synthetic paths just these three files suffice.
+
+```heron
+use raster (Mask, quarter, rasterise)
+use outlines (Segment)
+
+place : F64 × ℤ × List Segment → Mask ✗ Text
+  origin, baseline, path ↦ m {left = x + m.left, top = baseline + m.top}
+      where (x, phase) = quarter origin, m = rasterise (512, 512) phase path
+```
+
+Add the glyph offset to the pen before snapping. `quarter` gives the integer pixel and a horizontal phase in 0 through 3. The nearest quarter wins, with ties towards positive x. A carry changes the integer position. Keep fractional advances for the next glyph. Snap the vertical baseline to a whole pixel. Use the phase in the mask cache key. Tint when drawing.
+
+`Mask left top width height alpha` uses top-down coordinates relative to that integer origin. `alpha` is one byte per pixel in row order, zero outside and 255 inside. Blank glyphs need no space. The first argument to `rasterise` is the available width and height in physical pixels. A larger mask, a malformed contour or a coordinate beyond the 26.6 font position range fails before allocating the pixel arrays.
+
+The [plate example](../packages/fonts/src/plate.heron) sets type over the [software window](graphics.md). Set `FONT` to the absolute path of the unpacked font project. Start in a copy of the unpacked Wayland project with its original pins. Check that both projects have the same runtime pin.
+
+```bash
+cmp <(head -1 heron.native) <(head -1 "$FONT/heron.native")
+cp "$FONT"/{fonts,outlines}.heron .
+cp "$FONT"/vendor/{fonts*,harfbuzz-COPYING,musl-COPYRIGHT} vendor/
+tail -1 "$FONT/heron.native" >> heron.native
+cp "$HERON"/packages/fonts/src/{curves,raster,plate}.heron .
+PATH= "$HERON/build/heron" build --profile=release plate.heron plate
+./plate /usr/share/fonts/opentype/urw-base35/P052-Italic.otf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+```
+
+### Coverage and cost
+
+For a quadratic, the deviation from the chord in each coordinate is at most a quarter of the absolute second difference. Subdividing into n equal intervals divides the bound by n². Cubics are bisected until both control points are close enough to the corresponding one-third and two-thirds positions on the chord. The resulting curve error bound is 1/512 px per coordinate.
+
+For those straight segments the area calculation is analytic. The scan groups connected edges that travel in the same vertical direction. Between starts, ends and intersections their horizontal order is fixed. At a transition into or out of nonzero winding, each edge contributes a signed trapezoid. A row prefix sum recovers each pixel's covered area, which is clamped and rounded once. Equal-winding overlaps stay solid. Opposite windings can make holes.
+
+Run `npx vp test run --project tests tests/native/fonts/coverage.test.ts` without a font or display. The [reference](../tests/native/fonts/integrals.ts) integrates vertical slices independently. It splits at grid lines, endpoints and intersections. The curve checks integrate the original polynomials.
+
+| 16 px DejaVu Sans | Median CPU per glyph | Instructions per glyph |
+| --- | ---: | ---: |
+| Heron release, phase zero | 16.79 µs | 219,408 |
+| Heron release, cycling phases | 18.76 µs | 219,516 |
+| FreeType 2.13.2 unhinted | 1.46 µs | 13,784 |
+
+Seven runs of 320 passes over glyph IDs 3 through 97. The Heron program gets the 95 outlines once, then builds a fresh mask in a 512 × 512 allowance for each glyph, accumulating the length and middle byte of each mask. The process total includes opening the font and that first outline call. The FreeType program loads and renders each glyph with `ftbench -p -i 3-97 -f 6 -b a -c 320 -s 16 -t 15` and the same font. The earlier FreeType measurement was 2.49 µs with the same instruction count. CPU time varies under load. The gap matters on a cold cache.
+
 ## Rebuild from source
 
 In a new directory with Bash, Clang 18, binutils 2.42, glibc development files and GCC 13 on Ubuntu 24.04, run the following. The C++ translation unit uses pthread locks. The partial link keeps only reachable code and data, and localises the math and C++ symbols. Heron links the application.
@@ -82,7 +127,7 @@ ld -r --gc-sections --force-group-allocation -T "$src/fonts.ld" \
 objcopy --strip-unneeded -G load_fonts -G stop_fonts -G close_fonts -G layout_runs -G draw_paths \
   joined.o project/vendor/fonts.o
 nm -u project/vendor/fonts.o
-cp "$src/"*.heron project/
+cp "$src/"{main,fonts,outlines}.heron project/
 cp "$src/"{fonts.api,fonts.h,fonts.c,tables.h,tables.c,features.hh,fonts.ld} "$HERON/src/native/heron.h" project/vendor/
 cp "$hb/COPYING" project/vendor/harfbuzz-COPYING
 cp sysroot/usr/share/doc/musl-dev/copyright project/vendor/musl-COPYRIGHT
