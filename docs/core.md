@@ -410,7 +410,7 @@ A failing input is made as small as possible before it is shown. The same seed i
 
 ### Laws that say nothing
 
-A law is an error when it cannot tell a right function from a wrong one: when it holds whatever the function does, when it is the function's rule once more, when no input meets its condition, or when the other side of `=` calls the function itself. The compiler also changes the function in small ways, such as `<` to `≤`, and a law block that notices none of the changes is an error.
+An input that takes very many steps is tried in the compiled program that `heron test` builds, when the law has no condition. A law is an error when it cannot tell a right function from a wrong one: when it holds whatever the function does, when it is the function's rule once more, when no input meets its condition, or when the other side of `=` calls the function itself. The compiler also changes the function in small ways, such as `<` to `≤`, and a law block that notices none of the changes is an error.
 
 `heron break` does this for all code. It shows each change that no law notices, with an input that would get another answer. It also names functions that no law reaches, which is not an error.
 

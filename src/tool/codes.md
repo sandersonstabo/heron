@@ -765,7 +765,7 @@ law twice
 
 ## LAW_UNTRIED
 
-The law was not tried for any input, because no input can be made or each one takes too long.
+The law was not tried for any input, because no input can be made or each one takes too long. A law without a condition is tried in the compiled program when its inputs take long.
 
 Fix: use types that a law can make values of, or limit the law to smaller inputs.
 
