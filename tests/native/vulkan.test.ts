@@ -1,28 +1,56 @@
 import { chmodSync, copyFileSync, cpSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Array, Effect } from "effect";
 import { describe, expect, test } from "vitest";
-import { compiler, new_path, run, write_files } from "../heron.ts";
+import { compiler, new_path, run, write_files, type Files } from "../heron.ts";
 
 const distribution = process.env["HERON_VULKAN"] ?? "";
 const driver = process.env["VK_DRIVER_FILES"] ?? "/usr/share/vulkan/icd.d/lvp_icd.json";
-const read = (name: string) => Effect.runSync(Effect.try(() => readFileSync("packages/vulkan/src/" + name + ".heron", "utf8")));
-const source = read("main");
+const read = (path: string) => Effect.runSync(Effect.try(() => readFileSync(path, "utf8")));
+const library = (name: string) => read("packages/vulkan/src/" + name + ".heron");
+const source = library("main");
+const scene = library("scene");
 
-const program = (profile: string, main: string) => {
-  const root = Effect.runSync(Effect.try(() => {
-    const folder = write_files({ "main.heron": main, "scene.heron": read("scene") });
-    chmodSync(folder, 0o700);
-    copyFileSync(join(distribution, "heron.native"), join(folder, "heron.native"));
-    cpSync(join(distribution, "vendor"), join(folder, "vendor"), { recursive: true });
-    return folder;
+const project = (location: string, files: Files) =>
+  Effect.runSync(Effect.try(() => {
+    const root = write_files({ "scene.heron": scene, ...files });
+    chmodSync(root, 0o700);
+    copyFileSync(join(location, "heron.native"), join(root, "heron.native"));
+    cpSync(join(location, "vendor"), join(root, "vendor"), { recursive: true });
+    return root;
   }));
-  const path = join(root, "triangle");
+
+const built = (root: string, profile: string) => {
+  const path = join(root, "app");
   const result = run("env", "", "PATH=", compiler(), "build", "--profile=" + profile, join(root, "main.heron"), path);
   expect(result.status, result.stderr).toBe(0);
+  return path;
+};
+
+const program = (profile: string, main: string) => {
+  const root = project(distribution, { "main.heron": main });
+  const path = built(root, profile);
   return (image: string, icd = driver) =>
     run("env", "", "-u", "DISPLAY", "-u", "WAYLAND_DISPLAY", "-u", "VK_ICD_FILENAMES", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + icd, "LP_NUM_THREADS=2", path, image);
 };
+
+const ink = (i: number) => [i % 11 / 10, i % 7 / 6, i % 5 / 4];
+const batch = (n: number) => {
+  const cleared = n - n % 13;
+  const shape = (i: number) => [i, i + 3, 2 * i].flatMap((v) => [2 * (v - 5) / (n + 1) - 1, 2 * (v * v / 9) / (n + 7) - 1, ...ink(v)]);
+  return [...ink(cleared), ...Array.range(0, n).slice(cleared + 1).flatMap(shape)];
+};
+
+test.each(["debug", "release"])("the %s encoder preserves draw order, logical coordinates and only the last clear", (profile) => {
+  const root = write_files({ "main.heron": read("tests/native/vulkan/commands.heron"), "scene.heron": scene });
+  const frames = Array.range(0, 64).flatMap(batch);
+  const expected = Buffer.alloc(4 * frames.length);
+  frames.forEach((value, i) => expected.writeFloatLE(value, i * 4));
+  const result = run(built(root, profile));
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.bytes.length).toBe(expected.length);
+  expect(result.bytes.findIndex((value, i) => value !== expected[i])).toBe(-1);
+});
 
 const samples = [[3, 1], [7, 3], [1, 5], [5, 7]] as const;
 
@@ -90,6 +118,16 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
     const result = program(profile, twice)(image);
     expect(result).toMatchObject({ status: 0, stdout: expect.stringMatching(/llvmpipe|lavapipe/iu), stderr: "" });
     check_image(image);
+  });
+
+  test.each([
+    ["[0, 0]", "expected a background followed by complete triangles"],
+    ["freeze (array 12 255)", "coordinates and colours must be finite"],
+  ])("refused commands (%s) release the device without returning a partial image", (bytes, error) => {
+    const invalid = source.replace("encoded width height commands", bytes);
+    const image = new_path("invalid.png");
+    expect(program(profile, invalid)(image)).toMatchObject({ status: 1, stderr: error + " (-22)\n" });
+    expect(existsSync(image)).toBe(false);
   });
 
   test("a failed open reports the device limit and writes no image", () => {
