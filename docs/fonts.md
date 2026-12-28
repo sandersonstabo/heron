@@ -77,17 +77,24 @@ PATH= "$HERON/build/heron" build --profile=release plate.heron plate
 
 For a quadratic, the deviation from the chord in each coordinate is at most a quarter of the absolute second difference. Subdividing into n equal intervals divides the bound by n². Cubics are bisected until both control points are close enough to the corresponding one-third and two-thirds positions on the chord. The resulting curve error bound is 1/512 px per coordinate.
 
-For those straight segments the area calculation is analytic. The scan groups connected edges that travel in the same vertical direction. Between starts, ends and intersections their horizontal order is fixed. At a transition into or out of nonzero winding, each edge contributes a signed trapezoid. A row prefix sum recovers each pixel's covered area, which is clamped and rounded once. Equal-winding overlaps stay solid. Opposite windings can make holes.
+For those straight segments the area calculation is analytic. A left-to-right scan changes winding by one at each edge. Only transitions into or out of zero contribute signed trapezoids. Consecutive pieces inside one pixel share an accumulator. A prefix sum across each row recovers the covered area, clamped and rounded once. Equal-winding overlaps stay solid. Opposite windings can make holes.
+
+The active edges stay in horizontal order in an AVL tree. Each branch remembers the winding at both ends, the earliest end of a walk, the crossing between its two children and the earliest crossing below it. A crossing swaps just two neighbours. At starts and ends the sweep skips any unaffected subtree with unchanged incoming winding. A horizontal boundary changes the winding along its span. This also accounts for intersections with horizontal edges.
+
+A leaf follows connected edges travelling in the same vertical direction. Long walks continue in groups of twice the bit length of the edge count. This keeps the search for the next crossing of two walks logarithmic even beside a long, nearly parallel path. All segments are processed. Storage is linear in edges and mask pixels. Apart from integrating the pieces at pixel boundaries and writing the mask, the work grows with edges and intersections up to logarithmic factors. A single contour can still have quadratically many crossings.
 
 Run `npx vp test run --project tests tests/native/fonts/coverage.test.ts` without a font or display. The [reference](../tests/native/fonts/integrals.ts) integrates vertical slices independently. It splits at grid lines, endpoints and intersections. The curve checks integrate the original polynomials.
 
 | 16 px DejaVu Sans | Median CPU per glyph | Instructions per glyph |
 | --- | ---: | ---: |
-| Heron release, phase zero | 16.79 µs | 219,408 |
-| Heron release, cycling phases | 18.76 µs | 219,516 |
-| FreeType 2.13.2 unhinted | 1.46 µs | 13,784 |
+| Previous sweep, phase zero | 19.42 µs | 219,408 |
+| Heron release, phase zero | 18.24 µs | 176,599 |
+| Heron release, cycling phases | 18.09 µs | 176,742 |
+| FreeType 2.13.2 unhinted | 1.50 µs | 13,784 |
 
 Seven runs of 320 passes over glyph IDs 3 through 97. The Heron program gets the 95 outlines once, then builds a fresh mask in a 512 × 512 allowance for each glyph, accumulating the length and middle byte of each mask. The process total includes opening the font and that first outline call. The FreeType program loads and renders each glyph with `ftbench -p -i 3-97 -f 6 -b a -c 320 -s 16 -t 15` and the same font. The earlier FreeType measurement was 2.49 µs with the same instruction count. CPU time varies under load. The gap matters on a cold cache.
+
+A dense contour of 1,200 random points in a 60 × 60 box took 56.25 s of CPU before and 0.255 s after, with identical bytes. Grouping the same points into separate triangles took 40.60 s and 0.225 s. At 600, 1,200 and 2,400 points the contour now costs 0.47, 1.88 and 7.46 billion instructions. Each run used the release build of [coverage.heron](../tests/native/fonts/coverage.heron), including JSON. Restart Python's `random.Random(5007)` per size and draw both coordinates with `randrange(3840) / 64` at phase zero.
 
 ## Rebuild from source
 
