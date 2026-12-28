@@ -42,7 +42,7 @@ const project = (files: Files) => {
     return actual;
   };
   const check = (...words: string[]) => compared("check", ...words);
-  const build = (profile: string) => compared("build", "program", `--profile=${profile}`);
+  const build = (profile: string, target = "x86-64") => compared("build", "program", "--features=" + target, `--profile=${profile}`);
   const record = () => {
     const entries = readdirSync(home, { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
     expect(entries).toHaveLength(1);

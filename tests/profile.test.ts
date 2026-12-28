@@ -27,11 +27,11 @@ describe("a release build", () => {
     const by_debug = new_path("by-debug");
     const by_release = new_path("by-release");
     const builds = await Promise.all([
-      run_beside(compiler(), "build", "--profile=release", "src/main.heron", release),
-      run_beside(compiler(), "build", "--profile=debug", "src/main.heron", by_debug),
+      run_beside(compiler(), "build", "--features=x86-64", "--profile=release", "src/main.heron", release),
+      run_beside(compiler(), "build", "--features=x86-64", "--profile=debug", "src/main.heron", by_debug),
     ]);
     for (const build of builds) expect(build).toEqual({ status: 0, text: "" });
-    expect(await run_beside(release, "build", "src/main.heron", by_release)).toEqual({ status: 0, text: "" });
+    expect(await run_beside(release, "build", "--features=x86-64", "src/main.heron", by_release)).toEqual({ status: 0, text: "" });
     expect(readFileSync(by_release).equals(readFileSync(by_debug))).toBe(true);
     const source = join(write_files({ "main.heron": 'main : Text → Text\n  _ ↦ "rebuilt"\n' }), "main.heron");
     const full = new_path("full");

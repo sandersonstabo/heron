@@ -33,8 +33,8 @@ const session = (files: Files) => {
     expect(await ask(words)).toEqual({ status, stdout, stderr });
     return stderr;
   };
-  const build = async (profile: string, entry = "main.heron") => {
-    const words = ["build", join(root, entry), `--profile=${profile}`];
+  const build = async (profile: string, entry = "main.heron", target = "x86-64") => {
+    const words = ["build", "--features=" + target, join(root, entry), `--profile=${profile}`];
     const [warm, cold] = [join(root, "warm"), join(root, "cold")];
     const { status, stdout, stderr } = fresh(...words, cold);
     expect(await ask([...words, warm])).toEqual({ status, stdout, stderr });
