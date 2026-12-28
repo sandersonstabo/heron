@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterAll, inject, onTestFinished } from "vitest";
 
 export type Goal = "build" | "test";
@@ -78,6 +78,12 @@ export const write_files = (files: Files): string => {
     writeFileSync(join(root, name), source);
   });
   return root;
+};
+
+export const with_compiler_sources = (file: string): string => {
+  const root = write_files({ "main.heron": readFileSync(file, "utf8") });
+  for (const name of readdirSync("src").filter((name) => name !== "main.heron")) symlinkSync(resolve("src", name), join(root, name));
+  return join(root, "main.heron");
 };
 
 export const without_folders = (text: string): string => text.replaceAll(/\/\S*\/heron-\w+\/[\w-]+\//g, "");
