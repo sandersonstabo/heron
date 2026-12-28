@@ -69,6 +69,24 @@ main : Text → Text
   }
 });
 
+test.each(["debug", "release"])("overlapping prefixes fault only after matching the whole shorter suffix in %s", (profile) => {
+  const root = write_files({
+    "main.heron": prefix + String.raw`
+main : Text → Text
+  t ↦ decimal (prefix a a 1 0 0)   where a = bytes ("x" ⧺ t)
+`,
+  });
+  const binary = root + "/main";
+  expect(run(compiler(), "", "build", "--profile=" + profile, root + "/main.heron", binary).stderr).toBe("");
+  for (const n of [0, 1, 15, 16, 17, 31, 32, 33, 62, 63, 64, 65, 66, 129]) {
+    const suffix = "x".repeat(n);
+    expect(run(binary, suffix + "!").stdout).toBe(String(Math.min(n, 65)));
+    const equal = run(binary, suffix);
+    if (n < 65) expect(equal.stderr).toContain("INDEX_OUTSIDE");
+    else expect(equal.stdout).toBe("65");
+  }
+});
+
 test.each(["debug", "release"])("consecutive searches keep the exact runs across block boundaries in %s", (profile) => {
   const source = String.raw`use std/text/text (lines, words)
 

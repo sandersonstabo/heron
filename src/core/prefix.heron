@@ -1,0 +1,59 @@
+gives prefix_code
+
+use core/layout (packed_shape)
+use core/term (Atom, is_flat_atom)
+use machine/code
+use machine/encode
+use machine/features (Feature, Features, has)
+use machine/lanes
+use machine/vector (Opcode, Page, Prefix, Operand, Mask, vex, prefix_mask, mask_to_word, clear_upper)
+
+prefix_code : Features × ℤ × Atom × Atom × ℤ × Maybe ℤ × ℤ → Code × Code × ℤ
+  target, to, x, y, limit, data, other ↦ (quick, cold, end + 1)
+      where short = other + 1, more = other + 2, end = other + 12,
+            shape = data ▷ (Some _ ↦ Nothing; None ↦ then (compare_half rax 4 (packed_shape 4)) (GoIf not_equal other)),
+            pointers = data ▷ (Some base ↦ then (add rcx base) (add to base) when base ≥ 0 ∧ base ≠ to; _ ↦ sequence [load rax rax 8, add rcx rax, add to rax]),
+            quick = sequence [shape, checked x rcx other, checked y to other,
+                add_constant rcx limit, add_constant to limit, compare_memory rcx rax 16, GoIf above short, compare_memory to rax 16, GoIf above short,
+                pointers, load_lane 0 rcx (-limit), load_lane 1 to (-limit), equal_mask,
+                limit = 16 ▷ (True ↦ xor_constant rax (-1); False ↦ then (xor_constant rax 65535) (GoIf equal more)),
+                lowest_bit rax rax, doubled to rax 1, Mark end],
+            cold = sequence [Mark other, constant to (-1), Go end, remaining target to limit other end]
+
+checked : Atom × ℤ × ℤ → Code
+  a, r, other ↦ then (is_flat_atom a ▷ (True ↦ Nothing; False ↦ then (low_bits r 1) (GoIf equal other))) (shift_right r 1)
+
+equal_mask = sequence [bytes [0x66, 0x0F, 0x74, 0xC1], byte_signs rax 0]
+
+remaining : Features × ℤ × ℤ × ℤ × ℤ → Code
+  target, to, limit, other, end ↦ sequence [
+      Mark short, save, move i rcx, compare rcx to, move_if below i to, load count rax 16, subtract count i, GoIf below_equal failed,
+      load rax rax 8, add rcx rax, add to rax, constant i 0, Go check,
+      Mark more, save, constant i 16, constant count limit,
+      Mark check, subtract_constant count width, GoIf below tail, compare i count, GoIf above_equal matched,
+      Mark again, step, GoIf not_equal found, add_constant i width, compare i count, GoIf below again,
+      Mark matched, move i count, step, GoIf not_equal found, add_constant count width, Go same,
+      Mark tail, add_constant count width, last_bytes width to i count last found same done,
+      Mark found, lowest_bit rax rax, add i rax, Go done,
+      Mark same, move i count, compare_constant count limit, GoIf equal done, compare rcx to, GoIf above failed,
+      Mark done, doubled to i 1, restore, Go end,
+      Mark failed, restore, Go other]
+      where i = to = rdx ▷ (True ↦ rdi; False ↦ rdx), count = to = rsi ▷ (True ↦ rdi; False ↦ rsi),
+            short = other + 1, more = other + 2, check = other + 3, again = other + 4, matched = other + 5, tail = other + 6,
+            last = other + 7, found = other + 8, same = other + 9, done = other + 10, failed = other + 11,
+            width = limit ≥ 64 ∧ has target Avx512bw ▷ (True ↦ 64; False ↦ limit ≥ 32 ∧ has target Avx2 ▷ (True ↦ 32; False ↦ 16)),
+            step = differing width to i,
+            save = sequence [push i, push count, subtract_constant rcx limit, subtract_constant to limit],
+            restore = sequence [width = 16 ▷ (True ↦ Nothing; False ↦ clear_upper), pop count, pop i]
+
+differing : ℤ × ℤ × ℤ → Code
+  64, to, i  ↦ requiring Avx512bw (sequence [load_512 0 Unmasked 0 (Indexed rcx i 0 0), compare_512 True 0 Unmasked 1 0 (Indexed to i 0 0) 4, mask_to_word rax 1, test_bits rax rax])
+  32, to, i  ↦ requiring Avx2 (sequence [load_256 True 0 (Indexed rcx i 0 0), equal_256 0 True 0 0 (Indexed to i 0 0), vex (Opcode Map0f P66 False 0xD7) True rax 0 (Register 0), bytes [0x83, 0xC0, 1]])
+  _, to, i   ↦ sequence [indexed_lane 0 rcx i, indexed_lane 1 to i, equal_mask, xor_constant rax 65535]
+
+last_bytes : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Code
+  64, to, _, count, _, _, same, _               ↦ requiring Avx512bw (sequence [push rcx, move rcx count, prefix_mask 1, pop rcx, load_512 0 (Zeroed 1) 0 (Memory rcx 0), compare_512 True 0 (Merge 1) 2 0 (Memory to 0) 4, mask_to_word rax 2, test_bits rax rax, GoIf equal same])
+  width, to, i, count, last, found, same, done  ↦ sequence [half, Mark last, load_indexed 0 False rax rcx i 0 0, compare_indexed_byte rax to i, GoIf not_equal done, add_constant i 1, compare i count, GoIf below last, Go same]
+      where lane = differing 16 to i, half = width = 32 ▷ (
+                True ↦ sequence [compare_constant count 16, GoIf below last, lane, GoIf not_equal found, move i count, subtract_constant i 16, lane, GoIf not_equal found, Go same];
+                False ↦ Nothing)
