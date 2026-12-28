@@ -56,6 +56,50 @@ test.each([true, false])("loop addresses follow the actual array across joins wi
   expect(answers_of(source, "release")(inputs)).toEqual(expected);
 });
 
+const nested = String.raw`use std/text/text (lines)
+
+Cell = 0‥65535
+
+place : (Array Cell)¹ × (Array Cell)¹ × Cell × ℤ → (Array Cell)¹ × (Array Cell)¹
+  a, b, x, i ↦ look_at a i ▷ (row, y ↦
+      i ≤ 0 ∨ y < x ▷ (
+          True ↦ (put_at row i x, put_at b i y);
+          False ↦ place row b x (i - 1)))
+
+fill : (Array Cell)¹ × (Array Cell)¹ × ℤ → Array Cell × Array Cell
+  a, b, n ↦ place a b ((n * 17923) mod 65536) (n mod 19) ▷ (p, q ↦ fill p q (n - 1)) when n > 0
+  a, b, _ ↦ (freeze a, freeze b)
+
+items : Array Cell × ℤ → List ℤ
+  a, i ↦ item_at a i ∷ items a (i + 1) when i < #a
+  _, _ ↦ []
+
+one : Text → Text
+  t ↦ fill (array 19 13) (array 19 21) (scalars t) ▷ (a, b ↦ join (map (items a 0 ⧺ items b 0) decimal) " ")
+
+main : Text → Text
+  t ↦ join (map (lines t) one) "\n"
+`;
+
+test.each([true, false])("addresses across nested loop exits with reversed results %s", (reverse) => {
+  const inputs = Array.from({ length: 173 }, (_, i) => "x".repeat(i + 1));
+  const expected = inputs.map(({ length }) => {
+    let a = new Uint16Array(19).fill(13);
+    let b = new Uint16Array(19).fill(21);
+    for (let n = length; n > 0; --n) {
+      const x = (n * 17923) % 65536;
+      let i = n % 19;
+      while (i > 0 && a[i]! >= x) --i;
+      b[i] = a[i]!;
+      a[i] = x;
+      if (reverse) [a, b] = [b, a];
+    }
+    return [...a, ...b].join(" ");
+  });
+  const source = reverse ? nested.replace("fill p q", "fill q p") : nested;
+  expect(answers_of(source, "release")(inputs)).toEqual(expected);
+});
+
 const bounds = String.raw`use std/number/integer (whole)
 
 loop : (Array Byte)¹ × ℤ × ℤ → Array Byte
