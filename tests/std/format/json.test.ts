@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "vitest";
+import { build, run, write_files } from "../../heron.ts";
 import { profiles, ran } from "./ran.ts";
 
 const source = String.raw`use std/format/json
@@ -6,7 +9,7 @@ use std/format/plain (from_plain)
 use std/text/text (split)
 
 Ticket = Ticket {title : Text, priority : 1‥5, history : Maybe (List Event)}
-Event = Opened ⊎ Renamed {old : Text, latest : Text} ⊎ Moved Text ℤ
+Event = Opened ⊎ Renamed {old : Text, latest : Text} ⊎ Moved Text ℤ ⊎ Sorted Text ℤ ⊎ Deleted {old : ℤ}
 Result = Read Ticket ⊎ Broken JsonWrong ⊎ Wrong (List Text) Text
 
 main : Text → Text
@@ -43,9 +46,46 @@ const cases = [
   '{"title":"first","title":true,"prior\\u0069ty":3}',
   '{"history":[{"old":"a","other":{},"latest":"b","tag":"Renamed"},{"fields":["x",4],"tag":"Moved"}],"priority":2,"title":"b"}',
   '{"history":[{"tag":"Moved","fields":["x",4],"fields":0},"Opened"],"priority":5,"title":"b"}',
+  '{"history":[{"old":3,"tag":"Deleted","old":null},{"latest":"b","tag":"Renamed","old":"a"}],"priority":1,"title":"a"}',
+  '{"history":[{"fields":["x",4],"fields":[1],"tag":"Sorted","tag":42}],"priority":1,"title":"a"}',
+  '{"history":[{"latest":"b","old":"a","tag":"Renamed","skip":[1,]}],"title":"x"}',
   '{"history":[{"tag":"Renamed","tag":"Opened","old":null}],"priority":1,"title":"a"}',
 ];
 
 test.each(profiles)("typed JSON agrees with the whole tree on values and exact errors in %s", (profile) => {
   expect(ran(profile, source, cases.join("\uffff"))).toBe("");
+});
+
+const count_bytes = `
+byte : Array Byte × ℤ → ℤ
+  b, at ↦ counted b at where _ = system_write 2 "."
+
+counted :`;
+
+const tree = `
+Tree = Leaf ⊎ Node {next : Tree, size : ℤ}
+tree : Shape Tree = shape
+
+main : Text → Text
+  t ↦ from_plain (projected t tree (start, end ↦ system_part t start (end - start))) tree ▷ (
+      value ↦ decimal (depth value);
+      ✗ _ ↦ "failed")
+
+depth : Tree → ℤ
+  Leaf ↦ 0
+  Node rest _ ↦ depth rest + 1
+`;
+
+test("a late tag visits each layer once even when the recursive field comes first", () => {
+  const file = "src/std/format/read.heron";
+  const reader = readFileSync("src/std/format/json/read.heron", "utf8").replace("\nbyte :", count_bytes);
+  const program = build(join(write_files({ [file]: reader + tree }), file), "build");
+  const visits = (depth: number) => {
+    const input = '{"next":'.repeat(depth) + '"Leaf"' + ',"size":1,"tag":"Node"}'.repeat(depth);
+    const { status, stdout, stderr } = run(program, input);
+    expect({ status, stdout }).toEqual({ status: 0, stdout: String(depth) });
+    expect(stderr).toMatch(/^\.+$/u);
+    return stderr.length;
+  };
+  expect(visits(64)).toBeLessThanOrEqual(4 * visits(16));
 });
