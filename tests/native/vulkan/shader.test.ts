@@ -77,6 +77,8 @@ const plan_from = (executable: string, name: string) => {
 };
 
 const fixtures = {
+  "limits.heron": read("tests/native/vulkan/limits.heron"),
+  "limits.wgsl": read("tests/native/vulkan/limits.wgsl"),
   "samples.heron": read("tests/native/vulkan/samples.heron"),
   "layers.wgsl": read("tests/native/vulkan/layers.wgsl"),
 };
@@ -105,6 +107,19 @@ const pictures = (root: string, executable: string, which: string, reference: st
   return actual;
 };
 
+const words = (image: Buffer) => Array.from({ length: image.length / 8 }, (_, i) => image.readUInt16LE(8 * i) + 65536 * image.readUInt16LE(8 * i + 4));
+
+const converted = (special: boolean) => [
+  [-1e25, -2147483904, -2147483648, -2147483520],
+  [-11.875, 0, 15.99, 2147483520],
+  [2147483648, 4294967040, 4294967296, 1e25],
+  special ? [NaN, Infinity, -Infinity, -0] : [-6000000000, -0.25, 3000000000, 6000000000],
+].flatMap((values) => {
+  const as = (low: number, high: number) => values.map((x) => Math.trunc(Math.min(high, Math.max(low, Math.fround(x)))) >>> 0);
+  const both = [...as(-2147483648, 2147483520), ...as(0, 4294967040)];
+  return [...both, ...both];
+});
+
 const samples = [
   0, 0, 0, 0, 0,
   0, 0x842478, 0xfa080c, 0x000af0, 0,
@@ -118,7 +133,7 @@ describe.skipIf(!validate).each(["debug", "release"])("SPIR-V in %s", (profile) 
   let executable: string;
   beforeAll(() => {
     plans = built(source_folder({ ...fixtures, "main.heron": read("tests/native/vulkan/plans.heron") }), profile);
-    if (!compare) return;
+    if (distribution === "") return;
     root = project(distribution, {
       ...fixtures,
       "drawing.heron": library("drawing"),
@@ -128,8 +143,20 @@ describe.skipIf(!validate).each(["debug", "release"])("SPIR-V in %s", (profile) 
     executable = built(root, profile);
   });
 
-  test.each(["triangle", "layers", "fjord"])("spirv-val verifies %s for Vulkan 1.0 without a driver", (name) => {
+  test.each(["triangle", "layers", "fjord", "limits"])("spirv-val verifies %s for Vulkan 1.0 without a driver", (name) => {
     plan_from(plans, name);
+  });
+
+  test.skipIf(!compare)("all 32 bits of scalar and vector conversions at and beyond each limit match Naga", () => {
+    const ref = assembled("limits", plan_from(plans, "limits"), root);
+    expect(words(pictures(root, executable, "limits", ref, 8 * 16 * 4))).toEqual(converted(false));
+  });
+
+  test.skipIf(distribution === "")("NaN becomes zero and infinities saturate in scalar and vector conversions", () => {
+    const result = run("env", "", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + driver, "LP_NUM_THREADS=2", executable, "specials");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(words(result.bytes)).toEqual(converted(true));
   });
 
   test.skipIf(!compare)("the fjord agrees with Naga at every pixel", () => {
