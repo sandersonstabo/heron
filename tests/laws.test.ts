@@ -34,7 +34,7 @@ describe("every law holds and no function has a new fault", () => {
   const fast = new_path("heron");
 
   beforeAll(async () => {
-    expect(await run_beside("bootstrap/heron", "build", "--profile=release", "src/main.heron", fast)).toEqual({ status: 0, text: "" });
+    expect(await run_beside("bootstrap/heron", "build", "--features=x86-64", "--profile=release", "src/main.heron", fast)).toEqual({ status: 0, text: "" });
   }, 400_000);
 
   test.concurrent.each(runs)("$part, $profile", async ({ part, profile }) => {

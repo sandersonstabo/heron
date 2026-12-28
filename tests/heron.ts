@@ -42,7 +42,7 @@ export const in_lanes = async <A, B>(count: number, items: ReadonlyArray<A>, wor
 
 export const build_with = (compiler: string, source: string, goal: Goal): string => {
   const path = new_path(goal);
-  const { status, stderr } = run(compiler, "", ...(goal === "test" ? ["build", "--tests"] : ["build"]), source, path);
+  const { status, stderr } = run(compiler, "", ...(goal === "test" ? ["build", "--tests"] : ["build"]), "--features=x86-64", source, path);
   if (status !== 0) throw new Error(`${source} does not build:\n${stderr}`);
   return path;
 };

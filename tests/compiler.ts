@@ -17,7 +17,7 @@ export default ({ provide }: TestProject) => {
     throw new Error(`Could not prepare the standard library\n${library.stderr}`);
   const folder = mkdtempSync(join(tmpdir(), "heron-"));
   const path = join(folder, "heron");
-  const { status, stderr } = spawnSync("bootstrap/heron", ["build", "src/main.heron", path], { env });
+  const { status, stderr } = spawnSync("bootstrap/heron", ["build", "--features=x86-64", "src/main.heron", path], { env });
   if (status !== 0) throw new Error(`src/main.heron does not build:\n${stderr}`);
   provide("compiler", path);
   return () => rmSync(folder, { recursive: true, force: true });

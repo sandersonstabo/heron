@@ -26,7 +26,7 @@ const program = (source: string) => join(write_files({ "main.heron": source }), 
 const compare_builds = (file: string, profile: string) => {
   const original = new_path(profile);
   const output = new_path(profile);
-  const args = ["build", `--profile=${profile}`, file];
+  const args = ["build", "--features=x86-64", `--profile=${profile}`, file];
   const result = run(without_image, "", ...args, original);
   expect([0, 1]).toContain(result.status);
   expect(run(compiler(), "", ...args, output)).toEqual(result);
