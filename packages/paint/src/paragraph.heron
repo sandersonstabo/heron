@@ -1,0 +1,134 @@
+gives Align ⊎, Wrap ⊎, Column ⊎, column, Paragraph ⊎, Line ⊎, Slot ⊎, Span ⊎, layout, ink
+
+use fonts (Fonts, Run, Glyph)
+use lettering (Printer, Pen, Item, close_printer)
+use paint (Rect, Colour)
+use paragraph/segments (Letter, Row, segments, tab, blank)
+use paragraph/shaping (Cell, Measured, shaped)
+use paragraph/bidi (visual, line_levels)
+use std/data/list (flat_map, zip_with, take, drop, count)
+use std/number/float (is_finite, maximum)
+
+Align  = Start ⊎ End ⊎ Left ⊎ Right ⊎ Center ⊎ Justify
+Wrap   = NoWrap ⊎ Words ⊎ Graphemes ⊎ WordOrGrapheme
+Column = Column {width : F64, align : Align, wrap : Wrap, fallback : List ℤ, line_height : F64, tab_width : F64}
+
+column : F64 → Column
+  width ↦ Column width Start WordOrGrapheme [] 0.0 0.0
+
+Paragraph = Paragraph {width : F64, height : F64, lines : List Line}
+Line      = Line {start : ℤ, end : ℤ, rtl : Bool, x : F64, top : F64, baseline : F64, width : F64, height : F64, slots : List Slot, spans : List Span}
+Slot      = Slot {start : ℤ, end : ℤ, before : F64, after : F64}
+Span      = Span {start : ℤ, x : F64, run : Run, glyphs : List Glyph}
+
+layout : Printer × Column × Run ⇝¹ Printer × Paragraph ✗ Text needs Fonts
+  printer, c, _   when ¬ dimension c.width ∨ ¬ dimension c.line_height ∨ ¬ dimension c.tab_width ⇒
+    ← close_printer printer
+    ✗ "column width, line height and tab width must be finite and non-negative"
+  printer, c, r ⇒
+    stop = c.tab_width > 0.0 ▷ (True ↦ c.tab_width; False ↦ r.pixels * 2.0)
+    ⇒ set_lines printer (c {tab_width = stop}) r (segments r c.fallback)
+
+dimension : F64 → Bool
+  v ↦ is_finite v ∧ v ≥ 0.0
+
+set_lines : Printer × Column × Run × List (Row Letter) ⇝¹ Printer × Paragraph ✗ Text needs Fonts
+  trust finishes
+  printer, c, r, rows  ⇒
+    (printer, measured) ← shaped printer r rows
+    ⇒ set_widths printer c r measured
+
+set_widths : Printer × Column × Run × List Measured ⇝¹ Printer × Paragraph ✗ Text needs Fonts
+  printer, c, r, measured   when c.wrap ≠ NoWrap ∧ any_split c measured ⇒
+    ⇒ set_lines printer c r (flat_map measured (m ↦ split c m.row.start m.row m.row.cells []))
+  printer, c, _, measured ⇒ ! (printer, stacked c measured 0.0 0.0 [])
+
+any_split : Column × List Measured → Bool
+  _, []      ↦ False
+  c, m ∷ ms  ↦ boundary c m.row.cells 0.0 0 0 < #m.row.cells ∨ any_split c ms
+
+step : Column × F64 × Cell → F64
+  c, x, a  ↦ (floor (x / c.tab_width) + 1.0) * c.tab_width - x   when tab a.letter
+  _, _, a  ↦ a.width
+
+boundary : Column × List Cell × F64 × ℤ × ℤ → ℤ
+  _, [], _, i, _           ↦ i
+  c, a ∷ rest, x, i, best  ↦ beyond c a rest i best
+      when i > 0 ∧ ¬ blank a.letter ∧ x + step c x a > c.width
+  c, a ∷ rest, x, i, best  ↦ boundary c rest (x + step c x a) (i + 1) next
+      where next = a.letter.opportunity ▷ (True ↦ i + 1; False ↦ best)
+
+beyond : Column × Cell × List Cell × ℤ × ℤ → ℤ
+  c, _, _, _, best  ↦ best                        when best > 0 ∧ c.wrap ≠ Graphemes
+  c, a, rest, i, _  ↦ through_word (a ∷ rest) i   when c.wrap = Words
+  _, _, _, i, _     ↦ i
+
+through_word : List Cell × ℤ → ℤ
+  [], i        ↦ i
+  a ∷ _, i     ↦ i + 1   when a.letter.opportunity
+  _ ∷ rest, i  ↦ through_word rest (i + 1)
+
+split : Column × ℤ × Row Cell × List Cell × List (Row Letter) → List (Row Letter)
+  trust finishes
+  c, start, row, cells, done  ↦ drop cells n ▷ (
+      a ∷ rest ↦ split c a.letter.start row (a ∷ rest) (Row start a.letter.start row.base False (map (take cells n) (x ↦ x.letter)) ∷ done);
+      [] ↦ reverse (Row start row.end row.base row.last (map cells (x ↦ x.letter)) ∷ done))
+      where n = boundary c cells 0.0 0 0
+
+stacked : Column × List Measured × F64 × F64 × List Line → Paragraph
+  _, [], y, width, done        ↦ Paragraph width y (reverse done)
+  c, m ∷ rest, y, width, done  ↦ stacked c rest (y + line.height) (maximum width line.width) (line ∷ done)
+      where line = arranged c y m
+
+arranged : Column × F64 × Measured → Line
+  c, top, m ↦ Line row.start row.end rtl left top baseline width height slots spans
+      where row = m.row, rtl = row.base = 1, body = m.ascent + m.depth,
+            height = c.line_height > 0.0 ▷ (True ↦ c.line_height; False ↦ body + m.gap),
+            baseline = top + m.ascent + (height - body) * 0.5,
+            (logical, total, visible, last) = spaced c row.cells 0.0 0.0 row.start [],
+            natural = row.last ▷ (True ↦ total; False ↦ visible),
+            extra = stretch c row.last natural last logical, width = extra > 0.0 ▷ (True ↦ c.width; False ↦ natural),
+            left = aligned c.align rtl (maximum 0.0 (c.width - width)), x = rtl ▷ (True ↦ left - (total - natural); False ↦ left),
+            levels = line_levels row.base (map logical (a ↦ (a.letter.kind, a.letter.level))),
+            (slots, spans) = positions (visual (zip_with levels logical (n, a ↦ (n, (n, a))))) x last extra [] []
+
+spaced : Column × List Cell × F64 × F64 × ℤ × List Cell → List Cell × F64 × F64 × ℤ
+  _, [], x, visible, last, done        ↦ (reverse done, x, visible, last)
+  c, a ∷ rest, x, visible, last, done  ↦ blank a.letter ▷ (
+      True ↦ spaced c rest (x + w) visible last (a {width = w} ∷ done);
+      False ↦ spaced c rest (x + w) (x + w) a.letter.end (a ∷ done))
+      where w = step c x a
+
+aligned : Align × Bool × F64 → F64
+  Center, _, gap      ↦ gap * 0.5
+  Right, _, gap       ↦ gap
+  End, False, gap     ↦ gap
+  Start, True, gap    ↦ gap
+  Justify, True, gap  ↦ gap
+  _, _, _             ↦ 0.0
+
+space : Letter × ℤ → Bool
+  l, last ↦ l.end ≤ last ∧ blank l ∧ ¬ tab l
+
+stretch : Column × Bool × F64 × ℤ × List Cell → F64
+  c, False, width, last, cells  ↦ count cells (a ↦ space a.letter last) ▷ (0 ↦ 0.0; n ↦ (c.width - width) / float n)
+      when c.align = Justify ∧ c.width > width
+  _, _, _, _, _                 ↦ 0.0
+
+positions : List (ℤ × Cell) × F64 × ℤ × F64 × List Slot × List Span → List Slot × List Span
+  [], _, _, _, slots, spans                    ↦ (reverse slots, map (reverse spans) (s ↦ s {glyphs = reverse s.glyphs}))
+  (n, a) ∷ rest, x, last, extra, slots, spans  ↦ positions rest right last extra (slot ∷ slots) (placed a x bonus spans)
+      where l = a.letter, bonus = space l last ▷ (True ↦ extra; False ↦ 0.0), right = x + a.width + bonus,
+            slot = n mod 2 ▷ (0 ↦ Slot l.start l.end x right; _ ↦ Slot l.start l.end right x)
+
+placed : Cell × F64 × F64 × List Span → List Span
+  a, x, bonus, spans ↦ reverse a.glyphs ▷ (
+      [] ↦ spans;
+      g ∷ rest ↦ put a x (g {advance = g.advance + bonus} ∷ rest) spans)
+
+put : Cell × F64 × List Glyph × List Span → List Span
+  a, _, glyphs, s ∷ rest  ↦ s {glyphs = glyphs ⧺ s.glyphs} ∷ rest   when a.origin = s.start
+  a, x, glyphs, spans     ↦ Span a.origin x a.run glyphs ∷ spans
+
+ink : Paragraph × F64 × F64 × Colour × Maybe Rect → List Item
+  p, x, y, colour, clip ↦ flat_map p.lines (line ↦ map line.spans (s ↦ Typeset (Pen (x + s.x) (y + line.baseline) colour clip) s.run s.glyphs))
