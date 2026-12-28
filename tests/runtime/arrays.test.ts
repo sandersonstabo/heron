@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { compiler, run, write_files } from "../heron.ts";
+import { answers_of, compiler, run, write_files } from "../heron.ts";
 
 const sized = `use std/number/integer (whole)
 
@@ -22,4 +22,33 @@ test.each(["debug", "release"])("array sizes keep their sign when the integer ou
   for (const n of [edge - 1n, edge, edge + 1n, 1n << 80n]) {
     expect(run(exe, String(n))).toMatchObject({ status: 70, stderr: expect.stringContaining("[MEMORY_EXHAUSTED]") });
   }
+});
+
+const packed = `use std/data/array (every_item)
+use std/number/integer (whole)
+use std/text/text (lines)
+
+Word = ℤ mod 2^64
+
+uniform : ∀ A. ℤ × Array A × (A → Bool) → Bool
+  n, a, ok ↦ #a = n ∧ every_item a ok
+
+filled : ℤ × Byte × (-32768‥32767) × (0‥4294967295) × Word → Bool
+  n, a, b, c, d ↦ uniform n (freeze (array n a)) (x ↦ x = a)
+      ∧ uniform n (freeze (array n b)) (x ↦ x = b)
+      ∧ uniform n (freeze (array n c)) (x ↦ x = c)
+      ∧ uniform n (freeze (array n d)) (x ↦ x = d)
+      ∧ uniform n (freeze (array n (float_of_bits d))) (x ↦ float_bits x = d)
+
+line : Text → Text
+  t ↦ whole t ▷ (n ↦ filled n ((165 + n) mod 256) ((n mod 65536) - 32768) ((n + 0xdeadbeef) mod 4294967296) ((0xfff800000000beef + n) mod Word) ▷ (
+      True ↦ "ok"; False ↦ t); ✗ _ ↦ "invalid")
+
+main : Text → Text
+  t ↦ join (map (lines t) line) "\\n"
+`;
+
+test.each(["debug", "release"])("packed fills preserve every element and NaN payload across block boundaries in %s", (profile) => {
+  const lengths = [0, 1, ...[8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096].flatMap((n) => [n - 1, n, n + 1])];
+  expect(answers_of(packed, profile)(lengths.map(String))).toEqual(lengths.map(() => "ok"));
 });

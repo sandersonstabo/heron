@@ -5,12 +5,16 @@ use core/layout
 use core/term (shape_of, grown_kind)
 use machine/code
 use machine/encode
+use machine/features (Feature, Features, has)
+use machine/vector
 use machine/link (Piece)
 use runtime/layout
 
-arrays = [Piece "%byte_sum" byte_sum, Piece "%shelf" shelf, Piece "%item_any" item_any, Piece "%put_any" put_any, Piece "%size_any" (sequence [Call "%count_any", tagged rax rax, give_back]), Piece "%count_any" count_any, Piece "%boxes" boxes, Piece "%pour" pour,
-    Piece "%part" part, Piece "%thaw" thaw, Piece "%copied_array" copied_array, Piece "%join" join, Piece "%relabel" relabel, Piece "%raw_any" raw_any, Piece "%box_any" box_any, Piece "%box_kept" box_kept, Piece "%item_raw" (item_with "%raw_any"), Piece "%fits_raw" fits_raw, Piece "%item_float" (item_with "%float_any"), Piece "%float_any" float_any, Piece "%float_kept" float_kept] ⧺ [Piece "%system_copy" copy_in, Piece "%system_repeat" repeat_back]
-    ⧺ map [1, 2, 3, 5, 6, 7] (form ↦ Piece ("%word_at:" ⧺ decimal form) (word_at (word_width form) (form ≥ 4))) ⧺ map [1, 2, 3, 5, 6, 7] (form ↦ Piece ("%put_word:" ⧺ decimal form) (put_word (word_width form) (form ≥ 4)))
+arrays : Features → List Piece
+  target ↦ fills plan ⧺ [Piece "%byte_sum" byte_sum, Piece "%shelf" (shelf plan), Piece "%item_any" item_any, Piece "%put_any" put_any, Piece "%size_any" (sequence [Call "%count_any", tagged rax rax, give_back]), Piece "%count_any" count_any, Piece "%boxes" boxes, Piece "%pour" pour,
+      Piece "%part" part, Piece "%thaw" thaw, Piece "%copied_array" copied_array, Piece "%join" join, Piece "%relabel" relabel, Piece "%raw_any" raw_any, Piece "%box_any" box_any, Piece "%box_kept" box_kept, Piece "%item_raw" (item_with "%raw_any"), Piece "%fits_raw" fits_raw, Piece "%item_float" (item_with "%float_any"), Piece "%float_any" float_any, Piece "%float_kept" float_kept] ⧺ [Piece "%system_copy" copy_in, Piece "%system_repeat" repeat_back]
+      ⧺ map [1, 2, 3, 5, 6, 7] (form ↦ Piece ("%word_at:" ⧺ decimal form) (word_at (word_width form) (form ≥ 4))) ⧺ map [1, 2, 3, 5, 6, 7] (form ↦ Piece ("%put_word:" ⧺ decimal form) (put_word (word_width form) (form ≥ 4)))
+      where plan = filling target
 
 each_layout : (ℤ → Code) → Code
   handled ↦ sequence (map layouts handled)
@@ -50,15 +54,57 @@ pour = sequence [Mark 1, test_bits rcx rcx, GoIf equal 2, push rcx, move rax rdx
 filled_boxes = block (loop (sequence [compare_half r14 debt_place 0, LeaveIf equal 1, compare_constant rcx slice_size, LeaveIf below 1,
     subtract_constant rcx slice_size, push rcx, constant rcx slice_size, move rax rsi, fill_words, Call "%pay", pop rcx, Leave 0]))
 
-shelf = sequence [untagged rdi, GoIf above_equal 3, GoIf less 4, compare_memory rdi r14 heap_words, skip below (Call "%exhausted"), untagged rdx, GoIf not_equal 2,
-    move rcx rdi, Call "%boxes", test_bits rdi rdi, GoIf not_equal 1, push rax, drop_it rsi, pop rax, give_back,
-    Mark 1, is_own rsi, skip foreign (sequence [load_half rcx rsi 0, scaled_address rcx rcx rdi 0 (-1), store_half rsi 0 rcx]),
-    move rcx rdi, offset_address rdi rax 24, push rax, filled_boxes, move rax rsi, fill_words, pop rax, give_back,
-    Mark 2, each_layout (n ↦ sequence [compare_constant rdx n, GoIf not_equal (n + 10), move rcx rdi, shift_left rcx (step_of n), push rdi, push rsi, push rcx, Call "%room", pop rcx, pop rsi, pop r8,
-        offset_address rdi rax 24, move rdx rdi, add rdx rcx, store rax 16 rdx, move rdx rax, push rdi, push rcx, move rcx r8, move rax rsi, is_raw_layout n ▷ (True ↦ sequence [Call (n = float_layout ▷ (True ↦ "%float_any"; False ↦ "%raw_any")), push rax, push rcx, drop_it rsi, pop rcx, pop rax]; False ↦ untagged rax), fill_sized (step_of n), pop rsi, pop rdi, Call "%header", set_half rax 4 (packed_shape n), give_back, Mark (n + 10)]),
-    Call outside,
-    Mark 3, add rdi rdi, compare_word rdi 8 1, TailIf equal "%exhausted",
-    Mark 4, Quote rdi "[SIZE_NEGATIVE]: an array cannot have a negative size\n", Call "%trap"]
+Fill = Repeated ⊎ VectorFill Feature ℤ (ℤ → Code)
+
+filling : Features → Fill
+  target  ↦ VectorFill Avx512bw 64 broadcast_512   when has target Avx512bw
+  target  ↦ VectorFill Avx2 32 broadcast_256       when has target Avx2
+  _       ↦ Repeated
+
+fill_name : ℤ → Text
+  step ↦ "%fill:" ⧺ decimal step
+
+fills : Fill → List Piece
+  Repeated                            ↦ []
+  VectorFill feature width broadcast  ↦ Piece "%fill_blocks" (requiring feature (store_blocks width)) ∷ map [0, 1, 2, 3] (step ↦ Piece (fill_name step) (requiring feature (sequence [
+      broadcast step, step ▷ (0 ↦ Nothing; _ ↦ shift_left rcx step), Tail "%fill_blocks"])))
+
+fill : Fill × ℤ → Code
+  Repeated, layout              ↦ fill_sized (step_of layout)
+  VectorFill _ width _, layout  ↦ sequence [offset_address r8 rcx (-2 * lanes), compare_constant r8 ((64 - 2) * lanes), GoIf below_equal wide,
+      fill_sized step, Go done, Mark wide, Call (fill_name step), Mark done]
+      where step = step_of layout, lanes = width ≫ (step mod 64), wide = 30 + layout, done = 50 + layout
+
+broadcast_256 : ℤ → Code
+  step ↦ then (vex (Opcode Map0f P66 True 0x6E) False 0 0 (Register rax)) (vex (Opcode Map38 P66 False op) True 0 0 (Register 0))
+      where op = step ▷ (0 ↦ 0x78; 1 ↦ 0x79; 2 ↦ 0x58; _ ↦ 0x59)
+
+broadcast_512 : ℤ → Code
+  step ↦ evex (Opcode Map38 P66 (step = 3) op) Zmm Unmasked Full 0 0 (Register rax)
+      where op = step ▷ (0 ↦ 0x7A; 1 ↦ 0x7B; _ ↦ 0x7C)
+
+store_blocks : ℤ → Code
+  width ↦ sequence [scaled_address rcx rdi rcx 0 (-2 * width), compare rdi rcx, GoIf above_equal 2,
+      Mark 1, filled_pair width rdi, add_constant rdi (2 * width), compare rdi rcx, GoIf below 1,
+      Mark 2, filled_pair width rcx, clear_upper, give_back]
+
+filled_pair : ℤ × ℤ → Code
+  width, base ↦ then (filled_block width base 0) (filled_block width base width)
+
+filled_block : ℤ × ℤ × ℤ → Code
+  64, base, offset  ↦ evex (Opcode Map0f Pf3 False 0x7F) Zmm Unmasked Full 0 0 (Memory base offset)
+  _, base, offset   ↦ vex (Opcode Map0f Pf3 False 0x7F) True 0 0 (Memory base offset)
+
+shelf : Fill → Code
+  plan ↦ sequence [untagged rdi, GoIf above_equal 3, GoIf less 4, compare_memory rdi r14 heap_words, skip below (Call "%exhausted"), untagged rdx, GoIf not_equal 2,
+      move rcx rdi, Call "%boxes", test_bits rdi rdi, GoIf not_equal 1, push rax, drop_it rsi, pop rax, give_back,
+      Mark 1, is_own rsi, skip foreign (sequence [load_half rcx rsi 0, scaled_address rcx rcx rdi 0 (-1), store_half rsi 0 rcx]),
+      move rcx rdi, offset_address rdi rax 24, push rax, filled_boxes, move rax rsi, fill_words, pop rax, give_back,
+      Mark 2, each_layout (n ↦ sequence [compare_constant rdx n, GoIf not_equal (n + 10), move rcx rdi, shift_left rcx (step_of n), push rdi, push rsi, push rcx, Call "%room", pop rcx, pop rsi, pop r8,
+          offset_address rdi rax 24, move rdx rdi, add rdx rcx, store rax 16 rdx, move rdx rax, push rdi, push rcx, move rcx r8, move rax rsi, is_raw_layout n ▷ (True ↦ sequence [Call (n = float_layout ▷ (True ↦ "%float_any"; False ↦ "%raw_any")), push rax, push rcx, drop_it rsi, pop rcx, pop rax]; False ↦ untagged rax), fill plan n, pop rsi, pop rdi, Call "%header", set_half rax 4 (packed_shape n), give_back, Mark (n + 10)]),
+      Call outside,
+      Mark 3, add rdi rdi, compare_word rdi 8 1, TailIf equal "%exhausted",
+      Mark 4, Quote rdi "[SIZE_NEGATIVE]: an array cannot have a negative size\n", Call "%trap"]
 
 part = sequence [move rax rdi, Call "%count_any", untagged rsi, untagged rdx, compare rsi rax, TailIf above outside, subtract rax rsi, compare rdx rax, TailIf above outside, load_half rcx rdi 4, compare_constant rcx boxed_shape, GoIf equal 1,
     push rcx, each_layout (n ↦ step_of n ▷ (0 ↦ Nothing; step ↦ sequence [compare_constant rcx (packed_shape n), skip not_equal (then (shift_left rsi step) (shift_left rdx step))])),
