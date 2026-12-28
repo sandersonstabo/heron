@@ -1,16 +1,41 @@
 gives tidy, goals
 
 use data/slots
+use data/list (any)
 use core/term
 
 Later = Later (List ℤ) Term
 Tidy  = Tidy {atoms : Slots Atom, later : Slots Later, uses : Slots ℤ}
 
 tidy : Term → Term
-  t ↦ once_more (once_more t)
+  t ↦ changes uses t ▷ (True ↦ once_more (simplified t uses); False ↦ t)
+      where uses = uses_in t Vacant
+
+law tidy
+  ∀ x : ℤ, y : ℤ. tidy joined = Branch ask answer answer
+      where ask = Compare 4 (Var 0) (Word 3), answer = Give [Word (x = y ▷ (True ↦ 1; False ↦ 3))],
+            joined = Join 1 [] (Branch (Compare 4 (Word x) (Word y)) (Give [Word 1]) (Give [Word 3])) (Branch ask (Goto 1 []) (Goto 1 []))
+
+simplified : Term × Slots ℤ → Term
+  t, uses ↦ in_term (Tidy {atoms = Vacant, later = Vacant, uses}) t
 
 once_more : Term → Term
-  t ↦ in_term (Tidy {atoms = Vacant, later = Vacant, uses = uses_in t Vacant}) t
+  t ↦ changes uses t ▷ (True ↦ simplified t uses; False ↦ t)
+      where uses = uses_in t Vacant
+
+changes : Slots ℤ × Term → Bool
+  uses, Set _ _ t               ↦ changes uses t
+  uses, Invoke _ _ _ failing t  ↦ changes uses t ∨ (failing ▷ (Some (_, other) ↦ changes uses other; None ↦ False))
+  _, Branch (Compare 4 (Word _) (Word _)) _ _  ↦ True
+  uses, Branch _ a b            ↦ changes uses a ∨ changes uses b
+  uses, Join l _ a b            ↦ inline uses l a ∨ changes uses a ∨ changes uses b
+  uses, Loops blocks t          ↦ blocks = [] ∨ any blocks (Stage l _ body ↦ single uses l body ∨ changes uses body) ∨ changes uses t
+  uses, Mind _ t                ↦ changes uses t
+  uses, Alive _ t               ↦ changes uses t
+  _, _                          ↦ False
+
+law changes
+  ∀ t : Term. changes uses t ∨ simplified t uses = t   where uses = uses_in t Vacant
 
 uses_in : Term × Slots ℤ → Slots ℤ
   trust finishes
@@ -59,9 +84,11 @@ atom : Tidy × Atom → Atom
   _, a        ↦ a
 
 atoms_in : Tidy × List Atom → List Atom
-  env, atoms ↦ map atoms (a ↦ atom env a)
+  Tidy Vacant _ _, atoms  ↦ atoms
+  env, atoms              ↦ map atoms (a ↦ atom env a)
 
 in_test : Tidy × Test → Test
+  Tidy Vacant _ _, ask  ↦ ask
   env, Compare c a b    ↦ Compare c (atom env a) (atom env b)
   env, Shaped a kind n  ↦ Shaped (atom env a) kind n
   env, Equal a b        ↦ Equal (atom env a) (atom env b)
@@ -69,6 +96,7 @@ in_test : Tidy × Test → Test
   env, Ordered c a b    ↦ Ordered c (atom env a) (atom env b)
 
 in_op : Tidy × Op → Op
+  Tidy Vacant _ _, op     ↦ op
   env, Math w a b         ↦ Math w (atom env a) (atom env b)
   env, Read a at shape    ↦ Read (atom env a) at shape
   env, Make kind atoms v  ↦ Make kind (atoms_in env atoms) v
@@ -77,9 +105,16 @@ in_op : Tidy × Op → Op
   env, Prim w atoms       ↦ Prim w (atoms_in env atoms)
 
 in_callee : Tidy × Callee → Callee
-  env, Through a  ↦ Through (atom env a)
-  env, Feeding a  ↦ Feeding (atom env a)
-  _, f            ↦ f
+  Tidy Vacant _ _, f  ↦ f
+  env, Through a      ↦ Through (atom env a)
+  env, Feeding a      ↦ Feeding (atom env a)
+  _, f                ↦ f
+
+inline : Slots ℤ × ℤ × Term → Bool
+  uses, l, body ↦ used uses l < 2 ∨ is_cheap body
+
+single : Slots ℤ × ℤ × Term → Bool
+  uses, l, body ↦ used uses l < 2 ∨ is_cheap body ∧ ¬ is_goto body
 
 is_cheap : Term → Bool
   Goto _ _  ↦ True
@@ -95,7 +130,7 @@ in_term : Tidy × Term → Term
   env, Set v op t                   ↦ Set v (in_op env op) (in_term env t)
   env, Invoke vs f atoms failing t  ↦ Invoke vs (in_callee env f) (atoms_in env atoms) (failing ▷ (Some (v, other) ↦ Some (v, in_term env other); None ↦ None)) (in_term env t)
   env, Branch asked a b             ↦ in_branch (in_test env asked) env a b
-  env, Join l params body t         ↦ (used env.uses l < 2 ∨ is_cheap body) ▷ (
+  env, Join l params body t         ↦ (inline env.uses l body) ▷ (
       True ↦ in_term (env {later = with_slot env.later l (Later params body)}) t;
       False ↦ Join l params (in_term env body) (in_term env t))
   env, Loops blocks t               ↦ in_loops env (keep blocks (Stage l _ _ ↦ used env.uses l > 0)) t
@@ -113,8 +148,8 @@ in_branch : Test × Tidy × Term × Term → Term
 in_loops : Tidy × List Stage × Term → Term
   trust finishes
   env, blocks, t  ↦ left ▷ ([] ↦ in_term inner t; _ ↦ Loops (map left (Stage l params body ↦ Stage l params (in_term inner body))) (in_term inner t))
-      where single = (Stage l _ body ↦ used env.uses l < 2 ∨ is_cheap body ∧ ¬ is_goto body), inner = env {later = fold (keep blocks single) env.later (table, Stage l params body ↦ with_slot table l (Later params body))},
-            left = keep blocks (b ↦ ¬ single b)
+      where reduce = (Stage l _ body ↦ single env.uses l body), inner = env {later = fold (keep blocks reduce) env.later (table, Stage l params body ↦ with_slot table l (Later params body))},
+            left = keep blocks (b ↦ ¬ reduce b)
 
 is_goto : Term → Bool
   Goto _ _  ↦ True
