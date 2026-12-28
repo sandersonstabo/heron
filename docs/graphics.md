@@ -322,3 +322,54 @@ The Vulkan owner keeps R8 images across resizes. Heron keeps tile coordinates ke
 A `Page` reference carries the owner, slot and generation. Every edit advances the generation, even an append. The owner checks the update and all references before recording the pass. A rejected batch leaves the previous generation usable. A new atlas invalidates the old references. Packing fills horizontal shelves, protects every page the current frame needs and recycles the least recently used other page. If the shelves fragment, the printer tries packing the visible glyphs together from scratch. A glyph wider or taller than a page needs a larger side. If the set still does not fit, increase the page size or count.
 
 Run the [lettering tests](../tests/native/paint/letters.test.ts) with the Vulkan variables above and `HERON_FONTS` and `HARFBUZZ_SRC` from the [font tests](fonts.md). The [offscreen example in the tests](../tests/native/paint/letters.heron) uses the same printer with `open_surface`.
+
+## Wrap and select text
+
+Start in the [text project](#text-in-a-frame) above. The [postcard](../packages/paint/src/postcard.heron) uses Amiri from the [HarfBuzz source release](fonts.md#rebuild-from-source) as the fallback for Arabic. Set `HARFBUZZ_SRC` to the extracted directory, or substitute your own Arabic font. Resize to reflow the text. Click to set a caret and drag to select.
+
+```bash
+src="$HERON/packages/paint/src"
+cp -r "$src"/{paragraph,paragraph.heron,cursor.heron,stationery.heron,postcard.heron} .
+PATH= "$HERON/build/heron" build --profile=release postcard.heron postcard
+faces=/usr/share/fonts/opentype/urw-base35
+./postcard "$faces/P052-Roman.otf" "$HARFBUZZ_SRC/perf/fonts/Amiri-Regular.ttf" \
+  "$faces/Z003-MediumItalic.otf" "$faces/NimbusSansNarrow-Bold.otf"
+```
+
+For your own text, copy `paragraph/`, `paragraph.heron` and `cursor.heron`. Only [layout](../packages/paint/src/paragraph.heron) needs the font book. Retain the returned paragraph across frames with the same text, style, faces and column. Position, colour, clipping and selection can change without shaping again.
+
+```heron
+use fonts (Fonts, run)
+use lettering (Printer, Item)
+use paint (Colour)
+use paragraph
+use cursor
+
+note : Printer × Text × F64 ⇝¹ Printer × Paragraph ✗ Text needs Fonts
+  printer, text, width ⇒
+    settings = (column width) {fallback = [1], align = Start, line_height = 32.0}
+    ⇒ layout printer settings (run 0 22.0 text)
+
+draw_note : Paragraph × Colour → List Item
+  page, colour ↦ ink page 24.0 48.0 colour None
+
+clicked : Paragraph × F64 × F64 → Cursor
+  page, x, y ↦ hit page (x - 24.0) (y - 48.0)
+```
+
+Pass the items to `printed` in paint order. Coordinates are in physical pixels from the **top left** of the paragraph. `ink` takes its position and optional clip in the frame. Multiply Wayland pointer coordinates by `view.scale` before subtracting the paragraph position. [`interact`](../packages/paint/src/proof.heron) runs a `Viewer` with a pure event function. Return `Stay state` to remember a change or `Redraw state` to request a frame too. The drawing script receives the printer, current view and state and returns the printer, updated state and batch.
+
+### Choose the lines
+
+- `column width` uses `Start` and `WordOrGrapheme`. Break at the last fitting Unicode opportunity or inside an overlong word at a grapheme boundary. `Words` permits the word to overflow. `Graphemes` can break after any whole grapheme. `NoWrap` keeps only hard breaks. A single grapheme can exceed the column. A soft hyphen becomes `-` at a taken break.
+- `Start` and `End` follow the base direction. `Left`, `Center` and `Right` are physical. `Justify` stretches spacing on soft lines and aligns the last line to the start. Trailing spaces on soft lines keep their cursor stops outside the measured text.
+- Set `line_height` and `tab_width` in pixels. Zero uses the fonts' vertical metrics for each line and tab stops every two em. Face indices refer to the list passed to `open_printer`. A missing glyph moves its whole cluster to the next face in `fallback`. When none covers it, the primary face supplies its missing glyph.
+- The default direction detects the first strong character outside isolates in each paragraph. Set the run's `direction` to `Ltr` or `Rtl` for a fixed base. A line separator keeps the base. A paragraph separator or newline starts a new paragraph. Heron resolves [Unicode bidirectional levels](https://www.unicode.org/reports/tr9/tr9-52.html) before wrapping, reshapes the lines at their new edges and orders each line visually. HarfBuzz handles glyph substitution, positioning and mirroring.
+
+### Move the cursor
+
+`Line.start`, `Line.end` and `Slot` ranges are half-open UTF-8 byte offsets into the original text. A CRLF lies between lines. Each slot is one grapheme, with `before` and `after` giving its two x coordinates in reading order. A ligature's graphemes share its advance equally. Each span holds a shaped run. Its glyph cluster offsets are relative to `Span.start`.
+
+`hit page x y` picks the nearest side of a grapheme on that line, clamping outside the text. At a soft break or a change of direction, one byte offset can have two screen positions. `caret page (Cursor byte Upstream)` follows the preceding grapheme and `Downstream` precedes the next. If only one side exists, either works. An offset inside a grapheme has no caret. Draw `selection page anchor.byte focus.byte` behind the text. A logical range can have several rectangles on one line.
+
+Run `npx vp test run --project tests tests/native/paint` with the settings above. For the complete [Unicode 18](https://www.unicode.org/Public/18.0.0/ucd/) checks, point `HERON_UCD` to a directory containing `BidiTest.txt`, `BidiCharacterTest.txt`, `BidiBrackets.txt`, `PropertyValueAliases.txt` and `DerivedBidiClass.txt` (from `extracted/`). The [layout tests](../tests/native/paint/paragraph.test.ts) use the supplied fonts without a display. With `hb-shape` on the path they also check the glyphs, clusters, advances and offsets of the reshaped runs.
