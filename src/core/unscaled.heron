@@ -1,0 +1,142 @@
+gives unscaled
+
+use core/term
+use core/alive (mentioned, is_live, atoms_of_op, atoms_of_test)
+use core/edges (argument, gotos)
+use core/layout (step_of)
+use core/bounds (power_of)
+use data/list
+use data/slots
+use machine/encode (fits_word)
+
+Plan = Plan {shift : ℤ, numbers : Slots 𝟙, labels : Slots (List ℤ), offsets : Slots (Atom × ℤ)}
+
+unscaled : Term × ℤ × List ℤ → Term
+  t, shift, outside ↦ inputs p outside (lowered p t)
+      where p = Plan {shift, numbers = numbers_in t Vacant, labels = Vacant, offsets = Vacant}
+
+marked : Slots 𝟙 × Atom → Slots 𝟙
+  found, Var v  ↦ with_slot found v ()   when ¬ is_pointer v
+  found, _      ↦ found
+
+ordinary : Text → Bool
+  w ↦ contains ["+", "-", "*", "mod", "/", "and", "or", "xor", "≫", "≪"] w
+
+used : Slots 𝟙 × ℤ × Op → Slots 𝟙
+  found, v, Math w a b                     ↦ fold [Var v, a, b] found marked   when ordinary w
+  found, v, Prim "%inside" (_ ∷ i ∷ _)     ↦ marked (marked found i) (Var v)
+  found, _, Prim "%store" (_ ∷ i ∷ x ∷ _)  ↦ marked (marked found i) x
+  found, v, Prim "%packed_length" _        ↦ marked found (Var v)
+  found, v, Prim "%remainder" (a ∷ _)      ↦ marked (marked found a) (Var v)
+  found, _, _                              ↦ found
+
+numbers_in : Term × Slots 𝟙 → Slots 𝟙
+  Set v op t, found              ↦ numbers_in t (used found v op)
+  Invoke _ _ _ failure t, found  ↦ numbers_in t (failure ▷ (Some (_, other) ↦ numbers_in other found; None ↦ found))
+  Branch q a b, found            ↦ numbers_in b (numbers_in a (q ▷ (Ordered _ x y ↦ marked (marked found x) y; _ ↦ found)))
+  Join _ _ a b, found            ↦ numbers_in b (numbers_in a found)
+  Loops blocks t, found          ↦ fold blocks (numbers_in t found) (ns, Stage _ _ body ↦ numbers_in body ns)
+  _, found                       ↦ found
+
+number : Plan × Atom → Bool
+  p, Var v   ↦ slot_for p.numbers v ≠ None
+  _, Word k  ↦ k mod 2 = 1
+  _, _       ↦ False
+
+raw : Plan × Atom → Atom
+  p, Var v  ↦ Var (p.shift + v)
+  _, a      ↦ raw_word a
+
+input : Plan × ℤ × Term → Term
+  p, v, t  ↦ Set (v + p.shift) (Math "%sar" (Var v) (Word 3)) t   when ¬ is_pointer v
+  _, _, t  ↦ t
+
+inputs : Plan × List ℤ × Term → Term
+  p, vs, t ↦ fold vs t (next, v ↦ input p v next)
+
+tag : Plan × ℤ × Term → Term
+  p, v, t ↦ Set v (Prim "%tag_word" [Var (v + p.shift)]) t
+
+params : Plan × List (List Atom) × List ℤ → List ℤ
+  p, edges, vs ↦ map vs (v ↦ number p (Var v) ∧ every edges (row ↦ is_flat_atom (argument v vs row)) ▷ (True ↦ v + p.shift; False ↦ v))
+
+arithmetic_step : Op → Bool
+  Math _ _ _          ↦ True
+  Truth _             ↦ True
+  Prim "%tag_word" _  ↦ True
+  _                   ↦ False
+
+restored : Plan × ℤ × Term → Term
+  p, v, Set x op t    ↦ Set x op (restored p v t)   when arithmetic_step op ∧ ¬ any (atoms_of_op op) (a ↦ a = Var v)
+  p, v, Branch q a b  ↦ (is_live (mentioned a []) v, is_live (mentioned b []) v) ▷ (
+      False, False ↦ Branch q a b;
+      True, False ↦ Branch q (restored p v a) b;
+      False, True ↦ Branch q a (restored p v b);
+      True, True ↦ tag p v (Branch q a b))
+      when ¬ any (atoms_of_test q) (x ↦ x = Var v)
+  p, v, t             ↦ tag p v t
+
+enter : Plan × List ℤ × List ℤ × Term → Term
+  p, v ∷ vs, x ∷ xs, t  ↦ v = x ▷ (True ↦ input p v next; False ↦ restored p v next)   where next = enter p vs xs t
+  _, _, _, t            ↦ t
+
+outgoing : Plan × List ℤ × List Atom → List Atom
+  p, v ∷ vs, x ∷ xs  ↦ (v ≥ p.shift ▷ (True ↦ raw p x; False ↦ x)) ∷ outgoing p vs xs
+  _, _, xs           ↦ xs
+
+tested : Plan × Test → Test
+  p, Ordered c a b  ↦ Compare c (raw p a) (raw p b)   when is_flat_atom a ∧ is_flat_atom b
+  p, Compare c a b  ↦ Compare c (raw p a) (raw p b)   when number p a ∧ number p b
+  _, q              ↦ q
+
+lowered : Plan × Term → Term
+  p, Set v op t               ↦ binding p v op (lowered (shifted p v op) t)
+  p, Invoke vs f args fail t  ↦ Invoke vs f args (fail ▷ (None ↦ None; Some (v, other) ↦ Some (v, input p v (lowered p other)))) (inputs p vs (lowered p t))
+  p, Branch q a b             ↦ Branch (tested p q) (lowered p a) (lowered p b)
+  p, Join l vs a b            ↦ Join l xs (enter p vs xs (lowered p a)) (lowered (p {labels = with_slot p.labels l xs}) b)
+      where xs = params p (gotos l b) vs
+  p, Loops blocks t           ↦ Loops (map blocks (Stage l vs body ↦ Stage l xs (enter p vs xs (lowered next body)) where xs = slot_for next.labels l ▷ (Some row ↦ row; None ↦ vs))) (lowered next t)
+      where next = p {labels = fold blocks p.labels (table, Stage l vs _ ↦ with_slot table l (params p (gotos l (Loops blocks t)) vs))}
+  p, Goto l args              ↦ Goto l (slot_for p.labels l ▷ (Some vs ↦ outgoing p vs args; None ↦ args))
+  _, t                        ↦ t
+
+shifted : Plan × ℤ × Op → Plan
+  p, v, Math w a (Word n)  ↦ p {offsets = with_slot p.offsets v (raw p a, step)}
+      when (w = "+" ∨ w = "-") ∧ is_flat_atom a ∧ ¬ is_pointer v
+      where step = w = "+" ▷ (True ↦ n / 2; False ↦ -(n / 2))
+  p, _, _                  ↦ p
+
+place : Plan × Atom × ℤ × List Atom → Atom × ℤ
+  p, Var i, n, []  ↦ slot_for p.offsets i ▷ (
+      Some (base, delta) ↦ (base, delta * width) when fits_word (delta * width);
+      _ ↦ (raw p (Var i), 0))   where width = 1 ≪ (step_of (n / 2) mod 4)
+  p, i, _, _       ↦ (raw p i, 0)
+
+binding : Plan × ℤ × Op × Term → Term
+  p, v, Prim "%inside" (a ∷ i ∷ Word n ∷ data ∷ bounds), t  ↦ Set (v + p.shift) (Prim "%inside" (a ∷ x ∷ Word n ∷ Word delta ∷ data ∷ map bounds (k ↦ raw p k))) (tag p v t)
+      when ¬ is_pointer v ∧ is_flat_atom i ∧ every bounds is_flat_atom
+      where (x, delta) = place p i n bounds
+  p, v, Prim "%store" (a ∷ i ∷ x ∷ Word n ∷ data ∷ bounds), t  ↦ Set v (Prim "%store" (a ∷ j ∷ raw p x ∷ Word n ∷ Word delta ∷ data ∷ map bounds (k ↦ raw p k))) t
+      when is_flat_atom i ∧ is_flat_atom x ∧ every bounds is_flat_atom
+      where (j, delta) = place p i n bounds
+  p, v, Prim "%remainder" [a, Word m, Word k, Word step], t  ↦
+      Set (v + p.shift) (Prim "%remainder" [raw p a, Word m, Word (k - 1), Word (step / 2), Word (m / 2)]) (tag p v t)
+      when ¬ is_pointer v ∧ is_flat_atom a
+  p, v, Math w a b, t  ↦ arithmetic w (raw p a) (raw p b) ▷ (
+      Some op ↦ Set (v + p.shift) op (tag p v t);
+      None ↦ Set v (Math w a b) (input p v t))
+      when ¬ is_pointer v ∧ is_flat_atom a ∧ is_flat_atom b ∧ ordinary w
+  p, v, op, t          ↦ Set v op (input p v t)
+
+arithmetic : Text × Atom × Atom → Maybe Op
+  "+", a, b         ↦ Some (Math "%+" a b)
+  "-", a, b         ↦ Some (Math "%-" a b)
+  "*", a, b         ↦ Some (Math "%*" a b)
+  "and", a, b       ↦ Some (Math "%∧" a b)
+  "or", a, b        ↦ Some (Math "%∨" a b)
+  "xor", a, b       ↦ Some (Math "%⊕" a b)
+  "mod", a, Word n  ↦ Some (Math "%∧" a (Word (n - 1)))       when n > 0 ∧ (n ∧ (n - 1)) = 0
+  "/", a, Word n    ↦ power_of n ▷ (Some k ↦ Some (Math "%sar" a (Word (small k))); None ↦ None)
+  "≫", a, Word n    ↦ Some (Math "%sar" a (Word (small n)))   when n ≥ 0 ∧ n < 64
+  "≪", a, Word n    ↦ Some (Math "%≪" a (Word (small n)))     when n ≥ 0 ∧ n < 64
+  _, _, _           ↦ None
