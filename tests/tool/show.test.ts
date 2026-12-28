@@ -42,6 +42,20 @@ describe("the reasons for a problem", () => {
     expect(reasons(source).fix).toBe(fix);
   });
 
+  test.each([
+    ["⇒ whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)", "⇒", "chosen =", "chosen = whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    ⇒ chosen"],
+    ["x ← whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    ! x", "←", "x ← chosen", "chosen = whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    x ← chosen\n    ! x"],
+    ["⇒ whole key ▷ (✗ _ ↦ 0)", "⇒", "`!`", "! whole key ▷ (✗ _ ↦ 0)"],
+    ["x ← whole key ▷ (✗ _ ↦ 0)\n    ! x", "←", "`=`", "x = whole key ▷ (✗ _ ↦ 0)\n    ! x"],
+    ["⇒ whole key ▷ (✗ _ ⇒ answer 0)", "⇒", "n ↦ answer n", "chosen = whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    ⇒ chosen"],
+    ["⇒ answer 1 ▷ (n ⇒ n + 1)", "⇒", "n ⇒ answer (n + 1)", "⇒ answer 1 ▷ (n ⇒ answer (n + 1))"],
+  ])("the fix for %s checks", (wrong, arrow, change, right) => {
+    const script = (steps: string) => `use std/number/integer (whole)\n\nf : Text ⇝¹ ℤ\n  key ⇒\n    ${steps}\n`;
+    const [error] = JSON.parse(checked(script(wrong), "--json").stderr) as ReadonlyArray<{ code: string; sentence: string; fix: string }>;
+    expect(error).toMatchObject({ code: "NOT_A_SCRIPT", sentence: expect.stringContaining(`\`${arrow}\``), fix: expect.stringContaining(change) });
+    expect(checked(script(right))).toMatchObject({ status: 0, stderr: "" });
+  });
+
   test("the end of the file is where a missing bracket belongs", () => {
     expect(checked("f : ℤ → ℤ\n  n ↦ (n\n").stderr).toContain("a.heron:2:9\n");
   });

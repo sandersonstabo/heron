@@ -33,11 +33,16 @@ describe("a script", () => {
   });
 
   test("cannot be used where a value is needed, or the other way round", () => {
-    expect(inside("    x ← n + 1\n    ! x")).toEqual(["this is ℤ, but `←`, `⇒`, `start` and `given` need a script or a question to a port"]);
+    expect(inside("    x ← n + 1\n    ! x")).toEqual(["`←` waits for a task, but this gives ℤ"]);
     expect(inside("    x = f n\n    ! x")).toEqual(["this is (⇝¹ ℤ ✗ E ⊎ FileError), but ℤ is needed here"]);
     expect(inside("    ← f n\n    ! 1")).toEqual(["this step gives ℤ, so name it before `←`, or write `_ ←` to drop it"]);
     expect(inside("    x ← 1 @ n\n    ! 1")).toEqual(["after `@` comes a port or a started machine, and this is ℤ"]);
     expect(inside("    x = read\n    ! 1")).toEqual(["`read` is a port, so ask it with `@`"]);
+  });
+
+  test("a success continuation needs no failure, but an actual failure rule does", () => {
+    expect(inside("    a ← answer n ▷ (k ⇒ answer (k + 1))\n    ⇒ answer a ▷ (k ⇒ answer k)")).toEqual([]);
+    expect(inside("    ⇒ answer n ▷ (✗ _ ↦ 0)")).toEqual(["nothing here can fail, so there is no failure to handle"]);
   });
 
   test("ends once, and says what it gives", () => {
@@ -137,7 +142,7 @@ checked : Token¹ ⇝¹ ${type} ${effects}
     expect(recovery(arms, "ℤ", "✗ Gone").join()).toContain("print");
     expect(recovery(arms, "Text", "✗ Gone needs print").join()).toContain("Text");
     expect(recovery("✗ e ⇒ close_it t", "ℤ", "✗ Gone needs print").join()).toContain("exactly once");
-    expect(recovery("✗ e ⇒ 5").join()).toContain("script");
+    expect(recovery("✗ e ⇒ 5").join()).toContain("`⇒` runs a task in this rule");
   });
 
   test("a pure handler cannot run a task", () => {
