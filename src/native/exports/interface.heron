@@ -1,0 +1,90 @@
+gives Line ⊎, Library ⊎, Entry ⊎, library, records, symbol, record_name, results, spans
+
+use check/known
+use check/type
+use data/list
+use data/table
+use names/scope (shown_name)
+use native/declarations as c
+use native/signature (scalar)
+use problem
+use std/data/list (flat_map, unique_by, zip_with)
+use std/text/text (lower, starts_with, ends_with, holds, split)
+
+Line    = Line ℤ (List Text)
+Library = Library {file : Text, name : Text, functions : List Entry}
+Entry   = Entry {name : Text, target : Text, inputs : List c.Value, output : c.Result, refusal : Maybe c.Result}
+
+symbol : Library × Text → Text
+  lib, w ↦ lib.name ⧺ "_" ⧺ w
+
+record_name : c.Record → Text
+  r ↦ lower (shown_name r.name)
+
+results : Entry → List c.Value
+  f ↦ flat_map (f.output ∷ (f.refusal ▷ (None ↦ []; Some e ↦ [e]))) (c.Return v ↦ [v]; c.Nothing ↦ [])
+
+records : Library → List c.Record
+  lib ↦ unique_by (flat_map lib.functions (f ↦ flat_map (f.inputs ⧺ results f) (c.Struct r ↦ [r]; _ ↦ []))) (r ↦ r.name)
+
+spans : Library → List c.StringKind
+  lib ↦ unique_by (flat_map lib.functions (f ↦ flat_map (results f) (c.String k ↦ [k]; _ ↦ []))) (c.Binary ↦ "bytes"; _ ↦ "text")
+
+usable : Text → Bool
+  w ↦ c.identifier w ∧ ¬ starts_with w "_" ∧ ¬ holds w "__"
+
+keywords = split "alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t char32_t class compl concept const consteval constexpr constinit const_cast continue co_await co_return co_yield decltype default delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int long mutable namespace new noexcept not not_eq nullptr operator or or_eq private protected public register reinterpret_cast requires return short signed sizeof static static_assert static_cast struct switch template this thread_local throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t while xor xor_eq" " "
+
+library : Known × Text × ℤ × Text × List Line → Library ✗ Problem
+  _, _, at, name, _             ✗ Problem at "NATIVE_EXPORT" "use a lower-case C identifier for the package name"   when ¬ usable name ∨ lower name ≠ name ∨ ends_with name "_"
+  _, _, at, _, []               ✗ Problem at "NATIVE_EXPORT" "name a function to export after the package name"
+  known, file, at, name, lines  ↦ lib
+      where lib = Library file name (try_map lines (line ↦ exported known file line)),
+            names = map lib.functions (f ↦ f.name) ⧺ map (records lib) record_name ⧺ ["text", "bytes", "drop", "drop_bytes"],
+            _ = duplicate names Empty ▷ (None ↦ (); Some w ✗ Problem at "NATIVE_EXPORT" ("more than one declaration would use `" ⧺ symbol lib w ⧺ "`"))
+
+duplicate : List Text × Table 𝟙 → Maybe Text
+  [], _            ↦ None
+  w ∷ rest, found  ↦ find found w ▷ (Some _ ↦ Some w; None ↦ duplicate rest (put found w ()))
+
+exported : Known × Text × Line → Entry ✗ Problem
+  known, file, Line at ["export", w]  ↦ entry known at w target (find_sign known target)   where target = w ⧺ "@" ⧺ file
+  _, _, Line at _                     ✗ Problem at "NATIVE_EXPORT" "write `export` and the name of a function in this module"
+
+entry : Known × ℤ × Text × Text × Maybe Signed → Entry ✗ Problem
+  _, at, w, _, _     ✗ Problem at "NATIVE_EXPORT" ("choose a C identifier for `" ⧺ w ⧺ "`")   when ¬ usable w
+  _, at, w, _, None  ✗ Problem at "NATIVE_EXPORT" ("declare `" ⧺ w ⧺ "` as a function in this module")
+  known, at, w, target, Some (Signed "→" [] (Fun from to errors False))  ↦ Entry w target (try_map args (t ↦ value known at t)) (result known at to) refusal
+      where args = from ▷ (Con "𝟙" [] ↦ []; Con "×" ts ↦ ts; _ ↦ [from]),
+            refusal = errors ▷ ([] ↦ None; [e] ↦ Some (result known at e); _ ✗ Problem at "NATIVE_EXPORT" "export one refusal type, or wrap the alternatives in a single error")
+  _, at, w, _, _     ✗ Problem at "NATIVE_EXPORT" ("export a pure function with concrete types and no ports, like `" ⧺ w ⧺ " : Text → Text ✗ Text`")
+
+result : Known × ℤ × Type → c.Result ✗ Problem
+  _, _, Con "𝟙" []  ↦ c.Nothing
+  known, at, t      ↦ c.Return (value known at t)
+
+numbers = [c.Scalar c.Floating 32, c.Scalar c.Floating 64] ⧺ flat_map [8, 16, 32, 64] (n ↦ [c.Scalar c.Signed n, c.Scalar c.Unsigned n])
+
+number : Type → Maybe c.Scalar
+  t ↦ keep numbers (s ↦ scalar s = range) ▷ (s ∷ _ ↦ Some s; [] ↦ None)
+      where range = t ▷ (Modulo n ↦ Range (Some 0) (Some (n - 1)); _ ↦ t)
+
+value : Known × ℤ × Type → c.Value ✗ Problem
+  _, _, Con "Text" []  ↦ c.String c.Counted
+  _, _, t              ↦ c.String c.Binary   when t = array_of (Range (Some 0) (Some 255)) natural
+  known, at, t         ↦ number t ▷ (Some n ↦ c.Numeric n; None ↦ structure known at t)
+
+structure : Known × ℤ × Type → c.Value ✗ Problem
+  known, at, Con w []  ↦ (find known.data w ▷ (
+      Some (DataFacts [] [Shape tag ts] False) ↦ find_facts known tag ▷ (
+      Some (TagFacts _ _ _ names) ↦ c.Struct (c.Record w (try_map (zip_with names ts (name, t ↦ (name, t))) (label, t ↦ field at label t))) when names ≠ [] ∧ #names = #ts ∧ usable (shown_name w);
+      _ ✗ invalid at (Con w []));
+      _ ✗ invalid at (Con w [])))
+  _, at, t             ✗ invalid at t
+
+field : ℤ × Text × Type → c.Field ✗ Problem
+  at, w, _  ✗ Problem at "NATIVE_EXPORT" ("choose a field name usable in C and C++ for `" ⧺ w ⧺ "`")   when ¬ usable w ∨ contains keywords w
+  at, w, t  ↦ number t ▷ (Some n ↦ c.Field w n; None ✗ Problem at "NATIVE_EXPORT" ("field `" ⧺ w ⧺ "` needs a fixed-width number, found " ⧺ show_type t))
+
+invalid : ℤ × Type → Problem
+  at, t ↦ Problem at "NATIVE_EXPORT" ("there is no unambiguous C layout for `" ⧺ show_type t ⧺ "`. Use a fixed-width number, Text, Array Byte or a record of numbers")
