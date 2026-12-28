@@ -42,6 +42,34 @@ describe("the reasons for a problem", () => {
     expect(reasons(source).fix).toBe(fix);
   });
 
+  const with_plan = (imports: string, name = "Plan") =>
+    imports + "\n\nconsume : " + name + " Text → Text\n  _ ↦ \"ok\"\n";
+
+  test.each([
+    ["use std/database/sqlite (checked_query)", "add `Plan` to `use std/database/sqlite (checked_query)`", "use std/database/sqlite (checked_query, Plan)", "Plan"],
+    ["use std/database/pg as db", "write `db.Plan`", "use std/database/pg as db", "db.Plan"],
+    ["use std/database/pg as pg\nuse std/database/sqlite as lite", "write `pg.Plan` or write `lite.Plan`", "use std/database/pg as pg\nuse std/database/sqlite as lite", "lite.Plan"],
+  ])("the hint uses the import in %s", (imports, fix, corrected, name) => {
+    expect(reasons(with_plan(imports)).fix).toBe(fix);
+    expect(checked(with_plan(corrected, name)).status).toBe(0);
+  });
+
+  test("when no import fits, every provider is shown and either choice works", () => {
+    const existing = "use std/text/text (split)";
+    const offers = ["std/database/pg", "std/database/sqlite"].map((path) => "use " + path + " (Plan)");
+    expect(reasons(with_plan(existing)).fix).toBe("add `" + offers.join("` or `") + "`");
+    for (const offer of offers) expect(checked(with_plan(existing + "\n" + offer)).status).toBe(0);
+  });
+
+  test("an imported project module takes priority and its own imports do not leak out", () => {
+    const root = write_files({
+      "main.heron": with_plan("use orders (name)"),
+      "orders.heron": "gives name, Plan\n\nuse std/database/pg as pg\n\nname = \"orders\"\nPlan A = Action A\n",
+    });
+    const result = run(compiler(), "", "check", "--json", join(root, "main.heron"));
+    expect(JSON.parse(result.stderr)).toMatchObject([{ code: "TYPE_UNKNOWN", fix: "add `Plan` to `use orders (name)`" }]);
+  });
+
   test.each([
     ["⇒ whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)", "⇒", "chosen =", "chosen = whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    ⇒ chosen"],
     ["x ← whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    ! x", "←", "x ← chosen", "chosen = whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    x ← chosen\n    ! x"],
