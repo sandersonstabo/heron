@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { compiler, run, write_files } from "../../heron.ts";
+import { pack, pin, project } from "../../tool/packages/inputs.ts";
 
 const program = String.raw`use std/data/blocks
 use std/encoding/hex
@@ -131,4 +132,36 @@ test.each(["debug", "release"])("replaying the same cases detects disagreement i
   const tested = run(compiler(), "", "test", `--profile=${profile}`, `${root}/picked.heron`);
   expect(tested.status).toBe(1);
   expect(tested.stdout).toMatch(/Without byte blocks\n\d+ passed\nWith byte blocks\nfailed .*picked\.heron\n  main .* ↦ "uses the plain branch"/u);
+});
+
+test("a JSON client with its own unrelated block_instructions runs once", () => {
+  const root = write_files({ "main.heron": `use std/format/json (decode)
+
+block_instructions : Text → Text
+  source ↦ decode source shape ▷ (title ↦ title; ✗ _ ↦ "bad title")
+
+main : Text → Text
+  source ↦ block_instructions source
+` });
+  const tested = run(compiler(), "", "test", `${root}/main.heron`);
+  expect(tested.status, tested.stderr).toBe(0);
+  expect(tested.stdout).not.toContain("byte blocks");
+  expect(tested.stdout.match(/\d+ passed/gu)).toHaveLength(1);
+});
+
+test("the resolved choice inside an installed package still checks both algorithms", () => {
+  const p = project("use tickets\n\nmain : Text → Text\n  source ↦ title source\n");
+  const archive = pack({ "tickets.heron": `gives title
+
+use std/data/blocks as bytes
+
+title : Text → Text
+  _ ↦ "wide" when bytes.block_instructions ()
+  _ ↦ "plain"
+` });
+  p.save("tickets.tgz", archive);
+  p.save("heron.packages", pin("tickets", archive, "tickets.tgz"));
+  const tested = p.command("test", "main.heron");
+  expect(tested.status, tested.stderr).toBe(1);
+  expect(tested.stdout).toMatch(/Without byte blocks\n\d+ passed\nWith byte blocks\nfailed .*main\.heron/u);
 });
