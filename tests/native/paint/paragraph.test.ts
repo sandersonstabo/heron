@@ -208,6 +208,36 @@ describe.skipIf(!fonts || !harfbuzz).each(["debug", "release"])("paragraphs in %
     expect(tabs.page.lines.flatMap((l) => l.spans).map((s) => s.x)).toEqual([0, 48, 96]);
   });
 
+  test("changing kerning or a final Arabic form spills into the next line without stranding letters", () => {
+    const text = "AV".repeat(9) + "\n" + "ب".repeat(20);
+    const latin = layout(text, { width: 43.99 }).page.lines.slice(0, 9);
+    expect(contents(text, latin)).toEqual(Array(9).fill("AV"));
+    const arabic = layout(text, { width: 50 }).page.lines.filter((l) => l.rtl);
+    expect(contents(text, arabic)).toEqual(Array(4).fill("ب".repeat(5)));
+    expect(arabic.every((l) => l.width <= 50)).toBe(true);
+  });
+
+  test("a soft hyphen changes the displayed run at a taken break and preserves byte offsets", () => {
+    const text = "co\u00adoperate";
+    expect(layout(text).page.width).toBe(layout("cooperate").page.width);
+    const { page, carets } = layout(
+      text,
+      { width: 46 },
+      { positions: [cursor(2), cursor(3), cursor(4, "Upstream"), cursor(4)] },
+    );
+    expect(contents(text, page.lines)).toEqual(["co\u00ad", "ope", "rate"]);
+    expect(page.lines[0]?.spans[0]?.run.text).toBe("co-");
+    expect(page.lines[0]?.width).toBe(layout("co-").page.width);
+    expect(carets[1]).toBeNull();
+    expect(carets[2]?.x).toBeGreaterThan(carets[0]?.x ?? 0);
+    expect(carets[3]?.y).toBeGreaterThan(carets[2]?.y ?? 0);
+    expect(layout(text, { width: 30 }).page.lines.every((l) => l.width <= 30)).toBe(true);
+    expect(contents("\u2066ab\u2069", layout("\u2066ab\u2069", { width: 0 }).page.lines)).toEqual([
+      "\u2066a",
+      "b\u2069",
+    ]);
+  });
+
   test("upstream and downstream select opposite sides of a wrap and of a bidi boundary", () => {
     const positions = [cursor(3, "Upstream"), cursor(3), cursor(12, "Upstream"), cursor(12)];
     const { page, carets } = layout("AA שלום aa", { width: 99 }, { positions });
