@@ -10,6 +10,34 @@ test("an inner branch inherits the outer guard but nothing from its sibling", ()
   expect(nested("b")).toEqual(["ℤ → 0‥255"]);
 });
 
+test("many exclusions prove exactly the remaining integer range", () => {
+  const negatives = Array.from({ length: 96 }, (_, i) => i + 1);
+  const result = (gap: number) => {
+    const tests = negatives.filter((i) => i !== gap).map((i) => `3 * n ≠ -${3 * i}`);
+    return found(`f : ℤ → Byte\n  n ↦ n when n ≥ -96 ∧ -2 * n ≥ -511 ∧ ${tests.join(" ∧ ")}\n  _ ↦ 0`);
+  };
+  expect(result(0)).toEqual([]);
+  for (const gap of [1, 48, 96]) expect(result(gap)).toEqual(["ℤ → 0‥255"]);
+});
+
+test("independent choices keep the enclosing comparison and a counterexample", () => {
+  const nested = (top: number) => {
+    const branches = Array.from({ length: 80 }, (_, i) => `(n mod ${i + 2} = 1 ▷ (True ↦ 0; False ↦ `);
+    return found(`f : ℤ → Byte\n  n ↦ (n ≥ 0 ∧ n ≤ ${top} ▷ (False ↦ 0; True ↦ ${branches.join("")}n${"))".repeat(branches.length)}))`);
+  };
+  expect(nested(255)).toEqual([]);
+  expect(nested(258)).toEqual(["ℤ → 0‥255"]);
+});
+
+test("many alternatives involving two names retain the facts true on all paths", () => {
+  const result = (order: string) => {
+    const tests = Array.from({ length: 64 }, (_, i) => `x + y ≠ ${i}`);
+    return found(`f : ℤ × ℤ → Byte\n  x, y ↦ x when 0 ≤ x ∧ x ${order} y ∧ y ≤ 255 ∧ ${tests.join(" ∧ ")}\n  _, _ ↦ 0`);
+  };
+  expect(result("≤")).toEqual([]);
+  expect(result("≥")).toEqual(["ℤ → 0‥255"]);
+});
+
 describe("a value is in a range when", () => {
   test.each([
     ["a guard says so", "f : ℤ → Byte\n  n  ↦ n   when n ≥ 0 ∧ n ≤ 255\n  _  ↦ 0"],
