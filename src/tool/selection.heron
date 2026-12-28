@@ -1,0 +1,98 @@
+gives selected, restored
+
+use data/table
+use library/index
+use native/binary (Bin, word, long, signed)
+use native/link (Plan)
+use native/object
+use native/select
+use std/data/array (array_of, list_of)
+use std/data/list (try_map, flatten, numbered)
+use tool/record (agrees)
+use tool/terms (list)
+
+selected : Plan → Text
+  plan ↦ rows plan.roots field ⧺ rows plan.selection.units chosen ⧺ rows (root_first plan.selection.symbols []) definition
+
+rows : ∀ A. List A × (A → Text) → Text
+  items, packed ↦ natural (#items) ⧺ join (map items packed) ""
+
+definition : (Text × Definition) → Text
+  w, Provided              ↦ natural 0 ⧺ field w
+  w, Storage n a           ↦ natural 1 ⧺ field w ⧺ natural n ⧺ natural a
+  _, InObject id _ symbol  ↦ natural (id + 2) ⧺ natural symbol.index
+
+chosen : Unit → Text
+  u ↦ natural u.index ⧺ natural u.origin ⧺ natural u.file.start ⧺ field u.file.name ⧺ rows headers section ⧺ rows (list_of u.file.symbols) symbol ⧺ rows skipped natural
+      where headers = list_of u.file.sections, skipped = map (keep headers (s ↦ ¬ present u s.index)) (s ↦ s.index)
+
+section : Section → Text
+  s ↦ field s.name ⧺ natural s.kind ⧺ natural s.flags ⧺ natural s.size ⧺ natural s.alignment ⧺ natural s.offset ⧺ natural s.link ⧺ natural s.info ⧺ natural s.stride
+
+symbol : Symbol → Text
+  s ↦ field s.name ⧺ natural (s.kind * 4 + (s.binding ▷ (Local ↦ 0; Global ↦ 1; Weak ↦ 2))) ⧺ natural s.visibility ⧺ natural s.size ⧺ location s.location
+
+location : Location → Text
+  Undefined    ↦ natural 0
+  Absolute n   ↦ natural 1 ⧺ natural n
+  Common a     ↦ natural 2 ⧺ natural a
+  Defined i n  ↦ natural (i + 3) ⧺ natural n
+
+restored : List (Text × Bin) × Text → Maybe Plan
+  _, ""          ↦ None
+  files, record  ↦ reopened (array_of (map files (_, b ↦ b))) (bytes record) ▷ (plan ↦ Some plan; ✗ _ ↦ None)
+
+reopened : Array Bin × Bin → Plan ✗ Invalid
+  files, b ↦ Plan {roots, selection = Selection {units, symbols}}
+      where (roots, i) = list b 0 read_field, (units, j) = list b i (b, at ↦ read_unit files b at),
+            objects = fold units Bare (seen, u ↦ put_number seen u.index u.file),
+            (names, end) = list b j (b, at ↦ read_definition objects b at), _ = agrees (end = #b),
+            symbols = fold names Empty (seen, (w, d) ↦ put seen w d)
+
+read_definition : Numbered Object × Bin × ℤ → (Text × Definition) × ℤ ✗ Invalid
+  objects, b, at ↦ number b at ▷ (
+      0, pos ↦ read_field b pos ▷ (name, end ↦ ((name, Provided), end));
+      1, pos ↦ ((name, Storage size alignment), end)
+      where (name, i) = read_field b pos, (size, j) = number b i, (alignment, end) = number b j;
+      id, pos ↦ ((s.name, InObject (id - 2) file.name s), end)
+      where file = find_number objects (id - 2) ▷ (Some value ↦ value; None ✗ Invalid),
+      (slot, end) = number b pos, s = get file.symbols slot)
+
+get : ∀ A. Array A × ℤ → A ✗ Invalid
+  a, i  ↦ item_at a i   when 0 ≤ i ∧ i < #a
+  _, _  ✗ Invalid
+
+read_unit : Array Bin × Bin × ℤ → Unit × ℤ ✗ Invalid
+  files, b, at ↦ (Unit {index, origin, file, omitted}, next)
+      where (index, i) = number b at, (origin, j) = number b i, (start, k) = number b j, (name, m) = read_field b k,
+            data = get files origin, (headers, n) = list b m (b, pos ↦ read_section data start b pos),
+            (names, p) = list b n read_symbol, (skipped, next) = list b p number,
+            sections = array_of (map (numbered headers) (i, h ↦ h {index = i})),
+            symbols = array_of (map (numbered names) (i, s ↦ s {index = i})),
+            relocations = flatten (try_map (keep headers (s ↦ s.kind = 4)) (s ↦ relocated sections s)),
+            file = Object {name, start, sections, symbols, relocations, groups = []},
+            omitted = fold skipped Bare (seen, i ↦ put_number seen i True)
+
+read_section : Bin × ℤ × Bin × ℤ → Section × ℤ ✗ Invalid
+  data, start, b, at ↦ (Section {index = 0, name, kind, flags, size, alignment, offset, link, info, stride, content}, next)
+      where (name, i) = read_field b at, (kind, j) = number b i, (flags, k) = number b j, (size, m) = number b k,
+            (alignment, n) = number b m, (offset, p) = number b n, (link, q) = number b p, (info, r) = number b q, (stride, next) = number b r,
+            content = kind = 8 ∨ kind = 0 ▷ (True ↦ part data 0 0; False ↦ part data (start + offset) size when start + offset + size ≤ #data; False ✗ Invalid)
+
+read_symbol : Bin × ℤ → Symbol × ℤ ✗ Invalid
+  b, at ↦ (Symbol {index = 0, name, binding, kind = info / 4, visibility, size, location}, next)
+      where (name, i) = read_field b at, (info, j) = number b i, (visibility, k) = number b j, (size, m) = number b k,
+            binding = info mod 4 ▷ (0 ↦ Local; 1 ↦ Global; 2 ↦ Weak; _ ✗ Invalid),
+            (location, next) = number b m ▷ (0, n ↦ (Undefined, n); code, n ↦ number b n ▷ (value, end ↦ (code ▷ (1 ↦ Absolute value; 2 ↦ Common value; _ ↦ Defined (code - 3) value), end)))
+
+relocated : Array Section × Section → List Relocation ✗ Invalid
+  sections, s ↦ allocated (get sections s.info) ▷ (True ↦ moves s.info s.content (#s.content) []; False ↦ [])
+
+moves : ℤ × Bin × ℤ × List Relocation → List Relocation ✗ Invalid
+  _, _, 0, output          ↦ output
+  section, b, end, output  ↦ moves section b at next   when end ≥ 24
+      where at = end - 24,
+            next = word b (at + 8) ▷ (0 ↦ output; code ↦ method_of code ▷ (
+            Some method ↦ Relocation {section, offset = long b at, method, symbol = word b (at + 12), addend = signed (long b (at + 16))} ∷ output;
+            None ✗ Invalid))
+  _, _, _, _               ✗ Invalid
