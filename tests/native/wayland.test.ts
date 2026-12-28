@@ -13,6 +13,8 @@ const root = write_files({
   "client.heron": source,
   "events.heron": read(join(library, "events.heron")),
   "window.heron": read(join(library, "window.heron")),
+  "picture.heron": read(join(library, "picture.heron")),
+  "main.heron": read(join(library, "main.heron")),
   "laws.heron": read(join(fixtures, "laws.heron")),
 });
 const peer = new_path("compositor");
@@ -56,6 +58,13 @@ test("a frame must be presented or skipped exactly once before using the window 
     Effect.runSync(Effect.try(() => writeFileSync(file, bad)));
     expect(run(compiler(), "", "check", file).stderr).toContain(diagnostic);
   }
+});
+
+test.skipIf(distribution === "")("the example reports an unreachable display on its own line", () => {
+  const lake = build(join(root, "main.heron"), "build");
+  const result = run("env", "", "-u", "WAYLAND_SOCKET", "WAYLAND_DISPLAY=" + new_path("absent"), lake);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toBe("cannot connect to Wayland, check WAYLAND_DISPLAY and XDG_RUNTIME_DIR\n");
 });
 
 describe.each(["debug", "release"])("Wayland in a %s executable", { skip: distribution === "" }, (profile) => {
