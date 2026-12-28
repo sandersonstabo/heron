@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -5,10 +6,50 @@ import { expect, test } from "vitest";
 import { digest, entry, module_text, pack, pin, project, tar } from "./inputs.ts";
 
 const module_file = entry("salute.heron", module_text("hello"));
-const pax = (value: string) => {
-  const size = Buffer.byteLength(value) + 4;
-  return entry("pax", `${size} ${value}\n`, "x");
-};
+const pax_text = (value: string) => `${Buffer.byteLength(value) + 4} ${value}\n`;
+const pax = (value: string) => entry("pax", pax_text(value), "x");
+
+test("a git archive with a global commit ID and version folder installs, global path and size changes do not", () => {
+  const p = project();
+  p.save("salute.heron", module_text("From git"));
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: p.cwd });
+    expect(result.status, result.stderr.toString()).toBe(0);
+    return result.stdout;
+  };
+  git("init", "-q");
+  git("add", "salute.heron");
+  git(
+    "-c",
+    "user.name=Heron",
+    "-c",
+    "user.email=test@example.org",
+    "commit",
+    "--no-gpg-sign",
+    "-qm",
+    "Publish",
+  );
+  const release = git("archive", "--format=tar.gz", "--prefix=name-1.0/", "HEAD");
+  const site = project();
+  site.save("salute.tar.gz", release);
+  const added = site.command("add", "salute.tar.gz");
+  expect(added.status, added.stderr).toBe(0);
+  expect(site.command("build").status).toBe(0);
+  expect(site.output()).toBe("From git");
+  for (const note of [
+    "path=salute.heron",
+    "linkpath=x",
+    "size=" + Buffer.byteLength(module_text("hello")),
+  ]) {
+    const bad = project();
+    bad.save(
+      "global.tar",
+      tar(entry("pax_global_header", pax_text("comment=test") + pax_text(note), "g"), module_file),
+    );
+    expect(bad.command("add", "global.tar").stderr, note).toContain("global");
+    expect(readdirSync(bad.store)).toEqual([]);
+  }
+});
 
 test("unsafe and colliding paths are rejected before a single member is written", () => {
   const p = project();
