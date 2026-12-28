@@ -4,7 +4,8 @@ use data/slots
 use data/list
 use data/table
 use machine/code
-use machine/features (Features, x86_64)
+use machine/features as cpu (Feature, Features, x86_64)
+use machine/scalar (extract, zero_high)
 use machine/encode
 use core/alive
 use core/layout
@@ -81,6 +82,9 @@ term : Env × List Held × Term × Work → Code × Work
   env, held, Set u (Math "*" x (Word a)) (Alive _ (Set v (Math "+" (Var y) (Word b)) t)), w  ↦ (sequence [spill, first, multiply_constant to from scale, offset_address to to offset, rest], done)
       when env.quick ∧ u = y ∧ ¬ is_pointer u ∧ ¬ is_pointer v ∧ is_flat_atom x ∧ fits_word (a / 2) ∧ fits_word (b - a / 2) ∧ ¬ is_live (later_live t) u
       where scale = a / 2, offset = b - scale, (first, from) = in_register held x rax, (to, after, spill) = placed held v (later_live t) [], (rest, done) = term env after (past_live t) (with_top w after)
+  env, held, Set u (Math op x (Word a)) (Alive _ (Set v (Math mask (Var y) (Word b)) t)), w  ↦ (sequence [spill, first, field env.features to from (field_start op a) (field_mask op mask b) (op ≠ "%≫"), rest], done)
+      when env.quick ∧ u = y ∧ is_flat_atom x ∧ ¬ is_pointer u ∧ ¬ is_pointer v ∧ (op = "/" ∨ op = "≫" ∨ op = "%≫") ∧ field_fits (field_start op a) (field_mask op mask b) ∧ ¬ is_live (later_live t) u
+      where (first, from) = in_register held x rax, (to, after, spill) = placed held v (later_live t) [], (rest, done) = term env after (past_live t) (with_top w after)
   env, held, Set v (Math p a b) (Alive live t), w  ↦ double_block env held [] (Set v (Math p a b) (Alive live t)) w         when env.quick ∧ is_double_math p
   env, held, Set v (Math p a b) (Alive _ (Mind (Drop i) t)), w  ↦ (sequence [warm, spill, code, move to rax, rest], done)
       when env.quick ∧ slow_function p ≠ None ∧ tested_operand p a b i
@@ -320,8 +324,38 @@ calculation : List Held × ℤ × Text × Atom × Atom × Term × Code × Work �
 single : Calculation → Code
   c ↦ then c.setup (guarded c.tests (then c.step (as_tagged c.form rax)) c.overflow c.slow)
 
+field_fits : ℤ × ℤ → Bool
+  start, mask ↦ start > 0 ∧ width > 0 ∧ start + width ≤ 64   where width = power_of (mask + 1)
+
+field_start : Text × ℤ → ℤ
+  "/", n   ↦ power_of (n / 2)
+  "≫", n   ↦ n / 2
+  "%≫", n  ↦ n / 2
+  _, _     ↦ 0
+
+field_mask : Text × Text × ℤ → ℤ
+  "%≫", "%∧", n  ↦ n
+  "%≫", _, _     ↦ 0
+  _, "mod", n    ↦ n - 2
+  _, "and", n    ↦ n
+  _, _, _        ↦ 0
+
+field : Features × ℤ × ℤ × ℤ × ℤ × Bool → Code
+  target, to, from, start, mask, tagged ↦ then bits (tagged ▷ (True ↦ or_constant to 1; False ↦ Nothing))
+      where bits = cpu.has target Bmi1 ▷ (
+                True ↦ extract to from start (power_of (mask + 1));
+                False ↦ sequence [copied to from, shift_right to start, low_part target to to mask])
+
+low_part : Features × ℤ × ℤ × ℤ → Code
+  _, to, from, 0xFFFFFFFF  ↦ move_half to from
+  _, to, from, mask        ↦ then (copied to from) (and_constant to mask)   when fits_word mask
+  target, to, from, mask   ↦ zero_high to from (power_of (mask + 1))        when to ≠ from ∧ cpu.has target Bmi2
+  _, to, from, mask        ↦ sequence [copied to from, constant rcx mask, both_bits to rcx]
+
 calculated : Features × Text × List Held × Atom × Atom × ℤ × Bool → Code
-  target, w, held, a, b, to, grows ↦ float_code target w ▷ (
+  target, "mod", held, a, Word n, to, _  ↦ then first (low_part target to x (n - 2))   when is_flat_atom a ∧ power_of (n / 2) > 0   where (first, x) = in_register held a rax
+  _, "/", held, a, Word n, to, _         ↦ sequence [brought held a to, shift_right_signed to (power_of (n / 2)), or_constant to 1]   when is_flat_atom a ∧ power_of (n / 2) > 0
+  target, w, held, a, b, to, grows       ↦ float_code target w ▷ (
       Nothing ↦ math w held a b to grows;
       code ↦ sequence [moves_code [(rax, source_of held a), (rcx, source_of held b)], code, move to rax])
 
@@ -337,7 +371,6 @@ math : Text × List Held × Atom × Atom × ℤ × Bool → Code
   "%*", held, a, Word n, to, _     ↦ then first (multiply_constant to x n)                    when fits_word n                          where (first, x) = in_register held a rax
   "%≫", held, a, Word n, to, _     ↦ then (brought held a to) (shift_right to (n / 2))        when n ≤ 127
   "%⊕", held, a, b, to, _          ↦ sequence [first, second, to = y ▷ (True ↦ differing_bits to x; False ↦ then (copied to x) (differing_bits to y))]   where (first, x) = in_register held a rax, (second, y) = in_register held b rcx
-  "mod", held, a, Word n, to, _    ↦ then (brought held a to) (fits_word (n - 2) ▷ (True ↦ and_constant to (n - 2); False ↦ then (constant rcx (n - 2)) (both_bits to rcx)))   when is_flat_atom a ∧ power_of (n / 2) > 0
   w, held, a, b, to, grows         ↦ then (single (arithmetic w held a b grows Nothing)) (move to rax)
 
 right_operand : List Held × Text × Atom → Code × ℤ

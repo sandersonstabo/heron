@@ -124,3 +124,42 @@ test.each(["release", "debug"])("shared operands survive a failure or an early r
   });
   expect(answers_of(interrupted, profile)(values.map(String))).toEqual(expected);
 });
+
+const slices = [[1, 31], [4, 59], [4, 60], [32, 32], [32, 33], [60, 8], [63, 1], [64, 5]] as const;
+const fields = `use std/number/integer (whole)
+use std/text/text (lines)
+
+W = ℤ mod 2^64
+
+main : Text → Text
+  t ↦ join (map (lines t) shown) "\\n"
+
+shown : Text → Text
+  t ↦ join (map [${slices.flatMap(([start, width]) => [
+    `(x / ${1n << BigInt(start)}) mod ${1n << BigInt(width)}`,
+    `(x ≫ ${start}) ∧ ${(1n << BigInt(width)) - 1n}`,
+    `residue ((y ≫ ${start}) ∧ ${(1n << BigInt(width)) - 1n})`,
+  ]).join(", ")}, x mod 4294967296, x mod 68719476736, x, z mod 65536, z] decimal) " "
+      where n = whole t ▷ (i ↦ i; ✗ _ ↦ 0), x = (n mod 2305843009213693952) - 1152921504606846976, y = n mod W, z = x / 256
+`;
+
+test.each(["x86-64", "native"])("field extraction preserves sign bits and later uses with %s", (target) => {
+  const dir = write_files({ "main.heron": fields });
+  const exe = dir + "/main";
+  const built = run(compiler(), "", "build", "--profile=release", "--features=" + target, dir + "/main.heron", exe);
+  expect(built.status, built.stderr).toBe(0);
+  const values = Array.from({ length: 66 }, (_, i) => 1n << BigInt(i)).flatMap((n) => [-n, -n + 1n, n - 1n, n]);
+  const expected = values.map((n) => {
+    const x = BigInt.asUintN(61, n) - (1n << 60n);
+    const y = BigInt.asUintN(64, n);
+    const results = slices.flatMap(([start, width]) => {
+      const bits = (v: bigint) => BigInt.asUintN(width, v >> BigInt(start));
+      return [bits(x), bits(x), bits(y)];
+    });
+    const z = x >> 8n;
+    return [...results, BigInt.asUintN(32, x), BigInt.asUintN(36, x), x, BigInt.asUintN(16, z), z].join(" ");
+  });
+  const result = run(exe, values.join("\n"));
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.split("\n")).toEqual(expected);
+});
