@@ -1,11 +1,12 @@
-gives searched, search_call
+gives searched, search_call, runs
 
 use core/term
 use machine/features (Feature, Features, has)
 use std/data/bits (bit_length, is_power_of_two)
 use core/rename (top_number)
-use core/edges (gotos)
-use core/induction (opposite)
+use core/edges (gotos, gotos_changed, argument)
+use data/table as tables
+use core/induction (opposite, delta_of)
 use data/slots
 use machine/encode (equal, not_equal, less, greater_equal)
 use core/bytes (all_bytes, tested)
@@ -15,16 +16,21 @@ Value  = Outside Atom ⊎ Offset Atom ⊎ Length Atom ℤ ⊎ Loaded Lane ⊎ Ot
 Target = Result ⊎ Leave ℤ
 Tested = In Lane ℤ ⊎ Same Lane Lane
 Path   = Back ⊎ End Target Atom ⊎ Seek Tested Target (Maybe Atom) (Maybe Lane) ⊎ Unknown
-Env    = Env {label : ℤ, index : ℤ, step : Atom, names : Slots Value, joins : Slots Path}
+Env    = Env {label : ℤ, index : ℤ, step : Atom, equality : Bool, names : Slots Value, joins : Slots Path}
 
 searched : Def × Term → Term
-  d, Loops [Stage l vs body] (Goto k xs)  ↦ gotos l body ▷ (
-      [args] ↦ cursor vs xs args ▷ (
-      Some (v, first, step) ↦ replaced d l first (path (Env {label = l, index = v, step, names, joins = Vacant}) body) slow where names = with_slot (blocked vs Vacant) v (Offset (Word 1));
-      None ↦ slow);
-      _ ↦ slow)   when l = k
+  d, Loops [Stage l vs body] (Goto k xs)  ↦ scanned l vs body xs True ▷ (
+      Some (first, result) ↦ replaced d l first result slow;
+      None ↦ slow)   when l = k
       where slow = Loops [Stage l vs body] (Goto k xs)
   _, t  ↦ t
+
+scanned : ℤ × List ℤ × Term × List Atom × Bool → Maybe (Atom × Path)
+  l, vs, body, xs, equality ↦ gotos l body ▷ (
+      [args] ↦ cursor vs xs args ▷ (
+      Some (v, first, step) ↦ Some (first, path (Env {label = l, index = v, step, equality, names, joins = Vacant}) body) where names = with_slot (blocked vs Vacant) v (Offset (Word 1));
+      None ↦ None);
+      _ ↦ None)
 
 blocked : List ℤ × Slots Value → Slots Value
   [], table      ↦ table
@@ -96,8 +102,8 @@ choice : Env × ℤ × Value × Value × Path × Path → Path
   _, _, _, _, _, _                              ↦ Unknown
 
 bounded : Env × ℤ × Atom × Value × Path × Path → Path
-  env, c, base, limit, yes, no  ↦ guarded env base limit yes no (c = not_equal)   when c = less ∨ c = not_equal
-  env, c, base, limit, yes, no  ↦ guarded env base limit no yes (c = equal)       when c = greater_equal ∨ c = equal
+  env, c, base, limit, yes, no  ↦ guarded env base limit yes no (c = not_equal)   when c = less ∨ env.equality ∧ c = not_equal
+  env, c, base, limit, yes, no  ↦ guarded env base limit no yes (c = equal)       when c = greater_equal ∨ env.equality ∧ c = equal
   _, _, _, _, _, _              ↦ Unknown
 
 guarded : Env × Atom × Value × Path × Path × Bool → Path
@@ -160,3 +166,49 @@ class_table : ℤ × ℕ × Text → Maybe Text
       when n > 0
       where i = (16 - n) mod 16, column = (bits ≫ i) ∧ 0x0001000100010001
   _, _, t     ↦ Some t
+
+runs : ℤ × List ℤ × Term × List Atom × tables.Table Def × ℤ × (Atom × Atom → Bool) → Maybe Term × List Text
+  l, vs, Invoke [i] (Direct p) [a, Var at, end] None t, xs, defs, n, sized  ↦ following a i end t ▷ (
+      Some (b, q, body) ↦ (delimiters defs p, delimiters defs q) ▷ (
+      Some before, Some after ↦ class_table after 16 "" ▷ (
+          Some table ↦ (Some (Loops [Stage l (vs ⧺ [mask, base]) (Invoke [i, b, bits, origin] (Direct "%next_run") [a, Var at, Var mask, Var base, Quoted table] None more)] (Goto l (xs ⧺ [Word 0, Word 0]))), [p, q])
+          where mask = n + 1, base = n + 3, bits = n + 5, origin = n + 7, more = gotos_changed body l (args ↦ Goto l (args ⧺ [Var bits, Var origin]));
+          None ↦ (None, [p, q]))
+      when before = all_bytes - after ∧ after > 0 ∧ after < 2^64 ∧ advances l vs at b (-1) body;
+      _, _ ↦ (None, [p, q]));
+      None ↦ (None, []))
+      when sized a end ∧ argument at vs xs = Word 1
+  _, _, _, _, _, _, _  ↦ (None, [])
+
+following : Atom × ℤ × Atom × Term → Maybe (ℤ × Text × Term)
+  a, i, end, Set v (Truth asked) t          ↦ following a i end t ▷ (
+      Some (b, q, body) ↦ Some (b, q, Set v (Truth asked) body);
+      None ↦ None)
+  a, i, end, Branch (Ordered c x y) yes no  ↦ (x = Var i ▷ (True ↦ c; False ↦ opposite c)) ▷ (
+      k ↦ run_end a i end yes no when k = greater_equal;
+      k ↦ run_end a i end no yes when k = less;
+      _ ↦ None)
+      when x = Var i ∧ y = end ∨ y = Var i ∧ x = end
+  _, _, _, _                                ↦ None
+
+run_end : Atom × ℤ × Atom × Term × Term → Maybe (ℤ × Text × Term)
+  a, i, end, stop, Set v op (Invoke [b] (Direct q) [data, Var j, limit] None rest)  ↦ Some (b, q, Branch (Ordered greater_equal (Var i) end) stop (Set v op rest))
+      when data = a ∧ limit = end ∧ v = j ∧ delta_of i op = 1
+  a, i, end, stop, Invoke [b] (Direct q) [data, Var j, limit] None rest  ↦ Some (b, q, Branch (Ordered greater_equal (Var i) end) stop rest)
+      when data = a ∧ limit = end ∧ i = j
+  _, _, _, _, _  ↦ None
+
+advances : ℤ × List ℤ × ℤ × ℤ × ℤ × Term → Bool
+  l, vs, i, b, v, Set x op t           ↦ advances l vs i b (delta_of b op = 1 ▷ (True ↦ x; False ↦ v)) t
+  l, vs, i, b, v, Invoke _ _ _ None t  ↦ advances l vs i b v t
+  l, vs, i, b, v, Branch _ x y         ↦ advances l vs i b v x ∧ advances l vs i b v y
+  l, vs, i, b, v, Join _ _ x y         ↦ advances l vs i b v x ∧ advances l vs i b v y
+  l, vs, i, _, v, Goto k args          ↦ k ≠ l ∨ v ≥ 0 ∧ argument i vs args = Var v
+  l, _, _, _, _, t                     ↦ gotos l t = []
+
+delimiters : tables.Table Def × Text → Maybe ℤ
+  defs, name ↦ tables.find defs name ▷ (
+      Some (Def _ [data, start, end] _ _ _ _ (Loops [Stage l vs body] (Goto k xs))) ↦ scanned l vs body xs False ▷ (
+      Some (Var from, Seek (In (Lane (Var a) (Word 1) 3) bits) Result (Some (Var b)) None) ↦ Some bits when data = a ∧ b = end ∧ from = start;
+      _ ↦ None) when l = k;
+      _ ↦ None)

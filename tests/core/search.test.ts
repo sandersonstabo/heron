@@ -68,3 +68,20 @@ main : Text → Text
     else expect(result.stdout).toBe("65");
   }
 });
+
+test.each(["debug", "release"])("consecutive searches keep the exact runs across block boundaries in %s", (profile) => {
+  const source = String.raw`use std/text/text (lines, words)
+
+collect : Text → Text
+  t ↦ join (fold (words t) [] (acc, word ↦ word ∷ acc)) "|"
+
+main : Text → Text
+  t ↦ join (map (lines t) collect) "\n"
+`;
+  const inputs = Array.from({ length: 130 }, (_, n) => {
+    const word = "x".repeat(n);
+    const spaces = " \t".repeat(n);
+    return [spaces, word, "a b " + word + "🐦" + word + " c", spaces + "λ" + spaces + word, "a \tb\r".repeat(n) + "z", word + " \0\tβ  "];
+  }).flat();
+  expect(answers_of(source, profile)(inputs)).toEqual(inputs.map((s) => s.split(/[ \t\r]+/).filter(Boolean).reverse().join("|")));
+});
