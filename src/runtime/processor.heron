@@ -1,9 +1,12 @@
-gives processor_report, survey
+gives processor_report, guarded, for_reload
 
+use data/list (any)
 use machine/code
 use machine/encode
+use machine/features (Feature, Features, feature_name, has)
+use machine/link (Piece)
 use machine/processor
-use runtime/layout (zero)
+use runtime/layout (zero, request)
 
 cpuid  = bytes [0x0F, 0xA2]
 xgetbv = bytes [0x0F, 0x01, 0xD0]
@@ -26,3 +29,46 @@ basic = sequence [constant rax 1, zero rcx, cpuid, record Signature rax, record 
 
 more = sequence [constant rax 7, zero rcx, cpuid, record Extensions rbx, record More rcx, record Extra rdx, test_bits rax rax,
     skip equal (sequence [constant rax 7, constant rcx 1, cpuid, record SubleafA rax, record SubleafD rdx])]
+
+guarded : List Piece → List Piece
+  pieces ↦ protected pieces (needed pieces)
+
+for_reload : Features × List Piece → List Piece ✗ Text
+  host, pieces ↦ keep used (f ↦ ¬ has host f) ▷ (
+      [] ↦ protected pieces used;
+      missing ✗ reason ⧺ " " ⧺ join (map missing feature_name) " " ⧺ rebuild)
+      where used = needed pieces
+
+needed : List Piece → List Feature
+  pieces ↦ reverse (fold pieces [] (found, Piece _ code ↦ uses code found))
+
+uses : Code × List Feature → List Feature
+  Chunk _ fixes, found  ↦ fold fixes found (so_far, (_, c) ↦ uses c so_far)
+  Then _ a b, found     ↦ uses b (uses a found)
+  Block _ c, found      ↦ uses c found
+  Loop _ c, found       ↦ uses c found
+  Requires f, found     ↦ f ∷ found   when ¬ any found (g ↦ g = f)
+  _, found              ↦ found
+
+protected : List Piece × List Feature → List Piece
+  pieces, []    ↦ pieces
+  pieces, used  ↦ map pieces (Piece "%start" code ↦ Piece "%start" (then (startup used) code); p ↦ p)
+
+reason  = "This CPU or operating system lacks"
+rebuild = ". Rebuild with --features=x86-64."
+
+startup : List Feature → Code
+  used ↦ sequence [
+      push rdi, push rsi, push rdx, push rbx, subtract_constant rsp report_size, move rdi rsp, survey, zero rbx,
+      sequence (map used checked), test_bits rbx rbx, skip equal (sequence [message (rebuild ⧺ "\n"), constant rdi 1, request 231]),
+      add_constant rsp report_size, pop rbx, pop rdx, pop rsi, pop rdi]
+
+checked : Feature → Code
+  feature ↦ sequence [zero r8, sequence (map (requirements feature) lacking), test_bits r8 r8,
+      skip equal (sequence [test_bits rbx rbx, skip not_equal (message reason), message (" " ⧺ feature_name feature), constant rbx 1])]
+
+lacking : Register × ℤ → Code
+  reg, mask ↦ sequence [load_half rax rsp (offset reg), constant rcx mask, both_bits rax rcx, differing_bits rax rcx, either_bits r8 rax]
+
+message : Text → Code
+  t ↦ sequence [constant rdi 2, Quote rsi t, load rdx rsi 16, load rsi rsi 8, request 1]
