@@ -5,6 +5,7 @@ use machine/code
 use machine/encode
 use machine/features (Feature, Features, has)
 use machine/vector
+use machine/lanes
 
 slide : Features × ℤ × ℤ × ℤ → Code
   features, to, layout, c ↦ sequence [low_bits rcx 1, skip equal (sequence [
@@ -38,14 +39,9 @@ stop_when : ℤ → ℤ
   c  ↦ 1   when c = greater_equal
   _  ↦ 2
 
-packed_compare : Bool × ℤ → Opcode
-  True, 2       ↦ Opcode Map3a P66 False 0x1F
-  False, 2      ↦ Opcode Map3a P66 False 0x1E
-  signed, step  ↦ Opcode Map3a P66 (step = 1) (signed ▷ (True ↦ 0x3F; False ↦ 0x3E))
-
 wide_move : ℤ × ℤ × ℤ × ℤ → Code
   to, scratch, layout, c ↦ block (sequence [
-      evex (Opcode Map38 P66 False (step ▷ (0 ↦ 0x7A; 1 ↦ 0x7B; _ ↦ 0x7C))) Zmm Unmasked Full 0 0 (Register rcx),
+      broadcast_512 step rcx,
       block (sequence [
           block (loop (sequence [compare_constant to lanes, LeaveIf below 1,
               inspect Unmasked Unmasked, LeaveIf not_equal 2,
@@ -55,24 +51,22 @@ wide_move : ℤ × ℤ × ℤ × ℤ → Code
           shift (Merge 2), constant to 0, Leave 1]),
       mask_to_word scratch 1, highest_bit rcx scratch, masked (-2), shift (Merge 2), one_more_than_sum to to rcx (1 - lanes)])
       where step = step_of layout mod 3, width = width_of layout, lanes = 64 / width,
-            transfer = (op ↦ Opcode Map0f (step = 2 ▷ (True ↦ Pf3; False ↦ Pf2)) (step = 1) op),
-            shift = (mask ↦ evex (transfer 0x7F) Zmm mask Full 1 0 (Indexed rax to step (width - 64))),
-            inspect = (active, mask ↦ sequence [evex (transfer 0x6F) Zmm active Full 1 0 (Indexed rax to step (-64)),
-                evex (packed_compare (is_signed layout) step) Zmm mask Full 1 1 (Register 0), bytes [stop_when c],
-                vex (Opcode Map0f NoPrefix True 0x98) False 1 0 (Register 1)]),
+            shift = (mask ↦ store_512 step mask (Indexed rax to step (width - 64)) 1),
+            inspect = (active, mask ↦ sequence [load_512 step active 1 (Indexed rax to step (-64)),
+                compare_512 (is_signed layout) step mask 1 1 (Register 0) (stop_when c),
+                test_mask 1]),
             masked = (bits ↦ sequence [constant scratch bits, small_shift_left scratch, vex (Opcode Map0f Pf2 True 0x92) False 2 0 (Register scratch)])
 
 narrow_move : ℤ × ℤ × ℤ → Code
   to, layout, c ↦ sequence [
-      vex (Opcode Map0f P66 False 0x6E) False 0 0 (Register rcx),
-      vex (Opcode Map38 P66 False (step ▷ (0 ↦ 0x78; 1 ↦ 0x79; _ ↦ 0x58))) True 0 0 (Register 0),
-      all_ones ▷ (True ↦ vex (Opcode Map0f P66 False 0x74) True 3 3 (Register 3); False ↦ Nothing),
+      broadcast_256 step rcx,
+      all_ones ▷ (True ↦ equal_256 0 True 3 3 (Register 3); False ↦ Nothing),
       block (loop (sequence [compare_constant to lanes, LeaveIf below 1,
-          vex (Opcode Map0f Pf3 False 0x6F) True 1 0 (Indexed rax to step (-32)),
+          load_256 True 1 (Indexed rax to step (-32)),
           same ▷ (True ↦ Nothing; False ↦ vex (extreme layout upper) True 2 1 (Register 0)),
-          vex (Opcode Map0f P66 False (step ▷ (0 ↦ 0x74; 1 ↦ 0x75; _ ↦ 0x76))) True 2 (same ▷ (True ↦ 1; False ↦ 2)) (Register 0),
+          equal_256 step True 2 (same ▷ (True ↦ 1; False ↦ 2)) (Register 0),
           vex (Opcode Map38 P66 False 0x17) True 2 0 (Register (all_ones ▷ (True ↦ 3; False ↦ 2))), LeaveIf (all_ones ▷ (True ↦ above_equal; False ↦ not_equal)) 1,
-          vex (Opcode Map0f Pf3 False 0x7F) True 1 0 (Indexed rax to step (width - 32)),
+          store_256 (Indexed rax to step (width - 32)) 1,
           subtract_constant to lanes, Leave 0]))]
       where step = step_of layout mod 3, width = width_of layout, lanes = 32 / width, same = c = equal ∨ c = not_equal,
             upper = c = greater ∨ c = less_equal, all_ones = c = equal ∨ c = less_equal ∨ c = greater_equal
