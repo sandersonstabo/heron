@@ -122,13 +122,16 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
     expect(result.bytes.toString("hex")).toBe(row.repeat(23));
   });
 
-  test("drawing a second frame leaves the first independent of the mapped buffer", () => {
-    const twice = renderer.replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    (gpu, blank) ← (gpu, encoded width height []) @ draw_scene
+  test("readback survives growing and reusing the vertex buffer and clearing the scene", () => {
+    const several = renderer.replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    more = commands ▷ (_ ∷ rest ↦ commands ⧺ rest; [] ↦ [])
+    (gpu, larger) ← (gpu, encoded width height more) @ draw_scene
+    (gpu, again) ← (gpu, encoded width height commands) @ draw_scene
+    (gpu, blank) ← (gpu, encoded width height []) @ draw_scene
     ← gpu @ close_renderer
-    ! (pixels = blank ▷ (True ↦ "same image"; False ↦ name), pixels)`);
-    expect(twice).not.toBe(renderer);
+    ! (pixels = larger ∧ pixels = again ∧ pixels ≠ blank ▷ (True ↦ name; False ↦ "corrupt image"), pixels)`);
+    expect(several).not.toBe(renderer);
     const image = new_path("first.png");
-    const result = program(profile, source, twice)(image);
+    const result = program(profile, source, several)(image);
     expect(result).toMatchObject({ status: 0, stdout: expect.stringMatching(/llvmpipe|lavapipe/iu), stderr: "" });
     check_image(image);
   });

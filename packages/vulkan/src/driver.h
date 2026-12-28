@@ -29,6 +29,7 @@
     X(vkMapMemory) \
     X(vkUnmapMemory) \
     X(vkInvalidateMappedMemoryRanges) \
+    X(vkFlushMappedMemoryRanges) \
     X(vkCreateRenderPass) \
     X(vkDestroyRenderPass) \
     X(vkCreateFramebuffer) \
@@ -45,7 +46,7 @@
     X(vkBeginCommandBuffer) \
     X(vkCmdBeginRenderPass) \
     X(vkCmdBindPipeline) \
-    X(vkCmdPushConstants) \
+    X(vkCmdBindVertexBuffers) \
     X(vkCmdDraw) \
     X(vkCmdEndRenderPass) \
     X(vkCmdPipelineBarrier) \
@@ -62,6 +63,13 @@ typedef struct {
     VkDeviceMemory memory;
 } Target;
 
+typedef struct {
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    void *data;
+    size_t capacity;
+} Mapping;
+
 struct renderer {
     VULKAN(DECLARE)
     VkInstance instance;
@@ -75,9 +83,7 @@ struct renderer {
     VkFormat format;
     VkSampleCountFlagBits samples;
     Target colour, resolved;
-    VkBuffer staging;
-    VkDeviceMemory host;
-    void *pixels;
+    Mapping pixels, vertices;
     VkRenderPass pass;
     VkFramebuffer frame;
     VkShaderModule vertex, fragment;
