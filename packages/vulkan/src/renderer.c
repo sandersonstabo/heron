@@ -77,6 +77,8 @@ const char *device_name(renderer *r) {
 }
 
 static int allocate(renderer *r, VkMemoryRequirements request, VkMemoryPropertyFlags properties, VkDeviceMemory *out) {
+    if (r->allocations >= r->properties.limits.maxMemoryAllocationCount)
+        return heron_error(-ENOMEM, "Vulkan memory allocation limit reached");
     for (uint32_t i = 0; i < r->memory.memoryTypeCount; i++) {
         if (!(request.memoryTypeBits & (1u << i))) continue;
         if ((r->memory.memoryTypes[i].propertyFlags & properties) != properties) continue;
@@ -85,6 +87,7 @@ static int allocate(renderer *r, VkMemoryRequirements request, VkMemoryPropertyF
             .allocationSize = request.size, .memoryTypeIndex = i
         };
         CREATE(vkAllocateMemory, *out, r->device, &allocation, NULL);
+        r->allocations++;
         return 0;
     }
     return heron_error(-ENOMEM, "no matching Vulkan memory type");
@@ -134,7 +137,10 @@ static size_t pixel_bytes(renderer *r) {
 void unmap(renderer *r, Mapping *m) {
     if (m->data) r->vkUnmapMemory(r->device, m->memory);
     if (m->buffer) r->vkDestroyBuffer(r->device, m->buffer, NULL);
-    if (m->memory) r->vkFreeMemory(r->device, m->memory, NULL);
+    if (m->memory) {
+        r->vkFreeMemory(r->device, m->memory, NULL);
+        r->allocations--;
+    }
     *m = (Mapping){0};
 }
 
@@ -216,6 +222,8 @@ int open_instance(PFN_vkGetInstanceProcAddr get, uint32_t count, const char *con
 }
 
 int prepare_pass(renderer *r, VkExtent2D extent, VkFormat format, bool present) {
+    VkFormat previous = r->format;
+    VkSampleCountFlagBits samples = r->samples;
     r->format = format;
     r->extent = extent;
     VkImageFormatProperties image;
@@ -227,6 +235,7 @@ int prepare_pass(renderer *r, VkExtent2D extent, VkFormat format, bool present) 
         return heron_error(-EINVAL, "image exceeds device limits");
     r->samples = r->multisample && (image.sampleCounts & r->properties.limits.framebufferColorSampleCounts & VK_SAMPLE_COUNT_4_BIT)
         ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
+    if (previous != format || samples != r->samples) release_programs(r);
     return render_pass(r, present);
 }
 
@@ -291,11 +300,13 @@ int draw_scene(renderer *r, const uint8_t *plan, size_t length, const uint8_t *c
 void release_image(renderer *r, Target t) {
     if (t.view) r->vkDestroyImageView(r->device, t.view, NULL);
     if (t.image) r->vkDestroyImage(r->device, t.image, NULL);
-    if (t.memory) r->vkFreeMemory(r->device, t.memory, NULL);
+    if (t.memory) {
+        r->vkFreeMemory(r->device, t.memory, NULL);
+        r->allocations--;
+    }
 }
 
 void release_pass(renderer *r) {
-    release_program(r);
     if (r->frame) r->vkDestroyFramebuffer(r->device, r->frame, NULL);
     if (r->pass) r->vkDestroyRenderPass(r->device, r->pass, NULL);
     release_image(r, r->resolved);
@@ -308,11 +319,14 @@ void release_pass(renderer *r) {
 void close_renderer(renderer *r) {
     if (r->device) {
         if (r->pool) r->vkDestroyCommandPool(r->device, r->pool, NULL);
+        release_programs(r);
+        release_textures(r);
         release_pass(r);
         unmap(r, &r->pixels);
-        unmap(r, &r->vertices);
+        unmap(r, &r->stream);
         r->vkDestroyDevice(r->device, NULL);
     }
     if (r->instance && r->vkDestroyInstance) r->vkDestroyInstance(r->instance, NULL);
+    free(r->scratch);
     free(r);
 }

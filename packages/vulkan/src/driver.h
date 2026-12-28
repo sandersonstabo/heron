@@ -53,6 +53,8 @@
     X(vkAllocateCommandBuffers) \
     X(vkBeginCommandBuffer) \
     X(vkCmdBeginRenderPass) \
+    X(vkCmdSetScissor) \
+    X(vkCmdSetViewport) \
     X(vkCmdBindPipeline) \
     X(vkCmdBindVertexBuffers) \
     X(vkCmdDraw) \
@@ -78,6 +80,26 @@ typedef struct {
     size_t capacity;
 } Mapping;
 
+typedef struct {
+    uint32_t instances, stride, attributes, uniform_binding, uniform_size, images, components;
+} Layout;
+
+typedef struct program {
+    Layout layout;
+    uint32_t *plan;
+    size_t length;
+    VkVertexInputAttributeDescription *attributes;
+    VkDescriptorSetLayoutBinding *bindings;
+    VkDescriptorSetLayout descriptors;
+    VkDescriptorPool pool;
+    VkDescriptorSet *sets;
+    uint32_t capacity, uses;
+    VkPipelineLayout pipeline_layout;
+    VkShaderModule module;
+    VkPipeline pipeline;
+    struct program *next;
+} Program;
+
 struct renderer {
     VULKAN(DECLARE)
     VkInstance instance;
@@ -92,10 +114,14 @@ struct renderer {
     VkSampleCountFlagBits samples;
     bool multisample;
     Target colour, resolved;
-    Mapping pixels, vertices;
+    Mapping pixels, stream;
+    uint32_t allocations;
+    void *scratch;
+    size_t capacity;
     VkRenderPass pass;
     VkFramebuffer frame;
-    struct program *program;
+    Program *programs;
+    struct texture *textures;
     VkCommandPool pool;
     VkCommandBuffer command;
 };
@@ -128,7 +154,10 @@ int make_image(renderer *r, Target *t, const VkImageCreateInfo *info);
 void release_image(renderer *r, Target t);
 int record(renderer *r, VkFramebuffer frame, const uint8_t *plan, size_t length, const uint8_t *data, size_t size);
 void completed(renderer *r);
-void release_program(renderer *r);
+int select_program(renderer *r, const uint8_t *plan, size_t length, Program **out);
+int reserve_sets(renderer *r, Program *p);
+void release_programs(renderer *r);
+void release_textures(renderer *r);
 void release_pass(renderer *r);
 
 #endif
