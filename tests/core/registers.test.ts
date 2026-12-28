@@ -126,3 +126,31 @@ test.each(["debug", "release"])("values live through text operations and structu
     expect(run(program, text).stdout).toBe(values.join(" "));
   }
 });
+
+test.each(["debug", "release"])("text comparisons preserve live values across different exits in %s", (profile) => {
+  const source = `use std/text/text (split)
+
+compare : Text × Text × Text → Text
+  x, y, z ↦ join [first, second, third, x, y, z] ":"
+      where first = x = y ▷ (True ↦ x; False ↦ z),
+            second = bit (y ≠ z),
+            third = z = x ▷ (True ↦ y; False ↦ x)
+
+bit : Bool → Text
+  True ↦ "1"
+  False ↦ "0"
+
+main : Text → Text
+  text ↦ split text "|" ▷ (
+      [a, b] ↦ join [compare a b a, compare b a a, compare a a b] "/";
+      _ ↦ "")
+`;
+  const program = built(source, profile);
+  const compare = (x: string, y: string, z: string) => [x === y ? x : z, Number(y !== z), z === x ? y : x, x, y, z].join(":");
+  for (const n of [0, 1, 7, 8, 15, 16, 17, 31, 32, 63, 64, 65, 129]) {
+    const a = "λ".repeat(n >> 1) + "x".repeat(n % 2);
+    for (const b of [a, a + "!", a.slice(0, -1) + "z", "y".repeat(n)]) {
+      expect(run(program, a + "|" + b).stdout).toBe([compare(a, b, a), compare(b, a, a), compare(a, a, b)].join("/"));
+    }
+  }
+});
