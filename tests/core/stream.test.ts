@@ -103,7 +103,7 @@ test.each(["debug", "release"])("exact list matches keep the selected fields, lo
   expect(answers_of(fields, profile)(inputs)).toEqual(expected);
 });
 
-test("a surplus element cannot hide a later producer fault", () => {
+test.each(["select (values (scalars t))", "values (scalars t) ▷ ([x, _] ↦ decimal x; _ ↦ t)"])("a surplus element cannot hide a later producer fault in %s", (selection) => {
   const source = `values : ℤ → List ℤ
   n ↦ [] when n ≤ 0
   n ↦ (91 / (n - 2)) ∷ values (n - 1)
@@ -113,12 +113,33 @@ select : List ℤ → Text
   _ ↦ "miss"
 
 main : Text → Text
-  t ↦ select (values (scalars t))
+  t ↦ ${selection}
 `;
   const dir = write_files({ "main.heron": source });
   const built = run(compiler(), "", "build", "--profile=release", dir + "/main.heron", dir + "/main");
   expect(built.stderr).toBe("");
   expect(run(dir + "/main", "1234567890").stderr).toContain("DIVISION_BY_ZERO");
+});
+
+const direct = String.raw`use std/text/text (words, lines)
+
+one : Text → Text
+  line ↦ words line ▷ ([a, _, b] ↦ join [b, line, a, b] "|"; _ ↦ line)
+
+reused : Text → Text
+  line ↦ xs ▷ ([_, b, _] ↦ join (b ∷ xs) "|"; _ ↦ join xs ",") where xs = words line
+
+main : Text → Text
+  text ↦ join (map (lines text) (line ↦ one line ⧺ ";" ⧺ reused line)) "\n"
+`;
+
+test.each(["debug", "release"])("a direct list match can keep the input or the entire list in either arm in %s", (profile) => {
+  const rows = Array.from({ length: 64 }, (_, i) => Array.from({ length: i % 8 }, (_, j) => "λ" + (8 * i + j)));
+  const inputs = rows.map((row) => " " + row.join(" \t") + " ");
+  const expected = rows.map((row, i) =>
+    row.length === 3 ? [row[2], inputs[i], row[0], row[2]].join("|") + ";" + [row[1], ...row].join("|") : inputs[i] + ";" + row.join(","),
+  );
+  expect(answers_of(direct, profile)(inputs)).toEqual(expected);
 });
 
 const expanded = String.raw`use std/data/list (flat_map)
