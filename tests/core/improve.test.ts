@@ -128,3 +128,36 @@ test.each(["debug", "release"])("rebuilding a value keeps the constructor, field
   });
   expect(answers_of(rebuilt, profile)(inputs)).toEqual(expected);
 });
+
+const tuple_arguments = String.raw`use std/text/text (lines)
+
+apply : ∀ A B E. List A × (A → B ✗ E) → List B ✗ E
+  [], _      ↦ []
+  x ∷ xs, f  ↦ f x ∷ apply xs f
+
+pair : Text × ℤ × Text → Text × Text
+  a, n, b ↦ (b ⧺ decimal n, a)
+
+row : Text → Text
+  s ↦ apply xs (a, n, b ↦ n mod 7 = 3 ▷ (True ✗ a ⧺ b; False ↦ b ⧺ s ⧺ decimal (n + k))) ▷ (
+      parts ↦ join parts "," ⧺ "/" ⧺ kept;
+      ✗ why ↦ "!" ⧺ why ⧺ "/" ⧺ kept)
+      where k = scalars s, xs = [(s, k, s ⧺ "a"), (s ⧺ "b", k + 2, s), (s, k + 2^80, s)],
+            kept = join (map (map xs pair) (a, b ↦ a ⧺ ":" ⧺ b)) ","
+
+main : Text → Text
+  t ↦ join (map (lines t) row) "\n"
+`;
+
+test.each(["debug", "release"])("a generic call preserves tuple fields, captures, failures and shared inputs in %s", (profile) => {
+  const inputs = Array.from({ length: 42 }, (_, n) => "🍃".repeat(n));
+  const expected = inputs.map((s, n) => {
+    const k = BigInt(n);
+    const rows: [string, bigint, string][] = [[s, k, s + "a"], [s + "b", k + 2n, s], [s, k + 2n ** 80n, s]];
+    const failed = rows.find(([, x]) => x % 7n === 3n);
+    const result = failed === undefined ? rows.map(([, x, b]) => b + s + String(x + k)).join(",") : "!" + failed[0] + failed[2];
+    const kept = rows.map(([a, x, b]) => b + String(x) + ":" + a).join(",");
+    return result + "/" + kept;
+  });
+  expect(answers_of(tuple_arguments, profile)(inputs)).toEqual(expected);
+});
