@@ -72,4 +72,24 @@ def documents():
     dlclose(lib._handle)
 
 
+def constants():
+    lib = c.CDLL(str(Path(sys.argv[1]) / "libtables.so"))
+    lib.tables_lookup.argtypes = [c.c_uint32, c.c_uint8, c.POINTER(c.c_uint32)]
+
+    def expected(n):
+        return (n * n * 7919 + 13) % 100003
+
+    def check_row(n):
+        value = c.c_uint32()
+        assert not lib.tables_lookup(n, 2, c.byref(value))
+        assert value.value == expected(n) + expected(2 * n)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as workers:
+        list(workers.map(check_row, range(0, 30000, 191)))
+    check_row(29999)
+    dlclose(lib._handle)
+
+
 documents()
+for _ in range(4):
+    constants()

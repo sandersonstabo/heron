@@ -73,7 +73,7 @@ test("a stored closure outlives installation, survives faults and stops admittin
     invoke("env", "PATH=", compiler(), "build", "--profile=" + profile, file("main.heron"), bin);
     for (const label of ["", "Alice", "ø"]) {
       const first = Buffer.from(label + "!")[0]!;
-      const expected = [-1, -6, 8192 * 8193 / 2, 2000 + first + 42, 1, 1, 2];
+      const expected = [-1, -6, 8192 * 8193 / 2, 2000 + first + 42, 1, 1, 2, (3 * 29999 ** 2 + 11) % 1000000, 23456 ** 2 + 11];
       expect(run(bin, "", label)).toMatchObject({ status: 0, stdout: expected.join(" ") + "\n", stderr: "" });
     }
   }

@@ -21,7 +21,7 @@ describe.each(["debug", "release"])("%s library", (profile) => {
   };
 
   beforeAll(() => {
-    for (const file of ["values.heron", "notes.heron", "handles.heron"]) {
+    for (const file of ["values.heron", "notes.heron", "handles.heron", "constants.heron"]) {
       invoke("env", "PATH=", compiler(), "build", "--library", "--profile=" + profile, "--features=x86-64", fixture(file), out);
     }
   });
@@ -51,6 +51,11 @@ describe.each(["debug", "release"])("%s library", (profile) => {
 
   test("distinct objects isolate reentrant calls, minimum stacks, allocator failure and fork", () => {
     run_client("cc", "threads", "threads.c", "-std=gnu11", "-O2", "-pthread", "-Wl,--wrap=malloc,--wrap=free", path("labels.o"), path("notes.o"), path("paper.o"));
+  });
+
+  test("one table survives publication races, allocation failure, thread exit and fork without rebuilding", () => {
+    run_client("cc", "constants", "constants.c", "-std=c11", "-pthread", "-O1", "-no-pie", "-fsanitize=address,undefined",
+      "-fno-sanitize-recover=all", "-Wl,--wrap=malloc,--wrap=free", path("tables.o"));
   });
 
   test("Rust calls the objects with records, owned strings and opaque pointers", () => {
