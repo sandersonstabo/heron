@@ -1,7 +1,7 @@
 gives Header ⊎, combined, encoded, decoded, cache_root, agrees, Snapshot ⊎, Image ⊎, image_of, described_image, needs_image, reusable, Source ⊎, Change ⊎, stored, reopened
 
 use data/table
-use tool/blocks (fast_block, expanded)
+use tool/blocks (Block, compressed, fast_block, expanded)
 use std/data/bytes (joined)
 use library/index
 use generate/profile
@@ -20,7 +20,7 @@ Header   = Header {index : Text, data : Array Byte}
 Source   = Source {name : Text, home : Text, source : Text, stored : Header}
 Change   = Change Source Text
 Image    = NoImage ⊎ Image Profile Text ℤ Text
-Snapshot = Snapshot {files : List Source, texts : Table Text, modules : Table Bool, edits : List Change, catalog : Maybe Catalog, facts : Text, prefix : Header, target : Text, plan : Text, image : Image, previous : Text × Array Byte}
+Snapshot = Snapshot {files : List Source, texts : Table Text, modules : Table Bool, edits : List Change, catalog : Maybe Catalog, facts : 𝟙 → Block ✗ Invalid, prefix : Header, target : Text, plan : Text, image : Image, previous : Text × Array Byte}
 
 cache_root : Project → Text
   project ↦ project.roots ▷ (path ∷ _ ↦ join_path project.here (root project path); [] ↦ project.here)
@@ -31,10 +31,11 @@ key : Project → Text
 root : Project × Text → Text
   project, path ↦ find project.homes path ▷ (Some home ↦ home; None ↦ ".")
 
-stored : Project × Bool × Text × List Source → Header
-  project, bundled, facts, before ↦ Header (field (key project) ⧺ field docs ⧺ field embeds ⧺ field probes ⧺ field (pins project.catalog) ⧺ field facts) (joined (map rows (row ↦ row.data)))
-      where old = fold before Empty (table, doc ↦ put table doc.name doc),
+stored : Project × Bool × Text × Maybe (List Source × Block) → Header
+  project, bundled, facts, before ↦ Header (field (key project) ⧺ field docs ⧺ field embeds ⧺ field probes ⧺ field (pins project.catalog) ⧺ natural (#block.plain) ⧺ natural (#block.saved)) (joined (map rows (row ↦ row.data) ⧺ [block.saved]))
+      where (files, prior) = before ▷ (Some (docs, block) ↦ (docs, Some block); None ↦ ([], None)), old = fold files Empty (table, doc ↦ put table doc.name doc),
             rows = map∥ project.files (File path source _ ↦ saved_source path (root project path) (contents path source bundled old)),
+            block = compressed (bytes facts) prior,
             docs = join (map rows (row ↦ row.index)) "",
             embeds = join (map (entries project.texts) (path, t ↦ field path ⧺ encoded t)) "",
             probes = join (map (entries project.modules) (path, present ↦ field path ⧺ (present ▷ (True ↦ "+"; False ↦ "-")))) ""
@@ -91,22 +92,26 @@ reopened : Project × (Text × Array Byte) ⇝¹ Maybe Snapshot needs read
 
 validated : Project × (Text × Array Byte) ⇝¹ Maybe Snapshot ✗ Invalid needs read
   initial, (payload, code) ⇒
-    b                   = bytes payload
-    (recorded, i)       = read_field b 0
-    _                   = agrees (recorded = key initial)
-    (docs, j)           = read_field b i
-    (embeds, k)         = read_field b j
-    (probes, next)      = read_field b k
-    (packages, start)   = read_field b next
-    catalog             ← checked_pins initial packages
-    modules             ← checked_modules (bytes probes) 0 Empty
-    texts               ← checked_texts (bytes embeds) 0 Empty
-    (files, edits, n)   ← checked_files (bytes docs) 0 code 0 [] []
-    (facts, prefix_end) = read_field b start
-    (target, after)     = read_field b prefix_end
-    (plan, next_plan)   = read_field b after
-    (image, end)        = image_at b next_plan
-    ! Some (Snapshot {files, texts, modules, edits, catalog, facts, prefix = Header (slice b 0 prefix_end) (part code 0 n), target, plan, image, previous = (slice b end (#b - end), part code n (#code - n))})
+    b                    = bytes payload
+    (recorded, i)        = read_field b 0
+    _                    = agrees (recorded = key initial)
+    (docs, j)            = read_field b i
+    (embeds, k)          = read_field b j
+    (probes, next)       = read_field b k
+    (packages, start)    = read_field b next
+    catalog              ← checked_pins initial packages
+    modules              ← checked_modules (bytes probes) 0 Empty
+    texts                ← checked_texts (bytes embeds) 0 Empty
+    (files, edits, n)    ← checked_files (bytes docs) 0 code 0 [] []
+    (size, first)        = number b start
+    (length, prefix_end) = number b first
+    _                    = agrees (length ≤ #code - n)
+    index                = part code n length
+    upto                 = n + length
+    (target, after)      = read_field b prefix_end
+    (plan, next_plan)    = read_field b after
+    (image, end)         = image_at b next_plan
+    ! Some (Snapshot {files, texts, modules, edits, catalog, facts = (_ ↦ Block (expanded index size) index), prefix = Header (slice b 0 prefix_end) (part code 0 upto), target, plan, image, previous = (slice b end (#b - end), part code upto (#code - upto))})
 
 needs_image : Snapshot → Bool
   record ↦ has_sha ∧ record.image = NoImage
