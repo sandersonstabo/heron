@@ -315,6 +315,13 @@ better : Env × Term × Shop → Term × Shop
       better env (Join l [] yes (Join other [] no (gotos_changed body l (args ↦ decided_exit l other c k args)))) (shop {next = other + 2})
       when v = w ∧ (c = equal ∨ c = not_equal) ∧ ¬ is_live (mentioned yes []) v ∧ ¬ is_live (mentioned no []) v
       where other = shop.next
+  env, Join l [v] (Branch (Shaped (Var w) k n) yes no) body, shop  ↦
+      better env (split_result l v yes no body shop.next (a ↦ Shaped a k n)) (shop {next = shop.next + 2})
+      when v = w ∧ returns_choice body ∧ ¬ is_live (mentioned no []) v
+  env, Join l [v] (Branch (Compare c (Var w) (Word k)) yes no) body, shop  ↦
+      better env (split_result l v payload plain body shop.next (a ↦ Compare not_equal a (Word k))) (shop {next = shop.next + 2})
+      when v = w ∧ (c = equal ∨ c = not_equal) ∧ returns_choice body ∧ ¬ is_live (mentioned (c = equal ▷ (True ↦ yes; False ↦ no)) []) v
+      where (payload, plain) = c = equal ▷ (True ↦ (no, yes); False ↦ (yes, no))
   env, Join l vs a b, shop                ↦ (Join l vs first second, s2)   where (first, s1) = better env a shop, (second, s2) = better env b s1
   env, Loops [Stage l vs body] (Goto m atoms), shop  ↦ result ▷ (
       Some (result, next) ↦ better env result (after {next = next});
@@ -345,6 +352,11 @@ call_in : Env × List ℤ × Callee × List Atom × Maybe (ℤ × Term) × Term 
       Open d held args, shop ↦ direct env vs (opened_name d.name) (held ⧺ args) failing t (with_opened shop d (#held));
       Target w given_atoms (Some parts), shop ↦ invoked env (vs ▷ (v ∷ _ ↦ v; [] ↦ 0)) parts w given_atoms failing t shop;
       Target w given_atoms None, shop ↦ direct env vs w given_atoms failing t shop)
+
+split_result : ℤ × ℤ × Term × Term × Term × ℤ × (Atom → Test) → Term
+  l, v, payload, plain, body, other, check ↦ Join l [v] payload (Join other [] plain (gotos_changed body l (args ↦ args ▷ (
+      [a] ↦ Branch (check a) (Goto l [a]) (Goto other []);
+      _ ↦ Goto l args))))
 
 decided_exit : ℤ × ℤ × ℤ × ℤ × List Atom → Term
   yes, no, c, k, a ∷ _  ↦ Branch (Compare c a (Word k)) (Goto yes []) (Goto no [])
@@ -737,12 +749,30 @@ worth_inlining : Def × Site → Bool
   d, site ↦ (size ≤ most_inlined ∨ (used_as_test site ∧ size - known_exits d.body ≤ most_inlined) ∨ useful_call d size site) ∧ ¬ invokes (f ↦ f = Direct d.name) d.body
       where size = size_of d.body 0
 
+matched_now : Site → Bool
+  AtCall _ _ [v] (Branch (Shaped (Var w) _ _) _ _)  ↦ v = w
+  site  ↦ used_as_test site
+
+returns_choice : Term → Bool
+  Branch _ (Give [Word _]) t    ↦ built_result t
+  Branch _ t (Give [Word _])    ↦ built_result t
+  Branch _ (Goto _ [Word _]) t  ↦ built_result t
+  Branch _ t (Goto _ [Word _])  ↦ built_result t
+  _                             ↦ False
+
+built_result : Term → Bool
+  Set w (Make _ _ _) (Give [Var v])  ↦ w = v
+  Set w (Make _ _ _) (Goto _ [Var v])  ↦ w = v
+  Set _ _ t            ↦ built_result t
+  Invoke _ _ _ None t  ↦ built_result t
+  _                    ↦ False
+
 useful_call : Def × ℤ × Site → Bool
   d, size, site ↦ d.body ▷ (
       Loops _ _ ↦ site ▷ (
           AnyCall ↦ True;
           AtCall _ args vs t ↦ known_count d.params args d.body ∨ supplies d args vs t ∨ (d.results > 1 ∧ size ≤ most_inlined + #d.params + d.results ∧ passed_on vs t ∧ ¬ invokes (_ ↦ True) d.body));
-      Branch _ _ _ ↦ useful_step d.params d.body site when d.results = 1 ∧ size ≤ most_grown;
+      Branch _ _ _ ↦ (size ≤ 2 * most_inlined ∧ matched_now site ∧ returns_choice d.body) ∨ useful_step d.params d.body site when d.results = 1 ∧ size ≤ most_grown;
       _ ↦ False)
 
 useful_step : List ℤ × Term × Site → Bool
