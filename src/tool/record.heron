@@ -6,7 +6,8 @@ use std/data/bytes (joined)
 use library/index
 use generate/profile
 use machine/features (feature_key)
-use native/catalog (Catalog, reviewed)
+use native/catalog (Catalog, including)
+use tool/packages/resolve as installed (Libraries)
 use native/package (fingerprint)
 use names/path (is_standard_path)
 use names/scope (File)
@@ -26,7 +27,7 @@ cache_root : Project → Text
   project ↦ project.roots ▷ (path ∷ _ ↦ join_path project.here (root project path); [] ↦ project.here)
 
 key : Project → Text
-  project ↦ field project.here ⧺ join (map project.roots (path ↦ field path ⧺ field (root project path))) "" ⧺ (project.native ▷ (None ↦ ""; Some _ ↦ "H"))
+  project ↦ field project.here ⧺ join (map project.roots (path ↦ field path ⧺ field (root project path))) "" ⧺ (project.native ▷ (None ↦ ""; Some _ ↦ "H")) ⧺ project.libraries.key
 
 root : Project × Text → Text
   project, path ↦ find project.homes path ▷ (Some home ↦ home; None ↦ ".")
@@ -34,10 +35,10 @@ root : Project × Text → Text
 stored : Project × Bool × Text × Maybe (List Source × Block) → Header
   project, bundled, facts, before ↦ Header (field (key project) ⧺ field docs ⧺ field embeds ⧺ field probes ⧺ field (pins project.catalog) ⧺ natural (#block.plain) ⧺ natural (#block.saved)) (joined (map rows (row ↦ row.data) ⧺ [block.saved]))
       where (files, prior) = before ▷ (Some (docs, block) ↦ (docs, Some block); None ↦ ([], None)), old = fold files Empty (table, doc ↦ put table doc.name doc),
-            rows = map∥ project.files (File path source _ ↦ saved_source path (root project path) (contents path source bundled old)),
+            rows = map∥ project.files (File path source _ ↦ saved_source path (root project path) (contents project.libraries path source bundled old)),
             block = compressed (bytes facts) prior,
             docs = join (map rows (row ↦ row.index)) "",
-            embeds = join (map (entries project.texts) (path, t ↦ field path ⧺ encoded t)) "",
+            embeds = join (map (entries project.texts) (path, t ↦ field path ⧺ (find project.libraries.files path ▷ (Some _ ↦ "r"; None ↦ encoded t)))) "",
             probes = join (map (entries project.modules) (path, present ↦ field path ⧺ (present ▷ (True ↦ "+"; False ↦ "-")))) ""
 
 combined : Header × (Text × Array Byte) → Text × Array Byte
@@ -46,9 +47,10 @@ combined : Header × (Text × Array Byte) → Text × Array Byte
 saved_source : Text × Text × Header → Header
   path, home, row ↦ Header (field path ⧺ field home ⧺ row.index) row.data
 
-contents : Text × Text × Bool × Table Source → Header
-  path, _, True, _      ↦ Header "i" (bytes "")   when is_standard_path path
-  path, source, _, old  ↦ find old path ▷ (
+contents : Libraries × Text × Text × Bool × Table Source → Header
+  _, path, _, True, _      ↦ Header "i" (bytes "")   when is_standard_path path
+  libs, path, _, _, _      ↦ Header "r" (bytes "")   when find libs.files path ≠ None
+  _, path, source, _, old  ↦ find old path ▷ (
       Some doc ↦ doc.stored when doc.source = source;
       _ ↦ compact source)
 
@@ -61,10 +63,10 @@ pins : Maybe Catalog → Text
   None          ↦ ""
   Some catalog  ↦ join (map catalog.sources (path, t ↦ field path ⧺ field t)) ""
 
-checked_pins : Project × Text ⇝¹ Maybe Catalog ✗ Invalid needs read
-  _, ""              ⇒ ! None
-  project, expected  ⇒
-    catalog ← reviewed (root project (main_file project)) ▷ (✗ _ ✗ Invalid)
+checked_pins : Project × Text × List Source ⇝¹ Maybe Catalog ✗ Invalid needs read
+  _, "", _                  ⇒ ! None
+  project, expected, files  ⇒
+    catalog ← including (root project (main_file project)) (installed.manifests project.libraries (map files (f ↦ f.name))) ▷ (✗ _ ✗ Invalid)
     _       = agrees (pins (Some catalog) = expected)
     ! Some catalog
 
@@ -95,10 +97,10 @@ validated : Project × (Text × Array Byte) ⇝¹ Maybe Snapshot ✗ Invalid nee
     (embeds, k)          = read_field b j
     (probes, next)       = read_field b k
     (packages, start)    = read_field b next
-    catalog              ← checked_pins initial packages
-    modules              ← checked_modules (bytes probes) 0 Empty
-    (texts, changes)     ← checked_texts (bytes embeds) 0 Empty []
-    (files, edits, n)    ← checked_files (bytes docs) 0 code 0 [] changes
+    modules              ← checked_modules initial.libraries (bytes probes) 0 Empty
+    (texts, changes)     ← checked_texts initial.libraries (bytes embeds) 0 Empty []
+    (files, edits, n)    ← checked_files initial.libraries (bytes docs) 0 code 0 [] changes
+    catalog              ← checked_pins initial packages files
     (size, first)        = number b start
     (length, prefix_end) = number b first
     _                    = agrees (length ≤ #code - n)
@@ -151,37 +153,38 @@ verified_bytes : Text × Text ⇝¹ Maybe (Array Byte) ✗ FileError needs read_
     code ← path @ read_bytes
     ! (fingerprint code = hash ▷ (True ↦ Some code; False ↦ None))
 
-checked_modules : Array Byte × ℤ × Table Bool ⇝¹ Table Bool ✗ Invalid needs read
-  b, at, table   when at = #b ⇒ ! table
-  b, at, table  ⇒
+checked_modules : Libraries × Array Byte × ℤ × Table Bool ⇝¹ Table Bool ✗ Invalid needs read
+  _, b, at, table   when at = #b ⇒ ! table
+  libs, b, at, table  ⇒
     (path, i) = read_field b at
     _         = agrees (i < #b)
-    found     ← exists path
+    found     ← exists (installed.source_at libs path)
     _         = agrees (item_at b i = (found ▷ (True ↦ 43; False ↦ 45)))
-    ⇒ checked_modules b (i + 1) (put table path found)
+    ⇒ checked_modules libs b (i + 1) (put table path found)
 
-checked_texts : Array Byte × ℤ × Table Text × List Change ⇝¹ Table Text × List Change ✗ Invalid needs read
-  b, at, table, changes   when at = #b ⇒ ! (table, changes)
-  b, at, table, changes  ⇒
+checked_texts : Libraries × Array Byte × ℤ × Table Text × List Change ⇝¹ Table Text × List Change ✗ Invalid needs read
+  _, b, at, table, changes   when at = #b ⇒ ! (table, changes)
+  libs, b, at, table, changes  ⇒
     (path, start) = read_field b at
-    (prior, next) = decoded b start
-    text          ← value_of path
-    ⇒ checked_texts b next (put table path text) (prior = text ▷ (True ↦ changes; False ↦ ChangedText path prior ∷ changes))
+    text          ← value_of (installed.source_at libs path)
+    (prior, next) = (start < #b ∧ item_at b start = 114) ▷ (True ↦ (text, start + 1); False ↦ decoded b start)
+    ⇒ checked_texts libs b next (put table path text) (prior = text ▷ (True ↦ changes; False ↦ ChangedText path prior ∷ changes))
 
-checked_files : Array Byte × ℤ × Array Byte × ℤ × List Source × List Change ⇝¹ List Source × List Change × ℤ ✗ Invalid needs read
-  b, at, _, pos, files, edits   when at = #b ⇒ ! (reverse files, reverse edits, pos)
-  b, at, raw, pos, files, edits  ⇒
+checked_files : Libraries × Array Byte × ℤ × Array Byte × ℤ × List Source × List Change ⇝¹ List Source × List Change × ℤ ✗ Invalid needs read
+  _, b, at, _, pos, files, edits   when at = #b ⇒ ! (reverse files, reverse edits, pos)
+  libs, b, at, raw, pos, files, edits  ⇒
     (name, i)         = read_field b at
     (home, j)         = read_field b i
     _                 = agrees (j < #b)
-    actual            ← (scalar (item_at b j) = 'i') ▷ (True ↦ answer ""; False ↦ value_of name)
+    actual            ← (scalar (item_at b j) = 'i') ▷ (True ↦ answer ""; False ↦ value_of (installed.source_at libs name))
     (source, next, n) = prior b j raw pos actual
     file              = Source {name, home, source, stored = Header (slice b j (next - j)) (part raw pos n)}
-    ⇒ checked_files b next raw (pos + n) (file ∷ files) (source = actual ▷ (True ↦ edits; False ↦ Change file actual ∷ edits))
+    ⇒ checked_files libs b next raw (pos + n) (file ∷ files) (source = actual ▷ (True ↦ edits; False ↦ Change file actual ∷ edits))
 
 prior : Array Byte × ℤ × Array Byte × ℤ × Text → Text × ℤ × ℤ ✗ Invalid
   b, at, raw, pos, actual  ↦ scalar (item_at b at) ▷ (
       'i' ↦ ("", at + 1, 0);
+      'r' ↦ (actual, at + 1, 0);
       'z' ↦ compressed_source b (at + 1) raw pos actual;
       _ ↦ decoded b at ▷ (source, next ↦ (source, next, 0)))   when at ≥ 0 ∧ at < #b
   _, _, _, _, _            ✗ Invalid
