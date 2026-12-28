@@ -1,0 +1,94 @@
+gives Rect ⊎, Colour ⊎, Stop ⊎, Fill ⊎, Edge ⊎, Cast ⊎, Shadow ⊎, Command, rounded, shadow, clipped, faded, paint
+
+use shader
+use std/number/float (maximum, minimum)
+
+Point   = (F64 × F64)
+Rect    = Rect {x : F64, y : F64, width : F64, height : F64}
+Colour  = OKLCH F64 F64 F64 F64
+Stop    = Stop F64 Colour
+Fill    = Solid Colour ⊎ Linear Point Point Stop Stop
+Edge    = Bare ⊎ Border F64 Colour
+Cast    = Whole ⊎ Outside
+Shadow  = Shadow {offset : Point, sigma : F64, spread : F64, colour : Colour, cast : Cast}
+Mark    = Face Fill Edge ⊎ Shade Shadow
+Command = Command {bounds : Rect, radius : F64, mark : Mark, clip : Maybe Rect, opacity : F64}
+
+rounded : Rect × F64 × Fill × Edge → Command
+  bounds, radius, fill, edge ↦ Command bounds radius (Face fill edge) None 1.0
+
+shadow : Rect × F64 × Shadow → Command
+  bounds, radius, style ↦ Command bounds radius (Shade style) None 1.0
+
+clipped : Rect × Command → Command
+  clip, cmd ↦ cmd {clip = Some (limit clip cmd.clip)}
+
+limit : Rect × Maybe Rect → Rect
+  clip, None  ↦ clip
+  a, Some b   ↦ Rect x y (minimum (a.x + a.width) (b.x + b.width) - x) (minimum (a.y + a.height) (b.y + b.height) - y)
+      where x = maximum a.x b.x, y = maximum a.y b.y
+
+faded : F64 × Command → Command
+  amount, cmd ↦ cmd {opacity = cmd.opacity * unit amount}
+
+unit : F64 → F64
+  n ↦ maximum 0.0 (minimum 1.0 n)
+
+Four      = F32^4
+Primitive = Primitive {
+    bounds : Four, clip : Four, shape : Four, color : Four, border : Four, end_color : Four, axis : Four, stops : F32^2}
+Canvas    = Canvas {size : F32^2}
+
+wgsl : List Part → Shader Primitive Canvas 𝟙 ✗ Flaw
+  parts ↦ compile "vs" "fs" shape shape shape parts
+
+use wgsl "paint.wgsl" as brush
+
+paint : ℤ × ℤ × List Command → Batch
+  width, height, commands ↦ batch brush (Instances rows) (0.0, 0.0, 0.0, 0.0) canvas ()
+      where w = float width, h = float height, canvas = Canvas [single w, single h],
+            viewport = Rect 0.0 0.0 w h, rows = shown viewport commands
+
+shown : Rect × List Command → List Primitive
+  viewport, commands ↦ reverse (fold commands [] (rows, cmd ↦ add rows cmd (limit viewport cmd.clip)))
+
+add : List Primitive × Command × Rect → List Primitive
+  rows, Command bounds r mark _ opacity, clip  ↦ primitive (rectangle bounds) (rectangle clip) radius mark opacity ∷ rows
+      when opacity > 0.0 ∧ nonempty bounds ∧ nonempty clip ∧ overlaps (footprint bounds mark) clip
+      where radius = minimum (maximum 0.0 r) (minimum bounds.width bounds.height * 0.5)
+  rows, _, _  ↦ rows
+
+footprint : Rect × Mark → Rect
+  bounds, Face _ _       ↦ bounds
+  Rect x y w h, Shade s  ↦ Rect (x + dx - margin) (y + dy - margin) (w + 2.0 * margin) (h + 2.0 * margin)
+      where (dx, dy) = s.offset, margin = 3.0 * maximum 0.0 s.sigma + maximum 0.0 s.spread
+
+overlaps : Rect × Rect → Bool
+  a, b ↦ a.x < b.x + b.width + 1.0 ∧ b.x < a.x + a.width + 1.0 ∧ a.y < b.y + b.height + 1.0 ∧ b.y < a.y + a.height + 1.0
+
+nonempty : Rect → Bool
+  rect ↦ rect.width > 0.0 ∧ rect.height > 0.0
+
+primitive : Four × Four × F64 × Mark × F64 → Primitive
+  bounds, clip, r, Face fill edge, alpha  ↦ Primitive bounds clip (four r width alpha kind) color border end_color axis stops
+      where (width, border) = edge ▷ (Border w c ↦ (w, colour c) when w > 0.0; _ ↦ (0.0, blank)),
+            (kind, color, end_color, axis, stops) = field fill
+  bounds, clip, r, Shade style, alpha     ↦ Primitive bounds clip (four r 0.0 alpha kind) (colour style.colour) blank blank axis no_stops
+      where (x, y) = style.offset, axis = four x y (maximum 0.0 style.sigma) style.spread,
+            kind = style.cast ▷ (Whole ↦ 2.0; Outside ↦ 3.0)
+
+field : Fill → F64 × Four × Four × Four × F32^2
+  Solid color  ↦ (0.0, colour color, blank, blank, no_stops)
+  Linear (x, y) (u, v) (Stop s a) (Stop t b)  ↦ (1.0, colour a, colour b, four x y u v, [single s, single t])
+
+blank = four 0.0 0.0 0.0 0.0
+no_stops : F32^2 = [single 0.0, single 0.0]
+
+colour : Colour → Four
+  OKLCH l c h a ↦ four (unit l) (maximum 0.0 c) h (unit a)
+
+rectangle : Rect → Four
+  Rect x y w h ↦ four x y w h
+
+four : F64 × F64 × F64 × F64 → Four
+  x, y, z, w ↦ [single x, single y, single z, single w]
