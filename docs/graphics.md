@@ -231,3 +231,50 @@ export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
 cd "$HERON"
 npx vp test run --project tests tests/native/vulkan
 ```
+
+## Rounded rectangles, gradients and soft shadows
+
+[Paint](../packages/paint/src/paint.heron) builds a pure `Batch`. Copy just `paint.heron` and `paint.wgsl` into a Vulkan project to use it. To try the [radio](../packages/paint/src/radio.heron), start in the offscreen project above and keep `HERON` set to the checkout.
+
+```sh
+src="$HERON/packages/paint/src"
+cp "$src/paint.heron" "$src/paint.wgsl" "$src/radio.heron" "$src/poster.heron" .
+PATH= "$HERON/build/heron" build --profile=release poster.heron poster
+./poster radio.png
+./poster shore evening.png
+```
+
+In the Vulkan window project, run the same drawing with a live viewport. Press Escape to close.
+
+```sh
+src="$HERON/packages/paint/src"
+cp "$src/paint.heron" "$src/paint.wgsl" "$src/radio.heron" "$src/viewer.heron" "$src/listen.heron" .
+PATH= "$HERON/build/heron" build --profile=release listen.heron listen
+./listen shore
+```
+
+Use physical pixels with the origin at the top left. The list is in paint order, back to front. This example clips the face half a pixel into a column and leaves its shadow intact.
+
+```heron
+use paint
+use shader (Batch)
+
+card : ℤ × ℤ → Batch
+  width, height ↦ paint width height [
+      shadow box 16.0 (Shadow (0.0, 5.0) 9.0 1.0 ink Outside),
+      clipped clip (faded 0.9 (rounded box 16.0 fill (Border 1.5 paper)))]
+      where box = Rect 20.0 20.0 160.0 100.0,
+            clip = Rect 0.0 0.0 170.5 140.0,
+            ink = OKLCH 0.2 0.02 230.0 0.45,
+            paper = OKLCH 0.96 0.025 88.0 1.0,
+            rose = OKLCH 0.68 0.17 27.0 1.0,
+            fill = Linear (20.0, 20.0) (180.0, 120.0) (Stop 0.0 paper) (Stop 1.0 rose)
+```
+
+Pass `card width height` to `submit` or `captured`. The background is transparent. For a solid fill use `Solid colour`, and for no border use `Bare`. A border lies inside the outline. The corner radius stops at half the shorter side. Supply OKLCH lightness and alpha in [0, 1], nonnegative chroma and hue in degrees. A linear gradient projects onto the axis between its two points, then interpolates in OKLab and alpha between the two stops. Coincident stops give a hard edge. The [shader](../packages/paint/src/paint.wgsl) converts the result to premultiplied sRGB.
+
+`Shadow offset sigma spread colour cast` grows or shrinks the silhouette by the spread, then blurs it. Sigma is the Gaussian standard deviation in pixels. Below 0.05 the edge is sharp. Use `Whole` under translucent panels or `Outside` to cut out the original shape. `clipped` intersects fractional rectangles. `faded` multiplies the command’s opacity. `placed (x, y) scale command` scales about the origin and then translates the shape, its clip, gradient and shadow.
+
+`paint` draws every visible command in a single instanced draw. To mix shaders, use `compose width height [Shapes back, Embedded image, Shapes front, Shapes overlay]`. This draws the back, then the supplied batch, then the front and overlay together. Only adjacent shape lists merge. The radio uses one draw for 1,023 shapes. With `shore` the textured fjord goes first and the ledge and radio share a second draw.
+
+The [paint tests](../tests/native/paint/paint.test.ts) run with `npx vp test run --project tests tests/native/paint` from the checkout. Set `HERON_VULKAN` and the driver as above for readback. With `naga` on the path they compare every byte against a second compilation. For an independent CPU comparison set `HERON_AQUA` to a local Aqua checkout with its Cargo dependencies cached. The test builds a separate program offline using `aqua-gpu-ref`. It compares all four channels of every pixel. Small differences come from the shadow integral and rounding after each blend into the 8-bit target.
