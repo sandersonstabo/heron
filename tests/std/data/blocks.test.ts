@@ -134,19 +134,23 @@ test.each(["debug", "release"])("replaying the same cases detects disagreement i
   expect(tested.stdout).toMatch(/Without byte blocks\n\d+ passed\nWith byte blocks\nfailed .*picked\.heron\n  main .* ↦ "uses the plain branch"/u);
 });
 
-test("a JSON client with its own unrelated block_instructions runs once", () => {
-  const root = write_files({ "main.heron": `use std/format/json (decode)
+test("a JSON client runs once, while the library’s own tests still exercise both choices", () => {
+  const client = `use std/format/json (decode)
 
 block_instructions : Text → Text
   source ↦ decode source shape ▷ (title ↦ title; ✗ _ ↦ "bad title")
 
 main : Text → Text
   source ↦ block_instructions source
-` });
+`;
+  const root = write_files({ "main.heron": client, "src/std/format/client.heron": client });
   const tested = run(compiler(), "", "test", `${root}/main.heron`);
   expect(tested.status, tested.stderr).toBe(0);
   expect(tested.stdout).not.toContain("byte blocks");
   expect(tested.stdout.match(/\d+ passed/gu)).toHaveLength(1);
+  const library = run(compiler(), "", "test", `${root}/src/std/format/client.heron`);
+  expect(library.status, library.stderr).toBe(0);
+  expect(library.stdout).toMatch(/Without byte blocks\n(\d+ passed\n)With byte blocks\n\1/u);
 });
 
 test("the resolved choice inside an installed package still checks both algorithms", () => {
