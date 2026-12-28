@@ -1,0 +1,61 @@
+gives saved, opened
+
+use core/term (Atom)
+use data/list
+use data/table
+use generate/constant (Values, Evaluation, Settled)
+use library/index
+use machine/code (Code)
+use machine/link (Piece)
+use std/data/bytes (joined)
+use tool/record (agrees, encoded, decoded)
+
+saved : Values → Text × Array Byte
+  values ↦ (natural (#inputs) ⧺ join (map inputs (w, b ↦ field w ⧺ natural (#b))) "" ⧺ join (map results (s, _ ↦ s)) "", joined (map inputs (_, b ↦ b) ⧺ map results (_, b ↦ b)))
+      where inputs = root_first values.inputs [], results = flatten (map (root_first values.answers []) (w, evaluation ↦ stored evaluation ▷ (s, b ↦ [(field w ⧺ s, b)]; ✗ _ ↦ [])))
+
+stored : Evaluation → Text × Array Byte ✗ Invalid
+  evaluation ↦ (natural (#evaluation.reads) ⧺ join (map evaluation.reads field) "" ⧺ answer, data)
+      where (answer, data) = evaluation.answer ▷ (
+            None ↦ ("n", bytes "");
+            Some (Settled (Word n) [] None) ↦ ("w" ⧺ signed n, bytes "");
+            Some (Settled (Quoted t) [] None) ↦ ("q" ⧺ encoded t, bytes "");
+            Some (Settled (Fixed w) [Piece name (Relative b offsets)] shape) ↦ ("f" ⧺ field w ⧺ (shape ▷ (None ↦ natural 0; Some (layout, n) ↦ natural 1 ⧺ signed layout ⧺ signed n)) ⧺ natural (#b) ⧺ natural (#offsets) ⧺ join (differences 0 offsets) "", b) when name = w;
+            _ ✗ Invalid)
+
+differences : ℤ × List ℤ → List Text
+  _, []              ↦ []
+  before, at ∷ rest  ↦ signed (at - before) ∷ differences at rest
+
+opened : Text × Array Byte → Values ✗ Invalid
+  text, raw ↦ Values {inputs, answers}
+      where b = bytes text, (n, i) = number b 0, (inputs, j, k) = stamps b i raw 0 n Empty, answers = evaluations b j raw k inputs Empty
+
+stamps : Array Byte × ℤ × Array Byte × ℤ × ℤ × Table (Array Byte) → Table (Array Byte) × ℤ × ℤ ✗ Invalid
+  _, i, _, k, 0, found    ↦ (found, i, k)
+  b, i, raw, k, n, found  ↦ stamps b next raw (k + size) (n - 1) (put found w (part raw k size))   when n > 0
+      where (w, j) = read_field b i, (size, next) = number b j, _ = agrees (size ≤ #raw - k)
+  _, _, _, _, _, _        ✗ Invalid
+
+evaluations : Array Byte × ℤ × Array Byte × ℤ × Table (Array Byte) × Table Evaluation → Table Evaluation ✗ Invalid
+  trust finishes
+  b, i, raw, k, _, found       ↦ found   when i = #b ∧ k = #raw
+  b, i, raw, k, inputs, found  ↦ evaluations b next raw after inputs (put found w (Evaluation {reads, answer}))
+      where (w, j) = read_field b i, (reads, at) = list b j read_field, _ = agrees (at < #b ∧ every reads (name ↦ find inputs name ≠ None)),
+            (answer, next, after) = scalar (item_at b at) ▷ (
+            'n' ↦ (None, at + 1, k);
+            'w' ↦ integer b (at + 1) ▷ (n, end ↦ (Some (Settled (Word n) [] None), end, k));
+            'q' ↦ decoded b (at + 1) ▷ (s, end ↦ (Some (Settled (Quoted s) [] None), end, k));
+            'f' ↦ (Some (Settled (Fixed name) [Piece name (Relative (part raw k size) (offsets 0 ds))] shape), end, k + size)
+            where (name, j) = read_field b (at + 1), (shape, p) = number b j ▷ (0, i ↦ (None, i); 1, i ↦ integer b i ▷ (layout, l ↦ integer b l ▷ (n, m ↦ (Some (layout, n), m))); _, _ ✗ Invalid), (size, q) = number b p, _ = agrees (size ≤ #raw - k), (ds, end) = list b q integer;
+            _ ✗ Invalid)
+
+offsets : ℤ × List ℤ → List ℤ
+  _, []             ↦ []
+  before, d ∷ rest  ↦ (before + d) ∷ offsets (before + d) rest
+
+law saved
+  ∀ w : Text, key : Array Byte, data : Array Byte, t : Text, n : ℤ, positions : List ℕ, shape : Maybe (ℤ × ℤ).
+      opened text raw ▷ (after ↦ values = after; ✗ _ ↦ False)
+      where result = (a ↦ Evaluation [w] a), values = Values (put Empty w key) (put (put (put (put Empty "a" (result None)) "b" (result (Some (Settled (Word n) [] None)))) "c" (result (Some (Settled (Quoted t) [] None)))) "d" (result (Some (Settled (Fixed w) [Piece w (Relative data positions)] shape)))),
+            (text, raw) = saved values

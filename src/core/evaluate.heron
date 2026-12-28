@@ -15,26 +15,31 @@ use check/float (float_step)
 Bits64 = ℤ mod 2^64
 
 Data  = Number ℤ ⊎ Letters Text ⊎ Cell ℤ (List Data) ⊎ Code Text (List Data) ⊎ Machine ℤ ⊎ Rest (List Char) ⊎ Row ℤ ℤ (Numbered Data) ⊎ Hole ℤ
-Halt  = Raised Data Run ⊎ Stuck Text ⊎ Tired
-Run   = Run {fuel : ℤ, machines : Numbered (List Data), next : ℤ, depth : ℤ, seen : Numbered 𝟙, is_new : Bool, largest : ℤ}
+Halt  = Raised Data Run ⊎ Stuck Text ⊎ Tired (Maybe (Table 𝟙))
+Run   = Run {fuel : ℤ, machines : Numbered (List Data), next : ℤ, depth : ℤ, seen : Numbered 𝟙, is_new : Bool, largest : ℤ, observed : Maybe (Table 𝟙)}
 Label = Label (List ℤ) Term
 Frame = Frame {table : Table Def, values : Slots Data, labels : Slots Label}
 
 largest_product = 2^2048
 
 new_run : ℤ → Run
-  fuel ↦ Run {fuel, machines = Bare, next = 0, depth = 0, seen = Bare, is_new = False, largest = largest_product}
+  fuel ↦ Run {fuel, machines = Bare, next = 0, depth = 0, seen = Bare, is_new = False, largest = largest_product, observed = None}
+
+definition : Table Def × Text × Run → Maybe Def × Run
+  table, w, run ↦ (find table w, run.observed ▷ (
+      Some reads ↦ run {observed = Some (put reads w ())} when find reads w = None;
+      _ ↦ run))
 
 evaluated_boxed : Table Def × Text × List Data × Run → List Data × Run ✗ Halt
-  table, w, xs, run ↦ find table w ▷ (
-      Some d ↦ d.raw ▷ (True ↦ evaluated table (w ⧺ ":boxed") (Code w [] ∷ xs) run; False ↦ evaluated table w xs run);
-      None ↦ evaluated table w xs run)
+  table, w, xs, before ↦ definition table w before ▷ (
+      Some d, run ↦ d.raw ▷ (True ↦ evaluated table (w ⧺ ":boxed") (Code w [] ∷ xs) run; False ↦ evaluated table w xs run);
+      None, run ↦ evaluated table w xs run)
 
 evaluated : Table Def × Text × List Data × Run → List Data × Run ✗ Halt
   trust finishes
-  table, w, given_data, run  ↦ find table w ▷ (
-      Some d ↦ term (Frame {table, values = bound Vacant d.params given_data, labels = Vacant}) d.body run;
-      None ↦ built_in table w given_data run)
+  table, w, given_data, before  ↦ definition table w before ▷ (
+      Some d, run ↦ term (Frame {table, values = bound Vacant d.params given_data, labels = Vacant}) d.body run;
+      None, run ↦ built_in table w given_data run)
 
 bound : Slots Data × List ℤ × List Data → Slots Data
   values, v ∷ vs, x ∷ xs  ↦ bound (with_slot values v x) vs xs
@@ -55,7 +60,7 @@ made_up = "%made_up"
 
 term : Frame × Term × Run → List Data × Run ✗ Halt
   trust finishes
-  _, _, run                                ✗ Tired   when run.fuel ≤ 0
+  _, _, run                                ✗ Tired run.observed                                when run.fuel ≤ 0
   _, _, run                                ✗ Stuck "a function called itself too many times"   when run.depth > deepest
   frame, Give found, run                   ↦ (atoms frame found, run)
   frame, Throw a, run                      ✗ Raised (atom frame a) run
@@ -91,9 +96,9 @@ first_of : List Data → Data
 closure_called : Table Def × Data × List Data × Run → List Data × Run ✗ Halt
   trust finishes
   _, Code w (other ∷ rows), xs, run  ↦ outcome_of (row_for rows (as_fields xs) other) run   when w = made_up
-  table, Code w held, xs, run        ↦ find table (def_name table w) ▷ (
-      Some d ↦ evaluated table d.name (Code w held ∷ fitted xs (#d.params - 1)) run;
-      None ✗ Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built"))
+  table, Code w held, xs, before     ↦ closure_def table w before ▷ (
+      Some d, run ↦ evaluated table d.name (Code w held ∷ fitted xs (#d.params - 1)) run;
+      None, _ ✗ Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built"))
   _, _, _, _                         ✗ Stuck "this is not a function"
 
 as_fields : List Data → List Data
@@ -114,8 +119,12 @@ fitted : List Data × ℤ → List Data
   xs, 1           ↦ [Cell tuple_kind xs]   when #xs > 1
   xs, _           ↦ xs
 
-def_name : Table Def × Text → Text
-  table, w ↦ find table w ▷ (Some _ ↦ w; None ↦ base_name w ▷ (base ↦ find table base ▷ (Some d ↦ d.closed ▷ (True ↦ base; False ↦ base ⧺ ":boxed"); None ↦ base ⧺ ":boxed")))
+closure_def : Table Def × Text × Run → Maybe Def × Run
+  table, w, run ↦ definition table w run ▷ (
+      Some d, after ↦ (Some d, after);
+      None, after ↦ base_name w ▷ (base ↦ definition table base after ▷ (
+          Some d, next ↦ (Some d, next) when d.closed;
+          _, next ↦ definition table (base ⧺ ":boxed") next)))
 
 base_name : Text → Text
   w ↦ w ▷ until_value
@@ -133,7 +142,7 @@ field_at : List Data × ℤ → Data ✗ Halt
   [], _      ✗ Stuck "a field is missing"
 
 operation : Frame × Op × Run → Data × Run ✗ Halt
-  frame, Math w a b, run                ↦ run.fuel - weight w x y - weight_of x - weight_of y ▷ (fuel ↦ fuel ≤ 0 ▷ (True ✗ Tired; False ↦ (limited run.largest w x y, run {fuel})))   where x = atom frame a, y = atom frame b
+  frame, Math w a b, run                ↦ run.fuel - weight w x y - weight_of x - weight_of y ▷ (fuel ↦ fuel ≤ 0 ▷ (True ✗ Tired run.observed; False ↦ (limited run.largest w x y, run {fuel})))   where x = atom frame a, y = atom frame b
   frame, Read a at _, run               ↦ atom frame a ▷ (
       Cell _ xs ↦ (field_at xs at, run);
       Code _ held ↦ (field_at held (at - 1), run);
