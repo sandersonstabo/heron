@@ -14,6 +14,8 @@ typedef struct {
     size_t size;
 } heron_text;
 
+enum { HERON_OK, HERON_FAILED, HERON_INVALID, HERON_NOMEM, HERON_STACK, HERON_CPU, HERON_FAULT, HERON_RETIRED };
+
 int heron_error(int code, const char *message);
 
 #endif

@@ -19,7 +19,7 @@ typedef struct {
     void (*interrupt)(void *);
 } heron_resource;
 
-typedef enum { HERON_CALL, HERON_OPEN, HERON_USE, HERON_CLOSE } heron_transfer;
+typedef enum { HERON_CALL, HERON_OPEN, HERON_USE, HERON_CLOSE, HERON_KEEP } heron_transfer;
 
 typedef struct {
     const char *name;
@@ -34,6 +34,14 @@ typedef struct heron_package {
     size_t count;
 } heron_package;
 
+typedef struct heron_closure {
+    int32_t (*invoke)(const struct heron_closure *, const uint64_t *, size_t, uint64_t *);
+    uintptr_t value;
+} heron_closure;
+
+typedef int32_t (*heron_capture)(uintptr_t, heron_closure **);
+int64_t heron_retain(int file, const heron_text *name, const heron_text *input, uintptr_t value, heron_capture copy);
+int32_t heron_retained(void *context, const uint64_t *words, size_t count, uint64_t *out);
 void heron_register(heron_package *package);
 uint64_t heron_callback(void *context, const uint64_t *words, size_t count);
 void heron_failure(heron_call *call, int code, const char *message);
