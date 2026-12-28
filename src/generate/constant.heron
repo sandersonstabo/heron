@@ -1,4 +1,4 @@
-gives settled_constants, settled_using
+gives settled_constants, settled_using, Values ⊎, Evaluation ⊎, Settled ⊎, settled_again, empty_values
 
 use core/evaluate
 use core/layout
@@ -14,7 +14,10 @@ use machine/code as m (Code, sequence)
 use machine/encode (word, quad, little)
 use machine/link
 
-Settled = Settled Atom (List Piece) (Maybe (ℤ × ℤ))
+Settled      = Settled Atom (List Piece) (Maybe (ℤ × ℤ))
+Values       = Values {inputs : Table (Array Byte), answers : Table Evaluation}
+Evaluation   = Evaluation {reads : List Text, answer : Maybe Settled}
+empty_values = Values Empty Empty
 
 most_steps = 100000
 
@@ -22,15 +25,51 @@ settled_constants : Profile × List Def × (Text → Bool) → List Def × List 
   profile, defs, selected ↦ settled_using profile defs selected (_ ↦ defs)
 
 settled_using : Profile × List Def × (Text → Bool) × (List Text → List Def) → List Def × List Piece × Table (ℤ × ℤ)
-  profile, defs, selected, needed ↦ (map defs (d ↦ find table d.name ▷ (Some (Settled a _ _) ↦ d {body = Give [a]}; None ↦ d)), flatten (map found (_, Settled _ pieces _ ↦ pieces)), fold found Empty add_row)
-      where wanted = keep defs (d ↦ d.params = [] ∧ selected d.name ∧ ¬ is_known d.body), all = fold (needed (map wanted (d ↦ d.name))) Empty (table, d ↦ put table d.name d),
-            found = flatten (map∥ wanted (d ↦ settled_one profile all d.name)), table = fold found Empty (table, (w, x) ↦ put table w x)
+  profile, defs, selected, needed ↦ applied defs (flatten (map∥ wanted (d ↦ settled_one profile all d.name)))
+      where wanted = candidates defs selected, all = fold (needed (map wanted (d ↦ d.name))) Empty (table, d ↦ put table d.name d)
+
+candidates : List Def × (Text → Bool) → List Def
+  defs, selected ↦ keep defs (d ↦ d.params = [] ∧ selected d.name ∧ ¬ is_known d.body)
+
+applied : List Def × List (Text × Settled) → List Def × List Piece × Table (ℤ × ℤ)
+  defs, found ↦ (map defs (d ↦ find table d.name ▷ (Some (Settled a _ _) ↦ d {body = Give [a]}; None ↦ d)), flatten (map found (_, Settled _ pieces _ ↦ pieces)), fold found Empty add_row)
+      where table = fold found Empty (table, (w, x) ↦ put table w x)
+
+settled_again : Values × (Def → Array Byte) × List Def × (Text → Bool) → List Def × List Piece × Table (ℤ × ℤ) × Values
+  before, stamp, defs, selected ↦ (after, pieces, rows, Values {inputs, answers})
+      where all = fold defs Empty (table, d ↦ put table d.name d),
+            key = (w ↦ find all w ▷ (Some d ↦ stamp d; None ↦ bytes "")),
+            compared = map∥ (root_first before.inputs []) (w, old ↦ (w, old, key w)),
+            seen = fold compared Empty (table, (w, _, value) ↦ put table w value),
+            dirty = fold compared Empty (table, (w, old, value) ↦ old ≠ value ▷ (True ↦ put table w (); False ↦ table)),
+            results = flatten (map∥ (candidates defs selected) (d ↦ recorded all dirty before.answers d.name)),
+            answers = fold results Empty (table, (w, evaluation) ↦ put table w evaluation),
+            names = fold results Empty (table, (_, evaluation) ↦ fold evaluation.reads table (t, w ↦ put t w ())),
+            inputs = fold (root_first names []) Empty (table, (w, _) ↦ put table w (find seen w ▷ (Some value ↦ value; None ↦ key w))),
+            (after, pieces, rows) = applied defs (flatten (map results (w, evaluation ↦ evaluation.answer ▷ (Some value ↦ [(w, value)]; None ↦ []))))
+
+recorded : Table Def × Table 𝟙 × Table Evaluation × Text → List (Text × Evaluation)
+  all, dirty, before, w ↦ find before w ▷ (
+      Some evaluation ↦ [(w, evaluation)] when every evaluation.reads (name ↦ find dirty name = None);
+      _ ↦ evaluated all w [] ((new_run most_steps) {observed = Some Empty}) ▷ (
+      [x], after ↦ observed w after.observed (is_plain x ▷ (True ↦ Some (settled_value Release x w); False ↦ None));
+      _, after ↦ observed w after.observed None;
+      ✗ Tired reads ↦ observed w reads None;
+      ✗ Raised _ after ↦ observed w after.observed None;
+      ✗ Stuck _ ↦ []))
+
+observed : Text × Maybe (Table 𝟙) × Maybe Settled → List (Text × Evaluation)
+  w, Some table, answer  ↦ [(w, Evaluation {reads = map (root_first table []) (w, _ ↦ w), answer})]
+  _, None, _             ↦ []
 
 settled_one : Profile × Table Def × Text → List (Text × Settled)
   profile, all, w ↦ evaluated all w [] (new_run most_steps) ▷ (
-      [x], _ ↦ is_plain x ▷ (True ↦ [(w, Settled a ps (row x))] where (a, ps) = atom_and_pieces profile x (w ⧺ ":data"); False ↦ []);
+      [x], _ ↦ is_plain x ▷ (True ↦ [(w, settled_value profile x w)]; False ↦ []);
       _, _ ↦ [];
       ✗ _ ↦ [])
+
+settled_value : Profile × Data × Text → Settled
+  profile, x, w ↦ Settled a ps (row x)   where (a, ps) = atom_and_pieces profile x (w ⧺ ":data")
 
 is_plain : Data → Bool
   trust finishes
