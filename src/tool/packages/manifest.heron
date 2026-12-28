@@ -1,0 +1,69 @@
+gives Pin ⊎, Sheet ⊎, sheet, written, package_name, location, valid_name, digest_of, refuse, conflict
+
+use data/table (Table, find, put)
+use names/path (file_flaw)
+use std/data/list (numbered, sorted_by, every)
+use std/encoding/hex as hex
+use std/protocol/url (url_from)
+use std/text/text (characters, holds, lines, trim, trim_start, words, without_start, starts_with, is_before)
+
+Pin   = Pin {name : Text, hash : Text, source : Text}
+Sheet = Sheet {name : Maybe Text, pins : List Pin}
+
+refuse : Text → Text
+  why ↦ "[PACKAGE]: " ⧺ why ⧺ "\n"
+
+valid_name : Text → Bool
+  name ↦ name ≠ "std" ∧ ¬ holds name "/" ∧ file_flaw name = None
+
+package_name : Text → Text ✗ Text
+  name  ↦ name   when valid_name name
+  _     ✗ refuse "a package name looks like `my_library`"
+
+digest_of : Text → Text ✗ Text
+  hash  ↦ hash   when #(bytes hash) = 64 ∧ (hex.from_hex hash ▷ (b ↦ hex.to_hex b = hash; ✗ _ ↦ False))
+  _     ✗ refuse "expected a SHA-256 digest of 64 lower-case hex digits"
+
+location : Text → Text ✗ Text
+  s  ✗ refuse "give a package archive path or an HTTP(S) URL"   when s = "" ∨ trim s ≠ s ∨ ¬ every (characters s) (c ↦ code c ≥ 32 ∧ code c ≠ 127)
+  s  ✗ refuse "keep credentials out of package sources. Use a stable URL without a user name, query or fragment"   when holds s "?" ∨ holds s "#"
+  s  ↦ url_from s ▷ (
+      url ↦ s when (url.scheme = "https" ∨ url.scheme = "http") ∧ url.user = None ∧ url.host ≠ None ∧ url.host ≠ Some "";
+      _ ✗ refuse "use an http:// or https:// address without credentials";
+      ✗ _ ✗ refuse "invalid package URL")   when holds s "://" ∨ starts_with s "//"
+  s  ↦ s
+
+sheet : Text → Sheet ✗ Text
+  source ↦ parsed (numbered (map (lines source) trim)) (Sheet None []) Empty
+
+parsed : List (ℤ × Text) × Sheet × Table Pin → Sheet ✗ Text
+  [], s, _                   ↦ s {pins = reverse s.pins}
+  (_, "") ∷ rest, s, seen    ↦ parsed rest s seen
+  (i, line) ∷ rest, s, seen  ↦ words line ▷ (
+      ["package", name] ↦ parsed rest (Sheet (Some (package_name name)) []) seen when s.name = None ∧ s.pins = [];
+      "use" ∷ name ∷ hash ∷ _ ↦ pin_for name hash (after (after (after line "use") name) hash) ▷ (pin ↦ find seen pin.name ▷ (
+      None ↦ parsed rest (s {pins = pin ∷ s.pins}) (put seen pin.name pin);
+      Some old ✗ duplicate old pin));
+      _ ✗ refuse ("expected `use name sha256 source` on line " ⧺ decimal (i + 1) ⧺ " of heron.packages"))
+
+pin_for : Text × Text × Text → Pin ✗ Text
+  name, hash, source ↦ Pin (package_name name) (digest_of hash) (location source)
+
+after : Text × Text → Text
+  s, prefix ↦ without_start s prefix ▷ (Some t ↦ trim_start t; None ↦ "")
+
+duplicate : Pin × Pin → Text
+  a, b  ↦ conflict "heron.packages" a "heron.packages" b   when a.hash ≠ b.hash
+  a, _  ↦ refuse ("the package `" ⧺ a.name ⧺ "` is listed twice in heron.packages")
+
+conflict : Text × Pin × Text × Pin → Text
+  first, a, second, b ↦ "[PACKAGE_CONFLICT]: two versions of `" ⧺ a.name ⧺ "` are required\n  " ⧺ first ⧺ " needs " ⧺ a.hash ⧺ "\n  " ⧺ second ⧺ " needs " ⧺ b.hash ⧺ "\nChoose libraries that agree on one version.\n"
+
+written : Sheet → Text
+  s ↦ (s.name ▷ (None ↦ ""; Some name ↦ "package " ⧺ name ⧺ "\n")) ⧺ join (map (sorted_by s.pins (a, b ↦ is_before a.name b.name)) row) ""
+
+row : Pin → Text
+  pin ↦ "use " ⧺ pin.name ⧺ " " ⧺ pin.hash ⧺ " " ⧺ pin.source ⧺ "\n"
+
+law sheet
+  ∀ n : ℕ. sheet (written (Sheet None [p])) ▷ (s ↦ s.pins = [p]; ✗ _ ↦ False)   where p = Pin ("library_" ⧺ decimal n) (hex.to_hex (freeze (array 32 (n mod 256)))) ("../folder " ⧺ decimal n ⧺ "/file.tar.gz")
