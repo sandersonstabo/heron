@@ -1,0 +1,220 @@
+gives parse
+
+use shader/syntax
+use shader/scan
+use std/data/list (any)
+use std/number/integer (whole)
+
+parse : List Part → List Declaration ✗ Flaw
+  parts ↦ declarations (scan parts)
+
+here : Tokens → Token
+  t ∷ _  ↦ t
+  []     ↦ Token 0 ""
+
+starts : Tokens × Text → Bool
+  ts, w ↦ (here ts).word = w
+
+one_of : Text × List Text → Bool
+  w, ws ↦ any ws (a ↦ a = w)
+
+after : Tokens × Text → Tokens ✗ Flaw
+  t ∷ rest, w  ↦ rest   when t.word = w
+  ts, w        ✗ wrong (here ts) ("expected `" ⧺ w ⧺ "` here")
+
+identifier : Tokens → Token × Tokens ✗ Flaw
+  t ∷ rest  ↦ (t, rest)   when begins_name t.word
+  ts        ✗ wrong (here ts) "expected a shader name here"
+
+number : Tokens → ℤ × Tokens ✗ Flaw
+  t ∷ rest  ↦ whole t.word ▷ (n ↦ (n, rest) when n ∈ 0‥4294967295; _ ✗ wrong t "number outside u32"; ✗ _ ✗ wrong t "expected a natural number")
+  _         ✗ Flaw 0 0 "expected a natural number"
+
+declarations : Tokens → List Declaration ✗ Flaw
+  trust finishes
+  ts  ↦ []   when starts ts ""
+  ts  ↦ d ∷ declarations rest   where (d, rest) = declaration ts
+
+declaration : Tokens → Declaration × Tokens ✗ Flaw
+  Token _ "struct" ∷ ts  ↦ (Struct name fields, rest)
+      where (name, a) = identifier ts, (fields, rest) = members (after a "{") "}"
+  Token _ "const" ∷ ts   ↦ (Constant name t e, after rest ";")
+      where (name, a) = identifier ts, (t, b) = kind (after a ":"), (e, rest) = expression (after b "=")
+  Token _ "@" ∷ Token _ "group" ∷ ts  ↦ (Resource field binding, after rest ";")
+      where a = after (after (after ts "(") "0") ")", (binding, b) = number (after (after (after a "@") "binding") "("),
+            (field, rest) = resource (after (after b ")") "var")
+  Token _ "@" ∷ Token _ "vertex" ∷ ts  ↦ routine (after ts "fn") Vertex
+  Token _ "@" ∷ Token _ "fragment" ∷ ts  ↦ routine (after ts "fn") Fragment
+  Token _ "fn" ∷ ts      ↦ routine ts Helper
+  ts                     ✗ wrong (here ts) "expected a struct, const, @group(0) binding or function"
+
+resource : Tokens → Field × Tokens ✗ Flaw
+  Token _ "<" ∷ ts  ↦ (Field name t Plain, rest)
+      where (name, a) = identifier (after (after ts "uniform") ">"), (t, rest) = kind (after a ":"),
+            _ = require (t ▷ (Record _ ↦ True; _ ↦ False)) name "a uniform needs a struct"
+  ts                ↦ (Field name Texture2D Plain, after b ">")
+      where (name, a) = identifier ts, b = after (after (after (after a ":") "texture_2d") "<") "f32"
+
+routine : Tokens × Stage → Declaration × Tokens ✗ Flaw
+  ts, stage ↦ (Routine (Function name stage params result slot body), rest)
+      where (name, a) = identifier ts, (params, b) = members (after a "(") ")",
+            (slot, c) = decoration (after b "->"), (result, d) = kind c, (body, rest) = block d
+
+members : Tokens × Text → List Field × Tokens ✗ Flaw
+  trust finishes
+  t ∷ ts, end  ↦ ([], ts)   when t.word = end
+  ts, end      ↦ (Field name field_type slot ∷ fields, rest)
+      where (slot, a) = decoration ts, (name, b) = identifier a, (field_type, c) = kind (after b ":"),
+            (fields, rest) = starts c end ▷ (True ↦ ([], after c end); False ↦ members (after c ",") end)
+
+decoration : Tokens → Slot × Tokens ✗ Flaw
+  Token _ "@" ∷ Token _ "location" ∷ ts  ↦ interpolation n (after rest ")")
+      where (n, rest) = number (after ts "(")
+  Token _ "@" ∷ Token _ "builtin" ∷ ts  ↦ (builtin t, after rest ")")         where (t, rest) = identifier (after ts "(")
+  ts  ↦ (Plain, ts)
+
+interpolation : ℤ × Tokens → Slot × Tokens ✗ Flaw
+  n, Token _ "@" ∷ Token _ "interpolate" ∷ ts  ↦ (Location n True, after (after (after ts "(") "flat") ")")
+  n, ts  ↦ (Location n False, ts)
+
+builtin : Token → Slot ✗ Flaw
+  Token _ "position"        ↦ Position
+  Token _ "vertex_index"    ↦ VertexIndex
+  Token _ "instance_index"  ↦ InstanceIndex
+  t                         ✗ wrong t "expected position, vertex_index or instance_index"
+
+kind : Tokens → Type × Tokens ✗ Flaw
+  trust finishes
+  Token _ "array" ∷ ts  ↦ (Fixed t n, after b ">")
+      where (t, a) = kind (after ts "<"), (n, b) = number (after a ","), _ = require (n > 0) (here a) "a shader array cannot be empty"
+  t ∷ ts                ↦ vector t ts   when is_vector t.word
+  ts                    ↦ (simple name.word, rest)   where (name, rest) = identifier ts
+
+simple : Text → Type
+  "f32"    ↦ f32
+  "i32"    ↦ i32
+  "u32"    ↦ u32
+  "bool"   ↦ flag
+  "vec2f"  ↦ f2
+  "vec3f"  ↦ Lanes Real 3
+  "vec4f"  ↦ f4
+  "vec2i"  ↦ Lanes Signed 2
+  "vec3i"  ↦ Lanes Signed 3
+  "vec4i"  ↦ Lanes Signed 4
+  "vec2u"  ↦ Lanes Unsigned 2
+  "vec3u"  ↦ Lanes Unsigned 3
+  "vec4u"  ↦ Lanes Unsigned 4
+  w        ↦ Record w
+
+is_vector : Text → Bool
+  w ↦ w = "vec2" ∨ w = "vec3" ∨ w = "vec4"
+
+vector : Token × Tokens → Type × Tokens ✗ Flaw
+  name, ts ↦ simple base.word ▷ (Lanes s 1 ↦ (Lanes s n, after rest ">"); _ ✗ wrong base "expected f32, i32, u32 or bool")
+      where (base, rest) = identifier (after ts "<"), n = name.word ▷ ("vec2" ↦ 2; "vec3" ↦ 3; _ ↦ 4)
+
+block : Tokens → List Statement × Tokens ✗ Flaw
+  trust finishes
+  ts  ↦ statements (after ts "{")
+
+statements : Tokens → List Statement × Tokens ✗ Flaw
+  trust finishes
+  Token _ "}" ∷ ts  ↦ ([], ts)
+  ts                ↦ (s ∷ ss, rest)   where (s, a) = statement ts, (ss, rest) = statements a
+
+statement : Tokens → Statement × Tokens ✗ Flaw
+  trust finishes
+  t ∷ ts              ↦ (Return t e, after rest ";")   when t.word = "return"   where (e, rest) = expression ts
+  Token _ "if" ∷ ts   ↦ (Branch condition yes no, rest)
+      where (condition, a) = expression ts, (yes, b) = block a, (no, rest) = otherwise b
+  Token _ "for" ∷ ts  ↦ (Count start condition advance body, rest)
+      where (start, a) = binding (after (after ts "(") "var") True, (condition, b) = expression a,
+            (advance, c) = assignment (after b ";"), (body, rest) = block (after c ")")
+  Token _ "let" ∷ ts  ↦ binding ts False
+  Token _ "var" ∷ ts  ↦ binding ts True
+  ts                  ↦ (s, after rest ";")                          where (s, rest) = assignment ts
+
+otherwise : Tokens → List Statement × Tokens ✗ Flaw
+  trust finishes
+  Token _ "else" ∷ ts  ↦ ([s], rest)   when starts ts "if"   where (s, rest) = statement ts
+  Token _ "else" ∷ ts  ↦ block ts
+  ts                   ↦ ([], ts)
+
+binding : Tokens × Bool → Statement × Tokens ✗ Flaw
+  ts, mutable ↦ (Bind name mutable hint initial, after rest ";")
+      where (name, a) = identifier ts,
+            (hint, b) = starts a ":" ▷ (True ↦ kind (after a ":") ▷ (t, next ↦ (Some t, next)); False ↦ (None, a)),
+            (initial, rest) = mutable ∧ hint ≠ None ∧ starts b ";" ▷ (True ↦ (None, b); False ↦ expression (after b "=") ▷ (e, next ↦ (Some e, next)))
+
+assignment : Tokens → Statement × Tokens ✗ Flaw
+  ts ↦ (Assign target op value, rest)
+      where (target, a) = operand ts, op = here a, _ = require (one_of op.word ["=", "+=", "-=", "*=", "/="]) op "expected an assignment",
+            (value, rest) = expression (after a op.word)
+
+expression : Tokens → Expr × Tokens ✗ Flaw
+  trust finishes
+  ts  ↦ with_operators first rest 1   where (first, rest) = operand ts
+
+operand : Tokens → Expr × Tokens ✗ Flaw
+  trust finishes
+  op ∷ ts               ↦ (Prefix op e, rest)               when one_of op.word ["-", "!", "~"]   where (e, rest) = operand ts
+  Token _ "(" ∷ ts      ↦ selection e (after a ")")                                 where (e, a) = expression ts
+  t ∷ ts                ↦ invocation t ty (after a "(")     when is_vector t.word   where (ty, a) = vector t ts
+  t ∷ Token _ "(" ∷ ts  ↦ invocation t (simple t.word) ts   when begins_name t.word
+  t ∷ ts                ↦ selection (Leaf t) ts             when begins_name t.word ∨ begins_number t.word ∧ t.word ≠ "."
+  ts                    ✗ wrong (here ts) "expected a shader expression"
+
+selection : Expr × Tokens → Expr × Tokens ✗ Flaw
+  trust finishes
+  e, Token _ "." ∷ ts  ↦ selection (Pick e name) rest   where (name, rest) = identifier ts
+  e, t ∷ ts            ↦ selection (Index e t index) (after rest "]")   when t.word = "["   where (index, rest) = expression ts
+  e, ts                ↦ (e, ts)
+
+invocation : Token × Type × Tokens → Expr × Tokens ✗ Flaw
+  trust finishes
+  name, ty, ts  ↦ selection (Invoke name ty args) rest   where (args, rest) = arguments ts
+
+arguments : Tokens → List Expr × Tokens ✗ Flaw
+  trust finishes
+  Token _ ")" ∷ ts  ↦ ([], ts)
+  ts                ↦ (e ∷ args, rest)
+      where (e, a) = expression ts, (args, rest) = starts a ")" ▷ (True ↦ ([], after a ")"); False ↦ arguments (after a ","))
+
+with_operators : Expr × Tokens × ℤ → Expr × Tokens ✗ Flaw
+  trust finishes
+  left, ts, minimum  ↦ (left, ts)   when priority (operator ts).word < minimum
+  left, ts, minimum  ↦ with_operators (Binary left op right) rest minimum
+      where op = operator ts, (x, a) = operand (past_operator ts), (right, rest) = with_operators x a (priority op.word + 1)
+
+operator : Tokens → Token
+  a ∷ b ∷ _  ↦ Token a.at (a.word ⧺ b.word)   when shift a b
+  ts         ↦ here ts
+
+past_operator : Tokens → Tokens
+  a ∷ b ∷ ts  ↦ ts   when shift a b
+  _ ∷ ts      ↦ ts
+  []          ↦ []
+
+shift : Token × Token → Bool
+  a, b ↦ b.at = a.at + 1 ∧ b.word = a.word ∧ (a.word = ">" ∨ a.word = "<")
+
+priority : Text → ℤ
+  "||"  ↦ 1
+  "&&"  ↦ 2
+  "|"   ↦ 3
+  "^"   ↦ 4
+  "&"   ↦ 5
+  "=="  ↦ 6
+  "!="  ↦ 6
+  "<"   ↦ 7
+  ">"   ↦ 7
+  "<="  ↦ 7
+  ">="  ↦ 7
+  "<<"  ↦ 8
+  ">>"  ↦ 8
+  "+"   ↦ 9
+  "-"   ↦ 9
+  "*"   ↦ 10
+  "/"   ↦ 10
+  "%"   ↦ 10
+  _     ↦ 0
