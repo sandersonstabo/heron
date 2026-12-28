@@ -83,12 +83,12 @@ npx vp test run --project tests tests/native/wayland.test.ts
 
 ## Draw with Vulkan
 
-Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/14d2c1607e5b46f23f613e7ead1f73f28ce148f0/vulkan-window-x86_64-linux-gnu.tar.xz).
+Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/e3ab3308e68d5ba3b2175a05955ff1de6618134e/vulkan-window-x86_64-linux-gnu.tar.xz).
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 14d2c1607e5b46f23f613e7ead1f73f28ce148f0:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
-echo '8017688b82ade5b4c43456217d7904d134cc86a58ec961cbb9b48eac37d0b710  window.tar.xz' | sha256sum -c -
+git -C "$HERON" show e3ab3308e68d5ba3b2175a05955ff1de6618134e:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
+echo '7cb189f40ea21769d56b2db3142c950678c853c651d0cee166b23b97c84bf234  window.tar.xz' | sha256sum -c -
 tar -xJf window.tar.xz
 ```
 
@@ -119,7 +119,7 @@ The [window program](../packages/vulkan/src/window.heron) uses `screen` and `sce
     ⇒ watch surface
 ```
 
-`next` consumes the window and returns a `Turn`. A paint gives the script one `Frame`. Either `present frame commands` or `skip frame` returns the window. One native call takes the entire encoded scene. The owner can reuse an undrawn image after a skip. A resize, scale change or stale swapchain can replace it. Neither a device pointer nor a mapped buffer enters the application. Cancellation wakes a pending Wayland wait. If a driver call is in progress, the owner waits for it to return before releasing the resources.
+`next` consumes the window and returns a `Turn`. A paint gives the script one `Frame`. Either `present frame commands` or `skip frame` returns the window. One native call takes the entire encoded scene. The owner copies the vertices to a reusable buffer and draws all triangles in one `vkCmdDraw`. It can reuse an undrawn image after a skip. A resize, scale change or stale swapchain can replace it. Device handles and mapped memory stay inside the renderer. Cancellation wakes a pending Wayland wait. If a driver call is in progress, the owner waits for it to return before releasing the resources.
 
 Test the pure builder directly, then use `replay` with a list of signals to test the script. Replay consumes frames without drawing or opening a display. For a pixel comparison use `rendered width height commands` from `drawing` in the offscreen package. The [tests](../tests/native/vulkan.test.ts) also capture the window in a private Sway session.
 
