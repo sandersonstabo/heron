@@ -1,6 +1,6 @@
 # Calling C
 
-A project opts in with `heron.native` next to its entry file. A binding supplies default answers to ordinary ports. Callers list the ports in `needs`, can supply test answers with `given` and see the failure type. No imported function is assumed pure. An application with no live native call keeps the freestanding startup.
+A project opts in with [heron add](packages.md) or a locally reviewed `heron.native` next to its entry file. A binding supplies default answers to ordinary ports. Callers list the ports in `needs`, can supply test answers with `given` and see the failure type. No imported function is assumed pure. An application with no live native call keeps the freestanding startup.
 
 ## Try it
 
@@ -136,20 +136,13 @@ For a graphical example that links shared libraries and uses a window as a once-
 
 ## SQLite on a real file
 
-The [prebuilt x86-64 Linux package](https://github.com/sandersonstabo/heron/blob/e4f5d541624341491d6a3811a08ad56f9ca61458/sqlite-3.50.4-x86_64-linux-musl.tar.xz) contains SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron), matching headers, adapters and pins. The archive is 1,115,572 bytes. The ordinary compiler checkout does not carry those objects.
-
-To upgrade, replace `sqlite.heron`, `heron.native` and `vendor` together and rebuild the application with the updated compiler. The earlier package still works with its original module and uses the earlier call path. Keep your own schema and database.
-
-For a new project, take the archive from the Heron repository, verify its digest and review the package before using it. Set `HERON` as above.
+In a new folder, [add the package](packages.md). This selects SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron) and its reviewed native bindings for x86-64 Linux.
 
 ```sh
-git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show e4f5d541624341491d6a3811a08ad56f9ca61458:sqlite-3.50.4-x86_64-linux-musl.tar.xz > sqlite.tar.xz
-echo 'f9cf0b75b7cd208ff1448ba1d3ff0c0ecb3f682af073641f10ae07997f45a62c  sqlite.tar.xz' | sha256sum -c -
-tar -xJf sqlite.tar.xz
+heron add sqlite
 ```
 
-Copy [the notes example](../packages/sqlite/example) into the same directory as `heron.native` or follow the two files below.
+Copy [the notes example](../packages/sqlite/example) into this folder or write the two files below. Commit `heron.packages` alongside them.
 
 Put this table in `schema.sql`.
 
@@ -184,7 +177,7 @@ save : Db × Text ⇝¹ Db × List Note ✗ DbError ⊎ QueryError needs SQLite
 ```
 
 ```sh
-PATH= "$HERON/build/heron" build main.heron notes
+heron build main.heron notes
 ./notes notes.db "buy milk"
 ```
 
@@ -253,19 +246,12 @@ When any operation uses `through:`, only the named entry points come from the sh
 
 The [program](../packages/vulkan/src/main.heron) passes a list of [draw commands](../packages/vulkan/src/scene.heron) to `rendered width height commands`. This [script](../packages/vulkan/src/drawing.heron) returns the device name and a packed array of RGBA bytes, top row first. It owns the renderer and closes it on success or refusal. The [Wayland example](graphics.md#draw-with-vulkan) uses the same scene. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write. Use `./triangle almanac print.png` to draw [several batches in order](graphics.md#draw-several-batches-in-order) with one call to `captured`.
 
-The [81,124-byte package](https://github.com/sandersonstabo/heron/blob/cd32ba4e43efa0a37a1388bef8cadcab7afc5173/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
+[Add Vulkan](packages.md) to an empty folder. The `drawing` module uses glibc 2.34 or newer on x86-64 Linux. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the checkout to copy the example. Point `VK_DRIVER_FILES` at your installed driver manifest if its name differs.
 
 ```sh
-git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show cd32ba4e43efa0a37a1388bef8cadcab7afc5173:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
-echo 'bc95d4239c483c69bd384133ba6da4d006a4a2602c03c6d03d9845fb9709f663  drawing.tar.xz' | sha256sum -c -
-tar -xJf drawing.tar.xz
-```
-
-Review the files before building. The driver's manifest can have a different name on your distribution. Point `VK_DRIVER_FILES` at the installed lavapipe JSON file.
-
-```sh
-PATH= "$HERON/build/heron" build --profile=release main.heron triangle
+heron add vulkan
+cp "$HERON/packages/vulkan/src/main.heron" .
+heron build --profile=release main.heron triangle
 unset DISPLAY WAYLAND_DISPLAY
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
 ./triangle triangle.png

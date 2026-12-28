@@ -434,13 +434,13 @@ What it gives is the exit status, or `𝟙` for status 0. A failure is written t
 
 A program that only transforms its input can be a function from `Text` to `Text`, or to `List ℤ` for raw bytes.
 
-`use orders/price` brings in another file of the program, and `use std/format/json` a module of the standard library (`std.md`). Where paths start, and what a module keeps to itself, is described in `grammar.md`.
+`use orders/price` brings in another file of the program, and `use std/format/json` a module of the standard library (`std.md`). [Add a library](packages.md) with `heron add` to import its modules in the same way. See [files, folders and modules](grammar.md#files-folders-and-modules) for where paths start and what a module keeps to itself.
 
 A file can be used as data: `use "page.html" as page` makes `page` the `Text` the file held when the program was compiled. `use html "page.html" as page` has it read by the guest language `html`, and `page` is then a function from the values of its holes, or the data itself when it has none. Guest languages are described in `grammar.md`.
 
 ## Building
 
-`heron build` checks a program and writes one executable for Linux on x86-64, with no other tool and no library. There are two profiles, and they differ only in speed and size, never in what a program does:
+`heron build` checks `main.heron` and writes the x86-64 Linux executable `main`. Choose another input or output with `heron build program.heron output`. Heron needs no external build tools. Programs using only the standard library are self-contained. The two profiles differ only in speed and size, never in what a program does.
 
 | `--profile=` | What it does |
 |---|---|
