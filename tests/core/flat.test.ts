@@ -194,3 +194,36 @@ test.each(["debug", "release"])("generic folds preserve signed cells, UTF-8 byte
   });
   expect(answers_of(generic_reads, profile)(inputs)).toEqual(expected);
 });
+
+const signed_steps = String.raw`use std/text/text (lines)
+
+Small = -128‥127
+
+advance : Small × Small × ℤ → Small
+  x, end, n ↦ x when end ≤ x ∨ n ≤ 0
+  x, end, n ↦ advance (x + 1) end (n - 1)
+
+retreat : Small × ℤ → Small
+  x, n ↦ x when x ≤ -128 ∨ n ≤ 0
+  x, n ↦ retreat (x - 1) (n - 1)
+
+row : Text → Text
+  t ↦ join (map [(128 + a) mod 256, (128 + b) mod 256, 4611686018427387903 + a, -4611686018427387904 + b] decimal) " "
+      where n = scalars t, x = n mod 256 - 128, a = advance x (n * 13 mod 256 - 128) (n mod 131), b = retreat x (n mod 199)
+
+main : Text → Text
+  t ↦ join (map (lines t) row) "\n"
+`;
+
+test.each(["debug", "release"])("signed bounds hold on both loop exits and after integer promotion in %s", (profile) => {
+  const inputs = Array.from({ length: 513 }, (_, n) => "x".repeat(n));
+  const expected = inputs.map((s) => {
+    const n = s.length;
+    const x = (n % 256) - 128;
+    const end = ((n * 13) % 256) - 128;
+    const a = Math.max(x, Math.min(end, x + (n % 131)));
+    const b = Math.max(-128, x - (n % 199));
+    return [128 + a, 128 + b, (1n << 62n) - 1n + BigInt(a), -(1n << 62n) + BigInt(b)].join(" ");
+  });
+  expect(answers_of(signed_steps, profile)(inputs)).toEqual(expected);
+});
