@@ -220,7 +220,7 @@ tool="$PWD/build/freeze"
 
 The two allocation flags apply only to the SQLite amalgamation. During a row read, the worker can reuse up to 32 freed blocks totaling at most 256 KiB per connection. This avoids repeatedly mapping temporary storage for `RETURNING` with musl. Other allocations use the system allocator. All retained blocks are freed at close.
 
-After review, move `proposed` to `heron.native` inside the package. Retain the musl copyright notice when distributing it. Point `HERON_SQLITE` at either the extracted package or the directory just built to run the real file, journal, cancellation and process tests.
+After review, move `proposed` to `heron.native` inside the package. Retain the musl copyright notice when distributing it. Point `HERON_SQLITE` at either the extracted package or the directory just built to run the real file, journal, cancellation and process tests. Before distributing a change, [update the package archive and catalog](packages.md#update-the-built-in-catalog).
 
 ```sh
 HERON_SQLITE="$dest" npx vp test run --project tests tests/native/sqlite.test.ts

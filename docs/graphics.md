@@ -41,6 +41,8 @@ To test the same loop without opening a connection, call `watch (replay [Ready (
 
 ## Rebuild the package
 
+For a release, [repack the reviewed files and refresh the catalog](packages.md#update-the-built-in-catalog) after rebuilding Wayland or Vulkan.
+
 The [native package](native.md) uses the dynamic glibc target. Heron's linker records the selected Wayland and XKB symbols. The system loader fills the addresses in the generated protocol tables, then protects those pages. Other programs keep their original startup and libraries.
 
 Use another empty directory. On Ubuntu 24.04 the build uses GCC, binutils, `libc6-dev`, `libwayland-dev`, `libwayland-bin`, `wayland-protocols` and `libxkbcommon-dev`. Set `PROTOCOLS` to the directory containing `stable` and `unstable` if the XML is installed elsewhere.

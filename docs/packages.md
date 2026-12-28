@@ -58,7 +58,7 @@ Adds of the same URL reuse the verified download across projects. A fresh instal
 
 ## Publish an archive
 
-Put modules and their embedded files in `src/`, using the same paths they use in their imports. Put `heron.packages` beside that folder. Start the file with a name, for example `package colours`, followed by any dependency pins. A library with one top-level module can omit the name and take it from the module. An archive may also place its modules at the root. A single outer folder is allowed. The application owns `main.heron`.
+Put modules and their embedded files in `src/`, using the same paths they use in their imports. Put `heron.packages` beside that folder. Start the file with a name, for example `package colours`, followed by any dependency pins. A library with one top-level module can omit the name and take it from the module. An archive may also place its modules at the root. A single outer folder is allowed, including the version folder and global commit metadata from `git archive --prefix=colours-1.0/ HEAD`. The application owns `main.heron`.
 
 Only importable `.heron` modules claim shared names. A quoted file such as `use "README.md" as readme` or `use wgsl "paint.wgsl" as shader` belongs to the library that reads it. Its path starts at that library's `src/` (or the archive root for a library without `src/`). If the file is missing there, the build fails even if the application or another library has it.
 
@@ -69,6 +69,26 @@ LC_ALL=C tar --sort=name --format=ustar --mtime=@0 --owner=0 --group=0 --numeric
   --mode='u=rwX,go=rX' -cf - . | gzip -n -9 > ../colours.tar.gz
 ```
 
-Use tar or a single gzip member containing tar. Heron reads both with the standard library. Use only regular files and directories with relative paths. Links, devices, duplicate entries, parent steps and inconsistent sizes are refused. No external unpacker is needed.
+Use tar or a single gzip member containing tar. Heron reads both with the standard library. Use only regular files and directories with relative paths. Global pax records may carry metadata such as a comment. They may not override `path`, `linkpath` or `size`. Links, devices, duplicate entries, parent steps and inconsistent sizes are refused. No external unpacker is needed.
 
-For a [native library](native.md), include the frozen objects, their manifests and licences. Put the existing `heron.native` beside `src/` for bindings shared by the whole package, or use `drawing.native` for bindings needed only when importing `drawing.heron`. The installer verifies inner manifest and object hashes too. The compiler combines matching runtimes once. A program can use only one native target, so a static musl binding and a glibc binding need separate executables. Locally reviewed `heron.native` and the freeze tools still work independently of installed packages.
+For a [native library](native.md), include the frozen objects, their manifests and licences. Put the existing `heron.native` beside `src/` for bindings shared by the whole package, or use `drawing.native` for bindings needed only when importing `drawing.heron`. The installer verifies inner manifest and object hashes too. The compiler combines matching runtimes once. A program can use only one native target, so a static musl binding and a glibc binding need separate executables.
+
+## Update the built-in catalog
+
+The `native-packages` branch holds the archives. The [catalog](../src/tool/packages/releases) is generated from those archives. Each block starts with a dependency line you can copy into another library's `heron.packages`, followed by the files shipped under `src/` and their SHA-256 digests. The compiler uses those names to suggest the right `heron add` command for a missing module.
+
+1. Check out `origin/native-packages` in a separate worktree. Set `HERON_RELEASES` to its absolute path. Start from the pinned archive for each library you are changing. Unpack it into a fresh staging folder. Copy the changed modules and resources from `packages/NAME/src` and review additions and removals. Leave example programs out. For native changes, rebuild and review the affected objects and manifests first.
+2. Repack the folder as `$HERON_RELEASES/NAME.tar.gz` with the deterministic tar and gzip command above. Update each dependent's `heron.packages` with the new archive SHA-256 and Git blob ID (`git hash-object` on the same bytes). Repack dependents too. Wayland feeds Vulkan, and Vulkan and fonts feed paint.
+3. In the compiler checkout, regenerate the catalog and run the package tests. The release tool checks the archives, native objects and dependency pins. It takes all five archives together.
+
+```sh
+export HERON_RELEASES
+build/heron run --profile=release src/tool/packages/release.heron "$HERON_RELEASES"/*.tar.gz \
+  > build/releases && mv build/releases src/tool/packages/releases
+pnpm build
+npx vp test run --project tests tests/tool/packages
+```
+
+4. Review the diff, commit and push the changed archives on `native-packages` before publishing the matching sources and catalog on the compiler branch. Keep old blobs reachable so existing locks continue to work.
+
+The ordinary suite always compares the shipped files with the checkout. It also reproduces the catalog from local Git blobs when available. Supplying `HERON_RELEASES` makes the archive check mandatory and uses that folder instead. Neither check downloads anything. Locally reviewed `heron.native` and the freeze tools still work independently of installed packages.

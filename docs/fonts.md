@@ -95,6 +95,8 @@ A dense contour of 1,200 random points in a 60 × 60 box took 56.25 s of CPU bef
 
 ## Rebuild from source
 
+For a release, [repack the reviewed files and refresh the catalog](packages.md#update-the-built-in-catalog) after rebuilding fonts.
+
 In a new directory with Bash, Clang 18, binutils 2.42, glibc development files and GCC 13 on Ubuntu 24.04, run the following. The C++ translation unit uses pthread locks. The partial link keeps only reachable code and data, and localises the math and C++ symbols. Heron links the application.
 
 ```bash
