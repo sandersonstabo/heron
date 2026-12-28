@@ -50,15 +50,19 @@ shifted : Point × F64 × Fill → Fill
 unit : F64 → F64
   n ↦ maximum 0.0 (minimum 1.0 n)
 
-Four      = F32^4
-Primitive = Primitive {
-    bounds : Four, clip : Four, shape : Four, color : Four, border : Four, end_color : Four, axis : Four, stops : F32^2}
-Canvas    = Canvas {size : F32^2}
+Four     = F32^4
+Basic    = Basic {bounds : Four, clip : Four, shape : Four, color : Four, detail : Four}
+Ramp     = Ramp {last : Four, axis : Four, stops : F32^2}
+Row      = Row {base : Basic, ramp : Maybe Ramp}
+Gradient = Gradient {
+    bounds : Four, clip : Four, shape : Four, color : Four, detail : Four, end_color : Four, axis : Four, stops : F32^2}
+Canvas   = Canvas {size : F32^2}
+Brushes  = Brushes {solid : Shader Basic Canvas 𝟙, varied : Shader Gradient Canvas 𝟙}
 
-wgsl : List Part → Shader Primitive Canvas 𝟙 ✗ Flaw
-  parts ↦ compile "vs" "fs" shape shape shape parts
+wgsl : List Part → Brushes ✗ Flaw
+  parts ↦ Brushes (compile "vs" "fs" shape shape shape parts) (compile "varied" "fs" shape shape shape parts)
 
-use wgsl "paint.wgsl" as brush
+use wgsl "paint.wgsl" as brushes
 
 Group = Shapes (List Command) ⊎ Embedded Batch
 
@@ -73,21 +77,34 @@ compose : ℤ × ℤ × List Group → Batch
       where viewport = Rect 0.0 0.0 (float width) (float height),
             (pending, batches) = fold groups ([], []) ((rows, done), group ↦ added viewport rows done group)
 
-added : Rect × List Primitive × List Batch × Group → List Primitive × List Batch
+added : Rect × List Row × List Batch × Group → List Row × List Batch
   viewport, rows, done, Shapes commands  ↦ (shown viewport rows commands, done)
   viewport, rows, done, Embedded layer   ↦ ([], layer ∷ flushed viewport rows done)
 
-flushed : Rect × List Primitive × List Batch → List Batch
+flushed : Rect × List Row × List Batch → List Batch
   _, [], done           ↦ done
   viewport, rows, done  ↦ one viewport rows ∷ done
 
-one : Rect × List Primitive → Batch
-  viewport, rows ↦ batch brush (Instances (reverse rows)) clear (Canvas [single viewport.width, single viewport.height]) ()
+one : Rect × List Row → Batch
+  viewport, rows ↦ draw (Canvas [single viewport.width, single viewport.height]) rows
 
-shown : Rect × List Primitive × List Command → List Primitive
+draw : Canvas × List Row → Batch
+  size, rows  ↦ batch brushes.varied (Instances (fold rows [] (out, row ↦ expanded row ∷ out))) clear size ()   when has_ramp rows
+  size, rows  ↦ batch brushes.solid (Instances (fold rows [] (out, row ↦ row.base ∷ out))) clear size ()
+
+has_ramp : List Row → Bool
+  []                  ↦ False
+  Row _ (Some _) ∷ _  ↦ True
+  _ ∷ rest            ↦ has_ramp rest
+
+expanded : Row → Gradient
+  Row (Basic b c s fill edge) ramp ↦ Gradient b c s fill edge last axis stops
+      where Ramp last axis stops = ramp ▷ (Some r ↦ r; None ↦ Ramp blank blank no_stops)
+
+shown : Rect × List Row × List Command → List Row
   viewport, rows, commands ↦ fold commands rows (pending, cmd ↦ add pending cmd (limit viewport cmd.clip))
 
-add : List Primitive × Command × Rect → List Primitive
+add : List Row × Command × Rect → List Row
   rows, Command bounds r mark _ opacity, clip  ↦ primitive (rectangle bounds) (rectangle clip) radius mark opacity ∷ rows
       when opacity > 0.0 ∧ nonempty bounds ∧ nonempty clip ∧ overlaps (footprint bounds mark) clip
       where radius = minimum (maximum 0.0 r) (minimum bounds.width bounds.height * 0.5)
@@ -104,17 +121,17 @@ overlaps : Rect × Rect → Bool
 nonempty : Rect → Bool
   rect ↦ rect.width > 0.0 ∧ rect.height > 0.0
 
-primitive : Four × Four × F64 × Mark × F64 → Primitive
-  bounds, clip, r, Face fill edge, alpha  ↦ Primitive bounds clip (four r width alpha kind) color border end_color axis stops
+primitive : Four × Four × F64 × Mark × F64 → Row
+  bounds, clip, r, Face fill edge, alpha  ↦ Row (Basic bounds clip (four r width alpha kind) color border) ramp
       where (width, border) = edge ▷ (Border w c ↦ (w, colour c) when w > 0.0; _ ↦ (0.0, blank)),
-            (kind, color, end_color, axis, stops) = field fill
-  bounds, clip, r, Shade style, alpha     ↦ Primitive bounds clip (four r 0.0 alpha kind) (colour style.colour) blank blank axis no_stops
-      where (x, y) = style.offset, axis = four x y (maximum 0.0 style.sigma) style.spread,
+            (kind, color, ramp) = field fill
+  bounds, clip, r, Shade style, alpha     ↦ Row (Basic bounds clip (four r 0.0 alpha kind) (colour style.colour) blur) None
+      where (x, y) = style.offset, blur = four x y (maximum 0.0 style.sigma) style.spread,
             kind = style.cast ▷ (Whole ↦ 2.0; Outside ↦ 3.0)
 
-field : Fill → F64 × Four × Four × Four × F32^2
-  Solid color  ↦ (0.0, colour color, blank, blank, no_stops)
-  Linear (x, y) (u, v) (Stop s a) (Stop t b)  ↦ (1.0, colour a, colour b, four x y u v, [single s, single t])
+field : Fill → F64 × Four × Maybe Ramp
+  Solid color  ↦ (0.0, colour color, None)
+  Linear (x, y) (u, v) (Stop s a) (Stop t b)  ↦ (1.0, colour a, Some (Ramp (colour b) (four x y u v) [single s, single t]))
 
 blank = four 0.0 0.0 0.0 0.0
 no_stops : F32^2 = [single 0.0, single 0.0]

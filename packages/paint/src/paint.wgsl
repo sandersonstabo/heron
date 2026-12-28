@@ -4,12 +4,21 @@ struct Canvas {
 
 @group(0) @binding(0) var<uniform> canvas: Canvas;
 
-struct Primitive {
+struct Basic {
     @location(0) bounds: vec4<f32>,
     @location(1) clip: vec4<f32>,
     @location(2) shape: vec4<f32>,
     @location(3) color: vec4<f32>,
-    @location(4) border: vec4<f32>,
+    @location(4) detail: vec4<f32>,
+    @builtin(vertex_index) corner: u32,
+}
+
+struct Gradient {
+    @location(0) bounds: vec4<f32>,
+    @location(1) clip: vec4<f32>,
+    @location(2) shape: vec4<f32>,
+    @location(3) color: vec4<f32>,
+    @location(4) detail: vec4<f32>,
     @location(5) end_color: vec4<f32>,
     @location(6) axis: vec4<f32>,
     @location(7) stops: vec2<f32>,
@@ -52,12 +61,12 @@ fn pigment(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(srgb(linear) * c.a, c.a);
 }
 
-@vertex
-fn vs(i: Primitive) -> Surface {
+fn surface(i: Gradient) -> Surface {
     let gradient = i.shape.w == 1.0;
     let shadow = i.shape.w >= 2.0;
-    let reach = select(0.0, 3.0 * i.axis.z + max(i.axis.w, 0.0), shadow);
-    let origin = i.bounds.xy + select(vec2<f32>(0.0), i.axis.xy, shadow);
+    let axis = select(i.axis, i.detail, shadow);
+    let reach = select(0.0, 3.0 * axis.z + max(axis.w, 0.0), shadow);
+    let origin = i.bounds.xy + select(vec2<f32>(0.0), axis.xy, shadow);
     let lo = floor(max(origin - reach, i.clip.xy) - 1.0);
     let hi = ceil(min(origin + i.bounds.zw + reach, i.clip.xy + i.clip.zw) + 1.0);
     let corner = vec2<f32>(f32(i.corner & 1u), f32(i.corner >> 1u));
@@ -65,7 +74,18 @@ fn vs(i: Primitive) -> Surface {
     let position = vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
     let a = lab(i.color);
     let start = select(pigment(a), a, gradient);
-    return Surface(position, i.bounds, i.clip, i.shape, start, pigment(lab(i.border)), lab(i.end_color), i.axis, i.stops);
+    return Surface(position, i.bounds, i.clip, i.shape, start, pigment(lab(select(i.detail, vec4<f32>(0.0), shadow))), lab(i.end_color), axis, i.stops);
+}
+
+@vertex
+fn vs(i: Basic) -> Surface {
+    let zero = vec4<f32>(0.0);
+    return surface(Gradient(i.bounds, i.clip, i.shape, i.color, i.detail, zero, zero, vec2<f32>(0.0), i.corner));
+}
+
+@vertex
+fn varied(i: Gradient) -> Surface {
+    return surface(i);
 }
 
 fn box_offset(pixel: vec2<f32>, rect: vec4<f32>) -> vec2<f32> {

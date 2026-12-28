@@ -15,6 +15,7 @@ const aqua = process.env["HERON_AQUA"] ?? "";
 const device = distribution !== "";
 const compare = device && tools("naga");
 const scenes = [
+  ["basic", 320, 240, 1, 0.001],
   ["profiles", 320, 240, 1, 0.001],
   ["panel", 480, 320, 0, 0],
   ["shadow", 480, 320, 2, 0.005],
@@ -65,22 +66,27 @@ describe.each(["debug", "release"])("2D drawing in %s", (profile) => {
   let plans: string;
   let gpu: string;
   let root: string;
-  let shader: string;
+  let solid: string;
+  let varied: string;
   beforeAll(() => {
     plans = built(source_folder({ ...fixtures, "main.heron": read("tests/native/paint/plans.heron") }), profile);
     if (!device) return;
     root = project(distribution, {
       ...fixtures,
       "drawing.heron": library("drawing"),
+      "varied.wgsl": fixtures["paint.wgsl"].replace("fn vs(", "fn plain(").replace("fn varied(", "fn vs("),
       ...substitute,
       "main.heron": read("tests/native/paint/readback.heron"),
     });
     gpu = built(root, profile);
-    if (compare) shader = assembled("paint", plan_from(plans, "plan"), root);
+    if (compare) {
+      solid = assembled("paint", plan_from(plans, "plan"), root);
+      varied = assembled("varied", plan_from(plans, "varied"), root);
+    }
   });
 
-  test.skipIf(!device && !tools("spirv-val"))("the shared panel and shadow module passes spirv-val for Vulkan 1.0", () => {
-    plan_from(plans, "plan");
+  test.skipIf(!device && !tools("spirv-val")).each(["plan", "varied"])("spirv-val verifies the %s shader for Vulkan 1.0", (name) => {
+    plan_from(plans, name);
   });
 
   test.each([
@@ -124,6 +130,17 @@ describe.each(["debug", "release"])("2D drawing in %s", (profile) => {
     expect(disc(image)).toBeLessThanOrEqual(1);
   });
 
+  test.skipIf(!device)("switching vertex layouts for a gradient leaves the other marks untouched", () => {
+    const plain = pixels("basic");
+    const wide = pixels("profiles");
+    expect(plain.equals(wide)).toBe(false);
+    for (let y = 0; y < 240; y++) {
+      const start = 4 * (320 * y + (y < 120 ? 0 : 160));
+      const end = 4 * 320 * (y + 1);
+      expect(plain.subarray(start, end).equals(wide.subarray(start, end))).toBe(true);
+    }
+  });
+
   describe.skipIf(!device || (!compare && !aqua)).each(scenes)("%s at %d × %d", (name, w, h, peak, mean) => {
     let image: Buffer;
     beforeAll(() => {
@@ -132,6 +149,7 @@ describe.each(["debug", "release"])("2D drawing in %s", (profile) => {
     });
 
     test.skipIf(!compare)("matches Naga in every channel", () => {
+      const shader = name === "shadow" || name === "basic" ? solid : varied;
       expect(difference(image, pixels(name, shader))).toEqual([0, 0]);
     });
 
