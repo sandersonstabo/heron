@@ -13,28 +13,31 @@ use native/exports/arguments
 use native/exports/header
 use native/exports/interface
 use native/exports/values
-use runtime (library_entry, discard_result, zero, tagged)
+use runtime (library_entry, discard_result, discard_handle, zero, tagged)
 use std/data/list (flat_map, item, numbered, zip_with)
 
-simple : c.Value → Bool
-  c.Numeric (c.Scalar c.Floating _)  ↦ False
-  c.Numeric (c.Scalar c.Signed 64)  ↦ False
-  c.Numeric _  ↦ True
-  _            ↦ False
+simple : Boundary → Bool
+  Plain (c.Numeric (c.Scalar c.Floating _))  ↦ False
+  Plain (c.Numeric (c.Scalar c.Signed 64))  ↦ False
+  Plain (c.Numeric _)  ↦ True
+  _                    ↦ False
 
 fast : Table Leaf × Entry → Bool
-  leaves, f ↦ f.refusal = None ∧ #f.inputs ≤ 3 ∧ every (f.inputs ⧺ results f) simple ∧ t.find leaves f.target ≠ None
+  leaves, f ↦ f.refusal = None ∧ #f.inputs ≤ 3 ∧ every (results f) simple ∧ (t.find leaves f.target ▷ (
+      None ↦ False;
+      Some (Inline _) ↦ f.inputs ▷ ([Handle _] ↦ True; _ ↦ every f.inputs simple);
+      Some Separate ↦ every f.inputs simple))
 
 entries : Library × Global × Table Leaf × List Text → List Piece
   lib, g, leaves, refusals ↦ flat_map lib.functions (f ↦ entry g f (contains refusals f.target) (symbol lib f.name) (fast leaves f ▷ (True ↦ t.find leaves f.target; False ↦ None))) ⧺
-      map (spans lib) (k ↦ Piece (drop_name lib k) discard_result)
+      map (spans lib) (k ↦ Piece (drop_name lib k) discard_result) ⧺ map lib.handles (h ↦ Piece h.drop (discard_handle h.drop))
 
 entry : Global × Entry × Bool × Text × Maybe Leaf → List Piece
   _, f, _, name, Some body  ↦ [Piece name (direct f body)]
   g, f, fails, name, None   ↦ [Piece name (library_entry target (then args.save (outputs f.output args.success error args.failure))), Piece target (called g f args (fails ▷ (True ↦ f.refusal; False ↦ None)))]
-      where args = placement f, target = "%library:" ⧺ f.target, error = f.refusal ▷ (None ↦ c.Nothing; Some e ↦ e)
+      where args = placement f, target = "%library:" ⧺ f.target, error = f.refusal ▷ (None ↦ Void; Some e ↦ e)
 
-called : Global × Entry × Placement × Maybe c.Result → Code
+called : Global × Entry × Placement × Maybe Result → Code
   g, f, args, refusal ↦ sequence [sequence (map (numbered args.inputs) (i, (v, at) ↦ then (sent g v at) (store r14 (extra_place + 8 * i) rax))),
       first, Call f.target, answer]
       where first = args.inputs ▷ ([] ↦ constant rdi 1; _ ↦ sequence (zip_with (numbered argument_registers) args.inputs ((i, reg), _ ↦ load reg r14 (extra_place + 8 * i)))),
@@ -48,13 +51,17 @@ direct : Entry × Leaf → Code
             Inline code ↦ (move r11 out, code, Nothing);
             Separate ↦ (push out, sequence [push rbx, push rbp, push r12, Call f.target, pop r12, pop rbp, pop rbx, move rax rdi], pop r11)),
             (before, after) = f.output ▷ (
-            c.Return (c.Numeric n) ↦ (sequence [test_bits out out, skip not_equal (then (constant rax 2) give_back), save], sequence [restore, decoded n False, store_plain (step n) r11 rax]);
+            Returned (Plain (c.Numeric n)) ↦ (sequence [test_bits out out, skip not_equal (then (constant rax 2) give_back), save], sequence [restore, decoded n False, store_plain (step n) r11 rax]);
             _ ↦ (Nothing, Nothing)),
-            passed = f.inputs ▷ ([] ↦ constant rdi 1; _ ↦ sequence (zip_with argument_registers f.inputs sending))
+            invalid = sequence [f.output ▷ (Returned (Plain (c.Numeric n)) ↦ then (zero rax) (store_plain (step n) out rax); _ ↦ Nothing), constant rax 2, give_back],
+            passed = f.inputs ▷ (
+                [] ↦ constant rdi 1;
+                [Handle h] ↦ sequence [test_bits rdi rdi, skip not_equal invalid, Address rcx h.drop, compare_memory rcx rdi 0, skip equal invalid, load rdi rdi 8];
+                _ ↦ sequence (zip_with argument_registers f.inputs sending))
 
-sending : ℤ × c.Value → Code
-  _, c.Numeric (c.Scalar _ 64)    ↦ Nothing
-  r, c.Numeric (c.Scalar k bits)  ↦ then (k = c.Unsigned ∧ bits = 32 ▷ (
+sending : ℤ × Boundary → Code
+  _, Plain (c.Numeric (c.Scalar _ 64))  ↦ Nothing
+  r, Plain (c.Numeric (c.Scalar k bits))  ↦ then (k = c.Unsigned ∧ bits = 32 ▷ (
       True ↦ move_half r r;
       False ↦ then (shift_left r (64 - bits)) (k = c.Signed ▷ (True ↦ shift_right_signed r (64 - bits); False ↦ shift_right r (64 - bits))))) (tagged r r)
-  _, _                            ↦ Refuse "only integers can use a direct library entry"
+  _, _  ↦ Refuse "only integers can use a direct library entry"
