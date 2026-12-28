@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { Schema } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
 import { compiler, run, run_beside } from "../../heron.ts";
-import { assembled, built, distribution, driver, library, plan_from, read, source_folder, substitute, tools } from "../vulkan/project.ts";
+import { assembled, built, distribution, driver, library, plan_from, read, source_folder, substitute, tools, windows } from "../vulkan/project.ts";
 import { brushes, fonts, harfbuzz, masks, printer } from "./printer.ts";
 
 test("packing, protecting and recycling glyphs obey the page laws", async () => {
@@ -86,6 +86,18 @@ describe.each(["debug", "release"])("glyphs in %s", (profile) => {
     expect(plan.readUInt32LE(20)).toBe(1);
   });
 
+  test.skipIf(!windows || !fonts || !harfbuzz)("resizing preserves the book and warm pages, a scale change adds masks just once", () => {
+    const folder = printer(windows, {
+      "screen.heron": library("screen"),
+      "events.heron": read("packages/wayland/src/events.heron"),
+      "proof.heron": read("packages/paint/src/proof.heron"),
+      "main.heron": read("tests/native/paint/resized.heron"),
+    });
+    const result = run("env", "", "WAYLAND_DISPLAY=", "VK_DRIVER_FILES=", built(folder, profile), face);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.bytes.toString()).toBe("160 upload\n180 reuse\n360 upload\n160 reuse\n");
+  });
+
   test.skipIf(!available)("a new phase adds exactly its mask and reusing a frame sends no pixels", () => {
     expect(frames.map((f) => f.draws)).toEqual([1, 1, 1, 1, 1]);
     const area = ink.map((m) => m.width * m.height);
@@ -137,6 +149,19 @@ describe.each(["debug", "release"])("glyphs in %s", (profile) => {
           expect(pages[at]!.pixels.subarray(start, start + 160).equals(frames[3]!.pixels.subarray(reference, reference + 160))).toBe(true);
         }
       }
+    }
+  });
+
+  test.skipIf(!available)("scrolling back and forth through a one-glyph page never counts clipped ink against it", () => {
+    const pages = unpack(render(gpu, "scroll"));
+    expect(pages.map((p) => p.edits.map((e) => [e.generation, e.rectangles]))).toEqual([[[1, 1]], [], [[2, 1]], [], [[3, 1]]]);
+    for (const [i, column] of [0, 0, 1, 1, 0].entries()) {
+      const expected = Buffer.alloc(length);
+      for (let y = 0; y < height; y++) {
+        const start = 4 * (y * width + column * 40);
+        frames[3]!.pixels.copy(expected, start, start, start + 160);
+      }
+      expect(pages[i]!.pixels.equals(expected)).toBe(true);
     }
   });
 

@@ -3,11 +3,11 @@ gives Printer, Pen ⊎, Item ⊎, open_printer, measure, printed, close_printer
 use fonts
 use atlas
 use outlines (Segment)
-use raster (quarter, rasterise, Mask)
+use raster (quarter, rasterise_if, Result, Mask, Extent)
 use stamps
-use shader (Batch, Update, updated, Page)
+use shader (Batch, Update, updated)
 use paint (Group, Rect, Colour)
-use std/data/list (try_fold, try_map, flat_map, zip)
+use std/data/list (try_fold, any, flat_map, zip)
 use std/number/float (maximum, minimum)
 
 Pen     = Pen {x : F64, baseline : F64, colour : Colour, clip : Maybe Rect}
@@ -17,7 +17,7 @@ Invalid = Invalid Text
 State   = State {pages : Atlas, runs : List Run, shaped : List Shaped}
 Entry   = Drawing Group ⊎ Letter Key ℤ ℤ Tint Rect
 Line    = Line (List Shaped) (List Entry)
-Print   = Print {width : ℤ, height : ℤ, entries : List Entry, keys : List Key}
+Print   = Print {width : ℤ, height : ℤ, entries : List Entry, keys : List (Key × Sight)}
 
 open_printer : 0‥4294967295 × ℤ × ℤ × List Face ⇝¹ Printer ✗ Text needs Fonts
   owner, side, limit, faces ⇒
@@ -63,7 +63,7 @@ arranged : ℤ × ℤ × List Item × List Shaped ⇝¹ Print ✗ Text
     viewport        = Rect 0.0 0.0 (float w) (float h)
     Line _ reversed = try_fold items (Line shapes []) (state, item ↦ place viewport state item)
     entries         = reverse reversed
-    ! Print w h entries (flat_map entries (Letter k _ _ _ _ ↦ [k]; _ ↦ []))
+    ! Print w h entries (flat_map entries (Letter k x y _ box ↦ [(k, (Extent u v w h ↦ visible (x + u) (y + v) w h box))]; _ ↦ []))
 
 place : Rect × Line × Item → Line ✗ Text
   _, Line pending done, Picture group  ↦ Line pending (Drawing group ∷ done)
@@ -89,13 +89,13 @@ positioned : List Entry × Tint × Run × List Glyph × F64 × F64 × Rect → L
 
 painted : Book × State × Print × Bool ⇝¹ Printer × Batch ✗ Text needs Fonts
   book, state, page, retry ⇒
-    (pages, keys) = missing state.pages page.keys
+    (pages, keys) = needed state.pages page.keys
     ⇒ drawn book (state {pages}) page retry keys
 
-drawn : Book × State × Print × Bool × List Key ⇝¹ Printer × Batch ✗ Text needs Fonts
+drawn : Book × State × Print × Bool × List (Key × List Sight) ⇝¹ Printer × Batch ✗ Text needs Fonts
   book, state, page, _, []        ⇒ ! (Printer book state, commands state.pages page [])
   book, state, page, retry, keys  ⇒
-    ⇒ outlines book (map keys request) ▷ (
+    ⇒ outlines book (map keys (k, _ ↦ request k)) ▷ (
         live, paths ⇒ uploaded live state page retry keys paths;
         ✗ FontError live why ⇒ failed live why;
         ✗ Unavailable why ✗ why)
@@ -103,7 +103,7 @@ drawn : Book × State × Print × Bool × List Key ⇝¹ Printer × Batch ✗ Te
 request : Key → Request
   k ↦ Request k.face (float k.size / 64.0) k.glyph
 
-uploaded : Book × State × Print × Bool × List Key × List (List Segment) ⇝¹ Printer × Batch ✗ Text needs Fonts
+uploaded : Book × State × Print × Bool × List (Key × List Sight) × List (List Segment) ⇝¹ Printer × Batch ✗ Text needs Fonts
   book, state, page, retry, keys, paths ⇒
     ⇒ rendered state.pages keys paths ▷ (
         pages, edits ↦ (Printer book (state {pages}), commands pages page edits);
@@ -115,10 +115,15 @@ overflow : Book × State × Print × Bool ⇝¹ Printer × Batch ✗ Text needs 
   book, state, page, True  ⇒ ⇒ painted book (state {pages = emptied state.pages}) page False
   book, _, _, _            ⇒ ⇒ failed book "the visible glyphs need more mask pages"
 
-rendered : Atlas × List Key × List (List Segment) ⇝¹ Atlas × List Update ✗ Invalid ⊎ Fault
+rendered : Atlas × List (Key × List Sight) × List (List Segment) ⇝¹ Atlas × List Update ✗ Invalid ⊎ Fault
   pages, keys, paths ⇒
-    masks = try_map (zip keys paths) (k, path ↦ (k, rasterise (space pages) k.phase path)) ▷ (✗ why ✗ Invalid why)
-    ! filled pages masks
+    (seen, masks) = try_fold (zip keys paths) (pages, []) include ▷ (✗ why ✗ Invalid why)
+    ! filled seen (reverse masks)
+
+include : (Atlas × List (Key × Mask)) × ((Key × List Sight) × List Segment) → Atlas × List (Key × Mask) ✗ Text
+  (a, masks), ((k, views), path) ↦ rasterise_if (space a) k.phase path (box ↦ any views (sees ↦ sees box)) ▷ (
+      Covered mask ↦ (a, (k, mask) ∷ masks);
+      Clipped box ↦ (omit a k box, masks))
 
 commands : Atlas × Print × List Update → Batch
   pages, page, changes ↦ updated changes (set_in_order page.width page.height (flat_map page.entries (e ↦ stamp pages e)))
@@ -126,10 +131,9 @@ commands : Atlas × Print × List Update → Batch
 stamp : Atlas × Entry → List Element
   _, Drawing group               ↦ [Art group]
   pages, Letter k x y color box  ↦ lookup pages k ▷ (
-      Some (page, t) ↦ visible page t (x + t.left) (y + t.top) color box;
-      None ↦ [])
+      Some (page, t) ↦ [mark page (x + t.left) (y + t.top) t.width t.height t.x t.y color box]
+      when visible (x + t.left) (y + t.top) t.width t.height box;
+      _ ↦ [])
 
-visible : Page × Tile × ℤ × ℤ × Tint × Rect → List Element
-  page, t, left, top, color, box  ↦ [mark page left top t.width t.height t.x t.y color box]
-      when float left < box.x + box.width ∧ float (left + t.width) > box.x ∧ float top < box.y + box.height ∧ float (top + t.height) > box.y
-  _, _, _, _, _, _                ↦ []
+visible : ℤ × ℤ × ℤ × ℤ × Rect → Bool
+  left, top, w, h, box ↦ w > 0 ∧ h > 0 ∧ float left < box.x + box.width ∧ float (left + w) > box.x ∧ float top < box.y + box.height ∧ float (top + h) > box.y
