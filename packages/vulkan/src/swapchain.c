@@ -44,7 +44,8 @@ struct screen {
     VkFence ready;
     page *pages;
     uint32_t count, current;
-    bool drawing, replace;
+    enum { Vacant, Drawing, Skipped } image;
+    bool replace, presented;
 };
 
 #define INSTANCE(name) \
@@ -173,6 +174,8 @@ static int rebuild(screen *s, VkExtent2D size) {
     if (s->chain) s->vkDestroySwapchainKHR(r->device, s->chain, NULL);
     s->chain = chain;
     s->replace = false;
+    s->presented = false;
+    s->image = Vacant;
     CHECK(prepare_pass(r, size, s->format.format, true));
     WSI(vkGetSwapchainImagesKHR, r->device, chain, &count, NULL);
     if (count == 0) return heron_error(-ENODEV, "empty swapchain");
@@ -191,27 +194,46 @@ static int wait_for_image(screen *s) {
     return 0;
 }
 
+static void resume(void *data, struct wl_callback *cb, uint32_t time) {
+    (void)time;
+    window *w = data;
+    wl_callback_destroy(cb);
+    w->frame = NULL;
+}
+
+static const struct wl_callback_listener retry_listener = {resume};
+
+static int retry(screen *s) {
+    window *w = s->window;
+    bool mapped = !s->replace && s->presented;
+    if (w->frame) wl_callback_destroy(w->frame);
+    w->frame = mapped ? wl_surface_frame(w->surface) : wl_display_sync(w->display);
+    if (!w->frame) return heron_error(-ENOMEM, "cannot request a swapchain retry");
+    wl_callback_add_listener(w->frame, &retry_listener, w);
+    if (mapped) wl_surface_commit(w->surface);
+    return redraw_window(w);
+}
+
 static int next_page(screen *s) {
     window *w = s->window;
     renderer *r = s->driver;
     VkExtent2D size = {w->width * w->scale, w->height * w->scale};
     if (!s->chain || s->replace || size.width != r->extent.width || size.height != r->extent.height)
         CHECK(rebuild(s, size));
-    VkResult result = s->vkAcquireNextImageKHR(r->device, s->chain, 0, VK_NULL_HANDLE, s->ready, &s->current);
-    if (result == VK_NOT_READY || result == VK_TIMEOUT) {
-        CHECK(prepare_frame(w));
-        wl_surface_commit(w->surface);
-        return redraw_window(w);
+    if (s->image == Skipped) {
+        s->image = Drawing;
+        return 0;
     }
-    if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-        s->replace = true;
+    VkResult result = s->vkAcquireNextImageKHR(r->device, s->chain, 0, VK_NULL_HANDLE, s->ready, &s->current);
+    if (result == VK_NOT_READY || result == VK_TIMEOUT || result == VK_ERROR_OUT_OF_DATE_KHR) {
+        s->replace = result == VK_ERROR_OUT_OF_DATE_KHR;
         CHECK(skip_frame(w));
-        return redraw_window(w);
+        return retry(s);
     }
     if (result == VK_SUBOPTIMAL_KHR) s->replace = true;
     else if (result != VK_SUCCESS) return heron_error(result, "vkAcquireNextImageKHR failed");
     CHECK(wait_for_image(s));
-    s->drawing = true;
+    s->image = Drawing;
     return 0;
 }
 
@@ -229,7 +251,7 @@ int next_image(screen *s, Notice *out) {
         if (out->kind != Paint) return 0;
         if (!s->driver) CHECK(start_driver(s));
         CHECK(next_page(s));
-    } while (!s->drawing);
+    } while (s->image != Drawing);
     return 0;
 }
 
@@ -242,7 +264,7 @@ int refresh_screen(screen *s) {
 }
 
 int present_image(screen *s, const uint8_t *commands, size_t size) {
-    if (!s->drawing) return heron_error(-EINVAL, "acquire an image before presenting");
+    if (s->image != Drawing) return heron_error(-EINVAL, "acquire an image before presenting");
     renderer *r = s->driver;
     CHECK(record(r, s->pages[s->current].frame, commands, size));
     VK(vkEndCommandBuffer, r->command);
@@ -252,28 +274,23 @@ int present_image(screen *s, const uint8_t *commands, size_t size) {
     };
     VK(vkQueueSubmit, r->queue, 1, &submit, s->ready);
     CHECK(wait_for_image(s));
-    s->drawing = false;
+    s->image = Vacant;
     CHECK(prepare_frame(s->window));
     VkPresentInfoKHR info = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .swapchainCount = 1, .pSwapchains = &s->chain, .pImageIndices = &s->current
     };
     VkResult result = s->vkQueuePresentKHR(r->queue, &info);
-    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
-        s->replace = true;
-        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-            wl_callback_destroy(s->window->frame);
-            s->window->frame = NULL;
-            return redraw_window(s->window);
-        }
-    } else if (result != VK_SUCCESS) return heron_error(result, "vkQueuePresentKHR failed");
+    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) s->replace = true;
+    if (result == VK_ERROR_OUT_OF_DATE_KHR) return retry(s);
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) return heron_error(result, "vkQueuePresentKHR failed");
+    s->presented = true;
     return 0;
 }
 
 int discard_image(screen *s) {
-    if (!s->drawing) return heron_error(-EINVAL, "acquire an image before discarding it");
-    s->drawing = false;
-    s->replace = true;
+    if (s->image != Drawing) return heron_error(-EINVAL, "acquire an image before discarding it");
+    s->image = Skipped;
     return skip_frame(s->window);
 }
 
