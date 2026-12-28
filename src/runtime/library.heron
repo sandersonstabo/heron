@@ -1,0 +1,124 @@
+gives invalid_slot, support, library_entry, checked_stack, stack_arguments, caller, completed, host_call, discard_result
+
+use core/emit (heap_words, limit_place)
+use machine/link (Piece)
+use machine/code
+use machine/encode
+use machine/features (Feature)
+use native/binary (aligned)
+use native/exports/code (host, finalizer, globals)
+use runtime/layout
+use runtime/processor (unsupported)
+use runtime/start (largest_heap)
+use runtime/turns (unwind)
+
+saved           = [rbx, rbp, r12, r13, r14, r15]
+entry           = 112
+error_number    = 120
+saved_error     = 128
+saved_flags     = 136
+mxcsr           = 144
+normal          = 148
+frame           = 152
+stack_arguments = frame + 8 * (#saved + 1)
+
+control     = 160
+capacity    = -160
+depth       = -152
+caller      = -144
+active      = -136
+key         = 4
+initialized = 8
+
+prepare    = "%library:prepare"
+enter      = "%library:enter"
+begin      = "%library:begin"
+allocate   = "%library:allocate"
+leave      = "%library:leave"
+restore    = "%library:restore"
+overflowed = "%library:stack"
+
+host_call : Text → Code
+  name ↦ then (Address r11 (host name)) (call_through r11 0)
+
+save = sequence [sequence (map saved push), subtract_constant rsp frame, bytes [0x9C], pop rax, bytes [0xFC], store rsp saved_flags rax]
+
+library_entry : Text × Code → Code
+  target, inputs ↦ sequence [save, inputs, Address rax target, store rsp entry rax, Tail begin]
+
+stored_mxcsr : ℤ × ℤ → Code
+  operation, at ↦ bytes ([0x0F, 0xAE, both 128 operation 4, 0x24] ⧺ word at)
+
+preserved = sequence [stored_mxcsr 3 mxcsr, set_half rsp normal 0x1F80, stored_mxcsr 2 normal,
+    host_call "__errno_location", store rsp error_number rax, load_half rcx rax 0, store_half rsp saved_error rcx]
+
+restored = sequence [load rdx rsp error_number, load_half rcx rsp saved_error, store_half rdx 0 rcx, stored_mxcsr 2 mxcsr, popped]
+
+invalid_slot = then (constant rax 2) popped
+
+popped = sequence [load rcx rsp saved_flags, bit_test rcx 10, skip above_equal (bytes [0xFD]), add_constant rsp frame, sequence (map (reverse saved) pop), give_back]
+
+discard_result = sequence [save, move rbx rdi, preserved, test_bits rbx rbx, skip equal (sequence [load rdi rbx 0, set_word rbx 0 0, set_word rbx 8 0, host_call "free"]), Tail restore]
+
+checked_stack = then (compare_memory rsp r14 stack_place) (TailIf below overflowed)
+
+completed : ℤ → Code
+  status ↦ then (constant rax status) (Tail leave)
+
+support : List Feature × ℤ × ℤ → List Piece
+  used, frame_words, count ↦ [
+      Piece prepare (initialization used), Piece finalizer finished, Piece begin (started minimum), Piece enter (entered count margin),
+      Piece allocate (allocated count), Piece leave returned, Piece restore restored,
+      Piece "%exhausted" (grown capacity largest_heap 3), Piece overflowed (grown depth largest_stack 4),
+      Piece "%trap" (then unwind (completed 6)), Piece "%system_busy" (then (constant rax 3) give_back), Piece "%system_spread" (completed 6)]
+      where margin = aligned (4096 + frame_words * 8) 16, minimum = margin + 16384
+
+initialization : List Feature → Code
+  used ↦ sequence [push rbx, unsupported used, Address rbx globals, test_bits r8 r8, GoIf not_equal 1,
+      offset_address rdi rbx key, Address rsi (host "free"), load rsi rsi 0, host_call "pthread_key_create", test_bits rax rax, GoIf not_equal 2,
+      set_half rbx initialized 1, pop rbx, give_back,
+      Mark 1, set_half rbx initialized 5, pop rbx, give_back,
+      Mark 2, set_half rbx initialized 3, pop rbx, give_back]
+
+finished = sequence [push rbx, Address rbx globals, compare_half rbx initialized 1, GoIf not_equal 1,
+    load_half rdi rbx key, host_call "pthread_getspecific", move rdi rax, host_call "free",
+    load_half rdi rbx key, host_call "pthread_key_delete", set_half rbx initialized 0, Mark 1, pop rbx, give_back]
+
+started : ℤ → Code
+  stack ↦ sequence [preserved, Address rbx globals, compare_half rbx initialized 0, GoIf not_equal 1,
+      move rdi rbx, Address rsi prepare, host_call "pthread_once",
+      Mark 1, load_half rax rbx initialized, compare_constant rax 1, TailIf not_equal restore,
+      load_half rdi rbx key, host_call "pthread_getspecific", constant r12 1, test_bits rax rax, GoIf equal 2,
+      offset_address r14 rax control, compare_word r14 active 0, GoIf not_equal 3,
+      store r14 active r12, Tail enter,
+      Mark 3, constant r12 2,
+      Mark 2, zero r13, constant r15 3, constant rbx 16384, constant rbp stack, Tail allocate]
+
+grown : ℤ × ℤ × ℤ → Code
+  part, limit, failure ↦ sequence [load rsp r14 caller, load rbx r14 capacity, load rbp r14 depth, load r12 r14 active,
+      constant r15 failure, offset_address r13 r14 (-control), constant rax (limit / 2), compare_memory rax r14 part,
+      skip above_equal (then (move rax r15) (Tail leave)), part = capacity ▷ (True ↦ add rbx rbx; False ↦ add rbp rbp), Tail allocate]
+
+pool_start : ℤ → ℤ
+  count ↦ aligned (control + cells_place + count * 8) 16
+
+allocated : ℤ → Code
+  count ↦ sequence [scaled_address rdi rbx rbp 0 (pool_start count), host_call "malloc", test_bits rax rax, GoIf equal 2,
+      offset_address r14 rax control, store r14 capacity rbx, store r14 depth rbp, store r14 active r12,
+      compare_constant r12 1, GoIf not_equal 1, Address rdi globals, load_half rdi rdi key, move rsi rax, host_call "pthread_setspecific",
+      test_bits rax rax, GoIf not_equal 3,
+      Mark 1, test_bits r13 r13, skip equal (then (move rdi r13) (host_call "free")), Tail enter,
+      Mark 3, offset_address rdi r14 (-control), host_call "free",
+      Mark 2, move rax r15, test_bits r13 r13, TailIf equal restore, offset_address r14 r13 control, Tail leave]
+
+entered : ℤ × ℤ → Code
+  count, margin ↦ sequence [store r14 caller rsp, move r12 rsp, zero rax,
+      offset_address rdi r14 heap_words, constant rcx ((words_place - heap_words) / 8), fill_words,
+      count > 0 ▷ (True ↦ sequence [offset_address rdi r14 cells_place, constant rcx count, fill_words, store r14 first_core_place r14]; False ↦ Nothing),
+      set_word r14 own_place 1, offset_address r13 r14 (pool_start count - control), offset_address r15 r13 16,
+      load rcx r14 capacity, shift_right rcx 3, store r14 heap_words rcx, scaled_address rax r13 rcx 3 0, store r14 limit_place rax,
+      offset_address rcx rax margin, store r14 stack_place rcx, load rcx r14 depth, scaled_address rsp rax rcx 0 0,
+      load rax r12 entry, jump_register rax]
+
+returned = sequence [load rsp r14 caller, compare_word r14 active 1, GoIf not_equal 1, set_word r14 active 0, Tail restore,
+    Mark 1, move rbx rax, offset_address rdi r14 (-control), host_call "free", move rax rbx, Tail restore]
