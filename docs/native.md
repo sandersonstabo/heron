@@ -253,12 +253,12 @@ When any operation uses `through:`, only the named entry points come from the sh
 
 The [program](../packages/vulkan/src/main.heron) passes a list of [draw commands](../packages/vulkan/src/scene.heron) to `rendered width height commands`. This [script](../packages/vulkan/src/drawing.heron) returns the device name and a packed array of RGBA bytes, top row first. It owns the renderer and closes it on success or refusal. The [Wayland example](graphics.md#draw-with-vulkan) uses the same scene. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write.
 
-The [44,692-byte package](https://github.com/sandersonstabo/heron/blob/e3ab3308e68d5ba3b2175a05955ff1de6618134e/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
+The [68,584-byte package](https://github.com/sandersonstabo/heron/blob/3c9bc34ae0d9da8773461fb245c97de039c36673/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show e3ab3308e68d5ba3b2175a05955ff1de6618134e:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
-echo '7f8f5279a947f793099a71d187f737e157378a363d9569c14dacceeda882af46  drawing.tar.xz' | sha256sum -c -
+git -C "$HERON" show 3c9bc34ae0d9da8773461fb245c97de039c36673:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
+echo '8b9175236eb977ed4373c76a0a2e826ab03272ee335d2ae2f2a683dc7e28c48c  drawing.tar.xz' | sha256sum -c -
 tar -xJf drawing.tar.xz
 ```
 
@@ -271,40 +271,37 @@ export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
 ./triangle triangle.png
 ```
 
-The program prints the device name and writes a 768 by 640 PNG. The tested driver reports `llvmpipe`. Only libc appears in the executable's needed libraries. The package loads `libvulkan.so.1` on the first call. A missing driver, oversized image or failed file write ends with a message and a nonzero status.
+The program prints the device name and writes a 768 by 640 PNG. Run `./triangle fjord dusk.png` for a [textured shader](graphics.md#write-a-shader) with a uniform block and three instances. The tested driver reports `llvmpipe`. Only libc appears in the executable's needed libraries. The package loads `libvulkan.so.1` on the first call. A missing driver, oversized image or failed file write ends with a message and a nonzero status.
 
 ### Rebuild and test the renderer
 
-Run from a clean directory with `HERON` set as above. The rebuild uses the Vulkan development headers, GCC, glslang and SPIR-V Tools.
+Run from a clean directory with `HERON` set as above. The rebuild uses GCC and Vulkan development headers. Heron compiles the shader when it builds the application.
 
 ```sh
 src="$HERON/packages/vulkan/src"
 mkdir vendor
 "$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
-cp "$src/main.heron" "$src/drawing.heron" "$src/scene.heron" .
-cp "$src/renderer.c" "$src/renderer.h" "$src/driver.h" "$src/drawing.api" "$HERON/src/native/heron.h" vendor/
+cp "$src/main.heron" "$src/drawing.heron" .
+cp -r "$src/shader" "$src/shader.heron" "$src/scene.heron" "$src/fjord.heron" "$src"/*.wgsl .
+cp "$src/renderer.c" "$src/pipeline.c" "$src/renderer.h" "$src/driver.h" "$src/drawing.api" "$HERON/src/native/heron.h" vendor/
 cp "$(cc -print-file-name=crt1.o)" vendor/
 cp /usr/share/common-licenses/LGPL-2.1 vendor/
 cp /usr/share/doc/libc6-dev/copyright vendor/glibc-COPYRIGHT
-for stage in vert frag
+for file in renderer pipeline
 do
-  cp "$src/triangle.$stage" vendor/
-  glslangValidator -V "vendor/triangle.$stage" -o "$stage.spv"
-  spirv-val --target-env vulkan1.0 "$stage.spv"
-  glslangValidator -V "vendor/triangle.$stage" --vn "$stage" -o "vendor/$stage.h"
+  cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c "vendor/$file.c" -o "vendor/$file.o"
 done
-cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c vendor/renderer.c -o vendor/renderer.o
 ./freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
 ./freeze x86_64-linux-gnu vendor/drawing.hni vendor/drawing.api renderer.h \
-  --load libvulkan.so.1 renderer.o -- cc -Ivendor >> proposed
+  --load libvulkan.so.1 renderer.o pipeline.o -- cc -Ivendor >> proposed
 ```
 
-Review the manifests, adapters and objects, then move `proposed` to `heron.native`. Run the tests from the checkout with either package. Set `VK_DRIVER_FILES` as above. The tests use ImageMagick to decode the PNG. They calculate coverage from the four [standard sample locations](https://docs.vulkan.org/spec/latest/chapters/primsrast.html#primsrast-multisampling) and interpolate colour at the pixel centre. Each RGB channel may differ by one after rounding. Empty background pixels and every alpha byte must match exactly. The tests also cover overlapping triangles, growing and reusing a vertex buffer, malformed commands and driver errors.
+Review the manifests, adapters and objects, then move `proposed` to `heron.native`. Run the tests from the checkout with either package. Set `VK_DRIVER_FILES` as above. Install SPIR-V Tools and [Naga CLI](graphics.md#rebuild-and-test-the-window-renderer) for validation and independent pixel comparisons. The tests use ImageMagick to decode the PNG. They calculate coverage from the four [standard sample locations](https://docs.vulkan.org/spec/latest/chapters/primsrast.html#primsrast-multisampling) and interpolate colour at the pixel centre. Each RGB channel may differ by one after rounding. Empty background pixels and every alpha byte must match exactly. The tests also cover overlapping triangles, growing and reusing a vertex buffer, malformed commands and driver errors.
 
 ```sh
 export HERON_VULKAN="$PWD"
 cd "$HERON"
-npx vp test run --project tests tests/native/vulkan.test.ts
+npx vp test run --project tests tests/native/vulkan
 ```
 
 ## Resource lifetime
