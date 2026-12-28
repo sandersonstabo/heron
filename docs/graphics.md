@@ -83,12 +83,12 @@ npx vp test run --project tests tests/native/wayland.test.ts
 
 ## Draw with Vulkan
 
-Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/47a96d3e3cf48aa62651ee90174ff892da26562b/vulkan-window-x86_64-linux-gnu.tar.xz).
+Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/2dba32cb1dad4de01e562e2432823ed4672dbe33/vulkan-window-x86_64-linux-gnu.tar.xz).
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 47a96d3e3cf48aa62651ee90174ff892da26562b:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
-echo '9730c7a0dd873c744169a140c450e0f2041bb0e71fa9f1589ed853696ce3dd1a  window.tar.xz' | sha256sum -c -
+git -C "$HERON" show 2dba32cb1dad4de01e562e2432823ed4672dbe33:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
+echo '7246c49f24bc6937bff60a24f5afa9639dfade2703c2a48a130eade56a57e263  window.tar.xz' | sha256sum -c -
 tar -xJf window.tar.xz
 ```
 
@@ -119,7 +119,7 @@ The [window program](../packages/vulkan/src/window.heron) uses `screen` and `sce
     ⇒ watch surface picture
 ```
 
-`next` consumes the window and returns a `Turn`. A paint gives the script one `Frame`. Use `submit frame batch`, `present frame commands` or `skip frame` to get the window back. One native call takes the entire encoded scene. The owner copies the vertices to a reusable buffer and draws all triangles in one `vkCmdDraw`. It can reuse an undrawn image after a skip. A resize, scale change or stale swapchain can replace it. Device handles and mapped memory stay inside the renderer. Cancellation wakes a pending Wayland wait. If a driver call is in progress, the owner waits for it to return before releasing the resources.
+`next` consumes the window and returns a `Turn`. A paint gives the script one `Frame`. Use `submit frame batch`, `present frame commands` or `skip frame` to get the window back. One native call takes the entire encoded scene. The owner copies the inputs to a reusable buffer and records each visible batch in the same pass. It can reuse an undrawn image after a skip. A resize, scale change or stale swapchain can replace it. Device handles and mapped memory stay inside the renderer. Cancellation wakes a pending Wayland wait. If a driver call is in progress, the owner waits for it to return before releasing the resources.
 
 Test the pure builder directly, then use `replay` with a list of signals to test the script. Replay consumes frames without drawing or opening a display. For a pixel comparison use `rendered width height commands` from `drawing` in the offscreen package. The [tests](../tests/native/vulkan.test.ts) also capture the window in a private Sway session.
 
@@ -133,7 +133,7 @@ Here is the input contract from [the example](../packages/vulkan/src/fjord.heron
 use shader
 
 Tile  = Tile {bounds : F32^4, layer : 0‥4294967295}
-Light = Light {viewport : F32^2, tide : F32, sun : F32^2, palette : (F32^4)^4}
+Light = Light {viewport : F32^2, tide : F32, sun : F32^2, radius : F32, warmth : F32, boat : F32, palette : (F32^4)^4}
 Maps  = Maps {grain : Texture}
 
 wgsl : List Part → Shader Tile Light Maps ✗ Flaw
@@ -163,7 +163,28 @@ Convert an `f32` to `i32` or `u32` with the [WGSL conversion rules](https://www.
 
 Use ascending or descending edges for [`smoothstep`](https://www.w3.org/TR/WGSL/#smoothstep-builtin). The reader reports equal literal edges, reversed literal `clamp` bounds and negative literal arguments to `sqrt` or the base of a constant `pow`. For values known only when drawing, equal edges give zero and `clamp` computes `min(max(x, low), high)`. Outside the WGSL domain of `sqrt` and `pow`, a negative argument to `sqrt` or a negative base is treated as zero. A zero exponent gives one.
 
-Build a pure `Batch` with `batch landscape (Instances tiles) background light maps`. The background is an RGBA tuple of four `F64` values. Each instance runs four vertices in a strip. For a triangle list use `Triangles vertices`. The [fjord](../packages/vulkan/src/fjord.heron) draws the sky, water and boat in one call. Use `open_canvas` for one sample per pixel, pass the batch to `submit frame` or take an offscreen picture with `captured width height batch`. Pipelines, descriptors, staging buffers and unchanged texture uploads are reused on the owner thread. Use `spirv landscape` to inspect the bytecode, whose entry points are named `vs` and `fs`.
+Build a pure `Batch` with `batch landscape (Instances (tiles boat)) background setting maps`. The background is an RGBA tuple of four `F64` values. Each instance runs four vertices in a strip. For a triangle list use `Triangles vertices`. The [fjord](../packages/vulkan/src/fjord.heron) draws the sky, water and boat in one call. Use `open_canvas` for one sample per pixel, pass the batch to `submit frame` or take an offscreen picture with `captured width height batch`. Pipelines, descriptors, staging buffers and unchanged texture uploads are reused on the owner thread. Use `spirv landscape` to inspect the bytecode, whose entry points are named `vs` and `fs`.
+
+### Draw several batches in order
+
+Run `./triangle almanac` in the window project or `./triangle almanac print.png` offscreen. The [triptych](../packages/vulkan/src/almanac.heron) draws a gold frame with triangles, three clipped views of the fjord sharing a texture, then the stars on top. It uses two shaders, five draws, one render pass and one submission.
+
+Use `stack` to combine any number of batches. For example, a scrolling list can mix its background, visible rows and foreground.
+
+```heron
+use shader (Batch, Clip, scissor, stack)
+
+page : ℤ × ℤ × Batch × List Batch × Batch → Batch
+  width, height, background, rows, heading ↦ stack clear [
+      background,
+      scissor (Clip 0 48 width (height - 48)) (stack clear rows),
+      heading]
+      where clear = (0.0, 0.0, 0.0, 0.0)
+```
+
+Only the outer background clears the target, even for an empty list. Nested stacks preserve list order. `Clip x y width height` starts at the top left in **physical pixels** and excludes the right and bottom edges. Use `width_in_pixels view` and `height_in_pixels view` for the full extent. Nested scissors intersect each other and the target. Nonpositive sizes and empty intersections draw nothing. Clipping leaves the geometry and the clear unchanged.
+
+Submit the result once with `submit frame picture`. The pure value contains no live GPU references. The [owner](../packages/vulkan/src/batches.c) waits for the previous draw before reusing its input storage. It keeps a pipeline for each distinct shader layout, code and topology across resizes with compatible formats and sample counts. Each draw gets its own uniform and vertex ranges and bindings. Equal textures share one table entry in a stack. The owner compares dimensions and RGBA bytes and uploads only missing images. It keeps images used in the current or previous completed frame and releases the rest. Closing the window frees the cache. Each standalone `captured` call opens and closes its own renderer.
 
 ### What loads where
 
@@ -180,7 +201,7 @@ src="$HERON/packages/vulkan/src"
 mkdir vendor
 "$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
 cp "$WINDOW/events.heron" "$src/screen.heron" .
-cp -r "$src/shader" "$src/shader.heron" "$src/scene.heron" "$src/fjord.heron" "$src"/*.wgsl .
+cp -r "$src/shader" "$src/shader.heron" "$src/scene.heron" "$src/fjord.heron" "$src/almanac.heron" "$src"/*.wgsl .
 cp "$src/window.heron" main.heron
 for file in xdg-shell decoration display seat shm
 do
@@ -190,7 +211,7 @@ for file in window.h heron.h crt1.o LGPL-2.1 glibc-COPYRIGHT
 do
   cp "$WINDOW/vendor/$file" vendor/
 done
-for file in renderer.h renderer.c renderer.o driver.h pipeline.c pipeline.o
+for file in renderer.h renderer.c renderer.o driver.h pipeline.c pipeline.o batches.c batches.o
 do
   cp "$DRAWING/vendor/$file" vendor/
 done
@@ -199,10 +220,10 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -c vendor/swapchain.c -o vendor/swap
 ./freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
 ./freeze x86_64-linux-gnu vendor/swapchain.hni vendor/swapchain.api swapchain.h \
   --load libvulkan.so.1 --link libwayland-client.so.0 --link libwayland-cursor.so.0 --link libxkbcommon.so.0 \
-  xdg-shell.o decoration.o display.o seat.o shm.o renderer.o pipeline.o swapchain.o -- cc -Ivendor >> proposed
+  xdg-shell.o decoration.o display.o seat.o shm.o renderer.o pipeline.o batches.o swapchain.o -- cc -Ivendor >> proposed
 ```
 
-Review the manifests, adapters and objects, then move `proposed` to `heron.native`. To run both sets of tests, install Sway, grim, ImageMagick, lavapipe, SPIR-V Tools and Naga CLI (`cargo install naga-cli --version 29.0.4 --locked`). The [shader tests](../tests/native/vulkan/shader.test.ts) use `spirv-val` for every shader and run the same source through `naga` when it is on `PATH`. They compare every output byte on lavapipe. Adjust the driver path if needed.
+Review the manifests, adapters and objects, then move `proposed` to `heron.native`. To run both sets of tests, install Sway, grim, ImageMagick, lavapipe, SPIR-V Tools and Naga CLI (`cargo install naga-cli --version 29.0.4 --locked`). The [shader tests](../tests/native/vulkan/shader.test.ts) use `spirv-val` for every shader and run the same source through `naga` when it is on `PATH`. They compare every output byte on lavapipe. With a C compiler and Vulkan headers, the [batch tests](../tests/native/vulkan/batches.test.ts) also count pipeline creations, render passes and texture transfers over a sequence of frames. Adjust the driver path if needed.
 
 ```sh
 export HERON_VULKAN="$DRAWING" HERON_VULKAN_WINDOW="$PWD"

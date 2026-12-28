@@ -251,14 +251,14 @@ When any operation uses `through:`, only the named entry points come from the sh
 
 ## Draw a triangle without a window
 
-The [program](../packages/vulkan/src/main.heron) passes a list of [draw commands](../packages/vulkan/src/scene.heron) to `rendered width height commands`. This [script](../packages/vulkan/src/drawing.heron) returns the device name and a packed array of RGBA bytes, top row first. It owns the renderer and closes it on success or refusal. The [Wayland example](graphics.md#draw-with-vulkan) uses the same scene. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write.
+The [program](../packages/vulkan/src/main.heron) passes a list of [draw commands](../packages/vulkan/src/scene.heron) to `rendered width height commands`. This [script](../packages/vulkan/src/drawing.heron) returns the device name and a packed array of RGBA bytes, top row first. It owns the renderer and closes it on success or refusal. The [Wayland example](graphics.md#draw-with-vulkan) uses the same scene. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write. Use `./triangle almanac print.png` to draw [several batches in order](graphics.md#draw-several-batches-in-order) with one call to `captured`.
 
-The [69,852-byte package](https://github.com/sandersonstabo/heron/blob/47a96d3e3cf48aa62651ee90174ff892da26562b/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
+The [76,288-byte package](https://github.com/sandersonstabo/heron/blob/2dba32cb1dad4de01e562e2432823ed4672dbe33/triangle-x86_64-linux-gnu.tar.xz) includes the program, wrapper, shaders, declarations, adapters, runtime and pins. It targets x86-64 Linux with glibc 2.34 or newer. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the Heron repository and run in an empty directory.
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 47a96d3e3cf48aa62651ee90174ff892da26562b:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
-echo '0bf99613cdeb4c50fa980e4a1f61748ec02de85fc2d72c905be41324042aa373  drawing.tar.xz' | sha256sum -c -
+git -C "$HERON" show 2dba32cb1dad4de01e562e2432823ed4672dbe33:triangle-x86_64-linux-gnu.tar.xz > drawing.tar.xz
+echo '8aa65b3256b40f68b96e2ef08e2ed16520f53e2763830db8270ef5c9c4e2d28d  drawing.tar.xz' | sha256sum -c -
 tar -xJf drawing.tar.xz
 ```
 
@@ -282,18 +282,18 @@ src="$HERON/packages/vulkan/src"
 mkdir vendor
 "$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
 cp "$src/main.heron" "$src/drawing.heron" .
-cp -r "$src/shader" "$src/shader.heron" "$src/scene.heron" "$src/fjord.heron" "$src"/*.wgsl .
-cp "$src/renderer.c" "$src/pipeline.c" "$src/renderer.h" "$src/driver.h" "$src/drawing.api" "$HERON/src/native/heron.h" vendor/
+cp -r "$src/shader" "$src/shader.heron" "$src/scene.heron" "$src/fjord.heron" "$src/almanac.heron" "$src"/*.wgsl .
+cp "$src/renderer.c" "$src/pipeline.c" "$src/batches.c" "$src/renderer.h" "$src/driver.h" "$src/drawing.api" "$HERON/src/native/heron.h" vendor/
 cp "$(cc -print-file-name=crt1.o)" vendor/
 cp /usr/share/common-licenses/LGPL-2.1 vendor/
 cp /usr/share/doc/libc6-dev/copyright vendor/glibc-COPYRIGHT
-for file in renderer pipeline
+for file in renderer pipeline batches
 do
   cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c "vendor/$file.c" -o "vendor/$file.o"
 done
 ./freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
 ./freeze x86_64-linux-gnu vendor/drawing.hni vendor/drawing.api renderer.h \
-  --load libvulkan.so.1 renderer.o pipeline.o -- cc -Ivendor >> proposed
+  --load libvulkan.so.1 renderer.o pipeline.o batches.o -- cc -Ivendor >> proposed
 ```
 
 Review the manifests, adapters and objects, then move `proposed` to `heron.native`. Run the tests from the checkout with either package. Set `VK_DRIVER_FILES` as above. Install SPIR-V Tools and [Naga CLI](graphics.md#rebuild-and-test-the-window-renderer) for validation and independent pixel comparisons. The tests use ImageMagick to decode the PNG. They calculate coverage from the four [standard sample locations](https://docs.vulkan.org/spec/latest/chapters/primsrast.html#primsrast-multisampling) and interpolate colour at the pixel centre. Each RGB channel may differ by one after rounding. Empty background pixels and every alpha byte must match exactly. The tests also cover overlapping triangles, growing and reusing a vertex buffer, malformed commands and driver errors.
