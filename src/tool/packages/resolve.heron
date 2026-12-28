@@ -1,0 +1,89 @@
+gives Libraries ⊎, Links, empty, source_at, manifests, read_sheet, libraries, resolved, owner, names
+
+use data/table (Table, entries, find, put)
+use library/index (field)
+use names/path (text_file)
+use std/data/list (flat_map, try_fold, try_map, unique_by)
+use std/text/text (sorted, without_end)
+use tool/packages/download (resolved_from)
+use tool/packages/files (optional, cache_folder)
+use tool/packages/manifest
+use tool/packages/store
+
+ports Links = Store
+
+Libraries = Libraries {files : Table Provided, key : Text}
+Provided  = Provided {path : Text, name : Text, native : List Text}
+Request   = Request {by : Text, pin : Pin}
+Solution  = Solution {libraries : Libraries, requests : Table Request}
+
+empty = Libraries Empty ""
+
+source_at : Libraries × Text → Text
+  Libraries Empty _, name  ↦ name
+  tree, name               ↦ find tree.files name ▷ (Some offered ↦ offered.path; None ↦ name)
+
+manifests : Libraries × List Text → List Text
+  Libraries Empty _, _  ↦ []
+  tree, paths           ↦ unique_by (flat_map paths (path ↦ find tree.files path ▷ (Some entry ↦ entry.native; None ↦ []))) (path ↦ path)
+
+read_sheet : Text ⇝¹ Sheet ✗ Text needs read
+  home ⇒
+    file ← optional (text_file home "heron.packages")
+    ! file ▷ (Some t ↦ sheet t; None ↦ Sheet None [])
+
+libraries : List Text × Libraries ⇝¹ Libraries ✗ Text needs Links
+  [], tree           ⇒ ! tree
+  home ∷ rest, tree  ⇒
+    description ← read_sheet home
+    known       ← resolved home description tree
+    ⇒ libraries rest known.libraries
+
+resolved : Text × Sheet × Libraries ⇝¹ Solution ✗ Text needs Links
+  _, Sheet _ [], tree      ⇒ ! Solution tree Empty
+  home, description, tree  ⇒
+    store   ← cache_folder ()
+    pending = requests "heron.packages" (text_file home "heron.packages") description.pins
+    ⇒ solve home store pending (Solution tree Empty)
+
+requests : Text × Text × List Pin → List Request ✗ Text
+  from, path, pins ↦ try_map pins (pin ↦ Request from (pin {source = resolved_from path pin.source}))
+
+solve : Text × Text × List Request × Solution ⇝¹ Solution ✗ Text needs Links
+  _, _, [], solution                     ⇒ ! solution
+  home, store, request ∷ rest, solution  ⇒
+    pin   = request.pin
+    known = find solution.requests pin.name ▷ (
+        None ↦ False;
+        Some old ↦ True when old.pin.hash = pin.hash;
+        Some old ✗ conflict old.by old.pin request.by pin)
+    ⇒ known ▷ (True ↦ solve home store rest solution; False ↦ included home store request rest solution)
+
+included : Text × Text × Request × List Request × Solution ⇝¹ Solution ✗ Text needs Links
+  home, store, request, rest, solution ⇒
+    pin      = request.pin
+    item     ← installed store pin.source (Some pin.hash)
+    _        = item.index.name = pin.name ▷ (True ↦ (); False ✗ refuse ("expected `" ⧺ pin.name ⧺ "`, but the archive contains `" ⧺ item.index.name ⧺ "`"))
+    required = requests pin.name pin.source item.index.pins
+    tree     = extended solution.libraries home item
+    ⇒ solve home store (rest ⧺ required) (Solution tree (put solution.requests pin.name request))
+
+extended : Libraries × Text × Cached → Libraries ✗ Text
+  tree, home, item ↦ Libraries (try_fold item.index.sources tree.files (table, path ↦ offered table (text_file home path) (provider item path))) (tree.key ⧺ field home ⧺ item.hash)
+
+offered : Table Provided × Text × Provided → Table Provided ✗ Text
+  table, path, item ↦ find table path ▷ (
+      None ↦ put table path item;
+      Some other ✗ "[PACKAGE_CONFLICT]: `" ⧺ item.name ⧺ "` and `" ⧺ other.name ⧺ "` both provide `" ⧺ path ⧺ "`\n")
+
+provider : Cached × Text → Provided
+  item, path ↦ Provided (item.folder ⧺ item.index.prefix ⧺ path) item.index.name bindings
+      where bindings = without_end path ".heron" ▷ (
+                Some name ↦ map (keep item.index.native (file ↦ file = "heron.native" ∨ file = name ⧺ ".native")) (file ↦ item.folder ⧺ file);
+                None ↦ [])
+
+owner : Solution × Text → Maybe Text
+  solution, name ↦ find solution.requests name ▷ (None ↦ None; Some r ↦ Some r.by)
+
+names : Solution → List Text
+  solution ↦ sorted (map (entries solution.requests) (name, _ ↦ name))
