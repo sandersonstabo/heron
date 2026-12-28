@@ -1,12 +1,15 @@
 import { isUtf8 } from "node:buffer";
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { answers_of, compiler, run, write_files } from "../heron.ts";
 
-const source = `answers : Array Byte × ℤ × Text → Text
+const source = (check: string) => `${check}
+
+answers : Array Byte × ℤ × Text → Text
   trust finishes
   b, i, result  ↦ result   when i ≥ #b
-  b, i, result  ↦ answers b (i + 1 + n) (result ⧺ answer)
-      where n = item_at b i, answer = text_of_bytes (part b (i + 1) n) ▷ (Some _ ↦ "1"; None ↦ "0")
+  b, i, result  ↦ answers b (i + 2 + n) (result ⧺ answer)
+      where n = item_at b i + 256 * item_at b (i + 1), answer = checked (part b (i + 2) n) ▷ (True ↦ "1"; False ↦ "0")
 
 main : List Text ⇝¹ 𝟙 needs input_bytes, print
   _ ⇒
@@ -18,17 +21,35 @@ const characters = [0, 127, 128, 2047, 2048, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x
 const letters = characters.map((n) => Buffer.from(String.fromCodePoint(n)));
 const broken = ["80", "c080", "e08080", "eda080", "f0808080", "f4908080", "f5808080", "ff"].map((s) => Buffer.from(s, "hex"));
 const fragments = letters.flatMap((b) => [...b].flatMap((_, i) => [b.subarray(0, i), Buffer.concat([b.subarray(0, i), Buffer.from("x"), b.subarray(i + 1)])]));
-const cases = Array.from({ length: 129 }, (_, i) => Buffer.alloc(i, 65)).flatMap((prefix) =>
+const short_cases = Array.from({ length: 129 }, (_, i) => Buffer.alloc(i, 65)).flatMap((prefix) =>
   [...letters, ...broken, ...fragments].flatMap((suffix) => [Buffer.concat([prefix, suffix]), Buffer.concat([prefix, suffix, Buffer.alloc(65, 65), Buffer.from("λ")])]),
 );
+const dense = Array.from({ length: 160 }, (_, i) => Buffer.from("é".repeat(20 + Math.floor(i / 2)) + "a".repeat(i % 2)));
+const long_cases = dense.flatMap((prefix) =>
+  [...letters, ...broken, ...fragments].map((suffix) => Buffer.concat([prefix, suffix, Buffer.from("🍂字".repeat(32))])),
+);
+const tails = dense.flatMap((prefix) =>
+  [...fragments, ...broken].map((end) => Buffer.concat([prefix, Buffer.alloc(256, 0), end])),
+);
+const cases = [...short_cases, ...long_cases, ...tails];
+const data = Buffer.concat(cases.flatMap((b) => [Buffer.from([b.length % 256, b.length >>> 8]), b]));
+const expected = cases.map((b) => isUtf8(b) ? "1" : "0").join("");
 
-test.each(["debug", "release"])("UTF-8 validation agrees across block and character boundaries in %s", (profile) => {
-  const dir = write_files({ "main.heron": source });
-  const built = run(compiler(), "", "build", "--profile=" + profile, dir + "/main.heron", dir + "/main");
+test.each(["debug", "release", "blocks"])("UTF-8 validation agrees across block and character boundaries in %s", (mode) => {
+  const driver: Readonly<Record<string, string>> = mode === "blocks"
+    ? {
+        "main.heron": source("use model (checked)"),
+        "model.heron": readFileSync("tests/runtime/utf8.heron", "utf8"),
+        "runtime/utf8/classes.heron": readFileSync("src/runtime/utf8/classes.heron", "utf8"),
+      }
+    : { "main.heron": source("checked : Array Byte → Bool\n  b ↦ text_of_bytes b ≠ None") };
+  const dir = write_files(driver);
+  const options = mode === "blocks" ? ["--profile=release", "--features=x86-64"] : ["--profile=" + mode];
+  const built = run(compiler(), "", "build", ...options, dir + "/main.heron", dir + "/main");
   expect(built.status, built.stderr).toBe(0);
-  const result = run(dir + "/main", Buffer.concat(cases.flatMap((b) => [Buffer.from([b.length]), b])));
+  const result = run(dir + "/main", data);
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toBe(cases.map((b) => isUtf8(b) ? "1" : "0").join(""));
+  expect(result.stdout).toBe(expected);
 });
 
 const slices = String.raw`use std/text/text (lines, take, drop, trim)
