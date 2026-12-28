@@ -132,6 +132,8 @@ A callback in the declaration above expands to a `Visit` function pointer and a 
 
 See the complete [header](../tests/native/adapter.h), [declarations](../tests/native/adapter.api) and [Heron client](../tests/native/atlas.heron). C code still owns its own memory safety and native faults can terminate the process.
 
+For a graphical example that links shared libraries and uses a window as a once-value, see [A window on Wayland](graphics.md).
+
 ## SQLite on a real file
 
 The [prebuilt x86-64 Linux package](https://github.com/sandersonstabo/heron/blob/e4f5d541624341491d6a3811a08ad56f9ca61458/sqlite-3.50.4-x86_64-linux-musl.tar.xz) contains SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron), matching headers, adapters and pins. The archive is 1,115,572 bytes. The ordinary compiler checkout does not carry those objects.
