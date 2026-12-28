@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, cpSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
@@ -100,6 +100,18 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
     expect(invoke(exe, path, "initialize")).toBe("ready\n");
     return path;
   };
+
+  test("opening an existing database does not create one or fall back to temporary storage", () => {
+    const path = new_path("missing.db");
+    expect(run(exe, "", path, "existing")).toMatchObject({ status: 1, stderr: expect.stringContaining("SQLite error 14") });
+    expect(existsSync(path)).toBe(false);
+    for (const special of ["", ":memory:"]) {
+      expect(run(exe, "", special, "existing")).toMatchObject({ status: 1, stderr: expect.stringContaining("existing database") });
+    }
+    invoke(exe, path, "initialize");
+    invoke(exe, path, "empty");
+    expect(invoke(exe, path, "existing")).toBe("2 3\n");
+  });
 
   test("integer sums use the fallback only for NULL and report SQLite overflow", () => {
     const path = database();

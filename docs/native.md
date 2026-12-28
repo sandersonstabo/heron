@@ -187,7 +187,7 @@ A connection keeps the eight most recently used statements. It resets them, clea
 
 The connection belongs to one worker, including finalization and close. The default busy timeout is zero. A lock conflict returns `Busy extended_code message`. Other SQLite errors give `Sqlite primary_code extended_code message`. A conversion error gives `Invalid message`. A failed query finishes its statement and returns `QueryError db error`. This includes syntax, constraint, busy and row conversion errors. The connection remains open. You can handle the error inside the task and use `db` again, including in a transaction if SQLite kept it open. An error opening or closing a connection, or a lost connection, gives a plain `DbError`.
 
-`with_database` takes care of opening and closing, including on an unhandled `QueryError`. For a longer session use `db_open` and `db_close` directly. Stopping the task requests an interrupt. The owner waits for SQLite to return before releasing the statement and database.
+`with_database` creates the file if needed. Use `with_existing_database path input body` for a file that must already exist. It opens without SQLite’s create flag and refuses the temporary names `""` and `":memory:"`. Both close the connection on success or an unhandled `QueryError`. For a longer session use `db_open` or `db_open_existing` and `db_close` directly. Stopping the task requests an interrupt. The owner waits for SQLite to return before releasing the statement and database.
 
 ### Rebuild and test the package
 

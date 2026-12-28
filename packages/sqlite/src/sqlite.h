@@ -5,7 +5,7 @@
 
 typedef struct sqlite_session sqlite_session;
 
-int start_session(const char *, sqlite_session **);
+int start_session(const char *, uint8_t, sqlite_session **);
 void stop_session(sqlite_session *);
 int end_session(sqlite_session *);
 int run_batch(sqlite_session *, const char *);

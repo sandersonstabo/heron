@@ -83,12 +83,13 @@ static int stopping(void *context) {
     return atomic_load(&s->stopped);
 }
 
-int start_session(const char *path, sqlite_session **out) {
+int start_session(const char *path, uint8_t create, sqlite_session **out) {
     sqlite_session *s = calloc(1, sizeof *s);
     if (!s) return heron_error(SQLITE_NOMEM, "cannot allocate a SQLite connection");
     *out = s;
     atomic_init(&s->stopped, 0);
-    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
+    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX;
+    if (create) flags |= SQLITE_OPEN_CREATE;
     int code = sqlite3_open_v2(path, &s->db, flags, NULL);
     if (code == SQLITE_OK) code = sqlite3_extended_result_codes(s->db, 1);
     if (code == SQLITE_OK) code = sqlite3_busy_timeout(s->db, 0);
