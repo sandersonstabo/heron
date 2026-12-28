@@ -88,7 +88,7 @@ function* characters(): Generator<Case> {
   }
 }
 
-function* sequences(): Generator<Case> {
+function* sequences(bit: number, mode: number): Generator<Case> {
   let levels = "";
   let order = "";
   for (const row of rows("BidiTest")) {
@@ -96,16 +96,11 @@ function* sequences(): Generator<Case> {
     if (row.startsWith("@Reorder:")) order = row.slice(9).trim();
     if (row.startsWith("@")) continue;
     const [names = "", mask] = row.split(";");
+    if (!(hex(mask) & bit)) continue;
     const input = String.fromCodePoint(
       ...names.split(" ").map((name) => representatives.get(name) ?? Number.NaN),
     );
-    for (const [bit, mode] of [
-      [1, 2],
-      [2, 0],
-      [4, 1],
-    ] as const) {
-      if (hex(mask) & bit) yield [mode + input, levels + ";" + order];
-    }
+    yield [mode + input, levels + ";" + order];
   }
 }
 
@@ -163,10 +158,11 @@ describe.each(["debug", "release"])("bidirectional paragraphs in %s", (profile) 
       expect(verified(app, characters(), true)).toBe(91707);
     },
   );
-  test.skipIf(!ucd)(
-    "Unicode 18 levels and ordering in all specified modes for class sequences",
-    () => {
-      expect(verified(app, sequences(), false)).toBe(770241);
-    },
-  );
+  test.skipIf(!ucd).each([
+    ["automatic", 1, 2],
+    ["left-to-right", 2, 0],
+    ["right-to-left", 4, 1],
+  ] as const)("Unicode 18 levels and ordering for %s class sequences", (_, bit, mode) => {
+    expect(verified(app, sequences(bit, mode), false)).toBe(256747);
+  });
 });
