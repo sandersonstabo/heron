@@ -83,12 +83,12 @@ npx vp test run --project tests tests/native/wayland.test.ts
 
 ## Draw with Vulkan
 
-Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/3c9bc34ae0d9da8773461fb245c97de039c36673/vulkan-window-x86_64-linux-gnu.tar.xz).
+Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/47a96d3e3cf48aa62651ee90174ff892da26562b/vulkan-window-x86_64-linux-gnu.tar.xz).
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show 3c9bc34ae0d9da8773461fb245c97de039c36673:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
-echo 'b2fbff0e561527afb1b718dac1e7baf4556ce9c6506d6f48da9d652c3c6f1814  window.tar.xz' | sha256sum -c -
+git -C "$HERON" show 47a96d3e3cf48aa62651ee90174ff892da26562b:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
+echo '9730c7a0dd873c744169a140c450e0f2041bb0e71fa9f1589ed853696ce3dd1a  window.tar.xz' | sha256sum -c -
 tar -xJf window.tar.xz
 ```
 
