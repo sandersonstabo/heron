@@ -1,8 +1,10 @@
-gives with_blocks, expand
+gives with_blocks, expand, uses_blocks, algorithm
 
+use core/alive (mentioned, is_live)
 use core/rename (top_number)
 use core/term
 use data/table
+use data/list (any, contains)
 use generate/vectors
 use machine/code
 use machine/encode
@@ -10,16 +12,22 @@ use machine/vector
 use generate/profile (Build, Profile)
 use machine/features (has, Feature)
 
+algorithm : Build × List Def → List Def
+  build, ds ↦ map ds (d ↦ d.body ▷ (
+      Invoke [v] (Direct w) [Word 1] None (Branch (Compare 4 (Var x) (Word 3)) fast plain) ↦
+      d {body = build.profile = Release ∧ has build.features Avx512vbmi ▷ (True ↦ fast; False ↦ plain)}
+      when v = x ∧ contains ["blocks_first@std/format/json/read", "blocks_first@std/encoding/base64"] w ∧ ¬ is_live (mentioned fast (mentioned plain [])) v;
+      _ ↦ d))
+
 with_blocks : Build × List Def → List Def
-  Build Release target, ds  ↦ map ds prepared   when has target Avx512vbmi
+  Build Release target, ds  ↦ map ds (d ↦ prepared d (has target Avx512vbmi))   when has target Avx512bw
   _, ds                     ↦ ds
 
-prepared : Def → Def
-  d ↦ d.name ▷ (
-      "blocks_first@std/encoding/base64" ↦ d {body = Give [Word 3]};
-      "permuted@std/data/blocks" ↦ packed d "%permuted" d.params;
-      "windows@std/data/blocks" ↦ packed d "%windows" d.params;
-      "selected@std/data/blocks" ↦ packed d "%selected" d.params;
+prepared : Def × Bool → Def
+  d, wide ↦ d.name ▷ (
+      "permuted@std/data/blocks" ↦ packed d "%permuted" d.params when wide;
+      "windows@std/data/blocks" ↦ packed d "%windows" d.params when wide;
+      "selected@std/data/blocks" ↦ packed d "%selected" d.params when wide;
       "loaded@std/data/blocks" ↦ d.params ▷ (src ∷ _ ↦ packed d "%loaded" [src]; [] ↦ d);
       "stored@std/data/blocks" ↦ d.params ▷ ([dst, _, _, src] ↦ packed d "%stored" [dst, src]; _ ↦ d);
       _ ↦ d)
@@ -32,6 +40,17 @@ packed : Def × Text × List ℤ → Def
 operation : Text × List Atom × ℤ → Term
   "%stored", dst ∷ args, n  ↦ Set (n + 1) (Prim "%stored" (dst ∷ args)) (Give [dst])
   f, args, n                ↦ Set n (Prim "%shelf" [Word 129, Word 1, Word 9]) (Set (n + 1) (Prim f (Var n ∷ args)) (Give [Var n]))
+
+uses_blocks : Term → Bool
+  Invoke _ (Direct "loaded@std/data/blocks") _ _ _  ↦ True
+  Invoke _ _ _ (Some (_, failed)) t  ↦ uses_blocks failed ∨ uses_blocks t
+  Invoke _ _ _ _ t    ↦ uses_blocks t
+  Set _ (Prim p _) t  ↦ contains ["%stored", "%loaded", "%permuted", "%selected", "%windows"] p ∨ uses_blocks t
+  Set _ _ t           ↦ uses_blocks t
+  Branch _ a b        ↦ uses_blocks a ∨ uses_blocks b
+  Join _ _ a b        ↦ uses_blocks a ∨ uses_blocks b
+  Loops stages t      ↦ any stages (Stage _ _ a ↦ uses_blocks a) ∨ uses_blocks t
+  _                   ↦ False
 
 expand : Table Code × Code → Code
   bodies, Then _ a b   ↦ then (expand bodies a) (expand bodies b)
