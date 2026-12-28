@@ -1,16 +1,19 @@
-gives feeds_fold, streamed
+gives feeds_fold, streamed, matched
 
 use core/alive (is_live, mentioned)
 use core/rename (shifted, top_number)
 use core/term
+use core/edges (ends_changed, gotos_changed)
+use core/place (pool)
+use machine/encode (equal, not_equal, greater)
 use data/list
 use data/table
 
 Action   = Reduce Atom ⊎ Collect Atom
 Fold     = Fold {start : Atom, step : Action, done : ℤ}
-Producer = Producer {name : Text, label : ℤ, total : ℤ, stride : ℤ, fold : Fold}
+Producer = Producer {name : Text, label : ℤ, total : ℤ, stride : ℤ, done : ℤ}
 Failure  = NotAStream ⊎ Consulted (List Text)
-Mode     = Recursive ⊎ Machine (List ℤ) ℤ ℤ
+Mode     = Recursive Action ⊎ Machine Action (List ℤ) ℤ ℤ ⊎ Window (List Atom) ℤ
 
 reduction : Term → Maybe (ℤ × ℤ × Atom × Action × Term)
   Invoke [result] (Direct "fold@") [Var v, start, f] None t  ↦ Some (v, result, start, Reduce f, t)
@@ -25,11 +28,14 @@ feeds_fold : ℤ × Term → Bool
 streamed : Table Def × Text × List Atom × ℤ × Term × ℤ → Maybe (Term × ℤ) × List Text
   defs, w, args, v, t, by ↦ into_fold defs w args t by ▷ (
       body, _, reads ↦ (None, reads) when is_live (mentioned body []) v;
-      body, next, reads ↦ checked_call defs Empty w ▷ (
-          seen ↦ (Some (body, next), reads ⧺ names seen);
-          ✗ seen ↦ (None, reads ⧺ names seen));
+      body, next, reads ↦ safe_stream defs w body next reads;
       ✗ Consulted reads ↦ (None, reads);
       ✗ NotAStream ↦ (None, []))
+
+safe_stream : Table Def × Text × Term × ℤ × List Text → Maybe (Term × ℤ) × List Text
+  defs, w, body, next, reads ↦ checked_call defs Empty w ▷ (
+      seen ↦ (Some (body, next), reads ⧺ names seen);
+      ✗ seen ↦ (None, reads ⧺ names seen))
 
 names : Table 𝟙 → List Text
   seen ↦ map (root_first seen []) (w, _ ↦ w)
@@ -46,16 +52,16 @@ into_fold : Table Def × Text × List Atom × Term × ℤ → Term × ℤ × Lis
 produced : Table Def × Text × List Atom × Fold × ℤ × List Text → Term × ℤ × List Text ✗ Failure
   trust finishes
   defs, w, args, use_of, by, seen  ↦ find defs w ▷ (
-      Some d ↦ unfolded defs (shifted d.body by) (Producer {name = w, label, total = label + 2, stride = width + 4, fold = use_of}) (map d.params (v ↦ v + by)) args seen ▷ (✗ NotAStream ✗ Consulted (w ∷ seen); ✗ Consulted reads ✗ Consulted reads)
+      Some d ↦ unfolded defs (shifted d.body by) (Producer {name = w, label, total = label + 2, stride = width + 4, done = use_of.done}) use_of (map d.params (v ↦ v + by)) args seen ▷ (✗ NotAStream ✗ Consulted (w ∷ seen); ✗ Consulted reads ✗ Consulted reads)
       when ¬ contains seen w
       where width = top_number d, label = by + width;
       _ ✗ Consulted (w ∷ seen))
 
-unfolded : Table Def × Term × Producer × List ℤ × List Atom × List Text → Term × ℤ × List Text ✗ Failure
+unfolded : Table Def × Term × Producer × Fold × List ℤ × List Atom × List Text → Term × ℤ × List Text ✗ Failure
   trust finishes
-  defs, body, p, params, args, seen  ↦ staged body ▷ (
-      True ↦ forwarded defs body p seen ▷ (inner, next, reads ↦ (Join p.label params inner (Goto p.label args), next, reads));
-      False ↦ (Loops [Stage p.label (params ⧺ [p.total]) (written body p Recursive)] (Goto p.label (args ⧺ [p.fold.start])), next_after p, p.name ∷ seen))
+  defs, body, p, use_of, params, args, seen  ↦ staged body ▷ (
+      True ↦ forwarded defs body p use_of seen ▷ (inner, next, reads ↦ (Join p.label params inner (Goto p.label args), next, reads));
+      False ↦ (Loops [Stage p.label (params ⧺ [p.total]) (written body p (Recursive use_of.step))] (Goto p.label (args ⧺ [use_of.start])), next_after p use_of.step, p.name ∷ seen))
 
 staged : Term → Bool
   Set _ _ t              ↦ staged t
@@ -63,17 +69,17 @@ staged : Term → Bool
   Loops _ (Goto _ args)  ↦ reverse args ▷ (Word n ∷ _ ↦ n = nil_word; _ ↦ False)
   _                      ↦ False
 
-forwarded : Table Def × Term × Producer × List Text → Term × ℤ × List Text ✗ Failure
+forwarded : Table Def × Term × Producer × Fold × List Text → Term × ℤ × List Text ✗ Failure
   trust finishes
-  defs, Set v op t, p, seen               ↦ forwarded defs t p seen ▷ (inner, next, reads ↦ (Set v op inner, next, reads))
-  defs, Invoke _ (Direct w) args None _, p, seen  ↦ produced defs w args p.fold (p.total + 2) (p.name ∷ seen)
-  _, Loops blocks (Goto l args), p, seen  ↦ (Loops (try_map blocks (stage ↦ sending stage p labels)) (Goto l (started args p.fold.start)), next_after p, p.name ∷ seen)
+  defs, Set v op t, p, use_of, seen  ↦ forwarded defs t p use_of seen ▷ (inner, next, reads ↦ (Set v op inner, next, reads))
+  defs, Invoke _ (Direct w) args None _, p, use_of, seen  ↦ produced defs w args use_of (p.total + 2) (p.name ∷ seen)
+  _, Loops blocks (Goto l args), p, use_of, seen  ↦ (Loops (try_map blocks (stage ↦ sending stage p use_of.step labels)) (Goto l (started args use_of.start)), next_after p use_of.step, p.name ∷ seen)
       where labels = map blocks (Stage k _ _ ↦ k)
-  _, _, _, _                              ✗ NotAStream
+  _, _, _, _, _                      ✗ NotAStream
 
-sending : Stage × Producer × List ℤ → Stage ✗ Failure
-  Stage l vs body, p, labels ↦ reverse vs ▷ (
-      v ∷ _ ↦ Stage l vs (written body p (Machine labels v v));
+sending : Stage × Producer × Action × List ℤ → Stage ✗ Failure
+  Stage l vs body, p, action, labels ↦ reverse vs ▷ (
+      v ∷ _ ↦ Stage l vs (written body p (Machine action labels v v));
       [] ✗ NotAStream)
 
 started : List Atom × Atom → List Atom ✗ Failure
@@ -87,39 +93,64 @@ last_only : ℤ × List Atom → Bool
   _, []       ↦ False
 
 unused : Mode × Term → Bool
-  Recursive, _            ↦ True
-  Machine _ _ current, t  ↦ ¬ is_live (mentioned t []) current
+  Machine _ _ _ current, t  ↦ ¬ is_live (mentioned t []) current
+  _, _                      ↦ True
 
-next_after : Producer → ℤ
-  p ↦ p.fold.step ▷ (Reduce _ ↦ p.total + 2; Collect _ ↦ p.total + p.stride)
+next_after : Producer × Action → ℤ
+  p, step ↦ step ▷ (Reduce _ ↦ p.total + 2; Collect _ ↦ p.total + p.stride)
 
-sent : Producer × ℤ × Atom × ℤ × Term → Term
-  p, total, head, cell, t ↦ p.fold.step ▷ (
+sent : Producer × Action × ℤ × Atom × ℤ × Term → Term
+  p, action, total, head, cell, t ↦ action ▷ (
       Reduce step ↦ Invoke [cell] (Through step) [Var total, head] None t;
       Collect f ↦ Invoke [chunk] (Through f) [head] None (Set cell (Prim "%reverse_onto" [Var chunk, Var total]) t)
       where chunk = p.stride + cell)
 
+appended : Producer × Mode × ℤ × Atom × List Atom → Term ✗ Failure
+  p, Recursive action, cell, head, args  ↦ sent p action p.total head cell (Goto p.label (args ⧺ [Var cell]))
+  p, Window kept _, cell, head, args     ↦ Branch (Compare equal (Var p.total) (Word (small 0))) extra (Set cell (Math "-" (Var p.total) (Word (small 1))) next)
+      where extra = Goto p.done (Word (small 1) ∷ kept), next = Goto p.label (args ⧺ (Var cell ∷ advanced kept head))
+  _, Machine _ _ _ _, _, _, _            ✗ NotAStream
+
 written : Term × Producer × Mode → Term ✗ Failure
-  Give [Word n], p, Recursive   ↦ Goto p.fold.done [Var p.total]                       when n = nil_word
-  Invoke [v] (Direct w) args None (Set cell (Make k [head, Var tail] _) (Give [Var x])), p, Recursive  ↦
-      sent p p.total head cell (Goto p.label (args ⧺ [Var cell]))
+  Give [Word n], p, Recursive _        ↦ Goto p.done [Var p.total]          when n = nil_word
+  Give [Word n], p, Window kept _      ↦ Goto p.done (Var p.total ∷ kept)   when n = nil_word
+  Invoke [v] (Direct w) args None (Set cell (Make k [head, Var tail] _) (Give [Var x])), p, mode  ↦ appended p mode cell head args
       when w = p.name ∧ k = cons_kind ∧ v = tail ∧ cell = x ∧ head ≠ Var v
-  Set v (Prim "%reverse" [Var x]) (Give [Var y]), p, Machine _ _ current  ↦ Goto p.fold.done [Var current]   when v = y ∧ x = current
-  Set cell (Make k [head, Var tail] _) t, p, Machine labels first current  ↦
-      sent p current head cell (written t p (Machine labels first cell))
+  Join l [v] a b, p, Window kept size  ↦ written a p (Window kept size) ▷ (inner ↦
+      Join l [v] inner (head_only inner p.label v ▷ (
+      True ↦ Branch (Ordered greater (Var p.total) (Word (small (#kept)))) (Goto l [Word nil_word]) b;
+      False ↦ b)))
+      when size > #kept ∧ only_value b l
+  Set v (Prim "%reverse" [Var x]) (Give [Var y]), p, Machine _ _ _ current  ↦ Goto p.done [Var current]   when v = y ∧ x = current
+  Set cell (Make k [head, Var tail] _) t, p, Machine action labels first current  ↦
+      sent p action current head cell (written t p (Machine action labels first cell))
       when k = cons_kind ∧ current = tail ∧ head ≠ Var current ∧ ¬ is_live (mentioned t []) current
-  Goto l args, _, Machine labels _ current  ↦ Goto l args
+  Goto l args, _, Machine _ labels _ current  ↦ Goto l args
       when any labels (v ↦ v = l) ∧ last_only current args
-  Goto l args, _, Machine labels first current  ↦ Goto l args
+  Goto l args, _, Machine _ labels first current  ↦ Goto l args
       when first = current ∧ ¬ any labels (v ↦ v = l) ∧ ¬ any args (a ↦ a = Var current)
-  Goto l args, _, Recursive     ↦ Goto l args
-  Set v op t, p, mode           ↦ Set v op (written t p mode)                          when unused mode (Set v op (Give []))
+  Goto l args, _, mode                 ↦ Goto l args                        when nested mode
+  Set v op t, p, mode                  ↦ Set v op (written t p mode)        when unused mode (Set v op (Give []))
   Invoke vs (Direct w) args None t, p, mode  ↦ Invoke vs (Direct w) args None (written t p mode)
       when w ≠ p.name ∧ unused mode (Give args)
-  Branch asked a b, p, mode     ↦ Branch asked (written a p mode) (written b p mode)   when unused mode (Branch asked (Give []) (Give []))
-  Join l vs a b, p, mode        ↦ Join l vs (written a p mode) (written b p mode)
-  Loops stages t, p, Recursive  ↦ Loops (try_map stages (Stage l vs body ↦ Stage l vs (written body p Recursive))) (written t p Recursive)
-  _, _, _                       ✗ NotAStream
+  Branch asked a b, p, mode            ↦ Branch asked (written a p mode) (written b p mode)   when unused mode (Branch asked (Give []) (Give []))
+  Join l vs a b, p, mode               ↦ Join l vs (written a p mode) (written b p mode)
+  Loops stages t, p, mode              ↦ Loops (try_map stages (Stage l vs body ↦ Stage l vs (written body p mode))) (written t p mode)   when nested mode
+  _, _, _                              ✗ NotAStream
+
+nested : Mode → Bool
+  Machine _ _ _ _  ↦ False
+  _                ↦ True
+
+head_only : Term × ℤ × ℤ → Bool
+  body, label, v ↦ ¬ is_live (mentioned rest []) v
+      where rest = gotos_changed body label (args ↦ reverse args ▷ (_ ∷ xs ↦ Give xs; [] ↦ Give []))
+
+only_value : Term × ℤ → Bool
+  Set _ op t, l    ↦ harmless op ∧ only_value t l
+  Branch _ a b, l  ↦ only_value a l ∧ only_value b l
+  Goto k [_], l    ↦ k = l
+  _, _             ↦ False
 
 harmless : Op → Bool
   Prim w _           ↦ contains ["%system_size", "%system_byte", "%system_part", "%text_start", "%text_end", "%reverse"] w
@@ -144,3 +175,49 @@ checked_body : Table Def × Table 𝟙 × Term → Table 𝟙 ✗ Table 𝟙
   defs, seen, Join _ _ a b                  ↦ checked_body defs (checked_body defs seen a) b
   defs, seen, Loops stages t                ↦ try_fold stages (checked_body defs seen t) (found, Stage _ _ body ↦ checked_body defs found body)
   _, seen, _                                ✗ seen
+
+Fields = Fields {length : ℤ, heads : List ℤ, hit : Term, miss : Term}
+
+advanced : List Atom × Atom → List Atom
+  [], _        ↦ []
+  _ ∷ rest, a  ↦ rest ⧺ [a]
+
+matched : Table Def × Term × ℤ → Maybe (Term × ℤ) × List Text
+  defs, Invoke [v] (Direct w) args None (Invoke vs (Direct k) [Var x] None after), by  ↦ find defs k ▷ (
+      Some consumer ↦ into_match defs w consumer args vs after by ▷ (
+          _, _ ↦ (None, [k, w]) when is_live (mentioned after []) v;
+          body, next ↦ safe_stream defs w body next [k];
+          ✗ Consulted reads ↦ (None, k ∷ reads);
+          ✗ NotAStream ↦ (None, [k])) when ¬ consumer.closed ∧ ¬ consumer.fails;
+      _ ↦ (None, [k]))
+      when x = v
+  _, _, _  ↦ (None, [])
+
+into_match : Table Def × Text × Def × List Atom × List ℤ × Term × ℤ → Term × ℤ ✗ Failure
+  defs, w, consumer, args, vs, after, by ↦ (consumer.params, consumer.body) ▷ (
+      [param], Branch _ _ miss ↦ fields consumer.body param miss 0 [] [] ▷ (f ↦
+      find defs w ▷ (
+          Some d ↦ collected d consumer f args vs after by ▷ (✗ _ ✗ Consulted [w])
+          when ¬ d.closed ∧ ¬ d.fails ∧ #f.heads + #args + 1 ≤ #pool;
+          _ ✗ Consulted [w]))
+      when mentioned miss [] = [];
+      _ ✗ NotAStream)
+
+collected : Def × Def × Fields × List Atom × List ℤ × Term × ℤ → Term × ℤ ✗ Failure
+  d, consumer, f, args, vs, after, by ↦ written (shifted d.body by) p (Window (map kept (v ↦ Var v)) f.length) ▷ (loop ↦
+      (Join out vs after (Join done (length ∷ found) accept (Loops [Stage label params loop] (Goto label start))), out + 2))
+      where size = top_number consumer, width = top_number d, label = by + width, offset = label + 4, block = shifted (Branch (Compare equal (Var size) (Word (small 0))) f.hit f.miss) offset,
+            length = offset + size, found = map f.heads (v ↦ v + offset), kept = map f.heads (v ↦ length + 2 + v), done = length + 2 + size, out = done + 2,
+            p = Producer {name = d.name, label, total = label + 2, stride = width + 4, done},
+            params = map d.params (v ↦ v + by) ⧺ (p.total ∷ kept), start = args ⧺ (Word (small f.length) ∷ map kept (_ ↦ Word nil_word)),
+            accept = ends_changed block (xs ↦ Goto out xs) (a ↦ Throw a)
+
+fields : Term × ℤ × Term × ℤ × List ℤ × List ℤ → Fields ✗ Failure
+  Branch (Compare c (Var v) (Word k)) (Set h (Read (Var a) 1 shape) (Set tail (Read (Var b) 2 kind) t)) fail, x, miss, n, seen, heads  ↦ fields t tail miss (n + 1) (x ∷ seen) (h ∷ heads)
+      when c = not_equal ∧ k = nil_word ∧ v = x ∧ a = x ∧ b = x ∧ shape = shape_of cons_kind 2 ∧ kind = shape ∧ fail = miss
+  Branch (Compare c (Var v) (Word k)) (Set tail (Read (Var b) 2 kind) t) fail, x, miss, n, seen, heads  ↦ fields t tail miss (n + 1) (x ∷ seen) (heads ▷ ([] ↦ []; _ ↦ tail ∷ heads))
+      when c = not_equal ∧ k = nil_word ∧ v = x ∧ b = x ∧ kind = shape_of cons_kind 2 ∧ fail = miss
+  Branch (Compare c (Var v) (Word k)) hit extra, x, miss, n, seen, heads  ↦ any (x ∷ seen) (a ↦ is_live live a) ▷ (True ✗ NotAStream; False ↦ Fields {length = n, heads = reverse heads, hit, miss})
+      when c = equal ∧ k = nil_word ∧ v = x ∧ extra = miss ∧ n > 0
+      where live = mentioned hit []
+  _, _, _, _, _, _  ✗ NotAStream
