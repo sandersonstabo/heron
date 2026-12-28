@@ -1,14 +1,17 @@
-gives snapshots, snapshot
+gives snapshots, snapshot, publish, capture
 
-use core/emit (limit_place)
+use core/emit (limit_place, heap_words)
 use core/place (extra_place)
 use core/term (text_kind, array_kind, closure_kind, instance_kind, first_tag)
 use machine/code
 use machine/encode
 use machine/link (Piece)
-use runtime/layout (zero, untagged)
+use runtime/layout (zero, untagged, drop_it)
 use runtime/library (caller, host_call, completed)
 
+capture  = "%snapshot:capture"
+publish  = "%snapshot:publish"
+build    = "%snapshot:build"
 snapshot = "%library:snapshot"
 enqueue  = "%snapshot:enqueue"
 resolve  = "%snapshot:resolve"
@@ -21,18 +24,27 @@ position = 8
 link     = 16
 stride   = 24
 
-root  = extra_place
-tag   = root + 8
-heads = tag + 8
-mask  = heads + 8
-stack = mask + 8
+root    = extra_place
+tag     = root + 8
+heads   = tag + 8
+mask    = heads + 8
+stack   = mask + 8
+private = stack + 8
 
-snapshots = [Piece snapshot copied, Piece enqueue added, Piece resolve relocated, Piece seek found, Piece index indexed, Piece layout measured]
+snapshots = [Piece snapshot copied, Piece capture captured, Piece publish published, Piece build built, Piece enqueue added, Piece resolve relocated, Piece seek found, Piece index indexed, Piece layout measured]
 
-copied = sequence [store r14 tag rsi, store r14 root rdi, move rbx r15, constant r13 16,
+captured = sequence [set_word r14 private 0, constant r13 24, Call build, store r13 16 rbp, store r12 0 r13, completed 0]
+
+copied = sequence [set_word r14 private 0, constant r13 16, Call build, store r12 0 r13, move rax rbp, Tail "%library:leave"]
+
+published = sequence [store r14 private r13, constant r13 16, Call build, move r15 rbx, load r12 r14 tag, zero rax, compare_exchange r12 0 r13, GoIf equal 1,
+    move rdi r13, store r14 stack rsp, load rsp r14 caller, host_call "free", load rsp r14 stack,
+    Mark 1, load r13 r14 private, load rdi r14 root, drop_it rdi, load rdi r12 0, load rdi rdi 8, give_back]
+
+built = sequence [store r14 tag rsi, store r14 root rdi, move rbx r15,
     constant rcx 128, Call index, load rax r14 root, Call enqueue, each_node reserve,
     allocate, load rax r14 tag, store r13 0 rax, load rax r14 root, Call resolve, store r13 8 rax,
-    each_node write_node, store r12 0 r13, move rax rbp, Tail "%library:leave"]
+    each_node write_node, give_back]
 
 each_node : Code → Code
   visit ↦ sequence [move r10 rbx, block (loop (sequence [compare r10 r15, LeaveIf equal 1,
@@ -61,16 +73,18 @@ write_span = sequence [offset_address rcx rdi 32, store rdi 8 rcx, load rcx rsi 
 
 write_length = sequence [load rcx rsi 16, store rdi 16 rcx, untagged rcx, store rdi 8 rcx]
 
-immediate = sequence [low_bits rax 7, skip equal give_back, test_bits rax rax, skip not_equal give_back]
+external = sequence [low_bits rax 7, skip equal give_back, test_bits rax rax, skip not_equal give_back,
+    compare_word r14 private 0, skip equal (sequence [move rcx rax, load rdx r14 private, subtract rcx rdx,
+        turned_right rcx 3, compare_memory rcx r14 heap_words, skip below give_back])]
 
 bucket = sequence [move rcx rax, shift_right rcx 17, differing_bits rcx rax, both_bits rcx r9, add rcx r8]
 
 found = sequence [bucket, load rdx rcx 0, Mark 1, test_bits rdx rdx, skip not_equal give_back,
     compare_memory rax rdx source, skip not_equal give_back, load rdx rdx link, Go 1]
 
-relocated = sequence [immediate, Call seek, load rax rdx position, add rax r13, give_back]
+relocated = sequence [external, Call seek, load rax rdx position, add rax r13, give_back]
 
-added = sequence [immediate, Call seek, test_bits rdx rdx, skip equal give_back,
+added = sequence [external, Call seek, test_bits rdx rdx, skip equal give_back,
     offset_address rdx r15 stride, compare rdx r8, TailIf above "%exhausted",
     store r15 source rax, load rax rcx 0, store r15 link rax, store rcx 0 r15, move r15 rdx,
     move rax r15, subtract rax rbx, scaled_address rcx r9 r9 1 stride, compare rax rcx, skip above_equal give_back,
