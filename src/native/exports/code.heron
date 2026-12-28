@@ -1,0 +1,65 @@
+gives Image ⊎, Fix ⊎, Symbol ⊎, assembled, globals, finalizer, host
+
+use data/table
+use generate/reach (names_in_code)
+use machine/code as m (Code)
+use machine/link
+use native/binary
+use std/data/list (flat_map, unique_by, try_map)
+use std/text/text (without_start)
+
+Image  = Image {text : Bin, constants : Bin, public : List Symbol, foreign : List Text, references : List Fix, pointers : List Fix, finish : Maybe ℤ}
+Symbol = Symbol {name : Text, start : ℤ, length : ℤ}
+Fix    = Fix {at : ℤ, section : ℤ, offset : ℤ}
+Site   = Pointer ℤ ⊎ Displacement ℤ
+
+globals   = "%library:state"
+finalizer = "%library:finish"
+start     = "%library:constants"
+external  = "%libc:"
+
+host : Text → Text
+  name ↦ external ⧺ name
+
+assembled : List Piece × List Piece × List Text → Image ✗ Text
+  code, data, names ↦ Image (part b 0 boundary) (part b boundary (n - boundary)) public imports references pointers (find places finalizer)
+      where imports = unique_by (flat_map code (Piece _ c ↦ flat_map (names_in_code c []) (w ↦ without_start w external ▷ (Some name ↦ [name]; None ↦ [])))) (w ↦ w),
+            slots = map imports (w ↦ Piece (host w) (Packed (freeze (array 8 0)))),
+            (all, fill, places, n) = located_code (code ⧺ [Piece start Nothing] ⧺ slots ⧺ data) 0,
+            _ = required (n + 8192 < 2^31) "the library exceeds the x86-64 relative addressing range",
+            boundary = location places start,
+            b = fill (put places globals n) ▷ (out ↦ out; ✗ why ✗ reason why),
+            sizes = fold code Empty (table, Piece w c ↦ put table w (m.size c)),
+            public = try_map names (w ↦ Symbol w (location places w) (location sizes w)),
+            sites = flat_map all (Piece w c ↦ find places w ▷ (Some at ↦ positions c at []; None ↦ [])),
+            references = flat_map sites (Displacement i ↦ referenced b i boundary; _ ↦ []),
+            pointers = try_map (flat_map sites (Pointer i ↦ [i]; _ ↦ [])) (i ↦ absolute b i boundary)
+
+reason : Unlinked → Text
+  NoPiece w        ↦ "unavailable in a library, `" ⧺ w ⧺ "`"
+  InvalidCode why  ↦ why
+  NoBlock _        ↦ "a jump leaves too many blocks"
+
+location : Table ℤ × Text → ℤ ✗ Text
+  places, w ↦ find places w ▷ (Some n ↦ n; None ✗ reason (NoPiece w))
+
+positions : Code × ℤ × List Site → List Site
+  Chunk _ edits, at, found     ↦ fold edits found (seen, (i, c) ↦ positions c (at + i) seen)
+  Then _ a b, at, found        ↦ positions a at (positions b (at + m.size a) found)
+  Block _ c, at, found         ↦ positions c at found
+  Loop _ c, at, found          ↦ positions c at found
+  Address _ _, at, found       ↦ Displacement (at + 3) ∷ found
+  Quote _ _, at, found         ↦ Displacement (at + 3) ∷ found
+  NumberAt _ _, at, found      ↦ Displacement (at + 3) ∷ found
+  Here _, at, found            ↦ Pointer at ∷ found
+  Place _, at, found           ↦ Pointer at ∷ found
+  Relative _ edits, at, found  ↦ fold edits found (seen, i ↦ Pointer (at + i) ∷ seen)
+  _, _, found                  ↦ found
+
+referenced : Bin × ℤ × ℤ → List Fix
+  b, at, boundary ↦ to < boundary ▷ (True ↦ []; False ↦ to = #b ▷ (True ↦ [Fix at 3 0]; False ↦ [Fix at 2 (to - boundary)]))
+      where to = at + 4 + ((word b at + 2^31) mod 2^32 - 2^31)
+
+absolute : Bin × ℤ × ℤ → Fix ✗ Text
+  _, at, boundary  ✗ "an absolute pointer in executable code would need a text relocation"   when at < boundary
+  b, at, boundary  ↦ to < boundary ▷ (True ↦ Fix (at - boundary) 1 to; False ↦ Fix (at - boundary) 2 (to - boundary))   where to = long b at
