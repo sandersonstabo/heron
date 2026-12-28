@@ -1,5 +1,8 @@
-gives bindings, referenced
+gives bindings, referenced, exporting
 
+use check/known (known_from)
+use names/scope (File)
+use native/exports/interface (Line, Library, library)
 use data/list
 use data/table
 use names/resolve (Item)
@@ -10,40 +13,54 @@ use problem
 use syntax/tree
 use std/text/text (ends_with, split, trim_start, words)
 
-Line    = Line ℤ (List Text)
+Bound   = Bound {answers : Table Definition, libraries : List Library}
 Binding = Binding {file : Text, api : Api, ports : Table Definition, answers : Table Definition}
 
 referenced : Text × Bool × List Definition → List Text
-  file, _, _   ↦ support   when ends_with ("/" ⧺ file) "/src/std/language/c.heron"
-  _, False, _  ↦ []
-  _, True, ds  ↦ flatten (map ds registration)
+  file, _, _  ↦ support   when ends_with ("/" ⧺ file) "/src/std/language/c.heron"
+  _, _, ds    ↦ flatten (map ds registration)
+
+exporting : List File → Bool
+  files ↦ any starts (w ↦ w = "package") ∧ ¬ contains starts "use"
+      where starts = flatten (map files (File _ _ ds ↦ flatten (map ds (d ↦ declaration d ▷ (Some (_, Line _ (w ∷ _) ∷ _) ↦ [w]; _ ↦ [])))))
+
+declaration : Definition → Maybe (Text × List Line)
+  Value _ name _ (Binary _ "⟦" (Apply _ (Name _ reader) (Constant _ (Phrase source) ∷ _)) _)  ↦ Some (name, rows 0 source)   when reverse reader ▷ ("c" ∷ _ ↦ True; _ ↦ False)
+  _  ↦ None
 
 registration : Definition → List Text
-  Value _ name _ (Binary _ "⟦" (Apply _ (Name _ reader) (Constant _ (Phrase source) ∷ _)) _)  ↦ rows 0 source ▷ (
-      [_, Line _ ["constant", _]] ↦ [];
-      _ ↦ [name])   when reverse reader ▷ ("c" ∷ _ ↦ True; _ ↦ False)
-  _  ↦ []
+  d ↦ declaration d ▷ (
+      Some (_, [_, Line _ ["constant", _]]) ↦ [];
+      Some (name, Line _ ("package" ∷ _) ∷ rest) ↦ name ∷ flatten (map rest (Line _ ["export", w] ↦ [w]; _ ↦ []));
+      Some (name, _) ↦ [name];
+      None ↦ [])
 
-bindings : Catalog × List Item → List Item ✗ Reported
-  catalog, items ↦ map items (item ↦ replaced answers item)
+bindings : Maybe Catalog × List Item → List Item × List Library ✗ Reported
+  catalog, items ↦ (map items (item ↦ replaced result.answers item), result.libraries)
       where ports = fold items Empty (found, item ↦ item ▷ (
                 Item _ (Signature at w signature rules) ↦ put found w (Signature at w signature rules);
                 _ ↦ found)),
-            answers = try_fold items Empty (found, item ↦ bound catalog ports found item)
+            result = try_fold items (Bound Empty []) (found, item ↦ bound catalog ports items found item)
 
 replaced : Table Definition × Item → Item
   answers, Item file (Signature at name t rules)  ↦ Item file (find answers name ▷ (Some d ↦ d; None ↦ Signature at name t rules))
   answers, Item file (Value at name t e)  ↦ Item file (find answers name ▷ (Some d ↦ d; None ↦ Value at name t e))
   _, item  ↦ item
 
-bound : Catalog × Table Definition × Table Definition × Item → Table Definition ✗ Reported
-  catalog, ports, answers, Item file (Value at name t (Binary b "⟦" (Apply _ (Name _ ["c@std/language/c"]) parts) (Items _ holes)))  ↦
+bound : Maybe Catalog × Table Definition × List Item × Bound × Item → Bound ✗ Reported
+  catalog, ports, items, found, Item file (Value at name t (Binary b "⟦" (Apply _ (Name _ ["c@std/language/c"]) parts) (Items _ holes)))  ↦
       parts ▷ (
-          Constant start (Phrase raw) ∷ _ ↦ planned catalog ports answers file start (rows start raw) ▷ (
-          (after, result) ↦ put after name (Value at name t (result ▷ (None ↦ Tuple b []; Some n ↦ Constant b (Whole n))));
-          ✗ e ✗ Reported file e) when holes = [];
+          Constant start (Phrase raw) ∷ _ ↦ rows start raw ▷ (
+          Line pos ["package", prefix] ∷ rest ↦ library (known_from items) file pos prefix rest ▷ (
+          lib ↦ Bound (put found.answers name (Value at name t (Tuple b []))) (lib ∷ found.libraries);
+          ✗ e ✗ Reported file e);
+          lines ↦ catalog ▷ (
+              Some packages ↦ planned packages ports found.answers file start lines ▷ (
+                  (after, result) ↦ found {answers = put after name (Value at name t (result ▷ (None ↦ Tuple b []; Some n ↦ Constant b (Whole n))))};
+                  ✗ e ✗ Reported file e);
+              None ✗ Reported file (Problem b "NATIVE_BINDING" "start with `package` and a C identifier to export functions"))) when holes = [];
           _ ✗ Reported file (Problem b "NATIVE_BINDING" "a C binding must be known before the program runs, so it cannot contain holes"))
-  _, _, answers, _  ↦ answers
+  _, _, _, found, _  ↦ found
 
 rows : ℤ × Text → List Line
   at, source ↦ fold (split source "\n") (at, []) ((start, found), row ↦ (start + scalars row + 1, words row ▷ (

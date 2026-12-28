@@ -925,6 +925,12 @@ Only constants declared in the package are available to a Heron program.
 
 Fix: use the name of a constant from the reviewed interface, including its capitalization.
 
+## NATIVE_EXPORT
+
+A C entry needs a concrete Heron signature. Its result and its declared refusal each have one layout in the generated header.
+
+Fix: export a pure function from the module that defines it. Choose fixed-width numbers, Text, Array Byte or named records of numbers.
+
 ## NATIVE_LINK
 
 The native objects and the startup code could not form one executable.

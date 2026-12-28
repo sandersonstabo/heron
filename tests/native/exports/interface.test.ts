@@ -1,0 +1,43 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { expect, test } from "vitest";
+import { compiler, run, write_files } from "../../heron.ts";
+
+const source = (signature: string, name = "copy") =>
+  `use std/language/c (c)
+
+${signature}
+
+api = c⟦
+  package labels
+  export ${name}
+⟧
+`;
+
+test.each([
+  ["copy : ℤ → ℤ\n  x ↦ x", "fixed-width"],
+  ["copy : List Byte → List Byte\n  x ↦ x", "C layout"],
+  ["copy : ∀ A. A → A\n  x ↦ x", "concrete"],
+  ["copy : Text ⇝¹ 𝟙 needs print\n  x ⇒ ⇒ x @ print", "pure function"],
+  ["port copy : Text → Text", "pure function"],
+  ["Item = Item {value : Text}\ncopy : Item → Item\n  x ↦ x", "field"],
+  ["Item = Item {class : Byte}\ncopy : Item → Item\n  x ↦ x", "C++"],
+  ["Other = Other\nWrong = Wrong\ncopy : Text → Text ✗ Wrong ⊎ Other\n  x ↦ x", "one refusal"],
+])("refuses a C entry without one pure representation, %s", (signature, why) => {
+  const root = write_files({ "labels.heron": source(signature) });
+  const result = run(compiler(), "", "check", join(root, "labels.heron"));
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toContain("[NATIVE_EXPORT]");
+  expect(result.stderr).toContain(why);
+  expect(result.stderr).toContain("export copy");
+});
+
+test("rechecks the C layout when only a type changes between checks", () => {
+  const root = write_files({ "labels.heron": source("copy : Array Byte → Array Byte\n  x ↦ x") });
+  const path = join(root, "labels.heron");
+  const check = () => run("env", "", "HERON_CACHE=" + join(root, "cache"), compiler(), "check", path);
+  expect(check().status).toBe(0);
+  Effect.runSync(Effect.try(() => writeFileSync(path, source("copy : List Byte → List Byte\n  x ↦ x"))));
+  expect(check()).toMatchObject({ status: 1, stderr: expect.stringContaining("NATIVE_EXPORT") });
+});
