@@ -16,7 +16,9 @@ test.each(["debug", "release"])(
   (profile) => {
     const boundary = 2n ** 62n;
     const pairs = Array.from({ length: 100 }, (_, i) => BigInt(i));
+    const powers = Array.from({ length: 54 }, (_, i) => 10n ** BigInt(i + 1));
     const magnitudes = [
+      ...powers.flatMap((p) => [p - 1n, p, p + 1n]),
       boundary - 1n,
       boundary,
       boundary + 1n,
