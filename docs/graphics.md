@@ -83,12 +83,12 @@ npx vp test run --project tests tests/native/wayland.test.ts
 
 ## Draw with Vulkan
 
-Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/e3ab3308e68d5ba3b2175a05955ff1de6618134e/vulkan-window-x86_64-linux-gnu.tar.xz).
+Use the [offscreen package](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start from another empty folder in your Wayland session. You need the libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. Set `HERON` as above and fetch the [Vulkan window package](https://github.com/sandersonstabo/heron/blob/3c9bc34ae0d9da8773461fb245c97de039c36673/vulkan-window-x86_64-linux-gnu.tar.xz).
 
 ```sh
 git -C "$HERON" fetch origin native-packages
-git -C "$HERON" show e3ab3308e68d5ba3b2175a05955ff1de6618134e:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
-echo '7cb189f40ea21769d56b2db3142c950678c853c651d0cee166b23b97c84bf234  window.tar.xz' | sha256sum -c -
+git -C "$HERON" show 3c9bc34ae0d9da8773461fb245c97de039c36673:vulkan-window-x86_64-linux-gnu.tar.xz > window.tar.xz
+echo 'b2fbff0e561527afb1b718dac1e7baf4556ce9c6506d6f48da9d652c3c6f1814  window.tar.xz' | sha256sum -c -
 tar -xJf window.tar.xz
 ```
 
@@ -111,17 +111,53 @@ Command = Clear Colour ⊎ Triangle Vertex Vertex Vertex
 
 Use logical coordinates from the top left, with y increasing downwards. The viewport scales them to the buffer. Use colour components from 0.0 to 1.0. The initial background is opaque black. A clear replaces all earlier drawing. Later triangles cover earlier ones and interpolate the three vertex colours.
 
-The [window program](../packages/vulkan/src/window.heron) uses `screen` and `scene` with `needs Graphics`. Its `Input` cases work like the software loop. Its paint case builds and submits the whole list.
+The [window program](../packages/vulkan/src/window.heron) uses `screen` and `scene` with `needs Graphics`. Its `Input` cases work like the software loop. Its paint case calls a pure function and submits the resulting batch.
 
 ```heron
-  Paint frame view _ ⇒
-    surface ← present frame (example view.width view.height)
-    ⇒ watch surface
+  Paint frame view _, picture ⇒
+    surface ← submit frame (picture view.width view.height)
+    ⇒ watch surface picture
 ```
 
-`next` consumes the window and returns a `Turn`. A paint gives the script one `Frame`. Either `present frame commands` or `skip frame` returns the window. One native call takes the entire encoded scene. The owner copies the vertices to a reusable buffer and draws all triangles in one `vkCmdDraw`. It can reuse an undrawn image after a skip. A resize, scale change or stale swapchain can replace it. Device handles and mapped memory stay inside the renderer. Cancellation wakes a pending Wayland wait. If a driver call is in progress, the owner waits for it to return before releasing the resources.
+`next` consumes the window and returns a `Turn`. A paint gives the script one `Frame`. Use `submit frame batch`, `present frame commands` or `skip frame` to get the window back. One native call takes the entire encoded scene. The owner copies the vertices to a reusable buffer and draws all triangles in one `vkCmdDraw`. It can reuse an undrawn image after a skip. A resize, scale change or stale swapchain can replace it. Device handles and mapped memory stay inside the renderer. Cancellation wakes a pending Wayland wait. If a driver call is in progress, the owner waits for it to return before releasing the resources.
 
 Test the pure builder directly, then use `replay` with a list of signals to test the script. Replay consumes frames without drawing or opening a display. For a pixel comparison use `rendered width height commands` from `drawing` in the offscreen package. The [tests](../tests/native/vulkan.test.ts) also capture the window in a private Sway session.
+
+### Write a shader
+
+Run `./triangle fjord` in the window project or `./triangle fjord dusk.png` in the offscreen project. Edit the [WGSL file](../packages/vulkan/src/fjord.wgsl) in that project and build again. Heron reads it at compile time, checks the two stages and their inputs, and emits one SPIR-V 1.0 module. The program and its build need no external shader tools. The [reader](../packages/vulkan/src/shader.heron) is ordinary Heron in the package. Use a compiler built from this checkout with `pnpm build`.
+
+Here is the input contract from [the example](../packages/vulkan/src/fjord.heron). The two strings choose the vertex and fragment entry points.
+
+```heron
+use shader
+
+Tile  = Tile {bounds : F32^4, layer : 0‥4294967295}
+Light = Light {viewport : F32^2, tide : F32, sun : F32^2, palette : (F32^4)^4}
+Maps  = Maps {grain : Texture}
+
+wgsl : List Part → Shader Tile Light Maps ✗ Flaw
+  parts ↦ compile "vs" "fs" shape shape shape parts
+
+use wgsl "fjord.wgsl" as landscape
+```
+
+Each record's fields must match names, types and declaration order. Use `𝟙` for an absent input. The reader points to the offending field in the shader. The resulting `Shader V U T` requires those same Heron types at every call to `batch`.
+
+| WGSL input | Heron field | Packing |
+| --- | --- | --- |
+| `f32`, `i32`, `u32` | `F32`, `-2147483648‥2147483647`, `0‥4294967295` | 4 bytes |
+| `vec2<f32>`, `vec3<f32>`, `vec4<f32>` and integer vectors | Fixed arrays or tuples such as `F32^2` or `(F32 × F32)` | Consecutive vertex data. Uniform alignment of 8, 16 and 16 bytes respectively |
+| `array<vec4<f32>, 4>` and other fixed arrays of numeric four-lane vectors | `(F32^4)^4` and the matching lengths and element types | Uniforms only, 16 bytes per element |
+| `texture_2d<f32>` | `Texture width height pixels` | One level of tightly packed RGBA8, top row first |
+
+The [WGSL subset](https://www.w3.org/TR/WGSL/) covers one input struct per entry. Vertex fields use numeric locations or the generated `vertex_index` and `instance_index` builtins. Omit builtins from the Heron record. The vertex result struct has a `vec4<f32>` position and optional locations. Integers between stages need `@interpolate(flat)`. The fragment takes this same struct and returns `@location(0) vec4<f32>` with premultiplied alpha. The reader flips clip-space y once for Vulkan. Fragment positions use pixels measured from the top left.
+
+Use one optional uniform struct and any textures in group zero. Use distinct binding numbers in the [WebGPU default range](https://www.w3.org/TR/webgpu/#limits) from 0 to 999. The owner checks the selected device's limits. The encoder inserts [uniform padding](https://docs.vulkan.org/guide/latest/shader_memory_layout.html). Use `textureLoad(image, vec2<i32>(x, y), 0)` for a texel, with transparent black outside the image.
+
+Define helpers before calling them. Use decimal numbers, hexadecimal integers, swizzles, constructors, constant indices, arithmetic, comparisons, bit operations, `let`, local `var`, assignments, `if`, `else`, `return` and counted loops such as `for (var i = 0; i < 4; i += 1)`. The [operators](../packages/vulkan/src/shader/operators.heron) include `dot`, `length`, `mix`, `select`, `smoothstep`, `min`, `max`, `clamp` and common scalar math. The subset leaves out matrices, samplers, storage, compute stages and general loops. Use vector rows for a matrix.
+
+Build a pure `Batch` with `batch landscape (Instances tiles) background light maps`. The background is an RGBA tuple of four `F64` values. Each instance runs four vertices in a strip. For a triangle list use `Triangles vertices`. The [fjord](../packages/vulkan/src/fjord.heron) draws the sky, water and boat in one call. Use `open_canvas` for one sample per pixel, pass the batch to `submit frame` or take an offscreen picture with `captured width height batch`. Pipelines, descriptors, staging buffers and unchanged texture uploads are reused on the owner thread. Use `spirv landscape` to inspect the bytecode, whose entry points are named `vs` and `fs`.
 
 ### What loads where
 
@@ -137,7 +173,8 @@ Use the two packages above, either extracted or rebuilt. Set `WINDOW` to the abs
 src="$HERON/packages/vulkan/src"
 mkdir vendor
 "$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
-cp "$WINDOW/events.heron" "$src/screen.heron" "$src/scene.heron" .
+cp "$WINDOW/events.heron" "$src/screen.heron" .
+cp -r "$src/shader" "$src/shader.heron" "$src/scene.heron" "$src/fjord.heron" "$src"/*.wgsl .
 cp "$src/window.heron" main.heron
 for file in xdg-shell decoration display seat shm
 do
@@ -147,7 +184,7 @@ for file in window.h heron.h crt1.o LGPL-2.1 glibc-COPYRIGHT
 do
   cp "$WINDOW/vendor/$file" vendor/
 done
-for file in renderer.h renderer.c renderer.o driver.h vert.h frag.h triangle.vert triangle.frag
+for file in renderer.h renderer.c renderer.o driver.h pipeline.c pipeline.o
 do
   cp "$DRAWING/vendor/$file" vendor/
 done
@@ -156,14 +193,14 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -c vendor/swapchain.c -o vendor/swap
 ./freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
 ./freeze x86_64-linux-gnu vendor/swapchain.hni vendor/swapchain.api swapchain.h \
   --load libvulkan.so.1 --link libwayland-client.so.0 --link libwayland-cursor.so.0 --link libxkbcommon.so.0 \
-  xdg-shell.o decoration.o display.o seat.o shm.o renderer.o swapchain.o -- cc -Ivendor >> proposed
+  xdg-shell.o decoration.o display.o seat.o shm.o renderer.o pipeline.o swapchain.o -- cc -Ivendor >> proposed
 ```
 
-Review the manifests, adapters and objects, then move `proposed` to `heron.native`. To run both sets of tests, install Sway, grim, ImageMagick and lavapipe. Adjust the driver path if needed.
+Review the manifests, adapters and objects, then move `proposed` to `heron.native`. To run both sets of tests, install Sway, grim, ImageMagick, lavapipe, SPIR-V Tools and Naga CLI (`cargo install naga-cli --version 29.0.4 --locked`). The [shader tests](../tests/native/vulkan/shader.test.ts) use `spirv-val` for every shader and run the same source through `naga` when it is on `PATH`. They compare every output byte on lavapipe. Adjust the driver path if needed.
 
 ```sh
 export HERON_VULKAN="$DRAWING" HERON_VULKAN_WINDOW="$PWD"
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
 cd "$HERON"
-npx vp test run --project tests tests/native/vulkan.test.ts
+npx vp test run --project tests tests/native/vulkan
 ```
