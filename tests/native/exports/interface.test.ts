@@ -22,7 +22,10 @@ test.each([
   ["copy : Text ⇝¹ 𝟙 needs print\n  x ⇒ ⇒ x @ print", "pure function"],
   ["port copy : Text → Text", "pure function"],
   ["Item = Item {value : Text}\ncopy : Item → Item\n  x ↦ x", "field"],
-  ["Item = Item {class : Byte}\ncopy : Item → Item\n  x ↦ x", "C++"],
+  ...["class", "linux", "unix", "complex", "imaginary", "noreturn"].map((field) => [
+    `Item = Item {${field} : Byte}\ncopy : Item → Item\n  x ↦ x`,
+    "C++",
+  ]),
   ["Other = Other\nWrong = Wrong\ncopy : Text → Text ✗ Wrong ⊎ Other\n  x ↦ x", "one refusal"],
 ])("refuses a C entry without one pure representation, %s", (signature, why) => {
   const root = write_files({ "labels.heron": source(signature) });
