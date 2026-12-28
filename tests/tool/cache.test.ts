@@ -578,7 +578,10 @@ numbers : ℤ → List ℤ
   n ↦ amount n ∷ numbers (n - 1)
 
 main : Text → Text
-  t ↦ selected (numbers (scalars t))
+  t ↦ selected (numbers (scalars t)) ⧺ direct t
+
+direct : Text → Text
+  t ↦ numbers (scalars t) ▷ ([x, _, y] ↦ decimal (x + y); _ ↦ t)
 `;
   const leaf = (expr: string) => `gives amount
 
