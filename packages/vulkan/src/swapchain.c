@@ -20,8 +20,6 @@
     X(vkAcquireNextImageKHR) \
     X(vkQueuePresentKHR) \
     X(vkDestroySwapchainKHR) \
-    X(vkCreateSemaphore) \
-    X(vkDestroySemaphore) \
     X(vkCreateFence) \
     X(vkWaitForFences) \
     X(vkResetFences) \
@@ -30,7 +28,6 @@
 typedef struct {
     VkImageView view;
     VkFramebuffer frame;
-    VkSemaphore finished;
 } page;
 
 #define DECLARE(name) PFN_##name name;
@@ -44,10 +41,10 @@ struct screen {
     VkSurfaceKHR surface;
     VkSurfaceFormatKHR format;
     VkSwapchainKHR chain;
-    VkFence acquired, rendered;
+    VkFence ready;
     page *pages;
     uint32_t count, current;
-    bool drawing, submitted, replace;
+    bool drawing, replace;
 };
 
 #define INSTANCE(name) \
@@ -117,9 +114,7 @@ static int start_driver(screen *s) {
     VkFenceCreateInfo create = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkFence fence;
     WSI(vkCreateFence, r->device, &create, NULL, &fence);
-    s->acquired = fence;
-    WSI(vkCreateFence, r->device, &create, NULL, &fence);
-    s->rendered = fence;
+    s->ready = fence;
     return 0;
 }
 
@@ -129,7 +124,6 @@ static void free_pages(screen *s) {
         page p = s->pages[i];
         if (p.frame) r->vkDestroyFramebuffer(r->device, p.frame, NULL);
         if (p.view) r->vkDestroyImageView(r->device, p.view, NULL);
-        if (p.finished) s->vkDestroySemaphore(r->device, p.finished, NULL);
     }
     free(s->pages);
     s->pages = NULL;
@@ -146,10 +140,6 @@ static int prepare_pages(screen *s, VkImage *images, uint32_t count) {
         page *p = &s->pages[i];
         CHECK(image_view(r, images[i], &p->view));
         CHECK(framebuffer(r, p->view, &p->frame));
-        VkSemaphoreCreateInfo info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        VkSemaphore semaphore;
-        WSI(vkCreateSemaphore, r->device, &info, NULL, &semaphore);
-        p->finished = semaphore;
     }
     return 0;
 }
@@ -194,13 +184,20 @@ static int rebuild(screen *s, VkExtent2D size) {
     return error;
 }
 
+static int wait_for_image(screen *s) {
+    VkDevice device = s->driver->device;
+    WSI(vkWaitForFences, device, 1, &s->ready, VK_TRUE, UINT64_MAX);
+    WSI(vkResetFences, device, 1, &s->ready);
+    return 0;
+}
+
 static int next_page(screen *s) {
     window *w = s->window;
     renderer *r = s->driver;
     VkExtent2D size = {w->width * w->scale, w->height * w->scale};
     if (!s->chain || s->replace || size.width != r->extent.width || size.height != r->extent.height)
         CHECK(rebuild(s, size));
-    VkResult result = s->vkAcquireNextImageKHR(r->device, s->chain, 0, VK_NULL_HANDLE, s->acquired, &s->current);
+    VkResult result = s->vkAcquireNextImageKHR(r->device, s->chain, 0, VK_NULL_HANDLE, s->ready, &s->current);
     if (result == VK_NOT_READY || result == VK_TIMEOUT) {
         CHECK(prepare_frame(w));
         wl_surface_commit(w->surface);
@@ -213,11 +210,7 @@ static int next_page(screen *s) {
     }
     if (result == VK_SUBOPTIMAL_KHR) s->replace = true;
     else if (result != VK_SUCCESS) return heron_error(result, "vkAcquireNextImageKHR failed");
-    VkFence fences[] = {s->acquired, s->rendered};
-    uint32_t count = s->submitted ? 2 : 1;
-    WSI(vkWaitForFences, r->device, count, fences, VK_TRUE, UINT64_MAX);
-    WSI(vkResetFences, r->device, count, fences);
-    s->submitted = false;
+    CHECK(wait_for_image(s));
     s->drawing = true;
     return 0;
 }
@@ -251,21 +244,18 @@ int refresh_screen(screen *s) {
 int present_image(screen *s, const uint8_t *commands, size_t size) {
     if (!s->drawing) return heron_error(-EINVAL, "acquire an image before presenting");
     renderer *r = s->driver;
-    VkSemaphore *finished = &s->pages[s->current].finished;
     CHECK(record(r, s->pages[s->current].frame, commands, size));
     VK(vkEndCommandBuffer, r->command);
     VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .commandBufferCount = 1, .pCommandBuffers = &r->command,
-        .signalSemaphoreCount = 1, .pSignalSemaphores = finished
+        .commandBufferCount = 1, .pCommandBuffers = &r->command
     };
-    VK(vkQueueSubmit, r->queue, 1, &submit, s->rendered);
-    s->submitted = true;
+    VK(vkQueueSubmit, r->queue, 1, &submit, s->ready);
+    CHECK(wait_for_image(s));
     s->drawing = false;
     CHECK(prepare_frame(s->window));
     VkPresentInfoKHR info = {
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-        .waitSemaphoreCount = 1, .pWaitSemaphores = finished,
         .swapchainCount = 1, .pSwapchains = &s->chain, .pImageIndices = &s->current
     };
     VkResult result = s->vkQueuePresentKHR(r->queue, &info);
@@ -297,8 +287,7 @@ void close_screen(screen *s) {
         if (r->device) {
             r->vkQueueWaitIdle(r->queue);
             free_pages(s);
-            if (s->rendered) s->vkDestroyFence(r->device, s->rendered, NULL);
-            if (s->acquired) s->vkDestroyFence(r->device, s->acquired, NULL);
+            if (s->ready) s->vkDestroyFence(r->device, s->ready, NULL);
             if (s->chain) s->vkDestroySwapchainKHR(r->device, s->chain, NULL);
         }
         if (s->surface) s->vkDestroySurfaceKHR(r->instance, s->surface, NULL);
