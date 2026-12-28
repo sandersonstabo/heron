@@ -28,7 +28,7 @@ describe.each(["debug", "release"])("%s library", (profile) => {
 
   test("headers use names agreed by all rules without shadowing C types, keywords, slots or lengths", () => {
     const header = Effect.runSync(Effect.try(() => readFileSync(path("labels.h"), "utf8")));
-    expect(header).toContain("labels_titles(const char *body, size_t body_size, uint8_t arg2, uint8_t arg3, uint8_t arg4, uint8_t arg5, labels_point arg6, labels_text *out)");
+    expect(header).toContain("labels_titles(const char *body, size_t body_size, uint8_t arg2, uint8_t arg3, uint8_t arg4, uint8_t arg5, uint8_t arg6, labels_point arg7, labels_text *out)");
     expect(header).toContain("labels_signed(int64_t n, int64_t *out, int64_t *error)");
     expect(header).toContain("labels_word(uint64_t arg1, uint64_t *out, uint64_t *error)");
   });
@@ -42,7 +42,7 @@ describe.each(["debug", "release"])("%s library", (profile) => {
   });
 
   test("two objects isolate reentrant calls, minimum stacks, allocator failure and fork", () => {
-    run_client("cc", "threads", "threads.c", "-std=c11", "-O2", "-pthread", "-Wl,--wrap=malloc,--wrap=free", path("labels.o"), path("notes.o"));
+    run_client("cc", "threads", "threads.c", "-std=gnu11", "-O2", "-pthread", "-Wl,--wrap=malloc,--wrap=free", path("labels.o"), path("notes.o"));
   });
 
   test("Rust calls the object with a record and an owned string", () => {
