@@ -434,6 +434,51 @@ main : Text → Text
   }
 });
 
+test("release callers follow inline decisions and closure specialisations through edits and undo", () => {
+  const main = `use leaf
+
+apply_twice : (ℤ → ℤ) × ℤ → ℤ
+  f, x ↦ f (f x)
+
+main : Text → Text
+  t ↦ decimal (apply_twice (x ↦ adjust x + n) n + adjust n)
+      where n = scalars t
+`;
+  const leaf = (body: string) => `gives adjust
+
+adjust : ℤ → ℤ
+  x ↦ ${body}
+`;
+  const { change, build } = project({ "main.heron": main, "leaf.heron": leaf("x + 1") });
+  expect(build("release").status).toBe(0);
+  for (const body of ["x + 2", "x + 2 + 0", "fold [x, x + 3, x * x] x (s, n ↦ s - n)", "x", "x + 1"]) {
+    change("leaf.heron", leaf(body));
+    expect(build("release").status).toBe(0);
+  }
+});
+
+test("a release fold reconsiders fusion when the producer in another module changes", () => {
+  const main = `use leaf
+
+main : Text → Text
+  t ↦ decimal (fold (numbers (scalars t)) 0 (s, x ↦ 7 * s + x))
+`;
+  const leaf = (result: string) => `gives numbers
+
+numbers : ℤ → List ℤ
+  n ↦ [] when n ≤ 0
+  n ↦ ${result}
+`;
+  const initial = "n ∷ numbers (n - 1)";
+  const { change, build, check } = project({ "main.heron": main, "leaf.heron": leaf(initial) });
+  expect(build("release").status).toBe(0);
+  for (const result of ["(n + 5) ∷ numbers (n - 1)", "numbers (n - 1) ⧺ [n]", "[n, n + 1]", initial]) {
+    change("leaf.heron", leaf(result));
+    expect(check().status).toBe(0);
+    expect(build("release").status).toBe(0);
+  }
+});
+
 test("an unchanged release callee follows the ranges supplied by its callers", () => {
   const main = (divisor: number, source: string) => `use reader
 
