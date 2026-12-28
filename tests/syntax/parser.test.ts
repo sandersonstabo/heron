@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { failed_tests } from "../heron.ts";
+import { failed_tests, problems } from "../heron.ts";
 import { every_construct } from "./every-construct.ts";
 import { tree_of } from "../tree.ts";
 
@@ -16,6 +16,8 @@ describe("the parser", () => {
   });
 
   test.each([
+    ["f (x ↦ x) (y ✗ y)", "(f (x ↦ x) (y ✗ y))"],
+    ["h⟦⟨f (x ↦ x)⟩⟧", "(h⟦⟨f (x ↦ x)⟩⟧)"],
     ["t ▷ lex ⨟ build", "t ▷ (lex ⨟ build)"],
     ["a - b - c", "(a - b) - c"],
     ["a ∷ b ∷ c", "a ∷ (b ∷ c)"],
@@ -34,6 +36,10 @@ describe("the parser", () => {
 
   test.each(["a ≤ b = c", "¬a = b = c", "a ∷ b ‥ c ‥ d", "a ‥ b + c ‥ d"])("requires explicit grouping in %s", (source) => {
     expect(value_of(source)).toBeUndefined();
+  });
+
+  test("keeps the first syntax error when a guest hole has an unmatched delimiter", () => {
+    expect(problems("v = (h⟦⟨x)⟩⟧ (x ↦ x))\n")).toEqual(["expected `↦` or `✗`"]);
   });
 
   test("plain spellings give the same tree as symbols", () => {
