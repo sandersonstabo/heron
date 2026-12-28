@@ -3,12 +3,11 @@ gives Phase, Mask ⊎, quarter, rasterise
 use outlines (Segment)
 use curves (Edge, edges)
 use std/data/list (sorted_by)
-use std/number/float (minimum, maximum, equal)
+use std/number/float (equal)
 
 Phase  = 0‥3
 Mask   = Mask {left : ℤ, top : ℤ, width : ℤ, height : ℤ, alpha : Array Byte}
 Bounds = Bounds F64 F64 F64 F64
-Slice  = Slice {first : F64, last : F64, delta : ℤ}
 Areas  = Array F64
 Bytes  = Array Byte
 
@@ -19,83 +18,129 @@ rasterise : (ℤ × ℤ) × Phase × List Segment → Mask ✗ Text
   room, phase, path ↦ scanned room (edges (float phase * 0.25) path)
 
 scanned : (ℤ × ℤ) × List Edge → Mask ✗ Text
-  _, []           ↦ empty
-  room, e ∷ rest  ↦ bounded room (e ∷ rest) bounds
-      where bounds = fold (e ∷ rest) (Bounds e.first e.top e.first e.bottom) include
+  room, lines ↦ walks lines [] ▷ ([] ↦ empty; w ∷ rest ↦ bounded room (w ∷ rest) (bounds w rest (Bounds w.left w.top w.right w.bottom)))
 
 empty : Mask = Mask 0 0 0 0 []
 
-include : Bounds × Edge → Bounds
-  Bounds l t r b, e ↦ Bounds (minimum l (minimum e.first e.last)) (minimum t e.top) (maximum r (maximum e.first e.last)) (maximum b e.bottom)
-
-bounded : (ℤ × ℤ) × List Edge × Bounds → Mask ✗ Text
+bounded : (ℤ × ℤ) × List Walk × Bounds → Mask ✗ Text
   room, lines, Bounds l t r b ↦ paint room lines x y (integer (ceiling r) - x) (integer (ceiling b) - y)
       where x = integer (floor l), y = integer (floor t)
 
 integer : F64 → ℤ
   value ↦ whole_part value ▷ (Some n ↦ n; None ↦ 0)
 
-paint : (ℤ × ℤ) × List Edge × ℤ × ℤ × ℤ × ℤ → Mask ✗ Text
+paint : (ℤ × ℤ) × List Walk × ℤ × ℤ × ℤ × ℤ → Mask ✗ Text
   _, _, _, _, 0, _                    ↦ empty
   (w, h), lines, x, y, width, height  ↦ Mask x y width height pixels   when width ≤ w ∧ height ≤ h
       where stride = width + 2, count = width * height,
-            ordered = sorted_by lines (a, b ↦ a.top ≤ b.top),
-            sums = freeze (sweep (array (stride * height) 0.0) ordered [] (float x) (float y) (float (y + 1)) 0 stride),
+            ordered = sorted_by (levels lines []) (a, b ↦ a ≤ b),
+            sums = freeze (scan (array (stride * height) 0.0) lines (float x) (float y) stride ordered),
             pixels = freeze (shade (array count 0) sums width count 0 0 width 0.0)
   _, _, _, _, _, _                    ✗ "glyph mask does not fit in the available space"
 
-sweep : Areas¹ × List Edge × List Edge × F64 × F64 × F64 × ℤ × ℤ → Areas¹
-  trust finishes
-  out, [], [], _, _, _, _, _                      ↦ out
-  out, e ∷ rest, active, x, y, end, base, stride  ↦ sweep out rest (e ∷ active) x y end base stride                   when e.top ≤ y
-  out, pending, active, x, y, end, base, stride   ↦ sweep out pending active x y (end + 1.0) (base + stride) stride   when y ≥ end
-  out, pending, active, x, y, end, base, stride   ↦ sweep (strip out base cuts (z - y)) pending (keep active (e ↦ e.bottom > z)) x z end base stride
-      where limit = pending ▷ (e ∷ _ ↦ minimum e.top end; [] ↦ end),
-            z = fold active limit (v, e ↦ minimum v e.bottom), cuts = slices active x y z []
+Walk = Walk {top : F64, bottom : F64, left : F64, right : F64, edges : List Edge}
+Cut  = Cut {x : F64, delta : ℤ, edges : List Edge}
 
-slices : List Edge × F64 × F64 × F64 × List Slice → List Slice
-  [], _, _, _, made        ↦ made
-  e ∷ rest, x, y, z, made  ↦ slices rest x y z (insert (Slice (at e y - x) (at e z - x) e.delta) made)
+walks : List Edge × List Walk → List Walk
+  trust finishes
+  [], made        ↦ made
+  e ∷ rest, made  ↦ gather rest e e (minimum e.first e.last) (maximum e.first e.last) [e] made
+
+gather : List Edge × Edge × Edge × F64 × F64 × List Edge × List Walk → List Walk
+  trust finishes
+  e ∷ rest, start, prev, l, r, acc, made  ↦ gather rest start e (minimum l e.first) (maximum r e.first) (e ∷ acc) made
+      when prev.delta > 0 ∧ e.delta > 0 ∧ equal e.bottom prev.top ∧ equal e.last prev.first
+  e ∷ rest, start, prev, l, r, acc, made  ↦ gather rest start e (minimum l e.last) (maximum r e.last) (e ∷ acc) made
+      when prev.delta < 0 ∧ e.delta < 0 ∧ equal e.top prev.bottom ∧ equal e.first prev.last
+  rest, start, prev, l, r, acc, made      ↦ walks rest (Walk prev.top start.bottom l r acc ∷ made)                       when prev.delta > 0
+  rest, start, prev, l, r, acc, made      ↦ walks rest (Walk start.top prev.bottom l r (reverse acc) ∷ made)
+
+bounds : Walk × List Walk × Bounds → Bounds
+  w, [], Bounds l t r b        ↦ Bounds (minimum l w.left) (minimum t w.top) (maximum r w.right) (maximum b w.bottom)
+  w, n ∷ rest, Bounds l t r b  ↦ bounds n rest (Bounds (minimum l w.left) (minimum t w.top) (maximum r w.right) (maximum b w.bottom))
+
+levels : List Walk × List F64 → List F64
+  [], ys        ↦ ys
+  a ∷ rest, ys  ↦ levels rest (meets a rest (a.top ∷ a.bottom ∷ ys))
+
+meets : Walk × List Walk × List F64 → List F64
+  _, [], ys        ↦ ys
+  a, b ∷ rest, ys  ↦ meets a rest (crossings a.edges b.edges ys)   when a.left ≤ b.right ∧ b.left ≤ a.right ∧ a.top < b.bottom ∧ b.top < a.bottom
+  a, _ ∷ rest, ys  ↦ meets a rest ys
+
+crossings : List Edge × List Edge × List F64 → List F64
+  trust finishes
+  a ∷ rest, b ∷ more, ys  ↦ crossings rest (b ∷ more) ys                 when a.bottom ≤ b.top
+  a ∷ rest, b ∷ more, ys  ↦ crossings (a ∷ rest) more ys                 when b.bottom ≤ a.top
+  a ∷ rest, b ∷ more, ys  ↦ crossings rest (b ∷ more) (meeting a b ys)   when a.bottom < b.bottom
+  a ∷ rest, b ∷ more, ys  ↦ crossings (a ∷ rest) more (meeting a b ys)
+  _, _, ys                ↦ ys
+
+meeting : Edge × Edge × List F64 → List F64
+  a, b, ys  ↦ ys   when apart a.first a.last b.first b.last ∨ apart b.first b.last a.first a.last
+  a, b, ys  ↦ crossing a b (maximum a.top b.top) (minimum a.bottom b.bottom) ys
+
+apart : F64 × F64 × F64 × F64 → Bool
+  a, b, c, d ↦ a < c ∧ a < d ∧ b < c ∧ b < d
+
+after : List Edge × F64 → List Edge
+  e ∷ rest, y  ↦ after rest y   when e.bottom ≤ y
+  edges, _     ↦ edges
+
+crossing : Edge × Edge × F64 × F64 × List F64 → List F64
+  a, b, y, z, ys ↦ between y z (at a y - at b y) (at a z - at b z) ys
+
+between : F64 × F64 × F64 × F64 × List F64 → List F64
+  a, b, u, v, ys  ↦ a + (b - a) * (u / (u - v)) ∷ ys   when u < 0.0 ∧ v > 0.0 ∨ u > 0.0 ∧ v < 0.0
+  a, b, u, v, ys  ↦ a ∷ b ∷ ys                         when equal u 0.0 ∧ equal v 0.0
+  a, _, u, _, ys  ↦ a ∷ ys                             when equal u 0.0
+  _, b, _, v, ys  ↦ b ∷ ys                             when equal v 0.0
+  _, _, _, _, ys  ↦ ys
 
 at : Edge × F64 → F64
   e, y  ↦ e.first   when y ≤ e.top
   e, y  ↦ e.last    when y ≥ e.bottom
-  e, y  ↦ e.first + (e.last - e.first) * ((y - e.top) / (e.bottom - e.top))
+  e, y  ↦ e.first + (e.last - e.first) * ((y - e.top) / (e.bottom - e.top))   when y - e.top ≤ e.bottom - y
+  e, y  ↦ e.last + (e.first - e.last) * ((e.bottom - y) / (e.bottom - e.top))
 
-insert : Slice × List Slice → List Slice
-  s, e ∷ rest  ↦ e ∷ insert s rest   when e.first < s.first ∨ equal e.first s.first ∧ e.last ≤ s.last
+scan : Areas¹ × List Walk × F64 × F64 × ℤ × List F64 → Areas¹
+  out, walks, x, y, stride, a ∷ b ∷ rest  ↦ scan out walks x y stride (b ∷ rest)   when a ≥ b
+  out, walks, x, y, stride, a ∷ b ∷ rest  ↦ scan (fill out x y stride a b cuts 0) walks x y stride (b ∷ rest)   where cuts = active walks a ((a + b) * 0.5) []
+  out, _, _, _, _, _                      ↦ out
+
+active : List Walk × F64 × F64 × List Cut → List Cut
+  [], _, _, cuts             ↦ cuts
+  w ∷ rest, y, center, cuts  ↦ active rest y center (cut (after w.edges y) center cuts)   when w.top ≤ y ∧ w.bottom > y
+  _ ∷ rest, y, center, cuts  ↦ active rest y center cuts
+
+cut : List Edge × F64 × List Cut → List Cut
+  [], _, cuts             ↦ cuts
+  e ∷ rest, center, cuts  ↦ insert (Cut (position e rest center) e.delta (e ∷ rest)) cuts
+
+position : Edge × List Edge × F64 → F64
+  e, n ∷ rest, y  ↦ position n rest y   when y > e.bottom
+  e, _, y         ↦ at e y
+
+insert : Cut × List Cut → List Cut
+  s, e ∷ rest  ↦ e ∷ insert s rest   when e.x < s.x
   s, rest      ↦ s ∷ rest
 
-strip : Areas¹ × ℤ × List Slice × F64 → Areas¹
-  out, base, cuts, dy  ↦ fill out base cuts dy 0   when aligned cuts
-  out, base, cuts, dy  ↦ pieces out base cuts dy 0.0 (sorted_by (crossings cuts [1.0]) (a, b ↦ a ≤ b))
+fill : Areas¹ × F64 × F64 × ℤ × F64 × F64 × List Cut × ℤ → Areas¹
+  out, _, _, _, _, _, [], _                 ↦ out
+  out, x, y, stride, a, b, s ∷ rest, 0      ↦ fill (walk out x y stride a b s.edges 1.0) x y stride a b rest s.delta
+  out, x, y, stride, a, b, s ∷ rest, depth  ↦ fill (walk out x y stride a b s.edges (-1.0)) x y stride a b rest 0   when depth + s.delta = 0
+  out, x, y, stride, a, b, s ∷ rest, depth  ↦ fill out x y stride a b rest (depth + s.delta)
 
-aligned : List Slice → Bool
-  x ∷ y ∷ rest  ↦ x.last ≤ y.last ∧ aligned (y ∷ rest)
-  _             ↦ True
+walk : Areas¹ × F64 × F64 × ℤ × F64 × F64 × List Edge × F64 → Areas¹
+  out, x, y, stride, a, b, e ∷ rest, sign  ↦ walk (piece out e x start (at e start) (floor start + 1.0) (integer (floor start - y) * stride) stride (minimum e.bottom b) sign) x y stride a b rest sign
+      when e.top < b   where start = maximum e.top a
+  out, _, _, _, _, _, _, _                 ↦ out
 
-crossings : List Slice × List F64 → List F64
-  [], ys        ↦ ys
-  s ∷ rest, ys  ↦ crossings rest (fold rest ys (acc, e ↦ crossing s e acc))
-
-crossing : Slice × Slice × List F64 → List F64
-  a, b, ys  ↦ (d / (d + (a.last - b.last))) ∷ ys   when a.last > b.last ∧ a.first < b.first   where d = b.first - a.first
-  _, _, ys  ↦ ys
-
-pieces : Areas¹ × ℤ × List Slice × F64 × F64 × List F64 → Areas¹
-  out, _, _, _, _, []              ↦ out
-  out, base, cuts, h, a, b ∷ rest  ↦ pieces out base cuts h a rest   when b ≤ a
-  out, base, cuts, h, a, b ∷ rest  ↦ pieces (fill out base parts (h * (b - a)) 0) base cuts h b rest
-      where parts = sorted_by (map cuts (s ↦ clipped s a b)) (x, y ↦ x.first + x.last ≤ y.first + y.last)
-
-clipped : Slice × F64 × F64 → Slice
-  Slice x y d, a, b ↦ Slice (x + (y - x) * a) (x + (y - x) * b) d
-
-fill : Areas¹ × ℤ × List Slice × F64 × ℤ → Areas¹
-  out, _, [], _, _               ↦ out
-  out, base, s ∷ rest, h, 0      ↦ fill (deposit out base s.first s.last h) base rest h s.delta
-  out, base, s ∷ rest, h, depth  ↦ fill (deposit out base s.first s.last (-h)) base rest h 0   when depth + s.delta = 0
-  out, base, s ∷ rest, h, depth  ↦ fill out base rest h (depth + s.delta)
+piece : Areas¹ × Edge × F64 × F64 × F64 × F64 × ℤ × ℤ × F64 × F64 → Areas¹
+  trust finishes
+  out, e, x, y, a, end, i, _, z, sign       ↦ deposit out i (a - x) (at e z - x) ((z - y) * sign)   when z ≤ end
+  out, e, x, y, a, end, i, stride, z, sign  ↦ piece (deposit out i (a - x) (b - x) ((end - y) * sign)) e x end b (end + 1.0) (i + stride) stride z sign
+      where b = at e end
 
 deposit : Areas¹ × ℤ × F64 × F64 × F64 → Areas¹
   out, base, a, b, h  ↦ ramp out base b a h   when a > b
@@ -129,3 +174,11 @@ opacity : F64 → Byte
   a  ↦ 255   when a ≥ 1.0
   a  ↦ 0     when a ≤ 0.0
   a  ↦ integer (a * 255.0 + 0.5) mod 256
+
+minimum : F64 × F64 → F64
+  x, y  ↦ x   when x < y
+  _, y  ↦ y
+
+maximum : F64 × F64 → F64
+  x, y  ↦ x   when x > y
+  _, y  ↦ y
