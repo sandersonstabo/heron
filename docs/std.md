@@ -98,6 +98,7 @@ Use `decode` to handle the failures separately. `explain_misfit` from `std/forma
 | `data/arriving` | Bytes that come in pieces, put together once enough are there |
 | `data/bits` | Counting, finding, turning around, spreading and gathering the bits of a number, and Gray codes |
 | `data/bitset` | A set of small whole numbers, one bit each, with counts and the next member |
+| `data/blocks` | Reading, writing and rearranging [64 bytes at a time](#byte-blocks) |
 | `data/bloom` | A Bloom filter: "certainly not" or "probably", in about 10 bits for each value |
 | `data/bytes` | Finding, joining and comparing bytes, and bytes as text or as a number |
 | `data/deque` | A queue that takes and gives at both ends |
@@ -278,6 +279,21 @@ Use `decode` to handle the failures separately. `explain_misfit` from `std/forma
 | `tls/older`, `tls/message`, `tls/schedule` | The parts below: the TLS 1.2 handshake, the messages as bytes, and how keys come from one another |
 
 The first line of each file in `src/std` lists what it gives, and the laws in it say what each function does.
+
+## Byte blocks
+
+`use std/data/blocks` brings in five operations on `Byte^64`. Lane zero is the first byte. `loaded src at count` reads up to `count` bytes starting at `at` and fills unused lanes with zeros. `stored dst at count block` writes the first `count` lanes into a unique array, leaving the rest of the array alone. Both stop at the end of the array and accept counts from 0 through 64. A start outside the array reads or writes nothing.
+
+`permuted table indices` picks one byte per lane using the low six bits of the index. `selected low high indices` uses seven bits, with indices 0 through 63 in `low` and 64 through 127 in `high`. `windows data offsets` treats each consecutive group of eight data bytes as a little-endian word. Each lane takes eight bits from its own word, starting at bit `offset mod 64` and wrapping within the word. Bit zero is the least significant bit.
+
+In this lookup, the zero indices left by `loaded` select the first entry of `table`.
+
+```heron
+use std/data/blocks (loaded, permuted)
+
+lookup : Byte^64 × Array Byte → Byte^64
+  table, indices ↦ permuted table (loaded indices 0 64)
+```
 
 ## Hashes and keys
 
