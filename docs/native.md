@@ -185,6 +185,8 @@ The registration owns an immutable snapshot of the closure, including reachable 
 | User data | The runtime owns the token and captures. C must never dereference or free the token. C owns its `hook *` and any application user pointer. Unregister detaches the source and releases the owner's C reference. Before calling, copy the function and token under the source's lock and release the lock. If a worker also needs C data, give it its own reference. The final C user frees that data after the last use. |
 | Unloading | The generated trampoline is linked into the Heron application. A library loaded with `--load` stays resident for its lifetime. Before unloading any module that owns callable code, stop the sources, unregister and join all calling threads. Calling a pointer to unloaded code is outside the ABI. It cannot return `RETIRED` because there is no entry left to check the token. |
 
+A retained callback and the application share [run-time constants](exports.md#lifetime-in-the-host). A constant already computed by the application stays in its heap. If a callback finishes one first, the program keeps its immutable snapshot. Either way the value lives until program exit, independently of the registration that first needed it.
+
 A callback can run on a foreign thread, concurrently or nested. Checked Heron faults stay inside the call. Invalid C pointers, signals raised by native code, foreign unwinding across the boundary and a kernel OOM kill are outside the contract. Program shutdown unregisters and waits for active callbacks before tearing the runtime down.
 
 ## SQLite on a real file
