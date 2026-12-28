@@ -19,7 +19,7 @@ use core/tidy
 
 Fact    = Built ℤ (List Atom) ⊎ Function Text ℤ (List Atom) ⊎ Kind ℤ ℤ ⊎ NotKinds (List (ℤ × ℤ)) ⊎ Answer Test ⊎ Packed Atom
 Env     = Env {atoms : Slots Atom, facts : Slots Fact, arithmetic : Slots (List (Op × ℤ))}
-Shop    = Shop {source : Table (𝟙 → Def), done : Table Def, active : Table 𝟙, next : ℤ, room : ℤ, history : History, reads : List Request, prefix : List (Text × Shop)}
+Shop    = Shop {source : Table (𝟙 → Def), done : Table Def, active : Table 𝟙, next : ℤ, room : ℤ, version : ℤ, history : History, reads : List Request, prefix : List (Text × Shop)}
 History = Fresh ⊎ Tracking {prior : Table Visit, inputs : Table Origin, same : Table 𝟙, next : Table Visit, changed : Table 𝟙}
 Replay  = Hit Shop ⊎ Miss (List (Text × Shop))
 Target  = Target Text (List Atom) (Maybe (List ℤ)) ⊎ Open Def (List Atom) (List Atom)
@@ -60,7 +60,7 @@ input : Def × Table Visit × Table Def × Table Def × (Def → Array Byte) →
       where key = find lowered d.name = Some d ▷ (True ↦ Lowered; False ↦ Supplied (stamp d))
 
 improving : List Def × List Text × History → Shop
-  defs, roots, history ↦ fold roots (Shop {source, done = Empty, active = Empty, next = 0, room = 0, history, reads = [], prefix = []}) with_def
+  defs, roots, history ↦ fold roots (Shop {source, done = Empty, active = Empty, next = 0, room = 0, version = 0, history, reads = [], prefix = []}) with_def
       where source = fold defs Empty (table, d ↦ put table d.name (_ ↦ d))
 
 completed : Table Def → Table Def
@@ -128,7 +128,7 @@ returned : Shop × Shop × List (Text × Shop) → Shop
   after, caller, prefix ↦ after {next = caller.next, room = caller.room, reads = caller.reads, prefix}
 
 finished : Shop × Shop × Visit × Bool → Shop
-  shop, before, decision, reused ↦ returned (shop {done = put shop.done w d, history}) before before.prefix
+  shop, before, decision, reused ↦ returned (shop {done = put shop.done w d, version = shop.version + 1, history}) before before.prefix
       where d = decision.answer, w = d.name,
             history = shop.history ▷ (
                 Fresh ↦ Fresh;
@@ -162,7 +162,7 @@ replayed : Shop × List Request × List (Text × Shop) → Replay
           Some d ↦ replayed (introduced (opened (d ()) held shop) (opened_name w)) later before when unchanged shop w ∧ ¬ present shop (opened_name w);
           _ ↦ Miss (reverse before));
       Specialized w places ↦ find shop.source w ▷ (
-          Some d ↦ replayed (introduced (shop {source = put shop.source name (_ ↦ narrowed (d ()) name places)}) name) later before when unchanged shop w ∧ ¬ present shop name;
+          Some d ↦ replayed (introduced (supplied shop name (_ ↦ narrowed (d ()) name places)) name) later before when unchanged shop w ∧ ¬ present shop name;
           _ ↦ Miss (reverse before))
       where name = specialized_name w places;
       _ ↦ Miss (reverse before))
@@ -173,7 +173,7 @@ same_answer : Shop × Text → Bool
 rounds : Def × ℤ × Shop → Def × Shop
   trust finishes
   d, 0, shop  ↦ (d, shop)
-  d, n, shop  ↦ n > 1 ∧ after = shop ∧ d.body = next ▷ (True ↦ (d, after); False ↦ rounds (d {body = next}) (n - 1) after)
+  d, n, shop  ↦ n > 1 ∧ after.version = shop.version ∧ after.next = shop.next ∧ after.room = shop.room ∧ d.body = next ▷ (True ↦ (d, after); False ↦ rounds (d {body = next}) (n - 1) after)
       where (body, after) = better (Env {atoms = Vacant, facts = Vacant, arithmetic = Vacant}) d.body shop, next = tidy body
 
 throws : Term → Bool
@@ -532,7 +532,7 @@ with_opened : Shop × Def × ℤ → Shop
 
 opened : Def × ℤ × Shop → Shop
   d, held, shop ↦ d.params ▷ (
-      self ∷ params ↦ shop {source = put shop.source (opened_name d.name) (_ ↦ Def {name = opened_name d.name, params = caught ⧺ params, results = 1, fails = True, closed = False, raw = False, body = Set self (Lambda d.name (#params) (map caught (v ↦ Var v))) d.body})} where caught = map (evens 0 held) (n ↦ n + top_number d);
+      self ∷ params ↦ supplied shop (opened_name d.name) (_ ↦ Def {name = opened_name d.name, params = caught ⧺ params, results = 1, fails = True, closed = False, raw = False, body = Set self (Lambda d.name (#params) (map caught (v ↦ Var v))) d.body}) where caught = map (evens 0 held) (n ↦ n + top_number d);
       [] ↦ shop)
 
 direct : Env × List ℤ × Text × List Atom × Maybe (ℤ × Term) × Term × Shop → Term × Shop
@@ -629,7 +629,10 @@ specialized_name : Text × List Place → Text
   w, places ↦ w ⧺ "|" ⧺ join (map places (place ↦ decimal place.at ⧺ "=" ⧺ place.function ⧺ "+" ⧺ decimal (#(place.held)))) ","
 
 added : Shop × Def × Text × List Place → Shop
-  shop, d, name, places ↦ shop {source = put shop.source name (_ ↦ result)}   where result = narrowed d name places
+  shop, d, name, places ↦ supplied shop name (_ ↦ result)   where result = narrowed d name places
+
+supplied : Shop × Text × (𝟙 → Def) → Shop
+  shop, name, make ↦ shop {source = put shop.source name make, version = shop.version + 1}
 
 function_places : Env × List Atom × List ℤ × List ℤ × Shop × ℤ → List Place × Shop
   env, a ∷ atoms, called, v ∷ vs, shop, at  ↦ (any called (x ↦ x = v) ▷ (True ↦ function_named env a shop; False ↦ (None, shop))) ▷ (
