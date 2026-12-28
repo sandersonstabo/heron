@@ -23,10 +23,10 @@ beforeAll(() => {
 
 const program = (source: string) => join(write_files({ "main.heron": source }), "main.heron");
 
-const compare_builds = (file: string, profile: string) => {
+const compare_builds = (file: string, profile: string, features = "x86-64") => {
   const original = new_path(profile);
   const output = new_path(profile);
-  const args = ["build", "--features=x86-64", `--profile=${profile}`, file];
+  const args = ["build", `--features=${features}`, `--profile=${profile}`, file];
   const result = run(without_image, "", ...args, original);
   expect([0, 1]).toContain(result.status);
   expect(run(compiler(), "", ...args, output)).toEqual(result);
@@ -61,6 +61,13 @@ test("release folds library tables and their callers as it would from source", (
     "use std/compress/brotli (pack)\n\nmain : Text → Text\n  t ↦ decimal (#(pack (bytes t)))\n",
   );
   expect(compare_builds(file, "release")).toBe(0);
+});
+
+test.each(["x86-64", "avx512vbmi"])("Unicode tables reached through the Base64 choice agree with source on %s", (features) => {
+  const file = program(
+    "use std/text/normalize (nfc)\nuse std/text/unicode (upper)\n\nmain : Text → Text\n  t ↦ nfc (upper t)\n",
+  );
+  expect(compare_builds(file, "release", features)).toBe(0);
 });
 
 test("library diagnostics keep their positions even in unused definitions", () => {
