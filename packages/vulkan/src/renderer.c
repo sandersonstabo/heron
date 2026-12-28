@@ -1,121 +1,27 @@
-#include "renderer.h"
+#include "driver.h"
 #include "vert.h"
 #include "frag.h"
 #include <errno.h>
 #include <stdlib.h>
-
-#define VULKAN(X) \
-    X(vkDestroyInstance) \
-    X(vkEnumeratePhysicalDevices) \
-    X(vkGetPhysicalDeviceQueueFamilyProperties) \
-    X(vkGetPhysicalDeviceMemoryProperties) \
-    X(vkGetPhysicalDeviceImageFormatProperties) \
-    X(vkGetPhysicalDeviceProperties) \
-    X(vkCreateDevice) \
-    X(vkDestroyDevice) \
-    X(vkGetDeviceQueue) \
-    X(vkCreateImage) \
-    X(vkDestroyImage) \
-    X(vkGetImageMemoryRequirements) \
-    X(vkBindImageMemory) \
-    X(vkCreateImageView) \
-    X(vkDestroyImageView) \
-    X(vkCreateBuffer) \
-    X(vkDestroyBuffer) \
-    X(vkGetBufferMemoryRequirements) \
-    X(vkBindBufferMemory) \
-    X(vkAllocateMemory) \
-    X(vkFreeMemory) \
-    X(vkMapMemory) \
-    X(vkUnmapMemory) \
-    X(vkInvalidateMappedMemoryRanges) \
-    X(vkCreateRenderPass) \
-    X(vkDestroyRenderPass) \
-    X(vkCreateFramebuffer) \
-    X(vkDestroyFramebuffer) \
-    X(vkCreateShaderModule) \
-    X(vkDestroyShaderModule) \
-    X(vkCreatePipelineLayout) \
-    X(vkDestroyPipelineLayout) \
-    X(vkCreateGraphicsPipelines) \
-    X(vkDestroyPipeline) \
-    X(vkCreateCommandPool) \
-    X(vkDestroyCommandPool) \
-    X(vkAllocateCommandBuffers) \
-    X(vkBeginCommandBuffer) \
-    X(vkCmdBeginRenderPass) \
-    X(vkCmdBindPipeline) \
-    X(vkCmdPushConstants) \
-    X(vkCmdDraw) \
-    X(vkCmdEndRenderPass) \
-    X(vkCmdPipelineBarrier) \
-    X(vkCmdCopyImageToBuffer) \
-    X(vkEndCommandBuffer) \
-    X(vkQueueSubmit) \
-    X(vkQueueWaitIdle)
-
-#define DECLARE(name) PFN_##name name;
-
-typedef struct {
-    VkImage image;
-    VkImageView view;
-    VkDeviceMemory memory;
-} Target;
 
 typedef struct {
     float positions[3][4];
     float colours[3][4];
 } Triangle;
 
-struct renderer {
-    VULKAN(DECLARE)
-    VkInstance instance;
-    VkPhysicalDevice physical;
-    VkPhysicalDeviceProperties properties;
-    VkPhysicalDeviceMemoryProperties memory;
-    VkDevice device;
-    uint32_t family;
-    VkQueue queue;
-    VkExtent2D extent;
-    VkSampleCountFlagBits samples;
-    Target colour, resolved;
-    VkBuffer staging;
-    VkDeviceMemory host;
-    void *pixels;
-    VkRenderPass pass;
-    VkFramebuffer frame;
-    VkShaderModule vertex, fragment;
-    VkPipelineLayout layout;
-    VkPipeline pipeline;
-    VkCommandPool pool;
-    VkCommandBuffer command;
-};
-
 #define RESOLVE(name) \
     r->name = (PFN_##name)get(r->instance, #name); \
     if (!r->name) return heron_error(-ENOENT, "driver has no " #name);
 
-#define VK(name, ...) do { \
-    VkResult result = r->name(__VA_ARGS__); \
-    if (result != VK_SUCCESS) return heron_error(result, #name " failed"); \
-} while (0)
-
-#define CREATE(name, handle, ...) do { \
-    __typeof__(handle) created; \
-    VK(name, __VA_ARGS__, &created); \
-    (handle) = created; \
-} while (0)
-
-#define CHECK(expr) do { int code = (expr); if (code) return code; } while (0)
-
-static int family_for(renderer *r, VkPhysicalDevice device) {
+static int family_for(renderer *r, VkPhysicalDevice device, supports_queue supports, void *context) {
     uint32_t count;
     r->vkGetPhysicalDeviceQueueFamilyProperties(device, &count, NULL);
     VkQueueFamilyProperties *families = calloc(count, sizeof *families);
     if (!families) return heron_error(-ENOMEM, "cannot allocate queue families");
     r->vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families);
     for (uint32_t i = 0; i < count; i++) {
-        if (families[i].queueCount && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+        if (families[i].queueCount && (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+            (!supports || supports(context, device, i))) {
             r->physical = device;
             r->family = i;
             break;
@@ -125,9 +31,7 @@ static int family_for(renderer *r, VkPhysicalDevice device) {
     return 0;
 }
 
-static const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
-
-static int choose_device(renderer *r) {
+int open_device(renderer *r, supports_queue supports, void *context) {
     VkResult result;
     do {
         uint32_t count;
@@ -139,7 +43,7 @@ static int choose_device(renderer *r) {
         int error = 0;
         if (result == VK_SUCCESS) {
             for (uint32_t i = 0; !error && !r->physical && i < count; i++)
-                error = family_for(r, devices[i]);
+                error = family_for(r, devices[i], supports, context);
         }
         free(devices);
         if (error) return error;
@@ -149,15 +53,7 @@ static int choose_device(renderer *r) {
 
     r->vkGetPhysicalDeviceProperties(r->physical, &r->properties);
     r->vkGetPhysicalDeviceMemoryProperties(r->physical, &r->memory);
-    VkImageFormatProperties image;
-    VK(vkGetPhysicalDeviceImageFormatProperties, r->physical, format, VK_IMAGE_TYPE_2D,
-       VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0, &image);
-    if (r->extent.width > image.maxExtent.width || r->extent.height > image.maxExtent.height ||
-        r->extent.width > r->properties.limits.maxFramebufferWidth ||
-        r->extent.height > r->properties.limits.maxFramebufferHeight)
-        return heron_error(-EINVAL, "image exceeds device limits");
-    r->samples = (image.sampleCounts & r->properties.limits.framebufferColorSampleCounts & VK_SAMPLE_COUNT_4_BIT)
-        ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
+    const char *swapchain = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     float priority = 1.0f;
     VkDeviceQueueCreateInfo queue = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -165,10 +61,21 @@ static int choose_device(renderer *r) {
     };
     VkDeviceCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue
+        .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue,
+        .enabledExtensionCount = supports ? 1 : 0, .ppEnabledExtensionNames = &swapchain
     };
     CREATE(vkCreateDevice, r->device, r->physical, &info, NULL);
     r->vkGetDeviceQueue(r->device, r->family, 0, &r->queue);
+    VkCommandPoolCreateInfo pool = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .queueFamilyIndex = r->family, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+    };
+    CREATE(vkCreateCommandPool, r->pool, r->device, &pool, NULL);
+    VkCommandBufferAllocateInfo allocate = {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = r->pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1
+    };
+    CREATE(vkAllocateCommandBuffers, r->command, r->device, &allocate);
     return 0;
 }
 
@@ -193,23 +100,27 @@ static int allocate(renderer *r, VkMemoryRequirements request, VkMemoryPropertyF
 static int target(renderer *r, Target *t, VkSampleCountFlagBits samples) {
     VkImageCreateInfo image = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .imageType = VK_IMAGE_TYPE_2D, .format = format,
+        .imageType = VK_IMAGE_TYPE_2D, .format = r->format,
         .extent = {r->extent.width, r->extent.height, 1},
         .mipLevels = 1, .arrayLayers = 1, .samples = samples,
         .tiling = VK_IMAGE_TILING_OPTIMAL,
-        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (samples == VK_SAMPLE_COUNT_1_BIT ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0)
     };
     CREATE(vkCreateImage, t->image, r->device, &image, NULL);
     VkMemoryRequirements request;
     r->vkGetImageMemoryRequirements(r->device, t->image, &request);
     CHECK(allocate(r, request, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &t->memory));
     VK(vkBindImageMemory, r->device, t->image, t->memory, 0);
+    return image_view(r, t->image, &t->view);
+}
+
+int image_view(renderer *r, VkImage image, VkImageView *out) {
     VkImageViewCreateInfo view = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = t->image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
+        .image = image, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = r->format,
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
     };
-    CREATE(vkCreateImageView, t->view, r->device, &view, NULL);
+    CREATE(vkCreateImageView, *out, r->device, &view, NULL);
     return 0;
 }
 
@@ -231,12 +142,12 @@ static int output(renderer *r) {
     return 0;
 }
 
-static int render_pass(renderer *r) {
-    int multisample = r->samples != VK_SAMPLE_COUNT_1_BIT;
-    CHECK(target(r, &r->colour, r->samples));
-    if (multisample) CHECK(target(r, &r->resolved, VK_SAMPLE_COUNT_1_BIT));
+static int render_pass(renderer *r, bool present) {
+    bool multisample = r->samples != VK_SAMPLE_COUNT_1_BIT;
+    if (!present || multisample) CHECK(target(r, &r->colour, r->samples));
+    if (!present && multisample) CHECK(target(r, &r->resolved, VK_SAMPLE_COUNT_1_BIT));
     VkAttachmentDescription attachments[2] = {{
-        .format = format, .samples = r->samples,
+        .format = r->format, .samples = r->samples,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
         .storeOp = multisample ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
@@ -247,6 +158,7 @@ static int render_pass(renderer *r) {
     attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
     attachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    if (present) attachments[multisample].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     VkAttachmentReference colour = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkAttachmentReference resolve = {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass = {
@@ -260,13 +172,18 @@ static int render_pass(renderer *r) {
         .subpassCount = 1, .pSubpasses = &subpass
     };
     CREATE(vkCreateRenderPass, r->pass, r->device, &pass, NULL);
-    VkImageView views[] = {r->colour.view, r->resolved.view};
+    return 0;
+}
+
+int framebuffer(renderer *r, VkImageView output, VkFramebuffer *out) {
+    bool multisample = r->samples != VK_SAMPLE_COUNT_1_BIT;
+    VkImageView views[] = {multisample ? r->colour.view : output, output};
     VkFramebufferCreateInfo frame = {
         .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-        .renderPass = r->pass, .attachmentCount = pass.attachmentCount, .pAttachments = views,
+        .renderPass = r->pass, .attachmentCount = multisample ? 2 : 1, .pAttachments = views,
         .width = r->extent.width, .height = r->extent.height, .layers = 1
     };
-    CREATE(vkCreateFramebuffer, r->frame, r->device, &frame, NULL);
+    CREATE(vkCreateFramebuffer, *out, r->device, &frame, NULL);
     return 0;
 }
 
@@ -334,36 +251,49 @@ static int graphics(renderer *r) {
     return 0;
 }
 
-int open_renderer(PFN_vkGetInstanceProcAddr get, uint32_t width, uint32_t height, renderer **out) {
-    if (!width || !height || width > SIZE_MAX / 4 / height)
-        return heron_error(-EINVAL, "invalid picture size");
+int open_instance(PFN_vkGetInstanceProcAddr get, uint32_t count, const char *const *extensions, renderer **out) {
     PFN_vkCreateInstance create = (PFN_vkCreateInstance)get(VK_NULL_HANDLE, "vkCreateInstance");
     if (!create) return heron_error(-ENOENT, "loader has no vkCreateInstance");
     renderer *r = calloc(1, sizeof *r);
     if (!r) return heron_error(-ENOMEM, "cannot allocate renderer");
     *out = r;
-    r->extent = (VkExtent2D){width, height};
-    VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    VkInstanceCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        .enabledExtensionCount = count, .ppEnabledExtensionNames = extensions
+    };
     VkInstance instance;
     VkResult result = create(&info, NULL, &instance);
     if (result != VK_SUCCESS) return heron_error(result, "vkCreateInstance failed");
     r->instance = instance;
     VULKAN(RESOLVE)
-    CHECK(choose_device(r));
-    CHECK(render_pass(r));
-    CHECK(output(r));
-    CHECK(graphics(r));
-    VkCommandPoolCreateInfo pool = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .queueFamilyIndex = r->family, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
-    };
-    CREATE(vkCreateCommandPool, r->pool, r->device, &pool, NULL);
-    VkCommandBufferAllocateInfo allocate = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = r->pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1
-    };
-    CREATE(vkAllocateCommandBuffers, r->command, r->device, &allocate);
     return 0;
+}
+
+int prepare_pass(renderer *r, VkExtent2D extent, VkFormat format, bool present) {
+    r->format = format;
+    r->extent = extent;
+    VkImageFormatProperties image;
+    VK(vkGetPhysicalDeviceImageFormatProperties, r->physical, format, VK_IMAGE_TYPE_2D,
+       VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (present ? 0 : VK_IMAGE_USAGE_TRANSFER_SRC_BIT), 0, &image);
+    if (r->extent.width > image.maxExtent.width || r->extent.height > image.maxExtent.height ||
+        r->extent.width > r->properties.limits.maxFramebufferWidth ||
+        r->extent.height > r->properties.limits.maxFramebufferHeight)
+        return heron_error(-EINVAL, "image exceeds device limits");
+    r->samples = (image.sampleCounts & r->properties.limits.framebufferColorSampleCounts & VK_SAMPLE_COUNT_4_BIT)
+        ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
+    CHECK(render_pass(r, present));
+    return graphics(r);
+}
+
+int open_renderer(PFN_vkGetInstanceProcAddr get, uint32_t width, uint32_t height, renderer **out) {
+    if (!width || !height || width > SIZE_MAX / 4 / height)
+        return heron_error(-EINVAL, "invalid picture size");
+    CHECK(open_instance(get, 0, NULL, out));
+    renderer *r = *out;
+    CHECK(open_device(r, NULL, NULL));
+    CHECK(prepare_pass(r, (VkExtent2D){width, height}, VK_FORMAT_R8G8B8A8_UNORM, false));
+    CHECK(framebuffer(r, r->resolved.view ? r->resolved.view : r->colour.view, &r->frame));
+    return output(r);
 }
 
 static void copy_pixels(renderer *r) {
@@ -392,7 +322,7 @@ static void copy_pixels(renderer *r) {
                              0, 0, NULL, 1, &buffer, 0, NULL);
 }
 
-int draw_triangle(renderer *r, Vertex a, Vertex b, Vertex c, heron_bytes *out) {
+int begin_pass(renderer *r, VkFramebuffer frame) {
     VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
@@ -401,17 +331,26 @@ int draw_triangle(renderer *r, Vertex a, Vertex b, Vertex c, heron_bytes *out) {
     VkClearValue background = {.color.float32 = {0.035f, 0.063f, 0.129f, 1.0f}};
     VkRenderPassBeginInfo pass = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = r->pass, .framebuffer = r->frame, .renderArea.extent = r->extent,
+        .renderPass = r->pass, .framebuffer = frame, .renderArea.extent = r->extent,
         .clearValueCount = 1, .pClearValues = &background
     };
+    r->vkCmdBeginRenderPass(r->command, &pass, VK_SUBPASS_CONTENTS_INLINE);
+    r->vkCmdBindPipeline(r->command, VK_PIPELINE_BIND_POINT_GRAPHICS, r->pipeline);
+    return 0;
+}
+
+void triangle(renderer *r, Vertex a, Vertex b, Vertex c) {
     Triangle shape = {
         .positions = {{a.x, a.y, 0, 1}, {b.x, b.y, 0, 1}, {c.x, c.y, 0, 1}},
         .colours = {{a.r, a.g, a.b, 1}, {b.r, b.g, b.b, 1}, {c.r, c.g, c.b, 1}}
     };
-    r->vkCmdBeginRenderPass(r->command, &pass, VK_SUBPASS_CONTENTS_INLINE);
-    r->vkCmdBindPipeline(r->command, VK_PIPELINE_BIND_POINT_GRAPHICS, r->pipeline);
     r->vkCmdPushConstants(r->command, r->layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof shape, &shape);
     r->vkCmdDraw(r->command, 3, 1, 0, 0);
+}
+
+int draw_triangle(renderer *r, Vertex a, Vertex b, Vertex c, heron_bytes *out) {
+    CHECK(begin_pass(r, r->frame));
+    triangle(r, a, b, c);
     r->vkCmdEndRenderPass(r->command);
     copy_pixels(r);
     VK(vkEndCommandBuffer, r->command);
@@ -436,20 +375,30 @@ static void release_image(renderer *r, Target t) {
     if (t.memory) r->vkFreeMemory(r->device, t.memory, NULL);
 }
 
+void release_pass(renderer *r) {
+    if (r->pipeline) r->vkDestroyPipeline(r->device, r->pipeline, NULL);
+    if (r->layout) r->vkDestroyPipelineLayout(r->device, r->layout, NULL);
+    if (r->fragment) r->vkDestroyShaderModule(r->device, r->fragment, NULL);
+    if (r->vertex) r->vkDestroyShaderModule(r->device, r->vertex, NULL);
+    if (r->frame) r->vkDestroyFramebuffer(r->device, r->frame, NULL);
+    if (r->pass) r->vkDestroyRenderPass(r->device, r->pass, NULL);
+    release_image(r, r->resolved);
+    release_image(r, r->colour);
+    r->pipeline = VK_NULL_HANDLE;
+    r->layout = VK_NULL_HANDLE;
+    r->fragment = r->vertex = VK_NULL_HANDLE;
+    r->frame = VK_NULL_HANDLE;
+    r->pass = VK_NULL_HANDLE;
+    r->resolved = r->colour = (Target){0};
+}
+
 void close_renderer(renderer *r) {
     if (r->device) {
         if (r->pool) r->vkDestroyCommandPool(r->device, r->pool, NULL);
-        if (r->pipeline) r->vkDestroyPipeline(r->device, r->pipeline, NULL);
-        if (r->layout) r->vkDestroyPipelineLayout(r->device, r->layout, NULL);
-        if (r->fragment) r->vkDestroyShaderModule(r->device, r->fragment, NULL);
-        if (r->vertex) r->vkDestroyShaderModule(r->device, r->vertex, NULL);
+        release_pass(r);
         if (r->pixels) r->vkUnmapMemory(r->device, r->host);
         if (r->staging) r->vkDestroyBuffer(r->device, r->staging, NULL);
         if (r->host) r->vkFreeMemory(r->device, r->host, NULL);
-        if (r->frame) r->vkDestroyFramebuffer(r->device, r->frame, NULL);
-        if (r->pass) r->vkDestroyRenderPass(r->device, r->pass, NULL);
-        release_image(r, r->resolved);
-        release_image(r, r->colour);
         r->vkDestroyDevice(r->device, NULL);
     }
     if (r->instance && r->vkDestroyInstance) r->vkDestroyInstance(r->instance, NULL);

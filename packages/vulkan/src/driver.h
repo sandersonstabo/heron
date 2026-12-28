@@ -1,0 +1,116 @@
+#ifndef HERON_DRIVER_H
+#define HERON_DRIVER_H
+
+#include <stdbool.h>
+#include "renderer.h"
+
+#define VULKAN(X) \
+    X(vkDestroyInstance) \
+    X(vkEnumeratePhysicalDevices) \
+    X(vkGetPhysicalDeviceQueueFamilyProperties) \
+    X(vkGetPhysicalDeviceMemoryProperties) \
+    X(vkGetPhysicalDeviceImageFormatProperties) \
+    X(vkGetPhysicalDeviceProperties) \
+    X(vkCreateDevice) \
+    X(vkDestroyDevice) \
+    X(vkGetDeviceQueue) \
+    X(vkCreateImage) \
+    X(vkDestroyImage) \
+    X(vkGetImageMemoryRequirements) \
+    X(vkBindImageMemory) \
+    X(vkCreateImageView) \
+    X(vkDestroyImageView) \
+    X(vkCreateBuffer) \
+    X(vkDestroyBuffer) \
+    X(vkGetBufferMemoryRequirements) \
+    X(vkBindBufferMemory) \
+    X(vkAllocateMemory) \
+    X(vkFreeMemory) \
+    X(vkMapMemory) \
+    X(vkUnmapMemory) \
+    X(vkInvalidateMappedMemoryRanges) \
+    X(vkCreateRenderPass) \
+    X(vkDestroyRenderPass) \
+    X(vkCreateFramebuffer) \
+    X(vkDestroyFramebuffer) \
+    X(vkCreateShaderModule) \
+    X(vkDestroyShaderModule) \
+    X(vkCreatePipelineLayout) \
+    X(vkDestroyPipelineLayout) \
+    X(vkCreateGraphicsPipelines) \
+    X(vkDestroyPipeline) \
+    X(vkCreateCommandPool) \
+    X(vkDestroyCommandPool) \
+    X(vkAllocateCommandBuffers) \
+    X(vkBeginCommandBuffer) \
+    X(vkCmdBeginRenderPass) \
+    X(vkCmdBindPipeline) \
+    X(vkCmdPushConstants) \
+    X(vkCmdDraw) \
+    X(vkCmdEndRenderPass) \
+    X(vkCmdPipelineBarrier) \
+    X(vkCmdCopyImageToBuffer) \
+    X(vkEndCommandBuffer) \
+    X(vkQueueSubmit) \
+    X(vkQueueWaitIdle)
+
+#define DECLARE(name) PFN_##name name;
+
+typedef struct {
+    VkImage image;
+    VkImageView view;
+    VkDeviceMemory memory;
+} Target;
+
+struct renderer {
+    VULKAN(DECLARE)
+    VkInstance instance;
+    VkPhysicalDevice physical;
+    VkPhysicalDeviceProperties properties;
+    VkPhysicalDeviceMemoryProperties memory;
+    VkDevice device;
+    uint32_t family;
+    VkQueue queue;
+    VkExtent2D extent;
+    VkFormat format;
+    VkSampleCountFlagBits samples;
+    Target colour, resolved;
+    VkBuffer staging;
+    VkDeviceMemory host;
+    void *pixels;
+    VkRenderPass pass;
+    VkFramebuffer frame;
+    VkShaderModule vertex, fragment;
+    VkPipelineLayout layout;
+    VkPipeline pipeline;
+    VkCommandPool pool;
+    VkCommandBuffer command;
+};
+
+#undef DECLARE
+
+#define VK(name, ...) do { \
+    VkResult result = r->name(__VA_ARGS__); \
+    if (result != VK_SUCCESS) return heron_error(result, #name " failed"); \
+} while (0)
+
+#define CREATE(name, handle, ...) do { \
+    __typeof__(handle) created; \
+    VK(name, __VA_ARGS__, &created); \
+    (handle) = created; \
+} while (0)
+
+#define CHECK(expr) do { int code = (expr); if (code) return code; } while (0)
+
+typedef bool (*supports_queue)(void *, VkPhysicalDevice, uint32_t);
+
+int open_instance(PFN_vkGetInstanceProcAddr get, uint32_t count, const char *const *extensions, renderer **out);
+int open_device(renderer *r, supports_queue supports, void *context);
+int prepare_pass(renderer *r, VkExtent2D extent, VkFormat format, bool present);
+int image_view(renderer *r, VkImage image, VkImageView *out);
+int framebuffer(renderer *r, VkImageView output, VkFramebuffer *out);
+int begin_pass(renderer *r, VkFramebuffer frame);
+void triangle(renderer *r, Vertex a, Vertex b, Vertex c);
+void release_pass(renderer *r);
+
+#endif
