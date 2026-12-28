@@ -24,7 +24,7 @@ const cases = [
   ["light.palette[0]", "light.palette[1 + 2]", "integer literal"],
   ["light.palette[0].rgb", "light.palette[0].rgb[1 + 2]", "integer literal"],
   ["light.tide, 0.0, 1.0", "light.tide, 2.0, 1.0", "lower bound"],
-  ["0.143, 0.145", "0.143, 0.143", "two different edges"],
+  ["0.0, 0.77", "0.0, 0.0", "two different edges"],
   ["sqrt(d)", "sqrt(-1.0)", "non-negative input"],
   ["sqrt(d)", "pow(-1.0, 0.5)", "non-negative base"],
   ["grain: texture", "cloud: texture", "field here is `grain`"],
@@ -103,8 +103,8 @@ const assembled = (which: string, prefix: Buffer, root: string) => {
   return plan;
 };
 
-const pictures = (root: string, executable: string, which: string, reference: string, length: number) => {
-  const result = run("env", "", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + driver, "LP_NUM_THREADS=2", executable, which, reference);
+const pictures = (root: string, executable: string, which: string, reference: string, length: number, ...other: string[]) => {
+  const result = run("env", "", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + driver, "LP_NUM_THREADS=2", executable, which, reference, ...other);
   expect(result.status, result.stderr).toBe(0);
   expect(result.stderr).toBe("");
   expect(result.bytes.length).toBe(length * 2);
@@ -187,6 +187,12 @@ describe.skipIf(!validate).each(["debug", "release"])("SPIR-V in %s", (profile) 
   test.skipIf(!compare)("the fjord agrees with Naga at every pixel", () => {
     const ref = assembled("fjord", plan_from(plans, "fjord"), root);
     pictures(root, executable, "fjord", ref, 960 * 640 * 4);
+  });
+
+  test.skipIf(!compare)("three clipped landscapes between triangle batches agree at every pixel with both shaders built by Naga", () => {
+    const light = assembled("fjord", plan_from(plans, "fjord"), root);
+    const border = assembled("triangle", plan_from(plans, "triangle"), root);
+    pictures(root, executable, "almanac", light, 960 * 640 * 4, border);
   });
 
   test.skipIf(!compare)("two texture bindings, nested branches and reads across all four edges agree with Naga and the original texels", () => {
