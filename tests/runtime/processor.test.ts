@@ -4,12 +4,22 @@ import { Effect } from "effect";
 import { expect, test } from "vitest";
 import { build, new_path, run, write_files } from "../heron.ts";
 
-const refusal = Effect.gen(function* () {
-  const driver = yield* Effect.try(() => {
-    const root = write_files({ "main.heron": readFileSync("tests/runtime/processor.heron", "utf8") });
+const driver_for = (source: string) =>
+  Effect.try(() => {
+    const root = write_files({ "main.heron": readFileSync(join("tests/runtime", source), "utf8") });
     for (const name of readdirSync("src").filter((name) => name !== "main.heron")) symlinkSync(resolve("src", name), join(root, name));
     return build(join(root, "main.heron"), "build");
   });
+
+const symbols = Effect.gen(function* () {
+  const driver = yield* driver_for("routines.heron");
+  expect(run(driver)).toMatchObject({ status: 0, stdout: "", stderr: "" });
+});
+
+test("assembly preserves runtime dependencies, features and the cache symbol order", () => Effect.runSync(symbols));
+
+const refusal = Effect.gen(function* () {
+  const driver = yield* driver_for("processor.heron");
   const path = new_path("foreign");
   const made = run(driver, "", path);
   expect(made.status, made.stderr).toBe(0);
