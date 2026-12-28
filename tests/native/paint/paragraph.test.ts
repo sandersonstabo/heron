@@ -2,8 +2,8 @@ import { join } from "node:path";
 import { Array as Arr, Schema } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
 import { run } from "../../heron.ts";
-import { built, project, read, tools } from "../vulkan/project.ts";
-import { brushes, fonts, harfbuzz, masks, paragraphs } from "./printer.ts";
+import { built, library, project, read, tools, windows } from "../vulkan/project.ts";
+import { brushes, fonts, harfbuzz, masks, paragraphs, printer } from "./printer.ts";
 
 const files = [
   "perf/fonts/Roboto-Regular.ttf",
@@ -329,6 +329,35 @@ describe.skipIf(!fonts || !harfbuzz).each(["debug", "release"])("paragraphs in %
       expect(contents(text, page.lines).join("")).toBe(text);
     }
   });
+
+  test.skipIf(!windows)(
+    "a pointer drag adds selection bands without uploading any glyphs, at either scale",
+    () => {
+      const folder = printer(windows, {
+        ...paragraphs,
+        "screen.heron": library("screen"),
+        "events.heron": read("packages/wayland/src/events.heron"),
+        "proof.heron": read("packages/paint/src/proof.heron"),
+        "stationery.heron": read("packages/paint/src/stationery.heron"),
+        "postcard.heron": read("packages/paint/src/postcard.heron"),
+        "main.heron": read("tests/native/paint/drag.heron"),
+      });
+      const result = run(
+        "env",
+        "",
+        "WAYLAND_DISPLAY=",
+        "VK_DRIVER_FILES=",
+        built(folder, profile),
+        ...files.slice(0, 2),
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const frames = result.stdout.trim().split("\n");
+      const [, plain, insert, drag] = frames;
+      expect(Number(insert)).toBeGreaterThan(Number(plain));
+      expect(Number(drag)).toBeGreaterThan(Number(insert));
+      expect(frames).toEqual(["upload", plain, insert, drag, drag, "upload", drag, insert, drag]);
+    },
+  );
 
   test("invalid dimensions and unusable fallback files close the printer with a reason", () => {
     const negative = answer(app, "test", { width: -1 });
