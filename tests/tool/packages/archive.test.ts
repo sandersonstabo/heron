@@ -46,6 +46,7 @@ test("damaged headers, conflicting sizes, missing end markers, nonzero padding a
   const cases = [
     Buffer.from(good).fill(1, 148, 149),
     tar(module_file, entry("dir/", "x", "5")),
+    tar(module_file, entry("dir/", "x", "\0")),
     tar(module_file, entry("file", "ab", "0", "", 1)),
     tar(module_file, entry("file", "", "0", "", 4096)),
     tar(module_file, pax("size=2"), entry("file", "x")),
