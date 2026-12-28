@@ -1,12 +1,14 @@
 gives sharpened, ranged, same_rules, sharpened_with
 
 use core/summary
+use check/type (Type, integer)
 use data/slots
 use std/data/array (array_of)
+use std/data/list (range)
 use core/bits (trimmed)
 use core/bounds (all_ones)
 use core/induction (opposite, condition)
-use core/layout (packed_shape, step_of, is_signed)
+use core/layout (packed_shape, step_of, is_signed, item_type)
 use core/reciprocal (short_reciprocal)
 use core/rename
 use core/term
@@ -103,9 +105,46 @@ inside : Place × Array Span × Atom × Atom × ℤ → Bool
       Packed layout count _ ↦ layout = n ∧ within (span place facts i) count;
       _ ↦ False)
 
+SmallInteger = -4611686018427387904‥4611686018427387903
+
+unconstrained = Env Empty (Place Empty 0 8 [] []) Vacant Vacant
+comparisons   = [less, less_equal, greater, greater_equal, equal, not_equal]
+
+admits : Span × ℤ → Bool
+  Between a b, x  ↦ low ≤ a ∧ a ≤ x ∧ x ≤ b ∧ b ≤ high
+  Wide, _         ↦ True
+  _, _            ↦ False
+
+around : SmallInteger × SmallInteger × SmallInteger → Span
+  x, a, b ↦ Between (lesser a x) (larger b x)
+
+edge : -3‥3 → SmallInteger
+  -3  ↦ -(2^62)
+  -2  ↦ 1 - 2^62
+  2   ↦ 2^62 - 2
+  3   ↦ 2^62 - 1
+  x   ↦ x
+
+intervals : SmallInteger → List Span
+  x ↦ [Between x x, Between low x, Between x high]
+
+compares : ℤ × ℤ × ℤ → Bool
+  c, x, y  ↦ x < y   when c = less
+  c, x, y  ↦ x ≤ y   when c = less_equal
+  c, x, y  ↦ x > y   when c = greater
+  c, x, y  ↦ x ≥ y   when c = greater_equal
+  c, x, y  ↦ x = y   when c = equal
+  _, x, y  ↦ x ≠ y
+
 within : Span × ℤ → Bool
   Between x y, count  ↦ x ≥ 0 ∧ y < count
   _, _                ↦ False
+
+law within
+  ∀ x : SmallInteger, a : SmallInteger, b : SmallInteger, count : ℕ. ¬ within (around x a b) count ∨ 0 ≤ x ∧ x < count
+  ∀ n : ℕ. ¬ within Wide n ∧ ¬ within Unseen n
+  ∀ i : -3‥3, j : -3‥3. within (Between x x) n = (0 ≤ x ∧ x < n) ∧ ¬ within (Between (-1) (larger (-1) x)) n
+      where x = edge i, n = edge j mod (largest_word + 1)
 
 cell_op : Span × Span × Text × Text × List Atom → Op
   Packed n count _, index, "%item_at", fast, [a, i]  ↦ Prim (within index count ▷ (True ↦ fast; False ↦ "%item_at")) [a, i, Word n]
@@ -127,12 +166,48 @@ direct : Place × Array Span × Op → Op
   p, f, Math w a (Word n)                 ↦ short w a n (span p f a)           when n > 3 ∧ (w = "mod" ∨ w = "/")
   _, _, op                                ↦ op
 
+law direct
+  ∀ layout : 4‥9, count : 0‥4, a : -1‥5, b : -1‥5. direct place facts op = Prim name [Var 0, Var 2, Word k]   when a ≤ b
+      where place = Place Empty 0 4 [] [], k = small layout, facts = array_of [Packed k count False, Between a b],
+            op = Prim "%item_at" [Var 0, Var 2, Word 1], name = a ≥ 0 ∧ b < count ▷ (True ↦ "%inside"; False ↦ "%item_at")
+  ∀ layout : 4‥9, i : -3‥3. direct place exact op = Prim "%known" [Word (small n)] ∧ direct place minimum op = Prim "%size" [Var 0, Word k]
+      where place = Place Empty 0 2 [] [], k = small layout, n = edge i mod (largest_word + 1), op = Prim "%size" [Var 0, Word 1],
+            exact = array_of [Packed k n True], minimum = array_of [Packed k n False]
+  ∀ layout : 4‥9, i : -1‥2, store : Bool. direct place unknown op = op ∧ direct place wrong op = op ∧
+      direct place matching op = (0 ≤ i ∧ i < 2 ▷ (True ↦ Prim fast args; False ↦ op))
+      where place = Place Empty 0 4 [] [], k = small layout, index = Between i i, unknown = array_of [Wide, index],
+            wrong = array_of [Packed (small (4 + (layout - 3) mod 6)) 2 True, index], matching = array_of [Packed k 2 False, index],
+            (name, fast, args) = store ▷ (True ↦ ("%put_at", "%store", [Var 0, Var 2, Word 1, Word k]); False ↦ ("%item_at", "%inside", [Var 0, Var 2, Word k])),
+            op = Prim name args
+  ∀ count : 0‥4, i : -1‥5. direct place cells read = Prim load args ∧ direct place cells write = Prim save (args ⧺ [Word 1]) ∧ direct place packed write = write
+      where place = Place Empty 0 4 [] [], args = [Var 0, Var 2], read = Prim "%item_at" (args ⧺ [Word 1]), write = Prim "%put_at" (args ⧺ [Word 1, Word 1]),
+            index = Between i i, cells = array_of [Elements low high count, index], packed = array_of [Packed 9 count True, index],
+            (load, save) = 0 ≤ i ∧ i < count ▷ (True ↦ ("%inside", "%store"); False ↦ ("%item_at", "%put_at"))
+  ∀ i : -3‥3, d : -1‥31. every ["+", "-", "*", "mod", "/"] (op ↦
+      (d < 2 ∨ (op ≠ "mod" ∧ op ≠ "/")) ▷ (
+      True ↦ result = before;
+      False ↦ correct_division result op x d)
+      where before = Math op (Var 0) (Word (small d)), result = direct place facts before)
+      where x = edge i, place = Place Empty 0 2 [] [], facts = array_of [Between x x]
+
 short : Text × Atom × ℤ × Span → Op
   "mod", a, n, Between x y  ↦ Prim "%known" [a]   when x ≥ 0 ∧ y < n / 2
   w, a, n, Between x y      ↦ short_reciprocal (n / 2) x y ▷ (
       Some (m, shift) ↦ w = "/" ▷ (True ↦ Prim "%quotient" [a, Word m, Word shift]; False ↦ Prim "%remainder" [a, Word m, Word (shift + 1), Word (1 - n)]);
       None ↦ Math w a (Word n))
   w, a, n, _                ↦ Math w a (Word n)
+
+law short
+  ∀ x : SmallInteger, a : SmallInteger, b : SmallInteger, d : 2‥1073741824. every [around x a b, Between x x] (span ↦
+      every ["mod", "/"] (op ↦ correct_division (short op (Var 0) (small d) span) op x d))
+  ∀ i : -3‥3, d : 2‥31. every [edge i, i, i - 1073741824, i + 1073741824] (x ↦
+      every ["mod", "/"] (op ↦ correct_division (short op (Var 0) (small d) (Between x x)) op x d))
+
+correct_division : Op × Text × ℤ × 2‥→ Bool
+  Prim "%known" [Var 0], "mod", x, d  ↦ x = x mod d
+  Prim "%quotient" [Var 0, Word m, Word k], "/", x, d  ↦ ((signed_word (small x * m) ≫ k) ∨ 1) = small (x / d)                              when 0 ≤ k ∧ k < 64
+  Prim "%remainder" [Var 0, Word m, Word k, Word step], "mod", x, d  ↦ small x + (signed_word (small x * m) ≫ k) * step = small (x mod d)   when 0 ≤ k ∧ k < 64
+  result, op, _, d                    ↦ result = Math op (Var 0) (Word (small d))
 
 rules_of : Def × Place × Table Place → List Rule
   d, place, known ↦ collected (Env {known, place, labels = Vacant, tests = Vacant}) d.body implicit
@@ -166,6 +241,11 @@ calls : Env × List ℤ × Callee × List Atom × List Rule → List Rule
       None ↦ unknowns (map vs (v ↦ index env v)) rules)
   env, vs, _, _, rules          ↦ unknowns (map vs (v ↦ index env v)) rules
 
+law calls
+  ∀ i : -3‥3. every [n, n + 1] (x ↦ admits (item_at spans 0) x ∧ admits (item_at spans 1) x) ∧ item_at spans 2 = Wide ∧ item_at spans 3 = Wide
+      where n = edge i mod (largest_word + 1),
+            spans = solved (calls unconstrained [0, 2, 4, 6] (Direct "%next_run") [] []) 4
+
 labels_for : Env × ℤ × List ℤ → Env
   env, l, vs ↦ env {labels = with_slot env.labels l (map vs (v ↦ index env v))}
 
@@ -182,9 +262,30 @@ guarded : Env × Test × Bool → Env
   env, Compare c (Var v) (Word n), yes  ↦ bounded env (Var v) (condition c yes) (Word n)   when n mod 2 = 1 ∧ (c = equal ∨ c = not_equal)
   env, _, _                             ↦ env
 
+law guarded
+  ∀ c : 12‥15, i : -3‥3, j : -3‥3, yes : Bool. every [Compare c a b, Ordered c a b] (asked ↦
+      (source next a, source next b) ▷ (
+      Under 1 left (From 2), Under 2 right (From 1) ↦ compares left x y = reachable ∧ compares right y x = reachable;
+      _, _ ↦ False) where next = guarded unconstrained asked yes)
+      where a = Var 2, b = Var 4, x = edge i, y = edge j, reachable = compares c x y = yes
+  ∀ i : -3‥3, j : -3‥3, yes : Bool. every comparisons (c ↦
+      source (guarded unconstrained (Compare c (Var 2) (Word (small y))) yes) (Var 2) ▷ (
+      Under 1 k (Known range) ↦ admits (cut (Between x x) k range) x = (compares c x y = yes);
+      _ ↦ False))
+      where x = edge i, y = edge j
+  ∀ yes : Bool, i : -3‥3. every [2, 3, 6, 7] (c ↦ source (guarded unconstrained (Compare c a (Word (small (edge i)))) yes) a = From 1)
+      where a = Var 2
+
 after_op : Env × Op → Env
   env, Prim w (_ ∷ Var v ∷ _)  ↦ bounded env (Var v) less (Word (small largest_word))   when w = "%item_at" ∨ w = "%put_at" ∨ w = "%system_word_at" ∨ w = "%system_put_word"
   env, _                       ↦ env
+
+law after_op
+  ∀ i : -3‥3. source (after_op unconstrained (Prim "%size" [Var 0, Var 2])) (Var 2) = From 1 ∧ every ["%item_at", "%put_at", "%system_word_at", "%system_put_word"] (w ↦
+      source (after_op unconstrained (Prim w [Var 0, Var 2])) (Var 2) ▷ (
+      Under 1 c (Known bound) ↦ admits (cut tagged c bound) x;
+      _ ↦ False))
+      where x = edge i mod largest_word
 
 from_layout : ℤ → Span
   n ↦ is_signed n ▷ (True ↦ Between (-(width / 2)) (width / 2 - 1); False ↦ Between 0 (width - 1))
@@ -206,6 +307,21 @@ calculation : Env × ℤ × Op → Rule
   env, v, Prim w _                        ↦ Send (index env v) (Known sized)                          when w = "%system_size" ∨ w = "%length"
   env, v, _                               ↦ Send (index env v) (Known (is_pointer v ▷ (True ↦ Wide; False ↦ tagged)))
 
+law calculation
+  ∀ n : 1‥255. calculation unconstrained 2 (Math "mod" (Var 0) (Word (small n))) = Send 1 (Known (Between 0 (n - 1)))
+  ∀ n : 1‥4611686018427387903, x : ℤ. calculation unconstrained 2 (Math "mod" (Var 0) (Word (small n))) ▷ (
+      Send 1 (Known result) ↦ admits result (x mod n);
+      _ ↦ False)
+  ∀ layout : 4‥9. calculation unconstrained 2 (Prim "%relabel" [Var 0, Word (packed_shape layout)]) = Send 1 (Known expected)
+      where expected = layout = 4 ▷ (True ↦ Packed (small 4) 0 False; False ↦ Wide)
+  ∀ i : -3‥3, j : -3‥3. every ["+", "-", "*", "/", "and", "or", "xor", "≫", "≪"] (w ↦
+      calculation unconstrained 2 (Math w (Word (small x)) (Word (small y))) = Calculate 1 w (Known (Between x x)) (Known (Between y y)))
+      where x = edge i, y = edge j
+  ∀ i : -3‥3. every ["%system_size", "%length"] (w ↦ calculation unconstrained 2 (Prim w []) = Send 1 (Known (Between 0 largest_word))) ∧
+      calculation unconstrained 2 (Prim "%system_byte" []) = Send 1 (Known (Between 0 255)) ∧
+      calculation unconstrained 2 (Prim "%bounded_prefix" [Var 0, Var 2, Var 4, Word (small n)]) = Send 1 (Known (Between (-1) n))
+      where n = edge i mod (largest_word + 1)
+
 collected : Env × Term × List Rule → List Rule
   env, Set v op t, rules                  ↦ collected (after_op env op) t (calculation env v op ∷ rules)
   env, Invoke vs f args failing t, rules  ↦ collected env t (calls env vs f args after)
@@ -224,10 +340,20 @@ lesser : ℤ × ℤ → ℤ
   a, b  ↦ a   when a < b
   _, b  ↦ b
 
+law lesser
+  ∀ x, a, b. x ≤ lesser a b   when x ≤ a ∧ x ≤ b
+  ∀ a, b. lesser a b ≤ a ∧ lesser a b ≤ b
+
 clipped : ℤ × ℤ → Span
   a, b  ↦ Unseen        when a > b
   a, b  ↦ Between a b   when a ≥ low ∧ b ≤ high
   _, _  ↦ Wide
+
+law clipped
+  ∀ a : ℤ, b : ℤ, x : ℤ. admits (clipped a b) x   when a ≤ x ∧ x ≤ b
+  ∀ i : -3‥3. clipped (-(2^62) - 1) (edge i) = Wide ∧ clipped (edge i) (2^62) = Wide
+  ∀ i : -3‥3, j : -3‥3. clipped a b = (a ≤ b ▷ (True ↦ Between a b; False ↦ Unseen))
+      where a = edge i, b = edge j
 
 cut : Span × ℤ × Span → Span
   Unseen, _, _                 ↦ Unseen
@@ -240,6 +366,15 @@ cut : Span × ℤ × Span → Span
   Between a b, c, Between x y  ↦ clipped a (b - 1)                   when c = not_equal ∧ x = y ∧ b = x
   Between a b, c, Between x y  ↦ clipped (a + 1) b                   when c = not_equal ∧ x = y ∧ a = x
   r, _, _                      ↦ r
+
+law cut
+  ∀ a : SmallInteger, b : SmallInteger, c : SmallInteger, d : SmallInteger, x : SmallInteger, y : SmallInteger. every comparisons (k ↦
+      ¬ compares k x y ∨ admits (cut left k right) x)
+      where left = around x a b, right = around y c d
+  ∀ i : -3‥3, j : -3‥3. every comparisons (k ↦ compares k x y ▷ (
+      True ↦ every (intervals x) (a ↦ every (intervals y) (b ↦ admits (cut a k b) x));
+      False ↦ cut (Between x x) k (Between y y) = Unseen))
+      where x = edge i, y = edge j
 
 quotients : ℤ × ℤ × ℤ × ℤ → Span
   a, b, x, y  ↦ clipped (a < 0 ▷ (True ↦ a / x; False ↦ a / y)) (b < 0 ▷ (True ↦ b / y; False ↦ b / x))   when x > 0 ∧ y > 0
@@ -261,6 +396,28 @@ calculated : Text × Span × Span → Span
   "-", Between a b, Between x y    ↦ clipped (a - y) (b - x)
   "*", Between a b, Between x y    ↦ clipped (lesser (lesser (a * x) (a * y)) (lesser (b * x) (b * y))) (larger (larger (a * x) (a * y)) (larger (b * x) (b * y)))
   _, _, _                          ↦ Wide
+
+contains_results : (Text → Span) × ℤ × ℤ → Bool
+  result, x, y ↦ admits (result "+") (x + y) ∧ admits (result "-") (x - y) ∧ admits (result "*") (x * y)
+      ∧ (y = 0 ∨ admits (result "/") (x / y)) ∧ admits (result "and") (x ∧ y)
+      ∧ admits (result "or") (x ∨ y) ∧ admits (result "xor") (x ⊕ y)
+
+law calculated
+  ∀ a : -2‥2, b : -2‥2, c : -2‥2, d : -2‥2. every (range a b) (x ↦ every (range c d) (y ↦ contains_results (op ↦ calculated op (Between a b) (Between c d)) x y))   when a ≤ b ∧ c ≤ d
+  ∀ a : SmallInteger, b : SmallInteger, c : SmallInteger, d : SmallInteger, x : SmallInteger, y : SmallInteger.
+      contains_results (op ↦ calculated op (around x a b) (around y c d)) x y
+  ∀ i : -3‥3, j : -3‥3. every (intervals x) (a ↦ every (intervals y) (b ↦ contains_results (op ↦ calculated op a b) x y)) ∧
+      admits (calculated "and" Wide (Between y y)) (x ∧ y) ∧ admits (calculated "and" (Between x x) Wide) (x ∧ y)
+      where x = edge i, y = edge j
+  ∀ a : SmallInteger, b : SmallInteger, x : SmallInteger, s : 0‥65, t : 0‥65, k : 0‥65.
+      admits (calculated "≪" left right) (x ≪ k) ∧ admits (calculated "≫" left right) (x ≫ k)
+      where left = around x a b, right = around k s t
+  ∀ x : 0‥15, y : 0‥15. calculated "or" a b = Between (x ∨ y) (x ∨ y) ∧ calculated "xor" a b = Between (x ⊕ y) (x ⊕ y)
+      where a = Between x x, b = Between y y
+  ∀ i : -3‥3, d : -8‥8. calculated "/" (Between x x) (Between d d) = clipped (x / d) (x / d)   when d ≠ 0
+      where x = edge i
+  ∀ i : -3‥3, k : 0‥65. admits (calculated "≪" a b) (x ≪ k) ∧ admits (calculated "≫" a b) (x ≫ k)
+      where x = edge i, a = Between x x, b = Between k k
 
 boundaries : Input × List ℤ → List ℤ
   Under _ _ (Known (Between x _)), ns  ↦ x ∷ ns
@@ -291,6 +448,23 @@ combined : Span × Span × Rule × List Rule → Span
   Between a b, Between x y, _, _         ↦ Between a b   when x ≥ a ∧ y ≤ b
   Between a b, Between x y, _, affected  ↦ Between (widen_low a x cuts) (widen_high b y cuts)                   where cuts = 0 ∷ largest_word ∷ (-largest_word) ∷ limits affected
   _, _, _, _                             ↦ Wide
+
+law combined
+  ∀ a : SmallInteger, b : SmallInteger, c : SmallInteger, d : SmallInteger, x : SmallInteger, y : SmallInteger.
+      every [Send 0 (Known right), Calculate 0 "+" (From 0) (From 1), Send 0 (From 1)] (rule ↦
+      admits result x ∧ admits result y where result = combined left right rule [limit])
+      where left = around x a b, right = around y c d, limit = Send 1 (Under 0 less (Known (Between c c)))
+  ∀ i : -3‥3, j : -3‥3. admits result x ∧ admits result y ∧ admits (projected Picked cells) x ∧ admits (projected Picked cells) y
+      where x = edge i, y = edge j, rule = Send 0 (From 1), result = combined (Between x x) (Between y y) rule [],
+            cells = combined (Elements x x 1) (Elements y y 2) rule []
+  ∀ i : -3‥3, j : -3‥3. combined (Between x x) (Between y y) rule [limit] = Between (lesser x y) (larger x y)
+      where x = edge i, y = edge j, rule = Send 0 (From 1), limit = Send 1 (Under 0 less (Known (Between y y)))
+  ∀ i : -3‥3, j : -3‥3. combined (Packed 9 n True) (Packed 17 m True) rule [] = Wide ∧
+      (combined (Elements x x n) (Elements y y m) rule [] ▷ (Elements _ _ count ↦ count ≤ n ∧ count ≤ m; _ ↦ False))
+      where x = edge i, y = edge j, n = x mod (largest_word + 1), m = y mod (largest_word + 1), rule = Send 0 (From 1)
+  ∀ layout : 4‥9, a : 0‥4, b : 0‥4, exact : Bool, same : Bool. combined (Packed k a exact) (Packed k b same) (Send 0 (From 1)) [] =
+      Packed k (lesser a b) (exact ∧ same ∧ a = b)
+      where k = small layout
 
 solved : List Rule × ℤ → Array Span
   rules, count ↦ indexed_rules rules (array count []) [] count
@@ -337,6 +511,18 @@ projected : Projection × Span → Span
   Picked, Elements a b _          ↦ Between a b
   _, _                            ↦ Wide
 
+law projected
+  ∀ layout : 4‥9, exact : Bool. item_type layout integer ▷ (
+      Range (Some a) (Some b) ↦ projected Picked (Packed (small layout) 1 exact) = Between a b;
+      _ ↦ False)
+  ∀ layout : 4‥9, i : -3‥3, exact : Bool. projected (Stored k) row = row ∧ admits (projected Length row) n ∧ (exact ∨ admits (projected Length row) largest_word)
+      where k = small layout, n = edge i mod (largest_word + 1), row = Packed k n exact
+  ∀ layout : 4‥9, i : -3‥3, j : -3‥3. projected (Shelf k) (Between a b) = Packed k (larger 0 a) (a = b)   when i ≤ j ∧ j ≥ 0
+      where k = small layout, a = edge i, b = edge j
+  ∀ layout : 4‥9, other : 4‥9. projected (Shelf k) Wide = Packed k 0 False ∧ projected (Stored k) (Packed (small other) 2 True) = Wide   when layout ≠ other
+      where k = small layout
+  ∀ a : SmallInteger, b : SmallInteger, x : SmallInteger. admits (projected Picked (Elements a b 1)) x    when a ≤ x ∧ x ≤ b
+
 updated : Change × Span × Span → Span
   _, Unseen, _                           ↦ Unseen
   _, _, Unseen                           ↦ Unseen
@@ -344,6 +530,14 @@ updated : Change × Span × Span → Span
   Filled, _, Between a b                 ↦ Elements a b 0
   Replaced, Elements a b n, Between x y  ↦ Elements (lesser a x) (larger b y) n
   _, _, _                                ↦ Wide
+
+law updated
+  ∀ a : SmallInteger, b : SmallInteger, x : SmallInteger, y : SmallInteger, count : ℕ.
+      admits (projected Picked filled) x ∧ admits (projected Picked changed) x ∧ admits (projected Picked changed) y
+      where filled = updated Filled (Between count count) (around x a b), changed = updated Replaced filled (Between y y)
+  ∀ i : -3‥3. updated Filled Wide (Between low x) = Elements low x 0   where x = edge i
+  ∀ i : -3‥3, j : -3‥3. updated Replaced filled (Between y y) = Elements (lesser x y) (larger x y) n
+      where x = edge i, y = edge j, n = x mod (largest_word + 1), filled = updated Filled (Between n n) (Between x x)
 
 propagated : List Rule × (Array Span)¹ × Array (List Rule) → Array Span
   trust finishes
@@ -364,9 +558,19 @@ shift_fits : Span × Span → Bool
   Between _ _, Between x y  ↦ x ≥ 0 ∧ y < 64
   _, _                      ↦ False
 
+law shift_fits
+  ∀ a : SmallInteger, b : SmallInteger, k : SmallInteger. ¬ shift_fits tagged (around k a b) ∨ 0 ≤ k ∧ k < 64
+  ∀ k : -1‥65. ¬ shift_fits Wide (Between k k) ∧ ¬ shift_fits tagged Wide ∧ shift_fits tagged (Between k k) = (0 ≤ k ∧ k < 64)
+
 keeps : ℤ × Span → Bool
   mask, Between x y  ↦ x ≥ 0 ∧ ((x ∨ all_ones 1 (x ⊕ y)) ∧ ¬ mask) = 0
   _, _               ↦ False
+
+law keeps
+  ∀ a : SmallInteger, b : SmallInteger, x : SmallInteger, mask : ℕ. ¬ keeps mask (around x a b) ∨ (x ∧ mask) = x
+  ∀ a : 0‥11, b : 0‥11, mask : 0‥11. ¬ keeps mask Wide ∧ keeps mask (Between a b) = every (range a b) (x ↦ (x ∧ mask) = x)   when a ≤ b
+  ∀ i : -3‥3, j : -3‥3. ¬ keeps mask (Between x x) ∨ (x ∧ mask) = x
+      where x = edge i, mask = edge j mod (high + 1)
 
 joined_bits : Text × ℤ × ℤ × ℤ × ℤ → Span
   w, a, b, x, y ↦ Between (either ∧ ¬ changed) (either ∨ changed)
