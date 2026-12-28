@@ -15,6 +15,10 @@ main : Text → Text
 
 const power = (digits: number) => 1n << BigInt(30 * digits);
 
+const check_sums = (profile: string, pairs: ReadonlyArray<[bigint, bigint]>) => {
+  expect(answers_of(sums, profile)(pairs.map(([a, b]) => `${a}:${b}`))).toEqual(pairs.map(([a, b]) => String(a + b)));
+};
+
 test.each(["debug", "release"])("an addition propagates a carry only as far as needed in %s", (profile) => {
   const pairs: [bigint, bigint][] = [];
   for (const extra of [0, 1, 2, 7, 8, 9, 15, 16, 17, 128]) {
@@ -26,5 +30,21 @@ test.each(["debug", "release"])("an addition propagates a carry only as far as n
       pairs.push([a, b], [-b, -a]);
     }
   }
-  expect(answers_of(sums, profile)(pairs.map(([a, b]) => `${a}:${b}`))).toEqual(pairs.map(([a, b]) => String(a + b)));
+  check_sums(profile, pairs);
+});
+
+test.each(["debug", "release"])("every digit in a packed sum can start, pass on or stop a carry in %s", (profile) => {
+  const pairs: [bigint, bigint][] = [];
+  const half = power(1) / 2n;
+  const low = power(8) - 1n;
+  for (let pattern = 0; pattern < 3 ** 8; pattern++) {
+    let a = 0n;
+    let b = 0n;
+    for (let i = 0; i < 8; i++) {
+      a += half * power(i);
+      b += (half - BigInt(Math.floor(pattern / 3 ** i) % 3)) * power(i);
+    }
+    pairs.push([a, b], [-(a * power(8) + low), -(b * power(8) + low)]);
+  }
+  check_sums(profile, pairs);
 });
