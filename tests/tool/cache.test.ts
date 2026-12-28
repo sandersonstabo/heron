@@ -515,6 +515,38 @@ adjust : ℤ → ℤ
   }
 });
 
+test("a loop follows edits and undo in a specialised step", () => {
+  const main = `use leaf
+
+parse : Array Byte × ℤ × ℤ → ℤ
+  trust finishes
+  a, i, n ↦ n when i ≥ #a
+  a, i, n ↦ parse a (i + 1) (step n Advance) when item_at a i = 43
+  a, i, n ↦ parse a (i + 1) (step n (Digit (item_at a i - 48)))
+
+main : Text → Text
+  t ↦ decimal (parse (bytes t) 0 0)
+`;
+  const leaf = (body: string) => `gives Command ⊎, step
+
+Command = Advance ⊎ Back ⊎ Twice ⊎ Reset ⊎ Digit ℤ
+
+step : ℤ × Command → ℤ
+  n, Advance ↦ n + 1
+  n, Back ↦ n - 1
+  n, Twice ↦ n * 2
+  _, Reset ↦ 0
+  n, Digit x ↦ ${body}
+`;
+  const initial = "n * 10 + x";
+  const { change, build } = project({ "main.heron": main, "leaf.heron": leaf(initial) });
+  expect(build("release").status).toBe(0);
+  for (const body of ["n * 11 - x", "n + x", initial]) {
+    change("leaf.heron", leaf(body));
+    expect(build("release").status).toBe(0);
+  }
+});
+
 test("a release fold reconsiders fusion when the producer in another module changes", () => {
   const main = `use leaf
 
