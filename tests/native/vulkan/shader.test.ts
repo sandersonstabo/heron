@@ -5,12 +5,16 @@ import { beforeAll, describe, expect, test } from "vitest";
 import { compiler, run, run_beside, write_files } from "../../heron.ts";
 import { assembled, built, distribution, driver, library, plan_from, project, read, source_folder, substitute, tools } from "./project.ts";
 
-test("decimal literals round correctly and uniforms and vertices respect their layouts", async () => {
-  const root = write_files({ "layout.heron": read("tests/native/vulkan/layout.heron") });
+test.each([
+  { name: "decimal", law: "decimal literals round to the correct binary32 value" },
+  { name: "layout", law: "uniforms and vertices respect their layouts" },
+])("$law", async ({ name }) => {
+  const file = name + ".heron";
+  const root = write_files({ [file]: read("tests/native/vulkan/" + file) });
   Effect.runSync(Effect.try(() => cpSync("packages/vulkan/src/shader", join(root, "shader"), { recursive: true })));
-  const result = await run_beside(compiler(), "test", join(root, "layout.heron"));
+  const result = await run_beside(compiler(), "test", join(root, file));
   expect(result.status, result.text).toBe(0);
-  expect(result.text).toContain("4 laws hold");
+  expect(result.text).toContain("2 laws hold");
 });
 
 const landscape = read("packages/vulkan/src/fjord.wgsl");
