@@ -403,6 +403,28 @@ test("checks drop stale lowered definitions and the next build fills only the cu
   }
 });
 
+test("same-size edits in compressed sources survive intervening checks and failed revisions", () => {
+  const prefix = "星あ".repeat(128);
+  const main = (suffix: string) => `use x
+
+main : Text → Text
+  t ↦ f t ⧺ "${prefix}${suffix}"
+`;
+  const x = (value: string) => `gives f
+
+f : Text → Text
+  t ↦ "${prefix}" ⧺ ${value}
+`;
+  const { change, check, build } = project({ "main.heron": main("λ"), "x.heron": x("t") });
+  expect(build("release").status).toBe(0);
+  for (const [suffix, value] of [["α", "u"], ["α", "t"], ["λ", "t"]] as const) {
+    change("main.heron", main(suffix));
+    change("x.heron", x(value));
+    expect(check("--json").status === 0).toBe(value === "t");
+    expect(build("release").status === 0).toBe(value === "t");
+  }
+});
+
 test("cached constant arrays keep their length for range analysis after another edit", () => {
   const main = (divisor: number) => `use letters
 
