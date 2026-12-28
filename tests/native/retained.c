@@ -23,8 +23,8 @@ static atomic_int released;
 static pthread_barrier_t together;
 
 static void retired(void *context) {
-    uint64_t out = 123;
-    assert(heron_retained(context, NULL, 0, &out) == HERON_RETIRED && !out);
+    uint64_t what = Read, out = 123;
+    assert(heron_retained(context, &what, 1, &out) == HERON_RETIRED && !out);
 }
 
 static uint64_t reply(int file, int failed) {
