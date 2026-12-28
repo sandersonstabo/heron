@@ -287,3 +287,27 @@ test.each(["debug", "release"])("rebuilding a node retains a field only in its o
   });
   expect(answers_of(rearranged, profile)(inputs)).toEqual(expected);
 });
+
+test.each(["debug", "release"])("text literals match exactly at overlapping load boundaries in %s", (profile) => {
+  const literals = Array.from({ length: 18 }, (_, n) => "abcdefghijklmnopq".slice(0, n)).concat(["ø", "aø", "文é🐦", "🐦🐦🐦🐦"]);
+  const program = `use std/text/text (drop, lines)
+
+which : Text → ℤ
+${literals.map((s, i) => `  "${s}" ↦ ${i + 1}`).join("\n")}
+  _ ↦ 0
+
+bit : Bool → ℤ
+  True  ↦ 1
+  False ↦ 0
+
+one : Text → Text
+  row ↦ join (map [which s, ${literals.map((s, i) => (i % 2 ? `bit ("${s}" = s)` : `bit (s = "${s}")`)).join(", ")}] decimal) " "
+      where s = drop row 1
+
+main : Text → Text
+  t ↦ join (map (lines t) one) "\\n"
+`;
+  const cases = literals.flatMap((s) => [s, s + "!", ...[...s].map((_, i, chars) => chars.with(i, "!").join(""))]);
+  const expected = cases.map((s) => [literals.indexOf(s) + 1, ...literals.map((t) => Number(t === s))].join(" "));
+  expect(answers_of(program, profile)(cases.map((s) => "!" + s))).toEqual(expected);
+});
