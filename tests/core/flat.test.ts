@@ -155,3 +155,42 @@ test.each(["debug", "release"])("writes widen the range of both cells across the
   });
   expect(answers_of(growing_cells, profile)(inputs)).toEqual(expected);
 });
+
+const generic_reads = String.raw`use std/data/array (array_of, folded, list_of)
+use std/text/text (lines)
+
+Small = -32768‥32767
+
+positions : ℤ → Array Small
+  n ↦ freeze (filled (array n 0) 0 n)
+
+filled : (Array Small)¹ × ℤ × ℤ → (Array Small)¹
+  a, i, n ↦ a    when i ≥ n
+  a, i, n ↦ filled (put_at a i (i * 31289 mod 65536 - 32768)) (i + 1) n
+
+total : ℤ × Small → ℤ
+  n, x ↦ n + x * x - x
+
+row : Text → Text
+  t ↦ join (map [
+      folded a 0 (n, x ↦ n + x), folded (positions (#a)) 0 total,
+      folded other 0 (n, x ↦ n * 2 - x)] decimal) " "
+      where a = bytes t, other = #a mod 2 = 0 ▷ (True ↦ a; False ↦ array_of (list_of a))
+
+main : Text → Text
+  t ↦ join (map (lines t) row) "\n"
+`;
+
+test.each(["debug", "release"])("generic folds preserve signed cells, UTF-8 bytes and arrays with different storage in %s", (profile) => {
+  const inputs = ["", "a", "λ", "aλ", "🐦", "a🐦", "årsdag".repeat(9), "ø".repeat(71)];
+  const expected = inputs.map((input) => {
+    const bytes = Array.from(Buffer.from(input), BigInt);
+    const sum = bytes.reduce((s, x) => s + x, 0n);
+    const signed = bytes.reduce((s, _, i) => {
+      const x = BigInt(((i * 31289) % 65536) - 32768);
+      return s + x * x - x;
+    }, 0n);
+    return [sum, signed, bytes.reduce((s, x) => s * 2n - x, 0n)].join(" ");
+  });
+  expect(answers_of(generic_reads, profile)(inputs)).toEqual(expected);
+});
