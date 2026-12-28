@@ -82,7 +82,11 @@ int main(void) {
     refuse = 1;
     assert(labels_label("x", 1, &out, &error) == LABELS_NOMEM && !out.data);
     assert(labels_depth(60000, &v) == LABELS_NOMEM && !v);
+    assert(labels_stack(60000, &n) == LABELS_STACK && !n);
     refuse = 0;
+    uint32_t expected = 1;
+    for (int i = 0; i < 60000; ++i) expected = expected * 3 + 1;
+    assert(labels_stack(60000, &n) == LABELS_OK && n == expected);
     reenter = 1;
     assert(labels_label("outside", 7, &out, &error) == LABELS_OK && !reenter);
     assert(out.size == 8 && memcmp(out.data, "#outside", 8) == 0);
