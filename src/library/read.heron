@@ -1,24 +1,26 @@
-gives checked_in, required_body, local_book, signature_of, Span ⊎, spans, unpacked, block, full_text, Book ⊎, book, loaded_body, original_body, verified, selected
+gives checked_in, required_body, local_book, signature_of, Span ⊎, spans, block, full_text, Book ⊎, book, loaded_body, original_body, verified, selected
 
 use check/fields
 use check/known
 use check/program
+use data/list (try_map)
 use data/table
 use library/index
 use library/lines (place)
+use library/packing (expanded, excerpt)
 use library/replies (for_body)
 use names/resolve
 use names/scope
 use syntax/parser
 use syntax/tree
-use std/compress/deflate (unpack)
-use tool/blocks (expanded)
-use std/encoding/base64 (from_base64)
+use std/data/bytes (joined)
 
-Span   = Span ℤ ℤ
-Book   = Book {file : File, rows : Numbered Row, source : Array Byte, index : Array Byte, words : Array Byte, plain : Bool}
-Row    = Row {start : ℤ, head : Text, tail : Span, notes : Span}
-Source = Plain (Array Byte) ⊎ Packed (Array Byte)
+Span    = Span ℤ ℤ
+Book    = Book {file : File, rows : Numbered Row, index : Array Byte, words : Array Byte}
+Row     = Row {start : ℤ, head : Text, tail : Content, notes : Span}
+Page    = Page (Array Byte) ℤ
+Content = Direct (Array Byte) ℤ ℤ ⊎ Within Page ℤ ℤ
+Source  = Plain (Array Byte) ⊎ Packed (Array Byte) ℤ (List Page) ℤ
 
 spans : Text × ℤ → List (Text × Span) ✗ Invalid
   t, start ↦ number (bytes t) start ▷ (n, i ↦ directory (bytes t) i (i + n) (i + n))
@@ -32,13 +34,18 @@ directory : Array Byte × ℤ × ℤ × ℤ → List (Text × Span) ✗ Invalid
 block : Array Byte × ℤ → Span × ℤ ✗ Invalid
   b, at ↦ number b at ▷ (n, i ↦ (Span i n, i + n))
 
-unpacked : Array Byte × Span → Text ✗ Invalid
-  _, Span _ 0  ↦ ""
-  b, Span i n  ↦ item_at b i ▷ (
-      46 ↦ slice b (i + 1) (n - 1);
-      42 ↦ from_base64 (slice b (i + 1) (n - 1)) ▷ (src ↦ unpack src ▷ (content ↦ slice content 0 (#content); ✗ _ ✗ Invalid); ✗ _ ✗ Invalid);
-      _ ✗ Invalid)   when i ≥ 0 ∧ n > 0 ∧ i + n ≤ #b
-  _, _         ✗ Invalid
+sections : Array Byte × ℤ → List Page ✗ Invalid
+  trust finishes
+  b, i  ↦ []   when i = #b
+  b, i  ↦ Page (part b at n) size ∷ sections b next   when i < #b   where (size, j) = number b i, (Span at n, next) = block b j, _ = valid (next ≤ #b)
+  _, _  ✗ Invalid
+
+unpacked : Page → Array Byte ✗ Invalid
+  Page b n ↦ expanded b n
+
+tail_of : Content → Text ✗ Invalid
+  Direct b i n              ↦ slice b i n
+  Within (Page b size) i n  ↦ excerpt b size i n
 
 headers_of : Text → Array Byte ✗ Invalid
   ""  ↦ bytes ""
@@ -46,43 +53,51 @@ headers_of : Text → Array Byte ✗ Invalid
       where b = bytes t, (_, p) = block b 0, (n, i) = number b p,
             rest = n ▷ (
                 0 ↦ part b i (#b - i);
-                _ ↦ from_base64 (slice b i (#b - i)) ▷ (packed ↦ expanded packed n; ✗ _ ✗ Invalid))
+                _ ↦ expanded (part b i (#b - i)) n)
 
-full_text : Array Byte × ℤ → Text ✗ Invalid
-  b, at ↦ restored_text b (headers_of heads) 0 end ""   where (heads, end) = read_field b at
+full_text : Array Byte → Text ✗ Invalid
+  b ↦ restored_text (joined (try_map (sections b end) unpacked)) (headers_of heads) 0 0 ""   where (heads, end) = read_field b 0
 
 restored_text : Array Byte × Array Byte × ℤ × ℤ × Text → Text ✗ Invalid
   trust finishes
-  _, heads, at, _, t    ↦ t   when at = #heads
-  b, heads, at, pos, t  ↦ restored_text b heads next (pos + n) (t ⧺ head ⧺ unpacked b (Span pos n))
+  b, heads, at, pos, t  ↦ t   when at = #heads ∧ pos = #b
+  b, heads, at, pos, t  ↦ restored_text b heads next (pos + n) (t ⧺ head ⧺ slice b pos n)
       where (head, i) = read_field heads at, (n, next) = number heads i
 
 local_book : Text × Text × Text × Bool → Book ✗ Invalid
-  path, source, index, eager ↦ Book {file = File path source ds, rows, source = bytes source, index = bytes index, words = [], plain = True}
-      where (ds, rows) = opened eager (Plain (bytes source)) 0 0 (bytes index) 0 [] Bare
+  path, source, index, eager ↦ Book {file = File path source ds, rows, index = bytes index, words = []}
+      where (ds, rows) = opened eager (Plain (bytes source)) (bytes index) 0 [] Bare
 
 book : Text × Array Byte × Text → Book ✗ Invalid
-  path, source, contents ↦ Book {file = File path "" ds, rows, source, index = b, words = part b start size, plain = path = prelude_name}
+  path, source, contents ↦ Book {file = File path "" ds, rows, index = b, words = part b start size}
       where b = bytes contents, (stamp, i) = read_field b 0, (original, j) = read_field b i, (proof, k) = read_field b j,
             (headers, pos) = path = prelude_name ▷ (True ↦ (slice source 0 (#source), 0); False ↦ read_field source 0),
             _ = valid (version = stamp ∧ original = decimal (hash_text headers) ∧ proof = decimal (hash_text (slice b k (#b - k)))),
             (Span start size, after) = block b k, _ = valid (size ≥ 0 ∧ after ≤ #b),
-            (ds, rows) = opened False (path = prelude_name ▷ (True ↦ Plain source; False ↦ Packed (headers_of headers))) 0 pos b after [] Bare
+            (ds, rows) = opened False (path = prelude_name ▷ (True ↦ Plain source; False ↦ Packed (headers_of headers) 0 (sections source pos) 0)) b after [] Bare
 
 valid : Bool → 𝟙 ✗ Invalid
   True   ↦ ()
   False  ✗ Invalid
 
-opened : Bool × Source × ℤ × ℤ × Array Byte × ℤ × List Definition × Numbered Row → List Definition × Numbered Row ✗ Invalid
+opened : Bool × Source × Array Byte × ℤ × List Definition × Numbered Row → List Definition × Numbered Row ✗ Invalid
   trust finishes
-  _, _, _, _, b, i, ds, rows           ↦ (reverse ds, rows)   when i = #b
-  eager, src, at, pos, b, i, ds, rows  ↦ opened eager src next end b after found stored
-      where (p, a) = number b i, (head, tail, next, end, j) = extent src at pos b a, (notes, after) = block b (j + 1), _ = valid (j ≥ 0 ∧ j < #b ∧ after > j ∧ after ≤ #b), kind = scalar (item_at b j) ▷ ('u' ↦ 'f' when eager; c ↦ c),
+  _, Plain _, b, i, ds, rows           ↦ (reverse ds, rows)   when i = #b
+  _, Packed t at [] 0, b, i, ds, rows  ↦ (reverse ds, rows)   when i = #b ∧ at = #t
+  eager, src, b, i, ds, rows           ↦ opened eager next b after found stored
+      where (p, a) = number b i, (head, tail, next, j) = extent src b a, (notes, after) = block b (j + 1), _ = valid (j ≥ 0 ∧ j < #b ∧ after > j ∧ after ≤ #b), kind = scalar (item_at b j) ▷ ('u' ↦ 'f' when eager; c ↦ c),
             (found, stored) = kind = 't' ▷ (True ↦ (ds, rows); False ↦ header (Row {start = p, head, tail, notes}) kind ds rows)
 
-extent : Source × ℤ × ℤ × Array Byte × ℤ → Text × Span × ℤ × ℤ × ℤ ✗ Invalid
-  Plain t, _, _, b, i      ↦ (slice t at n, Span (at + n) size, 0, 0, next)   where (at, a) = number b i, (n, c) = number b a, (size, next) = number b c
-  Packed t, at, pos, _, i  ↦ (head, Span pos n, next, pos + n, i)             where (head, after) = read_field t at, (n, next) = number t after
+extent : Source × Array Byte × ℤ → Text × Content × Source × ℤ ✗ Invalid
+  Plain t, b, i                ↦ (slice t at n, Direct t (at + n) size, Plain t, next)   where (at, a) = number b i, (n, c) = number b a, (size, next) = number b c
+  Packed t at pages pos, _, i  ↦ (head, tail, Packed t next rest end, i)
+      where (head, after) = read_field t at, (n, next) = number t after, (tail, rest, end) = within pages pos n
+
+within : List Page × ℤ × ℤ → Content × List Page × ℤ ✗ Invalid
+  pages, i, 0               ↦ (Direct [] 0 0, pages, i)
+  Page b size ∷ rest, i, n  ↦ (Within (Page b size) i n, rest, 0)                     when i + n = size
+  Page b size ∷ rest, i, n  ↦ (Within (Page b size) i n, Page b size ∷ rest, i + n)   when i + n < size
+  _, _, _                   ✗ Invalid
 
 header : Row × Char × List Definition × Numbered Row → List Definition × Numbered Row ✗ Invalid
   row, 'u', ds, rows   ↦ (Deferred row.start (row.head ▷ name) ∷ ds, put_number rows row.start row)
@@ -149,12 +164,12 @@ original_body : Table Book × (Text × Definition → Maybe Item) × Item → It
 
 found_body : Table Book × (Text × Definition → Maybe Item) × Text × ℤ × Item → Item
   books, resolve, path, at, original ↦ find books path ▷ (
-      Some book ↦ find_number book.rows at ▷ (Some row ↦ body path book row resolve ▷ (item ↦ with_answer original item; ✗ _ ↦ original); None ↦ original);
+      Some book ↦ find_number book.rows at ▷ (Some row ↦ body path row resolve ▷ (item ↦ with_answer original item; ✗ _ ↦ original); None ↦ original);
       None ↦ original)
 
 required_body : Text × Book × Definition × (Text × Definition → Maybe Item) → Item ✗ Invalid
   path, book, d, resolve ↦ find_number book.rows (place d) ▷ (
-      Some row ↦ with_answer (Item path d) (body path book row resolve);
+      Some row ↦ with_answer (Item path d) (body path row resolve);
       None ↦ d ▷ (Value _ _ _ _ ↦ Item path d; _ ✗ Invalid))
 
 with_answer : Item × Item → Item
@@ -162,9 +177,9 @@ with_answer : Item × Item → Item
   original, Item _ (Signature _ _ (Arrow "port" _ _ _ _) [])  ↦ original
   _, parsed  ↦ parsed
 
-body : Text × Book × Row × (Text × Definition → Maybe Item) → Item ✗ Invalid
-  path, book, row, resolve ↦ parse_at (row.head ⧺ tail) row.start ▷ (
+body : Text × Row × (Text × Definition → Maybe Item) → Item ✗ Invalid
+  path, row, resolve ↦ parse_at (row.head ⧺ tail) row.start ▷ (
       [d] ↦ resolve path d ▷ (Some item ↦ item; None ✗ Invalid);
       _ ✗ Invalid;
       ✗ _ ✗ Invalid)
-      where tail = book.plain ▷ (True ↦ row.tail ▷ (Span i n ↦ slice book.source i n); False ↦ unpacked book.source row.tail)
+      where tail = tail_of row.tail
