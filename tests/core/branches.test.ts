@@ -32,3 +32,25 @@ test.each(["debug", "release"])("short circuit tests preserve both exits and val
   });
   expect(answers_of(program, profile)(inputs)).toEqual(expected);
 });
+
+test.each(["debug", "release"])("a deeply nested choice keeps the first matching arm and its bindings in %s", (profile) => {
+  const divisors = Array.from({ length: 400 }, (_, i) => i + 2);
+  const nested = divisors.reduceRight(
+    (rest, d) => `(n mod ${d} = 0 ▷ (True ↦ (x ▷ (Some k ↦ k + ${d}; None ↦ -1)); False ↦ ${rest}))`,
+    "n",
+  );
+  const source = `use std/text/text (lines)
+
+pick : Maybe ℤ × ℤ → ℤ
+  x, n ↦ ${nested}
+
+main : Text → Text
+  t ↦ join (map (lines t) (s ↦ decimal (pick (Some 1) (scalars s)))) "\\n"
+`;
+  const sizes = [1, 2, 11, 21, 197, 397, 401, 409, 802];
+  const expected = sizes.map((n) => {
+    const divisor = divisors.find((d) => n % d === 0);
+    return String(divisor === undefined ? n : 1 + divisor);
+  });
+  expect(answers_of(source, profile)(sizes.map((n) => "a".repeat(n)))).toEqual(expected);
+});
