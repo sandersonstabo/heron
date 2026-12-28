@@ -58,6 +58,36 @@ test.each(["debug", "release"])("a %s library is loaded only when called, with b
   expect(call("nul")).toMatchObject({ status: 1, stderr: expect.stringContaining("invalid native string") });
 });
 
+test("a stored closure outlives installation, survives faults and stops admitting calls at detach", () => {
+  const source = read("tests/native/kept.heron");
+  const dir = write_files({ "main.heron": source });
+  const file = (name: string) => join(dir, name);
+  invoke("cc", ...flags, "-c", "tests/native/kept.c", "-o", file("kept.o"));
+  const pin = invoke(tools.freeze, target, file("signals.hni"), "tests/native/kept.api", "tests/native/kept.h", "kept.o", "--", "cc", "-Isrc/native");
+  Effect.runSync(Effect.try(() => {
+    for (const name of ["runtime.hni", "runtime.hni.o", "crt1.o"]) copyFileSync(path(name), file(name));
+    writeFileSync(file("heron.native"), tools.pins.split("\n")[0] + "\n" + pin);
+  }));
+  for (const profile of ["debug", "release"]) {
+    const bin = file(profile);
+    invoke("env", "PATH=", compiler(), "build", "--profile=" + profile, file("main.heron"), bin);
+    for (const label of ["", "Alice", "ø"]) {
+      const first = Buffer.from(label + "!")[0]!;
+      const expected = [-1, -6, 8192 * 8193 / 2, 2000 + first + 42, 1, 1, 2];
+      expect(run(bin, "", label)).toMatchObject({ status: 0, stdout: expected.join(" ") + "\n", stderr: "" });
+    }
+  }
+  for (const [before, after, problem] of [
+    ["→ ℤ64 ✗ Text", "→ ℤ64", "→ ℤ64 ✗ Text) → Handle Hook"],
+    [/h2 +← \(_, _, _ ↦ 11\)/, "ticket = once Hook\n    h2 ← (_, _, _ ↦ spent ticket ▷ (Hook ↦ 11))", "[ONCE_KEPT]"],
+    ["← h2 @ detach", "← h2 @ detach\n    ← h2 @ detach", "[ONCE_REPEATED]"],
+    ["← h2 @ detach", "", "[ONCE_UNUSED]"],
+  ] as const) {
+    Effect.runSync(Effect.try(() => writeFileSync(file("bad.heron"), source.replace(before, after))));
+    expect(run(compiler(), "", "check", file("bad.heron"))).toMatchObject({ status: 1, stderr: expect.stringContaining(problem) });
+  }
+});
+
 test("a frozen library can mix versioned calls, unversioned data, a pointer with an offset and the GOT", () => {
   const dir = write_files({
     "main.heron": `use std/language/c (c, NativeError)
