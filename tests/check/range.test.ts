@@ -3,6 +3,13 @@ import { problems } from "../heron.ts";
 
 const found = (rules: string) => problems(`Byte = 0‥255\n\n${rules}\n`).map((sentence) => sentence.replace(", and nothing here shows that it is ", " → ").replace("this is ", ""));
 
+test("an inner branch inherits the outer guard but nothing from its sibling", () => {
+  const nested = (value: string) =>
+    found(`f : ℤ × ℤ → Byte\n  a, b ↦ a < 0 ▷ (True ↦ b ∈ 0‥255 ▷ (True ↦ b; False ↦ 0); False ↦ a < 256 ▷ (True ↦ ${value}; False ↦ 0))`);
+  expect(nested("a")).toEqual([]);
+  expect(nested("b")).toEqual(["ℤ → 0‥255"]);
+});
+
 describe("a value is in a range when", () => {
   test.each([
     ["a guard says so", "f : ℤ → Byte\n  n  ↦ n   when n ≥ 0 ∧ n ≤ 255\n  _  ↦ 0"],
