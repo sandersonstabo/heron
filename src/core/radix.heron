@@ -1,6 +1,7 @@
 gives radix_loop
 
 use core/alive (is_live)
+use core/bounds (power_of)
 use core/edges (argument)
 use core/place
 use core/rename (larger)
@@ -8,6 +9,7 @@ use core/term
 use data/list
 use data/slots
 use machine/code
+use machine/features as cpu (Features, Feature)
 use machine/encode
 use std/number/integer (absolute)
 
@@ -16,13 +18,18 @@ Trace = Trace {label : ℤ, params : List ℤ, fields : List ℤ, index : ℤ, d
 Break = Always ⊎ StopAt ℤ ⊎ Reset ℤ ℤ ⊎ Collect ℤ ℤ ℤ
 Fold  = Fold {data : ℤ, value : ℤ, scale : ℤ, offset : ℤ, separator : Break}
 
-radix_loop : ℤ × List ℤ × Term × List Held × ℤ → Code × ℤ
-  l, vs, Alive live (Branch (Ordered c (Var i) (Var limit)) work _), held, next  ↦
-      recognized (Trace {label = l, params = vs, fields = keep vs (v ↦ is_live live v), index = i, data = -1, known = Vacant, drops = []}) work ▷ (
-      Some f ↦ generated f held (reg held i) (reg held limit) next;
-      None ↦ (Nothing, next))
-      when c = less ∧ ¬ is_pointer i ∧ ¬ is_pointer limit ∧ has vs i ∧ ¬ has vs limit
-  _, _, _, _, next  ↦ (Nothing, next)
+radix_loop : Features × ℤ × List ℤ × Term × List Held × ℤ → Code × Term × ℤ
+  target, l, vs, body, held, next ↦ body ▷ (
+      Alive live (Branch (Ordered c (Var i) (Var limit)) yes no) ↦
+      checked start work done limit held target next ▷ (
+          Some (code, other) ↦ (code, Branch (Compare greater_equal (Var i) (Var limit)) done other, next + 4);
+          None ↦ recognized start work ▷ (
+              Some f ↦ generated f held (reg held i) (reg held limit) next ▷ (prefix, after ↦ (prefix, body, after));
+              None ↦ (Nothing, body, next)))
+      when (c = less ∨ c = greater_equal) ∧ ¬ is_pointer i ∧ ¬ is_pointer limit ∧ has vs i ∧ ¬ has vs limit
+      where start = Trace {label = l, params = vs, fields = keep vs (v ↦ is_live live v), index = i, data = -1, known = Vacant, drops = []},
+      (work, done) = c = less ▷ (True ↦ (yes, no); False ↦ (no, yes));
+      _ ↦ (Nothing, body, next))
 
 reg : List Held × ℤ → ℤ
   held, v ↦ (held_for held v).reg
@@ -142,3 +149,68 @@ multiply_add : ℤ × ℤ × ℤ × ℤ → Code
   x, k, b, shift  ↦ multiply_add x (k / 2) b (shift + 1)   when shift < 3 ∧ k mod 2 = 0
   x, k, b, shift  ↦ then (scaled_address x x x power 0) (scaled_address x rax x shift b)   when k = 3 ∨ k = 5 ∨ k = 9   where power = k ▷ (3 ↦ 1; 5 ↦ 2; _ ↦ 3)
   x, k, b, shift  ↦ then (multiply_constant x x k) (scaled_address x rax x shift b)
+
+byte_source : Op × ℤ × List Held → Maybe (ℤ × Code)
+  Prim "%system_byte" [Var a, Var at], i, held  ↦ Some (a, load rcx (reg held a) 8)       when at = i ∧ reg held a ≥ 0
+  Prim "%inside" [_, Var at, Word 9, Var a], i, held  ↦ Some (a, move rcx (reg held a))   when at = i ∧ reg held a ≥ 0
+  _, _, _  ↦ None
+
+checked : Trace × Term × Term × ℤ × List Held × Features × ℤ → Maybe (Code × Term)
+  p, Alive _ (Set d op (Alive _ (Set adjusted (Math "~" (Var v) (Word low)) (Alive _ (Branch (Compare c (Var y) (Word width)) work (Alive live other)))))), Alive uses _, limit, held, target, label  ↦
+      byte_source op p.index held ▷ (
+          Some (data, base) ↦ reduced (p {data, known = with_slot Vacant d (Digit 0)}) work ▷ (
+          Some (a, k, b, mask) ↦ Some (digits target run base spare, Alive live other)
+          when every [p.index, limit, a] (r ↦ reg held r ≥ 0) ∧ fits_word (b + low / 2) ∧ (¬ is_live live a ∨ first_free pool (taken_registers held) ≥ 0)
+          where needs_prefix = is_live live p.index ∨ is_live live a,
+          restore = needs_prefix ∨ is_live live limit ∨ is_live uses limit ∨ is_live uses p.index,
+          run = Digits {index = reg held p.index, limit = reg held limit, value = reg held a, scale = k, bias = b + low / 2, mask, low = low / 2, width = width / 2, label, restore, needs_prefix},
+          spare = is_live live a ▷ (True ↦ first_free pool (taken_registers held); False ↦ -1);
+          _ ↦ None)
+          when ¬ has p.params data;
+          _ ↦ None)
+      when c = below_equal ∧ adjusted = y ∧ d = v ∧ low > 0 ∧ low mod 2 = 1 ∧ width ≥ 0 ∧ low + width < 512 ∧ ¬ is_live live d ∧ ¬ is_live live adjusted
+  _, _, _, _, _, _, _  ↦ None
+
+reduced : Trace × Term → Maybe (ℤ × ℤ × ℤ × ℤ)
+  p, work ↦ t ▷ (
+      Set u (Math "mod" a (Word n)) rest ↦ (value before a, changes after end) ▷ (
+      Accumulated x k b, [(v, Input y)] ↦ Some (x, k, b, n - 2) when x = v ∧ u = y ∧ ¬ is_pointer x ∧ k ≠ 0 ∧ fits_word k;
+      _, _ ↦ None)
+      when n > 3 ∧ n mod 2 = 1 ∧ n ≤ (largest_word + 1) * 2 + 1 ∧ power_of (n / 2) ≠ None
+      where (after, end) = read before rest;
+      _ ↦ None)
+      where (before, t) = read p work
+
+Digits = Digits {index : ℤ, limit : ℤ, value : ℤ, scale : ℤ, bias : ℤ, mask : ℤ, low : ℤ, width : ℤ, label : ℤ, restore : Bool, needs_prefix : Bool}
+
+digits : Features × Digits × Code × ℤ → Code
+  target, d, base, spare ↦ sequence [compare i end, GoIf greater_equal done, base, save, shift_right_signed i 1, shift_right_signed end 1, shift_right_signed x 1, subtract i end, add rcx end,
+      groups target d, Mark d.label, load_indexed 0 False rax rcx i 0 0, subtract_constant rax d.low, compare_constant rax d.width, GoIf above exit, multiply_add x d.scale d.bias 0, add_constant i 1, GoIf not_equal d.label,
+      Mark exit, add i end, restore, doubled x x 1, unchanged, constant rcx d.mask, both_bits x rcx, Mark done]
+      where i = d.index, end = d.limit, x = d.value, exit = d.label + 1, done = d.label + 2,
+            restore = d.restore ▷ (True ↦ then (doubled i i 1) (doubled end end 1); False ↦ Nothing),
+            (save, unchanged) = spare ≥ 0 ▷ (True ↦ (move spare i, then (compare i spare) (GoIf equal done)); False ↦ (Nothing, Nothing))
+
+groups : Features × Digits → Code
+  target, d  ↦ (k^4 < 32768 ∧ d.width * weights < 32768 ∧ fits_word eight) ▷ (
+      True ↦ grouped d True eight;
+      False ↦ fits_word four ▷ (True ↦ grouped d False four; False ↦ Nothing))
+      when d.scale > 0 ∧ d.scale ≤ 127 ∧ cpu.has target Sse41
+      where k = d.scale, weights = (k + 1) * (k^2 + 1), four = d.bias * weights, eight = four * (k^4 + 1)
+  _, _       ↦ Nothing
+
+grouped : Digits × Bool × ℤ → Code
+  d, eight, bias ↦ requiring Sse41 (sequence [compare_constant i (-count * 2), GoIf greater d.label,
+      repeated 1 (k + 256) 16, repeated 2 (k^2 + 65536) 32, weights, repeated 4 d.low 8, repeated 5 d.width 8,
+      Mark again, load_indexed step False rax rcx i 0 0, into_float bits 0 rax, normalize, check_range, GoIf not_equal bad,
+      multiply_constant x x (k^count), pairs, fours, last, from_float 32, accumulate,
+      add_constant i count, compare_constant i (-count), GoIf less_equal again, test_bits i i, GoIf equal (d.label + 1)])
+      where i = d.index, x = d.value, k = d.scale, again = d.label + 3, bad = d.needs_prefix ▷ (True ↦ d.label; False ↦ d.label + 1),
+            (step, count, weights, last) = eight ▷ (
+            True ↦ (3, 8, then (constant rax (k^4 + 65536)) (into_float 32 3 rax), bytes [0xF2, 0x0F, 0x70, 0xC0, 0x08, 0x66, 0x0F, 0xF5, 0xC3]);
+            False ↦ (2, 4, Nothing, Nothing)),
+            bits = count * 8, repeated = (to, n, size ↦ then (constant rax (n * ((2^bits - 1) / (2^size - 1)))) (into_float bits to rax)),
+            normalize = bytes [0x66, 0x0F, 0xF8, 0xC4],
+            check_range = then (copy_lane 6 0) (bytes [0x66, 0x0F, 0xD8, 0xF5, 0x66, 0x0F, 0x38, 0x17, 0xF6]),
+            pairs = bytes [0x66, 0x0F, 0x38, 0x04, 0xC1], fours = bytes [0x66, 0x0F, 0xF5, 0xC2],
+            accumulate = bias = 0 ▷ (True ↦ add x rax; False ↦ scaled_address x x rax 0 bias)
