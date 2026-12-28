@@ -1,0 +1,96 @@
+gives wide_utf8, tables, overlap, trails, leads, adjacent, transitions, earlier, initial
+
+use generate/vectors
+use machine/code
+use machine/encode
+use machine/features (Feature)
+use machine/lanes (test_mask)
+use machine/link (Piece)
+use machine/vector
+use std/data/array (array_by)
+
+byte_class : ℤ → Byte
+  x     ↦ 0        when x < 0x80
+  x     ↦ 1        when x < 0x90
+  x     ↦ 2        when x < 0xA0
+  x     ↦ 3        when x < 0xC0
+  x     ↦ 7 * 32   when x < 0xC2 ∨ x > 0xF4
+  x     ↦ 32       when x < 0xE0
+  0xE0  ↦ 2 * 32 + 4
+  0xED  ↦ 3 * 32 + 4
+  x     ↦ 32 + 4   when x < 0xF0
+  0xF0  ↦ 5 * 32 + 4
+  0xF4  ↦ 6 * 32 + 4
+  _     ↦ 4 * 32 + 4
+
+permitted : ℤ × ℤ → Bool
+  0, _  ↦ True
+  2, y  ↦ y = 3
+  3, y  ↦ y = 1 ∨ y = 2
+  5, y  ↦ y = 2 ∨ y = 3
+  6, y  ↦ y = 1
+  7, _  ↦ False
+  _, y  ↦ 1 ≤ y ∧ y ≤ 3
+
+pair : ℤ × ℤ → Byte
+  x, y ↦ (two_later + here) mod 256
+      where two_later = (4 ≤ x ∧ x ≤ 6 ∨ y = 4) ▷ (True ↦ 64; False ↦ 128),
+            here = permitted x y ▷ (False ↦ 3; True ↦ 2 when x = 0 ∧ 1 ≤ y ∧ y ≤ 3; True ↦ 1)
+
+position : ℤ → ℤ
+  i ↦ 5 * (i / 8) + i mod 8
+
+repeated : Byte^8 → Byte^64
+  w ↦ w ⧺ w ⧺ w ⧺ w ⧺ w ⧺ w ⧺ w ⧺ w
+
+overlap     = array_by 64 (i ↦ position i mod 64)
+trails      = array_by 64 (i ↦ byte_class (0x80 + i))
+leads       = array_by 64 (i ↦ byte_class (0xC0 + i))
+adjacent    = repeated [5, 21, 37, 53, 13, 29, 45, 5]
+transitions = array_by 64 (i ↦ pair (i mod 8) (i / 8))
+earlier     = repeated [2, 10, 18, 28, 34, 42, 52, 60]
+initial     = array_by 64 (i ↦ (position i - 3) mod 64)
+
+tables = Piece "%utf8" (Packed (overlap ⧺ trails ⧺ leads ⧺ adjacent ⧺ transitions ⧺ earlier ⧺ initial))
+setup  = then (Address rdx "%utf8") (sequence (map [1, 2, 3, 4, 5, 6, 7] (i ↦ byte_load i Unmasked (Memory rdx (64 * (i - 1))))))
+
+high_bits = evex (Opcode Map38 Pf3 False 0x29) Zmm Unmasked Full 2 0 (Register 0)
+ascii     = then high_bits (test_mask 2)
+partial   = then (prefix_mask 1) (byte_load 0 (Zeroed 1) (Memory r8 0))
+
+advance : ℤ → Code
+  n ↦ then (add_constant r8 n) (subtract_constant rcx n)
+
+checked_pairs = sequence [
+    select (Zeroed 2) 2 (Register 3), take_window 0 4 (Register 0), permute Unmasked 0 (Register 5), take_window 9 6 (Register 0)]
+
+any_overlap : ℤ × ℤ → Code
+  a, b ↦ evex (Opcode Map38 P66 False 0x26) Zmm Unmasked Full 2 a (Register b)
+
+four_groups = sequence [
+    permute Unmasked 1 (Memory r8 0), ascii, GoIf equal 7, checked_pairs,
+    evex (Opcode Map0f P66 False 0xDB) Zmm Unmasked Full 10 9 (Register 0),
+    sequence (map [40, 80, 120] (i ↦ sequence [
+        permute Unmasked 1 (Memory r8 i), high_bits, checked_pairs,
+        evex (Opcode Map3a P66 False 0x25) Zmm Unmasked Full 10 9 (Register 0), bytes [0xF8]])),
+    advance 160, any_overlap 10 10]
+
+wide_utf8 = requiring Avx512vbmi (sequence [
+    load r8 rdi 8, load rcx rdi 16,
+    Mark 1, compare_constant rcx 256, GoIf below 2,
+    byte_load 0 Unmasked (Memory r8 0), byte_load 9 Unmasked (Memory r8 64),
+    evex (Opcode Map3a P66 False 0x25) Zmm Unmasked Full 0 9 (Memory r8 128), bytes [0xFE],
+    evex (Opcode Map0f P66 False 0xEB) Zmm Unmasked Full 0 0 (Memory r8 192), ascii, GoIf not_equal 2, advance 256, GoIf equal 8, Go 1,
+    Mark 2, compare_constant rcx 64, GoIf below 3, byte_load 0 Unmasked (Memory r8 0), ascii, GoIf not_equal 4, advance 64, GoIf equal 8, Go 2,
+    Mark 3, partial, ascii, GoIf equal 8,
+    Mark 4, setup, constant rax (-8), vex (Opcode Map0f Pf2 True 0x92) False 1 0 (Register rax),
+    permute (Zeroed 1) 7 (Register 0), advance 37, Go 5,
+    Mark 6, four_groups, Go 10,
+    Mark 5, high_bits, checked_pairs, any_overlap 0 9,
+    Mark 10, test_mask 2, GoIf not_equal 9, compare_constant rcx 3, GoIf less 8, compare_constant rcx 184, GoIf above_equal 6,
+    compare_constant rcx 64, GoIf below 11, permute Unmasked 1 (Memory r8 0), Go 12,
+    Mark 11, partial, permute Unmasked 1 (Register 0),
+    Mark 12, advance 40, Go 5,
+    Mark 7, advance 43, Go 1,
+    Mark 8, clear_upper, constant rax 3, give_back,
+    Mark 9, clear_upper, constant rax 1, give_back])
