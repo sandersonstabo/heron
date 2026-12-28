@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
+#include <stdio.h>
 #include <xmmintrin.h>
 
 static void integers(void) {
@@ -84,6 +85,27 @@ static void strings(void) {
     labels_drop(&out);
 }
 
+static void tables(void) {
+    labels_text result;
+    const char json[] = "[\"\\\"ø\\n\",-9223372036854775808]";
+    assert(labels_quoted("\"ø\n", 4, INT64_MIN, &result) == LABELS_OK);
+    assert(result.size == sizeof json - 1 && memcmp(result.data, json, result.size) == 0);
+    labels_drop(&result);
+    assert(labels_digits(UINT64_MAX, &result) == LABELS_OK);
+    assert(result.size == 20 && memcmp(result.data, "18446744073709551615", 20) == 0);
+    labels_drop(&result);
+    char expected[1024];
+    size_t size = 0;
+    for (int n = 0; n <= 255; ++n) {
+        size += snprintf(expected + size, sizeof expected - size, "%s%d", n ? "," : "", n);
+        if (n == 0 || n % 17 == 0) {
+            assert(labels_sequence_of((uint8_t)n, &result) == LABELS_OK);
+            assert(result.size == size && memcmp(result.data, expected, size) == 0);
+            labels_drop(&result);
+        }
+    }
+}
+
 static void buffers(void) {
     static uint8_t bytes[262143];
     for (size_t i = 0; i < sizeof bytes; ++i) bytes[i] = (uint8_t)i;
@@ -113,6 +135,7 @@ int main(void) {
     assert(labels_rounded(1.75, &a, &b) == LABELS_OK && a == 2.0 && b == 0.0);
     assert(labels_rounded(-1.75, &a, &b) == LABELS_FAILED && a == 0.0 && b == -1.75);
     strings();
+    tables();
     buffers();
     int64_t value;
     assert(labels_depth(40000, &value) == LABELS_OK && value == 800020000);
