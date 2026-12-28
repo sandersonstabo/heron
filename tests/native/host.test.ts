@@ -175,3 +175,17 @@ test.skipIf(!has_musl).each(["debug", "release"])("a static musl %s program catc
   expect(headers.stdout).toContain("TLS");
   checked_program(exe, profile);
 });
+
+test.each(["x86-64", "bmi2", "avx", "avx2", "avx512bw"])("only live AVX code clears upper lanes at every C call for %s", (target) => {
+  const image = new_path("calls");
+  expect(run(tools.link, "", "calls", target, image)).toMatchObject({ status: 0, stderr: "" });
+  const dump = run("objdump", "", "-d", "--no-show-raw-insn", image);
+  expect(dump.status, dump.stderr).toBe(0);
+  const lines = dump.stdout.split("\n");
+  const calls = lines.flatMap((line, i) => /\bcallq?\s/u.test(line) ? [{ line, previous: lines[i - 1] }] : []);
+  const external = calls.filter(({ line }) => line.includes("<c:"));
+  expect(external.length).toBeGreaterThanOrEqual(8);
+  for (const { line, previous } of calls) {
+    expect(previous?.includes("vzeroupper"), line).toBe(line.includes("<c:") && target.startsWith("avx"));
+  }
+});

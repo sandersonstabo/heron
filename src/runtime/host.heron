@@ -1,7 +1,10 @@
-gives hosted, call_host, saved_stack
+gives hosted, saved_stack
 
 use machine/code
 use machine/encode
+use machine/features (Feature, has, features)
+use machine/vector (clear_upper)
+use runtime/processor (needed)
 use machine/link (Piece)
 use machine/settle
 use runtime/cores
@@ -13,51 +16,60 @@ use runtime/turns
 saved_stack = 1312
 thread_slot = 1320
 
-hosted : List Piece → List Piece
-  pieces ↦ map pieces hosted_piece ⧺ [piece "%pthread" pthread_entry, piece "%signal" fault]
+hosted : List Piece × List Piece → List Piece
+  kept, pieces ↦ map pieces (p ↦ hosted_piece enter p) ⧺ [piece "%pthread" (pthread_entry enter), piece "%signal" fault]
+      where target = features (needed kept), ready = has target Avx ▷ (True ↦ requiring Avx clear_upper; False ↦ Nothing), enter = (name ↦ then ready (Call ("c:" ⧺ name)))
 
 piece : Text × Code → Piece
   name, code ↦ Piece name (settled code 0)
 
-hosted_piece : Piece → Piece
-  Piece "%system_call" _    ↦ piece "%system_call" (syscall_with host_call)
-  Piece "%system_native" _  ↦ piece "%system_native" native_call
-  Piece "%start" _          ↦ piece "%start" start_host
-  Piece "%leave" _          ↦ piece "%leave" (leave_with terminate)
-  Piece "%system_finish" _  ↦ piece "%system_finish" (Tail "%system_exit")
-  Piece "%system_exit" _    ↦ piece "%system_exit" (then (untagged rdi) terminate)
-  Piece "%system_spread" _  ↦ piece "%system_spread" (spread_with launch wait)
-  p                         ↦ p
+hosted_piece : (Text → Code) × Piece → Piece
+  enter, Piece "%system_call" _    ↦ piece "%system_call" (syscall_with (host_call enter))
+  enter, Piece "%system_native" _  ↦ piece "%system_native" (native_call enter)
+  enter, Piece "%start" _          ↦ piece "%start" (start_host enter)
+  enter, Piece "%leave" _          ↦ piece "%leave" (leave_with (terminate enter))
+  _, Piece "%system_finish" _      ↦ piece "%system_finish" (Tail "%system_exit")
+  enter, Piece "%system_exit" _    ↦ piece "%system_exit" (then (untagged rdi) (terminate enter))
+  enter, Piece "%system_spread" _  ↦ piece "%system_spread" (spread_with (launch enter) (wait enter))
+  _, p                             ↦ p
 
-call_host : Text → Code
-  name ↦ sequence [move r11 rsp, load rsp r14 saved_stack, subtract_constant rsp 16, store rsp 0 r11,
-      Call ("c:" ⧺ name), load rsp rsp 0]
+call_host : (Text → Code) × Text → Code
+  enter, name ↦ sequence [move r11 rsp, load rsp r14 saved_stack, subtract_constant rsp 16, store rsp 0 r11,
+      enter name, load rsp rsp 0]
 
-host_call = sequence [compare_constant rax 3, GoIf equal 8, system_call, Go 9, Mark 8, call_host "heron_close", Mark 9]
+host_call : (Text → Code) → Code
+  enter ↦ sequence [compare_constant rax 3, GoIf equal 8, system_call, Go 9, Mark 8, call_host enter "heron_close", Mark 9]
 
-native_call = sequence [untagged rdi, untagged rsi, load rcx rdx 16, load rdx rdx 8, load r9 r8 16, load r8 r8 8,
-    call_host "heron_request", tagged rax rax, give_back]
+native_call : (Text → Code) → Code
+  enter ↦ sequence [untagged rdi, untagged rsi, load rcx rdx 16, load rdx rdx 8, load r9 r8 16, load r8 r8 8,
+      call_host enter "heron_request", tagged rax rax, give_back]
 
-terminate = then (call_host "heron_exit") (bytes [15, 11])
+terminate : (Text → Code) → Code
+  enter ↦ then (call_host enter "heron_exit") (bytes [15, 11])
 
-attach = sequence [store r14 saved_stack rsp, move rdi r14, offset_address rsi r14 guard_place, constant r8 guard_size, Call "c:heron_attach"]
+attach : (Text → Code) → Code
+  enter ↦ sequence [store r14 saved_stack rsp, move rdi r14, offset_address rsi r14 guard_place, constant r8 guard_size, enter "heron_attach"]
 
-start_host = sequence [subtract_constant rsp 8, Address rcx "%host_begin", Address r8 "%host_end", Address r9 "%signal",
-    Call "c:heron_boot", move r12 rax, heap_setup, stack_setup, move rdx r12, move rcx rax,
-    attach, move rsp r12, add rsp rbp, Call "%entry", zero rdi, terminate]
+start_host : (Text → Code) → Code
+  enter ↦ sequence [subtract_constant rsp 8, Address rcx "%host_begin", Address r8 "%host_end", Address r9 "%signal",
+      enter "heron_boot", move r12 rax, heap_setup, stack_setup, move rdx r12, move rcx rax,
+      attach enter, move rsp r12, add rsp rbp, Call "%entry", zero rdi, terminate enter]
 
-launch = sequence [helper_setup, move rdi control, move rsi rbp, Address rdx "%pthread", call_host "heron_launch",
-    store control thread_slot rax, block (sequence [test_bits rax rax, LeaveIf not_equal 0, store control used_place rax])]
+launch : (Text → Code) → Code
+  enter ↦ sequence [helper_setup, move rdi control, move rsi rbp, Address rdx "%pthread", call_host enter "heron_launch",
+      store control thread_slot rax, block (sequence [test_bits rax rax, LeaveIf not_equal 0, store control used_place rax])]
 
-wait = sequence [load rdi control thread_slot, block (sequence [test_bits rdi rdi, LeaveIf equal 0, call_host "heron_join"])]
+wait : (Text → Code) → Code
+  enter ↦ sequence [load rdi control thread_slot, block (sequence [test_bits rdi rdi, LeaveIf equal 0, call_host enter "heron_join"])]
 
 save    = sequence [push rbp, push rbx, push r12, push r13, push r14, push r15, subtract_constant rsp 8]
 restore = sequence [add_constant rsp 8, pop r15, pop r14, pop r13, pop r12, pop rbx, pop rbp, give_back]
 
-pthread_entry = sequence [save, move r14 rdi, move rbp rsi, load r13 r14 own_place, offset_address r15 r13 16,
-    offset_address rdx r14 (control_room - stack_size), offset_address rcx r14 (-alternate_room), attach,
-    offset_address rsp r14 (-alternate_room), Call "%share", store r14 used_place r15, load rsp r14 saved_stack,
-    Call "c:heron_detach", restore]
+pthread_entry : (Text → Code) → Code
+  enter ↦ sequence [save, move r14 rdi, move rbp rsi, load r13 r14 own_place, offset_address r15 r13 16,
+      offset_address rdx r14 (control_room - stack_size), offset_address rcx r14 (-alternate_room), attach enter,
+      offset_address rsp r14 (-alternate_room), Call "%share", store r14 used_place r15, load rsp r14 saved_stack,
+      enter "heron_detach", restore]
 
 fault = sequence [store r14 crash_place rsi, store r14 crash_code_place rdx,
     compare_constant rdi 7, GoIf equal 1, compare_constant rdi 0, GoIf equal 2,
