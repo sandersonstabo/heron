@@ -85,6 +85,21 @@ static void strings(void) {
     labels_drop(&out);
 }
 
+static void reused_storage(void) {
+    char data[512], expected[32];
+    memset(data, 'a', sizeof data);
+    for (size_t n = 1; n <= sizeof data; ++n) {
+        labels_text text, error;
+        size_t size = snprintf(expected, sizeof expected, "[%zu,%zu]", n, n + 1);
+        assert(labels_lengths(data, n, &text) == LABELS_OK);
+        assert(text.size == size && !memcmp(text.data, expected, size));
+        labels_drop(&text);
+        assert(labels_label(data, n, &text, &error) == LABELS_OK);
+        assert(text.size == n + 1 && text.data[0] == '#' && !memcmp(text.data + 1, data, n));
+        labels_drop(&text);
+    }
+}
+
 static void tables(void) {
     labels_text result;
     const char json[] = "[\"\\\"ø\\n\",-9223372036854775808]";
@@ -135,6 +150,7 @@ int main(void) {
     assert(labels_rounded(1.75, &a, &b) == LABELS_OK && a == 2.0 && b == 0.0);
     assert(labels_rounded(-1.75, &a, &b) == LABELS_FAILED && a == 0.0 && b == -1.75);
     strings();
+    reused_storage();
     tables();
     buffers();
     int64_t value;

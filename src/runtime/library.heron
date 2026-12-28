@@ -1,6 +1,6 @@
 gives input_slots, invalid_slot, support, support_for, library_entry, checked_stack, stack_arguments, caller, completed, host_call, discard_result, discard_handle, checked_handle
 
-use core/emit (heap_words, limit_place)
+use core/emit (clean_place, heap_words, limit_place)
 use core/place (extra_place)
 use machine/link (Piece)
 use machine/code
@@ -12,6 +12,7 @@ use runtime/layout
 use runtime/processor (unsupported)
 use runtime/start (largest_heap)
 use runtime/turns (unwind)
+use std/data/list (range)
 
 input_slots = (cells_place - extra_place) / 8
 
@@ -120,24 +121,32 @@ grown : ℤ × ℤ × ℤ → Code
       skip above (then (move rax r15) (Tail leave)), add size size, compare size rax, skip below_equal (move size rax), Tail allocate]
       where size = part = capacity ▷ (True ↦ rbx; False ↦ rbp)
 
-pool_start = aligned (control + cells_place) 16
+pool_start  = aligned (control + cells_place) 16
+heap_start  = pool_start - control
+first_free  = heap_start + 16
+small_words = 16
+
+clear_lists = sequence [zero rax, offset_address rdi r14 heap_words, constant rcx ((words_place - heap_words) / 8), fill_words]
+
+clear_small = sequence [bytes [0x66, 0x0F, 0xEF, 0xC0], sequence (map (range 0 ((clean_place small_words - heap_words) / 16)) (i ↦ store_lane r14 (heap_words + i * 16) 0))]
 
 allocated : Text → Code
   state ↦ sequence [scaled_address rdi rbx rbp 0 pool_start, host_call "malloc", test_bits rax rax, GoIf equal 2,
       offset_address r14 rax control, store r14 capacity rbx, store r14 depth rbp, store r14 active r12,
       compare_constant r12 1, GoIf not_equal 1, Address rdi state, load_half rdi rdi key, move rsi rax, host_call "pthread_setspecific",
       test_bits rax rax, GoIf not_equal 3,
-      Mark 1, test_bits r13 r13, skip equal (then (move rdi r13) (host_call "free")), Tail enter,
+      Mark 1, test_bits r13 r13, skip equal (then (move rdi r13) (host_call "free")), clear_lists, Tail enter,
       Mark 3, offset_address rdi r14 (-control), host_call "free",
       Mark 2, move rax r15, test_bits r13 r13, TailIf equal restore, offset_address r14 r13 control, Tail leave]
 
 entered : ℤ → Code
-  margin ↦ sequence [store r14 caller rsp, move r12 rsp, zero rax,
-      offset_address rdi r14 heap_words, constant rcx ((words_place - heap_words) / 8), fill_words,
-      set_word r14 own_place 1, offset_address r13 r14 (pool_start - control), offset_address r15 r13 16,
+  margin ↦ sequence [store r14 caller rsp, move r12 rsp,
+      set_word r14 own_place 1, offset_address r13 r14 heap_start, offset_address r15 r14 first_free,
       load rcx r14 capacity, shift_right rcx 3, store r14 heap_words rcx, scaled_address rax r13 rcx 3 0, store r14 limit_place rax,
       offset_address rcx rax margin, store r14 stack_place rcx, load rcx r14 depth, scaled_address rsp rax rcx 0 0,
       load rax r12 entry, jump_register rax]
 
-returned = sequence [load rsp r14 caller, compare_word r14 active 1, GoIf not_equal 1, set_word r14 active 0, Tail restore,
+returned = sequence [load rsp r14 caller, compare_word r14 active 1, GoIf not_equal 1, set_word r14 active 0,
+    offset_address rcx r14 first_free, subtract r15 rcx, compare_constant r15 (8 * small_words), GoIf above 2, clear_small, Tail restore,
+    Mark 2, move r8 rax, clear_lists, move rax r8, Tail restore,
     Mark 1, move rbx rax, offset_address rdi r14 (-control), host_call "free", move rax rbx, Tail restore]
