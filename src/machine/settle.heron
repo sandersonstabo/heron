@@ -4,19 +4,22 @@ use data/slots
 use machine/code
 use machine/encode (add_constant, little, subtract_constant, word)
 use machine/link (plain_code)
-use std/data/words (store16, store32)
+use std/data/array (array_of)
+use std/data/words (store32, store64)
 
-Half = ℤ mod 2^16
+Long = ℤ mod 2^64
 Word = ℤ mod 2^32
 
 Spots = Spots {marks : Slots ℤ, frame : ℤ}
 
 settled : Code × ℤ → Code
-  c, frame ↦ reduced (Spots {marks, frame}) (far = [] ▷ (True ↦ parts; False ↦ parts ⧺ far)) 0 0 Vacant []
+  c, frame ↦ reduced (Spots {marks, frame}) (far = [] ▷ (True ↦ parts; False ↦ parts ⧺ far)) 0 0 Vacant (array (limit + 7) 0) []
       where parts = leaves c [], (found, end) = marks_in parts 0 Vacant,
-            (far, marks, _) = fold far_places ([], found, end) ((extra, table, at), w ↦ with_far found extra table at w)
+            (far, marks, limit) = fold far_places ([], found, end) ((extra, table, at), w ↦ with_far found extra table at w)
 
 law settled
+  ∀ width : 1‥7, a : ℤ, b : ℤ. settled (sequence [Octets width a, Call "next", Octets width b]) 0 = Chunk (array_of (map expected (n ↦ n mod 256))) [(width, Call "next")]
+      where expected = little a width ⧺ [0, 0, 0, 0, 0] ⧺ little b width
   ∀ width : 1‥7, value : ℤ. plain_code (settled (Octets width value) 0) = bytes (little value width)
   ∀ ns : List Byte. plain_code (settled (sequence [Go 1, bytes ns, Mark 1]) 0) = bytes (jump_over (#ns) ⧺ ns)
 
@@ -62,33 +65,27 @@ shortened : Spots × Code × ℤ → Code
   spots, Shrink, _       ↦ spots.frame = 0 ▷ (True ↦ Nothing; False ↦ add_constant 4 (spots.frame * 8))
   _, c, _                ↦ c
 
-reduced : Spots × List Code × ℤ × ℤ × Slots ℤ × List Code → Code
-  _, [], _, pos, marks, done                      ↦ fixed marks done pos (array pos 0) []
-  spots, Mark l ∷ rest, at, pos, marks, done      ↦ reduced spots rest at pos (with_slot marks l pos) done
-  spots, Octets n v ∷ rest, at, pos, marks, done  ↦ reduced spots rest (at + n) (pos + n) marks (Octets n v ∷ done)
-  spots, Bytes n xs ∷ rest, at, pos, marks, done  ↦ reduced spots rest (at + n) (pos + n) marks (Bytes n xs ∷ done)
-  spots, c ∷ rest, at, pos, marks, done           ↦ reduced spots rest (at + size c) (pos + size short) marks (short ∷ done)
-      where short = shortened spots c at
+reduced : Spots × List Code × ℤ × ℤ × Slots ℤ × (Array Byte)¹ × List (ℤ × Code) → Code
+  _, [], _, pos, marks, out, done                      ↦ fixed marks done pos out []
+  spots, Mark l ∷ rest, at, pos, marks, out, done      ↦ reduced spots rest at pos (with_slot marks l pos) out done
+  spots, Octets n v ∷ rest, at, pos, marks, out, done  ↦ reduced spots rest (at + n) (pos + n) marks (stored out pos n v) done
+  spots, Bytes n xs ∷ rest, at, pos, marks, out, done  ↦ reduced spots rest (at + n) (pos + n) marks (written out pos xs) done
+  spots, c ∷ rest, at, pos, marks, out, done           ↦ shortened spots c at ▷ (
+      Nothing ↦ reduced spots rest next pos marks out done;
+      Octets n v ↦ reduced spots rest next (pos + n) marks (stored out pos n v) done;
+      short ↦ reduced spots rest next (pos + size short) marks out ((pos, short) ∷ done))
+      where next = at + size c
 
-fixed : Slots ℤ × List Code × ℤ × (Array Byte)¹ × List (ℤ × Code) → Code
-  _, [], _, out, fixes                         ↦ Chunk (freeze out) fixes
-  marks, Octets n v ∷ rest, end, out, fixes    ↦ fixed marks rest (end - n) (stored out (end - n) n v) fixes
-  marks, Bytes n ns ∷ rest, end, out, fixes    ↦ fixed marks rest (end - n) (written out (end - n) ns) fixes
-  marks, Go l ∷ rest, end, out, fixes          ↦ fixed marks rest (end - 5) (store32 (put_at out (end - 5) 0xE9) (end - 4) ((place_in marks l - end) mod Word)) fixes
-  marks, GoIf c l ∷ rest, end, out, fixes      ↦ fixed marks rest (end - 6) (store32 (put_at (put_at out (end - 6) 0x0F) (end - 5) ((0x80 + c) mod 256)) (end - 4) ((place_in marks l - end) mod Word)) fixes
-  marks, GoNear l ∷ rest, end, out, fixes      ↦ fixed marks rest (end - 2) (put_at (put_at out (end - 2) 0xEB) (end - 1) ((place_in marks l - end) mod 256)) fixes
-  marks, GoNearIf c l ∷ rest, end, out, fixes  ↦ fixed marks rest (end - 2) (put_at (put_at out (end - 2) ((0x70 + c) mod 256)) (end - 1) ((place_in marks l - end) mod 256)) fixes
-  marks, Nothing ∷ rest, end, out, fixes       ↦ fixed marks rest end out fixes
-  marks, code ∷ rest, end, out, fixes          ↦ fixed marks rest at out ((at, code) ∷ fixes)   where at = end - size code
+fixed : Slots ℤ × List (ℤ × Code) × ℤ × (Array Byte)¹ × List (ℤ × Code) → Code
+  _, [], n, out, fixes                             ↦ Chunk (part (freeze out) 0 n) fixes
+  marks, (at, Go l) ∷ rest, n, out, fixes          ↦ fixed marks rest n (store32 (put_at out at 0xE9) (at + 1) ((place_in marks l - at - 5) mod Word)) fixes
+  marks, (at, GoIf c l) ∷ rest, n, out, fixes      ↦ fixed marks rest n (store32 (put_at (put_at out at 0x0F) (at + 1) ((0x80 + c) mod 256)) (at + 2) ((place_in marks l - at - 6) mod Word)) fixes
+  marks, (at, GoNear l) ∷ rest, n, out, fixes      ↦ fixed marks rest n (put_at (put_at out at 0xEB) (at + 1) ((place_in marks l - at - 2) mod 256)) fixes
+  marks, (at, GoNearIf c l) ∷ rest, n, out, fixes  ↦ fixed marks rest n (put_at (put_at out at ((0x70 + c) mod 256)) (at + 1) ((place_in marks l - at - 2) mod 256)) fixes
+  marks, patch ∷ rest, n, out, fixes               ↦ fixed marks rest n out (patch ∷ fixes)
 
-stored : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
-  out, at, 3, v  ↦ store16 (put_at out at (v mod 256)) (at + 1) ((v / 256) mod Half)
-  out, at, 4, v  ↦ store32 out at (v mod Word)
-  out, at, 5, v  ↦ store32 (put_at out at (v mod 256)) (at + 1) ((v / 256) mod Word)
-  out, at, 6, v  ↦ store32 (store16 out at (v mod Half)) (at + 2) ((v / 65536) mod Word)
-  out, at, 7, v  ↦ store32 (store32 out at (v mod Word)) (at + 3) ((v / 16777216) mod Word)
-  out, at, 2, v  ↦ store16 out at (v mod Half)
-  out, at, _, v  ↦ put_at out at (v mod 256)
+stored : (Array Byte)¹ × ℤ × (1‥7) × ℤ → (Array Byte)¹
+  out, at, n, v ↦ store64 out at ((v mod Long) ∧ (0xffffffffffffffff ≫ (64 - n * 8)))
 
 written : (Array Byte)¹ × ℤ × List ℤ → (Array Byte)¹
   out, _, []       ↦ out
