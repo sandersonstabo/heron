@@ -1,0 +1,1661 @@
+gives Program, Covered, SearchResult ⊎, program_of, updated_program, program_table, empty_covered, run_program, run_boxed, run_boxed_quiet, run_searched
+
+use core/equivalence (Flow, definitions, entry, example, joined_text, literal, repeated_call)
+use core/evaluate
+use core/term
+use data/lookup as lookup (Index)
+use data/slots
+use data/table
+use fuzz/marked (marked_def)
+use machine/encode (equal, not_equal)
+use std/number/integer (power)
+use std/text/text (ends_with, take)
+
+Bits64 = ℤ mod 2^64
+Int32  = -2147483648‥2147483647
+
+Program = Program {table : Table Def, ids : Table ℤ, names : Index ℤ, closures : Index ℤ, defs : Array Compiled, marks : Numbered ℤ, raw_marks : Array ℤ, mark_count : ℤ, count : ℤ}
+
+Covered = Covered (Array Bits64) (Numbered 𝟙)
+
+Extra = ExtraAtoms (Array Int32)
+    ⊎ ExtraGoto (Array Int32) (Array Int32)
+    ⊎ ExtraDirect (Array Int32) (Array Int32)
+    ⊎ ExtraCall (Array Int32) CodeCallee (Array Int32)
+
+CodeCallee = DirectId ℤ ⊎ DirectMissing Text ⊎ ThroughCode Int32 ⊎ FeedingCode Int32
+
+Compiled = Compiled {name : Text, arity : ℤ, slots : ℤ, raw : Bool, closed : Bool, returns_one : Bool, code : Array Int32, consts : Array Data, texts : Array Text, extras : Array Extra, safe : Bool, source : Def}
+
+Tracker = QuietSeen
+    ⊎ BitsSeen (Array Bits64) (List ℤ) (Numbered 𝟙)
+    ⊎ TreeSeen (Numbered 𝟙)
+
+State = State {machines : Numbered (List Data), next : ℤ, tracker : Tracker, is_new : Bool, largest : ℤ, wide_limit : Bool, observed : Maybe (Table 𝟙)}
+
+Reply = One Data ⊎ Many (List Data) ⊎ RaisedData Data ⊎ Halted Halt
+
+SearchResult = SearchValue (List Data) ℤ Bool Covered
+    ⊎ SearchRaised Data ℤ Bool Covered
+    ⊎ SearchTired
+    ⊎ SearchStuck Text
+
+default_data  = Number 0
+initial_stack = 64
+zero_bits : Bits64 = 0
+one_bits : Bits64 = 1
+sign_bit : Bits64 = 0x8000000000000000
+word62_max = 0x3fffffffffffffff
+word62_min = -0x4000000000000000
+
+op_mark          = 0
+op_branch_cmp    = 1
+op_branch_shaped = 2
+op_give1         = 3
+op_read1         = 4
+op_read2         = 5
+op_make2         = 6
+op_add           = 7
+op_sub           = 8
+op_math          = 9
+op_make1         = 10
+op_const         = 11
+op_call2         = 12
+op_tail2         = 13
+op_call1         = 14
+op_goto2         = 15
+
+op_tail1         = 16
+op_call3         = 17
+op_tail3         = 18
+op_read3         = 19
+op_make3         = 20
+op_goto1         = 21
+op_goto3         = 22
+op_branch_eq     = 23
+op_read_n        = 24
+op_make4         = 25
+op_make_n        = 26
+op_call4         = 27
+op_tail4         = 28
+op_call_direct_n = 29
+op_tail_n        = 30
+op_through1      = 31
+op_through2      = 32
+op_call_other    = 33
+op_prim_fast1    = 34
+op_prim_fast2    = 35
+op_prim_free     = 36
+op_prim_cost     = 37
+op_truth_cmp     = 38
+op_truth_shaped  = 39
+op_truth_eq      = 40
+op_code1         = 41
+op_code2         = 42
+op_code_n        = 43
+op_goto0         = 44
+op_goto_n        = 45
+op_give0         = 46
+op_give_n        = 47
+op_throw         = 48
+op_stop          = 49
+op_mark_raw      = 50
+op_make_machine  = 51
+op_seen_set      = 52
+op_set_state     = 53
+op_taken_state   = 54
+
+prim_thaw      = 0
+prim_raw_word  = 1
+prim_box_word  = 2
+prim_tag_word  = 3
+prim_scalars   = 4
+prim_hash_text = 5
+prim_sys_size  = 6
+prim_sys_tag   = 7
+prim_size      = 8
+
+math_add     = 0
+math_sub     = 1
+math_mul     = 2
+math_div     = 3
+math_mod     = 4
+math_and     = 5
+math_or      = 6
+math_xor     = 7
+math_not     = 8
+math_neg     = 9
+math_shr     = 10
+math_shl     = 11
+math_raw_add = 12
+math_raw_sub = 13
+math_raw_mul = 14
+math_raw_and = 15
+math_raw_or  = 16
+math_raw_xor = 17
+math_raw_shl = 18
+math_raw_shr = 19
+math_raw_sar = 20
+math_raw_rot = 21
+math_raw_hi  = 22
+math_other   = 23
+
+fits_i32 : ℤ → Bool
+  n ↦ n ≥ -2147483648 ∧ n ≤ 2147483647
+
+as_i32 : ℤ → Int32
+  n  ↦ n   when n ≥ -2147483648 ∧ n ≤ 2147483647
+  _  ↦ 0
+
+program_table : Program → Table Def
+  program ↦ program.table
+
+empty_covered : Program → Covered
+  program ↦ Covered (freeze (array ((program.mark_count + 63) / 64) zero_bits)) Bare
+
+program_of : Table Def → Program
+  table ↦ Program {table, ids, names = lookup.from pairs, closures = lookup.from (closure_pairs table raw ids []), defs = compiled_array entries count, marks, raw_marks = raw_marks_array raw_list mark_count, mark_count, count}
+      where raw = root_first table [], (ids, pairs, count) = numbered_defs raw Empty [] 0,
+            (marks, raw_list, mark_count) = collect_all_marks raw Bare [] 0,
+            entries = map raw (_, d ↦ compile_def ids marks d)
+
+closure_pairs : Table Def × List (Text × Def) × Table ℤ × List (Text × ℤ) → List (Text × ℤ)
+  _, [], _, acc                   ↦ acc
+  table, (w, d) ∷ rest, ids, acc  ↦ find ids w ▷ (
+      None ↦ closure_pairs table rest ids acc;
+      Some id ↦ closure_pairs table rest ids (with_closure_aliases table w d id acc))
+
+with_closure_aliases : Table Def × Text × Def × ℤ × List (Text × ℤ) → List (Text × ℤ)
+  table, w, d, id, acc ↦ acc2
+      where acc1 = (w, id) ∷ (d.closed ∧ find table (w ⧺ ":value") = None ▷ (True ↦ (w ⧺ ":value", id) ∷ acc; False ↦ acc)),
+            acc2 = ends_with w ":boxed" ▷ (
+                True ↦ take w (scalars w - 6) ▷ (base ↦ find table base ▷ (
+                Some bd ↦ bd.closed ▷ (True ↦ acc1; False ↦ find table (base ⧺ ":value") = None ▷ (True ↦ (base ⧺ ":value", id) ∷ acc1; False ↦ acc1));
+                None ↦ (base, id) ∷ (find table (base ⧺ ":value") = None ▷ (True ↦ (base ⧺ ":value", id) ∷ acc1; False ↦ acc1))));
+                False ↦ acc1)
+
+raw_marks_array : List (ℤ × ℤ) × ℤ → Array ℤ
+  xs, n ↦ freeze (fill_ints (array n 0) xs)
+
+fill_ints : (Array ℤ)¹ × List (ℤ × ℤ) → (Array ℤ)¹
+  arr, []             ↦ arr
+  arr, (i, k) ∷ rest  ↦ fill_ints (put_at arr i k) rest
+
+grown_ints : Array ℤ × ℤ → (Array ℤ)¹
+  old, size ↦ copy_ints old (array size 0) 0 (#old)
+
+copy_ints : Array ℤ × (Array ℤ)¹ × ℤ × ℤ → (Array ℤ)¹
+  old, arr, i, n  ↦ copy_ints old (put_at arr i (item_at old i)) (i + 1) n   when i < n
+  _, arr, _, _    ↦ arr
+
+numbered_defs : List (Text × Def) × Table ℤ × List (Text × ℤ) × ℤ → Table ℤ × List (Text × ℤ) × ℤ
+  [], ids, pairs, n             ↦ (ids, pairs, n)
+  (w, _) ∷ rest, ids, pairs, n  ↦ numbered_defs rest (put ids w n) ((w, n) ∷ pairs) (n + 1)
+
+compiled_array : List Compiled × ℤ → Array Compiled
+  xs, n ↦ freeze (fill_compiled (array n blank_compiled) xs 0)
+
+fill_compiled : (Array Compiled)¹ × List Compiled × ℤ → (Array Compiled)¹
+  arr, [], _        ↦ arr
+  arr, d ∷ rest, i  ↦ fill_compiled (put_at arr i d) rest (i + 1)
+
+blank_compiled = Compiled {name = "", arity = 0, slots = 0, raw = False, closed = False, returns_one = False, code = freeze (array 0 (as_i32 0)), consts = freeze (array 0 default_data), texts = freeze (array 0 ""), extras = freeze (array 0 (ExtraAtoms (freeze (array 0 (as_i32 0))))), safe = False, source = Def "" [] 0 False False False (Give [])}
+
+updated_program : Program × List Def → Program
+  program, []  ↦ program
+  program, ds  ↦ added = [] ▷ (
+      True ↦ program {table, closures = any_closure_change existing program.defs ▷ (True ↦ lookup.from (closure_pairs table (root_first table []) ids []); False ↦ program.closures), defs = freeze (write_existing (thaw program.defs) existing ids marks), marks, raw_marks, mark_count};
+      False ↦ program {table, ids, names = lookup.from (root_first ids []), closures = lookup.from (closure_pairs table (root_first table []) ids []), defs = freeze (write_existing (grown_compiled program.defs count) (existing ⧺ added) ids marks), marks, raw_marks, mark_count, count})
+      where table = fold ds program.table (t, d ↦ put t d.name d),
+            (ids, existing, added, count) = assign_updates ds program.ids [] [] program.count,
+            (marks, new_marks, mark_count) = collect_def_marks ds program.marks [] program.mark_count,
+            raw_marks = new_marks = [] ▷ (True ↦ program.raw_marks; False ↦ freeze (fill_ints (grown_ints program.raw_marks mark_count) new_marks))
+
+any_closure_change : List (ℤ × Def) × Array Compiled → Bool
+  [], _                 ↦ False
+  (id, d) ∷ rest, defs  ↦ (id < #defs ∧ (item_at defs id).closed ≠ d.closed) ∨ any_closure_change rest defs
+
+assign_updates : List Def × Table ℤ × List (ℤ × Def) × List (ℤ × Def) × ℤ → Table ℤ × List (ℤ × Def) × List (ℤ × Def) × ℤ
+  [], ids, existing, added, n        ↦ (ids, existing, added, n)
+  d ∷ rest, ids, existing, added, n  ↦ find ids d.name ▷ (
+      Some id ↦ assign_updates rest ids ((id, d) ∷ existing) added n;
+      None ↦ assign_updates rest (put ids d.name n) existing ((n, d) ∷ added) (n + 1))
+
+write_existing : (Array Compiled)¹ × List (ℤ × Def) × Table ℤ × Numbered ℤ → (Array Compiled)¹
+  arr, [], _, _                    ↦ arr
+  arr, (id, d) ∷ rest, ids, marks  ↦ write_existing (put_at arr id (compile_def ids marks d)) rest ids marks
+
+grown_compiled : Array Compiled × ℤ → (Array Compiled)¹
+  old, size ↦ copy_compiled old (array size blank_compiled) 0 (#old)
+
+copy_compiled : Array Compiled × (Array Compiled)¹ × ℤ × ℤ → (Array Compiled)¹
+  old, arr, i, n  ↦ copy_compiled old (put_at arr i (item_at old i)) (i + 1) n   when i < n
+  _, arr, _, _    ↦ arr
+
+collect_all_marks : List (Text × Def) × Numbered ℤ × List (ℤ × ℤ) × ℤ → Numbered ℤ × List (ℤ × ℤ) × ℤ
+  [], marks, raw, n             ↦ (marks, raw, n)
+  (_, d) ∷ rest, marks, raw, n  ↦ collect_term_marks d.body marks raw n ▷ (m2, r2, n2 ↦ collect_all_marks rest m2 r2 n2)
+
+collect_def_marks : List Def × Numbered ℤ × List (ℤ × ℤ) × ℤ → Numbered ℤ × List (ℤ × ℤ) × ℤ
+  [], marks, raw, n        ↦ (marks, raw, n)
+  d ∷ rest, marks, raw, n  ↦ collect_term_marks d.body marks raw n ▷ (m2, r2, n2 ↦ collect_def_marks rest m2 r2 n2)
+
+collect_term_marks : Term × Numbered ℤ × List (ℤ × ℤ) × ℤ → Numbered ℤ × List (ℤ × ℤ) × ℤ
+  Set _ (Prim "%seen" [Word k]) t, marks, raw, n  ↦ collect_term_marks t m2 r2 n2
+      where (m2, r2, n2) = k ≥ 0 ▷ (True ↦ find_number marks k ▷ (Some _ ↦ (marks, raw, n); None ↦ (put_number marks k n, (n, k) ∷ raw, n + 1)); False ↦ (marks, raw, n))
+  Set _ _ t, marks, raw, n                        ↦ collect_term_marks t marks raw n
+  Branch _ a b, marks, raw, n                     ↦ collect_term_marks a marks raw n ▷ (m2, r2, n2 ↦ collect_term_marks b m2 r2 n2)
+  Join _ _ a b, marks, raw, n                     ↦ collect_term_marks a marks raw n ▷ (m2, r2, n2 ↦ collect_term_marks b m2 r2 n2)
+  Loops stages t, marks, raw, n                   ↦ collect_stages_marks stages marks raw n ▷ (m2, r2, n2 ↦ collect_term_marks t m2 r2 n2)
+  Invoke _ _ _ (Some (_, other)) t, marks, raw, n  ↦ collect_term_marks other marks raw n ▷ (m2, r2, n2 ↦ collect_term_marks t m2 r2 n2)
+  Invoke _ _ _ None t, marks, raw, n              ↦ collect_term_marks t marks raw n
+  Alive _ t, marks, raw, n                        ↦ collect_term_marks t marks raw n
+  Mind _ t, marks, raw, n                         ↦ collect_term_marks t marks raw n
+  _, marks, raw, n                                ↦ (marks, raw, n)
+
+collect_stages_marks : List Stage × Numbered ℤ × List (ℤ × ℤ) × ℤ → Numbered ℤ × List (ℤ × ℤ) × ℤ
+  [], marks, raw, n                     ↦ (marks, raw, n)
+  Stage _ _ body ∷ rest, marks, raw, n  ↦ collect_term_marks body marks raw n ▷ (m2, r2, n2 ↦ collect_stages_marks rest m2 r2 n2)
+
+Emit = Emit {var_map : Slots ℤ, next_slot : ℤ, rev_code : List Int32, pc : ℤ, rev_consts : List Data, const_count : ℤ, rev_texts : List Text, text_count : ℤ, rev_extras : List Extra, extra_count : ℤ, next_block : ℤ, block_pcs : Slots ℤ, fixups : List (ℤ × ℤ), ok : Bool}
+
+LabelInfo = LabelInfo ℤ (List ℤ)
+
+compile_def : Table ℤ × Numbered ℤ × Def → Compiled
+  ids, marks, d ↦ Compiled {name = d.name, arity = #d.params, slots = em1.next_slot, raw = d.raw, closed = d.closed, returns_one = always_gives_one d.body, code = finalized_code em1.rev_code em1.pc em1.block_pcs em1.fixups, consts = reversed_data_array em1.rev_consts em1.const_count, texts = reversed_text_array em1.rev_texts em1.text_count, extras = reversed_extra_array em1.rev_extras em1.extra_count, safe = em1.ok ∧ labels_ok ∧ params_ok ∧ fits_i32 em1.pc ∧ fits_i32 em1.next_slot, source = d}
+      where (var_map, defined, next_slot, params_ok) = bind_params d.params Vacant Vacant 0 True,
+            (all_labels, label_count, labels_ok) = gather_labels d.body Vacant 0 True,
+            reads_one = reads_var d.body 1,
+            em0 = Emit {var_map, next_slot, rev_code = [], pc = 0, rev_consts = [], const_count = 0, rev_texts = [], text_count = 0, rev_extras = [], extra_count = 0, next_block = label_count, block_pcs = Vacant, fixups = [], ok = True},
+            em1 = emit_term ids marks all_labels reads_one defined Vacant d.body em0
+
+always_gives_one : Term → Bool
+  Give [_]             ↦ True
+  Give _               ↦ False
+  Set _ _ t            ↦ always_gives_one t
+  Branch _ a b         ↦ always_gives_one a ∧ always_gives_one b
+  Join _ _ a b         ↦ always_gives_one a ∧ always_gives_one b
+  Loops stages t       ↦ always_gives_one_stages stages ∧ always_gives_one t
+  Invoke _ _ _ (Some (_, other)) t  ↦ always_gives_one other ∧ always_gives_one t
+  Invoke _ _ _ None t  ↦ always_gives_one t
+  Alive _ t            ↦ always_gives_one t
+  Mind _ t             ↦ always_gives_one t
+  _                    ↦ True
+
+always_gives_one_stages : List Stage → Bool
+  []                     ↦ True
+  Stage _ _ body ∷ rest  ↦ always_gives_one body ∧ always_gives_one_stages rest
+
+is_tail_give_one : ℤ × Term → Bool
+  v, Give [Var x]  ↦ v = x
+  v, Alive _ t     ↦ is_tail_give_one v t
+  v, Mind _ t      ↦ is_tail_give_one v t
+  _, _             ↦ False
+
+finalized_code : List Int32 × ℤ × Slots ℤ × List (ℤ × ℤ) → Array Int32
+  rev, size, block_pcs, fixups ↦ freeze (patch_code (fill_rev_i32 (array size (as_i32 0)) rev (size - 1)) block_pcs fixups)
+
+fill_rev_i32 : (Array Int32)¹ × List Int32 × ℤ → (Array Int32)¹
+  arr, [], _        ↦ arr
+  arr, x ∷ rest, i  ↦ fill_rev_i32 (put_at arr i x) rest (i - 1)   when i ≥ 0
+  arr, _, _         ↦ arr
+
+patch_code : (Array Int32)¹ × Slots ℤ × List (ℤ × ℤ) → (Array Int32)¹
+  arr, _, []                        ↦ arr
+  arr, block_pcs, (at, bid) ∷ rest  ↦ patch_code (slot_for block_pcs bid ▷ (Some target ↦ put_at arr at (as_i32 target); None ↦ arr)) block_pcs rest
+
+reversed_data_array : List Data × ℤ → Array Data
+  rev, n ↦ freeze (fill_rev_data (array n default_data) rev (n - 1))
+
+fill_rev_data : (Array Data)¹ × List Data × ℤ → (Array Data)¹
+  arr, [], _        ↦ arr
+  arr, x ∷ rest, i  ↦ fill_rev_data (put_at arr i x) rest (i - 1)   when i ≥ 0
+  arr, _, _         ↦ arr
+
+reversed_text_array : List Text × ℤ → Array Text
+  rev, n ↦ freeze (fill_rev_text (array n "") rev (n - 1))
+
+fill_rev_text : (Array Text)¹ × List Text × ℤ → (Array Text)¹
+  arr, [], _        ↦ arr
+  arr, x ∷ rest, i  ↦ fill_rev_text (put_at arr i x) rest (i - 1)   when i ≥ 0
+  arr, _, _         ↦ arr
+
+reversed_extra_array : List Extra × ℤ → Array Extra
+  rev, n ↦ freeze (fill_rev_extra (array n (ExtraAtoms (freeze (array 0 (as_i32 0))))) rev (n - 1))
+
+fill_rev_extra : (Array Extra)¹ × List Extra × ℤ → (Array Extra)¹
+  arr, [], _        ↦ arr
+  arr, x ∷ rest, i  ↦ fill_rev_extra (put_at arr i x) rest (i - 1)   when i ≥ 0
+  arr, _, _         ↦ arr
+
+i32_array : List Int32 → Array Int32
+  xs ↦ freeze (fill_fwd_i32 (array (#xs) (as_i32 0)) xs 0)
+
+fill_fwd_i32 : (Array Int32)¹ × List Int32 × ℤ → (Array Int32)¹
+  arr, [], _        ↦ arr
+  arr, x ∷ rest, i  ↦ fill_fwd_i32 (put_at arr i x) rest (i + 1)
+
+bind_params : List ℤ × Slots ℤ × Slots 𝟙 × ℤ × Bool → Slots ℤ × Slots 𝟙 × ℤ × Bool
+  [], vm, def, n, ok        ↦ (vm, def, n, ok)
+  v ∷ rest, vm, def, n, ok  ↦ v ≥ 0 ∧ slot_for vm v = None ▷ (
+      True ↦ bind_params rest (with_slot vm v n) (with_slot def v ()) (n + 1) ok;
+      False ↦ bind_params rest vm def n False)
+
+gather_labels : Term × Slots LabelInfo × ℤ × Bool → Slots LabelInfo × ℤ × Bool
+  Set _ _ t, ls, n, ok            ↦ gather_labels t ls n ok
+  Branch _ a b, ls, n, ok         ↦ gather_labels a ls n ok ▷ (ls1, n1, ok1 ↦ gather_labels b ls1 n1 ok1)
+  Join l vs a b, ls, n, ok        ↦ l ≥ 0 ∧ slot_for ls l = None ∧ valid_vars vs Vacant ▷ (
+      True ↦ gather_labels a (with_slot ls l (LabelInfo n vs)) (n + 1) ok ▷ (ls1, n1, ok1 ↦ gather_labels b ls1 n1 ok1);
+      False ↦ (ls, n, False))
+  Loops stages t, ls, n, ok       ↦ gather_stages stages ls n ok ▷ (ls1, n1, ok1 ↦ gather_labels t ls1 n1 ok1)
+  Invoke _ _ _ (Some (_, other)) t, ls, n, ok  ↦ gather_labels other ls n ok ▷ (ls1, n1, ok1 ↦ gather_labels t ls1 n1 ok1)
+  Invoke _ _ _ None t, ls, n, ok  ↦ gather_labels t ls n ok
+  Alive _ t, ls, n, ok            ↦ gather_labels t ls n ok
+  Mind _ t, ls, n, ok             ↦ gather_labels t ls n ok
+  _, ls, n, ok                    ↦ (ls, n, ok)
+
+gather_stages : List Stage × Slots LabelInfo × ℤ × Bool → Slots LabelInfo × ℤ × Bool
+  [], ls, n, ok                      ↦ (ls, n, ok)
+  Stage l vs body ∷ rest, ls, n, ok  ↦ l ≥ 0 ∧ slot_for ls l = None ∧ valid_vars vs Vacant ▷ (
+      True ↦ gather_labels body (with_slot ls l (LabelInfo n vs)) (n + 1) ok ▷ (ls1, n1, ok1 ↦ gather_stages rest ls1 n1 ok1);
+      False ↦ (ls, n, False))
+
+valid_vars : List ℤ × Slots 𝟙 → Bool
+  [], _         ↦ True
+  v ∷ vs, seen  ↦ v ≥ 0 ∧ slot_for seen v = None ∧ valid_vars vs (with_slot seen v ())
+
+reads_var : Term × ℤ → Bool
+  Give found, v                  ↦ reads_atoms found v
+  Throw a, v                     ↦ reads_atom a v
+  Set _ op t, v                  ↦ reads_op op v ∨ reads_var t v
+  Branch asked a b, v            ↦ reads_test asked v ∨ reads_var a v ∨ reads_var b v
+  Join _ _ a b, v                ↦ reads_var a v ∨ reads_var b v
+  Loops stages t, v              ↦ reads_stages stages v ∨ reads_var t v
+  Goto _ found, v                ↦ reads_atoms found v
+  Invoke _ f found failing t, v  ↦ reads_callee f v ∨ reads_atoms found v ∨ (failing ▷ (Some (_, other) ↦ reads_var other v; None ↦ False)) ∨ reads_var t v
+  Alive _ t, v                   ↦ reads_var t v
+  Mind _ t, v                    ↦ reads_var t v
+  Stop _, _                      ↦ False
+
+reads_stages : List Stage × ℤ → Bool
+  [], _                  ↦ False
+  Stage _ _ b ∷ rest, v  ↦ reads_var b v ∨ reads_stages rest v
+
+reads_atom : Atom × ℤ → Bool
+  Var x, v  ↦ x = v
+  _, _      ↦ False
+
+reads_atoms : List Atom × ℤ → Bool
+  [], _        ↦ False
+  a ∷ rest, v  ↦ reads_atom a v ∨ reads_atoms rest v
+
+reads_test : Test × ℤ → Bool
+  Compare _ a b, v  ↦ reads_atom a v ∨ reads_atom b v
+  Shaped a _ _, v   ↦ reads_atom a v
+  Equal a b, v      ↦ reads_atom a v ∨ reads_atom b v
+  SameText a b, v   ↦ reads_atom a v ∨ reads_atom b v
+  Ordered _ a b, v  ↦ reads_atom a v ∨ reads_atom b v
+
+reads_op : Op × ℤ → Bool
+  Math _ a b, v        ↦ reads_atom a v ∨ reads_atom b v
+  Read a _ _, v        ↦ reads_atom a v
+  Make _ found _, v    ↦ reads_atoms found v
+  Lambda _ _ found, v  ↦ reads_atoms found v
+  Truth asked, v       ↦ reads_test asked v
+  Prim _ found, v      ↦ reads_atoms found v
+
+reads_callee : Callee × ℤ → Bool
+  Through a, v  ↦ reads_atom a v
+  Feeding a, v  ↦ reads_atom a v
+  Direct _, _   ↦ False
+
+push_w : ℤ × Emit → Emit
+  w, em ↦ fits_i32 w ▷ (
+      True ↦ em {rev_code = as_i32 w ∷ em.rev_code, pc = em.pc + 1};
+      False ↦ em {rev_code = as_i32 0 ∷ em.rev_code, pc = em.pc + 1, ok = False})
+
+push_i32 : Int32 × Emit → Emit
+  w, em ↦ em {rev_code = w ∷ em.rev_code, pc = em.pc + 1}
+
+push_fixup : ℤ × Emit → Emit
+  bid, em ↦ em {rev_code = as_i32 0 ∷ em.rev_code, pc = em.pc + 1, fixups = (em.pc, bid) ∷ em.fixups}
+
+add_const : Data × Emit → ℤ × Emit
+  x, em ↦ (em.const_count, em {rev_consts = x ∷ em.rev_consts, const_count = em.const_count + 1})
+
+add_text : Text × Emit → ℤ × Emit
+  w, em ↦ (em.text_count, em {rev_texts = w ∷ em.rev_texts, text_count = em.text_count + 1})
+
+add_extra : Extra × Emit → ℤ × Emit
+  ex, em ↦ (em.extra_count, em {rev_extras = ex ∷ em.rev_extras, extra_count = em.extra_count + 1})
+
+ensure_slot : ℤ × Emit → Int32 × Emit
+  v, em ↦ v < 0 ▷ (
+      True ↦ (as_i32 0, em {ok = False});
+      False ↦ slot_for em.var_map v ▷ (
+          Some s ↦ (as_i32 s, em);
+          None ↦ (as_i32 em.next_slot, em {var_map = with_slot em.var_map v em.next_slot, next_slot = em.next_slot + 1})))
+
+ensure_slots : List ℤ × Slots 𝟙 × Emit → List Int32 × Slots 𝟙 × Emit
+  [], def, em      ↦ ([], def, em)
+  v ∷ vs, def, em  ↦ ensure_slot v em ▷ (s, em1 ↦ ensure_slots vs (with_slot def v ()) em1 ▷ (ss, def2, em2 ↦ (s ∷ ss, def2, em2)))
+
+encode_atom : Slots 𝟙 × Atom × Emit → Int32 × Emit
+  def, Var v, em    ↦ slot_for def v ▷ (
+      Some _ ↦ slot_for em.var_map v ▷ (Some s ↦ (as_i32 s, em); None ↦ (as_i32 0, em {ok = False}));
+      None ↦ (as_i32 0, em {ok = False}))
+  _, Word n, em     ↦ add_const (Number n) em ▷ (ci, em1 ↦ (as_i32 (-1 - ci), em1))
+  _, Numeral n, em  ↦ add_const (Number (small n)) em ▷ (ci, em1 ↦ (as_i32 (-1 - ci), em1))
+  _, Quoted t, em   ↦ add_const (Letters t) em ▷ (ci, em1 ↦ (as_i32 (-1 - ci), em1))
+  _, Fixed w, em    ↦ add_const (Code w []) em ▷ (ci, em1 ↦ (as_i32 (-1 - ci), em1))
+
+encode_atoms : Slots 𝟙 × List Atom × Emit → List Int32 × Emit
+  _, [], em          ↦ ([], em)
+  def, a ∷ rest, em  ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atoms def rest em1 ▷ (cas, em2 ↦ (ca ∷ cas, em2)))
+
+math_code : Text → ℤ
+  "+"     ↦ math_add
+  "-"     ↦ math_sub
+  "*"     ↦ math_mul
+  "/"     ↦ math_div
+  "mod"   ↦ math_mod
+  "and"   ↦ math_and
+  "or"    ↦ math_or
+  "xor"   ↦ math_xor
+  "^"     ↦ math_not
+  "~"     ↦ math_neg
+  "≫"     ↦ math_shr
+  "≪"     ↦ math_shl
+  "%+"    ↦ math_raw_add
+  "%-"    ↦ math_raw_sub
+  "%*"    ↦ math_raw_mul
+  "%∧"    ↦ math_raw_and
+  "%∨"    ↦ math_raw_or
+  "%⊕"    ↦ math_raw_xor
+  "%≪"    ↦ math_raw_shl
+  "%≫"    ↦ math_raw_shr
+  "%sar"  ↦ math_raw_sar
+  "%⋘"    ↦ math_raw_rot
+  "%⊠"    ↦ math_raw_hi
+  _       ↦ math_other
+
+fast_prim1 : Text → ℤ
+  "%thaw"         ↦ prim_thaw
+  "%data"         ↦ prim_thaw
+  "%raw_word"     ↦ prim_raw_word
+  "%raw_secret"   ↦ prim_raw_word
+  "%box_word"     ↦ prim_box_word
+  "%box_secret"   ↦ prim_box_word
+  "%tag_word"     ↦ prim_tag_word
+  "%scalars"      ↦ prim_scalars
+  "%hash_text"    ↦ prim_hash_text
+  "%system_size"  ↦ prim_sys_size
+  "%system_tag"   ↦ prim_sys_tag
+  _               ↦ -1
+
+has_prim_cost : Text → Bool
+  "%append"           ↦ True
+  "%reverse_onto"     ↦ True
+  "%reverse"          ↦ True
+  "%length"           ↦ True
+  "%join"             ↦ True
+  "%part"             ↦ True
+  "%shelf"            ↦ True
+  "%system_part"      ↦ True
+  "%system_copy"      ↦ True
+  "%system_repeat"    ↦ True
+  "%system_word_at"   ↦ True
+  "%system_put_word"  ↦ True
+  _                   ↦ False
+
+emit_op : Numbered ℤ × Slots 𝟙 × Int32 × Op × Emit → Emit
+  _, def, slot, Math "+" a b, em              ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦
+      push_i32 cb (push_i32 ca (push_i32 slot (push_w op_add em2)))))
+  _, def, slot, Math "-" a b, em              ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦
+      push_i32 cb (push_i32 ca (push_i32 slot (push_w op_sub em2)))))
+  _, def, slot, Math w a b, em                ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦
+      math_code w ▷ (mc ↦ mc = math_other ▷ (
+          True ↦ add_text w em2 ▷ (ti, em3 ↦ push_i32 cb (push_i32 ca (push_w (math_other + ti) (push_i32 slot (push_w op_math em3)))));
+          False ↦ push_i32 cb (push_i32 ca (push_w mc (push_i32 slot (push_w op_math em2))))))))
+  _, def, slot, Read a 1 _, em                ↦ encode_atom def a em ▷ (ca, em1 ↦ push_i32 ca (push_i32 slot (push_w op_read1 em1)))
+  _, def, slot, Read a 2 _, em                ↦ encode_atom def a em ▷ (ca, em1 ↦ push_i32 ca (push_i32 slot (push_w op_read2 em1)))
+  _, def, slot, Read a 3 _, em                ↦ encode_atom def a em ▷ (ca, em1 ↦ push_i32 ca (push_i32 slot (push_w op_read3 em1)))
+  _, def, slot, Read a at _, em               ↦ encode_atom def a em ▷ (ca, em1 ↦ push_w at (push_i32 ca (push_i32 slot (push_w op_read_n em1))))
+  _, def, slot, Make kind found _, em         ↦ encode_atoms def found em ▷ (cas, em1 ↦ kind = instance_kind ▷ (
+      True ↦ add_extra (ExtraAtoms (i32_array cas)) em1 ▷ (ei, em2 ↦ push_w ei (push_i32 slot (push_w op_make_machine em2)));
+      False ↦ cas ▷ (
+          [] ↦ add_const (Cell kind []) em1 ▷ (ci, em2 ↦ push_w ci (push_i32 slot (push_w op_const em2)));
+          [c1] ↦ push_i32 c1 (push_w kind (push_i32 slot (push_w op_make1 em1)));
+          [c1, c2] ↦ push_i32 c2 (push_i32 c1 (push_w kind (push_i32 slot (push_w op_make2 em1))));
+          [c1, c2, c3] ↦ push_i32 c3 (push_i32 c2 (push_i32 c1 (push_w kind (push_i32 slot (push_w op_make3 em1)))));
+          [c1, c2, c3, c4] ↦ push_i32 c4 (push_i32 c3 (push_i32 c2 (push_i32 c1 (push_w kind (push_i32 slot (push_w op_make4 em1))))));
+          _ ↦ add_extra (ExtraAtoms (i32_array cas)) em1 ▷ (ei, em2 ↦ push_w ei (push_w kind (push_i32 slot (push_w op_make_n em2)))))))
+  _, def, slot, Lambda w _ found, em          ↦ encode_atoms def found em ▷ (cas, em1 ↦ cas ▷ (
+      [] ↦ add_const (Code w []) em1 ▷ (ci, em2 ↦ push_w ci (push_i32 slot (push_w op_const em2)));
+      [c1] ↦ add_text w em1 ▷ (ti, em2 ↦ push_i32 c1 (push_w ti (push_i32 slot (push_w op_code1 em2))));
+      [c1, c2] ↦ add_text w em1 ▷ (ti, em2 ↦ push_i32 c2 (push_i32 c1 (push_w ti (push_i32 slot (push_w op_code2 em2)))));
+      _ ↦ add_text w em1 ▷ (ti, em2 ↦ add_extra (ExtraAtoms (i32_array cas)) em2 ▷ (ei, em3 ↦ push_w ei (push_w ti (push_i32 slot (push_w op_code_n em3)))))))
+  _, def, slot, Truth asked, em               ↦ emit_truth def slot asked em
+  marks, _, slot, Prim "%seen" [Word k], em   ↦ k ≥ 0 ▷ (
+      True ↦ find_number marks k ▷ (
+          Some id ↦ push_w 1 (push_w id (push_i32 slot (push_w op_seen_set em)));
+          None ↦ push_w 0 (push_w k (push_i32 slot (push_w op_seen_set em))));
+      False ↦ push_w 0 (push_w k (push_i32 slot (push_w op_seen_set em))))
+  _, def, slot, Prim "%set_state" [m, x], em  ↦ encode_atom def m em ▷ (cm, em1 ↦ encode_atom def x em1 ▷ (cx, em2 ↦
+      push_i32 cx (push_i32 cm (push_i32 slot (push_w op_set_state em2)))))
+  _, def, slot, Prim "%taken_state" [m], em   ↦ encode_atom def m em ▷ (cm, em1 ↦
+      push_i32 cm (push_i32 slot (push_w op_taken_state em1)))
+  _, def, slot, Prim "%size" [a, b], em       ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦
+      push_i32 cb (push_i32 ca (push_w prim_size (push_i32 slot (push_w op_prim_fast2 em2))))))
+  _, def, slot, Prim name [a], em             ↦ fast_prim1 name ▷ (fp ↦ fp ≥ 0 ▷ (
+      True ↦ encode_atom def a em ▷ (ca, em1 ↦ push_i32 ca (push_w fp (push_i32 slot (push_w op_prim_fast1 em1))));
+      False ↦ emit_general_prim def slot name [a] em))
+  _, def, slot, Prim name found, em           ↦ emit_general_prim def slot name found em
+
+emit_general_prim : Slots 𝟙 × Int32 × Text × List Atom × Emit → Emit
+  def, slot, name, found, em ↦ encode_atoms def found em ▷ (cas, em1 ↦
+      add_text w em1 ▷ (ti, em2 ↦ add_extra (ExtraAtoms (i32_array cas)) em2 ▷ (ei, em3 ↦
+          push_w ei (push_w ti (push_i32 slot (push_w (has_prim_cost w ▷ (True ↦ op_prim_cost; False ↦ op_prim_free)) em3))))))
+      where w = name ▷ ("%spliced" ↦ "%append"; _ ↦ name)
+
+emit_truth : Slots 𝟙 × Int32 × Test × Emit → Emit
+  def, slot, Compare c a b, em    ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦ push_i32 cb (push_i32 ca (push_w c (push_i32 slot (push_w op_truth_cmp em2))))))
+  def, slot, Ordered c a b, em    ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦ push_i32 cb (push_i32 ca (push_w c (push_i32 slot (push_w op_truth_cmp em2))))))
+  def, slot, Shaped a kind n, em  ↦ encode_atom def a em ▷ (ca, em1 ↦ push_w n (push_w kind (push_i32 ca (push_i32 slot (push_w op_truth_shaped em1)))))
+  def, slot, Equal a b, em        ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦ push_i32 cb (push_i32 ca (push_i32 slot (push_w op_truth_eq em2)))))
+  def, slot, SameText a b, em     ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦ push_i32 cb (push_i32 ca (push_i32 slot (push_w op_truth_eq em2)))))
+
+emit_branch_test : Slots 𝟙 × Test × ℤ × Emit → Emit
+  def, Compare c a b, bid, em    ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦ push_fixup bid (push_i32 cb (push_i32 ca (push_w c (push_w op_branch_cmp em2))))))
+  def, Ordered c a b, bid, em    ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦ push_fixup bid (push_i32 cb (push_i32 ca (push_w c (push_w op_branch_cmp em2))))))
+  def, Shaped a kind n, bid, em  ↦ encode_atom def a em ▷ (ca, em1 ↦ push_fixup bid (push_w n (push_w kind (push_i32 ca (push_w op_branch_shaped em1)))))
+  def, Equal a b, bid, em        ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦ push_fixup bid (push_i32 cb (push_i32 ca (push_w op_branch_eq em2)))))
+  def, SameText a b, bid, em     ↦ encode_atom def a em ▷ (ca, em1 ↦ encode_atom def b em1 ▷ (cb, em2 ↦ push_fixup bid (push_i32 cb (push_i32 ca (push_w op_branch_eq em2)))))
+
+emit_term : Table ℤ × Numbered ℤ × Slots LabelInfo × Bool × Slots 𝟙 × Slots (ℤ × List Int32) × Term × Emit → Emit
+  _, _, _, _, def, _, Give found, em                    ↦ encode_atoms def found em ▷ (cas, em1 ↦ cas ▷ (
+      [] ↦ push_w op_give0 em1;
+      [c1] ↦ push_i32 c1 (push_w op_give1 em1);
+      _ ↦ add_extra (ExtraAtoms (i32_array cas)) em1 ▷ (ei, em2 ↦ push_w ei (push_w op_give_n em2))))
+  _, _, _, _, def, _, Throw a, em                       ↦ encode_atom def a em ▷ (ca, em1 ↦ push_i32 ca (push_w op_throw em1))
+  _, _, _, _, _, _, Stop t, em                          ↦ add_text t em ▷ (ti, em1 ↦ push_w ti (push_w op_stop em1))
+  ids, marks, ls, r1, def, scope, Alive _ t, em         ↦ emit_term ids marks ls r1 def scope t em
+  ids, marks, ls, r1, def, scope, Mind _ t, em          ↦ emit_term ids marks ls r1 def scope t em
+  ids, marks, ls, r1, def, scope, Set 1 (Prim "%seen" [Word k]) t, em  ↦ emit_term ids marks ls r1 def scope t (k ≥ 0 ▷ (
+      True ↦ find_number marks k ▷ (Some id ↦ push_w id (push_w op_mark em); None ↦ push_w k (push_w op_mark_raw em));
+      False ↦ push_w k (push_w op_mark_raw em)))   when ¬ r1
+  ids, marks, ls, r1, def, scope, Set v op t, em        ↦ ensure_slot v em ▷ (slot, em1 ↦
+      emit_term ids marks ls r1 (with_slot def v ()) scope t (emit_op marks def slot op em1))
+  ids, marks, ls, r1, def, scope, Branch asked a b, em  ↦ em.next_block ▷ (bid ↦
+      emit_branch_test def asked bid (em {next_block = bid + 1}) ▷ (em1 ↦
+      emit_term ids marks ls r1 def scope a em1 ▷ (em2 ↦
+          emit_term ids marks ls r1 def scope b (em2 {block_pcs = with_slot em2.block_pcs bid em2.pc}))))
+  ids, marks, ls, r1, def, scope, Join l vs a b, em     ↦ slot_for ls l ▷ (
+      Some (LabelInfo lid _) ↦ ensure_slots vs def em ▷ (vslots, def_a, em1 ↦
+      with_slot scope l (lid, vslots) ▷ (scope2 ↦
+      emit_term ids marks ls r1 def scope2 b em1 ▷ (em2 ↦
+          emit_term ids marks ls r1 def_a scope2 a (em2 {block_pcs = with_slot em2.block_pcs lid em2.pc}))));
+      None ↦ em {ok = False})
+  ids, marks, ls, r1, def, scope, Loops stages t, em    ↦ bind_stages stages ls scope em ▷ (scope2, em1 ↦
+      emit_term ids marks ls r1 def scope2 t em1 ▷ (em2 ↦
+          emit_stages ids marks ls r1 def scope2 stages em2))
+  _, _, _, _, def, scope, Goto l found, em              ↦ slot_for scope l ▷ (
+      Some (lid, vslots) ↦ encode_atoms def found em ▷ (cas, em1 ↦ #vslots = #cas ▷ (
+      True ↦ emit_goto lid vslots cas em1;
+      False ↦ em1 {ok = False}));
+      None ↦ em {ok = False})
+  ids, marks, ls, r1, def, scope, Invoke [v] (Direct w) found None t, em  ↦ find ids w ▷ (
+      Some id ↦ is_tail_give_one v t ▷ (
+          True ↦ encode_atoms def found em ▷ (cas, em1 ↦ emit_tail id cas em1);
+          False ↦ encode_atoms def found em ▷ (cas, em1 ↦ ensure_slots [v] def em1 ▷ (vslots, def2, em2 ↦
+              emit_term ids marks ls r1 def2 scope t (emit_call ids def (Direct w) vslots cas (as_i32 0) (-1) em2))));
+      None ↦ encode_atoms def found em ▷ (cas, em1 ↦ ensure_slots [v] def em1 ▷ (vslots, def2, em2 ↦
+          emit_term ids marks ls r1 def2 scope t (emit_call ids def (Direct w) vslots cas (as_i32 0) (-1) em2))))   when v ≥ 0
+  ids, marks, ls, r1, def, scope, Invoke vs f found failing t, em  ↦ encode_atoms def found em ▷ (cas, em1 ↦
+      ensure_slots vs def em1 ▷ (vslots, def2, em2 ↦ failing ▷ (
+          None ↦ emit_term ids marks ls r1 def2 scope t (emit_call ids def f vslots cas (as_i32 0) (-1) em2);
+          Some (cv, other) ↦ ensure_slot cv em2 ▷ (cslot, em3 ↦ em3.next_block ▷ (bid ↦
+          emit_term ids marks ls r1 def2 scope t (emit_call ids def f vslots cas cslot bid (em3 {next_block = bid + 1})) ▷ (em4 ↦
+          emit_term ids marks ls r1 (with_slot def cv ()) scope other (em4 {block_pcs = with_slot em4.block_pcs bid em4.pc})))))))
+
+emit_tail : ℤ × List Int32 × Emit → Emit
+  id, [a1], em              ↦ push_i32 a1 (push_w id (push_w op_tail1 em))
+  id, [a1, a2], em          ↦ push_i32 a2 (push_i32 a1 (push_w id (push_w op_tail2 em)))
+  id, [a1, a2, a3], em      ↦ push_i32 a3 (push_i32 a2 (push_i32 a1 (push_w id (push_w op_tail3 em))))
+  id, [a1, a2, a3, a4], em  ↦ push_i32 a4 (push_i32 a3 (push_i32 a2 (push_i32 a1 (push_w id (push_w op_tail4 em)))))
+  id, cas, em               ↦ add_extra (ExtraAtoms (i32_array cas)) em ▷ (ei, em1 ↦ push_w ei (push_w id (push_w op_tail_n em1)))
+
+bind_stages : List Stage × Slots LabelInfo × Slots (ℤ × List Int32) × Emit → Slots (ℤ × List Int32) × Emit
+  [], _, scope, em                    ↦ (scope, em)
+  Stage l vs _ ∷ rest, ls, scope, em  ↦ slot_for ls l ▷ (
+      Some (LabelInfo lid _) ↦ ensure_slots vs Vacant em ▷ (vslots, _, em1 ↦
+      bind_stages rest ls (with_slot scope l (lid, vslots)) em1);
+      None ↦ (scope, em {ok = False}))
+
+emit_stages : Table ℤ × Numbered ℤ × Slots LabelInfo × Bool × Slots 𝟙 × Slots (ℤ × List Int32) × List Stage × Emit → Emit
+  _, _, _, _, _, _, [], em  ↦ em
+  ids, marks, ls, r1, def, scope, Stage l vs body ∷ rest, em  ↦ slot_for ls l ▷ (
+      Some (LabelInfo lid _) ↦ emit_term ids marks ls r1 (add_defined def vs) scope body (em {block_pcs = with_slot em.block_pcs lid em.pc}) ▷ (em1 ↦
+      emit_stages ids marks ls r1 def scope rest em1);
+      None ↦ em {ok = False})
+
+add_defined : Slots 𝟙 × List ℤ → Slots 𝟙
+  def, []      ↦ def
+  def, v ∷ vs  ↦ add_defined (with_slot def v ()) vs
+
+emit_goto : ℤ × List Int32 × List Int32 × Emit → Emit
+  lid, [], [], em                      ↦ push_fixup lid (push_w op_goto0 em)
+  lid, [v1], [a1], em                  ↦ push_i32 a1 (push_i32 v1 (push_fixup lid (push_w op_goto1 em)))
+  lid, [v1, v2], [a1, a2], em          ↦ push_i32 a2 (push_i32 a1 (push_i32 v2 (push_i32 v1 (push_fixup lid (push_w op_goto2 em)))))
+  lid, [v1, v2, v3], [a1, a2, a3], em  ↦ push_i32 a3 (push_i32 a2 (push_i32 a1 (push_i32 v3 (push_i32 v2 (push_i32 v1 (push_fixup lid (push_w op_goto3 em)))))))
+  lid, vs, cas, em                     ↦ add_extra (ExtraGoto (i32_array vs) (i32_array cas)) em ▷ (ei, em1 ↦ push_w ei (push_fixup lid (push_w op_goto_n em1)))
+
+emit_catch : Int32 × ℤ × Emit → Emit
+  cslot, bid, em  ↦ push_w (-1) (push_i32 cslot em)   when bid < 0
+  cslot, bid, em  ↦ push_fixup bid (push_i32 cslot em)
+
+emit_call : Table ℤ × Slots 𝟙 × Callee × List Int32 × List Int32 × Int32 × ℤ × Emit → Emit
+  ids, _, Direct w, [v], [a1], cslot, bid, em              ↦ find ids w ▷ (
+      Some id ↦ emit_catch cslot bid (push_i32 a1 (push_w id (push_i32 v (push_w op_call1 em))));
+      None ↦ emit_other_call [v] (DirectMissing w) [a1] cslot bid em)
+  ids, _, Direct w, [v], [a1, a2], cslot, bid, em          ↦ find ids w ▷ (
+      Some id ↦ emit_catch cslot bid (push_i32 a2 (push_i32 a1 (push_w id (push_i32 v (push_w op_call2 em)))));
+      None ↦ emit_other_call [v] (DirectMissing w) [a1, a2] cslot bid em)
+  ids, _, Direct w, [v], [a1, a2, a3], cslot, bid, em      ↦ find ids w ▷ (
+      Some id ↦ emit_catch cslot bid (push_i32 a3 (push_i32 a2 (push_i32 a1 (push_w id (push_i32 v (push_w op_call3 em))))));
+      None ↦ emit_other_call [v] (DirectMissing w) [a1, a2, a3] cslot bid em)
+  ids, _, Direct w, [v], [a1, a2, a3, a4], cslot, bid, em  ↦ find ids w ▷ (
+      Some id ↦ emit_catch cslot bid (push_i32 a4 (push_i32 a3 (push_i32 a2 (push_i32 a1 (push_w id (push_i32 v (push_w op_call4 em)))))));
+      None ↦ emit_other_call [v] (DirectMissing w) [a1, a2, a3, a4] cslot bid em)
+  ids, _, Direct w, vs, cas, cslot, bid, em                ↦ find ids w ▷ (
+      Some id ↦ add_extra (ExtraDirect (i32_array vs) (i32_array cas)) em ▷ (ei, em1 ↦
+      emit_catch cslot bid (push_w ei (push_w id (push_w op_call_direct_n em1))));
+      None ↦ emit_other_call vs (DirectMissing w) cas cslot bid em)
+  _, def, Through a, [v], [a1], cslot, bid, em             ↦ encode_atom def a em ▷ (ca, em1 ↦
+      emit_catch cslot bid (push_i32 a1 (push_i32 ca (push_i32 v (push_w op_through1 em1)))))
+  _, def, Through a, [v], [a1, a2], cslot, bid, em         ↦ encode_atom def a em ▷ (ca, em1 ↦
+      emit_catch cslot bid (push_i32 a2 (push_i32 a1 (push_i32 ca (push_i32 v (push_w op_through2 em1))))))
+  _, def, Through a, vs, cas, cslot, bid, em               ↦ encode_atom def a em ▷ (ca, em1 ↦ emit_other_call vs (ThroughCode ca) cas cslot bid em1)
+  _, def, Feeding a, vs, cas, cslot, bid, em               ↦ encode_atom def a em ▷ (ca, em1 ↦ emit_other_call vs (FeedingCode ca) cas cslot bid em1)
+
+emit_other_call : List Int32 × CodeCallee × List Int32 × Int32 × ℤ × Emit → Emit
+  vs, callee, cas, cslot, bid, em ↦ add_extra (ExtraCall (i32_array vs) callee (i32_array cas)) em ▷ (ei, em1 ↦
+      emit_catch cslot bid (push_w ei (push_w op_call_other em1)))
+
+state_from_run : Run → State
+  run ↦ State {machines = run.machines, next = run.next, tracker = TreeSeen run.seen, is_new = run.is_new, largest = run.largest, wide_limit = run.largest > largest_word, observed = run.observed}
+
+run_from_state : ℤ × ℤ × State → Run
+  fuel, depth, st ↦ Run {fuel, machines = st.machines, next = st.next, depth, seen = st.tracker ▷ (TreeSeen s ↦ s; BitsSeen _ _ s ↦ s; QuietSeen ↦ Bare), is_new = st.is_new, largest = st.largest, observed = st.observed}
+
+quiet_state : State = State {machines = Bare, next = 0, tracker = QuietSeen, is_new = False, largest = largest_product, wide_limit = True, observed = None}
+
+covered_state : Covered → State
+  Covered bits extra ↦ State {machines = Bare, next = 0, tracker = BitsSeen bits [] extra, is_new = False, largest = largest_product, wide_limit = True, observed = None}
+
+commit_covered : Covered × Tracker → Covered
+  Covered bits _, BitsSeen _ [] extra  ↦ Covered bits extra
+  Covered bits _, BitsSeen _ added extra  ↦ Covered (freeze (set_bits (thaw bits) added)) extra
+  old, _                               ↦ old
+
+set_bits : (Array Bits64)¹ × List ℤ → (Array Bits64)¹
+  arr, []         ↦ arr
+  arr, id ∷ rest  ↦ look_at arr word ▷ (a2, old ↦ set_bits (put_at a2 word (old ∨ (one_bits ≪ (id mod 64)))) rest)
+      where word = id / 64
+
+run_program : Program × Text × List Data × Run → List Data × Run ✗ Halt
+  program, w, xs, run ↦ call_named program (array initial_stack default_data) initial_stack 0 w xs run.fuel run.depth (state_from_run run) ▷ (
+      stack, _, fuel, st, reply ↦ drop_stack stack ▷ (_ ↦ finish_run fuel run.depth st reply))
+
+run_boxed : Program × Text × List Data × Run → List Data × Run ✗ Halt
+  program, w, xs, before ↦ lookup_id program w (state_from_run before) ▷ (
+      Some id, st ↦ item_at program.defs id ▷ (d ↦ d.raw ▷ (
+          True ↦ run_boxed_after program (w ⧺ ":boxed") (Code w [] ∷ xs) before.fuel before.depth st;
+          False ↦ call_id_entry program (array initial_stack default_data) initial_stack 0 d xs before.fuel before.depth st ▷ (
+          stack, _, fuel, st2, reply ↦ drop_stack stack ▷ (_ ↦ finish_run fuel before.depth st2 reply))));
+      None, st ↦ run_boxed_after program w xs before.fuel before.depth st)
+
+run_boxed_after : Program × Text × List Data × ℤ × ℤ × State → List Data × Run ✗ Halt
+  program, w, xs, fuel, depth, st ↦ call_named program (array initial_stack default_data) initial_stack 0 w xs fuel depth st ▷ (
+      stack, _, fuel2, st2, reply ↦ drop_stack stack ▷ (_ ↦ finish_run fuel2 depth st2 reply))
+
+run_boxed_quiet : Program × Text × List Data × ℤ → List Data × ℤ ✗ Halt
+  program, w, xs, fuel ↦ lookup.get program.names w ▷ (
+      Some id ↦ item_at program.defs id ▷ (d ↦ d.raw ▷ (
+          True ↦ finish_quiet (call_named program (array initial_stack default_data) initial_stack 0 (w ⧺ ":boxed") (Code w [] ∷ xs) fuel 0 quiet_state);
+          False ↦ finish_quiet (call_id_entry program (array initial_stack default_data) initial_stack 0 d xs fuel 0 quiet_state)));
+      None ↦ finish_quiet (call_named program (array initial_stack default_data) initial_stack 0 w xs fuel 0 quiet_state))
+
+finish_quiet : (Array Data)¹ × ℤ × ℤ × State × Reply → List Data × ℤ ✗ Halt
+  stack, _, fuel, st, reply ↦ drop_stack stack ▷ (_ ↦ reply ▷ (
+      One x ↦ ([x], fuel);
+      Many xs ↦ (xs, fuel);
+      RaisedData e ✗ Raised e (run_from_state fuel 0 st);
+      Halted h ✗ h))
+
+run_searched : Program × Text × List Data × ℤ × Covered → SearchResult
+  program, w, xs, fuel, covered ↦ lookup.get program.names w ▷ (
+      Some id ↦ item_at program.defs id ▷ (d ↦ d.raw ▷ (
+          True ↦ finish_search covered (call_named program (array initial_stack default_data) initial_stack 0 (w ⧺ ":boxed") (Code w [] ∷ xs) fuel 0 (covered_state covered));
+          False ↦ finish_search covered (call_id_entry program (array initial_stack default_data) initial_stack 0 d xs fuel 0 (covered_state covered))));
+      None ↦ finish_search covered (call_named program (array initial_stack default_data) initial_stack 0 w xs fuel 0 (covered_state covered)))
+
+finish_search : Covered × ((Array Data)¹ × ℤ × ℤ × State × Reply) → SearchResult
+  covered, (stack, _, fuel, st, reply) ↦ drop_stack stack ▷ (_ ↦ reply ▷ (
+      One x ↦ SearchValue [x] fuel st.is_new (commit_covered covered st.tracker);
+      Many xs ↦ SearchValue xs fuel st.is_new (commit_covered covered st.tracker);
+      RaisedData e ↦ SearchRaised e fuel st.is_new (commit_covered covered st.tracker);
+      Halted (Tired _) ↦ SearchTired;
+      Halted (Stuck t) ↦ SearchStuck t;
+      Halted (Raised e _) ↦ SearchRaised e fuel st.is_new (commit_covered covered st.tracker)))
+
+drop_stack : (Array Data)¹ → 𝟙
+  stack ↦ ()   where _ = freeze stack
+
+finish_run : ℤ × ℤ × State × Reply → List Data × Run ✗ Halt
+  fuel, depth, st, One x         ↦ ([x], run_from_state fuel depth st)
+  fuel, depth, st, Many xs       ↦ (xs, run_from_state fuel depth st)
+  fuel, depth, st, RaisedData e  ✗ Raised e (run_from_state fuel depth st)
+  _, _, _, Halted h              ✗ h
+
+observe_name : Text × State → State
+  w, st ↦ st.observed ▷ (
+      None ↦ st;
+      Some reads ↦ find reads w = None ▷ (True ↦ st {observed = Some (put reads w ())}; False ↦ st))
+
+lookup_id : Program × Text × State → Maybe ℤ × State
+  program, w, st ↦ (lookup.get program.names w, observe_name w st)
+
+grow_stack : (Array Data)¹ × ℤ × ℤ × ℤ → (Array Data)¹ × ℤ
+  stack, cap, used, need ↦ (copy_data (freeze stack) (array next_cap default_data) 0 used, next_cap)
+      where doubled = cap * 2, next_cap = need > doubled ▷ (True ↦ need; False ↦ doubled)
+
+copy_data : Array Data × (Array Data)¹ × ℤ × ℤ → (Array Data)¹
+  old, arr, i, n  ↦ copy_data old (put_at arr i (item_at old i)) (i + 1) n   when i < n
+  _, arr, _, _    ↦ arr
+
+write_list : (Array Data)¹ × ℤ × ℤ × List Data → (Array Data)¹
+  stack, _, _, []          ↦ stack
+  stack, _, left, _        ↦ stack   when left ≤ 0
+  stack, at, left, x ∷ xs  ↦ write_list (put_at stack at x) (at + 1) (left - 1) xs
+
+write_slot_arr : (Array Data)¹ × ℤ × Array Int32 × ℤ × ℤ × List Data → (Array Data)¹
+  stack, _, _, _, _, []          ↦ stack
+  stack, _, _, i, n, _           ↦ stack   when i ≥ n
+  stack, base, vs, i, n, x ∷ xs  ↦ write_slot_arr (put_at stack (base + item_at vs i) x) base vs (i + 1) n xs
+
+read_atom : (Array Data)¹ × Array Data × ℤ × ℤ → (Array Data)¹ × Data
+  stack, _, base, a    ↦ look_at stack (base + a)   when a ≥ 0
+  stack, consts, _, a  ↦ (stack, item_at consts (-1 - a))
+
+read_atom_arr : (Array Data)¹ × Array Data × ℤ × Array Int32 × ℤ × ℤ → (Array Data)¹ × List Data
+  stack, _, _, _, i, n             ↦ (stack, [])   when i ≥ n
+  stack, consts, base, args, i, n  ↦ read_atom stack consts base (item_at args i) ▷ (s1, x ↦ read_atom_arr s1 consts base args (i + 1) n ▷ (s2, xs ↦ (s2, x ∷ xs)))
+
+copy_args_arr : (Array Data)¹ × Array Data × ℤ × ℤ × Array Int32 × ℤ × ℤ → (Array Data)¹
+  stack, _, _, _, _, i, n               ↦ stack   when i ≥ n
+  stack, consts, base, dst, args, i, n  ↦ read_atom stack consts base (item_at args i) ▷ (s1, x ↦ copy_args_arr (put_at s1 (dst + i) x) consts base dst args (i + 1) n)
+
+call_named : Program × (Array Data)¹ × ℤ × ℤ × Text × List Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, stack, cap, base, w, xs, fuel, depth, st  ↦ lookup_id program w st ▷ (
+      Some id, st1 ↦ call_id_entry program stack cap base (item_at program.defs id) xs fuel depth st1;
+      None, st1 ↦ built_in_fast program stack cap base w xs fuel depth st1)
+
+call_id_entry : Program × (Array Data)¹ × ℤ × ℤ × Compiled × List Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  _, stack, cap, _, _, _, fuel, _, st                ↦ (stack, cap, fuel, st, Halted (Tired st.observed))                                 when fuel ≤ 0
+  _, stack, cap, _, _, _, fuel, depth, st            ↦ (stack, cap, fuel, st, Halted (Stuck "a function called itself too many times"))   when depth > deepest
+  program, stack, cap, base, d, xs, fuel, depth, st  ↦ d.safe ∧ #xs ≥ d.arity ▷ (
+      True ↦ base + d.slots ≤ cap ▷ (
+          True ↦ step program d d.code d.consts (write_list stack base d.arity xs) cap base 0 fuel depth st;
+          False ↦ grow_stack stack cap base (base + d.slots) ▷ (s1, cap1 ↦
+          step program d d.code d.consts (write_list s1 base d.arity xs) cap1 base 0 fuel depth st));
+      False ↦ run_fallback program stack cap d.source.name xs fuel depth st)
+
+run_fallback : Program × (Array Data)¹ × ℤ × Text × List Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  program, stack, cap, w, xs, fuel, depth, st ↦ evaluated program.table w xs (run_from_state fuel depth st) ▷ (
+      res, after ↦ (stack, cap, after.fuel, merge_fallback st after, Many res);
+      ✗ Raised e after ↦ (stack, cap, after.fuel, merge_fallback st after, RaisedData e);
+      ✗ halt ↦ (stack, cap, fuel, st, Halted halt))
+
+merge_fallback : State × Run → State
+  st, after ↦ st {machines = after.machines, next = after.next, tracker = st.tracker ▷ (TreeSeen _ ↦ TreeSeen after.seen; BitsSeen bits added _ ↦ BitsSeen bits added after.seen; QuietSeen ↦ QuietSeen), is_new = after.is_new, observed = after.observed}
+
+step : Program × Compiled × Array Int32 × Array Data × (Array Data)¹ × ℤ × ℤ × ℤ × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, d, code, consts, stack, cap, base, pc, fuel, depth, st  ↦ item_at code pc ▷ (op ↦ op < 16 ▷ (
+      False ↦ step_cold program d code consts stack cap base pc fuel depth st op;
+      True ↦ op < 8 ▷ (
+          True ↦ op < 4 ▷ (
+              True ↦ op < 2 ▷ (
+                  True ↦ op = 0 ▷ (
+                      True ↦ fuel - 1 ▷ (fuel1 ↦ item_at code (pc + 1) ▷ (id ↦ st.tracker ▷ (
+                          QuietSeen ↦ fuel1 ≤ 0 ▷ (True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed)); False ↦ step program d code consts stack cap base (pc + 2) fuel1 depth st);
+                          BitsSeen bits _ _ ↦ id ≥ 0 ∧ id / 64 < #bits ∧ (item_at bits (id / 64) ∧ (one_bits ≪ (id mod 64))) ≠ zero_bits ▷ (
+                          True ↦ fuel1 ≤ 0 ▷ (True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed)); False ↦ step program d code consts stack cap base (pc + 2) fuel1 depth st);
+                          False ↦ mark_seen program.raw_marks st id ▷ (st1 ↦ fuel1 ≤ 0 ▷ (True ↦ (stack, cap, fuel1, st1, Halted (Tired st1.observed)); False ↦ step program d code consts stack cap base (pc + 2) fuel1 depth st1)));
+                          TreeSeen _ ↦ mark_seen program.raw_marks st id ▷ (st1 ↦ fuel1 ≤ 0 ▷ (True ↦ (stack, cap, fuel1, st1, Halted (Tired st1.observed)); False ↦ step program d code consts stack cap base (pc + 2) fuel1 depth st1)))));
+                      False ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, y ↦
+                      fast_compared (item_at code (pc + 1)) x y ▷ (
+                      1 ↦ step program d code consts s2 cap base (pc + 5) fuel depth st;
+                      0 ↦ step program d code consts s2 cap base (item_at code (pc + 4)) fuel depth st;
+                      _ ↦ (s2, cap, fuel, st, Halted no_value)))));
+                  False ↦ op = 2 ▷ (
+                      True ↦ read_atom stack consts base (item_at code (pc + 1)) ▷ (s1, x ↦ x ▷ (
+                      Hole _ ↦ (s1, cap, fuel, st, Halted no_value);
+                      Cell k xs ↦ k = item_at code (pc + 2) ∧ #xs = item_at code (pc + 3) ▷ (
+                      True ↦ step program d code consts s1 cap base (pc + 5) fuel depth st;
+                      False ↦ step program d code consts s1 cap base (item_at code (pc + 4)) fuel depth st);
+                      Letters _ ↦ item_at code (pc + 2) = text_kind ▷ (
+                      True ↦ step program d code consts s1 cap base (pc + 5) fuel depth st;
+                      False ↦ step program d code consts s1 cap base (item_at code (pc + 4)) fuel depth st);
+                      _ ↦ step program d code consts s1 cap base (item_at code (pc + 4)) fuel depth st));
+                      False ↦ read_atom stack consts base (item_at code (pc + 1)) ▷ (s1, x ↦ (s1, cap, fuel, st, One x))));
+              False ↦ op < 6 ▷ (
+                  True ↦ op = 4 ▷ (
+                      True ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x ↦ x ▷ (
+                      Cell _ (r ∷ _) ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                      True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+                      False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 3) fuel1 depth st));
+                      _ ↦ read_fast x 1 st.machines ▷ (
+                          r, None ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                              True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+                              False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 3) fuel1 depth st));
+                          _, Some h ↦ (s1, cap, fuel - 1, st, Halted h))));
+                      False ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x ↦ x ▷ (
+                      Cell _ (_ ∷ r ∷ _) ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                      True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+                      False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 3) fuel1 depth st));
+                      Code _ (r ∷ _) ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                      True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+                      False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 3) fuel1 depth st));
+                      _ ↦ read_fast x 2 st.machines ▷ (
+                          r, None ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                              True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+                              False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 3) fuel1 depth st));
+                          _, Some h ↦ (s1, cap, fuel - 1, st, Halted h)))));
+                  False ↦ op = 6 ▷ (
+                      True ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, x2 ↦
+                          step program d code consts (put_at s2 (base + item_at code (pc + 1)) (Cell (item_at code (pc + 2)) [x1, x2])) cap base (pc + 5) fuel1 depth st))));
+                      False ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, y ↦
+                      (x, y) ▷ (
+                      Number a, Number b ↦ is_small a ∧ is_small b ▷ (
+                          True ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                              True ↦ (s2, cap, fuel1, st, Halted (Tired st.observed));
+                              False ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) (Number (small (a / 2 + b / 2)))) cap base (pc + 4) fuel1 depth st));
+                          False ↦ eval_math d.texts math_add x y (fuel - 1) st ▷ (
+                          fuel1, r, None ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) r) cap base (pc + 4) fuel1 depth st;
+                          fuel1, _, Some h ↦ (s2, cap, fuel1, st, Halted h)));
+                      _, _ ↦ eval_math d.texts math_add x y (fuel - 1) st ▷ (
+                      fuel1, r, None ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) r) cap base (pc + 4) fuel1 depth st;
+                      fuel1, _, Some h ↦ (s2, cap, fuel1, st, Halted h))))))));
+          False ↦ op < 12 ▷ (
+              True ↦ op < 10 ▷ (
+                  True ↦ op = 8 ▷ (
+                      True ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, y ↦
+                      (x, y) ▷ (
+                      Number a, Number b ↦ is_small a ∧ is_small b ▷ (
+                          True ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                              True ↦ (s2, cap, fuel1, st, Halted (Tired st.observed));
+                              False ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) (Number (small (a / 2 - b / 2)))) cap base (pc + 4) fuel1 depth st));
+                          False ↦ eval_math d.texts math_sub x y (fuel - 1) st ▷ (
+                          fuel1, r, None ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) r) cap base (pc + 4) fuel1 depth st;
+                          fuel1, _, Some h ↦ (s2, cap, fuel1, st, Halted h)));
+                      _, _ ↦ eval_math d.texts math_sub x y (fuel - 1) st ▷ (
+                      fuel1, r, None ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) r) cap base (pc + 4) fuel1 depth st;
+                      fuel1, _, Some h ↦ (s2, cap, fuel1, st, Halted h)))));
+                      False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, y ↦
+                      eval_math d.texts (item_at code (pc + 2)) x y (fuel - 1) st ▷ (
+                      fuel1, r, None ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) r) cap base (pc + 5) fuel1 depth st;
+                      fuel1, _, Some h ↦ (s2, cap, fuel1, st, Halted h)))));
+                  False ↦ op = 10 ▷ (
+                      True ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦
+                          step program d code consts (put_at s1 (base + item_at code (pc + 1)) (Cell (item_at code (pc + 2)) [x1])) cap base (pc + 4) fuel1 depth st)));
+                      False ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ step program d code consts (put_at stack (base + item_at code (pc + 1)) (item_at consts (item_at code (pc + 2)))) cap base (pc + 3) fuel1 depth st))));
+              False ↦ op < 14 ▷ (
+                  True ↦ op = 12 ▷ (
+                      True ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, x2 ↦
+                      call_direct_2 program s2 cap (base + d.slots) (item_at code (pc + 2)) x1 x2 (fuel - 1) (depth + 1) st ▷ (s3, cap2, fuel2, st2, reply ↦ reply ▷ (
+                      One r ↦ fuel2 > 0 ▷ (
+                          True ↦ step program d code consts (put_at s3 (base + item_at code (pc + 1)) r) cap2 base (pc + 7) fuel2 depth st2;
+                          False ↦ (s3, cap2, fuel2, st2, Halted (Tired st2.observed)));
+                      _ ↦ after_call_1 program d code consts s3 cap2 base (item_at code (pc + 1)) (item_at code (pc + 5)) (item_at code (pc + 6)) (pc + 7) fuel2 depth st2 reply))));
+                      False ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, x2 ↦
+                      tail_direct_2 program d.slots s2 cap base (item_at code (pc + 1)) x1 x2 (fuel - 1) (depth + 1) st)));
+                  False ↦ op = 14 ▷ (
+                      True ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦
+                      call_direct_1 program s1 cap (base + d.slots) (item_at code (pc + 2)) x1 (fuel - 1) (depth + 1) st ▷ (s2, cap2, fuel2, st2, reply ↦ reply ▷ (
+                      One r ↦ fuel2 > 0 ▷ (
+                          True ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) r) cap2 base (pc + 6) fuel2 depth st2;
+                          False ↦ (s2, cap2, fuel2, st2, Halted (Tired st2.observed)));
+                      _ ↦ after_call_1 program d code consts s2 cap2 base (item_at code (pc + 1)) (item_at code (pc + 4)) (item_at code (pc + 5)) (pc + 6) fuel2 depth st2 reply)));
+                      False ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ read_atom stack consts base (item_at code (pc + 4)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 5)) ▷ (s2, x2 ↦
+                          step program d code consts (put_at (put_at s2 (base + item_at code (pc + 2)) x1) (base + item_at code (pc + 3)) x2) cap base (item_at code (pc + 1)) fuel1 depth st))))))))))
+
+step_cold : Program × Compiled × Array Int32 × Array Data × (Array Data)¹ × ℤ × ℤ × ℤ × ℤ × ℤ × State × ℤ → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, d, code, consts, stack, cap, base, pc, fuel, depth, st, op  ↦ op < 32 ▷ (
+      True ↦ op < 24 ▷ (
+          True ↦ op < 20 ▷ (
+              True ↦ op < 18 ▷ (
+                  True ↦ op = 16 ▷ (
+                      True ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x1 ↦
+                      tail_direct_1 program d.slots s1 cap base (item_at code (pc + 1)) x1 (fuel - 1) (depth + 1) st);
+                      False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, x2 ↦ read_atom s2 consts base (item_at code (pc + 5)) ▷ (s3, x3 ↦
+                      call_direct_3 program s3 cap (base + d.slots) (item_at code (pc + 2)) x1 x2 x3 (fuel - 1) (depth + 1) st ▷ (s4, cap2, fuel2, st2, reply ↦
+                      after_call_1 program d code consts s4 cap2 base (item_at code (pc + 1)) (item_at code (pc + 6)) (item_at code (pc + 7)) (pc + 8) fuel2 depth st2 reply)))));
+                  False ↦ op = 18 ▷ (
+                      True ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, x2 ↦ read_atom s2 consts base (item_at code (pc + 4)) ▷ (s3, x3 ↦
+                      tail_direct_3 program d.slots s3 cap base (item_at code (pc + 1)) x1 x2 x3 (fuel - 1) (depth + 1) st)));
+                      False ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x ↦ x ▷ (
+                      Cell _ (_ ∷ _ ∷ r ∷ _) ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                      True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+                      False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 3) fuel1 depth st));
+                      Code _ (_ ∷ r ∷ _) ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                      True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+                      False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 3) fuel1 depth st));
+                      _ ↦ read_fast x 3 st.machines ▷ (
+                          r, None ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                              True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+                              False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 3) fuel1 depth st));
+                          _, Some h ↦ (s1, cap, fuel - 1, st, Halted h))))));
+              False ↦ op < 22 ▷ (
+                  True ↦ op = 20 ▷ (
+                      True ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, x2 ↦ read_atom s2 consts base (item_at code (pc + 5)) ▷ (s3, x3 ↦
+                          step program d code consts (put_at s3 (base + item_at code (pc + 1)) (Cell (item_at code (pc + 2)) [x1, x2, x3])) cap base (pc + 6) fuel1 depth st)))));
+                      False ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦
+                          step program d code consts (put_at s1 (base + item_at code (pc + 2)) x1) cap base (item_at code (pc + 1)) fuel1 depth st))));
+                  False ↦ op = 22 ▷ (
+                      True ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ read_atom stack consts base (item_at code (pc + 5)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 6)) ▷ (s2, x2 ↦ read_atom s2 consts base (item_at code (pc + 7)) ▷ (s3, x3 ↦
+                          step program d code consts (put_at (put_at (put_at s3 (base + item_at code (pc + 2)) x1) (base + item_at code (pc + 3)) x2) (base + item_at code (pc + 4)) x3) cap base (item_at code (pc + 1)) fuel1 depth st)))));
+                      False ↦ read_atom stack consts base (item_at code (pc + 1)) ▷ (s1, x ↦ read_atom s1 consts base (item_at code (pc + 2)) ▷ (s2, y ↦
+                      fast_same x y ▷ (
+                          True ↦ step program d code consts s2 cap base (pc + 4) fuel depth st;
+                          False ↦ step program d code consts s2 cap base (item_at code (pc + 3)) fuel depth st))))));
+          False ↦ op < 28 ▷ (
+              True ↦ op < 26 ▷ (
+                  True ↦ op = 24 ▷ (
+                      True ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x ↦
+                      read_fast x (item_at code (pc + 3)) st.machines ▷ (
+                      r, None ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 4) fuel1 depth st));
+                      _, Some h ↦ (s1, cap, fuel - 1, st, Halted h)));
+                      False ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, x2 ↦ read_atom s2 consts base (item_at code (pc + 5)) ▷ (s3, x3 ↦ read_atom s3 consts base (item_at code (pc + 6)) ▷ (s4, x4 ↦
+                          step program d code consts (put_at s4 (base + item_at code (pc + 1)) (Cell (item_at code (pc + 2)) [x1, x2, x3, x4])) cap base (pc + 7) fuel1 depth st)))))));
+                  False ↦ op = 26 ▷ (
+                      True ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+                          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+                          False ↦ item_at d.extras (item_at code (pc + 3)) ▷ (
+                          ExtraAtoms args ↦ read_atom_arr stack consts base args 0 (#args) ▷ (s1, xs ↦
+                          step program d code consts (put_at s1 (base + item_at code (pc + 1)) (Cell (item_at code (pc + 2)) xs)) cap base (pc + 4) fuel1 depth st);
+                          _ ↦ (stack, cap, fuel1, st, Halted (Stuck "a value is missing")))));
+                      False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, x2 ↦ read_atom s2 consts base (item_at code (pc + 5)) ▷ (s3, x3 ↦ read_atom s3 consts base (item_at code (pc + 6)) ▷ (s4, x4 ↦
+                      call_direct_4 program s4 cap (base + d.slots) (item_at code (pc + 2)) x1 x2 x3 x4 (fuel - 1) (depth + 1) st ▷ (s5, cap2, fuel2, st2, reply ↦
+                      after_call_1 program d code consts s5 cap2 base (item_at code (pc + 1)) (item_at code (pc + 7)) (item_at code (pc + 8)) (pc + 9) fuel2 depth st2 reply)))))));
+              False ↦ op < 30 ▷ (
+                  True ↦ op = 28 ▷ (
+                      True ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, x2 ↦ read_atom s2 consts base (item_at code (pc + 4)) ▷ (s3, x3 ↦ read_atom s3 consts base (item_at code (pc + 5)) ▷ (s4, x4 ↦
+                      tail_direct_4 program d.slots s4 cap base (item_at code (pc + 1)) x1 x2 x3 x4 (fuel - 1) (depth + 1) st))));
+                      False ↦ item_at d.extras (item_at code (pc + 2)) ▷ (
+                      ExtraDirect vs args ↦ call_direct_arr program consts stack cap base (base + d.slots) (item_at code (pc + 1)) args (fuel - 1) (depth + 1) st ▷ (s2, cap2, fuel2, st2, reply ↦
+                      after_call_n program d code consts s2 cap2 base vs (item_at code (pc + 3)) (item_at code (pc + 4)) (pc + 5) fuel2 depth st2 reply);
+                      _ ↦ (stack, cap, fuel, st, Halted (Stuck "a value is missing"))));
+                  False ↦ op = 30 ▷ (
+                      True ↦ item_at d.extras (item_at code (pc + 2)) ▷ (
+                      ExtraAtoms args ↦ tail_direct_n program d.slots consts stack cap base (item_at code (pc + 1)) args (fuel - 1) (depth + 1) st;
+                      _ ↦ (stack, cap, fuel, st, Halted (Stuck "a value is missing")));
+                      False ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, f ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, x1 ↦
+                      call_closure program s2 cap (base + d.slots) f [x1] (fuel - 1) (depth + 1) st ▷ (s3, cap2, fuel2, st2, reply ↦
+                      after_call_1 program d code consts s3 cap2 base (item_at code (pc + 1)) (item_at code (pc + 4)) (item_at code (pc + 5)) (pc + 6) fuel2 depth st2 reply)))))));
+      False ↦ step_rare program d code consts stack cap base pc fuel depth st op)
+
+step_rare : Program × Compiled × Array Int32 × Array Data × (Array Data)¹ × ℤ × ℤ × ℤ × ℤ × ℤ × State × ℤ → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, d, code, consts, stack, cap, base, pc, fuel, depth, st, op  ↦ op ▷ (
+      32 ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, f ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, x1 ↦ read_atom s2 consts base (item_at code (pc + 4)) ▷ (s3, x2 ↦
+      call_closure program s3 cap (base + d.slots) f [x1, x2] (fuel - 1) (depth + 1) st ▷ (s4, cap2, fuel2, st2, reply ↦
+      after_call_1 program d code consts s4 cap2 base (item_at code (pc + 1)) (item_at code (pc + 5)) (item_at code (pc + 6)) (pc + 7) fuel2 depth st2 reply))));
+      33 ↦ item_at d.extras (item_at code (pc + 1)) ▷ (
+      ExtraCall vs callee args ↦ read_atom_arr stack consts base args 0 (#args) ▷ (s1, xs ↦
+      call_other program consts s1 cap base (base + d.slots) callee xs (fuel - 1) (depth + 1) st ▷ (s2, cap2, fuel2, st2, reply ↦
+      after_call_n program d code consts s2 cap2 base vs (item_at code (pc + 2)) (item_at code (pc + 3)) (pc + 4) fuel2 depth st2 reply));
+      _ ↦ (stack, cap, fuel, st, Halted (Stuck "a value is missing")));
+      34 ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x ↦
+      eval_fast_prim1 (item_at code (pc + 2)) x ▷ (
+      r, None ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 4) fuel1 depth st));
+      _, Some h ↦ (s1, cap, fuel - 1, st, Halted h)));
+      35 ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, y ↦
+      x ▷ (
+          Row _ n _ ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+              True ↦ (s2, cap, fuel1, st, Halted (Tired st.observed));
+              False ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) (Number (small n))) cap base (pc + 5) fuel1 depth st));
+          _ ↦ primitive "%size" [x, y] ▷ (
+          r ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+              True ↦ (s2, cap, fuel1, st, Halted (Tired st.observed));
+              False ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) r) cap base (pc + 5) fuel1 depth st));
+          ✗ h ↦ (s2, cap, fuel - 1, st, Halted h)))));
+      36 ↦ item_at d.extras (item_at code (pc + 3)) ▷ (
+      ExtraAtoms args ↦ read_atom_arr stack consts base args 0 (#args) ▷ (s1, xs ↦
+      primitive (item_at d.texts (item_at code (pc + 2))) xs ▷ (
+      r ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 4) fuel1 depth st));
+      ✗ h ↦ (s1, cap, fuel - 1, st, Halted h)));
+      _ ↦ (stack, cap, fuel, st, Halted (Stuck "a value is missing")));
+      37 ↦ item_at d.extras (item_at code (pc + 3)) ▷ (
+      ExtraAtoms args ↦ read_atom_arr stack consts base args 0 (#args) ▷ (s1, xs ↦
+      item_at d.texts (item_at code (pc + 2)) ▷ (w ↦
+      primitive w xs ▷ (
+          r ↦ fuel - 1 - cost_of w xs ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+              True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+              False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) r) cap base (pc + 4) fuel1 depth st));
+          ✗ h ↦ (s1, cap, fuel - 1, st, Halted h))));
+      _ ↦ (stack, cap, fuel, st, Halted (Stuck "a value is missing")));
+      38 ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, y ↦
+      fast_compared (item_at code (pc + 2)) x y ▷ (
+      2 ↦ (s2, cap, fuel - 1, st, Halted no_value);
+      ok ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (s2, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) (Number (ok = 1 ▷ (True ↦ 3; False ↦ 1)))) cap base (pc + 5) fuel1 depth st)))));
+      39 ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x ↦ x ▷ (
+      Hole _ ↦ (s1, cap, fuel - 1, st, Halted no_value);
+      _ ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) (Number (shaped_answer x (item_at code (pc + 3)) (item_at code (pc + 4)) ▷ (True ↦ 3; False ↦ 1)))) cap base (pc + 5) fuel1 depth st))));
+      40 ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, x ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, y ↦
+      fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (s2, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) (Number (fast_same x y ▷ (True ↦ 3; False ↦ 1)))) cap base (pc + 4) fuel1 depth st))));
+      41 ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦
+          step program d code consts (put_at s1 (base + item_at code (pc + 1)) (Code (item_at d.texts (item_at code (pc + 2))) [x1])) cap base (pc + 4) fuel1 depth st)));
+      42 ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ read_atom stack consts base (item_at code (pc + 3)) ▷ (s1, x1 ↦ read_atom s1 consts base (item_at code (pc + 4)) ▷ (s2, x2 ↦
+          step program d code consts (put_at s2 (base + item_at code (pc + 1)) (Code (item_at d.texts (item_at code (pc + 2))) [x1, x2])) cap base (pc + 5) fuel1 depth st))));
+      43 ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ item_at d.extras (item_at code (pc + 3)) ▷ (
+          ExtraAtoms args ↦ read_atom_arr stack consts base args 0 (#args) ▷ (s1, xs ↦
+          step program d code consts (put_at s1 (base + item_at code (pc + 1)) (Code (item_at d.texts (item_at code (pc + 2))) xs)) cap base (pc + 4) fuel1 depth st);
+          _ ↦ (stack, cap, fuel1, st, Halted (Stuck "a value is missing")))));
+      44 ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ step program d code consts stack cap base (item_at code (pc + 1)) fuel1 depth st));
+      45 ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel1, st, Halted (Tired st.observed));
+          False ↦ item_at d.extras (item_at code (pc + 2)) ▷ (
+          ExtraGoto vs args ↦ read_atom_arr stack consts base args 0 (#args) ▷ (s1, xs ↦
+          step program d code consts (write_slot_arr s1 base vs 0 (#vs) xs) cap base (item_at code (pc + 1)) fuel1 depth st);
+          _ ↦ (stack, cap, fuel1, st, Halted (Stuck "a label is missing")))));
+      46 ↦ (stack, cap, fuel, st, Many []);
+      47 ↦ item_at d.extras (item_at code (pc + 1)) ▷ (
+      ExtraAtoms args ↦ read_atom_arr stack consts base args 0 (#args) ▷ (s1, xs ↦ (s1, cap, fuel, st, Many xs));
+      _ ↦ (stack, cap, fuel, st, Many []));
+      48 ↦ read_atom stack consts base (item_at code (pc + 1)) ▷ (s1, x ↦ (s1, cap, fuel, st, RaisedData x));
+      49 ↦ (stack, cap, fuel, st, Halted (Stuck (item_at d.texts (item_at code (pc + 1)))));
+      50 ↦ fuel - 1 ▷ (fuel1 ↦ mark_seen_raw st (item_at code (pc + 1)) ▷ (st1 ↦ fuel1 ≤ 0 ▷ (True ↦ (stack, cap, fuel1, st1, Halted (Tired st1.observed)); False ↦ step program d code consts stack cap base (pc + 2) fuel1 depth st1)));
+      51 ↦ item_at d.extras (item_at code (pc + 2)) ▷ (
+      ExtraAtoms args ↦ read_atom_arr stack consts base args 0 (#args) ▷ (s1, xs ↦
+      st {next = st.next + 1, machines = put_number st.machines st.next xs} ▷ (st1 ↦
+      fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (s1, cap, fuel1, st1, Halted (Tired st1.observed));
+          False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) (Machine st.next)) cap base (pc + 3) fuel1 depth st1))));
+      _ ↦ (stack, cap, fuel - 1, st, Halted (Stuck "a value is missing")));
+      52 ↦ (item_at code (pc + 3) = 1 ▷ (True ↦ mark_seen program.raw_marks st (item_at code (pc + 2)); False ↦ mark_seen_raw st (item_at code (pc + 2)))) ▷ (st1 ↦
+      fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel1, st1, Halted (Tired st1.observed));
+          False ↦ step program d code consts (put_at stack (base + item_at code (pc + 1)) (Number unit_word)) cap base (pc + 4) fuel1 depth st1)));
+      53 ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, mv ↦ mv ▷ (
+      Machine id ↦ read_atom s1 consts base (item_at code (pc + 3)) ▷ (s2, xv ↦
+      with_machine_state id xv st ▷ (st1 ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (s2, cap, fuel1, st1, Halted (Tired st1.observed));
+          False ↦ step program d code consts (put_at s2 (base + item_at code (pc + 1)) (Number unit_word)) cap base (pc + 4) fuel1 depth st1))));
+      _ ↦ (s1, cap, fuel - 1, st, Halted (Stuck "this is not a machine"))));
+      _ ↦ read_atom stack consts base (item_at code (pc + 2)) ▷ (s1, mv ↦ mv ▷ (
+      Machine id ↦ machine_state_of id st ▷ (
+          x ↦ fuel - 1 ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+              True ↦ (s1, cap, fuel1, st, Halted (Tired st.observed));
+              False ↦ step program d code consts (put_at s1 (base + item_at code (pc + 1)) x) cap base (pc + 3) fuel1 depth st));
+          ✗ h ↦ (s1, cap, fuel - 1, st, Halted h));
+      _ ↦ (s1, cap, fuel - 1, st, Halted (Stuck "this is not a machine")))))
+
+tail_direct_1 : Program × ℤ × (Array Data)¹ × ℤ × ℤ × ℤ × Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, caller_slots, stack, cap, base, id, x1, fuel, depth, st  ↦ item_at program.defs id ▷ (target ↦
+      observe_name target.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ target.safe ∧ target.returns_one ∧ target.arity ≤ 1 ▷ (
+                  True ↦ base + target.slots ≤ cap ▷ (
+                      True ↦ step program target target.code target.consts (target.arity = 1 ▷ (True ↦ put_at stack base x1; False ↦ stack)) cap base 0 fuel depth st1;
+                      False ↦ grow_stack stack cap base (base + target.slots) ▷ (s2, cap2 ↦
+                      step program target target.code target.consts (target.arity = 1 ▷ (True ↦ put_at s2 base x1; False ↦ s2)) cap2 base 0 fuel depth st1));
+                  False ↦ finish_tail_1 (call_direct_1 program stack cap (base + caller_slots) id x1 fuel depth st))))))
+
+tail_direct_2 : Program × ℤ × (Array Data)¹ × ℤ × ℤ × ℤ × Data × Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, caller_slots, stack, cap, base, id, x1, x2, fuel, depth, st  ↦ item_at program.defs id ▷ (target ↦
+      observe_name target.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ target.safe ∧ target.returns_one ∧ target.arity ≤ 2 ▷ (
+                  True ↦ base + target.slots ≤ cap ▷ (
+                      True ↦ step program target target.code target.consts (write_2 stack base target.arity x1 x2) cap base 0 fuel depth st1;
+                      False ↦ grow_stack stack cap base (base + target.slots) ▷ (s2, cap2 ↦
+                      step program target target.code target.consts (write_2 s2 base target.arity x1 x2) cap2 base 0 fuel depth st1));
+                  False ↦ finish_tail_1 (call_direct_2 program stack cap (base + caller_slots) id x1 x2 fuel depth st))))))
+
+tail_direct_3 : Program × ℤ × (Array Data)¹ × ℤ × ℤ × ℤ × Data × Data × Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, caller_slots, stack, cap, base, id, x1, x2, x3, fuel, depth, st  ↦ item_at program.defs id ▷ (target ↦
+      observe_name target.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ target.safe ∧ target.returns_one ∧ target.arity ≤ 3 ▷ (
+                  True ↦ base + target.slots ≤ cap ▷ (
+                      True ↦ step program target target.code target.consts (write_3 stack base target.arity x1 x2 x3) cap base 0 fuel depth st1;
+                      False ↦ grow_stack stack cap base (base + target.slots) ▷ (s2, cap2 ↦
+                      step program target target.code target.consts (write_3 s2 base target.arity x1 x2 x3) cap2 base 0 fuel depth st1));
+                  False ↦ finish_tail_1 (call_direct_3 program stack cap (base + caller_slots) id x1 x2 x3 fuel depth st))))))
+
+tail_direct_4 : Program × ℤ × (Array Data)¹ × ℤ × ℤ × ℤ × Data × Data × Data × Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, caller_slots, stack, cap, base, id, x1, x2, x3, x4, fuel, depth, st  ↦ item_at program.defs id ▷ (target ↦
+      observe_name target.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ target.safe ∧ target.returns_one ∧ target.arity ≤ 4 ▷ (
+                  True ↦ base + target.slots ≤ cap ▷ (
+                      True ↦ step program target target.code target.consts (write_4 stack base target.arity x1 x2 x3 x4) cap base 0 fuel depth st1;
+                      False ↦ grow_stack stack cap base (base + target.slots) ▷ (s2, cap2 ↦
+                      step program target target.code target.consts (write_4 s2 base target.arity x1 x2 x3 x4) cap2 base 0 fuel depth st1));
+                  False ↦ finish_tail_1 (call_direct_4 program stack cap (base + caller_slots) id x1 x2 x3 x4 fuel depth st))))))
+
+tail_direct_n : Program × ℤ × Array Data × (Array Data)¹ × ℤ × ℤ × ℤ × Array Int32 × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, caller_slots, consts, stack, cap, base, id, args, fuel, depth, st  ↦ item_at program.defs id ▷ (target ↦
+      observe_name target.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ target.safe ∧ target.returns_one ∧ #args ≥ target.arity ▷ (
+                  True ↦ read_atom_arr stack consts base args 0 target.arity ▷ (s1, xs ↦
+                      base + target.slots ≤ cap ▷ (
+                          True ↦ step program target target.code target.consts (write_list s1 base target.arity xs) cap base 0 fuel depth st1;
+                          False ↦ grow_stack s1 cap base (base + target.slots) ▷ (s2, cap2 ↦
+                          step program target target.code target.consts (write_list s2 base target.arity xs) cap2 base 0 fuel depth st1)));
+                  False ↦ finish_tail_1 (call_direct_arr program consts stack cap base (base + caller_slots) id args fuel depth st))))))
+
+finish_tail_1 : (Array Data)¹ × ℤ × ℤ × State × Reply → (Array Data)¹ × ℤ × ℤ × State × Reply
+  stack, cap, fuel, st, Many (x ∷ _)  ↦ fuel ≤ 0 ▷ (True ↦ (stack, cap, fuel, st, Halted (Tired st.observed)); False ↦ (stack, cap, fuel, st, One x))
+  stack, cap, fuel, st, Many []       ↦ fuel ≤ 0 ▷ (True ↦ (stack, cap, fuel, st, Halted (Tired st.observed)); False ↦ (stack, cap, fuel, st, Halted (Stuck "a value is missing")))
+  stack, cap, fuel, st, One x         ↦ fuel ≤ 0 ▷ (True ↦ (stack, cap, fuel, st, Halted (Tired st.observed)); False ↦ (stack, cap, fuel, st, One x))
+  stack, cap, fuel, st, reply         ↦ (stack, cap, fuel, st, reply)
+
+eval_fast_prim1 : ℤ × Data → Data × Maybe Halt
+  0, Row layout n xs  ↦ (Row layout n xs, None)
+  1, Number n         ↦ (Number (fast_signed (n / 2)), None)
+  2, Number n         ↦ (Number (small (residue (n mod Bits64))), None)
+  3, Number n         ↦ (Number (small n), None)
+  4, Letters t        ↦ (Number (small (scalars t)), None)
+  5, Letters t        ↦ (Number (small (hash_text t)), None)
+  6, Letters t        ↦ (Number (small (#(bytes t))), None)
+  7, Number n         ↦ (Number n, None)
+  7, Cell kind _      ↦ (Number (small kind), None)
+  fp, x               ↦ primitive (fast_prim1_name fp) [x] ▷ (r ↦ (r, None); ✗ h ↦ (default_data, Some h))
+
+fast_prim1_name : ℤ → Text
+  0  ↦ "%thaw"
+  1  ↦ "%raw_word"
+  2  ↦ "%box_word"
+  3  ↦ "%tag_word"
+  4  ↦ "%scalars"
+  5  ↦ "%hash_text"
+  6  ↦ "%system_size"
+  _  ↦ "%system_tag"
+
+shaped_answer : Data × ℤ × ℤ → Bool
+  Cell k xs, kind, n  ↦ k = kind ∧ #xs = n
+  Letters _, kind, _  ↦ kind = text_kind
+  _, _, _             ↦ False
+
+after_call_1 : Program × Compiled × Array Int32 × Array Data × (Array Data)¹ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × State × Reply → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, d, code, consts, stack, cap, base, v, _, _, next_pc, fuel, depth, st, One x    ↦ fuel ≤ 0 ▷ (
+      True ↦ (stack, cap, fuel, st, Halted (Tired st.observed));
+      False ↦ step program d code consts (put_at stack (base + v) x) cap base next_pc fuel depth st)
+  program, d, code, consts, stack, cap, base, v, _, _, next_pc, fuel, depth, st, Many (x ∷ _)  ↦ fuel ≤ 0 ▷ (
+      True ↦ (stack, cap, fuel, st, Halted (Tired st.observed));
+      False ↦ step program d code consts (put_at stack (base + v) x) cap base next_pc fuel depth st)
+  program, d, code, consts, stack, cap, base, _, _, _, next_pc, fuel, depth, st, Many []  ↦ fuel ≤ 0 ▷ (
+      True ↦ (stack, cap, fuel, st, Halted (Tired st.observed));
+      False ↦ step program d code consts stack cap base next_pc fuel depth st)
+  program, d, code, consts, stack, cap, base, _, cslot, catch_pc, _, fuel, depth, st, RaisedData e  ↦ catch_pc < 0 ▷ (
+      True ↦ (stack, cap, fuel, st, RaisedData e);
+      False ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st, Halted (Tired st.observed));
+          False ↦ step program d code consts (put_at stack (base + cslot) e) cap base catch_pc fuel depth st))
+  _, _, _, _, stack, cap, _, _, _, _, _, fuel, _, st, Halted h                            ↦ (stack, cap, fuel, st, Halted h)
+
+after_call_n : Program × Compiled × Array Int32 × Array Data × (Array Data)¹ × ℤ × ℤ × Array Int32 × ℤ × ℤ × ℤ × ℤ × ℤ × State × Reply → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, d, code, consts, stack, cap, base, vs, _, _, next_pc, fuel, depth, st, One x    ↦ fuel ≤ 0 ▷ (
+      True ↦ (stack, cap, fuel, st, Halted (Tired st.observed));
+      False ↦ step program d code consts (#vs > 0 ▷ (True ↦ put_at stack (base + item_at vs 0) x; False ↦ stack)) cap base next_pc fuel depth st)
+  program, d, code, consts, stack, cap, base, vs, _, _, next_pc, fuel, depth, st, Many xs  ↦ fuel ≤ 0 ▷ (
+      True ↦ (stack, cap, fuel, st, Halted (Tired st.observed));
+      False ↦ step program d code consts (write_slot_arr stack base vs 0 (#vs) xs) cap base next_pc fuel depth st)
+  program, d, code, consts, stack, cap, base, _, cslot, catch_pc, _, fuel, depth, st, RaisedData e  ↦ catch_pc < 0 ▷ (
+      True ↦ (stack, cap, fuel, st, RaisedData e);
+      False ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st, Halted (Tired st.observed));
+          False ↦ step program d code consts (put_at stack (base + cslot) e) cap base catch_pc fuel depth st))
+  _, _, _, _, stack, cap, _, _, _, _, _, fuel, _, st, Halted h                             ↦ (stack, cap, fuel, st, Halted h)
+
+call_direct_1 : Program × (Array Data)¹ × ℤ × ℤ × ℤ × Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, stack, cap, child_base, id, x1, fuel, depth, st  ↦ item_at program.defs id ▷ (d ↦
+      observe_name d.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ d.safe ∧ d.arity ≤ 1 ▷ (
+                  True ↦ child_base + d.slots ≤ cap ▷ (
+                      True ↦ step program d d.code d.consts (d.arity = 1 ▷ (True ↦ put_at stack child_base x1; False ↦ stack)) cap child_base 0 fuel depth st1;
+                      False ↦ grow_stack stack cap child_base (child_base + d.slots) ▷ (s1, cap1 ↦
+                      step program d d.code d.consts (d.arity = 1 ▷ (True ↦ put_at s1 child_base x1; False ↦ s1)) cap1 child_base 0 fuel depth st1));
+                  False ↦ run_fallback program stack cap d.name [x1] fuel depth st1)))))
+
+call_direct_2 : Program × (Array Data)¹ × ℤ × ℤ × ℤ × Data × Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, stack, cap, child_base, id, x1, x2, fuel, depth, st  ↦ item_at program.defs id ▷ (d ↦
+      observe_name d.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ d.safe ∧ d.arity ≤ 2 ▷ (
+                  True ↦ child_base + d.slots ≤ cap ▷ (
+                      True ↦ step program d d.code d.consts (write_2 stack child_base d.arity x1 x2) cap child_base 0 fuel depth st1;
+                      False ↦ grow_stack stack cap child_base (child_base + d.slots) ▷ (s1, cap1 ↦
+                      step program d d.code d.consts (write_2 s1 child_base d.arity x1 x2) cap1 child_base 0 fuel depth st1));
+                  False ↦ run_fallback program stack cap d.name [x1, x2] fuel depth st1)))))
+
+write_2 : (Array Data)¹ × ℤ × ℤ × Data × Data → (Array Data)¹
+  s, base, 2, x1, x2  ↦ put_at (put_at s base x1) (base + 1) x2
+  s, base, 1, x1, _   ↦ put_at s base x1
+  s, _, _, _, _       ↦ s
+
+call_direct_3 : Program × (Array Data)¹ × ℤ × ℤ × ℤ × Data × Data × Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, stack, cap, child_base, id, x1, x2, x3, fuel, depth, st  ↦ item_at program.defs id ▷ (d ↦
+      observe_name d.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ d.safe ∧ d.arity ≤ 3 ▷ (
+                  True ↦ child_base + d.slots ≤ cap ▷ (
+                      True ↦ step program d d.code d.consts (write_3 stack child_base d.arity x1 x2 x3) cap child_base 0 fuel depth st1;
+                      False ↦ grow_stack stack cap child_base (child_base + d.slots) ▷ (s1, cap1 ↦
+                      step program d d.code d.consts (write_3 s1 child_base d.arity x1 x2 x3) cap1 child_base 0 fuel depth st1));
+                  False ↦ run_fallback program stack cap d.name [x1, x2, x3] fuel depth st1)))))
+
+write_3 : (Array Data)¹ × ℤ × ℤ × Data × Data × Data → (Array Data)¹
+  s, base, 3, x1, x2, x3  ↦ put_at (put_at (put_at s base x1) (base + 1) x2) (base + 2) x3
+  s, base, 2, x1, x2, _   ↦ put_at (put_at s base x1) (base + 1) x2
+  s, base, 1, x1, _, _    ↦ put_at s base x1
+  s, _, _, _, _, _        ↦ s
+
+call_direct_4 : Program × (Array Data)¹ × ℤ × ℤ × ℤ × Data × Data × Data × Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, stack, cap, child_base, id, x1, x2, x3, x4, fuel, depth, st  ↦ item_at program.defs id ▷ (d ↦
+      observe_name d.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ d.safe ∧ d.arity ≤ 4 ▷ (
+                  True ↦ child_base + d.slots ≤ cap ▷ (
+                      True ↦ step program d d.code d.consts (write_4 stack child_base d.arity x1 x2 x3 x4) cap child_base 0 fuel depth st1;
+                      False ↦ grow_stack stack cap child_base (child_base + d.slots) ▷ (s1, cap1 ↦
+                      step program d d.code d.consts (write_4 s1 child_base d.arity x1 x2 x3 x4) cap1 child_base 0 fuel depth st1));
+                  False ↦ run_fallback program stack cap d.name [x1, x2, x3, x4] fuel depth st1)))))
+
+write_4 : (Array Data)¹ × ℤ × ℤ × Data × Data × Data × Data → (Array Data)¹
+  s, base, 4, x1, x2, x3, x4  ↦ put_at (put_at (put_at (put_at s base x1) (base + 1) x2) (base + 2) x3) (base + 3) x4
+  s, base, 3, x1, x2, x3, _   ↦ put_at (put_at (put_at s base x1) (base + 1) x2) (base + 2) x3
+  s, base, 2, x1, x2, _, _    ↦ put_at (put_at s base x1) (base + 1) x2
+  s, base, 1, x1, _, _, _     ↦ put_at s base x1
+  s, _, _, _, _, _, _         ↦ s
+
+call_direct_arr : Program × Array Data × (Array Data)¹ × ℤ × ℤ × ℤ × ℤ × Array Int32 × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, consts, stack, cap, base, child_base, id, args, fuel, depth, st  ↦ item_at program.defs id ▷ (d ↦
+      observe_name d.name st ▷ (st1 ↦ fuel ≤ 0 ▷ (
+          True ↦ (stack, cap, fuel, st1, Halted (Tired st1.observed));
+          False ↦ depth > deepest ▷ (
+              True ↦ (stack, cap, fuel, st1, Halted (Stuck "a function called itself too many times"));
+              False ↦ d.safe ∧ #args ≥ d.arity ▷ (
+                  True ↦ child_base + d.slots ≤ cap ▷ (
+                      True ↦ step program d d.code d.consts (copy_args_arr stack consts base child_base args 0 d.arity) cap child_base 0 fuel depth st1;
+                      False ↦ grow_stack stack cap child_base (child_base + d.slots) ▷ (s1, cap1 ↦
+                      step program d d.code d.consts (copy_args_arr s1 consts base child_base args 0 d.arity) cap1 child_base 0 fuel depth st1));
+                  False ↦ read_atom_arr stack consts base args 0 (#args) ▷ (s1, xs ↦ run_fallback program s1 cap d.name xs fuel depth st1))))))
+
+call_other : Program × Array Data × (Array Data)¹ × ℤ × ℤ × ℤ × CodeCallee × List Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  program, _, stack, cap, _, child_base, DirectId id, xs, fuel, depth, st            ↦ item_at program.defs id ▷ (d ↦
+      observe_name d.name st ▷ (st1 ↦ call_id_entry program stack cap child_base d xs fuel depth st1))
+  program, _, stack, cap, _, child_base, DirectMissing w, xs, fuel, depth, st        ↦ call_named program stack cap child_base w xs fuel depth st
+  program, consts, stack, cap, base, child_base, ThroughCode a, xs, fuel, depth, st  ↦ read_atom stack consts base a ▷ (s1, f ↦
+      call_closure program s1 cap child_base f xs fuel depth st)
+  program, consts, stack, cap, base, child_base, FeedingCode a, xs, fuel, depth, st  ↦ read_atom stack consts base a ▷ (s1, m ↦ m ▷ (
+      Machine id ↦ stepped_fast program s1 cap child_base id (xs ▷ (x ∷ _ ↦ x; [] ↦ Number unit_word)) fuel depth st ▷ (
+      s2, cap2, fuel2, st2, None ↦ (s2, cap2, fuel2, st2, Many []);
+      s2, cap2, fuel2, st2, Some halt ↦ (s2, cap2, fuel2, st2, halt));
+      _ ↦ (s1, cap, fuel, st, Halted (Stuck "this is not a machine"))))
+
+call_closure : Program × (Array Data)¹ × ℤ × ℤ × Data × List Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  _, stack, cap, _, Code w (other ∷ rows), xs, fuel, _, st           ↦ row_for rows (as_fields xs) other ▷ (
+      Cell 1 [e] ↦ (stack, cap, fuel, st, RaisedData e);
+      Cell _ ys ↦ (stack, cap, fuel, st, Many ys);
+      x ↦ (stack, cap, fuel, st, One x))   when w = made_up
+  program, stack, cap, child_base, Code w held, xs, fuel, depth, st  ↦ st.observed ▷ (
+      None ↦ lookup.get program.closures w ▷ (
+          Some id ↦ item_at program.defs id ▷ (d ↦ call_id_entry program stack cap child_base d (Code w held ∷ fitted xs (d.arity - 1)) fuel depth st);
+          None ↦ (stack, cap, fuel, st, Halted (Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built"))));
+      Some _ ↦ closure_target program w st ▷ (
+          Some d, st1 ↦ call_id_entry program stack cap child_base d (Code w held ∷ fitted xs (d.arity - 1)) fuel depth (observe_name d.name st1);
+          None, st1 ↦ (stack, cap, fuel, st1, Halted (Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built")))))
+  _, stack, cap, _, _, _, fuel, _, st                                ↦ (stack, cap, fuel, st, Halted (Stuck "this is not a function"))
+
+closure_target : Program × Text × State → Maybe Compiled × State
+  program, w, st ↦ lookup_id program w st ▷ (
+      Some id, st1 ↦ (Some (item_at program.defs id), st1);
+      None, st1 ↦ base_name w ▷ (base ↦ lookup_id program base st1 ▷ (
+          Some id, st2 ↦ item_at program.defs id ▷ (d ↦ d.closed ▷ (
+              True ↦ (Some d, st2);
+              False ↦ lookup_id program (base ⧺ ":boxed") st2 ▷ (
+              Some bid, st3 ↦ (Some (item_at program.defs bid), st3);
+              None, st3 ↦ (None, st3))));
+          None, st2 ↦ lookup_id program (base ⧺ ":boxed") st2 ▷ (
+          Some bid, st3 ↦ (Some (item_at program.defs bid), st3);
+          None, st3 ↦ (None, st3)))))
+
+stepped_fast : Program × (Array Data)¹ × ℤ × ℤ × ℤ × Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Maybe Reply
+  trust finishes
+  program, stack, cap, child_base, id, x, fuel, depth, st  ↦ find_number st.machines id ▷ (
+      Some (Code "%collect_one" _ ∷ _) ↦ x = Number finish_word ▷ (True ↦ (stack, cap, fuel, st, None); False ↦ (stack, cap, fuel, with_machine_state id x st, None));
+      Some (Code "%collect_many" _ ∷ before ∷ _) ↦ x = Number finish_word ▷ (True ↦ (stack, cap, fuel, st, None); False ↦ (stack, cap, fuel, with_machine_state id (Cell cons_kind [x, before]) st, None));
+      Some (Code w _ ∷ _) ↦ call_named program stack cap child_base w [Machine id, x] fuel depth st ▷ (
+      s2, cap2, fuel2, st2, One _ ↦ (s2, cap2, fuel2, st2, None);
+      s2, cap2, fuel2, st2, Many _ ↦ (s2, cap2, fuel2, st2, None);
+      s2, cap2, fuel2, st2, err ↦ (s2, cap2, fuel2, st2, Some err));
+      _ ↦ (stack, cap, fuel, st, Some (Halted (Stuck "a machine is missing"))))
+
+with_machine_state : ℤ × Data × State → State
+  id, x, st ↦ find_number st.machines id ▷ (Some (step_fn ∷ _ ∷ rest) ↦ st {machines = put_number st.machines id (step_fn ∷ x ∷ rest)}; _ ↦ st)
+
+machine_state_of : ℤ × State → Data ✗ Halt
+  id, st ↦ find_number st.machines id ▷ (Some (_ ∷ x ∷ _) ↦ x; _ ✗ Stuck "a machine is missing")
+
+fed_fast : Program × (Array Data)¹ × ℤ × ℤ × ℤ × List Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Maybe Reply
+  trust finishes
+  program, stack, cap, child_base, id, xs, fuel, depth, st  ↦ machine_state_of id st ▷ (
+      Number 0 ↦ (stack, cap, fuel, st, None);
+      _ ↦ xs ▷ (
+          [] ↦ stepped_fast program stack cap child_base id (Number finish_word) fuel depth st;
+          x ∷ rest ↦ stepped_fast program stack cap child_base id x fuel depth st ▷ (
+              s2, cap2, fuel2, st2, None ↦ fed_fast program s2 cap2 child_base id rest fuel2 depth st2;
+              s2, cap2, fuel2, st2, err ↦ (s2, cap2, fuel2, st2, err)));
+      ✗ h ↦ (stack, cap, fuel, st, Some (Halted h)))
+
+built_in_fast : Program × (Array Data)¹ × ℤ × ℤ × Text × List Data × ℤ × ℤ × State → (Array Data)¹ × ℤ × ℤ × State × Reply
+  trust finishes
+  _, stack, cap, _, "%decode", Rest (c ∷ cs) ∷ _, fuel, _, st  ↦ (stack, cap, fuel, st, Many [Number (small (code c)), Rest cs])
+  program, stack, cap, child_base, "%feed", [Machine id, xs], fuel, depth, st  ↦ fed_fast program stack cap child_base id (items_in xs) fuel depth st ▷ (
+      s2, cap2, fuel2, st2, None ↦ (s2, cap2, fuel2, st2, Many []);
+      s2, cap2, fuel2, st2, Some err ↦ (s2, cap2, fuel2, st2, err))
+  _, stack, cap, _, "hole@", [Number n], fuel, _, st           ↦ (stack, cap, fuel, st, One (Hole (n / 2)))
+  _, stack, cap, _, "new_cell@", [x], fuel, _, st              ↦ (stack, cap, fuel, st {next = st.next + 1, machines = put_number st.machines st.next [Number unit_word, x]}, One (Machine st.next))
+  _, stack, cap, _, "look_in@", [Machine id], fuel, _, st      ↦ machine_state_of id st ▷ (x ↦ (stack, cap, fuel, st, One x); ✗ h ↦ (stack, cap, fuel, st, Halted h))
+  _, stack, cap, _, "set_cell@", [Machine id, x], fuel, _, st  ↦ (stack, cap, fuel, with_machine_state id x st, One (Number unit_word))
+  program, stack, cap, child_base, "called@", [f, x], fuel, depth, st  ↦ call_named program stack cap child_base "stepped@" [Cell tuple_kind [f, x]] fuel depth st
+  _, stack, cap, _, w, _, fuel, _, st                          ↦ (stack, cap, fuel, st, Halted (Stuck ("`" ⧺ w ⧺ "` cannot run while a program is built")))
+
+mark_seen : Array ℤ × State × ℤ → State
+  raw_marks, st, id ↦ st.tracker ▷ (
+      QuietSeen ↦ st;
+      BitsSeen bits added extra ↦ id ≥ 0 ∧ id / 64 < #bits ▷ (
+          True ↦ (item_at bits (id / 64) ∧ (one_bits ≪ (id mod 64))) ≠ zero_bits ▷ (
+          True ↦ st;
+          False ↦ has_int added id ▷ (True ↦ st; False ↦ st {tracker = BitsSeen bits (id ∷ added) extra, is_new = True}));
+          False ↦ mark_seen_raw st (item_at raw_marks id));
+      TreeSeen seen ↦ mark_tree st seen (item_at raw_marks id))
+
+mark_seen_raw : State × ℤ → State
+  st, k ↦ st.tracker ▷ (
+      QuietSeen ↦ st;
+      BitsSeen bits added extra ↦ find_number extra k ▷ (
+          Some _ ↦ st;
+          None ↦ st {tracker = BitsSeen bits added (put_number extra k ()), is_new = True});
+      TreeSeen seen ↦ mark_tree st seen k)
+
+mark_tree : State × Numbered 𝟙 × ℤ → State
+  st, seen, k ↦ find_number seen k ▷ (
+      Some _ ↦ st;
+      None ↦ st {tracker = TreeSeen (put_number seen k ()), is_new = True})
+
+has_int : List ℤ × ℤ → Bool
+  [], _      ↦ False
+  x ∷ xs, n  ↦ x = n ∨ has_int xs n
+
+read_fast : Data × ℤ × Numbered (List Data) → Data × Maybe Halt
+  Cell _ xs, at, _          ↦ field_fast xs at
+  Code _ held, at, _        ↦ field_fast held (at - 1)
+  Machine id, at, machines  ↦ find_number machines id ▷ (Some xs ↦ field_fast xs at; None ↦ (default_data, Some (Stuck "a machine is missing")))
+  _, _, _                   ↦ (default_data, Some (Stuck "this has no fields"))
+
+field_fast : List Data × ℤ → Data × Maybe Halt
+  x ∷ _, 1                          ↦ (x, None)
+  _ ∷ x ∷ _, 2                      ↦ (x, None)
+  _ ∷ _ ∷ x ∷ _, 3                  ↦ (x, None)
+  _ ∷ _ ∷ _ ∷ x ∷ _, 4              ↦ (x, None)
+  _ ∷ _ ∷ _ ∷ _ ∷ x ∷ _, 5          ↦ (x, None)
+  _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ x ∷ _, 6      ↦ (x, None)
+  _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ x ∷ _, 7  ↦ (x, None)
+  _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ x ∷ _, 8  ↦ (x, None)
+  xs, n                             ↦ field_at xs n ▷ (x ↦ (x, None); ✗ h ↦ (default_data, Some h))
+
+is_small : ℤ → Bool
+  n ↦ n ≤ largest_word ∧ n ≥ -largest_word
+
+is_word62 : ℤ → Bool
+  n ↦ n ≤ word62_max ∧ n ≥ word62_min
+
+signed_bits : Bits64 → ℤ
+  b  ↦ residue b   when b < sign_bit
+  b  ↦ -(residue (zero_bits - b))
+
+fast_signed : ℤ → ℤ
+  n  ↦ n   when is_small n
+  n  ↦ signed_bits (n mod Bits64)
+
+math_name : Array Text × ℤ → Text
+  _, 0      ↦ "+"
+  _, 1      ↦ "-"
+  _, 2      ↦ "*"
+  _, 3      ↦ "/"
+  _, 4      ↦ "mod"
+  _, 5      ↦ "and"
+  _, 6      ↦ "or"
+  _, 7      ↦ "xor"
+  _, 8      ↦ "^"
+  _, 9      ↦ "~"
+  _, 10     ↦ "≫"
+  _, 11     ↦ "≪"
+  _, 12     ↦ "%+"
+  _, 13     ↦ "%-"
+  _, 14     ↦ "%*"
+  _, 15     ↦ "%∧"
+  _, 16     ↦ "%∨"
+  _, 17     ↦ "%⊕"
+  _, 18     ↦ "%≪"
+  _, 19     ↦ "%≫"
+  _, 20     ↦ "%sar"
+  _, 21     ↦ "%⋘"
+  _, 22     ↦ "%⊠"
+  texts, n  ↦ item_at texts (n - math_other)
+
+eval_math : Array Text × ℤ × Data × Data × ℤ × State → ℤ × Data × Maybe Halt
+  _, 11, Number a, Number b, fuel, st      ↦ fuel ≤ 0 ▷ (
+      True ↦ (fuel, default_data, Some (Tired st.observed));
+      False ↦ small ((a / 2) ≪ (b / 2)) ▷ (n ↦ st.wide_limit ∧ is_small n ▷ (
+      True ↦ (fuel, Number n, None);
+      False ↦ n < st.largest ∧ -n < st.largest ▷ (True ↦ (fuel, Number n, None); False ↦ (fuel, default_data, Some too_large)))))   when is_small a ∧ b ≥ 0 ∧ b < 256
+  _, 11, Number a, Number b, fuel, st      ↦ fuel - weight "≪" (Number a) (Number b) - weight_of (Number a) - weight_of (Number b) ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+      True ↦ (fuel1, default_data, Some (Tired st.observed));
+      False ↦ limited st.largest "≪" (Number a) (Number b) ▷ (r ↦ (fuel1, r, None); ✗ h ↦ (fuel1, default_data, Some h))))
+  texts, mc, Number a, Number b, fuel, st  ↦ mc < math_other ▷ (
+      True ↦ is_word62 a ∧ is_word62 b ▷ (
+          True ↦ fuel - (is_small a ▷ (True ↦ 0; False ↦ 4)) - (is_small b ▷ (True ↦ 0; False ↦ 4)) ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (fuel1, default_data, Some (Tired st.observed));
+          False ↦ apply_math mc a b st ▷ (r, err ↦ (fuel1, r, err))));
+          False ↦ fuel - weight "+" (Number a) (Number b) - weight_of (Number a) - weight_of (Number b) ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+          True ↦ (fuel1, default_data, Some (Tired st.observed));
+          False ↦ apply_math mc a b st ▷ (r, err ↦ (fuel1, r, err)))));
+      False ↦ item_at texts (mc - math_other) ▷ (w ↦ fuel - weight w (Number a) (Number b) - weight_of (Number a) - weight_of (Number b) ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+      True ↦ (fuel1, default_data, Some (Tired st.observed));
+      False ↦ limited st.largest w (Number a) (Number b) ▷ (r ↦ (fuel1, r, None); ✗ h ↦ (fuel1, default_data, Some h))))))
+  texts, mc, x, y, fuel, st                ↦ math_name texts mc ▷ (w ↦ fuel - weight w x y - weight_of x - weight_of y ▷ (fuel1 ↦ fuel1 ≤ 0 ▷ (
+      True ↦ (fuel1, default_data, Some (Tired st.observed));
+      False ↦ limited st.largest w x y ▷ (r ↦ (fuel1, r, None); ✗ h ↦ (fuel1, default_data, Some h)))))
+
+apply_math : ℤ × ℤ × ℤ × State → Data × Maybe Halt
+  mc, a, b, st ↦ mc < 12 ▷ (
+      True ↦ mc < 6 ▷ (
+          True ↦ mc < 3 ▷ (
+              True ↦ mc = 2 ▷ (
+                  True ↦ small (a / 2 * (b / 2)) ▷ (n ↦ st.wide_limit ∧ is_small n ▷ (True ↦ (Number n, None); False ↦ n < st.largest ∧ -n < st.largest ▷ (True ↦ (Number n, None); False ↦ (default_data, Some too_large))));
+                  False ↦ mc = 0 ▷ (True ↦ (Number (small (a / 2 + b / 2)), None); False ↦ (Number (small (a / 2 - b / 2)), None)));
+              False ↦ mc = 5 ▷ (
+                  True ↦ (Number (a ∧ b), None);
+                  False ↦ mc = 3 ▷ (
+                      True ↦ b ≠ 1 ▷ (True ↦ (Number (small (a / 2 / (b / 2))), None); False ↦ (default_data, Some (Stuck "[DIVISION_BY_ZERO]: a number was divided by zero\n")));
+                      False ↦ b ≠ 1 ▷ (True ↦ (Number (small (a / 2 mod (b / 2))), None); False ↦ (default_data, Some (Stuck "[DIVISION_BY_ZERO]: a number was divided by zero\n"))))));
+          False ↦ mc < 9 ▷ (
+              True ↦ mc = 6 ▷ (True ↦ (Number (a ∨ b), None); False ↦ mc = 7 ▷ (True ↦ (Number (a ⊕ b ∨ 1), None); False ↦ (Number (a = 3 ▷ (True ↦ 1; False ↦ 3)), None)));
+              False ↦ mc = 9 ▷ (
+                  True ↦ (Number (a - b), None);
+                  False ↦ b / 2 ▷ (k ↦ k > 4096 ▷ (True ↦ (Number (small (a < 0 ▷ (True ↦ -1; False ↦ 0))), None); False ↦ k ≥ 0 ∧ k ≤ 62 ▷ (True ↦ (Number (small ((a / 2) ≫ k)), None); False ↦ (Number (small (a / 2 / power 2 k)), None)))))));
+      False ↦ mc < 18 ▷ (
+          True ↦ mc < 15 ▷ (
+              True ↦ mc = 12 ▷ (True ↦ (Number (fast_signed (a + b)), None); False ↦ mc = 13 ▷ (True ↦ (Number (fast_signed (a - b)), None); False ↦ (Number (fast_signed (a * b)), None)));
+              False ↦ mc = 15 ▷ (True ↦ (Number (a ∧ b), None); False ↦ mc = 16 ▷ (True ↦ (Number (a ∨ b), None); False ↦ (Number (a ⊕ b), None))));
+          False ↦ mc < 20 ▷ (
+              True ↦ mc = 18 ▷ (
+                  True ↦ b / 2 ▷ (s ↦ s ≥ 0 ▷ (True ↦ (Number (s ≥ 64 ▷ (True ↦ 0; False ↦ signed_bits ((a mod Bits64) ≪ s))), None); False ↦ (Number (fast_signed (a * power 2 s)), None)));
+                  False ↦ b / 2 ▷ (s ↦ s ≥ 0 ▷ (True ↦ (Number (s ≥ 64 ▷ (True ↦ 0; False ↦ signed_bits ((a mod Bits64) ≫ s))), None); False ↦ (Number (fast_signed (a mod 2^64 / power 2 s)), None))));
+              False ↦ mc = 20 ▷ (
+                  True ↦ (Number (fast_signed a ≫ (b / 2 mod 64)), None);
+                  False ↦ mc = 21 ▷ (
+                      True ↦ (Number (signed_bits ((a mod Bits64) ⋘ (b / 2 mod 64))), None);
+                      False ↦ (Number (signed_bits (high_product (a mod Bits64) (b mod Bits64))), None))))))
+
+fast_same : Data × Data → Bool
+  Number a, Number b    ↦ a = b
+  Letters a, Letters b  ↦ a = b
+  a, b                  ↦ is_same a b
+
+fast_compared : ℤ × Data × Data → ℤ
+  _, Hole _, _           ↦ 2
+  _, _, Hole _           ↦ 2
+  c, Number a, Number b  ↦ (c < 12 ▷ (
+      True ↦ c = 4 ▷ (True ↦ a = b; False ↦ c = 5 ▷ (True ↦ a ≠ b; False ↦ c = 2 ▷ (True ↦ a mod Bits64 < b mod Bits64; False ↦ c = 3 ▷ (True ↦ a mod Bits64 ≥ b mod Bits64; False ↦ c = 7 ▷ (True ↦ a mod Bits64 > b mod Bits64; False ↦ a mod Bits64 ≤ b mod Bits64)))));
+      False ↦ c < 14 ▷ (True ↦ c = 12 ▷ (True ↦ a < b; False ↦ a ≥ b); False ↦ c = 14 ▷ (True ↦ a ≤ b; False ↦ c = 15 ▷ (True ↦ a > b; False ↦ a mod Bits64 ≤ b mod Bits64))))) ▷ (True ↦ 1; False ↦ 0)
+  _, Rest cs, _          ↦ cs ≠ [] ▷ (True ↦ 1; False ↦ 0)
+  c, a, b                ↦ (c = not_equal ▷ (True ↦ a ≠ b; False ↦ a = b)) ▷ (True ↦ 1; False ↦ 0)
+
+Outcome = Done (List Data) Run ⊎ Failed Halt
+
+plain_outcome : Table Def × Text × List Data × Run → Outcome
+  table, w, xs, run ↦ evaluated table w xs run ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)
+
+plain_boxed_outcome : Table Def × Text × List Data × Run → Outcome
+  table, w, xs, run ↦ evaluated_boxed table w xs run ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)
+
+matches_search_step : Outcome × SearchResult × Numbered 𝟙 × Covered → Bool × Numbered 𝟙 × Covered
+  Done ys after, SearchValue ys2 f2 new2 cov2, _, _  ↦ (ys = ys2 ∧ after.fuel = f2 ∧ after.is_new = new2, after.seen, cov2)
+  Failed (Raised e after), SearchRaised e2 f2 new2 cov2, _, _  ↦ (e = e2 ∧ after.fuel = f2 ∧ after.is_new = new2, after.seen, cov2)
+  Failed (Tired _), SearchTired, seen, covered       ↦ (True, seen, covered)
+  Failed (Stuck t), SearchStuck t2, seen, covered    ↦ (t = t2, seen, covered)
+  _, _, seen, covered                                ↦ (False, seen, covered)
+
+law run_program
+  ∀ flow : Flow, x : -2‥3, y : -2‥2, fuel : 0‥12. (run_program (program_of table) "go" [] run ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)) = plain_outcome table "go" [] run
+      where (t, helpers) = example flow x y, table = definitions (entry t ∷ helpers),
+            run = (new_run fuel) {observed = fuel mod 2 = 0 ▷ (True ↦ Some Empty; False ↦ None)}
+  ∀ flow : Flow, x : -1‥3, y : -1‥2. (run_program (program_of table) "go" [] (new_run 500) ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)) = plain_outcome table "go" [] (new_run 500)
+      where (t, helpers) = example flow x y, table = definitions (entry t ∷ helpers)
+  ∀ n : 0‥3, delta : -1‥2, constant : Bool. (run_program (program_of table) "go" [] (new_run 500) ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)) = plain_outcome table "go" [] (new_run 500)
+      where table = definitions (repeated_call n delta constant)
+  ∀ n : 0‥2, threshold : -1‥2. (run_program (program_of table) "go" [] (new_run 500) ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)) = plain_outcome table "go" [] (new_run 500)
+      where table = definitions (joined_text n threshold ",")
+  ∀ x : -2‥2, y : -2‥2. (run_program (updated_program (program_of before) [changed, extra]) "go" [Number (small x)] (new_run 100) ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)) = plain_outcome (definitions [changed, extra]) "go" [Number (small x)] (new_run 100)
+      where before = definitions [Def "go" [2] 1 False False False (Give [Var 2])],
+            extra = Def "extra" [2] 1 False False False (Set 4 (Math "+" (Var 2) (literal y)) (Give [Var 4])),
+            changed = Def "go" [2] 1 False False False (Invoke [4] (Direct "extra") [Var 2] None (Give [Var 4]))
+  ∀ n : 0‥6, fuel : 0‥20. (run_program (program_of table) "sum" [Number (small n), Number (small 0)] (new_run fuel) ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)) = plain_outcome table "sum" [Number (small n), Number (small 0)] (new_run fuel)
+      where step_body = Branch (Compare equal (Var 2) (literal 0)) (Give [Var 4]) (Set 6 (Math "-" (Var 2) (literal 1)) (Set 8 (Math "+" (Var 4) (Var 2)) (Invoke [10] (Direct "sum") [Var 6, Var 8] None (Give [Var 10])))),
+            table = definitions [Def "sum" [2, 4] 1 False False False step_body]
+  ∀ a : -5‥5, k : 0‥4, op : 0‥5. (run_program (program_of table) "go" [] (new_run 20) ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)) = plain_outcome table "go" [] (new_run 20)
+      where name = op ▷ (0 ↦ "≪"; 1 ↦ "≫"; 2 ↦ "%≪"; 3 ↦ "%≫"; 4 ↦ "%sar"; _ ↦ "%⋘"),
+            table = definitions [entry (Set 2 (Math name (literal a) (literal k)) (Give [Var 2]))]
+  ∀ kind : 0‥3. (run_program (program_of table) "bad" args (new_run 20) ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)) = plain_outcome table "bad" args (new_run 20)
+      where args = kind = 3 ▷ (True ↦ []; False ↦ [Number 3]),
+            bad = kind ▷ (
+                0 ↦ Def "bad" [2] 1 False False False (Give [Var 4]);
+                1 ↦ Def "bad" [2] 1 False False False (Goto 99 []);
+                2 ↦ Def "bad" [-2] 1 False False False (Give [Var (-2)]);
+                _ ↦ Def "bad" [2] 1 False False False (Give [Var 2])),
+            table = definitions [bad]
+
+law run_boxed
+  ∀ x : -2‥2, raw : Bool. (run_boxed (program_of table) "f" [Number (small x)] (new_run 50) ▷ (ys, after ↦ Done ys after; ✗ h ↦ Failed h)) = plain_boxed_outcome table "f" [Number (small x)] (new_run 50)
+      where f = Def "f" [2] 1 False False raw (Set 4 (Math "+" (Var 2) (literal 1)) (Give [Var 4])),
+            boxed = Def "f:boxed" [2, 4] 1 False True False (Set 6 (Math "+" (Var 4) (literal 2)) (Give [Var 6])),
+            table = definitions [f, boxed]
+
+law run_searched
+  ∀ x : -1‥2, y : -1‥2, fuel : 1‥10. ok1 ∧ ok2 ∧ ok3
+      where body = Branch (Compare equal (Var 2) (literal 0)) (Give [literal 1]) (Set 4 (Math "+" (Var 2) (literal 1)) (Give [Var 4])),
+            table = definitions [marked_def (Def "pick" [2] 1 False False False body) 0],
+            program = program_of table,
+            (ok1, s1, c1) = matches_search_step (plain_boxed_outcome table "pick" [Number (small x)] ((new_run fuel) {seen = Bare})) (run_searched program "pick" [Number (small x)] fuel (empty_covered program)) Bare (empty_covered program),
+            (ok2, s2, c2) = matches_search_step (plain_boxed_outcome table "pick" [Number (small y)] ((new_run 100) {seen = s1})) (run_searched program "pick" [Number (small y)] 100 c1) s1 c1,
+            (ok3, _, _) = matches_search_step (plain_boxed_outcome table "pick" [Number (small x)] ((new_run 100) {seen = s2})) (run_searched program "pick" [Number (small x)] 100 c2) s2 c2
