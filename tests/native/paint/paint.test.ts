@@ -1,5 +1,6 @@
 import { join, resolve } from "node:path";
 import { beforeAll, describe, expect, test } from "vitest";
+import { contours, disc, ramp, rectangle } from "./integrals.ts";
 import { run, run_beside, write_files } from "../../heron.ts";
 import { assembled, built, distribution, driver, library, plan_from, project, read, source_folder, substitute, tools } from "../vulkan/project.ts";
 
@@ -14,6 +15,7 @@ const aqua = process.env["HERON_AQUA"] ?? "";
 const device = distribution !== "";
 const compare = device && tools("naga");
 const scenes = [
+  ["profiles", 320, 240, 1, 0.001],
   ["panel", 480, 320, 0, 0],
   ["shadow", 480, 320, 2, 0.005],
   ["edges", 480, 320, 1, 0.004],
@@ -108,6 +110,18 @@ describe.each(["debug", "release"])("2D drawing in %s", (profile) => {
     const alpha = (x: number, y: number) => image.readUInt8(4 * (480 * y + x) + 3);
     expect([alpha(99, 60), alpha(100, 60), alpha(280, 60), alpha(470, 1)]).toEqual([255, 240, 255, 0]);
     expect([alpha(10, 145), alpha(11, 145), alpha(100, 230)]).toEqual([105, 209, 92]);
+  });
+
+  test.skipIf(!device)("rounded edges, a clipped grey ramp and shadow falloff match independent integrals", () => {
+    const image = pixels("profiles");
+    const { outer, inner } = contours(image);
+    const { grey, alpha } = ramp(image);
+    expect(outer).toBe(0);
+    expect(inner).toBeLessThanOrEqual(1);
+    expect(alpha).toBe(0);
+    expect(grey).toBeLessThanOrEqual(1);
+    expect(rectangle(image)).toBeLessThanOrEqual(1);
+    expect(disc(image)).toBeLessThanOrEqual(1);
   });
 
   describe.skipIf(!device || (!compare && !aqua)).each(scenes)("%s at %d × %d", (name, w, h, peak, mean) => {
