@@ -1,4 +1,4 @@
-gives Shader, Texture ⊎, Geometry ⊎, Batch, compile, spirv, batch, Clip ⊎, scissor, stack, pipeline, payload
+gives Shader, Texture ⊎, Page ⊎, Patch ⊎, Update ⊎, updated, Geometry ⊎, Batch, compile, spirv, batch, Clip ⊎, scissor, stack, pipeline, payload
 
 use shader/parse (parse)
 use shader/interface (checked, Layout, Attribute)
@@ -12,11 +12,16 @@ use std/number/integer (larger, smaller)
 
 Bytes        = Array Byte
 Texture      = Texture {width : ℤ, height : ℤ, pixels : Bytes}
+Index        = 0‥4294967295
+Page         = Page {owner : Index, slot : Index, generation : Index}
+Patch        = Patch {x : ℤ, y : ℤ, width : ℤ, height : ℤ, alpha : Bytes}
+Update       = Update {page : Page, side : ℤ, clear : Bool, patches : List Patch}
+Image        = RGBA Texture ⊎ Mask Page
 Shader V U T = Shader {vertex : Shape V, uniforms : Shape U, textures : Shape T, layout : Layout, plan : Plan}
 Geometry V   = Triangles (List V) ⊎ Instances (List V)
-Batch        = Batch Colour (List Layer)
+Batch        = Batch Colour (List Layer) (List Update)
 Plan         = Plan {mode : ℤ, prefix : List ℤ, code : Array Word}
-Layer        = Layer {plan : Plan, data : Bytes, images : List Texture, clip : Clip}
+Layer        = Layer {plan : Plan, data : Bytes, images : List Image, clip : Clip}
 Clip         = Clip {x : ℤ, y : ℤ, width : ℤ, height : ℤ}
 Colour       = (F64 × F64 × F64 × F64)
 
@@ -35,10 +40,13 @@ written : Array Word × ℤ × ℤ × Bytes¹ → Bytes¹
 whole = Clip 0 0 2147483647 2147483647
 
 stack : Colour × List Batch → Batch
-  clear, batches ↦ Batch clear (flat_map batches (Batch _ draws ↦ draws))
+  clear, batches ↦ Batch clear (flat_map batches (Batch _ draws _ ↦ draws)) (flat_map batches (Batch _ _ changes ↦ changes))
+
+updated : List Update × Batch → Batch
+  changes, Batch clear draws old ↦ Batch clear draws (changes ⧺ old)
 
 scissor : Clip × Batch → Batch
-  box, Batch clear draws ↦ Batch clear (map draws (d ↦ d {clip = inside d.clip box}))
+  box, Batch clear draws changes ↦ Batch clear (map draws (d ↦ d {clip = inside d.clip box})) changes
 
 inside : Clip × Clip → Clip
   a, b ↦ Clip x y (larger 0 (right - x)) (larger 0 (bottom - y))
@@ -46,25 +54,46 @@ inside : Clip × Clip → Clip
             right = smaller (a.x + a.width) (b.x + b.width), bottom = smaller (a.y + a.height) (b.y + b.height)
 
 pipeline : Batch → Bytes
-  Batch _ [d]  ↦ freeze (write_plan (array (plan_size d.plan) 0) 0 d.plan)   when d.clip = whole
-  _            ↦ [2, 0, 0, 0]
+  Batch _ _ (_ ∷ _)  ↦ [3, 0, 0, 0]
+  Batch _ [d] []     ↦ freeze (write_plan (array (plan_size d.plan) 0) 0 d.plan)   when d.clip = whole
+  _                  ↦ [2, 0, 0, 0]
 
 payload : Batch → Bytes
-  Batch clear [d]    ↦ freeze (cleared (thaw d.data) clear)                          when d.clip = whole ∧ #d.images = 0
-  Batch clear [d]    ↦ freeze (uploaded (cleared packed clear) (#d.data) d.images)   when d.clip = whole
+  Batch clear [d] []         ↦ freeze (cleared (thaw d.data) clear)                          when d.clip = whole ∧ #d.images = 0
+  Batch clear [d] []         ↦ freeze (uploaded (cleared packed clear) (#d.data) d.images)   when d.clip = whole
       where packed = copied_in (array (image_end d.images (#d.data)) 0) 0 d.data 0 (#d.data)
-  Batch clear draws  ↦ freeze (commands textures start draws (array_of plans) (array_of images))
+  Batch clear draws changes  ↦ freeze (commands textures start draws (array_of plans) (array_of images))
       where plans = distinct (map draws (d ↦ d.plan)), images = distinct (flat_map draws (d ↦ d.images)),
-            at = fold plans 28 (n, plan ↦ n + 4 + plan_size plan), start = image_end images at,
+            table = changes ▷ ([] ↦ 20; _ ↦ fold changes 24 (n, update ↦ n + size_of update)),
+            at = fold plans (table + 8) (n, plan ↦ n + 4 + plan_size plan), start = image_end images at,
             bytes = fold draws start (n, d ↦ n + 4 + #d.data + 4 * #d.images),
-            prefix = header (cleared (array bytes 0) clear) 16 [#draws, #plans, #images],
-            textures = uploaded (programs_at prefix 28 plans) at images
+            background = cleared (array bytes 0) clear, counted = store32 background 16 (#draws mod Word),
+            changed = changes ▷ ([] ↦ counted; _ ↦ edits (store32 counted 20 (#changes mod Word)) 24 changes),
+            prefix = header changed table [#plans, #images],
+            textures = uploaded (programs_at prefix (table + 8) plans) at images
 
 distinct : ∀ (A =). List A → List A
   values ↦ fold (reverse (sorted values)) [] (seen, x ↦ seen ▷ (first ∷ _ ↦ seen when first = x; _ ↦ x ∷ seen))
 
-image_end : List Texture × ℤ → ℤ
-  images, start ↦ fold images start (n, texture ↦ n + 8 + #texture.pixels)
+image_end : List Image × ℤ → ℤ
+  images, start ↦ fold images start (n, RGBA t ↦ n + 8 + #t.pixels; n, Mask _ ↦ n + 16)
+
+size_of : Update → ℤ
+  change ↦ fold change.patches 24 (n, p ↦ n + 16 + #p.alpha)
+
+edits : Bytes¹ × ℤ × List Update → Bytes¹
+  output, _, []         ↦ output
+  output, at, u ∷ rest  ↦ edits (patches prefix (at + 24) u.patches) (at + size_of u) rest
+      where Page owner slot generation = u.page,
+            clear = u.clear ▷ (True ↦ 1; False ↦ 0),
+            side = u.side ▷ (n ↦ n when n ∈ 1‥4294967295; _ ↦ 0),
+            prefix = header output at [owner, slot, generation, side, clear, #u.patches]
+
+patches : Bytes¹ × ℤ × List Patch → Bytes¹
+  output, _, []         ↦ output
+  output, at, p ∷ rest  ↦ patches (copied_in rect (at + 16) p.alpha 0 (#p.alpha)) (at + 16 + #p.alpha) rest
+      where valid = p.x ∈ 0‥4294967295 ∧ p.y ∈ 0‥4294967295 ∧ p.width ∈ 1‥4294967295 ∧ p.height ∈ 1‥4294967295 ∧ #p.alpha = p.width * p.height,
+            h = valid ▷ (True ↦ p.height; False ↦ 0), rect = header output at [p.x, p.y, p.width, h]
 
 plan_size : Plan → ℤ
   Plan _ fields code ↦ 4 * (1 + #fields + #code)
@@ -77,7 +106,7 @@ programs_at : Bytes¹ × ℤ × List Plan → Bytes¹
   output, at, plan ∷ rest  ↦ programs_at (write_plan sized (at + 4) plan) (at + 4 + bytes) rest
       where bytes = plan_size plan, sized = store32 output at (bytes mod Word)
 
-commands : Bytes¹ × ℤ × List Layer × Array Plan × Array Texture → Bytes¹
+commands : Bytes¹ × ℤ × List Layer × Array Plan × Array Image → Bytes¹
   output, _, [], _, _  ↦ output
   output, at, Layer plan data images (Clip x y w h) ∷ rest, programs, textures  ↦ commands packed (at + 4 + #data + 4 * #images) rest programs textures
       where prefix = header output at [lower_place programs plan, x, y, w, h],
@@ -85,7 +114,7 @@ commands : Bytes¹ × ℤ × List Layer × Array Plan × Array Texture → Bytes
             packed = header vertices (at + 4 + #data) (map images (t ↦ lower_place textures t))
 
 batch : ∀ V U T. Shader V U T × Geometry V × Colour × U × T → Batch
-  shader, geometry, colour, uniforms, textures ↦ Batch colour [Layer (shader.plan {mode}) data images whole]
+  shader, geometry, colour, uniforms, textures ↦ Batch colour [Layer (shader.plan {mode}) data images whole] []
       where layout = shader.layout, (mode, rows) = geometry ▷ (Triangles vs ↦ (0, vs); Instances vs ↦ (1, vs)),
             images = map (fields (taken_apart textures shader.textures)) image,
             start = 20 + layout.bytes, end = start + #rows * layout.stride,
@@ -132,11 +161,13 @@ component : Bytes¹ × ℤ × Value → Bytes¹ × ℤ
 put : Bytes¹ × ℤ × F64 → Bytes¹
   output, at, x ↦ store32 output at (single_bits (single x))
 
-image : Value → Texture
-  TagValue _ [(_, WholeValue w), (_, WholeValue h), (_, BytesValue pixels)]  ↦ Texture w h pixels   when w ∈ 1‥4294967295 ∧ h ∈ 1‥4294967295 ∧ #pixels = w * h * 4
-  _  ↦ Texture 0 0 []
+image : Value → Image
+  TagValue _ [(_, WholeValue w), (_, WholeValue h), (_, BytesValue pixels)]  ↦ RGBA (Texture w h pixels)                      when w ∈ 1‥4294967295 ∧ h ∈ 1‥4294967295 ∧ #pixels = w * h * 4
+  TagValue _ [(_, WholeValue owner), (_, WholeValue slot), (_, WholeValue generation)]  ↦ Mask (Page owner slot generation)   when owner ∈ 0‥4294967295 ∧ slot ∈ 0‥4294967295 ∧ generation ∈ 0‥4294967295
+  _  ↦ RGBA (Texture 0 0 [])
 
-uploaded : Bytes¹ × ℤ × List Texture → Bytes¹
-  output, _, []                          ↦ output
-  output, at, Texture w h pixels ∷ rest  ↦ uploaded (copied_in dimensions (at + 8) pixels 0 (#pixels)) (at + 8 + #pixels) rest
+uploaded : Bytes¹ × ℤ × List Image → Bytes¹
+  output, _, []  ↦ output
+  output, at, Mask (Page owner slot generation) ∷ rest  ↦ uploaded (header output at [0, owner, slot, generation]) (at + 16) rest
+  output, at, RGBA (Texture w h pixels) ∷ rest  ↦ uploaded (copied_in dimensions (at + 8) pixels 0 (#pixels)) (at + 8 + #pixels) rest
       where dimensions = store32 (store32 output at (w mod Word)) (at + 4) (h mod Word)

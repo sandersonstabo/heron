@@ -32,10 +32,16 @@ const bands = (changed: boolean): Band[] => [
 const mixed = raster(bands(false));
 const reverse = raster(bands(false).reverse());
 const blank = raster([]);
+const black: Band = [0, 0, 20, 14, 0x000000ff];
+const first: Band[] = [black, [2, 2, 3, 3, 0x280000ff], [3, 2, 4, 3, 0x3c0000ff], [4, 2, 5, 3, 0xa00000ff], [6, 2, 7, 3, 0xd00000ff], [6, 3, 7, 4, 0x640000ff]];
+const same = raster(first);
+const appended = raster([...first, [3, 6, 4, 7, 0x3e0000ff]]);
+const reset = raster([black, [11, 10, 12, 11, 0x8c0000ff]]);
 const expected = Buffer.concat([
   raster([[0, 0, 20, 14, 0x000000ff], [1, 1, 20, 14, 0xc83c08ff]]),
   mixed, mixed, reverse, blank, mixed, mixed, raster(bands(false).slice(1, 2)),
   raster(bands(true)), blank, blank, reverse,
+  same, same, blank, blank, same, appended, appended, reset, reset,
 ]);
 
 const instrumented = distribution !== "" && run("cc", "#include <vulkan/vulkan.h>", "-E", "-").status === 0;
@@ -62,7 +68,7 @@ describe.each(["debug", "release"])("ordered batches in %s", (profile) => {
   test.skipIf(!instrumented)("one pass per frame retains both pipelines and only uploads changed images, even across rejected frames", () => {
     const path = new_path("retained");
     const folder = "packages/vulkan/src";
-    const sources = ["renderer", "pipeline", "batches"].map((name) => join(folder, name + ".c"));
+    const sources = ["renderer", "pipeline", "batches", "pages"].map((name) => join(folder, name + ".c"));
     const compile = run("cc", "", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + folder, "-Isrc/native", ...sources, "tests/native/vulkan/retained.c", "-ldl", "-o", path);
     expect(compile.status, compile.stderr).toBe(0);
     const packets = run(executable);

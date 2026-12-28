@@ -2,6 +2,7 @@
 #define HERON_DRIVER_H
 
 #include <stdbool.h>
+#include <string.h>
 #include "renderer.h"
 
 #define VULKAN(X) \
@@ -43,6 +44,7 @@
     X(vkAllocateDescriptorSets) \
     X(vkUpdateDescriptorSets) \
     X(vkCmdBindDescriptorSets) \
+    X(vkCmdClearColorImage) \
     X(vkCmdCopyBufferToImage) \
     X(vkCreatePipelineLayout) \
     X(vkDestroyPipelineLayout) \
@@ -122,6 +124,8 @@ struct renderer {
     VkFramebuffer frame;
     Program *programs;
     struct texture *textures;
+    struct sheet *sheets;
+    uint32_t atlas;
     VkCommandPool pool;
     VkCommandBuffer command;
 };
@@ -140,6 +144,32 @@ struct renderer {
 } while (0)
 
 #define CHECK(expr) do { int checked_result = (expr); if (checked_result) return checked_result; } while (0)
+
+typedef struct {
+    const uint8_t *data;
+    size_t size;
+} Input;
+
+static inline uint32_t word(const uint8_t *data) {
+    uint32_t n;
+    memcpy(&n, data, 4);
+    return n;
+}
+
+static inline const uint8_t *take(Input *input, size_t size) {
+    if (size > input->size) return NULL;
+    const uint8_t *data = input->data;
+    input->data += size;
+    input->size -= size;
+    return data;
+}
+
+int changes(renderer *r, Input *input, size_t *bytes);
+int page_view(renderer *r, uint32_t atlas, Input *input, VkImageView *view);
+void stage_pages(renderer *r);
+void copy_pages(renderer *r);
+void finish_pages(renderer *r, bool commit);
+void release_pages(renderer *r);
 
 typedef bool (*supports_queue)(void *, VkPhysicalDevice, uint32_t);
 

@@ -265,6 +265,11 @@ int refresh_screen(screen *s) {
     return redraw_window(s->window);
 }
 
+int screen_pages(screen *s, uint32_t *out) {
+    if (s->image != Drawing) return heron_error(-EINVAL, "acquire an image before starting an atlas");
+    return begin_pages(s->driver, out);
+}
+
 int present_image(screen *s, const uint8_t *plan, size_t length, const uint8_t *commands, size_t size) {
     if (s->image != Drawing) return heron_error(-EINVAL, "acquire an image before presenting");
     renderer *r = s->driver;
