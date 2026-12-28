@@ -6,6 +6,20 @@ const near = sizes.flatMap((size) => [(1n << size) - 1n, 1n << size, (1n << size
 const numbers = [0n, ...[...near, 0x1234_5678_9abc_def0_1234_5678n, 10n ** 40n, 7n ** 71n].flatMap((n) => [n, -n])];
 const pairs = numbers.flatMap((a) => numbers.filter((b) => b !== 0n).map((b): readonly [bigint, bigint] => [a, b]));
 
+const literals = `main : Text → Text
+  t ↦ join (map [${numbers.join(", ")}] (n ↦ join [decimal (n + k), decimal (n - k), decimal (k * n), decimal n] " ")) "\\n"
+      where k = scalars t
+`;
+
+test.each(["debug", "release"])("literal integers stay exact across the tag boundary and repeated arithmetic in %s", (profile) => {
+  const folder = write_files({ "a.heron": literals });
+  expect(run(compiler(), "", "build", `${folder}/a.heron`, `${folder}/a`, `--profile=${profile}`).status).toBe(0);
+  for (const k of [0n, 1n, 7n]) {
+    const shown = run(`${folder}/a`, "x".repeat(Number(k))).stdout.split("\n");
+    expect(shown).toEqual(numbers.map((n) => [n + k, n - k, k * n, n].join(" ")));
+  }
+});
+
 const results = ([a, b]: readonly [bigint, bigint]): string => {
   const remainder = ((a % b) + b) % b;
   return [a + b, a - b, a * b, (a - remainder) / b, remainder, a < b ? -1 : a === b ? 0 : 1, a & b, a | b, a ^ b].join(" ");
