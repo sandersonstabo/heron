@@ -8,13 +8,18 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef enum { Idle, Queued, Running, Calling, Waiting, Answered, Ready, Done, Retiring } phase;
 
+typedef enum { Spin, Yield, Sleep } manner;
+
+enum { spin_attempts = 4096, yield_attempts = 2, yield_turns = 63, sleep_turns = 255, crowded_nanoseconds = 100000 };
+
 typedef struct {
     bool ready;
-    bool yield;
+    manner manner;
 } waiter;
 
 typedef struct job {
@@ -27,7 +32,8 @@ typedef struct job {
     bool accepting;
     bool failed_callback;
     bool signalled;
-    unsigned shared_turns;
+    manner manner;
+    unsigned turns;
     waiter *owner;
     waiter *receiver;
     size_t observers;
@@ -87,15 +93,30 @@ static job *at_file(int file) {
     return NULL;
 }
 
-static void pause_until(waiter *w) {
+static int64_t nanoseconds(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+static bool crowded_until(waiter *w) {
+    if (w->manner == Sleep) return false;
     pthread_mutex_unlock(&lock);
-    int attempts = w->yield ? 2 : 4096;
+    int64_t start = w->manner == Yield ? nanoseconds() : 0;
+    int attempts = w->manner == Yield ? yield_attempts : spin_attempts;
     for (int i = 0; i < attempts; ++i) {
         if (__atomic_load_n(&w->ready, __ATOMIC_RELAXED)) break;
-        if (w->yield) sched_yield();
+        if (w->manner == Yield) sched_yield();
         else __builtin_ia32_pause();
     }
+    bool crowded = w->manner == Yield && nanoseconds() - start > crowded_nanoseconds;
     pthread_mutex_lock(&lock);
+    return crowded;
+}
+
+static void wait_by(job *j, manner next, unsigned turns) {
+    j->manner = next;
+    j->turns = turns;
 }
 
 static void signal_waiter(waiter *w) {
@@ -242,9 +263,9 @@ static void *perform(void *arg) {
         }
         if (!j->cancelled) notify(j, Ready);
         if (!j->cancelled && j->call.value) {
-            waiter owner = {.yield = j->shared_turns != 0};
+            waiter owner = {.manner = j->manner};
             j->owner = &owner;
-            pause_until(&owner);
+            if (crowded_until(&owner)) wait_by(j, Sleep, sleep_turns);
             j->owner = NULL;
         }
     }
@@ -347,7 +368,7 @@ static int submit(int file, const heron_operation *op, uint64_t ticket, void *da
     }
     j->failed_callback = false;
     j->operation = op;
-    if (receiver) receiver->yield = j->shared_turns != 0;
+    if (receiver) receiver->manner = j->manner;
     j->receiver = receiver;
     j->state = Queued;
     if (j->owner) signal_waiter(j->owner);
@@ -377,12 +398,13 @@ static int64_t start(bool direct, int file, const void *name, size_t length, con
     int status = submit(file, op, ticket, copy, size, receiver, closure);
     int64_t result = status;
     if (!status && receiver) {
-        pause_until(receiver);
+        bool crowded = crowded_until(receiver);
         job *j = at_file(file);
         if (j && j->receiver == receiver) {
             j->receiver = NULL;
-            if (j->shared_turns) --j->shared_turns;
-            else if (j->state == Queued) j->shared_turns = 63;
+            if (crowded) wait_by(j, Sleep, sleep_turns);
+            else if (j->turns) wait_by(j, j->turns == 1 ? Spin : j->manner, j->turns - 1);
+            else if (j->state == Queued) wait_by(j, Yield, yield_turns);
             if (j->state == Ready || j->state == Calling) result = receive(j, 1, NULL, 0);
         } else result = -ECANCELED;
     }

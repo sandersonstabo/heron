@@ -422,7 +422,7 @@ npx vp test run --project tests tests/native/vulkan
 
 A resource belongs to one pthread. Opening it, using it, running its release function and reporting errors all happen on that thread. A successful open transfers a new handle to the caller. A failed open releases any partially created value. A close consumes the handle even if release reports an error.
 
-For a short use the script can take a reply directly, before registering a wait on the event file. The owner and caller each spin briefly. If the owner has not started when the spin ends, they yield the CPU instead for the next few exchanges. A longer call still uses the event file and lets other scripts run. Rebuild the runtime package to pick up this behavior.
+For a short use the script can take a reply directly, before registering a wait on the event file. The owner and caller each spin briefly. If the owner has not started when the spin ends, they yield the CPU instead for the next few exchanges. If a yield takes long, other programs want the CPU too, so the next exchanges sleep on the event file at once. A longer call also uses the event file and lets other scripts run. Rebuild the runtime package to pick up this behavior.
 
 Each use consumes its input handle and returns a successor, including on a C error or a refused Heron callback. A wrapper must keep the resource valid on these paths. It must never free or replace the borrowed pointer. A callback refusal returns zero to C, refuses further callbacks for that call, and reports failure to Heron. A later call can use callbacks again.
 
