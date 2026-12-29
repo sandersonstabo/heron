@@ -15,8 +15,11 @@ Nothing here is proved yet. Statements that still need a proof, or that the comp
 | `Array A`, `A^32` | Items side by side in memory, any number of them or exactly 32 |
 | `A → B` | A total function. It finishes, possibly with a fault |
 | `A ⇀ B` | A partial function. It may run forever |
-| `A ⇝ B` | Machine that receives values of `A` and sends values of `B`. As a value, one that has been started |
-| `A ⇝¹ B` | Machine that sends exactly one `B` over its whole run and then halts, unless it fails. Written with steps, a script |
+| `A ⇝ B` | A machine that receives values of `A` and sends values of `B` |
+| `A ⇝¹ B` | A machine that sends exactly one `B` over its whole run and then halts, unless it fails |
+| `Task B ✗ E` | A task that gives a `B` or fails with an `E` when run |
+| `A → Task B` | A script. It takes an `A` and gives a task |
+| `Service A B` | A started machine that answers each `A` with one `B` |
 | `T ✗ E` | The result may fail with an `E` |
 | `T¹` | A `T` that must be used exactly once |
 | `T needs R` | What has this type can reach the outside through the ports in `R`, and no others |
@@ -247,7 +250,9 @@ Ending = continue s ⊎ again s ⊎ halt ⊎ fail e
 
 Together these mean that a machine given finite input stops. A machine can therefore be applied like a function. Applying `A ⇝ B` to a `List A` gives a `List B`, and applying `A ⇝¹ B` gives a `B`.
 
-A machine is `⇝¹` when every ending that halts follows exactly one `B`, and no rule that continues, goes again or fails sends a `B`. On endless input it may never send. `⇝¹` counts over the whole run. It does not mean one output per input.
+A machine is `⇝¹` when every ending that halts follows exactly one `B`, and no rule that continues, goes again or fails sends a `B`. On endless input it may never send. `⇝¹` counts over the whole run. A machine that answers every input once can be started as a [service](#starting).
+
+Both machine arrows describe machines before they are started. They can be passed as values. For example, `(A ⇝¹ B) × List A → B` takes a machine and a list to run it on. A machine has states and `?` rules, or is a composition of machines. Its signature never has `needs`.
 
 ### In sequence
 
@@ -267,10 +272,10 @@ Two machines are equal when every input sequence gives the same sent values, req
 
 ## Scripts
 
-A machine reacts to its input. A script does things in order. It is a `⇝¹` whose rules are written as steps:
+A script is a function that gives a task. Its rules say what to do, in order. For example, `copy` reads one file, writes another and gives the number of characters copied.
 
 ```
-copy : Text × Text ⇝¹ ℤ ✗ FileError needs read, write
+copy : Text × Text → Task ℤ ✗ FileError needs read, write
   from, to ⇒
     t ← from @ read
     ← (to, t) @ write
@@ -296,9 +301,11 @@ result ← work item ▷ (n ↦ decimal n; ✗ e ⇒ cleanup e)
 
 Only the selected rule runs. A success rule can also continue with a task, as in `value ← work item ▷ (n ⇒ store n)`. A failure of `cleanup` reaches the surrounding script. The same choice works at the end of a script in `⇒ work item ▷ (✗ e ⇒ cleanup e)` when both tasks give the same type. A script that is stopped does not enter a failure rule.
 
-Doing `f x` for a script `f` computes a **task**: a value that says what to do. Nothing happens until a script takes it with `←`. A script is therefore a function to tasks, `A ⇝¹ B ✗ E` and `A → Task B E` are the same type, and tasks can be chosen, passed and returned like other values. `answer x` is the task that does nothing and gives `x`.
+For a script `f : A → Task B ✗ E`, computing `f x` finishes. The result is a **task**, a value that says what to do. Running it can give a `B`, fail with an `E` or go on forever. Each step must finish, so every call of the script itself must stand after a step that hands over control with `←`.
 
-A script does not promise to finish. It promises that each step does, so every call of itself must stand after a step that hands over control with `←`.
+Tasks can be chosen, passed and returned like other values. `answer x` is the task that does nothing and gives `x`. A choice that can fail gives a task that can fail. The single `✗` in the signature belongs to the task. Join different failures with `⊎`.
+
+Put parentheses around a task inside another type. For example, `List (Task B ✗ E)` is a list of tasks and `A → Task (List B) ✗ E` is a script whose task gives a list. A parameter of type `(A → Task B)` accepts a script.
 
 ### Ports
 
@@ -319,7 +326,7 @@ gives FileCopy, copy
 
 ports FileCopy = read, write
 
-copy : Text × Text ⇝¹ 𝟙 ✗ FileError needs FileCopy
+copy : Text × Text → Task 𝟙 ✗ FileError needs FileCopy
   from, to ⇒
     t ← from @ read
     ← (to, t) @ write
@@ -343,7 +350,7 @@ A file write can fail after some bytes have arrived, even on close. Handle `File
 
 `start task` does a task beside the script, and gives a `Running B`. In `start (f a)` the owner works out `a`, and the started script does everything `f` does, also what comes before its first `←`. `wait` is the task that gives its result, and `stop` ends it. `ended_within r time` waits at most `time` milliseconds and says whether `r` has ended, so `stop` or `wait` can follow. Everything started belongs to the script that started it and ends with it, together with the files and connections it holds. An open file or connection belongs to the script that used it last. When that script ends, what its result still holds passes to its owner, and the rest is closed.
 
-`start m` starts a machine and gives a value of type `A ⇝ B`. `x @ m` sends it `x` and gives what it answers. Every rule of such a machine must send exactly one value and go on, or fail. A failure leaves the state as it was. This is how scripts share something that changes: the machine takes one question at a time, so nobody sees a state in between.
+For a machine `m : A ⇝ B`, the step `s ← start m` gives a `Service A B`. The task `x @ s` sends the service one `A` and gives its answer. The compiler checks that every rule for an input sends exactly one value and goes on, or fails. When `m` can fail with `E`, the service has type `(Service A B ✗ E)`. A failure leaves the state as it was. The service takes one question at a time, so nobody sees a state in between.
 
 Scripts take turns. A turn ends at a `←`, and never inside an expression, so what runs between two arrows is never interrupted.
 
@@ -446,7 +453,7 @@ A definition is checked against the signatures of what it uses, never their bodi
 A program is a file with a `main`. It is a script that takes the words after the program's name:
 
 ```
-main : List Text ⇝¹ ℤ ✗ Text needs read, print
+main : List Text → Task ℤ ✗ Text needs read, print
 ```
 
 What it gives is the exit status, or `𝟙` for status 0. A failure is written to the error output and gives status 1. The compiler is itself such a script.
