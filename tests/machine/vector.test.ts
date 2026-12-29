@@ -56,7 +56,7 @@ const compare = Effect.gen(function* () {
   expect(run("objcopy", "", "-j", ".text", "-O", "binary", path, binary)).toMatchObject({ status: 0, stderr: "" });
   const { program, expected } = yield* Effect.try(() => {
     const root = write_files({ "main.heron": readFileSync("tests/machine/vector.heron", "utf8") });
-    symlinkSync(resolve("src/machine"), join(root, "machine"));
+    for (const folder of ["data", "machine"]) symlinkSync(resolve("src", folder), join(root, folder));
     return { program: build(join(root, "main.heron"), "build"), expected: readFileSync(binary) };
   });
   const result = run(program, cases.map((one) => one.input).join("\n"));
