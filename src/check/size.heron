@@ -118,8 +118,8 @@ size_of : Sizes × Expr → Size
   _, Apply _ (Name _ ["%row"]) (_ ∷ es)  ↦ Size [] (EqualTo (Linear (#es) [])) []
   sizes, Apply _ (Name _ [w]) (a ∷ _)  ↦ measured (linear_of sizes a)   when keeps_size w
   sizes, Apply _ (Name _ [g]) es      ↦ only_size (called_parts sizes g es)
-  sizes, Apply _ (Choice _ cs) es     ↦ only_size (chosen_parts sizes (subject_parts sizes es) cs)
-  sizes, Binary _ "▷" e (Choice _ cs)  ↦ only_size (chosen_parts sizes (parts_of sizes e) cs)
+  sizes, Apply _ (Choice _ cs) es     ↦ only_size (chosen_parts sizes (any es (e ↦ no_success sizes e)) (subject_parts sizes es) cs)
+  sizes, Binary _ "▷" e (Choice _ cs)  ↦ only_size (chosen_parts sizes (no_success sizes e) (parts_of sizes e) cs)
   _, _                                ↦ unknown_size
 
 law size_of
@@ -306,8 +306,8 @@ joined_keys : Text × List (Maybe Text) → Maybe Text
 parts_of : Sizes × Expr → List Size
   sizes, Tuple _ es                    ↦ map es (e ↦ size_of sizes e)
   Sizes known facts results, Apply _ (Name _ [g]) es  ↦ called_parts (Sizes known facts results) g es   when find results g ≠ None
-  sizes, Apply _ (Choice _ cs) es      ↦ chosen_parts sizes (subject_parts sizes es) cs
-  sizes, Binary _ "▷" e (Choice _ cs)  ↦ chosen_parts sizes (parts_of sizes e) cs
+  sizes, Apply _ (Choice _ cs) es      ↦ chosen_parts sizes (any es (e ↦ no_success sizes e)) (subject_parts sizes es) cs
+  sizes, Binary _ "▷" e (Choice _ cs)  ↦ chosen_parts sizes (no_success sizes e) (parts_of sizes e) cs
   sizes, e                             ↦ [size_of sizes e]
 
 subject_parts : Sizes × List Expr → List Size
@@ -321,12 +321,12 @@ called_parts : Sizes × Text × List Expr → List Size
       where inputs = fitted (map es (e ↦ size_of (Sizes known facts results) e)) width;
       _ ↦ [unknown_size])
 
-chosen_parts : Sizes × List Size × List Clause → List Size
-  sizes, given_sizes, cs ↦ fold cs None (found, Clause _ handles ps out _ ls ↦ out ▷ (
-      Fails _ ↦ found;
-      Gives e ↦ (found, parts_of (fold ls (bind_sizes sizes ps (handles ▷ (True ↦ [unknown_size]; False ↦ given_sizes))) (known, Let _ p v ↦ bind_local known p v)) e) ▷ (
+chosen_parts : Sizes × Bool × List Size × List Clause → List Size
+  sizes, only_fails, given_sizes, cs ↦ fold cs None (found, Clause at handles ps out guard ls ↦ (never_gives sizes only_fails (Clause at handles ps out guard ls), out) ▷ (
+      False, Gives e ↦ (found, parts_of (fold ls (bind_sizes sizes ps (handles ▷ (True ↦ [unknown_size]; False ↦ given_sizes))) (known, Let _ p v ↦ bind_local known p v)) e) ▷ (
       None, parts ↦ Some parts;
-      Some a, b ↦ Some (common_sizes a b)))) ▷ (Some parts ↦ parts; None ↦ [unknown_size])
+      Some a, b ↦ Some (common_sizes a b));
+      _, _ ↦ found)) ▷ (Some parts ↦ parts; None ↦ [unknown_size])
 
 common_sizes : List Size × List Size → List Size
   a, b ↦ #a = #b ▷ (True ↦ each_common a b; False ↦ [unknown_size])
@@ -387,18 +387,35 @@ results_from : Sizes × List Local × Outcome → Result
   sizes, Let _ p e ∷ rest, out  ↦ results_from (bind_local sizes p e) rest out
 
 no_success : Sizes × Expr → Bool
-  Sizes _ _ results, Apply _ (Name _ [g]) _  ↦ find results g ▷ (Some (Answer _ Best) ↦ True; _ ↦ False)
-  sizes, Unary _ _ e     ↦ no_success sizes e
-  sizes, Binary _ w a b  ↦ contains ["+", "-", "*", "/", "mod", "⧺", "∷"] w ∧ (no_success sizes a ∨ no_success sizes b)
-  _, _                   ↦ False
+  Sizes known facts results, Apply _ (Name _ [g]) es  ↦ never_returns results g ∨ any es (e ↦ no_success (Sizes known facts results) e)
+  sizes, Apply _ (Choice _ cs) es  ↦ never_chosen sizes (any es (e ↦ no_success sizes e)) cs
+  sizes, Apply _ _ es              ↦ any es (e ↦ no_success sizes e)
+  sizes, Tuple _ es                ↦ any es (e ↦ no_success sizes e)
+  sizes, Items _ es                ↦ any es (e ↦ no_success sizes e)
+  sizes, Unary _ _ e               ↦ no_success sizes e
+  sizes, Binary _ "▷" e (Choice _ cs)  ↦ never_chosen sizes (no_success sizes e) cs
+  sizes, Binary _ w a b            ↦ no_success sizes a ∨ ¬ may_skip w ∧ no_success sizes b
+  _, _                             ↦ False
+
+never_returns : Table Answer × Text → Bool
+  results, g ↦ find results g ▷ (Some (Answer _ Best) ↦ True; _ ↦ False)
+
+may_skip : Text → Bool
+  w ↦ w = "∧" ∨ w = "∨" ∨ w = "⊃"
+
+never_chosen : Sizes × Bool × List Clause → Bool
+  sizes, only_fails, cs ↦ every cs (c ↦ never_gives sizes only_fails c)
+
+never_gives : Sizes × Bool × Clause → Bool
+  sizes, only_fails, Clause _ handles _ out _ ls ↦ only_fails ∧ ¬ handles ∨ any ls (Let _ _ e ↦ no_success sizes e) ∨ (out ▷ (Fails _ ↦ True; Gives e ↦ no_success sizes e))
 
 law no_success
-  ∀ left : Bool. every ["+", "-", "*", "/", "mod", "⧺", "∷"] fails ∧ ¬ any ["∧", "∨", "⊃"] fails
-      where call = Apply 0 (Name 0 ["g"]) [], other = Name 0 ["x"],
+  ∀ left : Bool. every ["+", "-", "*", "/", "mod", "⧺", "∷", "=", "<"] fails ∧ every skipping fails = left ∧ any skipping fails = left
+      where call = Apply 0 (Name 0 ["g"]) [], other = Name 0 ["x"], skipping = ["∧", "∨", "⊃"],
             fails = (w ↦ no_success (Sizes Empty [] (put Empty "g" (Answer 0 Best))) (left ▷ (True ↦ Binary 0 w call other; False ↦ Binary 0 w other call)))
 
 result_from : Sizes × Expr → Result
-  sizes, Apply at (Choice _ cs) es     ↦ chosen_result sizes (no_success sizes (one_or_tuple at es)) (subject_parts sizes es) cs
+  sizes, Apply _ (Choice _ cs) es      ↦ chosen_result sizes (any es (e ↦ no_success sizes e)) (subject_parts sizes es) cs
   sizes, Binary _ "▷" e (Choice _ cs)  ↦ chosen_result sizes (no_success sizes e) (parts_of sizes e) cs
   sizes, e                             ↦ Best   when no_success sizes e
   Sizes known facts results, e         ↦ Parts (map (parts_of (Sizes known facts results) e) (size ↦ returned facts size))
