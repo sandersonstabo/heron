@@ -1,0 +1,163 @@
+gives recursive
+
+use kernel/lower
+use kernel/references
+use kernel/term
+use std/data/list (any, every, find_first, flat_map, item, numbered, try_map, zip)
+
+Scale = Count ℤ ⊎ Nodes ℤ ⊎ Combined ℤ ℤ ⊎ Gap ℤ ℤ Bound
+Bound = Value ⊎ LengthOf
+
+recursive : List Part → Group ✗ NotCovered
+  parts ↦ every members (_, measure ↦ measure = None) ▷ (
+      True ↦ structural (map members (d, _ ↦ d));
+      False ↦ explicit members)
+      where members = try_map parts (Defined d m ↦ (d, m); _ ✗ NotCovered "recursive value")
+
+explicit : List (Definition × Maybe (ℤ × ℤ × Arm)) → Group ✗ NotCovered
+  members ↦ rules ▷ (
+      (_, width, _, _) ∷ _ ↦ Recursive width (map rules (d, _, _, m ↦ (d, m))) when every rules (_, n, _, _ ↦ n = width) ∧ (safe ∨ checked);
+      _ ✗ NotCovered "a skipped measure might fault")
+      where rules = try_map members (d, Some (n, sites, m) ↦ (d, n, sites, m); _, None ✗ NotCovered "mixed recursion"),
+            safe = every rules (_, _, _, m ↦ ¬ any (in_arm m) (u ↦ u = MayFault)),
+            inside = (w ↦ any rules (d, _, _, _ ↦ d.name = w)),
+            checked = every rules (d, _, sites, _ ↦ sites = #keep (flat_map d.arms in_arm) (Call w _ _ ↦ inside w; Passed w ↦ inside w; _ ↦ False))
+
+structural : List Definition → Group ✗ NotCovered
+  ds ↦ find_first (plans ds) (plan ↦ every ds (d ↦ decreases plan d.name [] d.arms)) ▷ (
+      Some plan ↦ Recursive 1 (try_map ds (d ↦ lookup plan d.name ▷ (Some scale ↦ (d, measure d.input scale); None ✗ NotCovered "missing position")));
+      None ✗ NotCovered "no common structural or guarded argument")
+
+positions : Type → List (ℤ × Type)
+  Product ts  ↦ numbered ts
+  t           ↦ [(-1, t)]
+
+plans : List Definition → List (List (Text × Scale))
+  [d]  ↦ map (singles d.input ⧺ pairs) (s ↦ [(d.name, s)])
+      where fields = positions d.input, pairs = flat_map fields (i, t ↦ flat_map fields (j, u ↦ (t, u) ▷ (
+                Integer, Integer ↦ [Gap i j Value] when i ≠ j;
+                Integer, Sum "List" _ ↦ [Gap i j LengthOf];
+                _, _ ↦ [Combined i j] when i < j ∧ t ≠ Integer ∧ u ≠ Integer;
+                _, _ ↦ [])))
+  ds   ↦ individual ds
+
+individual : List Definition → List (List (Text × Scale))
+  []        ↦ [[]]
+  d ∷ rest  ↦ flat_map (singles d.input) (s ↦ map below (plan ↦ (d.name, s) ∷ plan))   where below = individual rest
+
+singles : Type → List Scale
+  t ↦ map (positions t) (i, Integer ↦ Count i; i, _ ↦ Nodes i)
+
+limit : Bound × Term → Term
+  Value, t     ↦ t
+  LengthOf, t  ↦ Primitive Length [t]
+
+measure : Type × Scale → Arm
+  t, scale ↦ Arm p None body
+      where name = (i ↦ "$" ⧺ decimal i), x = (i ↦ Variable (name i)), size = (i ↦ Primitive Size [x i]),
+            p = t ▷ (Product ts ↦ Fields Tuple (map (numbered ts) (j, _ ↦ Bind (name j))); _ ↦ Bind (name (-1))),
+            body = scale ▷ (Count i ↦ x i; Nodes i ↦ size i; Combined i j ↦ Primitive Add [size i, size j]; Gap i j b ↦ Primitive Subtract [limit b (x j), x i])
+
+at_pattern : Pattern × ℤ → Maybe Pattern
+  p, -1               ↦ Some p
+  Fields Tuple ps, i  ↦ item ps i
+  _, _                ↦ None
+
+at_argument : Term × ℤ → Maybe Term
+  t, -1                  ↦ Some t
+  Construct Tuple ts, i  ↦ item ts i
+  _, _                   ↦ None
+
+decreases : List (Text × Scale) × Text × List (Pattern × Term) × List Arm → Bool
+  _, _, _, []  ↦ True
+  plan, name, prior, Arm p guard body ∷ rest  ↦ safe guards before ∧ safe [body] (guards ⧺ before) ∧ decreases plan name after rest
+      where guards = guard ▷ (Some g ↦ [g]; None ↦ []),
+            before = flat_map prior (q, g ↦ subsumes q p ▷ (True ↦ [Primitive Complement [g]]; False ↦ [])),
+            after = map guards (g ↦ (p, g)) ⧺ prior,
+            safe = (terms, facts ↦ flat_map terms in_term ▷ (uses ↦ every uses (entry ↦ entry ▷ (
+                Passed w ↦ lookup plan w = None;
+                Call w x path ↦ (lookup plan name, lookup plan w) ▷ (
+                _, None ↦ True;
+                Some a, Some b ↦ smaller a b p x (path ⧺ facts) uses;
+                _, _ ↦ False);
+                _ ↦ True))))
+
+subsumes : Pattern × Pattern → Bool
+  Wild, _                   ↦ True
+  Fields a ps, Fields b qs  ↦ a = b ∧ #ps = #qs ∧ every (zip (map ps (p ↦ (q ↦ subsumes p q))) qs) (f, q ↦ f q)
+  p, q                      ↦ p = q
+
+visible : Text × List Use → Bool
+  w, uses ↦ ¬ any uses (u ↦ u = Binder w)
+
+part : Maybe Pattern × Maybe Term × List Use → Bool
+  Some (Fields _ ps), Some (Variable w), uses  ↦ any (flat_map ps in_pattern) (u ↦ u = Binder w) ∧ visible w uses
+  _, _, _  ↦ False
+
+rebuilt : Pattern × List Use → Term ✗ 𝟙
+  Bind w, uses       ↦ Variable w   when visible w uses
+  Fields k ps, uses  ↦ Construct k (try_map ps (p ↦ rebuilt p uses))
+  _, _               ✗ ()
+
+unchanged : Maybe Pattern × Maybe Term × List Use → Bool
+  Some p, Some x, uses  ↦ rebuilt p uses ▷ (t ↦ t = x; ✗ () ↦ False)
+  _, _, _               ↦ False
+
+smaller : Scale × Scale × Pattern × Term × List Term × List Use → Bool
+  Nodes i, Nodes j, p, x, _, uses            ↦ part (at_pattern p i) (at_argument x j) uses
+  Combined i j, Combined a b, p, x, _, uses  ↦ first ∧ (second ∨ unchanged q y uses) ∨ second ∧ unchanged r z uses
+      where r = at_pattern p i, q = at_pattern p j, z = at_argument x a, y = at_argument x b, first = part r z uses, second = part q y uses
+  Count i, Count j, p, x, facts, uses        ↦ (at_pattern p i, at_argument x j) ▷ (
+      Some (Bind w), Some (Primitive op [Variable v, Number n]) ↦ w = v ∧ visible w uses ∧ (
+      op = Subtract ∧ n > 0 ∧ bounded facts (Number 0) (Variable w) ∨
+      (op = Divide ∧ n > 1 ∨ op = Right ∧ n > 0) ∧ bounded facts (Number 1) (Variable w));
+      _, _ ↦ False)
+  Gap i j b, Gap k l c, p, x, facts, uses    ↦ (at_pattern p i, at_argument x k, at_pattern p j, at_argument x l) ▷ (
+      Some (Bind w), Some (Primitive Add [Variable v, Number n]), Some (Bind u), Some (Variable t) ↦
+      b = c ∧ w = v ∧ n > 0 ∧ u = t ∧ visible w uses ∧ visible u uses ∧ bounded facts (Variable w) (limit b (Variable u));
+      _, _, _, _ ↦ False)
+  _, _, _, _, _, _                           ↦ False
+
+bounded : List Term × Term × Term → Bool
+  facts, a, b ↦ any facts (f ↦ implies f True a b)
+
+implies : Term × Bool × Term × Term → Bool
+  Primitive Complement [t], yes, a, b  ↦ implies t (¬ yes) a b
+  Primitive op [x, y], yes, a, b       ↦ implies x yes a b ∨ implies y yes a b   when op = Both ∧ yes ∨ op = Either ∧ ¬ yes
+  Primitive op [x, y], yes, a, b       ↦ (op = Less ∨ op = AtMost ∨ op = Greater ∨ op = AtLeast) ∧ right = b ∧ enough a left strict
+      where (left, right) = (op = Less ∨ op = AtMost) = yes ▷ (True ↦ (x, y); False ↦ (y, x)), strict = (op = Less ∨ op = Greater) = yes
+  _, _, _, _                           ↦ False
+
+enough : Term × Term × Bool → Bool
+  Number m, Number n, strict         ↦ n ≥ m ∨ strict ∧ n + 1 ≥ m
+  a, Primitive Add [v, Number n], _  ↦ a = v ∧ n ≥ 0
+  a, Primitive Add [v, Primitive Length [_]], _  ↦ a = v
+  a, v, _                            ↦ a = v
+
+law decreases
+  ∀ threshold : -1‥2, amount : -1‥2, kind : 0‥2. decreases [("f", Count (-1))] "f" [] [rule] = allowed
+      where x = Variable "n", guard = Primitive AtLeast [x, Number threshold], op = kind ▷ (0 ↦ Subtract; 1 ↦ Divide; _ ↦ Right),
+            rule = Arm (Bind "n") (Some guard) (Apply (Global "f") (Primitive op [x, Number amount])),
+            allowed = kind ▷ (0 ↦ amount > 0 ∧ threshold ≥ 0; 1 ↦ amount > 1 ∧ threshold ≥ 1; _ ↦ amount > 0 ∧ threshold ≥ 1)
+  ∀ kind : 0‥7, old : -1‥1. decreases [("f", Count (-1))] "f" [] rules = (old ≥ 0 ∧ kind < 4)
+      where x = Variable "n", p = Bind "n", zero = Number 0, condition = Primitive AtLeast [x, Number old], negated = Primitive Complement [condition],
+            go = Apply (Global "f") (Primitive Subtract [x, Number 1]), used = Primitive Greater [go, zero],
+            later = Arm (Fields (Named "False@") []) None go, first = Arm Wild None zero,
+            rules = kind ▷ (
+                0 ↦ [Arm p (Some negated) zero, Arm p None go];
+                1 ↦ [Arm p None (Match negated [later, first] [])];
+                2 ↦ [Arm p (Some (Primitive Both [condition, used])) zero];
+                3 ↦ [Arm p (Some (Primitive Either [negated, used])) zero];
+                4 ↦ [Arm p None (Match condition [later, first] [])];
+                5 ↦ [Arm p (Some (Primitive Both [used, condition])) zero];
+                6 ↦ [Arm p (Some condition) (Match zero [Arm p None go] [])];
+                _ ↦ [Arm p (Some condition) (Global "f")])
+  ∀ advance : -1‥1, extra : -1‥1, bound : 0‥2. decreases [("f", Gap 0 1 LengthOf)] "f" [] [rule] = (advance > 0 ∧ extra ≥ 0 ∧ bound = 0)
+      where x = Variable "i", xs = Variable "xs",
+            condition = Primitive AtMost [Primitive Add [x, Number extra], Primitive Length [xs]],
+            next = Construct Tuple [Primitive Add [x, Number advance], bound ▷ (0 ↦ xs; 1 ↦ Variable "ys"; _ ↦ Elements []), Variable "ys"],
+            rule = Arm (Fields Tuple [Bind "i", Bind "xs", Bind "ys"]) (Some condition) (Apply (Global "f") next)
+  ∀ i : 0‥2, j : 0‥2. decreases [("f", Combined 0 1)] "f" [] [rule] = (i ≤ 1 ∧ j ≤ 1 ∧ i + j > 0)
+      where field = (w ↦ Fields (Named "Box") [Bind w]), wrap = (t ↦ Construct (Named "Box") [t]),
+            arg = (k, w ↦ k ▷ (0 ↦ wrap (Variable w); 1 ↦ Variable w; _ ↦ wrap (wrap (Variable w)))),
+            rule = Arm (Fields Tuple [field "a", field "b"]) None (Apply (Global "f") (Construct Tuple [arg i "a", arg j "b"]))

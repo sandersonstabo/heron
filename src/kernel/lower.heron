@@ -1,0 +1,214 @@
+gives Part ⊎, NotCovered ⊎, lower, explanation
+
+use kernel/term
+use std/data/list (any, every, flat_map, flatten, numbered, try_map)
+use std/data/table (Table, has)
+use std/text/text (starts_with, characters, drop)
+use syntax/calls (is_global)
+use syntax/tree as s
+
+NotCovered = NotCovered Text
+Part       = Data Family ⊎ Defined Definition (Maybe (ℤ × ℤ × Arm)) ⊎ Inferred Text Term
+
+explanation : NotCovered → Text
+  NotCovered why ↦ "not covered (" ⧺ why ⧺ ")"
+
+written : List Text × s.Written → Type ✗ NotCovered
+  _, s.Span _ _                ↦ Integer
+  _, s.Named "ℤ" []            ↦ Integer
+  _, s.Named "ℕ" []            ↦ Integer
+  _, s.Named "ℤ64" []          ↦ Integer
+  _, s.Named "𝟙" []            ↦ Product []
+  _, s.Named "𝟘" []            ↦ Sum "𝟘" []
+  _, s.Named "Char" []         ↦ Integer
+  _, s.Named "Text" []         ↦ lists Integer
+  ps, s.Named "Array" [t]      ↦ lists (written ps t)
+  _, s.Named "¹" _             ✗ NotCovered "linear value (T¹)"
+  _, s.Named "F64" _           ✗ NotCovered "float"
+  _, s.Named "F32" _           ✗ NotCovered "float"
+  _, s.Named "F@" _            ✗ NotCovered "float"
+  _, s.Named "Secret" _        ✗ NotCovered "secret"
+  ps, s.Named w []             ↦ Parameter w                             when any ps (v ↦ w = v)
+  ps, s.Named w ts             ↦ Sum w (try_map ts (t ↦ written ps t))   when is_global w ∨ w = "List"
+  _, s.Named w _               ✗ NotCovered w
+  ps, s.Times ts               ↦ Product (try_map ts (t ↦ written ps t))
+  ps, s.Arrow "→" a b es []    ↦ Arrow (written ps a) (written ps b) (try_map es (t ↦ written ps t))
+  _, s.Arrow "⇀" _ _ _ _       ✗ NotCovered "partial function"
+  _, s.Arrow "port" _ _ _ _    ✗ NotCovered "port"
+  _, s.Arrow "script" _ _ _ _  ✗ NotCovered "script"
+  _, s.Arrow _ _ _ _ (_ ∷ _)   ✗ NotCovered "ports"
+  _, s.Arrow _ _ _ _ _         ✗ NotCovered "machine"
+  _, s.TaskType _ _            ✗ NotCovered "task"
+  _, s.ServiceType _ _ _       ✗ NotCovered "service"
+  _, s.Residues n              ↦ Integer                                 when n > 0
+  _, s.Residues _              ✗ NotCovered "nonpositive modulus"
+  ps, s.Repeated t _           ↦ lists (written ps t)
+  _, s.Every _ _               ✗ NotCovered "nested quantifier"
+
+lower : Table 𝟙 × s.Definition → Part ✗ NotCovered
+  _, s.DataType _ w ps tags        ↦ Data (Family w ps (try_map tags (s.Summand v _ ts ↦ Tag v (try_map ts (t ↦ written ps t)))))
+  values, s.Value _ w None x       ↦ Inferred w (term values x)
+  values, s.Value _ w (Some t) x   ↦ Defined (Definition w [] (Product []) (written [] t) [] [Arm Wild None (term values x)]) None
+  values, s.Signature _ w t rules  ↦ written ps signature ▷ (
+      Arrow a _ _ ✗ NotCovered "missing body" when body = [] ∧ a ≠ Sum "𝟘" [];
+      Arrow a b es ↦ Defined (Definition w ps a b es (try_map body (s.Function c ↦ arm values c; s.Trust _ _ ✗ NotCovered "trust finishes"; _ ✗ NotCovered "non-function rule"))) measure;
+      _ ✗ NotCovered "non-function signature")
+      where (ps, signature) = t ▷ (s.Every names inner ↦ (names, inner); _ ↦ ([], t)),
+            (measure, body) = rules ▷ (s.Shrinks c n sites ∷ rest ↦ (Some (n, #sites, arm values c), rest); _ ↦ (None, rules))
+  _, _                             ✗ NotCovered "not a data, value or function definition"
+
+Bounds = Literals ⊎ Expressions (Table 𝟙)
+
+operand : Bounds × s.Expr → Term ✗ NotCovered
+  Expressions vs, x                   ↦ term vs x
+  Literals, s.Constant _ (s.Sign c)   ↦ Number (code c)
+  Literals, s.Constant _ (s.Whole n)  ↦ Number n
+  Literals, s.Unary _ "-" (s.Constant _ (s.Whole n))  ↦ Number (-n)
+  _, _                                ✗ NotCovered "non-literal pattern bound"
+
+member : Bounds × Term × s.Expr → Term ✗ NotCovered
+  _, x, s.Constant _ (s.Phrase t)  ↦ fold (characters t) (Construct (Named "False@") []) (rest, c ↦ Primitive Either [Primitive Equal [x, Number (code c)], rest])
+  bounds, x, s.Binary _ "‥" a b    ↦ Match (Construct Tuple [operand bounds a, operand bounds b]) [Arm (Fields Tuple [Bind "$lo", Bind "$hi"]) None inside] []
+      where inside = Primitive Both [Primitive AtLeast [x, Variable "$lo"], Primitive AtMost [x, Variable "$hi"]]
+  bounds, x, s.Binary _ "∪" a b    ↦ Primitive Either [member bounds x a, member bounds x b]
+  _, _, _                          ✗ NotCovered "unsupported set"
+
+Binding   = (Pattern × Term)
+MatchPlan = MatchPlan Pattern (List Binding) (List Term)
+
+pattern : s.Pattern → MatchPlan ✗ NotCovered
+  s.Any _                     ↦ MatchPlan Wild [] []
+  s.Bind _ w                  ↦ MatchPlan (Bind w) [] []
+  s.Same _ (s.Whole n)        ↦ MatchPlan (Exact n) [] []
+  s.Same _ (s.Sign c)         ↦ MatchPlan (Exact (code c)) [] []
+  s.Same _ (s.Phrase t)       ↦ MatchPlan (fold (reverse (characters t)) (Fields (Named "[]") []) (xs, c ↦ Fields (Named "∷") [Exact (code c), xs])) [] []
+  s.Tagged at "%row" ps       ↦ MatchPlan (Bind w) bindings []
+      where w = "$row" ⧺ decimal at, bindings = try_map (numbered ps) (i, p ↦ (slot p, Primitive Index [Variable w, Number i]))
+  s.Tagged _ w ps             ↦ fields (Named w) (try_map ps pattern)
+  s.Pair _ ps                 ↦ fields Tuple (try_map ps pattern)
+  s.Several _ ps              ↦ fold (reverse (try_map ps pattern)) (MatchPlan (Fields (Named "[]") []) [] []) (tail, head ↦ fields (Named "∷") [head, tail])
+  s.Prepend _ p q             ↦ fields (Named "∷") [pattern p, pattern q]
+  s.Among _ (s.Bind _ w) set  ↦ MatchPlan (Bind w) [] [member Literals (Variable w) set]
+  s.Among at (s.Any _) set    ↦ MatchPlan (Bind w) [] [member Literals (Variable w) set]   where w = "$" ⧺ decimal at
+  _                           ✗ NotCovered "non-integer or linear pattern"
+
+slot : s.Pattern → Pattern ✗ NotCovered
+  s.Any _     ↦ Wild
+  s.Bind _ w  ↦ Bind w
+  _           ✗ NotCovered "nested fixed array pattern"
+
+fields : Label × List MatchPlan → MatchPlan
+  k, plans ↦ MatchPlan (Fields k (map plans (MatchPlan p _ _ ↦ p))) (flat_map plans (MatchPlan _ bs _ ↦ bs)) (flat_map plans (MatchPlan _ _ gs ↦ gs))
+
+guarded : Term × Maybe Term → Maybe Term
+  x, None    ↦ Some x
+  x, Some y  ↦ Some (Primitive Both [x, y])
+
+bound : List Binding × Term → Term
+  bindings, result ↦ fold (reverse bindings) result (tail, (r, x) ↦ Match x [Arm r None tail] [])
+
+arm : Table 𝟙 × s.Clause → Arm ✗ NotCovered
+  vs, s.Clause _ _ ps outcome guard locals ↦ Arm p condition (bound (slots ⧺ bindings) result)
+      where MatchPlan p slots guards = ps ▷ ([q] ↦ pattern q; _ ↦ fields Tuple (try_map ps pattern)),
+            optional = guard ▷ (None ↦ None; Some e ↦ Some (bound slots (term vs e))),
+            condition = fold (reverse guards) optional (g, e ↦ guarded e g),
+            bindings = flatten (try_map locals (s.Let _ q e ↦ pattern q ▷ (MatchPlan r more [] ↦ (r, term vs e) ∷ more; _ ✗ NotCovered "refutable local"))),
+            result = outcome ▷ (s.Gives e ↦ term vs e; s.Fails e ↦ Raise (term vs e))
+
+handler : s.Clause → Bool
+  s.Clause _ catches _ _ _ _ ↦ catches
+
+tuple : List Term → Term
+  [t]  ↦ t
+  ts   ↦ Construct Tuple ts
+
+term : Table 𝟙 × s.Expr → Term ✗ NotCovered
+  vs, s.Name _ [w]                  ↦ Apply (Global w) (Construct Tuple [])   when has vs w
+  _, s.Name _ [w]                   ↦ Global w                                when is_global w
+  _, s.Name _ [w]                   ✗ NotCovered ("primitive " ⧺ w)           when starts_with w "%"
+  _, s.Name _ [w]                   ↦ Variable w
+  _, s.Tag _ w                      ↦ Construct (Named w) []
+  _, s.Constant _ (s.Whole n)       ↦ Number n
+  _, s.Constant _ (s.Sign c)        ↦ Number (code c)
+  _, s.Constant _ (s.Phrase t)      ↦ Elements (map (characters t) (c ↦ Number (code c)))
+  _, s.Constant _ _                 ✗ NotCovered "float"
+  vs, s.Tuple _ xs                  ↦ Construct Tuple (try_map xs (x ↦ term vs x))
+  vs, s.Items _ xs                  ↦ Elements (try_map xs (x ↦ term vs x))
+  vs, s.Apply _ (s.Tag _ w) xs      ↦ Construct (Named w) (try_map xs (x ↦ term vs x))
+  vs, s.Apply _ (s.Name _ ["%worked"]) [s.Apply _ (s.Name _ ["whole_power@"]) xs, s.Constant _ (s.Whole 0)]  ↦ Primitive Power (try_map xs (x ↦ term vs x))
+  vs, s.Apply _ (s.Name _ ["%worked"]) [s.Apply _ (s.Name _ ["power_of_two@"]) [x], s.Constant _ (s.Whole 0)]  ↦ Primitive Power [Number 2, term vs x]
+  vs, s.Apply _ (s.Name _ ["%worked"]) [s.Apply _ (s.Name _ ["whole_left@"]) xs, s.Constant _ (s.Whole 0)]  ↦ Primitive Left (try_map xs (x ↦ term vs x))
+  vs, s.Apply _ (s.Name _ ["%worked"]) [x, s.Constant _ (s.Whole n)]  ↦ term vs x   when n = 0 ∨ n = -1
+  vs, s.Apply _ (s.Name _ ["%worked"]) [x, s.Constant _ (s.Whole n)]  ↦ Primitive Modulo [term vs x, Number n]   when n > 0
+  vs, s.Apply _ (s.Name _ [w]) xs   ↦ internal w (try_map xs (x ↦ term vs x))   when starts_with w "%"
+  vs, s.Apply _ (s.Choice _ cs) xs  ↦ Match (tuple (try_map xs (x ↦ term vs x))) (try_map cs (c ↦ arm vs c)) []   when every cs (c ↦ ¬ handler c)
+  vs, s.Apply _ f xs                ↦ Apply (term vs f) (tuple (try_map xs (x ↦ term vs x)))
+  vs, s.Choice _ cs                 ↦ Function (try_map cs (c ↦ arm vs c))    when every cs (c ↦ ¬ handler c)
+  vs, s.Binary _ "▷" x (s.Choice _ cs)  ↦ Match (term vs x) (try_map (keep cs (c ↦ ¬ handler c)) (c ↦ arm vs c)) (try_map (keep cs handler) (c ↦ arm vs c))
+  vs, s.Binary _ "⊃" a b            ↦ Primitive Either [Primitive Complement [term vs a], term vs b]
+  vs, s.Binary _ "∷" a b            ↦ Construct (Named "∷") [term vs a, term vs b]
+  vs, s.Binary _ op a b             ↦ Match (term vs a) [Arm (Bind "$item") None (op = "∈" ▷ (True ↦ test_set; False ↦ Primitive Complement [test_set]))] []   when op = "∈" ∨ op = "∉"
+      where test_set = member (Expressions vs) (Variable "$item") b
+  vs, s.Binary _ op a b             ↦ Primitive (infix op) [term vs a, term vs b]
+  vs, s.Unary _ op x                ↦ Primitive (op ▷ ("-" ↦ Negate; "¬" ↦ Complement; "#" ↦ Length; _ ✗ NotCovered ("unary " ⧺ op))) [term vs x]
+  _, _                              ✗ NotCovered "unresolved expression"
+
+left : Term × Term → Term
+  x, k ↦ Primitive Left [x, Match k [Arm (Bind "$k") (Some (Primitive Less [Variable "$k", Number 64])) (Variable "$k"), Arm Wild None (Number 64)] []]
+
+rotate : Term × Term × ℕ → Term
+  x, k, bits ↦ Match (Construct Tuple [x, k]) [Arm (Fields Tuple [Bind "$v", Bind "$k"]) None (Primitive Add [low, high])] []
+      where a = Variable "$v", b = Variable "$k",
+            low = Primitive Modulo [Primitive Left [a, b], Number (2^bits)],
+            high = Primitive Right [a, Primitive Subtract [Number bits, b]]
+
+internal : Text × List Term → Term ✗ NotCovered
+  "%row", Number _ ∷ ts      ↦ Elements ts
+  "%shelf", _                ✗ NotCovered "linear array (%shelf)"
+  "%into", [_, Number n]     ✗ NotCovered "secret"                   when n < 0
+  "%into", [x, Number n]     ↦ Primitive Modulo [x, Number n]        when n > 0
+  "%residue", [x]            ↦ x
+  "%word:⊠", [a, b]          ↦ Primitive Divide [Primitive Multiply [a, b], Number (2^64)]
+  "%word:≪", [a, k]          ↦ left a k
+  "%word:⋘", [x, k]          ↦ rotate x k 64
+  "%turn", [x, k, Number n]  ↦ rotate x k n                          when 1 ≤ n ∧ n ≤ 61
+  w, [a, b]                  ↦ Primitive (infix (drop w 6)) [a, b]   when starts_with w "%word:"
+  "%left", [x, k]            ↦ left x k
+  "%join", ts                ↦ Primitive Append ts
+  "%size", ts                ↦ Primitive Length ts
+  "%part", ts                ↦ Primitive Slice ts
+  "%item_at", ts             ↦ Primitive Index ts
+  "%text", [x]               ↦ Elements [x]
+  "%bytes", [x]              ↦ Primitive Bytes [x]
+  "%system_size", [x]        ↦ Primitive Length [Primitive Bytes [x]]
+  "%scalars", [x]            ↦ Primitive Length [x]
+  "%code", [x]               ↦ x
+  "%scalar", [x]             ↦ Primitive Scalar [x]
+  "%reverse", ts             ↦ Primitive Reverse ts
+  "%right", ts               ↦ Primitive Right ts
+  "%bits_or", ts             ↦ Primitive Either ts
+  "%bits_and", ts            ↦ Primitive Both ts
+  "%bits_xor", ts            ↦ Primitive Xor ts
+  "%system_order", ts        ↦ Primitive Order ts
+  w, _                       ✗ NotCovered ("primitive " ⧺ w)
+
+infix : Text → Op ✗ NotCovered
+  "+"    ↦ Add
+  "-"    ↦ Subtract
+  "*"    ↦ Multiply
+  "/"    ↦ Divide
+  "mod"  ↦ Modulo
+  "^"    ↦ Power
+  "≪"    ↦ Left
+  "≫"    ↦ Right
+  "∧"    ↦ Both
+  "∨"    ↦ Either
+  "⊕"    ↦ Xor
+  "="    ↦ Equal
+  "≠"    ↦ Unequal
+  "<"    ↦ Less
+  "≤"    ↦ AtMost
+  ">"    ↦ Greater
+  "≥"    ↦ AtLeast
+  "⧺"    ↦ Append
+  w      ✗ NotCovered ("operator " ⧺ w)
