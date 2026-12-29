@@ -472,7 +472,7 @@ The names after `∀` are the inputs. Their types are inferred, or written as in
 |---|---|
 | proved | It follows from the rules of the functions, for every input |
 | all tried | There are at most 2000 inputs, and it holds for all of them |
-| tried | It holds for the inputs that were tried. That is evidence and not a proof |
+| tried | It holds for the inputs that were tried. That is evidence and not a proof. When the inputs can be counted, `heron proof` says how many there are, as in `112 of 4096 inputs` |
 
 ### Where inputs come from
 
