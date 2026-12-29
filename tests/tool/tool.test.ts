@@ -29,7 +29,7 @@ describe("heron test", () => {
       "b/c.heron": "use a\n\ng : ℤ → ℤ\n  n ↦ f n\n\ntest g from \"docs/core.md\"\n  1 ↦ 1\n",
       "node_modules/d.heron": "not heron",
     });
-    expect(heron("test", root)).toMatchObject({ status: 1, stdout: expect.stringMatching(/^3 functions have no faults\nfailed {2}\S+a\.heron:8:3\n {2}2 ↦ 3\n\d+ passed, 1 failed\n$/u) });
+    expect(heron("test", root)).toMatchObject({ status: 1, stdout: expect.stringMatching(/^3 functions have no faults\nfailed {2}\S+a\.heron:8:3\n {2}2 ↦ 3\n\d+ passed, 1 failed\n\n\[EXAMPLE_FAILED\]/u) });
   });
 });
 

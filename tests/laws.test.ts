@@ -25,7 +25,7 @@ const without_known = (text: string): string =>
   text
     .split(/\n(?=\[[A-Z_]+\]: )/u)
     .filter((report) => {
-      const [, name = "", file = ""] = /^\[FAULT_FOUND\]: `([^`]+)`[^\n]*\n\n {2}(\S+?):\d+/u.exec(report) ?? [];
+      const [, name = "", file = ""] = /^\[FAULT_FOUND\]: `([^`]+)`[^\n]*\n\n +╭─ (\S+?):\d+/u.exec(report) ?? [];
       return !known_faults[file]?.includes(name);
     })
     .join("\n");
