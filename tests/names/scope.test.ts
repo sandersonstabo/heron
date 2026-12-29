@@ -98,7 +98,7 @@ test.each([
   ["reverse", "`reverse` is already available"],
   ["map", "`map` is already available"],
   ["sortd", "did you mean `sorted`?"],
-  ["system_file_error", "check the names offered"],
+  ["system_file_error", "heron show"],
 ])("import advice for %s distinguishes built-ins, exports and private names", (value, hint) => {
   const root = write_files({ "main.heron": `use std/data/list (${value})\n` });
   const { status, stderr } = run(compiler(), "", "check", join(root, "main.heron"));
