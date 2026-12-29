@@ -34,7 +34,7 @@ Use `map`, `keep`, `fold`, `reverse` and `join` directly. Import `sorted` and `s
 | [`heron run examples/config.heron server.toml`](../examples/config.heron) | Check `workers` and the `host` and `port` fields in the `[server]` table. Integer ranges in the type reject invalid settings. |
 | [`heron run examples/report.heron sales.csv`](../examples/report.heron) | Read `region,quantity,cents` columns and write one CSV row per region with total units and revenue in cents. |
 
-When a script reports errors as text, use `decode_at` from `std/format/toml`, `std/format/csv` or `std/format/json`. Give the file name or a label such as `"response"`. A syntax error points into the source. A value of the wrong type gives the path to the field and the expected type.
+When a script reports errors as text, use `decode_at` from `std/format/toml`, `std/format/yaml`, `std/format/csv` or `std/format/json`. Give the file name or a label such as `"response"`. A syntax error points into the source. A value of the wrong type gives the path to the field and the expected type.
 
 ```heron
 use std/format/toml (decode_at)
@@ -45,7 +45,24 @@ checked : Text × Text → Settings ✗ Text
   path, source ↦ decode_at path source shape
 ```
 
-Use `decode` to handle the failures separately. `explain_misfit` from `std/format/plain` explains an `Unfit`. For syntax errors, use `explain_text` from `std/format/scan` for TOML and CSV, or `explain_json` for JSON.
+Use `decode` to handle the failures separately. `explain_misfit` from `std/format/plain` explains an `Unfit`. For syntax errors, use `explain_text` from `std/format/scan` for TOML, YAML and CSV, or `explain_json` for JSON.
+
+### Options and flags
+
+Give `arguments_from` the words and the names of the options that take a value. A word such as `--quiet` or `-q` is a flag, and `--output=FILE` always has a value. `unknown_names` finds the misspelled ones.
+
+```heron
+use std/system/arguments
+
+Settings = Settings {input : Text, output : Maybe Text, quiet : Bool}
+
+settings_from : List Text → Settings ✗ Text
+  words ↦ (unknown_names found ["output", "quiet"], found.rest) ▷ (
+      name ∷ _, _ ✗ "there is no option `" ⧺ name ⧺ "`\n";
+      _, [input] ↦ Settings {input, output = option found "output", quiet = has_flag found "quiet"};
+      _ ✗ "usage: program [--quiet] [--output=FILE] INPUT\n")
+      where found = arguments_from words ["output"]
+```
 
 ## Modules
 
@@ -169,7 +186,7 @@ Use `decode` to handle the failures separately. `explain_misfit` from `std/forma
 | `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss, and `chunks` for the rest of the file |
 | `format/xml` | XML 1.0: `decode` and `encode`, `read_xml` and `xml_text` for a tree, `child`, `children`, `attribute` and `text_inside`, and `with_namespaces`. Other files are never read |
 | `format/xml/tokens` | XML piece by piece, for texts too large for a tree |
-| `format/yaml` | YAML 1.2: `decode` and `encode`, `read_yaml` and `yaml_text` for a tree, `read_documents` for more than one, and `merged` for `<<` |
+| `format/yaml` | YAML 1.2: `decode`, `decode_at` and `encode`, `read_yaml` and `yaml_text` for a tree, `read_documents` for more than one, and `merged` for `<<` |
 | `format/yaml/nodes` | YAML as it is written, with styles, names and tags, for tools |
 | `format/zip` | `members` lists the files, `content` unpacks one up to a largest size, and `pack` writes an archive with stored, DEFLATE or Zstandard files. Reads and writes zip64 |
 | `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
@@ -239,7 +256,7 @@ Use `decode` to handle the failures separately. `explain_misfit` from `std/forma
 | `ssh/connection` | SSH 2 for both sides over any stream: `connect`, `serve`, `read_more`, logging in with keys, passwords and questions, channels with windows, requests, tunnels and new keys. Whom to trust and whom to let in is up to you |
 | `ssh/keys` | OpenSSH keys: reading and writing the files, also locked with a password, lines and fingerprints, signing and checking |
 | `ssh/sftp` | The messages of SFTP 3 for both sides, as values and as bytes |
-| `system/arguments` | The words after a program's name: options, flags and the rest |
+| `system/arguments` | The words after a program's name: options, flags and the rest, with [an example](#options-and-flags) |
 | `system/clock`, `system/entropy`, `system/environment` | Nanoseconds since 1970, since the computer started and of work; random bytes from the system; the variables a program was started with |
 | `system/file` | Read and write at an offset. Handle `FileError` from `write_at`, `sync` and `close_file`. Use `map_file` and `map_at` to view bytes without a copy. `write_executable` follows links and replaces a regular file after writing and closing a temporary file in the same folder. It keeps the old access bits and adds execute permission where reading is allowed, subject to the umask. Other hard links keep their old contents. In a protected folder it may have to write the existing file in place. Use `sync` when you need to wait for storage. `make_folders` makes a folder and every missing one above it, and accepts one that is already there. The module also has locks, links, modes and facts about paths. |
 | `system/names` | The addresses of a name, asked as `/etc/resolv.conf` and `/etc/hosts` say, or with settings of your own |
@@ -343,7 +360,7 @@ answer   = hmac sha256.method (bytes "key") (bytes "content")
 
 `html`, `json`, `layout`, `sql` and `regex` are readers of guest languages. What stands between `⟦` and `⟧` is read while the program is compiled, and a mistake in it is an ordinary error that points into it. The result is data, never a text that is put together:
 
-- In `html`, a hole that holds `Text` is always escaped, and a hole that holds `Html` is an element. `Html` is given without its tags, so only `html⟦ … ⟧` can make raw markup.
+- In `html`, a hole that holds `Text` is always escaped, and a hole that holds `Html` is an element. `Html` is given without its tags, so a text becomes markup only through `html⟦ … ⟧` or `trusted_html`.
 - In `sql`, a hole is a parameter such as `$1`, so a value can never become part of a statement. `Query` is given without its tags too, so a query cannot be put together from text. A hole that holds a `Query` puts that query there and renumbers its parameters. `in ⟨ids⟩` takes a list.
 - In `json`, a hole is a whole value.
 - In `regex`, a pattern that is wrong is found before the program runs. Matching never goes back, so the time grows in proportion to the text and there is no pattern that hangs a server.
@@ -353,6 +370,17 @@ A page can be a file of its own, with the types of its holes in it:
 ```html
 <h1>⟨title : Text⟩</h1>
 <ul>⟨names : List Text ↦ map names guest_row⟩</ul>
+```
+
+`trusted_html` takes a text that is HTML already and puts it in a page unchanged. Give it only text you made yourself. For Markdown from others use `safe_markdown_html`, which leaves out raw HTML and links that run code.
+
+```heron
+use std/language/html
+use std/language/markdown/html (safe_markdown_html)
+use std/language/markdown/tree (read_markdown)
+
+article : Text × Text → Html
+  title, markdown ↦ html⟦<article><h1>⟨title⟩</h1>⟨trusted_html (safe_markdown_html (read_markdown markdown))⟩</article>⟧
 ```
 
 `use html "page.html" as page` makes that the function `page : Text × List Text → Html`. The program in `examples/guests` uses all of this in one small server:

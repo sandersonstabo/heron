@@ -19,7 +19,7 @@ Add takes a library name, an archive URL or an archive path. Use the modules wit
 | [`heron add fonts`](fonts.md) | `fonts`, `outlines`, `raster` | — |
 | [`heron add paint`](graphics.md#rounded-rectangles-gradients-and-soft-shadows) | `paint`, `lettering`, `paragraph`, `cursor` | fonts, vulkan |
 
-These packages live in a private GitHub repository. GitHub returns 404 both for a missing file and when the request lacks access. Give the compiler a token with read access to the repository's contents in `GH_TOKEN` or `GITHUB_TOKEN`. With an authenticated GitHub CLI, you can set it for one command.
+These packages come from the public GitHub repository and need no account. GitHub limits anonymous requests. If it refuses one, or the source is a private repository, give the compiler a token with read access in `GH_TOKEN` or `GITHUB_TOKEN`. With an authenticated GitHub CLI, you can set it for one command.
 
 ```sh
 GH_TOKEN="$(gh auth token --hostname github.com)" heron add paint
