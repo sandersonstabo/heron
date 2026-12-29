@@ -57,7 +57,7 @@ test.each(profiles)("typed JSON agrees with the whole tree on values and exact e
 });
 
 const count_bytes = `
-byte : Array Byte × ℤ → ℤ
+byte : Array Byte × ℕ → ℤ
   b, at ↦ counted b at where _ = system_write 2 "."
 
 counted :`;
