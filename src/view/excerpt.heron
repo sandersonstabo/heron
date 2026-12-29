@@ -1,0 +1,107 @@
+gives Mark ⊎, Source ⊎, source_from, line_start, excerpt, clipped, numbered
+
+use std/data/list (every, flatten, item, sorted, unique_by)
+use std/text/graphemes (columns)
+use std/text/text (drop, ends_with, repeat, split, starts_with, take, trim_start)
+use syntax/extent (Span, spans)
+use view/code
+use view/ink
+
+Source = Source {lines : List Text, starts : List ℤ, marks : List Span}
+Mark   = Mark {line : ℤ, from : ℤ, to : ℤ, role : Role, words : Text}
+
+source_from : Text → Source
+  t ↦ Source {lines, starts = fold lines ([], 0) ((found, at), line ↦ (at ∷ found, at + scalars line + 1)) ▷ (found, _ ↦ reverse found), marks = spans t}   where lines = split t "\n"
+
+line_start : Source × ℤ → ℤ
+  source, line ↦ item source.starts (line - 1) ▷ (Some at ↦ at; None ↦ 0)
+
+line_text : Source × ℤ → Text
+  source, line ↦ item source.lines (line - 1) ▷ (Some t ↦ t; None ↦ "")
+
+numbered : ℤ × Maybe ℤ × Ink → Row
+  size, Some n, bar  ↦ [Ink Faint (repeat " " (size - scalars (decimal n)) ⧺ decimal n), Ink Body " ", bar]
+  size, None, bar    ↦ [gap (size + 1), bar]
+
+bar = Ink Faint "│"
+
+excerpt : Look × ℤ × Source × List Mark → List Row
+  look, size, source, marks ↦ fold (unique_by (sorted (map marks (m ↦ m.line))) decimal) ([], 0) ((rows, last), line ↦ (rows ⧺ between size source last line ⧺ marked_line look size source line (keep marks (m ↦ m.line = line)), line)) ▷ (rows, _ ↦ rows)
+
+marked_line : Look × ℤ × Source × ℤ × List Mark → List Row
+  look, size, source, line, marks ↦ (numbered size (Some line) bar ⧺ (gap 1 ∷ clipped (coloured source.marks t (line_start source line)) skip room)) ∷ flatten (map ordered (mark ↦ underlined size t skip room mark))
+      where t = line_text source line, ordered = keep marks (m ↦ m.role ≠ Linked) ⧺ keep marks (m ↦ m.role = Linked),
+            room = larger 8 (look.width - size - 3), skip = skipped t room ordered
+
+between : ℤ × Source × ℤ × ℤ → List Row
+  _, _, 0, _                ↦ []
+  _, _, last, line          ↦ []   when line = last + 1
+  size, source, last, line  ↦ line = last + 2 ∧ line_text source (last + 1) = "" ▷ (
+      True ↦ [numbered size (Some (last + 1)) bar];
+      False ↦ [[gap (size + 1), Ink Faint "⋮"]])
+
+skipped : Text × ℤ × List Mark → ℤ
+  t, room, m ∷ _  ↦ columns_of (visible t) ≤ room ∨ to < room - 1 ▷ (True ↦ 0; False ↦ larger 0 (from - room / 4))
+      where from = column t m.from, to = column t m.to
+  _, _, []        ↦ 0
+
+column : Text × ℤ → ℤ
+  t, at ↦ columns_of (visible (take t at))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+underlined : ℤ × Text × ℤ × ℤ × Mark → List Row
+  size, t, skip, room, m ↦ m.words = "" ▷ (
+      True ↦ [line];
+      False ↦ from + n + 1 + row_width words ≤ room ▷ (
+          True ↦ [line ⧺ [gap 1] ⧺ words];
+          False ↦ line ∷ map (folded (room - indent) words) (row ↦ numbered size None bar ⧺ [gap (1 + indent)] ⧺ row)))
+      where from = smaller (room - 1) (larger 0 (column t m.from - skip)), n = larger 1 (smaller room (column t m.to - skip) - from),
+            words = spoken m, line = numbered size None bar ⧺ [gap (1 + from), Ink m.role (repeat (m.role = Linked ▷ (True ↦ "─"; False ↦ "━")) n)],
+            indent = smaller from (larger 0 (room - smaller (row_width words) 40))
+
+spoken : Mark → Row
+  m ↦ map (prose m.words) (Ink role t ↦ role ▷ (Body ↦ Ink m.role t; _ ↦ Ink role t))
+
+clipped : Row × ℤ × ℤ → Row
+  row, skip, room  ↦ row   when skip ≤ 0 ∧ row_width row ≤ room
+  row, skip, room  ↦ joined ((skip > 0 ▷ (True ↦ [(Faint, "…")]; False ↦ [])) ⧺ kept (letters_in row) (skip > 0 ▷ (True ↦ -skip - 1; False ↦ 0)) (skip > 0 ▷ (True ↦ room - 1; False ↦ room)))
+
+kept : List (Role × Char) × ℤ × ℤ → List (Role × Text)
+  [], _, _                    ↦ []
+  (role, c) ∷ rest, at, room  ↦ column_width c ▷ (n ↦ (
+      at < 0 ▷ (True ↦ at + n > 0 ▷ (True ↦ (Body, repeat " " (at + n)) ∷ kept rest (at + n) room; False ↦ kept rest (at + n) room);
+          False ↦ at + n < room ∨ at + n = room ∧ rest = [] ▷ (True ↦ (role, text c) ∷ kept rest (at + n) room; False ↦ [(Faint, "…")]))))
+
+joined : List (Role × Text) → Row
+  pieces ↦ fold pieces [] (found, (role, t) ↦ found ▷ (
+      Ink last w ∷ rest ↦ last = role ▷ (True ↦ Ink role (w ⧺ t) ∷ rest; False ↦ Ink role t ∷ found);
+      [] ↦ [Ink role t])) ▷ (found ↦ reverse found)
+
+law excerpt
+  ∀ which : 0‥3, from : 0‥30, n : 0‥9, wide : Bool, width : 0‥3. every (excerpt look 2 (source_from (sample which)) marks) (row ↦ row_width row ≤ look.width)
+      where look = bare_look {width = 24 + width * 15}, marks = [Mark 1 from (from + n) Wrong (wide ▷ (True ↦ "a label with `some code` in it, longer than the line"; False ↦ "short")), Mark 1 0 2 Linked "the first"]
+  ∀ which : 0‥3, from : 0‥30, n : 1‥3. (excerpt bare_look 1 (source_from (sample which)) [Mark 1 from (from + n) Wrong ""] ▷ (
+      [_, line] ↦ painted False [line] = "  │ " ⧺ repeat " " (columns (visible (take (sample which) from))) ⧺ repeat "━" (larger 1 (columns (visible (drop (take (sample which) (from + n)) from)))) ⧺ "\n";
+      _ ↦ False))
+  ∀ last : 1‥4, line : 5‥9. #(excerpt bare_look 1 (source_from (repeat "x\n" 10)) [Mark last 0 1 Linked "", Mark line 0 1 Wrong ""]) = (line = last + 1 ▷ (True ↦ 4; False ↦ 5))
+
+law clipped
+  ∀ which : 0‥3, skip : 0‥12, room : 4‥30. (clipped row skip room ▷ (cut ↦ row_width cut ≤ room ∧ ends_with (plain row) (after_dots (plain cut))))   when columns_of (visible (sample which)) - skip ≤ room
+      where row = [Ink Kind (visible (sample which))]
+
+plain : Row → Text
+  row ↦ join (map row (Ink _ t ↦ t)) ""
+
+after_dots : Text → Text
+  t ↦ trim_start (starts_with t "…" ▷ (True ↦ drop t 1; False ↦ t))
+
+sample : ℤ → Text
+  0  ↦ "名前 ⧺ \"é́ and 日本語\" ⧺ 한국어 ⧺ last and more"
+  1  ↦ "plain letters only, with a tail that goes on and on to the end"
+  2  ↦ "\ttabbed\tand 日 wide"
+  _  ↦ "á̂b́ç̃ 👍 🚀 done and then a little more"
