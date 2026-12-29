@@ -88,7 +88,7 @@ secret_operation = "private"
 test("a multiline foreign binding does not move the declaration that follows it", () => {
   const p = project();
   Effect.runSync(Effect.try(() => p.save("sqlite.heron", readFileSync("packages/sqlite/src/sqlite.heron", "utf8"))));
-  expect(p.command("show", "sqlite").stdout).toContain("execute : ∀ A. Db × Plan A ⇝¹ Db × List A");
+  expect(p.command("show", "sqlite").stdout).toContain("execute : ∀ A. Db × Plan A → Task (Db × List A)");
   expect(p.command("show", "sqlite", "Db").stdout).toBe("Db\n");
   expect(p.command("show", "sqlite", "opened").status).toBe(1);
 });

@@ -13,7 +13,9 @@ use tool/packages/edit as packages
 use tool/packages/resolve as installed
 use native/exports/build as exports
 use native/catalog as native
-use std/data/list (flatten, unique_by)
+use std/data/list (any, flatten, unique_by, zip)
+use names/scope (File)
+use syntax/migration (migrated_files)
 use tool/target
 use machine/features (Features, x86_64)
 use machine/processor (detected)
@@ -27,7 +29,7 @@ use fuzz/saved
 use fuzz/trials
 use fuzz/world (World, tested_use)
 use std/system/file (file_facts, make_folder, write_executable)
-use std/text/text (holds, starts_with)
+use std/text/text (holds, starts_with, ends_with, without_end)
 use tool/show (Style, in_style)
 
 ports RunProgram   = write_executable, run, scratch
@@ -115,6 +117,14 @@ asked : Goal × List Text × Style × Features × Features ⇝¹ ℤ ✗ Text ne
     first ← () @ scratch ▷ (✗ e ✗ explained e)
     line  ← () @ channel ▷ (✗ e ✗ explained e)
     ⇒ followed 0 (Development {source, words, eye, line, target, host}) first Idle empty_session
+  Formatting looks, paths, style, _, _ ⇒
+    paths_found ← selected_files can_format (keep paths (path ↦ ¬ can_format path)) (keep paths can_format)
+    files       = sorted paths_found
+    place       ← () @ here
+    placed      ← with_roots files place Empty []
+    originals   ← formatting_inputs placed [] []
+    changes     = looks ▷ (True ↦ originals; False ↦ migrated_files originals)
+    ⇒ tidied looks (zip files (zip originals changes)) 0 style
   goal, paths, style, features, _ ⇒
     files ← files_in (keep paths (path ↦ ¬ is_heron_file path)) (keep paths is_heron_file)
     ⇒ with_files goal (sorted files) style features
@@ -128,8 +138,7 @@ edited : packages.Action × Style ⇝¹ ℤ ✗ Text needs packages.Edit, print,
     ! 0
 
 with_files : Goal × List Text × Style × Features ⇝¹ ℤ ✗ Text needs installed.Links, CacheFiles, here, ProjectFiles, RunProgram
-  Formatting looks, files, style, _  ⇒ ⇒ tidied looks files 0 style
-  goal, files, style, features       ⇒
+  goal, files, style, features ⇒
     place   ← () @ here
     placed  ← with_roots files place Empty []
     initial ← project_at style place placed
@@ -336,15 +345,32 @@ executed : Array Byte × List Text ⇝¹ ℤ ✗ Text needs RunProgram
     ← (path, code) @ write_executable ▷ (✗ e ✗ explained e)
     ⇒ path ∷ words @ run
 
-tidied : Bool × List Text × ℤ × Style ⇝¹ ℤ ✗ Text needs ProjectFiles
+can_format : Text → Bool
+  path ↦ is_heron_file path ∨ ends_with path ".api"
+
+formatting_inputs : List (Text × Text) × List File × List File ⇝¹ List File ✗ Text needs read
+  [], files, bodies                   ⇒ ! reverse files ⧺ bodies
+  (path, root) ∷ rest, files, bodies  ⇒
+    t    ← path @ read ▷ (✗ e ✗ explained e)
+    file = for_formatting path root t
+    ⇒ (without_end path ".api", file) ▷ (
+        Some stem, File _ _ ds ↦ with_body (stem ⧺ ".heron") root (File (stem ⧺ ".heron") t ds ∷ files) bodies rest when ds ≠ [];
+        _, _ ↦ formatting_inputs rest (file ∷ files) bodies)
+
+with_body : Text × Text × List File × List File × List (Text × Text) ⇝¹ List File ✗ Text needs read
+  path, _, files, bodies, rest   when any rest (name, _ ↦ name = path) ⇒ ⇒ formatting_inputs rest files bodies
+  path, root, files, bodies, rest  ⇒
+    source ← path @ read ▷ (✗ _ ↦ "")
+    ⇒ formatting_inputs rest files (source = "" ▷ (True ↦ bodies; False ↦ for_formatting path root source ∷ bodies))
+
+tidied : Bool × List (Text × (File × File)) × ℤ × Style ⇝¹ ℤ ✗ Text needs ProjectFiles
   True, [], n, _   when n > 0 ⇒ ! 1
   _, [], 0, _  ⇒
     ← "already in the standard layout\n" @ print
     ! 0
-  _, [], _, _                   ⇒ ! 0
-  looks, path ∷ rest, n, style  ⇒
-    t   ← path @ read ▷ (✗ e ✗ explained e)
-    new = format_file style path t
+  _, [], _, _  ⇒ ! 0
+  looks, (path, (File key t ds, after)) ∷ rest, n, style  ⇒
+    new = ds = [] ∧ ends_with path ".api" ▷ (True ↦ t; False ↦ format_file style path (File key t ds) after)
     ← new = t ▷ (True ↦ answer (); False ↦ improved looks path new)
     ⇒ tidied looks rest (new = t ▷ (True ↦ n; False ↦ n + 1)) style
 
@@ -400,7 +426,7 @@ made : ℤ × ℤ × Text × Session × Project × Development ⇝¹ Session × 
 compiled : Session × Project × Verdict × ℤ × ℤ × Text × Features ⇝¹ Session × Version ✗ Text needs write_executable
   session, _, Rejected t, _, _, _, _                           ⇒ ! (session, Broken t)
   session, project, Accepted found, version, file, path, host  ⇒
-    live         = is_script project ∧ (project.native ▷ (None ↦ True; _ ↦ False))
+    live         = is_script project found ∧ (project.native ▷ (None ↦ True; _ ↦ False))
     goal         = live ▷ (True ↦ program.Live (main_file project) version file host; False ↦ program_goal project)
     (code, next) = generated session project found goal Debug
     _            ← written path code
