@@ -237,6 +237,32 @@ holding_on : 𝟙 → Task 𝟙 needs sleep, print
     expect(started("    _ ← start (divided 7 1)\n    ← 200 @ sleep")).toMatchObject({ status: 0, stderr: report });
     expect(started("    r ← start (forgets ())\n    ← wait r ▷ (✗ _ ↦ ())\n\nforgets : 𝟙 → Task 𝟙 needs sleep\n  () ⇒\n    r ← start (divided 7 1)\n    ← 200 @ sleep")).toMatchObject({ status: 0, stderr: report });
   });
+
+  test("is reported when `main` ends, whose exit status stays", () => {
+    const program = build_text(`main : List Text → Task ℤ ✗ Text needs sleep
+  words ⇒
+    a ← start (late "first" 1)
+    b ← start (late "waited for" 1)
+    c ← start (outer ())
+    d ← start (late "still running" 9000)
+    ← wait b ▷ (✗ _ ↦ ())
+    ← 100 @ sleep
+    ! words ▷ ([] ↦ 3; _ ✗ "main failed")
+
+late : Text × ℤ → Task 𝟙 ✗ Text needs sleep
+  why, time ⇒
+    ← time @ sleep
+    ✗ why
+
+outer : 𝟙 → Task 𝟙 needs sleep
+  () ⇒
+    r ← start (late "inner" 20)
+    ← 9000 @ sleep
+`, "build");
+    const failures = ["first", "inner"].map((why) => `[SCRIPT_FAILED]: a started script failed, and nothing was waiting for it. It said: ${why}\n`).join("");
+    expect(run(program, "")).toMatchObject({ status: 3, stderr: failures });
+    expect(run(program, "", "fail")).toMatchObject({ status: 1, stderr: `${failures}main failed\n` });
+  });
 });
 
 describe("a port", () => {
