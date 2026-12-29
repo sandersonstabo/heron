@@ -2,16 +2,19 @@ gives Trial ⊎, Found ⊎, Break ⊎, Search ⊎, is_fault, searched, looked, t
 
 use check/type
 use core/evaluate
-use core/execute (Covered, Program, SearchResult, empty_covered, run_boxed_quiet, run_searched, run_searched_checked)
+use core/execute (Covered, Program, SearchResult, empty_covered, program_of, run_boxed_quiet, run_searched, run_searched_checked)
+use core/term (tuple_kind)
+use data/slots
+use data/table
 use fuzz/every
 use fuzz/shrink
 use fuzz/tape
 use fuzz/value
-use std/data/list (any, take, drop, flatten, range)
+use std/data/list (any, drop, flatten, range, take)
 use std/text/text (starts_with)
 
 Trial  = Fine ⊎ Passed ⊎ Broken Text ⊎ Slow ⊎ Cannot Text
-Found  = Found {tried : ℤ, useful : ℤ, slow : ℤ, spent : ℤ, rows : List (List Data), seen : Covered, broken : Maybe Break, stuck : Maybe (List Data), waiting : List (List Data), all_tried : Bool, blocked : Maybe Text}
+Found  = Found {tried : ℤ, useful : ℤ, slow : ℤ, spent : ℤ, rows : List (List Data), seen : Covered, broken : Maybe Break, stuck : Maybe (List Data), waiting : List (List Data), all_tried : Bool, blocked : Maybe Text, distinct : Slots 𝟙}
 Break  = Break {reason : Text, inputs : List Data, tape : List ℤ}
 Search = Search {name : Text, types : List Type, judge : List Data → Trial, cases : ℤ, steps : ℤ, seed : ℤ, saved : List (List ℤ), mend : List Data → List Data, near : List ℤ}
 Walk   = Walk {corpus : List (List ℤ), found : Found, tape : Tape}
@@ -24,7 +27,7 @@ most_places = 6
 most_extra  = 40
 
 nothing_found : Program → Found
-  program ↦ Found {tried = 0, useful = 0, slow = 0, spent = 0, rows = [], seen = empty_covered program, broken = None, stuck = None, waiting = [], blocked = None, all_tried = False}
+  program ↦ Found {tried = 0, useful = 0, slow = 0, spent = 0, rows = [], seen = empty_covered program, broken = None, stuck = None, waiting = [], blocked = None, all_tried = False, distinct = Vacant}
 
 most_inputs = 2000
 
@@ -134,15 +137,22 @@ should_check : ℤ → Bool
 judged : Setting × Search × List Data × List ℤ × Walk → Walk
   setting, search, xs, tape, walk ↦ (should_check found.tried ▷ (True ↦ run_searched_checked; False ↦ run_searched)) setting.program search.name xs most_steps found.seen ▷ (
       SearchValue made fuel is_new seen ↦ search.judge made ▷ (
-          Fine ↦ walk {corpus = with_new is_new tape walk.corpus} {found = more {spent = found.spent + most_steps - fuel} {useful = found.useful + 1, seen, rows = with_row is_new xs found.rows}};
+          Fine ↦ walk {corpus = with_new is_new tape walk.corpus} {found = (counted_new more xs tape) {spent = found.spent + most_steps - fuel} {seen, rows = with_row is_new xs found.rows}};
           Passed ↦ walk {corpus = with_new is_new tape walk.corpus} {found = more {spent = found.spent + most_steps - fuel} {seen}};
           Broken reason ↦ walk {found = more {useful = found.useful + 1, broken = Some (Break {reason, inputs = xs, tape})}};
           Slow ↦ walk {found = slowed more xs};
           Cannot w ↦ walk {found = more {blocked = Some w}});
-      SearchRaised _ fuel is_new seen ↦ search.judge [] ▷ (Broken reason ↦ walk {found = more {useful = found.useful + 1, broken = Some (Break {reason, inputs = xs, tape})}}; _ ↦ walk {corpus = with_new is_new tape walk.corpus} {found = more {spent = found.spent + most_steps - fuel} {useful = found.useful + 1, seen, rows = with_row is_new xs found.rows}});
+      SearchRaised _ fuel is_new seen ↦ search.judge [] ▷ (Broken reason ↦ walk {found = more {useful = found.useful + 1, broken = Some (Break {reason, inputs = xs, tape})}}; _ ↦ walk {corpus = with_new is_new tape walk.corpus} {found = (counted_new more xs tape) {spent = found.spent + most_steps - fuel} {seen, rows = with_row is_new xs found.rows}});
       SearchTired ↦ walk {found = slowed more xs};
       SearchStuck t ↦ is_fault t ▷ (True ↦ walk {found = more {useful = found.useful + 1, broken = Some (Break {reason = t, inputs = xs, tape})}}; False ↦ is_deep t ▷ (True ↦ walk {found = slowed more xs}; False ↦ walk {found = more {blocked = Some t}})))
       where found = walk.found, more = found {tried = found.tried + 1} {spent = found.spent + most_steps}
+
+counted_new : Found × List Data × List ℤ → Found
+  found, _, []  ↦ found {useful = found.useful + 1}
+  found, xs, _  ↦ exact_slot_for found.distinct key ▷ (Some _ ↦ found; None ↦ found {useful = found.useful + 1, distinct = with_exact_slot found.distinct key ()})   where key = digest (Cell tuple_kind xs) mod 2^60
+
+law counted_new
+  ∀ sampled : Bool, ns : List (0‥3). (fold ns (nothing_found (program_of Empty)) (found, n ↦ counted_new found [Number n, Number 0] (sampled ▷ (True ↦ [n]; False ↦ [])))).useful = (sampled ▷ (True ↦ #(keep [0, 1, 2, 3] (n ↦ any ns (m ↦ m = n))); False ↦ #ns))
 
 slowed : Found × List Data → Found
   found, xs ↦ found {slow = found.slow + 1, stuck = found.stuck ▷ (None ↦ Some xs; old ↦ old), waiting = found.slow < most_inputs ▷ (True ↦ xs ∷ found.waiting; False ↦ found.waiting)}
