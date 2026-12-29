@@ -7,6 +7,7 @@ use names/resolve
 use names/scope (shown_name)
 use problem
 use std/data/array as rows
+use std/data/list (zip)
 use syntax/tree
 use check/calls
 use check/known
@@ -31,7 +32,7 @@ calls : Known × List Item × (Item → Item) → Certificates × List Reported
   known, items, body ↦ (Certificates next (map results (group, (proof, _) ↦ (group, proof))), flatten (map results (_, (_, wrong) ↦ wrong)))
       where wanted = vertices items, found = rows.array_of wanted, names = numbered wanted,
             next = rows.array_of (map wanted (item ↦ called_from names item)),
-            results = map∥ (circles next) (group ↦ (group, check_group known found next body group))
+            results = map∥ (circles next) (group ↦ (group, check_group known found names next body group))
 
 check_groups : Known × List Item × (Item → Item) → List Reported
   known, items, body ↦ calls known items body ▷ (_, wrong ↦ wrong)
@@ -48,10 +49,10 @@ revisited : Maybe Groups × Known × List Item × List Bool × (Item → Item) �
             (names, next, work) = regrouped previous labels items dirty,
             proofs = map work (job ↦ job ▷ (
                 group, Some (Proof members others wrong) ↦ Proof members others wrong when group = members ∧ every members (n ↦ ¬ item_at dirty n) ∧ every others (n ↦ ¬ item_at dirty n);
-                group, _ ↦ proof_for known found next body group))
+                group, _ ↦ proof_for known found names next body group))
 
-proof_for : Known × Array Item × Array (List ℤ) × (Item → Item) × List ℤ → Proof
-  known, found, next, body, group ↦ Proof group (helpers next group) (check_group known found next body group ▷ (_, wrong ↦ wrong))
+proof_for : Known × Array Item × Table ℤ × Array (List ℤ) × (Item → Item) × List ℤ → Proof
+  known, found, names, next, body, group ↦ Proof group (helpers next group) (check_group known found names next body group ▷ (_, wrong ↦ wrong))
 
 regrouped : Maybe Groups × List (Maybe Text) × List Item × Array Bool → Table ℤ × Array (List ℤ) × List ((List ℤ) × Maybe Proof)
   Some (Groups earlier names arcs proofs), labels, items, dirty  ↦ (names, next, matching arcs next proofs)   when earlier = labels
@@ -68,14 +69,25 @@ matching : Array (List ℤ) × Array (List ℤ) × List Proof → List ((List �
   _, next, proofs        ↦ map (circles next) (group ↦ (group, group ▷ (n ∷ _ ↦ find_number known n; [] ↦ None)))
       where known = fold proofs Bare (table, p ↦ p ▷ (Proof (n ∷ _) _ _ ↦ put_number table n p; _ ↦ table))
 
-check_group : Known × Array Item × Array (List ℤ) × (Item → Item) × List ℤ → Evidence × List Reported
-  _, found, _, _, group            ↦ (Trusted, [])   when every group (n ↦ trusts (item_at found n) ≠ None)
-  known, found, next, body, group  ↦ by_results known (map group (n ↦ item_at found n)) (_ ↦ map (helpers next group) (n ↦ body (item_at found n)))
+check_group : Known × Array Item × Table ℤ × Array (List ℤ) × (Item → Item) × List ℤ → Evidence × List Reported
+  _, found, _, _, _, group                ↦ (Trusted, [])   when every group (n ↦ trusts (item_at found n) ≠ None)
+  known, found, names, next, body, group  ↦ by_results known (map group (n ↦ item_at found n)) (_ ↦ loaded found names body used (fold (group ⧺ used) Bare (seen, n ↦ put_number seen n ())) 6)
+      where used = helpers next group
+
+loaded : Array Item × Table ℤ × (Item → Item) × List ℤ × Numbered 𝟙 × ℤ → List Item
+  _, _, _, [], _, _                     ↦ []
+  found, names, body, used, seen, left  ↦ items ⧺ (left > 0 ▷ (True ↦ loaded found names body (reverse fresh) after (left - 1); False ↦ []))
+      where items = map used (n ↦ body (item_at found n)),
+            further = flatten (map (zip used items) (n, item ↦ item_at found n ▷ (Item _ (Deferred _ _) ↦ called_from names item; _ ↦ []))),
+            (after, fresh) = fold further (seen, []) ((known, new), n ↦ find_number known n ▷ (Some _ ↦ (known, new); None ↦ (put_number known n (), n ∷ new)))
 
 helpers : Array (List ℤ) × List ℤ → List ℤ
-  next, group ↦ first ⧺ second ⧺ more
-      where start = fold group Bare (seen, n ↦ put_number seen n ()), (a, first) = neighbours next group start,
-            (b, second) = neighbours next first a, (_, more) = neighbours next second b
+  next, group ↦ reached next group (fold group Bare (seen, n ↦ put_number seen n ())) 6
+
+reached : Array (List ℤ) × List ℤ × Numbered 𝟙 × ℤ → List ℤ
+  next, group, seen, left  ↦ found ⧺ reached next found more (left - 1)   when left > 0 ∧ group ≠ []
+      where (more, found) = neighbours next group seen
+  _, _, _, _               ↦ []
 
 neighbours : Array (List ℤ) × List ℤ × Numbered 𝟙 → Numbered 𝟙 × List ℤ
   next, group, start ↦ fold (flatten (map group (n ↦ n ≥ 0 ∧ n < #next ▷ (True ↦ item_at next n; False ↦ [])))) (start, []) ((seen, found), n ↦ find_number seen n ▷ (Some _ ↦ (seen, found); None ↦ (put_number seen n (), n ∷ found)))
@@ -98,11 +110,16 @@ examined_group : Known × List Item × List Item → Evidence × List Reported
   known, items, others  ↦ by_results known items (_ ↦ others)
 
 by_results : Known × List Item × (𝟙 → List Item) → Evidence × List Reported
-  known, items, others ↦ same_descent (graphs_for known items Empty) ▷ (
+  _, items, _           ↦ (Independent, [])   when never_returns_to items
+  known, items, others  ↦ same_descent (graphs_for known items Empty) ▷ (
       True ↦ (Independent, []);
       False ↦ (proof, failures = [] ▷ (True ↦ []; False ↦ blamed failures items))
       where (proof, results) = settled_results known (others () ⧺ items), graphs = graphs_for known items results,
       failures = same_descent graphs ▷ (True ↦ []; False ↦ keep (closed graphs (outgoing graphs) Empty) (Graph _ f g links ↦ f = g ∧ ¬ shrinks links 0)))
+
+never_returns_to : List Item → Bool
+  items ↦ every items (Item _ d ↦ every (called d) (w ↦ find names w = None))
+      where names = fold items Empty (table, item ↦ name_of item ▷ (Some w ↦ put table w (); None ↦ table))
 
 graphs_for : Known × List Item × Table Result → List Graph
   known, items, results ↦ flatten (map nodes (node ↦ links_from node measures trusted))
@@ -114,12 +131,13 @@ same_descent : List Graph → Bool
   []                        ↦ True
   Graph _ _ _ links ∷ rest  ↦ any links (Link i j strict ↦ strict ∧ i = j ∧ every rest (Graph _ _ _ other ↦ any other (Link k l less ↦ less ∧ k = i ∧ l = i)))
 
-Summary = Summary Text (List Clause) ℤ (List Arc) (List Type)
+Summary = Summary Text (List Clause) (List Type) (List Arc) (List Type)
 
 summaries : Known × List Item → List Summary
+  known, Item _ (Value at w _ (Constant b (Whole n))) ∷ rest  ↦ Summary w [Clause at False [] (Gives (Constant b (Whole n))) None []] [] [] [integer] ∷ summaries known rest
   _, []            ↦ []
   known, Item _ (Signature _ w _ rules) ∷ rest  ↦ find_sign known w ▷ (
-      Some (Signed "→" _ (Fun from to _ _)) ↦ Summary w clauses (width_of from) (free_result from to) (types_of to) ∷ summaries known rest when any rules (Function _ ↦ True; _ ↦ False) ∧ ¬ any rules (Trust _ _ ↦ True; _ ↦ False)
+      Some (Signed "→" _ (Fun from to _ _)) ↦ Summary w clauses (types_of from) (free_result from to) (types_of to) ∷ summaries known rest when any rules (Function _ ↦ True; _ ↦ False) ∧ ¬ any rules (Trust _ _ ↦ True; _ ↦ False)
       where clauses = flatten (map rules (Function c ↦ [c]; _ ↦ []));
       _ ↦ summaries known rest)
   known, _ ∷ rest  ↦ summaries known rest
@@ -173,13 +191,14 @@ typed_parts : List Returned × List Type → List Returned
   _, _  ↦ []
 
 typed_step : Progress × Type → Progress
-  Unrelated, Range (Some n) _  ↦ Nonnegative   when n ≥ 0
-  step, t                      ↦ step          when is_whole t
+  Unrelated, Range (Some n) _  ↦ Reach (Linear n []) []   when n ≥ 0
+  Made parts, _                ↦ Made parts
+  step, t                      ↦ step                     when is_whole t
   _, _                         ↦ Unrelated
 
 law typed_step
-  ∀ n : ℤ. (typed_step Unrelated (Range (Some n) None) = Nonnegative) = (n ≥ 0)
-  ∀ s : Progress. typed_step s integer = s ∧ typed_step s (Modulo 256) = Unrelated ∧ typed_step s (Con "F64" []) = Unrelated
+  ∀ n : ℤ. typed_step Unrelated (Range (Some n) None) = (n ≥ 0 ▷ (True ↦ Reach (Linear n []) []; False ↦ Unrelated))
+  ∀ l : Linear, facts : List Linear. typed_step s integer = s ∧ typed_step s (Modulo 256) = Unrelated ∧ typed_step s (Con "F64" []) = Unrelated   where s = Reach l facts
 
 with_free : Result × List Arc → Result
   Parts [Returned arcs step depths], free  ↦ Parts [Returned arcs step (depths ⧺ keep free (Arc i _ ↦ ¬ any depths (Arc j _ ↦ i = j)))]
@@ -208,13 +227,9 @@ node_of : Known × Table Result × Item → List Node
   known, results, Item file (Value _ w _ e)  ↦ [Node file w (calls_in known (no_sizes results) e)]
   known, results, Item file (Signature _ w _ rules)  ↦ find_sign known w ▷ (
       Some (Signed "⇀" _ _) ↦ [];
-      Some (Signed kind _ (Fun from _ _ _)) ↦ [Node file w (clause_sizes known results (flatten (map rules before_waiting)) (width_of from))] when kind = "→" ∨ kind = "script" ∨ kind = "port";
+      Some (Signed kind _ (Fun from _ _ _)) ↦ [Node file w (clause_sizes known results (flatten (map rules before_waiting)) (types_of from))] when kind = "→" ∨ kind = "script" ∨ kind = "port";
       _ ↦ [Node file w (flatten (map rules (rule ↦ in_step known results rule)))])
   _, _, _  ↦ []
-
-width_of : Type → ℤ
-  Con "×" ts  ↦ #ts
-  _           ↦ 1
 
 in_step : Known × Table Result × Rule → List Call
   known, results, Start e  ↦ calls_in known (no_sizes results) e
@@ -228,7 +243,7 @@ in_action : Known × Table Result × Action → List Call
   _, _, _                   ↦ []
 
 measures_in : List Call → List (List (ℤ × ℤ))
-  calls ↦ fold calls [] (found, Call _ _ _ facts ↦ fold facts found (so_far, Linear _ xs ↦ (xs = [] ∨ any so_far (ys ↦ xs = ys)) ▷ (True ↦ so_far; False ↦ so_far ⧺ [xs])))
+  calls ↦ fold calls [] (found, Call _ _ _ facts ↦ fold facts found (so_far, Linear _ xs ↦ (xs = [] ∨ any xs (v, _ ↦ is_least_item v) ∨ any so_far (ys ↦ xs = ys)) ▷ (True ↦ so_far; False ↦ so_far ⧺ [xs])))
 
 links_from : Node × Table (List (List (ℤ × ℤ))) × Table 𝟙 → List Graph
   Node _ w calls, measures, trusted ↦ flatten (map calls (Call at g sizes facts ↦ (find trusted g, find measures g) ▷ (
