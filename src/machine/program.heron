@@ -1,9 +1,9 @@
 gives Program ⊎, called, finished, place_register, resumed
 
 use data/list (any)
-use machine/code (Code)
 use machine/decode
-use machine/encode (rsp)
+use machine/encode (rsp, word)
+use std/data/array (array_of)
 use machine/model (Cpu, Ran, Step)
 use machine/model as model
 
@@ -14,15 +14,23 @@ finished       = 0x10
 place_register = 16
 
 called : Program × Cpu × ℤ × ℤ → Ran
-  program, cpu, at, most ↦ pushed cpu finished ▷ (Some ready ↦ followed program ready at most; None ↦ Lost "there is no room on the stack")
+  program, cpu, at, most ↦ pushed (cpu {images = [(program.base, program.bytes)]}) finished ▷ (Some ready ↦ followed program ready at most; None ↦ Lost "there is no room on the stack")
+
+law called
+  ∀ x : 0‥255. called program cpu 4096 4 ▷ (
+      Done after ↦ model.register after 0 = x ∧ model.register after rsp = 128 ∧ model.with_word after 4096 0 = None;
+      _ ↦ False)
+      where program = Program (array_of [0x48, 0x8D, 5, 4, 0, 0, 0, 0x0F, 0xB6, 0, 0xC3, x]) 4096 [], cpu = (model.idle [(rsp, 128)] []) {room = [(0, 128)]}
+  ∀ x : 0‥255. called (Program (array_of [0xEB, x]) 4096 []) cpu 4096 3 ▷ (Lost _ ↦ True; _ ↦ False)
+      where cpu = (model.idle [(rsp, 128)] []) {room = [(0, 128)]}
 
 resumed : Program × Cpu × ℤ → Ran
-  program, cpu, most ↦ popped cpu ▷ (Some (at, after) ↦ followed program after at most; None ↦ Lost "a return without an address")
+  program, cpu, most ↦ popped cpu ▷ (Some (at, after) ↦ Done after when at = finished; Some (at, after) ↦ followed program after at most; None ↦ Lost "a return without an address")
 
 followed : Program × Cpu × ℤ × ℤ → Ran
-  _, cpu, 0x10, _         ↦ Done cpu
   _, _, _, left           ↦ Lost "too many steps"                                when left ≤ 0
   program, cpu, at, _     ↦ Called (model.with_register cpu place_register at)   when any program.outside (known ↦ known = at)
+  program, _, at, _       ↦ Lost "execution left the program"                    when at < program.base ∨ at ≥ program.base + #program.bytes
   program, cpu, at, left  ↦ next_of (window program (at - program.base) 15) cpu at ▷ (At to after ↦ followed program after to (left - 1); Stopped result ↦ result)
 
 window : Program × ℤ × ℤ → List ℤ
@@ -30,17 +38,18 @@ window : Program × ℤ × ℤ → List ℤ
   _, _, _        ↦ []
 
 next_of : List ℤ × Cpu × ℤ → Next
-  0xE8 ∷ rest, cpu, at       ↦ entered (at + 5 + model.signed_number rest 4) (at + 5) cpu
-  0xE9 ∷ rest, cpu, at       ↦ At (at + 5 + model.signed_number rest 4) cpu
-  0xEB ∷ rest, cpu, at       ↦ At (at + 2 + model.signed_number rest 1) cpu
-  0xC3 ∷ _, cpu, _           ↦ popped cpu ▷ (Some (to, after) ↦ At to after; None ↦ Stopped (Lost "a return without an address"))
-  0xF8 ∷ _, cpu, at          ↦ At (at + 1) (cpu {flags = cpu.flags {carry = Some False}})
-  0xF9 ∷ _, cpu, at          ↦ At (at + 1) (cpu {flags = cpu.flags {carry = Some True}})
-  0x0F ∷ op ∷ rest, cpu, at  ↦ jumped (op - 0x80) (at + 6) (model.signed_number rest 4) cpu   when op / 16 = 8
-  0x41 ∷ op ∷ _, cpu, at     ↦ moved (op mod 8 + 8) (op / 8 = 10) (at + 2) cpu                when op / 16 = 5
-  op ∷ rest, cpu, at         ↦ jumped (op - 0x70) (at + 2) (model.signed_number rest 1) cpu   when op / 16 = 7
-  op ∷ _, cpu, at            ↦ moved (op mod 8) (op / 8 = 10) (at + 1) cpu                    when op / 16 = 5
-  bytes, cpu, at             ↦ through bytes ▷ (
+  rex ∷ 0x8D ∷ m ∷ rest, cpu, at  ↦ At (at + 7) (model.with_register cpu (m / 8 + rex / 4 mod 2 * 8) (at + 7 + model.signed_number rest 4))   when rex / 8 = 9 ∧ m < 64 ∧ m mod 8 = 5 ∧ #rest ≥ 4
+  0xE8 ∷ rest, cpu, at            ↦ entered (at + 5 + model.signed_number rest 4) (at + 5) cpu     when #rest ≥ 4
+  0xE9 ∷ rest, cpu, at            ↦ At (at + 5 + model.signed_number rest 4) cpu                   when #rest ≥ 4
+  0xEB ∷ rest, cpu, at            ↦ At (at + 2 + model.signed_number rest 1) cpu                   when rest ≠ []
+  0xC3 ∷ _, cpu, _                ↦ popped cpu ▷ (Some (to, after) ↦ Stopped (Done after) when to = finished; Some (to, after) ↦ At to after; None ↦ Stopped (Lost "a return without an address"))
+  0xF8 ∷ _, cpu, at               ↦ At (at + 1) (cpu {flags = cpu.flags {carry = Some False}})
+  0xF9 ∷ _, cpu, at               ↦ At (at + 1) (cpu {flags = cpu.flags {carry = Some True}})
+  0x0F ∷ op ∷ rest, cpu, at       ↦ jumped (op - 0x80) (at + 6) (model.signed_number rest 4) cpu   when op / 16 = 8 ∧ #rest ≥ 4
+  0x41 ∷ op ∷ _, cpu, at          ↦ moved (op mod 8 + 8) (op / 8 = 10) (at + 2) cpu                when op / 16 = 5
+  op ∷ rest, cpu, at              ↦ jumped (op - 0x70) (at + 2) (model.signed_number rest 1) cpu   when op / 16 = 7 ∧ rest ≠ []
+  op ∷ _, cpu, at                 ↦ moved (op mod 8) (op / 8 = 10) (at + 1) cpu                    when op / 16 = 5
+  bytes, cpu, at                  ↦ through bytes ▷ (
       Some ("call", place, size) ↦ model.value cpu 64 place ▷ (Some to ↦ entered to (at + size) cpu; None ↦ Stopped (Lost "a call to an unknown place"));
       Some (_, place, _) ↦ model.value cpu 64 place ▷ (Some to ↦ At to cpu; None ↦ Stopped (Lost "a jump to an unknown place"));
       None ↦ model.one bytes cpu ▷ (
@@ -48,9 +57,13 @@ next_of : List ℤ × Cpu × ℤ → Next
           Ended (Lost why) ↦ Stopped (Lost (why ⧺ " " ⧺ join (map (first_of bytes 7) decimal) " " ⧺ " at " ⧺ decimal at));
           Ended result ↦ Stopped result))
 
+law next_of
+  ∀ d : -2147483648‥2147483647, target : 0‥15. next_of ([0x48 + target / 8 * 4, 0x8D, 5 + target mod 8 * 8] ⧺ word d) cpu 4096 = At 4103 (model.with_register cpu target (4103 + d))
+      where cpu = model.idle [] []
+
 through : List ℤ → Maybe (Text × Place × ℤ)
   bytes ↦ seen_in bytes ▷ (
-      Some s ↦ meaning s ▷ (Some (Act w _ place _ rest) ↦ w = "call" ∨ w = "jmp" ▷ (True ↦ Some (w, place, #bytes - #rest); False ↦ None); None ↦ None);
+      Some s ↦ meaning s ▷ (Some (Act w _ place _ rest) ↦ s.prefixes = [] ∧ (w = "call" ∨ w = "jmp") ▷ (True ↦ Some (w, place, #bytes - #rest); False ↦ None); None ↦ None);
       None ↦ None)
 
 jumped : ℤ × ℤ × ℤ × Cpu → Next
