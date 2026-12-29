@@ -10,7 +10,8 @@ HttpWrong = HttpWrong ℤ Text
 Phase     = Heading ⊎ Counting ℤ ⊎ ChunkHead ⊎ ChunkBody ℤ ⊎ ChunkEnd ⊎ Trailing ⊎ ToEnd ⊎ Held ⊎ Through ⊎ Failed
 Reader    = Reader {limits : Limits, answers : Bool, asked : List Text, kept : Array Byte, phase : Phase, holds : Bool}
 Event     = RequestHead Request Body ℤ ⊎ ResponseHead Response Body ℤ ⊎ Content (Array Byte) ⊎ Trailers (List Field) ⊎ Done ⊎ Passed (Array Byte) ⊎ Broken ℤ Text
-Step      = Onward Reader ℤ (List Event) ⊎ Waiting ℤ (List Event)
+Boundary  = Line ⊎ Head
+Step      = Onward Reader (List Event) ℕ ⊎ Waiting ℕ (List Event)
 Found     = Found {event : Event, phase : Phase, holds : Bool, asked : List Text}
 
 line_break : Array Byte = [13, 10]
@@ -42,11 +43,13 @@ law read_more
             r = fresh {holds = hold, phase = chunked ▷ (True ↦ ChunkBody n; False ↦ Counting n)},
             input = chunked ▷ (True ↦ body ⧺ bytes "\r\n0\r\n\r\n"; False ↦ body),
             expected = n = 0 ▷ (True ↦ [Done]; False ↦ [Content body, Done]), phase = hold ▷ (True ↦ Held; False ↦ Heading)
+  ∀ at : 0‥17. at ≤ #input ∧ (read_more (start {phase = ChunkHead}) (part input 0 at) ▷ (
+      r, first ↦ read_more r (part input at (#input - at)) ▷ (last, rest ↦ last = start ∧ first ⧺ rest = [Content (bytes "x"), Trailers [("X", "a")], Done])))
+      where start = request_reader usual_limits, input = bytes "1\r\nx\r\n0\r\nX: a\r\n\r\n"
 
-each_step : Reader × Array Byte × ℤ × List Event → Reader × List Event
-  shrinks _, b, at, _ ↦ #b - at
-  r, b, at, found  ↦ ready r found ▷ (r, found ↦ one_step r b at ▷ (
-      Onward r at events ↦ each_step r b at (events ⧺ found);
+each_step : Reader × Array Byte × ℕ × List Event → Reader × List Event
+  r, b, at, found ↦ ready r found ▷ (r, found ↦ one_step r b at ▷ (
+      Onward r events at ↦ each_step r b at (events ⧺ found);
       Waiting at events ↦ (r {kept = part b at (#b - at)}, reverse (events ⧺ found));
       ✗ HttpWrong status why ↦ (r {phase = Failed, kept = []}, reverse (Broken status why ∷ found))))
 
@@ -56,39 +59,51 @@ ready : Reader × List Event → Reader × List Event
       ChunkBody 0 ↦ (r {phase = ChunkEnd}, found);
       _ ↦ (r, found))
 
-one_step : Reader × Array Byte × ℤ → Step ✗ HttpWrong
-  r, b, at ↦ r.phase ▷ (
-      Heading ↦ blank_start r b at ▷ (at ↦ blank_after b [13, 10, 13, 10] at r.limits.head 431 "the head is too large" ▷ (
-          Some end ↦ head_at r b at end ▷ (new ↦ Onward (r {phase = new.phase, holds = new.holds, asked = new.asked}) (end + 4) [new.event]);
+one_step : Reader × Array Byte × ℕ → Step ✗ HttpWrong
+  r, b, at  ↦ r.phase ▷ (
+      Heading ↦ blank_start r b at ▷ (at ↦ blank_after b at Head r.limits.head 431 "the head is too large" ▷ (
+          Some end ↦ head_at r b at end ▷ (new ↦ Onward (r {phase = new.phase, holds = new.holds, asked = new.asked}) [new.event] (end + 4));
           None ↦ Waiting at []));
       Counting left ↦ body_part b at left (left ↦ r {phase = Counting left});
-      ChunkHead ↦ blank_after b [13, 10] at r.limits.chunk_line 400 "the line before a chunk is too long" ▷ (
-      Some end ↦ chunk_size b at end ▷ (0 ↦ Onward (r {phase = Trailing}) (end + 2) []; n ↦ Onward (r {phase = ChunkBody n}) (end + 2) []);
-      None ↦ Waiting at []);
+      ChunkHead ↦ blank_after b at Line r.limits.chunk_line 400 "the line before a chunk is too long" ▷ (
+          Some end ↦ chunk_size b at end ▷ (0 ↦ Onward (r {phase = Trailing}) [] (end + 2); n ↦ Onward (r {phase = ChunkBody n}) [] (end + 2));
+          None ↦ Waiting at []);
       ChunkBody left ↦ body_part b at left (left ↦ r {phase = ChunkBody left});
-      ChunkEnd ↦ at + 2 > #b ▷ (True ↦ Waiting at []; False ↦ same_at b at [13, 10] ▷ (True ↦ Onward (r {phase = ChunkHead}) (at + 2) []; False ✗ HttpWrong 400 "a chunk is longer than it says"));
-      Trailing ↦ same_at b at [13, 10] ▷ (
-      True ↦ Onward (after_message r) (at + 2) [Done];
-      False ↦ blank_after b [13, 10, 13, 10] at r.limits.head 431 "the trailers are too large" ▷ (Some end ↦ Onward (after_message r) (end + 4) [Done, Trailers (fields_at r.limits b at end)]; None ↦ Waiting at []));
+      ChunkEnd ↦ at + 2 > #b ▷ (True ↦ Waiting at []; False ↦ same_at b at line_break ▷ (True ↦ Onward (r {phase = ChunkHead}) [] (at + 2); False ✗ HttpWrong 400 "a chunk is longer than it says"));
+      Trailing ↦ same_at b at line_break ▷ (
+          True ↦ Onward (after_message r) [Done] (at + 2);
+          False ↦ blank_after b at Head r.limits.head 431 "the trailers are too large" ▷ (Some end ↦ Onward (after_message r) [Done, Trailers (fields_at r.limits b at end)] (end + 4); None ↦ Waiting at []));
       ToEnd ↦ Waiting (#b) (at ≥ #b ▷ (True ↦ []; False ↦ [Content (part b at (#b - at))]));
       Through ↦ Waiting (#b) (at ≥ #b ▷ (True ↦ []; False ↦ [Passed (part b at (#b - at))]));
       Held ↦ Waiting at [];
-      Failed ↦ Waiting (#b) [])
+      Failed ↦ Waiting (#b) [])   when at ≤ #b
+  _, b, _   ↦ Waiting (#b) []
 
-blank_after : Array Byte × Array Byte × ℤ × ℤ × ℤ × Text → Maybe ℤ ✗ HttpWrong
-  b, wanted, at, most, status, why ↦ place_of_all b wanted at ▷ (Some end ↦ end - at > most ▷ (True ✗ HttpWrong status why; False ↦ Some end); None ↦ #b - at > most + 3 ▷ (True ✗ HttpWrong status why; False ↦ None))
+head_end : Array Byte × ℕ → Maybe ℕ
+  b, at  ↦ scan_to b 13 at ▷ (
+      end ↦ None when end + 4 > #b;
+      end ↦ Some end when item_at b (end + 1) = 10 ∧ same_at b (end + 2) line_break;
+      end ↦ head_end b (end + 1))   when at + 4 ≤ #b
+  _, _   ↦ None
 
-body_part : Array Byte × ℤ × ℤ × (ℤ → Reader) → Step
-  b, at, left, after ↦ at ≥ #b ▷ (True ↦ Waiting at []; False ↦ smaller left (#b - at) ▷ (n ↦ Onward (after (left - n)) (at + n) [Content (part b at n)]))
+blank_after : Array Byte × ℕ × Boundary × ℤ × ℤ × Text → Maybe ℕ ✗ HttpWrong
+  b, at, boundary, most, status, why ↦ (boundary ▷ (Head ↦ head_end b at; Line ↦ next_crlf b at)) ▷ (
+      Some end ✗ HttpWrong status why when end - at > most;
+      None ✗ HttpWrong status why when #b - at > most + 3;
+      found ↦ found)
+
+body_part : Array Byte × ℕ × ℤ × (ℤ → Reader) → Step
+  b, at, left, after  ↦ available left (#b - at) ▷ (n ↦ Onward (after (left - n)) [Content (part b at n)] (at + n))   when at < #b ∧ left > 0
+  _, at, _, _         ↦ Waiting at []
+
+available : (1‥) × (1‥) → (1‥)
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
 
 after_message : Reader → Reader
   r ↦ r {phase = r.holds ▷ (True ↦ Held; False ↦ Heading)}
 
-smaller : ℤ × ℤ → ℤ
-  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
-
-blank_start : Reader × Array Byte × ℤ → ℤ
-  r, b, at ↦ ¬ r.answers ∧ same_at b at [13, 10] ▷ (True ↦ at + 2; False ↦ at)
+blank_start : Reader × Array Byte × ℕ → ℕ
+  r, b, at ↦ ¬ r.answers ∧ same_at b at line_break ▷ (True ↦ at + 2; False ↦ at)
 
 read_end : Reader → List Event
   r ↦ r.phase ▷ (
@@ -99,14 +114,14 @@ read_end : Reader → List Event
       Failed ↦ [];
       _ ↦ [Broken 400 "the connection closed inside a body"])
 
-head_at : Reader × Array Byte × ℤ × ℤ → Found ✗ HttpWrong
+head_at : Reader × Array Byte × ℕ × ℕ → Found ✗ HttpWrong
   r, b, at, end ↦ first_end b at end ▷ (stop ↦ fields_at r.limits b (stop + 2) end ▷ (fields ↦ r.answers ▷ (
       True ↦ response_line (latin_text (part b at (stop - at))) fields ▷ (response, minor ↦ response_found r response minor);
       False ↦ request_line (latin_text (part b at (stop - at))) fields ▷ (request, minor ↦ request_body request minor ▷ (body ↦
       Found {event = RequestHead request body minor, phase = phase_for body, holds = request.method = "CONNECT" ∨ has_word fields "connection" "upgrade", asked = []})))))
 
-first_end : Array Byte × ℤ × ℤ → ℤ
-  b, at, end ↦ place_of_all b [13, 10] at ▷ (Some n ↦ smaller n end; None ↦ end)
+first_end : Array Byte × ℕ × ℕ → ℕ
+  b, at, end ↦ next_crlf b at ▷ (Some n ↦ n when n < end; _ ↦ end)
 
 phase_for : Body → Phase
   Sized n      ↦ Counting n
@@ -171,10 +186,10 @@ stated_size : List Field × ℤ → Maybe ℤ ✗ HttpWrong
 is_count : Text → Bool
   w ↦ scalars w ∈ 1‥18 ∧ keep (characters w) (c ↦ ¬ c ∈ '0'‥'9') = []
 
-fields_at : Limits × Array Byte × ℤ × ℤ → List Field ✗ HttpWrong
+fields_at : Limits × Array Byte × ℕ × ℕ → List Field ✗ HttpWrong
   limits, b, at, end ↦ each_field limits.fields b at end []
 
-each_field : ℤ × Array Byte × ℤ × ℤ × List Field → List Field ✗ HttpWrong
+each_field : ℤ × Array Byte × ℕ × ℕ × List Field → List Field ✗ HttpWrong
   left, b, at, end, found ↦ at ≥ end ▷ (
       True ↦ reverse found;
       False ↦ left ≤ 0 ▷ (
