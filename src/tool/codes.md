@@ -1814,7 +1814,19 @@ f : ℤ → ℤ
 
 A script that was started failed, and nothing waited for it.
 
-Fix: wait for it, and handle the failure there.
+Fix: wait for it and handle the failure there, or start a script that handles its own failures and prints why it failed.
+
+```right
+port work : 𝟙 → 𝟙 ✗ Text
+
+all : 𝟙 → Task 𝟙 needs work, report
+  () ⇒
+    _ ← start (guarded ())
+    ! ()
+
+guarded : 𝟙 → Task 𝟙 needs work, report
+  () ⇒ ⇒ () @ work ▷ (✗ why ⇒ why ⧺ "\n" @ report)
+```
 
 ## SCRIPT_STOPPED
 
