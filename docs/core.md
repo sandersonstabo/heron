@@ -182,6 +182,15 @@ Evaluation is strict and goes from left to right. Choosing a rule and running it
 
 A failure in any step is a failure of the whole function. It never causes another rule to be tried.
 
+Commas separate the names after `where`. They can stand on lines of their own, each one after a name it uses. The guard is evaluated first, so it cannot use them.
+
+```
+shown_total : List ℤ × Text → Text
+  prices, currency ↦ amount ⧺ " " ⧺ currency
+      where total = fold prices 0 (sum, price ↦ sum + price),
+            amount = decimal total
+```
+
 `f a b` abbreviates `(a, b) ▷ f`. For functions `x ▷ (f ⨟ g) = (x ▷ f) ▷ g`.
 
 A `→` function must terminate for every argument of its type, including every function it could be passed. It terminates by recursion on a structurally smaller argument, or by a measure that decreases in a well-founded order. A decreasing integer is not enough without a lower bound. Otherwise its type is `⇀`. A `→` function cannot call a `⇀` function or be given one. The check covers functions and the machines they run as one call graph.
@@ -325,6 +334,15 @@ A choice handling a task can give a value with `↦`, fail with `✗`, or run an
 
 ```
 result ← work item ▷ (n ↦ decimal n; ✗ e ⇒ cleanup e)
+```
+
+A choice or a function in parentheses holds one task and no steps. Put several steps in a script of their own and name it there.
+
+When the value before `▷` is ordinary data and not a task, choose the task with `↦` and then do it.
+
+```
+closing = found ▷ (Some name ↦ name @ print; None ↦ answer ())
+← closing
 ```
 
 Only the selected rule runs. A success rule can also continue with a task, as in `value ← work item ▷ (n ⇒ store n)`. A failure of `cleanup` reaches the surrounding script. The same choice works at the end of a script in `⇒ work item ▷ (✗ e ⇒ cleanup e)` when both tasks give the same type. A script that is stopped does not enter a failure rule.
