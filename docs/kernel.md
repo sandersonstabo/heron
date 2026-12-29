@@ -226,6 +226,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
   Running a machine on a list gives it the flag `True`, asks for the ending and returns what was sent. For `⇝¹` this is the only item, and reading it from an empty array faults if there is none.
   `m ⨟ n` runs `m`, then `n` on what `m` sent, with the flag `True` if `m` halted. It has halted if `n` has, and otherwise ends as `m` does.
 * `shrinks` supplies the measure arm. If the compiler skips a check, require syntactically faultless measures throughout the group.
+  The bytes of a text count as faultless, because a text of the source only holds scalar values.
   If they are not, or nothing is supplied, [search for a measure](../src/kernel/recursion.heron). `trust finishes` is no evidence, so it is dropped and the same search runs.
   [Follow every path](../src/kernel/paths.heron) through the bodies and collect linear facts about integers, lengths and structural sizes.
   They come from guards, patterns and the meaning of the operations. Each recursive call is recorded with the facts on its path.
