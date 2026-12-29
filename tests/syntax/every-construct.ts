@@ -30,7 +30,7 @@ f : ∀ A B. (List A)¹ × (A → B ✗ E ⊎ F) → 𝟙 ✗ E ⊎ F
 g = f h⟦<a b="⟨x + 1⟩">
     ⟨h⟦⟧⟩⟧ c
 
-m : A ⇝¹ B needs db, disk
+m : A ⇝¹ B
   trust finishes
   □ Go n ⊃ n ≤ 100 * 2 - 3 mod 4
   Go 0
