@@ -165,6 +165,22 @@ m : ℤ ⇝ ℤ
   Go _ ? _  ⇒ ⊣
 ```
 
+## COMMAND_UNKNOWN
+
+Group: commands
+
+The first word after `heron` names what to do, and there is no such command.
+
+Fix: `heron help` shows every command.
+
+## COMMAND_WRONG
+
+Group: commands
+
+The command needs other words than the ones it was given.
+
+Fix: `heron help` and the name of the command show what it takes.
+
 ## COMPILER_WRONG
 
 Group: laws and tests
@@ -567,6 +583,14 @@ The file cannot be used until its own problem is solved.
 
 Fix: solve the problem in that file first.
 
+## FLAG_UNKNOWN
+
+Group: commands
+
+A flag changes how a command works, and this command has no such flag.
+
+Fix: `heron help` and the name of the command show its flags. A program gets the words after its file, as in `heron run main.heron --flag`.
+
 ## FOLDER_MISSING
 
 Group: running programs
@@ -745,30 +769,6 @@ Group: running programs
 
 The text is not JSON at this place.
 
-## LAW_BROKEN
-
-Group: laws and tests
-
-The law does not hold for the input that is shown. Either the function or the law is wrong.
-
-Fix: decide which of the two is right, and change the other.
-
-```wrong in heron test
-twice : ℤ → ℤ
-  n ↦ n * n
-
-law twice
-  ∀ n. twice n = n + n
-```
-
-```right in heron test
-twice : ℤ → ℤ
-  n ↦ n * 2
-
-law twice
-  ∀ n. twice n = n + n
-```
-
 ## EXAMPLE_FAILED
 
 Group: laws and tests
@@ -793,6 +793,30 @@ twice : ℤ → ℤ
 test twice from "the 2 times table"
   2 ↦ 4
   3 ↦ 6
+```
+
+## LAW_BROKEN
+
+Group: laws and tests
+
+The law does not hold for the input that is shown. Either the function or the law is wrong.
+
+Fix: decide which of the two is right, and change the other.
+
+```wrong in heron test
+twice : ℤ → ℤ
+  n ↦ n * n
+
+law twice
+  ∀ n. twice n = n + n
+```
+
+```right in heron test
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n = n + n
 ```
 
 ## LAW_EMPTY
