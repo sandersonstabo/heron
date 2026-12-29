@@ -153,7 +153,7 @@ All operations below are strict except boolean conjunction and disjunction. They
   Ordered types are unrestricted. They are integers, parameters requiring comparison and arrays, products or sums with ordered arguments.
   `order` returns the sign of the comparison. `= ≠ < ≤ > ≥` return booleans.
 * Length counts the items of a list of unrestricted type. Reverse and concatenation return lists of the same item type.
-* `once : A → A¹` and `spent : A¹ → A` return their argument. For `once`, `A` is an unrestricted sum other than a list.
+* `once : A → A¹` and `spent : A¹ → A` return their argument. `A` is an unrestricted sum other than a list.
 * Arrays have [these operations](../src/kernel/arrays.heron). `A` must be unrestricted, since they may copy or drop an item.
 
   | Operation | Type | Result |
