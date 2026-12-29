@@ -769,6 +769,32 @@ law twice
   ∀ n. twice n = n + n
 ```
 
+## EXAMPLE_FAILED
+
+Group: laws and tests
+
+The function gives another value for this input than the row of the test says. Either the function or the row is wrong.
+
+Fix: decide which of the two is right, and change the other.
+
+```wrong in heron test
+twice : ℤ → ℤ
+  n ↦ n * n
+
+test twice from "the 2 times table"
+  2 ↦ 4
+  3 ↦ 6
+```
+
+```right in heron test
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+test twice from "the 2 times table"
+  2 ↦ 4
+  3 ↦ 6
+```
+
 ## LAW_EMPTY
 
 Group: laws and tests
