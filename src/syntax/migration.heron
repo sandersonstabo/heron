@@ -9,6 +9,7 @@ use syntax/tree
 use syntax/parser (parse)
 use syntax/signature
 
+Links  = WholeValue ⊎ FixedParts
 Role   = MakesTask ⊎ TaskValue ⊎ Started ⊎ Machine ⊎ Conflicting
 Clue   = Known Text Role ⊎ SameSlot Text Text ⊎ Runs Text
 Space  = Alone ⊎ Within Text (Maybe Visible)
@@ -40,6 +41,10 @@ law migrated_files
             False ↦ ("ℤ ⇝¹ ℤ", "ℤ → Task ℤ", "⇒ " ⧺ prefix ⧺ "f 0")),
             heading = "gives f\n\nf : ", old = heading ⧺ a ⧺ "\n", new = heading ⧺ b ⧺ "\n",
             caller = "use elsewhere\nuse worker" ⧺ suffix ⧺ "\n\nm : ℤ ⇝ ℤ\n  S\n  S ? n ! n ⇒ S\n\nmain : List Text → Task ℤ\n  _ ⇒\n    s ← start m\n    " ⧺ call ⧺ "\n"
+  ∀ steps : Bool. parse source ▷ (
+      ds ↦ migrated_files [File "worker" source ds] = [File "worker" source (migrated ds)];
+      ✗ _ ↦ False)
+      where source = "f : A " ⧺ (steps ▷ (True ↦ "⇝¹ B\n  _ ⇒ ! b\n"; False ↦ "→ B\n  _ ↦ b\n"))
 
 key : Space × (Visible × Text → Maybe Text) × Text → Text
   Alone, _, w                      ↦ w
@@ -157,6 +162,7 @@ locations : List Text × Text × Written → List (Text × Text)
   vs, path, Repeated t _              ↦ locations vs (path ⧺ part 0) t
   vs, path, TaskType t _              ↦ locations vs path t
   vs, path, Arrow _ (Times ts) b _ _  ↦ locations_in vs path 0 ts ⧺ locations vs (path ⧺ "!") b
+  vs, path, ServiceType a b _         ↦ locations vs (path ⧺ part 0) a ⧺ locations vs (path ⧺ "!") b
   vs, path, Arrow _ a b _ _           ↦ locations vs (path ⧺ part 0) a ⧺ locations vs (path ⧺ "!") b
   _, _, _                             ↦ []
 
@@ -194,6 +200,7 @@ inputs : Text × List Written → List (Text × Written)
 
 of_type : Scope × Text × Written → List Clue
   s, w, Named _ (t ∷ ts)                ↦ of_type s (slot w 0) t ⧺ of_types s w 1 ts
+  s, w, Times ts                        ↦ of_types s w 0 ts
   s, w, Repeated t _                    ↦ of_type s (slot w 0) t
   s, w, Named v []                      ↦ find s.types alias ▷ (Some t ↦ linked w alias t; None ↦ [])   where alias = "=" ⧺ key s.space find_type v
   s, w, Arrow "⇝¹" _ t _ []             ↦ of_type s (w ⧺ "!") t
@@ -223,7 +230,8 @@ of_rule : Scope × Text × Rule → List Clue
   _, _, _                       ↦ []
 
 bound : Scope × Text × List Pattern → Scope
-  s, w, ps ↦ bind_from s "" w 0 ps
+  s, w, [Pair _ ps]  ↦ bind_from s "" w 0 ps
+  s, w, ps           ↦ bind_from s "" w 0 ps
 
 bind_from : Scope × Text × Text × ℤ × List Pattern → Scope
   s, _, _, _, []                       ↦ s
@@ -300,10 +308,14 @@ uses : Scope × Expr → List Clue
   s, Unary _ "⇒" e       ↦ task s e
   s, Unary _ _ e         ↦ uses s e
   s, Choice at cs        ↦ flatten (map cs (Clause _ _ ps out _ ls ↦ of_clause (bound s w ps) w out ls))        where w = reference s (Choice at cs)
-  s, Apply at f es       ↦ uses s f ⧺ arguments s w (call_result s w at) es ⧺ flatten (map es (e ↦ uses s e))   where w = reference s f
+  s, Apply at f es       ↦ uses s f ⧺ result s w out ⧺ arguments s w out es ⧺ flatten (map es (e ↦ uses s e))   where w = reference s f, out = call_result s w at
   s, Items at es         ↦ related s (reference s (Items at es)) (Items at es) ⧺ flatten (map es (e ↦ uses s e))
   s, Tuple at es         ↦ related_fields s (reference s (Tuple at es)) 0 es ⧺ flatten (map es (e ↦ uses s e))
   _, _                   ↦ []
+
+result : Scope × Text × Text → List Clue
+  s, w, out  ↦ find s.types (w ⧺ "!") ▷ (Some t ↦ connections FixedParts out (w ⧺ "!") t; _ ↦ [])   when find s.routes w ≠ None
+  _, _, _    ↦ []
 
 arguments : Scope × Text × Text × List Expr → List Clue
   s, w, out, [e]  ↦ find s.types w ▷ (
@@ -344,16 +356,21 @@ produces : Scope × Text × Expr → List Clue
   s, w, e                              ↦ [SameSlot w (maker s e)]
 
 linked : Text × Text × Written → List Clue
-  _, "", _                ↦ []
-  "", _, _                ↦ []
-  a, b, Named _ (t ∷ ts)  ↦ SameSlot a b ∷ linked_fields a b 0 (t ∷ ts)
-  a, b, Repeated t _      ↦ SameSlot a b ∷ linked (slot a 0) (slot b 0) t
-  a, b, Times ts          ↦ linked_fields a b 0 ts
-  a, b, _                 ↦ [SameSlot a b, SameSlot (a ⧺ "!") (b ⧺ "!")]
+  a, b, t ↦ connections WholeValue a b t
 
-linked_fields : Text × Text × ℤ × List Written → List Clue
-  _, _, _, []      ↦ []
-  a, b, i, t ∷ ts  ↦ linked (slot a i) (slot b i) t ⧺ linked_fields a b (i + 1) ts
+connections : Links × Text × Text × Written → List Clue
+  _, _, "", _                   ↦ []
+  _, "", _, _                   ↦ []
+  l, a, b, Named _ (t ∷ ts)     ↦ SameSlot a b ∷ linked_fields l a b 0 (t ∷ ts)
+  l, a, b, Repeated t _         ↦ SameSlot a b ∷ connections l (slot a 0) (slot b 0) t
+  l, a, b, Times ts             ↦ linked_fields l a b 0 ts
+  FixedParts, _, _, Named _ []  ↦ []
+  FixedParts, a, b, _           ↦ [SameSlot a b]
+  WholeValue, a, b, _           ↦ [SameSlot a b, SameSlot (a ⧺ "!") (b ⧺ "!")]
+
+linked_fields : Links × Text × Text × ℤ × List Written → List Clue
+  _, _, _, _, []      ↦ []
+  l, a, b, i, t ∷ ts  ↦ connections l (slot a i) (slot b i) t ⧺ linked_fields l a b (i + 1) ts
 
 related_fields : Scope × Text × ℤ × List Expr → List Clue
   _, _, _, []      ↦ []
