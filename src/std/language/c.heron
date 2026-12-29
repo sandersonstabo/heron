@@ -1,4 +1,4 @@
-gives c, Handle, NativeError ⊎, Refused ⊎
+gives c, Handle, NativeError ⊎, Refused ⊎, Shared, Loan, shared, lent, given_back, loan_ended, withdrawn
 
 use std/data/bytes (joined, little_bytes, little_number, lossy_text)
 use std/data/list (flat_map)
@@ -7,6 +7,8 @@ Handle A    = Handle (Ticket¹)
 Ticket      = Ticket Held ℤ
 NativeError = NativeError {code : ℤ, message : Text}
 Refused A   = Refused (Handle A) NativeError
+Shared A    = Shared (Reservoir (Connection × ℤ))
+Loan A      = Loan (Checkout (Connection × ℤ))
 Handler     = Absent ⊎ Handler (Array Byte → Array Byte ✗ NativeError)
 Reply       = Reply ℤ Result
 Result      = Returned (Array Byte) ⊎ Rejected NativeError
@@ -178,3 +180,42 @@ installed : Held × Text × Array Byte × (Array Byte → Array Byte ✗ Text) �
     input = system_text (joined [little_bytes 0 8, data])
     _     = system_keep file name input visit ▷ (n ✗ NativeError n ("cannot install the callback, error " ⧺ decimal (0 - n)) when n < 0; _ ↦ ())
     ⇒ awaited file Absent
+
+shared : ∀ A. Handle A → Task (Shared A)
+  Handle token ⇒
+    Ticket held number = spent token
+    line               = system_connection held
+    store              ← reservoir 1
+    found              ← borrow_connection store
+    ← found ▷ (Some (ticket, _) ↦ parked ticket line number; None ↦ answer ())
+    ! Shared store
+
+parked : Checkout (Connection × ℤ) × Connection × ℤ → Task 𝟙
+  ticket, line, number ⇒
+    _ ← return_connection ticket (Some (line, (line, number)))
+    ! ()
+
+lent : ∀ A. Shared A → Task (Maybe (Loan A × Maybe (Handle A)))
+  Shared store ⇒
+    found ← borrow_connection store
+    ! found ▷ (
+        Some (ticket, Some (line, number)) ↦ Some (Loan ticket, Some (Handle (once (Ticket (system_connection_held line) number))));
+        Some (ticket, None) ↦ Some (Loan ticket, None);
+        None ↦ None)
+
+given_back : ∀ A. Loan A × Handle A → Task (Maybe (Handle A))
+  Loan ticket, Handle token ⇒
+    Ticket held number = spent token
+    line               = system_connection held
+    kept               ← return_connection ticket (Some (line, (line, number)))
+    ! kept ▷ (True ↦ None; False ↦ Some (Handle (once (Ticket held number))))
+
+loan_ended : ∀ A. Loan A → Task 𝟙
+  Loan ticket ⇒
+    _ ← return_connection ticket None
+    ! ()
+
+withdrawn : ∀ A. Shared A → Task (Maybe (Handle A))
+  Shared store ⇒
+    idle ← drain_reservoir store
+    ! idle ▷ ((line, number) ∷ _ ↦ Some (Handle (once (Ticket (system_connection_held line) number))); [] ↦ None)
