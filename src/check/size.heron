@@ -1,14 +1,14 @@
-gives least, size_at, Arc ⊎, Linear ⊎, Size ⊎, Sizes ⊎, Result ⊎, Returned ⊎, Progress ⊎, carried, unknown_result, upper, lower, unknown_size, no_sizes, size_of, parts_of, one_or_tuple, below, bind_size, bind_sizes, results_from, shape_key, pattern_key, bind_local, learn_fact, facts_in, is_bounded, linear_sum, linear_scaled, parameter
+gives least, size_at, column, Arc ⊎, Linear ⊎, Size ⊎, Sizes ⊎, Result ⊎, Returned ⊎, Progress ⊎, carried, unknown_result, upper, lower, unknown_size, no_sizes, size_of, parts_of, one_or_tuple, below, bind_size, bind_sizes, results_from, shape_key, pattern_key, bind_local, learn_fact, facts_in, is_bounded, linear_sum, linear_scaled, parameter
 
 use data/list
 use data/table
 use syntax/tree
-use std/data/list (zip)
+use std/data/list (range, zip)
 use std/text/text (characters)
 
 Arc      = Arc ℤ Bool
 Linear   = Linear ℤ (List (ℤ × ℤ))
-Estimate = EqualTo Linear ⊎ AtLeast Linear (List Linear) ⊎ Unmeasured
+Estimate = EqualTo Linear ⊎ AtLeast Linear (List Linear) ⊎ Built (List Size) ⊎ Unmeasured
 Size     = Size (List Arc) Estimate (List Arc)
 Sizes    = Sizes (Table Size) (List Linear) (Table Result)
 Result   = Best ⊎ Parts (List Returned)
@@ -27,6 +27,21 @@ parameter : ℤ → Size
 
 below : Size → Size
   Size arcs _ depths ↦ Size (all_strict arcs) Unmeasured (all_strict depths)
+
+field_of : Size × ℤ → Size
+  Size arcs estimate depths, i ↦ estimate ▷ (
+      EqualTo (Linear 0 [(k, 1)]) ↦ Size (all_strict arcs) (EqualTo (Linear 0 [((k + 1) * 1024 + i, 1)])) (all_strict depths) when i < 1024;
+      Built sizes ↦ size_at sizes i ▷ (Size a own d ↦ Size (together_arcs (all_strict arcs) a) own (together_arcs (all_strict depths) d));
+      _ ↦ Size (all_strict arcs) Unmeasured (all_strict depths))
+
+together_arcs : List Arc × List Arc → List Arc
+  first, second ↦ first ⧺ keep second (arc ↦ ¬ any first (other ↦ arc = other))
+
+fields_of : Size × ℤ → List Size
+  size, n ↦ map (range 0 (n - 1)) (i ↦ field_of size i)
+
+column : List Size × ℤ → Size
+  sizes, i ↦ i ≥ 1024 ▷ (True ↦ field_of (column sizes ((i - 1024) / 1024)) (i mod 1024); False ↦ size_at sizes i)
 
 all_strict : List Arc → List Arc
   arcs ↦ map arcs (Arc i _ ↦ Arc i True)
@@ -54,12 +69,14 @@ size_of : Sizes × Expr → Size
   sizes, Unary _ "-" e              ↦ measured (linear_of sizes e ▷ (Some l ↦ Some (linear_scaled l (-1)); None ↦ None))
   sizes, Binary _ "+" a b           ↦ added_sizes (size_of sizes a) (size_of sizes b)
   sizes, Binary _ "-" a b           ↦ measured (combined (linear_of sizes a) (linear_of sizes b) (-1))
+  sizes, Binary _ "*" a (Constant _ (Whole k))  ↦ measured (scaled (linear_of sizes a) k)
+  sizes, Binary _ "*" (Constant _ (Whole k)) a  ↦ measured (scaled (linear_of sizes a) k)
   sizes, Binary _ "/" a (Constant _ (Whole k))  ↦ divided sizes (linear_of sizes a) k
   Sizes known _ _, Tag _ w          ↦ rebuilt known (Some w)
-  Sizes known facts results, Apply _ (Tag a w) es  ↦ with_depth (rebuilt known (shape_key (Apply a (Tag a w) es))) (depth_of (Sizes known facts results) es)
-  sizes, Tuple _ es                 ↦ Size [] Unmeasured (depth_of sizes es)
+  Sizes known facts results, Apply _ (Tag a w) es  ↦ built_from (rebuilt known (shape_key (Apply a (Tag a w) es))) es (map es (e ↦ size_of (Sizes known facts results) e))
+  sizes, Tuple _ es                 ↦ built_from unknown_size es (map es (e ↦ size_of sizes e))
   Sizes known _ _, Items _ []       ↦ rebuilt known (Some "[]")
-  sizes, Items _ es                 ↦ Size [] Unmeasured (depth_of sizes es)
+  sizes, Items _ es                 ↦ Size [] Unmeasured (depth_of es (map es (e ↦ size_of sizes e)))
   Sizes known facts results, Binary a "∷" b c  ↦ with_depth (rebuilt known (shape_key (Binary a "∷" b c))) (list_depth (Sizes known facts results) b c)
   sizes, Unary _ "#" e              ↦ measured (linear_of sizes e)
   sizes, Apply _ (Name _ ["%part"]) [_, _, n]  ↦ measured (linear_of sizes n)
@@ -113,20 +130,30 @@ law upper
 keeps_size : Text → Bool
   w ↦ contains ["%size", "%put_at", "%system_put_word", "%system_copy", "%system_repeat", "%thaw", "%freeze"] w
 
+scaled : Maybe Linear × ℤ → Maybe Linear
+  Some l, k  ↦ Some (linear_scaled l k)   when k ≠ 0
+  _, _       ↦ None
+
+built_from : Size × List Expr × List Size → Size
+  Size arcs estimate depths, es, sizes ↦ Size arcs (estimate = Unmeasured ▷ (True ↦ Built sizes; False ↦ estimate)) (depths = [] ▷ (True ↦ depth_of es sizes; False ↦ depths))
+
 with_depth : Size × List Arc → Size
   Size arcs l [], depths  ↦ Size arcs l depths
   size, _                 ↦ size
 
-depth_of : Sizes × List Expr → List Arc
-  sizes, es ↦ keep es (e ↦ ¬ is_plain e) ▷ (
+depth_of : List Expr × List Size → List Arc
+  es, sizes ↦ keep (zip es sizes) (e, _ ↦ ¬ is_plain e) ▷ (
       [] ↦ [];
-      e ∷ rest ↦ fold rest (strict_depths sizes e) (found, other ↦ shared found (strict_depths sizes other)) ▷ (arcs ↦ map arcs (Arc i _ ↦ Arc i False)))
+      (_, size) ∷ rest ↦ fold rest (strict_only size) (found, (_, other) ↦ shared found (strict_only other)) ▷ (arcs ↦ map arcs (Arc i _ ↦ Arc i False)))
 
 list_depth : Sizes × Expr × Expr → List Arc
   sizes, first, rest ↦ shared (map (strict_depths sizes first) (Arc i _ ↦ Arc i False)) (size_of sizes rest ▷ (Size _ _ depths ↦ depths))
 
 strict_depths : Sizes × Expr → List Arc
-  sizes, e ↦ size_of sizes e ▷ (Size _ _ depths ↦ keep depths (Arc _ strict ↦ strict))
+  sizes, e ↦ strict_only (size_of sizes e)
+
+strict_only : Size → List Arc
+  Size _ _ depths ↦ keep depths (Arc _ strict ↦ strict)
 
 is_plain : Expr → Bool
   Constant _ _  ↦ True
@@ -183,10 +210,18 @@ chosen_parts : Sizes × List Size × List Clause → List Size
       Some a, b ↦ Some (common_sizes a b)))) ▷ (Some parts ↦ parts; None ↦ [unknown_size])
 
 common_sizes : List Size × List Size → List Size
-  a, b ↦ #a = #b ▷ (True ↦ map (zip a b) common_size; False ↦ [unknown_size])
+  a, b ↦ #a = #b ▷ (True ↦ each_common a b; False ↦ [unknown_size])
+
+each_common : List Size × List Size → List Size
+  a ∷ as_, b ∷ bs  ↦ common_size a b ∷ each_common as_ bs
+  _, _             ↦ []
 
 common_size : Size × Size → Size
-  Size a x left, Size b y right ↦ Size (shared a b) (x = y ▷ (True ↦ x; False ↦ Unmeasured)) (shared left right)
+  Size a x left, Size b y right ↦ Size (shared a b) (common_estimate x y) (shared left right)
+
+common_estimate : Estimate × Estimate → Estimate
+  Built a, Built b  ↦ Built (common_sizes a b)   when #a = #b
+  a, b              ↦ a = b ▷ (True ↦ a; False ↦ Unmeasured)
 
 through : List Size × Returned → Size
   inputs, Returned arcs step depths ↦ Size (flatten (map arcs (Arc k strict ↦ size_at inputs k ▷ (Size inner _ _ ↦ raised_arcs inner strict)))) (advanced inputs step)
@@ -198,8 +233,8 @@ advanced : List Size × Progress → Estimate
   inputs, Forward i strict limit  ↦ lower start ▷ (
       Some (Linear c xs) ↦ AtLeast (Linear (strict ▷ (True ↦ c + 1; False ↦ c)) xs) (together (carried start) bound);
       None ↦ Unmeasured)
-      where start = size_at inputs i,
-            bound = limit ▷ (Some j ↦ positive (upper (size_at inputs j)) (lower start) 0; None ↦ [])
+      where start = column inputs i,
+            bound = limit ▷ (Some j ↦ positive (upper (column inputs j)) (lower start) 0; None ↦ [])
 
 raised_arcs : List Arc × Bool → List Arc
   arcs, strict ↦ map arcs (Arc i other ↦ Arc i (strict ∨ other))
@@ -303,12 +338,13 @@ starts_open : Char ⇝¹ Bool
   Look ? _    ! False
 
 bind_inner : Sizes × Pattern × Size → Sizes
-  sizes, Tagged _ _ ps, size  ↦ bind_each sizes ps (below size)
-  sizes, Pair _ ps, size      ↦ bind_each sizes ps (below size)
-  sizes, Several _ ps, size   ↦ bind_each sizes ps (below size)
-  sizes, Prepend _ a b, size  ↦ bind_size (bind_size sizes a (below size)) b (tail_of size)
-  sizes, Among _ p _, size    ↦ bind_size sizes p size
-  sizes, _, _                 ↦ sizes
+  sizes, Tagged _ "%row" ps, size  ↦ bind_each sizes ps (below size)
+  sizes, Tagged _ _ ps, size       ↦ bind_pairs sizes ps (fields_of size (#ps))
+  sizes, Pair _ ps, size           ↦ bind_pairs sizes ps (fields_of size (#ps))
+  sizes, Several _ ps, size        ↦ bind_each sizes ps (below size)
+  sizes, Prepend _ a b, size       ↦ bind_size (bind_size sizes a (below size)) b (tail_of size)
+  sizes, Among _ p _, size         ↦ bind_size sizes p size
+  sizes, _, _                      ↦ sizes
 
 bind_each : Sizes × List Pattern × Size → Sizes
   sizes, ps, size ↦ fold ps sizes (found, p ↦ bind_size found p size)
@@ -316,7 +352,7 @@ bind_each : Sizes × List Pattern × Size → Sizes
 bind_sizes : Sizes × List Pattern × List Size → Sizes
   sizes, ps, found           ↦ bind_pairs sizes ps found   when #ps = #found
   sizes, [Pair _ ps], found  ↦ bind_sizes sizes ps found   when #ps = #found
-  sizes, ps, [size]          ↦ bind_each sizes ps (below size)
+  sizes, ps, [size]          ↦ bind_pairs sizes ps (fields_of size (#ps))
   sizes, ps, _               ↦ bind_each sizes ps unknown_size
 
 bind_pairs : Sizes × List Pattern × List Size → Sizes
