@@ -196,7 +196,7 @@ test("a failed or cancelled borrower never strands a waiter or lends a dirty ses
   if (address === null || typeof address === "string") throw new Error("expected TCP");
   const denied = await run_beside(program, `127.0.0.1:${address.port}`);
   refusing.close();
-  expect(denied).toEqual({ status: 1, text: "authentication" });
+  expect(denied).toEqual({ status: 1, text: "authentication\n" });
   expect(Buffer.concat(requests).toString("hex")).toBe("0000000804d2162f");
   for (const [index, [mode, outcome, prefix]] of cases.entries()) {
     const path = join(root, String(index));

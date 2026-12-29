@@ -42,7 +42,7 @@ const linked = (name: string, profile: string) => {
 test.each(["debug", "release"])("a %s native call can be stopped while it owns its input and resource", (profile) => {
   const bin = linked("main.heron", profile);
   expect(run(bin)).toMatchObject({ status: 0, stdout: "released 44\n", stderr: "" });
-  expect(run(bin, "", "refused")).toMatchObject({ status: 1, stdout: "released 43\n", stderr: "28 out of room" });
+  expect(run(bin, "", "refused")).toMatchObject({ status: 1, stdout: "released 43\n", stderr: "28 out of room\n" });
   expect(run(bin, "", "decode")).toMatchObject({ status: 0, stdout: "released 43\n-84 ready", stderr: "" });
   expect(run(bin, "", "record")).toMatchObject({ status: 0, stdout: "right", stderr: "" });
 });
