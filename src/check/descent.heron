@@ -1,0 +1,127 @@
+gives measured_body, decrease, part_names
+
+use check/calls (types_of, before_waiting)
+use check/claim (fact_from)
+use check/entries (replace)
+use check/infer
+use check/known
+use check/range
+use check/settled
+use check/type
+use check/usage (clause_scope)
+use data/list
+use data/table
+use logic/linear
+use names/scope (shown_name)
+use problem
+use std/data/list (flat_map, range, zip)
+use syntax/tree
+
+Role  = Called ⊎ Passed ⊎ Kept ⊎ Counted
+Use   = Use ℤ Text Role
+Scale = Scale (List Type) (List (Maybe Sum))
+
+measured_body : Known × Text × Text × Type × Clause × List Rule × (Known → List Chosen ✗ Problem) → List Chosen ✗ Problem
+  known, w, kind, from, clause, rules, review ↦ Weigh at width ∷ checks ⧺ own ⧺ kept
+      where Clause at _ _ _ _ _ = clause,
+            _ = allowed at kind,
+            (width, own) = checked_measure known from clause,
+            group = find known.measures w ▷ (Some pairs ↦ pairs; None ↦ [(w, clause)]),
+            scales = fold group Empty (table, (v, c) ↦ put table v (scale (input_types known v) c)),
+            helpers = known.reporting ▷ (Some t ↦ t; None ↦ Empty),
+            seen = fold group helpers (table, (v, _) ↦ put table v (input_types known v)),
+            notes = review (known {reporting = Some seen}),
+            uses = flat_map (flat_map rules before_waiting) (c ↦ occurrences c),
+            checks = flatten (try_map uses (use_site ↦ needed scales w width notes use_site)),
+            kept = known.reporting ▷ (Some _ ↦ notes; None ↦ keep notes (Visit _ _ _ _ _ ↦ False; Obligation _ _ _ _ _ ↦ False; Unproved _ _ ↦ False; _ ↦ True))
+
+allowed : ℤ × Text → 𝟙 ✗ Problem
+  _, "→"       ↦ ()
+  _, "script"  ↦ ()
+  at, _        ✗ fixed (Problem at "MEASURE_MISPLACED" "only a total function or a script can have a `shrinks` rule") "remove this rule or give the function a total type such as `f : ℤ → ℤ`"
+
+checked_measure : Known × Type × Clause → ℤ × List Chosen ✗ Problem
+  known, from, Clause at False ps (Gives e) None ls  ↦ (width, finish known "the measure" [] False (later (Covered at "the measure" [clause] from) used))
+      where clause = Clause at False ps (Gives e) None ls,
+            types = argument_types at "this function" (#ps) from,
+            (Env _ locals _, state) = bind_all (Env known Empty []) ps types fresh_state,
+            _ = try_map (occurrences clause) (Use p w role ↦ find locals w ▷ (Some t ↦ read_only p w role when is_once known (whole_in t state); _ ↦ ())),
+            inputs = mapped_values locals (t ↦ whole_in t state ▷ (Con "¹" [Con "Array" ts] ↦ Con "Array" ts; other ↦ other)),
+            (inner, s) = check_locals (Env known inputs []) ls (under [Around ps ls None []] (borrowed state)),
+            (t, final) = infer inner e s, width = measure_width (place_of e) (whole_in t final),
+            used = note_uses inner [] ls (clause_scope clause) final
+  _, _, Clause at _ _ _ _ _                          ✗ bad_measure at
+
+borrowed : State → State
+  State outer m fails partial asks ↦ State outer m fails partial (keep asks (Dropped _ _ ↦ False; _ ↦ True))
+
+read_only : ℤ × Text × Role → 𝟙 ✗ Problem
+  _, _, Counted  ↦ ()
+  at, w, _       ✗ fixed (Problem at "MEASURE_CONSUMES" ("the measure would use `" ⧺ w ⧺ "` before the function can use it")) ("match it with `_` or read only its length with `#" ⧺ w ⧺ "`")
+
+measure_width : ℤ × Type → ℤ ✗ Problem
+  _, t           ↦ 1     when is_whole t
+  _, Con "×" ts  ↦ #ts   when #ts ≥ 2 ∧ every ts is_whole
+  at, _          ✗ bad_measure at
+
+bad_measure : ℤ → Problem
+  at ↦ fixed (Problem at "MEASURE_WRONG" "a measure must give a whole number or a tuple of whole numbers") "use a count such as `shrinks n ↦ n` or a pair such as `shrinks n, xs ↦ (n, #xs)`"
+
+input_types : Known × Text → List Type
+  known, w ↦ find_sign known w ▷ (Some (Signed _ _ (Fun from _ _ _)) ↦ types_of from; _ ↦ [])
+
+scale : List Type × Clause → Scale
+  ts, c ↦ Scale ts (map parts (part ↦ replace variables part))   where (parts, variables) = weights ts c
+
+needed : Table Scale × Text × ℤ × List Chosen × Use → List Chosen ✗ Problem
+  scales, caller, width, notes, Use at w role ↦ (find scales caller, find scales w) ▷ (
+      Some _, Some _ ✗ fixed (Problem at "RECURSION_KEPT" ("`" ⧺ shown_name w ⧺ "` is kept as a value, so its next call cannot be compared with this one")) ("call it directly, as in `" ⧺ shown_name w ⧺ " x`, or pass it to a function, as in `map xs " ⧺ shown_name w ⧺ "`") when role ≠ Called ∧ role ≠ Passed;
+      Some old, Some new ↦ [] when role = Called ∧ any notes (Visit p v ps facts values ↦ at = p ∧ v = w ∧ proved old new width ps facts values; _ ↦ False);
+      Some _, Some _ ↦ [Unproved at "shrinks"];
+      _, _ ↦ [])
+
+proved : Scale × Scale × ℤ × List Pattern × Fact × List (Text × Sum) → Bool
+  Scale ts old, Scale _ new, width, ps, facts, values ↦ #ps = #ts ∧ #old = width ∧ #new = width ∧ implies facts (fact_from (e ↦ value_of table e) (decrease names) True)
+      where inputs = parameters_of ts ps, names = part_names width,
+            table = fold (zip names (zip old new)) Empty (seen, ((x, y), (a, b)) ↦ assigned (assigned seen x inputs a) y values b)
+
+law proved
+  ∀ a : -2‥2, b : -2‥2, c : -2‥2, d : -2‥2. proved old new 2 [] (AtLeastZero (Sum 0 [])) [] = (a ≥ 0 ∧ c < a ∨ a = c ∧ b ≥ 0 ∧ d < b)
+      where pair = (x, y ↦ Scale [] [Some (Sum x []), Some (Sum y [])]), old = pair a b, new = pair c d
+  ∀ lower : -2‥2, first : -1‥1, step : -2‥2. proved measure measure 1 [Bind 5 "x"] facts [("0", plus x (Sum step []))] = valid
+      where x = sum_of "x@5", facts = AtLeastZero (plus x (Sum (-lower) [])),
+            measure = Scale [integer] [Some (plus (sum_of "0") (Sum first []))],
+            valid = every (range lower 3) (i ↦ i + first ≥ 0 ∧ i + step + first < i + first)
+
+assigned : Table Sum × Text × List (Text × Sum) × Maybe Sum → Table Sum
+  table, w, values, Some s  ↦ replace values s ▷ (Some t ↦ put table w t; None ↦ table)
+  table, _, _, None         ↦ table
+
+value_of : Table Sum × Expr → Maybe Sum
+  table, Name _ [w]        ↦ find table w
+  _, Constant _ (Whole n)  ↦ Some (Sum n [])
+  _, _                     ↦ None
+
+part_names : ℤ → List (Text × Text)
+  width ↦ map (range 1 width) (n ↦ ("$old" ⧺ decimal n, "$new" ⧺ decimal n))
+
+decrease : List (Text × Text) → Expr
+  []             ↦ Tag 0 "False@"
+  (x, y) ∷ rest  ↦ rest ▷ ([] ↦ less; _ ↦ Binary 0 "∨" less (Binary 0 "∧" (Binary 0 "=" old new) (decrease rest)))
+      where old = Name 0 [x], new = Name 0 [y],
+            less = Binary 0 "∧" (Binary 0 "≥" old (Constant 0 (Whole 0))) (Binary 0 "<" new old)
+
+occurrences : Clause → List Use
+  Clause _ _ _ out guard ls ↦ (guard ▷ (Some e ↦ uses Kept e; None ↦ [])) ⧺ flat_map ls (Let _ _ e ↦ uses Kept e) ⧺ (out ▷ (Gives e ↦ uses Kept e; Fails e ↦ uses Kept e))
+
+uses : Role × Expr → List Use
+  role, Name at [w]            ↦ [Use at w role]
+  _, Apply _ (Name at [w]) es  ↦ Use at w Called ∷ flat_map es (e ↦ uses Passed e)
+  _, Apply _ f es              ↦ uses Kept f ⧺ flat_map es (e ↦ uses Kept e)
+  _, Unary _ "#" e             ↦ uses Counted e
+  _, Unary _ _ e               ↦ uses Kept e
+  _, Binary _ _ a b            ↦ uses Kept a ⧺ uses Kept b
+  _, Tuple _ es                ↦ flat_map es (e ↦ uses Kept e)
+  _, Items _ es                ↦ flat_map es (e ↦ uses Kept e)
+  _, Choice _ cs               ↦ flat_map cs (c ↦ occurrences c)
+  _, _                         ↦ []

@@ -8,6 +8,10 @@ Source is UTF-8. A definition starts in column one and continues over every foll
 
 Inside a definition, a line indented by two spaces starts a rule, and a line under a rule indented by four spaces starts a step, unless a bracket is still open. Every other indented line continues the one before it.
 
+## Measures
+
+`shrinks` is a keyword. A function or script can have one `shrinks` rule, directly below its type. It takes the ordinary parameter patterns, `↦`, an expression and an optional `where`. For example, `shrinks b, at ↦ left where left = #b - at` gives one whole number. A tuple such as `(left, count)` gives several parts. The patterns have to cover every input. A measure has no `when` or `✗` and cannot occur together with `trust finishes`.
+
 ## Names
 
 Names that start with a capital are types, tags or groups of ports. A group is declared with `ports Files = read, write` and used after `needs` or in another group. Both `needs` and `given` accept qualified port names such as `http.respond`. All other names are values. In type position a capital name is a type, and elsewhere it is a tag.

@@ -192,14 +192,36 @@ The compiler shows this by size-change termination: along every endless chain of
 
 What a polymorphic function hands to a function argument must come from its other arguments, because its type lets it make nothing else. This is how `map ts f` is known to call `f` on parts of `ts`.
 
-A function that finishes for a reason outside these can say so:
+A function can name its own measure. Write `shrinks` just below the type, before the rules that give the answer.
+
+```
+count_zeros : Array Byte × ℤ × ℤ → ℤ
+  shrinks b, at, _ ↦ #b - at
+  b, at, n  ↦ count_zeros b (at + 1) (n + extra)   when 0 ≤ at ∧ at < #b
+      where extra = item_at b at ▷ (0 ↦ 1; _ ↦ 0)
+  _, _, n   ↦ n
+```
+
+The measure takes the same arguments as the function. One rule must cover them all. It can use `where`. It must finish without calling this function or any function in its circle. It may read the length of an array of type `(Array A)¹` with `#`, but must leave the array for the function to use.
+
+At a recursive call the old measure is the value for the running call. The new measure is the value for the arguments about to be passed. For whole numbers the rule is `old ≥ 0 ∧ new < old`. A step from zero to a negative number is allowed. A further step from that negative number is impossible.
+
+A tuple of whole numbers is compared from the left. For `shrinks xs, i ↦ (#xs, i)`, a shorter list permits any new `i`. If the lengths are equal then `i` must decrease from a nonnegative value. In general the first part that differs must decrease from a nonnegative value. Equal parts can be negative. Equal tuples fail the check.
+
+This rules out an endless chain. The first part can decrease only finitely often, so eventually it stays fixed. The same argument then applies to the second part and so on. Once every part stays fixed, there can be no next call.
+
+In a circle the caller uses its own measure and the next function uses its measure. Use the same number of parts in each. Every member of a circle that the compiler cannot already show to finish needs a measure. If one member has a measure, `trust finishes` on a different member cannot replace that proof. A script can give a measure for calls up to and including the task in its first `←`. Later steps run after the script has returned that task.
+
+`heron proof` lists the calls where the compiler cannot show the decrease. Each such call checks it while running and stops with `[NOT_SMALLER]` if it fails. The running call computes its measure only when a check needs it, and at most once. A proved call pays nothing for the rule. Passing a recursive function to another function, as in `map xs visit`, checks each call made through that argument. Keeping the recursive name in data is refused.
+
+A function can instead make an explicit assumption when its reason for finishing is hard to express.
 
 ```
 settle : Type × Solved → Type
   trust finishes
 ```
 
-`trust` is an assumption, not a proof. If it is wrong, the program can run forever, and nothing else goes wrong.
+Use only one of `shrinks` and `trust finishes`. If the assumption is wrong, the program can run forever.
 
 ## Failures
 

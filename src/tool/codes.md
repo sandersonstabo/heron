@@ -844,6 +844,175 @@ g : ℤ ⇀ ℤ
   n ↦ f n
 ```
 
+## MEASURE_CIRCULAR
+
+The measure can call the function that it is checking, directly or through another definition. Computing it could repeat the very call it should prevent.
+
+Fix: count the work from the arguments alone.
+
+```wrong
+down : ℤ → ℤ
+  shrinks n ↦ down n
+  n ↦ n
+```
+
+```right
+down : ℤ → ℤ
+  shrinks n ↦ n
+  n ↦ n
+```
+
+## MEASURE_CONSUMES
+
+The measure uses a value of type `T¹` that belongs to the function.
+
+Fix: use `_` to ignore it or read the length of an array with `#`.
+
+```wrong
+fill : (Array Byte)¹ × ℤ → Array Byte
+  shrinks b, i ↦ #(freeze b) - i
+  b, _ ↦ freeze b
+```
+
+```right
+fill : (Array Byte)¹ × ℤ → Array Byte
+  shrinks b, i ↦ #b - i
+  b, _ ↦ freeze b
+```
+
+## MEASURE_MISPLACED
+
+Only the first rule of a total function or script can say what shrinks. It cannot also say `trust finishes`.
+
+Fix: keep one `shrinks` rule just below the type.
+
+```wrong
+down : ℤ → ℤ
+  trust finishes
+  shrinks n ↦ n
+  n ↦ n
+```
+
+```right
+down : ℤ → ℤ
+  shrinks n ↦ n
+  n ↦ n
+```
+
+## MEASURE_MISSING
+
+A call can come back through a function with no measure, and the compiler cannot show that the circle ends.
+
+Fix: give the missing function a measure that counts the same work.
+
+```wrong
+down : ℤ → ℤ
+  shrinks n ↦ 2 * n
+  n ↦ next n
+
+next : ℤ → ℤ
+  n ↦ down (n - 1)
+```
+
+```right
+down : ℤ → ℤ
+  shrinks n ↦ 2 * n
+  n ↦ next n when n > 0
+  n ↦ n
+
+next : ℤ → ℤ
+  shrinks n ↦ 2 * n - 1
+  n ↦ down (n - 1) when n > 0
+  n ↦ n
+```
+
+## MEASURE_PARTIAL
+
+One set of patterns must give a measure for every possible input.
+
+Fix: replace a pattern that can fail with a name or `_`.
+
+```wrong
+down : ℤ → ℤ
+  shrinks 0 ↦ 0
+  n ↦ n
+```
+
+```right
+down : ℤ → ℤ
+  shrinks n ↦ n
+  n ↦ n
+```
+
+## MEASURE_UNSAFE
+
+A measure must finish and give a value. A call in the measure can run forever or leave a failure unhandled.
+
+Fix: compute the measure from the arguments with a total function.
+
+```wrong
+work : ℤ ⇀ ℤ
+  n ↦ work n
+
+down : ℤ → ℤ
+  shrinks n ↦ work n
+  n ↦ down (n - 1) when n > 0
+  n ↦ n
+```
+
+```right
+down : ℤ → ℤ
+  shrinks n ↦ n
+  n ↦ down (n - 1) when n > 0
+  n ↦ n
+```
+
+## MEASURE_WIDTH
+
+The measures in a circle have different numbers of parts. They cannot be compared.
+
+Fix: use one number throughout the circle, or use tuples of the same length.
+
+```wrong
+down : ℤ → ℤ
+  shrinks n ↦ (n, 1)
+  n ↦ next n
+
+next : ℤ → ℤ
+  shrinks n ↦ n
+  n ↦ down (n - 1) when n > 0
+  n ↦ n
+```
+
+```right
+down : ℤ → ℤ
+  shrinks n ↦ (n, 1)
+  n ↦ next n
+
+next : ℤ → ℤ
+  shrinks n ↦ (n, 0)
+  n ↦ down (n - 1) when n > 0
+  n ↦ n
+```
+
+## MEASURE_WRONG
+
+The result of a measure must be a whole number or a tuple of whole numbers.
+
+Fix: count the work left, for example with the length of a list.
+
+```wrong
+length : List ℤ → ℤ
+  shrinks xs ↦ xs
+  xs ↦ #xs
+```
+
+```right
+length : List ℤ → ℤ
+  shrinks xs ↦ #xs
+  xs ↦ #xs
+```
+
 ## MEMORY_EXHAUSTED
 
 The program used all the memory it may have.
@@ -1157,7 +1326,7 @@ Fix: start the script first.
 
 The compiler could not see that this ends.
 
-Fix: go on with a part of the input, or count down to a guard. If you know it ends, write `trust finishes` as the first rule. If it may not end, write `⇀`.
+Fix: go on with a part of the input or count down to a guard. Give the work left with a first rule such as `shrinks n ↦ n`. If it may never end, write `⇀`.
 
 ```wrong
 f : ℤ → ℤ
@@ -1169,6 +1338,26 @@ f : ℤ → ℤ
 f : ℤ → ℤ
   n  ↦ 0   when n ≤ 0
   n  ↦ f (n - 1)
+```
+
+## NOT_SMALLER
+
+A recursive call failed its `shrinks` rule. The first part that changes must go down from a nonnegative value. At least one part must change.
+
+Fix: check the stopping rule and the arguments at the call. For example, use `down (n - 1)` when `n > 0` with `shrinks n ↦ n`. For an index that goes up, use `shrinks b, i ↦ #b - i`.
+
+```wrong in heron test
+down : ℤ → ℤ
+  shrinks n ↦ n
+  n ↦ down n when n > 0
+  n ↦ n
+```
+
+```right
+down : ℤ → ℤ
+  shrinks n ↦ n
+  n ↦ down (n - 1) when n > 0
+  n ↦ n
 ```
 
 ## NO_HALT_AT_END
@@ -1467,6 +1656,26 @@ f : 9‥1 → ℤ
 
 ```right
 f : 1‥9 → ℤ
+  n ↦ n
+```
+
+## RECURSION_KEPT
+
+The recursive name is kept as a value. Its later call cannot be compared with the running call.
+
+Fix: call the function directly or pass it as an argument at the point of use.
+
+```wrong
+down : ℤ → ℤ
+  shrinks n ↦ n
+  n ↦ step (n - 1) when n > 0 where step = down
+  n ↦ n
+```
+
+```right
+down : ℤ → ℤ
+  shrinks n ↦ n
+  n ↦ down (n - 1) when n > 0
   n ↦ n
 ```
 
