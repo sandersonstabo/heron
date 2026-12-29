@@ -1,12 +1,18 @@
 gives prefix_code
 
-use core/layout (packed_shape)
-use core/term (Atom, is_flat_atom)
+use core/layout (packed_shape, boxed_shape)
+use core/term (Atom, small, is_flat_atom)
+use data/table (find)
 use machine/code
 use machine/encode
 use machine/packed
-use machine/features (Feature, Features, has)
+use machine/features (Feature, Features, x86_64, features, has)
 use machine/lanes
+use machine/link (laid_out)
+use machine/model (Ran)
+use machine/model as model
+use machine/program (Program, called)
+use machine/settle (fixed_piece)
 use machine/vector (Operand, Mask, prefix_mask, mask_to_word)
 
 prefix_code : Features × ℤ × Atom × Atom × ℤ × Maybe ℤ × ℤ → Code × Code × ℤ
@@ -58,3 +64,41 @@ last_bytes : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Code
       where lane = differing 16 to i, half = width = 32 ▷ (
                 True ↦ sequence [compare_constant count 16, GoIf below last, lane, GoIf not_equal found, move i count, subtract_constant i 16, lane, GoIf not_equal found, Go same];
                 False ↦ Nothing)
+
+byte_at : ℤ × ℤ × ℤ → ℤ
+  pos, y_off, diff ↦ pos = y_off + diff ▷ (True ↦ 99; False ↦ 40 + (pos < y_off ▷ (True ↦ pos; False ↦ pos - y_off)) mod 13)
+
+packed_eight : ℤ × ℤ × ℤ × (0‥8) → ℤ
+  base, y_off, diff, left  ↦ byte_at (base + 8 - left) y_off diff + 256 * packed_eight base y_off diff (left - 1)   when left > 0
+  _, _, _, _               ↦ 0
+
+buffer_words : ℕ × ℕ × ℤ × ℤ → List (ℤ × ℤ)
+  k, left, y_off, diff  ↦ (0x20020 + k * 8, packed_eight (k * 8) y_off diff 8) ∷ buffer_words (k + 1) (left - 1) y_off diff   when left > 0
+  _, _, _, _            ↦ []
+
+ran_prefix : (Code × Code × ℤ) × ℤ × Maybe ℤ × ℤ × ℤ × ℤ × ℤ → Maybe ℤ
+  (quick, cold, _), to, data, shape, len, y_off, diff ↦ laid_out [fixed_piece "p" (sequence [quick, give_back, cold])] 0x1000 ▷ (fill, places, _ ↦ fill places ▷ (
+      image ↦ find places "p" ▷ (
+          Some at ↦ called (Program image 0x1000 []) cpu at 600 ▷ (Done after ↦ Some (model.register after to); _ ↦ None);
+          None ↦ None);
+      ✗ _ ↦ None))
+      where regs = [(rsp, 0x10000), (rax, 0x20000), (rcx, small 0), (to, small y_off)] ⧺ (data ▷ (Some r ↦ [(r, 0x20020)]; None ↦ [])),
+            mem = [(0x20000, shape * 2^32 + 1), (0x20008, 0x20020), (0x20010, len)] ⧺ buffer_words 0 26 y_off diff,
+            cpu = (model.idle regs mem) {room = [(0xF000, 0x10000), (0x1FF00, 0x20200)]}
+
+tier : 0‥2 → Features
+  0  ↦ x86_64
+  1  ↦ features [Avx2]
+  _  ↦ features [Avx512bw]
+
+law prefix_code
+  ∀ t : 0‥2, which : 0‥7. ran_prefix (prefix_code (tier t) rdx (Var 1) (Var 3) limit None 1) rdx None (packed_shape 4) len y_off diff = Some (small want)
+      where limit = which = 0 ▷ (True ↦ 16; False ↦ 90),
+            len = which < 4 ▷ (True ↦ 200; False ↦ 125),
+            y_off = 100,
+            diff = which ▷ (0 ↦ 5; 1 ↦ 0; 2 ↦ 50; 3 ↦ 95; 4 ↦ 20; 5 ↦ 24; 6 ↦ 10; _ ↦ 30),
+            cap = len - y_off < limit ▷ (True ↦ len - y_off; False ↦ limit),
+            want = diff < cap ▷ (True ↦ diff; False ↦ cap)
+  ∀ t : 0‥2, to_pick : 0‥2. ran_prefix (prefix_code (tier t) to (Var 1) (Var 3) 90 (Some r8) 1) to (Some r8) (packed_shape 4) 200 100 70 = Some (small 70)
+      where to = to_pick ▷ (0 ↦ rdx; 1 ↦ rsi; _ ↦ rdi)
+  ∀ t : 0‥2. ran_prefix (prefix_code (tier t) rdx (Var 1) (Var 3) 90 None 1) rdx None boxed_shape 200 100 5 = Some (2^64 - 1)
