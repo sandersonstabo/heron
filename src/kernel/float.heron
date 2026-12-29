@@ -1,0 +1,218 @@
+gives Width ⊎, FloatOp ⊎, takes_two, is_test, worked
+
+use std/data/list (every, flat_map, numbered)
+
+Word64  = ℤ mod 2^64
+Word32  = ℤ mod 2^32
+Width   = Binary32 ⊎ Binary64
+FloatOp = Plus ⊎ Minus ⊎ Times ⊎ Over ⊎ Opposite ⊎ Below ⊎ AtOrBelow ⊎ Above ⊎ AtOrAbove ⊎ Root ⊎ Floor ⊎ Ceiling ⊎ Nearest ⊎ Truncate ⊎ OfWhole ⊎ ToWhole ⊎ OfBits ⊎ ToBits ⊎ OfWidth Width
+Meaning = Exact Bool ℤ ℤ ⊎ Infinite Bool ⊎ NoNumber ℤ
+Shape   = Shape {step : ℤ, lowest : ℤ, infinite : ℤ, sign : ℤ}
+
+shape : Width → Shape
+  Binary32  ↦ Shape {step = 2^23, lowest = 149, infinite = 255 * 2^23, sign = 2^31}
+  Binary64  ↦ Shape {step = 2^52, lowest = 1074, infinite = 2047 * 2^52, sign = 2^63}
+
+power : ℤ → ℤ
+  n ↦ 2^(n < 0 ▷ (True ↦ 0; False ↦ n))
+
+ratio_at : Shape × ℤ → ℤ × ℤ
+  s, k ↦ k < s.step ▷ (
+      True ↦ (k, power s.lowest);
+      False ↦ ((s.step + k mod s.step) * power (up - s.lowest), power (s.lowest - up)))
+      where up = k / s.step - 1
+
+meaning : Width × ℤ → Meaning
+  w, bits ↦ rest < s.infinite ▷ (
+      True ↦ ratio_at s rest ▷ (a, b ↦ Exact negative a b);
+      False ↦ rest = s.infinite ▷ (True ↦ Infinite negative; False ↦ NoNumber bits))
+      where s = shape w, negative = bits ≥ s.sign, rest = bits mod s.sign
+
+below : Shape × ℤ × ℤ × (ℤ × ℤ → ℤ) → ℤ
+  shrinks _, low, high, _ ↦ high - low
+  _, low, high, _     ↦ low   when high - low ≤ 1
+  s, low, high, sign  ↦ sign (ratio_at s middle) ≥ 0 ▷ (True ↦ below s middle high sign; False ↦ below s low middle sign)   where middle = (low + high) / 2
+
+halfway : Shape × ℤ → ℤ × ℤ
+  s, k ↦ (ratio_at s k, ratio_at s (k + 1)) ▷ ((a, b), (c, d) ↦ (a * d + c * b, 2 * b * d))
+
+closest : Width × (ℤ × ℤ → ℤ) → ℤ
+  w, sign ↦ sign (ratio_at s s.infinite) ≥ 0 ▷ (
+      True ↦ s.infinite;
+      False ↦ sign (halfway s k) ▷ (0 ↦ k + k mod 2; rest ↦ rest < 0 ▷ (True ↦ k; False ↦ k + 1)))
+      where s = shape w, k = below s 0 s.infinite sign
+
+signed : Width × Bool × ℤ → ℤ
+  w, True, k   ↦ k + (shape w).sign
+  _, False, k  ↦ k
+
+encoded : Width × Meaning → ℤ
+  w, Exact negative a b  ↦ signed w negative (closest w (x, y ↦ a * y - x * b))
+  w, Infinite negative   ↦ signed w negative (shape w).infinite
+  _, NoNumber bits       ↦ bits
+
+invalid : Width → Meaning
+  w ↦ NoNumber (s.sign + s.infinite + s.step / 2)   where s = shape w
+
+quiet : Width × ℤ → Meaning
+  w, bits ↦ NoNumber (bits ∨ (shape w).step / 2)
+
+value : Bool × ℤ → ℤ
+  True, a   ↦ -a
+  False, a  ↦ a
+
+exact : Bool × ℤ × ℤ → Meaning
+  negative, 0, _  ↦ Exact negative 0 1
+  _, a, b         ↦ Exact (a < 0) (a < 0 ▷ (True ↦ -a; False ↦ a)) b
+
+opposite : Meaning → Meaning
+  Exact s a b  ↦ Exact (¬ s) a b
+  Infinite s   ↦ Infinite (¬ s)
+  x            ↦ x
+
+sum_of : Width × Meaning × Meaning → Meaning
+  _, Exact s a b, Exact t c d  ↦ exact (s ∧ t) (value s a * d + value t c * b) (b * d)
+  w, Infinite s, Infinite t    ↦ s = t ▷ (True ↦ Infinite s; False ↦ invalid w)
+  _, Infinite s, _             ↦ Infinite s
+  _, _, y                      ↦ y
+
+product_of : Width × Meaning × Meaning → Meaning
+  _, Exact s a b, Exact t c d  ↦ Exact (s ≠ t) (a * c) (b * d)
+  w, Exact _ 0 _, Infinite _   ↦ invalid w
+  w, Infinite _, Exact _ 0 _   ↦ invalid w
+  _, x, y                      ↦ Infinite (is_negative x ≠ is_negative y)
+
+quotient_of : Width × Meaning × Meaning → Meaning
+  w, Exact _ 0 _, Exact _ 0 _  ↦ invalid w
+  _, Exact s _ _, Exact t 0 _  ↦ Infinite (s ≠ t)
+  _, Exact s a b, Exact t c d  ↦ Exact (s ≠ t) (a * d) (b * c)
+  w, Infinite _, Infinite _    ↦ invalid w
+  _, Infinite s, y             ↦ Infinite (s ≠ is_negative y)
+  _, x, y                      ↦ Exact (is_negative x ≠ is_negative y) 0 1
+
+is_negative : Meaning → Bool
+  Exact s _ _  ↦ s
+  Infinite s   ↦ s
+  NoNumber _   ↦ False
+
+joined : Width × FloatOp × Meaning × Meaning → Meaning
+  w, _, NoNumber n, _  ↦ quiet w n
+  w, _, _, NoNumber n  ↦ quiet w n
+  w, Plus, x, y        ↦ sum_of w x y
+  w, Minus, x, y       ↦ sum_of w x (opposite y)
+  w, Times, x, y       ↦ product_of w x y
+  w, _, x, y           ↦ quotient_of w x y
+
+is_test : FloatOp → Bool
+  op ↦ op = Below ∨ op = AtOrBelow ∨ op = Above ∨ op = AtOrAbove
+
+takes_two : FloatOp → Bool
+  op ↦ is_test op ∨ op = Plus ∨ op = Minus ∨ op = Times ∨ op = Over
+
+worked : Width × FloatOp × ℤ × ℤ → ℤ
+  w, op, a, b  ↦ compares w op a b ▷ (True ↦ 1; False ↦ 0)   when is_test op
+  w, op, a, b  ↦ floated w op a b                            when takes_two op
+  w, op, a, _  ↦ changed w op a
+
+floated : Width × FloatOp × ℤ × ℤ → ℤ
+  w, op, a, b ↦ encoded w (joined w op (meaning w a) (meaning w b))
+
+compared : Meaning × Meaning → Maybe ℤ
+  NoNumber _, _             ↦ None
+  _, NoNumber _             ↦ None
+  Exact s a b, Exact t c d  ↦ Some (value s a * d - value t c * b)
+  Infinite s, Infinite t    ↦ Some (value s 1 - value t 1)
+  Infinite s, _             ↦ Some (value s 1)
+  _, Infinite t             ↦ Some (value t (-1))
+
+compares : Width × FloatOp × ℤ × ℤ → Bool
+  w, op, a, b ↦ compared (meaning w a) (meaning w b) ▷ (
+      Some n ↦ op ▷ (Below ↦ n < 0; AtOrBelow ↦ n ≤ 0; Above ↦ n > 0; _ ↦ n ≥ 0);
+      None ↦ False)
+
+evened : ℤ × ℤ → ℤ
+  a, b ↦ 2 * (a mod b) < b ∨ 2 * (a mod b) = b ∧ k mod 2 = 0 ▷ (True ↦ k; False ↦ k + 1)   where k = a / b
+
+whole_of : FloatOp × Bool × ℤ × ℤ → ℤ
+  Floor, True, a, b     ↦ -(-a / b)
+  Floor, _, a, b        ↦ a / b
+  Ceiling, False, a, b  ↦ -(-a / b)
+  Nearest, _, a, b      ↦ evened a b
+  _, _, a, b            ↦ a / b
+
+root_of : Width × Meaning → ℤ
+  w, Exact False a b  ↦ closest w (x, y ↦ a * y * y - x * x * b)
+  w, Infinite False   ↦ encoded w (Infinite False)
+  w, _                ↦ encoded w (invalid w)
+
+changed : Width × FloatOp × ℤ → ℤ
+  _, OfBits, n        ↦ n
+  _, ToBits, n        ↦ n
+  w, Opposite, n      ↦ n ⊕ (shape w).sign
+  w, OfWhole, n       ↦ encoded w (exact False n 1)
+  w, OfWidth from, n  ↦ meaning from n ▷ (
+      NoNumber bits ↦ encoded w (widened w from bits);
+      x ↦ encoded w x)
+  w, op, n            ↦ meaning w n ▷ (
+      NoNumber bits ↦ op = ToWhole ▷ (True ↦ 0; False ↦ encoded w (quiet w bits));
+      Exact s a b ↦ op ▷ (
+          ToWhole ↦ value s (a / b);
+          Root ↦ a = 0 ▷ (True ↦ n; False ↦ root_of w (Exact s a b));
+          _ ↦ encoded w (Exact s (whole_of op s a b) 1));
+      Infinite s ↦ op ▷ (ToWhole ↦ 0; Root ↦ root_of w (Infinite s); _ ↦ n))
+
+widened : Width × Width × ℤ → Meaning
+  w, from, bits ↦ quiet w (signed w (bits ≥ old.sign) (new.infinite + bits mod old.step * new.step / old.step))
+      where new = shape w, old = shape from
+
+measured : FloatOp × F64 × F64 → ℤ
+  op, x, y ↦ op ▷ (
+      Plus ↦ residue (float_bits (x + y));
+      Minus ↦ residue (float_bits (x - y));
+      Times ↦ residue (float_bits (x * y));
+      Over ↦ residue (float_bits (x / y));
+      Opposite ↦ residue (float_bits (-x));
+      Root ↦ residue (float_bits (root x));
+      Floor ↦ residue (float_bits (floor x));
+      Ceiling ↦ residue (float_bits (ceiling x));
+      Nearest ↦ residue (float_bits (nearest x));
+      Truncate ↦ residue (float_bits (truncate x));
+      Below ↦ holds (x < y);
+      AtOrBelow ↦ holds (x ≤ y);
+      Above ↦ holds (x > y);
+      _ ↦ holds (x ≥ y))
+
+measured_single : FloatOp × F32 × F32 → ℤ
+  op, x, y ↦ op ▷ (
+      Plus ↦ residue (single_bits (x + y));
+      Minus ↦ residue (single_bits (x - y));
+      Times ↦ residue (single_bits (x * y));
+      Over ↦ residue (single_bits (x / y));
+      Opposite ↦ residue (single_bits (-x));
+      Below ↦ holds (x < y);
+      AtOrBelow ↦ holds (x ≤ y);
+      Above ↦ holds (x > y);
+      _ ↦ holds (x ≥ y))
+
+holds : Bool → ℤ
+  True   ↦ 1
+  False  ↦ 0
+
+both_ops = [Plus, Minus, Times, Over, Below, AtOrBelow, Above, AtOrAbove]
+all_ops  = [Opposite, Root, Floor, Ceiling, Nearest, Truncate] ⧺ both_ops
+
+edges : Width → List ℤ
+  w ↦ flat_map [0, 1, 2, s.step / 2, s.step - 1, s.step, s.step + 1, one / 2, one - 1, one, one + 1, one + s.step / 2, one + s.step, one + s.step + s.step / 2, one + digits * s.step, one + digits * s.step + 1, s.infinite - s.step, s.infinite - 1, s.infinite, s.infinite + 1, s.infinite + s.step / 2 + 5] (k ↦ [k, k + s.sign])
+      where s = shape w, one = (s.infinite / s.step / 2) * s.step, digits = w ▷ (Binary32 ↦ 23; _ ↦ 52)
+
+law worked
+  ∀ n : 0‥41. every (at_place (edges Binary64) n) (a ↦ every (edges Binary64) (b ↦ every all_ops (op ↦ worked Binary64 op a b = measured op (float_of_bits (a mod Word64)) (float_of_bits (b mod Word64)))))
+  ∀ n : 0‥41. every (at_place (edges Binary32) n) (a ↦ every (edges Binary32) (b ↦ every (Opposite ∷ both_ops) (op ↦ worked Binary32 op a b = measured_single op (single_of_bits (a mod Word32)) (single_of_bits (b mod Word32)))))
+  ∀ a : ℤ mod 2^64, b : ℤ mod 2^64. every all_ops (op ↦ worked Binary64 op (residue a) (residue b) = measured op (float_of_bits a) (float_of_bits b))
+  ∀ a : ℤ mod 2^32, b : ℤ mod 2^32. every (Opposite ∷ both_ops) (op ↦ worked Binary32 op (residue a) (residue b) = measured_single op (single_of_bits a) (single_of_bits b))
+  ∀ a : ℤ mod 2^64. worked Binary32 (OfWidth Binary64) (residue a) 0 = residue (single_bits (single (float_of_bits a)))
+  ∀ a : ℤ mod 2^32. worked Binary64 (OfWidth Binary32) (residue a) 0 = residue (float_bits (double (single_of_bits a)))
+  ∀ n : ℤ. worked Binary64 OfWhole n 0 = residue (float_bits (float n))
+
+at_place : List ℤ × ℤ → List ℤ
+  xs, n ↦ flat_map (numbered xs) (i, x ↦ i = n ▷ (True ↦ [x]; False ↦ []))

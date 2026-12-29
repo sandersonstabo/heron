@@ -10,7 +10,7 @@ A bar separates alternatives. A star means zero or more occurrences. A plus mean
 A program has sum declarations, an ordered sequence of groups and a closed expression to run.
 
 ```
-A, B   ::= ℤ | Secret | α | (A*) | D A* | A → B ✗ E | Array A | A¹
+A, B   ::= ℤ | Secret | F32 | F64 | α | (A*) | D A* | A → B ✗ E | Array A | A¹
 E      ::= A*
 family ::= D α* = (K A*)*
 group  ::= constant g t | definition | recursive m (definition arm)+
@@ -143,6 +143,13 @@ All operations below are strict except boolean conjunction and disjunction. They
   Negation, `+`, `-`, `*`, `¬`, `∧`, `∨` and `⊕` take operands of one type and return it. Shifts do the same with a count in `ℤ`.
   Division and remainder return the type of the dividend if the divisor is a positive numeral, which for division must be a power of two.
   Every other operation that takes a number needs a `ℤ`. A type that contains a `Secret`, also in a field of a sum, has no comparison.
+* [Floats](../src/kernel/float.heron) are bit patterns of IEEE 754 binary32 or binary64, kept as natural numbers. They have no comparison by `order`, `=` or `≠`.
+  A pattern means an exact fraction with a sign, an infinity or no number. Without the sign, larger patterns are larger values.
+  An operation works on the exact fractions. It then takes the nearest pattern, and the even one of two that are equally near.
+  To round, infinity counts as the power of two after the largest finite value. An exact sum of zero is negative only if both operands are.
+  `0 / 0`, `∞ / ∞`, `0 * ∞`, `∞ - ∞` and the root of a negative number give the negative quiet pattern without other bits.
+  If an operand is no number, the result is the first such operand made quiet. Unary minus only turns the sign. An ordering with no number is false.
+  Rounding to a whole number keeps the sign of zero. Taking the whole number of an infinity or of no number gives 0, but the prelude never asks for it.
 * Unary minus, addition, subtraction and multiplication are integer arithmetic.
   Integer `/` rounds down. `x mod y = x - (x / y) * y`. A zero divisor faults with `DivisionByZero`.
 * `x^k` multiplies `k` copies of `x`, starting at one. `x ≪ k` multiplies by `2^k` and `x ≫ k` divides by it rounding down.
@@ -205,7 +212,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
 
 `NotCovered` gives a reason for the first unsupported dependency or root.
 This includes partial functions, `trust finishes`, other recursion plans, function fields in declarations, nested quantifiers,
-nonliteral pattern bounds, nested fixed array patterns, floats, tasks, scripts, machines, services and ports.
+nonliteral pattern bounds, nested fixed array patterns, tasks, scripts, machines, services and ports.
 Unexpanded forms, missing bodies and other primitives such as parallel map, hashing, reflection and raw storage access are outside the translation.
 Claims, laws and module directives have no evaluation rule. Translation makes no claim about unchecked source or resource exhaustion.
 
@@ -239,5 +246,5 @@ No operation on a `Secret` can fault, and its choices and indices never depend o
 
 Finally prove that translation preserves outcomes and that each omitted check would succeed.
 [The laws](../src/kernel/agreement.heron) compare finite examples with the compiler evaluator and both compilation profiles.
-They cover [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron), [which programs both type checkers accept](../src/kernel/agreement/uses.heron) and [secrets](../src/kernel/agreement/secrets.heron).
-Both sides start from the same elaborated tree, so these laws cannot find a mistake in the elaboration of operators.
+They cover [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron), [which programs both type checkers accept](../src/kernel/agreement/uses.heron), [secrets](../src/kernel/agreement/secrets.heron) and [floats](../src/kernel/agreement/floats.heron).
+Both sides start from the same elaborated tree, so these laws cannot find a mistake in the elaboration of operators or in the rounding of a float literal.
