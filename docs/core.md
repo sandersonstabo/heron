@@ -130,8 +130,8 @@ Functions and machines have no shape. A type whose tags a file does not give has
 - `ℕ` is the range `0‥`. `a‥b` is the set of integers from `a` to `b` inclusive.
 - `ℤ64` is the range from -2⁶³ to 2⁶³ - 1. Its arithmetic must be proved to stay in range. That includes dividing the smallest value by -1.
 - `∧`, `∨`, `⊕` and `¬` on `ℤ` work on the bits of two's complement without an end, so `¬ x` is `-x - 1`. `x ≪ k` is `x * 2^k` and `x ≫ k` is `x / 2^k`. `x^k` needs k to be at least 0.
-- `/` rounds down and `mod` takes the sign of the divisor, so `(a / b) * b + a mod b = a`. A zero divisor stops the program.
-- `scalar n` stops the program unless `n` is in `0‥0xD7FF` or `0xE000‥0x10FFFF`.
+- `/` rounds down and `mod` takes the sign of the divisor, so `(a / b) * b + a mod b = a`. A zero divisor causes a fault.
+- `scalar n` causes a fault unless `n` is in `0‥0xD7FF` or `0xE000‥0x10FFFF`.
 - `F64` is IEEE 754 binary64 and `F32` is binary32. `1.5` and `2.5e-3` are fractions, which are an `F64` unless an `F32` is asked for. A whole number such as `2` is a float where one is asked for. Every literal is rounded once, to the nearest float.
 - `+`, `-`, `*`, `/`, `<`, `≤`, `>` and `≥` on floats follow IEEE 754, so dividing by zero gives an infinity or no number at all, and never stops the program. ℤ, `F32` and `F64` do not mix by themselves: `float n`, `single x` and `double x` go from one to another, and `whole_part x` gives the whole number if there is one.
 - Floats have no `=`, because IEEE equality is not reflexive. Programs name the comparison they want, such as `same` or `equal` in `std/number/float`. A law or a test uses one of those, or compares the bits.
@@ -149,10 +149,10 @@ An `Array A` has its items side by side in memory. Items of a type with at most 
 |---|---|
 | `[1, 2, 3]` | An array where one is asked for, and a list everywhere else |
 | `#a` | The count of items |
-| `item_at a i` | Item `i`, counted from 0. An index outside the array stops the program |
+| `item_at a i` | Item `i`, counted from 0. An index outside the array causes a fault |
 | `a ⧺ b` | Both, one after the other |
 | `part a i n` | The `n` items from `i`. This needs `0 ≤ i`, `0 ≤ n` and `i + n ≤ #a`. It shares the memory of `a` if the items take less than a word |
-| `array n x` | A new array of `n` times `x`, ready to be filled. A negative size stops the program |
+| `array n x` | A new array of `n` times `x`, ready to be filled. A negative size causes a fault |
 | `bytes t`, `text_of_bytes b` | A text as UTF-8, and back if the bytes are valid UTF-8 |
 
 An expected array type reaches inside a list, tuple or tag. For example, `chunks : List (Maybe (Array Byte)) = [None, Some [0, 128, 255]]` stores three bytes in the inner array. With no expected type the same brackets make a list.
@@ -359,7 +359,7 @@ A fault is a defect that no type mentions: a number divided by zero, an index ou
 
 `→` promises that the computation finishes. A function that stops with a fault has finished. Use `⇀` for a computation that can run forever.
 
-`heron proof` names each operation in the requested files whose safety the range checker could not show, with its file, line and column. It uses the types, patterns, guards and local bindings available at the operation. For example, it leaves out `item_at a i` under `when 0 ≤ i ∧ i < #a`. A listed operation may be safe for a reason the checker cannot see. If a trial finds an input that stops the program, the report also gives that input.
+`heron proof` names each operation in the requested files whose safety the range checker could not show, with its file, line and column. It uses the types, patterns, guards and local bindings available at the operation. It relies on callers meeting the declared input types. For example, it leaves out `item_at a i` under `when 0 ≤ i ∧ i < #a`. A listed operation may be safe for a reason the checker cannot see. If a trial finds an input that causes a fault, the report also gives that input.
 
 | Operation | What must hold |
 |---|---|
