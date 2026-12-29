@@ -35,24 +35,36 @@ pass_through : Reader → Reader × Array Byte
 read_more : Reader × Array Byte → Reader × List Event
   r, more ↦ each_step r (r.kept = [] ▷ (True ↦ more; False ↦ r.kept ⧺ more)) 0 []
 
+law read_more
+  ∀ n : 0‥6, chunked : Bool, hold : Bool. read_more r input ▷ (
+      reader, events ↦ events = expected ∧ reader.phase = phase ∧ #reader.kept = 0)
+      where body = freeze (array n (97 mod 256)), fresh = request_reader usual_limits,
+            r = fresh {holds = hold, phase = chunked ▷ (True ↦ ChunkBody n; False ↦ Counting n)},
+            input = chunked ▷ (True ↦ body ⧺ bytes "\r\n0\r\n\r\n"; False ↦ body),
+            expected = n = 0 ▷ (True ↦ [Done]; False ↦ [Content body, Done]), phase = hold ▷ (True ↦ Held; False ↦ Heading)
+
 each_step : Reader × Array Byte × ℤ × List Event → Reader × List Event
-  trust finishes
-  r, b, at, found  ↦ one_step r b at ▷ (
+  shrinks _, b, at, _ ↦ #b - at
+  r, b, at, found  ↦ ready r found ▷ (r, found ↦ one_step r b at ▷ (
       Onward r at events ↦ each_step r b at (events ⧺ found);
       Waiting at events ↦ (r {kept = part b at (#b - at)}, reverse (events ⧺ found));
-      ✗ HttpWrong status why ↦ (r {phase = Failed, kept = []}, reverse (Broken status why ∷ found)))
+      ✗ HttpWrong status why ↦ (r {phase = Failed, kept = []}, reverse (Broken status why ∷ found))))
+
+ready : Reader × List Event → Reader × List Event
+  r, found ↦ r.phase ▷ (
+      Counting 0 ↦ (after_message r, Done ∷ found);
+      ChunkBody 0 ↦ (r {phase = ChunkEnd}, found);
+      _ ↦ (r, found))
 
 one_step : Reader × Array Byte × ℤ → Step ✗ HttpWrong
   r, b, at ↦ r.phase ▷ (
       Heading ↦ blank_start r b at ▷ (at ↦ blank_after b [13, 10, 13, 10] at r.limits.head 431 "the head is too large" ▷ (
           Some end ↦ head_at r b at end ▷ (new ↦ Onward (r {phase = new.phase, holds = new.holds, asked = new.asked}) (end + 4) [new.event]);
           None ↦ Waiting at []));
-      Counting 0 ↦ Onward (after_message r) at [Done];
       Counting left ↦ body_part b at left (left ↦ r {phase = Counting left});
       ChunkHead ↦ blank_after b [13, 10] at r.limits.chunk_line 400 "the line before a chunk is too long" ▷ (
       Some end ↦ chunk_size b at end ▷ (0 ↦ Onward (r {phase = Trailing}) (end + 2) []; n ↦ Onward (r {phase = ChunkBody n}) (end + 2) []);
       None ↦ Waiting at []);
-      ChunkBody 0 ↦ Onward (r {phase = ChunkEnd}) at [];
       ChunkBody left ↦ body_part b at left (left ↦ r {phase = ChunkBody left});
       ChunkEnd ↦ at + 2 > #b ▷ (True ↦ Waiting at []; False ↦ same_at b at [13, 10] ▷ (True ↦ Onward (r {phase = ChunkHead}) (at + 2) []; False ✗ HttpWrong 400 "a chunk is longer than it says"));
       Trailing ↦ same_at b at [13, 10] ▷ (
