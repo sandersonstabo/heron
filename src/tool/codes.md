@@ -1661,9 +1661,9 @@ f : 1‥9 → ℤ
 
 ## RECURSION_KEPT
 
-The recursive name is kept as a value. Its later call cannot be compared with the running call.
+The recursive name is kept as a value or called inside a pattern. That call cannot be compared with the running call.
 
-Fix: call the function directly or pass it as an argument at the point of use.
+Fix: call the function directly or pass it as an argument at the point of use. Test its result in a guard after `when`, not in a pattern.
 
 ```wrong
 down : ℤ → ℤ
