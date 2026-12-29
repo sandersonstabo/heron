@@ -38,21 +38,21 @@ settings : Array Hidden → quic.Settings
   seed ↦ quic.Settings {limits = quic.usual_limits, control = Cubic, datagram = 1200, first_guess = 100000, reset_key = Some (secret_bytes (freeze (array 32 3))), early = False,
       tls = shake.Config {suites = [Aes128, ChaCha], groups = [shake.X25519], schemes = [0x0403], protocols = ["h3"], extras = [], identities = [identity], asking = shake.Never, judge = (_, _ ↦ key), tickets = None, ticket_lasts = 60, early = 0, now = 5000, seed, over_records = False, older = False}}
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs open_udp, socket_place, send_to, receive_from_within, steady_time, secret_entropy, print
+main : List Text → Task 𝟙 ✗ Text needs open_udp, socket_place, send_to, receive_from_within, steady_time, secret_entropy, print
   ["serve", count] ⇒
     ← served (whole count ▷ (n ↦ n; ✗ _ ↦ 1)) ▷ (✗ e ✗ net_explained e)
   ["ask", port, size] ⇒
     ← asked (whole port ▷ (n ↦ n mod 65536; ✗ _ ↦ 0)) (whole size ▷ (n ↦ n; ✗ _ ↦ 0)) ▷ (✗ e ✗ net_explained e)
   _ ⇒ ! ()
 
-served : ℤ ⇝¹ 𝟙 ✗ NetError needs open_udp, socket_place, send_to, receive_from_within, steady_time, secret_entropy, print
+served : ℤ → Task 𝟙 ✗ NetError needs open_udp, socket_place, send_to, receive_from_within, steady_time, secret_entropy, print
   count ⇒
     door  ← Place loopback_v4 0 @ open_udp
     place ← door @ socket_place
     ← ((place ▷ (Some p ↦ decimal p.port; None ↦ "?")) ⧺ "\\n") @ print
     ⇒ each_guest door count []
 
-each_guest : Socket × ℤ × List Peer ⇝¹ 𝟙 ✗ NetError needs send_to, receive_from_within, steady_time, secret_entropy, print
+each_guest : Socket × ℤ × List Peer → Task 𝟙 ✗ NetError needs send_to, receive_from_within, steady_time, secret_entropy, print
   door, left, peers ⇒
     time ← () @ steady_time
     now  = time / 1000
@@ -65,12 +65,12 @@ each_guest : Socket × ℤ × List Peer ⇝¹ 𝟙 ✗ NetError needs send_to, r
     ← fold peers "" (t, p ↦ t ⧺ p.lines) @ print
     ⇒ over door left (map peers (p ↦ p {lines = ""}))
 
-over : Socket × ℤ × List Peer ⇝¹ 𝟙 ✗ NetError needs send_to, receive_from_within, steady_time, secret_entropy, print
+over : Socket × ℤ × List Peer → Task 𝟙 ✗ NetError needs send_to, receive_from_within, steady_time, secret_entropy, print
   door, left, peers ⇒
     done = #(keep peers (p ↦ quic.is_done p.quic))
     ← more (left > done) door (left - done) (keep peers (p ↦ ¬ quic.is_done p.quic))
 
-more : Bool × Socket × ℤ × List Peer ⇝¹ 𝟙 ✗ NetError needs send_to, receive_from_within, steady_time, secret_entropy, print
+more : Bool × Socket × ℤ × List Peer → Task 𝟙 ✗ NetError needs send_to, receive_from_within, steady_time, secret_entropy, print
   False, _, _, _           ⇒ ! ()
   True, door, left, peers  ⇒
     ⇒ each_guest door left peers
@@ -143,7 +143,7 @@ each_byte : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
   made, i, size  ↦ made   when i ≥ size
   made, i, size  ↦ each_byte (put_at made i (i * i mod 251)) (i + 1) size
 
-asked : 0‥65535 × ℤ ⇝¹ 𝟙 ✗ NetError needs open_udp, send_to, receive_from_within, steady_time, secret_entropy, print
+asked : 0‥65535 × ℤ → Task 𝟙 ✗ NetError needs open_udp, send_to, receive_from_within, steady_time, secret_entropy, print
   port, size ⇒
     door ← Place loopback_v4 0 @ open_udp
     seed ← 32 @ secret_entropy
@@ -164,7 +164,7 @@ asking : Peer × ℤ → Peer
       web, id, acts ↦ h3.send_content web id (content size) True ▷ (web, more ↦ p {web, later = p.later ⧺ acts ⧺ more}; ✗ h3.NotNow _ ↦ p);
       ✗ h3.NotNow _ ↦ p)
 
-sent : Socket × List quic.Outgoing ⇝¹ 𝟙 ✗ NetError needs send_to
+sent : Socket × List quic.Outgoing → Task 𝟙 ✗ NetError needs send_to
   _, []            ⇒ ! ()
   door, o ∷ rest  ⇒
     ← (door, o.to, o.content) @ send_to

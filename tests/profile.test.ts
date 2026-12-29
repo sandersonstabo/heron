@@ -64,7 +64,7 @@ scalars_of : Char ⇝ ℤ
   Go ? ⊣  ⇒ ⊣
   Go ? c  ! code c  ⇒ Go
 
-main : List Text ⇝¹ 𝟙 needs print
+main : List Text → Task 𝟙 needs print
   _ ⇒ ← join (map numbers decimal ⧺ map primes decimal ⧺ words) " " @ print
 `);
     expect(debug).toMatchObject({ status: 0, stderr: "" });
@@ -87,7 +87,7 @@ total : ℤ × ℤ → ℤ
   0, sum  ↦ sum
   n, sum  ↦ total (n - 1) (sum + fold (map (made 100000 []) (x ↦ x + n)) 0 (a, b ↦ a + b))
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs read, print
+main : List Text → Task 𝟙 ✗ Text needs read, print
   _ ⇒
     ← decimal (total 100 0) ⧺ "\\n" @ print
     t ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
@@ -109,7 +109,7 @@ main : List Text ⇝¹ 𝟙 ✗ Text needs read, print
   0, ns  ↦ ns
   n, ns  ↦ made (n - 1) (n ∷ ns)
 
-main : List Text ⇝¹ 𝟙 needs print
+main : List Text → Task 𝟙 needs print
   _ ⇒ ← decimal (#(keep (map (made 3000000 []) (n ↦ n * 2)) (n ↦ n mod 3 = 0))) @ print
 `,
       }),

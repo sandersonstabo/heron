@@ -31,7 +31,7 @@ describe("the reasons for a problem", () => {
   });
 
   test("a port is needed because of what is called", () => {
-    expect(reasons("f : ℤ ⇝¹ 𝟙\n  n ⇒ ⇒ g n\n\ng : ℤ ⇝¹ 𝟙 needs print\n  n ⇒ ⇒ decimal n @ print\n").why).toEqual(["4 `g` is called here, and it needs `print`"]);
+    expect(reasons("f : ℤ → Task 𝟙\n  n ⇒ ⇒ g n\n\ng : ℤ → Task 𝟙 needs print\n  n ⇒ ⇒ decimal n @ print\n").why).toEqual(["4 `g` is called here, and it needs `print`"]);
   });
 
   test.each([
@@ -78,7 +78,7 @@ describe("the reasons for a problem", () => {
     ["⇒ whole key ▷ (✗ _ ⇒ answer 0)", "⇒", "n ↦ answer n", "chosen = whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    ⇒ chosen"],
     ["⇒ answer 1 ▷ (n ⇒ n + 1)", "⇒", "n ⇒ answer (n + 1)", "⇒ answer 1 ▷ (n ⇒ answer (n + 1))"],
   ])("the fix for %s checks", (wrong, arrow, change, right) => {
-    const script = (steps: string) => `use std/number/integer (whole)\n\nf : Text ⇝¹ ℤ\n  key ⇒\n    ${steps}\n`;
+    const script = (steps: string) => `use std/number/integer (whole)\n\nf : Text → Task ℤ\n  key ⇒\n    ${steps}\n`;
     const [error] = JSON.parse(checked(script(wrong), "--json").stderr) as ReadonlyArray<{ code: string; sentence: string; fix: string }>;
     expect(error).toMatchObject({ code: "NOT_A_SCRIPT", sentence: expect.stringContaining(`\`${arrow}\``), fix: expect.stringContaining(change) });
     expect(checked(script(right))).toMatchObject({ status: 0, stderr: "" });

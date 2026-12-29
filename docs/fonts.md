@@ -18,7 +18,7 @@ A [graphics project](graphics.md) that uses `paint` already has the font package
 ```heron
 use fonts
 
-measure : Book × Text ⇝¹ Book × F64 ✗ FontError needs Fonts
+measure : Book × Text → Task (Book × F64) ✗ FontError needs Fonts
   book, text ⇒
     (book, results) ← shape_runs book [run 0 16.0 text]
     ! (book, results ▷ ([r] ↦ fold r.glyphs 0.0 (x, g ↦ x + g.advance); _ ↦ 0.0))

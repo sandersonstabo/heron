@@ -11,7 +11,7 @@ answers : Array Byte × ℤ × Text → Text
   b, i, result  ↦ answers b (i + 2 + n) (result ⧺ answer)
       where n = item_at b i + 256 * item_at b (i + 1), answer = checked (part b (i + 2) n) ▷ (True ↦ "1"; False ↦ "0")
 
-main : List Text ⇝¹ 𝟙 needs input_bytes, print
+main : List Text → Task 𝟙 needs input_bytes, print
   _ ⇒
     content ← () @ input_bytes
     ← answers content 0 "" @ print

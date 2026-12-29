@@ -7,7 +7,7 @@ use std/format/toml as toml
 
 Config = Config {workers : 1‥}
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs input_bytes, print
+main : List Text → Task 𝟙 ✗ Text needs input_bytes, print
   [format, path] ⇒
     b ← () @ input_bytes
     t = text_of_bytes b ▷ (Some text ↦ text; None ✗ "bad input")

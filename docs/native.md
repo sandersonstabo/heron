@@ -18,7 +18,7 @@ binding = c⟦
   byte_count = strlen
 ⟧
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs byte_count, print
+main : List Text → Task 𝟙 ✗ Text needs byte_count, print
   _ ⇒
     n ← "naïve" @ byte_count ▷ (✗ e ✗ e.message)
     ⇒ (decimal n ⧺ "\n") @ print
@@ -124,7 +124,7 @@ For example, this caller keeps the cursor after a failed scan and returns the er
 ```heron
 Page = Content (Array Byte) ⊎ Problem NativeError
 
-read_page : Handle Cursor × (ℤ64 × F32 × Byte → F64) ⇝¹ Handle Cursor × Page ✗ NativeError needs scan
+read_page : Handle Cursor × (ℤ64 × F32 × Byte → F64) → Task (Handle Cursor × Page) ✗ NativeError needs scan
   db, visit ⇒ ⇒ (db, visit) @ scan ▷ (
       next, data ↦ (next, Content data);
       ✗ Refused live e ↦ (live, Problem e))
@@ -165,7 +165,7 @@ events = c⟦
   unhook
 ⟧
 
-listen_from : Byte ⇝¹ Handle Hook ✗ NativeError needs install
+listen_from : Byte → Task (Handle Hook) ✗ NativeError needs install
   offset ⇒ ⇒ (n ↦ (n + offset) mod 256) @ install
 ```
 
@@ -219,13 +219,13 @@ Note = Note {id : ℤ, title : Text}
 insert : Text → Plan Note
   title ↦ sqlite⟦Note | insert into notes (title) values (⟨title⟩) returning id, title⟧
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs SQLite, print
+main : List Text → Task 𝟙 ✗ Text needs SQLite, print
   [path, title] ⇒
     rows ← with_database path title save ▷ (✗ Busy _ _ ✗ "database busy\n"; ✗ e ✗ explain e)
     ⇒ join (map rows (row ↦ decimal row.id ⧺ " " ⧺ row.title ⧺ "\n")) "" @ print
   _ ⇒ ✗ "give the database file and note title\n"
 
-save : Db × Text ⇝¹ Db × List Note ✗ DbError ⊎ QueryError needs SQLite
+save : Db × Text → Task (Db × List Note) ✗ DbError ⊎ QueryError needs SQLite
   db, title ⇒
     db ← batch db schema
     ⇒ execute db (insert title)

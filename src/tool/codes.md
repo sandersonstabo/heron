@@ -1044,12 +1044,12 @@ After `@` comes a port, or a machine that was started.
 Fix: use `▷` for a function.
 
 ```wrong
-f : ℤ ⇝¹ ℤ
+f : ℤ → Task ℤ
   n ⇒ ⇒ n @ 1
 ```
 
 ```right
-f : ℤ ⇝¹ ℤ
+f : ℤ → Task ℤ
   n ⇒ ⇒ answer n
 ```
 
@@ -1066,14 +1066,14 @@ A step waits for a script or for the answer of a port, and this is an ordinary v
 Fix: write `x = …` instead of `x ← …`.
 
 ```wrong
-f : ℤ ⇝¹ ℤ
+f : ℤ → Task ℤ
   n ⇒
     m ← n + 1
     ! m
 ```
 
 ```right
-f : ℤ ⇝¹ ℤ
+f : ℤ → Task ℤ
   n ⇒
     m = n + 1
     ! m
@@ -1383,7 +1383,7 @@ A test never reaches the outside, and a program needs an answer for each of its 
 Fix: write `given port = function` after the call.
 
 ```wrong
-f : ℤ ⇝¹ 𝟙 needs print
+f : ℤ → Task 𝟙 needs print
   n ⇒ ⇒ decimal n @ print
 
 test f from "docs/core.md"
@@ -1391,7 +1391,7 @@ test f from "docs/core.md"
 ```
 
 ```right
-f : ℤ ⇝¹ 𝟙 needs print
+f : ℤ → Task 𝟙 needs print
   n ⇒ ⇒ decimal n @ print
 
 test f from "docs/core.md"
@@ -1405,12 +1405,12 @@ The type of a script says everything outside that it can reach.
 Fix: add the port to `needs`.
 
 ```wrong
-f : ℤ ⇝¹ 𝟙
+f : ℤ → Task 𝟙
   n ⇒ ⇒ decimal n @ print
 ```
 
 ```right
-f : ℤ ⇝¹ 𝟙 needs print
+f : ℤ → Task 𝟙 needs print
   n ⇒ ⇒ decimal n @ print
 ```
 
@@ -1481,14 +1481,14 @@ A step gives a value that nothing looks at, which is often a mistake.
 Fix: name it, or write `_ ←`.
 
 ```wrong
-f : 𝟙 ⇝¹ 𝟙 needs now
+f : 𝟙 → Task 𝟙 needs now
   () ⇒
     ← () @ now
     ! ()
 ```
 
 ```right
-f : 𝟙 ⇝¹ 𝟙 needs now
+f : 𝟙 → Task 𝟙 needs now
   () ⇒
     _ ← () @ now
     ! ()

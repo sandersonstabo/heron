@@ -64,7 +64,7 @@ second : ℤ × Text × Pair → Text ✗ Text
 answer : ℤ → Text
   n ↦ first n (Pair "an" "no") "next" ▷ (x ↦ x; ✗ y ↦ "!" ⧺ y)
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs read, print
+main : List Text → Task 𝟙 ✗ Text needs read, print
   [word] ⇒
     n = scalars word * 1000
     ← answer n ⧺ " " ⧺ answer (n + 1) ⧺ "\\n" @ print

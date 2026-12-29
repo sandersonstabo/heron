@@ -55,12 +55,12 @@ deep : ℤ → ℤ
   trust finishes
   n ↦ 1 + deep (n + 1)
 
-evaluate : ℤ ⇝¹ ℤ
+evaluate : ℤ → Task ℤ
   k ⇒
     ← answer ()
     ! #(map∥ (numbers 400 []) (n ↦ n = 250 + k ▷ (True ↦ deep n; False ↦ busy 3000 n / (n - 300))))
 
-round : ℤ ⇝¹ 𝟙 needs print
+round : ℤ → Task 𝟙 needs print
   0 ⇒ ! ()
   k ⇒
     task ← start (evaluate k)
@@ -68,7 +68,7 @@ round : ℤ ⇝¹ 𝟙 needs print
     ← fault @ print
     ⇒ round (k - 1)
 
-main : List Text ⇝¹ 𝟙 needs print
+main : List Text → Task 𝟙 needs print
   ["faults"] ⇒ ⇒ round 2
   ["divide"] ⇒ ← decimal (busy 20 3 / 0) @ print
   words ⇒

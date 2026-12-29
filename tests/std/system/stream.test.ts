@@ -49,7 +49,7 @@ test("a client asks over TLS and without it, and trusts only the roots it was gi
     "app.heron": `use std/encoding/hex
 use std/protocol/http
 ${ports}
-main : List Text ⇝¹ 𝟙 ✗ Text needs print, wall_time, secret_entropy, environment, read, read_bytes, ${lookup_needs}
+main : List Text → Task 𝟙 ✗ Text needs print, wall_time, secret_entropy, environment, read, read_bytes, ${lookup_needs}
   method ∷ url ∷ body ∷ _ ⇒
     Answer status headers content ← ask_bytes method url [("x-sent", "yes")] (from_hex body ▷ (b ↦ b; ✗ _ ↦ [])) ▷ (✗ why ✗ explain_http why)
     ← (decimal status ⧺ " " ⧺ (header headers "x-said" ▷ (Some w ↦ w; None ↦ "-")) ⧺ " " ⧺ to_hex content) @ print
@@ -121,7 +121,7 @@ test("names are looked up as the settings say, over UDP and then TCP", { timeout
     "app.heron": `use std/number/integer (whole)
 use std/system/names
 ${ports}
-main : List Text ⇝¹ 𝟙 ✗ Text needs print, ${lookup_needs}
+main : List Text → Task 𝟙 ✗ Text needs print, ${lookup_needs}
   [dead, live, name] ⇒
     settings = resolving_from "search near.test\\noptions timeout:1 attempts:1" "10.9.8.7 fixed"
     found ← addresses_of (settings {time = 300, servers = [Place loopback_v4 (number dead), Place loopback_v4 (number live)]}) name ▷ (✗ why ✗ explain_name why)

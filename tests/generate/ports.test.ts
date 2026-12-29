@@ -16,7 +16,7 @@ port incremented : W → W
 port mixed : Text × F64 × W → W × Text × F64
   t, x, n ⇒ ! (n, t, x)
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs parts, doubled, incremented, mixed, print
+main : List Text → Task 𝟙 ✗ Text needs parts, doubled, incremented, mixed, print
   args ⇒
     (first, last) ← join (reverse args) "." @ parts
     twice ← 1.5 @ doubled

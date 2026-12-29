@@ -17,14 +17,14 @@ use std/language/sql
 
 Post = Post {title : Text, size : ℤ}
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs listen_at, listening_place, Server, print
+main : List Text → Task 𝟙 ✗ Text needs listen_at, listening_place, Server, print
   _ ⇒
     door  ← Place loopback_v4 0 @ listen_at ▷ (✗ e ✗ net_explained e)
     place ← door @ listening_place
     ← ((place ▷ (Some p ↦ decimal p.port; None ↦ "?")) ⧺ "\\n") @ print
     ← (serving_within door 1500 given respond = answered) ▷ (✗ e ✗ net_explained e)
 
-answered : Request ⇝¹ Response
+answered : Request → Task Response
   request ⇒ ! routed request.path request
 
 routed : Text × Request → Response

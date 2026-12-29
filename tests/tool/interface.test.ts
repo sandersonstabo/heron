@@ -54,7 +54,7 @@ use storage (Input)
 
 ports Files = Input, print
 
-execute : Text × Text ⇝¹ Text needs print
+execute : Text × Text → Task Text needs print
   who, why ⇒
     ← why @ print
     ! who

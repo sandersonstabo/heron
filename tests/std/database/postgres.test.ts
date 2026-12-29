@@ -59,7 +59,7 @@ use pg "named.sql" as named
 badges : ℤ → Plan BadgeRow
   minimum ↦ pg⟦BadgeRow | select p.id, b.label from person p left join badge b on b.owner = p.id where p.id >= ⟨minimum⟩ order by p.id⟧
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs accept, print, listen_unix, connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+main : List Text → Task 𝟙 ✗ Text needs accept, print, listen_unix, connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
   [address] ⇒
     place = place_from address ▷ (value ↦ value; ✗ _ ✗ "invalid address")
     _ ← open_database (Config (Verified place "localhost") "postgres" "postgres" (secret_bytes (bytes "")) 5000) ▷ (✗ e ✗ problem e)
@@ -74,7 +74,7 @@ main : List Text ⇝¹ 𝟙 ✗ Text needs accept, print, listen_unix, connect_u
     ! closed ▷ ([] ↦ (); _ ✗ "a closed pool lent a connection")
   _ ⇒ ✗ "provide a socket and a test mode"
 
-first : Pool × Text × Text ⇝¹ 𝟙 ✗ Text needs accept, print, listen_unix, connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+first : Pool × Text × Text → Task 𝟙 ✗ Text needs accept, print, listen_unix, connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
   db, "cancel", path ⇒
     signal ← (path ⧺ "c") @ listen_unix ▷ (✗ e ✗ net_explained e)
     current ← start (execute db (badges 1))
@@ -85,7 +85,7 @@ first : Pool × Text × Text ⇝¹ 𝟙 ✗ Text needs accept, print, listen_uni
     result ← run_first db mode ▷ (✗ e ↦ problem e)
     ← (result ⧺ "\\n") @ print
 
-run_first : Pool × Text ⇝¹ Text ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
+run_first : Pool × Text → Task Text ✗ Error needs connect_unix, connect_to, send_bytes, receive_within, close, entropy, secret_entropy, wall_time, environment, read_bytes
   db, "bad input" ⇒
     result ← execute db (named 1 (lossy_text [97, 0, 98]))
     ! encode result shape

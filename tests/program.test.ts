@@ -93,25 +93,25 @@ describe("compiled programs", () => {
 describe("a machine as main", () => {
   const source = `use "greeting.txt" as greeting
 
-main : List Text ⇝¹ ℤ ✗ Text needs read, write_bytes, print, report
+main : List Text → Task ℤ ✗ Text needs read, write_bytes, print, report
   [] ⇒ ✗ "no files\\n"
   paths ⇒
     ← greeting @ print
     ⇒ copied paths
 
-copied : List Text ⇝¹ ℤ needs read, write_bytes, print, report
+copied : List Text → Task ℤ needs read, write_bytes, print, report
   [] ⇒ ! 3
   path ∷ rest ⇒
     ← shown path ▷ (✗ NoFile _ ↦ (); ✗ _ ↦ ())
     ⇒ copied rest
 
-shown : Text ⇝¹ 𝟙 ✗ FileError needs read, write_bytes, print, report
+shown : Text → Task 𝟙 ✗ FileError needs read, write_bytes, print, report
   path ⇒
     r ← start (path @ read)
     found ← wait r ▷ (t ↦ Some t; ✗ _ ↦ None)
     ⇒ found ▷ (Some t ↦ counted path t; None ↦ "unread\\n" @ report)
 
-counted : Text × Text ⇝¹ 𝟙 ✗ FileError needs write_bytes, print
+counted : Text × Text → Task 𝟙 ✗ FileError needs write_bytes, print
   path, t ⇒
     ← decimal (scalars t) ⧺ "\\n" @ print
     ⇒ (path ⧺ ".copy", [104, 105]) @ write_bytes

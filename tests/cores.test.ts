@@ -36,10 +36,10 @@ test same from "docs/core.md"
 
   test("stops with the fault of the first item that has one", () => {
     const program = build_text(`${shared}
-main : List Text ⇝¹ 𝟙 needs print
+main : List Text → Task 𝟙 needs print
   _ ⇒ ⇒ round 6
 
-round : ℤ ⇝¹ 𝟙 needs print
+round : ℤ → Task 𝟙 needs print
   0 ⇒ ! ()
   k ⇒
     r ← start (faulty k)
@@ -47,7 +47,7 @@ round : ℤ ⇝¹ 𝟙 needs print
     ← t @ print
     ⇒ round (k - 1)
 
-faulty : ℤ ⇝¹ ℤ
+faulty : ℤ → Task ℤ
   k ⇒
     ← answer ()
     ! #(map∥ (numbers 400 []) (n ↦ n = 250 + k ▷ (True ↦ deep n; False ↦ busy 3000 n / (n - 300))))

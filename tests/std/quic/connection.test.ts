@@ -46,7 +46,7 @@ each_byte : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
   made, _, i, count   ↦ made   when i ≥ count
   made, at, i, count  ↦ each_byte (put_at made i ((at + i) * 7 mod 251)) at (i + 1) count
 
-main : List Text ⇝¹ 𝟙 needs print
+main : List Text → Task 𝟙 needs print
   drops ∷ _ ⇒
     drops = whole drops ▷ (n ↦ n; ✗ _ ↦ 0)
     (first, memory) = talked 1 drops None

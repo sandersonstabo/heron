@@ -5,7 +5,7 @@ import { compiler, run, write_files } from "../heron.ts";
 
 test.each(["debug", "release"])("a failed read stays distinct from an empty or partial file in %s", (profile) => {
   const folder = write_files({
-    "main.heron": `main : List Text ⇝¹ 𝟙 ✗ Text needs read, read_bytes, print_bytes
+    "main.heron": `main : List Text → Task 𝟙 ✗ Text needs read, read_bytes, print_bytes
   ["text", path] ⇒
     t ← path @ read ▷ (✗ e ✗ explained e)
     ⇒ bytes t @ print_bytes

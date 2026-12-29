@@ -16,12 +16,12 @@ The package targets x86-64 Linux with glibc 2.34 or newer, `libwayland-client.so
 Import `window` and `events` to use the window and its input events. You can change the drawing function without changing how the window runs. The [example](../packages/wayland/src/main.heron) drives it like this.
 
 ```heron
-watch : Window ⇝¹ 𝟙 ✗ Text needs Wayland
+watch : Window → Task 𝟙 ✗ Text needs Wayland
   surface ⇒
     turn ← next surface
     ⇒ respond turn
 
-respond : Turn ⇝¹ 𝟙 ✗ Text needs Wayland
+respond : Turn → Task 𝟙 ✗ Text needs Wayland
   Input surface CloseRequested  ⇒ ⇒ close_window surface
   Input surface (Key (Stroke _ _ Pressed 0xff1b _))  ⇒ ⇒ close_window surface
   Input surface _               ⇒ ⇒ watch surface
@@ -290,7 +290,7 @@ use lettering
 use paint
 use shader (Batch)
 
-dial : Printer × ℤ × ℤ ⇝¹ Printer × Batch ✗ Text needs Fonts
+dial : Printer × ℤ × ℤ → Task (Printer × Batch) ✗ Text needs Fonts
   printer, w, h ⇒
     panel = rounded (Rect 12.0 12.0 180.0 54.0) 8.0 (Solid (OKLCH 0.27 0.04 190.0 1.0)) Bare
     pen = Pen 28.0 47.0 (OKLCH 0.92 0.08 170.0 1.0) None
@@ -330,7 +330,7 @@ use paint (Colour)
 use paragraph
 use cursor
 
-note : Printer × Text × F64 ⇝¹ Printer × Paragraph ✗ Text needs Fonts
+note : Printer × Text × F64 → Task (Printer × Paragraph) ✗ Text needs Fonts
   printer, text, width ⇒
     settings = (column width) {fallback = [1], align = Start, line_height = 32.0}
     ⇒ layout printer settings (run 0 22.0 text)

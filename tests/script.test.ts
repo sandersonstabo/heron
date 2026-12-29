@@ -10,10 +10,10 @@ const tested = (source: string) => run(build_text(source, "test"));
 describe("a script", () => {
   test("does its steps in order and gives its exit status", () => {
     expect(
-      ran(`main : List Text ⇝¹ ℤ needs print
+      ran(`main : List Text → Task ℤ needs print
   words ⇒ ⇒ shown words 0
 
-shown : List Text × ℤ ⇝¹ ℤ needs print
+shown : List Text × ℤ → Task ℤ needs print
   [], n ⇒ ! n
   w ∷ words, n when w ≠ "skip" ⇒
     ← decimal n ⧺ w ⧺ "\\n" @ print
@@ -25,7 +25,7 @@ shown : List Text × ℤ ⇝¹ ℤ needs print
 
   test("does the first work of a started script in that script", () => {
     const divided = "[DIVISION_BY_ZERO]: a number was divided by zero\n";
-    const { status, stdout, stderr } = ran(`main : List Text ⇝¹ 𝟙 needs print
+    const { status, stdout, stderr } = ran(`main : List Text → Task 𝟙 needs print
   _ ⇒
     a ← start (shared (12, 0) 1)
     b ← start (shared (12, 3) 1)
@@ -36,7 +36,7 @@ shown : List Text × ℤ ⇝¹ ℤ needs print
     ← shown b
     ← shown c
 
-shown : Running ℤ ⇝¹ 𝟙 needs print
+shown : Running ℤ → Task 𝟙 needs print
   r ⇒
     t ← wait r ▷ (n ↦ decimal n ⧺ "\\n"; ✗ Fault t ↦ t)
     ← t @ print
@@ -44,11 +44,11 @@ shown : Running ℤ ⇝¹ 𝟙 needs print
 port limit : 𝟙 → ℤ
   _ ⇒ ! 4
 
-shared : (ℤ × ℤ) × ℤ ⇝¹ ℤ
+shared : (ℤ × ℤ) × ℤ → Task ℤ
   (a, b), c when a / b > c ⇒ ! a / b
   _, _ ⇒ ! 0
 
-asked : ℤ ⇝¹ ℤ needs limit
+asked : ℤ → Task ℤ needs limit
   n ⇒
     m ← () @ limit
     ! 8 / (n + m)
@@ -58,7 +58,7 @@ asked : ℤ ⇝¹ ℤ needs limit
 
   test("reads and writes files and says what is wrong with them", () => {
     const root = write_files({ "a.txt": "één" });
-    const program = `main : List Text ⇝¹ 𝟙 ✗ Text needs read, write, print
+    const program = `main : List Text → Task 𝟙 ✗ Text needs read, write, print
   [from, to] ⇒
     t ← from @ read ▷ (✗ e ✗ explained e)
     ← (to, t ⧺ t) @ write ▷ (✗ e ✗ explained e)
@@ -74,12 +74,12 @@ asked : ℤ ⇝¹ ℤ needs limit
   test("reads its input line by line", () => {
     const long = "é".repeat(50_000);
     expect(
-      ran(`main : List Text ⇝¹ 𝟙 ✗ Text needs line, print
+      ran(`main : List Text → Task 𝟙 ✗ Text needs line, print
   _ ⇒
     found ← () @ line ▷ (✗ e ✗ explained e)
     ⇒ found ▷ (Some t ↦ counted t; None ↦ answer ())
 
-counted : Text ⇝¹ 𝟙 ✗ Text needs line, print
+counted : Text → Task 𝟙 ✗ Text needs line, print
   t ⇒
     ← decimal (scalars t) ⧺ "\\n" @ print
     ⇒ main []
@@ -88,10 +88,10 @@ counted : Text ⇝¹ 𝟙 ✗ Text needs line, print
   });
 
   test("keeps only what it still needs in memory", () => {
-    const program = build_text(`main : List Text ⇝¹ 𝟙 needs print
+    const program = build_text(`main : List Text → Task 𝟙 needs print
   _ ⇒ ⇒ loop 400000 ["a", "b"] (n ↦ n)
 
-loop : ℤ × List Text × (ℤ → ℤ) ⇝¹ 𝟙 needs print
+loop : ℤ × List Text × (ℤ → ℤ) → Task 𝟙 needs print
   0, words, f ⇒ ⇒ fold words "" (a, b ↦ a ⧺ b) ⧺ decimal (f 1) ⧺ "\\n" @ print
   n, words, f ⇒
     ← answer ()
@@ -118,14 +118,14 @@ counter : Asked ⇝ ℤ ✗ Wrong
   Count n ? Bad    ✗ Wrong n
   _       ? ⊣      ⇒ ⊣
 
-adds : (Asked ⇝ ℤ ✗ Wrong) × ℤ × ℤ ⇝¹ ℤ ✗ Wrong needs sleep
+adds : (Service Asked ℤ ✗ Wrong) × ℤ × ℤ → Task ℤ ✗ Wrong needs sleep
   c, k, 0 ⇒ ⇒ Add k @ c
   c, k, times ⇒
     _ ← Add k @ c
     ← 1 @ sleep
     ⇒ adds c k (times - 1)
 
-main : List Text ⇝¹ ℤ needs sleep
+main : List Text → Task ℤ needs sleep
   _ ⇒
     c ← start counter
     a ← start (adds c 1 9)
@@ -142,34 +142,34 @@ main : List Text ⇝¹ ℤ needs sleep
   const started = (steps: string) =>
     ran(`Odd = Odd ℤ
 
-divided : ℤ × ℤ ⇝¹ ℤ ✗ Odd needs sleep
+divided : ℤ × ℤ → Task ℤ ✗ Odd needs sleep
   by, time ⇒
     ← time @ sleep
     ⇒ by = 7 ▷ (True ↦ odd by; False ↦ answer (100 / by))
 
-odd : ℤ ⇝¹ ℤ ✗ Odd
+odd : ℤ → Task ℤ ✗ Odd
   n ⇒ ✗ Odd n
 
 deep : ℤ → ℤ
   trust finishes
   n ↦ 1 + deep (n + 1)
 
-outer : 𝟙 ⇝¹ 𝟙 needs sleep, print
+outer : 𝟙 → Task 𝟙 needs sleep, print
   () ⇒
     _ ← start (late ())
     ← 5 @ sleep
 
-late : 𝟙 ⇝¹ 𝟙 needs sleep, print
+late : 𝟙 → Task 𝟙 needs sleep, print
   () ⇒
     ← 20 @ sleep
     ← "too late\\n" @ print
 
-sunk : 𝟙 ⇝¹ ℤ
+sunk : 𝟙 → Task ℤ
   () ⇒
     ← answer ()
     ! deep 0
 
-main : List Text ⇝¹ 𝟙 needs sleep, print
+main : List Text → Task 𝟙 needs sleep, print
   _ ⇒
 ${steps}
 `);
@@ -194,7 +194,7 @@ ${steps}
 
   test("a cancelled checkout frees its place and closing a reservoir wakes waiters", () => {
     expect(
-      ran(`main : List Text ⇝¹ 𝟙 needs sleep, print
+      ran(`main : List Text → Task 𝟙 needs sleep, print
   _ ⇒
     pool ← reservoir 1
     borrower ← start (holding pool)
@@ -207,12 +207,12 @@ ${steps}
     ← wait waiting ▷ (✗ _ ↦ ())
     ← stop next
 
-holding : Reservoir Text ⇝¹ 𝟙 needs sleep, print
+holding : Reservoir Text → Task 𝟙 needs sleep, print
   pool ⇒
     result ← borrow_connection pool
     ⇒ result ▷ (Some _ ↦ holding_on (); None ↦ "closed" @ print)
 
-holding_on : 𝟙 ⇝¹ 𝟙 needs sleep, print
+holding_on : 𝟙 → Task 𝟙 needs sleep, print
   () ⇒
     ← "borrowed " @ print
     ← 1000 @ sleep
@@ -235,7 +235,7 @@ holding_on : 𝟙 ⇝¹ 𝟙 needs sleep, print
   test("is reported when it fails and nothing waits for it", () => {
     const report = "[SCRIPT_FAILED]: a started script failed, and nothing was waiting for it\n";
     expect(started("    _ ← start (divided 7 1)\n    ← 200 @ sleep")).toMatchObject({ status: 0, stderr: report });
-    expect(started("    r ← start (forgets ())\n    ← wait r ▷ (✗ _ ↦ ())\n\nforgets : 𝟙 ⇝¹ 𝟙 needs sleep\n  () ⇒\n    r ← start (divided 7 1)\n    ← 200 @ sleep")).toMatchObject({ status: 0, stderr: report });
+    expect(started("    r ← start (forgets ())\n    ← wait r ▷ (✗ _ ↦ ())\n\nforgets : 𝟙 → Task 𝟙 needs sleep\n  () ⇒\n    r ← start (divided 7 1)\n    ← 200 @ sleep")).toMatchObject({ status: 0, stderr: report });
   });
 });
 
@@ -245,19 +245,19 @@ describe("a port", () => {
       tested(`port price : Text → ℤ ✗ Unknown
 Unknown = Unknown Text
 
-total : List Text × ℤ ⇝¹ ℤ ✗ Unknown needs price
+total : List Text × ℤ → Task ℤ ✗ Unknown needs price
   [], sum ⇒ ! sum
   w ∷ words, sum ⇒
     n ← w @ price
     ⇒ total words (sum + n)
 
-twice : List Text ⇝¹ ℤ ✗ Unknown needs price
+twice : List Text → Task ℤ ✗ Unknown needs price
   words ⇒
     a ← total words 0 given price = (w ↦ doubled w)
     b ← total words 0
     ! a * 100 + b
 
-doubled : Text ⇝¹ ℤ ✗ Unknown needs price
+doubled : Text → Task ℤ ✗ Unknown needs price
   w ⇒
     n ← w @ price
     ! n * 2
@@ -270,24 +270,24 @@ test twice from "docs/core.md"
   });
 
   test("answers many network guests at the same time", async () => {
-    const server = watched(build_text(`main : List Text ⇝¹ 𝟙 ✗ Text needs listen, accept, receive, send, print
+    const server = watched(build_text(`main : List Text → Task 𝟙 ✗ Text needs listen, accept, receive, send, print
   _ ⇒
     door ← ("127.0.0.1", 18231) @ listen ▷ (✗ e ✗ net_explained e)
     ← "open\\n" @ print
     ⇒ serving door
 
-serving : Listener ⇝¹ 𝟙 ✗ Text needs accept, receive, send
+serving : Listener → Task 𝟙 ✗ Text needs accept, receive, send
   door ⇒
     guest ← door @ accept ▷ (✗ e ✗ net_explained e)
     _ ← start (echoed guest)
     ⇒ serving door
 
-echoed : Connection ⇝¹ 𝟙 ✗ NetError needs receive, send
+echoed : Connection → Task 𝟙 ✗ NetError needs receive, send
   guest ⇒
     found ← guest @ receive
     ⇒ found ▷ (Some t ↦ replied guest t; None ↦ answer ())
 
-replied : Connection × Text ⇝¹ 𝟙 ✗ NetError needs receive, send
+replied : Connection × Text → Task 𝟙 ✗ NetError needs receive, send
   guest, t ⇒
     ← (guest, "<" ⧺ t ⧺ ">") @ send
     ⇒ echoed guest
@@ -311,7 +311,7 @@ replied : Connection × Text ⇝¹ 𝟙 ✗ NetError needs receive, send
 
   test("keeps a connection open for whoever gets it, and closes it with the last one", () => {
     expect(
-      ran(`main : List Text ⇝¹ 𝟙 ✗ Text needs listen, connect, accept, send, receive, print
+      ran(`main : List Text → Task 𝟙 ✗ Text needs listen, connect, accept, send, receive, print
   _ ⇒
     door  ← ("127.0.0.1", 18232) @ listen ▷ (✗ e ✗ net_explained e)
     asked ← start (reached 0)
@@ -327,12 +327,12 @@ shown : Maybe Text → Text
   Some t  ↦ t ⧺ ";"
   None    ↦ "end\\n"
 
-reached : ℤ ⇝¹ List (ℤ × Connection) ✗ NetError needs connect
+reached : ℤ → Task (List (ℤ × Connection)) ✗ NetError needs connect
   n ⇒
     guest ← ("127.0.0.1", 18232) @ connect
     ! [(n, guest)]
 
-greeted : List (ℤ × Connection) ⇝¹ 𝟙 needs send
+greeted : List (ℤ × Connection) → Task 𝟙 needs send
   (_, guest) ∷ _ ⇒
     ← (guest, "hello") @ send ▷ (✗ _ ↦ ())
   [] ⇒ ! ()
@@ -342,7 +342,7 @@ greeted : List (ℤ × Connection) ⇝¹ 𝟙 needs send
 
   test("runs another program without stopping the rest", () => {
     expect(
-      ran(`main : List Text ⇝¹ ℤ needs run, sleep, print
+      ran(`main : List Text → Task ℤ needs run, sleep, print
   _ ⇒
     r ← start (["/bin/sh", "-c", "sleep 0.05; exit 3"] @ run)
     ← 5 @ sleep
@@ -356,25 +356,25 @@ greeted : List (ℤ × Connection) ⇝¹ 𝟙 needs send
 test("only the selected task runs, and cleanup failures pass through the original handler", () => {
   const program = build_text(`Cause = Missing Text ⊎ Damaged
 
-work : Text ⇝¹ ℤ ✗ Cause
+work : Text → Task ℤ ✗ Cause
   "" ⇒ ! 42
   "lost" ⇒ ✗ Missing "file"
   _ ⇒ ✗ Damaged
 
-clean : Text ⇝¹ Text ✗ Cause needs print
+clean : Text → Task Text ✗ Cause needs print
   why ⇒
     ← "clean/" @ print
     ⇒ why ▷ ("bad" ↦ broken (); _ ↦ answer why)
 
-broken : 𝟙 ⇝¹ Text ✗ Cause
+broken : 𝟙 → Task Text ✗ Cause
   () ⇒ ✗ Missing "again"
 
-attempt : Text ⇝¹ Text ✗ Cause needs print
+attempt : Text → Task Text ✗ Cause needs print
   input ⇒
     result ← work input ▷ (n ↦ decimal n; ✗ Missing what ⇒ clean what; ✗ Damaged ⇒ clean "bad")
     ! "result/" ⧺ result
 
-main : List Text ⇝¹ 𝟙 needs print
+main : List Text → Task 𝟙 needs print
   args ⇒
     result ← attempt (join args "") ▷ (✗ Missing t ↦ "outer/" ⧺ t; ✗ Damaged ↦ "unexpected")
     ⇒ result @ print
@@ -385,16 +385,16 @@ main : List Text ⇝¹ 𝟙 needs print
 });
 
 test("a success arm can continue a task without catching any of its failures", () => {
-  const program = build_text(`next : ℤ ⇝¹ ℤ ✗ Text
+  const program = build_text(`next : ℤ → Task ℤ ✗ Text
   0 ⇒ ✗ "zero"
   n ⇒ ! n + 1
 
-twice : ℤ ⇝¹ ℤ ✗ Text
+twice : ℤ → Task ℤ ✗ Text
   n ⇒
     a ← next n ▷ (x ⇒ next x)
     ⇒ next a ▷ (x ⇒ next x)
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs print
+main : List Text → Task 𝟙 ✗ Text needs print
   args ⇒
     value ← twice (#args)
     ⇒ decimal value @ print
