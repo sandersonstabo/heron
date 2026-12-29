@@ -173,10 +173,19 @@ All operations below are strict except boolean conjunction and disjunction. They
   | `part a i n` | `Array A × ℤ × ℤ → Array A` | The `n` items from `i` |
   | `#a`, `a ⧺ b` | `Array A → ℤ`, `Array A × Array A → Array A` | The count, and both in order |
 
+  | `word_at a i`, `look_word a i` | as `item_at` and `look_at` | The number written by the `n` bytes from `i`, for a fixed order and `n` |
+  | `put_word a i x` | as `put_at` | A new array with the lowest `n` bytes of `x` from `i` |
+  | `copy a i b j n` | `(Array A)¹ × ℤ × Array A × ℤ × ℤ → (Array A)¹` | `n` items of `b` from `j` stand at `i` |
+  | `repeat a i d n` | `(Array A)¹ × ℤ × ℤ × ℤ → (Array A)¹` | The `n` items at `i` go on with the period of the `d` items before `i` |
+
+  On words `A` is `ℤ` or `Secret`, and items count modulo 256. Every place that is read or written must lie inside the array, with `n ≥ 0` and `d > 0`.
   An index needs `0 ≤ i < #a` and a part needs `0 ≤ i`, `0 ≤ n` and `i + n ≤ #a`. Otherwise they fault with `IndexOutside`.
   All arguments are evaluated before a size or index is tested. Arrays compare like lists.
 * `scalar` returns its input integer if in `0‥0xD7FF ∪ 0xE000‥0x10FFFF` and faults with `NotAScalar` otherwise.
   `bytes` applies this check to each integer in a list and returns an array of the concatenated UTF-8 octets as integers.
+* [Four operations](../src/kernel/bytes.heron) join text and bytes. `digits : ℤ → List ℤ` writes a number in base ten.
+  `is_text : Array ℤ → Bool` tests for valid UTF-8. `characters : Array ℤ → List ℤ` reads it and faults with `NotAScalar` if it is not valid.
+  `text_hash : List ℤ → ℤ` starts from the byte count and takes in eight bytes at a time, then the rest one by one. Its result is below `2^60`.
 * Structural size counts one for the value plus the sizes of all constructor fields or array items. A closure counts as one.
 
 ## From checked Heron
@@ -197,6 +206,10 @@ A cycle becomes one group. The kernel rechecks the result independently.
   A pipe into a function applies it. Function composition expands to a lambda that applies its functions in sequence.
 * Lists become lists and arrays become arrays. `T¹` becomes `A¹`. Fixed array patterns bind their slots by index. Text becomes a list of scalar codes.
   Characters become integers. `code` is the identity. `text` makes a singleton. `scalars` counts items and byte length counts encoded octets.
+* `decimal`, `text_of_bytes` and `map∥` mean `digits`, `is_text` with `characters`, and `map`. Their bodies use the representation of values and are not translated.
+  A byte of a text is an item of its bytes. A slice reads the characters of a part of them.
+  A compiled program does not test the places of either, nor that a slice ends between characters. The source checker must show it.
+  A word read from an array of secrets is a `Secret`, and storing one needs no `reveal`.
 * `ℕ`, `ℤ64` and spans erase to `ℤ`. Their bounds and array lengths remain obligations of the source checker.
   Public residues use integers reduced modulo their positive modulus. Secret residues become `Secret` and are reduced in the same way.
   Making a residue public applies `reveal`, which changes nothing on a `ℤ`. The high product divides by `2^64`.
@@ -219,7 +232,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
 `NotCovered` gives a reason for the first unsupported dependency or root.
 This includes partial functions, recursion without a measure, function fields in declarations, nested quantifiers,
 nonliteral pattern bounds, nested fixed array patterns, tasks, scripts, machines, services and ports.
-Unexpanded forms, missing bodies and other primitives such as parallel map, hashing, reflection and raw storage access are outside the translation.
+Unexpanded forms, missing bodies and other primitives such as hashing of any value, reflection and raw storage access are outside the translation.
 Claims, laws and module directives have no evaluation rule. Translation makes no claim about unchecked source or resource exhaustion.
 
 ## What remains to prove
@@ -252,5 +265,5 @@ No operation on a `Secret` can fault, and its choices and indices never depend o
 
 Finally prove that translation preserves outcomes and that each omitted check would succeed.
 [The laws](../src/kernel/agreement.heron) compare finite examples with the compiler evaluator and both compilation profiles.
-They cover [measures and relations that were found](../src/kernel/agreement/recursion.heron), [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron), [which programs both type checkers accept](../src/kernel/agreement/uses.heron), [secrets](../src/kernel/agreement/secrets.heron) and [floats](../src/kernel/agreement/floats.heron).
+They cover [measures and relations that were found](../src/kernel/agreement/recursion.heron), [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron), [which programs both type checkers accept](../src/kernel/agreement/uses.heron), [words and text](../src/kernel/agreement/bytes.heron), [secrets](../src/kernel/agreement/secrets.heron) and [floats](../src/kernel/agreement/floats.heron).
 Both sides start from the same elaborated tree, so these laws cannot find a mistake in the elaboration of operators or in the rounding of a float literal.
