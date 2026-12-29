@@ -68,8 +68,21 @@ law one
       where cpu = idle [(4, a), (6, b)] []
   ∀ a : Byte, b : Byte. one [0x66, 0xF7, 0xC0, b, 0, 0xCC] cpu = Went [0xCC] (cpu {flags = plain (a ∧ b) 16})
       where cpu = idle [(rax, a)] []
-  ∀ x : -63‥63, n : 1‥7. every [(0xE0, x * 2^n), (0xE8, (x mod 256) / 2^n), (0xF8, x / 2^n)] (m, y ↦ every [[0xC0, m, n], [0xD2, m]] (bytes ↦ one bytes cpu ▷ (Went [] after ↦ register after rax = 256 + y mod 256; _ ↦ False)))
-      where cpu = idle [(rax, 256 + x mod 256), (rcx, n)] []
+  ∀ a : Byte, b : Byte. one [0x32, 0xE1] cpu = Went [] (with_register (cpu {flags = plain (a ⊕ b) 8}) rax (2^48 + (a ⊕ b) * 256 + 13))
+      ∧ one [0x3A, 0xE1] cpu = Went [] (cpu {flags = difference a b 8})
+      where cpu = idle [(rax, 2^48 + a * 256 + 13), (rcx, b)] []
+  ∀ x : Byte. one [0x0F, 0xB6, 0xC5] cpu = Went [] (with_register cpu rax x)
+      ∧ one [0x0F, 0xBE, 0xC5] cpu = Went [] (with_register cpu rax ((x < 128 ▷ (True ↦ x; False ↦ x - 256)) mod 2^32))
+      where cpu = idle [(rax, -1), (rcx, x * 256)] []
+  ∀ x : ℤ. every [(0xE1, (x mod 2^64) * 3, 0, 2^64), (0xE9, (x mod 2^63 - x / 2^63 mod 2 * 2^63) * 3, -(2^63), 2^63)] (op, product, first, end ↦
+      one [0x48, 0xF7, op] before ▷ (Went [] after ↦ register after rax = product mod 2^64 ∧ register after rdx = product / 2^64 mod 2^64
+      ∧ after.flags = unknown {carry = Some outside, over = Some outside} where outside = product < first ∨ product ≥ end; _ ↦ False))
+      where before = (idle [(rax, x), (rcx, 3)] []) {flags = plain x 64}
+  ∀ size : 0‥3, n : 1‥7, x : -7‥7. every [(0xC0, a * factor + a / edge), (0xC8, a / factor + a mod factor * edge), (0xE0, a * factor), (0xE8, a / factor), (0xF8, x / factor)]
+      (m, y ↦ every [[immediate, m, n], [immediate + 18, m]] (bytes ↦ one (prefix ⧺ bytes) cpu ▷ (Went [] after ↦ register after rax = upper + y mod bound; _ ↦ False)))
+      where (prefix, width) = size ▷ (0 ↦ ([], 8); 1 ↦ ([0x66], 16); 2 ↦ ([], 32); _ ↦ ([0x48], 64)), immediate = size = 0 ▷ (True ↦ 0xC0; False ↦ 0xC1),
+            bound = 2^(width mod 65), factor = 2^n, edge = bound / factor, a = x mod bound, upper = width < 32 ▷ (True ↦ bound; False ↦ 0),
+            cpu = idle [(rax, bound + a), (rcx, n)] []
   ∀ x : -32‥32, y : -8‥8. every [(0x81, x + y), (0x69, x * y), (0xC7, y)] (op, z ↦ one [0x66, op, 0xC0, y mod 256, y / 256 mod 256, 0xCC] cpu ▷ (Went [0xCC] after ↦ register after rax = 65536 + z mod 65536; _ ↦ False))
       where cpu = idle [(rax, 65536 + x mod 65536)] []
   ∀ a : Byte. every [[0xE8, a], [0x48, 0xB8, a], [0xF7, 0xC0, a], [0x66, 0xC7, 0xC1, a], [0x0F, 0xB8, 0xC1], [0xF3, 0x0F, 0xBD, 0xC1], [0x48, 0x0F, 0xBC, 0xC1]] (bytes ↦ one bytes (idle [(rax, a), (rcx, 0)] []) ▷ (Ended (Lost _) ↦ True; _ ↦ False))
@@ -155,8 +168,8 @@ shown : Flags × ℤ × ℤ → Flags
 
 worked : Act × Maybe ℤ × Cpu → Maybe Cpu
   Act "lea" width to from _, _, cpu           ↦ address cpu from ▷ (Some at ↦ written cpu width to at; None ↦ None)
-  Act "wide imul" 64 _ from _, _, cpu         ↦ value cpu 64 from ▷ (Some b ↦ Some (widened cpu (valued (register cpu rax) 64 * valued b 64)); None ↦ None)
-  Act "wide mul" 64 _ from _, _, cpu          ↦ value cpu 64 from ▷ (Some b ↦ Some (widened cpu (register cpu rax * b)); None ↦ None)
+  Act "wide imul" 64 _ from _, _, cpu         ↦ value cpu 64 from ▷ (Some b ↦ Some (widened cpu True (valued (register cpu rax) 64 * valued b 64)); None ↦ None)
+  Act "wide mul" 64 _ from _, _, cpu          ↦ value cpu 64 from ▷ (Some b ↦ Some (widened cpu False (register cpu rax * b)); None ↦ None)
   Act "wide idiv" 64 _ from _, _, cpu         ↦ value cpu 64 from ▷ (Some b ↦ divided cpu (valued b 64); None ↦ None)
   Act "movzx byte" width to from _, _, cpu    ↦ value cpu 8 from ▷ (Some b ↦ written cpu width to b; None ↦ None)
   Act "movzx word" width to from _, _, cpu    ↦ value cpu 16 from ▷ (Some b ↦ written cpu width to b; None ↦ None)
@@ -207,8 +220,9 @@ second : Text × Maybe ℤ × ℤ × Place × Cpu → Maybe ℤ
 is_shift : Text → Bool
   w ↦ w = "shl" ∨ w = "shr" ∨ w = "sar" ∨ w = "rol" ∨ w = "ror"
 
-widened : Cpu × ℤ → Cpu
-  cpu, n ↦ with_register (with_register cpu rax n) rdx (n / 2^64) ▷ (after ↦ after {flags = unknown})
+widened : Cpu × Bool × ℤ → Cpu
+  cpu, signed, n ↦ with_register (with_register (cpu {flags = unknown {carry = Some overflow, over = Some overflow}}) rax n) rdx (n / 2^64)
+      where overflow = signed ▷ (True ↦ n < -(2^63) ∨ n ≥ 2^63; False ↦ n ≥ 2^64)
 
 divided : Cpu × ℤ → Maybe Cpu
   _, 0    ↦ None
