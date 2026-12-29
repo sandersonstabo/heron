@@ -40,7 +40,7 @@ read_commonmark : Text → List Block
 
 read_with : Text × Bool → List Block
   t, wide ↦ bytes (without_nulls t) ▷ (src ↦
-      closed_to (each_line (State {src, frames = maps.put maps.empty 0 page, depth = 1, quotes = maps.empty, quoted = 0, leaf = Free, targets = empty, spare = 500000, line = 0, tried = 0, wide}) (starts_at src 0 [0xef, 0xbb, 0xbf] ▷ (True ↦ 3; False ↦ 0))) 1 ▷ (s ↦
+      closed_to (each_line src (State {src, frames = maps.put maps.empty 0 page, depth = 1, quotes = maps.empty, quoted = 0, leaf = Free, targets = empty, spare = 500000, line = 0, tried = 0, wide}) (starts_at src 0 [0xef, 0xbb, 0xbf] ▷ (True ↦ 3; False ↦ 0))) 1 ▷ (s ↦
       Scan {items = [], count = 0, brackets = [], height = 0, dead = 0, ticks = maps.empty, swept = False, missing = maps.empty, targets = s.targets, wide} ▷ (n ↦ map (reverse (top s).inside) (b ↦ finished b n))))
 
 without_nulls : Text → Text
@@ -49,12 +49,12 @@ without_nulls : Text → Text
 without_nulls_onto : Text × Array Byte × ℤ → Text
   out, src, from ↦ first_place src 0 from ▷ (at ↦ out ⧺ text_between src from at ▷ (out ↦ at ≥ #src ▷ (True ↦ out; False ↦ without_nulls_onto (out ⧺ "\u{fffd}") src (at + 1))))
 
-each_line : State × ℤ → State
-  trust finishes
-  s, at  ↦ at ≥ #s.src ▷ (
+each_line : Array Byte × State × ℤ → State
+  shrinks src, _, at ↦ #src - at
+  src, s, at  ↦ at ≥ #src ▷ (
       True ↦ s;
-      False ↦ skipped s.src at (b ↦ b ≠ 10 ∧ b ≠ 13) ▷ (stop ↦ line_read (s {line = s.line + 1, tried = 0}) (cursor_at s.src at 0 0 stop) ▷ (s ↦
-      each_line s (byte_at s.src stop = 13 ∧ byte_at s.src (stop + 1) = 10 ▷ (True ↦ stop + 2; False ↦ stop + 1)))))
+      False ↦ skipped src at (b ↦ b ≠ 10 ∧ b ≠ 13) ▷ (stop ↦ line_read (s {line = s.line + 1, tried = 0}) (cursor_at src at 0 0 stop) ▷ (s ↦
+      each_line src s (byte_at src stop = 13 ∧ byte_at src (stop + 1) = 10 ▷ (True ↦ stop + 2; False ↦ stop + 1)))))
 
 cursor_at : Array Byte × ℤ × ℤ × ℤ × ℤ → Cursor
   src, at, column, held, stop ↦ gap_end src at column stop ▷ (next, last ↦ Cursor {at, column, held, next, indent = held + last - column, stop})
@@ -144,14 +144,14 @@ is_blank_until : Array Byte × ℤ × ℤ → Bool
   src, at, stop ↦ skipped src at (b ↦ b = 32 ∨ b = 9) ≥ stop
 
 closed_before : State × ℤ → State
-  s, kept ↦ closed_frames (closed_leaf s (s.line - 1)) kept (s.line - 1)
+  s, kept ↦ closed_frames (closed_leaf s (s.line - 1)) (s.depth - kept) (s.line - 1)
 
 closed_to : State × ℤ → State
-  s, kept ↦ closed_frames (closed_leaf s s.line) kept s.line
+  s, kept ↦ closed_frames (closed_leaf s s.line) (s.depth - kept) s.line
 
 closed_frames : State × ℤ × ℤ → State
-  trust finishes
-  s, kept, line  ↦ s.depth > kept ▷ (True ↦ closed_frames (popped s line) kept line; False ↦ s)
+  shrinks _, left, _ ↦ left
+  s, left, line  ↦ left > 0 ▷ (True ↦ closed_frames (popped s line) (left - 1) line; False ↦ s)
 
 popped : State × ℤ → State
   s, line ↦ top s ▷ (f ↦ s {depth = s.depth - 1} ▷ (s ↦ f.holder ▷ (
@@ -192,7 +192,7 @@ defined : State × Text → State × Text
   s, t ↦ bytes t ▷ (src ↦ each_defined s src 0 ▷ (s, at ↦ (s, trimmed (text_between src at (#src)))))
 
 each_defined : State × Array Byte × ℤ → State × ℤ
-  trust finishes
+  shrinks _, src, at ↦ #src - at
   s, src, at  ↦ definition_at src at ▷ (
       None ↦ (s, at);
       Some (Definition {key, destination, title, end}) ↦ each_defined (has s.targets key ▷ (True ↦ s; False ↦ s {targets = put s.targets key (Target destination title)})) src end)
@@ -372,12 +372,14 @@ scanned : Array Byte × ℤ × Scan → Scan
       Found start end destination ↦ scanned src end (with_item (with_run n (text_between src from start)) (Web destination (text_between src start end))))
 
 next_stop : Array Byte × ℤ × ℤ × Scan → Stop
-  trust finishes
-  src, from, start, n  ↦ skipped src start (b ↦ ¬ is_special b) ▷ (at ↦ byte_at src at ▷ (
+  shrinks src, _, at, _ ↦ #src - at
+  src, _, at, _     ↦ Stop at   when at < 0 ∨ at ≥ #src
+  src, from, at, n  ↦ item_at src at ▷ (
+      b ↦ next_stop src from (at + 1) n when ¬ is_special b;
       95 ↦ at > from ∧ is_alphanumeric (byte_at src (at - 1)) ∧ is_alphanumeric (byte_at src (at + 1)) ▷ (True ↦ next_stop src from (at + 1) n; False ↦ Stop at);
       126 ↦ n.wide ▷ (True ↦ Stop at; False ↦ next_stop src from (at + 1) n);
       b ↦ (n.wide ▷ (True ↦ web_at src from at (n.height > 0); False ↦ None)) ▷ (Some (start, end, destination) ↦ Found start end destination; None ↦ next_stop src from (at + 1) n) when b = 58 ∨ b = 64 ∨ b = 119;
-      _ ↦ Stop at))
+      _ ↦ Stop at)
 
 scanned_at : Array Byte × ℤ × ℤ × Scan → Scan
   src, from, at, n ↦ (at ≥ #src ▷ (
@@ -411,7 +413,7 @@ closing_ticks : Array Byte × ℤ × ℤ × Scan → ℤ × Scan
   src, from, size, n ↦ n.swept ∧ (maps.find n.ticks size ▷ (Some last ↦ last < from; None ↦ True)) ▷ (True ↦ (-1, n); False ↦ ticks_from src from size n)
 
 ticks_from : Array Byte × ℤ × ℤ × Scan → ℤ × Scan
-  trust finishes
+  shrinks src, at, _, _ ↦ #src - at
   src, from, size, n  ↦ first_place src 96 from ▷ (at ↦ at ≥ #src ▷ (
       True ↦ (-1, n {swept = True});
       False ↦ skipped src at (b ↦ b = 96) ▷ (end ↦ end - at = size ▷ (True ↦ (at, n); False ↦ ticks_from src end size (n {ticks = maps.put n.ticks (end - at) at})))))
@@ -518,7 +520,7 @@ merged : List Inline × Text × List Inline → List Inline
   x ∷ rest, t, found         ↦ merged rest "" (x ∷ Run t ∷ found)
 
 mark_woven : Weave × Byte × ℤ × ℤ × Bool × Bool → Weave
-  trust finishes
+  shrinks _, _, left, _, _, _ ↦ left
   w, mark, left, size, opens, closes  ↦ left ≤ 0 ▷ (
       True ↦ w;
       False ↦ mark = 126 ∧ size > 2 ▷ (
@@ -563,6 +565,16 @@ words_onto : Text × List Inline → Text
       Link _ _ inside ↦ words_onto out inside;
       Image _ _ inside ↦ words_onto out inside;
       RawInline t ↦ out ⧺ t)) rest
+
+law read_with
+  ∀ quotes : 0‥3, line : 0‥2, wide : Bool. read_with input wide = expected ∧ read_with (indent ⧺ "# Title") wide = [last]
+      where indent = quotes ▷ (0 ↦ ""; 1 ↦ "> "; 2 ↦ "> > "; _ ↦ "> > > "),
+            end = line ▷ (0 ↦ "\n"; 1 ↦ "\r"; _ ↦ "\r\n"),
+            input = indent ⧺ "well_known *word*" ⧺ end ⧺ "# Last",
+            text = Paragraph [Run "well_known ", Emphasis [Run "word"]],
+            first = quotes ▷ (0 ↦ text; 1 ↦ Quoted [text]; 2 ↦ Quoted [Quoted [text]]; _ ↦ Quoted [Quoted [Quoted [text]]]),
+            expected = [first, Heading 1 [Run "Last"]], title = Heading 1 [Run "Title"],
+            last = quotes ▷ (0 ↦ title; 1 ↦ Quoted [title]; 2 ↦ Quoted [Quoted [title]]; _ ↦ Quoted [Quoted [Quoted [title]]])
 
 test read_markdown from "GitHub Flavored Markdown"
   "# A *b* #\n\n> c\nd"                  ↦ [Heading 1 [Run "A ", Emphasis [Run "b"]], Quoted [Paragraph [Run "c", SoftBreak, Run "d"]]]
