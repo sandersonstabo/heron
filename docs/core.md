@@ -13,8 +13,8 @@ Nothing here is proved yet. Statements that still need a proof, or that the comp
 | `T = X A ⊎ Y B` | Tagged disjoint union, in a data definition only |
 | `List A` | Finite sequence |
 | `Array A`, `A^32` | Items side by side in memory, any number of them or exactly 32 |
-| `A → B` | Total function |
-| `A ⇀ B` | Partial function, which may not return |
+| `A → B` | A total function. It finishes, possibly with a fault |
+| `A ⇀ B` | A partial function. It may run forever |
 | `A ⇝ B` | Machine that receives values of `A` and sends values of `B`. As a value, one that has been started |
 | `A ⇝¹ B` | Machine that sends exactly one `B` over its whole run and then halts, unless it fails. Written with steps, a script |
 | `T ✗ E` | The result may fail with an `E` |
@@ -130,8 +130,8 @@ Functions and machines have no shape. A type whose tags a file does not give has
 - `ℕ` is the range `0‥`. `a‥b` is the set of integers from `a` to `b` inclusive.
 - `ℤ64` is the range from -2⁶³ to 2⁶³ - 1. Its arithmetic must be proved to stay in range. That includes dividing the smallest value by -1.
 - `∧`, `∨`, `⊕` and `¬` on `ℤ` work on the bits of two's complement without an end, so `¬ x` is `-x - 1`. `x ≪ k` is `x * 2^k` and `x ≫ k` is `x / 2^k`. `x^k` needs k to be at least 0.
-- `/` rounds down and `mod` takes the sign of the divisor, so `(a / b) * b + a mod b = a`. The divisor must be proved not to be zero.
-- `scalar n` must be given a proof that `n` is a Unicode scalar value.
+- `/` rounds down and `mod` takes the sign of the divisor, so `(a / b) * b + a mod b = a`. A zero divisor stops the program.
+- `scalar n` stops the program unless `n` is in `0‥0xD7FF` or `0xE000‥0x10FFFF`.
 - `F64` is IEEE 754 binary64 and `F32` is binary32. `1.5` and `2.5e-3` are fractions, which are an `F64` unless an `F32` is asked for. A whole number such as `2` is a float where one is asked for. Every literal is rounded once, to the nearest float.
 - `+`, `-`, `*`, `/`, `<`, `≤`, `>` and `≥` on floats follow IEEE 754, so dividing by zero gives an infinity or no number at all, and never stops the program. ℤ, `F32` and `F64` do not mix by themselves: `float n`, `single x` and `double x` go from one to another, and `whole_part x` gives the whole number if there is one.
 - Floats have no `=`, because IEEE equality is not reflexive. Programs name the comparison they want, such as `same` or `equal` in `std/number/float`. A law or a test uses one of those, or compares the bits.
@@ -151,8 +151,8 @@ An `Array A` has its items side by side in memory. Items of a type with at most 
 | `#a` | The count of items |
 | `item_at a i` | Item `i`, counted from 0. An index outside the array stops the program |
 | `a ⧺ b` | Both, one after the other |
-| `part a i n` | The `n` items from `i`. It shares the memory of `a` if the items take less than a word |
-| `array n x` | A new array of `n` times `x`, ready to be filled |
+| `part a i n` | The `n` items from `i`. This needs `0 ≤ i`, `0 ≤ n` and `i + n ≤ #a`. It shares the memory of `a` if the items take less than a word |
+| `array n x` | A new array of `n` times `x`, ready to be filled. A negative size stops the program |
 | `bytes t`, `text_of_bytes b` | A text as UTF-8, and back if the bytes are valid UTF-8 |
 
 An expected array type reaches inside a list, tuple or tag. For example, `chunks : List (Maybe (Array Byte)) = [None, Some [0, 128, 255]]` stores three bytes in the inner array. With no expected type the same brackets make a list.
@@ -357,6 +357,23 @@ The caller starts alone and only gets help when the work has lasted 0.1 ms, so a
 
 A fault is a defect that no type mentions: a number divided by zero, an index outside an array, a stack or memory that is used up. A fault ends the script it happens in, and no handler in that script sees it. Whoever waits for the script gets `✗ Fault message`. A fault in `main` ends the program with status 70, and a debug build then shows which functions were running (`errors.md`). If a started script fails and nobody waits for it, that is reported when its owner ends, or at once if the owner dropped it with `_ ←`.
 
+`→` promises that the computation finishes. A function that stops with a fault has finished. Use `⇀` for a computation that can run forever.
+
+`heron proof` names each operation in the requested files whose safety the range checker could not show, with its file, line and column. It uses the types, patterns, guards and local bindings available at the operation. For example, it leaves out `item_at a i` under `when 0 ≤ i ∧ i < #a`. A listed operation may be safe for a reason the checker cannot see. If a trial finds an input that stops the program, the report also gives that input.
+
+| Operation | What must hold |
+|---|---|
+| Integer `/` and `mod` | The divisor is nonzero |
+| `array` | The size is nonnegative |
+| `item_at`, `look_at` and `put_at` | The index is at least zero and less than the length |
+| `part` | The start and count are nonnegative and the whole part fits, including an empty part at the end |
+| `scalar` | The number is a Unicode scalar value |
+| Word reads and writes, copies and repeats in the standard library | All bytes or items fit. A repeat looks back a positive distance no greater than its start |
+
+The prelude and standard library can also read a byte of text with `system_byte`, take a slice with `system_part` or read a field by number, starting at 1, with `system_field`. The report lists these separately. The evaluator checks the byte offsets, that a slice is valid UTF-8 and that the field exists. Native code relies on its caller to get them right.
+
+The report covers checks on the values supplied to operations. It leaves out running out of memory or stack, errors on standard input or output and a mapped file becoming shorter.
+
 ## Claims
 
 `□ P` states that `P` holds in every reachable state of a machine. It is used only for that. Costs, uniqueness and ranges of arguments are contracts of a function and get their own notation.
@@ -489,4 +506,4 @@ A script whose steps are waiting finishes the rule it is in with the old steps. 
 - That grouping does not matter for `⨟`
 - That the termination check is right. It follows a known method, but the version here, with the two measures and the use of polymorphic types, has no written proof
 - That scripts taking turns give the same results for every order in which the outside answers. They do not, and nothing warns about it
-- A compiled program stops where the core asks for a proof: a zero divisor and a `scalar` out of range
+- That every operation is safe from [faults](#faults). `heron proof` lists the integer divisions and remainders, array sizes and accesses, text byte offsets, field numbers and `scalar` conversions still to prove safe
