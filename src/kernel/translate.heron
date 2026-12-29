@@ -1,12 +1,16 @@
 gives Library, library, translate
 
+use kernel/check (scheme, inferred)
+use kernel/linear (owners, Mark)
 use kernel/lower
+use kernel/machines
 use kernel/paths (Known)
 use kernel/recursion
 use kernel/references
 use kernel/summaries
 use kernel/term
-use kernel/types (depth)
+use kernel/types (Invalid, depth)
+use kernel/typing (Scope, sign)
 use names/resolve (Item)
 use std/algorithm/components (strongly_connected)
 use std/data/array (array_of)
@@ -22,13 +26,24 @@ Entry    = Entry Text (List Text) (Result Part)
 Result A = Ready A ⊎ Missing NotCovered
 
 library : List Item → Library
-  items ↦ fold components (empty, empty) ((table, known), group ↦ link table known (flat_map group (i ↦ i ≥ 0 ∧ i < #index ▷ (True ↦ [item_at index i]; False ↦ [])))) ▷ (table, _ ↦ Library table)
-      where values = table_from (flat_map items (Item _ (s.Value _ w _ _) ↦ [(w, ())]; _ ↦ [])),
+  items ↦ fold components (empty, Learned {known = empty, types = empty, families = empty}) ((table, known), group ↦ link table known (flat_map group (i ↦ i ≥ 0 ∧ i < #index ▷ (True ↦ [item_at index i]; False ↦ [])))) ▷ (table, _ ↦ Library table)
+      where values = table_from (flat_map items (Item _ d ↦ kind_of d)),
             owners = table_from (flat_map items (Item _ (s.DataType _ w _ cs) ↦ map cs (s.Summand v _ _ ↦ (v, w)); _ ↦ [])),
             entries = flat_map items (Item _ d ↦ name_of d ▷ (Some w ↦ [entry values owners w d]; None ↦ [])),
             index = array_of entries, ns = numbered entries, numbers = table_from (map ns (i, Entry w _ _ ↦ (w, i))),
             edges = flat_map ns (i, Entry _ deps _ ↦ flat_map deps (v ↦ find numbers v ▷ (Some j ↦ [Edge j i 0]; None ↦ []))),
             components = strongly_connected (graph_from (#entries) edges)
+
+kind_of : s.Definition → List (Text × Kind)
+  s.Value _ w _ _  ↦ [(w, Settled)]
+  s.Signature _ w (s.Every _ (s.Arrow a _ _ _ _)) _  ↦ machine_kind w a
+  s.Signature _ w (s.Arrow a _ _ _ _) _  ↦ machine_kind w a
+  _                ↦ []
+
+machine_kind : Text × Text → List (Text × Kind)
+  w, "⇝"   ↦ [(w, Drives False)]
+  w, "⇝¹"  ↦ [(w, Drives True)]
+  _, _     ↦ []
 
 name_of : s.Definition → Maybe Text
   s.DataType _ w _ _   ↦ Some w
@@ -36,7 +51,7 @@ name_of : s.Definition → Maybe Text
   s.Signature _ w _ _  ↦ Some w
   _                    ↦ None
 
-entry : Table 𝟙 × Table Text × Text × s.Definition → Entry
+entry : Table Kind × Table Text × Text × s.Definition → Entry
   values, owners, w, d ↦ lower values d ▷ (
       part ↦ Entry w (unique_by (flat_map (references part) (u ↦ dependency owners u)) (x ↦ x)) (Ready part);
       ✗ why ↦ Entry w [] (Missing why))
@@ -50,28 +65,51 @@ dependency : Table Text × Use → List Text
   owners, Constructor w  ↦ find owners w ▷ (Some name ↦ [name]; None ↦ [w])
   _, _                   ↦ []
 
-link : Table Link × Table Known × List Entry → Table Link × Table Known
+link : Table Link × Learned × List Entry → Table Link × Learned
   table, known, []       ↦ (table, known)
   table, known, entries  ↦ (fold names table (result, w ↦ put result w group), learned)
       where names = map entries (Entry w _ _ ↦ w), deps = flat_map entries (Entry _ ns _ ↦ ns),
             within = (w ↦ any names (v ↦ v = w)),
             (group, learned) = linked table known names entries (keep deps (w ↦ ¬ within w)) (any deps within) ▷ (result ↦ result; ✗ why ↦ (Outside why, known))
 
-linked : Table Link × Table Known × List Text × List Entry × List Text × Bool → Link × Table Known ✗ NotCovered
+linked : Table Link × Learned × List Text × List Entry × List Text × Bool → Link × Learned ✗ NotCovered
   table, known, w ∷ _, entries, deps, circle  ↦ (Linked w prior fragment, learned)
       where parts = try_map entries (Entry _ _ (Ready part) ↦ part; Entry _ _ (Missing why) ✗ why),
             prior = try_map deps (v ↦ find table v ▷ (Some (Outside why) ✗ why; Some result ↦ result; None ✗ NotCovered ("missing definition " ⧺ v))),
             (fragment, learned) = together known parts circle
   _, _, [], _, _, _                           ✗ NotCovered "empty group"
 
-together : Table Known × List Part × Bool → Fragment × Table Known ✗ NotCovered
-  known, [Inferred w t], False    ↦ (Code (Constant w t), constant_known known w t)
-  known, [Defined d None], False  ↦ (Code (Single d), summarized known [d])
-  known, Data f ∷ rest, _         ↦ (Families (keep families (family ↦ ¬ any builtins (b ↦ b = family))), known)
+together : Learned × List Part × Bool → Fragment × Learned ✗ NotCovered
+  old, [Inferred w t], False    ↦ (Code (Constant w t), old {known = constant_known old.known w t, types = typed ▷ (Some found ↦ put old.types w found; None ↦ old.types)})
+      where typed = scheme (scope_of old (in_term t)) t ▷ (found ↦ Some found; ✗ _ ↦ None)
+  old, [Defined d None], False  ↦ (Code (Single d), taught old [d])
+  old, [Automaton m], _         ↦ (Code (recursive now.known (map ds (d ↦ Defined d None))), now)
+      where (open, holes) = running m, ds = inferred (scope_of old (flat_map open in_definition)) open holes ▷ (found ↦ found; ✗ Invalid why ✗ NotCovered ("machine: " ⧺ why)), now = taught old ds
+  old, Data f ∷ rest, _         ↦ (Families (keep families (family ↦ ¬ any builtins (b ↦ b = family))), old {families = fold families old.families (table, family ↦ with_family table family)})
       where families = f ∷ try_map rest (Data family ↦ family; _ ✗ NotCovered "mixed group"),
             _ = every families (Family _ _ tags ↦ every tags (Tag _ ts ↦ every ts (t ↦ depth t = 0))) ▷ (True ↦ (); False ✗ NotCovered "function field")
-  known, parts, _                 ↦ (Code (recursive learned parts), learned)
-      where learned = summarized known (flat_map parts (Defined d _ ↦ [d]; _ ↦ []))
+  old, parts, _                 ↦ (Code (recursive now.known parts), now)                           where now = taught old (flat_map parts (Defined d _ ↦ [d]; _ ↦ []))
+
+Learned = Learned {known : Table Known, types : Table (List Text × Type), families : Table Family}
+
+taught : Learned × List Definition → Learned
+  old, ds ↦ old {known = summarized old.known ds, types = fold ds old.types (table, d ↦ sign d ▷ (w, found ↦ put table w found))}
+
+with_family : Table Family × Family → Table Family
+  table, Family w ps tags ↦ fold tags (put table w (Family w ps tags)) (found, Tag v _ ↦ put found v (Family w ps tags))
+
+scope_of : Learned × List Use → Scope
+  old, uses ↦ Scope {families, owners = owners Once families, hidden = owners Private families, globals, locals = []}
+      where wanted = unique_by (flat_map uses (use_name)) (w ↦ w),
+            families = builtins ⧺ unique_by (flat_map wanted (w ↦ find old.families w ▷ (Some family ↦ [family]; None ↦ []))) (Family w _ _ ↦ w),
+            globals = flat_map wanted (w ↦ find old.types w ▷ (Some found ↦ [(w, found)]; None ↦ []))
+
+use_name : Use → List Text
+  Call w _ _     ↦ [w]
+  Passed w       ↦ [w]
+  Reference w    ↦ [w]
+  Constructor w  ↦ [w]
+  _              ↦ []
 
 Collected = Collected {seen : Table 𝟙, families : List Family, groups : List Group}
 

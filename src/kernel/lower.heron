@@ -1,15 +1,17 @@
-gives Part ⊎, NotCovered ⊎, lower, explanation
+gives Part ⊎, Kind ⊎, NotCovered ⊎, lower, explanation
 
 use kernel/float
+use kernel/machines
 use kernel/term
 use std/data/list (any, every, flat_map, flatten, numbered, try_map)
-use std/data/table (Table, has)
+use std/data/table (Table, find)
 use std/text/text (starts_with, characters, drop)
 use syntax/calls (is_global)
 use syntax/tree as s
 
 NotCovered = NotCovered Text
-Part       = Data Family ⊎ Defined Definition (Maybe (ℤ × ℤ × Arm)) ⊎ Inferred Text Term
+Kind       = Settled ⊎ Drives Bool
+Part       = Automaton Machine ⊎ Data Family ⊎ Defined Definition (Maybe (ℤ × ℤ × Arm)) ⊎ Inferred Text Term
 
 explanation : NotCovered → Text
   NotCovered why ↦ "not covered (" ⧺ why ⧺ ")"
@@ -56,7 +58,50 @@ known_meaning : Text → Maybe Term
   "map∥@"           ↦ Some (Apply (Global "map@") (Variable "$x"))
   _                 ↦ None
 
-lower : Table 𝟙 × s.Definition → Part ✗ NotCovered
+state_of : Table Kind × s.Expr → Text × List Term ✗ NotCovered
+  _, s.Tag _ w                  ↦ (w, [])
+  vs, s.Apply _ (s.Tag _ w) xs  ↦ (w, try_map xs (x ↦ term vs x))
+  _, _                          ✗ NotCovered "computed state"
+
+next_of : Table Kind × List s.Action → Next ✗ NotCovered
+  vs, [s.Become e, s.Return]  ↦ state_of vs e ▷ (w, ts ↦ Again w ts)
+  vs, [s.Become e]            ↦ state_of vs e ▷ (w, ts ↦ Go w ts)
+  vs, [s.Fail e]              ↦ Fall (term vs e)
+  _, []                       ↦ Stop
+  _, [s.Halt]                 ↦ Stop
+  _, _                        ✗ NotCovered "unknown end of a step"
+
+is_send : s.Action → Bool
+  s.Send _  ↦ True
+  _         ↦ False
+
+turn_of : Table Kind × s.Rule → Turn ✗ NotCovered
+  vs, s.Transition _ before input actions guard locals  ↦ Turn {state, reads, guard = condition, locals = slots ⧺ more ⧺ local_bindings vs locals, sends = try_map (flat_map actions (s.Send e ↦ [e]; _ ↦ [])) (e ↦ term vs e), next = next_of vs (keep actions (a ↦ ¬ is_send a))}
+      where (state, slots, guards) = before ▷ (
+            Some (s.Tagged _ w ps) ↦ fields Tuple (try_map ps pattern) ▷ (MatchPlan p bs gs ↦ (p ▷ (Fields _ qs ↦ Some (w, qs); _ ↦ None), bs, gs));
+            _ ↦ (None, [], [])),
+            (reads, more, tests) = input ▷ (
+            s.Finish _ ↦ (Ending, [], []);
+            s.Any _ ↦ (Whatever, [], []);
+            p ↦ pattern p ▷ (MatchPlan q bs gs ↦ (Value q, bs, gs))),
+            optional = guard ▷ (None ↦ None; Some e ↦ Some (bound (slots ⧺ more) (term vs e))),
+            condition = fold (reverse (guards ⧺ tests)) optional (g, e ↦ guarded e g)
+  _, _  ✗ NotCovered "non-machine rule"
+
+local_bindings : Table Kind × List s.Local → List Binding ✗ NotCovered
+  vs, locals ↦ flatten (try_map locals (s.Let _ q e ↦ pattern q ▷ (MatchPlan r more [] ↦ (r, term vs e) ∷ more; _ ✗ NotCovered "refutable local")))
+
+machine_of : Table Kind × Text × List Text × s.Written × List s.Rule → Machine ✗ NotCovered
+  vs, name, parameters, s.Arrow _ a b es _, s.Start e ∷ rules  ↦ Machine {name, parameters, takes = written parameters a, gives_back = written parameters b, errors = try_map es (t ↦ written parameters t), first = state_of vs e, turns = try_map (keep rules asks) (r ↦ turn_of vs r)}
+  _, _, _, _, _  ✗ NotCovered "machine without a start"
+
+is_machine : s.Written → Bool
+  s.Arrow w _ _ _ []  ↦ w = "⇝" ∨ w = "⇝¹"
+  _                   ↦ False
+
+lower : Table Kind × s.Definition → Part ✗ NotCovered
+  values, s.Signature _ w (s.Every ps t) rules  ↦ Automaton (machine_of values w ps t rules)   when is_machine t
+  values, s.Signature _ w t rules  ↦ Automaton (machine_of values w [] t rules)                when is_machine t
   _, s.DataType _ w ps tags        ↦ Data (Family w ps (try_map tags (s.Summand v _ ts ↦ Tag v (try_map ts (t ↦ written ps t)))))
   values, s.Value _ w None x       ↦ Inferred w (term values x)
   values, s.Value _ w (Some t) x   ↦ Defined (Definition w [] (Product []) (written [] t) [] [Arm Wild None (term values x)]) None
@@ -70,7 +115,7 @@ lower : Table 𝟙 × s.Definition → Part ✗ NotCovered
             (measure, body) = rules ▷ (s.Shrinks c n sites ∷ rest ↦ (Some (n, #sites, arm values c), rest); _ ↦ (None, rules))
   _, _                             ✗ NotCovered "not a data, value or function definition"
 
-Bounds = Literals ⊎ Expressions (Table 𝟙)
+Bounds = Literals ⊎ Expressions (Table Kind)
 
 operand : Bounds × s.Expr → Term ✗ NotCovered
   Expressions vs, x                   ↦ term vs x
@@ -120,12 +165,12 @@ guarded : Term × Maybe Term → Maybe Term
 bound : List Binding × Term → Term
   bindings, result ↦ fold (reverse bindings) result (tail, (r, x) ↦ Match x [Arm r None tail] [])
 
-arm : Table 𝟙 × s.Clause → Arm ✗ NotCovered
+arm : Table Kind × s.Clause → Arm ✗ NotCovered
   vs, s.Clause _ _ ps outcome guard locals ↦ Arm p condition (bound (slots ⧺ bindings) result)
       where MatchPlan p slots guards = ps ▷ ([q] ↦ pattern q; _ ↦ fields Tuple (try_map ps pattern)),
             optional = guard ▷ (None ↦ None; Some e ↦ Some (bound slots (term vs e))),
             condition = fold (reverse guards) optional (g, e ↦ guarded e g),
-            bindings = flatten (try_map locals (s.Let _ q e ↦ pattern q ▷ (MatchPlan r more [] ↦ (r, term vs e) ∷ more; _ ✗ NotCovered "refutable local"))),
+            bindings = local_bindings vs locals,
             result = outcome ▷ (s.Gives e ↦ term vs e; s.Fails e ↦ Raise (term vs e))
 
 handler : s.Clause → Bool
@@ -135,8 +180,8 @@ tuple : List Term → Term
   [t]  ↦ t
   ts   ↦ Construct Tuple ts
 
-term : Table 𝟙 × s.Expr → Term ✗ NotCovered
-  vs, s.Name _ [w]                  ↦ Apply (Global w) (Construct Tuple [])   when has vs w
+term : Table Kind × s.Expr → Term ✗ NotCovered
+  vs, s.Name _ [w]                  ↦ Apply (Global w) (Construct Tuple [])   when find vs w = Some Settled
   _, s.Name _ [w]                   ↦ Global w                                when is_global w
   _, s.Name _ [w]                   ✗ NotCovered ("primitive " ⧺ w)           when starts_with w "%"
   _, s.Name _ [w]                   ↦ Variable w
@@ -157,6 +202,7 @@ term : Table 𝟙 × s.Expr → Term ✗ NotCovered
   vs, s.Apply _ (s.Name _ ["%worked"]) [x, s.Constant _ (s.Whole n)]  ↦ Primitive Modulo [term vs x, Number (-n)]   when n ≤ -256
   vs, s.Apply _ (s.Name _ [w]) xs   ↦ internal w (try_map xs (x ↦ term vs x))   when starts_with w "%"
   vs, s.Apply _ (s.Choice _ cs) xs  ↦ Match (tuple (try_map xs (x ↦ term vs x))) (try_map cs (c ↦ arm vs c)) []   when every cs (c ↦ ¬ handler c)
+  vs, s.Apply _ f [x]               ↦ driven (term vs f) (drives vs f = Some True) (term vs x)   when drives vs f ≠ None
   vs, s.Apply _ f xs                ↦ Apply (term vs f) (tuple (try_map xs (x ↦ term vs x)))
   vs, s.Choice _ cs                 ↦ Function (try_map cs (c ↦ arm vs c))    when every cs (c ↦ ¬ handler c)
   vs, s.Binary _ "▷" x (s.Choice _ cs)  ↦ Match (term vs x) (try_map (keep cs (c ↦ ¬ handler c)) (c ↦ arm vs c)) (try_map (keep cs handler) (c ↦ arm vs c))
@@ -164,9 +210,15 @@ term : Table 𝟙 × s.Expr → Term ✗ NotCovered
   vs, s.Binary _ "∷" a b            ↦ Construct (Named "∷") [term vs a, term vs b]
   vs, s.Binary _ op a b             ↦ Match (term vs a) [Arm (Bind "$item") None (op = "∈" ▷ (True ↦ test_set; False ↦ Primitive Complement [test_set]))] []   when op = "∈" ∨ op = "∉"
       where test_set = member (Expressions vs) (Variable "$item") b
+  vs, s.Binary _ "⨟" a b            ↦ in_sequence (term vs a) (term vs b)     when drives vs a ≠ None ∧ drives vs b ≠ None
   vs, s.Binary _ op a b             ↦ Primitive (infix op) [term vs a, term vs b]
   vs, s.Unary _ op x                ↦ Primitive (op ▷ ("-" ↦ Negate; "¬" ↦ Complement; "#" ↦ Length; _ ✗ NotCovered ("unary " ⧺ op))) [term vs x]
   _, _                              ✗ NotCovered "unresolved expression"
+
+drives : Table Kind × s.Expr → Maybe Bool
+  vs, s.Name _ [w]        ↦ find vs w ▷ (Some (Drives one) ↦ Some one; _ ↦ None)
+  vs, s.Binary _ "⨟" _ b  ↦ drives vs b
+  _, _                    ↦ None
 
 left : Term × Term → Term
   x, k ↦ Primitive Left [x, Match k [Arm (Bind "$k") (Some (Primitive Less [Variable "$k", Number 64])) (Variable "$k"), Arm Wild None (Number 64)] []]

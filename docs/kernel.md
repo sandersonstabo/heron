@@ -218,8 +218,15 @@ A cycle becomes one group. The kernel rechecks the result independently.
 * Operators use the operations above. `a ⊃ b` becomes `¬a ∨ b`.
   Membership evaluates the item once. A closed interval evaluates both endpoints and compares inclusively.
   Text sets compare characters. Union is disjunction and nonmembership negates the result. Set patterns add guards.
+* [A machine](../src/kernel/machines.heron) `A ⇝ B ✗ E` becomes a function `List A × Bool → List B × (𝟙 → Bool ✗ E)`. The flag says that `⊣` follows the items.
+  It returns what was sent and how the run ended: `True` after halting, `False` when it waits for more input, or the failure.
+  Each state tag becomes one function of the fields, the items left and the flag, in the group of the machine.
+  An expression that may fail is matched with a handler `_`. This keeps what was sent before and lets the ending raise the failure again.
+  The types of state fields are not written in the source. They are found by unification, starting from holes, and the result is checked without holes.
+  Running a machine on a list gives it the flag `True`, asks for the ending and returns what was sent. For `⇝¹` this is the only item, and reading it from an empty array faults if there is none.
+  `m ⨟ n` runs `m`, then `n` on what `m` sent, with the flag `True` if `m` halted. It has halted if `n` has, and otherwise ends as `m` does.
 * `shrinks` supplies the measure arm. If the compiler skips a check, require syntactically faultless measures throughout the group.
-  Otherwise [search for a measure](../src/kernel/recursion.heron). `trust finishes` is no evidence, so it is dropped and the same search runs.
+  If they are not, or nothing is supplied, [search for a measure](../src/kernel/recursion.heron). `trust finishes` is no evidence, so it is dropped and the same search runs.
   [Follow every path](../src/kernel/paths.heron) through the bodies and collect linear facts about integers, lengths and structural sizes.
   They come from guards, patterns and the meaning of the operations. Each recursive call is recorded with the facts on its path.
   A component of the measure is a sum or difference of an input, a length, a size or a literal. At every call it stays equal or goes down from at least zero.
@@ -231,7 +238,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
 
 `NotCovered` gives a reason for the first unsupported dependency or root.
 This includes partial functions, recursion without a measure, function fields in declarations, nested quantifiers,
-nonliteral pattern bounds, nested fixed array patterns, tasks, scripts, machines, services and ports.
+nonliteral pattern bounds, nested fixed array patterns, tasks, scripts, machines used as values, services and ports.
 Unexpanded forms, missing bodies and other primitives such as hashing of any value, reflection and raw storage access are outside the translation.
 Claims, laws and module directives have no evaluation rule. Translation makes no claim about unchecked source or resource exhaustion.
 
@@ -265,5 +272,5 @@ No operation on a `Secret` can fault, and its choices and indices never depend o
 
 Finally prove that translation preserves outcomes and that each omitted check would succeed.
 [The laws](../src/kernel/agreement.heron) compare finite examples with the compiler evaluator and both compilation profiles.
-They cover [measures and relations that were found](../src/kernel/agreement/recursion.heron), [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron), [which programs both type checkers accept](../src/kernel/agreement/uses.heron), [words and text](../src/kernel/agreement/bytes.heron), [secrets](../src/kernel/agreement/secrets.heron) and [floats](../src/kernel/agreement/floats.heron).
+They cover [machines](../src/kernel/agreement/machines.heron), [measures and relations that were found](../src/kernel/agreement/recursion.heron), [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron), [which programs both type checkers accept](../src/kernel/agreement/uses.heron), [words and text](../src/kernel/agreement/bytes.heron), [secrets](../src/kernel/agreement/secrets.heron) and [floats](../src/kernel/agreement/floats.heron).
 Both sides start from the same elaborated tree, so these laws cannot find a mistake in the elaboration of operators or in the rounding of a float literal.
