@@ -1,4 +1,4 @@
-gives Header ⊎, combined, encoded, decoded, cache_root, agrees, Snapshot ⊎, Image ⊎, image_of, described_image, needs_image, reusable, Source ⊎, Change ⊎, stored, reopened
+gives Header ⊎, combined, encoded, decoded, cache_root, agrees, Snapshot ⊎, Image ⊎, Reuse ⊎, image_of, described_image, needs_image, reusable, Source ⊎, Change ⊎, stored, reopened
 
 use data/table
 use tool/blocks (Block, compressed, fast_block, expanded)
@@ -21,6 +21,7 @@ Header   = Header {index : Text, data : Array Byte}
 Source   = Source {name : Text, home : Text, data : Text, source : Text, stored : Header}
 Change   = Change Source Text ⊎ ChangedText Text Text
 Image    = NoImage ⊎ Image Profile Text ℤ Text
+Reuse    = InPlace ⊎ Copied (Array Byte) ⊎ Rebuild
 Snapshot = Snapshot {files : List Source, texts : Table Text, modules : Table Bool, edits : List Change, catalog : Maybe Catalog, facts : 𝟙 → Block ✗ Invalid, prefix : Header, target : Text, plan : Text, image : Image, previous : Text × Array Byte}
 
 cache_root : Project → Text
@@ -131,27 +132,40 @@ image_at : Array Byte × ℤ → Image × ℤ ✗ Invalid
 image_for : Array Byte × ℤ × Profile → Image × ℤ ✗ Invalid
   b, i, profile ↦ (Image profile path size hash, end)   where (path, k) = read_field b i, (size, j) = number b k, (hash, end) = read_field b j
 
-reusable : Project × Snapshot × Profile × Text → Task (Maybe (Array Byte)) needs link_facts, read_bytes
+reusable : Project × Snapshot × Profile × Text → Task Reuse needs link_facts, read_bytes
   project, record, profile, path ⇒
     ⇒ record.image ▷ (
-        Image previous prior size hash ↦ matching (path = prior ▷ (True ↦ [path]; False ↦ [path, prior])) size hash when project.native = None ∧ profile = previous ∧ record.edits = [] ∧ record.target = feature_key project.features;
-        _ ↦ answer None)
+        Image previous prior size hash ↦ matching path (path = prior ▷ (True ↦ [path]; False ↦ [path, prior])) size hash when project.native = None ∧ profile = previous ∧ record.edits = [] ∧ record.target = feature_key project.features;
+        _ ↦ answer Rebuild)
 
-matching : List Text × ℤ × Text → Task (Maybe (Array Byte)) needs link_facts, read_bytes
-  [], _, _                 ⇒ ! None
-  path ∷ rest, size, hash  ⇒
-    code ← existing path size hash ▷ (✗ _ ↦ None)
-    ⇒ code ▷ (Some b ↦ answer (Some b); None ↦ matching rest size hash)
+matching : Text × List Text × ℤ × Text → Task Reuse needs link_facts, read_bytes
+  _, [], _, _                           ⇒ ! Rebuild
+  target, candidate ∷ rest, size, hash  ⇒
+    found ← existing (candidate = target) candidate size hash ▷ (✗ _ ↦ Rebuild)
+    ⇒ found ▷ (Rebuild ↦ matching target rest size hash; other ↦ answer other)
 
-existing : Text × ℤ × Text → Task (Maybe (Array Byte)) ✗ FileError needs link_facts, read_bytes
-  path, size, hash ⇒
+existing : Bool × Text × ℤ × Text → Task Reuse ✗ FileError needs link_facts, read_bytes
+  same, path, size, hash ⇒
     info ← path @ link_facts
-    ⇒ (info.kind = Plain ∧ info.size = size) ▷ (True ↦ verified_bytes path hash; False ↦ answer None)
+    ⇒ (info.kind = Plain ∧ info.size = size) ▷ (True ↦ verified_bytes (same ∧ is_executable info.mode) path hash; False ↦ answer Rebuild)
 
-verified_bytes : Text × Text → Task (Maybe (Array Byte)) ✗ FileError needs read_bytes
-  path, hash ⇒
+is_executable : 0‥0xfff → Bool
+  mode ↦ (mode ∧ 64) ≠ 0
+
+reuse_choice : Bool × Bool × Array Byte → Reuse
+  True, True, _      ↦ InPlace
+  True, False, code  ↦ Copied code
+  False, _, _        ↦ Rebuild
+
+law reuse_choice
+  ∀ matches : Bool, same : Bool, mode : 0‥0xfff, bs : List Byte.
+      reuse_choice matches (same ∧ is_executable mode) code = (matches ▷ (True ↦ same ∧ (mode / 64 mod 2 = 1) ▷ (True ↦ InPlace; False ↦ Copied code); False ↦ Rebuild))
+      where code = bytes (join (map bs (b ↦ text (scalar (b mod 128)))) "")
+
+verified_bytes : Bool × Text × Text → Task Reuse ✗ FileError needs read_bytes
+  in_place, path, hash ⇒
     code ← path @ read_bytes
-    ! (fingerprint code = hash ▷ (True ↦ Some code; False ↦ None))
+    ! reuse_choice (fingerprint code = hash) in_place code
 
 checked_modules : Libraries × Array Byte × ℤ × Table Bool → Task (Table Bool) ✗ Invalid needs read
   _, b, at, table   when at = #b ⇒ ! table
