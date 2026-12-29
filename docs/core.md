@@ -464,7 +464,7 @@ law clamp
   ∀ low, high, n. clamp low high n = n                               when low ≤ n ∧ n ≤ high
 ```
 
-The names after `∀` are the inputs. Their types are inferred, or written as in `∀ n : 0‥9.`. `when` limits the law to some inputs, and `where` names values. There is no generator to write and nothing to set up.
+The names after `∀` are the inputs. Their types are inferred, or written as in `∀ n : 0‥9.`. A type belongs to the name before it and to every name before that one that has no type of its own, so `∀ a, b : 0‥9, c.` gives `a` and `b` the type `0‥9` and leaves the type of `c` to be inferred. `when` limits the law to some inputs, and `where` names values. There is no generator to write and nothing to set up.
 
 `heron test` settles each law in one of three ways, and `heron proof` tells which:
 
