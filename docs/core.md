@@ -243,6 +243,8 @@ A rule that starts with `✗` receives a failure of the expression to the left o
 
 `once` makes a `T¹` from a value of a data type and `spent` takes it back. A file that gives neither the tags of `T` nor a function that skips a step decides in this way how its `T¹` may be used.
 
+`once` and `spent` therefore work only in a file that sees the tags of `T`. Reading a field, `#`, a comparison or a machine that stops early would lose such a value, so the compiler refuses them where one would be lost. An array cannot hold one.
+
 An array that is being filled is an `(Array A)¹`. Since there is only one user, `put_at` changes it in place and is still a function: nobody can see the old array. `freeze` gives an `Array A`, which can be shared and no longer changes, and `thaw` goes back. It copies the array only if something else still uses it.
 
 A failure that passes through a function abandons the values it held.
@@ -361,6 +363,8 @@ With `use files as f`, a caller can say `needs f.FileCopy, print` or name its ow
 A handler replaces one port at a time. For example, `http.serving door given http.respond = route` needs the ports of `http.Server` and whatever `route` needs.
 
 `task given p = f` does `task` with `f` answering every question to `p`, where `f` is a script. Inside `f` the old answer applies again. A port with rules has an answer of its own, and one without rules must be given an answer before `main` needs it. A law or a test must give every port the script needs, so none of them reaches the outside.
+
+`given` answers a port only while its task runs, so what the task gives, or fails with, cannot hold another task. When a port takes a task as its question, that task runs where the port is answered, and the ports it asks stay in `needs`.
 
 This is the deep handler of algebraic effects, restricted so that every question is answered exactly once.
 
