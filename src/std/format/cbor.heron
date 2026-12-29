@@ -1,5 +1,6 @@
 gives decode, encode, cbor_plain, plain_cbor, Cbor ⊎, CborToken ⊎, read_cbor, cbor_at, token_at, cbor_bytes, ordered_cbor_bytes, field
 
+use std/data/array (array_of)
 use std/data/list (sorted_by)
 use std/format/plain
 use std/format/scan
@@ -9,7 +10,7 @@ Cbor      = Null ⊎ Undefined ⊎ Flag Bool ⊎ Simple (0‥255) ⊎ Whole ℤ 
 CborToken = Item Cbor ⊎ ArrStart (Maybe ℤ) ⊎ DictStart (Maybe ℤ) ⊎ TagStart ℤ ⊎ End
 Word      = ℤ mod 2^32
 Long      = ℤ mod 2^64
-Frame     = InArr (Maybe ℤ) (List Cbor) ⊎ InDict (Maybe ℤ) (List (Cbor × Cbor)) ⊎ AfterKey (Maybe ℤ) (List (Cbor × Cbor)) Cbor ⊎ InTag ℤ
+Reading   = Top ⊎ Complete Cbor ⊎ InArr ℤ (List Cbor) Reading ⊎ OpenArr (List Cbor) Reading ⊎ InDict (Maybe ℤ) (List (Cbor × Cbor)) Reading ⊎ AfterKey (Maybe ℤ) (List (Cbor × Cbor)) Cbor Reading ⊎ InTag ℤ Reading
 
 decode : ∀ A. Array Byte × Shape A → A ✗ BadData ⊎ Unfit
   src, wanted ↦ from_plain (cbor_plain (read_cbor src)) wanted
@@ -58,30 +59,43 @@ read_cbor : Array Byte → Cbor ✗ BadData
   src ↦ cbor_at src 0 ▷ (v, at ↦ at = #src ▷ (True ↦ v; False ✗ BadData at "bytes are left over"))
 
 cbor_at : Array Byte × ℤ → Cbor × ℤ ✗ BadData
-  src, at ↦ value_from src at []
+  src, at ↦ value_from src at Top
 
-value_from : Array Byte × ℤ × List Frame → Cbor × ℤ ✗ BadData
-  trust finishes
-  src, at, frames  ↦ (token_at src at, frames) ▷ (
-      (Item v, after), _ ↦ given_to src after v frames;
-      (ArrStart n, after), _ ↦ opened src after (InArr n []) frames;
-      (DictStart n, after), _ ↦ opened src after (InDict n []) frames;
-      (TagStart n, after), _ ↦ value_from src after (InTag n ∷ frames);
-      (End, after), InArr None vs ∷ rest ↦ given_to src after (Arr (reverse vs)) rest;
-      (End, after), InDict None ms ∷ rest ↦ given_to src after (Dict (reverse ms)) rest;
-      _, _ ✗ BadData at "nothing that can end here was started")
+value_from : Array Byte × ℤ × Reading → Cbor × ℤ ✗ BadData
+  shrinks src, at, _ ↦ #src - at
+  src, at, frames  ↦ token_at src at ▷ (token, after ↦ taken at token frames ▷ (
+      Complete v ↦ (v, after);
+      pending ↦ value_from src after pending))
 
-opened : Array Byte × ℤ × Frame × List Frame → Cbor × ℤ ✗ BadData
-  src, at, InArr (Some 0) vs, frames   ↦ given_to src at (Arr (reverse vs)) frames
-  src, at, InDict (Some 0) ms, frames  ↦ given_to src at (Dict (reverse ms)) frames
-  src, at, frame, frames               ↦ value_from src at (frame ∷ frames)
+law value_from
+  ∀ n : 0‥20, open : Bool, cut : Bool. value_from (array_of src) 0 Top ▷ (
+      Arr [Dict [(Whole 1, Arr [Whole m, Arr []])], Tagged 1 (Dict [])], after ↦ ¬ cut ∧ after = #src ∧ n = m;
+      _, _ ↦ False;
+      ✗ _ ↦ cut)
+      where first = open ▷ (True ↦ [0x9f, 0xbf, 1, 0x9f, n, 0x80, 0xff, 0xff]; False ↦ [0x82, 0xa1, 1, 0x82, n, 0x80]),
+            src = first ⧺ [0xc1] ⧺ (cut ▷ (True ↦ []; False ↦ (open ▷ (True ↦ [0xa0, 0xff]; False ↦ [0xa0]))))
 
-given_to : Array Byte × ℤ × Cbor × List Frame → Cbor × ℤ ✗ BadData
-  _, at, v, []                             ↦ (v, at)
-  src, at, v, InTag n ∷ frames             ↦ given_to src at (tagged n v) frames
-  src, at, v, InArr left vs ∷ frames       ↦ opened src at (InArr (one_less left) (v ∷ vs)) frames
-  src, at, v, InDict left ms ∷ frames      ↦ value_from src at (AfterKey left ms v ∷ frames)
-  src, at, v, AfterKey left ms k ∷ frames  ↦ opened src at (InDict (one_less left) ((k, v) ∷ ms)) frames
+taken : ℤ × CborToken × Reading → Reading ✗ BadData
+  _, Item v, frames              ↦ given_to v frames
+  _, ArrStart (Some 0), frames   ↦ given_to (Arr []) frames
+  _, ArrStart (Some n), frames   ↦ InArr n [] frames
+  _, ArrStart None, frames       ↦ OpenArr [] frames
+  _, DictStart (Some 0), frames  ↦ given_to (Dict []) frames
+  _, DictStart n, frames         ↦ InDict n [] frames
+  _, TagStart n, frames          ↦ InTag n frames
+  _, End, OpenArr vs rest        ↦ given_to (Arr (reverse vs)) rest
+  _, End, InDict None ms rest    ↦ given_to (Dict (reverse ms)) rest
+  at, End, _                     ✗ BadData at "nothing that can end here was started"
+
+given_to : Cbor × Reading → Reading
+  v, InTag n frames                 ↦ given_to (tagged n v) frames
+  v, InArr 1 vs frames              ↦ given_to (Arr (reverse (v ∷ vs))) frames
+  v, InArr left vs frames           ↦ InArr (left - 1) (v ∷ vs) frames
+  v, OpenArr vs frames              ↦ OpenArr (v ∷ vs) frames
+  v, InDict left ms frames          ↦ AfterKey left ms v frames
+  v, AfterKey (Some 1) ms k frames  ↦ given_to (Dict (reverse ((k, v) ∷ ms))) frames
+  v, AfterKey left ms k frames      ↦ InDict (one_less left) ((k, v) ∷ ms) frames
+  v, _                              ↦ Complete v
 
 one_less : Maybe ℤ → Maybe ℤ
   Some n  ↦ Some (n - 1)
@@ -96,7 +110,8 @@ number_in : Array Byte → ℤ
   b ↦ big_at b 0 (#b) ▷ (n ↦ n; ✗ _ ↦ 0)
 
 token_at : Array Byte × ℤ → CborToken × ℤ ✗ BadData
-  src, at ↦ big_at src at 1 ▷ (first ↦ (first / 32, first mod 32) ▷ (
+  src, at  ✗ BadData at "the content ends too early"   when at < 0 ∨ at ≥ #src
+  src, at  ↦ item_at src at ▷ (first ↦ (first / 32, first mod 32) ▷ (
       7, low ↦ simple_at src at low;
       6, 31 ✗ BadData at "a tag needs a number";
       0, 31 ✗ BadData at "a number needs a size";
@@ -125,7 +140,7 @@ argument_at : Array Byte × ℤ × ℤ → ℤ × ℤ ✗ BadData
           _ ✗ BadData at "there is no such size"))
 
 pieces_at : Array Byte × ℤ × ℤ × Array Byte → Array Byte × ℤ ✗ BadData
-  trust finishes
+  shrinks src, at, _, _ ↦ #src - at
   src, at, kind, found  ↦ big_at src at 1 ▷ (
       255 ↦ (found, at + 1);
       first ↦ first / 32 = kind ∧ first mod 32 ≠ 31 ▷ (

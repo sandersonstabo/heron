@@ -32,7 +32,7 @@ is_finished : Multipart → Bool
   m ↦ m.state = After
 
 each_step : Multipart × Array Byte × ℤ × List Event → Multipart × List Event ✗ BadMultipart
-  trust finishes
+  shrinks m, b, at, _ ↦ (#b - at, m.state ▷ (AfterMark ↦ 2; _ ↦ 1))
   m, b, at, found  ↦ m.state ▷ (
       Before ↦ place_of_all b m.mark at ▷ (
           Some place ↦ each_step (m {state = AfterMark}) b (place + #m.mark) found;
@@ -49,7 +49,8 @@ each_step : Multipart × Array Byte × ℤ × List Event → Multipart × List E
       After ↦ (m, reverse found))
 
 in_content : Multipart × Array Byte × ℤ × List Event → Multipart × List Event ✗ BadMultipart
-  m, b, at, found ↦ place_of_all b m.mark at ▷ (
+  shrinks _, b, at, _ ↦ (#b - at, 0)
+  m, b, at, found  ↦ place_of_all b m.mark at ▷ (
       Some place ↦ each_step (m {state = AfterMark}) b (place + #m.mark) (Ends ∷ with_content b at place found);
       None ↦ safe_end b m.mark (larger_of at (#b - #m.mark + 1)) ▷ (end ↦ kept m b end (with_content b at end found)))
 
@@ -79,7 +80,7 @@ gathered : List Event × List Part × List (Array Byte) → List Part
 
 part_name : List (Text × Text) → Maybe (Text × Maybe Text)
   headers ↦ find_first headers (key, _ ↦ lower key = "content-disposition") ▷ (
-      Some (_, value) ↦ (holds value "*=" ▷ (True ↦ parameters value ▷ (_, settings ↦ settings); False ↦ form_settings (after_mark (characters value)) [])) ▷ (settings ↦ (setting settings "name", setting settings "filename") ▷ (
+      Some (_, value) ↦ (holds value "*=" ▷ (True ↦ parameters value ▷ (_, settings ↦ settings); False ↦ form_settings (characters value) ToMark [])) ▷ (settings ↦ (setting settings "name", setting settings "filename") ▷ (
       Some name, file ↦ Some (name, file);
       _ ↦ None));
       None ↦ None)
@@ -87,27 +88,28 @@ part_name : List (Text × Text) → Maybe (Text × Maybe Text)
 setting : List (Text × Text) × Text → Maybe Text
   settings, wanted ↦ find_first settings (key, _ ↦ key = wanted) ▷ (Some (_, value) ↦ Some value; None ↦ None)
 
-after_mark : List Char → List Char
-  ';' ∷ rest  ↦ rest
-  _ ∷ rest    ↦ after_mark rest
-  []          ↦ []
+Setting = ToMark ⊎ Key (List Char) ⊎ Unquoted Text (List Char) ⊎ Quoted Text (List Char)
 
-form_settings : List Char × List (Text × Text) → List (Text × Text)
-  trust finishes
-  [], found       ↦ reverse found
-  letters, found  ↦ taken_until letters '=' [] ▷ (key, rest ↦ rest ▷ (
-      '"' ∷ rest ↦ quoted_value rest [] ▷ (value, rest ↦ form_settings (after_mark rest) ((lower (trim key), value) ∷ found));
-      _ ↦ taken_until rest ';' [] ▷ (value, rest ↦ form_settings rest ((lower (trim key), trim value) ∷ found))))
+form_settings : List Char × Setting × List (Text × Text) → List (Text × Text)
+  ';' ∷ rest, ToMark, found             ↦ form_settings rest (Key []) found
+  _ ∷ rest, ToMark, found               ↦ form_settings rest ToMark found
+  '=' ∷ '"' ∷ rest, Key k, found        ↦ form_settings rest (Quoted (lower (trim (from_characters (reverse k)))) []) found
+  '=' ∷ rest, Key k, found              ↦ form_settings rest (Unquoted (lower (trim (from_characters (reverse k)))) []) found
+  c ∷ rest, Key k, found                ↦ form_settings rest (Key (c ∷ k)) found
+  ';' ∷ rest, Unquoted k v, found       ↦ form_settings rest (Key []) ((k, trim (from_characters (reverse v))) ∷ found)
+  c ∷ rest, Unquoted k v, found         ↦ form_settings rest (Unquoted k (c ∷ v)) found
+  '\\' ∷ '"' ∷ rest, Quoted k v, found  ↦ form_settings rest (Quoted k ('"' ∷ v)) found
+  '"' ∷ rest, Quoted k v, found         ↦ form_settings rest ToMark ((k, plain_value (from_characters (reverse v))) ∷ found)
+  c ∷ rest, Quoted k v, found           ↦ form_settings rest (Quoted k (c ∷ v)) found
+  [], Key (c ∷ cs), found               ↦ reverse ((lower (trim (from_characters (reverse (c ∷ cs)))), "") ∷ found)
+  [], Unquoted k v, found               ↦ reverse ((k, trim (from_characters (reverse v))) ∷ found)
+  [], Quoted k v, found                 ↦ reverse ((k, plain_value (from_characters (reverse v))) ∷ found)
+  [], _, found                          ↦ reverse found
 
-taken_until : List Char × Char × List Char → Text × List Char
-  [], _, found             ↦ (from_characters (reverse found), [])
-  c ∷ rest, wanted, found  ↦ c = wanted ▷ (True ↦ (from_characters (reverse found), rest); False ↦ taken_until rest wanted (c ∷ found))
-
-quoted_value : List Char × List Char → Text × List Char
-  '\\' ∷ '"' ∷ rest, found  ↦ quoted_value rest ('"' ∷ found)
-  '"' ∷ rest, found         ↦ (plain_value (from_characters (reverse found)), rest)
-  c ∷ rest, found           ↦ quoted_value rest (c ∷ found)
-  [], found                 ↦ (plain_value (from_characters (reverse found)), [])
+law form_settings
+  ∀ n : 0‥12, quoted : Bool, closed : Bool. form_settings (characters t) ToMark [] = [("key", "a"), ("x", expected)]
+      where v = decimal n, expected = quoted ▷ (True ↦ v ⧺ ";\""; False ↦ v),
+            t = "form; key= a ; X=" ⧺ (quoted ▷ (True ↦ "\"" ⧺ v ⧺ ";\\\"" ⧺ (closed ▷ (True ↦ "\";"; False ↦ "")); False ↦ v ⧺ (closed ▷ (True ↦ ";"; False ↦ ""))))
 
 plain_value : Text → Text
   t ↦ replaced (replaced (replaced t "%22" "\"") "%0D" "\r") "%0A" "\n"
