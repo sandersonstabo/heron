@@ -249,6 +249,8 @@ An array that is being filled is an `(Array A)¹`. Since there is only one user,
 
 A failure that passes through a function abandons the values it held.
 
+Stopping abandons values in the same way. `stop r` abandons what the started script held, and so does the end of the script that owns it. In `m ⨟ n`, when `n` halts first, what the state of `m` held is abandoned. The function that finishes such a value is then never called. Memory is freed, and files and connections close with the script that holds them, but any other last step is skipped. Let a task end by itself, and use `wait`, when its last step matters.
+
 ## Machines
 
 A machine is a tuple `(S, s₀, δ)`. The states `S` are tagged data and may be infinite. This extends Mealy's machines, which are finite and send exactly one output per input. For a machine of type `A ⇝ B ✗ E`:
