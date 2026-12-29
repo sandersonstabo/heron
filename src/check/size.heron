@@ -1,7 +1,8 @@
-gives least, size_at, column, Arc ⊎, Linear ⊎, Size ⊎, Sizes ⊎, Result ⊎, Returned ⊎, Progress ⊎, carried, unknown_result, upper, lower, unknown_size, no_sizes, size_of, parts_of, one_or_tuple, below, bind_size, bind_sizes, results_from, shape_key, pattern_key, bind_local, learn_fact, facts_in, is_bounded, linear_sum, linear_scaled, parameter
+gives least, is_least_item, typed_sizes, learn_access, size_at, column, Arc ⊎, Linear ⊎, Size ⊎, Sizes ⊎, Result ⊎, Returned ⊎, Progress ⊎, carried, unknown_result, upper, lower, unknown_size, no_sizes, size_of, parts_of, one_or_tuple, below, bind_size, bind_sizes, results_from, shape_key, pattern_key, bind_local, learn_fact, facts_in, is_bounded, linear_sum, linear_scaled, parameter
 
 use data/list
 use data/table
+use check/type
 use syntax/tree
 use std/data/list (range, zip)
 use std/text/text (characters)
@@ -13,7 +14,7 @@ Size     = Size (List Arc) Estimate (List Arc)
 Sizes    = Sizes (Table Size) (List Linear) (Table Result)
 Result   = Best ⊎ Parts (List Returned)
 Returned = Returned (List Arc) Progress (List Arc)
-Progress = Unrelated ⊎ Nonnegative ⊎ Forward ℤ Bool (Maybe ℤ)
+Progress = Unrelated ⊎ Reach Linear (List Linear) ⊎ Made (List Returned)
 
 unknown_result = Parts [Returned [] Unrelated []]
 
@@ -23,7 +24,7 @@ no_sizes : Table Result → Sizes
   results ↦ Sizes Empty [] results
 
 parameter : ℤ → Size
-  i ↦ Size [Arc i False] (EqualTo (Linear 0 [(i, 1)])) [Arc i False]
+  i ↦ Size [Arc i False] (i < 1024 ▷ (True ↦ EqualTo (Linear 0 [(i, 1)]); False ↦ Unmeasured)) [Arc i False]
 
 below : Size → Size
   Size arcs _ depths ↦ Size (all_strict arcs) Unmeasured (all_strict depths)
@@ -64,30 +65,35 @@ linear_scaled : Linear × ℤ → Linear
   Linear a xs, k  ↦ Linear (a * k) (map xs (i, n ↦ (i, n * k)))
 
 size_of : Sizes × Expr → Size
-  Sizes known _ _, Name _ [w]       ↦ find known w ▷ (Some size ↦ size; None ↦ unknown_size)
-  _, Constant _ (Whole n)           ↦ Size [] (EqualTo (Linear n [])) []
-  sizes, Unary _ "-" e              ↦ measured (linear_of sizes e ▷ (Some l ↦ Some (linear_scaled l (-1)); None ↦ None))
-  sizes, Binary _ "+" a b           ↦ added_sizes (size_of sizes a) (size_of sizes b)
-  sizes, Binary _ "-" a b           ↦ measured (combined (linear_of sizes a) (linear_of sizes b) (-1))
-  sizes, Binary _ "*" a (Constant _ (Whole k))  ↦ measured (scaled (linear_of sizes a) k)
-  sizes, Binary _ "*" (Constant _ (Whole k)) a  ↦ measured (scaled (linear_of sizes a) k)
+  Sizes known _ results, Name _ [w]   ↦ find known w ▷ (Some size ↦ size; None ↦ (find results w ▷ (Some (Parts [part]) ↦ through [] part; _ ↦ unknown_size)))
+  _, Constant _ (Whole n)             ↦ Size [] (EqualTo (Linear n [])) []
+  sizes, Unary _ "-" e                ↦ measured (linear_of sizes e ▷ (Some l ↦ Some (linear_scaled l (-1)); None ↦ None))
+  sizes, Binary _ "+" a b             ↦ added_sizes (size_of sizes a) (size_of sizes b)
+  sizes, Binary _ "-" a b             ↦ measured (combined (linear_of sizes a) (linear_of sizes b) (-1))
+  sizes, Binary _ "*" a (Constant _ (Whole k))  ↦ multiplied (size_of sizes a) k
+  sizes, Binary _ "*" (Constant _ (Whole k)) a  ↦ multiplied (size_of sizes a) k
+  sizes, Binary _ "*" a b             ↦ never_below_zero (is_natural (size_of sizes a) ∧ is_natural (size_of sizes b))
+  _, Apply _ (Name _ ["%residue"]) _  ↦ never_below_zero True
+  _, Binary _ "mod" _ (Constant _ (Whole k))  ↦ never_below_zero (k > 0)
+  _, Binary _ "^" (Constant _ (Whole k)) _  ↦ never_below_zero (k ≥ 0)
+  sizes, Apply _ (Name _ ["%item_at"]) [xs, _]  ↦ never_below_zero (has_natural_items sizes (size_of sizes xs))
   sizes, Binary _ "/" a (Constant _ (Whole k))  ↦ divided sizes (linear_of sizes a) k
-  Sizes known _ _, Tag _ w          ↦ rebuilt known (Some w)
+  Sizes known _ _, Tag _ w            ↦ built_from (rebuilt known (Some w)) [] []
   Sizes known facts results, Apply _ (Tag a w) es  ↦ built_from (rebuilt known (shape_key (Apply a (Tag a w) es))) es (map es (e ↦ size_of (Sizes known facts results) e))
-  sizes, Tuple _ es                 ↦ built_from unknown_size es (map es (e ↦ size_of sizes e))
-  Sizes known _ _, Items _ []       ↦ rebuilt known (Some "[]")
-  sizes, Items _ es                 ↦ Size [] Unmeasured (depth_of es (map es (e ↦ size_of sizes e)))
+  sizes, Tuple _ es                   ↦ built_from unknown_size es (map es (e ↦ size_of sizes e))
+  Sizes known _ _, Items _ []         ↦ rebuilt known (Some "[]")
+  sizes, Items _ es                   ↦ Size [] Unmeasured (depth_of es (map es (e ↦ size_of sizes e)))
   Sizes known facts results, Binary a "∷" b c  ↦ with_depth (rebuilt known (shape_key (Binary a "∷" b c))) (list_depth (Sizes known facts results) b c)
-  sizes, Unary _ "#" e              ↦ measured (linear_of sizes e)
+  sizes, Unary _ "#" e                ↦ measured (linear_of sizes e)
   sizes, Apply _ (Name _ ["%part"]) [_, _, n]  ↦ measured (linear_of sizes n)
   sizes, Apply _ (Name _ ["%shelf"]) [_, n, _]  ↦ measured (linear_of sizes n)
   sizes, Apply _ (Name _ ["%join"]) [a, b]  ↦ measured (combined (linear_of sizes a) (linear_of sizes b) 1)
   _, Apply _ (Name _ ["%row"]) (_ ∷ es)  ↦ Size [] (EqualTo (Linear (#es) [])) []
   sizes, Apply _ (Name _ [w]) (a ∷ _)  ↦ measured (linear_of sizes a)   when keeps_size w
-  sizes, Apply at (Name a [g]) es   ↦ only_size (parts_of sizes (Apply at (Name a [g]) es))
-  sizes, Apply at (Choice b cs) es  ↦ only_size (parts_of sizes (Apply at (Choice b cs) es))
+  sizes, Apply _ (Name _ [g]) es      ↦ only_size (called_parts sizes g es)
+  sizes, Apply at (Choice b cs) es    ↦ only_size (parts_of sizes (Apply at (Choice b cs) es))
   sizes, Binary at "▷" e (Choice b cs)  ↦ only_size (parts_of sizes (Binary at "▷" e (Choice b cs)))
-  _, _                              ↦ unknown_size
+  _, _                                ↦ unknown_size
 
 only_size : List Size → Size
   [size]  ↦ size
@@ -129,6 +135,41 @@ law upper
 
 keeps_size : Text → Bool
   w ↦ contains ["%size", "%put_at", "%system_put_word", "%system_copy", "%system_repeat", "%thaw", "%freeze"] w
+
+never_below_zero : Bool → Size
+  True   ↦ Size [] (AtLeast (Linear 0 []) []) []
+  False  ↦ unknown_size
+
+is_natural : Size → Bool
+  size ↦ lower size ▷ (Some (Linear c []) ↦ c ≥ 0; _ ↦ False)
+
+least_item : ℤ → ℤ
+  k ↦ k * 1024 + 2047
+
+is_least_item : ℤ → Bool
+  k ↦ k mod 1024 = 1023
+
+has_natural_items : Sizes × Size → Bool
+  sizes, Size _ (EqualTo (Linear 0 [(k, 1)])) _  ↦ is_bounded sizes (Linear 0 [(least_item k, 1)])
+  _, _  ↦ False
+
+facts_of_types : List Type × ℤ → List Linear
+  _, 1024                       ↦ []
+  [], _                         ↦ []
+  Range (Some low) _ ∷ rest, i  ↦ Linear (-low) [(i, 1)] ∷ facts_of_types rest (i + 1)
+  Con "Array" (Range (Some low) _ ∷ _) ∷ rest, i  ↦ Linear 0 [(least_item i, 1)] ∷ facts_of_types rest (i + 1)   when low ≥ 0
+  _ ∷ rest, i                   ↦ facts_of_types rest (i + 1)
+
+typed_sizes : List Type × Table Result → Sizes
+  types, results ↦ Sizes Empty (facts_of_types types 0) results
+
+learn_access : Sizes × Expr → Sizes
+  Sizes known facts results, Apply _ (Name _ ["%item_at"]) [xs, i]  ↦ Sizes known (within ⧺ facts) results
+      where sizes = Sizes known facts results, at = lower (size_of sizes i), within = positive (linear_of sizes xs) at (-1)
+  sizes, _  ↦ sizes
+
+multiplied : Size × ℤ → Size
+  size, k ↦ scaled (upper size) k ▷ (Some l ↦ measured (Some l); None ↦ never_below_zero (k ≥ 0 ∧ is_natural size))
 
 scaled : Maybe Linear × ℤ → Maybe Linear
   Some l, k  ↦ Some (linear_scaled l k)   when k ≠ 0
@@ -193,14 +234,19 @@ joined_keys : Text × List (Maybe Text) → Maybe Text
 parts_of : Sizes × Expr → List Size
   trust finishes
   sizes, Tuple _ es                    ↦ map es (e ↦ size_of sizes e)
-  Sizes known facts results, Apply _ (Name _ [g]) es  ↦ find results g ▷ (
+  Sizes known facts results, Apply at (Name b [g]) es  ↦ find results g = None ▷ (
+      True ↦ [size_of (Sizes known facts results) (Apply at (Name b [g]) es)];
+      False ↦ called_parts (Sizes known facts results) g es)
+  sizes, Apply at (Choice _ cs) es     ↦ chosen_parts sizes (parts_of sizes (one_or_tuple at es)) cs
+  sizes, Binary _ "▷" e (Choice _ cs)  ↦ chosen_parts sizes (parts_of sizes e) cs
+  sizes, e                             ↦ [size_of sizes e]
+
+called_parts : Sizes × Text × List Expr → List Size
+  Sizes known facts results, g, es ↦ find results g ▷ (
       Some (Parts [Returned [] Unrelated []]) ↦ [unknown_size];
       Some (Parts parts) ↦ map parts (part ↦ through inputs part)
       where inputs = map es (e ↦ size_of (Sizes known facts results) e);
       _ ↦ [unknown_size])
-  sizes, Apply at (Choice _ cs) es     ↦ chosen_parts sizes (parts_of sizes (one_or_tuple at es)) cs
-  sizes, Binary _ "▷" e (Choice _ cs)  ↦ chosen_parts sizes (parts_of sizes e) cs
-  sizes, e                             ↦ [size_of sizes e]
 
 chosen_parts : Sizes × List Size × List Clause → List Size
   sizes, given_sizes, cs ↦ fold cs None (found, Clause _ handles ps out _ ls ↦ out ▷ (
@@ -214,27 +260,40 @@ common_sizes : List Size × List Size → List Size
 
 each_common : List Size × List Size → List Size
   a ∷ as_, b ∷ bs  ↦ common_size a b ∷ each_common as_ bs
-  _, _             ↦ []
+  [], bs           ↦ bs
+  as_, []          ↦ as_
 
 common_size : Size × Size → Size
   Size a x left, Size b y right ↦ Size (shared a b) (common_estimate x y) (shared left right)
 
 common_estimate : Estimate × Estimate → Estimate
-  Built a, Built b  ↦ Built (common_sizes a b)   when #a = #b
-  a, b              ↦ a = b ▷ (True ↦ a; False ↦ Unmeasured)
+  Built a, Built b  ↦ Built (each_common a b)
+  a, b              ↦ a   when a = b
+  a, b              ↦ (lower (Size [] a []), lower (Size [] b [])) ▷ (
+      Some (Linear c xs), Some (Linear d ys) ↦ AtLeast (Linear (c < d ▷ (True ↦ c; False ↦ d)) xs) (keep (carried (Size [] a [])) (fact ↦ any (carried (Size [] b [])) (other ↦ fact = other))) when xs = ys;
+      _, _ ↦ Unmeasured)
 
 through : List Size × Returned → Size
   inputs, Returned arcs step depths ↦ Size (flatten (map arcs (Arc k strict ↦ size_at inputs k ▷ (Size inner _ _ ↦ raised_arcs inner strict)))) (advanced inputs step)
       (flatten (map depths (Arc k strict ↦ size_at inputs k ▷ (Size _ _ inner ↦ raised_arcs inner strict))))
 
 advanced : List Size × Progress → Estimate
-  _, Unrelated                    ↦ Unmeasured
-  _, Nonnegative                  ↦ AtLeast (Linear 0 []) []
-  inputs, Forward i strict limit  ↦ lower start ▷ (
-      Some (Linear c xs) ↦ AtLeast (Linear (strict ▷ (True ↦ c + 1; False ↦ c)) xs) (together (carried start) bound);
+  _, Unrelated                       ↦ Unmeasured
+  inputs, Made parts                 ↦ Built (map parts (part ↦ through inputs part))
+  inputs, Reach (Linear c xs) facts  ↦ replaced inputs facts xs False (Linear c []) ▷ (
+      Some l ↦ AtLeast l (fold (flatten (map xs (i, _ ↦ carried (column inputs i)))) (map_some facts (Linear b ys ↦ replaced inputs [] ys True (Linear b []))) (found, fact ↦ together found [fact]));
       None ↦ Unmeasured)
-      where start = column inputs i,
-            bound = limit ▷ (Some j ↦ positive (upper (column inputs j)) (lower start) 0; None ↦ [])
+
+map_some : List Linear × (Linear → Maybe Linear) → List Linear
+  facts, f ↦ flatten (map facts (fact ↦ f fact ▷ (Some l ↦ [l]; None ↦ [])))
+
+replaced : List Size × List Linear × List (ℤ × ℤ) × Bool × Linear → Maybe Linear
+  _, _, [], _, l                          ↦ Some l
+  inputs, facts, (i, n) ∷ rest, above, l  ↦ ((n > 0) = above ▷ (True ↦ upper (column inputs i); False ↦ lower (column inputs i))) ▷ (
+      Some other ↦ replaced inputs facts rest above (linear_sum l (linear_scaled other n));
+      None ↦ keep facts (Linear _ ys ↦ n > 0 ∧ ¬ above ∧ ys = [(i, 1)]) ▷ (
+      Linear b _ ∷ _ ↦ replaced inputs facts rest above (linear_sum l (Linear (-(b * n)) []));
+      [] ↦ None))
 
 raised_arcs : List Arc × Bool → List Arc
   arcs, strict ↦ map arcs (Arc i other ↦ Arc i (strict ∨ other))
@@ -256,7 +315,9 @@ results_from : Sizes × List Local × Outcome → Result
 
 no_success : Sizes × Expr → Bool
   Sizes _ _ results, Apply _ (Name _ [g]) _  ↦ find results g = Some Best
-  _, _  ↦ False
+  sizes, Unary _ _ e     ↦ no_success sizes e
+  sizes, Binary _ w a b  ↦ contains ["+", "-", "*", "/", "mod"] w ∧ (no_success sizes a ∨ no_success sizes b)
+  _, _                   ↦ False
 
 result_from : Sizes × Expr → Result
   trust finishes
@@ -268,19 +329,21 @@ result_from : Sizes × Expr → Result
   Sizes known facts results, e         ↦ Parts (map (parts_of (Sizes known facts results) e) (size ↦ returned facts size))
 
 returned : List Linear × Size → Returned
-  facts, size ↦ size ▷ (Size arcs _ depths ↦ Returned arcs (lower size ▷ (
-      Some (Linear c [(i, 1)]) ↦ Forward i (c > 0) (limit_of i (facts ⧺ carried size)) when c ≥ 0;
-      _ ↦ Unrelated)) depths)
+  facts, size ↦ returned_within facts size 2
 
-limit_of : ℤ × List Linear → Maybe ℤ
-  _, []                              ↦ None
-  i, Linear c [(k, -1), (j, 1)] ∷ _  ↦ Some j   when k = i ∧ c ≤ 0
-  i, Linear c [(j, 1), (k, -1)] ∷ _  ↦ Some j   when k = i ∧ c ≤ 0
-  i, _ ∷ rest                        ↦ limit_of i rest
+returned_within : List Linear × Size × ℤ → Returned
+  facts, Size arcs estimate depths, levels ↦ Returned arcs (estimate ▷ (
+      Built sizes ↦ levels > 0 ▷ (True ↦ Made (map sizes (size ↦ returned_within facts size (levels - 1))); False ↦ Unrelated);
+      Unmeasured ↦ Unrelated;
+      EqualTo l ↦ Reach l (told facts);
+      AtLeast l more ↦ Reach l (told (together facts more)))) depths
 
-law limit_of
-  ∀ i : ℤ, j : ℤ, c : ℤ. limit_of i [Linear c terms] = expected ∧ limit_of i [Linear c (reverse terms)] = expected   when i ≠ j
-      where terms = [(j, 1), (i, -1)], expected = c ≤ 0 ▷ (True ↦ Some j; False ↦ None)
+told : List Linear → List Linear
+  facts ↦ first_few 6 facts
+
+first_few : ∀ A. ℤ × List A → List A
+  n, x ∷ xs  ↦ x ∷ first_few (n - 1) xs   when n > 0
+  _, _       ↦ []
 
 least : Result × Result → Result
   Best, other       ↦ other
@@ -298,11 +361,26 @@ common : List Returned × List Returned → List Returned
   _, _  ↦ []
 
 both : Progress × Progress → Progress
-  Forward i a x, Forward j b y  ↦ Forward i (a ∧ b) (x = y ▷ (True ↦ x; False ↦ None))   when i = j
-  _, _                          ↦ Unrelated
+  Made a, Made b  ↦ Made (either_made a b)
+  Reach (Linear c xs) f, Reach (Linear d ys) g  ↦ settled_step c d ▷ (Some k ↦ Reach (Linear k xs) (keep f (fact ↦ any g (other ↦ fact = other))); None ↦ Unrelated)   when xs = ys
+  _, _            ↦ Unrelated
+
+settled_step : ℤ × ℤ → Maybe ℤ
+  c, d  ↦ Some c   when c = d
+  c, d  ↦ Some 1   when c ≥ 1 ∧ d ≥ 1
+  c, d  ↦ Some 0   when c ≥ 0 ∧ d ≥ 0
+  _, _  ↦ None
+
+either_made : List Returned × List Returned → List Returned
+  Returned a x left ∷ as_, Returned b y right ∷ bs  ↦ Returned (shared a b) (both x y) (shared left right) ∷ either_made as_ bs
+  [], bs   ↦ bs
+  as_, []  ↦ as_
 
 law both
-  ∀ i : ℤ, j : ℤ, a : Bool, b : Bool, x : Maybe ℤ, y : Maybe ℤ. both (Forward i a x) (Forward j b y) = (i = j ▷ (True ↦ Forward i (a ∧ b) (x = y ▷ (True ↦ x; False ↦ None)); False ↦ Unrelated))
+  ∀ c : ℤ, d : ℤ, n : ℤ, xs : List (ℤ × ℤ), f : List Linear, g : List Linear. both (Reach (Linear c xs) f) (Reach (Linear d xs) g) ▷ (
+      Reach (Linear k ys) facts ↦ k ≤ c ∧ k ≤ d ∧ ys = xs ∧ every facts (fact ↦ any f (other ↦ other = fact) ∧ any g (other ↦ other = fact));
+      _ ↦ c < 0 ∨ d < 0)
+  ∀ c : ℤ, i : ℤ, j : ℤ. both (Reach (Linear c [(i, 1)]) []) (Reach (Linear c [(j, 1)]) []) = (i = j ▷ (True ↦ Reach (Linear c [(i, 1)]) []; False ↦ Unrelated))
 
 divided : Sizes × Maybe Linear × ℤ → Size
   sizes, Some (Linear c [(i, 1)]), k  ↦ Size [Arc i True] Unmeasured []   when k > 1 ∧ c ≤ 0 ∧ is_bounded sizes (Linear (-1) [(i, 1)])
