@@ -1,0 +1,117 @@
+use check/known (known_from)
+use check/program (reviewed_item)
+use check/sources (small_prelude)
+use core/evaluate (Data, Halt, evaluated, new_run)
+use core/term (Def, small)
+use data/list
+use data/table
+use generate/program (defs_in, global_of, table_of)
+use names/resolve (resolve)
+use names/scope (File, prelude_name)
+use std/data/list (range)
+use std/text/text (starts_with)
+use syntax/parser (parse)
+use syntax/tree (Definition)
+use tool/report (unproved)
+
+Inspection = Invalid ⊎ Inspected (List (ℤ × Text)) (Table Def)
+
+path = "std/probe"
+
+inspected : Text → Inspection
+  source ↦ (parse small_prelude, parse source) ▷ (standard, ds ↦ examined standard source ds; ✗ _ ↦ Invalid)
+
+law inspected
+  ∀ k : 0‥2. inspected (prefix ⧺ "/ b\n") ▷ (Inspected sites _ ↦ sites = (k = 0 ▷ (True ↦ [(scalars prefix, "/")]; False ↦ [])); Invalid ↦ False)
+      where t = k ▷ (0 ↦ "ℤ"; 1 ↦ "F32"; _ ↦ "F64"), prefix = "f : " ⧺ t ⧺ " × " ⧺ t ⧺ " → " ⧺ t ⧺ "\n  a, b ↦ a "
+  ∀ piped : Bool. inspected (prefix ⧺ call) ▷ (Inspected sites _ ↦ sites = [(scalars prefix, "scalar")]; Invalid ↦ False)
+      where (prefix, call) = piped ▷ (True ↦ ("f : ℤ → Char\n  i ↦ i ▷ ", "scalar\n"); False ↦ ("apply : (ℤ → Char) × ℤ → Char\n  g, i ↦ g i\n\nf : ℤ → Char\n  i ↦ apply ", "scalar i\n"))
+  ∀ script : Bool. inspected (first ⧺ "/" ⧺ second ⧺ "item_at [1,2] i" ⧺ last) ▷ (Inspected sites _ ↦ sites = [(scalars first, "/"), (scalars first + 1 + scalars second, "item_at")]; Invalid ↦ False)
+      where (first, second, last) = script ▷ (
+            True ↦ ("f : ℤ ⇝¹ ℤ\n  i ⇒\n    x ← answer (1 ", " i)\n    y = ", "\n    ! x + y\n");
+            False ↦ ("f : ℤ ⇝ ℤ\n  A\n  A ? ⊣ ⇒ ⊣\n  A ? i ! 1 ", " i + ", " ⇒ A\n"))
+  ∀ by : 0‥3. inspected (prefix ⧺ "/ " ⧺ decimal by ⧺ "\ny = x + x\n") ▷ (Inspected sites _ ↦ sites = (by = 0 ▷ (True ↦ [(scalars prefix, "/")]; False ↦ [])); Invalid ↦ False)
+      where prefix = "x = 1 "
+  ∀ i : 0‥2. inspected (prefix ⧺ "item_at [" ⧺ decimal i ⧺ "] j\n") ▷ (Inspected sites _ ↦ sites = [(scalars prefix, "item_at")]; Invalid ↦ False)
+      where prefix = "read : (Array ℤ × ℤ → ℤ) × Array ℤ × ℤ → ℤ\n  f, a, i ↦ f a i\n\nx : ℤ → ℤ\n  j ↦ read "
+  ∀ copy : Bool. inspected (prefix ⧺ name ⧺ " args\n") ▷ (Inspected sites _ ↦ sites = [(scalars prefix, name)]; Invalid ↦ False)
+      where (name, source) = copy ▷ (True ↦ ("system_copy", "Array ℤ × "); False ↦ ("system_repeat", "")),
+            prefix = "f : (Array ℤ)¹ × ℤ × " ⧺ source ⧺ "ℤ × ℤ → (Array ℤ)¹\n  args ↦ "
+  ∀ n : 0‥2. inspected (prefix ⧺ middle ⧺ "item_at a j\n") ▷ (Inspected sites _ ↦ sites = [(scalars prefix, "item_at"), (scalars (prefix ⧺ middle), "item_at")]; Invalid ↦ False)
+      where prefix = "f : Array ℤ × ℤ × ℤ → ℤ\n  a, i, j ↦ ", middle = "item_at a (i + " ⧺ decimal n ⧺ ") + "
+
+examined : List Definition × Text × List Definition → Inspection
+  standard, source, ds ↦ errors = [] ∧ every checked (_, _, wrong ↦ wrong = []) ▷ (
+      True ↦ Inspected (flatten (map checked (_, notes, _ ↦ unproved notes))) (table_of (flatten (map sound (item ↦ defs_in globals item))))
+      where sound = map checked (item, _, _ ↦ item), globals = global_of known sound;
+      False ↦ Invalid)
+      where (items, errors) = resolve [File prelude_name small_prelude standard, File path source ds], known = (known_from items) {reporting = True},
+            checked = map items (item ↦ reviewed_item item True known Empty items [path] (_, _ ↦ True) (original ↦ original))
+
+fault_code : Text → Text
+  "/"             ↦ "[DIVISION_BY_ZERO]"
+  "mod"           ↦ "[DIVISION_BY_ZERO]"
+  "array"         ↦ "[SIZE_NEGATIVE]"
+  "system_field"  ↦ "a field is missing"
+  "scalar"        ↦ "[NOT_A_SCALAR]"
+  _               ↦ "[INDEX_OUTSIDE]"
+
+stopped : Table Def × Text × ℤ → Maybe Bool
+  defs, name, i ↦ evaluated defs ("result@" ⧺ path) [Number (small i)] (new_run 10000) ▷ (
+      [Number _], _ ↦ Some False;
+      ✗ Stuck why ↦ Some True when starts_with why (fault_code name) ∨ name = "system_part" ∧ why = "a text slice cut through a character";
+      ✗ _ ↦ None;
+      _ ↦ None)
+
+source_of : ℤ × ℤ × Text → Text
+  low, high, e ↦ "Digit = 0‥255\n\nrow : Digit^8 = [1,2,3,4,5,6,7,8]\n\nresult : " ⧺ decimal low ⧺ "‥" ⧺ decimal high ⧺ " → ℤ\n  i ↦ " ⧺ e ⧺ "\n"
+
+reported : ℤ × ℤ × Text × Text × (ℤ → Bool) → Bool
+  low, high, name, e, faults ↦ inspected (source_of low high e) ▷ (
+      Inspected sites defs ↦ map sites (_, w ↦ w) = (any inputs faults ▷ (True ↦ [name]; False ↦ [])) ∧ every inputs (i ↦ stopped defs name i = Some (faults i));
+      Invalid ↦ False)
+      where inputs = range low high
+
+law reported
+  ∀ low : -2‥2, width : 0‥3. reported low (low + width) "/" "12 / i" (i ↦ i = 0) ∧ reported low (low + width) "mod" "12 mod i" (i ↦ i = 0)
+  ∀ low : -2‥9, width : 0‥2. reported low (low + width) "array" "#(freeze (array i 0))" (i ↦ i < 0)
+      ∧ reported low (low + width) "array" "#a where a = freeze (array i 0)" (i ↦ i < 0)
+  ∀ low : -2‥9, width : 0‥2. reported low high "item_at" "item_at row i" outside
+      ∧ reported low high "put_at" "#(freeze (put_at (thaw row) i 3))" outside
+      ∧ reported low high "look_at" "look_at (thaw row) i ▷ (a, x ↦ #(freeze a) + x)" outside
+      where high = low + width, outside = (i ↦ i ∉ 0‥7)
+  ∀ low : -1‥9, width : 0‥2, n : -1‥9. reported low high "part" ("#(part row i " ⧺ amount ⧺ ")") outside
+      ∧ reported low high "part" ("#a where a = part row " ⧺ amount ⧺ " i") outside
+      where high = low + width, amount = "(" ⧺ decimal n ⧺ ")", outside = (i ↦ i < 0 ∨ n < 0 ∨ i + n > 8)
+  ∀ edge : 0‥3, delta : -2‥1, width : 0‥3. reported low (low + width) "scalar" "code (scalar i)" (i ↦ i < 0 ∨ i > 0x10FFFF ∨ i ∈ 0xD800‥0xDFFF)
+      where low = delta + (edge ▷ (0 ↦ 0; 1 ↦ 0xD800; 2 ↦ 0xE000; _ ↦ 0x110000))
+  ∀ low : -1‥1, high : 2‥4. reported low high "system_field" "system_field (Some 3) i" (i ↦ i ≠ 1)
+  ∀ low : -1‥4, width : 0‥2. reported low (low + width) "system_byte" "system_byte \"AéB\" i" (i ↦ i ∉ 0‥3)
+  ∀ at : -1‥5, n : -1‥5. reported 0 0 "system_part" ("#(bytes (system_part \"AéB\" (" ⧺ decimal at ⧺ ") (" ⧺ decimal n ⧺ ")))") (_ ↦ at < 0 ∨ n < 0 ∨ at + n > 4 ∨ n > 0 ∧ (at = 2 ∨ at + n = 2))
+  ∀ low : -1‥2, high : 6‥9. reported (-2) 10 "item_at" ("item_at row i when i ≥ " ⧺ decimal low ⧺ " ∧ i ≤ " ⧺ decimal high ⧺ "\n  _ ↦ 0") outside
+      ∧ reported (-2) 10 "item_at" ("0 when i < " ⧺ decimal low ⧺ " ∨ i > " ⧺ decimal high ⧺ "\n  k ↦ item_at row k") outside
+      where outside = (i ↦ i ≥ low ∧ i ≤ high ∧ i ∉ 0‥7)
+  ∀ low : -1‥1, extra : -1‥1. reported (-2) 10 "item_at" (read ⧺ "item_at a i when " ⧺ guard ⧺ "i < " ⧺ limit) (i ↦ i ≥ low ∧ i < 8 + extra ∧ i ∉ 0‥7)
+      ∧ reported (-2) 10 "part" (read ⧺ "#(part a i 2) when " ⧺ guard ⧺ "i + 2 ≤ " ⧺ limit) (i ↦ i ≥ low ∧ i + 2 ≤ 8 + extra ∧ i ∉ 0‥6)
+      where read = "read row i\n\nread : Array Digit × ℤ → ℤ\n  a, i ↦ ", guard = decimal low ⧺ " ≤ i ∧ ", limit = "#a + (" ⧺ decimal extra ⧺ ")\n  _, _ ↦ 0"
+  ∀ k : -2‥2. reported 0 7 "item_at" ("item_at row j where j = i + (" ⧺ decimal k ⧺ ")") (i ↦ i + k ∉ 0‥7)
+      ∧ reported 0 7 "item_at" ("item_at row j when i + (" ⧺ decimal k ⧺ ") ∈ 0‥7 where j = i + (" ⧺ decimal k ⧺ ")\n  _ ↦ 0") (_ ↦ False)
+  ∀ k : -2‥2. reported (-2) 2 "/" ("1 / i when i ≠ " ⧺ decimal k ⧺ "\n  _ ↦ 0") (i ↦ i = 0 ∧ i ≠ k)
+      ∧ reported (-2) 2 "mod" ("0 when i = " ⧺ decimal k ⧺ "\n  d ↦ 1 mod d") (i ↦ i = 0 ∧ i ≠ k)
+
+internal : ℤ × Text × Text × (ℤ → Bool) → Bool
+  low, name, e, faults ↦ inspected (source_of low (low + 1) e) ▷ (
+      Inspected sites defs ↦ map sites (_, w ↦ w) = (any inputs faults ▷ (True ↦ [name]; False ↦ [])) ∧ every inputs (i ↦ faults i ∨ stopped defs name i = Some False);
+      Invalid ↦ False)
+      where inputs = [low, low + 1]
+
+law internal
+  ∀ low : -1‥8, other : -1‥8, n : -1‥9. internal low "system_copy" ("#(freeze (system_copy (thaw row) i row " ⧺ arguments ⧺ "))") copy
+      ∧ internal low "system_repeat" ("#(freeze (system_repeat (thaw row) i " ⧺ arguments ⧺ "))") repeat
+      where arguments = "(" ⧺ decimal other ⧺ ") (" ⧺ decimal n ⧺ ")",
+            copy = (i ↦ n < 0 ∨ i < 0 ∨ i + n > 8 ∨ other < 0 ∨ other + n > 8),
+            repeat = (i ↦ n < 0 ∨ i + n > 8 ∨ other < 1 ∨ other > i)
+  ∀ low : -1‥8, width : 1‥3, big : Bool. internal low "system_word_at" ("residue (system_word_at row i " ⧺ form ⧺ ")") outside
+      ∧ internal low "system_put_word" ("#(freeze (system_put_word (thaw row) i 1 " ⧺ form ⧺ "))") outside
+      ∧ internal low "system_look_word" ("system_look_word (thaw row) i " ⧺ form ⧺ " ▷ (a, x ↦ #(freeze a) + residue x)") outside
+      where form = decimal (big ▷ (True ↦ width + 4; False ↦ width)), outside = (i ↦ i < 0 ∨ i + 2^width > 8)
