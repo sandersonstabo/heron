@@ -6,7 +6,26 @@ The grammar is `heron.ebnf`, in Extended Backus-Naur Form. The tests read that f
 
 Source is UTF-8. A definition starts in column one and continues over every following indented or blank line. A file can therefore be split into definitions by looking at line starts alone. Only the raw text of a guest language contains line breaks.
 
-Inside a definition, a line indented by two spaces starts a rule, and a line under a rule indented by four spaces starts a step, unless a bracket is still open. Every other indented line continues the one before it.
+Inside a definition, a line indented by two spaces starts a rule, and a line under a rule indented by four spaces starts a step, unless a bracket is still open. Every other indented line continues the one before it. Indent with spaces.
+
+There are no comments. The name of a definition says what it is for, and a law says what it does.
+
+## Coming from another language
+
+| Elsewhere | In Heron |
+|---|---|
+| `if a then b else c` | `a ▷ (True ↦ b; False ↦ c)`, or a rule that ends with `when a` |
+| `a == b`, `a != b`, `a && b`, `a \|\| b` | `a = b`, `a ≠ b`, `a ∧ b`, `a ∨ b` |
+| `length xs`, `length text` | `#xs`, and `scalars t` or `#(bytes t)` |
+| `f(a, b)` | `f a b`. A tuple also works, as in `f (a, b)` |
+| `x -> x + 1` | `(x ↦ x + 1)` |
+| `[first, ...rest]` | `first ∷ rest` |
+| `filter`, `reduce` | `keep xs f`, `fold xs start f` |
+| `str(n)`, `int(text)` | `decimal n`, and `whole t` from `std/number/integer` |
+| `null` | `None`, with `Some x` for a value |
+| `print("hello")` | `← "hello\n" @ print` in a script that `needs print` |
+| `a: A, b: B` in a function | `f : A × B → C`, with names in the rule `a, b ↦ …` |
+| Local variables | `where x = 1, y = x + 1` below a rule, with commas, or `x = 1` on a line of a script |
 
 ## Measures
 
