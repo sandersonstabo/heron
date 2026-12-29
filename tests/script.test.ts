@@ -192,6 +192,37 @@ ${steps}
     });
   });
 
+  test("borrowers get a connection in the order they asked, also those who ask again", () => {
+    expect(
+      ran(`main : List Text → Task 𝟙 needs sleep, print
+  _ ⇒
+    pool ← reservoir 1
+    a ← start (turns pool 0 3)
+    ← 2 @ sleep
+    b ← start (turns pool 1 3)
+    ← 2 @ sleep
+    c ← start (turns pool 2 3)
+    ← 2 @ sleep
+    d ← start (turns pool 3 3)
+    ← 400 @ sleep
+
+turns : Reservoir ℤ × ℤ × ℤ → Task 𝟙 needs sleep, print
+  _, _, 0 ⇒ ! ()
+  pool, n, left ⇒
+    found ← borrow_connection pool
+    ← found ▷ (Some (ticket, _) ↦ used ticket n; None ↦ answer ())
+    ⇒ turns pool n (left - 1)
+
+used : Checkout ℤ × ℤ → Task 𝟙 needs sleep, print
+  ticket, n ⇒
+    ← decimal n @ print
+    ← 20 @ sleep
+    _ ← return_connection ticket None
+    ! ()
+`),
+    ).toMatchObject({ status: 0, stdout: "012301230123" });
+  });
+
   test("a cancelled checkout frees its place and closing a reservoir wakes waiters", () => {
     expect(
       ran(`main : List Text → Task 𝟙 needs sleep, print
