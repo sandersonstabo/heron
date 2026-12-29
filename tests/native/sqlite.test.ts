@@ -183,7 +183,7 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
       onTestFinished(() => void child.kill("SIGKILL"));
       const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
       expect((await lines.next()).value).toBe("holding");
-      expect(run(exe, "", path, "change")).toMatchObject({ status: 1, stderr: "busy 5" });
+      expect(run(exe, "", path, "change")).toMatchObject({ status: 1, stderr: "busy 5\n" });
       const reader = spawn(exe, [path, "retry"]);
       const retried = once(reader, "close");
       onTestFinished(() => void reader.kill("SIGKILL"));

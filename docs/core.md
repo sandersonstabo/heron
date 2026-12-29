@@ -506,7 +506,7 @@ A program is a file with a `main`. It is a script that takes the words after the
 main : List Text → Task ℤ ✗ Text needs read, print
 ```
 
-What it gives is the exit status, or `𝟙` for status 0. A failure is written to the error output and gives status 1. The compiler is itself such a script.
+What it gives is the exit status, or `𝟙` for status 0. A failure is written to the error output, on a line of its own, and gives status 1. The compiler is itself such a script.
 
 A program that only transforms its input can be a function from `Text` to `Text`, or to `List ℤ` for raw bytes.
 
