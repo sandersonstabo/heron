@@ -1,10 +1,10 @@
-gives SQLite, Db, Stmt, Progress ⊎, DbError ⊎, QueryError ⊎, explain, with_database, with_existing_database, db_open, db_open_existing, db_close, batch, prepare, step, finish, execute, execute_many
+gives SQLite, Db, Stmt, Progress ⊎, DbError ⊎, QueryError ⊎, explain, with_database, with_existing_database, db_open, db_open_existing, db_close, batch, prepare, step, finish, execute, execute_many, SharedDb, open_shared, ask, with_shared, close_shared
 
 use std/data/bytes (joined, little_bytes, little_number)
 use std/data/list (flatten, try_map)
 use std/database/sqlite (Plan, request, decoded)
 use std/format/sqlite_file (Value)
-use std/language/c (c, Handle, NativeError, Refused)
+use std/language/c (c, Handle, NativeError, Refused, Shared, Loan, shared, lent, given_back, loan_ended, withdrawn)
 use std/number/float (is_number)
 use "many/start.sql" as start_many
 use "many/finish.sql" as finish_many
@@ -17,6 +17,7 @@ Stmt A     = Stmt Session (Plan A)
 Progress A = More (Stmt A) A ⊎ Done Db
 DbError    = Busy ℤ Text ⊎ Sqlite ℤ ℤ Text ⊎ Invalid Text
 QueryError = QueryError Db DbError
+SharedDb   = SharedDb Text (Shared Connection)
 Bytes      = Array Byte
 Word       = ℤ mod 2^64
 
@@ -89,6 +90,78 @@ db_open_existing : Text → Task Db ✗ DbError needs opened
 
 db_close : Db → Task 𝟙 ✗ DbError needs closed
   Db s ⇒ ⇒ s @ closed ▷ (✗ e ✗ problem e)
+
+open_shared : Text → Task SharedDb ✗ DbError needs opened, run_batch
+  path ⇒
+    db         ← db_open path
+    Db session ← patient db
+    store      ← shared session
+    ! SharedDb path store
+
+ask : ∀ A. SharedDb × Plan A → Task (List A) ✗ DbError needs SQLite
+  db, plan ⇒ ⇒ lending db plan execute as_it_is
+
+with_shared : ∀ A B. SharedDb × A × (Db × A → Task (Db × B) ✗ DbError ⊎ QueryError) → Task B ✗ DbError needs SQLite
+  db, input, body ⇒ ⇒ lending db input body rolled_back
+
+close_shared : SharedDb → Task 𝟙 ✗ DbError needs closed
+  SharedDb _ store ⇒
+    idle ← withdrawn store
+    ⇒ left_over idle
+
+left_over : Maybe Session → Task 𝟙 ✗ DbError needs closed
+  None          ⇒ ! ()
+  Some session  ⇒ ⇒ db_close (Db session)
+
+lending : ∀ A B. SharedDb × A × (Db × A → Task (Db × B) ✗ DbError ⊎ QueryError) × (Db → Task Db ✗ DbError) → Task B ✗ DbError needs SQLite
+  SharedDb path store, input, body, settled ⇒
+    found        ← lent store
+    (loan, idle) = found ▷ (Some x ↦ x; None ✗ Invalid "the shared connection is closed")
+    ⇒ worked path idle input body ▷ (
+        live, x ⇒ kept loan live settled x;
+        ✗ QueryError live e ⇒ refused loan live settled e;
+        ✗ e ⇒ lost loan e)
+
+worked : ∀ A B. Text × Maybe Session × A × (Db × A → Task (Db × B) ✗ DbError ⊎ QueryError) → Task (Db × B) ✗ DbError ⊎ QueryError needs opened, run_batch
+  path, idle, input, body ⇒
+    db ← connected path idle
+    ⇒ body db input
+
+connected : Text × Maybe Session → Task Db ✗ DbError needs opened, run_batch
+  _, Some session   ⇒ ! Db session
+  "", None          ⇒ ✗ Invalid "the shared connection was lost, and its temporary database with it"
+  ":memory:", None  ⇒ ✗ Invalid "the shared connection was lost, and its temporary database with it"
+  path, None        ⇒
+    db ← db_open_existing path
+    ⇒ patient db
+
+patient : Db → Task Db ✗ DbError needs run_batch
+  db ⇒ ⇒ batch db "pragma busy_timeout = 5000" ▷ (✗ QueryError live _ ↦ live)
+
+kept : ∀ A. Loan Connection × Db × (Db → Task Db ✗ DbError) × A → Task A ✗ DbError needs closed
+  loan, live, settled, x ⇒ ⇒ settled live ▷ (db ⇒ returned loan db x; ✗ e ⇒ lost loan e)
+
+refused : ∀ A. Loan Connection × Db × (Db → Task Db ✗ DbError) × DbError → Task A ✗ DbError needs closed
+  loan, live, settled, e ⇒
+    ← kept loan live settled ()
+    ✗ e
+
+returned : ∀ A. Loan Connection × Db × A → Task A ✗ DbError needs closed
+  loan, Db session, x ⇒
+    extra ← given_back loan session
+    ← left_over extra
+    ! x
+
+lost : ∀ A. Loan Connection × DbError → Task A ✗ DbError
+  loan, e ⇒
+    ← loan_ended loan
+    ✗ e
+
+as_it_is : Db → Task Db ✗ DbError
+  db ⇒ ! db
+
+rolled_back : Db → Task Db ✗ DbError needs run_batch
+  db ⇒ ⇒ batch db "rollback" ▷ (✗ QueryError live _ ↦ live)
 
 batch : Db × Text → Task Db ✗ DbError ⊎ QueryError needs run_batch
   Db s, sql ⇒

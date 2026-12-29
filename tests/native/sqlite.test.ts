@@ -208,3 +208,38 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
     }
   });
 });
+
+test.each(["debug", "release"])("scripts share one connection in %s, and a failure stays with the one who asked", async (profile) => {
+  const program = new_path("shared");
+  invoke(compiler(), "build", "--profile=" + profile, join(root, "shared.heron"), program);
+  const taken = "SQLite error 2067. UNIQUE constraint failed: notes.title";
+  const gone = "the shared connection was lost, and its temporary database with it";
+  const said = (after: string, refusal: string, later: string) => [
+    "40 writers: 40",
+    `refused: ${taken}`,
+    `transaction: ${taken}`,
+    "after a failed transaction: 41",
+    "after a forgotten transaction: 41",
+    "stopping the holder",
+    `waited: ${after}`,
+    `after a stopped holder: ${after}`,
+    ...(refusal === "" ? [] : [`refused: ${refusal}`]),
+    `once more: ${later}`,
+    "closed: the shared connection is closed",
+    "",
+  ].join("\n");
+  expect(invoke(program, new_path("shared.db"))).toBe(said("41", "", "42"));
+  const path = new_path("locked.db");
+  const other = new DatabaseSync(path);
+  other.exec("begin immediate");
+  const child = spawn(program, [path]);
+  const done = once(child, "close");
+  const lines: string[] = [];
+  createInterface({ input: child.stdout }).on("line", (line) => lines.push(line));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(lines).toEqual([]);
+  other.exec("commit");
+  expect(await done).toEqual([0, null]);
+  expect(lines).toContain("once more: 42");
+  expect(invoke(program, ":memory:")).toBe(said(gone, gone, gone));
+});

@@ -1,0 +1,97 @@
+use sqlite
+use std/database/sqlite (Plan, checked_query)
+use std/data/list (range)
+use "shared.sql" as schema
+
+reader sqlite = checked_query schema
+
+Note  = Note {id : ℤ, title : Text}
+Total = Total {total : ℤ}
+
+insert : Text → Plan Note
+  title ↦ sqlite⟦Note | insert into notes (title) values (⟨title⟩) returning id, title⟧
+
+count_all : Plan Total = sqlite⟦Total | select count(*) as total from notes⟧
+
+main : List Text → Task 𝟙 ✗ Text needs SQLite, sleep, print
+  [path] ⇒
+    connection ← open_shared path ▷ (✗ e ✗ explain e)
+    ← with_shared connection () prepared ▷ (✗ e ✗ explain e)
+    writers    ← each_started connection (range 1 40)
+    ← all_done writers
+    ← counted connection "40 writers"
+    ← said connection (insert "note 1")
+    ← said connection (insert "after a refusal")
+    ← with_shared connection () half_done ▷ (✗ e ⇒ "transaction: " ⧺ explain e ⧺ "\n" @ print)
+    ← counted connection "after a failed transaction"
+    ← with_shared connection () forgotten ▷ (✗ e ✗ explain e)
+    ← counted connection "after a forgotten transaction"
+    slow       ← start (holds connection)
+    ← 20 @ sleep
+    waiting    ← start (counted connection "waited")
+    ← 20 @ sleep
+    ← "stopping the holder\n" @ print
+    ← stop slow
+    ← wait waiting ▷ (✗ Fault t ⇒ t @ print)
+    ← counted connection "after a stopped holder"
+    held       ← start (holds connection)
+    ← 20 @ sleep
+    ← stop held
+    ← said connection (insert "right after a stop")
+    ← counted connection "once more"
+    ← close_shared connection ▷ (✗ e ✗ explain e)
+    ← counted connection "closed"
+    ⇒ close_shared connection ▷ (✗ e ✗ explain e)
+  _ ⇒ ✗ "path"
+
+prepared : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
+  db, _ ⇒
+    db ← batch db ("pragma synchronous = off;" ⧺ schema)
+    ! (db, ())
+
+half_done : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
+  db, _ ⇒
+    db      ← batch db "begin"
+    (db, _) ← execute db (insert "half")
+    (db, _) ← execute db (insert "note 1")
+    db      ← batch db "commit"
+    ! (db, ())
+
+forgotten : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
+  db, _ ⇒
+    db      ← batch db "begin"
+    (db, _) ← execute db (insert "forgotten")
+    ! (db, ())
+
+holds : SharedDb → Task 𝟙 needs SQLite, sleep
+  connection ⇒ ⇒ with_shared connection () sleeping ▷ (✗ _ ↦ ())
+
+sleeping : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite, sleep
+  db, _ ⇒
+    db      ← batch db "begin"
+    (db, _) ← execute db (insert "never kept")
+    ← 5000 @ sleep
+    ! (db, ())
+
+each_started : SharedDb × List ℤ → Task (List (Running 𝟙)) needs SQLite, print
+  _, []                 ⇒ ! []
+  connection, n ∷ rest  ⇒
+    r    ← start (said connection (insert ("note " ⧺ decimal n)))
+    more ← each_started connection rest
+    ! r ∷ more
+
+all_done : List (Running 𝟙) → Task 𝟙 needs print
+  []        ⇒ ! ()
+  r ∷ rest  ⇒
+    ← wait r ▷ (✗ Fault t ⇒ t @ print)
+    ⇒ all_done rest
+
+said : SharedDb × Plan Note → Task 𝟙 needs SQLite, print
+  connection, plan ⇒
+    failure ← ask connection plan ▷ (_ ↦ ""; ✗ e ↦ "refused: " ⧺ explain e ⧺ "\n")
+    ⇒ failure @ print
+
+counted : SharedDb × Text → Task 𝟙 needs SQLite, print
+  connection, what ⇒
+    answered ← ask connection count_all ▷ ([Total n] ↦ decimal n; _ ↦ "?"; ✗ e ↦ explain e)
+    ⇒ what ⧺ ": " ⧺ answered ⧺ "\n" @ print
