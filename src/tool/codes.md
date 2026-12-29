@@ -303,6 +303,35 @@ example : ℤ × ℤ × ℤ → ℤ
   x, low, high ↦ clamp x low high
 ```
 
+## CLOSED_FORM
+
+Group: faster
+
+The results of this loop are those of a short formula.
+
+Fix: write the formula, which takes the same time for every input.
+
+```wrong in heron lint --deep
+gives handshakes
+
+handshakes : (0‥) → 0‥
+  0  ↦ 0
+  n  ↦ n + handshakes (n - 1)
+
+law handshakes
+  ∀ n : 0‥9. handshakes n * 2 = n * n + n
+```
+
+```right in heron lint --deep
+gives handshakes
+
+handshakes : (0‥) → ℤ
+  n ↦ n * (n + 1) / 2
+
+law handshakes
+  ∀ n : 0‥9. handshakes n * 2 = n * n + n
+```
+
 ## COMMAND_UNKNOWN
 
 Group: commands
@@ -381,6 +410,68 @@ f : Text → ℤ
 
 size_of : List Char → ℤ
   cs ↦ #cs
+```
+
+## CONSTANT_FIELD
+
+Group: simpler
+
+This field gets the same value everywhere.
+
+Fix: leave the field out, and write the value where it is read.
+
+```wrong in heron lint
+gives cost
+
+Order = Order {price : ℤ, count : ℤ}
+
+ordered : ℤ → Order
+  0  ↦ Order {price = 1, count = 1}
+  n  ↦ Order {price = n, count = 1}
+
+cost : ℤ → ℤ
+  n ↦ ordered n ▷ (order ↦ order.price * order.count)
+```
+
+```right in heron lint
+gives cost
+
+Order = Order {price : ℤ, count : ℤ}
+
+ordered : ℤ → Order
+  0  ↦ Order {price = 1, count = 3}
+  n  ↦ Order {price = n, count = n}
+
+cost : ℤ → ℤ
+  n ↦ ordered n ▷ (order ↦ order.price * order.count)
+```
+
+## CONSTANT_PARAMETER
+
+Group: simpler
+
+Every call gives the same value for this input.
+
+Fix: leave the input out, and write the value in the function.
+
+```wrong in heron lint --deep
+gives table
+
+padded : Text × ℤ → Text
+  t, width ↦ scalars t ≥ width ▷ (True ↦ t; False ↦ t ⧺ " ")
+
+table : Text × Text × Bool → Text
+  a, b, _ ↦ padded a 8 ⧺ padded b 8
+```
+
+```right in heron lint --deep
+gives table
+
+padded : Text × Bool → Text
+  t, wide ↦ wide ∨ scalars t ≥ 8 ▷ (True ↦ t; False ↦ t ⧺ " ")
+
+table : Text × Text × Bool → Text
+  a, b, wide ↦ padded a wide ⧺ padded b False
 ```
 
 ## CONSTANT_RESULT
@@ -620,6 +711,40 @@ f : List ℤ → ℤ
 f : List ℤ → ℤ
   []  ↦ 0
   _   ↦ 1
+```
+
+## EQUAL_FIELDS
+
+Group: simpler
+
+These two fields always get the same value.
+
+Fix: keep one of the two.
+
+```wrong in heron lint
+gives cost
+
+Order = Order {price : ℤ, total : ℤ}
+
+ordered : ℤ → Order
+  0  ↦ Order {price = 1, total = 1}
+  n  ↦ Order {price = n, total = n}
+
+cost : ℤ → ℤ
+  n ↦ ordered n ▷ (order ↦ order.price + order.total)
+```
+
+```right in heron lint
+gives cost
+
+Order = Order {price : ℤ, total : ℤ}
+
+ordered : ℤ → Order
+  0  ↦ Order {price = 1, total = 2}
+  n  ↦ Order {price = n, total = n}
+
+cost : ℤ → ℤ
+  n ↦ ordered n ▷ (order ↦ order.price + order.total)
 ```
 
 ## EVEN_BY_HAND
@@ -975,6 +1100,41 @@ The file cannot be used until its own problem is solved.
 
 Fix: solve the problem in that file first.
 
+## FLAGS_TOGETHER
+
+Group: simpler
+
+Two fields of true or false are never seen in every combination.
+
+Fix: write one type with a tag for each case that can happen.
+
+```wrong in heron lint
+gives cost
+
+Order = Order {price : ℤ, is_paid : Bool, is_open : Bool}
+
+ordered : ℤ → Order
+  0  ↦ Order {price = 1, is_paid = True, is_open = False}
+  n  ↦ Order {price = n, is_paid = False, is_open = True}
+
+cost : ℤ → ℤ
+  n ↦ ordered n ▷ (order ↦ order.is_paid ∨ order.is_open ▷ (True ↦ order.price; False ↦ 0))
+```
+
+```right in heron lint
+gives cost
+
+State = Paid ⊎ Open
+Order = Order {price : ℤ, state : State}
+
+ordered : ℤ → Order
+  0  ↦ Order {price = 1, state = Paid}
+  n  ↦ Order {price = n, state = Open}
+
+cost : ℤ → ℤ
+  n ↦ ordered n ▷ (order ↦ order.state = Open ▷ (True ↦ order.price; False ↦ 0))
+```
+
 ## FLAG_UNKNOWN
 
 Group: commands
@@ -1135,6 +1295,61 @@ example : List ℤ → ℤ
   xs ↦ sum xs
 ```
 
+## GROUPING_DOES_NOT_MATTER
+
+Group: safer
+
+A row of calls of this function can be grouped in any way, and no law says so.
+
+Fix: write it down as a law. It allows a fold to be split into parts that run at the same time.
+
+```wrong in heron lint --deep
+gives shorter
+
+shorter : List ℤ × List ℤ → List ℤ
+  a, b ↦ #b < #a ▷ (True ↦ b; False ↦ a)
+```
+
+```right in heron lint --deep
+gives shorter
+
+shorter : List ℤ × List ℤ → List ℤ
+  a, b ↦ #b < #a ▷ (True ↦ b; False ↦ a)
+
+law shorter
+  ∀ a, b, c. shorter (shorter a b) c = shorter a (shorter b c)
+```
+
+## GROWS_SQUARED
+
+Group: faster
+
+Twice as many items take four times the work.
+
+Fix: add at the front and reverse at the end, or look things up in a `Table` or a `Set`.
+
+```wrong in heron lint --deep
+gives squares
+
+squares : List ℤ × List ℤ → List ℤ
+  [], made        ↦ made
+  x ∷ rest, made  ↦ squares rest (made ⧺ [x * x])
+
+law squares
+  ∀ n : 0‥9. squares [n, 3] [] = [n * n, 9]
+```
+
+```right in heron lint --deep
+gives squares
+
+squares : List ℤ × List ℤ → List ℤ
+  [], made        ↦ reverse made
+  x ∷ rest, made  ↦ squares rest (x * x ∷ made)
+
+law squares
+  ∀ n : 0‥9. squares [n, 3] [] = [n * n, 9]
+```
+
 ## GUARD_MAY_FAIL
 
 Group: rules
@@ -1292,6 +1507,30 @@ Fix: a name has labels of 1 to 63 bytes with dots between them, and 255 bytes at
 Group: running programs
 
 The address, the request or the answer does not follow HTTP.
+
+## IDLE_PARAMETER
+
+Group: simpler
+
+This input is only handed on to the next call and never used.
+
+Fix: leave the input out.
+
+```wrong in heron lint
+gives longest
+
+longest : List Text × Text × ℤ → ℤ
+  [], _, most             ↦ most
+  t ∷ rest, label, most  ↦ longest rest label (scalars t > most ▷ (True ↦ scalars t; False ↦ most))
+```
+
+```right in heron lint
+gives longest
+
+longest : List Text × ℤ → ℤ
+  [], most        ↦ most
+  t ∷ rest, most  ↦ longest rest (scalars t > most ▷ (True ↦ scalars t; False ↦ most))
+```
 
 ## IMPLIED_OTHER_SIDE
 
@@ -1555,6 +1794,59 @@ gives example
 
 example : ∀ A. List A × (A → Bool) × (A → Bool) → List A
   xs, f, g ↦ keep xs (x ↦ f x ∧ g x)
+```
+
+## KNOWN_FUNCTION
+
+Group: simpler
+
+This function gives the same results as one that exists already.
+
+Fix: use the function that exists.
+
+```wrong in heron lint --deep
+gives shared
+
+shared : (0‥) × (0‥) → 0‥
+  shrinks _, b ↦ b
+  a, 0  ↦ a
+  a, b  ↦ shared b (a mod b)
+```
+
+```right in heron lint --deep
+gives shared
+
+use std/number/integer (greatest_divisor)
+
+shared : (0‥) × (0‥) → ℤ
+  a, b ↦ greatest_divisor a b
+
+law shared
+  ∀ a : 0‥, b : 0‥. shared a b = shared b a
+```
+
+## KNOWN_NUMBER
+
+Group: clearer
+
+This number is a famous constant without a name.
+
+Fix: give the number a name, and use the name here.
+
+```wrong in heron lint --deep
+gives mixed
+
+mixed : ℤ mod 2^32 × ℤ mod 2^32 → ℤ mod 2^32
+  sum, item ↦ (sum ⊕ item) * 0x01000193 + item
+```
+
+```right in heron lint --deep
+gives mixed
+
+prime : ℤ mod 2^32 = 0x01000193
+
+mixed : ℤ mod 2^32 × ℤ mod 2^32 → ℤ mod 2^32
+  sum, item ↦ (sum ⊕ item) * prime + item
 ```
 
 ## LARGER_BY_HAND
@@ -2074,6 +2366,32 @@ fill : (Array Byte)¹ × ℤ → Array Byte
   b, _ ↦ freeze b
 ```
 
+## MEASURE_FOUND
+
+Group: safer
+
+This function promises to finish, and there is a number that is proved to get smaller at every call.
+
+Fix: say what gets smaller instead of asking for trust.
+
+```wrong in heron lint --deep
+gives root_between
+
+root_between : ℤ × ℤ × ℤ → ℤ
+  trust finishes
+  low, high, _  ↦ low   when high - low ≤ 1
+  low, high, n  ↦ (low + high) / 2 ▷ (middle ↦ middle * middle > n ▷ (True ↦ root_between low middle n; False ↦ root_between middle high n))
+```
+
+```right in heron lint --deep
+gives root_between
+
+root_between : ℤ × ℤ × ℤ → ℤ
+  shrinks low, high, _ ↦ high - low
+  low, high, _  ↦ low   when high - low ≤ 1
+  low, high, n  ↦ (low + high) / 2 ▷ (middle ↦ middle * middle > n ▷ (True ↦ root_between low middle n; False ↦ root_between middle high n))
+```
+
 ## MEASURE_MISPLACED
 
 Group: finishing
@@ -2338,6 +2656,28 @@ x = lenght [1]
 x = #[1]
 ```
 
+## NARROWER_RESULT
+
+Group: safer
+
+The result of this function is shown to lie in a smaller range than its type says.
+
+Fix: write the smaller range, so that callers need no test.
+
+```wrong in heron lint --deep
+gives last_digit
+
+last_digit : ℤ × Text → ℤ
+  n, _ ↦ n mod 10
+```
+
+```right in heron lint --deep
+gives last_digit
+
+last_digit : ℤ × Text → 0‥9
+  n, _ ↦ n mod 10
+```
+
 ## NATIVE_BINDING
 
 Group: packages and C
@@ -2401,6 +2741,26 @@ Group: packages and C
 The Heron port and the frozen C declaration disagree about a type, ownership or failure.
 
 Fix: use the suggested port signature, including the native error and any returned handle.
+
+## NEARLY_KNOWN_NUMBER
+
+Group: safer
+
+This number is one digit away from a famous constant.
+
+Fix: check the digits. A wrong one makes a hash that no other program agrees with.
+
+```wrong in heron lint
+gives round_constants
+
+round_constants = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dab5]
+```
+
+```right in heron lint
+gives round_constants
+
+round_constants = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5]
+```
 
 ## NEEDLESS_CHOICE
 
@@ -2510,6 +2870,92 @@ gives example
 
 example : ℤ → ℤ
   x ↦ x
+```
+
+## NEUTRAL_VALUE
+
+Group: safer
+
+This value changes nothing on either side of the function, and no law says so.
+
+Fix: write it down as a law. It is the value to start a fold with.
+
+```wrong in heron lint --deep
+gives spoken
+
+spoken : Text × Text → Text
+  "", b  ↦ b
+  a, ""  ↦ a
+  a, b   ↦ a ⧺ " and also " ⧺ b ⧺ "."
+```
+
+```right in heron lint --deep
+gives spoken
+
+spoken : Text × Text → Text
+  "", b  ↦ b
+  a, ""  ↦ a
+  a, b   ↦ a ⧺ " and also " ⧺ b ⧺ "."
+
+law spoken
+  ∀ a. spoken "" a = a ∧ spoken a "" = a
+```
+
+## NEVER_DECREASES
+
+Group: safer
+
+A larger input never gives a smaller result, and no law says so.
+
+Fix: write it down as a law.
+
+```wrong in heron lint --deep
+gives fare
+
+fare : ℤ → 0‥
+  n  ↦ 250   when n < 5
+  n  ↦ 200 + n * 10
+```
+
+```right in heron lint --deep
+gives fare
+
+fare : ℤ → 0‥
+  n  ↦ 250   when n < 5
+  n  ↦ 200 + n * 10
+
+law fare
+  ∀ a, b. a ≤ b ⊃ fare a ≤ fare b
+```
+
+## NEVER_NONE
+
+Group: simpler
+
+This function gives a `Maybe`, and it is never `None`.
+
+Fix: give the value itself, and leave out the case for `None` at the calls.
+
+```wrong in heron lint --deep
+gives shown
+
+name_of : ℤ × Text → Maybe Text
+  0, _  ↦ Some "nobody"
+  _, t  ↦ Some t
+
+shown : ℤ × Text → Text
+  n, t ↦ name_of n t ▷ (Some w ↦ w; None ↦ "")
+```
+
+```right in heron lint --deep
+gives shown
+
+name_of : ℤ × Text → Maybe Text
+  0, _  ↦ None
+  _, t  ↦ Some t
+
+shown : ℤ × Text → Text
+  n, t ↦ name_of n t ▷ (Some w ↦ w; None ↦ "")
 ```
 
 ## NOTHING_CONTINUES
@@ -2963,6 +3409,31 @@ other : ℤ → ℤ
 
 law twice
   ∀ n. twice n = other n
+```
+
+## ORDER_DOES_NOT_MATTER
+
+Group: safer
+
+The two inputs of this function can change places, and no law says so.
+
+Fix: write it down as a law, so that a change that breaks it is noticed.
+
+```wrong in heron lint --deep
+gives distance
+
+distance : ℤ × ℤ → 0‥
+  a, b ↦ a > b ▷ (True ↦ (a - b) * 3; False ↦ (b - a) * 3)
+```
+
+```right in heron lint --deep
+gives distance
+
+distance : ℤ × ℤ → 0‥
+  a, b ↦ a > b ▷ (True ↦ (a - b) * 3; False ↦ (b - a) * 3)
+
+law distance
+  ∀ a, b. distance a b = distance b a
 ```
 
 ## OUTSIDE_BY_HAND
@@ -3713,6 +4184,29 @@ m : ℤ ⇝¹ ℤ
   Go ? n  ! n
 ```
 
+## SETTLED_CONDITION
+
+Group: safer
+
+This comparison always has the same outcome here.
+
+Fix: leave the comparison out, or correct it.
+
+```wrong in heron lint
+gives half
+
+half : 0‥100 → ℤ
+  n  ↦ n / 2   when n ≥ 0
+  _  ↦ 0
+```
+
+```right in heron lint
+gives half
+
+half : 0‥100 → ℤ
+  n ↦ n / 2
+```
+
 ## SET_AS_VALUE
 
 Group: types
@@ -4348,6 +4842,31 @@ The function has `trust finishes`, and was still working after very many steps. 
 
 Fix: look at the input that is shown. If it can happen, give the function a rule that ends it. If it only takes long, nothing has to change.
 
+## TRUST_NOT_NEEDED
+
+Group: safer
+
+This function promises to finish, and the compiler can prove it.
+
+Fix: leave the promise out, so that a later mistake is noticed.
+
+```wrong in heron lint --deep
+gives total
+
+total : List (List ℤ) × (0‥) → 0‥
+  trust finishes
+  [], sum          ↦ sum
+  row ∷ rest, sum  ↦ total rest (sum + #row)
+```
+
+```right in heron lint --deep
+gives total
+
+total : List (List ℤ) × (0‥) → 0‥
+  [], sum          ↦ sum
+  row ∷ rest, sum  ↦ total rest (sum + #row)
+```
+
 ## TRUST_UNKNOWN
 
 Group: finishing
@@ -4388,6 +4907,35 @@ gives example
 
 example : ℤ mod 2^32 → ℤ mod 2^32
   x ↦ x ⋘ 7
+```
+
+## TWICE_IS_ONCE
+
+Group: safer
+
+Doing this a second time changes nothing, and no law says so.
+
+Fix: write it down as a law.
+
+```wrong in heron lint --deep
+gives marked
+
+marked : ℤ → ℤ
+  n  ↦ -60   when n > 200
+  n  ↦ -50   when n > 100
+  n  ↦ n
+```
+
+```right in heron lint --deep
+gives marked
+
+marked : ℤ → ℤ
+  n  ↦ -60   when n > 200
+  n  ↦ -50   when n > 100
+  n  ↦ n
+
+law marked
+  ∀ x. marked (marked x) = marked x
 ```
 
 ## TYPE_CIRCULAR
@@ -4470,6 +5018,66 @@ f : Text → ℤ
   _ ↦ 1
 ```
 
+## UNDOES_ANOTHER
+
+Group: safer
+
+One function gives back what the other was given, and no law says so.
+
+Fix: write it down as a law. It finds most mistakes in a reader and its writer.
+
+```wrong in heron lint --deep
+gives sealed, opened
+
+sealed : List ℤ → List ℤ
+  xs ↦ #xs ∷ xs
+
+opened : List ℤ → List ℤ
+  []        ↦ []
+  _ ∷ rest  ↦ rest
+```
+
+```right in heron lint --deep
+gives sealed, opened
+
+sealed : List ℤ → List ℤ
+  xs ↦ #xs ∷ xs
+
+opened : List ℤ → List ℤ
+  []        ↦ []
+  _ ∷ rest  ↦ rest
+
+law sealed
+  ∀ x. opened (sealed x) = x
+```
+
+## UNDOES_ITSELF
+
+Group: safer
+
+Doing this twice gives back the input, and no law says so.
+
+Fix: write it down as a law.
+
+```wrong in heron lint --deep
+gives mirrored
+
+mirrored : ℤ → ℤ
+  n  ↦ 100 - n   when n > 0 ∧ n < 100
+  n  ↦ n
+```
+
+```right in heron lint --deep
+gives mirrored
+
+mirrored : ℤ → ℤ
+  n  ↦ 100 - n   when n > 0 ∧ n < 100
+  n  ↦ n
+
+law mirrored
+  ∀ x. mirrored (mirrored x) = x
+```
+
 ## UNION_FROM_BITS
 
 Group: simpler
@@ -4492,6 +5100,32 @@ example : ℤ × ℤ → ℤ
   a, b ↦ a ∨ b
 ```
 
+## UNMADE_TAG
+
+Group: simpler
+
+Nothing makes a value with this tag, so no value of the type can have it.
+
+Fix: take the tag out of the type, and its rules out of the functions.
+
+```wrong in heron lint
+gives area
+
+Shape = Square ℤ ⊎ Circle ℤ
+
+area : ℤ → ℤ
+  n ↦ Square n ▷ (Square side ↦ side * side; Circle size ↦ size * size * 3)
+```
+
+```right in heron lint
+gives area
+
+Shape = Square ℤ ⊎ Circle ℤ
+
+area : ℤ → ℤ
+  n ↦ (n > 9 ▷ (True ↦ Circle n; False ↦ Square n)) ▷ (Square side ↦ side * side; Circle size ↦ size * size * 3)
+```
+
 ## UNREACHABLE
 
 Group: running programs
@@ -4499,6 +5133,40 @@ Group: running programs
 Nothing answers at this address.
 
 Fix: check that the server runs, and that the address is right.
+
+## UNREAD_FIELD
+
+Group: simpler
+
+Nothing reads this field.
+
+Fix: leave the field out.
+
+```wrong in heron lint
+gives cost
+
+Order = Order {price : ℤ, count : ℤ}
+
+ordered : ℤ → Order
+  0  ↦ Order {price = 1, count = 1}
+  n  ↦ Order {price = n, count = 2}
+
+cost : ℤ → ℤ
+  n ↦ ordered n ▷ (order ↦ order.price)
+```
+
+```right in heron lint
+gives cost
+
+Order = Order {price : ℤ, count : ℤ}
+
+ordered : ℤ → Order
+  0  ↦ Order {price = 1, count = 1}
+  n  ↦ Order {price = n, count = 2}
+
+cost : ℤ → ℤ
+  n ↦ ordered n ▷ (order ↦ order.price * order.count)
+```
 
 ## UNSUPPORTED
 
@@ -4564,6 +5232,33 @@ f : ∀ Text. Text → Text
 ```right
 f : ∀ A. A → A
   a ↦ a
+```
+
+## WORKS_ON_PARTS
+
+Group: safer
+
+This can be worked out for the parts of a list and put together, and no law says so.
+
+Fix: write it down as a law. It allows the work to be split.
+
+```wrong in heron lint --deep
+gives weight
+
+weight : List ℤ → ℤ
+  []        ↦ 0
+  x ∷ rest  ↦ x * 3 + weight rest
+```
+
+```right in heron lint --deep
+gives weight
+
+weight : List ℤ → ℤ
+  []        ↦ 0
+  x ∷ rest  ↦ x * 3 + weight rest
+
+law weight
+  ∀ a, b. weight (a ⧺ b) = weight a + weight b
 ```
 
 ## ZIPPED_THEN_MAPPED
