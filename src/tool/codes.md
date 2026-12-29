@@ -1615,6 +1615,34 @@ ports Files = read, Files
 ports Files = read, write
 ```
 
+## PORT_ESCAPES
+
+`given` answers a port only while its task runs. A task that comes out of it would ask the port again, after `given` has ended.
+
+Fix: put `given` around the place where the inner task runs.
+
+```wrong
+inner : 𝟙 → Task (Task 𝟙) needs print
+  _ ⇒
+    ! ("hello" @ print)
+
+f : 𝟙 → Task 𝟙
+  _ ⇒
+    t ← inner () given print = (_ ↦ answer ())
+    ⇒ t
+```
+
+```right
+inner : 𝟙 → Task (Task 𝟙) needs print
+  _ ⇒
+    ! ("hello" @ print)
+
+f : 𝟙 → Task 𝟙 needs print
+  _ ⇒
+    t ← inner ()
+    ⇒ t given print = (_ ↦ answer ())
+```
+
 ## PORT_UNKNOWN
 
 There is no port or group of ports with this name.
