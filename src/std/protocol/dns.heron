@@ -1,7 +1,7 @@
 gives Name, Message ⊎, Question ⊎, Record ⊎, Data ⊎, Param ⊎, Extra ⊎, BadDns ⊎, asking, decode, encode, encode_within, name_from, name_text, same_name, is_under, reverse_name, type_number, type_name, code_name, answers_for, signed_bytes, key_tag, stream_bytes, stream_parts
 
 use std/data/bytes (big_bytes, big_number, compare_bytes, joined, lower_bytes)
-use std/data/list (sorted_by)
+use std/data/list (range, sorted_by)
 use std/data/table (Table)
 use std/data/table as t
 use std/number/integer (hex, whole)
@@ -146,7 +146,7 @@ type_of : Data → ℤ
   Authority _ _ _              ↦ 257
   Other type _                 ↦ type
 
-number_at : Array Byte × ℤ × ℤ × ℤ → ℤ ✗ BadDns
+number_at : Array Byte × ℤ × ℤ × ℤ → ℕ ✗ BadDns
   b, at, size, end ↦ at + size > end ∨ end > #b ▷ (True ✗ BadDns at "the message ends too early"; False ↦ big_number b at size)
 
 bytes_at : Array Byte × ℤ × ℤ × ℤ → Array Byte ✗ BadDns
@@ -156,17 +156,24 @@ string_at : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadDns
   b, at, end ↦ number_at b at 1 end ▷ (n ↦ (bytes_at b (at + 1) n end, at + 1 + n))
 
 name_at : Array Byte × ℤ × ℤ → Name × ℤ ✗ BadDns
-  b, at, end ↦ each_part b at at end 0 [] None
+  _, at, _    ✗ BadDns at "a name starts before the message"   when at < 0
+  b, at, end  ↦ each_part b at at end 0 [] None
 
-each_part : Array Byte × ℤ × ℤ × ℤ × ℤ × List (Array Byte) × Maybe ℤ → Name × ℤ ✗ BadDns
-  trust finishes
+law name_at
+  ∀ start : Bool, target : Bool, shift : Bool. name_at b at (#b) ▷ (
+      name, end ↦ first = 0 ∧ (¬ shift ∨ second = 3) ∧ name = [bytes "a"] ∧ end = #b;
+      ✗ _ ↦ first ≠ 0 ∨ (shift ∧ second ≠ 3))
+      where first = start ▷ (True ↦ 0; False ↦ 3), second = target ▷ (True ↦ 3; False ↦ 5), at = shift ▷ (True ↦ 5; False ↦ 3), b = bytes "\u{1}a\u{0}" ⧺ big_bytes (49152 + first) 2 ⧺ (shift ▷ (True ↦ big_bytes (49152 + second) 2; False ↦ big_bytes 0 0))
+
+each_part : Array Byte × ℤ × ℕ × ℤ × ℤ × List (Array Byte) × Maybe ℤ → Name × ℤ ✗ BadDns
+  shrinks _, _, lowest, _, size, _, _ ↦ (lowest, largest_name - size)
   b, at, lowest, end, size, found, after  ↦ number_at b at 1 end ▷ (
       0 ↦ (reverse found, after ▷ (Some place ↦ place; None ↦ at + 1));
       n ↦ n < 64 ▷ (
           True ↦ size + n + 2 > largest_name ▷ (True ✗ BadDns at "a name is longer than 255 bytes"; False ↦ each_part b (at + 1 + n) lowest end (size + n + 1) (bytes_at b (at + 1) n end ∷ found) after);
           False ↦ n < 192 ▷ (
               True ✗ BadDns at "this kind of label does not exist";
-              False ↦ number_at b at 2 end - 49152 ▷ (to ↦ to ≥ lowest ▷ (
+              False ↦ number_at b at 2 end mod 16384 ▷ (to ↦ to ≥ lowest ▷ (
                   True ✗ BadDns at "a name points forward";
                   False ↦ each_part b to to (#b) size found (after ▷ (Some place ↦ Some place; None ↦ Some (at + 2))))))))
 
@@ -353,13 +360,21 @@ strings_bytes : List (Array Byte) → Array Byte ✗ BadDns
   s ∷ rest  ↦ string_bytes s ⧺ strings_bytes rest
 
 types_bytes : List ℤ → Array Byte
-  types ↦ each_types (sorted_by types (a, b ↦ a ≤ b))
+  types ↦ sorted_by types (a, b ↦ a ≤ b) ▷ ([] ↦ []; type ∷ rest ↦ each_types rest (type / 256) (type mod 256) [type])
 
-each_types : List ℤ → Array Byte
-  trust finishes
-  []           ↦ []
-  type ∷ rest  ↦ type / 256 ▷ (window ↦ keep (type ∷ rest) (n ↦ n / 256 = window) ▷ (own ↦ fold own 0 (most, n ↦ n mod 256 > most ▷ (True ↦ n mod 256; False ↦ most)) / 8 + 1 ▷ (size ↦
-      big_bytes window 1 ⧺ big_bytes size 1 ⧺ freeze (each_bit (array size 0) own) ⧺ each_types (keep rest (n ↦ n / 256 ≠ window)))))
+each_types : List ℤ × ℤ × ℤ × List ℤ → Array Byte
+  [], window, last, own           ↦ window_bytes window last own
+  type ∷ rest, window, _, own     ↦ each_types rest window (type mod 256) (type ∷ own)   when type / 256 = window
+  type ∷ rest, window, last, own  ↦ window_bytes window last own ⧺ each_types rest (type / 256) (type mod 256) [type]
+
+window_bytes : ℤ × ℤ × List ℤ → Array Byte
+  window, last, own ↦ big_bytes window 1 ⧺ big_bytes size 1 ⧺ freeze (each_bit (array size 0) own)
+      where size = last / 8 + 1
+
+law types_bytes
+  ∀ a : 0‥15, b : 0‥15, n : 0‥3. each_window content 0 (#content) (-1) [] ▷ (types ↦ types = expected; ✗ _ ↦ False)
+      where x = a * 17, y = n * 256 + b * 17, content = types_bytes [y, x, y],
+            expected = x = y ▷ (True ↦ [x]; False ↦ x < y ▷ (True ↦ [x, y]; False ↦ [y, x]))
 
 each_bit : (Array Byte)¹ × List ℤ → (Array Byte)¹
   made, []        ↦ made
@@ -412,9 +427,18 @@ records_sorted : List Record → List (Record × Array Byte) ✗ BadDns
   records ↦ each_plain records [] ▷ (found ↦ without_twins (sorted_by found ((_, a), (_, b) ↦ compare_bytes a b ≤ 0)))
 
 without_twins : List (Record × Array Byte) → List (Record × Array Byte)
-  trust finishes
-  (r, a) ∷ (s, b) ∷ rest  ↦ a = b ▷ (True ↦ without_twins ((s, b) ∷ rest); False ↦ (r, a) ∷ without_twins ((s, b) ∷ rest))
-  found                   ↦ found
+  []            ↦ []
+  first ∷ rest  ↦ distinct first rest
+
+distinct : (Record × Array Byte) × List (Record × Array Byte) → List (Record × Array Byte)
+  last, []               ↦ [last]
+  (r, a), (s, b) ∷ rest  ↦ a = b ▷ (True ↦ distinct (s, b) rest; False ↦ (r, a) ∷ distinct (s, b) rest)
+
+law without_twins
+  ∀ copies : 0‥5, missing : Bool. without_twins (first ⧺ last) = (copies = 0 ▷ (True ↦ last; False ↦ (record, bytes "x") ∷ last))
+      where record = Record {name = [], class = 1, lasts = 0, data = Words []},
+            first = map (range 1 copies) (_ ↦ (record, bytes "x")),
+            last = missing ▷ (True ↦ []; False ↦ [(record, bytes "y")])
 
 each_plain : List Record × List (Record × Array Byte) → List (Record × Array Byte) ✗ BadDns
   [], found        ↦ found

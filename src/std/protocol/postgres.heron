@@ -3,13 +3,14 @@ gives Column ⊎, Format ⊎, Said ⊎, BadMessage ⊎, Reader, reader, read_mor
 use std/crypto/scram
 use std/data/arriving
 use std/data/bytes (big_bytes, big_number, joined, lossy_text, place_of)
+use std/data/list (any)
 use std/encoding/hex
 use std/hash/blocks (Hidden)
 use std/hash/md5 as md5
 use std/hash/sha256 as sha256
 use std/number/float (infinity, not_a_number, read_float)
 use std/number/integer (whole, power)
-use std/text/text (characters, split_once, without_start, words)
+use std/text/text (split_once, without_start, words)
 
 Bits       = ℤ mod 2^64
 Narrow     = ℤ mod 2^32
@@ -55,7 +56,7 @@ string : Array Byte × ℤ → Text × ℤ ✗ BadMessage
   b, at ↦ at > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ place_of b 0 at ▷ (Some end ↦ (lossy_text (part b at (end - at)), end + 1); None ✗ BadMessage "a text has no end"))
 
 strings : Array Byte × ℤ × List Text → List Text ✗ BadMessage
-  trust finishes
+  shrinks b, at, _ ↦ #b - at
   b, at, found  ↦ at ≥ #b ∨ item_at b at = 0 ▷ (True ↦ reverse found; False ↦ string b at ▷ (t, next ↦ strings b next (t ∷ found)))
 
 message : Byte × Array Byte → Said ✗ BadMessage
@@ -125,8 +126,13 @@ each_format : Array Byte × ℤ × ℤ × List Format → List Format ✗ BadMes
   b, at, n, found  ↦ n ≤ 0 ▷ (True ↦ reverse found; False ↦ each_format b (at + 2) (n - 1) (format_of (number b at 2) ∷ found))
 
 each_field : Array Byte × ℤ × List (Char × Text) → List (Char × Text) ✗ BadMessage
-  trust finishes
-  b, at, found  ↦ number b at 1 ▷ (0 ↦ reverse found; n ↦ string b (at + 1) ▷ (t, next ↦ each_field b next (((text_of_bytes [n mod 256] ▷ (Some w ↦ characters w ▷ (c ∷ _ ↦ c; [] ↦ '?'); None ↦ '?')), t) ∷ found)))
+  shrinks b, at, _ ↦ #b - at
+  b, at, _      ✗ BadMessage "a message ends too early"   when at < 0 ∨ at ≥ #b
+  b, at, found  ↦ item_at b at ▷ (0 ↦ reverse found; n ↦ string b (at + 1) ▷ (t, next ↦ each_field b next ((n ∈ 0‥127 ▷ (True ↦ scalar n; False ↦ '?'), t) ∷ found)))
+
+law each_field
+  ∀ n : 1‥255, cut : Bool. each_field b 0 [] ▷ (fields ↦ ¬ cut ∧ fields = [(key, "x")]; ✗ _ ↦ cut)
+      where b = big_bytes n 1 ⧺ bytes (cut ▷ (True ↦ "x\u{0}"; False ↦ "x\u{0}\u{0}")), key = text_of_bytes (big_bytes n 1) ▷ (Some _ ↦ scalar n; None ↦ '?')
 
 field_of : List (Char × Text) × Char → Text
   fields, kind ↦ keep fields (k, _ ↦ k = kind) ▷ ((_, t) ∷ _ ↦ t; [] ↦ "")
@@ -272,6 +278,9 @@ epoch_days = 10957
 epoch_moment = 946684800000000
 
 binary : ℤ × Array Byte → Value ✗ BadMessage
+  type, b ↦ type ≥ 1000 ∧ any array_types (_, n ↦ n = type) ▷ (True ↦ items_in type b; False ↦ single_value type b)
+
+single_value : ℤ × Array Byte → Value ✗ BadMessage
   type, b  ✗ BadMessage "a binary value has the wrong length"   when ¬ binary_size type (#b)
   16, b    ↦ number b 0 1 ▷ (0 ↦ Truth False; 1 ↦ Truth True; _ ✗ BadMessage "a boolean is zero or one")
   3802, b  ↦ number b 0 1 ▷ (1 ↦ text_of_bytes (part b 1 (#b - 1)) ▷ (Some t ↦ Words t; None ✗ BadMessage "invalid UTF-8 in jsonb"); _ ✗ BadMessage "unknown jsonb version")
@@ -290,7 +299,7 @@ binary : ℤ × Array Byte → Value ✗ BadMessage
       1184 ↦ Instant (signed_number b 0 8 + epoch_moment);
       1186 ↦ Spell (signed_number b 12 4) (signed_number b 8 4) (signed_number b 0 8);
       2950 ↦ Unique b;
-      n ↦ keep array_types (_, a ↦ a = n) ≠ [] ▷ (True ↦ items_in type b; False ↦ text_of_bytes b ▷ (Some t ↦ Words t; None ↦ Raw b)))
+      _ ↦ text_of_bytes b ▷ (Some t ↦ Words t; None ↦ Raw b))
 
 binary_size : ℤ × ℤ → Bool
   type, n ↦ keep [(16, 1), (21, 2), (23, 4), (26, 4), (700, 4), (1082, 4), (20, 8), (701, 8), (1083, 8), (1114, 8), (1184, 8), (1186, 16), (2950, 16)] (oid, width ↦ type = oid ∧ width ≠ n) = []
@@ -327,12 +336,16 @@ each_type_pair : Array Byte × ℤ × ℤ × List ℤ → List ℤ ✗ BadMessag
       _, _ ✗ BadMessage "expected a nonempty array dimension with lower bound one"))
 
 nested : Array Byte × ℤ × ℤ × List ℤ → Value × ℤ ✗ BadMessage
-  trust finishes
-  b, type, at, []            ↦ signed_number b at 4 ▷ (size ↦ size = -1 ▷ (True ↦ (Null, at + 4); False ↦ size < 0 ∨ at + 4 + size > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ (binary type (part b (at + 4) size), at + 4 + size))))
+  b, type, at, []            ↦ signed_number b at 4 ▷ (size ↦ size = -1 ▷ (True ↦ (Null, at + 4); False ↦ size < 0 ∨ at + 4 + size > #b ▷ (True ✗ BadMessage "a message ends too early"; False ↦ (single_value type (part b (at + 4) size), at + 4 + size))))
   b, type, at, size ∷ sizes  ↦ each_item b type at sizes size [] ▷ (values, at ↦ (Items type values, at))
 
 each_item : Array Byte × ℤ × ℤ × List ℤ × ℤ × List Value → List Value × ℤ ✗ BadMessage
   b, type, at, sizes, left, found ↦ left ≤ 0 ▷ (True ↦ (reverse found, at); False ↦ nested b type at sizes ▷ (value, next ↦ each_item b type next sizes (left - 1) (value ∷ found)))
+
+law binary
+  ∀ a : -3‥3, b : -3‥3, missing : Bool, nested : Bool. binary 1007 (array_bytes 23 rows) ▷ (v ↦ textual_form v = textual_form (Items 23 rows); ✗ _ ↦ False)
+      where cells = [Whole a, missing ▷ (True ↦ Null; False ↦ Whole b)],
+            rows = nested ▷ (True ↦ [Items 23 cells, Items 23 (reverse cells)]; False ↦ cells)
 
 value_bytes : ℤ × Value → Maybe (Array Byte) ✗ BadMessage
   _, Null      ↦ None
