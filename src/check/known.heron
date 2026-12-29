@@ -1,4 +1,4 @@
-gives adjusted, answers_once, machine_source, is_enum, is_machine, can_limit, local_sign, SignatureInfo ⊎, known_with, with_signs, find_data, tags_with_fields, fields_named, bound, Chosen ⊎, is_once, is_steady, Known ⊎, Readers ⊎, Signed ⊎, TagFacts ⊎, DataFacts ⊎, Shape ⊎, known_from, find_sign, find_facts, is_machine_named, shapes_of
+gives adjusted, answers_once, machine_source, is_enum, is_machine, can_limit, local_sign, SignatureInfo ⊎, known_with, with_signs, cache_signs, find_data, tags_with_fields, fields_named, bound, Chosen ⊎, is_once, is_steady, Known ⊎, Readers ⊎, Signed ⊎, TagFacts ⊎, DataFacts ⊎, Shape ⊎, known_from, find_sign, find_facts, is_machine_named, shapes_of
 
 use core/term (Def)
 use core/evaluate (type Data)
@@ -7,6 +7,7 @@ use data/lookup as lookup (Index)
 use data/table
 use logic/linear (type Fact, type Sum)
 use names/resolve
+use syntax/calls (gather_names)
 use syntax/tree
 use std/data/map (Map)
 use std/data/map as maps
@@ -16,7 +17,7 @@ SignatureInfo = Current Signed ⊎ Prepared Signed Signed ⊎ Delayed (𝟙 → 
 Signed        = Signed Text (List Text) Type
 TagFacts      = TagFacts Text (List Text) (List Type) (List Text)
 DataFacts     = DataFacts (List Text) (List Shape) Bool
-Known         = Known {signs : Table SignatureInfo, tags : Table TagFacts, data : Table DataFacts, sign_index : Index SignatureInfo, tag_index : Index TagFacts, data_index : Index DataFacts, values : Table Expr, steady : Table 𝟙, readers : Readers, reporting : Maybe (Table (List Type))}
+Known         = Known {signs : Table SignatureInfo, tags : Table TagFacts, data : Table DataFacts, sign_index : Index SignatureInfo, tag_index : Index TagFacts, data_index : Index DataFacts, extra_signs : Table Signed, values : Table Expr, steady : Table 𝟙, readers : Readers, reporting : Maybe (Table (List Type))}
 Readers       = Readers {defs : Table Def, tags : Table ℤ, roots : List Text, inputs : List Text, replies : Table Data}
 Shape         = Shape Text (List Type)
 Chosen        = Chosen ℤ Text ⊎ Grown ℤ Expr ⊎ Reply Text Data ⊎ Worked ℤ ℤ ⊎ Laid ℤ ℤ ⊎ Exact ℤ Constant ⊎ Typed ℤ Type ⊎ Unproved ℤ Text
@@ -36,9 +37,39 @@ known_from : List Item → Known
   items ↦ known_with items (_ ↦ None)
 
 known_with : List Item × (Item → Maybe Written) → Known
-  items, read ↦ prepared (with_once (fold items (Known Empty Empty Empty lookup.empty lookup.empty lookup.empty Empty Empty (Readers Empty Empty [] [] Empty) None) (known, item ↦ item ▷ (
-      Item _ (Deferred _ w) ↦ known {signs = put known.signs w (Delayed (_ ↦ read item ▷ (Some t ↦ Some (sign_of t); None ↦ None)))};
-      _ ↦ learn known item))))
+  items, read ↦ prepared (with_once (fold resolved_deferred base (known, (w, sign) ↦ known {signs = put known.signs w sign})))
+      where deferred = deferred_entries items,
+            needed = deferred ▷ ([] ↦ Empty; _ ↦ fold items Empty (found, Item _ d ↦ gather_names d found mark) where index = lookup.from deferred, mark = (acc, w ↦ mark_deferred index w acc)),
+            base = fold items (Known Empty Empty Empty lookup.empty lookup.empty lookup.empty Empty Empty Empty (Readers Empty Empty [] [] Empty) None) (known, item ↦ item ▷ (
+            Item _ (Deferred _ w) ↦ known {signs = put known.signs w (Delayed (_ ↦ read item ▷ (Some t ↦ Some (sign_of t); None ↦ None)))};
+            _ ↦ learn known item)),
+            eager = keep items (Item _ (Deferred _ w) ↦ find needed w ≠ None; _ ↦ False),
+            resolved_deferred = flatten (map∥ eager (item ↦ item ▷ (
+                Item _ (Deferred _ w) ↦ read item ▷ (Some t ↦ [(w, Current (sign_of t))]; None ↦ []);
+                _ ↦ [])))
+
+deferred_entries : List Item → List (Text × 𝟙)
+  []                            ↦ []
+  Item _ (Deferred _ w) ∷ rest  ↦ (w, ()) ∷ deferred_entries rest
+  _ ∷ rest                      ↦ deferred_entries rest
+
+mark_deferred : Index 𝟙 × Text × Table 𝟙 → Table 𝟙
+  deferred, w, found ↦ lookup.get deferred w ▷ (Some _ ↦ find found w ▷ (Some _ ↦ found; None ↦ put found w ()); None ↦ found)
+
+cache_signs : Known × Item → Known
+  known, Item _ d ↦ known {extra_signs = gather_names d own (acc, name ↦ cache_name known.sign_index name acc)}
+      where own = d ▷ (
+                Signature _ w t _ ↦ lookup.get known.sign_index w ▷ (
+                    Some (Delayed _) ↦ find known.extra_signs w ▷ (Some _ ↦ known.extra_signs; None ↦ put known.extra_signs w (sign_of t));
+                    _ ↦ known.extra_signs);
+                _ ↦ known.extra_signs)
+
+cache_name : Index SignatureInfo × Text × Table Signed → Table Signed
+  index, w, found ↦ lookup.get index w ▷ (
+      Some (Delayed read) ↦ find found w ▷ (
+      Some _ ↦ found;
+      None ↦ read () ▷ (Some sign ↦ put found w sign; None ↦ found));
+      _ ↦ found)
 
 with_signs : Known × Table SignatureInfo → Known
   known, signs ↦ known {signs, sign_index = lookup.from_table signs}
@@ -107,10 +138,49 @@ kind_of : Written → Text
   _                   ↦ ""
 
 find_sign : Known × Text → Maybe Signed
-  Known {sign_index}, w ↦ lookup.get sign_index w ▷ (Some (Current sign) ↦ Some sign; Some (Prepared sign _) ↦ Some sign; Some (Delayed read) ↦ read (); None ↦ None)
+  Known {sign_index, extra_signs}, w ↦ lookup.get sign_index w ▷ (
+      Some (Current sign) ↦ Some sign;
+      Some (Prepared sign _) ↦ Some sign;
+      Some (Delayed read) ↦ extra_signs ▷ (
+      Empty ↦ read ();
+      _ ↦ find extra_signs w ▷ (Some sign ↦ Some sign; None ↦ read ()));
+      None ↦ None)
 
 local_sign : Known × Text → Maybe Signed
-  Known {sign_index}, w ↦ lookup.get sign_index w ▷ (Some (Current sign) ↦ Some sign; Some (Prepared _ sign) ↦ Some sign; Some (Delayed read) ↦ read (); None ↦ None)
+  Known {sign_index, extra_signs}, w ↦ lookup.get sign_index w ▷ (
+      Some (Current sign) ↦ Some sign;
+      Some (Prepared _ sign) ↦ Some sign;
+      Some (Delayed read) ↦ extra_signs ▷ (
+      Empty ↦ read ();
+      _ ↦ find extra_signs w ▷ (Some sign ↦ Some sign; None ↦ read ()));
+      None ↦ None)
+
+law known_with
+  ∀ called : Bool, missing : Bool. is_ready (find known.signs "f") = called
+      ∧ is_ready (find known.signs "g") = False
+      ∧ find cached.extra_signs "f" = (called ▷ (True ↦ None; False ↦ Some (sign_of t_f)))
+      ∧ find cached.extra_signs "g" = expected_g
+      ∧ find_sign cached "f" = Some (sign_of t_f)
+      ∧ find_sign cached "g" = expected_g
+      ∧ find_sign cached "h" = None
+      ∧ find_sign overridden "g" = Some (sign_of t_f)
+      ∧ local_sign overridden "g" = Some (sign_of t_f)
+      ∧ (local_sign cached "f" ≠ None)
+      where t_f = Arrow "→" (Named "ℤ" []) (Named "ℤ" []) [] [],
+            t_g = Arrow "→" (Named "Text" []) (Named "ℤ" []) [] [],
+            read = (Item _ (Deferred _ w) ↦ w = "f" ▷ (True ↦ Some t_f; False ↦ missing ▷ (True ↦ None; False ↦ Some t_g)); _ ↦ None),
+            user = Item "u" (Value 0 "v" None (called ▷ (True ↦ Name 0 ["f"]; False ↦ Constant 0 (Whole 1)))),
+            items = [Item "m" (Deferred 0 "f"), Item "m" (Deferred 1 "g"), user],
+            known = known_with items read,
+            loaded = Item "m" (Signature 0 "f" t_f [Function (Clause 0 False [Bind 0 "x"] (Gives (Apply 0 (Name 0 ["g"]) [Name 0 ["x"]])) None [])]),
+            cached = cache_signs known loaded,
+            overridden = known {extra_signs = put known.extra_signs "g" (sign_of t_f)},
+            expected_g = missing ▷ (True ↦ None; False ↦ Some (sign_of t_g))
+
+is_ready : Maybe SignatureInfo → Bool
+  Some (Prepared _ _)  ↦ True
+  Some (Current _)     ↦ True
+  _                    ↦ False
 
 find_facts : Known × Text → Maybe TagFacts
   Known {tag_index}, w ↦ lookup.get tag_index w
