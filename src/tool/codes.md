@@ -4,17 +4,23 @@ Every error starts with one of these codes. `heron explain CODE` prints its part
 
 ## ADDRESS_TAKEN
 
+Group: running programs
+
 Another program already listens at this address.
 
 Fix: stop the other program, or use another port number.
 
 ## ANSWERS_ONCE
 
+Group: machines and scripts
+
 A started machine answers every message with one value, so each of its rules has to send exactly one.
 
 Fix: send once in every rule, or use the machine on a list instead of starting it.
 
 ## ARGUMENT_COUNT
+
+Group: types
 
 A rule has to name as many values as the type before the arrow has.
 
@@ -32,6 +38,8 @@ f : ℤ × ℤ × ℤ → ℤ
 
 ## ARROW_MISSING
 
+Group: types
+
 A name with rules is a function, a machine or a script, and its type says which with an arrow.
 
 Fix: give the type an arrow, or write `name = value` for a plain value.
@@ -48,11 +56,15 @@ f : ℤ → ℤ
 
 ## BAD_BYTES
 
+Group: running programs
+
 A program read bytes that do not follow the layout they were read with, or wrote a value the layout has no room for.
 
 Fix: correct the bytes or the value, or change the layout to match the format.
 
 ## BAD_DATA
+
+Group: running programs
 
 A program read data in a binary format, such as CBOR or Protocol Buffers, and the bytes are damaged, cut short, or in another format. The number is the place of the byte, counted from 0.
 
@@ -60,11 +72,15 @@ Fix: get the data again, or check that it is in the format it is read as.
 
 ## BAD_PACK
 
+Group: running programs
+
 A program unpacked content that is damaged, cut short, or larger than the limit it was given.
 
 Fix: get the content again, check that it is in the format it is read as, or raise the limit.
 
 ## BAD_TEXT
+
+Group: running programs
 
 A program read a text in a format such as TOML or YAML, and the text breaks a rule of that format at the place shown.
 
@@ -72,11 +88,15 @@ Fix: change the text at that place.
 
 ## CHANGE_UNNOTICED
 
+Group: laws and tests
+
 The code was changed in this small way, and every law and test that reaches it still held. A mistake like it would not be noticed.
 
 Fix: write a law that gives another answer for the input that is shown. If the difference does not matter, leave it.
 
 ## CLAIM_FALSE
+
+Group: machines and scripts
 
 The machine can reach a state in which the claim does not hold. The input that is shown is the shortest one that leads there.
 
@@ -101,6 +121,8 @@ m : Bool ⇝ ℤ
 
 ## CLAIM_NOT_SHOWN
 
+Group: machines and scripts
+
 The claim may be true, but it does not follow from one step of the machine to the next, and there are too many states to try them all.
 
 Fix: claim something stronger that every step keeps, or put a guard on the rule that breaks it.
@@ -123,6 +145,8 @@ m : ℤ ⇝ ℤ
 
 ## CLAIM_UNCLEAR
 
+Group: machines and scripts
+
 A claim is about the fields of one state, and names them.
 
 Fix: write it as `□ State a b ⊃ …`.
@@ -143,11 +167,15 @@ m : ℤ ⇝ ℤ
 
 ## COMPILER_WRONG
 
+Group: laws and tests
+
 This is a mistake in the compiler, not in your program.
 
 Fix: please report it with the program that shows it.
 
 ## COMPOSITION_MIXED
+
+Group: machines and scripts
 
 `⨟` joins two functions or two machines, and here there is one of each.
 
@@ -181,11 +209,15 @@ size_of : List Char → ℤ
 
 ## CPU_UNSUPPORTED
 
+Group: commands
+
 The running program would need instructions this CPU or operating system cannot use.
 
 Fix: build on this machine to use its CPU automatically, or rebuild with `--features=x86-64` to run on any x86-64 CPU.
 
 ## DATA_NOT_POSITIVE
+
+Group: types
 
 A type that holds a function from itself could be used to loop forever without any recursion in sight.
 
@@ -201,15 +233,21 @@ T = T (ℤ → ℤ)
 
 ## DISCONNECTED
 
+Group: running programs
+
 The other side ended the connection.
 
 ## DIVISION_BY_ZERO
+
+Group: running programs
 
 A number was divided by zero while the program ran.
 
 Fix: check the divisor with a guard first.
 
 ## ENDING_WRONG
+
+Group: syntax
 
 A rule of a machine sends first and then ends in one way. A script ends with one step.
 
@@ -230,6 +268,8 @@ m : ℤ ⇝ ℤ
 
 ## END_MISPLACED
 
+Group: syntax
+
 `⊣` is the end of the input of a machine, and nothing else can be matched with it.
 
 Fix: use `[]` for the end of a list.
@@ -247,6 +287,8 @@ f : List ℤ → ℤ
 ```
 
 ## FAILURES_ALIKE
+
+Group: failures
 
 Whoever handles a failure tells it apart by its data type, so two failures need two different ones.
 
@@ -267,6 +309,8 @@ f : ℤ → ℤ ✗ Wrong
 
 ## FAILURE_UNDECLARED
 
+Group: failures
+
 Something here can fail, and the type has to say so or the failure has to be handled.
 
 Fix: add the failure after `✗` in the type, or handle it with `▷ (x ↦ …; ✗ e ↦ …)`.
@@ -282,6 +326,8 @@ f : Text → ℤ
 ```
 
 ## FAULT_FOUND
+
+Group: laws and tests
 
 The function stops the whole program for the input that is shown, and its type does not say so.
 
@@ -299,11 +345,15 @@ share : ℤ × 1‥ → ℤ
 
 ## FEATURE_UNKNOWN
 
+Group: commands
+
 A CPU target names one level or a comma-separated list of features.
 
 Fix: use `--features=native` for this machine, `--features=x86-64` for portability, or a list such as `--features=avx2,bmi2`.
 
 ## FIELD_COUNT
+
+Group: types
 
 A tag always has the same number of fields.
 
@@ -324,6 +374,8 @@ f : P → ℤ
 ```
 
 ## FIELD_DIFFERS
+
+Group: types
 
 `x.name` has one type, so the field must have that type in every tag.
 
@@ -346,11 +398,15 @@ f : P → ℤ
 
 ## FIELD_HIDDEN
 
+Group: types
+
 The fields of a type belong to its tags, and those are not given to this file.
 
 Fix: let the file that makes the type give a function for it, or write `⊎` after the type in `gives`.
 
 ## FIELD_MISSING
+
+Group: types
 
 Data is always built with all of its fields.
 
@@ -371,6 +427,8 @@ f : ℤ → P
 ```
 
 ## FIELD_PARTIAL
+
+Group: types
 
 The value may have a tag that does not have this field.
 
@@ -393,6 +451,8 @@ f : P → ℤ
 
 ## FIELD_REPEATED
 
+Group: types
+
 A field gets one value.
 
 Fix: remove one of the two.
@@ -413,6 +473,8 @@ f : ℤ → P
 
 ## FIELD_UNKNOWN
 
+Group: types
+
 The data has no field with this name.
 
 ```wrong
@@ -430,6 +492,8 @@ f : P → ℤ
 ```
 
 ## FIELD_UNNAMED
+
+Group: types
 
 The fields of this tag have no names, so they are given in their order.
 
@@ -451,11 +515,15 @@ f : ℤ → P
 
 ## FILE_MISSING
 
+Group: names
+
 A file that the program uses is not where it says.
 
 Fix: write the path from the folder of `main.heron`.
 
 ## FILE_NAME
+
+Group: syntax
 
 A path in `use` is written like a name, so files and folders are named like values.
 
@@ -463,11 +531,15 @@ Fix: rename the file or folder, as in `stock_count.heron`.
 
 ## FILE_NOT_TEXT
 
+Group: running programs
+
 A text is UTF-8, and this file is not.
 
 Fix: use the file as it was meant, or convert it.
 
 ## FILE_REFUSED
+
+Group: running programs
 
 The system does not let this program use the file.
 
@@ -475,15 +547,21 @@ Fix: change the permissions of the file.
 
 ## FILE_SHRANK
 
+Group: running programs
+
 A file that was mapped with `map_file` or `map_at` became shorter, and the program looked at a byte that is gone.
 
 Fix: let nothing shorten the file while it is mapped, or read it with `read_bytes`.
 
 ## FILE_TROUBLE
 
+Group: running programs
+
 A file operation failed. The message includes the reason or the error number from the system.
 
 ## FILE_WRONG
+
+Group: running programs
 
 The file cannot be used until its own problem is solved.
 
@@ -491,11 +569,15 @@ Fix: solve the problem in that file first.
 
 ## FOLDER_MISSING
 
+Group: running programs
+
 The folder of the file does not exist.
 
 Fix: make the folder first.
 
 ## GUARD_MAY_FAIL
+
+Group: rules
 
 A condition in a script only decides which rule applies, so it cannot fail.
 
@@ -503,11 +585,15 @@ Fix: ask or compute it in a step, and handle the failure there.
 
 ## GUEST_NOT_READY
 
+Group: guest languages
+
 The compiler runs the reader of a guest language, and this one cannot run yet.
 
 Fix: solve the problem in the reader, and write it without guest languages.
 
 ## GUEST_RESULT_WRONG
+
+Group: guest languages
 
 What the reader gave has to be written into the program as data.
 
@@ -515,17 +601,23 @@ Fix: give numbers, texts, lists and data types, and no functions with values ins
 
 ## GUEST_STOPPED
 
+Group: guest languages
+
 The reader divided by zero, looked at the value of a hole or used the system.
 
 Fix: change the reader, which can only know the type of a hole.
 
 ## GUEST_TOO_LONG
 
+Group: guest languages
+
 The compiler stops a reader that takes too many steps.
 
 Fix: split the text, or look for a loop in the reader.
 
 ## GUEST_UNKNOWN
+
+Group: guest languages
 
 Only a function that reads parts can stand before `⟦`.
 
@@ -547,6 +639,8 @@ x = f⟦a⟧
 
 ## GUEST_WRONG
 
+Group: guest languages
+
 The text is not correct in the language it is written in.
 
 ```wrong
@@ -563,11 +657,15 @@ page = html⟦<b>hi</b>⟧
 
 ## SCRIPT_ARM
 
+Group: syntax
+
 A choice in a pure expression cannot run a task.
 
 Fix: handle a task directly in a step with `← task ▷ (✗ e ⇒ recover e)`, or give a value with `↦`.
 
 ## HANDLER_ALONE
+
+Group: syntax
 
 A choice that handles failures belongs to the value before it.
 
@@ -575,11 +673,15 @@ Fix: write it straight after `▷`.
 
 ## HANDLER_UNCLEAR
 
+Group: syntax
+
 Several failures are possible, and the pattern has to say which one it handles.
 
 Fix: start the pattern with a tag of that failure, or use `_` for all of them.
 
 ## HOLE_EMPTY
+
+Group: guest languages
 
 `hole` has a value only while the compiler reads a guest language.
 
@@ -587,11 +689,15 @@ Fix: call the reader with `⟦…⟧` instead of as an ordinary function.
 
 ## HOST_UNANSWERED
 
+Group: running programs
+
 No name server in `/etc/resolv.conf` gave a useful answer in time.
 
 Fix: check the network, or ask with servers of your own in `Resolving`.
 
 ## HOST_UNKNOWN
+
+Group: running programs
 
 No name server knows an address for this host.
 
@@ -599,15 +705,21 @@ Fix: check the spelling of the name, and `/etc/hosts` if it is a name of your ow
 
 ## HOST_WRONG
 
+Group: running programs
+
 This text cannot be the name of a host.
 
 Fix: a name has labels of 1 to 63 bytes with dots between them, and 255 bytes at most.
 
 ## HTTP_WRONG
 
+Group: running programs
+
 The address, the request or the answer does not follow HTTP.
 
 ## INDEX_OUTSIDE
+
+Group: running programs
 
 The index is below zero, or not smaller than the size of the array.
 
@@ -615,19 +727,27 @@ Fix: compare it with `size` first.
 
 ## INPUT_NOT_TEXT
 
+Group: running programs
+
 `main` takes a Text, and the input is not UTF-8.
 
 Fix: convert the input before it is sent to the program.
 
 ## JSON_UNFIT
 
+Group: running programs
+
 The JSON is correct, but a member is missing or is of another kind.
 
 ## JSON_WRONG
 
+Group: running programs
+
 The text is not JSON at this place.
 
 ## LAW_BROKEN
+
+Group: laws and tests
 
 The law does not hold for the input that is shown. Either the function or the law is wrong.
 
@@ -651,6 +771,8 @@ law twice
 
 ## LAW_EMPTY
 
+Group: laws and tests
+
 The law is true for every function, so it says nothing about this one.
 
 Fix: compare the result with something that the function does not decide.
@@ -673,6 +795,8 @@ law twice
 
 ## LAW_REPEATS
 
+Group: laws and tests
+
 The law is the only rule of the function, written once more. A mistake in the rule would be in the law too.
 
 Fix: say what is true of the result, or work it out in another way.
@@ -694,6 +818,8 @@ law twice
 ```
 
 ## LAW_UNFINISHED
+
+Group: laws and tests
 
 For the input that is shown, the law was still being worked out after very many steps. A function that is trusted to finish may never do so, and then nothing is known about the law for that input.
 
@@ -721,6 +847,8 @@ law halved
 
 ## LAW_UNREACHED
 
+Group: laws and tests
+
 No input meets the condition after `when`, so the law was never tried.
 
 Fix: make the condition easier to meet, or build an input that meets it inside the law.
@@ -742,6 +870,8 @@ law twice
 ```
 
 ## LAW_UNRELATED
+
+Group: laws and tests
 
 A law stands under the name of the function it is about, and this one does not use that function.
 
@@ -765,11 +895,15 @@ law twice
 
 ## LAW_UNTRIED
 
+Group: laws and tests
+
 The law was not tried for any input, because no input can be made or each one takes too long. A law without a condition is tried in the compiled program when its inputs take long.
 
 Fix: use types that a law can make values of, or limit the law to smaller inputs.
 
 ## LAW_WEAK
+
+Group: laws and tests
 
 The function was changed in several small ways, and the laws about it noticed none of them. They would hold for a wrong function too.
 
@@ -796,17 +930,23 @@ law length
 
 ## MAIN_MISSING
 
+Group: names
+
 A program starts at `main`, and this file has none.
 
 Fix: write `main : List Text → Task 𝟙`, or build the file that has it.
 
 ## MAIN_TWICE
 
+Group: names
+
 A project is the folder with `main.heron` and everything below it, so two of them cannot lie inside each other.
 
 Fix: give the inner program another name, such as `import.heron`. A program can be any file with a `main`.
 
 ## MAIN_WRONG
+
+Group: names
 
 The system can only start a program and read its result in a few ways.
 
@@ -823,6 +963,8 @@ main : Text → Text
 ```
 
 ## MAY_NOT_RETURN
+
+Group: finishing
 
 A function with `→` always gives an answer, so it cannot rely on one with `⇀`.
 
@@ -846,6 +988,8 @@ g : ℤ ⇀ ℤ
 
 ## MEASURE_CIRCULAR
 
+Group: finishing
+
 The measure can call the function that it is checking, directly or through another definition. Computing it could repeat the very call it should prevent.
 
 Fix: count the work from the arguments alone.
@@ -863,6 +1007,8 @@ down : ℤ → ℤ
 ```
 
 ## MEASURE_CONSUMES
+
+Group: finishing
 
 The measure uses a value of type `T¹` that belongs to the function.
 
@@ -882,6 +1028,8 @@ fill : (Array Byte)¹ × ℤ → Array Byte
 
 ## MEASURE_MISPLACED
 
+Group: finishing
+
 Only the first rule of a total function or script can say what shrinks. It cannot also say `trust finishes`.
 
 Fix: keep one `shrinks` rule just below the type.
@@ -900,6 +1048,8 @@ down : ℤ → ℤ
 ```
 
 ## MEASURE_MISSING
+
+Group: finishing
 
 A call can come back through a function with no measure, and the compiler cannot show that the circle ends.
 
@@ -928,6 +1078,8 @@ next : ℤ → ℤ
 
 ## MEASURE_PARTIAL
 
+Group: finishing
+
 One set of patterns must give a measure for every possible input.
 
 Fix: replace a pattern that can fail with a name or `_`.
@@ -945,6 +1097,8 @@ down : ℤ → ℤ
 ```
 
 ## MEASURE_UNSAFE
+
+Group: finishing
 
 A measure must finish and give a value. A call in the measure can run forever or leave a failure unhandled.
 
@@ -968,6 +1122,8 @@ down : ℤ → ℤ
 ```
 
 ## MEASURE_WIDTH
+
+Group: finishing
 
 The measures in a circle have different numbers of parts. They cannot be compared.
 
@@ -997,6 +1153,8 @@ next : ℤ → ℤ
 
 ## MEASURE_WRONG
 
+Group: finishing
+
 The result of a measure must be a whole number or a tuple of whole numbers.
 
 Fix: count the work left, for example with the length of a list.
@@ -1015,15 +1173,21 @@ length : List ℤ → ℤ
 
 ## MEMORY_EXHAUSTED
 
+Group: running programs
+
 The program used all the memory it may have.
 
 Fix: keep less at a time, or look for a list that only grows.
 
 ## MEMORY_REFUSED
 
+Group: running programs
+
 The system has no memory for this program.
 
 ## MISFIT
+
+Group: running programs
 
 A program read data that does not fit the type it was read as. The message names the place in the data, such as `people.3.age`.
 
@@ -1031,15 +1195,21 @@ Fix: correct the data, or change the type to match what the data really holds.
 
 ## MODULE_CIRCLE
 
+Group: names
+
 Modules that need each other can only be read, changed and moved together.
 
 Fix: move what both need into a file of its own, or join the two.
 
 ## MODULE_CLOSED
 
+Group: names
+
 A folder with a file of the same name is a module, and only that file speaks for it.
 
 ## MODULE_UNKNOWN
+
+Group: names
 
 The standard library has no module with this name.
 
@@ -1047,11 +1217,15 @@ Fix: look at the list in `docs/std.md`.
 
 ## NAME_AMBIGUOUS
 
+Group: names
+
 Two files give the same name, and nothing says which one is meant.
 
 Fix: name what you need from each file, as in `use file (name)`, or write `use file as f` and `f.name`.
 
 ## NAME_MISSING
+
+Group: names
 
 A text from a file needs a name of its own.
 
@@ -1059,11 +1233,15 @@ Fix: write `as name` after the path.
 
 ## NAME_NOT_GIVEN
 
+Group: names
+
 A name is private to its file until `gives` lists it.
 
 Fix: add the name to `gives` in that file.
 
 ## NAME_REPEATED
+
+Group: names
 
 Each name in a pattern stands for one value.
 
@@ -1082,6 +1260,8 @@ f : ℤ × ℤ → ℤ
 
 ## NAME_TWICE
 
+Group: names
+
 One name means one thing in a file.
 
 Fix: rename one of them.
@@ -1098,6 +1278,8 @@ b = 2
 
 ## NAME_UNKNOWN
 
+Group: names
+
 Nothing with this name can be seen from here.
 
 ```wrong
@@ -1110,11 +1292,15 @@ x = #[1]
 
 ## NATIVE_BINDING
 
+Group: packages and C
+
 A C binding pairs a port with one reviewed function. Its contents must be known at compile time.
 
 Fix: put the binding at the top of the file, start with `use package` and write one `port_name = c_name` per line.
 
 ## NATIVE_CONSTANT
+
+Group: packages and C
 
 Only constants declared in the package are available to a Heron program.
 
@@ -1122,11 +1308,15 @@ Fix: use the name of a constant from the reviewed interface, including its capit
 
 ## NATIVE_EXPORT
 
+Group: packages and C
+
 A C entry needs a concrete Heron signature. Its result and its declared refusal each have one layout in the generated header.
 
 Fix: export a pure function from the module that defines it. Choose fixed-width numbers, Text, Array Byte or named records of numbers.
 
 ## NATIVE_LINK
+
+Group: packages and C
 
 The native objects and the startup code could not form one executable.
 
@@ -1134,11 +1324,15 @@ Fix: check the missing symbol, object or relocation named in the error against t
 
 ## NATIVE_PACKAGE
 
+Group: packages and C
+
 Native packages are an explicit project choice. Installed libraries include reviewed manifests. For a local build, each line of heron.native pins one manifest.
 
 Fix: check the target, package name, paths and hashes. Review changed inputs before accepting a new pin.
 
 ## NATIVE_PORT
+
+Group: packages and C
 
 The binding needs a port declaration in the same module.
 
@@ -1146,11 +1340,15 @@ Fix: copy the suggested declaration and import its types from `std/language/c`.
 
 ## NATIVE_SYMBOL
 
+Group: packages and C
+
 The reviewed package does not declare this function.
 
 Fix: use a function name from the package or review and freeze an updated interface.
 
 ## NATIVE_TYPE
+
+Group: packages and C
 
 The Heron port and the frozen C declaration disagree about a type, ownership or failure.
 
@@ -1158,11 +1356,15 @@ Fix: use the suggested port signature, including the native error and any return
 
 ## NEEDLESS_CHOICE
 
+Group: simpler
+
 The choice gives the value it looked at.
 
 Fix: write the condition itself.
 
 ## NEEDLESS_COMPARISON
+
+Group: simpler
 
 The value is already True or False.
 
@@ -1170,15 +1372,21 @@ Fix: leave out the comparison.
 
 ## NETWORK_TROUBLE
 
+Group: running programs
+
 The system refused to work with the connection, and gave a number that says why.
 
 ## NOTHING_CONTINUES
+
+Group: machines and scripts
 
 Every script waits for another one.
 
 Fix: find the two scripts that wait for each other, and let one of them go first.
 
 ## NOTHING_FAILS
+
+Group: failures
 
 The value before `▷` cannot fail, so the handler would never run.
 
@@ -1196,17 +1404,23 @@ f : ℤ → ℤ
 
 ## NOTHING_SENT
 
+Group: machines and scripts
+
 A machine `⇝¹` came to the end of its input without sending an answer.
 
 Fix: send something in the rule for `⊣`.
 
 ## NOT_A_MACHINE
 
+Group: machines and scripts
+
 `⨟` joins machines here, and this is something else.
 
 Fix: name a machine.
 
 ## NOT_A_PORT
+
+Group: machines and scripts
 
 After `@` comes a port, or a machine that was started.
 
@@ -1224,11 +1438,15 @@ f : ℤ → Task ℤ
 
 ## NOT_A_SCALAR
 
+Group: running programs
+
 The number is no Unicode character.
 
 Fix: check that it is below 0x110000 and not from 0xD800 to 0xDFFF.
 
 ## NOT_A_SCRIPT
+
+Group: machines and scripts
 
 A step waits for a script or for the answer of a port, and this is an ordinary value.
 
@@ -1250,11 +1468,15 @@ f : ℤ → Task ℤ
 
 ## NOT_A_SET
 
+Group: types
+
 After `∈` comes a range, a text of characters or a union of them.
 
 Fix: use `'a'‥'z' ∪ "_"`, or write a function that decides.
 
 ## NOT_COMPARABLE
+
+Group: types
 
 Functions, scripts and values of a type that is not known have no equality and no order. A type variable written as in `∀ (A =).` stands only for types that have both. Floats have no `=`, because one that is not a number would not equal itself. `std/number/float` has `same` and `equal`.
 
@@ -1272,6 +1494,8 @@ f : ∀ (A =). A × A → Bool
 
 ## NOT_IN_RANGE
 
+Group: types
+
 A type such as `0‥255` holds only the numbers in it, and the compiler could not show that this value is one of them.
 
 Fix: test the value with a guard or with `∈`, or bring it into the range with `mod`.
@@ -1288,6 +1512,8 @@ f : ℤ → 0‥255
 
 ## NOT_JOINABLE
 
+Group: types
+
 `⧺` joins two texts or two lists.
 
 Fix: turn a number into text with `decimal`.
@@ -1301,6 +1527,8 @@ x = decimal 1 ⧺ decimal 2
 ```
 
 ## NOT_MODULAR
+
+Group: types
 
 `ℤ mod n` has `+`, `-`, `*` and `^`, and also the operators on bits when n is a power of 2. Only such a number has a fixed count of bits that `⋘` and `⋙` can turn. Floats have `+`, `-`, `*` and `/`.
 
@@ -1318,11 +1546,15 @@ f : ℤ mod 2^32 → ℤ
 
 ## NOT_RUNNING
 
+Group: machines and scripts
+
 Only what `start` gave can be waited for.
 
 Fix: start the script first.
 
 ## NOT_SHOWN_TO_FINISH
+
+Group: finishing
 
 The compiler could not see that this ends.
 
@@ -1341,6 +1573,8 @@ f : ℤ → ℤ
 ```
 
 ## NOT_SMALLER
+
+Group: finishing
 
 A recursive call failed its `shrinks` rule. The first part that changes must go down from a nonnegative value. At least one part must change.
 
@@ -1362,6 +1596,8 @@ down : ℤ → ℤ
 
 ## NO_HALT_AT_END
 
+Group: machines and scripts
+
 After `⊣` there is no more input, so the machine has to stop there.
 
 Fix: write `⇒ ⊣`, or handle `⊣` in a rule before this one.
@@ -1381,11 +1617,15 @@ m : ℤ ⇝ ℤ
 
 ## NO_LAW
 
+Group: laws and tests
+
 No law and no test uses this function, also not through another function, so nothing notices when it changes.
 
 Fix: write a law about it, or about a function that uses it.
 
 ## ONCE_IN_GENERAL
+
+Group: values used once
 
 A general function may use its input twice or not at all, and this value must be used once.
 
@@ -1403,11 +1643,15 @@ f : H¹ → H¹ × H¹
 
 ## ONCE_KEPT
 
+Group: values used once
+
 A function that is kept may run many times or never, so it cannot hold a value that is used once.
 
 Fix: use the value outside the function.
 
 ## ONCE_NAMED
+
+Group: values used once
 
 A name outside every function can be used any number of times, so it cannot stand for a value that must be used exactly once.
 
@@ -1423,11 +1667,15 @@ zeros = freeze (array 4 0)
 
 ## ONCE_NOT_DATA
 
+Group: values used once
+
 Only a value of a data type of your own can be made to be used once.
 
 Fix: wrap it in a data type.
 
 ## ONCE_REPEATED
+
+Group: values used once
 
 A `¹` value is gone after its first use.
 
@@ -1449,11 +1697,15 @@ f : H¹ → H¹
 
 ## ONCE_SOMETIMES
 
+Group: values used once
+
 Every way through the function has to use the value once.
 
 Fix: use it in the other choices too.
 
 ## ONCE_UNUSED
+
+Group: values used once
 
 A `¹` value stands for something that has to be finished, so it cannot be forgotten.
 
@@ -1474,6 +1726,8 @@ f : H¹ → H
 ```
 
 ## ORACLE_SHARED
+
+Group: laws and tests
 
 The two sides of `=` are meant to find the answer in two ways, but one of them calls the function that is judged.
 
@@ -1503,11 +1757,15 @@ law twice
 
 ## PACKAGE
 
+Group: packages and C
+
 Heron could not read a package description or archive.
 
 Fix: use one `use name sha256 source` line per library in heron.packages. Supply a tar or gzip-compressed tar of regular files and directories with relative names. Keep credentials out of URLs.
 
 ## PACKAGE_CONFLICT
+
+Group: packages and C
 
 Two libraries need different contents under the same name, or a source file is supplied twice.
 
@@ -1515,11 +1773,15 @@ Fix: choose releases that agree on the same SHA-256 for the shared dependency. I
 
 ## PACKAGE_HASH
 
+Group: packages and C
+
 The archive has a different SHA-256 from the one the project requested. Heron stopped before unpacking it.
 
 Fix: recover the pinned archive from its publisher. For an intentional upgrade, review the new contents and digest before changing the pin.
 
 ## PACKAGE_OFFLINE
+
+Group: packages and C
 
 Heron needs an archive that is missing from the shared package cache and could not download it.
 
@@ -1527,11 +1789,15 @@ Fix: check the connection and server, or populate the cache with a verified loca
 
 ## PACKAGE_UNKNOWN
 
+Group: packages and C
+
 The name does not match a built-in library or a local archive.
 
 Fix: try sqlite, wayland, vulkan, fonts or paint. For another library give the URL or path of its archive.
 
 ## PATH_WRONG
+
+Group: syntax
 
 Every path starts at the folder of `main.heron`, so it means the same in every file.
 
@@ -1544,6 +1810,8 @@ x = 1
 ```
 
 ## PATTERN_PARTIAL
+
+Group: rules
 
 A pattern after `where` or `←` has no other rule to fall back on.
 
@@ -1561,11 +1829,15 @@ f : List ℤ → ℤ
 
 ## PORT_ALONE
 
+Group: syntax
+
 A port is a question to the outside, not a function.
 
 Fix: ask it with `@`.
 
 ## PORT_NOT_GIVEN
+
+Group: machines and scripts
 
 A test never reaches the outside, and a program needs an answer for each of its ports.
 
@@ -1589,6 +1861,8 @@ test f from "docs/core.md"
 
 ## PORT_UNDECLARED
 
+Group: machines and scripts
+
 The type of a script says everything outside that it can reach.
 
 Fix: add the port to `needs`.
@@ -1604,6 +1878,8 @@ f : ℤ → Task 𝟙 needs print
 ```
 
 ## PORT_CIRCULAR
+
+Group: machines and scripts
 
 A port group includes itself, directly or through another group. List the underlying ports once.
 
@@ -1645,17 +1921,23 @@ f : 𝟙 → Task 𝟙 needs print
 
 ## PORT_UNKNOWN
 
+Group: machines and scripts
+
 There is no port or group of ports with this name.
 
 Fix: check the spelling and the names given by the module. With `use std/protocol/http as http`, write `needs http.Server` to use a group or `given http.respond = route` to replace one port.
 
 ## PROFILE_UNKNOWN
 
+Group: commands
+
 There are two profiles, debug and release.
 
 Fix: write `--profile=debug` or `--profile=release`.
 
 ## QUANTIFIER_INSIDE
+
+Group: syntax
 
 `∀` belongs at the start of a signature.
 
@@ -1673,6 +1955,8 @@ f : ∀ A. (A → A) → ℤ
 
 ## RANGE_EMPTY
 
+Group: types
+
 The range starts after its end, so no number is in it.
 
 Fix: write the smaller number first.
@@ -1688,6 +1972,8 @@ f : 1‥9 → ℤ
 ```
 
 ## RECURSION_KEPT
+
+Group: finishing
 
 The recursive name is kept as a value or called inside a pattern. That call cannot be compared with the running call.
 
@@ -1709,9 +1995,13 @@ down : ℤ → ℤ
 
 ## REFUSED
 
+Group: running programs
+
 A key, a nonce, a point, a signature or sealed content was not taken. The sentence beside the code says which. Content that was changed on the way gives the same code as content sealed with another key, because nobody can tell them apart.
 
 ## RESULT_DROPPED
+
+Group: rules
 
 A step gives a value that nothing looks at, which is often a mistake.
 
@@ -1732,6 +2022,8 @@ f : 𝟙 → Task 𝟙 needs now
 ```
 
 ## RETURNS_FOREVER
+
+Group: finishing
 
 `↩` hands the same input to the next state, and these states pass it round in a circle.
 
@@ -1755,11 +2047,15 @@ m : ℤ ⇝ ℤ
 
 ## RULE_INCOMPLETE
 
+Group: rules
+
 A rule of a function gives a value after `↦`, and a rule of a script goes on after `⇒`.
 
 Fix: add the arrow and what follows it.
 
 ## RULE_MISPLACED
+
+Group: syntax
 
 This kind of rule belongs to another kind of definition.
 
@@ -1777,6 +2073,8 @@ f : ℤ → ℤ
 
 ## RULE_MISSING
 
+Group: rules
+
 The rules together have to cover every value of the type.
 
 Fix: add a rule for it, or a last rule with `_`.
@@ -1793,6 +2091,8 @@ f : List ℤ → ℤ
 ```
 
 ## RULE_UNREACHABLE
+
+Group: rules
 
 Rules are tried from the top, and an earlier one takes everything this one would.
 
@@ -1812,6 +2112,8 @@ f : ℤ → ℤ
 
 ## SCRIPT_FAILED
 
+Group: running programs
+
 A script that was started failed, and nothing waited for it. The report includes the failure when the started script says in its type that it fails with `Text`, `FileError` or `NetError`.
 
 Fix: wait for it and handle the failure there, or start a script that handles its own failures and prints why it failed.
@@ -1830,9 +2132,13 @@ guarded : 𝟙 → Task 𝟙 needs work, report
 
 ## SCRIPT_STOPPED
 
+Group: running programs
+
 The script was stopped before it had a result.
 
 ## SECRET_UNFIT
+
+Group: types
 
 Only a number modulo 2^8, 2^16, 2^32 or 2^64 can be secret, because arithmetic on those takes the same steps for every value.
 
@@ -1850,6 +2156,8 @@ f : Secret (ℤ mod 2^32) → ℤ
 
 ## SECRET_USED
 
+Group: types
+
 What a program does can never depend on a secret number, because how long it takes and what memory it reads can be measured from outside. So a secret cannot be compared, divided, chosen on, or become a whole number.
 
 Fix: use the functions in `std/crypto/secret`, which answer with another secret, or write `revealed` where the value may become known.
@@ -1865,6 +2173,8 @@ f : Secret (ℤ mod 2^32) → ℤ
 ```
 
 ## SENDS_ONCE
+
+Group: machines and scripts
 
 A machine with `⇝¹` gives one answer, and stops when it has given it.
 
@@ -1885,6 +2195,8 @@ m : ℤ ⇝¹ ℤ
 
 ## SET_AS_VALUE
 
+Group: types
+
 A range or a union only stands after `∈`.
 
 Fix: write a list, or use the set in a condition.
@@ -1902,6 +2214,8 @@ f : ℤ → List ℤ
 ```
 
 ## SHAPE_UNKNOWN
+
+Group: types
 
 `shape` describes data built from numbers, characters and text. A function or a machine has no shape, and neither has a type variable.
 
@@ -1923,9 +2237,13 @@ report : ∀ A. A × Shape A → Text
 
 ## SIZE_NEGATIVE
 
+Group: running programs
+
 An array cannot have fewer than zero places.
 
 ## SIZE_UNKNOWN
+
+Group: types
 
 The size of an array is part of its type, so it is a number, or a name that stands for any size.
 
@@ -1943,17 +2261,23 @@ f : ∀ N. (0‥255)^N → ℤ
 
 ## SLOW_APPEND
 
+Group: faster
+
 Every step copies all the text that comes after it, so the time grows with the square of the length.
 
 Fix: build the text from the left, or join a list of parts.
 
 ## STACK_EXHAUSTED
 
+Group: running programs
+
 A function called itself too many times before the first call was done.
 
 Fix: let the last thing a rule does be the call, and carry the result along as an input.
 
 ## START_MISSING
+
+Group: machines and scripts
 
 A machine starts in one state, written on a line of its own.
 
@@ -1971,6 +2295,8 @@ m : ℤ ⇝ ℤ
 ```
 
 ## STATE_NEVER_ENTERED
+
+Group: machines and scripts
 
 No rule leads to this state, so its rules can never apply.
 
@@ -1993,6 +2319,8 @@ m : ℤ ⇝ ℤ
 
 ## STATE_NOT_A_TAG
 
+Group: machines and scripts
+
 A state is a tag with its fields, so that the compiler can follow where the machine goes.
 
 Fix: choose between states with a guard on two rules.
@@ -2011,17 +2339,23 @@ m : ℤ ⇝ ℤ
 
 ## STREAM_CUT
 
+Group: running programs
+
 A sealed connection closed without the message that ends it, so what came may not be everything.
 
 Fix: ask again, and do not use what came as if it were whole.
 
 ## STREAM_LATE
 
+Group: running programs
+
 The other side said nothing in the time that was given.
 
 Fix: ask again, or give more time.
 
 ## SYNTAX
+
+Group: syntax
 
 The text is not a Heron program at this place.
 
@@ -2037,9 +2371,13 @@ f : ℤ → ℤ
 
 ## TAG_HIDDEN
 
+Group: names
+
 A type given without `⊎` can be passed around, and only the file that makes it can build it or look inside.
 
 ## TAG_UNKNOWN
+
+Group: names
 
 No data type that can be seen from here has this tag.
 
@@ -2052,6 +2390,8 @@ x = Some 1
 ```
 
 ## TASK_GROUP
+
+Group: syntax
 
 A task inside another type needs parentheses so its failures stay with it.
 
@@ -2068,6 +2408,8 @@ f : (Task ℤ) × ℤ → ℤ
 ```
 
 ## TEST_UNSOURCED
+
+Group: syntax
 
 A test holds answers that were decided somewhere else, and has to say where.
 
@@ -2091,17 +2433,23 @@ law twice
 
 ## TLS_BROKEN
 
+Group: running programs
+
 The TLS connection ended because of what the other side sent, such as a certificate that is not trusted. The number is the alert that was sent back.
 
 Fix: read the sentence that comes with it. For a private authority, name its certificate in `SSL_CERT_FILE`.
 
 ## TLS_REFUSED
 
+Group: running programs
+
 The other side ended the TLS connection with this alert.
 
 Fix: look the number up in RFC 8446, section 6. Number 40 means that both sides share no way to speak, and 116 that a certificate of yours is wanted.
 
 ## TRANSITION_UNDEFINED
+
+Group: machines and scripts
 
 The machine can be in this state when this input comes, and no rule says what happens.
 
@@ -2134,11 +2482,15 @@ door : Key ⇝ ℤ
 
 ## TRUST_DOUBTED
 
+Group: finishing
+
 The function has `trust finishes`, and was still working after very many steps. It may never finish.
 
 Fix: look at the input that is shown. If it can happen, give the function a rule that ends it. If it only takes long, nothing has to change.
 
 ## TRUST_UNKNOWN
+
+Group: finishing
 
 The compiler can be told one thing without a proof: that a function finishes.
 
@@ -2157,6 +2509,8 @@ f : ℤ → ℤ
 ```
 
 ## TYPE_CIRCULAR
+
+Group: types
 
 A name for a type is short for what stands after `=`, so it cannot stand for itself.
 
@@ -2178,6 +2532,8 @@ f : Row → ℤ
 
 ## TYPE_MISMATCH
 
+Group: types
+
 A value of one type stands where another type is needed.
 
 ```wrong
@@ -2191,6 +2547,8 @@ f : ℤ → Text
 ```
 
 ## TYPE_SIZE
+
+Group: types
 
 A type that holds others always takes the same number of them.
 
@@ -2208,11 +2566,15 @@ f : List ℤ → ℤ
 
 ## TYPE_UNCLEAR
 
+Group: types
+
 The type of a value has to be known before its fields can be read.
 
 Fix: put the value in a function of its own, whose type names it.
 
 ## TYPE_UNKNOWN
+
+Group: names
 
 No type with this name can be seen from here.
 
@@ -2228,15 +2590,21 @@ f : Text → ℤ
 
 ## UNREACHABLE
 
+Group: running programs
+
 Nothing answers at this address.
 
 Fix: check that the server runs, and that the address is right.
 
 ## UNSUPPORTED
 
+Group: commands
+
 This is written correctly, but the compiler cannot do it.
 
 ## UNUSED_DEFINITION
+
+Group: clearer
 
 Nothing in the program reaches this definition.
 
@@ -2244,17 +2612,23 @@ Fix: remove it, or list it in `gives`.
 
 ## UNUSED_FILE
 
+Group: clearer
+
 The file is used without taking anything from it.
 
 Fix: remove the line.
 
 ## UNUSED_NAME
 
+Group: clearer
+
 The value is named, and the name never appears again.
 
 Fix: write `_` instead of the name.
 
 ## VALUE_CIRCULAR
+
+Group: types
 
 The value needs itself before it exists.
 
@@ -2271,6 +2645,8 @@ b = a + 1
 ```
 
 ## VARIABLE_IS_TYPE
+
+Group: names
 
 A type variable stands for any type, so it cannot have the name of one.
 
