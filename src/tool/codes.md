@@ -1947,6 +1947,28 @@ law twice
   ∀ n. twice n = n + n
 ```
 
+## LAW_NARROW
+
+Only one of the inputs that were tried meets the condition after `when`, or only one could be made. The law looks general, and is a single example.
+
+Fix: make the condition easier to meet, or build an input that meets it inside the law.
+
+```wrong in heron test
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n * n = n * n * 2   when n * n = 49 ∧ n > 0
+```
+
+```right in heron test
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n. twice n * n = n * n * 2   when n > 0
+```
+
 ## LAW_REPEATS
 
 Group: laws and tests
