@@ -32,7 +32,7 @@ show : List Loud → Text
 const place = (source: string, files: Readonly<Record<string, string>> = {}) => {
   const root = write_files({ ...files, "app.heron": source });
   const { stderr } = run(compiler(), "", "check", join(root, "app.heron"));
-  return [...stderr.matchAll(/^\[([A-Z_]+)\]: .*\n\n {2}(\S+)$/gmu)].map(([, code, where = ""]) => `${code} ${where.replace(`${root}/`, "")}`);
+  return [...stderr.matchAll(/^\[([A-Z_]+)\]: .*\n\n +╭─ (\S+)$/gmu)].map(([, code, where = ""]) => `${code} ${where.replace(`${root}/`, "")}`);
 };
 
 describe("guest languages", () => {

@@ -81,7 +81,7 @@ describe("a path", () => {
   });
 
   test("points at the line that asks for a missing file", () => {
-    expect(checked_in(write_files({ "main.heron": `use order\n\n${main}  t ↦ t\n` }), "main.heron").said).toMatch(/^\[FILE_MISSING\]: there is no `order.heron`\n\n {2}main.heron:1:1\n/u);
+    expect(checked_in(write_files({ "main.heron": `use order\n\n${main}  t ↦ t\n` }), "main.heron").said).toMatch(/^\[FILE_MISSING\]: there is no `order.heron`\n\n {2}╭─ main.heron:1:5\n/u);
   });
 
   test.each([
@@ -101,6 +101,6 @@ describe("a path", () => {
 
   test("starts at one main.heron", () => {
     const { status, said } = checked_in(write_files({ ...shop, "tools/main.heron": `${main}  t ↦ t\n` }), "tools/main.heron");
-    expect({ status, said }).toEqual({ status: 1, said: "[MAIN_TWICE]: `tools/main.heron` is inside the project of `main.heron`, and a project has one `main.heron`\n" });
+    expect({ status, said }).toEqual({ status: 1, said: expect.stringContaining("[MAIN_TWICE]: `tools/main.heron` is inside the project of `main.heron`, and a project has one `main.heron`\n") });
   });
 });

@@ -17,11 +17,11 @@ describe("the compiler", () => {
     const wrong = join(root, "a.heron");
     expect(run(compiler(), "", "check", wrong)).toMatchObject({
       status: 1,
-      stderr: `[NAME_UNKNOWN]: there is no value called \`missing\`\n\n  ${wrong}:2:7\n  2 |   n ↦ missing\n    |       ^\n\n  means: Nothing with this name can be seen from here.\n`,
+      stderr: `[NAME_UNKNOWN]: there is no value called \`missing\`\n\n  ╭─ ${wrong}:2:7\n2 │   n ↦ missing\n  │       ━━━━━━━ not known here\n  ╵\n  means: Nothing with this name can be seen from here.\n\n1 problem. \`heron explain NAME_UNKNOWN\` says more about it.\n`,
     });
     expect(run(compiler(), "", "check", join(root, "b.heron")).stderr).toContain("[SYNTAX]: expected an expression");
     expect(run(compiler(), "", "check", join(root, "c.heron"))).toMatchObject({ status: 1, stderr: expect.stringContaining("[FILE_MISSING]") });
-    expect(run(compiler(), "", "bake", wrong).stderr).toContain("heron build");
+    expect(run(compiler(), "", "bake", wrong).stderr).toContain("[COMMAND_UNKNOWN]");
   });
 
   test("reports one problem for each definition", () => {
