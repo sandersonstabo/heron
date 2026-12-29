@@ -1,4 +1,4 @@
-gives Pending ⊎, planned, anonymous, mapped_job, completed_jobs, names_in_code, names_in_term, with_suffix, Graph ⊎, walk, reached_defs, reached_from, kept_pieces, reachable, shared, Usage ⊎, value_name
+gives Pending ⊎, planned, anonymous, mapped_job, completed_jobs, names_in_code, names_in_term, with_suffix, with_suffix_state, Graph ⊎, walk, reached_defs, reached_from, kept_pieces, reachable, shared, Usage ⊎, value_name
 
 use core/term
 use data/table
@@ -10,9 +10,10 @@ use machine/encode (equal, not_equal)
 use machine/link (Piece)
 use std/text/text (without_end, holds, ends_with)
 
-Named   = Named Text Text
-Ready A = Ready {defs : Table A, groups : List (Text × List A)}
-Graph A = Graph {wrap : Text → Maybe A, lower : Text → List A, name : A → Text, closed : A → Bool, references : A × List Text → List Text}
+Named          = Named Text Text
+Ready A S      = Ready {defs : Table A, groups : List (Text × List A), state : S}
+Graph A        = Graph {wrap : Text → Maybe A, lower : Text → List A, name : A → Text, closed : A → Bool, references : A × List Text → List Text}
+StateGraph A S = StateGraph {wrap : Text → Maybe A, lower : S × Text → S × List A, name : A → Text, closed : A → Bool, references : A × List Text → List Text}
 
 value_name : Text → Text
   w ↦ without_end w ":boxed" ▷ (Some base ↦ base ⧺ ":value" when ¬ holds base ":"; _ ↦ w ⧺ ":value")
@@ -37,34 +38,47 @@ reached_from : Table Def × (Text → Maybe Def) × (Text → List Def) × List 
 with_suffix : Table Def × (Text → Maybe Def) × (Text → List Def) × List Text × List Text × List Text → List Def × Bool × List (Text × List Def)
   table, wrap, lower, roots, suffix, cached ↦ walk (definitions wrap lower) table roots suffix cached
 
+with_suffix_state : ∀ S. Table Def × (Text → Maybe Def) × (S × Text → S × List Def) × S × List Text × List Text × List Text → List Def × Bool × List (Text × List Def)
+  table, wrap, lower, state, roots, suffix, cached ↦ walk_state (state_definitions wrap lower) table state roots suffix cached
+
 definitions : (Text → Maybe Def) × (Text → List Def) → Graph Def
   wrap, lower ↦ Graph {wrap, lower, name = (Def w _ _ _ _ _ _ ↦ w), closed = (Def _ _ _ _ yes _ _ ↦ yes), references = (Def _ _ _ _ _ _ t, rest ↦ names_in_term t rest)}
 
+state_definitions : ∀ S. (Text → Maybe Def) × (S × Text → S × List Def) → StateGraph Def S
+  wrap, lower ↦ StateGraph {wrap, lower, name = (Def w _ _ _ _ _ _ ↦ w), closed = (Def _ _ _ _ yes _ _ ↦ yes), references = (Def _ _ _ _ _ _ t, rest ↦ names_in_term t rest)}
+
 walk : ∀ A. Graph A × Table A × List Text × List Text × List Text → List A × Bool × List (Text × List A)
-  graph, table, roots, suffix, cached ↦ (cached ≠ [] ∧ every cached (w ↦ find seen w = None)) ▷ (
+  graph, table, roots, suffix, cached ↦ walk_state (StateGraph {wrap = graph.wrap, lower = (s, w ↦ (s, graph.lower w)), name = graph.name, closed = graph.closed, references = graph.references}) table () roots suffix cached
+
+walk_state : ∀ A S. StateGraph A S × Table A × S × List Text × List Text × List Text → List A × Bool × List (Text × List A)
+  graph, table, state, roots, suffix, cached ↦ (cached ≠ [] ∧ every cached (w ↦ find seen w = None)) ▷ (
       True ↦ (reverse found, True, ready.groups);
       False ↦ defs_from graph ready suffix seen found ▷ (last, _, all ↦ (reverse all, False, last.groups)))
-      where (ready, seen, found) = defs_from graph (Ready table []) roots Empty []
+      where (ready, seen, found) = defs_from graph (Ready table [] state) roots Empty []
 
-defs_from : ∀ A. Graph A × Ready A × List Text × Table 𝟙 × List A → Ready A × Table 𝟙 × List A
+defs_from : ∀ A S. StateGraph A S × Ready A S × List Text × Table 𝟙 × List A → Ready A S × Table 𝟙 × List A
   trust finishes
   _, table, [], seen, found          ↦ (table, seen, found)
   graph, table, w ∷ ws, seen, found  ↦ find seen w ▷ (
       Some _ ↦ defs_from graph table ws seen found;
       None ↦ prepared graph table w ▷ (ready ↦ def_named graph ready.defs w ▷ (Some d ↦ defs_from graph ready (graph.references d ws) (put seen w ()) (d ∷ found); None ↦ defs_from graph ready ws (put seen w ()) found)))
 
-prepared : ∀ A. Graph A × Ready A × Text → Ready A
+prepared : ∀ A S. StateGraph A S × Ready A S × Text → Ready A S
   graph, ready, w ↦ find ready.defs w ▷ (
       Some _ ↦ ready;
-      None ↦ graph.lower w ▷ (
-          [] ↦ split_name w ▷ (Named _ "" ↦ ready; Named base _ ↦ find ready.defs base ▷ (Some _ ↦ ready; None ↦ included graph ready base (graph.lower base)));
-          ds ↦ included graph ready w ds))
+      None ↦ graph.lower ready.state w ▷ (
+          next, [] ↦ split_name w ▷ (
+          Named _ "" ↦ ready {state = next};
+          Named base _ ↦ find ready.defs base ▷ (
+              Some _ ↦ ready {state = next};
+              None ↦ graph.lower next base ▷ (after, ds ↦ included graph (ready {state = after}) base ds)));
+          next, ds ↦ included graph (ready {state = next}) w ds))
 
-included : ∀ A. Graph A × Ready A × Text × List A → Ready A
+included : ∀ A S. StateGraph A S × Ready A S × Text × List A → Ready A S
   _, ready, _, []      ↦ ready
-  graph, ready, w, ds  ↦ Ready {defs = fold ds ready.defs (table, d ↦ put table (graph.name d) d), groups = (w, ds) ∷ ready.groups}
+  graph, ready, w, ds  ↦ Ready {defs = fold ds ready.defs (table, d ↦ put table (graph.name d) d), groups = (w, ds) ∷ ready.groups, state = ready.state}
 
-def_named : ∀ A. Graph A × Table A × Text → Maybe A
+def_named : ∀ A S. StateGraph A S × Table A × Text → Maybe A
   graph, table, w ↦ find table w ▷ (
       Some d ↦ Some d;
       None ↦ split_name w ▷ (Named base "value" ↦ find table base ▷ (Some d ↦ graph.closed d ▷ (True ↦ Some d; False ↦ graph.wrap base); None ↦ graph.wrap base); _ ↦ find table (once_name w)))
