@@ -21,7 +21,8 @@ number : Array Byte × ℤ → ℤ × ℤ ✗ BadFrame
   b, at ↦ var_at b at ▷ (n, at ↦ (n, at); ✗ CutShort ✗ BadFrame 7 "a frame ends too early")
 
 bytes_at : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadFrame
-  b, at, size ↦ at + size > #b ∨ size < 0 ∨ at < 0 ▷ (True ✗ BadFrame 7 "a frame ends too early"; False ↦ (part b at size, at + size))
+  b, at, size  ↦ (part b at size, at + size)   when at ≥ 0 ∧ size ≥ 0 ∧ at + size ≤ #b
+  _, _, _      ✗ BadFrame 7 "a frame ends too early"
 
 sized_at : Array Byte × ℤ → Array Byte × ℤ ✗ BadFrame
   b, at ↦ number b at ▷ (size, at ↦ bytes_at b at size)
@@ -32,11 +33,21 @@ two_numbers : Array Byte × ℤ → ℤ × ℤ × ℤ ✗ BadFrame
 frames_in : Array Byte → List Frame ✗ BadFrame
   b ↦ #b = 0 ▷ (True ✗ BadFrame 10 "a packet is empty"; False ↦ each_frame b 0 [])
 
+law frames_in
+  ∀ n : 0‥3, stream : Bool, sized : Bool. frames_in input ▷ (frames ↦ frames = [Ping, frame] ⧺ (sized ▷ (True ↦ [Ping]; False ↦ [])); ✗ _ ↦ False)
+      where body = big_bytes 0 n, content = sized ▷ (True ↦ body; False ↦ body ⧺ [1]),
+            frame = stream ▷ (True ↦ Stream 1 0 content False; False ↦ Datagram content),
+            encoded = sized ▷ (True ↦ frame_bytes frame; False ↦ (stream ▷ (True ↦ numbers [8, 1]; False ↦ numbers [48])) ⧺ body),
+            input = numbers [1, 0] ⧺ encoded ⧺ [1]
+  ∀ n : 0‥3. frames_in (numbers [49, n + 1] ⧺ big_bytes 0 n) ▷ (_ ↦ False; ✗ BadFrame code _ ↦ code = 7)
+
 each_frame : Array Byte × ℤ × List Frame → List Frame ✗ BadFrame
-  shrinks b, at, _ ↦ #b - at
-  b, at, found  ↦ at ≥ #b ▷ (
-      True ↦ reverse found;
-      False ↦ item_at b at = 0 ▷ (True ↦ each_frame b (at + 1) found; False ↦ number b at ▷ (kind, next ↦ next - at ≠ var_size kind ▷ (True ✗ BadFrame 10 "the kind of a frame is written too long"; False ↦ frame_at b kind next ▷ (frame, at ↦ each_frame b at (frame ∷ found))))))
+  b, at, found  ↦ reverse found                 when at ≥ #b
+  b, at, found  ↦ each_frame b (at + 1) found   when item_at b at = 0
+  b, at, found  ↦ number b at ▷ (
+      kind, next ✗ BadFrame 10 "the kind of a frame is written too long" when next - at ≠ var_size kind;
+      48, next ↦ reverse (Datagram (part b next (#b - next)) ∷ found);
+      kind, next ↦ frame_at b kind next ▷ (frame, end ↦ each_frame b end (frame ∷ found)))
 
 frame_at : Array Byte × ℤ × ℤ → Frame × ℤ ✗ BadFrame
   b, kind, at ↦ kind ▷ (
@@ -63,7 +74,6 @@ frame_at : Array Byte × ℤ × ℤ → Frame × ℤ ✗ BadFrame
       28 ↦ two_numbers b at ▷ (code, frame, at ↦ sized_at b at ▷ (why, at ↦ (Closing code frame (lossy_text why), at)));
       29 ↦ number b at ▷ (code, at ↦ sized_at b at ▷ (why, at ↦ (Leaving code (lossy_text why), at)));
       30 ↦ (Confirmed, at);
-      48 ↦ (Datagram (part b at (#b - at)), #b);
       49 ↦ sized_at b at ▷ (content, at ↦ (Datagram content, at));
       _ ✗ BadFrame 7 "a frame is of an unknown kind")
 
@@ -74,7 +84,7 @@ streams_at : Array Byte × ℤ → ℤ × ℤ ✗ BadFrame
   b, at ↦ number b at ▷ (n, at ↦ n > most_streams ▷ (True ✗ BadFrame 7 "there are too many streams"; False ↦ (n, at)))
 
 stream_at : Array Byte × ℤ × ℤ → Frame × ℤ ✗ BadFrame
-  b, kind, at ↦ number b at ▷ (id, at ↦ (kind / 4 mod 2 = 1 ▷ (True ↦ number b at; False ↦ (0, at))) ▷ (place, at ↦ (kind / 2 mod 2 = 1 ▷ (True ↦ sized_at b at; False ↦ (part b at (#b - at), #b))) ▷ (content, at ↦
+  b, kind, at ↦ number b at ▷ (id, at ↦ (kind / 4 mod 2 = 1 ▷ (True ↦ number b at; False ↦ (0, at))) ▷ (place, at ↦ (kind / 2 mod 2 = 1 ▷ (True ↦ sized_at b at; False ↦ bytes_at b at (#b - at))) ▷ (content, at ↦
       placed place content ▷ (_ ↦ (Stream id place content (kind mod 2 = 1), at)))))
 
 new_id_at : Array Byte × ℤ → Frame × ℤ ✗ BadFrame
@@ -151,8 +161,7 @@ parameters_in : Array Byte × Bool → Parameters ✗ BadFrame
   b, from_server ↦ each_parameter b 0 from_server [] usual_parameters
 
 each_parameter : Array Byte × ℤ × Bool × List ℤ × Parameters → Parameters ✗ BadFrame
-  shrinks b, at, _, _, _ ↦ #b - at
-  b, at, from_server, seen, p  ↦ at ≥ #b ▷ (
+  b, at, from_server, seen, p ↦ at ≥ #b ▷ (
       True ↦ p;
       False ↦ number b at ▷ (kind, at ↦ sized_at b at ▷ (content, at ↦ (keep seen (k ↦ k = kind) ≠ [], ¬ from_server ∧ (kind = 0 ∨ kind = 2 ∨ kind = 13 ∨ kind = 16)) ▷ (
           True, _ ✗ BadFrame 8 "a parameter is said twice";
