@@ -1,31 +1,14 @@
 gives Cpu ⊎, Flags ⊎, Ran ⊎, Step ⊎, ran, one, idle, register, with_register, word_at, half_at, fetched, with_word, number, signed_number, decided, value
 
-use data/list (any, every)
-use data/slots
+use data/list (every)
+use machine/model/state
+use machine/model/float
 use std/data/bits (count_ones, lowest_bit)
 use machine/code (Code)
 use machine/decode
 use machine/encode (rax, rcx, rdi, rdx, rsi)
 
-Word  = ℤ mod 2^64
-Flags = Flags {carry : Maybe Bool, zero : Maybe Bool, sign : Maybe Bool, over : Maybe Bool}
-Cpu   = Cpu {registers : Slots ℤ, memory : Slots ℤ, flags : Flags, backwards : Bool, room : List (ℤ × ℤ), images : List (ℤ × Array Byte)}
-Step  = Went (List ℤ) Cpu ⊎ Ended Ran
-Ran   = Done Cpu ⊎ Called Cpu ⊎ Lost Text
-
-unknown = Flags {carry = None, zero = None, sign = None, over = None}
-
-idle : List (ℤ × ℤ) × List (ℤ × ℤ) → Cpu
-  registers, memory ↦ Cpu {registers = filled registers, memory = fold memory Vacant (bytes, (at, x) ↦ stored bytes at x 8), flags = unknown, backwards = False, room = [], images = []}
-
-filled : List (ℤ × ℤ) → Slots ℤ
-  pairs ↦ fold pairs Vacant (slots, (n, x) ↦ with_slot slots n (x mod 2^64))
-
-register : Cpu × ℤ → ℤ
-  cpu, n ↦ slot_for cpu.registers n ▷ (Some x ↦ x; None ↦ 0)
-
-with_register : Cpu × ℤ × ℤ → Cpu
-  cpu, n, x ↦ cpu {registers = with_slot cpu.registers n (x mod 2^64)}
+Word = ℤ mod 2^64
 
 ran : Code × Cpu → Ran
   code, cpu ↦ octets code ▷ (bytes ↦ stepped bytes cpu (#bytes + 1))
@@ -50,8 +33,9 @@ one : List ℤ × Cpu → Step
   bytes, cpu                      ↦ seen_in bytes ▷ (
       Some s ↦ meaning s ▷ (
           Some act ↦ worked act (constant_in s) cpu ▷ (Some next ↦ Went (dropped (constant_size s) s.rest) next; None ↦ Ended (Lost "an instruction the model does not run"));
-          None ↦ Ended (Lost "an unknown instruction")) when ordinary s ∧ #s.rest ≥ constant_size s;
-      _ ↦ Ended (Lost "bytes that are no instruction"))
+          None ↦ other bytes s cpu) when ordinary s ∧ #s.rest ≥ constant_size s;
+      Some s ↦ other bytes s cpu;
+      None ↦ rounded bytes cpu)
 
 law one
   ∀ size : 0‥3, n : 0‥5, x : ℤ, backwards : Bool. one (code ⧺ [0xCC]) before ▷ (
@@ -81,6 +65,9 @@ law one
   ∀ x : -32‥32, y : -8‥8. every [(0x81, x + y), (0x69, x * y), (0xC7, y)] (op, z ↦ one [0x66, op, 0xC0, y mod 256, y / 256 mod 256, 0xCC] cpu ▷ (Went [0xCC] after ↦ register after rax = 65536 + z mod 65536; _ ↦ False))
       where cpu = idle [(rax, 65536 + x mod 65536)] []
   ∀ a : Byte. every [[0xE8, a], [0x48, 0xB8, a], [0xF7, 0xC0, a], [0x66, 0xC7, 0xC1, a], [0x0F, 0xB8, 0xC1], [0xF3, 0x0F, 0xBD, 0xC1], [0x48, 0x0F, 0xBC, 0xC1]] (bytes ↦ one bytes (idle [(rax, a), (rcx, 0)] []) ▷ (Ended (Lost _) ↦ True; _ ↦ False))
+
+other : List ℤ × Seen × Cpu → Step
+  bytes, s, cpu ↦ floated s cpu ▷ (Some after ↦ Went s.rest after; None ↦ rounded bytes cpu)
 
 ordinary : Seen → Bool
   s ↦ s.opcode = [0x0F, 0xB8] ▷ (True ↦ s.prefixes = [0xF3]; False ↦ s.prefixes = [] ∨ s.prefixes = [0x66] ∧ s.width = 16)
@@ -135,60 +122,6 @@ decided : Flags × ℤ → Maybe Bool
 joined : Maybe Bool × Maybe Bool × (Bool × Bool → Bool) → Maybe Bool
   Some a, Some b, f  ↦ Some (f a b)
   _, _, _            ↦ None
-
-address : Cpu × Place → Maybe ℤ
-  cpu, At base offset  ↦ Some ((register cpu base + offset) mod 2^64)
-  cpu, Indexed base index scale offset  ↦ Some ((register cpu base + (register cpu index ≪ (scale mod 4)) + offset) mod 2^64)
-  _, _                 ↦ None
-
-value : Cpu × ℤ × Place → Maybe ℤ
-  cpu, width, Whole n  ↦ Some (low (register cpu n) width)
-  cpu, _, High n       ↦ Some (register cpu n / 256 mod 256)
-  cpu, width, place    ↦ address cpu place ▷ (Some at ↦ fetched cpu at (width / 8); None ↦ None)
-
-fetched : Cpu × ℤ × ℤ → Maybe ℤ
-  cpu, at, n ↦ from_image cpu.images at n ▷ (Some x ↦ Some x; None ↦ from_memory cpu.memory at n)
-
-from_image : List (ℤ × Array Byte) × ℤ × ℤ → Maybe ℤ
-  [], _, _                     ↦ None
-  (base, bytes) ∷ rest, at, n  ↦ at ≥ base ∧ at + n ≤ base + #bytes ▷ (True ↦ Some (little bytes (at - base) n); False ↦ from_image rest at n)
-
-little : Array Byte × ℤ × ℤ → ℤ
-  bytes, i, n  ↦ item_at bytes i + 256 * little bytes (i + 1) (n - 1)   when n > 0 ∧ i ≥ 0 ∧ i < #bytes
-  _, _, _      ↦ 0
-
-from_memory : Slots ℤ × ℤ × ℤ → Maybe ℤ
-  bytes, at, n  ↦ (slot_for bytes at, from_memory bytes (at + 1) (n - 1)) ▷ (Some x, Some rest ↦ Some (x + 256 * rest); _, _ ↦ None)   when n > 0
-  _, _, _       ↦ Some 0
-
-stored : Slots ℤ × ℤ × ℤ × ℤ → Slots ℤ
-  bytes, at, x, n  ↦ stored (with_slot bytes at (x mod 256)) (at + 1) (x / 256) (n - 1)   when n > 0
-  bytes, _, _, _   ↦ bytes
-
-word_at : Cpu × ℤ → Maybe ℤ
-  cpu, at ↦ fetched cpu at 8
-
-half_at : Cpu × ℤ → Maybe ℤ
-  cpu, at ↦ fetched cpu at 4
-
-low : ℤ × ℤ → ℤ
-  x, 8   ↦ x mod 2^8
-  x, 16  ↦ x mod 2^16
-  x, 32  ↦ x mod 2^32
-  x, _   ↦ x mod 2^64
-
-written : Cpu × ℤ × Place × ℤ → Maybe Cpu
-  cpu, 64, Whole n, x     ↦ Some (with_register cpu n x)
-  cpu, 32, Whole n, x     ↦ Some (with_register cpu n (x mod 2^32))
-  cpu, width, Whole n, x  ↦ Some (with_register cpu n (before - low before width + low x width))   where before = register cpu n
-  _, 64, High _, _        ↦ None
-  cpu, width, place, x    ↦ address cpu place ▷ (Some at ↦ may_write cpu at (width / 8) ▷ (True ↦ Some (cpu {memory = stored cpu.memory at x (width / 8)}); False ↦ None); None ↦ None)
-
-may_write : Cpu × ℤ × ℤ → Bool
-  cpu, at, n ↦ (any cpu.room (from, end ↦ at ≥ from ∧ at + n ≤ end) ∨ from_memory cpu.memory at n ≠ None) ∧ every cpu.images (base, data ↦ at + n ≤ base ∨ at ≥ base + #data)
-
-with_word : Cpu × ℤ × ℤ → Maybe Cpu
-  cpu, at, x ↦ may_write cpu at 8 ▷ (True ↦ Some (cpu {memory = stored cpu.memory at x 8}); False ↦ None)
 
 signed_number : List ℤ × ℤ → ℤ
   bytes, n ↦ signed (number bytes n) ((8 * n - 1) mod 64 + 1)
