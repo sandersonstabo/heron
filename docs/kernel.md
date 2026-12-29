@@ -186,6 +186,8 @@ All operations below are strict except boolean conjunction and disjunction. They
 * [Four operations](../src/kernel/bytes.heron) join text and bytes. `digits : ℤ → List ℤ` writes a number in base ten.
   `is_text : Array ℤ → Bool` tests for valid UTF-8. `characters : Array ℤ → List ℤ` reads it and faults with `NotAScalar` if it is not valid.
   `text_hash : List ℤ → ℤ` starts from the byte count and takes in eight bytes at a time, then the rest one by one. Its result is below `2^60`.
+* `hash` takes a value of an ordered type and gives a number from `0` to `2^60 - 1`. The kernel leaves open which one. Read it as any fixed function of the type and the value.
+  The compiled number depends on the numbers given to tags, so the interpreter only takes one such function. Translation keeps an outcome that is the same for all of them.
 * Structural size counts one for the value plus the sizes of all constructor fields or array items. A closure counts as one.
 
 ## From checked Heron
@@ -241,7 +243,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
 `NotCovered` gives a reason for the first unsupported dependency or root.
 This includes partial functions, recursion without a measure, families over themselves through an arrow, nested quantifiers,
 nonliteral pattern bounds, nested fixed array patterns, tasks, scripts, machines used as values, services and ports.
-Unexpanded forms, missing bodies and other primitives such as hashing of any value, reflection and raw storage access are outside the translation.
+Unexpanded forms, missing bodies and other primitives such as reflection and raw storage access are outside the translation.
 Claims, laws and module directives have no evaluation rule. Translation makes no claim about unchecked source or resource exhaustion.
 
 ## What remains to prove
