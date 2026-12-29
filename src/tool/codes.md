@@ -1943,6 +1943,8 @@ ports Files = read, write
 
 ## PORT_ESCAPES
 
+Group: machines and scripts
+
 `given` answers a port only while its task runs. A task that comes out of it would ask the port again, after `given` has ended.
 
 Fix: put `given` around the place where the inner task runs.
