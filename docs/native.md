@@ -254,9 +254,7 @@ The connection belongs to one worker, including finalization and close. The defa
 
 ### SQLite behind a web server
 
-Open a connection for each request. A `Db` is used exactly once at a time, so it cannot be captured by `http.respond`, and a service whose machine holds one becomes a value that must be used exactly once too. SQLite allows one writer at a time and does not wait by itself. Wait and try again on `Busy`, as `again` does here. Use `sleep` for it, so that other requests go on meanwhile.
-
-Run `heron add sqlite`, put the table from above in `schema.sql` and this in `main.heron`.
+Open one shared connection and use it in every request. Put the table from above in `schema.sql` and this in `main.heron`.
 
 ```heron
 use sqlite
@@ -275,10 +273,11 @@ all_notes : Plan Note = sqlite⟦Note | select id, title from notes order by id�
 insert : Text → Plan Note
   title ↦ sqlite⟦Note | insert into notes (title) values (⟨title⟩) returning id, title⟧
 
-main : List Text → Task 𝟙 ✗ Text needs SQLite, sleep, listen, http.Server
+main : List Text → Task 𝟙 ✗ Text needs SQLite, listen, http.Server
   [path] ⇒
-    ← with_database path () prepared ▷ (✗ e ✗ explain e)
-    ⇒ (http.serve "127.0.0.1" 8080 given http.respond = (r ↦ reply path r)) ▷ (✗ e ✗ net_explained e)
+    connection ← open_shared path ▷ (✗ e ✗ explain e)
+    ← with_shared connection () prepared ▷ (✗ e ✗ explain e)
+    ⇒ (http.serve "127.0.0.1" 8080 given http.respond = (r ↦ reply connection r)) ▷ (✗ e ✗ net_explained e)
   _ ⇒ ✗ "give the database file"
 
 prepared : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
@@ -286,34 +285,36 @@ prepared : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQL
     db ← batch db schema
     ! (db, ())
 
-reply : Text × http.Request → Task http.Response needs SQLite, sleep
-  path, request ⇒ ⇒ (request.method, request.path) ▷ (
-      "GET", "/notes" ↦ rows path 200 all_notes 200;
+reply : SharedDb × http.Request → Task http.Response needs SQLite
+  connection, request ⇒ ⇒ (request.method, request.path) ▷ (
+      "GET", "/notes" ↦ rows connection 200 all_notes;
       "POST", "/notes" ↦ decode (http.request_text request) shape ▷ (
-      Draft title ↦ rows path 201 (insert title) 200;
+      Draft title ↦ rows connection 201 (insert title);
       ✗ _ ↦ answer (http.text_response 400 "send {\"title\": \"...\"}\n"));
       _ ↦ answer http.not_found)
 
-rows : Text × ℤ × Plan Note × ℤ → Task http.Response needs SQLite, sleep
-  path, status, plan, tries ⇒
-    ⇒ with_database path plan execute ▷ (
+rows : SharedDb × ℤ × Plan Note → Task http.Response needs SQLite
+  connection, status, plan ⇒
+    ⇒ ask connection plan ▷ (
         notes ↦ http.typed_json_response status notes shape;
-        ✗ Busy _ _ ⇒ again path status plan tries;
         ✗ e ↦ http.text_response 500 (explain e))
-
-again : Text × ℤ × Plan Note × ℤ → Task http.Response needs SQLite, sleep
-  _, _, _, tries   when tries ≤ 0 ⇒ ! http.text_response 503 "the database is busy, try again\n"
-  path, status, plan, tries  ⇒
-    ← 5 @ sleep
-    ⇒ rows path status plan (tries - 1)
 ```
 
 ```sh
+heron add sqlite
 heron build main.heron notes
 ./notes notes.db &
 curl -d '{"title":"buy milk"}' http://127.0.0.1:8080/notes
 curl http://127.0.0.1:8080/notes
 ```
+
+`ask` runs one plan. Scripts get the connection one at a time, in the order they asked, so the requests of one server never make each other fail with `Busy`. When another program is writing to the file, it waits up to five seconds before it fails with `Busy`. A failure goes to the script that asked, and the next one finds the connection usable.
+
+Use `with_shared connection input body` for several statements with nobody in between, such as a transaction. The `body` is the same as for `with_database`. A transaction that it leaves open is rolled back. Inside `body` use the `Db` it gets. Asking `connection` there would wait for itself.
+
+If a script is stopped or has a fault while it uses the connection, SQLite rolls back what it had not committed, and the next `ask` opens the file again. A temporary database such as `":memory:"` is gone then, and `ask` says so. The connection closes with the script that opened it. `close_shared connection` closes it earlier. If a script is using it at that moment, it closes as soon as that script is done with it.
+
+For PostgreSQL, `open_database` and `pool` from `std/database/postgres` give a value that requests can share in the same way.
 
 ### Rebuild and test the package
 
