@@ -29,7 +29,7 @@ use std/data/words (load16, load32, load64)
 Goal        = Goal {live : List ℤ, params : List ℤ, loops : Bool}
 Entry       = Entry {held : List Held, spots : List ℤ, target : ℤ}
 Asked       = Asked Code (Maybe Code) ℤ (List Held)
-Work        = Work {top : ℤ, next : ℤ, goals : Slots Goal, entries : Slots Entry, cold : Code}
+Work        = Work {top : ℤ, next : ℤ, goals : Slots Goal, entries : Slots Entry, cold : Code, throws : Bool}
 Env         = Env {results : ℤ, fails : Bool, quick : Bool, rethrow : ℤ, features : Features, flat_slots : Slots Atom, fields : Slots (List (ℤ × ℤ))}
 Ready       = Ready Code (List Held)
 Form        = Tagged ⊎ Doubled
@@ -50,8 +50,8 @@ clean_place : ℤ → ℤ
 emit : Def × Bool × Features → Code × ℤ
   d, quick, features ↦ without_live (later_live d.body) d.params ▷ (
       v ∷ _ ↦ (Refuse ("undefined variable " ⧺ decimal v ⧺ " in " ⧺ d.name), 0);
-      [] ↦ (then5 Grow late body w1.cold (then4 (Mark rethrow) Shrink set_carry give_back), w1.top)
-      where rethrow = highest_label d.body (fold d.params 0 larger) + 1, (held, late) = arrivals d.params 0 [], start = Work {top = fold held 0 (top, h ↦ larger top (h.slot + 1)), next = rethrow + 1, goals = Vacant, entries = Vacant, cold = Nothing},
+      [] ↦ (then5 Grow late body w1.cold (w1.throws ▷ (True ↦ then4 (Mark rethrow) Shrink set_carry give_back; False ↦ Nothing)), w1.top)
+      where rethrow = highest_label d.body (fold d.params 0 larger) + 1, (held, late) = arrivals d.params 0 [], start = Work {top = fold held 0 (top, h ↦ larger top (h.slot + 1)), next = rethrow + 1, goals = Vacant, entries = Vacant, cold = Nothing, throws = False},
       (body, w1) = term (Env {results = d.results, fails = d.fails ∨ d.closed, quick, rethrow, features, flat_slots = Vacant, fields = Vacant}) held d.body start)
 
 has_trap : Code × Text → Bool
@@ -59,7 +59,15 @@ has_trap : Code × Text → Bool
   Then a b, want  ↦ has_trap a want ∨ has_trap b want
   _, _            ↦ False
 
+handlers : Code → ℤ
+  Then (Mark _) (Then Shrink (Then flag back))  ↦ 1   when flag = set_carry ∧ back = give_back
+  Then a b  ↦ handlers a + handlers b
+  _         ↦ 0
+
 law emit
+  ∀ direct : Bool, first : Bool, second : Bool. emit definition True x86_64 ▷ (code, _ ↦ handlers code = (first ∨ second ▷ (True ↦ 1; False ↦ 0)))
+      where exit = (fails ↦ Alive [1] (fails ▷ (True ↦ Throw (direct ▷ (True ↦ Var 1; False ↦ Word 1)); False ↦ Give [Var 1]))),
+            body = Alive [1] (Branch (Compare equal (Var 1) (Word 3)) (exit first) (exit second)), definition = (straight_def [1] body) {fails = True}
   ∀ quick : Bool. has_trap (emit (straight_def [] (Stop "halt")) quick x86_64 ▷ (c, _ ↦ c)) "halt"
 
 straight : Def × List ℤ → Maybe Code
@@ -71,7 +79,7 @@ steps : Term × List Held × List ℤ → Maybe Code
   Alive live t, held, allowed  ↦ steps t (only_live held live) allowed
   Give [result], held, _       ↦ Some (moves_code [(rax, source_of held result)])
   Set v op (Alive live rest), held, allowed  ↦ (finish ▷ (Some code ↦ Some (then head code) when work.cold = Nothing ∧ work.top = 0; _ ↦ None))
-      where (Ready head after, work) = operation plain held v op live (Work 0 0 Vacant Vacant Nothing),
+      where (Ready head after, work) = operation plain held v op live (Work 0 0 Vacant Vacant Nothing False),
             finish = steps rest after allowed
   _, _, _                      ↦ None
 
@@ -139,7 +147,7 @@ term : Env × List Held × Term × Work → Code × Work
   trust finishes
   env, held, Alive live t, w                 ↦ term env (only_live held live) t w
   env, held, Give atoms, w                   ↦ (then4 (moves_code (zipped_places argument_registers atoms held)) Shrink (env.fails ▷ (True ↦ clear_carry; False ↦ Nothing)) give_back, w)
-  env, held, Throw a, w                      ↦ (then (moves_code [(rdi, source_of held a)]) (Go env.rethrow), w)
+  env, held, Throw a, w                      ↦ (then (moves_code [(rdi, source_of held a)]) (Go env.rethrow), w {throws = True})
   _, _, Stop t, w                            ↦ (then (Quote rdi t) (Call "%trap"), w)
   env, held, Set u (Math "*" x (Word a)) (Alive _ (Set v (Math "+" (Var y) (Word b)) t)), w  ↦ (then4 spill first (scaled_product to from scale offset) rest, done)
       when env.quick ∧ u = y ∧ ¬ is_pointer u ∧ ¬ is_pointer v ∧ is_flat_atom x ∧ fits_word (a / 2) ∧ fits_word (b - a / 2) ∧ ¬ is_live (later_live t) u
@@ -1117,7 +1125,7 @@ failure_jump : Env × List Held × Maybe (ℤ × Term) × Work → Code × Work
 jump_only : Env × List Held × Term × Work → Maybe (ℤ × Work)
   env, held, Alive live t, w  ↦ jump_only env (only_live held live) t w
   _, held, Goto l atoms, w    ↦ gone held l atoms w ▷ (Go other, w1 ↦ Some (other, w1); _ ↦ None)
-  env, held, Throw a, w       ↦ source_of held a = Loc rdi ▷ (True ↦ Some (env.rethrow, w); False ↦ None)
+  env, held, Throw a, w       ↦ source_of held a = Loc rdi ▷ (True ↦ Some (env.rethrow, w {throws = True}); False ↦ None)
   _, _, _, _                  ↦ None
 
 opposite : ℤ → ℤ
@@ -1277,7 +1285,7 @@ arrival_params = [106, 104, 102, 100]
 Meeting = Meeting {first : List Held, second : List Held, atoms : List Atom, others : List Atom, live : List ℤ, work : Work}
 
 meeting : List Held × List Held × List ℕ × List ℕ × ℤ × Bool → Meeting
-  first, second, one, other, mask, loops ↦ Meeting {first, second, atoms = passed_atoms first one 4, others = passed_atoms second other 4, live, work = Work {top = 0, next = 9, goals = with_slot Vacant 5 (Goal {live, params = arrival_params, loops}), entries = Vacant, cold = Nothing}}
+  first, second, one, other, mask, loops ↦ Meeting {first, second, atoms = passed_atoms first one 4, others = passed_atoms second other 4, live, work = Work {top = 0, next = 9, goals = with_slot Vacant 5 (Goal {live, params = arrival_params, loops}), entries = Vacant, cold = Nothing, throws = False}}
       where live = [106, 104, 100] ⧺ some_live (keep first (h ↦ has (variables second) h.var)) mask
 
 has_met : Meeting × Bool × Code × Work × Code → Bool
