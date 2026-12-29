@@ -13,7 +13,7 @@ Step  = Step {children : List Expr, inputs : List (Text × Type), facts : List E
 Match = Miss ⊎ Stuck ⊎ Fits (List Local)
 
 by_induction : Known × List Binder × Expr × (Step × Expr → Bool) → Bool
-  known, binders, goal, prove ↦ #types ≤ 12 ∧ any types (w, t ↦ constructors known t ▷ (
+  known, binders, goal, prove ↦ prove (Step [] [] (input_limits types)) goal ∨ #types ≤ 12 ∧ any types (w, t ↦ constructors known t ▷ (
       Some shapes ↦ shapes ≠ [] ∧ #shapes ≤ 32 ∧ every shapes (shape ↦ one_case t w goal types shape prove);
       None ↦ False))
       where types = flatten (map binders (Binder _ w (Some t) ↦ [("∀" ⧺ w, from_written t [])]; _ ↦ []))
@@ -28,7 +28,10 @@ one_case : Type × Text × Expr × List (Text × Type) × Shape × (Step × Expr
       where members = map (numbered types) (i, type ↦ (type, Name 0 ["∃" ⧺ decimal i])),
             fields = map members (_, field ↦ field), at = (x ↦ with_values (put Empty w x) goal),
             children = flatten (map members (type, field ↦ type = t ▷ (True ↦ [at field]; False ↦ []))),
-            facts = flatten (map members limits) ⧺ flatten (map inputs (v, type ↦ limits type (Name 0 [v])))
+            facts = flatten (map members limits) ⧺ input_limits inputs
+
+input_limits : List (Text × Type) → List Expr
+  inputs ↦ flatten (map inputs (v, type ↦ limits type (Name 0 [v])))
 
 limits : Type × Expr → List Expr
   Range low high, e  ↦ (low ▷ (Some n ↦ [Binary 0 "≥" e (Constant 0 (Whole n))]; None ↦ [])) ⧺ (high ▷ (Some n ↦ [Binary 0 "≤" e (Constant 0 (Whole n))]; None ↦ []))
@@ -61,9 +64,9 @@ is_integer : Type → Bool
   t          ↦ t = integer
 
 is_structural : Pattern → Bool
-  Prepend _ h t  ↦ is_binding h ∧ is_binding t
+  Prepend _ h t  ↦ (is_binding h ∨ is_structural h) ∧ (is_binding t ∨ is_structural t)
   Several _ []   ↦ True
-  Tagged _ _ ps  ↦ every ps is_binding
+  Tagged _ _ ps  ↦ every ps (p ↦ is_binding p ∨ is_structural p)
   _              ↦ False
 
 is_binding : Pattern → Bool
@@ -72,22 +75,28 @@ is_binding : Pattern → Bool
   _         ↦ False
 
 matches : List Pattern × List Expr → Match
-  [], []          ↦ Fits []
-  p ∷ ps, e ∷ es  ↦ (matched p e, matches ps es) ▷ (
-      Miss, _ ↦ Miss;
-      _, Miss ↦ Miss;
-      Fits a, Fits b ↦ Fits (a ⧺ b);
-      _, _ ↦ Stuck)
+  [], []                         ↦ Fits []
+  Same _ (Whole _) ∷ ps, _ ∷ es  ↦ matches ps es
+  p ∷ ps, _ ∷ es                 ↦ matches ps es   when is_binding p
+  p ∷ ps, e ∷ es                 ↦ together (matched p e) (matches ps es)
+  _, _                           ↦ Stuck
+
+together : Match × Match → Match
+  Miss, _         ↦ Miss
+  _, Miss         ↦ Miss
+  Fits a, Fits b  ↦ Fits (a ⧺ b)
   _, _            ↦ Stuck
 
 matched : Pattern × Expr → Match
-  Prepend _ h t, Binary _ "∷" a b  ↦ Fits [Let 0 h a, Let 0 t b]
+  Bind at w, e                     ↦ Fits [Let 0 (Bind at w) e]
+  Any _, _                         ↦ Fits []
+  Prepend _ h t, Binary _ "∷" a b  ↦ together (matched h a) (matched t b)
   Prepend _ _ _, Items _ []        ↦ Miss
   Several _ [], Items _ []         ↦ Fits []
   Several _ [], Binary _ "∷" _ _   ↦ Miss
   Tagged _ w ps, Tag _ v           ↦ by_tag w ps v []
   Tagged _ w ps, Apply _ (Tag _ v) es  ↦ by_tag w ps v es
-  p, _                             ↦ is_structural p ▷ (True ↦ Stuck; False ↦ Fits [])
+  _, _                             ↦ Stuck
 
 by_tag : Text × List Pattern × Text × List Expr → Match
   w, _, v, _    ↦ Miss   when w ≠ v
@@ -95,7 +104,7 @@ by_tag : Text × List Pattern × Text × List Expr → Match
 
 fields_of : List Pattern × List Expr → Match
   [], []          ↦ Fits []
-  p ∷ ps, e ∷ es  ↦ fields_of ps es ▷ (Fits rest ↦ Fits (Let 0 p e ∷ rest); _ ↦ Stuck)
+  p ∷ ps, e ∷ es  ↦ together (matched p e) (fields_of ps es)
   _, _            ↦ Stuck
 
 simpler : Expr → Expr
@@ -136,3 +145,17 @@ law by_induction
       _, _ ↦ False))
       where child = Named "Tree" [Named "A" []], input = Named "Tree" [Named "ℤ" []],
             tree = Item "sample" (DataType 0 "Tree" ["A"] [Summand "Leaf" [] [], Summand "Node" [] [child, enclosing layer child, child]])
+  ∀ low : -2‥0, high : 0‥2. by_induction (known_from []) [binder] goal (step, e ↦ e = goal ∧ step.children = [] ∧ #step.facts = 2 ∧ any step.facts (f ↦ f = lower) ∧ any step.facts (f ↦ f = upper))
+      where binder = Binder 0 "x" (Some (Span (Some low) (Some high))), x = Name 0 ["∀x"], goal = Binary 0 "=" x x,
+            lower = Binary 0 "≥" x (Constant 0 (Whole low)), upper = Binary 0 "≤" x (Constant 0 (Whole high))
+
+Visibility = Hidden ⊎ Other ⊎ Visible
+
+law matches
+  ∀ first : Visibility, second : Visibility. matches [pattern] [pair] = expected
+      where tag = (w ↦ Tagged 0 w []), pattern = Tagged 0 "Pair" [tag "On", Prepend 0 (tag "On") (Bind 0 "xs")],
+            value = (v ↦ v ▷ (Hidden ↦ Name 0 ["x"]; Other ↦ Tag 0 "Off"; Visible ↦ Tag 0 "On")),
+            rest = Name 0 ["rest"], pair = Apply 0 (Tag 0 "Pair") [value first, Binary 0 "∷" (value second) rest],
+            expected = (first, second) ▷ (Other, _ ↦ Miss; _, Other ↦ Miss; Visible, Visible ↦ Fits [Let 0 (Bind 0 "xs") rest]; _, _ ↦ Stuck)
+  ∀ n : -1‥1. matches [Tagged 0 "Box" [literal]] [Apply 0 (Tag 0 "Box") [x]] = Stuck
+      where literal = Same 0 (Whole n), x = Name 0 ["x"]
