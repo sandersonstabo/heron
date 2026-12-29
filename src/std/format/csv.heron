@@ -3,6 +3,7 @@ gives decode, decode_at, encode, read_csv, read_csv_with, row_at, csv_text, csv_
 use std/data/list (any, zip, try_map)
 use std/encoding/base64 (to_base64)
 use std/format/plain
+use std/data/bytes (scan_to)
 use std/format/scan
 use std/number/float (show_float)
 use std/number/integer (whole, type NotNumber)
@@ -36,18 +37,18 @@ field_position : Array Byte × Text × List Text → ℤ ✗ Slip ⊎ NotNumber
   src, index, fields ↦ fields ▷ (field ∷ _ ↦ cell_position src start names field; [] ↦ start)
       where (names, first) = row_at src (bytes ",") 0, start = data_row src first (whole index)
 
-data_row : Array Byte × ℤ × ℤ → ℤ ✗ Slip
-  shrinks src, at, _ ↦ #src - at
-  src, at, _      ✗ Slip at "the row is missing"   when at ≥ #src
-  src, at, index  ↦ row_at src (bytes ",") at ▷ (
-      [""], next ↦ data_row src next index;
-      _, _ ↦ at when index = 0;
-      _, next ↦ data_row src next (index - 1))
+data_row : Array Byte × ℤ × ℤ → ℕ ✗ Slip
+  src, at, _      ✗ Slip at "the row is missing"   when at < 0 ∨ at ≥ #src
+  src, at, index  ↦ each_cell src (bytes ",") at [] ▷ (
+      row, _ ↦ at when index = 0 ∧ row ≠ [""];
+      [""], Some next ↦ data_row src next index;
+      _, Some next ↦ data_row src next (index - 1);
+      _, None ✗ Slip (#src) "the row is missing")
 
-cell_position : Array Byte × ℤ × List Text × Text → ℤ ✗ Slip
+cell_position : Array Byte × ℕ × List Text × Text → ℕ ✗ Slip
   src, at, name ∷ rest, wanted  ↦ cell_at src (bytes ",") at ▷ (
-      _, Next next ↦ cell_position src next rest wanted;
-      _, Over _ ↦ at)   when name ≠ wanted
+      _, end ↦ at when end ≥ #src;
+      _, end ↦ cell_ending src (bytes ",") end ▷ (Next, n ↦ cell_position src (end + n) rest wanted; Over, _ ↦ at))   when name ≠ wanted
   _, at, _, _                   ↦ at
 
 encode : ∀ A. A × Shape A → Text ✗ Unfit
@@ -80,38 +81,51 @@ read_csv : Text → List (List Text) ✗ BadText
 read_csv_with : Text × Char → List (List Text) ✗ BadText
   t, mark ↦ bytes t ▷ (src ↦ each_row src (bytes (text mark)) 0 [] ▷ (found ↦ found; ✗ slip ✗ bad_text src slip))
 
-each_row : Array Byte × Array Byte × ℤ × List (List Text) → List (List Text) ✗ Slip
-  shrinks src, _, at, _ ↦ #src - at
+each_row : Array Byte × Array Byte × ℕ × List (List Text) → List (List Text) ✗ Slip
   src, _, at, found     ↦ reverse found   when at ≥ #src
-  src, mark, at, found  ↦ row_at src mark at ▷ (row, after ↦ each_row src mark after (row ∷ found))
+  src, mark, at, found  ↦ each_cell src mark at [] ▷ (
+      row, Some next ↦ each_row src mark next (row ∷ found);
+      row, None ↦ reverse (row ∷ found))
 
 row_at : Array Byte × Array Byte × ℤ → List Text × ℤ ✗ Slip
-  src, mark, at ↦ each_cell src mark at []
+  src, mark, at  ↦ each_cell src mark at [] ▷ (row, Some next ↦ (row, next); row, None ↦ (row, #src))   when 0 ≤ at ∧ at ≤ #src
+  _, _, at       ✗ Slip at "the row is missing"
 
-each_cell : Array Byte × Array Byte × ℤ × List Text → List Text × ℤ ✗ Slip
-  shrinks src, _, at, _ ↦ #src - at
+law row_at
+  ∀ i : 0‥2, j : 0‥3. row_at input (bytes mark) 1 ▷ (cells, at ↦ cells = ["a", "b\"c", ""] ∧ at = #(bytes row); ✗ _ ↦ False)
+      where mark = i ▷ (0 ↦ ","; 1 ↦ "ø"; _ ↦ "::"), ending = j ▷ (0 ↦ ""; 1 ↦ "\n"; 2 ↦ "\r"; _ ↦ "\r\n"),
+            row = "_a" ⧺ mark ⧺ "\"b\"\"c\"" ⧺ mark ⧺ ending, input = bytes (row ⧺ (j = 0 ▷ (True ↦ ""; False ↦ "z")))
+  ∀ at : -1‥2. row_at (bytes "x") [] at ▷ (cells, end ↦ at = 1 ∧ cells = [""] ∧ end = 1; ✗ Slip where_at _ ↦ at ≠ 1 ∧ where_at = at)
+
+each_cell : Array Byte × Array Byte × ℕ × List Text → List Text × Maybe ℕ ✗ Slip
+  src, _, at, found     ↦ (reverse ("" ∷ found), None)   when at ≥ #src
   src, mark, at, found  ↦ cell_at src mark at ▷ (
-      cell, Next after ↦ each_cell src mark after (cell ∷ found);
-      cell, Over after ↦ (reverse (cell ∷ found), after))
+      cell, end ↦ (reverse (cell ∷ found), None) when end ≥ #src;
+      cell, end ↦ cell_ending src mark end ▷ (
+          Next, n ↦ each_cell src mark (end + n) (cell ∷ found);
+          Over, n ↦ (reverse (cell ∷ found), Some (end + n))))
 
-cell_at : Array Byte × Array Byte × ℤ → Text × Ending ✗ Slip
-  src, mark, at ↦ (byte_at src at = 34 ▷ (True ↦ quoted_cell src (at + 1) (at + 1) ""; False ↦ plain_end src mark at ▷ (end ↦ (text_part src at end, end)))) ▷ (cell, end ↦ (cell, cell_ending src mark end))
+cell_at : Array Byte × Array Byte × ℕ → Text × ℕ ✗ Slip
+  src, _, at     ↦ quoted_cell src (at + 1) (at + 1) ""   when byte_at src at = 34
+  src, mark, at  ↦ plain_end src mark at ▷ (end ↦ (text_part src at end, end))
 
-Ending = Next ℤ ⊎ Over ℤ
+Ending = Next ⊎ Over
 
-cell_ending : Array Byte × Array Byte × ℤ → Ending ✗ Slip
-  src, mark, at ↦ at ≥ #src ▷ (
-      True ↦ Over at;
-      False ↦ starts_at src at mark ▷ (
-          True ↦ Next (at + #mark);
-          False ↦ (byte_at src at, byte_at src (at + 1)) ▷ (10, _ ↦ Over (at + 1); 13, 10 ↦ Over (at + 2); 13, _ ↦ Over (at + 1); _, _ ✗ Slip at "a cell in quotes ends at its last quote")))
+cell_ending : Array Byte × Array Byte × ℕ → Ending × (1‥) ✗ Slip
+  _, mark, at    ✗ Slip at "a separator cannot be empty"   when #mark = 0
+  src, mark, at  ↦ (Next, #mark)                           when starts_at src at mark
+  src, _, at     ↦ (byte_at src at, byte_at src (at + 1)) ▷ (10, _ ↦ (Over, 1); 13, 10 ↦ (Over, 2); 13, _ ↦ (Over, 1); _, _ ✗ Slip at "a cell in quotes ends at its last quote")
 
-plain_end : Array Byte × Array Byte × ℤ → ℤ
-  src, mark, at  ↦ plain_end src mark (at + 1)   when at < #src ∧ item_at src at ≠ 10 ∧ item_at src at ≠ 13 ∧ ¬ starts_at src at mark
-  _, _, at       ↦ at
+plain_end : Array Byte × Array Byte × ℕ → ℕ
+  src, _, at     ↦ at   when at ≥ #src
+  src, mark, at  ↦ item_at src at ▷ (
+      10 ↦ at;
+      13 ↦ at;
+      c ↦ at when (#mark = 1 ▷ (True ↦ c = item_at mark 0; False ↦ starts_at src at mark));
+      _ ↦ plain_end src mark (at + 1))
 
-quoted_cell : Array Byte × ℤ × ℤ × Text → Text × ℤ ✗ Slip
-  src, start, at, found ↦ first_place src 34 at ▷ (end ↦ end ≥ #src ▷ (
+quoted_cell : Array Byte × ℕ × ℕ × Text → Text × ℕ ✗ Slip
+  src, start, at, found ↦ scan_to src 34 at ▷ (end ↦ end ≥ #src ▷ (
       True ✗ Slip (start - 1) "the quote of this cell is never closed";
       False ↦ byte_at src (end + 1) = 34 ▷ (True ↦ quoted_cell src start (end + 2) (found ⧺ text_part src at (end + 1)); False ↦ (found ⧺ text_part src at end, end + 1))))
 
