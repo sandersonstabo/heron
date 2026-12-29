@@ -10,6 +10,7 @@ Marks         = Marks {open : List Char, close : List Char}
 Template      = Template (List Part)
 TemplateWrong = TemplateWrong {line : ℤ, reason : Text}
 Source        = Source {chars : List Char, left : ℤ}
+Reading       = Reading {parts : List Part, marks : Marks, fresh : Maybe Text, closing : Maybe (Text × ℤ)}
 Parsed        = Parsed {parts : List Part, rest : Source, marks : Marks, fresh : Maybe Text, left_at_close : ℤ, ended : Bool}
 Tag           = Tag {kind : Char, name : Text, rest : Source}
 
@@ -19,14 +20,32 @@ template : Text → Template ✗ TemplateWrong
   t ↦ Template (parts_in (characters t) usual)
 
 parts_in : List Char × Marks → List Part ✗ TemplateWrong
-  cs, marks ↦ (parsed n (Parsed {parts = [], rest = Source cs n, marks, fresh = Some "", left_at_close = 0, ended = False}) "" None ▷ (found ↦ found.parts; ✗ Lost left reason ✗ TemplateWrong {line = 1 + #(keep (lists.take cs (n - left)) (c ↦ c = '\n')), reason}))   where n = #cs
+  cs, marks ↦ (parsed cs n (Reading [] marks (Some "") None) "" ▷ (found ↦ found.parts; ✗ Lost left reason ✗ TemplateWrong {line = 1 + #(keep (lists.take cs (n - left)) (c ↦ c = '\n')), reason}))   where n = #cs
+
+law parts_in
+  ∀ gap : 0‥3, cr : Bool, short : Bool. parts_in (characters source) usual ▷ (
+      parts ↦ parts = [Section "a" [Without "b" [Partial "p" indent]], Value "x"];
+      ✗ _ ↦ False)
+      where nl = cr ▷ (True ↦ "\r\n"; False ↦ "\n"), indent = repeat " " gap,
+            (a, b) = short ▷ (True ↦ ("[", "]"); False ↦ ("<%", "%>")),
+            tag = (name ↦ a ⧺ name ⧺ b),
+            source = join ["{{#a}}", "{{= " ⧺ a ⧺ " " ⧺ b ⧺ " =}}", tag "^b", indent ⧺ tag ">p", tag "/b", tag "/a", tag "x"] nl
+  ∀ n : 0‥3, missing : Bool. parts_in (characters source) usual ▷ (
+      ✗ TemplateWrong line _ ↦ line = (missing ▷ (True ↦ n + 1; False ↦ n + 3));
+      _ ↦ False)
+      where source = repeat "é\n" n ⧺ "{{#a}}\n{{x}}\n" ⧺ (missing ▷ (True ↦ ""; False ↦ "{{/b}}"))
 
 Lost = Lost ℤ Text
 
 after : List Char × List Char × ℤ → Maybe Source
-  [], rest, left        ↦ Some (Source rest left)
-  a ∷ xs, b ∷ ys, left  ↦ a = b ▷ (True ↦ after xs ys (left - 1); False ↦ None)
-  _, [], _              ↦ None
+  a ∷ xs, b ∷ ys, left  ↦ xs ▷ ([] ↦ Some (Source ys (left - 1)); _ ↦ after xs ys (left - 1))   when a = b
+  _, _, _               ↦ None
+
+law after
+  ∀ n : 0‥5, width : 0‥6. after mark cs (#cs) ▷ (
+      Some (Source rest left) ↦ width > 0 ∧ width ≤ n ∧ rest = lists.drop cs width ∧ left = #rest;
+      None ↦ width = 0 ∨ width > n)
+      where cs = characters (repeat "α" n ⧺ "!"), mark = characters (repeat "α" width)
 
 with_words : List Part × Text → List Part
   parts, ""    ↦ parts
@@ -36,13 +55,13 @@ gap_of : Maybe Text → Text
   Some gap  ↦ gap
   None      ↦ ""
 
-parsed : ℤ × Parsed × Text × Maybe Text → Parsed ✗ Lost
-  shrinks _, state, _, _ ↦ (state.rest.left, 2)
-  size, state, made, closing  ↦ until_tag state.rest.chars state.rest.left state.marks state.fresh made ▷ (
-      rest, Some inside, fresh, words ↦ tag_in inside state.marks rest.left ▷ (tag ↦ tagged size (state {rest} {fresh}) tag words closing);
-      _, None, fresh, words ↦ closing ▷ (
-          None ↦ state {parts = reverse (with_words state.parts (words ⧺ gap_of fresh))} {rest = Source [] 0} {fresh};
-          Some name ✗ Lost size ("`" ⧺ name ⧺ "` is opened here and never closed")))
+parsed : List Char × ℤ × Reading × Text → Parsed ✗ Lost
+  cs, left, state, made ↦ until_tag cs left state.marks state.fresh made ▷ (
+      Source _ at, Some (Source inside n), fresh, words ↦ tag_in inside n state.marks at ▷ (
+      Tag kind name (Source rest after) ↦ tagged rest after (state {fresh}) words at kind name);
+      rest, None, fresh, words ↦ state.closing ▷ (
+          None ↦ Parsed (reverse (with_words state.parts (words ⧺ gap_of fresh))) rest state.marks fresh 0 False;
+          Some (name, start) ✗ Lost start ("`" ⧺ name ⧺ "` is opened here and never closed")))
 
 until_tag : List Char × ℤ × Marks × Maybe Text × Text → Source × Maybe Source × Maybe Text × Text
   cs, left, marks, fresh, made ↦ after marks.open cs left ▷ (
@@ -56,17 +75,17 @@ until_tag : List Char × ℤ × Marks × Maybe Text × Text → Source × Maybe 
 
 law until_tag
   ∀ n : 0‥6, gap : 0‥3, triple : Bool. until_tag cs (#cs) usual (Some "") "" ▷ (
-      rest, Some inside, Some found, words ↦ rest.left = #rest.chars ∧ inside.left = #inside.chars ∧ found = spaces ∧ words = prefix ∧ (tag_in inside usual rest.left ▷ (
-          Tag kind name rest ↦ name = "x" ∧ kind = (triple ▷ (True ↦ '&'; False ↦ ' ')) ∧ rest.left = 2 ∧ rest.chars = ['!', '!'];
-          ✗ _ ↦ False));
+      rest, Some (Source inside left), Some found, words ↦ rest.left = #rest.chars ∧ left = #inside ∧ found = spaces ∧ words = prefix ∧ (tag_in inside left usual rest.left ▷ (
+      Tag kind name rest ↦ name = "x" ∧ kind = (triple ▷ (True ↦ '&'; False ↦ ' ')) ∧ rest.left = 2 ∧ rest.chars = ['!', '!'];
+      ✗ _ ↦ False));
       _ ↦ False)
       where spaces = repeat " " gap, prefix = repeat "α" n ⧺ "\n", source = prefix ⧺ spaces ⧺ (triple ▷ (True ↦ "{{{ x }}}"; False ↦ "{{ x }}")) ⧺ "!!", cs = characters source
 
-tag_in : Source × Marks × ℤ → Tag ✗ Lost
-  Source ('{' ∷ rest) n, marks, left  ↦ upto rest (n - 1) ('}' ∷ marks.close) [] left ▷ (name, rest ↦ Tag '&' name rest)
-  Source ('=' ∷ rest) n, marks, left  ↦ upto rest (n - 1) ('=' ∷ marks.close) [] left ▷ (name, rest ↦ Tag '=' name rest)
-  Source (c ∷ rest) n, marks, left    ↦ upto rest (n - 1) marks.close [] left ▷ (name, rest ↦ Tag c name rest)   when c ∈ "&!#^/><$"
-  Source rest n, marks, left          ↦ upto rest n marks.close [] left ▷ (name, rest ↦ Tag ' ' name rest)
+tag_in : List Char × ℤ × Marks × ℤ → Tag ✗ Lost
+  '{' ∷ rest, n, marks, left  ↦ upto rest (n - 1) ('}' ∷ marks.close) [] left ▷ (name, rest ↦ Tag '&' name rest)
+  '=' ∷ rest, n, marks, left  ↦ upto rest (n - 1) ('=' ∷ marks.close) [] left ▷ (name, rest ↦ Tag '=' name rest)
+  c ∷ rest, n, marks, left    ↦ upto rest (n - 1) marks.close [] left ▷ (name, rest ↦ Tag c name rest)   when c ∈ "&!#^/><$"
+  rest, n, marks, left        ↦ upto rest n marks.close [] left ▷ (name, rest ↦ Tag ' ' name rest)
 
 upto : List Char × ℤ × List Char × List Char × ℤ → Text × Source ✗ Lost
   rest, n, close, found, left ↦ after close rest n ▷ (
@@ -79,68 +98,54 @@ line_rest : List Char × ℤ → Maybe Source
   c ∷ rest, left     ↦ line_rest rest (left - 1)   when c ∈ " \t\r"
   _, _               ↦ None
 
-alone : Parsed × Tag → Maybe Source
-  state, tag ↦ state.fresh ▷ (Some _ ↦ line_rest tag.rest.chars tag.rest.left; None ↦ None)
+after_tag : List Char × ℤ × Maybe Text × Text → List Char × ℤ × Maybe Text × Text
+  cs, left, None, made      ↦ (cs, left, None, made)
+  cs, left, Some gap, made  ↦ line_rest cs left ▷ (
+      Some (Source rest n) ↦ (rest, n, Some gap, made);
+      None ↦ (cs, left, None, made ⧺ gap))
 
-tagged : ℤ × Parsed × Tag × Text × Maybe Text → Parsed ✗ Lost
-  shrinks _, state, _, _, _ ↦ (state.rest.left, 1)
-  size, state, tag, made, closing  ↦ tag.kind ▷ (
-      ' ' ↦ parsed size (state {parts = Value tag.name ∷ with_words state.parts (made ⧺ gap_of state.fresh)} {rest = tag.rest} {fresh = None}) "" closing;
-      '&' ↦ parsed size (state {parts = Raw tag.name ∷ with_words state.parts (made ⧺ gap_of state.fresh)} {rest = tag.rest} {fresh = None}) "" closing;
-      '!' ↦ passed size state tag made closing state.marks;
-      '=' ↦ new_marks tag.name state.rest.left ▷ (marks ↦ passed size state tag made closing marks);
-      '>' ↦ alone state tag ▷ (
-          Some rest ↦ parsed size (state {parts = Partial tag.name (gap_of state.fresh) ∷ with_words state.parts made} {rest} {fresh = Some ""}) "" closing;
-          None ↦ parsed size (state {parts = Partial tag.name "" ∷ with_words state.parts (made ⧺ gap_of state.fresh)} {rest = tag.rest} {fresh = None}) "" closing);
-      '/' ↦ closing ▷ (
-          Some name ↦ name = tag.name ▷ (
-              False ✗ Lost state.rest.left ("`" ⧺ name ⧺ "` is open, but this closes `" ⧺ tag.name ⧺ "`");
-              True ↦ alone state tag ▷ (
-                  Some rest ↦ Parsed {parts = reverse (with_words state.parts made), rest, marks = state.marks, fresh = Some "", left_at_close = state.rest.left + scalars (gap_of state.fresh), ended = True};
-                  None ↦ Parsed {parts = reverse (with_words state.parts (made ⧺ gap_of state.fresh)), rest = tag.rest, marks = state.marks, fresh = state.fresh ▷ (Some _ ↦ Some ""; None ↦ None), left_at_close = state.rest.left, ended = False}));
-          None ✗ Lost state.rest.left ("nothing named `" ⧺ tag.name ⧺ "` is open"));
-      '<' ↦ parsed state.rest.left (Parsed {parts = [], rest = tag.rest, marks = state.marks, fresh = state.fresh, left_at_close = 0, ended = False}) "" (Some tag.name) ▷ (inner ↦ overrides_in tag.rest state.marks state.fresh ▷ (overrides ↦
-      state.fresh ▷ (
-          Some gap ↦ inner.ended ▷ (
-              True ↦ parsed size (state {parts = Parent tag.name gap overrides ∷ with_words state.parts made} {rest = inner.rest} {marks = inner.marks} {fresh = inner.fresh}) "" closing;
-              False ↦ parsed size (state {parts = Parent tag.name "" overrides ∷ with_words state.parts (made ⧺ gap)} {rest = inner.rest} {marks = inner.marks} {fresh = None}) "" closing);
-          None ↦ parsed size (state {parts = Parent tag.name "" overrides ∷ with_words state.parts made} {rest = inner.rest} {marks = inner.marks} {fresh = None}) "" closing)));
-      _ ↦ opened size state tag made closing)
+new_line : Maybe Text → Maybe Text
+  Some _  ↦ Some ""
+  None    ↦ None
 
-passed : ℤ × Parsed × Tag × Text × Maybe Text × Marks → Parsed ✗ Lost
-  shrinks _, state, _, _, _, _ ↦ (state.rest.left, 0)
-  size, state, tag, made, closing, marks  ↦ alone state tag ▷ (
-      Some rest ↦ parsed size (state {rest} {marks} {fresh = Some ""}) made closing;
-      None ↦ parsed size (state {rest = tag.rest} {marks} {fresh = None}) (made ⧺ gap_of state.fresh) closing)
-
-opened : ℤ × Parsed × Tag × Text × Maybe Text → Parsed ✗ Lost
-  shrinks _, state, _, _, _ ↦ (state.rest.left, 0)
-  size, state, tag, made, closing  ↦ alone state tag ▷ (is_alone ↦ (is_alone ▷ (Some rest ↦ (rest, made, Some ""); None ↦ (tag.rest, made ⧺ gap_of state.fresh, None))) ▷ (rest, before, fresh ↦
-      parsed state.rest.left (Parsed {parts = [], rest, marks = state.marks, fresh, left_at_close = 0, ended = False}) "" (Some tag.name) ▷ (inner ↦ (tag.kind ▷ (
-      '#' ↦ Section tag.name inner.parts;
-      '^' ↦ Without tag.name inner.parts;
-      _ ↦ is_alone ▷ (
-          Some _ ↦ Block tag.name inner.parts (rest.left > inner.left_at_close ▷ (True ↦ leading rest.chars ""; False ↦ gap_of state.fresh)) True;
-          None ↦ Block tag.name inner.parts (gap_of state.fresh) False))) ▷ (part ↦
-      parsed size (state {parts = part ∷ with_words state.parts before} {rest = inner.rest} {marks = inner.marks} {fresh = inner.fresh}) "" closing))))
+tagged : List Char × ℤ × Reading × Text × ℤ × Char × Text → Parsed ✗ Lost
+  cs, left, state, made, _, ' ', name    ↦ parsed cs left (state {parts = Value name ∷ with_words state.parts (made ⧺ gap_of state.fresh)} {fresh = None}) ""
+  cs, left, state, made, _, '&', name    ↦ parsed cs left (state {parts = Raw name ∷ with_words state.parts (made ⧺ gap_of state.fresh)} {fresh = None}) ""
+  cs, left, state, made, at, '<', name   ↦ parsed cs left (Reading [] state.marks state.fresh (Some (name, at))) "" ▷ (
+      Parsed _ (Source rest n) marks fresh _ ended ↦ overrides_in cs left state.marks state.fresh ▷ (overrides ↦
+      (state.fresh ▷ (Some gap ↦ (gap, made, fresh) when ended; _ ↦ ("", made ⧺ gap_of state.fresh, None))) ▷ (indent, before, fresh ↦
+      parsed rest n (Reading (Parent name indent overrides ∷ with_words state.parts before) marks fresh state.closing) "")))
+  cs, left, state, made, at, kind, name  ↦ after_tag cs left state.fresh made ▷ (rest, n, indent, before ↦ kind ▷ (
+      '!' ↦ parsed rest n (state {fresh = new_line indent}) before;
+      '=' ↦ new_marks name at ▷ (marks ↦ parsed rest n (state {marks} {fresh = new_line indent}) before);
+      '>' ↦ parsed rest n (state {parts = Partial name (gap_of indent) ∷ with_words state.parts before} {fresh = new_line indent}) "";
+      '/' ↦ state.closing ▷ (
+          None ✗ Lost at ("nothing named `" ⧺ name ⧺ "` is open");
+          Some (open, _) ✗ Lost at ("`" ⧺ open ⧺ "` is open, but this closes `" ⧺ name ⧺ "`") when open ≠ name;
+          Some _ ↦ Parsed (reverse (with_words state.parts before)) (Source rest n) state.marks (new_line state.fresh) (at + scalars (gap_of indent)) (indent ≠ None));
+      _ ↦ parsed rest n (Reading [] state.marks (new_line indent) (Some (name, at))) "" ▷ (
+      Parsed parts (Source more m) marks next end _ ↦ (kind ▷ (
+      '#' ↦ Section name parts;
+      '^' ↦ Without name parts;
+      _ ↦ Block name parts (indent ≠ None ∧ n > end ▷ (True ↦ leading rest ""; False ↦ gap_of state.fresh)) (indent ≠ None))) ▷ (part ↦
+      parsed more m (Reading (part ∷ with_words state.parts before) marks next state.closing) ""))))
 
 leading : List Char × Text → Text
   ' ' ∷ rest, found   ↦ leading rest (found ⧺ " ")
   '\t' ∷ rest, found  ↦ leading rest (found ⧺ "\t")
   _, found            ↦ found
 
-overrides_in : Source × Marks × Maybe Text → List Override ✗ Lost
-  shrinks rest, _, _ ↦ (rest.left, 0)
-  cs, marks, gap  ↦ until_tag cs.chars cs.left marks gap "" ▷ (
-      rest, Some inside, fresh, _ ↦ tag_in inside marks rest.left ▷ (tag ↦ tag.kind ▷ (
-          '/' ↦ [];
-          '=' ↦ new_marks tag.name rest.left ▷ (marks ↦ overrides_in tag.rest marks fresh);
-          kind ↦ kind ∈ "#^$<" ▷ (
-              False ↦ overrides_in tag.rest marks fresh;
-              True ↦ (fresh ▷ (Some _ ↦ line_rest tag.rest.chars tag.rest.left; None ↦ None)) ▷ (is_alone ↦ (is_alone ▷ (Some more ↦ more; None ↦ tag.rest)) ▷ (start ↦
-              parsed rest.left (Parsed {parts = [], rest = start, marks, fresh = is_alone ▷ (Some _ ↦ Some ""; None ↦ None), left_at_close = 0, ended = False}) "" (Some tag.name) ▷ (inner ↦ overrides_in inner.rest inner.marks inner.fresh ▷ (others ↦ kind = '$' ▷ (
-              True ↦ from_characters (lists.take start.chars (start.left - inner.left_at_close)) ▷ (source ↦ Override {name = tag.name, source = is_alone ▷ (Some _ ↦ less_indented source (leading start.chars ""); None ↦ source), marks} ∷ others);
-              False ↦ others))))))));
+overrides_in : List Char × ℤ × Marks × Maybe Text → List Override ✗ Lost
+  cs, left, marks, gap ↦ until_tag cs left marks gap "" ▷ (
+      Source _ at, Some (Source inside n), fresh, _ ↦ tag_in inside n marks at ▷ (Tag kind name (Source rest n) ↦ kind ▷ (
+      '/' ↦ [];
+      '=' ↦ new_marks name at ▷ (marks ↦ overrides_in rest n marks fresh);
+      _ ↦ kind ∈ "#^$<" ▷ (
+          False ↦ overrides_in rest n marks fresh;
+          True ↦ after_tag rest n fresh "" ▷ (start, n, indent, _ ↦
+              parsed start n (Reading [] marks (new_line indent) (Some (name, at))) "" ▷ (Parsed _ (Source more m) next gap end _ ↦ overrides_in more m next gap ▷ (others ↦ kind = '$' ▷ (
+              True ↦ from_characters (lists.take start (n - end)) ▷ (source ↦ Override {name, source = indent ▷ (Some _ ↦ less_indented source (leading start ""); None ↦ source), marks} ∷ others);
+              False ↦ others)))))));
       _, None, _, _ ↦ [])
 
 law template
