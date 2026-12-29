@@ -13,7 +13,9 @@ use tool/packages/edit as packages
 use tool/packages/resolve as installed
 use native/exports/build as exports
 use native/catalog as native
-use std/data/list (any, flatten, unique_by, zip, is_empty)
+use std/data/list (any, flat_map, flatten, is_empty, last, unique_by, zip)
+use format (Guests, Language, no_guests, page)
+use tool/guests
 use names/scope (File)
 use tool/target
 use machine/features (Features, x86_64)
@@ -31,7 +33,7 @@ use fuzz/trials
 use fuzz/world (World, tested_use)
 use std/system/clock (steady_time)
 use std/system/file (file_facts, make_folder, write_executable)
-use std/text/text (holds, starts_with, ends_with, without_end)
+use std/text/text (holds, split, starts_with, ends_with, without_end)
 use tool/fixing
 use tool/show (Style, in_style, look_of, opened, printed, show_parcel)
 use tool/terminal (Terminal, style_for, wish_in)
@@ -50,6 +52,7 @@ Version = Built Bool ⊎ Broken Text
 Ending  = Ended ℤ ⊎ Refused Text
 Going   = Idle ⊎ Going Bool (Running ℤ)
 Source  = Source Text Text Text
+PageRead = PageRead {path : Text, text : Text, file : File, root : Text, reader : Text}
 Tidy    = Same ⊎ New Text ⊎ Unread Text
 
 host_cpu : Target × Goal → Task Features needs cpu_registers
@@ -148,13 +151,20 @@ asked : Goal × List Text × Style × Features × Features → Task ℤ ✗ Text
     line  ← () @ channel ▷ (✗ e ✗ explained e)
     ⇒ followed 0 (Development {style, source, words, eye, line, target, host}) first Idle empty_session
   Formatting looks, paths, style, _, _ ⇒
-    paths_found ← selected_files can_format (keep paths (path ↦ ¬ can_format path)) (keep paths can_format)
+    (pages, folders) ← pages_among (keep paths (path ↦ ¬ can_format path)) [] []
+    paths_found ← selected_files can_format folders (keep paths can_format)
     files       = sorted paths_found
     place       ← () @ here
     placed      ← with_roots files place Empty []
     originals   ← formatting_inputs placed [] []
     changes     = new_headings originals
-    ⇒ tidied looks (map∥ (zip files (zip originals changes)) (path, (before, after) ↦ (path, tidy path before after))) 0 style
+    read        ← pages_read pages place []
+    languages   ← languages_for (placed ↦ project_at style place placed)
+        (flat_map (zip placed originals) ((_, root), file ↦ asked_in file root) ⧺ map read asked_by)
+    ⇒ tidied looks
+        (map∥ (zip files (zip originals changes)) (path, (before, after) ↦ (path, tidy path before after (guests_in languages before)))
+            ⧺ map∥ read (one ↦ (one.path, tidy_page one languages)))
+        0 style
   goal, paths, style, features, _ ⇒
     files ← files_in (keep paths (path ↦ ¬ is_heron_file path)) (keep paths is_heron_file)
     ⇒ with_files goal (sorted files) style features
@@ -465,10 +475,52 @@ with_body : Source × List Source × List Source × List (Text × Text) → Task
     source ← path @ read ▷ (✗ _ ↦ "")
     ⇒ formatting_inputs rest (Source path root t ∷ files) (source = "" ▷ (True ↦ bodies; False ↦ Source path root source ∷ bodies))
 
-tidy : Text × File × File → Tidy
-  path, File key t ds, after ↦ ds = [] ∧ ends_with path ".api" ▷ (
+pages_among : List Text × List (Text × Text) × List Text → Task (List (Text × Text) × List Text) needs read
+  [], pages, folders            ⇒ ! (reverse pages, reverse folders)
+  path ∷ rest, pages, folders  ⇒
+    text ← path @ read ▷ (t ↦ Some t; ✗ _ ↦ None)
+    ⇒ text ▷ (
+        Some t ↦ pages_among rest ((path, t) ∷ pages) folders;
+        None ↦ pages_among rest pages (path ∷ folders))
+
+pages_read : List (Text × Text) × Text × List PageRead → Task (List PageRead) ✗ Text needs read, folder, file_facts
+  [], _, found                   ⇒ ! reverse found
+  (path, text) ∷ rest, here, found  ⇒
+    placed  ← with_roots [path] here Empty []
+    (name, root) = placed ▷ (one ∷ _ ↦ one; [] ↦ (path, "."))
+    files   ← files_in [root] []
+    sources ← users_of files root (last (split path "/") ▷ (Some w ↦ w; None ↦ path)) []
+    ⇒ reader_of_page sources name ▷ (
+        Some (file, reader) ↦ pages_read rest here (PageRead {path, text, file, root, reader} ∷ found);
+        None ✗ "no file of this project reads `" ⧺ path ⧺ "`, so its language is not known. A line such as `use html \"page.html\" as page` says it.\n")
+
+users_of : List Text × Text × Text × List File → Task (List File) ✗ Text needs read
+  [], _, _, found                ⇒ ! found
+  path ∷ rest, root, name, found  ⇒
+    t ← path @ read ▷ (✗ e ✗ explained e)
+    ⇒ users_of rest root name (holds t (name ⧺ "\"") ▷ (True ↦ for_formatting path root t ∷ found; False ↦ found))
+
+asked_by : PageRead → Asked
+  read ↦ Asked read.file read.root [read.reader]
+
+guests_in : Table Language × File → (Text → Maybe Language)
+  Empty, _                   ↦ no_guests
+  languages, File path _ _  ↦ (reader ↦ find languages (language_key path reader))
+
+path_in : File → Text
+  File path _ _ ↦ path
+
+tidy_page : PageRead × Table Language → Tidy
+  read, languages ↦ find languages (language_key (path_in read.file) read.reader) ▷ (
+      None ↦ Same;
+      Some language ↦ page read.text language ▷ (
+          new ↦ new = read.text ▷ (True ↦ Same; False ↦ New new);
+          ✗ mistake ↦ Unread (show_mistake read.path read.text mistake)))
+
+tidy : Text × File × File × Guests → Tidy
+  path, File key t ds, after, guests ↦ ds = [] ∧ ends_with path ".api" ▷ (
       True ↦ Same;
-      False ↦ format_file path (File key t ds) after ▷ (new ↦ new = t ▷ (True ↦ Same; False ↦ New new); ✗ why ↦ Unread why))
+      False ↦ format_file path (File key t ds) after guests ▷ (new ↦ new = t ▷ (True ↦ Same; False ↦ New new); ✗ why ↦ Unread why))
 
 tidied : Bool × List (Text × Tidy) × ℤ × Style → Task ℤ ✗ Text needs ProjectFiles
   True, [], n, _   when n > 0 ⇒ ! 1
