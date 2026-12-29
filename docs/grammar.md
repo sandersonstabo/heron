@@ -41,6 +41,12 @@ pages/cart.html        use html "pages/cart.html" as cart
 - Two modules cannot use each other, also not through a third file.
 - `use std/format/json` brings in a module of the standard library, so a folder of your own cannot be called `std`.
 
+## Tasks and machines
+
+In `A → Task B ✗ E needs p` the function returns a task, `✗ E` belongs to that task and `needs p` belongs to the signature. Join failures with `⊎` after one `✗`. A task inside another type is in parentheses, as in `(Task B ✗ E) × A`. A type with several parts used as the argument of `Task` or `Service` is also in parentheses, as in `Task (List B)` and `Service A (B × C)`.
+
+A script can use `⇒` and steps. The arrows `⇝` and `⇝¹` go with machine rules containing `?` and with compositions of machines. A started machine has type `Service A B`. See [Scripts](core.md#scripts) for examples.
+
 ## Reading order
 
 - A parenthesis holds a choice when `↦`, `✗` or `⇒` appears in it outside any inner bracket. When a step handles a task, a rule in its choice may use `⇒` to run another task. Otherwise it holds a value or a tuple.
