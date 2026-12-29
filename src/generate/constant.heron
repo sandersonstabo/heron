@@ -118,11 +118,10 @@ settled_value : Profile × Data × Text → Settled
   profile, x, w ↦ Settled a ps (row x)   where (a, ps) = atom_and_pieces profile x (w ⧺ ":data")
 
 is_plain : Data → Bool
-  trust finishes
   Number _    ↦ True
   Letters _   ↦ True
   Cell _ xs   ↦ every xs is_plain
-  Row 0 n xs  ↦ every (items_from xs 0 n) is_plain
+  Row 0 n xs  ↦ every (row_items xs n) is_plain
   Row _ _ _   ↦ True
   _           ↦ False
 
@@ -140,23 +139,32 @@ limbs_of : ℤ × ℤ × Numbered Data → Data
   n, i, ds  ↦ limbs_of (n / 2^30) (i + 1) (put_number ds i (Number (small (n mod 2^30))))
 
 atom_and_pieces : Profile × Data × Text → Atom × List Piece
-  trust finishes
-  profile, Number n, name  ↦ stored (Number n) ▷ (Number k ↦ (Word k, []); x ↦ atom_and_pieces profile x name)
+  profile, Number n, name  ↦ stored (Number n) ▷ (Number k ↦ (Word k, []); _ ↦ kept_whole profile (Number n) name)
   _, Letters t, _          ↦ (Quoted t, [])
-  Debug, x, name           ↦ (Fixed name, pieces_for x name)
-  Release, x, name         ↦ (Fixed name, [Piece name (image_of x)])
+  profile, x, name         ↦ kept_whole profile x name
+
+kept_whole : Profile × Data × Text → Atom × List Piece
+  Debug, x, name    ↦ (Fixed name, pieces_for x name)
+  Release, x, name  ↦ (Fixed name, [Piece name (image_of x)])
 
 pieces_for : Data × Text → List Piece
-  trust finishes
   Letters t, name        ↦ [Piece name (text_code t)]
-  Number n, name         ↦ stored (Number n) ▷ (Number _ ↦ []; x ↦ pieces_for x name)
-  Cell kind xs, name     ↦ Piece name (sequence (m.bytes (word 1 ⧺ word (shape_of kind (#xs))) ∷ map (numbered xs 1) (n, x ↦ field x (part_name name n)))) ∷ pieces_in xs name 1
-  Row layout n xs, name  ↦ row_pieces layout (items_from xs 0 n) name
+  Number n, name         ↦ stored (Number n) ▷ (
+      Cell kind [sign, Row layout count digits] ↦ [cell_piece kind [sign, Row layout count digits] name, packed_piece layout (items_from digits 0 count) (part_name name 2)];
+      _ ↦ [])
+  Cell kind xs, name     ↦ cell_piece kind xs name ∷ pieces_in xs name 1
+  Row 0 n xs, name       ↦ boxed_piece (row_items xs n) name ∷ pieces_in (row_items xs n) name 1
+  Row layout n xs, name  ↦ [packed_piece layout (items_from xs 0 n) name]
   _, _                   ↦ []
 
-row_pieces : ℤ × List Data × Text → List Piece
-  0, xs, name       ↦ Piece name (sequence (m.bytes (word 1 ⧺ word boxed_shape ⧺ quad (#xs) ⧺ quad (small (#xs))) ∷ map (numbered xs 1) (n, x ↦ field x (part_name name n)))) ∷ pieces_in xs name 1
-  layout, xs, name  ↦ [Piece name (sequence [m.bytes (word 1 ⧺ word (packed_shape layout)), Here 24, m.bytes (quad (#xs * width)), m.bytes (quad 0), m.bytes (flatten (map xs (x ↦ little (word_in layout x) width)))])]   where width = power 2 (step_of layout)
+cell_piece : ℤ × List Data × Text → Piece
+  kind, xs, name ↦ Piece name (sequence (m.bytes (word 1 ⧺ word (shape_of kind (#xs))) ∷ map (numbered xs 1) (n, x ↦ field x (part_name name n))))
+
+boxed_piece : List Data × Text → Piece
+  xs, name ↦ Piece name (sequence (m.bytes (word 1 ⧺ word boxed_shape ⧺ quad (#xs) ⧺ quad (small (#xs))) ∷ map (numbered xs 1) (n, x ↦ field x (part_name name n))))
+
+packed_piece : ℤ × List Data × Text → Piece
+  layout, xs, name ↦ Piece name (sequence [m.bytes (word 1 ⧺ word (packed_shape layout)), Here 24, m.bytes (quad (#xs * width)), m.bytes (quad 0), m.bytes (flatten (map xs (x ↦ little (word_in layout x) width)))])   where width = power 2 (step_of layout)
 
 word_in : ℤ × Data → ℤ
   11, Number n  ↦ float_kept (n / 2)
@@ -189,13 +197,15 @@ round_up : ℤ → ℤ
   n ↦ (n + 7) / 8 * 8
 
 space : Data → ℤ
-  trust finishes
-  Number n        ↦ stored (Number n) ▷ (Number _ ↦ 0; other ↦ space other)
+  Number n        ↦ stored (Number n) ▷ (Cell _ [_, Row layout count _] ↦ 24 + packed_space layout count; _ ↦ 0)
   Letters t       ↦ 32 + round_up (#(bytes t))
   Cell _ xs       ↦ fold xs 8 (n, x ↦ n + 8 + space x)
-  Row 0 n xs      ↦ fold (items_from xs 0 n) 24 (m, x ↦ m + 8 + space x)
-  Row layout n _  ↦ 32 + round_up (n * power 2 (step_of layout))
+  Row 0 n xs      ↦ fold (row_items xs n) 24 (m, x ↦ m + 8 + space x)
+  Row layout n _  ↦ packed_space layout n
   _               ↦ 0
+
+packed_space : ℤ × ℤ → ℤ
+  layout, n ↦ 32 + round_up (n * power 2 (step_of layout))
 
 head_at : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
   out, at, shape ↦ store32 (store32 out at 1) (at + 4) (shape mod Word32)
@@ -206,16 +216,23 @@ buffer_at : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
 packed_at : (Array Byte)¹ × List ℤ × ℤ × Data → (Array Byte)¹ × List ℤ × ℤ
   out, fixes, at, Letters t        ↦ (copied_in (buffer_at out at (shape_of text_kind 3) (#b)) (at + 32) b 0 (#b), at + 8 ∷ fixes, at + 32 + round_up (#b))   where b = bytes t
   out, fixes, at, Cell kind xs     ↦ fields_at (head_at out at (shape_of kind (#xs))) fixes (at + 8) (at + 8 + 8 * #xs) xs
-  out, fixes, at, Row 0 n xs       ↦ fields_at (store64 (store64 (head_at out at boxed_shape) (at + 8) (n mod Long)) (at + 16) (small n mod Long)) fixes (at + 24) (at + 24 + n * 8) (items_from xs 0 n)
-  out, fixes, at, Row layout n xs  ↦ (elements (buffer_at out at (packed_shape layout) (width * n)) (at + 32) layout width (items_from xs 0 n), at + 8 ∷ fixes, at + 32 + round_up (width * n))   where width = power 2 (step_of layout)
+  out, fixes, at, Row 0 n xs       ↦ fields_at (store64 (store64 (head_at out at boxed_shape) (at + 8) (n mod Long)) (at + 16) (small n mod Long)) fixes (at + 24) (at + 24 + n * 8) (row_items xs n)
+  out, fixes, at, Row layout n xs  ↦ packed_row out fixes at layout n xs
+  out, fixes, at, Number n         ↦ stored (Number n) ▷ (Cell _ [Number sign, digits] ↦ grown_at out fixes at sign digits; _ ↦ (out, fixes, at))
   out, fixes, at, _                ↦ (out, fixes, at)
 
+packed_row : (Array Byte)¹ × List ℤ × ℤ × ℤ × ℤ × Numbered Data → (Array Byte)¹ × List ℤ × ℤ
+  out, fixes, at, layout, n, xs ↦ (elements (buffer_at out at (packed_shape layout) (width * n)) (at + 32) layout width (items_from xs 0 n), at + 8 ∷ fixes, at + 32 + round_up (width * n))   where width = power 2 (step_of layout)
+
+grown_at : (Array Byte)¹ × List ℤ × ℤ × ℤ × Data → (Array Byte)¹ × List ℤ × ℤ
+  out, fixes, at, sign, Row layout n digits  ↦ packed_row (store64 (store64 (head_at out at (shape_of grown_kind 2)) (at + 8) (sign mod Long)) (at + 16) ((at + 24) mod Long)) (at + 16 ∷ fixes) (at + 24) layout n digits
+  out, fixes, at, _, _                       ↦ (out, fixes, at)
+
 fields_at : (Array Byte)¹ × List ℤ × ℤ × ℤ × List Data → (Array Byte)¹ × List ℤ × ℤ
-  trust finishes
   out, fixes, _, end, []      ↦ (out, fixes, end)
   out, fixes, i, end, x ∷ xs  ↦ stored x ▷ (
       Number n ↦ fields_at (store64 out i (n mod Long)) fixes (i + 8) end xs;
-      value ↦ packed_at (store64 out i (end mod Long)) (i ∷ fixes) end value ▷ (out, more, next ↦ fields_at out more (i + 8) next xs))
+      _ ↦ packed_at (store64 out i (end mod Long)) (i ∷ fixes) end x ▷ (out, more, next ↦ fields_at out more (i + 8) next xs))
 
 elements : (Array Byte)¹ × ℤ × ℤ × ℤ × List Data → (Array Byte)¹
   out, _, _, _, []               ↦ out
