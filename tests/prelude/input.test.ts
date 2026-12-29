@@ -5,7 +5,7 @@ const readers = [
   ["pure", "main : Text → Text\n  t ↦ \"read \" ⧺ t\n"],
   [
     "bytes",
-    `main : List Text ⇝¹ 𝟙 needs input_bytes, print, print_bytes
+    `main : List Text → Task 𝟙 needs input_bytes, print, print_bytes
   _ ⇒
     b ← () @ input_bytes
     ← "read " @ print
@@ -14,7 +14,7 @@ const readers = [
   ],
   [
     "line",
-    `main : List Text ⇝¹ 𝟙 ✗ Text needs line, print
+    `main : List Text → Task 𝟙 ✗ Text needs line, print
   _ ⇒
     seen ← () @ line ▷ (✗ e ✗ explained e)
     ← ("read " ⧺ (seen ▷ (None ↦ "EOF"; Some t ↦ t))) @ print
@@ -23,7 +23,7 @@ const readers = [
 ] as const;
 
 test("launching with a scratch file keeps closed standard descriptors closed", () => {
-  const launch = build_text(`main : List Text ⇝¹ ℤ ✗ Text needs run, scratch
+  const launch = build_text(`main : List Text → Task ℤ ✗ Text needs run, scratch
   args ⇒
     _ ← () @ scratch ▷ (✗ e ✗ explained e)
     ⇒ args @ run

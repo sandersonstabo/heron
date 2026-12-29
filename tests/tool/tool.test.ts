@@ -9,7 +9,7 @@ const codes = (output: string) => [...output.matchAll(/^\[([A-Z_]+)\]/gmu)].map(
 describe("heron run", () => {
   test("gives the program its words, input and exit status, and leaves no file behind", () => {
     const root = write_files({
-      "a.heron": 'main : List Text ⇝¹ ℤ needs print\n  ws ⇒\n    ← fold ws "" (a, b ↦ a ⧺ b ⧺ ";") @ print\n    ! 9\n',
+      "a.heron": 'main : List Text → Task ℤ needs print\n  ws ⇒\n    ← fold ws "" (a, b ↦ a ⧺ b ⧺ ";") @ print\n    ! 9\n',
     });
     expect(heron("run", join(root, "a.heron"), "x", "y z")).toMatchObject({ status: 9, stdout: "x;y z;" });
     expect(readdirSync(root)).toEqual(["a.heron"]);
@@ -108,12 +108,12 @@ counter : Order ⇝ ℤ
   Count n s ? Add k  ! n + ${step}  ⇒ Count (n + ${step}) s
   _         ? ⊣      ⇒ ⊣
 
-main : List Text ⇝¹ 𝟙 needs print, sleep
+main : List Text → Task 𝟙 needs print, sleep
   _ ⇒
     c ← start counter
     ⇒ ticking c ${start}
 
-ticking : (Order ⇝ ℤ) × ℤ ⇝¹ 𝟙 needs print, sleep
+ticking : Service Order ℤ × ℤ → Task 𝟙 needs print, sleep
   c, n ⇒
     m ← Add 1 @ c
     ← shown n m @ print

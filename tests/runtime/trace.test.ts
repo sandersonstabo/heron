@@ -20,7 +20,7 @@ chosen : Text → ℤ
   "fold"     ↦ fold [3, 0] 100 share + 1
   _          ↦ 0
 
-main : List Text ⇝¹ 𝟙 needs print
+main : List Text → Task 𝟙 needs print
   words ⇒ ← decimal (chosen (join words "")) @ print
 `;
 

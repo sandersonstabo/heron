@@ -8,12 +8,12 @@ use std/system/signal
 
 ports Pipes = Processes, own_number, signals, next_signal, send_signal
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs Pipes, print_bytes, input_bytes, print
+main : List Text → Task 𝟙 ✗ Text needs Pipes, print_bytes, input_bytes, print
   words ⇒
     sent ← () @ input_bytes
     ⇒ talk words sent ▷ (✗ Fault t ✗ t; ✗ FileTrouble path n ✗ explained (FileTrouble path n); ✗ NoFile w ✗ explained (NoFile w); ✗ _ ✗ "other failure\\n")
 
-talk : List Text × Array Byte ⇝¹ 𝟙 ✗ FileError ⊎ Fault needs Pipes, print_bytes, print
+talk : List Text × Array Byte → Task 𝟙 ✗ FileError ⊎ Fault needs Pipes, print_bytes, print
   ["retry"], _ ⇒
     ← repeated 12
     ← "ok" @ print
@@ -38,10 +38,10 @@ talk : List Text × Array Byte ⇝¹ 𝟙 ✗ FileError ⊎ Fault needs Pipes, p
     ← got.errors @ print_bytes
     ← (got.ended ▷ (Exited n ↦ decimal n; Killed n ↦ decimal (-n))) @ print
 
-failed_write : Pipe × Array Byte ⇝¹ 𝟙 ✗ FileError
+failed_write : Pipe × Array Byte → Task 𝟙 ✗ FileError
   _, _ ⇒ ✗ FileTrouble "child input" 5
 
-repeated : ℤ ⇝¹ 𝟙 ✗ FileError ⊎ Fault needs Pipes
+repeated : ℤ → Task 𝟙 ✗ FileError ⊎ Fault needs Pipes
   n   when n ≤ 0 ⇒ ! ()
   n  ⇒
     missing ← output_of (command ["missing-heron-test-program"]) (bytes "hello") ▷ (_ ↦ False; ✗ NoFile _ ↦ True; ✗ _ ↦ False)
@@ -66,7 +66,7 @@ test("a child can close both outputs before reading its entire input", () => {
 test("output_of keeps the reply and status when a child finishes reading early", () => {
   const collect = build_text(`use std/system/process as process
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs process.Processes, input_bytes, print_bytes, print
+main : List Text → Task 𝟙 ✗ Text needs process.Processes, input_bytes, print_bytes, print
   words ⇒
     data ← () @ input_bytes
     c = words ▷ (

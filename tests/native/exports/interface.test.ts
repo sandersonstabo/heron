@@ -19,7 +19,7 @@ test.each([
   ["copy : ℤ → ℤ\n  x ↦ x", "fixed-width"],
   ["copy : List Byte → List Byte\n  x ↦ x", "C layout"],
   ["copy : ∀ A. A → A\n  x ↦ x", "concrete"],
-  ["copy : Text ⇝¹ 𝟙 needs print\n  x ⇒ ⇒ x @ print", "pure function"],
+  ["copy : Text → Task 𝟙 needs print\n  x ⇒ ⇒ x @ print", "pure function"],
   ["port copy : Text → Text", "pure function"],
   ["Item = Item {value : Text}\ncopy : Item → Item\n  x ↦ x", "field"],
   ...["class", "linux", "unix", "complex", "imaginary", "noreturn"].map((field) => [

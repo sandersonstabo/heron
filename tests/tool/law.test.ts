@@ -37,7 +37,7 @@ describe("a broken law shows a small input", () => {
 describe("a fault is found without a law", () => {
   test.each([
     ["in a function", "share : ℤ × ℤ → ℤ\n  all, people ↦ all / people\n", "share 0 0"],
-    ["in a script, with a made-up answer from a port", "port ask : ℤ → ℤ ✗ Text\n\nasked : ℤ ⇝¹ ℤ ✗ Text needs ask\n  n ⇒\n    m ← n @ ask\n    ! n / (m - 7)\n", "asked 0 (_ ↦ 7)"],
+    ["in a script, with a made-up answer from a port", "port ask : ℤ → ℤ ✗ Text\n\nasked : ℤ → Task ℤ ✗ Text needs ask\n  n ⇒\n    m ← n @ ask\n    ! n / (m - 7)\n", "asked 0 (_ ↦ 7)"],
   ])("%s", (_, source, call) => {
     const { status, text } = heron("test", source);
     expect({ status, codes: codes(text), why: why(text)[0] }).toEqual({ status: 1, codes: ["FAULT_FOUND"], why: call });

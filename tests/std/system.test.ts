@@ -9,12 +9,12 @@ use std/system/tcp
 use std/system/udp
 use std/system/unix
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs listen_at, connect_to, listening_place, peer_place, own_place, accept, receive_within, receive_bytes, send_bytes, finish_sending, send_without_delay, close, open_udp, socket_place, send_to, receive_from, receive_from_within, close_socket, listen_unix, connect_unix, print
+main : List Text → Task 𝟙 ✗ Text needs listen_at, connect_to, listening_place, peer_place, own_place, accept, receive_within, receive_bytes, send_bytes, finish_sending, send_without_delay, close, open_udp, socket_place, send_to, receive_from, receive_from_within, close_socket, listen_unix, connect_unix, print
   [folder] ⇒
     ← in_order folder ▷ (✗ e ✗ net_explained e)
   _ ⇒ ! ()
 
-in_order : Text ⇝¹ 𝟙 ✗ NetError needs listen_at, connect_to, listening_place, peer_place, own_place, accept, receive_within, receive_bytes, send_bytes, finish_sending, send_without_delay, close, open_udp, socket_place, send_to, receive_from, receive_from_within, close_socket, listen_unix, connect_unix, print
+in_order : Text → Task 𝟙 ✗ NetError needs listen_at, connect_to, listening_place, peer_place, own_place, accept, receive_within, receive_bytes, send_bytes, finish_sending, send_without_delay, close, open_udp, socket_place, send_to, receive_from, receive_from_within, close_socket, listen_unix, connect_unix, print
   folder ⇒
     ← over_tcp loopback_v4
     ← over_tcp loopback_v6
@@ -36,7 +36,7 @@ in_order : Text ⇝¹ 𝟙 ✗ NetError needs listen_at, connect_to, listening_p
     ← (late ▷ (Some _ ↦ "heard\\n"; None ↦ "nothing came\\n")) @ print
     ← one @ close_socket
 
-over_tcp : Address ⇝¹ 𝟙 ✗ NetError needs listen_at, connect_to, listening_place, peer_place, own_place, accept, receive_within, receive_bytes, send_bytes, finish_sending, send_without_delay, close, print
+over_tcp : Address → Task 𝟙 ✗ NetError needs listen_at, connect_to, listening_place, peer_place, own_place, accept, receive_within, receive_bytes, send_bytes, finish_sending, send_without_delay, close, print
   address ⇒
     door  ← Place address 0 @ listen_at
     place ← door @ listening_place
@@ -68,12 +68,12 @@ shown : Maybe (Array Byte) → Text
 
 const files = `use std/system/file
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs open_at, write_at, read_at, file_size, set_size, sync, lock_file, unlock_file, close_file, append_to, file_facts, link_facts, rename, make_folder, remove_folder, link, link_target, hard_link, set_mode, copy_file, folder_entries, print
+main : List Text → Task 𝟙 ✗ Text needs open_at, write_at, read_at, file_size, set_size, sync, lock_file, unlock_file, close_file, append_to, file_facts, link_facts, rename, make_folder, remove_folder, link, link_target, hard_link, set_mode, copy_file, folder_entries, print
   [folder] ⇒
     ← steps folder ▷ (✗ e ✗ explained e)
   _ ⇒ ! ()
 
-steps : Text ⇝¹ 𝟙 ✗ FileError needs open_at, write_at, read_at, file_size, set_size, sync, lock_file, unlock_file, close_file, append_to, file_facts, link_facts, rename, make_folder, remove_folder, link, link_target, hard_link, set_mode, copy_file, folder_entries, print
+steps : Text → Task 𝟙 ✗ FileError needs open_at, write_at, read_at, file_size, set_size, sync, lock_file, unlock_file, close_file, append_to, file_facts, link_facts, rename, make_folder, remove_folder, link, link_target, hard_link, set_mode, copy_file, folder_entries, print
   folder ⇒
     a = folder ⧺ "/a"
     file  ← (a, Only) @ open_at
@@ -126,11 +126,11 @@ use std/system/environment
 use std/system/entropy
 use std/system/clock
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs start_process, process_ended, signal_process, read_pipe, write_pipe, close_pipe, signals, next_signal, send_signal, own_number, environment, entropy, steady_time, sleep, print
+main : List Text → Task 𝟙 ✗ Text needs start_process, process_ended, signal_process, read_pipe, write_pipe, close_pipe, signals, next_signal, send_signal, own_number, environment, entropy, steady_time, sleep, print
   _ ⇒
     ← steps () ▷ (✗ Fault t ✗ t; ✗ _ ✗ "a file failed")
 
-steps : 𝟙 ⇝¹ 𝟙 ✗ FileError ⊎ Fault needs start_process, process_ended, signal_process, read_pipe, write_pipe, close_pipe, signals, next_signal, send_signal, own_number, environment, entropy, steady_time, sleep, print
+steps : 𝟙 → Task 𝟙 ✗ FileError ⊎ Fault needs start_process, process_ended, signal_process, read_pipe, write_pipe, close_pipe, signals, next_signal, send_signal, own_number, environment, entropy, steady_time, sleep, print
   () ⇒
     all   ← () @ environment
     caught ← [User1, Terminate] @ signals
@@ -157,12 +157,12 @@ steps : 𝟙 ⇝¹ 𝟙 ✗ FileError ⊎ Fault needs start_process, process_end
     ← stop slow
     ← join [flag (a ≠ b ∧ #a = 40), flag late, flag soon, flag (after - before ∈ 20000000‥2000000000), variable all "MARK" ▷ (Some w ↦ w; None ↦ "none"), "\\n"] " " @ print
 
-start_it : List Text ⇝¹ 𝟙 ✗ FileError needs start_process
+start_it : List Text → Task 𝟙 ✗ FileError needs start_process
   words ⇒
     _ ← command words @ start_process
     ! ()
 
-pause : ℤ ⇝¹ 𝟙 needs sleep
+pause : ℤ → Task 𝟙 needs sleep
   time ⇒ ⇒ time @ sleep
 
 flag : Bool → Text

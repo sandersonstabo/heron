@@ -99,7 +99,7 @@ binding = c⟦
   score
 ⟧
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs print, score
+main : List Text → Task 𝟙 ✗ Text needs print, score
   _ ⇒
     n ← 2 @ score ▷ (✗ e ✗ e.message)
     ⇒ decimal n @ print
@@ -317,7 +317,7 @@ binding = c⟦
   seven = local
 ⟧
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs count, seven, print
+main : List Text → Task 𝟙 ✗ Text needs count, seven, print
   [] ⇒
     n ← () @ seven ▷ (✗ e ✗ e.message)
     ⇒ decimal n @ print

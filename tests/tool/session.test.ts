@@ -194,10 +194,10 @@ main : Text → Text
 `;
   const script = `use word
 
-main : List Text ⇝¹ 𝟙 needs print, sleep
+main : List Text → Task 𝟙 needs print, sleep
   _ ⇒ ⇒ repeat 0
 
-repeat : ℤ ⇝¹ 𝟙 needs print, sleep
+repeat : ℤ → Task 𝟙 needs print, sleep
   n ⇒
     ts = made 6 []
     ← 50 @ sleep

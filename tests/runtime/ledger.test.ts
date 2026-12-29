@@ -34,7 +34,7 @@ rounds : ℤ × ℤ → ℤ
   n, total  ↦ rounds (n - 1) (total + scalars (key (item_at xs (n mod #xs))))
       where xs = made 1024 (decimal n) []`;
 
-const report = `main : List Text ⇝¹ 𝟙 ✗ Text needs read, print
+const report = `main : List Text → Task 𝟙 ✗ Text needs read, print
   [word] ⇒
     ← decimal (rounds (scalars word) 0) ⧺ "\\n" @ print
     status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)

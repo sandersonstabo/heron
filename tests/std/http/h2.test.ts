@@ -13,11 +13,11 @@ use std/system/tcp
 
 Server = Server {h : h2.H2, bodies : m.Map ℤ (List (Array Byte)), asks : m.Map ℤ Ask, out : List (Array Byte)}
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs listen_at, listening_place, accept, receive_bytes, send_bytes, print
+main : List Text → Task 𝟙 ✗ Text needs listen_at, listening_place, accept, receive_bytes, send_bytes, print
   _ ⇒
     ← opened () ▷ (✗ e ✗ net_explained e)
 
-opened : 𝟙 ⇝¹ 𝟙 ✗ NetError needs listen_at, listening_place, accept, receive_bytes, send_bytes, print
+opened : 𝟙 → Task 𝟙 ✗ NetError needs listen_at, listening_place, accept, receive_bytes, send_bytes, print
   _ ⇒
     door  ← Place loopback_v4 0 @ listen_at
     place ← door @ listening_place
@@ -28,13 +28,13 @@ opened : 𝟙 ⇝¹ 𝟙 ✗ NetError needs listen_at, listening_place, accept, 
 greeted : h2.H2 × Array Byte → Server
   h, b ↦ Server {h, bodies = m.empty, asks = m.empty, out = [b]}
 
-served : Connection × Server ⇝¹ 𝟙 ✗ NetError needs receive_bytes, send_bytes
+served : Connection × Server → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes
   near, server ⇒
     ← (near, joined (reverse server.out)) @ send_bytes
     more ← near @ receive_bytes
     ← answered near (server {out = []}) more
 
-answered : Connection × Server × Maybe (Array Byte) ⇝¹ 𝟙 ✗ NetError needs receive_bytes, send_bytes
+answered : Connection × Server × Maybe (Array Byte) → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes
   _, _, None             ⇒ ! ()
   near, server, Some b  ⇒
     ⇒ served near (h2.read_more server.h b ▷ (h, events, out ↦ fold events (server {h, out = [out]}) heard))

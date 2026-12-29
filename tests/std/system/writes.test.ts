@@ -7,10 +7,10 @@ const source = `use std/system/file
 
 ports Writers = write, write_bytes, write_program, write_executable, append_to, open_at, write_at, set_size, sync, close_file, copy_file, rename
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs Writers
+main : List Text → Task 𝟙 ✗ Text needs Writers
   words ⇒ ⇒ writing words ▷ (✗ e ✗ explained e)
 
-writing : List Text ⇝¹ 𝟙 ✗ FileError needs Writers
+writing : List Text → Task 𝟙 ✗ FileError needs Writers
   ["write", path]        ⇒ ⇒ (path, "0123456789") @ write
   ["write_bytes", path]  ⇒ ⇒ (path, bytes "0123456789") @ write_bytes
   ["append", path]       ⇒ ⇒ (path, bytes "0123456789") @ append_to

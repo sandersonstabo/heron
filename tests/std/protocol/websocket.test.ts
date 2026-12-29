@@ -9,11 +9,11 @@ use std/system/tcp
 
 Talk = Asking h1.Reader ⊎ Open ws.Socket ⊎ Over
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs listen_at, listening_place, accept, receive_bytes, send_bytes, print
+main : List Text → Task 𝟙 ✗ Text needs listen_at, listening_place, accept, receive_bytes, send_bytes, print
   _ ⇒
     ← opened () ▷ (✗ e ✗ net_explained e)
 
-opened : 𝟙 ⇝¹ 𝟙 ✗ NetError needs listen_at, listening_place, accept, receive_bytes, send_bytes, print
+opened : 𝟙 → Task 𝟙 ✗ NetError needs listen_at, listening_place, accept, receive_bytes, send_bytes, print
   _ ⇒
     door  ← Place loopback_v4 0 @ listen_at
     place ← door @ listening_place
@@ -21,13 +21,13 @@ opened : 𝟙 ⇝¹ 𝟙 ✗ NetError needs listen_at, listening_place, accept, 
     near  ← door @ accept
     ← talked near (Asking (h1.request_reader h1.usual_limits))
 
-talked : Connection × Talk ⇝¹ 𝟙 ✗ NetError needs receive_bytes, send_bytes
+talked : Connection × Talk → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes
   _, Over ⇒ ! ()
   near, talk ⇒
     more ← near @ receive_bytes
     ← answered near talk more
 
-answered : Connection × Talk × Maybe (Array Byte) ⇝¹ 𝟙 ✗ NetError needs receive_bytes, send_bytes
+answered : Connection × Talk × Maybe (Array Byte) → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes
   _, _, None           ⇒ ! ()
   near, talk, Some b  ⇒
     (talk, out) = turned talk b

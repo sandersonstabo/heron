@@ -43,7 +43,7 @@ k : o.A (List o.B) × o.C^2 → o.D ✗ o.E
 port ask : A × B → C ✗ E needs db
   a, b when a ⇒ ! c
 
-s : A ⇝¹ B ✗ E needs ask
+s : A → Task B ✗ E needs ask
   A x, _ when x = 1 ⇒
     (y, z) = x
     ← (x, y) @ ask given db = (_ ↦ map∥ c d) given ask = f

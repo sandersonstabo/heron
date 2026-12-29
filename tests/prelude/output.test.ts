@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { expect, test } from "vitest";
 import { build_text, new_path, run } from "../heron.ts";
 
-const scripted = `main : List Text ⇝¹ 𝟙 ✗ Text needs print, print_bytes, write, input_bytes
+const scripted = `main : List Text → Task 𝟙 ✗ Text needs print, print_bytes, write, input_bytes
   [mode, marker] ⇒
     b ← () @ input_bytes
     ← mode ▷ ("text" ↦ (text_of_bytes b ▷ (Some t ↦ t; None ↦ "")) @ print; _ ↦ b @ print_bytes)
@@ -40,7 +40,7 @@ os.close(reader)
 sys.exit(child.wait())`;
 
 test.each(["out", "err"])("a slow nonblocking %s receives every byte in order", (channel) => {
-  const program = build_text(`main : List Text ⇝¹ 𝟙 needs input_bytes, print_bytes, report
+  const program = build_text(`main : List Text → Task 𝟙 needs input_bytes, print_bytes, report
   [stream] ⇒
     b ← () @ input_bytes
     ⇒ stream ▷ ("out" ↦ b @ print_bytes; _ ↦ (text_of_bytes b ▷ (Some t ↦ t; None ↦ "")) @ report)
@@ -74,13 +74,13 @@ while True:
 test("printing costs one write per call and an executable needs no sync", () => {
   const program = build_text(`use std/system/file (write_executable)
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs print, write_executable
+main : List Text → Task 𝟙 ✗ Text needs print, write_executable
   [path] ⇒
     ← many 16
     ← (path, bytes "output") @ write_executable ▷ (✗ e ✗ explained e)
   _ ⇒ ! ()
 
-many : ℤ ⇝¹ 𝟙 needs print
+many : ℤ → Task 𝟙 needs print
   n   when n ≤ 0 ⇒ ! ()
   n ⇒
     ← "x" @ print

@@ -5,7 +5,7 @@ test("lossy UTF-8 preserves valid sequences and replaces each maximal ill-formed
   const decode = build_text(
     `use std/data/bytes (lossy_text)
 
-main : List Text ⇝¹ 𝟙 needs input_bytes, print
+main : List Text → Task 𝟙 needs input_bytes, print
   _ ⇒
     content ← () @ input_bytes
     ⇒ lossy_text content @ print

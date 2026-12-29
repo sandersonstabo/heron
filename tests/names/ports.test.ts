@@ -10,7 +10,7 @@ port price : 𝟙 → ℤ
 ports Cost = price
 ports Supply = Cost, volume, Cost
 
-ask : 𝟙 ⇝¹ ℤ needs Supply
+ask : 𝟙 → Task ℤ needs Supply
   () ⇒
     amount ← () @ volume
     rate   ← () @ price
@@ -24,10 +24,10 @@ test("expanding nested and overlapping groups preserves exactly which ports must
 
 ports Stock = ${ports}, ${prefix}price
 
-cost : 𝟙 ⇝¹ ℤ needs Stock
+cost : 𝟙 → Task ℤ needs Stock
   () ⇒ ⇒ ${prefix}ask ()
 
-main : List Text ⇝¹ ℤ
+main : List Text → Task ℤ
   _ ⇒ ⇒ cost ()`;
     const price = ` given ${prefix}price = (() ↦ answer 7)`;
     const volume = ` given ${prefix}volume = (() ↦ answer 5)`;
@@ -44,8 +44,8 @@ test("a group carries the identity of each port across imports", () => {
   const files = { "a.heron": source, "b.heron": source };
   const using = "use a as a\nuse b as b\n\n";
   const call = "  () ⇒ ⇒ a.ask ()\n";
-  expect(problems(using + "f : 𝟙 ⇝¹ ℤ needs b.Supply\n" + call, files)).toEqual([expect.stringContaining("can reach")]);
-  expect(problems(using + "f : 𝟙 ⇝¹ ℤ needs a.Supply\n" + call, files)).toEqual([]);
+  expect(problems(using + "f : 𝟙 → Task ℤ needs b.Supply\n" + call, files)).toEqual([expect.stringContaining("can reach")]);
+  expect(problems(using + "f : 𝟙 → Task ℤ needs a.Supply\n" + call, files)).toEqual([]);
 });
 
 test("an unused group must still have a finite expansion into ports", () => {

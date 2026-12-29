@@ -52,7 +52,7 @@ describe("a value is in a range when", () => {
     ["a field is", "Box = Box {b : Byte}\n\nf : Box → ℕ\n  x ↦ x.b"],
     ["it has a name for a negative constant", "low = -3\n\nf : ℤ → -5‥-1\n  _ ↦ low"],
     ["it is a failure", "f : ℤ → ℤ ✗ Byte\n  n  ✗ n   when n ∈ 0‥99\n  n  ↦ n\n\ng : ℤ → ℕ\n  n ↦ f n ▷ (_ ↦ 0; ✗ e ↦ e)"],
-    ["earlier rules of a script were not chosen", "g : Byte → Byte\n  b ↦ b\n\nf : ℤ ⇝¹ ℤ\n  n when n < 0 ⇒ ! 0\n  n when n > 255 ⇒ ! 1\n  n ⇒ ! g n"],
+    ["earlier rules of a script were not chosen", "g : Byte → Byte\n  b ↦ b\n\nf : ℤ → Task ℤ\n  n when n < 0 ⇒ ! 0\n  n when n > 255 ⇒ ! 1\n  n ⇒ ! g n"],
     ["its range has a name", "Count = ℕ\n\nf : Count → ℕ\n  n ↦ n + 1"],
   ])("%s", (_, rules) => {
     expect(found(rules)).toEqual([]);
@@ -71,7 +71,7 @@ describe("a value is not taken for one in a range when", () => {
     ["only the guard that needs it says so", "g : Byte → Bool\n  b ↦ b > 3\n\nf : ℤ → ℤ\n  n  ↦ n   when g n ∧ n ≤ 255 ∧ n ≥ 0\n  _  ↦ 0", ["ℤ → 0‥255"]],
     ["the other branch says so", "f : ℤ → Byte\n  n ↦ n ≥ 0 ∧ n < 256 ▷ (True ↦ 0; False ↦ n)", ["ℤ → 0‥255"]],
     ["another value has its name", "f : ℤ × ℤ → Byte\n  n, m  ↦ n   when n ∈ 0‥9 where n = m\n  _, _  ↦ 0", ["ℤ → 0‥255"]],
-    ["a step gives its name to another value", "f : ℤ ⇝¹ Byte\n  n when n ∈ 0‥9 ⇒\n    n = n * 100\n    ! n\n  _ ⇒ ! 0", ["ℤ → 0‥255"]],
+    ["a step gives its name to another value", "f : ℤ → Task Byte\n  n when n ∈ 0‥9 ⇒\n    n = n * 100\n    ! n\n  _ ⇒ ! 0", ["ℤ → 0‥255"]],
     ["a function gives any number", "f : (ℤ → Byte) → Byte\n  g ↦ g 1\n\nh : ℤ → Byte\n  _ ↦ f (k ↦ k)", ["ℤ → 0‥255"]],
     ["it goes into data", "Box = Box {b : Byte}\n\nf : ℤ → Box\n  n ↦ Box n", ["ℤ → 0‥255"]],
   ])("%s", (_, rules, wanted) => {

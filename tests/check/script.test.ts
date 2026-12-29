@@ -3,7 +3,7 @@ import { problems } from "../heron.ts";
 
 const inside = (steps: string, needs = "needs print, read, sleep") => problems(`E = E ℤ
 
-f : ℤ ⇝¹ ℤ ✗ E ⊎ FileError ${needs}
+f : ℤ → Task ℤ ✗ E ⊎ FileError ${needs}
   n ⇒
 ${steps}
 `);
@@ -18,18 +18,18 @@ describe("a script", () => {
   });
 
   test("must say which failures and ports it has", () => {
-    expect(problems("f : 𝟙 ⇝¹ Text needs read\n  () ⇒\n    t ← \"a\" @ read\n    ! t\n")).toEqual([
+    expect(problems("f : 𝟙 → Task Text needs read\n  () ⇒\n    t ← \"a\" @ read\n    ! t\n")).toEqual([
       "this can fail with FileError, which the type of `f` does not say",
     ]);
     expect(inside(`    ← "a" @ print
     ! n`, "needs read")).toEqual(["`f` can reach `print`, so its type must say `needs print`"]);
-    expect(problems("f : ℤ ⇝¹ 𝟙 needs print\n  n ⇒ ⇒ decimal n @ print\n\ng : ℤ ⇝¹ 𝟙\n  n ⇒ ⇒ f n\n")).toEqual([
+    expect(problems("f : ℤ → Task 𝟙 needs print\n  n ⇒ ⇒ decimal n @ print\n\ng : ℤ → Task 𝟙\n  n ⇒ ⇒ f n\n")).toEqual([
       "`g` can reach `print`, so its type must say `needs print`",
     ]);
   });
 
   test("does not count a port that is replaced", () => {
-    expect(problems("f : ℤ ⇝¹ 𝟙 needs print\n  n ⇒ ⇒ decimal n @ print\n\ng : ℤ ⇝¹ 𝟙\n  n ⇒ ⇒ f n given print = (_ ↦ answer ())\n")).toEqual([]);
+    expect(problems("f : ℤ → Task 𝟙 needs print\n  n ⇒ ⇒ decimal n @ print\n\ng : ℤ → Task 𝟙\n  n ⇒ ⇒ f n given print = (_ ↦ answer ())\n")).toEqual([]);
   });
 
   test("cannot be used where a value is needed, or the other way round", () => {
@@ -57,22 +57,22 @@ describe("a script", () => {
   });
 
   test("covers every input, and only has steps when its arrow says so", () => {
-    expect(problems("f : Bool ⇝¹ ℤ\n  True ⇒ ! 1\n")).toEqual(["`f` has no rule for False"]);
+    expect(problems("f : Bool → Task ℤ\n  True ⇒ ! 1\n")).toEqual(["`f` has no rule for False"]);
     expect(problems("f : ℤ → ℤ\n  n ⇒ ! n\n")).toEqual(["only a script has steps, and its type has the form `A → Task B`"]);
-    expect(problems("f : ℤ ⇝¹ ℤ\n  n ↦ n\n  n ⇒ ! n\n")).toEqual(["only a function has rules with `↦`"]);
+    expect(problems("f : ℤ → Task ℤ\n  n ↦ n\n  n ⇒ ! n\n")).toEqual(["only a function has rules with `↦`"]);
   });
 
   test("uses a value that must be used once in exactly one step", () => {
-    const once = (steps: string) => problems(`T = T ℤ\n\nf : T¹ ⇝¹ ℤ needs sleep\n  t ⇒\n${steps}\n`);
+    const once = (steps: string) => problems(`T = T ℤ\n\nf : T¹ → Task ℤ needs sleep\n  t ⇒\n${steps}\n`);
     expect(once("    ← 1 @ sleep\n    T n = spent t\n    ! n")).toEqual([]);
     expect(once("    ← 1 @ sleep\n    ! 2")).toEqual(["`t` must be used exactly once, and nothing uses it"]);
     expect(once("    T n = spent t\n    T m = spent t\n    ! n + m")).toEqual(["`t` must be used exactly once, and it is used again"]);
     expect(once("    kept = f t\n    n ← kept\n    ! n")).toEqual(["`f` promises to finish, but nothing is known to get smaller each time it comes back here"]);
-    const again = "\n\ng : T¹ ⇝¹ ℤ\n  t ⇒\n    T n = spent t\n    ! n";
+    const again = "\n\ng : T¹ → Task ℤ\n  t ⇒\n    T n = spent t\n    ! n";
     expect(once(`    kept = g t\n    n ← kept\n    ! n${again}`)).toEqual([]);
     expect(once(`    kept = g t\n    n ← kept\n    m ← kept\n    ! n + m${again}`)).toEqual(["`kept` must be used exactly once, and it is used again"]);
     const port = "\n\nport take : T¹ → ℤ";
-    const asked = (source: string) => problems(`T = T ℤ\n\nf : T¹ ⇝¹ ℤ needs take\n  t ⇒\n    kept = ${source}\n    n ← kept\n    m ← kept\n    ! n + m${port}\n`);
+    const asked = (source: string) => problems(`T = T ℤ\n\nf : T¹ → Task ℤ needs take\n  t ⇒\n    kept = ${source}\n    n ← kept\n    m ← kept\n    ! n + m${port}\n`);
     expect(asked("t @ take")).toEqual(["`kept` must be used exactly once, and it is used again"]);
     expect(asked("t @ take given take = (t ↦ t @ take)")).toEqual(["`kept` must be used exactly once, and it is used again"]);
     expect(once(`    r ← start (answer t)\n    a ← wait r ▷ (✗ Fault _ ↦ once (T 1))\n    b ← wait r ▷ (✗ Fault _ ↦ once (T 1))\n    ← stop r\n    ! 1`)).toContain("`r` must be used exactly once, and it is used again");
@@ -86,7 +86,7 @@ describe("a started script or machine", () => {
   });
 
   test("answers every question once when it is a machine", () => {
-    const started = (rules: string) => problems(`m : ℤ ⇝ ℤ\n  S\n  S ? ⊣ ⇒ ⊣\n${rules}\n\nf : ℤ ⇝¹ ℤ\n  n ⇒\n    h ← start m\n    ⇒ n @ h\n`);
+    const started = (rules: string) => problems(`m : ℤ ⇝ ℤ\n  S\n  S ? ⊣ ⇒ ⊣\n${rules}\n\nf : ℤ → Task ℤ\n  n ⇒\n    h ← start m\n    ⇒ n @ h\n`);
     expect(started("  S ? n ! n ⇒ S")).toEqual([]);
     const sentence = "`m` can only be started when every rule sends one answer and goes on with `⇒`, or fails";
     expect(started("  S ? n ! n ! n ⇒ S")).toEqual([sentence]);
@@ -97,21 +97,21 @@ describe("a started script or machine", () => {
 
 describe("a port", () => {
   test("is known, declared and answered", () => {
-    expect(problems("f : ℤ ⇝¹ ℤ needs price\n  n ⇒ ! n\n")).toEqual(["there is no port `price`"]);
-    expect(problems("port price : Text → ℤ\n\nmain : List Text ⇝¹ ℤ needs price\n  _ ⇒ ⇒ \"a\" @ price\n")).toEqual([
+    expect(problems("f : ℤ → Task ℤ needs price\n  n ⇒ ! n\n")).toEqual(["there is no port `price`"]);
+    expect(problems("port price : Text → ℤ\n\nmain : List Text → Task ℤ needs price\n  _ ⇒ ⇒ \"a\" @ price\n")).toEqual([
       "nothing answers the port `price`, so give it rules, or replace it with `given`",
     ]);
-    expect(problems("port price : Text → ℤ needs sleep\n  t ⇒\n    ← 1 @ sleep\n    ! scalars t\n\nmain : List Text ⇝¹ ℤ needs price\n  _ ⇒ ⇒ \"a\" @ price\n")).toEqual([]);
+    expect(problems("port price : Text → ℤ needs sleep\n  t ⇒\n    ← 1 @ sleep\n    ! scalars t\n\nmain : List Text → Task ℤ needs price\n  _ ⇒ ⇒ \"a\" @ price\n")).toEqual([]);
   });
 
   test("is replaced by something of its own type", () => {
-    const given = (with_: string) => problems(`port price : Text → ℤ\n\nf : 𝟙 ⇝¹ ℤ needs price\n  () ⇒ ⇒ "a" @ price\n\ng : 𝟙 ⇝¹ ℤ\n  () ⇒ ⇒ f () given price = ${with_}\n`);
+    const given = (with_: string) => problems(`port price : Text → ℤ\n\nf : 𝟙 → Task ℤ needs price\n  () ⇒ ⇒ "a" @ price\n\ng : 𝟙 → Task ℤ\n  () ⇒ ⇒ f () given price = ${with_}\n`);
     expect(given("(t ↦ answer (scalars t))")).toEqual([]);
     expect(given("(t ↦ answer t)")).toEqual(["this is (Text → Task Text), but (Text → Task ℤ) is needed here"]);
   });
 
   test("never reaches the outside from a test", () => {
-    const tested = (more: string) => problems(`f : Text ⇝¹ 𝟙 needs print\n  t ⇒ ⇒ t @ print\n\ntest f from "docs/core.md"\n  "a"${more} ↦ ()\n`);
+    const tested = (more: string) => problems(`f : Text → Task 𝟙 needs print\n  t ⇒ ⇒ t @ print\n\ntest f from "docs/core.md"\n  "a"${more} ↦ ()\n`);
     expect(tested("")).toEqual(["a test never reaches the outside, so say what answers `print` with `given`"]);
     expect(tested(" given print = (_ ↦ answer ())")).toEqual([]);
   });
@@ -122,16 +122,16 @@ describe("running a task in a handler", () => {
 Gone = Gone
 Token = Token Text
 
-work : 𝟙 ⇝¹ ℤ ✗ Retry
+work : 𝟙 → Task ℤ ✗ Retry
   () ⇒ ✗ Retry
 
-close_it : Token¹ ⇝¹ ℤ ✗ Gone needs print
+close_it : Token¹ → Task ℤ ✗ Gone needs print
   t ⇒
     Token name = spent t
     ← name @ print
     ✗ Gone
 
-checked : Token¹ ⇝¹ ${type} ${effects}
+checked : Token¹ → Task ${type} ${effects}
   t ⇒ ⇒ work () ▷ (${arm})
 `);
 

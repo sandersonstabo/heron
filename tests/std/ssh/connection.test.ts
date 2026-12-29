@@ -105,7 +105,7 @@ use std/ssh/sftp as sftp
 Try = Nothing ⊎ Password Text ⊎ Signed PrivateKey
 Net = Net {client : ssh.Ssh, server : ssh.Ssh, there : Array Byte, back : Array Byte, tries : List Try, got : Array Byte, text : List Text, flip : ℤ, sent : ℤ, renews : Bool}
 
-main : List Text ⇝¹ 𝟙 needs print
+main : List Text → Task 𝟙 needs print
   "keys" ∷ files ⇒
     ← join (map files key_shown) "\\n" @ print
     ! ()

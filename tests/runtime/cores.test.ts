@@ -13,7 +13,7 @@ rounds : ℤ × ℤ → ℤ
   n, total  ↦ total   when n ≤ 0
   n, total  ↦ rounds (n - 1) (fold (blocks (decimal n)) total (s, xs ↦ s + scalars (item_at xs (n mod #xs))))
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs read, print
+main : List Text → Task 𝟙 ✗ Text needs read, print
   [word] ⇒
     ← decimal (rounds (scalars word) 0) ⧺ "\\n" @ print
     status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)

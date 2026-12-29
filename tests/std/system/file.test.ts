@@ -5,12 +5,12 @@ import { build_text, compiler, run, watched, write_files } from "../../heron.ts"
 
 const source = `use std/system/file
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs print, map_file, map_at, open_at, close_file, sleep
+main : List Text → Task 𝟙 ✗ Text needs print, map_file, map_at, open_at, close_file, sleep
   ["use", path]     ⇒ ⇒ used path ▷ (✗ why ✗ explained why)
   ["shrink", path]  ⇒ ⇒ shrunk path ▷ (✗ why ✗ explained why)
   _                 ⇒ ! ()
 
-used : Text ⇝¹ 𝟙 ✗ FileError needs print, map_file, map_at, open_at, close_file
+used : Text → Task 𝟙 ✗ FileError needs print, map_file, map_at, open_at, close_file
   path ⇒
     sum ← changed_in_place path
     ← (decimal sum ⧺ "\\n") @ print
@@ -24,7 +24,7 @@ used : Text ⇝¹ 𝟙 ✗ FileError needs print, map_file, map_at, open_at, clo
     ← (near = part b 4097 3 ∧ late = part b 79999 1 ∧ past = [] ▷ (True ↦ "parts\\n"; False ↦ "other parts\\n")) @ print
     ← often path 70000
 
-changed_in_place : Text ⇝¹ ℤ ✗ FileError needs map_file
+changed_in_place : Text → Task ℤ ✗ FileError needs map_file
   path ⇒
     b ← path @ map_file
     ! total (freeze (each_put (thaw b) 0)) 0 0
@@ -37,13 +37,13 @@ total : Array Byte × ℤ × ℤ → ℤ
   b, at, n  ↦ n   when at ≥ #b
   b, at, n  ↦ total b (at + 1) (n + item_at b at)
 
-often : Text × ℤ ⇝¹ 𝟙 ✗ FileError needs map_file, print
+often : Text × ℤ → Task 𝟙 ✗ FileError needs map_file, print
   _, 0     ⇒ ⇒ "unmapped\\n" @ print
   path, n  ⇒
     b ← path @ map_file
     ⇒ often path (#b = 80000 ▷ (True ↦ n - 1; False ↦ 0))
 
-shrunk : Text ⇝¹ 𝟙 ✗ FileError needs print, map_file, sleep
+shrunk : Text → Task 𝟙 ✗ FileError needs print, map_file, sleep
   path ⇒
     b ← path @ map_file
     ← "mapped\\n" @ print
@@ -72,7 +72,7 @@ describe.each(["debug", "release"])("a mapped file, %s", (profile) => {
 test("writing an executable preserves the bytes and adds execute permission to readable files", () => {
   const copy = build_text(`use std/system/file (write_executable)
 
-main : List Text ⇝¹ ℤ ✗ Text needs read_bytes, write_executable
+main : List Text → Task ℤ ✗ Text needs read_bytes, write_executable
   [from, to] ⇒
     data ← from @ read_bytes ▷ (✗ e ✗ explained e)
     ← (to, data) @ write_executable ▷ (✗ e ✗ explained e)

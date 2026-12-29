@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { compiler, new_path, run, write_files } from "../heron.ts";
 
 test("target flags precede the program, which keeps its own arguments", () => {
-  const main = join(write_files({ "main.heron": 'main : List Text ⇝¹ 𝟙 needs print\n  args ⇒ ← join args " " @ print\n' }), "main.heron");
+  const main = join(write_files({ "main.heron": 'main : List Text → Task 𝟙 needs print\n  args ⇒ ← join args " " @ print\n' }), "main.heron");
   for (const word of ["x86-64", "v2", "x86-64-v3", "v4", "avx512", "avx2,bmi2"]) {
     expect(run(compiler(), "", "run", "--features=" + word, "--profile=debug", main, "--features=guest", "--json")).toMatchObject({
       status: 0, stdout: "--features=guest --json", stderr: "",

@@ -30,18 +30,18 @@ settings : Array Hidden × List shake.Group → shake.Config
 `;
 
 const server = `${shared}
-main : List Text ⇝¹ 𝟙 ✗ Text needs listen_at, listening_place, accept, receive_bytes, send_bytes, secret_entropy, print
+main : List Text → Task 𝟙 ✗ Text needs listen_at, listening_place, accept, receive_bytes, send_bytes, secret_entropy, print
   _ ⇒
     ← opened () ▷ (✗ e ✗ net_explained e)
 
-opened : 𝟙 ⇝¹ 𝟙 ✗ NetError needs listen_at, listening_place, accept, receive_bytes, send_bytes, secret_entropy, print
+opened : 𝟙 → Task 𝟙 ✗ NetError needs listen_at, listening_place, accept, receive_bytes, send_bytes, secret_entropy, print
   _ ⇒
     door  ← Place loopback_v4 0 @ listen_at
     place ← door @ listening_place
     ← ((place ▷ (Some p ↦ decimal p.port; None ↦ "?")) ⧺ "\\n") @ print
     ← each_guest door 2
 
-each_guest : Listener × ℤ ⇝¹ 𝟙 ✗ NetError needs accept, receive_bytes, send_bytes, secret_entropy
+each_guest : Listener × ℤ → Task 𝟙 ✗ NetError needs accept, receive_bytes, send_bytes, secret_entropy
   _, 0     ⇒ ! ()
   door, n  ⇒
     near ← door @ accept
@@ -49,12 +49,12 @@ each_guest : Listener × ℤ ⇝¹ 𝟙 ✗ NetError needs accept, receive_bytes
     ← talked near (tls.serve (settings seed [shake.P384, shake.X25519]))
     ⇒ each_guest door (n - 1)
 
-talked : Connection × tls.Connection ⇝¹ 𝟙 ✗ NetError needs receive_bytes, send_bytes
+talked : Connection × tls.Connection → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes
   near, talk ⇒
     more ← near @ receive_bytes
     ← answered near talk more
 
-answered : Connection × tls.Connection × Maybe (Array Byte) ⇝¹ 𝟙 ✗ NetError needs receive_bytes, send_bytes
+answered : Connection × tls.Connection × Maybe (Array Byte) → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes
   _, _, None           ⇒ ! ()
   near, talk, Some b  ⇒
     (talk, events, out) = tls.read_more talk b
@@ -70,29 +70,29 @@ heard : (tls.Connection × Array Byte) × tls.Event → tls.Connection × Array 
 
 const client = `${shared}use std/number/integer (whole)
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs connect_to, receive_bytes, send_bytes, secret_entropy, print
+main : List Text → Task 𝟙 ✗ Text needs connect_to, receive_bytes, send_bytes, secret_entropy, print
   [port, name] ⇒
     ← asked (whole port ▷ (n ↦ n mod 65536; ✗ _ ↦ 0)) name ▷ (✗ e ✗ net_explained e)
   _ ⇒ ! ()
 
-asked : 0‥65535 × Text ⇝¹ 𝟙 ✗ NetError needs connect_to, receive_bytes, send_bytes, secret_entropy, print
+asked : 0‥65535 × Text → Task 𝟙 ✗ NetError needs connect_to, receive_bytes, send_bytes, secret_entropy, print
   port, name ⇒
     near ← (Place loopback_v4 port, 5000) @ connect_to
     seed ← 32 @ secret_entropy
     ← tls.connect (settings seed [shake.X25519, shake.P256]) name None False ▷ (talk, b ↦ Some (talk, b); ✗ shake.Alert _ _ ↦ None) ▷ (start ↦ begun near start)
 
-begun : Connection × Maybe (tls.Connection × Array Byte) ⇝¹ 𝟙 ✗ NetError needs receive_bytes, send_bytes, print
+begun : Connection × Maybe (tls.Connection × Array Byte) → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes, print
   _, None                ⇒ ! ()
   near, Some (talk, b)  ⇒
     ← (near, b) @ send_bytes
     ⇒ talked near talk
 
-talked : Connection × tls.Connection ⇝¹ 𝟙 ✗ NetError needs receive_bytes, send_bytes, print
+talked : Connection × tls.Connection → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes, print
   near, talk ⇒
     more ← near @ receive_bytes
     ← answered near talk more
 
-answered : Connection × tls.Connection × Maybe (Array Byte) ⇝¹ 𝟙 ✗ NetError needs receive_bytes, send_bytes, print
+answered : Connection × tls.Connection × Maybe (Array Byte) → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes, print
   _, _, None           ⇒ ! ()
   near, talk, Some b  ⇒
     (talk, events, out) = tls.read_more talk b

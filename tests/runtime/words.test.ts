@@ -33,7 +33,7 @@ const replaced = `counted : ℤ × Text × ℤ → ℤ
   n, h, total  ↦ counted (n - 1) (text (scalar (n mod 26 + 945)) ⧺ "abcdefgh") (total + scalars h)   when n > 0
   _, h, total  ↦ total + scalars h
 
-main : List Text ⇝¹ 𝟙 ✗ Text needs read, print
+main : List Text → Task 𝟙 ✗ Text needs read, print
   [word] ⇒
     ← decimal (counted (scalars word * 1000) "x" 0) ⧺ "\\n" @ print
     status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
