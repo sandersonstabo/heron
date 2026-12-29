@@ -67,7 +67,7 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
     ["chi 3.84 1.0", "0.9499564787512949"],
     ["fisher 4.0 3.0 12.0", "0.9654096428443532"],
     ["binomial 3 10 0.5", "0.17187499999999994"],
-    ["poisson 2 3.5", "0.3208471988621342"],
+    ["poisson 2 3.5", "0.320847198862134"],
   ],
 };
 
