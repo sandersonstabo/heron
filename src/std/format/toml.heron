@@ -7,7 +7,7 @@ use std/format/plain
 use std/format/scan
 use std/number/float (read_float, show_float, infinity, not_a_number, is_finite, is_number)
 use std/number/integer (whole)
-use std/text/text (pad_start)
+use std/text/text (pad_start, repeat)
 
 Toml    = Str Text ⊎ Whole ℤ ⊎ Real F64 ⊎ Flag Bool ⊎ OnDay Day ⊎ AtClock Clock ⊎ Local Day Clock ⊎ Exact Day Clock ℤ ⊎ Arr (List Toml) ⊎ Obj (List (Text × Toml))
 Day     = Day ℤ ℤ ℤ
@@ -70,6 +70,12 @@ member_in : List (Text × Toml) × Text → Maybe Toml
 read_toml : Text → Toml ✗ BadText
   t ↦ bytes t ▷ (src ↦ each_line src (after_mark src) (Reading {root = Branch Headed 0 empty, here = []}) ▷ (root ↦ finished root; ✗ slip ✗ bad_text src slip))
 
+law read_toml
+  ∀ n : 0‥2, literal : Bool, cr : Bool. read_toml input ▷ (Obj [("a", Obj [("b", Arr [Obj [("x", Str t)]])])] ↦ t = value; _ ↦ False; ✗ _ ↦ False)
+      where quote = literal ▷ (True ↦ "'"; False ↦ "\""), three = repeat quote 3, inner = repeat quote n, line = cr ▷ (True ↦ "\r\n"; False ↦ "\n"),
+            input = "a.b = [ # first" ⧺ line ⧺ "\t{x = " ⧺ three ⧺ line ⧺ "one" ⧺ inner ⧺ "\\ttwo" ⧺ three ⧺ "}, ]" ⧺ line,
+            value = "one" ⧺ inner ⧺ (literal ▷ (True ↦ "\\ttwo"; False ↦ "\ttwo"))
+
 after_mark : Array Byte → ℤ
   src ↦ starts_at src 0 [0xef, 0xbb, 0xbf] ▷ (True ↦ 3; False ↦ 0)
 
@@ -80,8 +86,7 @@ finished : Node → Toml
   Rows nodes        ↦ Arr (reverse (map nodes finished))
 
 each_line : Array Byte × ℤ × Reading → Node ✗ Slip
-  shrinks src, at, _ ↦ #src - at
-  src, from, reading  ↦ over_gaps src from ▷ (at ↦ at ≥ #src ▷ (
+  src, from, reading ↦ over_gaps src from ▷ (at ↦ at ≥ #src ▷ (
       True ↦ reading.root;
       False ↦ (byte_at src at, byte_at src (at + 1)) ▷ (
       91, 91 ↦ keys_at src (at + 2) [] ▷ (path, end ↦ closes src end [93, 93] ▷ (after ↦ each_line src (line_over src after) (Reading {root = with_row reading.root path, here = path})));
@@ -109,16 +114,18 @@ comment_end : Array Byte × ℤ → ℤ ✗ Slip
   src, at ↦ skipped src at (b ↦ b ≥ 32 ∧ b ≠ 127 ∨ b = 9) ▷ (end ↦ end ≥ #src ▷ (True ↦ end; False ↦ (byte_at src end, byte_at src (end + 1)) ▷ (10, _ ↦ end + 1; 13, 10 ↦ end + 2; _, _ ✗ Slip end "a control character cannot stand in a comment")))
 
 over_gaps : Array Byte × ℤ → ℤ ✗ Slip
-  shrinks src, at ↦ #src - at
-  src, from  ↦ over_blanks src from ▷ (at ↦ (byte_at src at, byte_at src (at + 1)) ▷ (
-      10, _ ↦ over_gaps src (at + 1);
-      13, 10 ↦ over_gaps src (at + 2);
-      35, _ ↦ over_gaps src (comment_end src (at + 1));
-      _, _ ↦ at))
+  src, at  ↦ at   when at < 0 ∨ at ≥ #src
+  src, at  ↦ item_at src at ▷ (
+      32 ↦ over_gaps src (at + 1);
+      9 ↦ over_gaps src (at + 1);
+      10 ↦ over_gaps src (at + 1);
+      13 ↦ over_gaps src (at + 2) when byte_at src (at + 1) = 10;
+      35 ↦ comment_end src (at + 1) ▷ (end ↦ over_gaps src end);
+      _ ↦ at)
 
 keys_at : Array Byte × ℤ × List Key → List Key × ℤ ✗ Slip
-  shrinks src, at, _ ↦ #src - at
-  src, from, found  ↦ over_blanks src from ▷ (at ↦ key_at src at ▷ (w, end ↦ over_blanks src end ▷ (after ↦ byte_at src after = 46 ▷ (True ↦ keys_at src (after + 1) (Key at w ∷ found); False ↦ (reverse (Key at w ∷ found), after)))))
+  src, from, found  ↦ over_blanks src from ▷ (at ↦ key_at src at ▷ (w, end ↦ over_blanks src end ▷ (after ↦ byte_at src after = 46 ▷ (True ↦ keys_at src (after + 1) (Key at w ∷ found); False ↦ (reverse (Key at w ∷ found), after)))))   when from < #src
+  _, at, _          ✗ Slip at "a name is needed here"
 
 key_at : Array Byte × ℤ → Text × ℤ ✗ Slip
   src, at ↦ byte_at src at ▷ (
@@ -133,12 +140,11 @@ literal_at : Array Byte × ℤ → Text × ℤ ✗ Slip
   src, at ↦ skipped src (at + 1) (b ↦ b ≥ 32 ∧ b ≠ 127 ∧ b ≠ 39 ∨ b = 9) ▷ (end ↦ end < #src ∧ byte_at src end = 39 ▷ (True ↦ (text_part src (at + 1) end, end + 1); False ✗ Slip end "this text is not closed on its line"))
 
 escaped_at : Array Byte × ℤ × ℤ × ℤ × Text × Bool → Text × ℤ ✗ Slip
-  trust finishes
-  src, start, from, at, found, many  ↦ skipped src at (b ↦ b ≥ 32 ∧ b ≠ 127 ∧ b ≠ 34 ∧ b ≠ 92 ∨ b = 9) ▷ (end ↦ end ≥ #src ▷ (
+  src, start, from, at, found, many ↦ skipped src at (b ↦ b ≥ 32 ∧ b ≠ 127 ∧ b ≠ 34 ∧ b ≠ 92 ∨ b = 9) ▷ (end ↦ end ≥ #src ▷ (
       True ✗ Slip start "this text is never closed";
       False ↦ (byte_at src end, many) ▷ (
       34, False ↦ (found ⧺ text_part src from end, end + 1);
-      34, True ↦ quotes_at src end 34 0 ▷ (
+      34, True ↦ quotes_at src end 34 1 ▷ (
           n ↦ escaped_at src start from (end + n) found True when n < 3;
           n ↦ (found ⧺ text_part src from (end + n - 3), end + n));
       92, _ ↦ escape_at src (end + 1) many ▷ (made, after ↦ escaped_at src start after after (found ⧺ text_part src from end ⧺ made) many);
@@ -169,9 +175,12 @@ line_starts : Array Byte × ℤ → Bool
   src, at ↦ byte_at src at = 10 ∨ byte_at src at = 13 ∧ byte_at src (at + 1) = 10
 
 value_at : Array Byte × ℤ → Toml × ℤ ✗ Slip
-  src, at ↦ byte_at src at ▷ (
-      34 ↦ quotes_at src at 34 0 ≥ 3 ▷ (True ↦ after_break src (at + 3) ▷ (from ↦ escaped_at src at from from "" True); False ↦ escaped_at src at (at + 1) (at + 1) "" False) ▷ (t, end ↦ (Str t, end));
-      39 ↦ (quotes_at src at 39 0 ≥ 3 ▷ (True ↦ after_break src (at + 3) ▷ (from ↦ long_literal src at from from); False ↦ literal_at src at)) ▷ (t, end ↦ (Str t, end));
+  src, at  ✗ Slip at "a value is needed here"   when at ≥ #src
+  src, at  ↦ byte_at src at ▷ (
+      34 ↦ after_break src (at + 3) ▷ (from ↦ escaped_at src at from from "" True ▷ (t, end ↦ (Str t, end))) when quotes_at src at 34 1 ≥ 3;
+      34 ↦ escaped_at src at (at + 1) (at + 1) "" False ▷ (t, end ↦ (Str t, end));
+      39 ↦ after_break src (at + 3) ▷ (from ↦ long_literal src at from from ▷ (t, end ↦ (Str t, end))) when quotes_at src at 39 1 ≥ 3;
+      39 ↦ literal_at src at ▷ (t, end ↦ (Str t, end));
       91 ↦ items_at src at (at + 1) [];
       123 ↦ inline_at src at (over_gaps src (at + 1)) (Branch Dotted 0 empty);
       _ ↦ word_end src at ▷ (end ↦ end = at ▷ (True ✗ Slip at "a value is needed here"; False ↦ (value_of (text_part src at end) at, end))))
@@ -180,11 +189,10 @@ after_break : Array Byte × ℤ → ℤ
   src, at ↦ byte_at src at ▷ (10 ↦ at + 1; 13 ↦ byte_at src (at + 1) = 10 ▷ (True ↦ at + 2; False ↦ at); _ ↦ at)
 
 long_literal : Array Byte × ℤ × ℤ × ℤ → Text × ℤ ✗ Slip
-  shrinks src, _, _, at ↦ #src - at
-  src, start, from, at  ↦ skipped src at (b ↦ b ≥ 32 ∧ b ≠ 127 ∧ b ≠ 39 ∨ b = 9 ∨ b = 10) ▷ (end ↦ end ≥ #src ▷ (
+  src, start, from, at ↦ skipped src at (b ↦ b ≥ 32 ∧ b ≠ 127 ∧ b ≠ 39 ∨ b = 9 ∨ b = 10) ▷ (end ↦ end ≥ #src ▷ (
       True ✗ Slip start "this text is never closed";
       False ↦ (byte_at src end, byte_at src (end + 1)) ▷ (
-      39, _ ↦ quotes_at src end 39 0 ▷ (n ↦ long_literal src start from (end + n) when n < 3; n ↦ (text_part src from (end + n - 3), end + n));
+      39, _ ↦ quotes_at src end 39 1 ▷ (n ↦ long_literal src start from (end + n) when n < 3; n ↦ (text_part src from (end + n - 3), end + n));
       13, 10 ↦ long_literal src start from (end + 2);
       _, _ ✗ Slip end "a control character cannot stand here")))
 
@@ -195,8 +203,7 @@ is_word : Byte → Bool
   b ↦ is_bare b ∨ b = 43 ∨ b = 46 ∨ b = 58
 
 items_at : Array Byte × ℤ × ℤ × List Toml → Toml × ℤ ✗ Slip
-  trust finishes
-  src, start, from, found  ↦ over_gaps src from ▷ (at ↦ at ≥ #src ▷ (
+  src, start, from, found ↦ over_gaps src from ▷ (at ↦ at ≥ #src ▷ (
       True ✗ Slip start "this list is never closed";
       False ↦ byte_at src at = 93 ▷ (
           True ↦ (Arr (reverse found), at + 1);
@@ -206,8 +213,7 @@ items_at : Array Byte × ℤ × ℤ × List Toml → Toml × ℤ ✗ Slip
               _ ✗ Slip after "`,` or `]` is needed after an item"))))))
 
 inline_at : Array Byte × ℤ × ℤ × Node → Toml × ℤ ✗ Slip
-  trust finishes
-  src, start, at, node  ↦ at ≥ #src ▷ (
+  src, start, at, node ↦ at ≥ #src ▷ (
       True ✗ Slip start "this table is never closed";
       False ↦ byte_at src at = 125 ▷ (
           True ↦ (finished node, at + 1);
