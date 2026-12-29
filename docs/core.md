@@ -412,7 +412,7 @@ The caller starts alone and only gets help when the work has lasted 0.1 ms, so a
 
 ### Faults
 
-A fault is a defect that no type mentions: a number divided by zero, an index outside an array, a stack or memory that is used up. A fault ends the script it happens in, and no handler in that script sees it. Whoever waits for the script gets `✗ Fault message`. A fault in `main` ends the program with status 70, and a debug build then shows which functions were running (`errors.md`). If a started script fails and nobody waits for it, that is reported when its owner ends, or at once if the owner dropped it with `_ ←`.
+A fault is a defect that no type mentions: a number divided by zero, an index outside an array, a stack or memory that is used up. A fault ends the script it happens in, and no handler in that script sees it. Whoever waits for the script gets `✗ Fault message`. A fault in `main` ends the program with status 70, and a debug build then shows which functions were running (`errors.md`). If a started script fails and nobody waits for it, that is reported when its owner ends, or at once if the owner dropped it with `_ ←`. When `main` ends, every such failure that has not been reported yet is reported first. Scripts that are still running then stop without a word, and the exit status is that of `main`.
 
 `→` promises that the computation finishes. A function that stops with a fault has finished. Use `⇀` for a computation that can run forever.
 
