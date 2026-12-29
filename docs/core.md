@@ -2,6 +2,8 @@
 
 Heron has four kinds of runtime value: data, functions, machines and tasks. Every construct in the surface language translates into the core described here. A feature that cannot be translated does not belong in the language.
 
+[The kernel](kernel.md) gives typing and evaluation rules for a smaller part of the language.
+
 Nothing here is proved yet. Statements that still need a proof, or that the compiler does not check yet, are listed at the end.
 
 ## Types
