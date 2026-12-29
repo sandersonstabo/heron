@@ -124,9 +124,8 @@ opened : Limits × Maybe (Array Byte) × Maybe Packing → Socket
 read_more : Socket × Array Byte → Socket × List Event × Array Byte
   s, more ↦ arrived s.arriving more ▷ (arriving, b ↦ b ▷ (Some b ↦ each_frame (s {arriving}) b 0; None ↦ s {arriving})) ▷ (s ↦ (s {events = [], out = []}, reverse s.events, joined (reverse s.out)))
 
-each_frame : Socket × Array Byte × ℤ → Socket
-  shrinks _, b, at ↦ #b - at
-  s, b, at  ↦ s.phase = Over ▷ (
+each_frame : Socket × Array Byte × ℕ → Socket
+  s, b, at ↦ s.phase = Over ▷ (
       True ↦ s {arriving = nothing_yet};
       False ↦ next_frame s b at ▷ (
           None ↦ s {arriving = kept_from b at (frame_size b at)};
@@ -136,12 +135,11 @@ each_frame : Socket × Array Byte × ℤ → Socket
 broken : Socket × ℤ × Text → Socket
   s, code, why ↦ (s.phase = Talking ▷ (True ↦ put_frame s True False 8 (big_bytes code 2 ⧺ bytes why); False ↦ s)) ▷ (s ↦ s {phase = Over, arriving = nothing_yet, message = None, events = Broken code why ∷ s.events})
 
-next_frame : Socket × Array Byte × ℤ → Maybe (Frame × ℤ) ✗ Wrong
-  s, b, at ↦ #b - at < 2 ▷ (
-      True ↦ None;
-      False ↦ (right_head s (item_at b at) (item_at b (at + 1)), size_in b at) ▷ (
+next_frame : Socket × Array Byte × ℕ → Maybe (Frame × ℕ) ✗ Wrong
+  s, b, at  ↦ item_at b (at + 1) ▷ (second ↦ (right_head s (item_at b at) second, size_in b at second) ▷ (
       _, None ↦ None;
-      _, Some size ↦ size + (s.message ▷ (Some m ↦ m.size; None ↦ 0)) > s.limits.message ▷ (True ✗ Wrong 1009 "the message is too large"; False ↦ frame_at b at)))
+      _, Some size ↦ size + (s.message ▷ (Some m ↦ m.size; None ↦ 0)) > s.limits.message ▷ (True ✗ Wrong 1009 "the message is too large"; False ↦ frame_from b at second)))   when at + 2 ≤ #b
+  _, _, _   ↦ None
 
 right_head : Socket × Byte × Byte → 𝟙 ✗ Wrong
   _, a, _  ✗ Wrong 1002 "a frame uses bits that mean nothing here"       when (a / 16) mod 4 ≠ 0
@@ -151,24 +149,32 @@ right_head : Socket × Byte × Byte → 𝟙 ✗ Wrong
   s, _, b  ✗ Wrong 1002 "only a client hides its frames, and always"     when (b ≥ 128) ≠ (s.seed = None)
   _, _, _  ↦ ()
 
-frame_size : Array Byte × ℤ → ℤ
+frame_size : Array Byte × ℕ → ℤ
   b, at ↦ #b - at < 10 ▷ (True ↦ 2; False ↦ item_at b (at + 1) ▷ (n ↦ (n < 128 ▷ (True ↦ 0; False ↦ 4)) + (n mod 128 ▷ (126 ↦ 4 + big_number b (at + 2) 2; 127 ↦ 10 + big_number b (at + 2) 8; n ↦ 2 + n))))
 
-size_in : Array Byte × ℤ → Maybe ℤ ✗ Wrong
-  b, at ↦ item_at b (at + 1) mod 128 ▷ (
+size_in : Array Byte × ℕ × Byte → Maybe ℤ ✗ Wrong
+  b, at, second ↦ second mod 128 ▷ (
       126 ↦ #b - at < 4 ▷ (True ↦ None; False ↦ big_number b (at + 2) 2 ▷ (n ↦ n < 126 ▷ (True ✗ Wrong 1002 "a size is written longer than it has to be"; False ↦ Some n)));
       127 ↦ #b - at < 10 ▷ (True ↦ None; False ↦ big_number b (at + 2) 8 ▷ (n ↦ n < 65536 ∨ n ≥ 9223372036854775808 ▷ (True ✗ Wrong 1002 "a size is written longer than it has to be"; False ↦ Some n)));
       n ↦ Some n)
 
 frame_at : Array Byte × ℤ → Maybe (Frame × ℤ)
-  b, at  ↦ None   when #b - at < 2
-  b, at  ↦ framed b at (item_at b (at + 1) mod 128 ▷ (126 ↦ 4; 127 ↦ 10; _ ↦ 2)) (item_at b (at + 1) ≥ 128 ▷ (True ↦ 4; False ↦ 0))
+  b, at  ↦ None   when at < 0 ∨ #b - at < 2
+  b, at  ↦ frame_from b at (item_at b (at + 1))
 
-framed : Array Byte × ℤ × ℤ × ℤ → Maybe (Frame × ℤ)
+law frame_at
+  ∀ hidden : Bool, size : 0‥3, cut : 0‥10. frame_at b 1 = (cut < #encoded ▷ (True ↦ None; False ↦ Some (frame, 1 + #encoded))) ∧ frame_at b (-2) = None
+      where frame = Frame {final = True, packed = False, kind = 2, mask = hidden ▷ (True ↦ Some (bytes "mask"); False ↦ None), content = big_bytes 3 size},
+            encoded = frame_bytes frame, b = bytes "x" ⧺ (cut < #encoded ▷ (True ↦ part encoded 0 cut; False ↦ encoded ⧺ bytes "y"))
+
+frame_from : Array Byte × ℕ × Byte → Maybe (Frame × ℕ)
+  b, at, second ↦ framed b at (second mod 128 ▷ (126 ↦ 4; 127 ↦ 10; _ ↦ 2)) (second ≥ 128 ▷ (True ↦ 4; False ↦ 0))
+
+framed : Array Byte × ℕ × (2‥10) × (0‥4) → Maybe (Frame × ℕ)
   b, at, head, hides  ↦ None   when at + head + hides > #b
-  b, at, head, hides  ↦ with_content b at (at + head + hides) (head = 2 ▷ (True ↦ item_at b (at + 1) mod 128; False ↦ big_number b (at + 2) (head - 2))) (hides = 0 ▷ (True ↦ None; False ↦ Some (part b (at + head) 4)))
+  b, at, head, hides  ↦ with_content b at (at + head + hides) (head = 2 ▷ (True ↦ item_at b (at + 1) mod 128; False ↦ big_number b (at + 2) (head - 2))) (hides = 4 ▷ (True ↦ Some (part b (at + head) 4); False ↦ None))
 
-with_content : Array Byte × ℤ × ℤ × ℤ × Maybe (Array Byte) → Maybe (Frame × ℤ)
+with_content : Array Byte × ℕ × ℕ × ℕ × Maybe (Array Byte) → Maybe (Frame × ℕ)
   b, _, from, size, _      ↦ None   when from + size > #b
   b, at, from, size, mask  ↦ Some (Frame {final = item_at b at ≥ 128, packed = (item_at b at / 64) mod 2 = 1, kind = item_at b at mod 16, mask, content = mask ▷ (Some key ↦ masked b from size key; None ↦ part b from size)}, from + size)
 
