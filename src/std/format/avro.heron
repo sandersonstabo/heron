@@ -3,6 +3,7 @@ gives decode, encode, value_at, value_as, value_bytes, AvroFile ⊎, open_avro, 
 use std/compress/deflate as deflate
 use std/compress/snappy as snappy
 use std/compress/zstd as zstd
+use std/data/list as lists
 use std/data/table
 use std/encoding/varint (to_varint, zigzag, from_zigzag)
 use std/format/avro/schema
@@ -17,8 +18,9 @@ AvroFile = AvroFile {schema : AvroSchema, wanted : Maybe AvroSchema, notes : Lis
 Long     = ℤ mod 2^64
 Word     = ℤ mod 2^32
 
-magic       = bytes "Obj\u{1}"
-most_opened = 0x10000000
+magic         = bytes "Obj\u{1}"
+most_opened   = 0x10000000
+most_defaults = 1000
 
 decode : ∀ A. AvroSchema × Array Byte × Shape A → A ✗ BadData ⊎ Unfit
   s, src, wanted ↦ value_at s src 0 ▷ (p, after ↦ after = #src ▷ (True ↦ from_plain p wanted; False ✗ BadData after "nothing can follow the value"))
@@ -53,11 +55,12 @@ branch_at : List AvroType × ℤ → Maybe AvroType
 
 first_agreeing : Read × AvroType × List AvroType → Maybe AvroType
   _, _, []              ↦ None
-  r, kind, goal ∷ rest  ↦ meant r.wanted goal ▷ (goal ↦ agrees r kind goal ▷ (True ↦ Some goal; False ↦ first_agreeing r kind rest))
+  r, kind, goal ∷ rest  ↦ meant r.wanted goal ▷ (known ↦ agrees r kind goal ▷ (True ↦ Some known; False ↦ first_agreeing r kind rest))
 
 agrees : Read × AvroType × AvroType → Bool
-  trust finishes
-  r, kind, goal  ↦ (kind, goal) ▷ (
+  r, ArrayType a, ArrayType b  ↦ inner_agrees r a b
+  r, MapType a, MapType b      ↦ inner_agrees r a b
+  r, kind, goal                ↦ (meant r.written kind, meant r.wanted goal) ▷ (
       NullType, NullType ↦ True;
       BooleanType, BooleanType ↦ True;
       IntType, IntType ↦ True;
@@ -74,15 +77,13 @@ agrees : Read × AvroType × AvroType → Bool
       StringType, BytesType ↦ True;
       BytesType, BytesType ↦ True;
       BytesType, StringType ↦ True;
-      ArrayType a, ArrayType b ↦ inner_agrees r a b;
-      MapType a, MapType b ↦ inner_agrees r a b;
       RecordType a _ _, RecordType b others _ ↦ is_same_name a b others;
       EnumType a _ _ _, EnumType b others _ _ ↦ is_same_name a b others;
       FixedType a _ size, FixedType b others other ↦ size = other ∧ is_same_name a b others;
       _, _ ↦ False)
 
 inner_agrees : Read × AvroType × AvroType → Bool
-  r, a, b ↦ (meant r.written a, meant r.wanted b) ▷ (
+  r, a, b ↦ (a, b) ▷ (
       UnionType _, _ ↦ True;
       a, UnionType goals ↦ first_agreeing r a goals ▷ (Some _ ↦ True; None ↦ False);
       a, b ↦ agrees r a b)
@@ -175,12 +176,18 @@ each_goal : Read × List AvroField × Table Plain × ℤ → List (Text × Plain
   _, [], _, _             ↦ []
   r, f ∷ rest, found, at  ↦ (f.name, find found f.name ▷ (
       Some p ↦ p;
-      None ↦ f.fallback ▷ (Some v ↦ fallback_plain r.wanted f.kind v at; None ✗ BadData at ("the wanted schema needs `" ⧺ f.name ⧺ "`, which was not written")))) ∷ each_goal r rest found at
+      None ↦ f.fallback ▷ (Some v ↦ fallback_plain r.wanted f.kind v at most_defaults; None ✗ BadData at ("the wanted schema needs `" ⧺ f.name ⧺ "`, which was not written")))) ∷ each_goal r rest found at
 
-fallback_plain : Table AvroType × AvroType × Json × ℤ → Plain ✗ BadData
-  trust finishes
-  named, kind, v, at  ↦ (meant named kind, v) ▷ (
-      UnionType kinds, _ ↦ first_fallback named kinds v at;
+fallback_plain : Table AvroType × AvroType × Json × ℤ × ℕ → Plain ✗ BadData
+  named, kind, v, at, left ↦ meant named kind ▷ (UnionType kinds ↦ first_fallback named kinds v at left; kind ↦ branch_fallback named kind v at left)
+
+law fallback_plain
+  ∀ circular : Bool, at : 0‥3. (fallback_plain named (Named "R") (Obj []) at most_defaults ▷ (Fields [("next", Row [])] ↦ ¬ circular; _ ↦ False; ✗ BadData place _ ↦ circular ∧ place = at))
+      where (kind, v) = circular ▷ (True ↦ (Named "R", Obj []); False ↦ (ArrayType (Named "R"), Arr [])),
+            named = put empty "R" (RecordType "R" [] [AvroField "next" [] kind (Some v)])
+
+branch_fallback : Table AvroType × AvroType × Json × ℤ × ℕ → Plain ✗ BadData
+  named, kind, v, at, left ↦ (kind, v) ▷ (
       NullType, Null ↦ NoValue;
       BooleanType, Flag b ↦ Truth b;
       IntType, Whole n ↦ Number n;
@@ -193,27 +200,34 @@ fallback_plain : Table AvroType × AvroType × Json × ℤ → Plain ✗ BadData
       BytesType, Str t ↦ Blob (low_bytes (bytes t) 0 []);
       FixedType _ _ _, Str t ↦ Blob (low_bytes (bytes t) 0 []);
       EnumType _ _ _ _, Str t ↦ Words t;
-      ArrayType inner, Arr vs ↦ Row (each_fallback named inner vs at);
-      MapType inner, Obj ms ↦ Fields (each_named_fallback named inner ms at);
-      RecordType _ _ fields, Obj ms ↦ Fields (each_field_fallback named fields ms at);
+      ArrayType inner, Arr vs ↦ Row (each_fallback named inner vs at left);
+      MapType inner, Obj ms ↦ Fields (each_named_fallback named inner ms at left);
+      RecordType _ _ fields, Obj ms ↦ Fields (each_field_fallback named fields ms at left);
       _, _ ✗ BadData at ("the default " ⧺ json_text v ⧺ " is not of its type"))
 
-first_fallback : Table AvroType × List AvroType × Json × ℤ → Plain ✗ BadData
-  _, [], v, at               ✗ BadData at ("the default " ⧺ json_text v ⧺ " is not of its type")
-  named, kind ∷ rest, v, at  ↦ fallback_plain named kind v at ▷ (p ↦ p; ✗ _ ↦ first_fallback named rest v at)
+first_fallback : Table AvroType × List AvroType × Json × ℤ × ℕ → Plain ✗ BadData
+  _, [], v, at, _                  ✗ BadData at ("the default " ⧺ json_text v ⧺ " is not of its type")
+  named, kind ∷ rest, v, at, left  ↦ branch_fallback named (meant named kind) v at left ▷ (p ↦ p; ✗ _ ↦ first_fallback named rest v at left)
 
-each_fallback : Table AvroType × AvroType × List Json × ℤ → List Plain ✗ BadData
-  _, _, [], _              ↦ []
-  named, kind, v ∷ vs, at  ↦ fallback_plain named kind v at ∷ each_fallback named kind vs at
+each_fallback : Table AvroType × AvroType × List Json × ℤ × ℕ → List Plain ✗ BadData
+  _, _, [], _, _                 ↦ []
+  named, kind, v ∷ vs, at, left  ↦ fallback_plain named kind v at left ∷ each_fallback named kind vs at left
 
-each_named_fallback : Table AvroType × AvroType × List (Text × Json) × ℤ → List (Text × Plain) ✗ BadData
-  _, _, [], _                   ↦ []
-  named, kind, (w, v) ∷ ms, at  ↦ (w, fallback_plain named kind v at) ∷ each_named_fallback named kind ms at
+each_named_fallback : Table AvroType × AvroType × List (Text × Json) × ℤ × ℕ → List (Text × Plain) ✗ BadData
+  _, _, [], _, _                      ↦ []
+  named, kind, (w, v) ∷ ms, at, left  ↦ (w, fallback_plain named kind v at left) ∷ each_named_fallback named kind ms at left
 
-each_field_fallback : Table AvroType × List AvroField × List (Text × Json) × ℤ → List (Text × Plain) ✗ BadData
-  _, [], _, _              ↦ []
-  named, f ∷ rest, ms, at  ↦ (keep ms (w, _ ↦ w = f.name) ▷ ((_, v) ∷ _ ↦ Some v; [] ↦ f.fallback)) ▷ (
-      Some v ↦ (f.name, fallback_plain named f.kind v at) ∷ each_field_fallback named rest ms at;
+each_field_fallback : Table AvroType × List AvroField × List (Text × Json) × ℤ × ℕ → List (Text × Plain) ✗ BadData
+  _, [], _, _, _                 ↦ []
+  named, f ∷ rest, ms, at, left  ↦ (keep ms (w, _ ↦ w = f.name) ▷ (
+      (_, v) ∷ _ ↦ (f.name, fallback_plain named f.kind v at left);
+      [] ↦ (f.name, inner_fallback named f at left))) ∷ each_field_fallback named rest ms at left
+
+inner_fallback : Table AvroType × AvroField × ℤ × ℕ → Plain ✗ BadData
+  named, f, at, left ↦ f.fallback ▷ (
+      Some v ↦ left = 0 ▷ (
+          True ✗ BadData at ("the default of `" ⧺ f.name ⧺ "` never ends, because it needs itself");
+          False ↦ fallback_plain named f.kind v at (left - 1));
       None ✗ BadData at ("a default has no `" ⧺ f.name ⧺ "`"))
 
 low_bytes : Array Byte × ℤ × Array Byte → Array Byte ✗ BadData
@@ -225,30 +239,45 @@ low_bytes : Array Byte × ℤ × Array Byte → Array Byte ✗ BadData
           _ ✗ BadData 0 "a default for bytes holds characters up to 255"))
 
 value_bytes : AvroSchema × Plain → Array Byte ✗ Unfit
-  s, p ↦ value_onto s.named s.root p []
+  s, p ↦ value_onto most_defaults s.named s.root p []
 
-value_onto : Table AvroType × AvroType × Plain × Array Byte → Array Byte ✗ Unfit
+value_onto : ℕ × Table AvroType × AvroType × Plain × Array Byte → Array Byte ✗ Unfit
   trust finishes
-  named, kind, p, out  ↦ (meant named kind, p) ▷ (
-      UnionType kinds, _ ↦ branch_for named kinds p 0 ▷ (Some (at, kind) ↦ value_onto named kind p (out ⧺ long_bytes at); None ✗ Unfit [] "no branch of this union takes this value");
+  left, named, kind, p, out  ↦ meant named kind ▷ (
+      UnionType kinds ↦ branch_for named kinds p 0 ▷ (Some (at, kind) ↦ branch_onto left named (meant named kind) p (out ⧺ long_bytes at); None ✗ Unfit [] "no branch of this union takes this value");
+      kind ↦ branch_onto left named kind p out)
+
+branch_onto : ℕ × Table AvroType × AvroType × Plain × Array Byte → Array Byte ✗ Unfit
+  left, named, kind, p, out ↦ (kind, p) ▷ (
       NullType, NoValue ↦ out;
       BooleanType, Truth b ↦ out ⧺ [b ▷ (True ↦ 1; False ↦ 0)];
       IntType, Number n ↦ n ∈ -0x80000000‥0x7fffffff ▷ (True ↦ out ⧺ long_bytes n; False ✗ Unfit [] (decimal n ⧺ " does not fit into an int"));
       LongType, Number n ↦ n ∈ -0x8000000000000000‥0x7fffffffffffffff ▷ (True ↦ out ⧺ long_bytes n; False ✗ Unfit [] (decimal n ⧺ " does not fit into a long"));
-      FloatType, Number n ↦ value_onto named kind (Fraction (float_from n)) out;
-      DoubleType, Number n ↦ value_onto named kind (Fraction (float_from n)) out;
-      FloatType, Fraction x ↦ out ⧺ little_bytes (residue (single_bits (single x))) 4;
-      DoubleType, Fraction x ↦ out ⧺ little_bytes (residue (float_bits x)) 8;
+      FloatType, Number n ↦ single_onto out (float_from n);
+      DoubleType, Number n ↦ double_onto out (float_from n);
+      FloatType, Fraction x ↦ single_onto out x;
+      DoubleType, Fraction x ↦ double_onto out x;
       BytesType, Blob b ↦ out ⧺ long_bytes (#b) ⧺ b;
       StringType, Words t ↦ bytes t ▷ (b ↦ out ⧺ long_bytes (#b) ⧺ b);
       FixedType _ _ size, Blob b ↦ #b = size ▷ (True ↦ out ⧺ b; False ✗ Unfit [] (decimal size ⧺ " bytes are needed here, not " ⧺ decimal (#b)));
       EnumType _ _ symbols _, Words w ↦ symbol_place symbols w 0 ▷ (n ↦ n < 0 ▷ (True ✗ Unfit [] ("`" ⧺ w ⧺ "` is not a name of this enum"); False ↦ out ⧺ long_bytes n));
       ArrayType _, Row [] ↦ out ⧺ [0];
-      ArrayType inner, Row ps ↦ each_item named inner ps 0 (out ⧺ long_bytes (#ps)) ⧺ [0];
+      ArrayType inner, Row ps ↦ each_item left named inner ps 0 (out ⧺ long_bytes (#ps)) ⧺ [0];
       MapType _, Fields [] ↦ out ⧺ [0];
-      MapType inner, Fields ms ↦ each_entry named inner ms (out ⧺ long_bytes (#ms)) ⧺ [0];
-      RecordType _ _ fields, Fields ms ↦ each_written named fields (fold ms empty (all, (w, p) ↦ put all w p)) out;
+      MapType inner, Fields ms ↦ each_entry left named inner ms (out ⧺ long_bytes (#ms)) ⧺ [0];
+      RecordType _ _ fields, Fields ms ↦ each_written left named fields (fold ms empty (all, (w, p) ↦ put all w p)) out;
       _, _ ✗ Unfit [] "this is not what the schema says")
+
+single_onto : Array Byte × F64 → Array Byte
+  out, x ↦ out ⧺ little_bytes (residue (single_bits (single x))) 4
+
+double_onto : Array Byte × F64 → Array Byte
+  out, x ↦ out ⧺ little_bytes (residue (float_bits x)) 8
+
+nothing_onto : Table AvroType × AvroType × Array Byte → Array Byte ✗ Unfit
+  named, UnionType kinds, out  ↦ branch_for named kinds NoValue 0 ▷ (Some (at, _) ↦ out ⧺ long_bytes at; None ✗ Unfit [] "no branch of this union takes this value")
+  _, NullType, out             ↦ out
+  _, _, _                      ✗ Unfit [] "this is not what the schema says"
 
 long_bytes : ℤ → Array Byte
   n ↦ to_varint (zigzag n)
@@ -257,20 +286,26 @@ symbol_place : List Text × Text × ℤ → ℤ
   [], _, _           ↦ -1
   w ∷ rest, name, n  ↦ w = name ▷ (True ↦ n; False ↦ symbol_place rest name (n + 1))
 
-each_item : Table AvroType × AvroType × List Plain × ℤ × Array Byte → Array Byte ✗ Unfit
-  _, _, [], _, out              ↦ out
-  named, kind, p ∷ ps, at, out  ↦ (value_onto named kind p out ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ▷ (out ↦ each_item named kind ps (at + 1) out)
+each_item : ℕ × Table AvroType × AvroType × List Plain × ℤ × Array Byte → Array Byte ✗ Unfit
+  _, _, _, [], _, out                 ↦ out
+  left, named, kind, p ∷ ps, at, out  ↦ (value_onto left named kind p out ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ▷ (out ↦ each_item left named kind ps (at + 1) out)
 
-each_entry : Table AvroType × AvroType × List (Text × Plain) × Array Byte → Array Byte ✗ Unfit
-  _, _, [], out                  ↦ out
-  named, kind, (w, p) ∷ ms, out  ↦ bytes w ▷ (b ↦ (value_onto named kind p (out ⧺ long_bytes (#b) ⧺ b) ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (w ∷ path) why)) ▷ (out ↦ each_entry named kind ms out))
+each_entry : ℕ × Table AvroType × AvroType × List (Text × Plain) × Array Byte → Array Byte ✗ Unfit
+  _, _, _, [], out                     ↦ out
+  left, named, kind, (w, p) ∷ ms, out  ↦ bytes w ▷ (b ↦ (value_onto left named kind p (out ⧺ long_bytes (#b) ⧺ b) ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (w ∷ path) why)) ▷ (out ↦ each_entry left named kind ms out))
 
-each_written : Table AvroType × List AvroField × Table Plain × Array Byte → Array Byte ✗ Unfit
-  _, [], _, out                ↦ out
-  named, f ∷ rest, found, out  ↦ (find found f.name ▷ (
-      Some p ↦ p;
-      None ↦ f.fallback ▷ (Some v ↦ (fallback_plain named f.kind v 0 ▷ (p ↦ p; ✗ BadData _ why ✗ Unfit [f.name] why)); None ↦ NoValue))) ▷ (p ↦
-      (value_onto named f.kind p out ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (f.name ∷ path) why)) ▷ (out ↦ each_written named rest found out))
+each_written : ℕ × Table AvroType × List AvroField × Table Plain × Array Byte → Array Byte ✗ Unfit
+  _, _, [], _, out                   ↦ out
+  left, named, f ∷ rest, found, out  ↦ (field_onto left named f found out ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (f.name ∷ path) why)) ▷ (out ↦ each_written left named rest found out)
+
+field_onto : ℕ × Table AvroType × AvroField × Table Plain × Array Byte → Array Byte ✗ Unfit
+  left, named, f, found, out ↦ find found f.name ▷ (
+      Some p ↦ value_onto left named f.kind p out;
+      None ↦ f.fallback ▷ (
+          None ↦ nothing_onto named (meant named f.kind) out;
+          Some v ↦ left = 0 ▷ (
+              True ✗ Unfit [] "this default never ends, because it needs itself";
+              False ↦ (fallback_plain named f.kind v 0 most_defaults ▷ (p ↦ p; ✗ BadData _ why ✗ Unfit [] why)) ▷ (p ↦ value_onto (left - 1) named f.kind p out))))
 
 branch_for : Table AvroType × List AvroType × Plain × ℤ → Maybe (ℤ × AvroType)
   _, [], _, _                ↦ None
@@ -298,11 +333,14 @@ takes : Table AvroType × AvroType × Plain → Bool
       _, _ ↦ False)
 
 takes_inner : Table AvroType × AvroType × Plain → Bool
-  trust finishes
-  named, kind, p  ↦ meant named kind ▷ (UnionType kinds ↦ (branch_for named kinds p 0 ▷ (Some _ ↦ True; None ↦ False)); kind ↦ takes named kind p)
+  named, kind, p ↦ meant named kind ▷ (UnionType kinds ↦ (branch_for named kinds p 0 ▷ (Some _ ↦ True; None ↦ False)); kind ↦ takes named kind p)
+
+takes_nothing : Table AvroType × AvroType → Bool
+  named, UnionType kinds  ↦ lists.any kinds (kind ↦ meant named kind = NullType)
+  _, kind                 ↦ kind = NullType
 
 is_missing : Table AvroType × AvroField × List (Text × Plain) → Bool
-  named, f, ms ↦ keep ms (w, _ ↦ w = f.name) ▷ ([] ↦ (f.fallback ▷ (Some _ ↦ False; None ↦ ¬ takes_inner named f.kind NoValue)); (_, p) ∷ _ ↦ ¬ takes_inner named f.kind p)
+  named, f, ms ↦ keep ms (w, _ ↦ w = f.name) ▷ ([] ↦ (f.fallback ▷ (Some _ ↦ False; None ↦ ¬ takes_nothing named (meant named f.kind))); (_, p) ∷ _ ↦ ¬ takes_inner named f.kind p)
 
 open_avro : Array Byte → AvroFile ✗ BadData ⊎ BadSchema
   src ↦ starts_at src 0 magic ▷ (
@@ -380,7 +418,7 @@ note_bytes : Text × Array Byte → Array Byte
 each_packed : AvroSchema × List Plain × Text × Array Byte × Array Byte × ℤ × ℤ × Array Byte → Array Byte ✗ Unfit
   s, rows, codec, mark, block, count, at, out ↦ rows ▷ (
       [] ↦ block_onto out block count codec mark;
-      p ∷ rest ↦ (value_onto s.named s.root p block ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ▷ (block ↦ #block ≥ 16000 ▷ (
+      p ∷ rest ↦ (value_onto most_defaults s.named s.root p block ▷ (made ↦ made; ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why)) ▷ (block ↦ #block ≥ 16000 ▷ (
       True ↦ each_packed s rest codec mark [] 0 (at + 1) (block_onto out block (count + 1) codec mark);
       False ↦ each_packed s rest codec mark block (count + 1) (at + 1) out)))
 
