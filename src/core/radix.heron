@@ -8,10 +8,16 @@ use core/rename (larger)
 use core/term
 use data/list
 use data/slots
+use data/table (find)
 use machine/code
 use machine/features as cpu (Features, Feature)
 use machine/encode
+use machine/link (laid_out)
+use machine/model (Ran)
+use machine/model as model
 use machine/packed
+use machine/program (Program, called)
+use machine/settle (fixed_piece)
 use std/number/integer (absolute)
 
 Value = Input ℤ ⊎ Literal ℤ ⊎ Next ℤ ⊎ Product ℤ ℤ ⊎ Digit ℤ ⊎ Accumulated ℤ ℤ ℤ ⊎ Sum ℤ ℤ ⊎ Other
@@ -215,3 +221,59 @@ grouped : Digits × Bool × ℤ → Code
             check_range = sequence [copy_lane 6 0, psubusb 6 5, ptest 6 6],
             pairs = pmaddubsw 0 1, fours = pmaddwd 0 2,
             accumulate = bias = 0 ▷ (True ↦ add x rax; False ↦ scaled_address x x rax 0 bias)
+
+digit_byte : ℤ → ℤ
+  i ↦ 48 + i mod 10
+
+packed_digits : ℤ × (0‥8) → ℤ
+  base, left  ↦ digit_byte (base + 8 - left) + 256 * packed_digits base (left - 1)   when left > 0
+  _, _        ↦ 0
+
+digit_words : ℕ × ℕ → List (ℤ × ℤ)
+  k, left  ↦ (0x20020 + k * 8, packed_digits (k * 8) 8) ∷ digit_words (k + 1) (left - 1)   when left > 0
+  _, _     ↦ []
+
+expected_digits : ℤ × ℕ × ℤ × ℤ × ℤ → ℤ
+  acc, n, i, scale, bias  ↦ expected_digits ((acc * scale + digit_byte i - 48 + bias) mod 2^32) (n - 1) (i + 1) scale bias   when n > 0
+  acc, _, _, _, _         ↦ acc
+
+digits_term : ℤ × ℤ → Term
+  scale, offset ↦ Alive [7, 5, 3, 1] (Branch (Ordered less (Var 1) (Var 3))
+      (Alive [7, 5, 3, 1] (Set 11 (Prim "%inside" [Var 9, Var 1, Word 9, Var 7])
+          (Alive [11, 7, 5, 3, 1] (Set 13 (Math "~" (Var 11) (Word (small 48)))
+              (Alive [13, 11, 7, 5, 3, 1] (Branch (Compare below_equal (Var 13) (Word (small 9)))
+                  (Alive [11, 7, 5, 3, 1] (Set 15 (Math "*" (Var 5) (Word (small scale)))
+                      (Set 17 (Math "+" (Var 15) (Var 11))
+                          (Set 19 (Math "+" (Var 17) (Word (small offset)))
+                              (Set 21 (Math "mod" (Var 19) (Word (small (2^32))))
+                                  (Set 23 (Math "+" (Var 1) (Word (small 1)))
+                                      (Goto 1 [Var 23, Var 21])))))))
+                  (Alive [5] (Give [Var 5]))))))))
+      (Alive [5] (Give [Var 5])))
+
+fold_term = Alive [7, 5, 3, 1] (Branch (Ordered less (Var 1) (Var 3))
+    (Alive [7, 5, 3, 1] (Set 11 (Prim "%inside" [Var 9, Var 1, Word 9, Var 7])
+        (Set 15 (Math "*" (Var 5) (Word (small 10)))
+            (Set 17 (Math "+" (Var 15) (Var 11))
+                (Set 19 (Math "-" (Var 17) (Word (small 48)))
+                    (Set 23 (Math "+" (Var 1) (Word (small 1)))
+                        (Goto 1 [Var 23, Var 19])))))))
+    (Alive [5] (Give [Var 5])))
+
+ran_radix : Code × ℤ → Maybe ℤ
+  code, count ↦ laid_out [fixed_piece "r" (then code give_back)] 0x1000 ▷ (fill, places, _ ↦ fill places ▷ (
+      image ↦ find places "r" ▷ (
+          Some at ↦ called (Program image 0x1000 []) cpu at 800 ▷ (Done after ↦ Some (model.register after rdx); _ ↦ None);
+          None ↦ None);
+      ✗ _ ↦ None))
+      where cpu = (model.idle [(rsp, 0x10000), (rdi, small 0), (rsi, small count), (rdx, small 0), (r8, 0x20020)] (digit_words 0 4)) {room = [(0xF000, 0x10000), (0x1FF00, 0x20100)]}
+
+radix_held : ℤ → List Held
+  data_reg ↦ [Held {var = 1, reg = rdi, slot = -1}, Held {var = 3, reg = rsi, slot = -1}, Held {var = 5, reg = rdx, slot = -1}, Held {var = 7, reg = data_reg, slot = 0}]
+
+law radix_loop
+  ∀ sse : Bool, biased : Bool. (radix_loop target 1 [1, 5] (digits_term scale offset) (radix_held r8) 1 ▷ (code, _, _ ↦ ran_radix code 20)) = Some (small (expected_digits 0 20 0 scale (offset + 48)))
+      where target = sse ▷ (True ↦ cpu.features [Sse41]; False ↦ cpu.x86_64),
+            scale = biased ▷ (True ↦ 10; False ↦ 16),
+            offset = biased ▷ (True ↦ -47; False ↦ -38)
+  ∀ spilled : Bool. (radix_loop cpu.x86_64 1 [1, 5] fold_term (radix_held (spilled ▷ (True ↦ -1; False ↦ r8))) 1 ▷ (code, _, _ ↦ code = Nothing)) = spilled
