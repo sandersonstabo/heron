@@ -5,6 +5,7 @@ use machine/features (Feature, Features, has)
 use machine/vector
 use machine/lanes
 use machine/encode
+use machine/packed
 use machine/link (Piece)
 use core/layout (packed_shape)
 use runtime/layout
@@ -21,28 +22,22 @@ text_position : Features → Code
       where scan = has target Avx512bw ▷ (True ↦ requiring Avx512bw positions_512; False ↦ positions_128)
 
 positions_512 = sequence [
-    repeated_byte 1 (Memory rsi 0), repeated_byte 2 (Indexed rsi r8 0 0),
-    Mark 1, compare_constant rcx 64, GoIf below 2, matching_bytes 1 Unmasked (Memory rdi 0), Go 3,
-    Mark 2, prefix_mask 1, matching_bytes 1 (Merge 1) (Memory rdi 0),
-    Mark 3, test_bits r8 r8, skip equal (matching_bytes 2 (Merge 2) (Indexed rdi r8 0 0)), mask_to_word r11 2,
+    repeat_byte 1 (Memory rsi 0), repeat_byte 2 (Indexed rsi r8 0 0),
+    Mark 1, compare_constant rcx 64, GoIf below 2, equal_bytes_512 Unmasked 2 1 (Memory rdi 0), Go 3,
+    Mark 2, prefix_mask 1, equal_bytes_512 (Merge 1) 2 1 (Memory rdi 0),
+    Mark 3, test_bits r8 r8, skip equal (equal_bytes_512 (Merge 2) 2 2 (Indexed rdi r8 0 0)), mask_to_word r11 2,
     check_positions clear_upper, add_constant rdi 64, subtract_constant rcx 64, GoIf above 1, clear_upper, Go 9]
-
-repeated_byte : ℤ × Operand → Code
-  lane, from ↦ evex (Opcode Map38 P66 False 0x78) Zmm Unmasked (Part 1) lane 0 from
-
-matching_bytes : ℤ × Mask × Operand → Code
-  lane, mask, from ↦ evex (Opcode Map0f P66 False 0x74) Zmm mask Full 2 lane from
 
 positions_128 = sequence [
     compare_constant rcx 16, GoIf below 11, load_byte rax rsi 0, spread_into 1, load_sized 0 False rax rsi r8, spread_into 2,
     Mark 1, load_lane 0 rdi 0, equal_bytes, byte_signs r11 0,
-    test_bits r8 r8, skip equal (sequence [indexed_lane 0 rdi r8, bytes [0x66, 0x0F, 0x74, 0xC2], byte_signs rax 0, both_bits r11 rax]),
+    test_bits r8 r8, skip equal (sequence [indexed_lane 0 rdi r8, pcmpeqb 0 2, byte_signs rax 0, both_bits r11 rax]),
     check_positions Nothing, add_constant rdi 16, subtract_constant rcx 16, GoIf equal 9, compare_constant rcx 16, GoIf above_equal 1,
     Mark 11, move rdx r8, Mark 12, load_sized 0 False rax rsi rdx, compare_indexed_byte rax rdi rdx, GoIf not_equal 13, subtract_constant rdx 1, GoIf above_equal 12,
     move rdx rdi, subtract rdx r9, Go 8, Mark 13, add_constant rdi 1, subtract_constant rcx 1, GoIf not_equal 11, Go 9]
 
 spread_into : ℤ → Code
-  lane ↦ then (multiply_constant rax rax 0x01010101) (bytes [0x66, 0x0F, 0x6E, both 192 lane rax, 0x66, 0x0F, 0x70, both 192 lane lane, 0])
+  lane ↦ sequence [multiply_constant rax rax 0x01010101, movd lane rax, pshufd Shortest lane lane 0]
 
 check_positions : Code → Code
   finish ↦ sequence [
@@ -65,7 +60,7 @@ find_class : Features → Code
   target ↦ has target Avx512bw ▷ (True ↦ class_512; False ↦ has target Avx2 ▷ (True ↦ then class_256 scalar_set; False ↦ scalar_set))
 
 class_512 = requiring Avx512bw (sequence [
-    evex (Opcode Map38 P66 False 0x5A) Zmm Unmasked (Part 16) 0 0 (Memory r8 32),
+    repeat_512 0 r8 32,
     Mark 10, move rcx rdx, subtract rcx rax, compare_constant rcx 64, GoIf below 11,
     load_512 0 Unmasked 1 (Indexed rdi rax 0 0),
     match_512 Unmasked, GoIf not_equal 12,
@@ -75,14 +70,14 @@ class_512 = requiring Avx512bw (sequence [
     match_512 (Merge 1), GoIf not_equal 12, move rax rdx, Go 13,
     Mark 12, lowest_bit rcx rcx, add rax rcx, Mark 13, clear_upper, Go 8])
 
-classified = evex (Opcode Map38 P66 False 0) Zmm Unmasked Full 2 0 (Register 1)
+classified = combine_512 Vpshufb Unmasked 2 0 (Register 1)
 
 match_512 : Mask → Code
-  mask ↦ sequence [classified, evex (Opcode Map0f P66 False 0x74) Zmm mask Full 2 1 (Register 2), mask_to_word rcx 2, test_bits rcx rcx]
+  mask ↦ sequence [classified, equal_bytes_512 mask 2 1 (Register 2), mask_to_word rcx 2, test_bits rcx rcx]
 
 class_256 = requiring Avx2 (sequence [
     move rsi rdx, subtract rsi rax, compare_constant rsi 16, GoIf below 1,
-    vex (Opcode Map38 P66 False 0x5A) True 0 0 (Memory r10 32),
+    repeat_256 0 r10 32,
     Mark 10, compare_constant rsi 32, GoIf below 11, match_256 True,
     add_constant rax 32, subtract_constant rsi 32, compare_constant rsi 16, GoIf above_equal 10, Go 13,
     Mark 11, match_256 False, add_constant rax 16,
@@ -95,13 +90,13 @@ match_256 : Bool → Code
 class_mask : Bool × ℤ × Operand → Code
   full, to, data ↦ sequence [
       load_256 full 1 data,
-      vex (Opcode Map38 P66 False 0) full 2 0 (Register 1),
+      shuffle_256 full 2 0 1,
       equal_256 0 full 2 1 (Register 2),
-      vex (Opcode Map0f P66 False 0xD7) full to 0 (Register 2)]
+      signs_256 full to 2]
 
 scalar_set = sequence [Mark 1, load_sized 0 False rcx rdi rax, compare rcx r9, GoIf below 3,
     Mark 2, add_constant rax 1, compare rax rdx, GoIf below 1, Go 8,
-    Mark 3, bytes [0x49, 0x0F, 0xA3, 0xC8], GoIf above_equal 2, Go 8]
+    Mark 3, test_bit_in r8 rcx, GoIf above_equal 2, Go 8]
 
 find_byte = sequence [move r10 rdx, subtract r10 rax, zero r9, subtract r9 rdi, add rdi rax, spread_byte, matching False]
 
@@ -114,8 +109,8 @@ common_bytes = sequence [compare_half rdi 4 (packed_shape 4), GoIf not_equal 9, 
     load rdi rdi 8, add rdi rsi, load rdx rdx 8, add rdx r8, subtract r9 rdi, matching True,
     Mark 9, zero rax, give_back]
 
-spread_byte = bytes [0x66, 0x41, 0x0F, 0x6E, 0xC8, 0x66, 0x0F, 0x70, 0xC9, 0]
-equal_bytes = bytes [0x66, 0x0F, 0x74, 0xC1]
+spread_byte = then (movd 1 r8) (pshufd Shortest 1 1 0)
+equal_bytes = pcmpeqb 0 1
 
 matching : Bool → Code
   pair ↦ sequence [Mark 1, subtract_constant r10 16, GoIf below 2,
@@ -126,7 +121,7 @@ matching : Bool → Code
       Mark 5, add rdi r9, tagged rax rdi, give_back]
       where other = pair ▷ (True ↦ load_lane 1 rdx 0; False ↦ Nothing), tested = pair ▷ (True ↦ xor_constant rax 65535; False ↦ test_bits rax rax),
             advance = (n ↦ pair ▷ (True ↦ then (add_constant rdi n) (add_constant rdx n); False ↦ add_constant rdi n)),
-            scalar = pair ▷ (True ↦ sequence [load_byte rax rdi 0, load_byte rcx rdx 0, compare rax rcx, GoIf not_equal 5]; False ↦ then (bytes [0x44, 0x38, 0x07]) (GoIf equal 5))
+            scalar = pair ▷ (True ↦ sequence [load_byte rax rdi 0, load_byte rcx rdx 0, compare rax rcx, GoIf not_equal 5]; False ↦ then (compare_byte_in rdi r8) (GoIf equal 5))
 
 next_run : Features → Code
   target ↦ has target Avx512bw ▷ (
@@ -146,7 +141,7 @@ runs_in : Code → Code
 
 finish_run = sequence [test_bits r10 r10, skip equal (then (move rdi r10) give_back), move rdi rsi, give_back]
 block_512  = sequence [
-    evex (Opcode Map38 P66 False 0x5A) Zmm Unmasked (Part 16) 0 0 (Memory r9 32), compare_constant rcx 64, GoIf below 5,
+    repeat_512 0 r9 32, compare_constant rcx 64, GoIf below 5,
     load_512 0 Unmasked 1 (Memory r11 0), selected_mask Unmasked, Go 6,
     Mark 5, prefix_mask 1, load_512 0 (Zeroed 1) 1 (Memory r11 0), selected_mask (Merge 1),
     Mark 6, mask_to_word rdx 2]
@@ -155,7 +150,7 @@ selected_mask : Mask → Code
   mask ↦ sequence [classified, compare_512 True 0 mask 2 1 (Register 2) 4]
 
 block_256 = sequence [
-    compare_constant rcx 64, GoIf below 10, vex (Opcode Map38 P66 False 0x5A) True 0 0 (Memory r9 32),
+    compare_constant rcx 64, GoIf below 10, repeat_256 0 r9 32,
     class_mask True rdx (Memory r11 0), class_mask True rcx (Memory r11 32), shift_left rcx 32, either_bits rdx rcx, xor_constant rdx (-1)]
 
 short_runs = sequence [
