@@ -9,10 +9,11 @@ use syntax/tree
 use syntax/parser (parse)
 use syntax/signature
 
-Role  = MakesTask ⊎ TaskValue ⊎ Started ⊎ Machine ⊎ Conflicting
-Clue  = Known Text Role ⊎ SameSlot Text Text ⊎ Runs Text
-Space = Alone ⊎ Within Text (Maybe Visible)
-Scope = Scope {space : Space, types : Table Written, names : Table Text}
+Role   = MakesTask ⊎ TaskValue ⊎ Started ⊎ Machine ⊎ Conflicting
+Clue   = Known Text Role ⊎ SameSlot Text Text ⊎ Runs Text
+Space  = Alone ⊎ Within Text (Maybe Visible)
+Routes = (Table (List (Text × Text)))
+Scope  = Scope {space : Space, types : Table Written, routes : Routes, names : Table Text}
 
 migrated : List Definition → List Definition
   ds ↦ map ds (d ↦ changed Alone roles d)
@@ -107,13 +108,14 @@ changed_arrow : Text × Maybe Role × Written × Written × List Written × List
 
 slot : Text × ℤ → Text
   "", _  ↦ ""
-  w, i   ↦ w ⧺ "/" ⧺ decimal i
+  w, i   ↦ w ⧺ part i
 
 discovered : List (Space × List Definition) → Table Role
   files ↦ propagated edges calls edges
       where fields = map files ((space, ds) ↦ (space, ds, flatten (map ds (d ↦ declarations space d)))),
             types = fold fields Empty (table, (_, _, parts) ↦ fold parts table (found, (w, t) ↦ put found w t)),
-            clues = flatten (map fields ((space, ds, parts) ↦ observations (Scope {space, types, names = Empty}) ds parts)),
+            routes = fold files Empty (table, (space, ds) ↦ fold ds table (acc, d ↦ paths space acc d)),
+            clues = flatten (map fields ((space, ds, parts) ↦ observations (Scope {space, types, routes, names = Empty}) ds parts)),
             roles = fold clues (put Empty "$service" Started) (found, clue ↦ clue ▷ (Known w role ↦ noted found w role; _ ↦ found)),
             edges = flatten (map clues (SameSlot a b ↦ [(a, b)] when a ≠ "" ∧ b ≠ "" ∧ a ≠ b; _ ↦ [])),
             found = propagated edges roles edges,
@@ -137,6 +139,44 @@ passed : Table Role × Text × Text → Table Role
   roles, _, "$service"  ↦ roles
   roles, a, b           ↦ find roles a ▷ (Some r ↦ noted roles b r; None ↦ roles)
 
+paths : Space × Routes × Definition → Routes
+  s, table, Signature _ w (Every vs (Arrow _ a b _ _)) _  ↦ routes_for table (key s find_value w) "" [] (a ▷ (Times ts ↦ ts; t ↦ [t])) result
+      where outputs = locations vs "" b, hidden = without vs (map outputs (v, _ ↦ v)),
+            result = outputs ▷ ([] ↦ []; _ ↦ outputs ⧺ map hidden (v ↦ (v, "~" ⧺ v)))
+  s, table, DataType _ w vs ss  ↦ fold ss table (seen, Summand tag labels ts ↦ routes_for seen (key s find_tag tag) (key s find_type w) labels ts result)   when vs ≠ []
+      where result = map (numbered vs) (i, v ↦ (v, part i))
+  _, table, _                   ↦ table
+
+part : ℤ → Text
+  i ↦ "/" ⧺ decimal i
+
+locations : List Text × Text × Written → List (Text × Text)
+  vs, path, Named v []                ↦ [(v, path)]   when contains vs v
+  vs, path, Named _ ts                ↦ locations_in vs path 0 ts
+  vs, path, Times ts                  ↦ locations_in vs path 0 ts
+  vs, path, Repeated t _              ↦ locations vs (path ⧺ part 0) t
+  vs, path, TaskType t _              ↦ locations vs path t
+  vs, path, Arrow _ (Times ts) b _ _  ↦ locations_in vs path 0 ts ⧺ locations vs (path ⧺ "!") b
+  vs, path, Arrow _ a b _ _           ↦ locations vs (path ⧺ part 0) a ⧺ locations vs (path ⧺ "!") b
+  _, _, _                             ↦ []
+
+locations_in : List Text × Text × ℤ × List Written → List (Text × Text)
+  _, _, _, []          ↦ []
+  vs, path, i, t ∷ ts  ↦ locations vs (path ⧺ part i) t ⧺ locations_in vs path (i + 1) ts
+
+routes_for : Routes × Text × Text × List Text × List Written × List (Text × Text) → Routes
+  table, _, _, _, _, []                ↦ table
+  table, w, owner, labels, ts, result  ↦ fold (numbered labels) next (seen, (i, label) ↦ find next (slot w i) ▷ (
+      Some paths ↦ put (put seen (w ⧺ "{" ⧺ label) paths) (owner ⧺ "." ⧺ label) paths;
+      None ↦ seen))
+      where vs = map result (v, _ ↦ v),
+            connections = (v, from ↦ map (keep result (name, _ ↦ name = v)) (_, to ↦ (from, to))),
+            next = fold (numbered ts) (put table w []) (seen, (i, t) ↦ put seen (slot w i) (flatten (map (locations vs "" t) connections)))
+
+project : Scope × Text × Text → Text
+  _, "", k  ↦ k
+  s, w, k   ↦ find s.routes k ▷ (Some [(from, to)] ↦ without_end to from ▷ (Some suffix ↦ w ⧺ suffix; None ↦ k); _ ↦ k)
+
 declarations : Space × Definition → List (Text × Written)
   space, Signature _ w t _     ↦ named (key space find_value w) t
   space, Value _ w (Some t) _  ↦ named (key space find_value w) t
@@ -153,7 +193,7 @@ inputs : Text × List Written → List (Text × Written)
   w, ts ↦ map (numbered ts) (i, t ↦ (slot w i, t))
 
 of_type : Scope × Text × Written → List Clue
-  s, w, Named _ [t]                     ↦ of_type s (slot w 0) t
+  s, w, Named _ (t ∷ ts)                ↦ of_type s (slot w 0) t ⧺ of_types s w 1 ts
   s, w, Repeated t _                    ↦ of_type s (slot w 0) t
   s, w, Named v []                      ↦ find s.types alias ▷ (Some t ↦ linked w alias t; None ↦ [])   where alias = "=" ⧺ key s.space find_type v
   s, w, Arrow "⇝¹" _ t _ []             ↦ of_type s (w ⧺ "!") t
@@ -162,6 +202,10 @@ of_type : Scope × Text × Written → List Clue
   _, w, Arrow "→" _ (TaskType _ _) _ _  ↦ [Known w MakesTask]
   _, w, Arrow _ _ _ _ (_ ∷ _)           ↦ [Known w MakesTask]
   _, _, _                               ↦ []
+
+of_types : Scope × Text × ℤ × List Written → List Clue
+  _, _, _, []      ↦ []
+  s, w, i, t ∷ ts  ↦ of_type s (slot w i) t ⧺ of_types s w (i + 1) ts
 
 of_definition : Scope × Definition → List Clue
   s, Signature _ w _ rules  ↦ flatten (map rules (r ↦ of_rule s (key s.space find_value w) r))
@@ -179,19 +223,19 @@ of_rule : Scope × Text × Rule → List Clue
   _, _, _                       ↦ []
 
 bound : Scope × Text × List Pattern → Scope
-  s, w, ps ↦ bind_from s w 0 ps
+  s, w, ps ↦ bind_from s "" w 0 ps
 
-bind_from : Scope × Text × ℤ × List Pattern → Scope
-  s, _, _, []                       ↦ s
-  s, w, i, Tagged _ label [p] ∷ ps  ↦ bind_from (bind s (w ⧺ label) p) w (i + 1) ps   when starts_with label "{"
-  s, w, i, p ∷ ps                   ↦ bind_from (bind s (slot w i) p) w (i + 1) ps
+bind_from : Scope × Text × Text × ℤ × List Pattern → Scope
+  s, _, _, _, []                       ↦ s
+  s, v, w, i, Tagged _ label [p] ∷ ps  ↦ bind_from (bind s (project s v (w ⧺ label)) p) v w (i + 1) ps   when starts_with label "{"
+  s, v, w, i, p ∷ ps                   ↦ bind_from (bind s (project s v (slot w i)) p) v w (i + 1) ps
 
 bind : Scope × Text × Pattern → Scope
   s, w, Bind _ name      ↦ s {names = put s.names name w}
   s, w, Pair _ ps        ↦ bound s w ps
   s, w, Prepend _ p q    ↦ bind (bind s (slot w 0) p) w q
   s, w, Several _ ps     ↦ fold ps s (seen, p ↦ bind seen (slot w 0) p)
-  s, _, Tagged _ tag ps  ↦ bind_from s (key s.space find_tag tag) 0 ps
+  s, w, Tagged _ tag ps  ↦ bind_from s w (key s.space find_tag tag) 0 ps
   s, _, _                ↦ s
 
 of_clause : Scope × Text × Outcome × List Local → List Clue
@@ -215,14 +259,18 @@ reference : Scope × Expr → Text
   s, Name _ [w]                      ↦ find s.names w ▷ (Some v ↦ v; None ↦ key s.space find_value w)
   s, Tag _ w                         ↦ key s.space find_tag w
   s, Unary _ label e                 ↦ find s.types (reference s e) ▷ (
-      Some (Named owner _) ↦ key s.space find_type owner ⧺ label;
+      Some (Named owner _) ↦ project s (reference s e) (key s.space find_type owner ⧺ label);
       _ ↦ e ▷ (Name _ [w] ↦ key s.space find_value (w ⧺ label) when find s.names w = None; _ ↦ ""))
+  s, Choice at _                     ↦ key s.space find_value ("$" ⧺ decimal at)
   s, Items at _                      ↦ key s.space find_value ("$" ⧺ decimal at)
   s, Tuple at _                      ↦ key s.space find_value ("$" ⧺ decimal at)
   s, Apply _ (Name _ ["item_at"]) [xs, _]  ↦ slot (reference s xs) 0   when primitive s "item_at"
   s, Apply _ (Name _ ["start"]) [e]  ↦ find s.types (reference s e) ▷ (Some (Arrow "⇝" _ _ _ _) ↦ "$service"; _ ↦ "")   when primitive s "start"
-  s, Apply _ f _                     ↦ reference s f ▷ ("" ↦ ""; w ↦ w ⧺ "!")
+  s, Apply at f _                    ↦ reference s f ▷ ("" ↦ ""; w ↦ call_result s w at)
   _, _                               ↦ ""
+
+call_result : Scope × Text × ℤ → Text
+  s, w, at ↦ find s.routes w ▷ (Some _ ↦ key s.space find_value ("$" ⧺ decimal at); None ↦ w ⧺ "!")
 
 task : Scope × Expr → List Clue
   s, Binary _ "▷" a (Choice _ cs)  ↦ uses s a ⧺ flatten (map cs (Clause _ _ ps (Gives e) _ ls ↦ task (inside_arm s ps ls) e; _ ↦ []))   when ¬ any cs is_task_arm
@@ -251,25 +299,36 @@ uses : Scope × Expr → List Clue
       None ↦ []))
   s, Unary _ "⇒" e       ↦ task s e
   s, Unary _ _ e         ↦ uses s e
-  s, Choice _ cs         ↦ arms s cs
-  s, Apply _ f es        ↦ uses s f ⧺ arguments s (reference s f) es ⧺ flatten (map es (e ↦ uses s e))
+  s, Choice at cs        ↦ flatten (map cs (Clause _ _ ps out _ ls ↦ of_clause (bound s w ps) w out ls))        where w = reference s (Choice at cs)
+  s, Apply at f es       ↦ uses s f ⧺ arguments s w (call_result s w at) es ⧺ flatten (map es (e ↦ uses s e))   where w = reference s f
   s, Items at es         ↦ related s (reference s (Items at es)) (Items at es) ⧺ flatten (map es (e ↦ uses s e))
   s, Tuple at es         ↦ related_fields s (reference s (Tuple at es)) 0 es ⧺ flatten (map es (e ↦ uses s e))
   _, _                   ↦ []
 
-arguments : Scope × Text × List Expr → List Clue
-  s, w, [e]  ↦ find s.types w ▷ (
-      Some (Arrow _ (Times ts) _ _ _) ↦ e ▷ (Tuple _ es ↦ related_fields s w 0 es; _ ↦ linked w (reference s e) (Times ts));
-      _ ↦ supplied s w 0 e)
-  s, w, es   ↦ flatten (map (numbered es) (i, e ↦ supplied s w i e))
+arguments : Scope × Text × Text × List Expr → List Clue
+  s, w, out, [e]  ↦ find s.types w ▷ (
+      Some (Arrow _ (Times ts) _ _ _) ↦ e ▷ (Tuple _ es ↦ supplied_fields s w out 0 es; _ ↦ linked w (reference s e) (Times ts));
+      _ ↦ supplied s w out 0 e)
+  s, w, out, es   ↦ supplied_fields s w out 0 es
 
-supplied : Scope × Text × ℤ × Expr → List Clue
-  s, w, _, Unary _ label e  ↦ related s (w ⧺ label) e   when starts_with label "{"
-  s, w, i, e                ↦ related s (slot w i) e
+supplied_fields : Scope × Text × Text × ℤ × List Expr → List Clue
+  _, _, _, _, []        ↦ []
+  s, w, out, i, e ∷ es  ↦ supplied s w out i e ⧺ supplied_fields s w out (i + 1) es
+
+supplied : Scope × Text × Text × ℤ × Expr → List Clue
+  s, w, out, _, Unary _ label e  ↦ through s out (w ⧺ label) e   when starts_with label "{"
+  s, w, out, i, e                ↦ through s out (slot w i) e
+
+through : Scope × Text × Text × Expr → List Clue
+  s, out, k, e ↦ find s.routes k ▷ (
+      Some [("", to)] ↦ related s (out ⧺ to) e;
+      Some paths ↦ related s k e ⧺ (reference s e ▷ ("" ↦ []; x ↦ map paths (from, to ↦ SameSlot (x ⧺ from) (out ⧺ to))));
+      None ↦ related s k e)
 
 related : Scope × Text × Expr → List Clue
   s, w, Binary _ "▷" _ (Choice _ cs)     ↦ flatten (map cs (Clause _ _ ps (Gives e) _ ls ↦ related (inside_arm s ps ls) w e; _ ↦ []))
   s, w, Choice _ cs                      ↦ flatten (map cs (Clause _ _ ps (Gives e) _ ls ↦ produces (inside_arm s ps ls) w e; _ ↦ []))
+  s, w, Apply _ (Tag _ tag) es           ↦ supplied_fields s (key s.space find_tag tag) w 0 es
   s, w, Apply _ (Name _ ["freeze"]) [a]  ↦ related s w a              when primitive s "freeze"
   s, w, Apply _ (Name _ ["array"]) [_, x]  ↦ related s (slot w 0) x   when primitive s "array"
   s, w, Name _ ["answer"]                ↦ [Known w MakesTask]        when primitive s "answer"
@@ -285,12 +344,12 @@ produces : Scope × Text × Expr → List Clue
   s, w, e                              ↦ [SameSlot w (maker s e)]
 
 linked : Text × Text × Written → List Clue
-  _, "", _            ↦ []
-  "", _, _            ↦ []
-  a, b, Named _ [t]   ↦ SameSlot a b ∷ linked (slot a 0) (slot b 0) t
-  a, b, Repeated t _  ↦ SameSlot a b ∷ linked (slot a 0) (slot b 0) t
-  a, b, Times ts      ↦ linked_fields a b 0 ts
-  a, b, _             ↦ [SameSlot a b, SameSlot (a ⧺ "!") (b ⧺ "!")]
+  _, "", _                ↦ []
+  "", _, _                ↦ []
+  a, b, Named _ (t ∷ ts)  ↦ SameSlot a b ∷ linked_fields a b 0 (t ∷ ts)
+  a, b, Repeated t _      ↦ SameSlot a b ∷ linked (slot a 0) (slot b 0) t
+  a, b, Times ts          ↦ linked_fields a b 0 ts
+  a, b, _                 ↦ [SameSlot a b, SameSlot (a ⧺ "!") (b ⧺ "!")]
 
 linked_fields : Text × Text × ℤ × List Written → List Clue
   _, _, _, []      ↦ []
