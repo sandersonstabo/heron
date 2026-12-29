@@ -798,7 +798,7 @@ law length
 
 A program starts at `main`, and this file has none.
 
-Fix: write `main : List Text ⇝¹ 𝟙`, or build the file that has it.
+Fix: write `main : List Text → Task 𝟙`, or build the file that has it.
 
 ## MAIN_TWICE
 
@@ -810,7 +810,7 @@ Fix: give the inner program another name, such as `import.heron`. A program can 
 
 The system can only start a program and read its result in a few ways.
 
-Fix: give `main` the type `List Text ⇝¹ 𝟙 ✗ Text` or `Text → Text`.
+Fix: give `main` the type `List Text → Task 𝟙 ✗ Text` or `Text → Text`.
 
 ```wrong
 main : ℤ → ℤ
@@ -1526,7 +1526,7 @@ Fix: add the arrow and what follows it.
 
 This kind of rule belongs to another kind of definition.
 
-Fix: check the arrow in the type: `→` has `↦`, `⇝` has `?`, and a script has `⇒`.
+Fix: use `→ Task` for steps with `⇒`, and `⇝` or `⇝¹` for machine states with `?`.
 
 ```wrong
 f : ℤ → ℤ
@@ -1800,6 +1800,22 @@ x = Som 1
 
 ```right
 x = Some 1
+```
+
+## TASK_GROUP
+
+A task inside another type needs parentheses so its failures stay with it.
+
+Fix: put parentheses around the whole task, including its failures.
+
+```wrong
+f : Task ℤ × ℤ → ℤ
+  _, n ↦ n
+```
+
+```right
+f : (Task ℤ) × ℤ → ℤ
+  _, n ↦ n
 ```
 
 ## TEST_UNSOURCED

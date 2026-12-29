@@ -1,0 +1,255 @@
+gives migrated, migrated_files
+
+use data/list
+use data/table
+use std/data/list (numbered)
+use std/text/text (starts_with, without_end)
+use names/scope
+use syntax/tree
+use syntax/parser (parse)
+use syntax/signature
+
+Role  = MakesTask ⊎ Started ⊎ Machine ⊎ Conflicting
+Clue  = Known Text Role ⊎ SameSlot Text Text
+Space = Alone ⊎ Within Text (Maybe Visible)
+Scope = Scope {space : Space, types : Table Written, names : Table Text}
+
+migrated : List Definition → List Definition
+  ds ↦ map ds (d ↦ changed Alone roles d)
+      where roles = any ds needs_context ▷ (True ↦ discovered [(Alone, ds)]; False ↦ Empty)
+
+migrated_files : List File → List File
+  files  ↦ map files (File path source ds ↦ File path source (migrated ds))   when ¬ any files (File _ _ ds ↦ any ds needs_context)
+  files  ↦ map scoped ((space, File path source ds) ↦ File path source (map ds (d ↦ changed space roles d)))
+      where available = fold files Empty (found, File path _ _ ↦ put found path ()),
+            present = (d ↦ d ▷ (Use _ False path _ _ ↦ find available path ≠ None; _ ↦ True)),
+            scopes = scopes_of (reverse files), scoped = map files (file ↦ (space_for scopes present file, file)),
+            roles = discovered (map scoped (space, File _ _ ds ↦ (space, ds)))
+
+space_for : Scopes × (Definition → Bool) × File → Space
+  scopes, present, File path source ds ↦ Within path (visible_in scopes (File path source (keep ds present)) ▷ (v ↦ Some v; ✗ _ ↦ None))
+
+law migrated_files
+  ∀ qualified : Bool, service : Bool. (parse old, parse new, parse caller) ▷ (
+      before, after, uses ↦ migrated_files [File "worker" old before, File "main" caller uses, File "other" old before] = [File "worker" old after, File "main" caller uses, File "other" old before];
+      ✗ _ ↦ False)
+      where (suffix, prefix) = qualified ▷ (True ↦ (" as w", "w."); False ↦ ("", "")),
+            (a, b, call) = service ▷ (
+            True ↦ ("(ℤ ⇝ ℤ) → ℤ", "Service ℤ ℤ → ℤ", "! " ⧺ prefix ⧺ "f s");
+            False ↦ ("ℤ ⇝¹ ℤ", "ℤ → Task ℤ", "⇒ " ⧺ prefix ⧺ "f 0")),
+            heading = "gives f\n\nf : ", old = heading ⧺ a ⧺ "\n", new = heading ⧺ b ⧺ "\n",
+            caller = "use elsewhere\nuse worker" ⧺ suffix ⧺ "\n\nm : ℤ ⇝ ℤ\n  S\n  S ? n ! n ⇒ S\n\nmain : List Text → Task ℤ\n  _ ⇒\n    s ← start m\n    " ⧺ call ⧺ "\n"
+
+key : Space × (Visible × Text → Maybe Text) × Text → Text
+  Alone, _, w                      ↦ w
+  Within path (Some v), lookup, w  ↦ lookup v w ▷ (Some k ↦ k; None ↦ w ⧺ "@" ⧺ path)
+  Within path None, _, w           ↦ w ⧺ "@" ⧺ path
+
+needs_context : Definition → Bool
+  Signature _ _ t rules  ↦ inside t ∨ rules = [] ∧ ambiguous t
+  Alias _ _ t            ↦ ambiguous t
+  Value _ _ (Some t) _   ↦ ambiguous t
+  DataType _ _ _ ss      ↦ any ss (Summand _ _ ts ↦ any ts ambiguous)
+  _                      ↦ False
+
+inside : Written → Bool
+  Every _ t        ↦ inside t
+  Arrow _ a b _ _  ↦ ambiguous a ∨ ambiguous b
+  _                ↦ False
+
+ambiguous : Written → Bool
+  Every _ t          ↦ ambiguous t
+  Arrow k a b _ _    ↦ k = "⇝" ∨ k = "⇝¹" ∨ ambiguous a ∨ ambiguous b
+  TaskType t _       ↦ ambiguous t
+  ServiceType a b _  ↦ ambiguous a ∨ ambiguous b
+  Times ts           ↦ any ts ambiguous
+  Named _ ts         ↦ any ts ambiguous
+  Repeated t _       ↦ ambiguous t
+  _                  ↦ False
+
+changed : Space × Table Role × Definition → Definition
+  space, roles, Signature at w t rules  ↦ Signature at w (change (declared roles name rules) name t) rules   where name = key space find_value w
+  space, roles, Alias at w t            ↦ Alias at w (change roles ("=" ⧺ key space find_type w) t)
+  space, roles, Value at w (Some t) e   ↦ Value at w (Some (change roles (key space find_value w) t)) e
+  space, roles, DataType at w ps ss     ↦ DataType at w ps (map ss (Summand tag labels ts ↦ Summand tag labels (changed_parts roles (key space find_tag tag) ts)))
+  _, _, d                               ↦ d
+
+declared : Table Role × Text × List Rule → Table Role
+  roles, w, rules  ↦ put roles w Machine     when has_states rules
+  roles, w, rules  ↦ put roles w MakesTask   when any rules is_script
+  roles, _, _      ↦ roles
+
+change : Table Role × Text × Written → Written
+  roles, w, Every vs t            ↦ Every vs (change roles w t)
+  roles, w, Arrow kind a b fs ps  ↦ changed_arrow kind (find roles w) (input roles w a) (change roles (w ⧺ "!") b) fs ps
+  roles, w, TaskType t fs         ↦ TaskType (change roles w t) fs
+  roles, w, ServiceType a b fs    ↦ ServiceType (change roles (slot w 0) a) (change roles (w ⧺ "!") b) fs
+  roles, w, Times ts              ↦ Times (changed_parts roles w ts)
+  roles, w, Named v ts            ↦ Named v (changed_parts roles w ts)
+  roles, w, Repeated t n          ↦ Repeated (change roles (slot w 0) t) n
+  _, _, t                         ↦ t
+
+input : Table Role × Text × Written → Written
+  roles, w, Times ts  ↦ Times (changed_parts roles w ts)
+  roles, w, t         ↦ change roles (slot w 0) t
+
+changed_parts : Table Role × Text × List Written → List Written
+  roles, w, ts ↦ parts_from roles w 0 ts
+
+parts_from : Table Role × Text × ℤ × List Written → List Written
+  _, _, _, []          ↦ []
+  roles, w, i, t ∷ ts  ↦ change roles (slot w i) t ∷ parts_from roles w (i + 1) ts
+
+changed_arrow : Text × Maybe Role × Written × Written × List Written × List Text → Written
+  "⇝", Some Started, a, b, fs, []  ↦ ServiceType a b fs
+  k, role, a, b, fs, ps            ↦ task_arrow a b fs ps   when (k = "⇝" ∨ k = "⇝¹") ∧ (role = Some MakesTask ∨ ps ≠ [] ∧ role = None)
+  k, _, a, b, fs, ps               ↦ Arrow k a b fs ps
+
+slot : Text × ℤ → Text
+  "", _  ↦ ""
+  w, i   ↦ w ⧺ "/" ⧺ decimal i
+
+discovered : List (Space × List Definition) → Table Role
+  files ↦ propagated edges roles edges
+      where fields = map files ((space, ds) ↦ (space, ds, flatten (map ds (d ↦ declarations space d)))),
+            types = fold fields Empty (table, (_, _, parts) ↦ fold parts table (found, (w, t) ↦ put found w t)),
+            clues = flatten (map fields ((space, ds, parts) ↦ observations (Scope {space, types, names = Empty}) ds parts)),
+            roles = fold clues (put Empty "$service" Started) (found, clue ↦ clue ▷ (Known w role ↦ noted found w role; _ ↦ found)),
+            edges = flatten (map clues (SameSlot a b ↦ [(a, b)] when a ≠ "" ∧ b ≠ "" ∧ a ≠ b; _ ↦ []))
+
+observations : Scope × List Definition × List (Text × Written) → List Clue
+  s, ds, parts ↦ flatten (map parts ((k, t) ↦ of_type s k t)) ⧺ flatten (map ds (d ↦ of_definition s d))
+
+noted : Table Role × Text × Role → Table Role
+  roles, "", _  ↦ roles
+  roles, w, r   ↦ find roles w ▷ (
+      Some other ↦ put roles w Conflicting when other ≠ r;
+      _ ↦ put roles w r)
+
+propagated : List (Text × Text) × Table Role × List (Text × Text) → Table Role
+  _, roles, []            ↦ roles
+  edges, roles, _ ∷ rest  ↦ roles = next ▷ (True ↦ roles; False ↦ propagated edges next rest)
+      where next = fold edges roles (seen, (a, b) ↦ passed (passed seen a b) b a)
+
+passed : Table Role × Text × Text → Table Role
+  roles, _, "$service"  ↦ roles
+  roles, a, b           ↦ find roles a ▷ (Some r ↦ noted roles b r; None ↦ roles)
+
+declarations : Space × Definition → List (Text × Written)
+  space, Signature _ w t _     ↦ named (key space find_value w) t
+  space, Value _ w (Some t) _  ↦ named (key space find_value w) t
+  space, Alias _ w t           ↦ named ("=" ⧺ key space find_type w) t
+  space, DataType _ _ _ ss     ↦ flatten (map ss (Summand tag _ ts ↦ inputs (key space find_tag tag) ts))
+  _, _                         ↦ []
+
+named : Text × Written → List (Text × Written)
+  w, Every _ t          ↦ named w t
+  w, Arrow k a b fs ps  ↦ (w, Arrow k a b fs ps) ∷ inputs w (a ▷ (Times ts ↦ ts; t ↦ [t])) ⧺ [(w ⧺ "!", b)]
+  w, t                  ↦ [(w, t)]
+
+inputs : Text × List Written → List (Text × Written)
+  w, ts ↦ map (numbered ts) (i, t ↦ (slot w i, t))
+
+of_type : Scope × Text × Written → List Clue
+  s, w, Named v []                      ↦ find s.types alias ▷ (Some _ ↦ [SameSlot w alias]; None ↦ [])   where alias = "=" ⧺ key s.space find_type v
+  _, w, ServiceType _ _ _               ↦ [Known w Started]
+  _, w, Arrow "→" _ (TaskType _ _) _ _  ↦ [Known w MakesTask]
+  _, w, Arrow _ _ _ _ (_ ∷ _)           ↦ [Known w MakesTask]
+  _, _, _                               ↦ []
+
+of_definition : Scope × Definition → List Clue
+  s, Signature _ w _ rules  ↦ flatten (map rules (r ↦ of_rule s (key s.space find_value w) r))
+  s, Value _ w _ e          ↦ related s (key s.space find_value w) e ⧺ uses s e
+  s, DataType _ w _ ss      ↦ flatten (map ss (Summand tag labels _ ↦ fields (key s.space find_type w) (key s.space find_tag tag) labels))
+  _, _                      ↦ []
+
+fields : Text × Text × List Text → List Clue
+  owner, tag, labels ↦ flatten (map (numbered labels) (i, label ↦ [SameSlot (slot tag i) (owner ⧺ "." ⧺ label), SameSlot (slot tag i) (tag ⧺ "{" ⧺ label)]))
+
+of_rule : Scope × Text × Rule → List Clue
+  s, w, Script _ ps _ steps     ↦ Known w MakesTask ∷ of_steps (bound s w ps) w steps
+  s, w, Function (Clause _ _ ps out _ ls)  ↦ of_clause (bound s w ps) w out ls
+  _, w, Transition _ _ _ _ _ _  ↦ [Known w Machine]
+  _, _, _                       ↦ []
+
+bound : Scope × Text × List Pattern → Scope
+  s, w, ps ↦ bind_from s w 0 ps
+
+bind_from : Scope × Text × ℤ × List Pattern → Scope
+  s, _, _, []                       ↦ s
+  s, w, i, Tagged _ label [p] ∷ ps  ↦ bind_from (bind s (w ⧺ label) p) w (i + 1) ps   when starts_with label "{"
+  s, w, i, p ∷ ps                   ↦ bind_from (bind s (slot w i) p) w (i + 1) ps
+
+bind : Scope × Text × Pattern → Scope
+  s, w, Bind _ name      ↦ s {names = put s.names name w}
+  s, w, Pair _ ps        ↦ bound s w ps
+  s, w, Prepend _ p q    ↦ bind (bind s (slot w 0) p) w q
+  s, w, Several _ ps     ↦ fold ps s (seen, p ↦ bind seen (slot w 0) p)
+  s, _, Tagged _ tag ps  ↦ bind_from s (key s.space find_tag tag) 0 ps
+  s, _, _                ↦ s
+
+of_clause : Scope × Text × Outcome × List Local → List Clue
+  s, w, out, Let _ p e ∷ ls  ↦ uses s e ⧺ of_clause (bind s (reference s e) p) w out ls
+  s, "", Gives e, []         ↦ uses s e
+  s, w, Gives e, []          ↦ related s (w ⧺ "!") e ⧺ uses s e
+  s, _, Fails e, []          ↦ uses s e
+
+of_steps : Scope × Text × List Step → List Clue
+  _, _, []                       ↦ []
+  s, w, Hold (Let _ p e) ∷ rest  ↦ uses s e ⧺ of_steps (bind s (reference s e) p) w rest
+  s, w, Take _ p e cs ∷ rest     ↦ task s e ⧺ arms s cs ⧺ of_steps (bind s (reference s e) p) w rest
+  s, _, Last _ (Become e) ∷ _    ↦ task s e
+  s, w, Last _ (Send e) ∷ _      ↦ related s (w ⧺ "!") e ⧺ uses s e
+  _, _, _                        ↦ []
+
+reference : Scope × Expr → Text
+  s, Name _ [w]                      ↦ find s.names w ▷ (Some v ↦ v; None ↦ key s.space find_value w)
+  s, Tag _ w                         ↦ key s.space find_tag w
+  s, Unary _ label e                 ↦ find s.types (reference s e) ▷ (
+      Some (Named owner _) ↦ key s.space find_type owner ⧺ label;
+      _ ↦ e ▷ (Name _ [w] ↦ key s.space find_value (w ⧺ label) when find s.names w = None; _ ↦ ""))
+  s, Apply _ (Name _ ["start"]) [e]  ↦ find s.types (reference s e) ▷ (Some (Arrow "⇝" _ _ _ _) ↦ "$service"; _ ↦ "")   when find s.names "start" = None ∧ find s.types (key s.space find_value "start") = None
+  s, Apply _ f _                     ↦ reference s f ▷ ("" ↦ ""; w ↦ w ⧺ "!")
+  _, _                               ↦ ""
+
+task : Scope × Expr → List Clue
+  s, e ↦ find s.types w ▷ (Some (Arrow _ _ (TaskType _ _) _ _) ↦ clues; _ ↦ Known w MakesTask ∷ clues)
+      where w = maker s e, clues = uses s e
+
+maker : Scope × Expr → Text
+  s, Apply _ f _                   ↦ reference s f
+  s, Binary _ "given" a _          ↦ maker s a
+  s, Binary _ "▷" a (Choice _ cs)  ↦ maker s a   when any cs is_task_arm
+  s, Binary _ "▷" _ b              ↦ reference s b
+  s, e                             ↦ without_end (reference s e) "!" ▷ (Some w ↦ w; None ↦ "")
+
+arms : Scope × List Clause → List Clue
+  s, cs ↦ flatten (map cs (Clause _ _ ps out _ ls ↦ of_clause (bound s "" ps) "" out ls))
+
+uses : Scope × Expr → List Clue
+  s, Binary _ "given" a (Unary _ _ f)  ↦ Known (reference s f) MakesTask ∷ uses s a ⧺ uses s f
+  s, Binary _ "⨟" a b  ↦ SameSlot (reference s a) (reference s b) ∷ uses s a ⧺ uses s b
+  s, Binary _ "@" a b  ↦ Known (reference s b) Started ∷ uses s a ⧺ uses s b
+  s, Binary _ "▷" a b  ↦ related s (slot (reference s b) 0) a ⧺ uses s a ⧺ uses s b
+  s, Binary _ _ a b    ↦ uses s a ⧺ uses s b
+  s, Unary _ "⇒" e     ↦ task s e
+  s, Unary _ _ e       ↦ uses s e
+  s, Choice _ cs       ↦ arms s cs
+  s, Apply _ f es      ↦ uses s f ⧺ flatten (map (numbered es) (i, e ↦ supplied s w i e)) ⧺ flatten (map es (e ↦ uses s e))   where w = reference s f
+  s, Items _ es        ↦ flatten (map es (e ↦ uses s e))
+  s, Tuple _ es        ↦ flatten (map es (e ↦ uses s e))
+  _, _                 ↦ []
+
+supplied : Scope × Text × ℤ × Expr → List Clue
+  s, w, _, Unary _ label e  ↦ related s (w ⧺ label) e   when starts_with label "{"
+  s, w, i, e                ↦ related s (slot w i) e
+
+related : Scope × Text × Expr → List Clue
+  s, w, Tuple _ es        ↦ related_fields s w 0 es
+  s, w, Items _ es        ↦ flatten (map es (e ↦ related s (slot w 0) e))
+  s, w, Binary _ "∷" a b  ↦ related s (slot w 0) a ⧺ related s w b
+  s, w, e                 ↦ [SameSlot w (reference s e)]
+
+related_fields : Scope × Text × ℤ × List Expr → List Clue
+  _, _, _, []      ↦ []
+  s, w, i, e ∷ es  ↦ related s (slot w i) e ⧺ related_fields s w (i + 1) es
