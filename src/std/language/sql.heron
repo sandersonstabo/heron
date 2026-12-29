@@ -9,6 +9,7 @@ Piece     = Plain Text ⊎ Given Parameter ⊎ Inner Query ⊎ Wholes (List ℤ)
 Parameter = NullValue ⊎ WholeValue ℤ ⊎ TextValue Text ⊎ BoolValue Bool
 Token     = Word ℤ Text ⊎ Label ℤ ⊎ Quoted ℤ ⊎ Amount ℤ ⊎ Symbol ℤ Text ⊎ Value ℤ Text
 Wrong     = Wrong ℤ Text
+Listed    = CommonTables ⊎ Rows ⊎ Values ⊎ Names ⊎ Assignments ⊎ Expressions ⊎ Results ⊎ Orders ⊎ Sources
 
 digit       = '0'‥'9'
 letter      = 'a'‥'z' ∪ 'A'‥'Z' ∪ "_"
@@ -130,15 +131,14 @@ is_other : Text → Bool
   w ↦ is_one w ["create", "alter", "drop", "truncate", "begin", "commit", "rollback", "savepoint", "grant", "revoke", "comment", "analyze", "vacuum", "refresh", "listen", "notify"]
 
 statement : List Token → List Token ✗ Wrong
-  trust finishes
-  Word _ "with" ∷ ts    ↦ statement (separated table_expression (after_word "recursive" ts))
-  Word _ "select" ∷ ts  ↦ selected (Word 0 "select" ∷ ts)
-  Word _ "values" ∷ ts  ↦ separated row ts
-  Word _ "insert" ∷ ts  ↦ inserted (need "into" ts)
-  Word _ "update" ∷ ts  ↦ returning (filtered (sources_after "from" (separated assignment (need "set" (table_name ts)))))
-  Word _ "delete" ∷ ts  ↦ returning (filtered (sources_after "using" (table_name (need "from" ts))))
-  Word _ w ∷ ts         ↦ balanced ts [] w   when is_other w
-  ts                    ✗ wrong ts "a statement starts with select, insert, update, delete, with or values"
+  Word _ "with" ∷ ts     ↦ after_word "recursive" ts ▷ (ts ↦ separated CommonTables ts ▷ (ts ↦ statement ts))
+  Word at "select" ∷ ts  ↦ selected (Word at "select" ∷ ts)
+  Word _ "values" ∷ ts   ↦ separated Rows ts
+  Word _ "insert" ∷ ts   ↦ need "into" ts ▷ (ts ↦ inserted ts)
+  Word _ "update" ∷ ts   ↦ table_name ts ▷ (ts ↦ need "set" ts ▷ (ts ↦ separated Assignments ts ▷ (ts ↦ sources_after "from" ts ▷ (ts ↦ filtered ts ▷ (ts ↦ returning ts)))))
+  Word _ "delete" ∷ ts   ↦ need "from" ts ▷ (ts ↦ table_name ts ▷ (ts ↦ sources_after "using" ts ▷ (ts ↦ filtered ts ▷ (ts ↦ returning ts))))
+  Word _ w ∷ ts          ↦ balanced [] ts w   when is_other w
+  ts                     ✗ wrong ts "a statement starts with select, insert, update, delete, with or values"
 
 after_word : Text × List Token → List Token
   w, Word _ v ∷ ts  ↦ ts   when v = w
@@ -152,21 +152,31 @@ need_symbol : Text × List Token → List Token ✗ Wrong
   w, Symbol _ v ∷ ts  ↦ ts   when v = w
   w, ts               ✗ wrong ts ("`" ⧺ w ⧺ "` is needed here")
 
-separated : (List Token → List Token ✗ Wrong) × List Token → List Token ✗ Wrong
-  trust finishes
-  read, ts  ↦ read ts ▷ (
-      Symbol _ "," ∷ rest ↦ separated read rest;
+separated : Listed × List Token → List Token ✗ Wrong
+  kind, ts ↦ listed kind ts ▷ (
+      Symbol _ "," ∷ rest ↦ separated kind rest;
       rest ↦ rest)
 
-balanced : List Token × List ℤ × Text → List Token ✗ Wrong
-  [], at ∷ _, _                   ✗ Wrong at "this `(` is never closed"
+listed : Listed × List Token → List Token ✗ Wrong
+  CommonTables, ts  ↦ table_expression ts
+  Rows, ts          ↦ row ts
+  Values, ts        ↦ value ts
+  Names, ts         ↦ identifier ts
+  Assignments, ts   ↦ assignment ts
+  Expressions, ts   ↦ expression ts
+  Results, ts       ↦ item ts
+  Orders, ts        ↦ order_item ts
+  Sources, ts       ↦ source ts
+
+balanced : List ℤ × List Token × Text → List Token ✗ Wrong
+  at ∷ _, [], _                   ✗ Wrong at "this `(` is never closed"
   [], [], _                       ↦ []
-  Symbol at ";" ∷ ts, [], _       ↦ Symbol at ";" ∷ ts
-  Symbol at "(" ∷ ts, open, w     ↦ balanced ts (at ∷ open) w
-  Symbol _ ")" ∷ ts, _ ∷ open, w  ↦ balanced ts open w
-  Symbol at ")" ∷ _, [], _        ✗ Wrong at "this `)` closes nothing"
-  Value at _ ∷ _, _, w            ✗ Wrong at ("PostgreSQL does not take values in `" ⧺ w ⧺ "`, so this hole cannot stand here")
-  _ ∷ ts, open, w                 ↦ balanced ts open w
+  [], Symbol at ";" ∷ ts, _       ↦ Symbol at ";" ∷ ts
+  open, Symbol at "(" ∷ ts, w     ↦ balanced (at ∷ open) ts w
+  _ ∷ open, Symbol _ ")" ∷ ts, w  ↦ balanced open ts w
+  [], Symbol at ")" ∷ _, _        ✗ Wrong at "this `)` closes nothing"
+  _, Value at _ ∷ _, w            ✗ Wrong at ("PostgreSQL does not take values in `" ⧺ w ⧺ "`, so this hole cannot stand here")
+  open, _ ∷ ts, w                 ↦ balanced open ts w
 
 identifier : List Token → List Token ✗ Wrong
   Word at w ∷ _   ✗ Wrong at ("`" ⧺ w ⧺ "` is a word of SQL, so a name is needed here")   when is_reserved w
@@ -185,46 +195,55 @@ alias : List Token → List Token ✗ Wrong
   ts                ↦ ts
 
 table_name : List Token → List Token ✗ Wrong
-  ts ↦ alias (qualified (after_word "only" ts))
+  ts ↦ after_word "only" ts ▷ (ts ↦ qualified ts ▷ (ts ↦ alias ts))
 
 names : List Token → List Token ✗ Wrong
-  ts ↦ need_symbol ")" (separated identifier ts)
+  ts ↦ separated Names ts ▷ (ts ↦ need_symbol ")" ts)
 
 table_expression : List Token → List Token ✗ Wrong
-  ts ↦ identifier ts ▷ (Symbol _ "(" ∷ rest ↦ names rest; rest ↦ rest) ▷ (rest ↦ enclosed statement (after_word "materialized" (after_word "not" (need "as" rest))))
+  ts ↦ identifier ts ▷ (ts ↦ names_listed ts ▷ (ts ↦ need "as" ts ▷ (ts ↦ after_word "not" ts ▷ (ts ↦ after_word "materialized" ts ▷ (ts ↦ need_symbol "(" ts ▷ (ts ↦ statement ts ▷ (ts ↦ need_symbol ")" ts)))))))
 
-enclosed : (List Token → List Token ✗ Wrong) × List Token → List Token ✗ Wrong
-  read, ts ↦ need_symbol ")" (read (need_symbol "(" ts))
+names_listed : List Token → List Token ✗ Wrong
+  Symbol _ "(" ∷ ts  ↦ names ts
+  ts                 ↦ ts
 
 row : List Token → List Token ✗ Wrong
-  ts ↦ enclosed (inner ↦ separated value inner) ts
+  ts ↦ need_symbol "(" ts ▷ (ts ↦ separated Values ts ▷ (ts ↦ need_symbol ")" ts))
 
 value : List Token → List Token ✗ Wrong
   Word _ "default" ∷ ts  ↦ ts
   ts                     ↦ expression ts
 
 inserted : List Token → List Token ✗ Wrong
-  ts ↦ table_name ts ▷ (Symbol _ "(" ∷ rest ↦ names rest; rest ↦ rest) ▷ (
-      Word _ "default" ∷ rest ↦ need "values" rest;
-      Word _ "values" ∷ rest ↦ separated row rest;
-      Word at "select" ∷ rest ↦ statement (Word at "select" ∷ rest);
-      Word at "with" ∷ rest ↦ statement (Word at "with" ∷ rest);
-      Value _ "Query" ∷ rest ↦ rest;
-      rest ✗ wrong rest "`values` or a query is needed here") ▷ conflict ▷ returning
+  ts ↦ table_name ts ▷ (ts ↦ names_listed ts ▷ (ts ↦ rows_given ts ▷ (ts ↦ conflict ts ▷ (ts ↦ returning ts))))
+
+rows_given : List Token → List Token ✗ Wrong
+  Word _ "default" ∷ ts  ↦ need "values" ts
+  Word _ "values" ∷ ts   ↦ separated Rows ts
+  Word at "select" ∷ ts  ↦ statement (Word at "select" ∷ ts)
+  Word at "with" ∷ ts    ↦ statement (Word at "with" ∷ ts)
+  Value _ "Query" ∷ ts   ↦ ts
+  ts                     ✗ wrong ts "`values` or a query is needed here"
 
 conflict : List Token → List Token ✗ Wrong
-  Word _ "on" ∷ ts  ↦ need "conflict" ts ▷ (Symbol _ "(" ∷ rest ↦ need_symbol ")" (separated expression rest); rest ↦ rest) ▷ (rest ↦ need "do" rest) ▷ (
-      Word _ "nothing" ∷ rest ↦ rest;
-      Word _ "update" ∷ rest ↦ filtered (separated assignment (need "set" rest));
-      rest ✗ wrong rest "`nothing` or `update set` is needed here")
+  Word _ "on" ∷ ts  ↦ need "conflict" ts ▷ (ts ↦ conflict_target ts ▷ (ts ↦ need "do" ts ▷ (ts ↦ settled ts)))
   ts                ↦ ts
 
+conflict_target : List Token → List Token ✗ Wrong
+  Symbol _ "(" ∷ ts  ↦ separated Expressions ts ▷ (ts ↦ need_symbol ")" ts)
+  ts                 ↦ ts
+
+settled : List Token → List Token ✗ Wrong
+  Word _ "nothing" ∷ ts  ↦ ts
+  Word _ "update" ∷ ts   ↦ need "set" ts ▷ (ts ↦ separated Assignments ts ▷ (ts ↦ filtered ts))
+  ts                     ✗ wrong ts "`nothing` or `update set` is needed here"
+
 assignment : List Token → List Token ✗ Wrong
-  Symbol _ "(" ∷ ts  ↦ expression (need_symbol "=" (names ts))
-  ts                 ↦ value (need_symbol "=" (qualified ts))
+  Symbol _ "(" ∷ ts  ↦ names ts ▷ (ts ↦ need_symbol "=" ts ▷ (ts ↦ expression ts))
+  ts                 ↦ qualified ts ▷ (ts ↦ need_symbol "=" ts ▷ (ts ↦ value ts))
 
 returning : List Token → List Token ✗ Wrong
-  Word _ "returning" ∷ ts  ↦ separated item ts
+  Word _ "returning" ∷ ts  ↦ separated Results ts
   ts                       ↦ ts
 
 filtered : List Token → List Token ✗ Wrong
@@ -232,7 +251,7 @@ filtered : List Token → List Token ✗ Wrong
   ts                   ↦ ts
 
 sources_after : Text × List Token → List Token ✗ Wrong
-  w, Word at v ∷ ts  ↦ v = w ▷ (True ↦ separated source ts; False ↦ Word at v ∷ ts)
+  w, Word at v ∷ ts  ↦ v = w ▷ (True ↦ separated Sources ts; False ↦ Word at v ∷ ts)
   _, ts              ↦ ts
 
 item : List Token → List Token ✗ Wrong
@@ -243,34 +262,37 @@ item : List Token → List Token ✗ Wrong
       rest ↦ alias rest)
 
 selected : List Token → List Token ✗ Wrong
-  ts ↦ ordered (joined_queries (simple ts))
+  ts ↦ simple ts ▷ (ts ↦ joined_queries ts ▷ (ts ↦ ordered ts))
 
 simple : List Token → List Token ✗ Wrong
-  Symbol _ "(" ∷ ts     ↦ need_symbol ")" (statement ts)
-  Word _ "values" ∷ ts  ↦ separated row ts
+  Symbol _ "(" ∷ ts     ↦ statement ts ▷ (ts ↦ need_symbol ")" ts)
+  Word _ "values" ∷ ts  ↦ separated Rows ts
   Value _ "Query" ∷ ts  ↦ ts
-  ts                    ↦ grouped (filtered (sources_after "from" (separated item (distinct (need "select" ts)))))
+  ts                    ↦ need "select" ts ▷ (ts ↦ distinct ts ▷ (ts ↦ separated Results ts ▷ (ts ↦ sources_after "from" ts ▷ (ts ↦ filtered ts ▷ (ts ↦ grouped ts)))))
 
 distinct : List Token → List Token ✗ Wrong
   Word _ "all" ∷ ts       ↦ ts
-  Word _ "distinct" ∷ Word _ "on" ∷ ts  ↦ enclosed (inner ↦ separated expression inner) ts
+  Word _ "distinct" ∷ Word _ "on" ∷ ts  ↦ need_symbol "(" ts ▷ (ts ↦ separated Expressions ts ▷ (ts ↦ need_symbol ")" ts))
   Word _ "distinct" ∷ ts  ↦ ts
   ts                      ↦ ts
 
 grouped : List Token → List Token ✗ Wrong
-  ts ↦ ts ▷ (Word _ "group" ∷ rest ↦ separated expression (need "by" rest); rest ↦ rest) ▷ (Word _ "having" ∷ rest ↦ expression rest; rest ↦ rest)
+  Word _ "group" ∷ ts  ↦ need "by" ts ▷ (ts ↦ separated Expressions ts ▷ (ts ↦ chosen_groups ts))
+  ts                   ↦ chosen_groups ts
+
+chosen_groups : List Token → List Token ✗ Wrong
+  Word _ "having" ∷ ts  ↦ expression ts
+  ts                    ↦ ts
 
 joined_queries : List Token → List Token ✗ Wrong
-  trust finishes
-  Word at w ∷ ts  ↦ is_one w ["union", "intersect", "except"] ▷ (True ↦ joined_queries (simple (after_word "all" ts)); False ↦ Word at w ∷ ts)
+  Word at w ∷ ts  ↦ is_one w ["union", "intersect", "except"] ▷ (True ↦ after_word "all" ts ▷ (ts ↦ simple ts ▷ (ts ↦ joined_queries ts)); False ↦ Word at w ∷ ts)
   ts              ↦ ts
 
 ordered : List Token → List Token ✗ Wrong
-  trust finishes
-  Word _ "order" ∷ ts            ↦ ordered (separated order_item (need "by" ts))
+  Word _ "order" ∷ ts            ↦ need "by" ts ▷ (ts ↦ separated Orders ts ▷ (ts ↦ ordered ts))
   Word _ "limit" ∷ Word _ "all" ∷ ts  ↦ ordered ts
-  Word _ "limit" ∷ ts            ↦ ordered (expression ts)
-  Word _ "offset" ∷ ts           ↦ ordered (after_word "rows" (expression ts))
+  Word _ "limit" ∷ ts            ↦ expression ts ▷ (ts ↦ ordered ts)
+  Word _ "offset" ∷ ts           ↦ expression ts ▷ (ts ↦ after_word "rows" ts ▷ (ts ↦ ordered ts))
   Word _ "for" ∷ Word at w ∷ ts  ↦ is_one w ["update", "share"] ▷ (True ↦ locked ts; False ✗ Wrong at "`update` or `share` is needed here")
   ts                             ↦ ts
 
@@ -280,61 +302,66 @@ locked : List Token → List Token
   ts                    ↦ ts
 
 order_item : List Token → List Token ✗ Wrong
-  ts ↦ expression ts ▷ (rest ↦ after_word "desc" (after_word "asc" rest)) ▷ (
-      Word _ "nulls" ∷ Word at w ∷ rest ↦ is_one w ["first", "last"] ▷ (True ↦ rest; False ✗ Wrong at "`first` or `last` is needed here");
-      rest ↦ rest)
+  ts ↦ expression ts ▷ (ts ↦ after_word "asc" ts ▷ (ts ↦ after_word "desc" ts ▷ (ts ↦ place_of_nulls ts)))
+
+place_of_nulls : List Token → List Token ✗ Wrong
+  Word _ "nulls" ∷ Word at w ∷ ts  ↦ is_one w ["first", "last"] ▷ (True ↦ ts; False ✗ Wrong at "`first` or `last` is needed here")
+  ts                               ↦ ts
 
 source : List Token → List Token ✗ Wrong
-  ts ↦ joins (one_source ts)
+  ts ↦ one_source ts ▷ (ts ↦ joins ts)
 
 one_source : List Token → List Token ✗ Wrong
   Word _ "lateral" ∷ ts  ↦ one_source ts
-  Symbol _ "(" ∷ ts      ↦ alias (need_symbol ")" (starts_statement ts ▷ (True ↦ statement ts; False ↦ source ts)))
+  Symbol _ "(" ∷ ts      ↦ inner_source ts ▷ (ts ↦ need_symbol ")" ts ▷ (ts ↦ alias ts))
   Value _ "Query" ∷ ts   ↦ alias ts
-  ts                     ↦ qualified ts ▷ (Symbol _ "(" ∷ rest ↦ arguments rest; rest ↦ rest) ▷ alias
+  ts                     ↦ qualified ts ▷ (ts ↦ arguments_given ts ▷ (ts ↦ alias ts))
+
+inner_source : List Token → List Token ✗ Wrong
+  ts ↦ starts_statement ts ▷ (True ↦ statement ts; False ↦ source ts)
+
+arguments_given : List Token → List Token ✗ Wrong
+  Symbol _ "(" ∷ ts  ↦ arguments ts
+  ts                 ↦ ts
 
 joins : List Token → List Token ✗ Wrong
-  trust finishes
   Word _ "natural" ∷ ts  ↦ joins ts
-  Word _ "cross" ∷ ts    ↦ joins (one_source (need "join" ts))
-  Word _ "join" ∷ ts     ↦ joins (condition (one_source ts))
-  Word _ "inner" ∷ ts    ↦ joins (condition (one_source (need "join" ts)))
-  Word at w ∷ ts         ↦ is_one w ["left", "right", "full"] ▷ (True ↦ joins (condition (one_source (need "join" (after_word "outer" ts)))); False ↦ Word at w ∷ ts)
+  Word _ "cross" ∷ ts    ↦ need "join" ts ▷ (ts ↦ one_source ts ▷ (ts ↦ joins ts))
+  Word _ "join" ∷ ts     ↦ one_source ts ▷ (ts ↦ condition ts ▷ (ts ↦ joins ts))
+  Word _ "inner" ∷ ts    ↦ need "join" ts ▷ (ts ↦ one_source ts ▷ (ts ↦ condition ts ▷ (ts ↦ joins ts)))
+  Word at w ∷ ts         ↦ is_one w ["left", "right", "full"] ▷ (True ↦ after_word "outer" ts ▷ (ts ↦ need "join" ts ▷ (ts ↦ one_source ts ▷ (ts ↦ condition ts ▷ (ts ↦ joins ts)))); False ↦ Word at w ∷ ts)
   ts                     ↦ ts
 
 condition : List Token → List Token ✗ Wrong
   Word _ "on" ∷ ts     ↦ expression ts
-  Word _ "using" ∷ ts  ↦ names (need_symbol "(" ts)
+  Word _ "using" ∷ ts  ↦ need_symbol "(" ts ▷ (ts ↦ names ts)
   ts                   ✗ wrong ts "a join needs `on` or `using`"
 
 expression : List Token → List Token ✗ Wrong
-  trust finishes
   Word _ "not" ∷ ts  ↦ expression ts
-  ts                 ↦ rest_of_expression (operand ts)
+  ts                 ↦ operand ts ▷ (ts ↦ rest_of_expression ts)
 
 rest_of_expression : List Token → List Token ✗ Wrong
-  trust finishes
   Word _ "and" ∷ ts                 ↦ expression ts
   Word _ "or" ∷ ts                  ↦ expression ts
-  Word _ "is" ∷ ts                  ↦ rest_of_expression (tested (after_word "not" ts))
+  Word _ "is" ∷ ts                  ↦ after_word "not" ts ▷ (ts ↦ tested ts ▷ (ts ↦ rest_of_expression ts))
   Word _ "not" ∷ Word at w ∷ ts     ↦ is_one w ["in", "like", "ilike", "between"] ▷ (True ↦ rest_of_expression (Word at w ∷ ts); False ✗ Wrong at "`in`, `like`, `ilike` or `between` is needed after `not`")
   Word _ "in" ∷ Value at kind ∷ ts  ↦ is_one kind ["Query", "List ℤ", "List Text"] ▷ (True ↦ rest_of_expression ts; False ✗ Wrong at ("`in` needs a List or a Query, and this hole holds " ⧺ kind))
-  Word _ "in" ∷ ts                  ↦ rest_of_expression (operand ts)
-  Word _ "like" ∷ ts                ↦ rest_of_expression (operand ts)
-  Word _ "ilike" ∷ ts               ↦ rest_of_expression (operand ts)
-  Word _ "between" ∷ ts             ↦ rest_of_expression (operand (need "and" (sum ts)))
-  Symbol _ "::" ∷ ts                ↦ rest_of_expression (type_name ts)
-  Symbol at w ∷ ts                  ↦ is_operator w ▷ (True ↦ rest_of_expression (operand ts); False ↦ Symbol at w ∷ ts)
-  Word _ "at" ∷ Word _ "time" ∷ Word _ "zone" ∷ ts  ↦ rest_of_expression (operand ts)
-  Word _ "collate" ∷ ts             ↦ rest_of_expression (qualified ts)
+  Word _ "in" ∷ ts                  ↦ operand ts ▷ (ts ↦ rest_of_expression ts)
+  Word _ "like" ∷ ts                ↦ operand ts ▷ (ts ↦ rest_of_expression ts)
+  Word _ "ilike" ∷ ts               ↦ operand ts ▷ (ts ↦ rest_of_expression ts)
+  Word _ "between" ∷ ts             ↦ sum ts ▷ (ts ↦ need "and" ts ▷ (ts ↦ operand ts ▷ (ts ↦ rest_of_expression ts)))
+  Symbol _ "::" ∷ ts                ↦ type_name ts ▷ (ts ↦ rest_of_expression ts)
+  Symbol at w ∷ ts                  ↦ is_operator w ▷ (True ↦ operand ts ▷ (ts ↦ rest_of_expression ts); False ↦ Symbol at w ∷ ts)
+  Word _ "at" ∷ Word _ "time" ∷ Word _ "zone" ∷ ts  ↦ operand ts ▷ (ts ↦ rest_of_expression ts)
+  Word _ "collate" ∷ ts             ↦ qualified ts ▷ (ts ↦ rest_of_expression ts)
   ts                                ↦ ts
 
 sum : List Token → List Token ✗ Wrong
-  ts ↦ operand ts ▷ sum_after
+  ts ↦ operand ts ▷ (ts ↦ sum_after ts)
 
 sum_after : List Token → List Token ✗ Wrong
-  trust finishes
-  Symbol _ "::" ∷ ts  ↦ sum_after (type_name ts)
+  Symbol _ "::" ∷ ts  ↦ type_name ts ▷ (ts ↦ sum_after ts)
   Symbol at w ∷ ts    ↦ is_operator w ▷ (True ↦ sum ts; False ↦ Symbol at w ∷ ts)
   ts                  ↦ ts
 
@@ -342,16 +369,18 @@ is_operator : Text → Bool
   w ↦ ¬ is_one w ["(", ")", ",", ";", ".", "[", "]", ":", "::"]
 
 tested : List Token → List Token ✗ Wrong
-  Word _ "distinct" ∷ ts  ↦ operand (need "from" ts)
+  Word _ "distinct" ∷ ts  ↦ need "from" ts ▷ (ts ↦ operand ts)
   Word at w ∷ ts          ↦ is_one w ["null", "true", "false", "unknown"] ▷ (True ↦ ts; False ✗ Wrong at "`null`, `true`, `false` or `distinct from` is needed after `is`")
   ts                      ✗ wrong ts "`null`, `true`, `false` or `distinct from` is needed after `is`"
 
 type_name : List Token → List Token ✗ Wrong
-  ts ↦ qualified ts ▷ (
-      Word _ "precision" ∷ rest ↦ rest;
-      Word _ "with" ∷ Word _ "time" ∷ Word _ "zone" ∷ rest ↦ rest;
-      Word _ "without" ∷ Word _ "time" ∷ Word _ "zone" ∷ rest ↦ rest;
-      rest ↦ rest) ▷ (Symbol _ "(" ∷ rest ↦ arguments rest; rest ↦ rest) ▷ array_marks
+  ts ↦ qualified ts ▷ (ts ↦ type_words ts ▷ (ts ↦ arguments_given ts ▷ (ts ↦ array_marks ts)))
+
+type_words : List Token → List Token
+  Word _ "precision" ∷ ts  ↦ ts
+  Word _ "with" ∷ Word _ "time" ∷ Word _ "zone" ∷ ts  ↦ ts
+  Word _ "without" ∷ Word _ "time" ∷ Word _ "zone" ∷ ts  ↦ ts
+  ts                       ↦ ts
 
 array_marks : List Token → List Token
   Symbol _ "[" ∷ Symbol _ "]" ∷ ts  ↦ array_marks ts
@@ -360,25 +389,36 @@ array_marks : List Token → List Token
 arguments : List Token → List Token ✗ Wrong
   Symbol _ ")" ∷ ts  ↦ ts
   Symbol _ "*" ∷ ts  ↦ need_symbol ")" ts
-  ts                 ↦ need_symbol ")" (ordered (separated expression (after_word "distinct" ts)))
+  ts                 ↦ after_word "distinct" ts ▷ (ts ↦ separated Expressions ts ▷ (ts ↦ ordered ts ▷ (ts ↦ need_symbol ")" ts)))
 
 operand : List Token → List Token ✗ Wrong
-  Symbol _ "(" ∷ ts         ↦ subscripts (need_symbol ")" (starts_statement ts ▷ (True ↦ statement ts; False ↦ separated expression ts)))
+  Symbol _ "(" ∷ ts         ↦ inner_values ts ▷ (ts ↦ need_symbol ")" ts ▷ (ts ↦ subscripts ts))
   Symbol at w ∷ ts          ↦ is_one w ["-", "+", "~", "@"] ▷ (True ↦ operand ts; False ✗ Wrong at "a value is needed here")
   Quoted _ ∷ ts             ↦ ts
   Amount _ ∷ ts             ↦ ts
   Value at kind ∷ _         ✗ Wrong at "a list of values can only stand after `in`"   when texts.starts_with kind "List"
   Value _ _ ∷ ts            ↦ ts
-  Word _ "case" ∷ ts        ↦ cases (starts_with "when" ts ▷ (True ↦ ts; False ↦ expression ts))
-  Word _ "exists" ∷ ts      ↦ enclosed statement ts
+  Word _ "case" ∷ ts        ↦ case_subject ts ▷ (ts ↦ cases ts)
+  Word _ "exists" ∷ ts      ↦ need_symbol "(" ts ▷ (ts ↦ statement ts ▷ (ts ↦ need_symbol ")" ts))
   Word _ "array" ∷ Symbol _ "[" ∷ Symbol _ "]" ∷ ts  ↦ ts
-  Word _ "array" ∷ Symbol _ "[" ∷ ts  ↦ need_symbol "]" (separated expression ts)
-  Word _ "cast" ∷ ts        ↦ enclosed (inner ↦ type_name (need "as" (expression inner))) ts
-  Word _ "extract" ∷ ts     ↦ enclosed (inner ↦ expression (need "from" (identifier inner))) ts
+  Word _ "array" ∷ Symbol _ "[" ∷ ts  ↦ separated Expressions ts ▷ (ts ↦ need_symbol "]" ts)
+  Word _ "cast" ∷ ts        ↦ need_symbol "(" ts ▷ (ts ↦ expression ts ▷ (ts ↦ need "as" ts ▷ (ts ↦ type_name ts ▷ (ts ↦ need_symbol ")" ts))))
+  Word _ "extract" ∷ ts     ↦ need_symbol "(" ts ▷ (ts ↦ identifier ts ▷ (ts ↦ need "from" ts ▷ (ts ↦ expression ts ▷ (ts ↦ need_symbol ")" ts))))
   Word _ w ∷ Quoted _ ∷ ts  ↦ ts   when is_one w ["interval", "date", "timestamp", "timestamptz", "time"]
   Label at ∷ ts             ↦ named (Label at ∷ ts)
   Word at w ∷ ts            ↦ named (Word at w ∷ ts)
   []                        ✗ Wrong (-1) "a value is needed here, but the SQL ends"
+
+inner_values : List Token → List Token ✗ Wrong
+  ts ↦ starts_statement ts ▷ (True ↦ statement ts; False ↦ separated Expressions ts)
+
+case_subject : List Token → List Token ✗ Wrong
+  ts ↦ starts_with "when" ts ▷ (True ↦ ts; False ↦ expression ts)
+
+more_cases : List Token → List Token ✗ Wrong
+  Word at "when" ∷ ts  ↦ cases (Word at "when" ∷ ts)
+  Word _ "else" ∷ ts   ↦ expression ts ▷ (ts ↦ need "end" ts)
+  ts                   ↦ need "end" ts
 
 starts_with : Text × List Token → Bool
   w, Word _ v ∷ _  ↦ v = w
@@ -388,23 +428,21 @@ named : List Token → List Token ✗ Wrong
   ts ↦ identifier ts ▷ (
       Symbol at "." ∷ Symbol b "*" ∷ rest ↦ Symbol at "." ∷ Symbol b "*" ∷ rest;
       Symbol _ "." ∷ rest ↦ named rest;
-      Symbol _ "(" ∷ rest ↦ windowed (arguments rest);
+      Symbol _ "(" ∷ rest ↦ arguments rest ▷ (ts ↦ windowed ts);
       rest ↦ subscripts rest)
 
 subscripts : List Token → List Token ✗ Wrong
-  trust finishes
-  Symbol _ "[" ∷ ts  ↦ subscripts (need_symbol "]" (expression ts))
+  Symbol _ "[" ∷ ts  ↦ expression ts ▷ (ts ↦ need_symbol "]" ts ▷ (ts ↦ subscripts ts))
   ts                 ↦ ts
 
 windowed : List Token → List Token ✗ Wrong
-  trust finishes
-  Word _ "filter" ∷ ts  ↦ windowed (enclosed (inner ↦ expression (need "where" inner)) ts)
-  Word _ "over" ∷ Symbol _ "(" ∷ ts  ↦ need_symbol ")" (framed (ordered (partitioned ts)))
+  Word _ "filter" ∷ ts  ↦ need_symbol "(" ts ▷ (ts ↦ need "where" ts ▷ (ts ↦ expression ts ▷ (ts ↦ need_symbol ")" ts ▷ (ts ↦ windowed ts))))
+  Word _ "over" ∷ Symbol _ "(" ∷ ts  ↦ partitioned ts ▷ (ts ↦ ordered ts ▷ (ts ↦ framed ts ▷ (ts ↦ need_symbol ")" ts)))
   Word _ "over" ∷ ts    ↦ identifier ts
   ts                    ↦ subscripts ts
 
 partitioned : List Token → List Token ✗ Wrong
-  Word _ "partition" ∷ ts  ↦ separated expression (need "by" ts)
+  Word _ "partition" ∷ ts  ↦ need "by" ts ▷ (ts ↦ separated Expressions ts)
   ts                       ↦ ts
 
 framed : List Token → List Token
@@ -413,11 +451,7 @@ framed : List Token → List Token
   []                  ↦ []
 
 cases : List Token → List Token ✗ Wrong
-  trust finishes
-  Word _ "when" ∷ ts  ↦ expression (need "then" (expression ts)) ▷ (
-      Word at "when" ∷ rest ↦ cases (Word at "when" ∷ rest);
-      Word _ "else" ∷ rest ↦ need "end" (expression rest);
-      rest ↦ need "end" rest)
+  Word _ "when" ∷ ts  ↦ expression ts ▷ (ts ↦ need "then" ts ▷ (ts ↦ expression ts ▷ (ts ↦ more_cases ts)))
   ts                  ✗ wrong ts "`when` is needed here"
 
 Written = Written Text (List Parameter) ℤ
