@@ -3,7 +3,7 @@ gives Ordinary ⊎, not_a_script, worked_type, raise, assumptions, under, agree,
 use data/list
 use data/table
 use guest/grow
-use names/resolve (field_values)
+use names/resolve (compose, field_values)
 use names/scope
 use problem
 use std/number/integer (power)
@@ -210,6 +210,7 @@ infer_plain : Env × Expr × Maybe Type × State → Type × State ✗ Problem
   env, Apply at (Name _ ["%start"]) [e], _, s       ↦ begin_task env at e s
   env, Apply at (Name _ ["%ran"]) [e], _, s         ↦ ran at (infer env e s)
   env, Apply at (Name _ ["%wait"]) [e], _, s        ↦ await_task env at e s
+  env, Binary at "⨟" a b, _, s                      ↦ composition env at a b s
   env, Binary at "@" a port, _, s                   ↦ ask env at a port s
   env, Binary _ "given" e (Unary at w with), _, s   ↦ give_port env e at w with s
   env, Unary at w e, _, s                           ↦ read_field env at w (infer env e s)       when w ▷ is_access
@@ -379,12 +380,12 @@ infer_name : Env × ℤ × Text × State → Type × State ✗ Problem
       None ↦ named_type (Env known locals seen) at w s (local_sign known w))
 
 named_type : Env × ℤ × Text × State × Maybe Signed → Type × State ✗ Problem
-  _, at, w, _, Some (Signed "port" _ _)  ✗ Problem at "PORT_ALONE" ("`" ⧺ shown_name w ⧺ "` is a port, so ask it with `@`")
-  _, at, _, _, Some (Signed kind _ _)    ✗ Problem at "UNSUPPORTED" "a machine can only be used by sending it input"   when kind = "⇝" ∨ kind = "⇝¹"
-  _, _, _, s, Some (Signed _ [] t)       ↦ (t, s)
-  _, at, _, s, Some (Signed _ params t)  ↦ (replaced t types, fold (keep params has_equality) (later (General at (map params (p ↦ replaced (Rigid p) types))) s1) (found, p ↦ later (Compared at "=" (replaced (Rigid p) types)) found))
+  _, at, w, _, Some (Signed "port" _ _)    ✗ Problem at "PORT_ALONE" ("`" ⧺ shown_name w ⧺ "` is a port, so ask it with `@`")
+  _, _, _, s, Some (Signed kind params t)  ↦ machine_value (machine_parts (Signed kind params t) s)   when kind = "⇝" ∨ kind = "⇝¹"
+  _, _, _, s, Some (Signed _ [] t)         ↦ (t, s)
+  _, at, _, s, Some (Signed _ params t)    ↦ (replaced t types, fold (keep params has_equality) (later (General at (map params (p ↦ replaced (Rigid p) types))) s1) (found, p ↦ later (Compared at "=" (replaced (Rigid p) types)) found))
       where (types, s1) = instance_of params s
-  env, at, w, s, None                    ↦ infer_value env at w s
+  env, at, w, s, None                      ↦ infer_value env at w s
 
 infer_value : Env × ℤ × Text × State → Type × State ✗ Problem
   Env _ _ seen, at, w, _      ✗ Problem at "VALUE_CIRCULAR" ("the value `" ⧺ shown_name w ⧺ "` is defined by itself")   when contains seen w
@@ -563,8 +564,28 @@ need_fields : Env × List Expr × List Type × State → State ✗ Problem
 
 is_chain : Env × Expr → Bool
   Env known locals _, Name _ (w ∷ [])  ↦ find locals w = None ∧ is_machine_named known w
-  _, Binary _ "⨟" _ _  ↦ True
-  _, _                 ↦ False
+  env, Binary _ "⨟" a b  ↦ is_chain env a ∧ is_chain env b
+  _, _                   ↦ False
+
+composition : Env × ℤ × Expr × Expr × State → Type × State ✗ Problem
+  env, at, a, b, s ↦ as_machine env (Binary at "⨟" a b) s ▷ (
+      Some (from, to, fails, single, s1) ↦ machine_value (from, to, fails, single, s1);
+      None ↦ infer env joined (later (Noted (Grown at joined)) s) where joined = compose at a b)
+
+as_machine : Env × Expr × State → Maybe (Type × Type × List Type × Bool × State) ✗ Problem
+  env, Binary at "⨟" a b, s  ↦ as_machine env a s ▷ (
+      Some (from, middle, fs, _, s1) ↦ as_machine env b s1 ▷ (
+      Some (start, to, gs, single, s2) ↦ Some (from, to, fs ⧺ gs, single, require at middle start s2);
+      None ✗ mixed at);
+      None ↦ as_machine env b s ▷ (Some _ ✗ mixed at; None ↦ None))
+  env, e, s                  ↦ infer env e s ▷ (
+      t, s1 ↦ settled t s1 ▷ (
+          Con kind [from, to, Con "✗" fs] ↦ Some (from, to, fs, kind = "⇝¹", s1) when kind = "⇝" ∨ kind = "⇝¹";
+          _ ↦ None);
+      ✗ _ ↦ None)
+
+mixed : ℤ → Problem
+  at ↦ Problem at "COMPOSITION_MIXED" "a machine and a function cannot be joined with `⨟`"
 
 chain_type : Env × Expr × State → Type × Type × List Type × Bool × State ✗ Problem
   env, Binary at _ a b, s            ↦ (from, to, fails ⧺ others, single, require at middle start s2)
@@ -577,6 +598,9 @@ chain_type : Env × Expr × State → Type × Type × List Type × Bool × State
 machine_parts : Signed × State → Type × Type × List Type × Bool × State
   Signed kind params t, s ↦ (from, to, fails, kind = "⇝¹", s1)
       where (types, s1) = instance_of params s, (from, to, fails) = parts (replaced t types)
+
+machine_value : Type × Type × List Type × Bool × State → Type × State
+  from, to, fails, single, s ↦ (machine_of (single ▷ (True ↦ "⇝¹"; False ↦ "⇝")) from to fails, s)
 
 parts : Type → Type × Type × List Type
   Fun from to fails _  ↦ (from, to, fails)
@@ -609,8 +633,9 @@ feedable : ℤ × Type × Type × Type × State → State ✗ Problem
   at, arg, _, from, s           ↦ require at arg (list_of from) s
 
 apply_type : ℤ × Expr × Type × Type × State → Type × State ✗ Problem
-  at, e, arg, Fun from to fails partial, s  ↦ (to, add_partial at partial (add_fails at fails (require_of (Some e) at arg from s)))
-  at, _, arg, callee, s                     ↦ (to, require at callee (pure arg to) s1)   where (to, s1) = fresh s
+  at, e, arg, Fun from to fails partial, s           ↦ (to, add_partial at partial (add_fails at fails (require_of (Some e) at arg from s)))
+  at, _, arg, Con kind [from, to, Con "✗" fails], s  ↦ apply_chain at arg (from, to, fails, kind = "⇝¹", later (Noted (Typed at (machine_of kind from to fails))) s)   when kind = "⇝" ∨ kind = "⇝¹"
+  at, _, arg, callee, s                              ↦ (to, require at callee (pure arg to) s1)   where (to, s1) = fresh s
 
 infer_binary : Env × ℤ × Text × Expr × Expr × State → Type × State ✗ Problem
   env, at, w, a, b, s             ↦ reckoned env at w [a, b] s                             when contains ["+", "-", "*", "/", "mod", "⊕"] w
@@ -864,6 +889,8 @@ answers : Env × ℤ × Expr × Expr × Maybe Signed × State → Type × State 
       where (types, s1) = instance_of params s, (from, to, fails) = parts (replaced t types)
   env, at, a, port, None, s                   ↦ traced_in t s1 ▷ (
       Con "Service" [from, to, row] ↦ once_done env at from (task_of to row, need env a from s1);
+      Con "⇝¹" _ ✗ fixed (Problem (place_of port) "NOT_A_PORT" "this machine sends one answer over its whole run") "give the machine its input as a list or text";
+      Con "⇝" [from, to, row] ✗ fixed (Problem (place_of port) "NOT_A_PORT" "this machine has not been started") ("use `start` and give the result the type `" ⧺ show_type (Con "Service" [from, to, row]) ⧺ "`");
       other ✗ Problem (place_of port) "NOT_A_PORT" ("after `@` comes a port or a started machine, and this is " ⧺ show_type other))
       where (t, s1) = infer env port s
 
@@ -883,12 +910,22 @@ stands_in : ℤ × Type × Type × Type × List Type × State → State ✗ Prob
   at, t, from, answer, fails, s                    ↦ require at t (Fun from answer fails False) s
 
 begin_task : Env × ℤ × Expr × State → Type × State ✗ Problem
-  env, _, Name at [w], s  ↦ (task_of (service_of from to fails) (row_of []), s1)   when is_chain env (Name at [w])   where (from, to, fails, _, s1) = chain_type env (Name at [w]) s, _ = is_startable env at w
-  env, _, e, s            ↦ (task_of (running_of t (row_of fails)) (row_of []), s1)                                 where (t, fails, s1) = infer_task env e s ▷ (✗ Ordinary t ✗ not_a_script e t "`start` needs a task or a machine" "start a task such as `start (answer 1)`")
+  env, _, Name at [w], s  ↦ as_machine env (Name at [w]) s ▷ (
+      Some (from, to, fails, _, s1) ↦ (task_of (service_of from to fails) (row_of []), s1) where _ = is_startable env at w;
+      None ↦ begin_running env (Name at [w]) s)
+  env, _, e, s            ↦ begin_running env e s
+
+begin_running : Env × Expr × State → Type × State ✗ Problem
+  env, e, s ↦ (task_of (running_of t (row_of fails)) (row_of []), s1)
+      where (t, fails, s1) = infer_task env e s ▷ (
+            ✗ Ordinary (Con kind _) ✗ Problem (place_of e) "ANSWERS_ONCE" "`start` needs a machine whose rules can be checked for one answer to every input" when kind = "⇝" ∨ kind = "⇝¹";
+            ✗ Ordinary t ✗ not_a_script e t "`start` needs a task or a machine" "start a task such as `start (answer 1)`")
 
 is_startable : Env × ℤ × Text → 𝟙 ✗ Problem
-  Env known _ _, _, w  ↦ ()   when is_steady known w
-  _, at, w             ✗ Problem at "ANSWERS_ONCE" ("`" ⧺ shown_name w ⧺ "` can only be started when every rule sends one answer and goes on with `⇒`, or fails")
+  Env known locals _, at, w ↦ find locals w = None ∧ is_machine_named known source ∧ is_steady known source ▷ (
+      True ↦ ();
+      False ✗ Problem at "ANSWERS_ONCE" ("`" ⧺ shown_name w ⧺ "` can only be started when every rule sends one answer and goes on with `⇒`, or fails"))
+      where source = machine_source known w
 
 await_task : Env × ℤ × Expr × State → Type × State ✗ Problem
   env, _, e, s ↦ traced_in t s1 ▷ (
