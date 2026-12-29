@@ -206,12 +206,18 @@ A cycle becomes one group. The kernel rechecks the result independently.
   Membership evaluates the item once. A closed interval evaluates both endpoints and compares inclusively.
   Text sets compare characters. Union is disjunction and nonmembership negates the result. Set patterns add guards.
 * `shrinks` supplies the measure arm. If the compiler skips a check, require syntactically faultless measures throughout the group.
-  For implicit recursion [find a measure](../src/kernel/recursion.heron) that decreases at every call.
-  Use a proper subtree's size, the sum of two sizes, a guarded decreasing integer, or the distance to a fixed bound or length.
-  A bound must hold on the path to that call. Shadowed names cannot justify a decrease.
+  Otherwise [search for a measure](../src/kernel/recursion.heron). `trust finishes` is no evidence, so it is dropped and the same search runs.
+  [Follow every path](../src/kernel/paths.heron) through the bodies and collect linear facts about integers, lengths and structural sizes.
+  They come from guards, patterns and the meaning of the operations. Each recursive call is recorded with the facts on its path.
+  A component of the measure is a sum or difference of an input, a length, a size or a literal. At every call it stays equal or goes down from at least zero.
+  Calls where it certainly goes down are settled. Repeat for the others, at most four times. A constant rank settles calls between parts that do not call back.
+  [Integer elimination](../src/kernel/inequality.heron) decides the facts. A group whose function is used as a value has no such measure.
+  A function handed to a call sees items of the size of the argument that holds their type parameter, since the callee cannot make others.
+  [Relations between inputs and results](../src/kernel/summaries.heron) of earlier functions are guessed, then dropped until the rest follow from themselves by induction.
+  The search only proposes. Evaluation still compares the measures at each call, and the proof must show that this never faults.
 
 `NotCovered` gives a reason for the first unsupported dependency or root.
-This includes partial functions, `trust finishes`, other recursion plans, function fields in declarations, nested quantifiers,
+This includes partial functions, recursion without a measure, function fields in declarations, nested quantifiers,
 nonliteral pattern bounds, nested fixed array patterns, tasks, scripts, machines, services and ports.
 Unexpanded forms, missing bodies and other primitives such as parallel map, hashing, reflection and raw storage access are outside the translation.
 Claims, laws and module directives have no evaluation rule. Translation makes no claim about unchecked source or resource exhaustion.
@@ -246,5 +252,5 @@ No operation on a `Secret` can fault, and its choices and indices never depend o
 
 Finally prove that translation preserves outcomes and that each omitted check would succeed.
 [The laws](../src/kernel/agreement.heron) compare finite examples with the compiler evaluator and both compilation profiles.
-They cover [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron), [which programs both type checkers accept](../src/kernel/agreement/uses.heron), [secrets](../src/kernel/agreement/secrets.heron) and [floats](../src/kernel/agreement/floats.heron).
+They cover [measures and relations that were found](../src/kernel/agreement/recursion.heron), [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron), [which programs both type checkers accept](../src/kernel/agreement/uses.heron), [secrets](../src/kernel/agreement/secrets.heron) and [floats](../src/kernel/agreement/floats.heron).
 Both sides start from the same elaborated tree, so these laws cannot find a mistake in the elaboration of operators or in the rounding of a float literal.
