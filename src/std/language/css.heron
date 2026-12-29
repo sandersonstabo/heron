@@ -58,7 +58,9 @@ after_line : Array Byte × ℤ → ℤ
   _, at    ↦ at + 1
 
 token_at : Array Byte × ℤ → CssToken × ℤ
-  src, at ↦ any_token_at src at ▷ (token, end ↦ (token, end > #src ▷ (True ↦ #src; False ↦ end)))
+  _, at    ↦ (Sign "", 0)      when at < 0
+  src, at  ↦ (Sign "", #src)   when at ≥ #src
+  src, at  ↦ any_token_at src at ▷ (token, end ↦ (token, end > #src ▷ (True ↦ #src; False ↦ end)))
 
 law token_at
   ∀ first : 0‥10, prefix : Bool. token_at input at = (token, at + #(bytes t))
@@ -75,11 +77,15 @@ law token_at
             9 ↦ ("é", Name "é");
             _ ↦ (".", Sign ".")),
             before = prefix ▷ (True ↦ "ab"; False ↦ ""), input = bytes (before ⧺ t ⧺ ";"), at = #(bytes before)
+  ∀ at : -1‥2. token_at (bytes "a") at = (at ▷ (-1 ↦ (Sign "", 0); 0 ↦ (Name "a", 1); _ ↦ (Sign "", 1))) ∧ token_at [] at = (Sign "", 0)
 
 any_token_at : Array Byte × ℤ → CssToken × ℤ
   src, at ↦ peek src at ▷ (
       b ↦ (Space, skipped src (at + 1) (b ↦ is_blank b)) when is_blank b;
-      b ↦ named_at src at when is_start b ∨ b = 92 ∧ is_escape src at ∨ b = 45 ∧ starts_name src at ∧ ¬ starts_at src at [45, 45, 62];
+      45 ↦ (Sign "-->", at + 3) when starts_at src at [45, 45, 62];
+      0 ↦ named_at src (at + 1) (at + 1) "\u{fffd}";
+      92 ↦ escape_at src (at + 1) ▷ (t, end ↦ named_at src end end t) when is_escape src at;
+      b ↦ named_at src at (at + 1) "" when is_start b ∨ b = 45 ∧ starts_name src at;
       b ↦ number_at src at when is_digit b ∨ (b = 43 ∨ b = 45 ∨ b = 46) ∧ starts_number src at;
       34 ↦ quote_at src 34 (at + 1) (at + 1) "";
       39 ↦ quote_at src 39 (at + 1) (at + 1) "";
@@ -88,17 +94,19 @@ any_token_at : Array Byte × ℤ → CssToken × ℤ
       False ↦ (Sign "#", at + 1));
       64 ↦ starts_name src (at + 1) ▷ (True ↦ name_at src (at + 1) (at + 1) "" ▷ (w, end ↦ (AtName w, end)); False ↦ (Sign "@", at + 1));
       47 ↦ peek src (at + 1) = 42 ▷ (
-      True ↦ place_of src [42, 47] (at + 2) ▷ (end ↦ (Note (text_between src (at + 2) end), end + 2));
+      True ↦ comment_end src (at + 2) ▷ (end ↦ (Note (text_between src (at + 2) end), end + 2));
       False ↦ (Sign "/", at + 1));
-      45 ↦ sign_at src at "-->";
-      60 ↦ sign_at src at "<!--";
+      60 ↦ (Sign "<!--", at + 4) when starts_at src at [60, 33, 45, 45];
       _ ↦ (Sign (text_between src at (at + 1)), at + 1))
 
-sign_at : Array Byte × ℤ × Text → CssToken × ℤ
-  src, at, long ↦ starts_at src at (bytes long) ▷ (True ↦ (Sign long, at + #(bytes long)); False ↦ (Sign (text_between src at (at + 1)), at + 1))
+comment_end : Array Byte × ℤ → ℤ
+  src, at  ↦ first_place src 42 at ▷ (
+      end ↦ end when end ≥ #src ∨ peek src (end + 1) = 47;
+      end ↦ comment_end src (end + 1))   when at < #src
+  _, at    ↦ at
 
 name_at : Array Byte × ℤ × ℤ × Text → Text × ℤ
-  shrinks src, _, at, _ ↦ #src - at
+  src, from, at, found  ↦ (found ⧺ text_between src from at, at)   when at ≥ #src
   src, from, at, found  ↦ skipped src at (b ↦ is_part b ∧ b ≠ 0) ▷ (end ↦ peek src end = 0 ▷ (
       True ↦ name_at src (end + 1) (end + 1) (found ⧺ text_between src from end ⧺ "\u{fffd}");
       False ↦ is_escape src end ▷ (
@@ -131,17 +139,21 @@ letter : ℤ → Text
   n  ↦ text (scalar n)   when n ∈ 0xe000‥0x10ffff
   _  ↦ "\u{fffd}"
 
-named_at : Array Byte × ℤ → CssToken × ℤ
-  src, at ↦ name_at src at at "" ▷ (w, end ↦ peek src end = 40 ▷ (
+named_at : Array Byte × ℤ × ℤ × Text → CssToken × ℤ
+  src, from, at, found ↦ name_at src from at found ▷ (w, end ↦ peek src end = 40 ▷ (
       False ↦ (Name w, end);
       True ↦ #(bytes w) = 3 ∧ lower w = "url" ▷ (
       False ↦ (Call w, end + 1);
-      True ↦ skipped src (end + 1) (b ↦ is_blank b) ▷ (start ↦ peek src start = 34 ∨ peek src start = 39 ▷ (
-      True ↦ (Call w, start > end + 1 ▷ (True ↦ start - 1; False ↦ start));
+      True ↦ url_start src (end + 1) ▷ (start, before ↦ peek src start = 34 ∨ peek src start = 39 ▷ (
+      True ↦ (Call w, before);
       False ↦ url_at src start start "")))))
 
+url_start : Array Byte × ℤ → ℤ × ℤ
+  src, at  ↦ is_blank (peek src (at + 1)) ▷ (True ↦ url_start src (at + 1); False ↦ (at + 1, at))   when at < #src ∧ is_blank (peek src at)
+  _, at    ↦ (at, at)
+
 url_at : Array Byte × ℤ × ℤ × Text → CssToken × ℤ
-  shrinks src, _, at, _ ↦ #src - at
+  src, from, at, found  ↦ (Url (found ⧺ text_between src from at), at)   when at ≥ #src
   src, from, at, found  ↦ skipped src at is_url_part ▷ (end ↦ found ⧺ text_between src from end ▷ (found ↦ peek src end ▷ (
       -1 ↦ (Url found, end);
       41 ↦ (Url found, end + 1);
@@ -154,11 +166,11 @@ is_url_part : Byte → Bool
   b ↦ b > 32 ∧ b ≠ 34 ∧ b ≠ 39 ∧ b ≠ 40 ∧ b ≠ 41 ∧ b ≠ 92 ∧ b ≠ 127
 
 bad_url_at : Array Byte × ℤ → CssToken × ℤ
-  shrinks src, at ↦ #src - at
+  src, at  ↦ (BadUrl, at)   when at ≥ #src
   src, at  ↦ skipped src at (b ↦ b ≠ 41 ∧ b ≠ 92) ▷ (end ↦ peek src end = 92 ▷ (True ↦ bad_url_at src (end + 2); False ↦ (BadUrl, end + 1)))
 
 quote_at : Array Byte × Byte × ℤ × ℤ × Text → CssToken × ℤ
-  shrinks src, _, _, at, _ ↦ #src - at
+  src, _, from, at, found     ↦ (Quote (found ⧺ text_between src from at), at)   when at ≥ #src
   src, mark, from, at, found  ↦ skipped src at (b ↦ b ≠ mark ∧ b ≠ 92 ∧ b ≠ 0 ∧ ¬ is_line b) ▷ (end ↦ found ⧺ text_between src from end ▷ (found ↦ peek src end ▷ (
       -1 ↦ (Quote found, end);
       0 ↦ quote_at src mark (end + 1) (end + 1) (found ⧺ "\u{fffd}");
@@ -175,7 +187,8 @@ number_at : Array Byte × ℤ → CssToken × ℤ
       False ↦ peek src end = 37 ▷ (True ↦ (Percent d, end + 1); False ↦ (Amount d, end)))))
 
 number_end : Array Byte × ℤ → ℤ
-  src, at ↦ digits_end src (at + (is_digit (peek src at) ∨ peek src at = 46 ▷ (True ↦ 0; False ↦ 1))) ▷ (whole_end ↦
+  src, at  ↦ power_end src (digits_end src (at + 1))   when peek src at = 46
+  src, at  ↦ digits_end src (at + 1) ▷ (whole_end ↦
       (peek src whole_end = 46 ∧ is_digit (peek src (whole_end + 1)) ▷ (True ↦ digits_end src (whole_end + 1); False ↦ whole_end)) ▷ (end ↦ power_end src end))
 
 power_end : Array Byte × ℤ → ℤ
@@ -189,9 +202,14 @@ digits_end : Array Byte × ℤ → ℤ
 css_tokens : Text → List CssToken
   t ↦ bytes t ▷ (src ↦ each_token src 0 [])
 
+law css_tokens
+  ∀ spaced : Bool, closed : Bool, first : Bool. css_tokens input = [Name w, Space, Call "url"] ⧺ gap ⧺ [Quote "a", Sign ")", Note "b"]
+      where name = first ▷ (True ↦ "\\78"; False ↦ "\u{0}"), w = first ▷ (True ↦ "x"; False ↦ "\u{fffd}"),
+            space = spaced ▷ (True ↦ "  "; False ↦ ""), gap = spaced ▷ (True ↦ [Space]; False ↦ []),
+            input = name ⧺ "  url(" ⧺ space ⧺ "'a')/*b" ⧺ (closed ▷ (True ↦ "*/"; False ↦ ""))
+
 each_token : Array Byte × ℤ × List CssToken → List CssToken
-  shrinks src, at, _ ↦ #src - at
-  src, at, found  ↦ at ≥ #src ▷ (True ↦ reverse found; False ↦ token_at src at ▷ (token, after ↦ each_token src after (token ∷ found)))
+  src, at, found ↦ at ≥ #src ▷ (True ↦ reverse found; False ↦ any_token_at src at ▷ (token, after ↦ each_token src after (token ∷ found)))
 
 css_values : Text → List CssToken
   t ↦ bytes t ▷ (src ↦ values_from src 0)
@@ -200,32 +218,17 @@ values_from : Array Byte × ℤ → List CssToken
   src, at ↦ each_value src at [] [] 0
 
 each_value : Array Byte × ℤ × List CssToken × List Opened × ℤ → List CssToken
-  shrinks src, at, _, _, _ ↦ (#src - at, 0)
-  src, at, found, open, depth  ↦ at ≥ #src ▷ (
+  src, at, found, open, depth ↦ at ≥ #src ▷ (
       True ↦ closed_all found open;
-      False ↦ token_at src at ▷ (token, after ↦ token ▷ (
+      False ↦ any_token_at src at ▷ (token, after ↦ token ▷ (
           Note _ ↦ each_value src after found open depth;
           Space ↦ each_value src after (found ▷ (Space ∷ _ ↦ found; _ ↦ Space ∷ found)) open depth;
-          Call _ ↦ opens src after found open depth token;
-          Sign "(" ↦ opens src after found open depth token;
-          Sign "[" ↦ opens src after found open depth token;
-          Sign "{" ↦ opens src after found open depth token;
-          Sign ")" ↦ closes src after found open depth token;
-          Sign "]" ↦ closes src after found open depth token;
-          Sign "}" ↦ closes src after found open depth token;
+          Call _ ↦ each_value src after [] (Opened token found ∷ open) (depth + 1) when depth < deepest;
+          Sign w ↦ each_value src after [] (Opened token found ∷ open) (depth + 1) when depth < deepest ∧ (w = "(" ∨ w = "[" ∨ w = "{");
+          Sign _ ↦ open ▷ (
+              Opened by before ∷ rest ↦ each_value src after (joined by found ∷ before) rest (depth - 1) when is_end by token;
+              _ ↦ each_value src after (token ∷ found) open depth);
           _ ↦ each_value src after (token ∷ found) open depth)))
-
-opens : Array Byte × ℤ × List CssToken × List Opened × ℤ × CssToken → List CssToken
-  shrinks src, at, _, _, _, _ ↦ (#src - at, 1)
-  src, at, found, open, depth, token  ↦ depth ≥ deepest ▷ (
-      True ↦ each_value src at (token ∷ found) open depth;
-      False ↦ each_value src at [] (Opened token found ∷ open) (depth + 1))
-
-closes : Array Byte × ℤ × List CssToken × List Opened × ℤ × CssToken → List CssToken
-  shrinks src, at, _, _, _, _ ↦ (#src - at, 1)
-  src, at, found, open, depth, token  ↦ open ▷ (
-      Opened by before ∷ rest ↦ each_value src at (joined by found ∷ before) rest (depth - 1) when is_end by token;
-      _ ↦ each_value src at (token ∷ found) open depth)
 
 is_end : CssToken × CssToken → Bool
   Call _, Sign ")"    ↦ True
@@ -372,7 +375,7 @@ character_ranges : List CssToken → Maybe (List (ℤ × ℤ))
   tokens ↦ bytes (values_text tokens) ▷ (src ↦ each_range src 0 [])
 
 each_range : Array Byte × ℤ × List (ℤ × ℤ) → Maybe (List (ℤ × ℤ))
-  shrinks src, at, _ ↦ #src - at
+  src, from, _      ↦ None   when from ≥ #src
   src, from, found  ↦ skipped src from (b ↦ is_blank b) ▷ (at ↦ (peek src at = 85 ∨ peek src at = 117) ∧ peek src (at + 1) = 43 ▷ (
       False ↦ None;
       True ↦ hex_end src (at + 2) (at + 8) ▷ (hex ↦ marks_end src hex (at + 8) ▷ (marks ↦ marks = at + 2 ▷ (
