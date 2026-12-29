@@ -38,6 +38,9 @@ law parallel
       where cpu = with_vector (idle [(0, -1)] []) 3 (-1)
   ∀ x : 0‥2. parallel (octets (vex (Opcode Map0f Pf2 True 0x92) False 1 0 (v.Register 0))) cpu = Went [] (with_mask cpu 1 x)
       ∧ parallel (octets (vex (Opcode Map0f Pf2 True 0x93) False 0 0 (v.Register 2))) cpu = Went [] (with_register cpu 0 (65535 - x))
+      ∧ parallel (octets (vex (Opcode Map0f NoPrefix True 0x45) True 3 1 (v.Register 2))) cpu = Went [] (with_mask cpu 3 65535)
+      ∧ parallel (octets (v.vex_byte (Opcode Map0f P66 False 0x71) True 2 4 (v.Register 5) 4)) (with_vector cpu 5 (x * 16 + 0xF0 * 65536)) = Went [] (with_vector (with_vector cpu 5 (x * 16 + 0xF0 * 65536)) 4 (x + 0x0F * 65536))
+      ∧ parallel (octets (evex_byte (Opcode Map0f P66 False 0x71) Zmm Unmasked 2 4 (v.Register 5) 4)) (with_vector cpu 5 (x * 16 + 0xF0 * 65536)) = Went [] (with_vector (with_vector cpu 5 (x * 16 + 0xF0 * 65536)) 4 (x + 0x0F * 65536))
       ∧ every [False, True] (wide ↦ parallel (octets (vex (Opcode Map0f NoPrefix wide 0x98) False 1 0 (v.Register 2))) cpu = Went [] (cpu {flags = Flags (Some (¬ wide)) (Some False) (Some False) (Some False)}))
       where cpu = with_mask (with_mask (idle [(0, x)] []) 1 x) 2 (65535 - x)
   ∀ x : 1‥2. every [False, True] (long ↦
@@ -119,6 +122,8 @@ applied : Instruction × Cpu → Step
   Instruction (Opcode Map0f NoPrefix wide 0x98) 128 to 0 (Whole r) 0 False rest, cpu  ↦ Went rest (cpu {flags = Flags (Some (bits = bound - 1)) (Some (bits = 0)) (Some False) (Some False)})
       when to < 8 ∧ r < 8
       where bound = wide ▷ (True ↦ 2^64; False ↦ 2^16), bits = (mask cpu to ∨ mask cpu r) mod bound
+  Instruction (Opcode Map0f NoPrefix True 0x45) 256 to a (Whole b) 0 False rest, cpu  ↦ Went rest (with_mask cpu to ((mask cpu a ∨ mask cpu b) mod 2^64))   when to < 8 ∧ a < 8 ∧ b < 8
+  Instruction (Opcode Map0f P66 False 0x71) size 2 to (Whole from) 0 False (n ∷ rest), cpu  ↦ Went rest (with_vector cpu to (across (size / 16) 16 (vector cpu from mod 2^size) 0 (x, _ ↦ n mod 256 ≥ 16 ▷ (True ↦ 0; False ↦ x / 2^(n mod 256)))))
   Instruction (Opcode Map38 Pf3 False 0x29) 512 to 0 (Whole r) 0 False rest, cpu  ↦ Went rest (with_mask cpu to (signs 64 (vector cpu r)))   when to < 8
   Instruction (Opcode Map38 P66 False 0x78) 512 to 0 from 0 False rest, cpu  ↦ fetched_lane cpu to from 512 8 rest
   Instruction (Opcode Map38 P66 False 0x5A) size to 0 from 0 False rest, cpu  ↦ fetched_lane cpu to from size 128 rest                       when size ≥ 256
@@ -160,7 +165,7 @@ operation : Instruction × Cpu × ℤ × ℤ → Step
   Instruction (Opcode Map3a P66 wide op) 512 to _ from _ False (p ∷ rest), cpu, a, active  ↦ compared cpu to a from width (op mod 2 = 1) p active rest
       when to < 8 ∧ (op = 0x3E ∨ op = 0x3F ∨ (op = 0x1E ∨ op = 0x1F) ∧ ¬ wide)
       where width = op < 0x20 ▷ (True ↦ 32; False ↦ wide ▷ (True ↦ 16; False ↦ 8))
-  Instruction (Opcode Map38 P66 False 0x26) 512 to _ (Whole r) 0 False rest, cpu, a, _  ↦ Went rest (with_mask cpu to (packed_bits 64 8 a (vector cpu r) (x, y ↦ (x ∧ y) ≠ 0)))   when to < 8
+  Instruction (Opcode Map38 P66 False 0x26) 512 to _ (Whole r) _ False rest, cpu, a, active  ↦ Went rest (with_mask cpu to (active ∧ packed_bits 64 8 a (vector cpu r) (x, y ↦ (x ∧ y) ≠ 0)))   when to < 8
   Instruction (Opcode Map0f P66 False 0x74) 512 to _ from _ False rest, cpu, a, active  ↦ compared cpu to a from 8 False 0 active rest                        when to < 8
   Instruction (Opcode Map0f P66 False 0x64) 512 to _ from _ False rest, cpu, a, active  ↦ compared cpu to a from 8 True 6 active rest                         when to < 8
   ins, cpu, a, active  ↦ operand cpu ins.right ins.size 8 (2^64 - 1) ▷ (
@@ -178,11 +183,13 @@ calculated : Instruction × Cpu × ℤ × ℤ × ℤ → Step
   _, _, _, _, _  ↦ lost
 
 combined : Opcode × (128‥512) × ℤ × ℤ → Maybe ℤ
-  Opcode Map0f P66 False 0xDB, 512, a, b   ↦ Some (a ∧ b)
+  Opcode Map0f P66 False 0xDB, _, a, b     ↦ Some (a ∧ b)
   Opcode Map38 P66 False 0, size, a, b     ↦ Some (shuffled (size / 128) a b)
   Opcode Map0f P66 False 0xEF, 512, a, b   ↦ Some (a ⊕ b)
+  Opcode Map0f P66 False 0xF8, size, a, b  ↦ Some (across (size / 8) 8 a b (x, y ↦ x - y))
+  Opcode Map0f P66 False 0xFC, size, a, b  ↦ Some (across (size / 8) 8 a b (x, y ↦ x + y))
   Opcode Map38 P66 True 0x83, 512, a, b    ↦ Some (across 8 64 a b shifted_bytes)
-  Opcode Map0f P66 wide 0xEB, size, a, b   ↦ Some (a ∨ b)                             when size = 256 ∧ ¬ wide ∨ size = 512
+  Opcode Map0f P66 wide 0xEB, size, a, b   ↦ Some (a ∨ b)                             when size < 512 ∧ ¬ wide ∨ size = 512
   Opcode Map0f P66 wide 0xD4, size, a, b   ↦ Some (across (size / 64) 64 a b (x, y ↦ x + y))   when size = 256 ∧ ¬ wide ∨ size = 512 ∧ wide
   Opcode Map0f P66 wide 0xFB, size, a, b   ↦ Some (across (size / 64) 64 a b (x, y ↦ x - y))   when size = 256 ∧ ¬ wide ∨ size = 512 ∧ wide
   Opcode Map38 P66 wide 0x28, size, a, b   ↦ Some (across (size / 64) 64 a b times)   when size = 256 ∧ ¬ wide ∨ size = 512 ∧ wide
@@ -196,7 +203,11 @@ combined : Opcode × (128‥512) × ℤ × ℤ → Maybe ℤ
 
 law combined
   ∀ x : 1‥3. combined (Opcode Map0f P66 False 0xDB) 512 (x + 4) (x + 8) = Some x
+      ∧ combined (Opcode Map0f P66 False 0xDB) 256 (x + 4) (x + 8) = Some x
       ∧ combined (Opcode Map0f P66 False 0xEB) 512 (x + 4) (x + 8) = Some (x + 12)
+      ∧ combined (Opcode Map0f P66 False 0xEB) 128 (x + 4) (x + 8) = Some (x + 12)
+      ∧ combined (Opcode Map0f P66 False 0xF8) 512 (x + 256) (x + 1) = Some 511
+      ∧ combined (Opcode Map0f P66 False 0xFC) 256 (255 + x * 256) (1 + x * 256) = Some (2 * x * 256)
       ∧ every [128, 256, 512] (width ↦ combined (Opcode Map38 P66 False 0) width (x * 256 + 7 * 2^136) (0x8011 * (2^128 + 1)) = Some (x + (width > 128 ▷ (True ↦ 7 * 2^128; False ↦ 0))))
   ∀ x : 1‥2. every [(256, False), (512, True)] (size, wide ↦
       combined (Opcode Map0f P66 wide 0xEB) size x 4 = Some (x + 4)
