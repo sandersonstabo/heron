@@ -209,7 +209,7 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
   });
 });
 
-test.each(["debug", "release"])("scripts share one connection in %s, and a failure stays with the one who asked", async (profile) => {
+test.skipIf(distribution === "").each(["debug", "release"])("scripts share one connection in %s, and a failure stays with the one who asked", async (profile) => {
   const program = new_path("shared");
   invoke(compiler(), "build", "--profile=" + profile, join(root, "shared.heron"), program);
   const taken = "SQLite error 2067. UNIQUE constraint failed: notes.title";
