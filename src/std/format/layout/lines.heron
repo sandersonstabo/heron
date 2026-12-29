@@ -1,0 +1,154 @@
+gives layout_lines
+
+use std/language/guest
+use std/text/text (repeat)
+
+Token = Named Text ⊎ Mark Text ⊎ Quoted Text ⊎ Given Part ⊎ Break ⊎ Comma
+Kind  = Case ⊎ Field ℤ (List Part) (List Part) ⊎ Other ⊎ Empty
+Row   = Row Kind (List Part)
+
+word = 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ "_"
+
+layout_lines : List Part × ℤ → List Line
+  parts, width ↦ keep_rows (rows_of (bits_of parts ▷ cut)) ▷ (
+      []      ↦ [];
+      [first] ↦ one_line (tokens_text first) width ▷ (
+          True  ↦ [Line 0 (tokens_text first)];
+          False ↦ split_rows first);
+      rows    ↦ laid rows)
+
+keep_rows : List (List Token) → List (List Token)
+  rows ↦ balanced rows ▷ (
+      True  ↦ single_blanks (trimmed (reverse (trimmed (reverse rows))));
+      False ↦ [])
+
+trimmed : List (List Token) → List (List Token)
+  [] ∷ rows  ↦ trimmed rows
+  rows       ↦ rows
+
+single_blanks : List (List Token) → List (List Token)
+  []          ↦ []
+  row ∷ rows  ↦ row = [] ∧ starts_blank rows ▷ (
+      True  ↦ single_blanks rows;
+      False ↦ row ∷ single_blanks rows)
+
+starts_blank : List (List Token) → Bool
+  [] ∷ _  ↦ True
+  _       ↦ False
+
+balanced : List (List Token) → Bool
+  []          ↦ True
+  row ∷ rows  ↦ fold row 0 (n, token ↦ token ▷ (Mark "(" ↦ n + 1; Mark ")" ↦ n - 1; _ ↦ n)) = 0
+      ∧ balanced rows
+
+rows_of : List Token → List (List Token)
+  tokens ↦ fold tokens ([], []) ((done, row), token ↦ token ▷ (
+          Break ↦ (reverse row ∷ done, []);
+          Comma ↦ (done, []) when row = [];
+          _     ↦ (done, token ∷ row)))
+      ▷ (done, row ↦ reverse (reverse row ∷ done))
+
+one_line : List Part × ℤ → Bool
+  parts, width ↦ fold parts 0 (n, part ↦ n + part_width part) ≤ width
+
+split_rows : List Token → List Line
+  row ↦ laid
+      (fold row ([], [], 0) ((done, open, depth), token ↦ token ▷ (
+              Comma    ↦ (reverse open ∷ done, [], depth) when depth = 0;
+              Mark "(" ↦ (done, token ∷ open, depth + 1);
+              Mark ")" ↦ (done, token ∷ open, depth - 1);
+              _        ↦ (done, token ∷ open, depth)))
+          ▷ (done, open, _ ↦ keep (reverse (reverse open ∷ done)) (row ↦ row ≠ []))
+          ▷ headed)
+
+headed : List (List Token) → List (List Token)
+  (Named tag ∷ Named name ∷ Mark ":" ∷ row) ∷ rows  ↦
+      [Named tag] ∷ (Named name ∷ Mark ":" ∷ row) ∷ rows
+  rows  ↦ rows
+
+laid : List (List Token) → List Line
+  []            ↦ []
+  first ∷ rows  ↦ Line 0 (tokens_text first)
+      ∷ grouped (map rows kind_of) (starts_large first ▷ (True ↦ 1; False ↦ 2)) [] ⧺ [Line 0 []]
+
+starts_large : List Token → Bool
+  Named w ∷ _  ↦ is_large w
+  _            ↦ False
+
+is_large : Text → Bool
+  w ↦ w ▷ first_large
+
+first_large : Char ⇝¹ Bool
+  First
+  First ? _ ∈ 'A'‥'Z'  ! True
+  First ? _            ! False
+
+kind_of : List Token → Row
+  []  ↦ Row Empty []
+  Named n ∷ Mark "=" ∷ Named tag ∷ row  ↦
+      Row Case (tokens_text (Named n ∷ Mark "=" ∷ Named tag ∷ row))
+      when is_large tag
+  Named name ∷ Mark ":" ∷ row           ↦ Row (Field (scalars name) [Raw name] (tokens_text row)) []
+  row  ↦ Row Other (tokens_text row)
+
+grouped : List Row × ℤ × List (ℤ × List Part × List Part) → List Line
+  Row (Field n name form) _ ∷ rows, level, fields  ↦ grouped rows level ((n, name, form) ∷ fields)
+  Row Empty _ ∷ rows, level, fields                ↦
+      aligned (reverse fields) level ⧺ [Line 0 []] ⧺ grouped rows level []
+  Row Case parts ∷ rows, level, fields             ↦
+      aligned (reverse fields) level ⧺ [Line 1 parts] ⧺ grouped rows level []
+  Row _ parts ∷ rows, level, fields                ↦
+      aligned (reverse fields) level ⧺ [Line level parts] ⧺ grouped rows level []
+  [], level, fields                                ↦ aligned (reverse fields) level
+
+aligned : List (ℤ × List Part × List Part) × ℤ → List Line
+  fields, level ↦ map fields (n, name, form ↦
+      Line level (joined_parts (name ⧺ [Raw (repeat " " (column - n) ⧺ " : ")] ⧺ form)))
+      where column = fold fields 0 (most, (n, _, _) ↦ n > most ▷ (True ↦ n; False ↦ most))
+
+tokens_text : List Token → List Part
+  tokens ↦ fold tokens ([], "") ((parts, before), token ↦ (
+          part_of token ∷ Raw (space_between before (shown token)) ∷ parts,
+          tight_after before (shown token)))
+      ▷ (parts, _ ↦ joined_parts (reverse parts))
+
+part_of : Token → Part
+  Given part  ↦ part
+  token       ↦ Raw (shown token)
+
+shown : Token → Text
+  Named w   ↦ w
+  Mark w    ↦ w
+  Quoted w  ↦ w
+  Given _   ↦ "⟨"
+  Break     ↦ ""
+  Comma     ↦ ","
+
+tight_after : Text × Text → Text
+  before, "-"  ↦ before = "" ∨ before = "=" ∨ before = "(" ∨ before = "," ▷ (
+      True  ↦ "(";
+      False ↦ "-")
+  _, w         ↦ w
+
+space_between : Text × Text → Text
+  "", _   ↦ ""
+  "(", _  ↦ ""
+  _, ")"  ↦ ""
+  _, ","  ↦ ""
+  _, _    ↦ " "
+
+cut : Bit ⇝ Token
+  Read
+  Read    ? ⊣                     ⇒ ⊣
+  Read    ? Slot _ n w            ! Given (Hole n w)   ⇒ Read
+  Read    ? Sign _ '\n'           ! Break              ⇒ Read
+  Read    ? Sign _ (_ ∈ " \t\r")  ⇒ Read
+  Read    ? Sign _ ','            ! Comma              ⇒ Read
+  Read    ? Sign _ (c ∈ word)     ⇒ Name (text c)
+  Read    ? Sign _ '"'            ⇒ Quote "\""
+  Read    ? Sign _ c              ! Mark (text c)      ⇒ Read
+  Name w  ? Sign _ (c ∈ word)     ⇒ Name (w ⧺ text c)
+  Name w  ? _                     ! Named w            ⇒ Read ↩
+  Quote w ? Sign _ '"'            ! Quoted (w ⧺ "\"")  ⇒ Read
+  Quote w ? Sign _ c              ⇒ Quote (w ⧺ text c)
+  Quote w ? _                     ! Quoted w           ⇒ Read ↩
