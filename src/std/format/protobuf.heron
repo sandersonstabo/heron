@@ -1,6 +1,7 @@
 gives decode, encode, schema, schema_of, message_plain, message_bytes, Wire ⊎, wire_at, number_field, bytes_field, delimited, delimited_at
 
 use std/data/array (array_of)
+use std/data/list (range)
 use std/data/map (Map)
 use std/data/map as maps
 use std/data/table
@@ -89,13 +90,22 @@ group_end : Array Byte × ℤ × ℤ × List ℤ → ℤ × ℤ ✗ BadData
           False ↦ wire_at src at end ▷ (_, _, after ↦ group_end src after end open))))
 
 message_plain : Schema × Text × Array Byte → Plain ✗ BadData ⊎ UnknownType
-  s, name, src ↦ find s.messages name ▷ (Some m ↦ read_message s m src [(0, #src)] 0; None ✗ UnknownType name)
+  s, name, src ↦ find s.messages name ▷ (Some m ↦ read_message s m src [(0, #src)] 100; None ✗ UnknownType name)
+
+law message_plain
+  ∀ n : 99‥101. message_plain s "node" src ▷ (
+      Fields [("child", Fields _)] ↦ n ≤ 100;
+      _ ↦ False;
+      ✗ BadData at _ ↦ n = 101 ∧ at = #src;
+      ✗ _ ↦ False)
+      where child = Field "child" 1 (Inside "node") Explicit False "" None 0,
+            message = Message "node" (maps.map_from [(1, child)]), s = Schema (put empty "node" message) empty,
+            src = fold (range 1 n) (bytes "") (b, _ ↦ bytes_field 1 b)
 
 read_message : Schema × Message × Array Byte × List (ℤ × ℤ) × ℤ → Plain ✗ BadData
-  trust finishes
-  s, m, src, spans, depth  ↦ depth > 100 ▷ (
+  s, m, src, spans, levels ↦ levels < 0 ▷ (
       True ✗ BadData (spans ▷ ((at, _) ∷ _ ↦ at; [] ↦ 0)) "messages can stand inside each other up to 100 deep";
-      False ↦ each_span s m src spans (Gathered {found = maps.empty, last = empty}) ▷ (all ↦ Fields (each_field s (maps.values m.fields) src all.found depth)))
+      False ↦ each_span s m src spans (Gathered {found = maps.empty, last = empty}) ▷ (all ↦ Fields (each_field s (maps.values m.fields) src all.found levels)))
 
 each_span : Schema × Message × Array Byte × List (ℤ × ℤ) × Gathered → Gathered ✗ BadData
   _, _, _, [], all                  ↦ all
@@ -153,33 +163,33 @@ wire_kind : Kind → ℤ
 as_signed : ℤ × ℤ → ℤ
   n, size ↦ n mod size ▷ (m ↦ m * 2 ≥ size ▷ (True ↦ m - size; False ↦ m))
 
-each_field : Schema × List Field × Array Byte × Map ℤ (List Wire) × ℤ → List (Text × Plain) ✗ BadData
-  _, [], _, _, _                  ↦ []
-  s, f ∷ rest, src, found, depth  ↦ (maps.find found f.number ▷ (Some wires ↦ given_field s f src wires depth; None ↦ missing_field s f (#src))) ⧺ each_field s rest src found depth
+each_field : Schema × List Field × Array Byte × Map ℤ (List Wire) × ℕ → List (Text × Plain) ✗ BadData
+  _, [], _, _, _                   ↦ []
+  s, f ∷ rest, src, found, levels  ↦ (maps.find found f.number ▷ (Some wires ↦ given_field s f src wires levels; None ↦ missing_field s f (#src))) ⧺ each_field s rest src found levels
 
-given_field : Schema × Field × Array Byte × List Wire × ℤ → List (Text × Plain) ✗ BadData
-  s, f, src, wires, depth ↦ (f.kind, f.presence) ▷ (
-      Mapped k v, _ ↦ [(f.name, Row (each_entry s k v src (reverse wires) depth empty []))];
-      kind, Many ↦ [(f.name, Row (each_item s kind src (reverse wires) depth []))];
-      Inside w, _ ↦ [(f.name, inner_message s w src (reverse wires) depth)];
-      Grouped w, _ ↦ [(f.name, inner_message s w src (reverse wires) depth)];
-      kind, _ ↦ wires ▷ (wire ∷ _ ↦ [(f.name, plain_of s kind src wire depth)]; [] ↦ []))
+given_field : Schema × Field × Array Byte × List Wire × ℕ → List (Text × Plain) ✗ BadData
+  s, f, src, wires, levels ↦ (f.kind, f.presence) ▷ (
+      Mapped k v, _ ↦ [(f.name, Row (each_entry s k v src (reverse wires) levels empty []))];
+      kind, Many ↦ [(f.name, Row (each_item s kind src (reverse wires) levels []))];
+      Inside w, _ ↦ [(f.name, inner_message s w src (reverse wires) levels)];
+      Grouped w, _ ↦ [(f.name, inner_message s w src (reverse wires) levels)];
+      kind, _ ↦ wires ▷ (wire ∷ _ ↦ [(f.name, plain_of s kind src wire levels)]; [] ↦ []))
 
-inner_message : Schema × Text × Array Byte × List Wire × ℤ → Plain ✗ BadData
-  s, w, src, wires, depth ↦ find s.messages w ▷ (Some m ↦ read_message s m src (map wires span_of) (depth + 1); None ↦ Fields [])
+inner_message : Schema × Text × Array Byte × List Wire × ℕ → Plain ✗ BadData
+  s, w, src, wires, levels ↦ find s.messages w ▷ (Some m ↦ read_message s m src (map wires span_of) (levels - 1); None ↦ Fields [])
 
 span_of : Wire → ℤ × ℤ
   Within from end  ↦ (from, end)
   Group from end   ↦ (from, end)
   _                ↦ (0, 0)
 
-each_item : Schema × Kind × Array Byte × List Wire × ℤ × List Plain → List Plain ✗ BadData
-  _, _, _, [], _, found                    ↦ reverse found
-  s, kind, src, wire ∷ rest, depth, found  ↦ (wire, wire_kind kind) ▷ (
-      Within from end, 0 ↦ each_item s kind src rest depth (packed_numbers s kind src from end found);
-      Within from end, 1 ↦ each_item s kind src rest depth (packed_fixed s kind src from end 8 found);
-      Within from end, 5 ↦ each_item s kind src rest depth (packed_fixed s kind src from end 4 found);
-      _, _ ↦ each_item s kind src rest depth (plain_of s kind src wire depth ∷ found))
+each_item : Schema × Kind × Array Byte × List Wire × ℕ × List Plain → List Plain ✗ BadData
+  _, _, _, [], _, found                     ↦ reverse found
+  s, kind, src, wire ∷ rest, levels, found  ↦ (wire, wire_kind kind) ▷ (
+      Within from end, 0 ↦ each_item s kind src rest levels (packed_numbers s kind src from end found);
+      Within from end, 1 ↦ each_item s kind src rest levels (packed_fixed s kind src from end 8 found);
+      Within from end, 5 ↦ each_item s kind src rest levels (packed_fixed s kind src from end 4 found);
+      _, _ ↦ each_item s kind src rest levels (plain_of s kind src wire levels ∷ found))
 
 packed_numbers : Schema × Kind × Array Byte × ℤ × ℤ × List Plain → List Plain ✗ BadData
   s, kind, src, at, end, found ↦ at ≥ end ▷ (
@@ -192,15 +202,15 @@ packed_fixed : Schema × Kind × Array Byte × ℤ × ℤ × (4‥8) × List Pla
       True ↦ found;
       False ↦ at + size > end ▷ (True ✗ BadData at "the content ends inside a number"; False ↦ packed_fixed s kind src (at + size) end size (number_plain s kind (little_at src at size) ∷ found)))
 
-plain_of : Schema × Kind × Array Byte × Wire × ℤ → Plain ✗ BadData
-  s, kind, src, wire, depth ↦ (wire, kind) ▷ (
+plain_of : Schema × Kind × Array Byte × Wire × ℕ → Plain ✗ BadData
+  s, kind, src, wire, levels ↦ (wire, kind) ▷ (
       Varint n, _ ↦ number_plain s kind n;
       Eight n, _ ↦ number_plain s kind n;
       Four n, _ ↦ number_plain s kind n;
       Within from end, Octets ↦ Blob (content_part src from (end - from));
       Within from end, Str ↦ text_of_bytes (content_part src from (end - from)) ▷ (Some t ↦ Words t; None ✗ BadData from "these bytes are not UTF-8");
-      _, Inside w ↦ inner_message s w src [wire] depth;
-      _, Grouped w ↦ inner_message s w src [wire] depth;
+      _, Inside w ↦ inner_message s w src [wire] levels;
+      _, Grouped w ↦ inner_message s w src [wire] levels;
       _, _ ↦ NoValue)
 
 number_plain : Schema × Kind × ℤ → Plain
@@ -219,10 +229,10 @@ number_plain : Schema × Kind × ℤ → Plain
       Chosen w ↦ as_signed n (2^32) ▷ (n ↦ find s.choices w ▷ (Some c ↦ maps.find c.names n ▷ (Some w ↦ Words w; None ↦ Number n); None ↦ Number n));
       _ ↦ Number n)
 
-each_entry : Schema × Kind × Kind × Array Byte × List Wire × ℤ × Table 𝟙 × List Plain → List Plain ✗ BadData
-  s, k, v, src, wires, depth, _, found ↦ wires ▷ (
+each_entry : Schema × Kind × Kind × Array Byte × List Wire × ℕ × Table 𝟙 × List Plain → List Plain ✗ BadData
+  s, k, v, src, wires, levels, _, found ↦ wires ▷ (
       [] ↦ latest found empty [];
-      wire ∷ rest ↦ entry_of s k v src (span_of wire) depth ▷ (entry ↦ each_entry s k v src rest depth empty (entry ▷ (Some p ↦ p ∷ found; None ↦ found))))
+      wire ∷ rest ↦ entry_of s k v src (span_of wire) levels ▷ (entry ↦ each_entry s k v src rest levels empty (entry ▷ (Some p ↦ p ∷ found; None ↦ found))))
 
 latest : List Plain × Table 𝟙 × List Plain → List Plain
   [], _, kept           ↦ kept
@@ -234,14 +244,14 @@ key_text : Plain → Text
   Truth b   ↦ b ▷ (True ↦ "true"; False ↦ "false")
   _         ↦ ""
 
-entry_of : Schema × Kind × Kind × Array Byte × (ℤ × ℤ) × ℤ → Maybe Plain ✗ BadData
-  s, k, v, src, span, depth ↦ Field {name = "key", number = 1, kind = k, presence = Implicit, packed = False, one_of = "", fallback = None, at = 0} ▷ (key ↦
+entry_of : Schema × Kind × Kind × Array Byte × (ℤ × ℤ) × ℕ → Maybe Plain ✗ BadData
+  s, k, v, src, span, levels ↦ Field {name = "key", number = 1, kind = k, presence = Implicit, packed = False, one_of = "", fallback = None, at = 0} ▷ (key ↦
       key {name = "value", number = 2, kind = v} ▷ (inner ↦ Message {name = "", fields = maps.map_from [(1, key), (2, inner)]} ▷ (m ↦
       has_strange_choice s v src span ▷ (
           True ↦ None;
-          False ↦ read_message s m src [span] (depth + 1) ▷ (
+          False ↦ read_message s m src [span] (levels - 1) ▷ (
           Fields [(_, a), (_, b)] ↦ Some (Row [a, b]);
-          Fields [(_, a)] ↦ Some (Row [a, v ▷ (Inside w ↦ inner_message s w src [] depth; _ ↦ NoValue)]);
+          Fields [(_, a)] ↦ Some (Row [a, v ▷ (Inside w ↦ inner_message s w src [] levels; _ ↦ NoValue)]);
           _ ↦ None)))))
 
 has_strange_choice : Schema × Kind × Array Byte × (ℤ × ℤ) → Bool ✗ BadData
