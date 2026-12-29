@@ -1,8 +1,13 @@
 gives ciphers
 
+use data/table (find)
 use machine/code
 use machine/encode
+use machine/link (laid_out)
+use machine/model (Ran)
+use machine/model as model
 use machine/packed
+use machine/program (Program, called)
 use machine/settle (fixed_piece)
 use runtime/layout
 
@@ -89,3 +94,58 @@ sha256_blocks = sequence [load rcx rdx 16, addresses [rdi, rsi, rdx, r8], shift_
     paddd first_half 9, paddd second_half 10, add_constant rdx 64, subtract_constant rcx 1, Go 1,
     Mark 2, pshufd WithRex 7 first_half 0x1B, pshufd WithRex second_half second_half 0xB1, movdqa first_half 7, pblendw first_half second_half 0xF0, palignr second_half 7 8,
     store_vector rdi 0 first_half, store_vector rdi 16 second_half, constant rax 1, give_back]
+
+ghash_modulus = 2^128 + 2^127 + 2^126 + 2^121 + 1
+
+poly_mul : ℤ × ℤ × ℕ → ℤ
+  a, b, n  ↦ (a mod 2 = 1 ▷ (True ↦ b; False ↦ 0)) ⊕ poly_mul (a / 2) (b * 2) (n - 1)   when n > 0
+  _, _, _  ↦ 0
+
+poly_rem : ℤ × ℕ → ℤ
+  p, n  ↦ poly_rem (p / 2^(128 + k) mod 2 = 1 ▷ (True ↦ p ⊕ (ghash_modulus ≪ k); False ↦ p)) (n - 1)   when n > 0   where k = n - 1
+  p, _  ↦ p
+
+reverse_bytes : ℕ × ℤ × ℤ → ℤ
+  n, x, out  ↦ reverse_bytes (n - 1) (x / 256) (out * 256 + x mod 256)   when n > 0
+  _, _, out  ↦ out
+
+quads_of : ℤ × List ℤ → List (ℤ × ℤ)
+  _, []         ↦ []
+  at, x ∷ rest  ↦ (at, x mod 2^64) ∷ (at + 8, x / 2^64 mod 2^64) ∷ quads_of (at + 16) rest
+
+expected_poly : ℤ × List ℤ × List ℤ × Bool → ℤ
+  y, p ∷ ps, b ∷ bs, first  ↦ poly_mul ((first ▷ (True ↦ y; False ↦ 0)) ⊕ reverse_bytes 16 b 0) p 128 ⊕ expected_poly y ps bs False
+  _, _, _, _                ↦ 0
+
+ran_ghash : List ℤ × List ℤ × ℤ → Maybe ℤ
+  powers, blocks, init ↦ laid_out ciphers 0x1000 ▷ (fill, places, _ ↦ fill places ▷ (
+      image ↦ find places "%system_ghash" ▷ (
+          Some at ↦ called (Program image 0x1000 []) cpu at 2000 ▷ (
+          Done after ↦ (model.word_at after 0x20100, model.word_at after 0x20108) ▷ (
+          Some lo, Some hi ↦ Some (lo + hi * 2^64);
+          _, _ ↦ None);
+          _ ↦ None);
+          None ↦ None);
+      ✗ _ ↦ None))
+      where headers = [(0x20000, 1), (0x20008, 0x20100), (0x20010, 16),
+                (0x20020, 1), (0x20028, 0x20200), (0x20030, #powers * 16),
+                (0x20040, 1), (0x20048, 0x20300), (0x20050, #blocks * 16),
+                (0x20060, 1), (0x20068, 0x20400), (0x20070, 16)],
+            mem = headers ⧺ [(0x20100, 0), (0x20108, 0)] ⧺ quads_of 0x20200 powers ⧺ quads_of 0x20300 blocks ⧺ quads_of 0x20400 [init],
+            cpu = (model.idle [(rsp, 0x10000), (rdi, 0x20000), (rsi, 0x20020), (rdx, 0x20040), (r8, 0x20060)] mem) {room = [(0xF000, 0x10000), (0x1FF00, 0x20600)]}
+
+sample_128 : ℤ → ℤ
+  n ↦ (n * 0x0123456789ABCDEF + 0x13579BDF2468ACE0) mod 2^64 + ((n * 0xFEDCBA9876543210 + 0x8877665544332211) mod 2^64) * 2^64
+
+sample_list : ℕ × ℤ → List ℤ
+  n, seed  ↦ sample_128 (seed + n) ∷ sample_list (n - 1) seed   when n > 0
+  _, _     ↦ []
+
+law ran_ghash
+  ∀ s : 0‥3. (ran_ghash [sample_128 (s + 1)] [sample_128 (s + 10)] (sample_128 (s + 20)) ▷ (
+      Some out ↦ poly_rem (out ≪ 128) 128 = poly_rem (expected_poly (sample_128 (s + 20)) [sample_128 (s + 1)] [sample_128 (s + 10)] True) 128;
+      None ↦ False))
+      ∧ (ran_ghash ps bs (sample_128 (s + 30)) ▷ (
+          Some out ↦ poly_rem (out ≪ 128) 128 = poly_rem (expected_poly (sample_128 (s + 30)) (reverse ps) bs True) 128;
+          None ↦ False))
+      where ps = sample_list 8 (s + 1), bs = sample_list 8 (s + 40)
