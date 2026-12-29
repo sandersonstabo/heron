@@ -1,4 +1,4 @@
-gives Call ⊎, before_waiting, types_of, roles_of, supplies, mentions_name, called, edges_from, calls_in, clause_sizes, in_patterns, result_of_function
+gives Call ⊎, Opening ⊎, before_waiting, types_of, roles_of, roles_in, start_of, supplies, mentions_name, called, edges_from, calls_in, clause_sizes, in_patterns, result_of_function
 
 use data/list
 use data/table
@@ -6,9 +6,18 @@ use syntax/calls (is_global, gather)
 use syntax/tree
 use check/known
 use check/size
+use check/depth
 use check/type
+use std/data/list (zip)
 
-Call = Call ℤ Text (List Size) (List Linear)
+Call    = Call ℤ Text (List Size) (List (List (ℤ × ℤ))) (List Linear)
+Opening = Opening (List Role) (List Size) (List Linear)
+
+start_of : List Type → Opening
+  types ↦ Opening (roles_of types) (parameters types 0) (facts_of_types types 0)
+
+roles_in : Opening → List Role
+  Opening roles _ _ ↦ roles
 
 called : Definition → List Text
   d ↦ reverse (gather d [] (seen, w ↦ w ∷ seen))
@@ -17,7 +26,7 @@ edges_from : Table ℤ × Definition → List ℤ
   names, d ↦ reverse (gather d [] (seen, w ↦ find names w ▷ (Some n ↦ n ∷ seen; None ↦ seen)))
 
 calls_in : Known × Sizes × Expr → List Call
-  _, Sizes _ facts _, Name at [w]     ↦ is_global w ▷ (True ↦ [Call at w [] facts]; False ↦ [])
+  _, Sizes _ facts _, Name at [w]     ↦ is_global w ▷ (True ↦ [Call at w [] [] facts]; False ↦ [])
   known, sizes, Apply at (Name _ [w]) es  ↦ named_call known sizes at w es
   known, sizes, Apply _ (Tag _ _) es  ↦ in_each known sizes es
   known, sizes, Apply at (Choice _ cs) es  ↦ in_each known sizes es ⧺ in_choice known sizes (one_or_tuple at es) cs
@@ -49,14 +58,28 @@ in_each : Known × Sizes × List Expr → List Call
   known, sizes, es ↦ flatten (map es (e ↦ calls_in known sizes e))
 
 named_call : Known × Sizes × ℤ × Text × List Expr → List Call
-  known, Sizes table facts results, at, w, es ↦ is_global w ▷ (True ↦ Call at w (inputs_of known w arguments) (facts ⧺ flatten (map arguments carried)) ∷ rest; False ↦ rest)
-      where sizes = Sizes table facts results, arguments = map es (e ↦ size_of sizes e),
-            rest = any es can_receive ▷ (True ↦ in_arguments known sizes es (handed known sizes w es); False ↦ in_each known sizes es)
+  known, Sizes table facts results, at, w, es ↦ is_global w ▷ (True ↦ Call at w inputs (falls_of sizes kinds inputs) (facts ⧺ flatten (map arguments carried)) ∷ rest; False ↦ rest)
+      where sizes = Sizes table facts results, arguments = map es (e ↦ size_of sizes e), kinds = kinds_of known w, inputs = inputs_of kinds arguments,
+            rest = any es can_receive ▷ (True ↦ in_arguments known sizes es (handed kinds arguments); False ↦ in_each known sizes es)
 
-inputs_of : Known × Text × List Size → List Size
-  known, w, sizes ↦ find_sign known w ▷ (
-      Some (Signed _ _ (Fun from _ _ _)) ↦ fitted sizes (#(types_of from));
-      _ ↦ sizes)
+kinds_of : Known × Text → Maybe (List Type)
+  known, w ↦ find_sign known w ▷ (
+      Some (Signed _ _ (Fun from _ _ _)) ↦ Some (types_of from);
+      _ ↦ None)
+
+inputs_of : Maybe (List Type) × List Size → List Size
+  Some kinds, sizes  ↦ fitted sizes (#kinds)
+  None, sizes        ↦ sizes
+
+falls_of : Sizes × Maybe (List Type) × List Size → List (List (ℤ × ℤ))
+  sizes, kinds, inputs ↦ any depths is_flat ▷ (lows ↦ map depths (depth ↦ falls depth (lows ▷ (True ↦ floors sizes; False ↦ []))))
+      where depths = kinds ▷ (
+                Some types ↦ map (zip types inputs) (t, Size _ _ depth ↦ levels_of t = None ▷ (True ↦ depth; False ↦ Unbounded));
+                None ↦ map inputs (Size _ _ depth ↦ depth))
+
+is_flat : Depth → Bool
+  UpTo most _  ↦ most ≥ 0
+  Unbounded    ↦ False
 
 can_receive : Expr → Bool
   Choice _ _  ↦ True
@@ -65,14 +88,13 @@ can_receive : Expr → Bool
 
 in_arguments : Known × Sizes × List Expr × List (List Size) → List Call
   known, sizes, Choice _ cs ∷ es, handed_on ∷ rest  ↦ in_clauses known sizes cs handed_on ⧺ in_arguments known sizes es rest
-  known, Sizes table facts results, Name at [w] ∷ es, handed_on ∷ rest  ↦ (is_global w ▷ (True ↦ [Call at w (inputs_of known w handed_on) facts]; False ↦ [])) ⧺ in_arguments known (Sizes table facts results) es rest
+  known, Sizes table facts results, Name at [w] ∷ es, handed_on ∷ rest  ↦ (is_global w ▷ (True ↦ kinds_of known w ▷ (kinds ↦ inputs_of kinds handed_on ▷ (inputs ↦ [Call at w inputs (falls_of (Sizes table facts results) kinds inputs) facts])); False ↦ [])) ⧺ in_arguments known (Sizes table facts results) es rest
   known, sizes, e ∷ es, _ ∷ rest                    ↦ calls_in known sizes e ⧺ in_arguments known sizes es rest
   known, sizes, es, _                               ↦ in_each known sizes es
 
-handed : Known × Sizes × Text × List Expr → List (List Size)
-  known, sizes, w, es ↦ find_sign known w ▷ (
-      Some (Signed _ _ (Fun from _ _ _)) ↦ handed_by (map es (e ↦ size_of sizes e)) (roles_of (types_of from));
-      _ ↦ map es (_ ↦ [unknown_size]))
+handed : Maybe (List Type) × List Size → List (List Size)
+  Some kinds, sizes  ↦ handed_by sizes (roles_of kinds)
+  None, sizes        ↦ map sizes (_ ↦ [unknown_size])
 
 types_of : Type → List Type
   Con "×" ts  ↦ ts
@@ -159,27 +181,22 @@ in_pattern : Known × Sizes × Pattern → List Call
   _, _, _                      ↦ []
 
 clause_sizes : Known × Table Answer × List Clause × List Type → List Call
-  known, results, cs, types ↦ in_clauses known (with_nothing_left (typed_sizes types results) (map types has_parts)) cs (parameters types 0)
+  known, results, cs, types ↦ in_clauses known (typed_sizes types results) cs (parameters types 0)
 
-result_of_function : Table Answer × List Clause × List Type × List Type → Result
-  results, cs, _, _               ↦ unknown_result   when any cs (Clause _ _ _ out _ _ ↦ forgets_sizes results out)
-  results, cs, types, given_back  ↦ fold cs Best (found, Clause _ _ ps out guard ls ↦ least found (results_from chosen ls out)
-      where start = bind_sizes begun ps inputs, chosen = guard ▷ (Some e ↦ learn_fact start e True; None ↦ start))
-      where inputs = parameters types 0, plain = typed_sizes types results,
-            begun = any given_back gives_parts ▷ (True ↦ with_nothing_left plain (map types has_parts); False ↦ plain)
+result_of_function : Table Answer × List Clause × Opening → Result
+  results, cs, _                       ↦ unknown_result   when any cs (Clause _ _ _ out _ _ ↦ forgets_sizes results out)
+  results, cs, Opening _ inputs facts  ↦ fold cs Best (found, Clause _ _ ps out guard ls ↦ least found (results_from chosen ls out)
+      where start = bind_sizes (Sizes Empty facts results) ps inputs, chosen = guard ▷ (Some e ↦ learn_fact start e True; None ↦ start))
 
-gives_parts : Type → Bool
-  Con "List" [t]  ↦ has_parts t
-  _               ↦ False
-
-has_parts : Type → Bool
-  Con "List" ts   ↦ any ts has_parts
-  Con "Array" ts  ↦ any ts has_parts
-  Con "×" ts      ↦ any ts has_parts
-  Con w _         ↦ ¬ contains ["Text", "ℤ", "Char", "Bool", "𝟙", "F64", "F32"] w
-  Rigid _         ↦ True
-  Fun _ _ _ _     ↦ True
-  _               ↦ False
+levels_of : Type → Maybe ℤ
+  Range _ _            ↦ Some 0
+  Modulo _             ↦ Some 0
+  Canonical _ t _ _    ↦ levels_of t
+  Con "ℤ" _            ↦ Some 0
+  Con "List" [t]       ↦ levels_of t ▷ (Some n ↦ Some (n + 1); None ↦ None)
+  Con "Array" (t ∷ _)  ↦ levels_of t ▷ (Some n ↦ Some (n + 1); None ↦ None)
+  Con w []             ↦ contains ["Text", "Char", "Bool@", "Bool", "𝟙", "F64", "F32"] w ▷ (True ↦ Some 0; False ↦ None)
+  _                    ↦ None
 
 forgets_sizes : Table Answer × Outcome → Bool
   _, Gives (Constant _ (Whole n))    ↦ n < 0
@@ -188,7 +205,7 @@ forgets_sizes : Table Answer × Outcome → Bool
   _, Gives (Unary _ _ _)             ↦ True
   _, Gives (Binary _ "⧺" a b)        ↦ is_text a ∨ is_text b
   _, Gives (Binary _ w _ _)          ↦ w ≠ "∷" ∧ w ≠ "▷" ∧ w ≠ "/" ∧ w ≠ "+" ∧ w ≠ "-" ∧ w ≠ "*" ∧ w ≠ "mod" ∧ w ≠ "^"
-  results, Gives (Apply _ (Name _ [w]) _)  ↦ find results w ▷ (None ↦ True; Some (Answer _ (Parts [Returned [] Unrelated []])) ↦ True; _ ↦ False)
+  results, Gives (Apply _ (Name _ [w]) _)  ↦ find results w ▷ (None ↦ True; Some (Answer _ (Parts [Returned [] Unrelated Unbounded])) ↦ True; _ ↦ False)
   _, _                               ↦ False
 
 is_text : Expr → Bool
@@ -197,6 +214,5 @@ is_text : Expr → Bool
   _                      ↦ False
 
 parameters : List Type × ℤ → List Size
-  [], _                   ↦ []
-  Fun _ _ _ _ ∷ types, i  ↦ given_parameter i ∷ parameters types (i + 1)
-  _ ∷ types, i            ↦ parameter i ∷ parameters types (i + 1)
+  [], _         ↦ []
+  t ∷ types, i  ↦ (t ▷ (Fun _ _ _ _ ↦ given_parameter i; _ ↦ levels_of t ▷ (Some most ↦ shallow_parameter i most; None ↦ parameter i))) ∷ parameters types (i + 1)
