@@ -1,0 +1,282 @@
+gives sql_lines, tagged_lines, sql_words
+
+use std/data/list (any, drop, flat_map, take)
+use std/language/guest
+use std/language/lines
+use std/text/text (ends_with, lower, split_once, trim, trim_end)
+
+Token  = Gap Bool ⊎ Named Text ⊎ Quoted Text ⊎ Note Text Bool ⊎ Mark Text ⊎ Given Part
+Before = Near ⊎ Apart ⊎ Under
+Node   = Leaf Before Token ⊎ Nest Before Doc
+Frame  = Frame Before (List Node)
+Nodes  = Nodes Before (List Frame) (List Node) Bool
+
+space    = " \t\r\n"
+letter   = 'a'‥'z' ∪ 'A'‥'Z' ∪ "_"
+digit    = '0'‥'9'
+operator = "+-*/<>=~!@#%^&|"
+
+keywords = [
+    "select", "from", "where", "group", "having", "order", "by", "limit", "offset", "union",
+    "intersect", "except", "join", "inner", "left", "right", "full", "outer", "cross", "on",
+    "using", "and", "or", "not", "as", "when", "then", "else", "end", "case", "in", "is", "null",
+    "between", "like", "ilike", "asc", "desc", "insert", "into", "update", "delete", "returning",
+    "values", "set", "with", "recursive", "distinct", "all", "exists", "conflict", "do", "nothing",
+    "create", "table", "index", "unique", "primary", "key", "references", "default", "check", "if",
+    "true", "false", "natural", "over", "partition", "filter", "nulls", "any", "constraint",
+    "foreign"]
+
+names_before_nest = [
+    "in", "values", "as", "and", "or", "not", "on", "using", "where", "select", "from", "join",
+    "then", "else", "when", "by", "exists", "over", "filter", "union", "intersect", "except",
+    "having", "check", "key", "default", "returning", "set", "is", "between", "like", "distinct",
+    "limit", "offset", "case"]
+
+compares = ["=", "<>", "<", ">", "<=", ">=", "!="]
+
+sql_lines : List Part × ℤ → List Line
+  parts, width ↦ statement_docs (bits_of parts) ▷ (
+      []   ↦ [];
+      docs ↦ lines_of [inside (Fold ∷ docs), Fold] width)
+
+tagged_lines : List Part × ℤ → List Line
+  Raw first ∷ parts, width  ↦ split_once first "|" ▷ (
+      Some (tag, rest) ↦ statement_docs (bits_of (Raw rest ∷ parts)) ▷ (
+          []   ↦ [];
+          docs ↦ lines_of [words (trim tag ⧺ " |"), inside (Space ∷ docs), Fold] width);
+      None             ↦ [])
+  _, _                      ↦ []
+
+sql_words : Text → List Text
+  t ↦ keep (map (bits_of [Raw t] ▷ cut) word_of) (w ↦ w ≠ "")
+
+word_of : Token → Text
+  Gap _     ↦ ""
+  Named w   ↦ lower w
+  Quoted w  ↦ w
+  Note w _  ↦ trim_end w
+  Mark w    ↦ w
+  Given _   ↦ ""
+
+cut : Bit ⇝ Token
+  Read
+  Read ? ⊣                      ⇒ ⊣
+  Read ? Slot _ n w             ! Given (Hole n w)  ⇒ Read
+  Read ? Sign _ (c ∈ space)     ⇒ Blank (c = '\n')
+  Read ? Sign _ (c ∈ letter)    ⇒ Name (text c)
+  Read ? Sign _ (c ∈ digit)     ⇒ Number (text c)
+  Read ? Sign _ '\''            ⇒ Single "'"
+  Read ? Sign _ '"'             ⇒ Double "\""
+  Read ? Sign _ '-'             ⇒ Dash
+  Read ? Sign _ '/'             ⇒ Slash
+  Read ? Sign _ '$'             ⇒ Dollar "$"
+  Read ? Sign _ (c ∈ operator)  ⇒ Operator (text c)
+  Read ? Sign _ c               ! Mark (text c)     ⇒ Read
+
+  Blank _      ? Sign _ '\n'            ⇒ Blank True
+  Blank b      ? Sign _ (_ ∈ space)     ⇒ Blank b
+  Blank b      ? _                      ! Gap b                    ⇒ Read ↩
+  Name w       ? Sign _ (c ∈ letter ∪ digit ∪ "$")  ⇒ Name (w ⧺ text c)
+  Name w       ? Sign _ '\''            ⇒ Escaped (w ⧺ "'")       when lower w = "e"
+  Name w       ? _                      ! Named w                  ⇒ Read ↩
+  Number w     ? Sign _ (c ∈ letter ∪ digit ∪ ".")  ⇒ Number (w ⧺ text c)
+  Number w     ? _                      ! Named w                  ⇒ Read ↩
+  Single w     ? Sign _ '\''            ⇒ Twice (w ⧺ "'")
+  Single w     ? Sign _ c               ⇒ Single (w ⧺ text c)
+  Single w     ? _                      ! Quoted w                 ⇒ Read ↩
+  Twice w      ? Sign _ '\''            ⇒ Single (w ⧺ "'")
+  Twice w      ? _                      ! Quoted w                 ⇒ Read ↩
+  Escaped w    ? Sign _ '\''            ! Quoted (w ⧺ "'")         ⇒ Read
+  Escaped w    ? Sign _ '\\'            ⇒ Slashed (w ⧺ "\\")
+  Escaped w    ? Sign _ c               ⇒ Escaped (w ⧺ text c)
+  Escaped w    ? _                      ! Quoted w                 ⇒ Read ↩
+  Slashed w    ? Sign _ c               ⇒ Escaped (w ⧺ text c)
+  Slashed w    ? _                      ! Quoted w                 ⇒ Read ↩
+  Double w     ? Sign _ '"'             ! Quoted (w ⧺ "\"")        ⇒ Read
+  Double w     ? Sign _ c               ⇒ Double (w ⧺ text c)
+  Double w     ? _                      ! Quoted w                 ⇒ Read ↩
+  Dash         ? Sign _ '-'             ⇒ Comment "--"
+  Dash         ? _                      ⇒ Operator "-" ↩
+  Slash        ? Sign _ '*'             ⇒ Block "/*" False
+  Slash        ? _                      ⇒ Operator "/" ↩
+  Comment w    ? Sign _ '\n'            ! Note w True  ! Gap True  ⇒ Read
+  Comment w    ? Sign _ c               ⇒ Comment (w ⧺ text c)
+  Comment w    ? _                      ! Note w True              ⇒ Read ↩
+  Block w True ? Sign _ '/'             ! Note (w ⧺ "/") False     ⇒ Read
+  Block w _    ? Sign _ c               ⇒ Block (w ⧺ text c) (c = '*')
+  Block w _    ? _                      ! Note w False             ⇒ Read ↩
+  Dollar w     ? Sign _ '$'             ⇒ Body (w ⧺ "$") (w ⧺ "$")
+  Dollar w     ? Sign _ (c ∈ letter ∪ digit)  ⇒ Dollar (w ⧺ text c)
+  Dollar w     ? _                      ! Named w                  ⇒ Read ↩
+  Body tag w   ? Sign _ '$'  ! Quoted (w ⧺ "$")  ⇒ Read
+      when scalars w ≥ 2 * scalars tag - 1 ∧ ends_with (w ⧺ "$") tag
+  Body tag w   ? Sign _ c               ⇒ Body tag (w ⧺ text c)
+  Body _ w     ? _                      ! Quoted w                 ⇒ Read ↩
+  Operator w   ? Sign _ (c ∈ operator)  ⇒ Operator (w ⧺ text c)   when c ≠ '-' ∧ c ≠ '/'
+  Operator w   ? _                      ! Mark w                   ⇒ Read ↩
+
+nodes_of : List Bit → List Node
+  bits ↦ fold (bits ▷ cut) (Nodes Near [] [] True) grown ▷ (
+      Nodes _ [] nodes True ↦ reverse nodes;
+      _                     ↦ [])
+
+grown : Nodes × Token → Nodes
+  Nodes _ frames nodes good, Gap line                       ↦
+      Nodes (line ▷ (True ↦ Under; False ↦ Apart)) frames nodes good
+  Nodes gap frames nodes good, Mark "("                     ↦
+      Nodes Near (Frame gap nodes ∷ frames) [] good
+  Nodes _ (Frame gap before ∷ frames) nodes good, Mark ")"  ↦
+      Nodes Near frames (Nest gap (nest (reverse nodes)) ∷ before) good
+  Nodes gap frames nodes _, Mark ")"                        ↦ Nodes gap frames nodes False
+  Nodes _ frames (Leaf before (Quoted a) ∷ nodes) _, Quoted _  ↦
+      Nodes Near frames (Leaf before (Quoted a) ∷ nodes) False
+  Nodes gap frames nodes good, token                        ↦
+      Nodes Near frames (Leaf gap token ∷ nodes) good
+
+word_at : List Node → Text
+  Leaf _ (Named w) ∷ _  ↦ lower w
+  Leaf _ (Mark w) ∷ _   ↦ w
+  _                     ↦ ""
+
+after_first : List Node → List Node
+  _ ∷ nodes  ↦ nodes
+  []         ↦ []
+
+statement_docs : List Bit → List Doc
+  bits ↦ nodes_of bits ▷ statements
+
+statements : List Node → List Doc
+  nodes ↦ parted nodes (w ↦ w = ";") ▷ (
+      [_]     ↦ statement nodes;
+      several ↦ spread (map several statement) NewLine)
+
+parted : List Node × (Text → Bool) → List (List Node)
+  nodes, ends ↦ fold nodes ([], []) ((done, open), node ↦ ends (word_at [node]) ▷ (
+          True  ↦ (reverse (node ∷ open) ∷ done, []);
+          False ↦ (done, node ∷ open)))
+      ▷ (done, open ↦ reverse (open = [] ▷ (True ↦ done; False ↦ reverse open ∷ done)))
+
+spread : List (List Doc) × Doc → List Doc
+  [], _                 ↦ []
+  [docs], _             ↦ docs
+  docs ∷ more, between  ↦ docs ⧺ [between] ⧺ spread more between
+
+statement : List Node → List Doc
+  nodes  ↦ spread (map (clauses nodes "" [] []) clause) Space   when is_query (word_at nodes)
+  nodes  ↦ [sequence nodes]
+
+is_query : Text → Bool
+  w ↦ contains ["select", "insert", "update", "delete", "with", "values"] w
+
+contains : List Text × Text → Bool
+  ws, w ↦ any ws (other ↦ other = w)
+
+clauses : List Node × Text × List Node × List (List Node) → List (List Node)
+  [], _, open, done                 ↦ reverse (open = [] ▷ (
+      True  ↦ done;
+      False ↦ reverse open ∷ done))
+  node ∷ nodes, before, open, done  ↦
+      open ≠ [] ∧ starts before (word_at [node]) (word_at nodes) (word_at (after_first nodes)) ▷ (
+          True  ↦ clauses nodes (word_at [node]) [node] (reverse open ∷ done);
+          False ↦ clauses nodes (word_at [node]) (node ∷ open) done)
+
+starts : Text × Text × Text × Text → Bool
+  before, w, next, then ↦ w ▷ (
+      "from"   ↦ before ≠ "delete" ∧ before ≠ "distinct";
+      "set"    ↦ before ≠ "update";
+      "group"  ↦ next = "by";
+      "order"  ↦ next = "by";
+      "on"     ↦ next = "conflict";
+      "join"   ↦ ¬ contains joins before;
+      "update" ↦ before = "";
+      "delete" ↦ before = "";
+      "values" ↦ before ≠ "default";
+      _        ↦ contains
+              [
+                  "select", "where", "having", "limit", "offset", "union", "intersect", "except",
+                  "insert", "returning"]
+              w
+          ∨ contains joins w ∧ w ≠ "outer" ∧ (next = "join" ∨ next = "outer" ∧ then = "join"))
+
+joins = ["left", "right", "full", "inner", "cross", "natural", "outer"]
+
+clause : List Node → List Doc
+  nodes ↦ word_at nodes ▷ (
+      "select" ↦ listed
+          (contains ["distinct", "all"] (word_at (after_first nodes)) ▷ (True ↦ 2; False ↦ 1))
+          nodes;
+      "group"  ↦ listed 2 nodes;
+      "order"  ↦ listed 2 nodes;
+      "with"   ↦ listed (word_at (after_first nodes) = "recursive" ▷ (True ↦ 2; False ↦ 1)) nodes;
+      w        ↦ listed 1 nodes when contains ["from", "set", "returning", "values"] w;
+      w        ↦ joined nodes when contains ["where", "having", "on", "join"] w ∨ contains joins w;
+      _        ↦ [sequence nodes])
+
+listed : ℤ × List Node → List Doc
+  n, nodes ↦ parted (drop nodes n) (w ↦ w = ",") ▷ (
+      []    ↦ [sequence nodes];
+      [_]   ↦ [sequence nodes];
+      items ↦ [group [
+          sequence (take nodes n),
+          inside (Space ∷ spread (map items (item ↦ [sequence item])) Space)]])
+
+joined : List Node → List Doc
+  nodes ↦ conditions nodes False [] [] ▷ (
+      first ∷ rest ↦
+          [group [sequence first, inside (flat_map rest (nodes ↦ [Space, sequence nodes]))]];
+      []           ↦ [])
+
+conditions : List Node × Bool × List Node × List (List Node) → List (List Node)
+  [], _, open, done                  ↦ reverse (reverse open ∷ done)
+  node ∷ nodes, between, open, done  ↦ word_at [node] ▷ (
+      "between" ↦ conditions nodes True (node ∷ open) done;
+      "and"     ↦ conditions nodes False (node ∷ open) done when between;
+      w         ↦ conditions nodes False [node] (reverse open ∷ done)
+          when open ≠ [] ∧ (w = "and" ∨ w = "or");
+      _         ↦ conditions nodes between (node ∷ open) done)
+
+sequence : List Node → Doc
+  nodes ↦ flow (map (runs nodes) group)
+
+runs : List Node → List (List Doc)
+  nodes ↦ fold nodes ([], [], "") ((done, open, before), node ↦
+          open ≠ [] ∧ ¬ is_glued before node ▷ (
+              True  ↦ (open ∷ done, node_docs node, last_word node);
+              False ↦ (done, open ⧺ node_docs node, last_word node)))
+      ▷ (done, open, _ ↦ reverse (open ∷ done))
+
+last_word : Node → Text
+  Nest _ _  ↦ ")"
+  node      ↦ word_at [node]
+
+is_glued : Text × Node → Bool
+  _, Leaf _ (Mark ",")    ↦ True
+  _, Leaf _ (Mark ";")    ↦ True
+  ",", _                  ↦ False
+  before, Nest gap _      ↦ gap = Near ∧ ¬ contains names_before_nest before
+  before, Leaf gap token  ↦
+      gap = Near ∧ ¬ contains compares before ∧ ¬ contains compares (word_at [Leaf gap token])
+
+node_docs : Node → List Doc
+  Nest _ doc                ↦ [doc]
+  Leaf _ (Named w)          ↦ [words (contains keywords (lower w) ▷ (True ↦ lower w; False ↦ w))]
+  Leaf Under (Note w True)  ↦ [NewLine, words (trim_end w), NewLine]
+  Leaf _ (Note w True)      ↦ [words (trim_end w), NewLine]
+  Leaf _ (Note w False)     ↦ [words w]
+  Leaf _ (Quoted w)         ↦ [words w]
+  Leaf _ (Mark w)           ↦ [words w]
+  Leaf _ (Given part)       ↦ [Word part]
+  Leaf _ (Gap _)            ↦ []
+
+nest : List Node → Doc
+  []     ↦ words "()"
+  nodes  ↦ group [
+      words "(",
+      inside
+          (Fold
+              ∷ (is_query (word_at nodes) ▷ (
+                  True  ↦ statement nodes;
+                  False ↦
+                      spread (map (parted nodes (w ↦ w = ",")) (item ↦ [sequence item])) Space))),
+      Fold,
+      words ")"]

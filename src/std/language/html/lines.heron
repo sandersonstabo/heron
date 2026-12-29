@@ -1,0 +1,313 @@
+gives html_lines
+
+use std/data/list (any, every, flat_map)
+use std/language/guest
+use std/language/html/kinds
+use std/language/lines
+use std/text/text (holds, lower, starts_with)
+
+Token = Letters Text
+      ⊎ Given Part
+      ⊎ Opened Text (List Label) Bool
+      ⊎ Closed Text
+      ⊎ Note Text
+      ⊎ Heading Text
+      ⊎ Inner Text
+Label = Label Text (List Part)
+Look  = Wordy ⊎ Tagged ⊎ Quiet
+Item  = Gap Bool Bool ⊎ Glue Look Doc ⊎ Block Doc
+Frame = Frame {name : Text, open : Doc, exact : Bool, items : List Item}
+Page  = Page (List Frame) (List Item) Bool
+
+space      = " \t\r\n"
+name_start = 'a'‥'z' ∪ 'A'‥'Z'
+name_part  = name_start ∪ '0'‥'9' ∪ "-_:."
+
+html_lines : List Part × ℤ → List Line
+  parts, width ↦ fold (bits_of parts ▷ cut) (Page [] [] True) grown ▷ (
+      Page [] items True ↦ rooted (reverse items) ▷ ([] ↦ []; docs ↦ lines_of docs width);
+      _                  ↦ [])
+
+cut : Bit ⇝ Token
+  Read ""
+  Read ""               ? ⊣                       ⇒ ⊣
+  Read w                ? ⊣                       ! Letters w                      ⇒ ⊣
+  Read ""               ? Sign _ '<'              ⇒ Open
+  Read w                ? Sign _ '<'              ! Letters w                      ⇒ Open
+  Read w                ? Sign _ c                ⇒ Read (w ⧺ text c)
+  Read ""               ? Slot _ n w              ! Given (Hole n w)               ⇒ Read ""
+  Read t                ? Slot _ n w              ! Letters t  ! Given (Hole n w)  ⇒ Read ""
+  Open                  ? Sign _ '/'              ⇒ Close ""
+  Open                  ? Sign _ '!'              ⇒ Bang "<!"
+  Open                  ? Sign _ c                ⇒ Name (text c)
+  Close w               ? Sign _ '>'              ! Closed w                       ⇒ Read ""
+  Close w               ? Sign _ (_ ∈ space)      ⇒ Close w
+  Close w               ? Sign _ c                ⇒ Close (w ⧺ text c)
+  Bang "<!--"           ? Sign _ c  ⇒ Comment ("<!--" ⧺ text c) (c = '-' ▷ (True ↦ 1; False ↦ 0))
+  Bang w                ? Sign _ '>'              ! Heading (w ⧺ ">")              ⇒ Read ""
+  Bang w                ? Sign _ c                ⇒ Bang (w ⧺ text c)
+  Comment w n           ? Sign _ '>'              ! Note (w ⧺ ">")  ⇒ Read ""   when n ≥ 2
+  Comment w n           ? Sign _ '-'              ⇒ Comment (w ⧺ "-") (n + 1)
+  Comment w _           ? Sign _ c                ⇒ Comment (w ⧺ text c) 0
+  Name w                ? Sign _ (c ∈ name_part)  ⇒ Name (w ⧺ text c)
+  Name w                ? _                       ⇒ Inside w [] ↩
+  Inside w ls           ? Sign _ (_ ∈ space)      ⇒ Inside w ls
+  Inside w ls           ? Sign _ '>'  ! Opened w (reverse ls) False  ⇒ Code (lower w) "" ""
+      when lower w = "script" ∨ lower w = "style"
+  Inside w ls           ? Sign _ '>'              ! Opened w (reverse ls) False    ⇒ Read ""
+  Inside w ls           ? Sign _ '/'              ⇒ Slash w ls
+  Inside w ls           ? Sign _ c                ⇒ Named w ls (text c)
+  Slash w ls            ? Sign _ '>'              ! Opened w (reverse ls) True     ⇒ Read ""
+  Named w ls l          ? Sign _ (c ∈ name_part)  ⇒ Named w ls (l ⧺ text c)
+  Named w ls l          ? _                       ⇒ Equals w ls l ↩
+  Equals w ls l         ? Sign _ (_ ∈ space)      ⇒ Equals w ls l
+  Equals w ls l         ? Sign _ '='              ⇒ Value w ls l
+  Equals w ls l         ? _                       ⇒ Inside w (Label l [] ∷ ls) ↩
+  Value w ls l          ? Sign _ (_ ∈ space)      ⇒ Value w ls l
+  Value w ls l          ? Sign _ (c ∈ "\"'")      ⇒ Held w ls l [] "" c
+  Value w ls l          ? Slot _ n v              ⇒ Inside w (Label l [Raw "=", Hole n v] ∷ ls)
+  Value w ls l          ? Sign _ c                ⇒ Bare w ls l (text c)
+  Bare w ls l t         ? Sign _ (_ ∈ space)      ⇒ Inside w (Label l [Raw ("=\"" ⧺ t ⧺ "\"")] ∷ ls)
+  Bare w ls l t         ? Sign _ '>'  ⇒ Inside w (Label l [Raw ("=\"" ⧺ t ⧺ "\"")] ∷ ls) ↩
+  Bare w ls l t         ? Sign _ c                ⇒ Bare w ls l (t ⧺ text c)
+  Held w ls l ps t mark ? Sign _ c  ⇒ Inside w (Label l (quoted (reverse (Raw t ∷ ps)) mark) ∷ ls)
+      when c = mark
+  Held w ls l ps t mark ? Sign _ c                ⇒ Held w ls l ps (t ⧺ text c) mark
+  Held w ls l ps t mark ? Slot _ n v              ⇒ Held w ls l (Hole n v ∷ Raw t ∷ ps) "" mark
+  Code w t end          ? Sign _ '>'  ! Inner t  ! Closed w  ⇒ Read ""   when lower end = "</" ⧺ w
+  Code w t ""           ? Sign _ c                ⇒ Code w (t ⧺ text c) ""      when c ≠ '<'
+  Code w t end          ? Sign _ '<'              ⇒ Code w (t ⧺ end) "<"
+  Code w t end          ? Sign _ c  ⇒ Code w t (end ⧺ text c)   when scalars end < scalars w + 2
+  Code w t end          ? Sign _ c                ⇒ Code w (t ⧺ end ⧺ text c) ""
+  _                     ? ⊣                       ! Closed "?"                     ⇒ ⊣
+  _                     ? _                       ! Closed "?"                     ⇒ Read ""
+
+quoted : List Part × Char → List Part
+  parts, mark ↦ [Raw ("=" ⧺ sign)] ⧺ parts ⧺ [Raw sign]
+      where sign = mark = '\'' ∧ any parts (Raw t ↦ holds t "\""; _ ↦ False) ▷ (
+                True  ↦ "'";
+                False ↦ "\"")
+
+grown : Page × Token → Page
+  Page frames items good, Letters t              ↦
+      Page frames
+          (is_exact frames ▷ (
+              True  ↦ Glue Wordy (words t) ∷ items;
+              False ↦ reverse (letters_items t) ⧺ items))
+          good
+  Page frames items good, Given part             ↦
+      Page frames (Glue Tagged (Word part) ∷ items) good
+  Page frames items good, Inner t                ↦ Page frames (Glue Tagged (words t) ∷ items) good
+  Page frames items good, Note t                 ↦ Page frames (Glue Quiet (words t) ∷ items) good
+  Page frames items good, Heading t              ↦
+      Page frames (Block (words t) ∷ items) (good ∧ #frames = 0 ∧ every items is_gap)
+  Page frames items good, Opened w labels whole  ↦
+      Page frames
+          (own_item frames w (open_tag (cased w) labels (is_void (lower w) ▷ (
+                  True  ↦ ">";
+                  False ↦ "/>"))) ∷ items)
+          good
+      when whole ∨ is_void (lower w)
+  Page frames items good, Opened w labels _      ↦
+      Page
+          (Frame {
+                  name = w,
+                  open = open_tag (cased w) labels ">",
+                  exact = is_exact frames ∨ keeps_space w ∨ any labels keeps_blanks,
+                  items} ∷ frames)
+          [] good
+  Page (frame ∷ frames) items good, Closed w     ↦
+      Page frames (closed frames frame (reverse items) ⧺ frame.items)
+          (good ∧ lower frame.name = lower w)
+  Page [] items _, Closed _                      ↦ Page [] items False
+
+keeps_blanks : Label → Bool
+  Label name parts ↦ has_blank_style name (join (map parts (Raw t ↦ t; _ ↦ "")) "")
+
+is_exact : List Frame → Bool
+  frame ∷ _  ↦ frame.exact
+  []         ↦ False
+
+own_item : List Frame × Text × Doc → Item
+  frames, w, doc ↦ stands_among frames w ▷ (
+      True  ↦ Block doc;
+      False ↦ Glue (is_quiet w ▷ (True ↦ Quiet; False ↦ Tagged)) doc)
+
+stands_among : List Frame × Text → Bool
+  frame ∷ _, w  ↦ ¬ frame.exact ∧ (stands_alone w ∨ holds_only_elements frame.name)
+  [], w         ↦ stands_alone w
+
+open_tag : Text × List Label × Text → Doc
+  w, [], end      ↦ words ("<" ⧺ w ⧺ end)
+  w, labels, end  ↦ group [
+      words ("<" ⧺ w),
+      inside
+          (flat_map labels (Label name parts ↦
+              [Space, group (words (cased name) ∷ map parts (part ↦ Word part))])),
+      Fold,
+      words end]
+
+letters_items : Text → List Item
+  t ↦ t ▷ worded
+
+worded : Char ⇝ Item
+  Start
+  Start    ? ⊣          ⇒ ⊣
+  Start    ? c ∈ space  ⇒ Blank (c = '\n' ▷ (True ↦ 1; False ↦ 0))
+  Start    ? c          ⇒ Filled (text c)
+  Blank n  ? '\n'       ⇒ Blank (n + 1)
+  Blank n  ? _ ∈ space  ⇒ Blank n
+  Blank n  ? _          ! Gap (n > 0) (n > 1)   ⇒ Start ↩
+  Filled w ? ⊣          ! Glue Wordy (words w)  ⇒ Start ↩
+  Filled w ? _ ∈ space  ! Glue Wordy (words w)  ⇒ Start ↩
+  Filled w ? c          ⇒ Filled (w ⧺ text c)
+
+closed : List Frame × Frame × List Item → List Item
+  frames, frame, items  ↦ [own_item frames frame.name
+      (group ([frame.open] ⧺ flat_map items item_docs ⧺ [end_tag frame]))]
+      when frame.exact
+  frames, frame, items  ↦ [own_item frames frame.name (contained frame (rows_of items))]
+      when opens_lines frame.name ∨ stands_among frames frame.name
+  _, frame, items       ↦
+      [Glue Tagged (end_tag frame)] ⧺ reverse (map items inline_item) ⧺ [Glue Tagged frame.open]
+
+end_tag : Frame → Doc
+  frame ↦ words ("</" ⧺ cased frame.name ⧺ ">")
+
+cased : Text → Text
+  w ↦ w ▷ starts_large ▷ (True ↦ lower w; False ↦ w)
+
+starts_large : Char ⇝¹ Bool
+  First
+  First ? _ ∈ 'A'‥'Z'  ! True
+  First ? _            ! False
+
+item_docs : Item → List Doc
+  Glue _ doc  ↦ [doc]
+  Block doc   ↦ [doc]
+  Gap _ _     ↦ [Space]
+
+inline_item : Item → Item
+  Block doc  ↦ Glue Tagged doc
+  item       ↦ item
+
+Row = Row {blank : Bool, spaced : Bool, alone : Bool, doc : Doc}
+Run = Run {
+    docs : List (List Doc),
+    open : List Doc,
+    last : Look,
+    gap : Maybe (Bool × Bool),
+    rows : List Row,
+    blank : Bool,
+    spaced : Bool}
+
+rows_of : List Item → List Row
+  items ↦ reverse
+      (flushed
+          (fold items
+              (Run {
+                  docs = [],
+                  open = [],
+                  last = Tagged,
+                  gap = None,
+                  rows = [],
+                  blank = False,
+                  spaced = False})
+              with_item)).rows
+
+with_item : Run × Item → Run
+  run, Gap line blank  ↦ run {gap = Some (line, blank)}
+  run, Block doc       ↦ flushed run ▷ (flat ↦ flat {
+      rows = Row {blank = has_blank run.gap, spaced = False, alone = True, doc} ∷ flat.rows,
+      gap = None,
+      spaced = False,
+      blank = False})
+  run, Glue look doc   ↦ run.gap ▷ (
+      None               ↦ run {open = doc ∷ run.open, last = look};
+      Some (line, blank) ↦ run.open = [] ▷ (
+          True  ↦ run {open = [doc], last = look, gap = None, blank};
+          False ↦ line ∧ (look = Quiet ∨ run.last = Quiet) ▷ (
+              True  ↦ (flushed run) {open = [doc], last = look, gap = None, blank, spaced = True};
+              False ↦ run {
+                  docs = reverse run.open ∷ run.docs,
+                  open = [doc],
+                  last = look,
+                  gap = None})))
+
+has_blank : Maybe (Bool × Bool) → Bool
+  Some (_, blank)  ↦ blank
+  None             ↦ False
+
+flushed : Run → Run
+  run ↦ run.open ▷ (
+      []   ↦ run;
+      open ↦ run {
+          docs = [],
+          open = [],
+          rows = Row {
+                  blank = run.blank,
+                  spaced = run.spaced,
+                  alone = False,
+                  doc = flow (map (reverse (reverse open ∷ run.docs)) group)} ∷ run.rows,
+          blank = False,
+          spaced = False})
+
+contained : Frame × List Row → Doc
+  frame, []    ↦ group [frame.open, end_tag frame]
+  frame, rows  ↦ group [frame.open, inside (stacked rows divided True), divided, end_tag frame]
+      where divided = any rows (row ↦ row.alone)
+                    ∧ (is_long frame.name ∨ lower frame.name ≠ "tr" ∧ #rows > 1)
+                ▷ (True ↦ NewLine; False ↦ Fold)
+
+is_long : Text → Bool
+  w ↦ any
+      [
+          "html", "head", "body", "ul", "ol", "dl", "table", "thead", "tbody", "tfoot", "select",
+          "form", "nav", "svg"]
+      (other ↦ other = lower w)
+
+stacked : List Row × Doc × Bool → List Doc
+  [], _, _                    ↦ []
+  row ∷ rows, divided, first  ↦ [
+          row.blank ∧ ¬ first ▷ (
+              True  ↦ Blank;
+              False ↦ row.spaced ∧ ¬ first ∧ is_fold divided ▷ (True ↦ Space; False ↦ divided)),
+          row.doc] ⧺ stacked rows divided False
+
+rooted : List Item → List Doc
+  []         ↦ []
+  [Gap _ _]  ↦ [Space]
+  items      ↦ []   when is_joined items
+  items      ↦ [inside
+          (edge items
+              ⧺ after_first
+                  (stacked rows (any items is_heading ▷ (True ↦ NewLine; False ↦ Fold)) True))]
+      ⧺ edge (reverse items)
+      where rows = rows_of items
+
+is_joined : List Item → Bool
+  Gap _ _ ∷ items         ↦ is_joined items
+  heading ∷ Glue _ _ ∷ _  ↦ is_heading heading
+  _                       ↦ False
+
+is_gap : Item → Bool
+  Gap _ _  ↦ True
+  _        ↦ False
+
+is_heading : Item → Bool
+  Block (Word (Raw t))  ↦ starts_with t "<!"
+  _                     ↦ False
+
+is_fold : Doc → Bool
+  Fold  ↦ True
+  _     ↦ False
+
+edge : List Item → List Doc
+  Block _ ∷ _            ↦ [Fold]
+  Gap _ _ ∷ Block _ ∷ _  ↦ [Fold]
+  Gap _ _ ∷ _            ↦ [Space]
+  _                      ↦ []
+
+after_first : List Doc → List Doc
+  _ ∷ docs  ↦ docs
+  []        ↦ []
