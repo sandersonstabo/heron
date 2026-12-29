@@ -9,7 +9,7 @@ use syntax/tree
 use check/calls (called)
 use check/why (place_of_name)
 
-Entry     = Port Bool ⊎ Needs (List Text) ⊎ Holds Expr
+Entry     = Port Bool Written ⊎ Needs (List Text) ⊎ Holds Expr ⊎ Data (List Written)
 PortTable = PortTable (Table Entry)
 Facts     = Facts (Table Entry) (List Item)
 
@@ -23,11 +23,26 @@ check_uses : List Item × List Item × List Text → List Reported
 ports : List Item → PortTable
   items ↦ PortTable (fold items Empty add_entry)
 
+Carried = Plainly ⊎ InFunction ⊎ InData ⊎ InOwnQuestion ⊎ Nothing
+
+law port_problems
+  ∀ carried : Carried, declared : Bool. (port_problems (ports items) items asking ["sample"] = []) = (declared ∨ carried = Nothing)
+      where unit = Named "𝟙" [], task = TaskType unit [], name = (w ↦ Name 0 [w ⧺ "@sample"]), ask = (e, w ↦ Binary 0 "@" e (name w)),
+            question = carried ▷ (InFunction ↦ Arrow "→" unit task [] []; InData ↦ Named "Outer@sample" []; Nothing ↦ unit; _ ↦ task),
+            data = (w, t ↦ Item "sample" (DataType 0 (w ⧺ "@sample") [] [Summand (w ⧺ "@sample") [] [t]])),
+            port = (w, t ↦ Item "sample" (Signature 0 (w ⧺ "@sample") (Arrow "port" t unit [] []) [])),
+            asked = carried = InOwnQuestion ▷ (True ↦ "print"; False ↦ "run"),
+            e = Binary 0 "given" (ask (ask (Tuple 0 []) "print") asked) (Unary 0 "print@sample" (Choice 0 [])),
+            listed = (declared ▷ (True ↦ ["print@sample"]; False ↦ [])) ⧺ ["run@sample"],
+            asking = Item "sample" (Signature 0 "f@sample" (Arrow "script" unit unit [] listed) [Script 0 [Any 0] None [Last 0 (Become e)]]),
+            items = [data "Outer" (Named "Inner@sample" []), data "Inner" task, port "run" question, port "print" (carried = InOwnQuestion ▷ (True ↦ task; False ↦ Named "Text" [])), asking]
+
 port_problems : PortTable × List Item × Item × List Text → List Reported
   PortTable table, items, Item file d, roots ↦ check_one (Facts table items) d (contains roots file) ▷ (_ ↦ []; ✗ problem ↦ [Reported file problem])
 
 add_entry : Table Entry × Item → Table Entry
-  table, Item _ (Signature _ w (Arrow "port" _ _ _ _) rules)  ↦ put table w (Port (rules ≠ []))
+  table, Item _ (Signature _ w (Arrow "port" question _ _ _) rules)  ↦ put table w (Port (rules ≠ []) question)
+  table, Item _ (DataType _ w _ summands)  ↦ put table (data_key w) (Data (flatten (map summands (Summand _ _ ts ↦ ts))))
   table, Item _ (Signature _ w t _)  ↦ put table w (Needs (needed_by t))
   table, Item _ (Value _ w _ e)      ↦ put table w (Holds e)
   table, _                           ↦ table
@@ -46,7 +61,7 @@ check_one : Facts × Definition × Bool → 𝟙 ✗ Problem
   _, _, _                              ↦ ()
 
 ports_given : Facts × Expr × List Text → List Text
-  facts, Binary _ "given" e (Unary _ p with), needed  ↦ without (ports_given facts e needed) [p] ⧺ ports_in facts with []
+  facts, Binary _ "given" e (Unary _ p with), needed  ↦ left_by facts p (ports_given facts e needed) ⧺ ports_in facts with []
   facts, e, needed  ↦ needed ⧺ ports_in facts e []
 
 callers : Facts × List Text × Text → List Why
@@ -63,19 +78,19 @@ declared : ℤ × Text × List Text × Text × (𝟙 → List Why) → 𝟙 ✗ 
 
 answered : Facts × ℤ × Text → 𝟙 ✗ Problem
   Facts table _, at, p ↦ find table p ▷ (
-      Some (Port True) ↦ ();
+      Some (Port True _) ↦ ();
       _ ✗ Problem at "PORT_NOT_GIVEN" ("nothing answers the port `" ⧺ shown_name p ⧺ "`, so give it rules, or replace it with `given`"))
 
 needs_of : Facts × Text × List Text → List Text
   Facts table items, w, seen ↦ find table w ▷ (
-      Some (Port _) ↦ [w];
+      Some (Port _ _) ↦ [w];
       Some (Needs ports) ↦ ports;
       Some (Holds e) ↦ ports_in (Facts table items) e (w ∷ seen) when ¬ contains seen w;
       _ ↦ [])
 
 ports_in : Facts × Expr × List Text → List Text
   trust finishes
-  facts, Binary _ "given" e (Unary _ p with), seen  ↦ without (ports_in facts e seen) [p] ⧺ ports_in facts with seen
+  facts, Binary _ "given" e (Unary _ p with), seen  ↦ left_by facts p (ports_in facts e seen) ⧺ ports_in facts with seen
   facts, Name _ [w], seen      ↦ needs_of facts w seen
   facts, Apply _ f es, seen    ↦ ports_in facts f seen ⧺ in_each facts es seen
   facts, Unary _ _ e, seen     ↦ ports_in facts e seen
@@ -84,6 +99,40 @@ ports_in : Facts × Expr × List Text → List Text
   facts, Items _ es, seen      ↦ in_each facts es seen
   facts, Choice _ cs, seen     ↦ flatten (map cs (c ↦ in_clause facts c seen))
   _, _, _                      ↦ []
+
+left_by : Facts × Text × List Text → List Text
+  facts, p, needed ↦ any needed (w ↦ sends_task facts w) ▷ (True ↦ needed; False ↦ without needed [p])
+
+sends_task : Facts × Text → Bool
+  Facts table _, w ↦ find table w ▷ (Some (Port _ question) ↦ holds_task table [question] Empty 64; _ ↦ False)
+
+data_key : Text → Text
+  w ↦ "data " ⧺ w
+
+holds_task : Table Entry × List Written × Table 𝟙 × ℤ → Bool
+  table, ts, seen, left ↦ left ≤ 0 ∨ any ts names_task ∨ fresh ≠ [] ∧ holds_task table fields (fold fresh seen (found, w ↦ put found w ())) (left - 1)
+      where fresh = keep (flatten (map ts names_in)) (w ↦ find seen w = None),
+            fields = flatten (map fresh (w ↦ find table (data_key w) ▷ (Some (Data found) ↦ found; _ ↦ [])))
+
+names_task : Written → Bool
+  TaskType _ _                ↦ True
+  Arrow kind from to fails _  ↦ kind = "script" ∨ names_task from ∨ names_task to ∨ any fails names_task
+  Named _ ts                  ↦ any ts names_task
+  Repeated a b                ↦ names_task a ∨ names_task b
+  Times ts                    ↦ any ts names_task
+  ServiceType a b fails       ↦ names_task a ∨ names_task b ∨ any fails names_task
+  Every _ t                   ↦ names_task t
+  _                           ↦ False
+
+names_in : Written → List Text
+  TaskType t fails         ↦ names_in t ⧺ flatten (map fails names_in)
+  Arrow _ from to fails _  ↦ names_in from ⧺ names_in to ⧺ flatten (map fails names_in)
+  Named w ts               ↦ w ∷ flatten (map ts names_in)
+  Repeated a b             ↦ names_in a ⧺ names_in b
+  Times ts                 ↦ flatten (map ts names_in)
+  ServiceType a b fails    ↦ names_in a ⧺ names_in b ⧺ flatten (map fails names_in)
+  Every _ t                ↦ names_in t
+  _                        ↦ []
 
 in_each : Facts × List Expr × List Text → List Text
   facts, es, seen ↦ flatten (map es (e ↦ ports_in facts e seen))
