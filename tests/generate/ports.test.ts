@@ -38,5 +38,5 @@ test.each(["debug", "release"])("a port returns one task even when its answer ne
       stderr: "",
     });
   }
-  expect(run(program)).toMatchObject({ status: 1, stdout: "", stderr: "empty" });
+  expect(run(program)).toMatchObject({ status: 1, stdout: "", stderr: "empty\n" });
 });
