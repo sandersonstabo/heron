@@ -4,7 +4,7 @@ use data/slots
 use data/list
 use data/table
 use machine/code as m (Code, size, sequence, then, then3, then4, then5, then6)
-use machine/features as cpu (Feature, Features, x86_64)
+use machine/features as cpu (Feature, Features, x86_64, features)
 use machine/scalar (extract, zero_high)
 use machine/encode
 use machine/decode as d
@@ -64,6 +64,29 @@ steps : Term × List Held × List ℤ → Maybe Code
       where (Ready head after, work) = operation plain held v op live (Work 0 0 Vacant Vacant Nothing),
             finish = steps rest after allowed
   _, _, _                      ↦ None
+
+straight_def : List ℤ × Term → Def
+  params, body ↦ Def {name = "f", params, raw = False, results = 1, fails = False, closed = False, body}
+
+straight_ran : Maybe Code × List (ℤ × ℤ) × List (ℤ × ℤ) → Maybe ℤ
+  Some code, regs, mem  ↦ model.ran code (model.idle regs mem) ▷ (Done after ↦ Some (model.register after rax); _ ↦ None)
+  None, _, _            ↦ None
+
+law straight
+  ∀ n : -5‥5. straight_ran (straight (straight_def [] (Give [Word (small n)])) [rdi]) [] [] = Some (small n mod 2^64)
+  ∀ a : -10‥10, b : -10‥10, c : -10‥10. straight_ran (straight (straight_def [1, 3, 5] (Give [Var 1])) [rdi, rsi, rdx]) [(rdi, small a), (rsi, small b), (rdx, small c)] [] = Some (small a mod 2^64)
+      ∧ straight_ran (straight (straight_def [1, 3, 5] (Give [Var 3])) [rdi, rsi, rdx]) [(rdi, small a), (rsi, small b), (rdx, small c)] [] = Some (small b mod 2^64)
+      ∧ straight_ran (straight (straight_def [1, 3, 5] (Give [Var 5])) [rdi, rsi, rdx]) [(rdi, small a), (rsi, small b), (rdx, small c)] [] = Some (small c mod 2^64)
+  ∀ a : -10‥10, b : -10‥10. straight_ran (straight (straight_def [1, 3] (Set 5 (Math "+" (Var 1) (Var 3)) (Set 7 (Math "-" (Var 5) (Word (small 3))) (Give [Var 7])))) [rdi, rsi, rdx, r8]) [(rdi, small a), (rsi, small b)] [] = Some (small (a + b - 3) mod 2^64)
+      ∧ straight_ran (straight (straight_def [1, 3] (Set 5 (Math "+" (Var 3) (Word (small 4))) (Give [Var 5]))) [rdi, rsi]) [(rdi, small a), (rsi, small b)] [] = Some (small (b + 4) mod 2^64)
+      ∧ straight_ran (straight (straight_def [2] (Set 3 (Read (Var 2) 1 2) (Give [Var 3]))) [rdi, rsi]) [(rdi, 0x200000)] [(0x200000, 0), (0x200008, small a)] = Some (small a mod 2^64)
+  ∀ which : 0‥5. straight (which ▷ (
+      0 ↦ straight_def [1, 3] (Give [Var 1]);
+      1 ↦ straight_def [1, 3] (Set 5 (Math "+" (Var 1) (Var 3)) (Set 7 (Math "+" (Var 5) (Var 1)) (Set 9 (Math "+" (Var 7) (Var 3)) (Give [Var 9]))));
+      2 ↦ straight_def [2, 1] (Set 3 (Prim "%item_at" [Var 2, Var 1, Word 1]) (Give [Var 3]));
+      3 ↦ straight_def [1, 3] (Set 5 (Prim "%system_hash" [Var 1]) (Give [Var 1]));
+      4 ↦ straight_def [1, 3] (Give [Var 1, Var 3]);
+      _ ↦ straight_def [1] (Stop "no"))) (which ▷ (0 ↦ [rdi]; 1 ↦ [rdi, rsi]; _ ↦ [rdi, rsi, rdx, r8, r9, r10])) = None
 
 highest_label : Term × ℤ → ℤ
   Set _ _ t, n               ↦ highest_label t n
@@ -477,6 +500,13 @@ low_part : Features × ℤ × ℤ × ℤ → Code
   target, to, from, mask   ↦ zero_high to from (power_of (mask + 1))        when to ≠ from ∧ cpu.has target Bmi2
   _, to, from, mask        ↦ then3 (copied to from) (constant rcx mask) (both_bits to rcx)
 
+law low_part
+  ∀ bmi : Bool, same : Bool, which : 0‥3. model.ran (low_part target to from mask) (model.idle (same ▷ (True ↦ [(from, x)]; False ↦ [(from, x), (to, 0)])) []) ▷ (
+      Done after ↦ model.register after to = (x ∧ mask);
+      _ ↦ False)
+      where target = bmi ▷ (True ↦ cpu.features [Bmi2]; False ↦ x86_64), from = rdi, to = same ▷ (True ↦ rdi; False ↦ rsi),
+            x = 0xFEDCBA9876543210, mask = which ▷ (0 ↦ 0x3FF; 1 ↦ 0xFFFFFFFF; 2 ↦ 0x3FFFFFFFF; _ ↦ 0x7FFFFFFFFF)
+
 calculated : Features × Text × List Held × Atom × Atom × ℤ × Bool → Code
   target, "%∧", held, a, Word n, to, _   ↦ then first (low_part target to x n)         when power_of (n + 1) > 0                    where (first, x) = in_register held a rax
   target, "mod", held, a, Word n, to, _  ↦ then first (low_part target to x (n - 2))   when is_flat_atom a ∧ power_of (n / 2) > 0   where (first, x) = in_register held a rax
@@ -595,8 +625,16 @@ telling : 0‥7 → ℤ
 constant_trial : Text × ℤ × ℤ × ℤ × ℤ → Trial
   w, a, k, x, to ↦ tried w a k (Var 1) (Word k) x (pool_register (x = pool_register 0 ▷ (True ↦ 1; False ↦ 0))) to False
 
+edge_small : 0‥3 → ℤ
+  0  ↦ small 1073741823
+  1  ↦ small 1073741824
+  2  ↦ small (-1073741824)
+  _  ↦ small (-1073741825)
+
 law constant_trial
   ∀ value : 0‥7, k : -3‥3, x : Home. constant_trial "%⊠" (telling value) k (home x) rdi = Right
+  ∀ edge : 0‥3, x : Home. constant_trial "+" (small 17) (edge_small edge) (home x) rdi = Right
+      ∧ constant_trial "-" (small 17) (edge_small edge) (home x) rdi = Right
   ∀ which : 0‥2, value : 0‥7, k : 0‥70. constant_trial (shifting which) (telling value) (small k) rsi rdi = Right
   ∀ which : 0‥6, n : Near, k : Half, x : Home, to : Spot. constant_trial (near_operation which) (small n) (small k) (home x) (pool_register to) = Right   when k ≠ 0
   ∀ which : 0‥6, n : Near, k : 1‥0x1FFFFFFFFFFFFFFF, x : Home, to : Spot. constant_trial (near_operation which) (small n) (small k) (home x) (pool_register to) = Right
