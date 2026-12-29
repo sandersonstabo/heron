@@ -8,12 +8,16 @@ export const driver_source = (name: string) =>
   Effect.try(() => {
     const path = join("tests/native", name + ".heron");
     const folder = write_files({ "main.heron": readFileSync(path, "utf8") });
-    const sources = name === "host" ? readdirSync("src").filter((path) => path !== "main.heron") : ["native", "data"];
+    const sources =
+      name === "host"
+        ? readdirSync("src").filter((path) => path !== "main.heron")
+        : ["native", "data", "machine"];
     for (const dir of sources) symlinkSync(resolve("src", dir), join(folder, dir));
     return join(folder, "main.heron");
   });
 
-export const driver = (name: string) => Effect.flatMap(driver_source(name), (path) => Effect.try(() => build(path, "build")));
+export const driver = (name: string) =>
+  Effect.flatMap(driver_source(name), (path) => Effect.try(() => build(path, "build")));
 
 export const assemble = (source: string, name = "file.o"): string => {
   const path = new_path(name);

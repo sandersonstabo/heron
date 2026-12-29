@@ -1,6 +1,8 @@
-gives Opcode ⊎, Page ⊎, Prefix ⊎, Operand ⊎, Width ⊎, Mask ⊎, Tuple ⊎, vex, evex, clear_upper, prefix_bits, prefix_mask, mask_to_word
+gives Opcode ⊎, Page ⊎, Prefix ⊎, Operand ⊎, Width ⊎, Mask ⊎, Tuple ⊎, vex, evex, evex_byte, prefix_bits, prefix_mask, word_to_mask, mask_to_word
 
+use data/list (every)
 use machine/code
+use machine/decode as d (Vector)
 use machine/encode (both, word, rax, constant, shift_left_by_count, subtract_constant)
 
 Page    = Map0f ⊎ Map38 ⊎ Map3a
@@ -11,15 +13,27 @@ Width   = Xmm ⊎ Ymm ⊎ Zmm
 Mask    = Unmasked ⊎ Merge (1‥7) ⊎ Zeroed (1‥7)
 Tuple   = Full ⊎ Part (1‥64) ⊎ Broadcast (1‥8)
 
-clear_upper = Octets 3 0x77F8C5
-
 prefix_bits = sequence [constant rax 1, shift_left_by_count, subtract_constant rax 1]
 
 prefix_mask : ℤ → Code
-  to ↦ then prefix_bits (vex (Opcode Map0f Pf2 True 0x92) False to 0 (Register rax))
+  to ↦ then prefix_bits (word_to_mask to rax)
+
+law prefix_mask
+  ∀ k : 0‥7. d.octets (prefix_mask k) ▷ (
+      0xB8 ∷ 1 ∷ 0 ∷ 0 ∷ 0 ∷ 0x48 ∷ 0xD3 ∷ 0xE0 ∷ 0x48 ∷ 0x83 ∷ 0xE8 ∷ 1 ∷ xs ↦ d.vector_in xs = Some (Vex "kmovq" False [d.Whole k, d.Whole 0]);
+      _ ↦ False)
+
+word_to_mask : ℤ × ℤ → Code
+  to, from ↦ vex (Opcode Map0f Pf2 True 0x92) False to 0 (Register from)
+
+law word_to_mask
+  ∀ to : 0‥7, from : 0‥15. d.vector_instruction (word_to_mask to from) = Some (Vex "kmovq" False [d.Whole to, d.Whole from])
 
 mask_to_word : ℤ × ℤ → Code
   to, from ↦ vex (Opcode Map0f Pf2 True 0x93) False to 0 (Register from)
+
+law mask_to_word
+  ∀ to : 0‥15, from : 0‥7. d.vector_instruction (mask_to_word to from) = Some (Vex "kmovq to gpr" False [d.Whole to, d.Whole from])
 
 page_number : Page → ℤ
   Map0f  ↦ 1
@@ -36,24 +50,40 @@ extensions : ℤ × Operand → ℤ
 
 vex : Opcode × Bool × ℤ × ℤ × Operand → Code
   Opcode page p wide op, long, reg, source, rm ↦ (page = Map0f ∧ ¬ wide ∧ high mod 128 = 96) ▷ (
-      True ↦ encoded [0xC5, high - 96 + low, op] reg rm 1;
-      False ↦ encoded [0xC4, high + page_number page, low, op] reg rm 1)
+      True ↦ encoded [0xC5, high - 96 + low, op] reg rm 1 [];
+      False ↦ encoded [0xC4, high + page_number page, low, op] reg rm 1 [])
       where high = extensions reg rm, low = fields p wide source + (long ▷ (True ↦ 4; False ↦ 0))
 
+law vex
+  ∀ base : 0‥15, index : 0‥15, scale : 0‥3. every d.offsets (n ↦ d.vector_instruction (vex (Opcode Map0f Pf3 False 0x6F) True 8 0 (Indexed base index scale n)) = Some (Vex "vmovdqu" True [d.Whole 8, d.Indexed base index scale n]))   when index ≠ 4
+
 evex : Opcode × Width × Mask × Tuple × ℤ × ℤ × Operand → Code
-  Opcode page p wide op, width, mask, tuple, reg, source, rm ↦ encoded [0x62, first, second, third, op] reg rm unit
+  op, width, mask, tuple, reg, source, rm ↦ evex_form op width mask tuple reg source rm []
+
+law evex
+  ∀ base : 0‥15, index : 0‥15, scale : 0‥3. every [-8193, -8192, -65, -64, 0, 63, 64, 8128, 8192] (n ↦ d.vector_instruction (evex (Opcode Map0f Pf2 False 0x6F) Zmm (Zeroed 3) Full 25 0 (Indexed base index scale n)) = Some (Evex "vmovdqu8" 512 3 True [d.Whole 25, d.Indexed base index scale n] []))   when index ≠ 4
+
+evex_byte : Opcode × Width × Mask × ℤ × ℤ × Operand × ℤ → Code
+  op, width, mask, reg, source, rm, n ↦ evex_form op width mask Full reg source rm [n]
+
+law evex_byte
+  ∀ width : Width, wide : Bool, n : Byte. d.vector_instruction (evex_byte (Opcode Map3a P66 wide 0x25) width Unmasked 21 11 (Memory base (-64)) n) = Some (Evex name bits 0 False [d.Whole 21, d.Whole 11, d.At base (-64)] [n])
+      where base = n mod 16, bits = width ▷ (Xmm ↦ 128; Ymm ↦ 256; Zmm ↦ 512), name = wide ▷ (True ↦ "vpternlogq"; False ↦ "vpternlogd")
+
+evex_form : Opcode × Width × Mask × Tuple × ℤ × ℤ × Operand × List ℤ → Code
+  Opcode page p wide op, width, mask, tuple, reg, source, rm, tail ↦ encoded [0x62, first, second, third, op] reg rm unit tail
       where first = extensions reg rm + (1 - reg / 16) * 16 + page_number page, second = fields p wide source + 4,
             (length, size) = width ▷ (Xmm ↦ (0, 16); Ymm ↦ (32, 32); Zmm ↦ (64, 64)),
             (broadcast, unit) = tuple ▷ (Full ↦ (0, size); Part n ↦ (0, n); Broadcast n ↦ (16, n)),
             third = length + broadcast + (1 - source / 16) * 8 + (mask ▷ (Unmasked ↦ 0; Merge k ↦ k; Zeroed k ↦ 128 + k))
 
-encoded : List ℤ × ℤ × Operand × ℤ → Code
-  prefix, reg, Register r, _                          ↦ bytes (prefix ⧺ [both 192 reg r])
-  prefix, reg, Memory base offset, unit               ↦ address prefix reg base offset unit (base mod 8 = 4 ▷ (True ↦ [0x24]; False ↦ []))
-  prefix, reg, Indexed base index scale offset, unit  ↦ address prefix reg base offset unit [both (scale * 64) index base]
+encoded : List ℤ × ℤ × Operand × ℤ × List ℤ → Code
+  prefix, reg, Register r, _, tail                          ↦ bytes (prefix ⧺ [both 192 reg r] ⧺ tail)
+  prefix, reg, Memory base offset, unit, tail               ↦ address prefix reg base offset unit tail (base mod 8 = 4 ▷ (True ↦ [0x24]; False ↦ []))
+  prefix, reg, Indexed base index scale offset, unit, tail  ↦ address prefix reg base offset unit tail [both (scale * 64) index base]
 
-address : List ℤ × ℤ × ℤ × ℤ × ℤ × List ℤ → Code
-  prefix, reg, base, offset, unit, sib ↦ bytes (prefix ⧺ (both mode reg rm ∷ sib) ⧺ displacement)
+address : List ℤ × ℤ × ℤ × ℤ × ℤ × List ℤ × List ℤ → Code
+  prefix, reg, base, offset, unit, tail, sib ↦ bytes (prefix ⧺ (both mode reg rm ∷ sib) ⧺ displacement ⧺ tail)
       where rm = sib ▷ ([] ↦ base; _ ↦ 4), scaled = offset / unit,
             (mode, displacement) = offset = 0 ∧ base mod 8 ≠ 5 ▷ (
             True ↦ (0, []);
