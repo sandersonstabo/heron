@@ -1,7 +1,7 @@
 gives Value ⊎, BadReply ⊎, Reader, reader, read_more, command, value_bytes
 
 use std/data/arriving
-use std/data/bytes (joined, lossy_text, place_of_all)
+use std/data/bytes (joined, lossy_text, next_crlf)
 use std/number/float (infinity, not_a_number, read_float, show_float)
 use std/number/integer (whole)
 
@@ -10,7 +10,7 @@ BadReply = BadReply Text
 Kind     = Listed ⊎ Paired ⊎ Unordered ⊎ Told ⊎ Described ⊎ After (List (Value × Value))
 Open     = Open {kind : Kind, left : ℤ, found : List Value}
 Reader   = Reader {arriving : Arriving, largest : ℤ, deepest : ℤ, open : List Open}
-Token    = One Value ℤ ⊎ Many Kind ℤ ℤ ⊎ Short ℤ
+Token    = One Value ℕ ⊎ Many Kind ℕ ℕ ⊎ Short ℤ
 
 reader : ℤ → Reader
   largest ↦ Reader {arriving = nothing_yet, largest, deepest = 128, open = []}
@@ -18,13 +18,12 @@ reader : ℤ → Reader
 read_more : Reader × Array Byte → Reader × List Value ✗ BadReply
   r, more ↦ arrived r.arriving more ▷ (arriving, b ↦ b ▷ (None ↦ (r {arriving}, []); Some b ↦ each_token r b 0 []))
 
-each_token : Reader × Array Byte × ℤ × List Value → Reader × List Value ✗ BadReply
-  shrinks _, b, at, _ ↦ #b - at
-  r, b, at, found  ↦ token_at r b at ▷ (
+each_token : Reader × Array Byte × ℕ × List Value → Reader × List Value ✗ BadReply
+  r, b, at, found ↦ token_at r b at ▷ (
       Short wanted ↦ (r {arriving = kept_from b at wanted}, reverse found);
       One value after ↦ closed r.open value ▷ (open, done ↦ each_token (r {open}) b after (done ▷ (Some value ↦ value ∷ found; None ↦ found)));
-      Many kind 0 after ↦ finished r.open kind [] ▷ (open, done ↦ each_token (r {open}) b after (done ▷ (Some value ↦ value ∷ found; None ↦ found)));
-      Many kind n after ↦ #r.open ≥ r.deepest ▷ (True ✗ BadReply "a reply is nested too deep"; False ↦ each_token (r {open = Open {kind, left = n, found = []} ∷ r.open}) b after found))
+      Many kind after 0 ↦ finished r.open kind [] ▷ (open, done ↦ each_token (r {open}) b after (done ▷ (Some value ↦ value ∷ found; None ↦ found)));
+      Many kind after n ↦ #r.open ≥ r.deepest ▷ (True ✗ BadReply "a reply is nested too deep"; False ↦ each_token (r {open = Open {kind, left = n, found = []} ∷ r.open}) b after found))
 
 closed : List Open × Value → List Open × Maybe Value
   [], value        ↦ ([], Some value)
@@ -43,34 +42,35 @@ paired : List Value → List (Value × Value)
   a ∷ b ∷ rest  ↦ (a, b) ∷ paired rest
   _             ↦ []
 
-token_at : Reader × Array Byte × ℤ → Token ✗ BadReply
+token_at : Reader × Array Byte × ℕ → Token ✗ BadReply
   r, b, at ↦ at ≥ #b ▷ (
       True ↦ Short 0;
-      False ↦ place_of_all b [13, 10] at ▷ (
-      None ↦ #b - at > 65536 ▷ (True ✗ BadReply "a line is too long"; False ↦ Short 0);
-      Some end ↦ on_line r b at (part b (at + 1) (end - at - 1)) (end + 2)))
+      False ↦ next_crlf b at ▷ (
+          None ↦ #b - at > 65536 ▷ (True ✗ BadReply "a line is too long"; False ↦ Short 0);
+          Some end ↦ on_line r b at (part b (at + 1) (end - at - 1)) (end + 2)))
 
-on_line : Reader × Array Byte × ℤ × Array Byte × ℤ → Token ✗ BadReply
+on_line : Reader × Array Byte × ℕ × Array Byte × ℕ → Token ✗ BadReply
   r, b, at, line, after ↦ item_at b at ▷ (
       43 ↦ One (Simple (line_text line)) after;
       45 ↦ One (Failure (line_text line)) after;
       58 ↦ One (Number (line_number line)) after;
       36 ↦ line_number line ▷ (-1 ↦ One Nothing after; n ↦ block_at r b at after n (content ↦ Bytes content));
-      42 ↦ line_number line ▷ (-1 ↦ One Nothing after; n ↦ Many Listed (right_count r n) after);
+      42 ↦ line_number line ▷ (-1 ↦ One Nothing after; n ↦ Many Listed after (right_count r n));
       95 ↦ One Nothing after;
       44 ↦ One (Fraction (line_fraction (line_text line))) after;
       35 ↦ line_text line ▷ ("t" ↦ One (Truth True) after; "f" ↦ One (Truth False) after; _ ✗ BadReply "a truth is `t` or `f`");
       40 ↦ One (Number (line_number line)) after;
       33 ↦ block_at r b at after (line_number line) (content ↦ Failure (line_text content));
       61 ↦ block_at r b at after (line_number line) (content ↦ #content < 4 ▷ (True ↦ Verbatim "" content; False ↦ Verbatim (line_text (part content 0 3)) (part content 4 (#content - 4))));
-      37 ↦ Many Paired (2 * right_count r (line_number line)) after;
-      126 ↦ Many Unordered (right_count r (line_number line)) after;
-      62 ↦ Many Told (right_count r (line_number line)) after;
-      124 ↦ Many Described (2 * right_count r (line_number line)) after;
+      37 ↦ Many Paired after (2 * right_count r (line_number line));
+      126 ↦ Many Unordered after (right_count r (line_number line));
+      62 ↦ Many Told after (right_count r (line_number line));
+      124 ↦ Many Described after (2 * right_count r (line_number line));
       _ ✗ BadReply "this kind of reply does not exist")
 
-right_count : Reader × ℤ → ℤ ✗ BadReply
-  r, n ↦ n < 0 ∨ n > r.largest ▷ (True ✗ BadReply "a reply is too large"; False ↦ n)
+right_count : Reader × ℤ → ℕ ✗ BadReply
+  r, n  ↦ n   when 0 ≤ n ∧ n ≤ r.largest
+  _, _  ✗ BadReply "a reply is too large"
 
 line_text : Array Byte → Text
   line ↦ lossy_text line
@@ -84,7 +84,7 @@ line_fraction : Text → F64 ✗ BadReply
   "nan"   ↦ not_a_number
   t       ↦ read_float t ▷ (x ↦ x; ✗ _ ✗ BadReply "a fraction is wrong")
 
-block_at : Reader × Array Byte × ℤ × ℤ × ℤ × (Array Byte → Value) → Token ✗ BadReply
+block_at : Reader × Array Byte × ℕ × ℕ × ℤ × (Array Byte → Value) → Token ✗ BadReply
   r, b, at, after, n, made ↦ right_count r n ▷ (n ↦ after + n + 2 > #b ▷ (
       True ↦ Short (after + n + 2 - at);
       False ↦ item_at b (after + n) = 13 ∧ item_at b (after + n + 1) = 10 ▷ (True ↦ One (made (part b after n)) (after + n + 2); False ✗ BadReply "a reply is longer than it says")))
@@ -122,6 +122,12 @@ pair_parts : List (Array Byte) × (Value × Value) → List (Array Byte)
 
 read_cut : Text × ℤ → List Value ✗ BadReply
   t, n ↦ bytes t ▷ (b ↦ n < 0 ∨ n > #b ▷ (True ↦ []; False ↦ read_more (reader 1000) (part b 0 n) ▷ (r, first ↦ read_more r (part b n (#b - n)) ▷ (_, rest ↦ first ⧺ rest))))
+
+law read_cut
+  ∀ at : 0‥20. read_cut "*2\r\n$1\r\nx\r\n*0\r\n+OK\r\n" at ▷ (
+      [Items [Bytes b, Items []], Simple "OK"] ↦ b = bytes "x";
+      _ ↦ False;
+      ✗ _ ↦ False)
 
 test read_cut from "RESP3 specification"
   ("*2\r\n$5\r\nhello\r\n$-1\r\n+OK\r\n", 9)  ↦ [Items [Bytes (bytes "hello"), Nothing], Simple "OK"]
