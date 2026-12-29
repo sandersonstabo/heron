@@ -1,5 +1,6 @@
 gives decode, encode, schema, schema_of, message_plain, message_bytes, Wire ⊎, wire_at, number_field, bytes_field, delimited, delimited_at
 
+use std/data/array (array_of)
 use std/data/map (Map)
 use std/data/map as maps
 use std/data/table
@@ -61,7 +62,8 @@ bytes_field : ℤ × Array Byte → Array Byte
   number, b ↦ to_varint (number * 8 + 2) ⧺ delimited b
 
 wire_at : Array Byte × ℤ × ℤ → ℤ × Wire × ℤ ✗ BadData
-  src, at, end ↦ varint_from src at end ▷ (key, from ↦ key < 8 ∨ key ≥ 2^32 ▷ (
+  shrinks _, at, end ↦ (end - at, 0)
+  src, at, end  ↦ varint_from src at end ▷ (key, from ↦ key < 8 ∨ key ≥ 2^32 ▷ (
       True ✗ BadData at "this is not the number of a field";
       False ↦ key mod 8 ▷ (
           0 ↦ varint_from src from end ▷ (n, after ↦ (key / 8, Varint n, after));
@@ -72,7 +74,7 @@ wire_at : Array Byte × ℤ × ℤ → ℤ × Wire × ℤ ✗ BadData
           _ ✗ BadData at "this kind of field does not exist")))
 
 group_end : Array Byte × ℤ × ℤ × List ℤ → ℤ × ℤ ✗ BadData
-  trust finishes
+  shrinks _, at, end, _ ↦ (end - at, 1)
   src, at, end, open  ↦ varint_from src at end ▷ (key, from ↦ key mod 8 = 4 ▷ (
       True ↦ open ▷ (
           number ∷ rest ↦ number = key / 8 ▷ (False ✗ BadData at "this ends another group than it stands in"; True ↦ rest ▷ ([] ↦ (at, from); _ ↦ group_end src from end rest));
@@ -91,13 +93,24 @@ read_message : Schema × Message × Array Byte × List (ℤ × ℤ) × ℤ → P
       False ↦ each_span s m src spans (Gathered {found = maps.empty, last = empty}) ▷ (all ↦ Fields (each_field s (maps.values m.fields) src all.found depth)))
 
 each_span : Schema × Message × Array Byte × List (ℤ × ℤ) × Gathered → Gathered ✗ BadData
-  trust finishes
   _, _, _, [], all                  ↦ all
-  s, m, src, (at, end) ∷ rest, all  ↦ at ≥ end ▷ (
-      True ↦ each_span s m src rest all;
-      False ↦ wire_at src at end ▷ (number, wire, after ↦ each_span s m src ((after, end) ∷ rest) (maps.find m.fields number ▷ (
+  s, m, src, (at, end) ∷ rest, all  ↦ each_span s m src rest (fields_in s m src at end all)
+
+fields_in : Schema × Message × Array Byte × ℤ × ℤ × Gathered → Gathered ✗ BadData
+  shrinks _, _, _, at, end, _ ↦ end - at
+  s, m, src, at, end, all  ↦ at ≥ end ▷ (
+      True ↦ all;
+      False ↦ wire_at src at end ▷ (number, wire, after ↦ fields_in s m src after end (maps.find m.fields number ▷ (
           Some f ↦ is_fitting s f wire ▷ (True ↦ with_wire all f wire; False ↦ all);
           None ↦ all))))
+
+law read_message
+  ∀ a : 0‥5, b : 0‥5, cut : Bool. read_message (Schema empty empty) message (array_of (map src (x ↦ x mod 256))) [(0, 6), (6, 6), (7, end)] 0 ▷ (
+      Fields [("xs", Row [Number x, Number y])] ↦ ¬ cut ∧ a = x ∧ b = y;
+      _ ↦ False;
+      ✗ _ ↦ cut)
+      where field = Field "xs" 1 Fixed32 Many True "" None 0, message = Message "pair" (maps.map_from [(1, field)]),
+            src = [10, 4, a, 0, 0, 0, 0, 13, b, 0, 0, 0], end = cut ▷ (True ↦ 11; False ↦ 12)
 
 with_wire : Gathered × Field × Wire → Gathered
   all, f, wire ↦ (f.one_of = "" ▷ (
@@ -169,8 +182,8 @@ packed_numbers : Schema × Kind × Array Byte × ℤ × ℤ × List Plain → Li
       True ↦ found;
       False ↦ varint_from src at end ▷ (n, after ↦ packed_numbers s kind src after end (kind ▷ (Chosen w ↦ is_choice s w n; _ ↦ True) ▷ (True ↦ number_plain s kind n ∷ found; False ↦ found))))
 
-packed_fixed : Schema × Kind × Array Byte × ℤ × ℤ × ℤ × List Plain → List Plain ✗ BadData
-  trust finishes
+packed_fixed : Schema × Kind × Array Byte × ℤ × ℤ × (4‥8) × List Plain → List Plain ✗ BadData
+  shrinks _, _, _, at, end, _, _ ↦ end - at
   s, kind, src, at, end, size, found  ↦ at ≥ end ▷ (
       True ↦ found;
       False ↦ at + size > end ▷ (True ✗ BadData at "the content ends inside a number"; False ↦ packed_fixed s kind src (at + size) end size (number_plain s kind (little_at src at size) ∷ found)))
@@ -220,21 +233,28 @@ key_text : Plain → Text
 entry_of : Schema × Kind × Kind × Array Byte × (ℤ × ℤ) × ℤ → Maybe Plain ✗ BadData
   s, k, v, src, span, depth ↦ Field {name = "key", number = 1, kind = k, presence = Implicit, packed = False, one_of = "", fallback = None, at = 0} ▷ (key ↦
       key {name = "value", number = 2, kind = v} ▷ (inner ↦ Message {name = "", fields = maps.map_from [(1, key), (2, inner)]} ▷ (m ↦
-      has_strange_choice s v src [span] ▷ (
-      True ↦ None;
-      False ↦ read_message s m src [span] (depth + 1) ▷ (
-      Fields [(_, a), (_, b)] ↦ Some (Row [a, b]);
-      Fields [(_, a)] ↦ Some (Row [a, v ▷ (Inside w ↦ inner_message s w src [] depth; _ ↦ NoValue)]);
-      _ ↦ None)))))
+      has_strange_choice s v src span ▷ (
+          True ↦ None;
+          False ↦ read_message s m src [span] (depth + 1) ▷ (
+          Fields [(_, a), (_, b)] ↦ Some (Row [a, b]);
+          Fields [(_, a)] ↦ Some (Row [a, v ▷ (Inside w ↦ inner_message s w src [] depth; _ ↦ NoValue)]);
+          _ ↦ None)))))
 
-has_strange_choice : Schema × Kind × Array Byte × List (ℤ × ℤ) → Bool ✗ BadData
-  trust finishes
-  s, Chosen w, src, (at, end) ∷ rest  ↦ at ≥ end ▷ (
+has_strange_choice : Schema × Kind × Array Byte × (ℤ × ℤ) → Bool ✗ BadData
+  shrinks _, _, _, (at, end) ↦ end - at
+  s, Chosen w, src, (at, end)  ↦ at ≥ end ▷ (
       True ↦ False;
       False ↦ wire_at src at end ▷ (number, wire, after ↦ wire ▷ (
-          Varint n ↦ number = 2 ∧ ¬ is_choice s w n ∨ has_strange_choice s (Chosen w) src ((after, end) ∷ rest);
-          _ ↦ has_strange_choice s (Chosen w) src ((after, end) ∷ rest))))
-  _, _, _, _                          ↦ False
+          Varint n ↦ number = 2 ∧ ¬ is_choice s w n ∨ has_strange_choice s (Chosen w) src (after, end);
+          _ ↦ has_strange_choice s (Chosen w) src (after, end))))
+  _, _, _, _                   ↦ False
+
+law has_strange_choice
+  ∀ n : 0‥7, closed : Bool, skip : Bool. has_strange_choice s (Chosen "kind") [8, 7, 16, n, 16, 2] span ▷ (
+      strange ↦ strange = (closed ∧ n ≠ 2 ∧ ¬ skip);
+      ✗ _ ↦ False)
+      where choices = Choices "kind" (put empty "two" 2) (maps.map_from [(2, "two")]) closed,
+            s = Schema empty (put empty "kind" choices), span = skip ▷ (True ↦ (4, 6); False ↦ (0, 6))
 
 missing_field : Schema × Field × ℤ → List (Text × Plain) ✗ BadData
   s, f, end ↦ f.presence ▷ (

@@ -76,8 +76,8 @@ log_pages : Array Byte × ℤ × Bool → Log
   log, size, high ↦ each_frame log size high 32 (load32_big log 24) (load32_big log 28) maps.empty (Log {moved = maps.empty, pages = 0})
 
 each_frame : Array Byte × ℤ × Bool × ℤ × Summed × Summed × Map ℤ ℤ × Log → Log
-  trust finishes
-  log, size, high, at, a, b, seen, kept  ↦ at + 24 + size > #log ∨ load32_big log (at + 8) ≠ load32_big log 16 ∨ load32_big log (at + 12) ≠ load32_big log 20 ∨ whole_in log at = 0 ▷ (
+  shrinks log, _, _, at, _, _, _, _ ↦ #log - at
+  log, size, high, at, a, b, seen, kept  ↦ size ≤ 0 ∨ at + 24 + size > #log ∨ load32_big log (at + 8) ≠ load32_big log 16 ∨ load32_big log (at + 12) ≠ load32_big log 20 ∨ whole_in log at = 0 ▷ (
       True ↦ kept;
       False ↦ summed log at (at + 8) high a b ▷ (a, b ↦ summed log (at + 24) (at + 24 + size) high a b ▷ (a, b ↦ a ≠ load32_big log (at + 16) ∨ b ≠ load32_big log (at + 20) ▷ (
       True ↦ kept;
@@ -87,16 +87,23 @@ page_in : Database × ℤ → Array Byte ✗ BadPack
   db, n ↦ ensure (n ≥ 1 ∧ n ≤ db.pages) (n * db.page_size) "there is no such page" ▷ (_ ↦ maps.find db.moved n ▷ (Some at ↦ piece db.log at db.page_size; None ↦ piece db.file ((n - 1) * db.page_size) db.page_size))
 
 number_at : Array Byte × ℤ → ℤ × ℤ ✗ BadPack
-  b, at ↦ each_seven b at 0 0
+  b, at ↦ each_seven b at 0 0 ▷ (value, width ↦ (value, at + width))
 
-each_seven : Array Byte × ℤ × ℤ × ℤ → ℤ × ℤ ✗ BadPack
-  trust finishes
-  b, at, n, held  ↦ high_number b at 1 ▷ (x ↦ n = 8 ▷ (
-      True ↦ (signed (held * 256 + x) 64, at + 1);
-      False ↦ x < 128 ▷ (True ↦ (held * 128 + x, at + 1); False ↦ each_seven b (at + 1) (n + 1) (held * 128 + x - 128))))
+each_seven : Array Byte × ℤ × (0‥8) × ℤ → ℤ × (1‥9) ✗ BadPack
+  shrinks _, _, n, _ ↦ 8 - n
+  b, at, _, _     ✗ CutShort   when at < 0 ∨ at ≥ #b
+  b, at, n, held  ↦ item_at b at ▷ (x ↦ n ≥ 8 ▷ (
+      True ↦ (signed (held * 256 + x) 64, 9);
+      False ↦ x < 128 ▷ (True ↦ (held * 128 + x, n + 1); False ↦ each_seven b (at + 1) (n + 1) (held * 128 + x - 128))))
+
+law each_seven
+  ∀ n : 0‥8, last : 1‥4, cut : Bool. each_seven src 1 0 0 ▷ (
+      value, width ↦ ¬ cut ∧ width = n + 1 ∧ value = last ∧ (number_at src 1 ▷ (v, end ↦ v = value ∧ end = #src; ✗ _ ↦ False));
+      ✗ _ ↦ cut)
+      where src = freeze (array (n + 1) (128 mod 256)) ⧺ freeze (array (cut ▷ (True ↦ 0; False ↦ 1)) (last mod 256))
 
 fold_tree : ∀ A. Database × ℤ × Bool × ℤ × Walk × A × (A × ℤ × Array Byte → A ✗ BadPack) → A × Walk ✗ BadPack
-  trust finishes
+  shrinks _, _, _, depth, _, _, _ ↦ (deepest - depth, 1, 0)
   db, n, by_key, depth, walk, found, f  ↦ ensure (depth < deepest ∧ walk.left > 0) (n * db.page_size) "the pages of a tree go in circles" ▷ (_ ↦ page_in db n ▷ (page ↦ (n = 1 ▷ (True ↦ 100; False ↦ 0)) ▷ (base ↦ (item_at page base, high_number page (base + 3) 2) ▷ (kind, count ↦
       ensure (kind = (by_key ▷ (True ↦ 13; False ↦ 10)) ∨ kind = (by_key ▷ (True ↦ 5; False ↦ 2))) (n * db.page_size) "a page has another kind than its tree" ▷ (_ ↦ walk {left = walk.left - 1} ▷ (walk ↦ kind ≥ 10 ▷ (
       True ↦ each_leaf_cell db page by_key (base + 8) count walk found f;
@@ -108,6 +115,7 @@ each_leaf_cell : ∀ A. Database × Array Byte × Bool × ℤ × ℤ × Walk × 
       each_leaf_cell db page by_key (at + 2) (count - 1) walk (f found key content) f)))
 
 each_inner_cell : ∀ A. Database × Array Byte × Bool × ℤ × ℤ × ℤ × Walk × A × (A × ℤ × Array Byte → A ✗ BadPack) → A × Walk ✗ BadPack
+  shrinks _, _, _, depth, _, count, _, _, _ ↦ (deepest - depth, 0, count)
   _, _, _, _, _, count, walk, found, _                ↦ (found, walk)   when count ≤ 0
   db, page, by_key, depth, at, count, walk, found, f  ↦ high_number page at 2 ▷ (cell ↦ fold_tree db (high_number page cell 4) by_key (depth + 1) walk found f ▷ (found, walk ↦ by_key ▷ (
       True ↦ each_inner_cell db page by_key depth (at + 2) (count - 1) walk found f;
@@ -124,16 +132,16 @@ local_size : ℤ × Bool × ℤ → ℤ
       False ↦ least + (size - least) mod (usable - 4) ▷ (n ↦ n ≤ most ▷ (True ↦ n; False ↦ least))))
 
 each_overflow : Database × ℤ × ℤ → List (Array Byte) ✗ BadPack
-  trust finishes
+  shrinks _, _, left ↦ left
   db, n, left  ↦ left ≤ 0 ▷ (True ↦ []; False ↦ page_in db n ▷ (page ↦ (left < db.usable - 4 ▷ (True ↦ left; False ↦ db.usable - 4)) ▷ (size ↦ part page 4 size ∷ each_overflow db (high_number page 0 4) (left - size))))
 
 values_in : Coding × Array Byte → List Value ✗ BadPack
   coding, b ↦ number_at b 0 ▷ (head, at ↦ ensure (head ≥ at ∧ head ≤ #b) 0 "the head of a row is too long" ▷ (_ ↦ each_value coding b at head head []))
 
 each_value : Coding × Array Byte × ℤ × ℤ × ℤ × List Value → List Value ✗ BadPack
-  trust finishes
-  coding, b, at, head, from, found  ↦ at ≥ head ▷ (True ↦ reverse found; False ↦ number_at b at ▷ (kind, after ↦ size_of kind ▷ (size ↦ ensure (kind ≥ 0 ∧ from + size ≤ #b) at "a value is too long" ▷ (_ ↦
-      each_value coding b after head (from + size) (value_of coding b from kind size ∷ found)))))
+  shrinks _, _, at, head, _, _ ↦ head - at
+  coding, b, at, head, from, found  ↦ at ≥ head ▷ (True ↦ reverse found; False ↦ each_seven b at 0 0 ▷ (kind, width ↦ size_of kind ▷ (size ↦ ensure (kind ≥ 0 ∧ from + size ≤ #b) at "a value is too long" ▷ (_ ↦
+      each_value coding b (at + width) head (from + size) (value_of coding b from kind size ∷ found)))))
 
 size_of : ℤ → ℤ
   5     ↦ 6
@@ -195,7 +203,7 @@ row_at : Database × Table × ℤ × ℤ → Maybe (List Value) ✗ BadPack
   db, t, key, limit ↦ ensure t.keyed 0 "the rows of this table have no numbers" ▷ (_ ↦ db.pages = 0 ▷ (True ↦ None; False ↦ found_at db t key t.root 0 (Walk {room = limit, left = db.pages}) ▷ (found ↦ found; ✗ BadPack at why ✗ why = "too_large" ▷ (True ↦ TooLarge limit; False ↦ BadPack at why); ✗ e ✗ e)))
 
 found_at : Database × Table × ℤ × ℤ × ℤ × Walk → Maybe (List Value) ✗ BadPack
-  trust finishes
+  shrinks _, _, _, _, depth, _ ↦ deepest - depth
   db, t, key, n, depth, walk  ↦ ensure (depth < deepest) (n * db.page_size) "the pages of a tree go in circles" ▷ (_ ↦ page_in db n ▷ (page ↦ (n = 1 ▷ (True ↦ 100; False ↦ 0)) ▷ (base ↦ (item_at page base, high_number page (base + 3) 2) ▷ (
       13, count ↦ place_of_key page True key (base + 8) 0 count ▷ (at ↦ at = count ▷ (True ↦ None; False ↦ number_at page (high_number page (base + 8 + at * 2) 2) ▷ (size, from ↦ number_at page from ▷ (here, from ↦ here = key ▷ (
       True ↦ content_of db page True from size walk ▷ (content, _ ↦ Some (row_values t key (values_in db.coding content)));
@@ -204,7 +212,7 @@ found_at : Database × Table × ℤ × ℤ × ℤ × Walk → Maybe (List Value)
       _ ✗ BadPack (n * db.page_size) "a page has another kind than its tree"))))
 
 place_of_key : Array Byte × Bool × ℤ × ℤ × ℤ × ℤ → ℤ ✗ BadPack
-  trust finishes
+  shrinks _, _, _, _, low, high ↦ high - low
   page, leaf, key, base, low, high  ↦ low ≥ high ▷ (True ↦ low; False ↦ (low + high) / 2 ▷ (middle ↦ high_number page (base + middle * 2) 2 ▷ (cell ↦ (leaf ▷ (True ↦ number_at page cell ▷ (_, after ↦ number_at page after); False ↦ number_at page (cell + 4))) ▷ (here, _ ↦ here < key ▷ (
       True ↦ place_of_key page leaf key base (middle + 1) high;
       False ↦ place_of_key page leaf key base low middle)))))
@@ -399,7 +407,7 @@ stored_as : Affinity × Value → Value
   _, v             ↦ v
 
 tokens : Array Byte × ℤ × List Token → List Token ✗ BadPack
-  trust finishes
+  shrinks b, at, _ ↦ #b - at
   b, at, found  ↦ at ≥ #b ▷ (True ↦ reverse found; False ↦ token_at b at ▷ (t, after ↦ tokens b after (t ▷ (Some t ↦ t ∷ found; None ↦ found))))
 
 token_at : Array Byte × ℤ → Maybe Token × ℤ ✗ BadPack
