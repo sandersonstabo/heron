@@ -45,7 +45,7 @@ pages/cart.html        use html "pages/cart.html" as cart
 
 In `A → Task B ✗ E needs p` the function returns a task, `✗ E` belongs to that task and `needs p` belongs to the signature. Join failures with `⊎` after one `✗`. A task inside another type is in parentheses, as in `(Task B ✗ E) × A`. A type with several parts used as the argument of `Task` or `Service` is also in parentheses, as in `Task (List B)` and `Service A (B × C)`.
 
-A script can use `⇒` and steps. The arrows `⇝` and `⇝¹` go with machine rules containing `?` and with compositions of machines. A started machine has type `Service A B`. See [Scripts](core.md#scripts) for examples.
+A script can use `⇒` and steps. The arrows `⇝` and `⇝¹` go with machine rules containing `?` and with compositions of machines. Starting a machine of type `A ⇝ B` gives a `Service A B`. If the machine can fail with `E`, the service has type `(Service A B ✗ E)`. See [Starting](core.md#starting) for examples.
 
 ## Reading order
 
