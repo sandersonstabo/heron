@@ -1,0 +1,116 @@
+gives evaluate
+
+use kernel/check
+use kernel/term
+use kernel/value
+use kernel/primitive
+use kernel/measure
+use std/data/list (try_map, every)
+
+Env F = Env {kit : Kit F, families : List Family, globals : List (Text × Value F), locals : List (Text × Value F)}
+
+matched : ∀ F. Pattern × Value F → Maybe (List (Text × Value F))
+  Wild, _                 ↦ Some []
+  Bind w, x               ↦ Some [(w, x)]
+  Exact n, Int m          ↦ Some []             when n = m
+  Fields a ps, Node b xs  ↦ matched_all ps xs   when a = b
+  _, _                    ↦ None
+
+matched_all : ∀ F. List Pattern × List (Value F) → Maybe (List (Text × Value F))
+  [], []          ↦ Some []
+  p ∷ ps, x ∷ xs  ↦ matched p x ▷ (Some left ↦ matched_all ps xs ▷ (Some right ↦ Some (left ⧺ right); None ↦ None); None ↦ None)
+  _, _            ↦ None
+
+read : ∀ F. List (Text × Value F) × Text → Value F ✗ Stop F
+  names, w ↦ lookup names w ▷ (Some x ↦ x; None ✗ Stuck ("no value for " ⧺ w))
+
+eval : ∀ F. Env F × Term → Value F ✗ Stop F
+  _, Number n                 ↦ Int n
+  env, Variable w             ↦ read env.locals w
+  env, Global w               ↦ read env.globals w
+  env, Elements ts            ↦ sequence (try_map ts (t ↦ eval env t))
+  env, Construct k ts         ↦ Node k (try_map ts (t ↦ eval env t))
+  env, Function arms          ↦ Closure (env.kit.make (x ↦ select env x arms))
+  env, Apply f t              ↦ eval env f ▷ (Closure g ↦ env.kit.call g (eval env t); _ ✗ Stuck "expected a function")
+  env, Raise x                ✗ Failure (eval env x)
+  env, Match t arms handlers  ↦ eval env t ▷ (
+      x ↦ arms ▷ ([] ↦ x; _ ↦ select env x arms);
+      ✗ Failure e ↦ choose env e handlers (Failure e);
+      ✗ other ✗ other)
+  env, Primitive op [a, b]    ↦ eval env a ▷ (
+      Node (Named "True@") [] ↦ flag True when op = Either;
+      Node (Named "False@") [] ↦ flag False when op = Both;
+      x ↦ computed env.families op [x, eval env b])
+  env, Primitive op ts        ↦ computed env.families op (try_map ts (t ↦ eval env t))
+
+select : ∀ F. Env F × Value F × List Arm → Value F ✗ Stop F
+  env, x, arms ↦ choose env x arms (Stuck "incomplete match")
+
+choose : ∀ F. Env F × Value F × List Arm × Stop F → Value F ✗ Stop F
+  _, _, [], miss                         ✗ miss
+  env, x, Arm p guard body ∷ rest, miss  ↦ matched p x ▷ (
+      None ↦ choose env x rest miss;
+      Some names ↦ holds inner guard ▷ (True ↦ eval inner body; False ↦ choose env x rest miss)
+      where inner = env {locals = names ⧺ env.locals})
+
+holds : ∀ F. Env F × Maybe Term → Bool ✗ Stop F
+  _, None      ↦ True
+  env, Some t  ↦ eval env t ▷ (Node (Named "True@") [] ↦ True; Node (Named "False@") [] ↦ False; _ ✗ Stuck "expected a boolean")
+
+weight : ∀ F. Env F × Arm × Value F → List ℤ ✗ Stop F
+  env, rule, x ↦ select env x [rule] ▷ (Int n ↦ [n]; Node Tuple xs ↦ try_map xs (Int n ↦ n; _ ✗ Stuck "expected an integer"); _ ✗ Stuck "invalid measure")
+
+circle : ∀ F. Env F × List (Definition × Arm) × (Definition × Arm × Value F → Value F ✗ Stop F) → Env F
+  env, rules, call ↦ env {globals = map rules (d, rule ↦ (d.name, Closure (env.kit.make (x ↦ call d rule x)))) ⧺ env.globals}
+
+enter : ∀ F. Env F × List (Definition × Arm) × Definition × Arm × Value F → Value F ✗ Stop F
+  env, rules, d, rule, x ↦ weight env rule x ▷ (
+      ns ↦ descend (Fault NotSmaller) ns (d, x) (next, (current, arg) ↦ select (circle env rules (f, measure, y ↦ next (weight env measure y) (f, y))) arg current.arms);
+      ✗ Fault why ↦ select (circle env rules (_, _, _ ✗ Fault why)) x d.arms;
+      ✗ other ✗ other)
+
+extend : ∀ F. Env F × Group → Env F
+  env, Constant w t       ↦ env {globals = (w, Closure (env.kit.make (_ ↦ eval env t))) ∷ env.globals}
+  env, Single d           ↦ env {globals = (d.name, Closure (env.kit.make (x ↦ select env x d.arms))) ∷ env.globals}
+  env, Recursive _ rules  ↦ circle env rules (d, rule, x ↦ enter env rules d rule x)
+
+interpret : ∀ F. Kit F × ℕ × Program × Term → Value 𝟙 ✗ Stop 𝟙
+  kit, n, p, t                  ↦ interpret (higher kit) (n - 1) p t   when n > 0
+  kit, _, Program fs groups, t  ↦ converted (_ ↦ ()) (_ ↦ eval (fold groups (Env kit fs [] []) extend) t)
+
+evaluate : Checked → Value 𝟙 ✗ Stop 𝟙
+  checked ↦ contents checked ▷ (program, term, n ↦ interpret base n program term)
+
+law evaluate
+  ∀ n : -2‥2, k : -1‥1. check program (Apply (Global "f") (Number n)) ▷ (
+      valid ↦ evaluate valid ▷ (Int v ↦ n ≤ 0 ∧ v = n ∨ n > 0 ∧ k = -1 ∧ v = 0; ✗ Fault NotSmaller ↦ n > 0 ∧ k ≥ 0; ✗ _ ↦ False; _ ↦ False);
+      ✗ _ ↦ False)
+      where x = Variable "x", recurse = Apply (Global "f") (Primitive Add [x, Number k]),
+            f = Definition "f" [] Integer Integer [] [Arm (Bind "x") (Some (Primitive Greater [x, Number 0])) recurse, Arm (Bind "x") None x],
+            program = Program [] [Recursive 1 [(f, Arm (Bind "x") None x)]]
+  ∀ n : -1‥1, b : -1‥1. check (Program [] []) (Apply (Apply twice add) (Number n)) ▷ (
+      valid ↦ evaluate valid ▷ (Int v ↦ v = n + 2 * b; _ ↦ False; ✗ _ ↦ False);
+      ✗ _ ↦ False)
+      where f = Variable "f", x = Variable "x", add = Function [Arm (Bind "x") None (Primitive Add [x, Number b])],
+            twice = Function [Arm (Bind "f") None (Function [Arm (Bind "x") None (Apply f (Apply f x))])]
+  ∀ a : 0‥12, b : 0‥12. every (small_terms (atom a) (atom b)) (t ↦ check (Program [] []) t ▷ (valid ↦ evaluate valid ▷ (✗ Stuck _ ↦ False; ✗ _ ↦ True; _ ↦ True); ✗ _ ↦ True))
+
+atom : ℤ → Term
+  0   ↦ Number 0
+  1   ↦ Number (-1)
+  2   ↦ Construct (Named "True@") []
+  3   ↦ Construct (Named "False@") []
+  4   ↦ Construct Tuple []
+  5   ↦ Construct (Named "[]") []
+  6   ↦ Construct (Named "∷") [Number 1, Construct (Named "[]") []]
+  7   ↦ Function [Arm (Bind "x") None (Variable "x")]
+  8   ↦ Function [Arm (Bind "x") None (Apply (Variable "x") (Number 0))]
+  9   ↦ Raise (Number 2)
+  10  ↦ Primitive Divide [Number 0, Number 0]
+  11  ↦ Variable "free"
+  _   ↦ Function [Arm (Exact 0) None (Number 0)]
+
+small_terms : Term × Term → List Term
+  x, y ↦ [Apply x y, Primitive Add [x, y], Primitive Either [x, y], Primitive Less [x, y], Construct (Named "∷") [x, y],
+      Match x [Arm (Bind "x") None y] [], Match x [] [Arm Wild None y], Raise (Construct Tuple [x, y]),
+      Function [Arm Wild (Some x) y, Arm Wild None x], Apply (Function [Arm Wild None y]) x]
