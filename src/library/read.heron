@@ -1,13 +1,14 @@
-gives checked_in, required_body, local_book, signature_of, Span ⊎, spans, block, full_text, Book ⊎, book, loaded_body, original_body, verified, selected
+gives checked_in, required_body, local_book, signature_of, Span ⊎, spans, block, full_text, Book ⊎, book, loaded_body, loaded_cached, Pages, no_pages, original_body, verified, selected
 
 use check/fields
 use check/known
 use check/program
 use data/list (try_map)
+use data/slots
 use data/table
 use library/index
 use library/lines (place)
-use library/packing (expanded, excerpt)
+use library/packing (expanded, excerpt, packed)
 use library/replies (for_body)
 use names/resolve
 use names/scope
@@ -18,9 +19,12 @@ use std/data/bytes (joined)
 Span    = Span ℤ ℤ
 Book    = Book {file : File, rows : Numbered Row, index : Array Byte, words : Array Byte}
 Row     = Row {start : ℤ, head : Text, tail : Content, notes : Span}
-Page    = Page (Array Byte) ℤ
+Page    = Page ℤ (Array Byte) ℤ
+Pages   = Pages (Table (Slots (Array Byte)))
 Content = Direct (Array Byte) ℤ ℤ ⊎ Within Page ℤ ℤ
 Source  = Plain (Array Byte) ⊎ Packed (Array Byte) ℤ (List Page) ℤ
+
+no_pages = Pages Empty
 
 spans : Text × ℤ → List (Text × Span) ✗ Invalid
   t, start ↦ number (bytes t) start ▷ (n, i ↦ directory (bytes t) i (i + n) (i + n))
@@ -33,17 +37,25 @@ directory : Array Byte × ℤ × ℤ × ℤ → List (Text × Span) ✗ Invalid
 block : Array Byte × ℤ → Span × ℤ ✗ Invalid
   b, at ↦ number b at ▷ (n, i ↦ (Span i n, i + n))
 
-sections : Array Byte × ℤ → List Page ✗ Invalid
-  b, i  ↦ []   when i = #b
-  b, i  ↦ Page (part b at n) size ∷ sections b next   when i < #b   where (size, j) = number b i, (Span at n, next) = block b j, _ = valid (next ≤ #b)
-  _, _  ✗ Invalid
+sections : Array Byte × ℤ × ℤ → List Page ✗ Invalid
+  b, i, _   ↦ []   when i = #b
+  b, i, id  ↦ Page id (part b at n) size ∷ sections b next (id + 1)   when i < #b   where (size, j) = number b i, (Span at n, next) = block b j, _ = valid (next ≤ #b)
+  _, _, _   ✗ Invalid
 
 unpacked : Page → Array Byte ✗ Invalid
-  Page b n ↦ expanded b n
+  Page _ b n ↦ expanded b n
 
 tail_of : Content → Text ✗ Invalid
-  Direct b i n              ↦ slice b i n
-  Within (Page b size) i n  ↦ excerpt b size i n
+  Direct b i n                ↦ slice b i n
+  Within (Page _ b size) i n  ↦ excerpt b size i n
+
+cached_tail : Text × Content × Pages → Pages × Text ✗ Invalid
+  _, Direct b i n, cache                          ↦ (cache, slice b i n)
+  path, Within (Page id b size) i n, Pages cache  ↦ find cache path ▷ (
+      Some pages ↦ slot_for pages id ▷ (
+          Some raw ↦ (Pages cache, slice raw i n);
+          None ↦ expanded b size ▷ (raw ↦ (Pages (put cache path (with_slot pages id raw)), slice raw i n)));
+      None ↦ expanded b size ▷ (raw ↦ (Pages (put cache path (with_slot Vacant id raw)), slice raw i n)))
 
 headers_of : Text → Array Byte ✗ Invalid
   ""  ↦ bytes ""
@@ -54,7 +66,7 @@ headers_of : Text → Array Byte ✗ Invalid
                 _ ↦ expanded (part b i (#b - i)) n)
 
 full_text : Array Byte → Text ✗ Invalid
-  b ↦ restored_text (joined (try_map (sections b end) unpacked)) (headers_of heads) 0 0 ""   where (heads, end) = read_field b 0
+  b ↦ restored_text (joined (try_map (sections b end 0) unpacked)) (headers_of heads) 0 0 ""   where (heads, end) = read_field b 0
 
 restored_text : Array Byte × Array Byte × ℤ × ℤ × Text → Text ✗ Invalid
   b, heads, at, pos, t  ↦ t   when at = #heads ∧ pos = #b
@@ -71,7 +83,7 @@ book : Text × Array Byte × Text → Book ✗ Invalid
             (headers, pos) = path = prelude_name ▷ (True ↦ (slice source 0 (#source), 0); False ↦ read_field source 0),
             _ = valid (version = stamp ∧ original = decimal (hash_text headers) ∧ proof = decimal (hash_text (slice b k (#b - k)))),
             (Span start size, after) = block b k, _ = valid (size ≥ 0 ∧ after ≤ #b),
-            (ds, rows) = opened False (path = prelude_name ▷ (True ↦ Plain source; False ↦ Packed (headers_of headers) 0 (sections source pos) 0)) b after [] Bare
+            (ds, rows) = opened False (path = prelude_name ▷ (True ↦ Plain source; False ↦ Packed (headers_of headers) 0 (sections source pos 0) 0)) b after [] Bare
 
 valid : Bool → 𝟙 ✗ Invalid
   True   ↦ ()
@@ -90,10 +102,10 @@ extent : Source × Array Byte × ℤ → Text × Content × Source × ℤ ✗ In
       where (head, after) = read_field t at, (n, next) = number t after, (tail, rest, end) = within pages pos n
 
 within : List Page × ℤ × ℤ → Content × List Page × ℤ ✗ Invalid
-  pages, i, 0               ↦ (Direct [] 0 0, pages, i)
-  Page b size ∷ rest, i, n  ↦ (Within (Page b size) i n, rest, 0)                     when i + n = size
-  Page b size ∷ rest, i, n  ↦ (Within (Page b size) i n, Page b size ∷ rest, i + n)   when i + n < size
-  _, _, _                   ✗ Invalid
+  pages, i, 0                  ↦ (Direct [] 0 0, pages, i)
+  Page id b size ∷ rest, i, n  ↦ (Within (Page id b size) i n, rest, 0)                        when i + n = size
+  Page id b size ∷ rest, i, n  ↦ (Within (Page id b size) i n, Page id b size ∷ rest, i + n)   when i + n < size
+  _, _, _                      ✗ Invalid
 
 header : Row × Char × List Definition × Numbered Row → List Definition × Numbered Row ✗ Invalid
   row, 'u', ds, rows   ↦ (Deferred row.start (row.head ▷ name) ∷ ds, put_number rows row.start row)
@@ -151,6 +163,47 @@ settled : Known × Item × Book × Span → Item
 
 loaded_body : Table Book × (Text × Definition → Maybe Item) × Known × Item → Item
   books, resolve, known, item ↦ original_body books resolve item ▷ (found ↦ verified books known found)
+
+loaded_cached : Table Book × (Text × Definition → Maybe Item) × Known × Pages × Item → Pages × Item
+  books, resolve, known, cache, Item path (Value at w t e)  ↦ loaded_at books resolve known cache path at (Item path (Value at w t e))
+  books, resolve, known, cache, Item path (Deferred at w)   ↦ loaded_at books resolve known cache path at (Item path (Deferred at w))
+  books, resolve, known, cache, Item path (Signature at w t rules)  ↦ loaded_at books resolve known cache path at (Item path (Signature at w t rules))
+  books, _, known, cache, item                              ↦ (cache, verified books known item)
+
+loaded_at : Table Book × (Text × Definition → Maybe Item) × Known × Pages × Text × ℤ × Item → Pages × Item
+  books, resolve, known, cache, path, at, original ↦ find books path ▷ (
+      Some book ↦ find_number book.rows at ▷ (
+          Some row ↦ body_cached path row resolve cache ▷ (
+              next, item ↦ (next, verified_row books known path at book row (with_answer original item));
+              ✗ _ ↦ (cache, verified_row books known path at book row original));
+          None ↦ (cache, original));
+      None ↦ (cache, original))
+
+body_cached : Text × Row × (Text × Definition → Maybe Item) × Pages → Pages × Item ✗ Invalid
+  path, row, resolve, cache ↦ cached_tail path row.tail cache ▷ (next, tail ↦ parse_at (row.head ⧺ tail) row.start ▷ (
+      [d] ↦ resolve path d ▷ (Some item ↦ (next, item); None ✗ Invalid);
+      _ ✗ Invalid;
+      ✗ _ ✗ Invalid))
+
+verified_row : Table Book × Known × Text × ℤ × Book × Row × Item → Item
+  _, known, path, at, book, row, Item file (Signature p w t rules)  ↦ settled known (Item file (Signature p w t rules)) book row.notes   when file = path ∧ p = at
+  _, known, path, at, book, row, Item file (Value p w t e)  ↦ settled known (Item file (Value p w t e)) book row.notes                   when file = path ∧ p = at
+  books, known, _, _, _, _, item                            ↦ verified books known item
+
+law loaded_cached
+  ∀ a : 0‥99, b : 0‥99. packed (tail_a ⧺ tail_b) ▷ (
+      raw ↦ first = loaded_body books resolve known item_a ∧ second = loaded_body books resolve known item_b
+      where page = Page 0 (bytes raw) (#(bytes (tail_a ⧺ tail_b))),
+      row_a = Row {start = 0, head = "f : ℤ → ℤ\n", tail = Within page 0 (#(bytes tail_a)), notes = Span 0 0},
+      row_b = Row {start = 50, head = "g : ℤ → ℤ\n", tail = Within page (#(bytes tail_a)) (#(bytes tail_b)), notes = Span 0 0},
+      rows = put_number (put_number Bare 0 row_a) 50 row_b,
+      books = put Empty "m" (Book {file = File "m" "" [], rows, index = [], words = []}),
+      resolve = (path, d ↦ Some (Item path d)), known = known_from [],
+      item_a = Item "m" (Deferred 0 "f"), item_b = Item "m" (Deferred 50 "g"),
+      (cache1, first) = loaded_cached books resolve known no_pages item_a,
+      (_, second) = loaded_cached books resolve known cache1 item_b;
+      ✗ _ ↦ False)
+      where tail_a = "  x ↦ x + " ⧺ decimal a ⧺ "\n", tail_b = "  y ↦ y + " ⧺ decimal b ⧺ "\n"
 
 original_body : Table Book × (Text × Definition → Maybe Item) × Item → Item
   books, resolve, Item path (Value at w t e)  ↦ found_body books resolve path at (Item path (Value at w t e))
