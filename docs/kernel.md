@@ -10,7 +10,7 @@ A bar separates alternatives. A star means zero or more occurrences. A plus mean
 A program has sum declarations, an ordered sequence of groups and a closed expression to run.
 
 ```
-A, B   ::= ℤ | α | (A*) | D A* | A → B ✗ E | Array A | A¹
+A, B   ::= ℤ | Secret | α | (A*) | D A* | A → B ✗ E | Array A | A¹
 E      ::= A*
 family ::= D α* = (K A*)*
 group  ::= constant g t | definition | recursive m (definition arm)+
@@ -51,7 +51,7 @@ The following rules add the failures of the immediate expressions they evaluate,
 
 | Term | Rule |
 | --- | --- |
-| `n` | It has type `ℤ` and an empty row. |
+| `n` | It has type `ℤ` or `Secret`, as its use requires, and an empty row. Without a requirement it is a `ℤ`. |
 | `x` | It has its local type and an empty row. |
 | `global g` | It has a fresh instance of the scheme of `g` and an empty row. |
 | `tuple(ts)` | Its type is the product of the types of `ts`. |
@@ -65,7 +65,7 @@ The following rules add the failures of the immediate expressions they evaluate,
 | `op(ts)` | The table of operations below gives the argument and result types. |
 
 A pattern checks against one type. A wildcard binds nothing. A variable binds that type.
-A numeral requires `ℤ`. A constructor requires the corresponding result type and checks its fields recursively.
+A numeral requires `ℤ`, so no choice looks at a `Secret`. A constructor requires the corresponding result type and checks its fields recursively.
 A pattern binds each name at most once. Its bindings shadow outer locals in the guard and body.
 The guard has type `Bool`. The body type fits the common output. Add the rows of guard and body.
 
@@ -99,7 +99,7 @@ Each handler must apply. For each type with applicable handlers they must cover 
 Remove these types from the row of `x`. Keep the other types. Add the rows of all the arms, including handlers.
 
 A definition checks its arms under rigid type parameters. Its inferred failures must belong to its declared row.
-A single definition sees earlier groups. A constant checks there with an empty row. Generalize its free type variables and give it a unit argument.
+A single definition sees earlier groups. A constant checks there with an empty row. Generalize its free type variables and give it a unit argument. If it is built only from numerals, each use chooses again between `ℤ` and `Secret`.
 A recursive group has a positive width `m`. Its definitions share parameters and comparison requirements up to renaming.
 In each body the whole group is available at these same parameters. There is no fresh instantiation on a recursive call.
 Each measure arm covers the input, sees only earlier groups and has an empty row. It returns one integer for `m = 1` and a product of `m` integers otherwise.
@@ -139,6 +139,10 @@ Use the child as the new parent in its body. A measure fault stops the check.
 
 All operations below are strict except boolean conjunction and disjunction. They have no failures.
 
+* `hide` turns a number into a `Secret` and `reveal` turns one into a `ℤ`. Both return their argument, and work on whole arrays too.
+  Negation, `+`, `-`, `*`, `¬`, `∧`, `∨` and `⊕` take operands of one type and return it. Shifts do the same with a count in `ℤ`.
+  Division and remainder return the type of the dividend if the divisor is a positive numeral, which for division must be a power of two.
+  Every other operation that takes a number needs a `ℤ`. A type that contains a `Secret`, also in a field of a sum, has no comparison.
 * Unary minus, addition, subtraction and multiplication are integer arithmetic.
   Integer `/` rounds down. `x mod y = x - (x / y) * y`. A zero divisor faults with `DivisionByZero`.
 * `x^k` multiplies `k` copies of `x`, starting at one. `x ≪ k` multiplies by `2^k` and `x ≫ k` divides by it rounding down.
@@ -187,7 +191,8 @@ A cycle becomes one group. The kernel rechecks the result independently.
 * Lists become lists and arrays become arrays. `T¹` becomes `A¹`. Fixed array patterns bind their slots by index. Text becomes a list of scalar codes.
   Characters become integers. `code` is the identity. `text` makes a singleton. `scalars` counts items and byte length counts encoded octets.
 * `ℕ`, `ℤ64` and spans erase to `ℤ`. Their bounds and array lengths remain obligations of the source checker.
-  Public residues use integers reduced modulo their positive modulus. The high product divides by `2^64`.
+  Public residues use integers reduced modulo their positive modulus. Secret residues become `Secret` and are reduced in the same way.
+  Making a residue public applies `reveal`, which changes nothing on a `ℤ`. The high product divides by `2^64`.
   A left shift before reduction modulo a power of two of at most 64 bits may cap the count at 64.
   Rotation adds the reduced left shift to the right shift by the complementary count.
 * Operators use the operations above. `a ⊃ b` becomes `¬a ∨ b`.
@@ -200,7 +205,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
 
 `NotCovered` gives a reason for the first unsupported dependency or root.
 This includes partial functions, `trust finishes`, other recursion plans, function fields in declarations, nested quantifiers,
-nonliteral pattern bounds, nested fixed array patterns, secrets, floats, tasks, scripts, machines, services and ports.
+nonliteral pattern bounds, nested fixed array patterns, floats, tasks, scripts, machines, services and ports.
 Unexpanded forms, missing bodies and other primitives such as parallel map, hashing, reflection and raw storage access are outside the translation.
 Claims, laws and module directives have no evaluation rule. Translation makes no claim about unchecked source or resource exhaustion.
 
@@ -228,6 +233,11 @@ Show that every step keeps the relation and the invariant for all other live add
 The steps rest on three facts about typing. No path uses a linear value twice, no unrestricted value contains a linear one, and an instance of a parameter is unrestricted.
 Sharing after `freeze` is harmless because no operation writes to an `Array A`. A failure or fault may abandon an address but never duplicates one.
 
+Prove that secrets stay secret. Take two environments that differ only in values of type `Secret`, and a term that never applies `reveal` to one.
+Both evaluations end the same way, with results that are equal except at type `Secret`. The proof relates function values by what they return for related arguments.
+No operation on a `Secret` can fault, and its choices and indices never depend on one. This says nothing yet about the time of the compiled program.
+
 Finally prove that translation preserves outcomes and that each omitted check would succeed.
 [The laws](../src/kernel/agreement.heron) compare finite examples with the compiler evaluator and both compilation profiles.
-They cover [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron) and [which programs both type checkers accept](../src/kernel/agreement/uses.heron).
+They cover [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron), [which programs both type checkers accept](../src/kernel/agreement/uses.heron) and [secrets](../src/kernel/agreement/secrets.heron).
+Both sides start from the same elaborated tree, so these laws cannot find a mistake in the elaboration of operators.
