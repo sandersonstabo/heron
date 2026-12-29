@@ -1,0 +1,168 @@
+gives Span ⊎, Extent, spans, extent, pattern_extent, clause_extent, token_extent
+
+use std/data/list (find_first)
+use std/text/text (drop, repeat, take, trim_end)
+use syntax/lexer (tokens)
+use syntax/parser (parse)
+use syntax/token
+use syntax/tree
+
+Extent = (ℤ × ℤ)
+Span   = Span {from : ℤ, to : ℤ, token : Token}
+Cut    = Cut {before : List Span, inside : List Span, after : List Span}
+
+spans : Text → List Span
+  source ↦ tokens source ▷ (ts ↦ measured ts source 0; ✗ Mistake at _ ↦ readable (take source at))
+
+readable : Text → List Span
+  source ↦ tokens source ▷ (ts ↦ measured ts source 0; ✗ _ ↦ [])
+
+measured : List Placed × Text × ℤ → List Span
+  At _ End ∷ _, _, _                  ↦ []
+  At p t ∷ At q s ∷ rest, source, at  ↦
+      is_marker t ▷ (
+          True ↦ Span {from = p, to = p, token = t} ∷ measured (At q s ∷ rest) source at;
+          False ↦ Span {from = p, to = p + width, token = t} ∷ measured (At q s ∷ rest) left p)
+      where left = drop source (p - at), width = scalars (trim_end (s ▷ (End ↦ left; _ ↦ take left (q - p))))
+  _, _, _                             ↦ []
+
+is_marker : Token → Bool
+  Top   ↦ True
+  Line  ↦ True
+  Step  ↦ True
+  End   ↦ True
+  _     ↦ False
+
+extent : List Span × Expr → Extent
+  ts, e ↦ widened ts (reach e)
+
+pattern_extent : List Span × Pattern → Extent
+  ts, p ↦ widened ts (pattern_reach p)
+
+clause_extent : List Span × Clause → Extent
+  ts, Clause at _ ps out guard ls ↦ widened ts (joined ((at, at) ∷ map ps pattern_reach ⧺ [reach (out ▷ (Gives e ↦ e; Fails e ↦ e))] ⧺ (guard ▷ (Some e ↦ [reach e]; None ↦ [])) ⧺ map ls (Let _ _ e ↦ reach e)))
+
+token_extent : List Span × ℤ → Extent
+  ts, at ↦ find_first ts (s ↦ s.from ≤ at ∧ at < s.to) ▷ (Some s ↦ (s.from, s.to); None ↦ (at, at + 1))
+
+reach : Expr → Extent
+  Apply at f es    ↦ joined ((at, at) ∷ reach f ∷ map es reach)
+  Unary at _ e     ↦ joined [(at, at), reach e]
+  Binary at _ a b  ↦ joined [(at, at), reach a, reach b]
+  e                ↦ (place_of e, place_of e)
+
+pattern_reach : Pattern → Extent
+  Any at          ↦ (at, at)
+  Bind at _       ↦ (at, at)
+  Finish at       ↦ (at, at)
+  Same at _       ↦ (at, at)
+  Tagged at _ ps  ↦ joined ((at, at) ∷ map ps pattern_reach)
+  Pair at _       ↦ (at, at)
+  Several at _    ↦ (at, at)
+  Prepend at a b  ↦ joined [(at, at), pattern_reach a, pattern_reach b]
+  Among at p set  ↦ joined [(at, at), pattern_reach p, reach set]
+
+joined : List Extent → Extent
+  first ∷ rest  ↦ fold rest first ((a, b), (c, d) ↦ (c < a ▷ (True ↦ c; False ↦ a), d > b ▷ (True ↦ d; False ↦ b)))
+  []            ↦ (0, 0)
+
+widened : List Span × Extent → Extent
+  ts, (low, high) ↦ (first_from (opened (closers cut.inside) cut.before) low, last_to (closed (openers cut.inside) cut.after) (last_to cut.inside high))
+      where cut = with_field (cut_at ts low high)
+
+cut_at : List Span × ℤ × ℤ → Cut
+  ts, low, high ↦ Cut {before = reverse (keep ts (s ↦ s.from < low)), inside = keep ts (s ↦ low ≤ s.from ∧ s.from ≤ high), after = keep ts (s ↦ s.from > high)}
+
+with_field : Cut → Cut
+  cut ↦ (reverse cut.inside, cut.after) ▷ (
+      Span _ _ (Mark ".") ∷ _, name ∷ rest ↦ cut {inside = cut.inside ⧺ [name], after = rest};
+      _, _ ↦ cut)
+
+depth : Token → ℤ
+  Mark "("  ↦ 1
+  Mark "["  ↦ 1
+  Mark "{"  ↦ 1
+  Mark "⟦"  ↦ 1
+  Mark "⟨"  ↦ 1
+  Mark ")"  ↦ -1
+  Mark "]"  ↦ -1
+  Mark "}"  ↦ -1
+  Mark "⟧"  ↦ -1
+  Mark "⟩"  ↦ -1
+  _         ↦ 0
+
+closers : List Span → ℤ
+  ts ↦ fold ts (0, 0) ((missing, level), s ↦ level + depth s.token ▷ (n ↦ n < 0 ▷ (True ↦ (missing + 1, 0); False ↦ (missing, n)))) ▷ (missing, _ ↦ missing)
+
+openers : List Span → ℤ
+  ts ↦ closers (reverse (map ts (s ↦ s {token = turned s.token})))
+
+turned : Token → Token
+  t ↦ depth t ▷ (1 ↦ Mark ")"; -1 ↦ Mark "("; _ ↦ t)
+
+opened : ℤ × List Span → List Span
+  n, s ∷ rest  ↦ s ∷ opened (n - depth s.token) rest   when n > 0
+  _, _         ↦ []
+
+closed : ℤ × List Span → List Span
+  n, s ∷ rest  ↦ s ∷ closed (n + depth s.token) rest   when n > 0
+  _, _         ↦ []
+
+first_from : List Span × ℤ → ℤ
+  ts, low ↦ fold ts low (_, s ↦ s.from)
+
+last_to : List Span × ℤ → ℤ
+  ts, high ↦ fold ts high (_, s ↦ s.to)
+
+law slices
+  ∀ which : 0‥14, wraps : 0‥2, spaced : Bool. slices source = [inner, repeat "(" wraps ⧺ inner ⧺ repeat ")" wraps ⧺ " + (z)"]
+      where inner = sample which, source = "a =" ⧺ (spaced ▷ (True ↦ "\n    "; False ↦ " ")) ⧺ repeat "(" wraps ⧺ inner ⧺ repeat ")" wraps ⧺ " + (z)\n\nb = 1\n"
+
+sample : ℤ → Text
+  0   ↦ "x"
+  1   ↦ "f x (g y)"
+  2   ↦ "(f x) y"
+  3   ↦ "[]"
+  4   ↦ "[x, (y)]"
+  5   ↦ "(x, (y))"
+  6   ↦ "(x ↦ (x); _ ↦ y)"
+  7   ↦ "x.name"
+  8   ↦ "f x {a = (b), c}"
+  9   ↦ "x {a = 1} {b = 2}"
+  10  ↦ "-(x) * (y)"
+  11  ↦ "\"a ) b\""
+  12  ↦ "h⟦ ( ⟨x⟩ ⟧"
+  13  ↦ "P {a}"
+  _   ↦ "#(xs)"
+
+slices : Text → List Text
+  source ↦ parse source ▷ (
+      Value _ _ _ (Binary at w a b) ∷ _ ↦ map [a, Binary at w a b] (e ↦ extent (spans source) e ▷ (from, to ↦ drop (take source to) from));
+      _ ↦ [];
+      ✗ _ ↦ ["wrong"])
+
+law clause_extent
+  ∀ guarded : Bool, named : Bool. (parse ("f : A → B\n  " ⧺ rule ⧺ "\n\nb = 1\n") ▷ (
+      Signature _ _ _ [Function c] ∷ _ ↦ clause_extent (spans ("f : A → B\n  " ⧺ rule ⧺ "\n\nb = 1\n")) c = (12, 12 + scalars rule);
+      _ ↦ False;
+      ✗ _ ↦ False))
+      where rule = "(Some [x], _) ↦ (x)" ⧺ (guarded ▷ (True ↦ "   when (x) > (1)"; False ↦ "")) ⧺ (named ▷ (True ↦ "   where y = (2)"; False ↦ ""))
+
+law spans
+  ∀ which : 0‥2, more : 0‥3. map (spans ("\nb |-> \"b\\n\"" ⧺ repeat " " more ⧺ end)) (s ↦ (s.from, s.to)) = [(1, 1), (1, 2), (3, 6), (7, 12)]
+      where end = which ▷ (0 ↦ ""; 1 ↦ "\n"; _ ↦ "\n\n")
+  ∀ which : 0‥3. map (spans ("\na b " ⧺ unread)) (s ↦ (s.from, s.to)) = [(1, 1), (1, 2), (3, 4)]
+      where unread = which ▷ (0 ↦ "\"open"; 1 ↦ "~ c"; 2 ↦ "'ab'"; _ ↦ "0x")
+
+law token_extent
+  ∀ at : 0‥12. token_extent (spans "ab = (cde)") at = (at < 2 ▷ (True ↦ (0, 2); False ↦ at ∈ 6‥8 ▷ (True ↦ (6, 9); False ↦ (at, at + 1))))
+
+law pattern_extent
+  ∀ which : 0‥7. pattern_extent (spans source) (pattern_in source) = (13, 13 + scalars inner)
+      where inner = which ▷ (0 ↦ "x"; 1 ↦ "_"; 2 ↦ "Some (Some x)"; 3 ↦ "P {a = (b)}"; 4 ↦ "(x, (y))"; 5 ↦ "[(x)]"; 6 ↦ "(x) ∷ (xs)"; _ ↦ "n ∈ (0‥9)"), source = "f : A → B\n  (" ⧺ inner ⧺ ") ↦ 1\n"
+
+pattern_in : Text → Pattern
+  source ↦ parse source ▷ (
+      [Signature _ _ _ [Function (Clause _ _ [p] _ _ _)]] ↦ p;
+      _ ↦ Any 0;
+      ✗ _ ↦ Any 0)
