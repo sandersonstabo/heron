@@ -372,6 +372,8 @@ A fault is a defect that no type mentions: a number divided by zero, an index ou
 
 The prelude and standard library can also read a byte of text with `system_byte`, take a slice with `system_part` or read a field by number, starting at 1, with `system_field`. The report lists these separately. The evaluator checks the byte offsets, that a slice is valid UTF-8 and that the field exists. Native code relies on its caller to get them right.
 
+The list of locations covers the files you asked about. The totals include every loaded module, even if its count is zero. They include the prelude and imported libraries. When a local copy of a standard module has the same source as the built-in copy, it counts once.
+
 The report covers checks on the values supplied to operations. It leaves out running out of memory or stack, errors on standard input or output and a mapped file becoming shorter.
 
 ## Claims
