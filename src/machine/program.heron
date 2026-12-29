@@ -39,7 +39,7 @@ window : Program × ℤ × ℤ → List ℤ
 
 next_of : List ℤ × Cpu × ℤ → Next
   rex ∷ 0x8D ∷ m ∷ rest, cpu, at  ↦ At (at + 7) (model.with_register cpu (m / 8 + rex / 4 mod 2 * 8) (at + 7 + model.signed_number rest 4))   when rex / 8 = 9 ∧ m < 64 ∧ m mod 8 = 5 ∧ #rest ≥ 4
-  0xE8 ∷ rest, cpu, at            ↦ entered (at + 5 + model.signed_number rest 4) (at + 5) cpu     when #rest ≥ 4
+  0xE8 ∷ rest, cpu, at            ↦ pushed_to (at + 5 + model.signed_number rest 4) (at + 5) cpu   when #rest ≥ 4
   0xE9 ∷ rest, cpu, at            ↦ At (at + 5 + model.signed_number rest 4) cpu                   when #rest ≥ 4
   0xEB ∷ rest, cpu, at            ↦ At (at + 2 + model.signed_number rest 1) cpu                   when rest ≠ []
   0xC3 ∷ _, cpu, _                ↦ popped cpu ▷ (Some (to, after) ↦ Stopped (Done after) when to = finished; Some (to, after) ↦ At to after; None ↦ Stopped (Lost "a return without an address"))
@@ -50,7 +50,8 @@ next_of : List ℤ × Cpu × ℤ → Next
   op ∷ rest, cpu, at              ↦ jumped (op - 0x70) (at + 2) (model.signed_number rest 1) cpu   when op / 16 = 7 ∧ rest ≠ []
   op ∷ _, cpu, at                 ↦ moved (op mod 8) (op / 8 = 10) (at + 1) cpu                    when op / 16 = 5
   bytes, cpu, at                  ↦ through bytes ▷ (
-      Some ("call", place, size) ↦ model.value cpu 64 place ▷ (Some to ↦ entered to (at + size) cpu; None ↦ Stopped (Lost "a call to an unknown place"));
+      Some ("push", place, size) ↦ model.value cpu 64 place ▷ (Some x ↦ pushed_to (at + size) x cpu; None ↦ Stopped (Lost "an undefined value was pushed"));
+      Some ("call", place, size) ↦ model.value cpu 64 place ▷ (Some to ↦ pushed_to to (at + size) cpu; None ↦ Stopped (Lost "a call to an unknown place"));
       Some (_, place, _) ↦ model.value cpu 64 place ▷ (Some to ↦ At to cpu; None ↦ Stopped (Lost "a jump to an unknown place"));
       None ↦ model.one bytes cpu ▷ (
           Went rest after ↦ At (at + #bytes - #rest) after;
@@ -58,6 +59,12 @@ next_of : List ℤ × Cpu × ℤ → Next
           Ended result ↦ Stopped result))
 
 law next_of
+  ∀ x : -32‥32. every [[0xFF, 0x77, 16], [0xFF, 0x34, 0x24], [0x41, 0xFF, 0xF3]] (code ↦
+      next_of (code ⧺ [0xCC]) before 4096 ▷ (
+      At 4099 after ↦ model.with_word (model.with_register before rsp 120) 120 x = Some after;
+      _ ↦ False))
+      ∧ (next_of [0xFF, 0x77, 8] before 4096 ▷ (Stopped (Lost _) ↦ True; _ ↦ False))
+      where before = (model.idle [(rsp, 128), (7, 112), (11, x)] [(128, x)]) {room = [(96, 136)]}
   ∀ d : -2147483648‥2147483647, target : 0‥15. next_of ([0x48 + target / 8 * 4, 0x8D, 5 + target mod 8 * 8] ⧺ word d) cpu 4096 = At 4103 (model.with_register cpu target (4103 + d))
       where cpu = model.idle [] []
 
@@ -74,7 +81,7 @@ law next_of
 
 through : List ℤ → Maybe (Text × Place × ℤ)
   bytes ↦ seen_in bytes ▷ (
-      Some s ↦ meaning s ▷ (Some (Act w _ place _ rest) ↦ s.prefixes = [] ∧ (w = "call" ∨ w = "jmp") ▷ (True ↦ Some (w, place, #bytes - #rest); False ↦ None); None ↦ None);
+      Some s ↦ meaning s ▷ (Some (Act w _ place _ rest) ↦ s.prefixes = [] ∧ (w = "call" ∨ w = "jmp" ∨ w = "push") ▷ (True ↦ Some (w, place, #bytes - #rest); False ↦ None); None ↦ None);
       None ↦ None)
 
 jumped : ℤ × ℤ × ℤ × Cpu → Next
@@ -83,13 +90,13 @@ jumped : ℤ × ℤ × ℤ × Cpu → Next
       Some False ↦ At after cpu;
       None ↦ Stopped (Lost "a jump on an unknown flag"))
 
-entered : ℤ × ℤ × Cpu → Next
-  to, back, cpu ↦ pushed cpu back ▷ (Some after ↦ At to after; None ↦ Stopped (Lost "there is no room on the stack"))
+pushed_to : ℤ × ℤ × Cpu → Next
+  to, x, cpu ↦ pushed cpu x ▷ (Some after ↦ At to after; None ↦ Stopped (Lost "there is no room on the stack"))
 
 moved : ℤ × Bool × ℤ × Cpu → Next
   reg, True, _, cpu         ↦ Stopped (Lost "an undefined register was pushed")   when ¬ model.defined cpu reg
   reg, is_push, after, cpu  ↦ is_push ▷ (
-      True ↦ pushed cpu (model.register cpu reg) ▷ (Some next ↦ At after next; None ↦ Stopped (Lost "there is no room on the stack"));
+      True ↦ pushed_to after (model.register cpu reg) cpu;
       False ↦ popped cpu ▷ (Some (x, next) ↦ At after (model.with_register next reg x); None ↦ Stopped (Lost "nothing is left on the stack")))
 
 pushed : Cpu × ℤ → Maybe Cpu
