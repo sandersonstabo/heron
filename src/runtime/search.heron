@@ -1,17 +1,23 @@
 gives searches
 
+use core/term (small)
+use data/table (find)
 use machine/code
-use machine/features (Feature, Features, has)
+use machine/features (Feature, Features, x86_64, features, has)
 use machine/vector
 use machine/lanes
 use machine/encode
 use machine/packed
-use machine/link (Piece)
+use machine/link (Piece, laid_out)
+use machine/model (Ran)
+use machine/model as model
+use machine/program (Program, called)
+use machine/settle (fixed_piece)
 use core/layout (packed_shape)
 use runtime/layout
 
 searches : Features → List Piece
-  target ↦ [Piece "%text_position" (text_position target), Piece "%next_run" (next_run target), Piece "%common_bytes" common_bytes, Piece "%array_byte" (checked "%find_byte"), Piece "%array_set" (checked "%find_set"), Piece "%find_byte" (searching find_byte), Piece "%find_set" (searching scalar_set), Piece "%array_class" (checked "%find_class"), Piece "%find_class" (searching (find_class target))]
+  target ↦ [Piece "%text_position" (text_position target), Piece "%next_run" (next_run target), Piece "%common_bytes" common_bytes, Piece "%array_byte" (checked "%find_byte"), Piece "%array_range" (checked "%find_range"), Piece "%array_ranges" (checked "%find_ranges"), Piece "%array_nibble" (checked "%find_nibble"), Piece "%array_set" (checked "%find_set"), Piece "%find_byte" (searching find_byte), Piece "%find_range" (searching (find_range target)), Piece "%find_ranges" (searching (find_ranges target)), Piece "%find_nibble" (searching (find_nibble target)), Piece "%find_set" (searching bitset_search), Piece "%array_class" (checked "%find_class"), Piece "%find_class" (searching (find_class target))]
 
 text_position : Features → Code
   target ↦ sequence [
@@ -98,6 +104,209 @@ scalar_set = sequence [Mark 1, load_sized 0 False rcx rdi rax, compare rcx r9, G
     Mark 2, add_constant rax 1, compare rax rdx, GoIf below 1, Go 8,
     Mark 3, test_bit_in r8 rcx, GoIf above_equal 2, Go 8]
 
+bitset_search = sequence [push r11, push r10, push r9, push r8,
+    Mark 1, load_sized 0 False rcx rdi rax, test_bit_at rsp rcx, GoIf below 2,
+    add_constant rax 1, compare rax rdx, GoIf below 1,
+    Mark 2, add_constant rsp 32, Go 8]
+
+find_range : Features → Code
+  target ↦ has target Avx512bw ▷ (True ↦ range_512; False ↦ has target Avx2 ▷ (True ↦ then range_256 scalar_range; False ↦ then range_128 scalar_range))
+
+scalar_range = sequence [
+    Mark 1, load_sized 0 False rcx rdi rax, subtract rcx r8, and_constant rcx 255, compare rcx r9, GoIf below_equal 8,
+    add_constant rax 1, compare rax rdx, GoIf below 1, Go 8]
+
+range_512 = requiring Avx512bw (sequence [
+    broadcast_512 0 0 r8, broadcast_512 0 2 r9,
+    move rcx rdx, subtract rcx rax, compare_constant rcx 64, GoIf below 11,
+    move r10 rdx, subtract_constant r10 64,
+    Mark 10, load_512 0 Unmasked 1 (Indexed rdi rax 0 0),
+    combine_512 Vpsubb Unmasked 1 1 (Register 0),
+    compare_512 False 0 Unmasked 2 1 (Register 2) 2,
+    test_mask 2, GoIf not_equal 12,
+    add_constant rax 64, compare rax r10, GoIf below_equal 10,
+    move rcx rdx, subtract rcx rax, GoIf equal 13,
+    Mark 11, move rsi rax, prefix_mask 1, move rax rsi,
+    load_512 0 (Zeroed 1) 1 (Indexed rdi rax 0 0),
+    combine_512 Vpsubb Unmasked 1 1 (Register 0),
+    compare_512 False 0 (Merge 1) 2 1 (Register 2) 2,
+    test_mask 2, GoIf not_equal 12, move rax rdx, Go 13,
+    Mark 12, mask_to_word rcx 2, lowest_bit rcx rcx, add rax rcx,
+    Mark 13, clear_upper, Go 8])
+
+range_step_256 : Bool → Code
+  full ↦ sequence [
+      load_256 full 1 (Indexed rdi rax 0 0),
+      add_bytes_256 full 1 1 (Register 0),
+      greater_bytes_256 full 1 2 (Register 1),
+      signs_256 full rcx 1, test_bits rcx rcx, GoIf not_equal 12]
+
+range_256 = requiring Avx2 (sequence [
+    move rsi rdx, subtract rsi rax, compare_constant rsi 16, GoIf below 1,
+    constant r10 128, subtract r10 r8, broadcast_256 0 0 r10,
+    offset_address r10 r9 129, broadcast_256 0 2 r10,
+    compare_constant rsi 32, GoIf below 11,
+    move r10 rdx, subtract_constant r10 32,
+    Mark 10, range_step_256 True,
+    add_constant rax 32, compare rax r10, GoIf below_equal 10,
+    move rsi rdx, subtract rsi rax, compare_constant rsi 16, GoIf below 13,
+    Mark 11, range_step_256 False, add_constant rax 16,
+    Mark 13, clear_upper, compare rax rdx, GoIf below 1, Go 8,
+    Mark 12, clear_upper, lowest_bit rcx rcx, add rax rcx, Go 8])
+
+spread_rcx : ℤ → Code
+  lane ↦ sequence [and_constant rcx 255, multiply_constant rcx rcx 0x01010101, movd lane rcx, pshufd Shortest lane lane 0]
+
+range_128 = sequence [
+    move rsi rdx, subtract rsi rax, compare_constant rsi 16, GoIf below 1,
+    constant rcx 128, subtract rcx r8, spread_rcx 0,
+    offset_address rcx r9 129, spread_rcx 2,
+    move r10 rdx, subtract_constant r10 16,
+    Mark 10, indexed_lane 1 rdi rax, paddb 1 0, movdqa 3 2, pcmpgtb 3 1,
+    byte_signs rcx 3, test_bits rcx rcx, GoIf not_equal 12,
+    add_constant rax 16, compare rax r10, GoIf below_equal 10,
+    compare rax rdx, GoIf below 1, Go 8,
+    Mark 12, lowest_bit rcx rcx, add rax rcx, Go 8]
+
+find_nibble : Features → Code
+  target ↦ has target Avx512bw ▷ (True ↦ nibble_512; False ↦ has target Avx2 ▷ (True ↦ then nibble_256 scalar_nibble; False ↦ then (sequence [push r11, push r10, push r9, push r8]) scalar_nibble))
+
+scalar_nibble = sequence [
+    Mark 1, load_sized 0 False rcx rdi rax, move r8 rcx, and_constant r8 15,
+    load_indexed 0 False r8 rsp r8 0 0, shift_right rcx 4,
+    load_indexed 0 False rcx rsp rcx 0 16, test_bits r8 rcx, GoIf not_equal 2,
+    add_constant rax 1, compare rax rdx, GoIf below 1,
+    Mark 2, add_constant rsp 32, Go 8]
+
+nibble_check_512 : Mask → Code
+  mask ↦ sequence [
+      combine_512 Vpandd Unmasked 2 1 (Register 5),
+      shift_right_words_512 3 1 4,
+      combine_512 Vpandd Unmasked 3 3 (Register 5),
+      combine_512 Vpshufb Unmasked 2 0 (Register 2),
+      combine_512 Vpshufb Unmasked 3 4 (Register 3),
+      test_bytes_masked mask 2 2 3, test_mask 2, GoIf not_equal 12]
+
+nibble_512 = requiring Avx512bw (sequence [
+    push r11, push r10, push r9, push r8,
+    repeat_512 0 rsp 0, repeat_512 4 rsp 16,
+    constant rcx 15, broadcast_512 0 5 rcx,
+    move rcx rdx, subtract rcx rax, compare_constant rcx 64, GoIf below 11,
+    move r10 rdx, subtract_constant r10 64,
+    Mark 10, load_512 0 Unmasked 1 (Indexed rdi rax 0 0),
+    nibble_check_512 Unmasked,
+    add_constant rax 64, compare rax r10, GoIf below_equal 10,
+    move rcx rdx, subtract rcx rax, GoIf equal 13,
+    Mark 11, move rsi rax, prefix_mask 1, move rax rsi,
+    load_512 0 (Zeroed 1) 1 (Indexed rdi rax 0 0),
+    nibble_check_512 (Merge 1), move rax rdx, Go 13,
+    Mark 12, mask_to_word rcx 2, lowest_bit rcx rcx, add rax rcx,
+    Mark 13, clear_upper, add_constant rsp 32, Go 8])
+
+nibble_step_256 : Bool → Code
+  full ↦ sequence [
+      load_256 full 1 (Indexed rdi rax 0 0),
+      and_256 full 2 1 (Register 5),
+      shift_right_words_256 full 3 1 4,
+      and_256 full 3 3 (Register 5),
+      shuffle_256 full 2 0 2,
+      shuffle_256 full 3 4 3,
+      and_256 full 2 2 (Register 3),
+      equal_256 0 full 2 2 (Register 6),
+      signs_256 full rcx 2,
+      full ▷ (True ↦ add_half rcx 1; False ↦ xor_constant rcx 65535),
+      GoIf not_equal 12]
+
+nibble_256 = requiring Avx2 (sequence [
+    push r11, push r10, push r9, push r8,
+    move rsi rdx, subtract rsi rax, compare_constant rsi 16, GoIf below 1,
+    repeat_256 0 rsp 0, repeat_256 4 rsp 16,
+    constant rcx 15, broadcast_256 0 5 rcx,
+    zero rcx, broadcast_256 0 6 rcx,
+    compare_constant rsi 32, GoIf below 11,
+    move r10 rdx, subtract_constant r10 32,
+    Mark 10, nibble_step_256 True,
+    add_constant rax 32, compare rax r10, GoIf below_equal 10,
+    move rsi rdx, subtract rsi rax, compare_constant rsi 16, GoIf below 13,
+    Mark 11, nibble_step_256 False, add_constant rax 16,
+    Mark 13, clear_upper, compare rax rdx, GoIf below 1, add_constant rsp 32, Go 8,
+    Mark 12, clear_upper, lowest_bit rcx rcx, add rax rcx, add_constant rsp 32, Go 8])
+
+find_ranges : Features → Code
+  target ↦ has target Avx512bw ▷ (True ↦ ranges_512; False ↦ has target Avx2 ▷ (True ↦ then ranges_256 scalar_ranges; False ↦ then ranges_128 scalar_ranges))
+
+scalar_range_slot : ℤ → Code
+  0      ↦ sequence [move rcx rsi, subtract rcx r8, and_constant rcx 255, move r10 r9, and_constant r10 255, compare rcx r10, GoIf below_equal 8]
+  shift  ↦ sequence [move r10 r8, shift_right r10 shift, move rcx rsi, subtract rcx r10, and_constant rcx 255, move r10 r9, shift_right r10 shift, and_constant r10 255, compare rcx r10, GoIf below_equal 8]
+
+scalar_ranges = sequence [
+    Mark 1, load_sized 0 False rsi rdi rax,
+    sequence (map [0, 8, 16, 24] scalar_range_slot),
+    add_constant rax 1, compare rax rdx, GoIf below 1, Go 8]
+
+setup_ranges_512 : ℤ → Code
+  k ↦ sequence [move r10 r8, k = 0 ▷ (True ↦ Nothing; False ↦ shift_right r10 (k * 8)), broadcast_512 0 (4 + k) r10,
+      move r10 r9, k = 0 ▷ (True ↦ Nothing; False ↦ shift_right r10 (k * 8)), broadcast_512 0 (8 + k) r10]
+
+ranges_check_512 : Mask → Code
+  mask ↦ sequence [
+      combine_512 Vpsubb Unmasked 2 1 (Register 4), compare_512 False 0 mask 2 2 (Register 8) 2,
+      sequence (map [1, 2, 3] (k ↦ sequence [combine_512 Vpsubb Unmasked 2 1 (Register (4 + k)), compare_512 False 0 mask 3 2 (Register (8 + k)) 2, or_masks 2 2 3])),
+      test_mask 2, GoIf not_equal 12]
+
+ranges_512 = requiring Avx512bw (sequence [
+    sequence (map [0, 1, 2, 3] setup_ranges_512),
+    move rcx rdx, subtract rcx rax, compare_constant rcx 64, GoIf below 11,
+    move r10 rdx, subtract_constant r10 64,
+    Mark 10, load_512 0 Unmasked 1 (Indexed rdi rax 0 0),
+    ranges_check_512 Unmasked,
+    add_constant rax 64, compare rax r10, GoIf below_equal 10,
+    move rcx rdx, subtract rcx rax, GoIf equal 13,
+    Mark 11, move rsi rax, prefix_mask 1, move rax rsi,
+    load_512 0 (Zeroed 1) 1 (Indexed rdi rax 0 0),
+    ranges_check_512 (Merge 1), move rax rdx, Go 13,
+    Mark 12, mask_to_word rcx 2, lowest_bit rcx rcx, add rax rcx,
+    Mark 13, clear_upper, Go 8])
+
+setup_ranges_256 : ℤ → Code
+  k ↦ sequence [move r10 r8, k = 0 ▷ (True ↦ Nothing; False ↦ shift_right r10 (k * 8)), constant rcx 128, subtract rcx r10, broadcast_256 0 (4 + k) rcx,
+      move r10 r9, k = 0 ▷ (True ↦ Nothing; False ↦ shift_right r10 (k * 8)), offset_address rcx r10 129, broadcast_256 0 (8 + k) rcx]
+
+ranges_step_256 : Bool → Code
+  full ↦ sequence [
+      load_256 full 1 (Indexed rdi rax 0 0),
+      add_bytes_256 full 2 1 (Register 4), greater_bytes_256 full 3 8 (Register 2),
+      sequence (map [1, 2, 3] (k ↦ sequence [add_bytes_256 full 2 1 (Register (4 + k)), greater_bytes_256 full 2 (8 + k) (Register 2), or_256 full 3 3 (Register 2)])),
+      signs_256 full rcx 3, test_bits rcx rcx, GoIf not_equal 12]
+
+ranges_256 = requiring Avx2 (sequence [
+    move rsi rdx, subtract rsi rax, compare_constant rsi 16, GoIf below 1,
+    sequence (map [0, 1, 2, 3] setup_ranges_256),
+    compare_constant rsi 32, GoIf below 11,
+    move r10 rdx, subtract_constant r10 32,
+    Mark 10, ranges_step_256 True,
+    add_constant rax 32, compare rax r10, GoIf below_equal 10,
+    move rsi rdx, subtract rsi rax, compare_constant rsi 16, GoIf below 13,
+    Mark 11, ranges_step_256 False, add_constant rax 16,
+    Mark 13, clear_upper, compare rax rdx, GoIf below 1, Go 8,
+    Mark 12, clear_upper, lowest_bit rcx rcx, add rax rcx, Go 8])
+
+setup_ranges_128 : ℤ → Code
+  k ↦ sequence [move r10 r8, k = 0 ▷ (True ↦ Nothing; False ↦ shift_right r10 (k * 8)), constant rcx 128, subtract rcx r10, spread_rcx (4 + k),
+      move r10 r9, k = 0 ▷ (True ↦ Nothing; False ↦ shift_right r10 (k * 8)), offset_address rcx r10 129, spread_rcx (8 + k)]
+
+ranges_128 = sequence [
+    move rsi rdx, subtract rsi rax, compare_constant rsi 16, GoIf below 1,
+    sequence (map [0, 1, 2, 3] setup_ranges_128),
+    move r10 rdx, subtract_constant r10 16,
+    Mark 10, indexed_lane 1 rdi rax,
+    movdqa 2 1, paddb 2 4, movdqa 3 8, pcmpgtb 3 2,
+    sequence (map [1, 2, 3] (k ↦ sequence [movdqa 2 1, paddb 2 (4 + k), movdqa 0 (8 + k), pcmpgtb 0 2, por Shortest 3 0])),
+    byte_signs rcx 3, test_bits rcx rcx, GoIf not_equal 12,
+    add_constant rax 16, compare rax r10, GoIf below_equal 10,
+    compare rax rdx, GoIf below 1, Go 8,
+    Mark 12, lowest_bit rcx rcx, add rax rcx, Go 8]
+
 find_byte = sequence [move r10 rdx, subtract r10 rax, zero r9, subtract r9 rdi, add rdi rax, spread_byte, matching False]
 
 common_bytes = sequence [compare_half rdi 4 (packed_shape 4), GoIf not_equal 9, compare_half rdx 4 (packed_shape 4), GoIf not_equal 9,
@@ -162,3 +371,64 @@ short_runs = sequence [
     Mark 14, tagged rsi rsi, finish_run]
 
 delimiter = sequence [load_sized 0 False rax r11 rsi, move rcx rax, and_constant rcx 15, load_indexed 0 False rcx r9 rcx 0 32, compare rcx rax]
+
+search_tier : 0‥2 → Features
+  0  ↦ x86_64
+  1  ↦ features [Avx2]
+  _  ↦ features [Avx512bw]
+
+block_end : 0‥2 → ℤ
+  0  ↦ 16
+  1  ↦ 32
+  _  ↦ 64
+
+find_piece : List Piece × Text → Maybe Piece
+  [], _                  ↦ None
+  Piece w c ∷ rest, key  ↦ w = key ▷ (True ↦ Some (Piece w c); False ↦ find_piece rest key)
+
+search_byte : ℤ × ℤ × ℤ × ℤ → ℤ
+  pos, hit, match_byte, miss_byte ↦ pos = hit ▷ (True ↦ match_byte; False ↦ miss_byte)
+
+pack_search_word : ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (0‥8) → ℤ
+  base, start_addr, len, hit, mb, fb, left  ↦ byte + 256 * pack_search_word base start_addr len hit mb fb (left - 1)   when left > 0
+      where addr = base + 8 - left, pos = addr - start_addr,
+            byte = pos ≥ 0 ∧ pos < len ▷ (True ↦ search_byte pos hit mb fb; False ↦ 0)
+  _, _, _, _, _, _, _                       ↦ 0
+
+search_mem : ℤ × ℕ × ℤ × ℤ × ℤ × ℤ × ℤ → List (ℤ × ℤ)
+  word_addr, left, start_addr, len, hit, mb, fb  ↦ (word_addr, pack_search_word word_addr start_addr len hit mb fb 8) ∷ search_mem (word_addr + 8) (left - 1) start_addr len hit mb fb   when left > 0
+  _, _, _, _, _, _, _                            ↦ []
+
+built_search : List Piece × Text → Maybe (Array 0‥255 × ℤ)
+  pieces, entry ↦ find_piece pieces entry ▷ (
+      Some (Piece w c) ↦ laid_out [fixed_piece w c] 0x1000 ▷ (fill, places, _ ↦ fill places ▷ (
+      image ↦ find places entry ▷ (Some at ↦ Some (image, at); None ↦ None);
+      ✗ _ ↦ None));
+      None ↦ None)
+
+ran_image : Maybe (Array 0‥255 × ℤ) × List (ℤ × ℤ) × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Maybe ℤ
+  Some (image, at), extra_regs, align, len, hit, mb, fb, room_end  ↦ called (Program image 0x1000 []) cpu at 1600 ▷ (Done after ↦ Some (model.register after rax); _ ↦ None)
+      where base = 0x20040 + align, words_start = 0x20040,
+            mem = [(0x20000, packed_shape 4 * 2^32 + 1), (0x20008, base), (0x20010, len)] ⧺ search_mem words_start 26 base len hit mb fb,
+            regs = [(rsp, 0x10000), (rdi, 0x20000), (rsi, small 0), (rdx, small len)] ⧺ extra_regs,
+            cpu = (model.idle regs mem) {room = [(0xF000, 0x10000), (0x20000, 0x20020), (base, base + room_end)]}
+  None, _, _, _, _, _, _, _  ↦ None
+
+law searches
+  ∀ t : 0‥2, len : 0‥130. ran_image code [(r8, 0), (r9, 31)] (len mod 16) len (len > 0 ▷ (True ↦ len - 1; False ↦ 999)) 10 46 len = Some (small (len > 0 ▷ (True ↦ len - 1; False ↦ 0)))
+      ∧ ran_image code [(r8, 128), (r9, 127)] (len mod 7) len 999 200 46 len = Some (small len)
+      where code = built_search (searches (search_tier t)) "%find_range"
+  ∀ t : 0‥2, align : 0‥15. ran_image code [(r8, 250), (r9, 10)] align 70 65 2 46 70 = Some (small 65)
+      ∧ ran_image code [(r8, 0), (r9, 31)] align 130 5 10 46 (block_end t) = Some (small 5)
+      where code = built_search (searches (search_tier t)) "%find_range"
+  ∀ t : 0‥2, len : 0‥130. ran_image code [(r8, 0x0101010101030101), (r9, 0x0101010501010101), (r10, 0x0000040000020101), (r11, 0)] (len mod 16) len (len > 0 ▷ (True ↦ len - 1; False ↦ 999)) 92 46 len = Some (small (len > 0 ▷ (True ↦ len - 1; False ↦ 0)))
+      ∧ ran_image code [(r8, 0x0101010101030101), (r9, 0x0101010501010101), (r10, 0x0000040000020101), (r11, 0)] (len mod 9) len 999 34 46 len = Some (small len)
+      where code = built_search (searches (search_tier t)) "%find_nibble"
+  ∀ t : 0‥2, len : 0‥130. ran_image code [(r8, 0x61411903), (r9, 0x1919110F)] (len mod 16) len (len > 0 ▷ (True ↦ len - 1; False ↦ 999)) 97 46 len = Some (small (len > 0 ▷ (True ↦ len - 1; False ↦ 0)))
+      ∧ ran_image code [(r8, 0x61411903), (r9, 0x1919110F)] (len mod 11) len 999 30 46 len = Some (small len)
+      where code = built_search (searches (search_tier t)) "%find_ranges"
+  ∀ t : 0‥2, align : 0‥15. ran_image nib [(r8, 0x0101010101030101), (r9, 0x0101010501010101), (r10, 0x0000040000020101), (r11, 0)] align 130 5 34 46 (block_end t) = Some (small 5)
+      ∧ ran_image rng [(r8, 0x61411903), (r9, 0x1919110F)] align 130 5 70 46 (block_end t) = Some (small 5)
+      where pieces = searches (search_tier t), nib = built_search pieces "%find_nibble", rng = built_search pieces "%find_ranges"
+  ∀ t : 0‥2, len : 0‥70. ran_image code [(r8, 0), (r9, 0), (r10, 1 ≪ 10), (r11, 0)] (len mod 8) len (len > 0 ▷ (True ↦ len - 1; False ↦ 999)) 138 46 len = Some (small (len > 0 ▷ (True ↦ len - 1; False ↦ 0)))
+      where code = built_search (searches (search_tier t)) "%find_set"
