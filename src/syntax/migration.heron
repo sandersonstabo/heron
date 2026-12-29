@@ -32,15 +32,17 @@ space_for : Scopes × (Definition → Bool) × File → Space
   scopes, present, File path source ds ↦ Within path (visible_in scopes (File path source (keep ds present)) ▷ (v ↦ Some v; ✗ _ ↦ None))
 
 law migrated_files
-  ∀ qualified : Bool, service : Bool. (parse old, parse new, parse caller) ▷ (
+  ∀ qualified : Bool, service : Bool, source : 0‥3. (parse old, parse new, parse caller) ▷ (
       before, after, uses ↦ migrated_files [File "worker" old before, File "main" caller uses, File "other" old before] = [File "worker" old after, File "main" caller uses, File "other" old before];
       ✗ _ ↦ False)
       where (suffix, prefix) = qualified ▷ (True ↦ (" as w", "w."); False ↦ ("", "")),
             (a, b, call) = service ▷ (
             True ↦ ("(ℤ ⇝ ℤ) → ℤ", "Service ℤ ℤ → ℤ", "! " ⧺ prefix ⧺ "f s");
             False ↦ ("ℤ ⇝¹ ℤ", "ℤ → Task ℤ", "⇒ " ⧺ prefix ⧺ "f 0")),
-            heading = "gives f\n\nf : ", old = heading ⧺ a ⧺ "\n", new = heading ⧺ b ⧺ "\n",
-            caller = "use elsewhere\nuse worker" ⧺ suffix ⧺ "\n\nm : ℤ ⇝ ℤ\n  S\n  S ? n ! n ⇒ S\n\nmain : List Text → Task ℤ\n  _ ⇒\n    s ← start m\n    " ⧺ call ⧺ "\n"
+            heading = "gives f, m\n\nm : ℤ ⇝ ℤ\n  S\n  S ? n ! n ⇒ S\n\nf : ", old = heading ⧺ a ⧺ "\n", new = heading ⧺ (service ∧ source ≥ 2 ▷ (True ↦ a; False ↦ b)) ⧺ "\n",
+            machine = prefix ⧺ "m", maker = "make : 𝟙 → Task (ℤ ⇝ ℤ)\n  () ⇒ ! " ⧺ machine ⧺ "\n\n",
+            (names, server) = source ▷ (0 ↦ ("", machine); 1 ↦ ("a = " ⧺ machine ⧺ "\n\nb = a\n\n", "b"); 2 ↦ (maker, "(make ())"); _ ↦ (maker ⧺ "job = make ()\n\n", "job")),
+            caller = "use elsewhere\nuse worker" ⧺ suffix ⧺ "\n\n" ⧺ names ⧺ "main : List Text → Task ℤ\n  _ ⇒\n    s ← start " ⧺ server ⧺ "\n    " ⧺ call ⧺ "\n"
   ∀ steps : Bool. parse source ▷ (
       ds ↦ migrated_files [File "worker" source ds] = [File "worker" source (migrated ds)];
       ✗ _ ↦ False)
@@ -121,7 +123,7 @@ discovered : List (Space × List Definition) → Table Role
             types = fold fields Empty (table, (_, _, parts) ↦ fold parts table (found, (w, t) ↦ put found w t)),
             routes = fold files Empty (table, (space, ds) ↦ fold ds table (acc, d ↦ paths space acc d)),
             clues = flatten (map fields ((space, ds, parts) ↦ observations (Scope {space, types, routes, names = Empty}) ds parts)),
-            roles = fold clues (put Empty "$service" Started) (found, clue ↦ clue ▷ (Known w role ↦ noted found w role; _ ↦ found)),
+            roles = fold clues Empty (found, clue ↦ clue ▷ (Known w role ↦ noted found w role; _ ↦ found)),
             edges = flatten (map clues (SameSlot a b ↦ [(a, b)] when a ≠ "" ∧ b ≠ "" ∧ a ≠ b; _ ↦ [])),
             found = propagated edges roles edges,
             calls = fold clues found (table, clue ↦ clue ▷ (Runs w ↦ noted table w MakesTask when find found (w ⧺ "!") ≠ Some TaskValue; _ ↦ table))
@@ -141,8 +143,7 @@ propagated : List (Text × Text) × Table Role × List (Text × Text) → Table 
       where next = fold edges roles (seen, (a, b) ↦ passed (passed seen a b) b a)
 
 passed : Table Role × Text × Text → Table Role
-  roles, _, "$service"  ↦ roles
-  roles, a, b           ↦ find roles a ▷ (Some r ↦ noted roles b r; None ↦ roles)
+  roles, a, b ↦ find roles a ▷ (Some r ↦ noted roles b r; None ↦ roles)
 
 paths : Space × Routes × Definition → Routes
   s, table, Signature _ w (Every vs (Arrow _ a b _ _)) _  ↦ routes_for table (key s find_value w) "" [] (a ▷ (Times ts ↦ ts; t ↦ [t])) result
@@ -209,6 +210,7 @@ of_type : Scope × Text × Written → List Clue
   s, w, Times ts                        ↦ of_types s w 0 ts
   s, w, Repeated t _                    ↦ of_type s (slot w 0) t
   s, w, Named v []                      ↦ find s.types alias ▷ (Some t ↦ linked w alias t; None ↦ [])   where alias = "=" ⧺ key s.space find_type v
+  _, w, Arrow "⇝" _ _ _ []              ↦ [Known (w ⧺ "#") Started]
   s, w, Arrow "⇝¹" _ t _ []             ↦ of_type s (w ⧺ "!") t
   _, w, TaskType _ _                    ↦ [Known w TaskValue]
   _, w, ServiceType _ _ _               ↦ [Known w Started]
@@ -222,7 +224,7 @@ of_types : Scope × Text × ℤ × List Written → List Clue
 
 of_definition : Scope × Definition → List Clue
   s, Signature _ w _ rules  ↦ flatten (map rules (r ↦ of_rule s (key s.space find_value w) r))
-  s, Value _ w _ e          ↦ related s (key s.space find_value w) e ⧺ uses s e
+  s, Value _ w _ e          ↦ SameSlot (name ⧺ "#") (service s e) ∷ related s name e ⧺ uses s e   where name = key s.space find_value w
   s, DataType _ w _ ss      ↦ flatten (map ss (Summand tag labels _ ↦ fields (key s.space find_type w) (key s.space find_tag tag) labels))
   _, _                      ↦ []
 
@@ -279,9 +281,14 @@ reference : Scope × Expr → Text
   s, Items at _                      ↦ key s.space find_value ("$" ⧺ decimal at)
   s, Tuple at _                      ↦ key s.space find_value ("$" ⧺ decimal at)
   s, Apply _ (Name _ ["item_at"]) [xs, _]  ↦ slot (reference s xs) 0   when primitive s "item_at"
-  s, Apply _ (Name _ ["start"]) [e]  ↦ find s.types (reference s e) ▷ (Some (Arrow "⇝" _ _ _ _) ↦ "$service"; _ ↦ "")   when primitive s "start"
+  s, Apply _ (Name _ ["start"]) [e]  ↦ service s e                     when primitive s "start"
   s, Apply at f _                    ↦ reference s f ▷ ("" ↦ ""; w ↦ call_result s w at)
   _, _                               ↦ ""
+
+service : Scope × Expr → Text
+  s, Name _ [w]                  ↦ key s.space find_value w ⧺ "#"             when find s.names w = None
+  s, Unary _ label (Name _ [w])  ↦ key s.space find_value (w ⧺ label) ⧺ "#"   when find s.names w = None
+  _, _                           ↦ ""
 
 call_result : Scope × Text × ℤ → Text
   s, w, at ↦ find s.routes w ▷ (Some _ ↦ key s.space find_value ("$" ⧺ decimal at); None ↦ w ⧺ "!")
