@@ -534,7 +534,7 @@ Parked      = Parked ℤ ℤ Any
 Reservoir A = Reservoir Held
 Checkout A  = Checkout Held
 Plan        = Done Any ⊎ Failed Any ⊎ Worded ℤ Any ⊎ Fell Text ⊎ Follow Plan (Any → Plan ✗ Any) ⊎ Attempt Plan (Any → Plan ✗ Any) (Any → Plan ✗ Any) ⊎ Ask Text (Any → Plan ✗ Any) Any
-    ⊎ Tell Any Any ⊎ With Text (Any → Plan ✗ Any) Plan ⊎ Begin Plan ⊎ BeginWorded ℤ Plan ⊎ Forget Plan ⊎ ForgetWorded ℤ Plan ⊎ Awaiting Cell ⊎ Cancel Cell ⊎ Peek Cell ⊎ Until ℤ ℤ ⊎ UntilBy ℤ ℤ ℤ ⊎ AwaitBy Cell ℤ ⊎ Pause ℤ ⊎ Own Resource ⊎ Reach Held ⊎ Release Held ⊎ Unread ⊎ Keep Text ⊎ Borrow ℤ ⊎ Claim ℤ ⊎ Return ℤ (Maybe (Held × Any)) ⊎ Drain ℤ
+    ⊎ Tell Any Any ⊎ With Text (Any → Plan ✗ Any) Plan ⊎ Begin Plan ⊎ BeginWorded ℤ Plan ⊎ Forget Plan ⊎ ForgetWorded ℤ Plan ⊎ Awaiting Cell ⊎ Cancel Cell ⊎ Peek Cell ⊎ Until ℤ ℤ ⊎ UntilBy ℤ ℤ ℤ ⊎ AwaitBy Cell ℤ ⊎ Pause ℤ ⊎ Own Resource ⊎ Reach Held ⊎ Release Held ⊎ Unread ⊎ Keep Text ⊎ Borrow ℤ ⊎ Return ℤ (Maybe (Held × Any)) ⊎ Drain ℤ
 Frame       = Next (Any → Plan ✗ Any) ⊎ Choose (Any → Plan ✗ Any) (Any → Plan ✗ Any) ⊎ Inside (List Stand)
 Stand       = Stand Text (Any → Plan ✗ Any)
 Thread      = Thread ℤ ℤ Cell (List Frame) (List Stand)
@@ -737,8 +737,7 @@ step : Thread × Plan × World → World
       Some (Handle resource _) ↦ again (Thread id parent cell frames stands) (done (Some resource)) (World ready back waiting (put_number handles n (Handle resource id)) next ticks kept);
       None ↦ again (Thread id parent cell frames stands) (done (system_as None)) (World ready back waiting handles next ticks kept))
   thread, Release (Held n), World ready back waiting handles next ticks kept  ↦ removed handles n ▷ (rest, status ↦ again thread (done status) (World ready back waiting rest next ticks kept))
-  thread, Borrow key, world                ↦ borrowing thread key False world
-  thread, Claim key, world                 ↦ borrowing thread key True world
+  thread, Borrow key, world                ↦ borrowing thread key world
   thread, Return key item, world           ↦ returned_connection thread key item world
   thread, Drain key, world                 ↦ drained thread key world
   thread, Unread, World ready back waiting handles next ticks kept  ↦ again thread (done kept) (World ready back waiting handles next ticks kept)
@@ -920,22 +919,34 @@ return_connection : ∀ A. Checkout A × Maybe (Connection × A) → Task Bool
 drain_reservoir : ∀ A. Reservoir A → Task (List A)
   Reservoir (Held key) ⇒ ⇒ raw (Drain key)
 
-borrowing : Thread × ℤ × Bool × World → World
-  Thread id parent cell frames stands, key, claimed, World ready back waiting handles next ticks kept  ↦ find_number handles key ▷ (
-      Some (Handle (Inventory free items) owner) ↦ free = 0 ∨ ¬ claimed ∧ has_any (keep waiting (Waiting _ reason _ ↦ is_for key reason)) ▷ (
-      True ↦ World ready back (queued (Waiting thread (OnStore key) cell) claimed waiting) handles next ticks kept;
-      False ↦ unpacked items handles id ▷ (handles, rest, item ↦ again thread (done (Some (Checkout (Held next), item))) (World ready back waiting (put_number (put_number handles key (Handle (Inventory (free - 1) rest) owner)) next (Handle (Borrowed key) id)) (next + 1) ticks kept))) when free ≥ 0;
+borrowing : Thread × ℤ × World → World
+  thread, key, World ready back waiting handles next ticks kept  ↦ store_ready handles (OnStore key) ∧ ¬ has_any (waiting_for key waiting) ▷ (
+      True ↦ lent_to thread key (World ready back waiting handles next ticks kept);
+      False ↦ waits thread (OnStore key) (World ready back waiting handles next ticks kept))
+  _, _, Finished x  ↦ Finished x
+
+lent_to : Thread × ℤ × World → World
+  Thread id parent cell frames stands, key, World ready back waiting handles next ticks kept  ↦ find_number handles key ▷ (
+      Some (Handle (Inventory free items) owner) ↦ unpacked items handles id ▷ (handles, rest, item ↦ again thread (done (Some (Checkout (Held next), item))) (World ready back waiting (put_number (put_number handles key (Handle (Inventory (free - 1) rest) owner)) next (Handle (Borrowed key) id)) (next + 1) ticks kept)) when free ≥ 0;
       _ ↦ again thread (done None) (World ready back waiting handles next ticks kept))
       where thread = Thread id parent cell frames stands
-  _, _, _, Finished x  ↦ Finished x
+  _, _, Finished x  ↦ Finished x
 
-queued : Waiting × Bool × List Waiting → List Waiting
-  borrower, True, waiting   ↦ waiting ⧺ [borrower]
-  borrower, False, waiting  ↦ borrower ∷ waiting
+waiting_for : ℤ × List Waiting → List Waiting
+  key, waiting ↦ keep waiting (Waiting _ (OnStore other) _ ↦ key = other; _ ↦ False)
 
-is_for : ℤ × Reason → Bool
-  key, OnStore other  ↦ key = other
-  _, _                ↦ False
+handed_on : ℤ × World → World
+  key, World ready back waiting handles next ticks kept  ↦ served (World ready back waiting handles next ticks kept) (waiting_for key waiting)
+  _, Finished x  ↦ Finished x
+
+served : World × List Waiting → World
+  world, borrowers ↦ fold (reverse borrowers) world served_one
+
+served_one : World × Waiting → World
+  World ready back waiting handles next ticks kept, Waiting (Thread id parent cell frames stands) (OnStore key) _  ↦ store_ready handles (OnStore key) ▷ (
+      True ↦ lent_to (Thread id parent cell frames stands) key (World ready back (keep waiting (Waiting (Thread other _ _ _ _) _ _ ↦ id ≠ other)) handles next ticks kept);
+      False ↦ World ready back waiting handles next ticks kept)
+  world, _  ↦ world
 
 unpacked : List Parked × Numbered Handle × ℤ → Numbered Handle × List Parked × Maybe Any
   [], handles, _                          ↦ (handles, [], None)
@@ -944,9 +955,9 @@ unpacked : List Parked × Numbered Handle × ℤ → Numbered Handle × List Par
 returned_connection : Thread × ℤ × Maybe (Held × Any) × World → World
   Thread id parent cell frames stands, ticket, item, World ready back waiting handles next ticks kept  ↦ (find_number handles ticket, item) ▷ (
       Some (Handle (Borrowed key) borrower), Some (Held n, x) ↦ (find_number handles key, find_number handles n) ▷ (
-      Some (Handle (Inventory _ _) _), Some (Handle (File file) holder) ↦ result True (returned_slot (drop_number (drop_number handles ticket) n) key (Some (Parked n file x))) when borrower = id ∧ holder = id;
-      _, _ ↦ result False (released handles ticket)) when borrower = id;
-      Some (Handle (Borrowed _) borrower), None ↦ result True (released handles ticket) when borrower = id;
+      Some (Handle (Inventory _ _) _), Some (Handle (File file) holder) ↦ handed_on key (result True (returned_slot (drop_number (drop_number handles ticket) n) key (Some (Parked n file x)))) when borrower = id ∧ holder = id;
+      _, _ ↦ handed_on key (result False (released handles ticket))) when borrower = id;
+      Some (Handle (Borrowed key) borrower), None ↦ handed_on key (result True (released handles ticket)) when borrower = id;
       _, _ ↦ result False handles)
       where result = (ok, owned ↦ again (Thread id parent cell frames stands) (done ok) (World ready back waiting owned next ticks kept))
   _, _, _, Finished x  ↦ Finished x
@@ -973,27 +984,24 @@ clock : ℤ → ℤ
   kind ↦ number_in t 0 8 * 1000 + number_in t 8 8 / 1000000   where t = system_space 16, _ = system_call 228 [kind, system_as t]
 
 awake : World × ℤ → World
-  World ready back waiting handles next ticks kept, patience  ↦ has_any wake ▷ (
-      True ↦ World ready (map wake (Waiting thread reason _ ↦ Ready thread (woken_answer reason True)) ⧺ back) (keep waiting (w ↦ ¬ any_same wake w)) handles next ticks kept;
-      False ↦ files = [] ∧ times = [] ▷ (
+  World ready back waiting handles next ticks kept, patience  ↦ served (World ready back waiting handles next ticks kept) (keep waiting (Waiting _ reason _ ↦ store_ready handles reason)) ▷ (
+      World ready back waiting handles next ticks kept ↦ polled (World ready back waiting handles next ticks kept) (has_any back ▷ (True ↦ 0; False ↦ patience));
+      Finished result ↦ Finished result)
+  Finished result, _  ↦ Finished result
+
+polled : World × ℤ → World
+  World ready back waiting handles next ticks kept, patience  ↦ files = [] ∧ times = [] ▷ (
       True ↦ nothing_left patience (World ready back waiting handles next ticks kept);
-      False ↦ World ready (map (keep waiting is_woken) (Waiting thread reason _ ↦ Ready thread (woken_answer reason (is_ready reason))) ⧺ back) (keep waiting (w ↦ ¬ is_woken w)) handles next ticks kept))
-      where wake = oldest (keep waiting (Waiting _ reason _ ↦ store_ready handles reason)), files = flatten_all (map waiting (Waiting _ (OnFile file events) _ ↦ [(file, events)]; Waiting _ (OnFileBy file events _) _ ↦ [(file, events)]; _ ↦ [])), times = flatten_all (map waiting (Waiting _ (OnTime time) _ ↦ [time]; Waiting _ (OnFileBy _ _ time) _ ↦ [time]; Waiting _ (OnCellBy _ time) _ ↦ [time]; _ ↦ [])),
+      False ↦ World ready (map (keep waiting is_woken) (Waiting thread reason _ ↦ Ready thread (woken_answer reason (is_ready reason))) ⧺ back) (keep waiting (w ↦ ¬ is_woken w)) handles next ticks kept)
+      where files = flatten_all (map waiting (Waiting _ (OnFile file events) _ ↦ [(file, events)]; Waiting _ (OnFileBy file events _) _ ↦ [(file, events)]; _ ↦ [])), times = flatten_all (map waiting (Waiting _ (OnTime time) _ ↦ [time]; Waiting _ (OnFileBy _ _ time) _ ↦ [time]; Waiting _ (OnCellBy _ time) _ ↦ [time]; _ ↦ [])),
             now = clock 1, asked = system_pack (flatten_all (map files (file, events ↦ little_bytes file 4 ⧺ little_bytes events 4))),
-            count = files = [] ∧ times = [] ▷ (True ↦ 0; False ↦ system_call 7 [system_as asked, #files, patience = 0 ∨ has_any wake ▷ (True ↦ 0; False ↦ sooner times now)]),
+            count = files = [] ∧ times = [] ▷ (True ↦ 0; False ↦ system_call 7 [system_as asked, #files, patience = 0 ▷ (True ↦ 0; False ↦ sooner times now)]),
             after = clock 1, woken = files_woken asked files 0 Bare count,
             is_ready = (OnFile file _ ↦ find_number woken file ≠ None; OnFileBy file _ _ ↦ find_number woken file ≠ None; _ ↦ False), is_late = (OnTime time ↦ time ≤ after; OnFileBy _ _ time ↦ time ≤ after; OnCellBy _ time ↦ time ≤ after; _ ↦ False),
             is_woken = (Waiting _ reason _ ↦ is_ready reason ∨ is_late reason)
   Finished result, _  ↦ Finished result
 
-oldest : List Waiting → List Waiting
-  waiting ↦ reverse waiting ▷ (w ∷ _ ↦ [w]; [] ↦ [])
-
-any_same : List Waiting × Waiting → Bool
-  wake, Waiting (Thread id _ _ _ _) _ _ ↦ has_any (keep wake (Waiting (Thread other _ _ _ _) _ _ ↦ id = other))
-
 woken_answer : Reason × Bool → Plan
-  OnStore key, _           ↦ Claim key
   OnFileBy _ _ _, in_time  ↦ done in_time
   OnCellBy _ _, _          ↦ done False
   _, _                     ↦ done ()
