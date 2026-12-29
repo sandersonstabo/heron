@@ -10,6 +10,7 @@ use std/data/array as rows
 use std/data/list (zip)
 use syntax/tree
 use check/calls
+use check/data (reaches)
 use check/known
 use check/size
 use check/type
@@ -136,21 +137,25 @@ missing_measures : List Graph × List Item → List Reported
       _ ↦ []))
 
 inferred : Known × List Item × (𝟙 → List Item) × List Text → Evidence × List Reported
-  known, items, others, guarded ↦ same_descent (graphs_for known items Empty (guarded = [])) ▷ (
+  known, items, others, guarded ↦ same_descent (graphs_for known items Empty (guarded = []) False) ▷ (
       True ↦ (Independent, []);
       False ↦ (proof, failures = [] ▷ (True ↦ []; False ↦ blamed failures items when guarded = []; False ↦ missing_measures failures items))
-      where (proof, results) = settled_results known (others () ⧺ items), graphs = graphs_for known items results (guarded = []),
-      failures = same_descent graphs ▷ (True ↦ []; False ↦ keep (closed graphs (outgoing graphs) Empty) (Graph _ f g links ↦ f = g ∧ ¬ contains guarded f ∧ ¬ descends links 0)))
+      where (proof, results) = settled_results known (others () ⧺ items), unproved = (counting ↦ endless (graphs_for known items results (guarded = []) counting) guarded),
+      failures = unproved False ▷ ([] ↦ []; _ ↦ unproved True))
+
+endless : List Graph × List Text → List Graph
+  graphs, guarded ↦ same_descent graphs ▷ (True ↦ []; False ↦ keep (closed graphs (outgoing graphs) Empty) (Graph _ f g links ↦ f = g ∧ ¬ contains guarded f ∧ ¬ descends links 0))
 
 never_returns_to : List Item → Bool
   items ↦ every items (Item _ d ↦ every (called d) (w ↦ find names w = None))
       where names = fold items Empty (table, item ↦ name_of item ▷ (Some w ↦ put table w (); None ↦ table))
 
-graphs_for : Known × List Item × Table Answer × Bool → List Graph
-  known, items, results, with_trust ↦ flatten (map nodes (node ↦ links_from node measures trusted))
+graphs_for : Known × List Item × Table Answer × Bool × Bool → List Graph
+  known, items, results, with_trust, counting ↦ flatten (map nodes (node ↦ links_from node measures trusted))
       where trusted = with_trust ▷ (False ↦ Empty; True ↦ fold items Empty (table, item ↦ trusts item ▷ (Some w ↦ put table w (); None ↦ table))),
             nodes = flatten (map items (item ↦ node_of known results item)),
-            measures = fold nodes Empty (table, Node _ w calls ↦ put table w (measures_in calls))
+            found = map nodes (Node _ w calls ↦ (w, calls, measures_in calls)), is_counted = counting ∧ any found (_, _, own ↦ own ≠ []),
+            measures = fold found Empty (table, (w, calls, own) ↦ put table w (own = [] ∧ is_counted ▷ (True ↦ counts_passed calls; False ↦ own)))
 
 same_descent : List Graph → Bool
   []                        ↦ True
@@ -162,7 +167,7 @@ summaries : Known × List Item → List Summary
   known, Item _ (Value at w _ (Constant b (Whole n))) ∷ rest  ↦ Summary w [Clause at False [] (Gives (Constant b (Whole n))) None []] [] [] [integer] ∷ summaries known rest
   _, []            ↦ []
   known, Item _ (Signature _ w _ rules) ∷ rest  ↦ find_sign known w ▷ (
-      Some (Signed "→" _ (Fun from to _ _)) ↦ Summary w clauses (types_of from) (free_result from to) (types_of to) ∷ summaries known rest when any rules (Function _ ↦ True; _ ↦ False) ∧ ¬ any rules (Trust _ _ ↦ True; _ ↦ False)
+      Some (Signed "→" _ (Fun from to _ _)) ↦ Summary w clauses (types_of from) (free_result known from to) (types_of to) ∷ summaries known rest when any rules (Function _ ↦ True; _ ↦ False) ∧ ¬ any rules (Trust _ _ ↦ True; _ ↦ False)
       where clauses = flatten (map rules (Function c ↦ [c]; _ ↦ []));
       _ ↦ summaries known rest)
   known, _ ∷ rest  ↦ summaries known rest
@@ -174,7 +179,7 @@ refine : List Summary × Table Answer × ℤ × List (Table Answer) → Evidence
   functions, results, n, earlier  ↦ n > 0 ∧ same_results (entries next) results ▷ (
       True ↦ (Measured True (results ∷ earlier), results);
       False ↦ refine functions next (n + 1) (results ∷ earlier))   when n < 9
-      where next = fold functions Empty (table, Summary w cs width extra types ↦ put table w (Answer (#width) (with_types (with_free (result_of_function results cs width) extra) types)))
+      where next = fold functions Empty (table, Summary w cs width extra types ↦ put table w (Answer (#width) (with_types (with_free (result_of_function results cs width types) extra) types)))
   _, results, _, earlier          ↦ (Measured False (results ∷ earlier), Empty)
 
 same_proof : Known × Evidence × List (Item × Item) × List (Item × Item) → Bool
@@ -195,7 +200,7 @@ same_results_for : Known × Evidence × List Item → Bool
 
 replayed : List Summary × Table Answer × List (Table Answer) → Bool
   _, _, []                            ↦ True
-  summaries, after, before ∷ earlier  ↦ every summaries (Summary w cs width extra types ↦ find after w = Some (Answer (#width) (with_types (with_free (result_of_function before cs width) extra) types))) ∧ replayed summaries before earlier
+  summaries, after, before ∷ earlier  ↦ every summaries (Summary w cs width extra types ↦ find after w = Some (Answer (#width) (with_types (with_free (result_of_function before cs width types) extra) types))) ∧ replayed summaries before earlier
 
 same_calls : Known × Evidence × Item × Item → Bool
   _, _, old, item                ↦ False   when measures [old, item] ≠ []
@@ -230,14 +235,30 @@ with_free : Result × List Arc → Result
   Parts [Returned arcs step depths], free  ↦ Parts [Returned arcs step (depths ⧺ keep free (Arc i _ ↦ ¬ any depths (Arc j _ ↦ i = j)))]
   result, _                                ↦ result
 
-free_result : Type × Type → List Arc
-  from, Con "List" [Rigid w]  ↦ holders (types_of from) w 0 ▷ ([Some k] ↦ [Arc k False]; _ ↦ [])
-  _, _                        ↦ []
+free_result : Known × Type × Type → List Arc
+  known, from, Con "List" [Rigid w]  ↦ holders known (types_of from) w 0 ▷ ([Some k] ↦ [Arc k False]; _ ↦ [])
+  _, _, _                            ↦ []
 
-holders : List Type × Text × ℤ → List (Maybe ℤ)
-  [], _, _                        ↦ []
-  Fun from to fails _ ∷ ts, w, k  ↦ (supplies from to fails w ▷ (True ↦ [None]; False ↦ [])) ⧺ holders ts w (k + 1)
-  t ∷ ts, w, k                    ↦ (mentions_name t w ▷ (True ↦ [t = Con "List" [Rigid w] ▷ (True ↦ Some k; False ↦ None)]; False ↦ [])) ⧺ holders ts w (k + 1)
+holders : Known × List Type × Text × ℤ → List (Maybe ℤ)
+  _, [], _, _                            ↦ []
+  known, Fun from to fails _ ∷ ts, w, k  ↦ (supplies from to fails w ▷ (True ↦ [None]; False ↦ [])) ⧺ holders known ts w (k + 1)
+  known, t ∷ ts, w, k                    ↦ (mentions_name t w ▷ (True ↦ [is_container known t ▷ (True ↦ Some k; False ↦ None)]; False ↦ [])) ⧺ holders known ts w (k + 1)
+
+is_container : Known × Type → Bool
+  _, Con "List" [Rigid _]  ↦ True
+  known, Con w ts          ↦ ¬ reaches known [Con w ts] Empty (inner ↦ holds_hidden known inner)
+  _, _                     ↦ False
+
+holds_hidden : Known × Type → Bool
+  _, Fun _ _ _ _  ↦ True
+  known, Con w _  ↦ ¬ contains ["List", "Array", "×", "Text", "ℤ", "Char", "𝟙"] w ∧ find_data known w = None
+  _, _            ↦ False
+
+law free_result
+  ∀ shape : 0‥5, other : 0‥3. free_result known (Con "×" [first, second]) (list_of t) = (shape < 4 ∧ other = 0 ▷ (True ↦ [Arc 0 False]; False ↦ []))
+      where t = Rigid "A", known = known_from [Item "" (DataType 0 "Tree" ["A"] [Summand "Fork" [] [Named "A" [], Named "Tree" [Named "A" []]], Summand "Tip" [] []]), Item "" (DataType 0 "Later" ["A"] [Summand "Later" [] [Arrow "→" (Named "𝟙" []) (Named "A" []) [] []]])],
+            first = shape ▷ (0 ↦ list_of t; 1 ↦ list_of (list_of t); 2 ↦ Con "Tree" [t]; 3 ↦ Con "Array" [t, integer]; 4 ↦ Con "Later" [t]; _ ↦ t),
+            second = other ▷ (0 ↦ integer; 1 ↦ list_of t; 2 ↦ t; _ ↦ Fun integer t [] False)
 
 starting : List Summary → Table Answer
   functions ↦ fold functions Empty (table, Summary w _ width _ _ ↦ put table w (Answer (#width) Best))
@@ -270,6 +291,18 @@ in_action : Known × Table Answer × Action → List Call
 
 measures_in : List Call → List (List (ℤ × ℤ))
   calls ↦ fold calls [] (found, Call _ _ _ facts ↦ fold facts found (so_far, Linear _ xs ↦ (xs = [] ∨ any xs (v, _ ↦ is_least_item v) ∨ any so_far (ys ↦ xs = ys)) ▷ (True ↦ so_far; False ↦ so_far ⧺ [xs])))
+
+counts_passed : List Call → List (List (ℤ × ℤ))
+  calls ↦ fold calls [] (found, Call _ _ sizes _ ↦ fold sizes found (so_far, size ↦ upper size ▷ (
+      Some (Linear _ [(i, n)]) ↦ so_far ⧺ [[(i, 1)]] when n = 1 ∧ ¬ contains_count so_far i;
+      _ ↦ so_far)))
+
+law counts_passed
+  ∀ i : 0‥2, j : 0‥2, times : -1‥2, more : -2‥2. counts_passed [Call 0 "f" [passed i times, passed j 1, Size [] Unmeasured []] []] = (times = 1 ∧ i ≠ j ▷ (True ↦ [[(i, 1)], [(j, 1)]]; False ↦ [[(j, 1)]]))
+      where passed = (k, n ↦ Size [] (EqualTo (Linear more [(k, n)])) [])
+
+contains_count : List (List (ℤ × ℤ)) × ℤ → Bool
+  counts, i ↦ any counts (count ↦ count = [(i, 1)])
 
 links_from : Node × Table (List (List (ℤ × ℤ))) × Table 𝟙 → List Graph
   Node _ w calls, measures, trusted ↦ flatten (map calls (Call at g sizes facts ↦ (find trusted g, find measures g) ▷ (
