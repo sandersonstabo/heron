@@ -1,0 +1,335 @@
+gives Asked ⊎, languages_for, language_key, reader_of_page, asked_in
+
+use check/known
+use check/type (Type)
+use core/evaluate as machine
+use core/term
+use data/table
+use format
+use guest/grow (hole_name, most_steps, result_type, tagged)
+use names/path (is_standard_path)
+use names/scope (File)
+use std/data/list (any, every, find_first, flat_map, flatten, item, unique_by)
+use std/text/text (holds, split, split_once, words)
+use syntax/tree
+use tool/packages/resolve (Links)
+use tool/project
+use tool/show (Style)
+use tool/standard (library_book)
+
+Asked   = Asked File Text (List Text)
+Origin  = Origin {
+    reader : Text,
+    arranger : Text,
+    meaning : Maybe Text,
+    home : Text,
+    root : Text,
+    kinds : List Text}
+Outcome = Found (List machine.Data) ⊎ Hollow ℤ ⊎ Refused
+Search  = Search (List (List Text)) Outcome
+Library = Library {files : Text → Maybe File, roots : Text → Text}
+
+common_kinds = [
+    "Text", "ℤ", "Bool", "List Text", "List ℤ", "Maybe Text", "Maybe ℤ", "F64", "Char",
+    "Array Byte"]
+
+language_key : Text × Text → Text
+  path, reader ↦ path ⧺ "\n" ⧺ reader
+
+asked_in : File × Text → List Asked
+  File path t ds, root ↦ holds t "⟦" ∧ ds ≠ [] ▷ (
+      True  ↦ readers_named t ▷ (
+          []      ↦ [];
+          readers ↦ [Asked (File path t ds) root (unique_by readers (reader ↦ reader))];
+          ✗ _     ↦ []);
+      False ↦ [])
+
+reader_of_page : List File × Text → Maybe (File × Text)
+  files, page ↦ flat_map files (File path t ds ↦ flat_map ds (d ↦ d ▷ (
+          Embed _ reader source _ ↦ source = page ▷ (True ↦ [(File path t ds, reader)]; False ↦ []);
+          _                       ↦ [])))
+      ▷ (found ∷ _ ↦ Some found; [] ↦ None)
+
+languages_for : (List (Text × Text) → Task Project ✗ Text needs Links) × List Asked
+    → Task (Table Language) needs read, Links
+  _, []          ⇒ ! Empty
+  rooted, asked  ⇒
+    standard  = Library {files = standard_file, roots = (_ ↦ ".")}
+    strange   = keep asked (Asked file _ readers ↦
+        any readers (reader ↦ origin_of standard file reader = None))
+    library   ← library_with rooted standard strange
+    wanted    = flat_map asked (Asked (File path t ds) _ readers ↦ flat_map readers (reader ↦
+        origin_of library (File path t ds) reader ▷ (
+            Some origin ↦ [(language_key path reader, origin)];
+            None        ↦ [])))
+    origins   = unique_by (map wanted (_, origin ↦ origin)) (origin ↦ origin.reader)
+    readable  = keep origins (origin ↦ origin.reader ≠ "c@std/language/c")
+    built_in  ← languages_from rooted (keep readable (origin ↦ is_standard_path origin.home)) Empty
+    languages ←
+        languages_from rooted (keep readable (origin ↦ ¬ is_standard_path origin.home)) built_in
+    ! fold wanted Empty (table, (key, origin) ↦ origin.reader = "c@std/language/c" ▷ (
+        True  ↦ put table key c_language;
+        False ↦ find languages origin.reader ▷ (
+            Some language ↦ put table key language;
+            None          ↦ table)))
+
+standard_file : Text → Maybe File
+  path ↦ is_standard_path path ▷ (
+      True  ↦ library_book path ▷ (Some book ↦ Some book.file; None ↦ None);
+      False ↦ None)
+
+opened : (List (Text × Text) → Task Project ✗ Text needs Links) × List (Text × Text)
+    → Task (Maybe Project) needs read, Links
+  rooted, placed ⇒
+    start ← every placed (path, _ ↦ is_standard_path path) ▷ (
+        True  ↦ answer (Some (project_from Plain "/" placed));
+        False ↦ begun rooted placed)
+    ⇒ start ▷ (None ↦ answer None; Some project ↦ finished_reading project)
+
+begun : (List (Text × Text) → Task Project ✗ Text needs Links) × List (Text × Text)
+    → Task (Maybe Project) needs Links
+  rooted, placed ⇒
+    project ← rooted placed ▷ (found ↦ Some found; ✗ _ ↦ None)
+    ! project
+
+finished_reading : Project → Task (Maybe Project) needs read
+  project ⇒
+    done ← loaded FirstRead project ▷ (found ↦ Some found; ✗ _ ↦ None)
+    ! done
+
+library_with : (List (Text × Text) → Task Project ✗ Text needs Links) × Library × List Asked
+    → Task Library needs read, Links
+  _, library, []          ⇒ ! library
+  rooted, library, asked  ⇒
+    project ← opened rooted (map asked (Asked (File path _ _) root _ ↦ (path, root)))
+    ⇒ (project, asked) ▷ (
+        Some found, _              ↦ answer (with_project library found);
+        None, one ∷ another ∷ more ↦ library_each rooted library (one ∷ another ∷ more);
+        _, _                       ↦ answer library)
+
+library_each : (List (Text × Text) → Task Project ✗ Text needs Links) × Library × List Asked
+    → Task Library needs read, Links
+  _, library, []  ⇒ ! library
+  rooted, library, Asked (File path _ _) root _ ∷ more  ⇒
+    project ← opened rooted [(path, root)]
+    ⇒ library_each rooted (project ▷ (Some found ↦ with_project library found; None ↦ library)) more
+
+with_project : Library × Project → Library
+  library, project ↦ Library {
+      files = (path ↦ library.files path ▷ (Some file ↦ Some file; None ↦ find files path)),
+      roots = (path ↦ find project.homes path ▷ (Some root ↦ root; None ↦ library.roots path))}
+      where files =
+                fold project.files Empty (table, File path t ds ↦ put table path (File path t ds))
+
+origin_of : Library × File × Text → Maybe Origin
+  library, file, reader ↦ home_of library file reader ▷ (
+      None                        ↦ None;
+      Some (File home t ds, name) ↦ definition_in ds name ▷ (
+          Some (ReadWith _ _ function _) ↦ home_of library (File home t ds) function ▷ (
+              Some (other, inner) ↦ origin_at library (File home t ds) name other inner;
+              None                ↦ None);
+          _                              ↦
+              origin_at library (File home t ds) name (File home t ds) name))
+
+origin_at : Library × File × Text × File × Text → Maybe Origin
+  _, _, "c", File "std/language/c" _ _, _                ↦ Some (Origin {
+      reader = "c@std/language/c",
+      arranger = "",
+      meaning = None,
+      home = "std/language/c",
+      root = ".",
+      kinds = []})
+  library, File home _ own, name, File path _ ds, inner  ↦ definition_in ds (inner ⧺ "_layout") ▷ (
+      None   ↦ None;
+      Some _ ↦ Some (Origin {
+          reader = name ⧺ "@" ⧺ home,
+          arranger = inner ⧺ "_layout@" ⧺ path,
+          meaning = definition_in ds (inner ⧺ "_meaning") ▷ (
+              Some _ ↦ Some (inner ⧺ "_meaning@" ⧺ path);
+              None   ↦ None),
+          home,
+          root = library.roots home,
+          kinds = kinds_in (own ⧺ ds)}))
+
+kinds_in : List Definition → List Text
+  ds ↦ unique_by
+      (flat_map ds (DataType _ w _ _ ↦ [w, "List " ⧺ w]; Alias _ w _ ↦ [w, "List " ⧺ w]; _ ↦ []))
+      (w ↦ w)
+
+definition_in : List Definition × Text → Maybe Definition
+  ds, w ↦ find_first ds (
+      Signature _ name _ _ ↦ name = w;
+      Deferred _ name      ↦ name = w;
+      ReadWith _ name _ _  ↦ name = w;
+      _                    ↦ False)
+
+home_of : Library × File × Text → Maybe (File × Text)
+  library, File path t ds, name ↦ definition_in ds name ▷ (
+      Some _ ↦ Some (File path t ds, name);
+      None   ↦ flat_map ds (d ↦ sources_of d name)
+          ▷ (sources ↦ flat_map sources (source, inner ↦ library.files source ▷ (
+              Some (File home text others) ↦ definition_in others inner ▷ (
+                  Some _ ↦ [(File home text others, inner)];
+                  None   ↦ []);
+              None                         ↦ [])))
+          ▷ (found ∷ _ ↦ Some found; [] ↦ None))
+
+sources_of : Definition × Text → List (Text × Text)
+  Use _ False source alias names, name  ↦ (split_once name ".", alias, names) ▷ (
+      Some (before, inner), Some w, _ ↦ before = w ▷ (True ↦ [(source, inner)]; False ↦ []);
+      None, _, _ ∷ _ ↦ any names (Offered w ↦ w = name; _ ↦ False) ▷ (
+          True  ↦ [(source, name)];
+          False ↦ []);
+      None, None, [] ↦ [(source, name)];
+      _, _, _        ↦ [])
+  _, _                                  ↦ []
+
+languages_from : (List (Text × Text) → Task Project ✗ Text needs Links) × List Origin
+        × Table Language
+    → Task (Table Language) needs read, Links
+  _, [], table            ⇒ ! table
+  rooted, origins, table  ⇒
+    known ← known_from rooted origins
+    ⇒ (known, origins) ▷ (
+        Some found, _              ↦ answer
+            (fold origins table (table, origin ↦
+                put table origin.reader (language_from found origin)));
+        None, one ∷ another ∷ more ↦ languages_each rooted (one ∷ another ∷ more) table;
+        _, _                       ↦ answer table)
+
+languages_each : (List (Text × Text) → Task Project ✗ Text needs Links) × List Origin
+        × Table Language
+    → Task (Table Language) needs read, Links
+  _, [], table                     ⇒ ! table
+  rooted, origin ∷ origins, table  ⇒
+    known ← known_from rooted [origin]
+    ⇒ languages_each rooted origins (known ▷ (
+        Some found ↦ put table origin.reader (language_from found origin);
+        None       ↦ table))
+
+known_from : (List (Text × Text) → Task Project ✗ Text needs Links) × List Origin
+    → Task (Maybe Known) needs read, Links
+  rooted, origins ⇒
+    sources ← opened rooted
+        (unique_by (map origins (origin ↦ (origin.home, origin.root))) (home, _ ↦ home))
+    project ← sources ▷ (None ↦ answer None; Some found ↦ bound_to found)
+    ! project ▷ (
+        Some found ↦ reading_known found (flat_map origins functions_of) ▷ (
+            known ↦ Some known;
+            ✗ _   ↦ None);
+        None       ↦ None)
+
+bound_to : Project → Task (Maybe Project) needs read
+  project ⇒
+    found ← with_catalog project ▷ (✗ _ ↦ project)
+    ! Some found
+
+functions_of : Origin → List Text
+  origin ↦ [origin.reader, origin.arranger] ⧺ (origin.meaning ▷ (Some w ↦ [w]; None ↦ []))
+
+language_from : Known × Origin → Language
+  known, origin ↦ Language {
+      arranged = (parts, width ↦
+          ran known origin.arranger [parts_data known parts, machine.Number (small width)] ▷ (
+              Found [lines] ↦ lines_from known lines;
+              _             ↦ [])),
+      keeps = (parts ↦ understood known origin parts ▷ (
+          Search options (Found before) ↦ (after ↦
+              holes_in after = holes_in parts
+                  ∧ (meaning_of known origin (with_kinds after options) ▷ (
+                      Found found ↦ all_same found before;
+                      _           ↦ False)));
+          _                             ↦ (_ ↦ False)))}
+
+all_same : List machine.Data × List machine.Data → Bool
+  xs, ys ↦ machine.is_same (machine.Cell tuple_kind xs) (machine.Cell tuple_kind ys)
+
+ran : Known × Text × List machine.Data → Outcome
+  known, w, xs ↦ machine.evaluated known.readers.defs w xs (machine.new_run most_steps) ▷ (
+      found, _ ↦ Found found;
+      ✗ machine.Raised (machine.Cell _ (machine.Number part ∷ _)) _ ↦ Hollow (part / 2);
+      ✗ _      ↦ Refused)
+
+meaning_of : Known × Origin × List Part → Outcome
+  known, origin, parts ↦ ran known origin.reader [parts_data known parts] ▷ (
+      Found found ↦ origin.meaning ▷ (
+          Some w ↦ ran known w (named_holes known origin found);
+          None   ↦ Found found);
+      outcome     ↦ outcome)
+
+named_holes : Known × Origin × List machine.Data → List machine.Data
+  known, origin, found ↦ result_type known origin.reader ▷ (
+      Con "Code@std/language/code" _ ↦ map found (x ↦ named_hole known x);
+      _                              ↦ found)
+
+named_hole : Known × machine.Data → machine.Data
+  known, machine.Hole n       ↦
+      tagged known "Local@std/language/code" [machine.Letters (hole_name n)]
+  known, machine.Cell tag xs  ↦ machine.Cell tag (map xs (x ↦ named_hole known x))
+  _, x                        ↦ x
+
+understood : Known × Origin × List Part → Search
+  known, origin, parts ↦ fold (flatten options)
+      (Search options (meaning_of known origin (with_kinds parts options)))
+      (search, _ ↦ search ▷ (
+          Search options (Hollow part) ↦ item parts part ▷ (
+              Some (Hole n _) ↦ next_kind options n ▷ (
+                  options ↦ Search options (meaning_of known origin (with_kinds parts options));
+                  ✗ _     ↦ Search options Refused);
+              _               ↦ Search options Refused);
+          found                        ↦ found))
+      where options = flat_map parts (
+                Hole _ w ↦ [written_kind w ⧺ common_kinds ⧺ origin.kinds];
+                _        ↦ [])
+
+next_kind : List (List Text) × ℤ → List (List Text) ✗ 𝟙
+  (_ ∷ kind ∷ kinds) ∷ rest, 0  ↦ (kind ∷ kinds) ∷ rest
+  kinds ∷ rest, n               ↦ kinds ∷ next_kind rest (n - 1)   when n > 0
+  _, _                          ✗ ()
+
+written_kind : Text → List Text
+  w ↦ split_once w " : " ▷ (
+      Some (name, kind) ↦ holds name " " ▷ (
+          True  ↦ [];
+          False ↦ [split_once kind " ↦ " ▷ (Some (before, _) ↦ before; None ↦ kind)]);
+      None              ↦ [])
+
+with_kinds : List Part × List (List Text) → List Part
+  parts, options ↦ map parts (
+      Hole n _ ↦ Hole n (item options n ▷ (Some (kind ∷ _) ↦ kind; _ ↦ ""));
+      part     ↦ part)
+
+holes_in : List Part → List ℤ
+  parts ↦ flat_map parts (Hole n _ ↦ [n]; _ ↦ [])
+
+parts_data : Known × List Part → machine.Data
+  known, parts ↦ machine.listed (map parts (
+      Raw t    ↦ tagged known "Raw@" [machine.Letters t];
+      Hole n w ↦ tagged known "Hole@" [machine.Number (small n), machine.Letters w]))
+
+lines_from : Known × machine.Data → List GuestLine
+  known, machine.Cell _ [machine.Cell _ [machine.Number step, parts], rest]  ↦
+      GuestLine (step / 2) (parts_from parts) ∷ lines_from known rest
+  _, _  ↦ []
+
+parts_from : machine.Data → List Part
+  machine.Cell _ [machine.Cell _ [machine.Letters t], rest]                    ↦
+      Raw t ∷ parts_from rest
+  machine.Cell _ [machine.Cell _ [machine.Number n, machine.Letters w], rest]  ↦
+      Hole (n / 2) w ∷ parts_from rest
+  _  ↦ []
+
+c_language = Language {
+    arranged = (parts, _ ↦ parts ▷ ([Raw t] ↦ c_lines t; _ ↦ [])),
+    keeps = (before ↦ (after ↦ c_rows before = c_rows after))}
+
+c_rows : List Part → List (List Text)
+  [Raw t]  ↦ keep (map (split t "\n") words) (row ↦ row ≠ [])
+  _        ↦ []
+
+c_lines : Text → List GuestLine
+  t ↦ c_rows [Raw t] ▷ (
+      []    ↦ [];
+      [row] ↦ [GuestLine 0 [Raw (join row " ")]];
+      rows  ↦
+          [GuestLine 0 []] ⧺ map rows (row ↦ GuestLine 1 [Raw (join row " ")]) ⧺ [GuestLine 0 []])
