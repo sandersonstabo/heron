@@ -209,7 +209,7 @@ describe("handled failures", () => {
   });
 
   test("a failure must be handled completely", () => {
-    expect(mistakes(`${start}f : ℤ → ℤ ✗ One\n  n ↦ risky n ▷ (x ↦ x; ✗ Two 1 ↦ 0)\n`)).toEqual(["this choice has no rule for _"]);
+    expect(mistakes(`${start}f : ℤ → ℤ ✗ One\n  n ↦ risky n ▷ (x ↦ x; ✗ Two 1 ↦ 0)\n`)).toEqual(["this choice has no rule for Two _"]);
   });
 
   test("there must be a failure to handle", () => {
