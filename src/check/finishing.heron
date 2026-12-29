@@ -23,7 +23,7 @@ check_finishing : Known × List Item → List Reported
   known, items ↦ check_groups known items (item ↦ item)
 
 Certificates = Certificates (Array (List ℤ)) (List ((List ℤ) × Evidence))
-Evidence     = Trusted ⊎ Measured Bool (List (Table Result))
+Evidence     = Trusted ⊎ Independent ⊎ Measured Bool (List (Table Result))
 
 vertices : List Item → List Item
   items ↦ keep items (item ↦ name_of item ≠ None)
@@ -71,10 +71,15 @@ matching : Array (List ℤ) × Array (List ℤ) × List Proof → List ((List �
 
 check_group : Known × Array Item × Array (List ℤ) × (Item → Item) × List ℤ → Evidence × List Reported
   _, found, _, _, group            ↦ (Trusted, [])   when every group (n ↦ trusts (item_at found n) ≠ None)
-  known, found, next, body, group  ↦ examined_group known (map group (n ↦ item_at found n)) (map (helpers next group) (n ↦ body (item_at found n)))
+  known, found, next, body, group  ↦ by_results known (map group (n ↦ item_at found n)) (_ ↦ map (helpers next group) (n ↦ body (item_at found n)))
 
 helpers : Array (List ℤ) × List ℤ → List ℤ
-  next, group ↦ fold (flatten (map group (n ↦ n ≥ 0 ∧ n < #next ▷ (True ↦ item_at next n; False ↦ [])))) (fold group Bare (seen, n ↦ put_number seen n ()), []) ((seen, found), n ↦ find_number seen n ▷ (Some _ ↦ (seen, found); None ↦ (put_number seen n (), n ∷ found))) ▷ (_, found ↦ found)
+  next, group ↦ first ⧺ second ⧺ more
+      where start = fold group Bare (seen, n ↦ put_number seen n ()), (a, first) = neighbours next group start,
+            (b, second) = neighbours next first a, (_, more) = neighbours next second b
+
+neighbours : Array (List ℤ) × List ℤ × Numbered 𝟙 → Numbered 𝟙 × List ℤ
+  next, group, start ↦ fold (flatten (map group (n ↦ n ≥ 0 ∧ n < #next ▷ (True ↦ item_at next n; False ↦ [])))) (start, []) ((seen, found), n ↦ find_number seen n ▷ (Some _ ↦ (seen, found); None ↦ (put_number seen n (), n ∷ found)))
 
 name_of : Item → Maybe Text
   Item _ (Signature _ _ (Arrow "⇀" _ _ _ _) _)  ↦ None
@@ -91,58 +96,86 @@ called_from : Table ℤ × Item → List ℤ
 
 examined_group : Known × List Item × List Item → Evidence × List Reported
   _, items, _           ↦ (Trusted, [])   when every items (item ↦ trusts item ≠ None)
-  known, items, others  ↦ (proof, failures = [] ▷ (True ↦ []; False ↦ blamed failures items))
+  known, items, others  ↦ by_results known items (_ ↦ others)
+
+by_results : Known × List Item × (𝟙 → List Item) → Evidence × List Reported
+  known, items, others ↦ same_descent (graphs_for known items Empty) ▷ (
+      True ↦ (Independent, []);
+      False ↦ (proof, failures = [] ▷ (True ↦ []; False ↦ blamed failures items))
+      where (proof, results) = settled_results known (others () ⧺ items), graphs = graphs_for known items results,
+      failures = same_descent graphs ▷ (True ↦ []; False ↦ keep (closed graphs (outgoing graphs) Empty) (Graph _ f g links ↦ f = g ∧ ¬ shrinks links 0)))
+
+graphs_for : Known × List Item × Table Result → List Graph
+  known, items, results ↦ flatten (map nodes (node ↦ links_from node measures trusted))
       where trusted = fold items Empty (table, item ↦ trusts item ▷ (Some w ↦ put table w (); None ↦ table)),
-            (proof, results) = settled_results known (others ⧺ items), nodes = flatten (map items (item ↦ node_of known results item)),
-            measures = fold nodes Empty (table, Node _ w calls ↦ put table w (measures_in calls)),
-            graphs = flatten (map nodes (node ↦ links_from node measures trusted)),
-            failures = same_descent graphs ▷ (True ↦ []; False ↦ keep (closed graphs (outgoing graphs) Empty) (Graph _ f g links ↦ f = g ∧ ¬ shrinks links 0))
+            nodes = flatten (map items (item ↦ node_of known results item)),
+            measures = fold nodes Empty (table, Node _ w calls ↦ put table w (measures_in calls))
 
 same_descent : List Graph → Bool
   []                        ↦ True
   Graph _ _ _ links ∷ rest  ↦ any links (Link i j strict ↦ strict ∧ i = j ∧ every rest (Graph _ _ _ other ↦ any other (Link k l less ↦ less ∧ k = i ∧ l = i)))
 
-Summary = Summary Text (List Clause) ℤ (List Arc)
+Summary = Summary Text (List Clause) ℤ (List Arc) (List Type)
 
 summaries : Known × List Item → List Summary
   _, []            ↦ []
   known, Item _ (Signature _ w _ rules) ∷ rest  ↦ find_sign known w ▷ (
-      Some (Signed "→" _ (Fun from to _ _)) ↦ Summary w (flatten (map rules (Function c ↦ [c]; _ ↦ []))) (width_of from) (free_result from to) ∷ summaries known rest;
+      Some (Signed "→" _ (Fun from to _ _)) ↦ Summary w clauses (width_of from) (free_result from to) (types_of to) ∷ summaries known rest when any rules (Function _ ↦ True; _ ↦ False) ∧ ¬ any rules (Trust _ _ ↦ True; _ ↦ False)
+      where clauses = flatten (map rules (Function c ↦ [c]; _ ↦ []));
       _ ↦ summaries known rest)
   known, _ ∷ rest  ↦ summaries known rest
 
 settled_results : Known × List Item → Evidence × Table Result
-  known, items ↦ refine (summaries known items) (starting items) 0 []
+  known, items ↦ refine functions (starting functions) 0 []   where functions = summaries known items
 
 refine : List Summary × Table Result × ℤ × List (Table Result) → Evidence × Table Result
   functions, results, n, earlier  ↦ n > 0 ∧ same_results (entries next) results ▷ (
       True ↦ (Measured True (results ∷ earlier), results);
       False ↦ refine functions next (n + 1) (results ∷ earlier))   when n < 9
-      where next = fold functions Empty (table, Summary w cs width extra ↦ put table w (with_free (result_of_function results cs width) extra))
+      where next = fold functions Empty (table, Summary w cs width extra types ↦ put table w (with_types (with_free (result_of_function results cs width) extra) types))
   _, results, _, earlier          ↦ (Measured False (results ∷ earlier), Empty)
 
 same_results_for : Known × Evidence × List Item → Bool
-  _, Trusted, _  ↦ True
-  known, Measured done (last ∷ earlier), items  ↦ replayed functions last (done ▷ (True ↦ last ∷ earlier; False ↦ earlier))
+  _, Trusted, _      ↦ True
+  _, Independent, _  ↦ True
+  known, Measured done (last ∷ earlier), items  ↦ every items (item ↦ name_of item ▷ (Some w ↦ find last w = None ∨ any functions (Summary g _ _ _ _ ↦ g = w); None ↦ True)) ∧ replayed functions last (done ▷ (True ↦ last ∷ earlier; False ↦ earlier))
       where functions = summaries known items
-  _, _, _        ↦ False
+  _, _, _            ↦ False
 
 replayed : List Summary × Table Result × List (Table Result) → Bool
   _, _, []                            ↦ True
-  summaries, after, before ∷ earlier  ↦ every summaries (Summary w cs width extra ↦ find after w = Some (with_free (result_of_function before cs width) extra)) ∧ replayed summaries before earlier
+  summaries, after, before ∷ earlier  ↦ every summaries (Summary w cs width extra types ↦ find after w = Some (with_types (with_free (result_of_function before cs width) extra) types)) ∧ replayed summaries before earlier
 
 same_calls : Known × Evidence × Item × Item → Bool
-  _, Trusted, _, item  ↦ trusts item ≠ None
+  _, Trusted, _, item            ↦ trusts item ≠ None
+  known, Independent, old, item  ↦ trusts old = trusts item ∧ effect known Empty old = effect known Empty item
   known, Measured done (last ∷ _), old, item  ↦ trusts old = trusts item ∧ effect known results old = effect known results item
       where results = done ▷ (True ↦ last; False ↦ Empty)
-  _, _, _, _           ↦ False
+  _, _, _, _                     ↦ False
 
 effect : Known × Table Result × Item → List Node
   known, results, item ↦ map (node_of known results item) (Node file w cs ↦ Node file w (map cs (Call _ to sizes facts ↦ Call 0 to sizes facts)))
 
+with_types : Result × List Type → Result
+  Parts parts, ts  ↦ Parts (typed_parts parts ts)   when #parts = #ts
+  result, _        ↦ result
+
+typed_parts : List Returned × List Type → List Returned
+  Returned arcs step ∷ rest, t ∷ ts  ↦ Returned arcs (typed_step step t) ∷ typed_parts rest ts
+  _, _                               ↦ []
+
+typed_step : Progress × Type → Progress
+  Unrelated, Range (Some n) _  ↦ Nonnegative   when n ≥ 0
+  step, t                      ↦ step          when is_whole t
+  _, _                         ↦ Unrelated
+
+law typed_step
+  ∀ n : ℤ. (typed_step Unrelated (Range (Some n) None) = Nonnegative) = (n ≥ 0)
+  ∀ s : Progress. typed_step s integer = s ∧ typed_step s (Modulo 256) = Unrelated ∧ typed_step s (Con "F64" []) = Unrelated
+
 with_free : Result × List Arc → Result
-  Parts [arcs], free  ↦ Parts [arcs ⧺ keep free (Arc i _ ↦ ¬ any arcs (Arc j _ ↦ i = j))]
-  result, _           ↦ result
+  Parts [Returned arcs step], free  ↦ Parts [Returned (arcs ⧺ keep free (Arc i _ ↦ ¬ any arcs (Arc j _ ↦ i = j))) step]
+  result, _                         ↦ result
 
 free_result : Type × Type → List Arc
   from, Con "List" [Rigid w]  ↦ holders (types_of from) w 0 ▷ ([Some k] ↦ [Arc (k + depth_columns) False]; _ ↦ [])
@@ -153,8 +186,8 @@ holders : List Type × Text × ℤ → List (Maybe ℤ)
   Fun _ to _ _ ∷ ts, w, k  ↦ (mentions_name to w ▷ (True ↦ [None]; False ↦ [])) ⧺ holders ts w (k + 1)
   t ∷ ts, w, k             ↦ (mentions_name t w ▷ (True ↦ [t = Con "List" [Rigid w] ▷ (True ↦ Some k; False ↦ None)]; False ↦ [])) ⧺ holders ts w (k + 1)
 
-starting : List Item → Table Result
-  items ↦ fold items Empty (table, item ↦ item ▷ (Item _ (Signature _ w _ _) ↦ put table w Best; _ ↦ table))
+starting : List Summary → Table Result
+  functions ↦ fold functions Empty (table, Summary w _ _ _ _ ↦ put table w Best)
 
 same_results : List (Text × Result) × Table Result → Bool
   found, results ↦ every found (w, result ↦ find results w = Some result)
@@ -207,7 +240,7 @@ measure_links : List (List (ℤ × ℤ)) × ℤ × List Size × List Linear × L
 
 value_of : List (ℤ × ℤ) × List Size → Maybe Linear
   [], _                 ↦ Some (Linear 0 [])
-  (i, n) ∷ rest, sizes  ↦ (size_at sizes i, value_of rest sizes) ▷ (Size _ (Some l) _, Some total ↦ Some (linear_sum total (linear_scaled l n)); _, _ ↦ None)
+  (i, n) ∷ rest, sizes  ↦ (n < 0 ▷ (True ↦ lower (size_at sizes i); False ↦ upper (size_at sizes i)), value_of rest sizes) ▷ (Some l, Some total ↦ Some (linear_sum total (linear_scaled l n)); _, _ ↦ None)
 
 size_at : List Size × ℤ → Size
   [], _        ↦ unknown_size
