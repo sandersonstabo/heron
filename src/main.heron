@@ -7,7 +7,7 @@ use tool/record (cache_root, reopened, reusable, Reuse, Snapshot)
 use tool/reuse
 use tool/protocol
 use tool/session
-use tool/codes (explained_code)
+use tool/explain (explained_code)
 use tool/command
 use tool/packages/edit as packages
 use tool/packages/resolve as installed
@@ -30,6 +30,7 @@ use fuzz/world (World, tested_use)
 use std/system/file (file_facts, make_folder, write_executable)
 use std/text/text (holds, starts_with, ends_with, without_end)
 use tool/show (Style, in_style)
+use tool/terminal (Terminal, style_for, wish_in)
 
 ports RunProgram   = write_executable, run, scratch
 ports ProjectFiles = read, read_bytes, write, write_bytes, make_folder, print
@@ -37,7 +38,7 @@ ports Reload       = installed.Links, read, read_bytes, here, write, report, Run
 ports SessionIo    = installed.Links, cpu_registers, line, read, read_bytes, here, folder, write_executable, print
 ports Compiler     = packages.Edit, CacheFiles, Reload, print, folder, channel, watcher
 
-Development = Development {source : Text, words : List Text, eye : Watcher, line : Channel, target : Features, host : Features}
+Development = Development {style : Style, source : Text, words : List Text, eye : Watcher, line : Channel, target : Features, host : Features}
 
 Wrong   = Wrong Text
 Version = Built Bool ⊎ Broken Text
@@ -49,11 +50,12 @@ host_cpu : Target × Goal → Task Features needs cpu_registers
     registers ← () @ cpu_registers
     ! detected registers
 
-main : List Text → Task ℤ ✗ Text needs line, cpu_registers, Compiler
+main : List Text → Task ℤ ✗ Text needs line, cpu_registers, Terminal, Compiler
   ["session"]  ⇒ ⇒ serving empty_session
   words        ⇒
-    (json, own)                  = asks_json words
-    style                        = json ▷ (True ↦ InJson; False ↦ Plain)
+    (wish, plain_words)          = wish_in words
+    (json, own)                  = asks_json plain_words
+    style                        ← style_for json wish
     (target, Command goal paths) = command_from own ▷ (command ↦ command; ✗ t ✗ in_style style t)
     host                         ← host_cpu target goal
     status                       ← asked goal paths style (chosen target host) host ▷ (✗ t ✗ in_style style t)
@@ -107,15 +109,15 @@ asked : Goal × List Text × Style × Features × Features → Task ℤ ✗ Text
     result ← interface path name
     ← result @ print
     ! 0
-  Explaining code_name, _, _, _, _ ⇒
-    ← explained_code code_name @ print
+  Explaining code_name, _, style, _, _ ⇒
+    ← explained_code style code_name @ print
     ! 0
-  Developing words, source ∷ _, _, target, host ⇒
+  Developing words, source ∷ _, style, target, host ⇒
     eye   ← () @ watcher ▷ (✗ e ✗ explained e)
     ← (eye, [folder_of source]) @ watch
     first ← () @ scratch ▷ (✗ e ✗ explained e)
     line  ← () @ channel ▷ (✗ e ✗ explained e)
-    ⇒ followed 0 (Development {source, words, eye, line, target, host}) first Idle empty_session
+    ⇒ followed 0 (Development {style, source, words, eye, line, target, host}) first Idle empty_session
   Formatting looks, paths, style, _, _ ⇒
     paths_found ← selected_files can_format (keep paths (path ↦ ¬ can_format path)) (keep paths can_format)
     files       = sorted paths_found
@@ -133,7 +135,7 @@ edited : packages.Action × Style → Task ℤ ✗ Text needs packages.Edit, pri
     place   ← () @ here
     root    ← root_of place "."
     message ← packages.edited place root action
-    ← (style ▷ (Plain ↦ message; InJson ↦ "[]\n")) @ print
+    ← (style ▷ (InJson ↦ "[]\n"; _ ↦ message)) @ print
     ! 0
 
 with_files : Goal × List Text × Style × Features → Task ℤ ✗ Text needs installed.Links, CacheFiles, here, ProjectFiles, RunProgram
@@ -377,7 +379,7 @@ tidied : Bool × List (Text × (File × File)) × ℤ × Style → Task ℤ ✗ 
     ! 0
   _, [], _, _  ⇒ ! 0
   looks, (path, (File key t ds, after)) ∷ rest, n, style  ⇒
-    new = ds = [] ∧ ends_with path ".api" ▷ (True ↦ t; False ↦ format_file style path (File key t ds) after)
+    new = ds = [] ∧ ends_with path ".api" ▷ (True ↦ t; False ↦ format_file path (File key t ds) after)
     ← new = t ▷ (True ↦ answer (); False ↦ improved looks path new)
     ⇒ tidied looks rest (new = t ▷ (True ↦ n; False ↦ n + 1)) style
 
@@ -392,7 +394,8 @@ followed : ℤ × Development × Scratch × Going × Session → Task ℤ ✗ Te
   version, dev, before, going, session ⇒
     image          ← () @ scratch ▷ (✗ e ✗ explained e)
     (next, result) ← rebuilt version dev image session ▷ (✗ t ↦ (session, Broken t))
-    now_on         ← replaced result image dev.line dev.words going
+    shown          = result ▷ (Broken t ↦ Broken (in_style dev.style t); _ ↦ result)
+    now_on         ← replaced shown image dev.line dev.words going
     ← before @ discard
     ← dev.eye @ changed
     ⇒ followed (version + 1) dev image now_on next
@@ -417,7 +420,7 @@ rebuilt : ℤ × Development × Scratch × Session → Task (Session × Version)
     eye                = dev.eye
     place              ← () @ here
     placed             ← with_roots [dev.source] place Empty []
-    initial            ← project_at Plain place placed
+    initial            ← project_at dev.style place placed
     sources            ← observed (reading session) initial eye
     selected           ← with_catalog sources
     ← (eye, watched_folders selected) @ watch

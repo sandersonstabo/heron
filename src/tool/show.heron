@@ -1,115 +1,139 @@
-gives Style ⊎, show_reports, in_style
+gives Style ⊎, look_of, show_reports, show_sheets, parcel, opened, show_parcel, in_style, printed
 
-use check/type (Type, bits_in, show_type)
 use data/list (contains, flatten)
-use names/scope (File, file_in, find_type, names_seen, scopes_of, shown_name, visible_in)
-use syntax/tree (Definition, Written)
-use std/data/list (find_first)
+use data/table
+use finding
+use names/scope (File)
 use problem
-use tool/codes
-
+use std/data/list (any, flat_map, take, unique_by)
 use std/format/json (Json, json_text)
-use std/text/text (pad_end, split_once, starts_with, repeat, trim)
+use std/text/text (split_once, starts_with, trim, trim_end, without_start)
+use tool/codes
+use view/ink
+use view/parcel
+use view/report
+use view/sheet
 
-Style = Plain ⊎ InJson
-Place = Place Text ℤ ℤ Text
-Shown = Shown {name : Text, sentence : Text, place : Maybe Place, reasons : List (Text × Maybe Place), means : Text, fix : Maybe Text}
+Style = Plain ⊎ InJson ⊎ Drawn Look Look
+
+printed : Style → Style
+  Drawn _ output  ↦ Drawn output output
+  style           ↦ style
+
+look_of : Style → Look
+  Drawn errors _  ↦ errors
+  _               ↦ bare_look
 
 show_reports : Style × List File × List Reported → Text
-  style, _, []           ↦ written style []
-  style, files, reports  ↦ written style (map reports (Reported file problem ↦ shown_problem guide files file problem))   where guide = sections ()
+  style, files, reports ↦ show_sheets style desk (map reports (reported ↦ sheet_of guide desk reported)) 0
+      where guide = sections (), desk = desk_for files (flat_map reports files_named)
 
-written : Style × List Shown → Text
-  Plain, found   ↦ join (map found in_words) "\n"
-  InJson, found  ↦ json_text (Arr (map found as_json)) ⧺ "\n"
+files_named : Reported → List Text
+  Reported file problem ↦ file ∷ named_in problem
+
+named_in : Problem → List Text
+  Explained _ whys _  ↦ flatten (map whys (Why _ (Within file _) ↦ [file]; _ ↦ []))
+  _                   ↦ []
+
+show_sheets : Style × Desk × List Sheet × ℤ → Text
+  InJson, desk, sheets, _       ↦ json_text (Arr (map sheets (sheet ↦ as_json desk sheet))) ⧺ "\n"
+  _, _, [], _                   ↦ ""
+  style, desk, sheets, fixable  ↦ painted look.colour (flat_map shown (sheet ↦ report look desk sheet ⧺ [[]]) ⧺ closing look shown fixable)
+      where look = look_of style, shown = in_order (files_on desk) (without_echoes sheets)
+
+parcel_mark = "\u{1}"
+
+parcel : List File × List Reported → Text
+  files, reports ↦ parcel_mark ⧺ packed (Parcel {sheets = map reports (reported ↦ sheet_of guide desk reported), sources})
+      where guide = sections (), names = flat_map reports files_named, desk = desk_for files names,
+            sources = map (unique_by names (w ↦ w)) (w ↦ (w, source_of desk w))
+
+opened : Text → Maybe Parcel
+  t ↦ without_start t parcel_mark ▷ (Some contents ↦ unpacked contents; None ↦ None)
 
 in_style : Style × Text → Text
-  Plain, t   ↦ t
-  InJson, t  ↦ starts_with t "[{" ▷ (True ↦ t; False ↦ written InJson [bare t])
+  style, t ↦ opened t ▷ (
+      Some found ↦ show_parcel style found 0;
+      None ↦ coded_in_style style t)
 
-bare : Text → Shown
-  t ↦ split_once t "]: " ▷ (
-      Some (before, sentence) ↦ known_code (sections ()) (split_once before "[" ▷ (Some (_, name) ↦ name; None ↦ before)) (trim sentence);
-      None ↦ known_code (sections ()) "TROUBLE" (trim t))
+show_parcel : Style × Parcel × ℤ → Text
+  style, found, fixable ↦ show_sheets style (desk_for (map found.sources (name, t ↦ File name t [])) (map found.sources (name, _ ↦ name))) found.sheets fixable
 
-known_code : List Text × Text × Text → Shown
-  guide, name, sentence ↦ Shown {name, sentence, place = None, reasons = [], means, fix}   where (means, fix) = advice guide name
+coded_in_style : Style × Text → Text
+  InJson, t  ↦ starts_with t "[{" ▷ (True ↦ t; False ↦ json_text (Arr [bare t]) ⧺ "\n")
+  style, t   ↦ coded t ▷ (
+      Some (name, sentence) ↦ look_of style ▷ (look ↦ painted look.colour (message look name sentence (advice (sections ()) name)));
+      None ↦ t)
 
-shown_problem : List Text × List File × Text × Problem → Shown
-  guide, files, file, Explained problem reasons fix  ↦ (shown_problem guide files file problem) {reasons = found} ▷ (shown ↦ fix ▷ (NoFix ↦ shown; Suggest t ↦ shown {fix = Some t}; UseModulus n x ↦ shown {fix = Some (conversion files file n x)}))
-      where found = map reasons (Why t spot ↦ (t, spot ▷ (Nowhere ↦ None; SameFile at ↦ Some (place_in files file at); Within other at ↦ Some (place_in files other at))))
-  guide, files, file, Problem at name sentence       ↦ (known_code guide name sentence) {place = Some (place_in files file at)}
+coded : Text → Maybe (Text × Text)
+  t ↦ (split_once t "]: ", split_once (trim_end t) "\n") ▷ (
+      Some (before, sentence), None ↦ without_start before "[" ▷ (Some name ↦ Some (name, trim_end sentence); None ↦ None);
+      _, _ ↦ None)
 
-conversion : List File × Text × ℤ × Maybe Text → Text
-  files, file, n, x ↦ options files here n ▷ (
-      Some w, _ ↦ converted x w;
-      None, taken ↦ unused taken initial ▷ (w ↦ "add `" ⧺ w ⧺ " = " ⧺ show_type (Modulo n) ⧺ "` at the top level, then " ⧺ converted x w))
-      where here = find_first files (File path _ _ ↦ path = file) ▷ (Some f ↦ f; None ↦ File file "" []),
-            initial = bits_in n 0 ▷ (Some b ↦ "W" ⧺ decimal b; None ↦ "Residue")
+bare : Text → Json
+  t ↦ described name sentence means fix
+      where (name, sentence) = split_once t "]: " ▷ (
+            Some (before, rest) ↦ (split_once before "[" ▷ (Some (_, w) ↦ w; None ↦ before), trim rest);
+            None ↦ ("TROUBLE", trim t)),
+            (means, fix) = advice (sections ()) name
 
-converted : Maybe Text × Text → Text
-  Some name, w  ↦ "write `" ⧺ name ⧺ " mod " ⧺ w ⧺ "` to convert `" ⧺ name ⧺ "` to `" ⧺ w ⧺ "`"
-  None, w       ↦ "replace the number after `mod` with the type name `" ⧺ w ⧺ "`"
+described : Text × Text × Text × Maybe Text → Json
+  name, sentence, means, fix ↦ Obj [("code", Str name), ("sentence", Str sentence), ("why", Arr []), ("means", Str means), ("fix", fix_shown fix)]
 
-options : List File × File × ℤ → Maybe Text × List Text
-  files, here, n ↦ visible_in (scopes_of files) here ▷ (
-      v ↦ names_seen v ▷ (taken ↦ (find_first taken (w ↦ find_type v w ▷ (Some k ↦ matching_type aliases k; None ↦ False)), taken));
-      ✗ _ ↦ (None, []))
-      where aliases = flatten (map files (File path _ ds ↦ flatten (map ds (Alias _ w (Residues m) ↦ [(path, w)] when m = n; _ ↦ []))))
+fix_shown : Maybe Text → Json
+  Some fix  ↦ Str fix
+  None      ↦ Null
 
-matching_type : List (Text × Text) × Text → Bool
-  [], _                   ↦ False
-  (path, name) ∷ rest, k  ↦ file_in k = path ∧ shown_name k = name ∨ matching_type rest k
+without_echoes : List Sheet → List Sheet
+  sheets ↦ fold sheets ([], Empty) ((kept, seen), sheet ↦ key_of sheet ▷ (key ↦ find seen key ▷ (
+      None ↦ (sheet ∷ kept, put seen key [sheet.finding]);
+      Some echoes ↦ (kept, put seen key (sheet.finding ∷ echoes))))) ▷ (kept, seen ↦ reverse (map kept (sheet ↦ with_echoes sheet (find seen (key_of sheet) ▷ (Some all ↦ reverse all; None ↦ [])))))
 
-unused : List Text × Text → Text
-  trust finishes
-  taken, w  ↦ contains taken w ▷ (True ↦ unused taken (w ⧺ "Value"); False ↦ w)
+key_of : Sheet → Text
+  sheet ↦ sheet.finding ▷ (f ↦ join ([f.code, f.sentence, f.main.file] ⧺ (is_repeated f.code ▷ (True ↦ []; False ↦ [decimal f.main.from]))) "\n")
 
-place_in : List File × Text × ℤ → Place
-  files, file, at ↦ line_at at (source_named files file) ▷ (line, column, content ↦ Place file line column content)
+is_repeated : Text → Bool
+  name ↦ contains ["NAME_UNKNOWN", "TYPE_UNKNOWN", "TAG_UNKNOWN", "FIELD_UNKNOWN", "PORT_UNKNOWN", "NAME_NOT_GIVEN"] name
 
-source_named : List File × Text → Text
-  [], _                         ↦ ""
-  File name source _ ∷ rest, w  ↦ name = w ▷ (True ↦ source; False ↦ source_named rest w)
+with_echoes : Sheet × List Finding → Sheet
+  sheet, all ↦ sheet {finding = first {others = first.others ⧺ map (take others 3) (f ↦ f.main {words = "and here"}), suggestions = map first.suggestions (s ↦ s {edits = s.edits ⧺ flat_map others (f ↦ flat_map (keep f.suggestions (t ↦ t.sentence = s.sentence)) (t ↦ keep t.edits (e ↦ ¬ any s.edits (kept ↦ kept = e))))})}}
+      where first = sheet.finding, others = keep (unique_by all (f ↦ decimal f.main.from)) (f ↦ f.main.from ≠ first.main.from)
 
-in_words : Shown → Text
-  shown ↦ "[" ⧺ shown.name ⧺ "]: " ⧺ shown.sentence ⧺ "\n" ⧺ (shown.place ▷ (Some place ↦ marked place; None ↦ "")) ⧺ (notes ▷ ("" ↦ ""; _ ↦ "\n" ⧺ notes))
-      where notes = reasons_in shown.reasons ⧺ labelled "means: " shown.means ⧺ (shown.fix ▷ (Some fix ↦ labelled "fix:   " fix; None ↦ ""))
+law without_echoes
+  ∀ places : List (0‥2), repeated : Bool. map (without_echoes (map places (n ↦ sheet_at repeated n))) (sheet ↦ 1 + #sheet.finding.others) = (repeated ▷ (True ↦ places = [] ▷ (True ↦ []; False ↦ [#(sorted_places places)]); False ↦ map (sorted_places places) (_ ↦ 1)))
 
-labelled : Text × Text → Text
-  _, ""     ↦ ""
-  label, t  ↦ "  " ⧺ label ⧺ t ⧺ "\n"
+sorted_places : List (0‥2) → List Text
+  places ↦ unique_by (map places decimal) (w ↦ w)
 
-marked : Place → Text
-  Place file line column content ↦ "\n  " ⧺ file ⧺ ":" ⧺ decimal line ⧺ ":" ⧺ decimal column ⧺ "\n  " ⧺ number ⧺ " | " ⧺ content ⧺ "\n  "
-      ⧺ repeat " " (scalars number) ⧺ " | " ⧺ repeat " " (column - 1) ⧺ "^\n"
-      where number = decimal line
+sheet_at : Bool × ℤ → Sheet
+  repeated, n ↦ sheet_from (Finding {code = repeated ▷ (True ↦ "NAME_UNKNOWN"; False ↦ "RULE_MISSING"), sentence = "no", main = Label "a" n (n + 1) "", others = [], reason = "", suggestions = []})
 
-reasons_in : List (Text × Maybe Place) → Text
-  reasons ↦ fold reasons ("", "why:   ") ((t, label), (reason, place) ↦ (t ⧺ "  " ⧺ label ⧺ row_for reason place width ⧺ "\n", "       ")) ▷ (t, _ ↦ t)
-      where width = fold reasons 0 (n, (reason, _) ↦ scalars reason > n ∧ scalars reason ≤ 72 ▷ (True ↦ scalars reason; False ↦ n))
+as_json : Desk × Sheet → Json
+  desk, sheet ↦ Obj (flatten [
+      [("code", Str f.code), ("sentence", Str f.sentence)], placed desk f.main, [("end_line", Whole line), ("end_column", Whole column), ("label", Str f.main.words)],
+      [("why", Arr (map (sheet.whys ⧺ map f.others (label ↦ Reason label.words (Some label))) (Reason t place ↦ Obj (("text", Str t) ∷ (place ▷ (Some label ↦ placed desk label; None ↦ []))))))],
+      [("means", Str f.reason), ("fix", fix_shown (map f.suggestions (s ↦ s.sentence) ▷ (t ∷ _ ↦ Some t; [] ↦ None))), ("edits", Arr (map (f.suggestions ▷ (s ∷ _ ↦ s.edits; [] ↦ [])) (e ↦ edit_shown desk e)))]])
+      where f = sheet.finding, (line, column) = place_in desk f.main.file f.main.to
 
-row_for : Text × Maybe Place × ℤ → Text
-  reason, None, _                            ↦ reason
-  reason, Some (Place file line _ _), width  ↦ pad_end reason width ' ' ⧺ "   " ⧺ file ⧺ ":" ⧺ decimal line
+edit_shown : Desk × Edit → Json
+  desk, e ↦ Obj [("file", Str e.file), ("line", Whole line), ("column", Whole column), ("end_line", Whole end_line), ("end_column", Whole end_column), ("text", Str e.new)]
+      where (line, column) = place_in desk e.file e.from, (end_line, end_column) = place_in desk e.file e.to
 
-as_json : Shown → Json
-  shown ↦ Obj (flatten [
-      [("code", Str shown.name), ("sentence", Str shown.sentence)], placed shown.place, [("why", Arr (map shown.reasons (t, place ↦ Obj (("text", Str t) ∷ placed place))))],
-      [("means", Str shown.means), ("fix", shown.fix ▷ (Some fix ↦ Str fix; None ↦ Null))]])
+place_in : Desk × Text × ℤ → ℤ × ℤ
+  desk, file, at ↦ line_at at (source_of desk file) ▷ (line, column, _ ↦ (line, column))
 
-placed : Maybe Place → List (Text × Json)
-  None  ↦ []
-  Some (Place file line column content)  ↦ [("file", Str file), ("line", Whole line), ("column", Whole column), ("source", Str content)]
+placed : Desk × Label → List (Text × Json)
+  desk, label ↦ [("file", Str label.file), ("line", Whole line), ("column", Whole column), ("source", Str content)]   where (line, column, content) = line_at label.from (source_of desk label.file)
 
-shown : ℤ → Text
-  at ↦ show_reports Plain [File "a.heron" "ab\n  cd\n" []] [Reported "a.heron" (because (Problem at "NAMELESS" "no") [Why "it is so" (SameFile 0), Why "and it stays so" Nowhere])]
+law show_reports
+  ∀ json : Bool, at : 0‥6, width : 4‥8. (json ▷ (True ↦ InJson; False ↦ Drawn (Look {colour = True, width = width * 10}) bare_look) ▷ (style ↦ in_style style (parcel files (reports at)) = show_reports style files (reports at)))
+  ∀ at : 0‥6, width : 4‥8. without_colour (show_reports (Drawn (Look {colour = True, width = width * 10}) bare_look) files (reports at)) = show_reports (Drawn (Look {colour = False, width = width * 10}) bare_look) files (reports at)
 
-test shown from "docs/errors.md"
-  5 ↦ "[NAMELESS]: no\n\n  a.heron:2:3\n  2 |   cd\n    |   ^\n\n  why:   it is so          a.heron:1\n         and it stays so\n"
+files = [File "a.heron" "ab\n  cd\n" []]
 
-in_order : ℤ → Text
-  at ↦ show_reports InJson [File "a.heron" "ab\n  cd\n" []] [Reported "a.heron" (fixed (Problem at "NAMELESS" "no") "say yes")]
+reports : ℤ → List Reported
+  at ↦ [Reported "a.heron" (mended (because (Problem at "NAMELESS" "no") [Why "it is so" (SameFile 0), Why "and it stays so" Nowhere]) (Rewrite "say yes" Certain [Swap 5 7 "ef"]))]
 
-test in_order from "docs/errors.md"
-  0 ↦ "[{\"code\":\"NAMELESS\",\"sentence\":\"no\",\"file\":\"a.heron\",\"line\":1,\"column\":1,\"source\":\"ab\",\"why\":[],\"means\":\"\",\"fix\":\"say yes\"}]\n"
+test show_reports from "docs/errors.md"
+  (Plain, files, reports 5)   ↦ ""
+  (InJson, files, reports 0)  ↦ ""
