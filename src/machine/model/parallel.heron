@@ -1,0 +1,200 @@
+gives parallel
+
+use data/list (every)
+use machine/decode
+use machine/model/lanes
+use machine/model/state
+use machine/vector (Opcode, Page, Prefix, Mask, Tuple, Width, vex, evex)
+use machine/vector as v
+
+Instruction = Instruction {op : Opcode, size : 128‥512, to : ℤ, left : ℤ, right : Place, gate : ℤ, clear : Bool, rest : List ℤ}
+
+parallel : List ℤ × Cpu → Step
+  0xC5 ∷ 0xF8 ∷ 0x77 ∷ rest, cpu  ↦ Went rest (fold [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] cpu (now, r ↦ with_vector now r (vector now r mod 2^128)))
+  bytes, cpu                      ↦ instruction bytes ▷ (Some ins ↦ applied ins cpu; None ↦ lost)
+
+law parallel
+  ∀ r : 0‥15. parallel [0xC5, 0xF8, 0x77] before ▷ (Went [] after ↦ vector after r = 17 ∧ vector after (16 + r) = 2^300; _ ↦ False)
+      where before = with_vector (with_vector (idle [] []) r (2^511 + 17)) (16 + r) (2^300)
+  ∀ r : 0‥7. every [[0x62, 0xF1, 0x7F, 0xC8, 0x6F, 0xC0], [0xC5, 0xFD, 0x77], [0xC5, 0xF8, r], [0x62, 0xF1, 0x7F, 0x48, 0x6F, 0x04]] (bytes ↦ parallel bytes (idle [] []) ▷ (Ended (Lost _) ↦ True; _ ↦ False))
+
+  ∀ wide : Bool. parallel (octets (vex (Opcode Map0f P66 wide 0x6E) False 3 0 (v.Register 0))) cpu = Went [] (with_vector cpu 3 (wide ▷ (True ↦ 2^64 - 1; False ↦ 2^32 - 1)))
+      ∧ parallel (octets (vex (Opcode Map0f P66 False 0xD7) wide 2 0 (v.Register 3))) cpu = Went [] (with_register cpu 2 (wide ▷ (True ↦ 2^32 - 1; False ↦ 65535)))
+      where cpu = with_vector (idle [(0, -1)] []) 3 (-1)
+  ∀ x : 0‥2. parallel (octets (vex (Opcode Map0f Pf2 True 0x92) False 1 0 (v.Register 0))) cpu = Went [] (with_mask cpu 1 x)
+      ∧ parallel (octets (vex (Opcode Map0f Pf2 True 0x93) False 0 0 (v.Register 2))) cpu = Went [] (with_register cpu 0 (65535 - x))
+      ∧ every [False, True] (wide ↦ parallel (octets (vex (Opcode Map0f NoPrefix wide 0x98) False 1 0 (v.Register 2))) cpu = Went [] (cpu {flags = Flags (Some (¬ wide)) (Some False) (Some False) (Some False)}))
+      where cpu = with_mask (with_mask (idle [(0, x)] []) 1 x) 2 (65535 - x)
+  ∀ x : 1‥2. every [False, True] (long ↦
+      (parallel (octets (vex (Opcode Map0f Pf3 False 0x6F) long 1 0 (v.Memory 0 0))) cpu ▷ (
+          Went [] after ↦ vector after 1 = (long ▷ (True ↦ a + b * 2^128; False ↦ a))
+          ∧ (parallel (octets (vex (Opcode Map0f Pf3 False 0x7F) long 1 0 (v.Memory 0 32))) after ▷ (
+              Went [] saved ↦ fetched saved 40 16 = Some a ∧ fetched saved 56 16 = (long ▷ (True ↦ Some b; False ↦ None)); _ ↦ False));
+          _ ↦ False)))
+      where a = x + 2^66, b = 3 + 2^67, cpu = (with_vector (idle [(0, 8)] [(8, x), (16, 4), (24, 3), (32, 8)]) 1 (-1)) {room = [(40, 72)]}
+  ∀ x : 1‥2. every [(Pf2, False, 8), (Pf2, True, 16), (Pf3, False, 32)] (ps, wide, width ↦
+      (parallel (octets (evex (Opcode Map0f ps wide 0x6F) Zmm (Zeroed 2) Full 17 0 (v.Indexed 0 1 0 (-64)))) cpu ▷ (
+          Went [] after ↦ vector after 17 = x ∧ (parallel (octets (evex (Opcode Map0f ps wide 0x7F) Zmm (Merge 2) Full 17 0 (v.Memory 0 8))) after ▷ (
+          Went [] saved ↦ word_at saved 72 = Some (2^64 - 2^(width mod 64) + x); _ ↦ False));
+          _ ↦ False))
+      ∧ (parallel (octets (evex (Opcode Map0f ps wide 0x6F) Zmm Unmasked Full 17 0 (v.Memory 0 0))) cpu ▷ (Ended (Lost _) ↦ True; _ ↦ False)))
+      where cpu = with_mask (with_vector (idle [(0, 64), (1, 64)] [(64, x), (72, -1)]) 17 (-1)) 2 1
+  ∀ x : 1‥2. every [(0x78, 0x7A, False, 8), (0x79, 0x7B, False, 16), (0x58, 0x7C, False, 32), (0x59, 0x7C, True, 64)] (op, other, wide, width ↦
+      (parallel (octets (vex (Opcode Map38 P66 False op) True 4 0 (v.Register 2))) cpu ▷ (Went [] after ↦ vector after 4 * (2^(width mod 65) - 1) = x * (2^256 - 1); _ ↦ False))
+      ∧ (parallel (octets (evex (Opcode Map38 P66 wide other) Zmm Unmasked Full 20 0 (v.Register 1))) cpu ▷ (Went [] after ↦ vector after 20 * (2^(width mod 65) - 1) = x * (2^512 - 1); _ ↦ False)))
+      where cpu = with_vector (idle [(1, x)] []) 2 x
+  ∀ x : 0‥3. parallel (octets (vex (Opcode Map38 P66 False 0x17) True 5 0 (v.Register 2))) cpu = Went [] (cpu {flags = Flags (Some (x = 0)) (Some (x = 0)) (Some False) (Some False)})
+      ∧ parallel (octets (evex (Opcode Map38 P66 True 0x27) Zmm Unmasked Full 1 5 (v.Register 2))) cpu = Went [] (with_mask cpu 1 (x = 0 ▷ (True ↦ 0; False ↦ 2)))
+      where cpu = with_vector (with_vector (idle [] []) 5 (3 * 2^64)) 2 (x + x * 2^64)
+  ∀ less : Bool. every [(0x3E, False, False), (0x3F, False, True), (0x3E, True, False), (0x3F, True, True), (0x1E, False, False), (0x1F, False, True)] (op, wide, signed ↦
+      parallel (octets (evex (Opcode Map3a P66 wide op) Zmm (Merge 2) Full 1 17 (v.Register 31)) ⧺ [p]) cpu = Went [] (with_mask cpu 1 (signed = less ▷ (True ↦ 5; False ↦ 0))))
+      ∧ parallel (octets (evex (Opcode Map0f P66 False 0x64) Zmm (Merge 2) Full 1 31 (v.Register 17))) cpu = Went [] (with_mask cpu 1 5)
+      where p = less ▷ (True ↦ 1; False ↦ 6), cpu = with_mask (with_mask (with_vector (with_vector (idle [] []) 17 (-1)) 31 1) 1 (-1)) 2 5
+  ∀ x : 1‥2. every [(0x8D, x), (0x75, 9)] (op, expected ↦ parallel (octets (evex (Opcode Map38 P66 False op) Zmm (Zeroed 1) Full 0 1 (v.Register 2))) cpu = Went [] (with_vector cpu 0 expected))
+      where cpu = with_mask (with_vector (with_vector (with_vector (idle [] []) 0 65) 1 2) 2 (x * 65536 + 9 * 256)) 1 1
+
+lost = Ended (Lost "an unknown vector instruction or missing operand")
+
+instruction : List ℤ → Maybe Instruction
+  0xC5 ∷ p ∷ op ∷ fields         ↦ decoded (p / 128 * 128 + 97) (p mod 128) None op fields
+  0xC4 ∷ high ∷ p ∷ op ∷ fields  ↦ decoded high p None op fields                 when high mod 32 ≥ 1 ∧ high mod 32 ≤ 3
+  0x62 ∷ high ∷ p ∷ tail ∷ op ∷ fields  ↦ decoded high p (Some tail) op fields
+      when high mod 16 ≥ 1 ∧ high mod 16 ≤ 3 ∧ p / 4 mod 2 = 1 ∧ tail / 16 mod 8 = 4 ∧ (tail < 128 ∨ tail mod 8 > 0)
+  _                              ↦ None
+
+decoded : ℤ × ℤ × Maybe ℤ × ℤ × List ℤ → Maybe Instruction
+  high, p, tail, code, m ∷ rest  ↦ fields_in high (m ∷ rest) ▷ (
+      Some (r, place, after) ↦ tail ▷ (
+      None ↦ Some (Instruction op (p / 4 mod 2 = 1 ▷ (True ↦ 256; False ↦ 128)) r left place 0 False after);
+      Some b ↦ Some (Instruction op 512 (r + 16 * (1 - high / 16 mod 2)) (left + 16 * (1 - b / 8 mod 2)) (extended place high (m / 64 = 1)) (b mod 8) (b ≥ 128) after));
+      None ↦ None)
+      where page = high mod 4 ▷ (1 ↦ Map0f; 2 ↦ Map38; _ ↦ Map3a), kind = p mod 4 ▷ (0 ↦ NoPrefix; 1 ↦ P66; 2 ↦ Pf3; _ ↦ Pf2),
+            op = Opcode page kind (p ≥ 128) (code mod 256), left = 15 - p / 8 mod 16
+  _, _, _, _, []                 ↦ None
+
+extended : Place × ℤ × Bool → Place
+  Whole r, high, _          ↦ Whole (r + 16 * (1 - high / 64 mod 2))
+  At r d, _, True           ↦ At r (d * 64)
+  Indexed r i s d, _, True  ↦ Indexed r i s (d * 64)
+  place, _, _               ↦ place
+
+applied : Instruction × Cpu → Step
+  Instruction (Opcode Map0f P66 wide 0x6E) 128 to 0 (Whole r) 0 False rest, cpu  ↦ Went rest (with_vector cpu to (low (register cpu r) (wide ▷ (True ↦ 64; False ↦ 32))))
+  Instruction (Opcode Map0f P66 False 0xD7) size to 0 (Whole r) 0 False rest, cpu  ↦ Went rest (with_register cpu to (signs (size / 8) (vector cpu r)))   when size < 512
+  Instruction (Opcode Map0f Pf2 True 0x92) 128 to 0 (Whole r) 0 False rest, cpu  ↦ Went rest (with_mask cpu to (register cpu r))                          when to < 8
+  Instruction (Opcode Map0f Pf2 True 0x93) 128 to 0 (Whole r) 0 False rest, cpu  ↦ Went rest (with_register cpu to (mask cpu r))                          when r < 8
+  Instruction (Opcode Map0f NoPrefix wide 0x98) 128 to 0 (Whole r) 0 False rest, cpu  ↦ Went rest (cpu {flags = Flags (Some (bits = bound - 1)) (Some (bits = 0)) (Some False) (Some False)})
+      when to < 8 ∧ r < 8
+      where bound = wide ▷ (True ↦ 2^64; False ↦ 2^16), bits = (mask cpu to ∨ mask cpu r) mod bound
+  ins, cpu  ↦ operation ins cpu (vector cpu ins.left mod 2^ins.size) (ins.gate = 0 ▷ (True ↦ 2^64 - 1; False ↦ mask cpu ins.gate))
+
+operation : Instruction × Cpu × ℤ × ℤ → Step
+  Instruction (Opcode Map0f prefix wide op) size to 0 right _ clear rest, cpu, _, active  ↦ moved cpu to right size width (op = 0x7F) active clear rest
+      when (op = 0x6F ∨ op = 0x7F ∧ ¬ clear) ∧ (prefix = Pf3 ∧ ¬ wide ∨ prefix = Pf2 ∧ size = 512)
+      where width = prefix = Pf3 ▷ (True ↦ 32; False ↦ wide ▷ (True ↦ 16; False ↦ 8))
+  Instruction (Opcode Map38 P66 False op) 256 to 0 (Whole r) 0 False rest, cpu, _, _  ↦ Went rest (with_vector cpu to (repeated 256 width (vector cpu r)))
+      when op = 0x78 ∨ op = 0x79 ∨ op = 0x58 ∨ op = 0x59
+      where width = op ▷ (0x78 ↦ 8; 0x79 ↦ 16; 0x58 ↦ 32; _ ↦ 64)
+  Instruction (Opcode Map38 P66 wide op) 512 to 0 (Whole r) 0 False rest, cpu, _, _  ↦ Went rest (with_vector cpu to (repeated 512 width (register cpu r)))
+      when r < 16 ∧ (op = 0x7A ∧ ¬ wide ∨ op = 0x7B ∧ ¬ wide ∨ op = 0x7C)
+      where width = op ▷ (0x7A ↦ 8; 0x7B ↦ 16; _ ↦ wide ▷ (True ↦ 64; False ↦ 32))
+  Instruction (Opcode Map38 P66 False 0x17) 256 to 0 (Whole r) 0 False rest, cpu, _, _  ↦ Went rest (cpu {flags = tested (vector cpu to mod 2^256) (vector cpu r mod 2^256)})
+  Instruction (Opcode Map38 P66 True 0x27) 512 to _ (Whole r) 0 False rest, cpu, a, _  ↦ Went rest (with_mask cpu to (packed_bits 8 64 a (vector cpu r) (x, y ↦ (x ∧ y) ≠ 0)))   when to < 8
+  Instruction (Opcode Map3a P66 wide op) 512 to _ from _ False (p ∷ rest), cpu, a, active  ↦ compared cpu to a from width (op mod 2 = 1) p active rest
+      when to < 8 ∧ (op = 0x3E ∨ op = 0x3F ∨ (op = 0x1E ∨ op = 0x1F) ∧ ¬ wide)
+      where width = op < 0x20 ▷ (True ↦ 32; False ↦ wide ▷ (True ↦ 16; False ↦ 8))
+  Instruction (Opcode Map0f P66 False 0x64) 512 to _ from _ False rest, cpu, a, active  ↦ compared cpu to a from 8 True 6 active rest                         when to < 8
+  ins, cpu, a, active  ↦ operand cpu ins.right ins.size 8 (2^64 - 1) ▷ (
+      Some b ↦ calculated ins cpu a b active;
+      None ↦ lost)
+
+calculated : Instruction × Cpu × ℤ × ℤ × ℤ → Step
+  Instruction (Opcode Map38 P66 False op) 512 to _ _ _ clear rest, cpu, a, b, active  ↦ Went rest (merged cpu to 512 8 active clear answer)
+      when op = 0x8D ∨ op = 0x75
+      where answer = op = 0x8D ▷ (True ↦ selected a b 64; False ↦ selected (vector cpu to) (a + b * 2^512) 128)
+  Instruction op size to _ _ 0 False rest, cpu, a, b, _  ↦ combined op size a b ▷ (
+      Some x ↦ Went rest (with_vector cpu to (x mod 2^size));
+      None ↦ lost)
+  _, _, _, _, _  ↦ lost
+
+combined : Opcode × (128‥512) × ℤ × ℤ → Maybe ℤ
+  Opcode Map0f P66 False 0xEF, 512, a, b   ↦ Some (a ⊕ b)
+  Opcode Map38 P66 True 0x83, 512, a, b    ↦ Some (across 8 64 a b shifted_bytes)
+  Opcode Map0f P66 wide 0xEB, size, a, b   ↦ Some (a ∨ b)                             when size = 256 ∧ ¬ wide ∨ size = 512 ∧ wide
+  Opcode Map0f P66 wide 0xD4, size, a, b   ↦ Some (across (size / 64) 64 a b (x, y ↦ x + y))   when size = 256 ∧ ¬ wide ∨ size = 512 ∧ wide
+  Opcode Map0f P66 wide 0xFB, size, a, b   ↦ Some (across (size / 64) 64 a b (x, y ↦ x - y))   when size = 256 ∧ ¬ wide ∨ size = 512 ∧ wide
+  Opcode Map38 P66 wide 0x28, size, a, b   ↦ Some (across (size / 64) 64 a b times)   when size = 256 ∧ ¬ wide ∨ size = 512 ∧ wide
+  Opcode Map0f P66 False 0x64, size, a, b  ↦ Some (across (size / 8) 8 a b (x, y ↦ signed_item x 8 > signed_item y 8 ▷ (True ↦ 255; False ↦ 0)))   when size < 512
+  Opcode Map0f P66 False op, size, a, b    ↦ Some (across (size / width) width a b equal_items)   when size < 512 ∧ op ≥ 0x74 ∧ op ≤ 0x76
+      where width = op ▷ (0x74 ↦ 8; 0x75 ↦ 16; _ ↦ 32)
+  Opcode page P66 False op, 256, a, b      ↦ extreme page op ▷ (
+      Some (width, signed, larger) ↦ Some (across (256 / width) width a b (x, y ↦ (as_number x width signed > as_number y width signed) = larger ▷ (True ↦ x; False ↦ y)));
+      None ↦ None)
+  _, _, _, _                               ↦ None
+
+law combined
+  ∀ x : 1‥2. every [(256, False), (512, True)] (size, wide ↦
+      combined (Opcode Map0f P66 wide 0xEB) size x 4 = Some (x + 4)
+      ∧ combined (Opcode Map0f P66 wide 0xD4) size (2^64 - 1) x = Some (x - 1)
+      ∧ combined (Opcode Map0f P66 wide 0xFB) size 0 x = Some (2^64 - x)
+      ∧ combined (Opcode Map38 P66 wide 0x28) size (2^64 - 1) x = Some (2^64 - x))
+      ∧ combined (Opcode Map0f P66 False 0xEF) 512 (x + 4) 4 = Some x
+      ∧ combined (Opcode Map38 P66 True 0x83) 512 63 x = Some (x * 0x0101010101010102)
+  ∀ x : 1‥2. every [(0x74, 8), (0x75, 16), (0x76, 32)] (op, width ↦ combined (Opcode Map0f P66 False op) 256 x 0 = Some (2^256 - 2^(width mod 64)))
+      ∧ combined (Opcode Map0f P66 False 0x64) 256 0 (255 + x * 256) = Some 255
+  ∀ larger : Bool. every [(Map0f, 0xDA, False), (Map0f, 0xEA, True), (Map38, 0x38, True), (Map38, 0x39, True), (Map38, 0x3A, False), (Map38, 0x3B, False)] (page, op, signed ↦
+      combined (Opcode page P66 False ((op + more) mod 256)) 256 (2^256 - 1) 0 = Some (larger = signed ▷ (True ↦ 0; False ↦ 2^256 - 1)))
+      where more = larger ▷ (True ↦ 4; False ↦ 0)
+
+extreme : Page × Byte → Maybe ((1‥64) × Bool × Bool)
+  Map0f, op  ↦ Some (8, False, op = 0xDE)   when op = 0xDA ∨ op = 0xDE
+  Map0f, op  ↦ Some (16, True, op = 0xEE)   when op = 0xEA ∨ op = 0xEE
+  Map38, op  ↦ Some (op mod 4 ▷ (0 ↦ 8; 2 ↦ 16; _ ↦ 32), op mod 4 < 2, op ≥ 0x3C)   when op ≥ 0x38 ∧ op ≤ 0x3F
+  _, _       ↦ None
+
+as_number : ℤ × ℕ × Bool → ℤ
+  x, width, True  ↦ signed_item x width
+  x, _, False     ↦ x
+
+compared : Cpu × ℤ × ℤ × Place × (1‥64) × Bool × ℤ × ℤ × List ℤ → Step
+  cpu, to, a, from, width, signed, predicate, active, rest ↦ operand cpu from 512 width active ▷ (
+      Some b ↦ Went rest (with_mask cpu to (active ∧ packed_bits (512 / width) width a b (x, y ↦ compared_items (as_number x width signed) (as_number y width signed) predicate)));
+      None ↦ lost)
+
+moved : Cpu × ℤ × Place × (128‥512) × (1‥64) × Bool × ℤ × Bool × List ℤ → Step
+  cpu, r, from, size, width, False, active, clear, rest  ↦ operand cpu from size width active ▷ (
+      Some x ↦ Went rest (merged cpu r size width active clear x);
+      None ↦ lost)
+  cpu, r, Whole to, size, width, True, active, _, rest   ↦ Went rest (merged cpu to size width active False (vector cpu r))
+  cpu, r, to, size, width, True, active, _, rest         ↦ address cpu to ▷ (
+      Some at ↦ stored_at cpu at (size / width) width active (vector cpu r) ▷ (Some after ↦ Went rest after; None ↦ lost);
+      None ↦ lost)
+
+merged : Cpu × ℤ × (128‥512) × (1‥64) × ℤ × Bool × ℤ → Cpu
+  cpu, r, size, _, active, _, x          ↦ with_vector cpu r (x mod 2^size)   when active = 2^64 - 1
+  cpu, r, size, width, active, clear, x  ↦ with_vector cpu r ((x ∧ take) ∨ (old ∧ (2^size - 1 - take)))
+      where take = spread (size / width) width active, old = clear ▷ (True ↦ 0; False ↦ vector cpu r)
+
+spread : ℤ × ℕ × ℤ → ℤ
+  n, _, _           ↦ 0   when n ≤ 0
+  n, width, active  ↦ (active mod 2) * (2^width - 1) + 2^width * spread (n - 1) width (active / 2)
+
+operand : Cpu × Place × (128‥512) × (1‥64) × ℤ → Maybe ℤ
+  cpu, Whole r, size, _, _        ↦ Some (vector cpu r mod 2^size)
+  cpu, from, size, width, active  ↦ address cpu from ▷ (
+      Some at ↦ active = 2^64 - 1 ▷ (True ↦ fetched cpu at (size / 8); False ↦ loaded_at cpu at (size / width) width active);
+      None ↦ None)
+
+loaded_at : Cpu × ℤ × ℤ × ℕ × ℤ → Maybe ℤ
+  _, _, n, _, _              ↦ Some 0   when n ≤ 0
+  cpu, at, n, width, active  ↦ (active mod 2 = 0 ▷ (True ↦ Some 0; False ↦ fetched cpu at (width / 8))) ▷ (
+      Some x ↦ loaded_at cpu (at + width / 8) (n - 1) width (active / 2) ▷ (Some rest ↦ Some (x + 2^width * rest); None ↦ None);
+      None ↦ None)
+
+stored_at : Cpu × ℤ × ℤ × ℕ × ℤ × ℤ → Maybe Cpu
+  cpu, _, n, _, _, _            ↦ Some cpu   when n ≤ 0
+  cpu, at, n, width, active, x  ↦ (active mod 2 = 0 ▷ (True ↦ Some cpu; False ↦ may_write cpu at (width / 8) ▷ (
+      True ↦ Some (cpu {memory = stored cpu.memory at x (width / 8)});
+      False ↦ None))) ▷ (
+          Some after ↦ stored_at after (at + width / 8) (n - 1) width (active / 2) (x / 2^width);
+          None ↦ None)
