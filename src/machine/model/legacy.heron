@@ -1,0 +1,66 @@
+gives legacy
+
+use machine/decode
+use machine/model/lanes
+use machine/model/state
+use std/number/integer (clamp)
+
+legacy : Seen × Cpu → Maybe Step
+  Seen [0xF3] _ [0x0F, 0x6F] (Whole to) from rest, cpu  ↦ value cpu 128 from ▷ (
+      Some x ↦ Some (Went rest (lane cpu to 128 x));
+      None ↦ None)   when memory from
+  Seen [0xF3] _ [0x0F, 0x7F] (Whole from) to rest, cpu  ↦ written cpu 128 to (vector cpu from) ▷ (
+      Some after ↦ Some (Went rest after);
+      None ↦ None)   when memory to
+  Seen [0x66] _ [0x0F, 0x73] (Whole 3) (Whole r) (n ∷ rest), cpu  ↦ Some (Went rest (lane cpu r 128 (vector cpu r mod 2^128 ≫ (8 * (n mod 256)))))
+  Seen [0x66] _ [0x0F, 0xD7] (Whole to) (Whole from) rest, cpu  ↦ Some (Went rest (with_register cpu to (signs 16 (vector cpu from))))
+  Seen [0x66] _ [0x0F, 0x38, 0x17] (Whole a) (Whole b) rest, cpu  ↦ Some (Went rest (cpu {flags = tested (vector cpu a mod 2^128) (vector cpu b mod 2^128)}))
+  Seen [0xF2] _ [0x0F, 0x70] (Whole to) (Whole from) (n ∷ rest), cpu  ↦ Some (Went rest (lane cpu to 128 (x / 2^64 * 2^64 + shuffled 4 x n)))
+      where x = vector cpu from
+  Seen [0x66] _ op (Whole to) (Whole from) rest, cpu  ↦ combined op (vector cpu to) (vector cpu from) ▷ (
+      Some x ↦ Some (Went rest (lane cpu to 128 x));
+      None ↦ None)
+  _, _  ↦ None
+
+law legacy
+  ∀ x : -2‥2. legacy (Seen [0xF3] 32 [0x0F, 0x6F] (Whole 1) (At 0 0) []) before ▷ (
+      Some (Went [] got) ↦ vector got 1 = 2^200 + (x mod 2^64) + 2^64 * ((-x) mod 2^64)
+      ∧ (legacy (Seen [0xF3] 32 [0x0F, 0x7F] (Whole 1) (At 0 16) []) got ▷ (Some (Went [] wrote) ↦ word_at wrote 40 = Some (x mod 2^64) ∧ word_at wrote 48 = Some ((-x) mod 2^64); _ ↦ False));
+      _ ↦ False)
+      where before = (with_vector (idle [(0, 24)] [(24, x), (32, -x)]) 1 (2^200 + 1)) {room = [(40, 56)]}
+  ∀ x : 0‥3. legacy (Seen [0x66] 16 [0x0F, 0x73] (Whole 3) (Whole 0) [8, 1]) cpu = Some (Went [1] (lane cpu 0 128 x))
+      ∧ legacy (Seen [0x66] 16 [0x0F, 0xD7] (Whole 2) (Whole 0) []) cpu = Some (Went [] (with_register cpu 2 129))
+      ∧ legacy (Seen [0x66] 16 [0x0F, 0x38, 0x17] (Whole 0) (Whole 1) []) cpu = Some (Went [] (cpu {flags = Flags (Some True) (Some False) (Some False) (Some False)}))
+      ∧ legacy (Seen [0xF2] 32 [0x0F, 0x70] (Whole 0) (Whole 0) [27]) cpu = Some (Went [] (lane cpu 0 128 (x * 2^64 + 128 * 2^48 + 32768)))
+      where cpu = with_vector (with_vector (idle [] []) 0 (2^190 + x * 2^64 + 2^63 + 128)) 1 128
+
+memory : Place → Bool
+  At _ _           ↦ True
+  Indexed _ _ _ _  ↦ True
+  _                ↦ False
+
+combined : List ℤ × ℤ × ℤ → Maybe ℤ
+  [0x0F, 0xEF], a, b        ↦ Some (a ⊕ b)
+  [0x0F, 0xEB], a, b        ↦ Some (a ∨ b)
+  [0x0F, 0x74], a, b        ↦ Some (across 16 8 a b equal_items)
+  [0x0F, 0xF6], a, b        ↦ Some (across 2 64 a b distances)
+  [0x0F, 0xD4], a, b        ↦ Some (across 2 64 a b (x, y ↦ x + y))
+  [0x0F, 0xF8], a, b        ↦ Some (across 16 8 a b (x, y ↦ x - y))
+  [0x0F, 0xD8], a, b        ↦ Some (across 16 8 a b (x, y ↦ x < y ▷ (True ↦ 0; False ↦ x - y)))
+  [0x0F, 0x38, 0x04], a, b  ↦ Some (across 8 16 a b (x, y ↦ clamp (x mod 256 * signed_item (y mod 256) 8 + x / 256 * signed_item (y / 256) 8) (-32768) 32767))
+  [0x0F, 0xF5], a, b        ↦ Some (across 4 32 a b (x, y ↦ signed_item (x mod 65536) 16 * signed_item (y mod 65536) 16 + signed_item (x / 65536) 16 * signed_item (y / 65536) 16))
+  _, _, _                   ↦ None
+
+law combined
+  ∀ x : 0‥4. combined [0x0F, 0xEF] x x = Some 0 ∧ combined [0x0F, 0xEB] x 8 = Some (x + 8)
+      ∧ combined [0x0F, 0x74] (x + 256) x = Some (2^128 - 1 - 255 * 256)
+      ∧ combined [0x0F, 0xF6] (x + 256 + 2^64) (2^72) = Some (x + 1 + 2 * 2^64)
+      ∧ combined [0x0F, 0xD4] (2^64 - 1) (1 + x * 2^64) = Some (x * 2^64)
+      ∧ combined [0x0F, 0xF8] (256 + x) (x + 1) = Some 511
+      ∧ combined [0x0F, 0xD8] (256 + x) (x + 1) = Some 256
+      ∧ combined [0x0F, 0x38, 4] (0xFFFF0000 + x + 256) 0x7F7FFF02 = Some (32767 * 65536 + (2 * x - 1) mod 65536)
+      ∧ combined [0x0F, 0xF5] (65536 + x) 0xFFFF0002 = Some ((2 * x - 1) mod 2^32)
+
+shuffled : ℤ × ℤ × ℤ → ℤ
+  n, _, _      ↦ 0   when n ≤ 0
+  n, x, order  ↦ x / 2^(16 * (order mod 4)) mod 65536 + 65536 * shuffled (n - 1) x (order / 4)
