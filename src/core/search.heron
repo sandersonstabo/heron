@@ -10,11 +10,11 @@ use data/table as tables
 use core/induction (opposite, delta_of)
 use data/slots
 use data/list (any, every)
-use machine/encode (equal, not_equal, less, greater_equal)
-use core/bytes (all_bytes, tested)
+use machine/encode (equal, not_equal, less, greater_equal, below, above_equal, below_equal, above)
+use core/bytes (all_bytes, prefix, tested)
 
 Lane   = Lane Atom Atom ℤ
-Value  = Outside Atom ⊎ Offset Atom ⊎ Length Atom ℤ ⊎ Loaded Lane ⊎ Other
+Value  = Outside Atom ⊎ Offset Atom ⊎ Length Atom ℤ ⊎ Loaded Lane ⊎ Shifted Lane ℤ ⊎ Other
 Target = Result ⊎ Leave ℤ
 Tested = In Lane ℤ ⊎ Same Lane Lane
 Path   = Back ⊎ End Target Atom ⊎ Seek Tested Target (Maybe Atom) (Maybe Lane) ⊎ Unknown
@@ -59,6 +59,7 @@ sum : Value × Value → Value
 
 value : Env × Op → Value
   env, Math "+" a b                ↦ sum (meaning env a) (meaning env b)
+  env, Math "~" a (Word n)         ↦ meaning env a ▷ (Loaded x ↦ Shifted x n; _ ↦ Other)   when n ≥ 1 ∧ n ≤ 511 ∧ n mod 2 = 1
   env, Prim "%system_byte" [a, i]  ↦ byte_of (meaning env a) (meaning env i) 3
   env, Prim "%item_at" [a, i, Word 9]  ↦ byte_of (meaning env a) (meaning env i) 4
   env, Prim "%size" [a, Word 9]    ↦ Length a 4   when meaning env a = Outside a
@@ -74,10 +75,12 @@ uses : Tested × Lane → Bool
   Same a b, lane  ↦ a = lane ∨ b = lane
 
 included : Value × Path → Path
-  Other, _                         ↦ Unknown
-  Loaded x, Seek t dest None None  ↦ Seek t dest None None   when uses t x
-  Loaded _, _                      ↦ Unknown
-  _, p                             ↦ p
+  Other, _                            ↦ Unknown
+  Loaded x, Seek t dest None None     ↦ Seek t dest None None   when uses t x
+  Loaded _, _                         ↦ Unknown
+  Shifted x _, Seek t dest None None  ↦ Seek t dest None None   when uses t x
+  Shifted _ _, _                      ↦ Unknown
+  _, p                                ↦ p
 
 path : Env × Term → Path
   env, Set v (Truth _) t  ↦ path (env {names = with_slot env.names v Other}) t
@@ -96,13 +99,15 @@ divided : Env × Test × Path × Path → Path
   _, _, _, _                   ↦ Unknown
 
 choice : Env × ℤ × Value × Value × Path × Path → Path
-  env, c, Loaded x, Outside (Word k), yes, no   ↦ selected x c k (stops env x yes) (stops env x no)
-  env, c, Outside (Word k), Loaded x, yes, no   ↦ selected x (opposite c) k (stops env x yes) (stops env x no)
-  env, c, Loaded x, Loaded y, Back, End dest a  ↦ Seek (Same x y) dest None None   when c = equal ∧ a = Var env.index
-  env, c, Loaded x, Loaded y, End dest a, Back  ↦ Seek (Same x y) dest None None   when c = not_equal ∧ a = Var env.index
-  env, c, Offset base, limit, yes, no           ↦ bounded env c base limit yes no
-  env, c, limit, Offset base, yes, no           ↦ bounded env (opposite c) base limit yes no
-  _, _, _, _, _, _                              ↦ Unknown
+  env, c, Loaded x, Outside (Word k), yes, no     ↦ selected x c k (stops env x yes) (stops env x no)
+  env, c, Outside (Word k), Loaded x, yes, no     ↦ selected x (opposite c) k (stops env x yes) (stops env x no)
+  env, c, Shifted x n, Outside (Word k), yes, no  ↦ selected_shifted x c n k (stops env x yes) (stops env x no)
+  env, c, Outside (Word k), Shifted x n, yes, no  ↦ selected_shifted x (unsigned_opposite c) n k (stops env x yes) (stops env x no)
+  env, c, Loaded x, Loaded y, Back, End dest a    ↦ Seek (Same x y) dest None None   when c = equal ∧ a = Var env.index
+  env, c, Loaded x, Loaded y, End dest a, Back    ↦ Seek (Same x y) dest None None   when c = not_equal ∧ a = Var env.index
+  env, c, Offset base, limit, yes, no             ↦ bounded env c base limit yes no
+  env, c, limit, Offset base, yes, no             ↦ bounded env (opposite c) base limit yes no
+  _, _, _, _, _, _                                ↦ Unknown
 
 bounded : Env × ℤ × Atom × Value × Path × Path → Path
   env, c, base, limit, yes, no  ↦ guarded env base limit yes no (c = not_equal)   when c = less ∨ env.equality ∧ c = not_equal
@@ -130,6 +135,30 @@ mask : Lane × ℤ × ℤ × ℤ × ℤ × Target → Path
       Some bits ↦ Seek (In lane ((a ∧ bits) ∨ (b ∧ (all_bytes - bits)))) dest None None;
       None ↦ Unknown)   when k ≥ 1 ∧ k ≤ 511 ∧ k mod 2 = 1
   _, _, _, _, _, _        ↦ Unknown
+
+unsigned_opposite : ℤ → ℤ
+  c  ↦ above         when c = below
+  c  ↦ below         when c = above
+  c  ↦ above_equal   when c = below_equal
+  c  ↦ below_equal   when c = above_equal
+  c  ↦ c
+
+shifted_bits : ℤ × ℤ × ℤ → Maybe ℤ
+  c, n, k  ↦ Some (prefix ((n + k + 1) / 2) - prefix (n / 2))                 when c = below_equal ∧ k ≥ 0 ∧ k ≤ 0x21FFFF
+  c, n, k  ↦ Some (prefix ((n + k) / 2) - prefix (n / 2))                     when c = below ∧ k ≥ 0 ∧ k ≤ 0x21FFFF
+  c, n, k  ↦ Some (all_bytes - (prefix ((n + k + 1) / 2) - prefix (n / 2)))   when c = above ∧ k ≥ 0 ∧ k ≤ 0x21FFFF
+  c, n, k  ↦ Some (all_bytes - (prefix ((n + k) / 2) - prefix (n / 2)))       when c = above_equal ∧ k ≥ 0 ∧ k ≤ 0x21FFFF
+  _, _, _  ↦ None
+
+selected_shifted : Lane × ℤ × ℤ × ℤ × Maybe (ℤ × Maybe Target) × Maybe (ℤ × Maybe Target) → Path
+  lane, c, n, k, Some (a, Some dest), Some (b, other)  ↦ mask_shifted lane c n k a b dest   when other = None ∨ other = Some dest
+  lane, c, n, k, Some (a, None), Some (b, Some dest)  ↦ mask_shifted lane c n k a b dest
+  _, _, _, _, _, _  ↦ Unknown
+
+mask_shifted : Lane × ℤ × ℤ × ℤ × ℤ × ℤ × Target → Path
+  lane, c, n, k, a, b, dest ↦ shifted_bits c n k ▷ (
+      Some bits ↦ Seek (In lane ((a ∧ bits) ∨ (b ∧ (all_bytes - bits)))) dest None None;
+      None ↦ Unknown)
 
 replaced : Def × ℤ × Atom × Path × Term → Term
   d, label, start, Seek (In lane bits) dest (Some limit) None, slow  ↦ find d label dest start lane bits limit slow
@@ -194,7 +223,9 @@ choose_search : Features × Bool × Atom × Atom × Atom × ℤ × List Atom →
               Some (los, widths) ↦ (named "ranges", [a, i, end, Word los, Word widths]);
               None ↦ (named "set", a ∷ i ∷ end ∷ words))));
       False ↦ multi_ranges bits ▷ (
-          Some (los, widths) ↦ (named "ranges", [a, i, end, Word los, Word widths]);
+          Some (los, widths) ↦ bits < 2^64 ▷ (
+          True ↦ (named "class", [a, i, end, Word (signed_word bits), Word (bit_length bits), Word los, Word widths]);
+          False ↦ (named "ranges", [a, i, end, Word los, Word widths]));
           None ↦ (named "set", a ∷ i ∷ end ∷ words)))
       where named = (w ↦ (is_array ▷ (True ↦ "%array_"; False ↦ "%find_")) ⧺ w)
 
@@ -234,7 +265,7 @@ multi_ranges : ℤ → Maybe (ℤ × ℤ)
       _ ↦ None)
 
 pack4 : ℤ × ℤ × ℤ × ℤ → ℤ
-  a, b, c, d ↦ a + b * 256 + c * 65536 + d * 16777216
+  a, b, c, d ↦ a + b * 65536 + c * 4294967296 + d * 281474976710656
 
 row_mask : ℤ × ℕ → ℤ
   bits, hi ↦ (bits ≫ (hi * 16)) ∧ 0xFFFF
@@ -295,7 +326,7 @@ nibble_matches : ℤ × ℤ × ℤ × ℤ × ℕ → Bool
             hi_byte = (hi_word ≫ ((hi mod 8) * 8)) mod 256
 
 ranges_matches : ℤ × ℤ × ℕ → Bool
-  los, widths, c ↦ any [0, 8, 16, 24] (s ↦ (c - (los ≫ s) mod 256) mod 256 ≤ (widths ≫ s) mod 256)
+  los, widths, c ↦ any [0, 16, 32, 48] (s ↦ (c - (los ≫ s) mod 256) mod 256 ≤ (widths ≫ s) mod 256)
 
 sample_sets : 0‥10 → ℤ
   0  ↦ (1 ≪ 32) - 1
@@ -309,6 +340,11 @@ sample_sets : 0‥10 → ℤ
   8  ↦ (((1 ≪ 34) - 1) ≪ 1) ∨ (((1 ≪ 35) - 1) ≪ 50) ∨ (((1 ≪ 36) - 1) ≪ 100) ∨ (((1 ≪ 37) - 1) ≪ 150)
   9  ↦ all_bytes - (1 ≪ 13)
   _  ↦ 0xAAAAAAAAAAAAAAAA * (1 + 2^64 + 2^128 + 2^192)
+
+law shifted_bits
+  ∀ lo : 0‥255, k : 0‥520. every [0, lo, lo + k / 2, 255] (b ↦ b > 255 ∨ every [(below_equal, d ≤ k), (below, d < k), (above, d > k), (above_equal, d ≥ k)] (c, wanted ↦
+      shifted_bits c (2 * lo + 1) k ▷ (Some mask ↦ (mask / 2^b mod 2 = 1) = wanted; None ↦ False))
+      where d = (2 * b + 1 - (2 * lo + 1)) mod 2^64)
 
 law single_range
   ∀ k : 0‥10. single_range (sample_sets k) ▷ (
