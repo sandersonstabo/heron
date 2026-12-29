@@ -252,6 +252,69 @@ The connection belongs to one worker, including finalization and close. The defa
 
 `with_database` creates the file if needed. Use `with_existing_database path input body` for a file that must already exist. It opens without SQLite’s create flag and refuses the temporary names `""` and `":memory:"`. Both close the connection on success or an unhandled `QueryError`. For a longer session use `db_open` or `db_open_existing` and `db_close` directly. Stopping the task requests an interrupt. The owner waits for SQLite to return before releasing the statement and database.
 
+### SQLite behind a web server
+
+Open a connection for each request. A `Db` is used exactly once at a time, so it cannot be captured by `http.respond`, and a service whose machine holds one becomes a value that must be used exactly once too. SQLite allows one writer at a time and does not wait by itself. Wait and try again on `Busy`, as `again` does here. Use `sleep` for it, so that other requests go on meanwhile.
+
+Run `heron add sqlite`, put the table from above in `schema.sql` and this in `main.heron`.
+
+```heron
+use sqlite
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (decode)
+use std/protocol/http as http
+use "schema.sql" as schema
+
+reader sqlite = checked_query schema
+
+Note  = Note {id : ℤ, title : Text}
+Draft = Draft {title : Text}
+
+all_notes : Plan Note = sqlite⟦Note | select id, title from notes order by id⟧
+
+insert : Text → Plan Note
+  title ↦ sqlite⟦Note | insert into notes (title) values (⟨title⟩) returning id, title⟧
+
+main : List Text → Task 𝟙 ✗ Text needs SQLite, sleep, listen, http.Server
+  [path] ⇒
+    ← with_database path () prepared ▷ (✗ e ✗ explain e)
+    ⇒ (http.serve "127.0.0.1" 8080 given http.respond = (r ↦ reply path r)) ▷ (✗ e ✗ net_explained e)
+  _ ⇒ ✗ "give the database file"
+
+prepared : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
+  db, _ ⇒
+    db ← batch db schema
+    ! (db, ())
+
+reply : Text × http.Request → Task http.Response needs SQLite, sleep
+  path, request ⇒ ⇒ (request.method, request.path) ▷ (
+      "GET", "/notes" ↦ rows path 200 all_notes 200;
+      "POST", "/notes" ↦ decode (http.request_text request) shape ▷ (
+      Draft title ↦ rows path 201 (insert title) 200;
+      ✗ _ ↦ answer (http.text_response 400 "send {\"title\": \"...\"}\n"));
+      _ ↦ answer http.not_found)
+
+rows : Text × ℤ × Plan Note × ℤ → Task http.Response needs SQLite, sleep
+  path, status, plan, tries ⇒
+    ⇒ with_database path plan execute ▷ (
+        notes ↦ http.typed_json_response status notes shape;
+        ✗ Busy _ _ ⇒ again path status plan tries;
+        ✗ e ↦ http.text_response 500 (explain e))
+
+again : Text × ℤ × Plan Note × ℤ → Task http.Response needs SQLite, sleep
+  _, _, _, tries   when tries ≤ 0 ⇒ ! http.text_response 503 "the database is busy, try again\n"
+  path, status, plan, tries  ⇒
+    ← 5 @ sleep
+    ⇒ rows path status plan (tries - 1)
+```
+
+```sh
+heron build main.heron notes
+./notes notes.db &
+curl -d '{"title":"buy milk"}' http://127.0.0.1:8080/notes
+curl http://127.0.0.1:8080/notes
+```
+
 ### Rebuild and test the package
 
 The following builds the same set of inputs from the repository root. Set `MUSL` to a musl sysroot and `SQLITE` to the unpacked SQLite amalgamation directory containing `sqlite3.c` and `sqlite3.h`. Use absolute paths. For the distributed build the sysroot contains Ubuntu's `musl` and `musl-dev` 1.2.4-2 for amd64. The SQLite archive `sqlite-amalgamation-3500400.zip` had SHA-256 `1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032`. The compiler was GCC 13.3.0. The preprocessed file and object digests depend on the toolchain.
