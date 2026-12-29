@@ -1812,7 +1812,7 @@ f : ℤ → ℤ
 
 ## SCRIPT_FAILED
 
-A script that was started failed, and nothing waited for it.
+A script that was started failed, and nothing waited for it. The report includes the failure when the started script says in its type that it fails with `Text`, `FileError` or `NetError`.
 
 Fix: wait for it and handle the failure there, or start a script that handles its own failures and prints why it failed.
 
