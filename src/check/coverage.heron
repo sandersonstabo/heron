@@ -2,24 +2,42 @@ gives adds, search, is_partial, Cover ⊎, cover_of, cover_input, can_match, fin
 
 use data/list
 use names/scope
+use std/text/text (characters)
 use syntax/tree
 use check/known
 use check/type
 
-Cover = Anything ⊎ Partly ⊎ Shaped Text (List Cover)
+Cover = Anything ⊎ Partly ⊎ Shaped Text (List Cover) ⊎ Intervals (List (ℤ × ℤ)) ⊎ Spelling Text
 
 cover_of : Pattern → Cover
   trust finishes
-  Any _                ↦ Anything
-  Bind _ _             ↦ Anything
-  Same _ _             ↦ Partly
-  Among _ _ _          ↦ Partly
-  Finish _             ↦ Shaped "⊣" []
-  Tagged _ w ps        ↦ Shaped w (map ps cover_of)
-  Pair _ ps            ↦ Shaped "×" (map ps cover_of)
-  Several _ []         ↦ Shaped "[]" []
-  Several at (p ∷ ps)  ↦ Shaped "∷" [cover_of p, cover_of (Several at ps)]
-  Prepend _ a b        ↦ Shaped "∷" [cover_of a, cover_of b]
+  Any _                 ↦ Anything
+  Bind _ _              ↦ Anything
+  Same _ (Whole n)      ↦ Intervals [(n, n)]
+  Same _ (Sign c)       ↦ Intervals [(code c, code c)]
+  Same _ (Phrase s)     ↦ Spelling s
+  Same _ _              ↦ Partly
+  Among _ (Bind _ _) e  ↦ interval e
+  Among _ (Any _) e     ↦ interval e
+  Among _ _ _           ↦ Partly
+  Finish _              ↦ Shaped "⊣" []
+  Tagged _ w ps         ↦ Shaped w (map ps cover_of)
+  Pair _ ps             ↦ Shaped "×" (map ps cover_of)
+  Several _ []          ↦ Shaped "[]" []
+  Several at (p ∷ ps)   ↦ Shaped "∷" [cover_of p, cover_of (Several at ps)]
+  Prepend _ a b         ↦ Shaped "∷" [cover_of a, cover_of b]
+
+interval : Expr → Cover
+  Binary _ "‥" a b       ↦ (endpoint a, endpoint b) ▷ (Some x, Some y ↦ Intervals [(x, y)]; _, _ ↦ Partly)
+  Binary _ "∪" a b       ↦ (interval a, interval b) ▷ (Intervals xs, Intervals ys ↦ Intervals (xs ⧺ ys); _, _ ↦ Partly)
+  Constant _ (Phrase s)  ↦ Intervals (map (characters s) (c ↦ (code c, code c)))
+  _                      ↦ Partly
+
+endpoint : Expr → Maybe ℤ
+  Constant _ (Whole n)  ↦ Some n
+  Constant _ (Sign c)   ↦ Some (code c)
+  Unary _ "-" (Constant _ (Whole n))  ↦ Some (-n)
+  _                     ↦ None
 
 cover_input : Pattern → Cover
   Any _     ↦ Anything
@@ -27,9 +45,9 @@ cover_input : Pattern → Cover
   p         ↦ Shaped "value" [cover_of p]
 
 is_partial : Cover → Bool
-  Anything     ↦ False
   Partly       ↦ True
   Shaped _ cs  ↦ any cs is_partial
+  _            ↦ False
 
 certain : List (List Cover) → List (List Cover)
   rows ↦ keep rows (row ↦ ¬ any row is_partial)
@@ -43,11 +61,10 @@ without_first : List (List Cover) → List (List Cover)
   _ ∷ rows                 ↦ without_first rows
 
 specialized : List (List Cover) × Shape → List (List Cover)
-  [], _                            ↦ []
+  [], _            ↦ []
   (Shaped w cs ∷ row) ∷ rows, Shape name ts  ↦ (cs ⧺ row) ∷ specialized rows (Shape name ts)   when w = name
-  (Shaped _ _ ∷ _) ∷ rows, shape   ↦ specialized rows shape
-  (_ ∷ row) ∷ rows, Shape name ts  ↦ (map ts (_ ↦ Anything) ⧺ row) ∷ specialized rows (Shape name ts)
-  [] ∷ rows, shape                 ↦ specialized rows shape
+  (Anything ∷ row) ∷ rows, Shape name ts  ↦ (map ts (_ ↦ Anything) ⧺ row) ∷ specialized rows (Shape name ts)
+  _ ∷ rows, shape  ↦ specialized rows shape
 
 find_gap : List (List Cover) × List Type × (Type → Maybe (List Shape)) → Maybe (List Cover)
   rows, types, shapes ↦ search (certain rows) types shapes
@@ -78,13 +95,35 @@ can_match : List (List Cover) × List Cover × List Type × (Type → Maybe (Lis
 
 adds : List (List Cover) × List Cover × List Type × (Type → Maybe (List Shape)) → Bool
   trust finishes
-  [], [Anything], [_], _                     ↦ True
-  rows, first ∷ rest, type ∷ others, shapes  ↦ names_shapes ((first ∷ rest) ∷ rows) ▷ (
+  [], [Anything], [_], _                       ↦ True
+  rows, Intervals spans ∷ rest, _ ∷ others, shapes  ↦ any spans ((low, high) ↦ low ≤ high ∧ any (low ∷ boundaries rows low high) (n ↦ adds (matching rows (Whole n)) rest others shapes))
+  rows, Spelling s ∷ rest, _ ∷ others, shapes  ↦ adds (matching rows (Phrase s)) rest others shapes
+  rows, first ∷ rest, type ∷ others, shapes    ↦ names_shapes ((first ∷ rest) ∷ rows) ▷ (
       True ↦ shapes type ▷ (
           Some found ↦ any found (shape ↦ enters rows first rest shape others shapes);
           None ↦ adds (without_first rows) rest others shapes);
       False ↦ adds (without_first rows) rest others shapes)
-  rows, _, _, _                              ↦ rows = []
+  rows, _, _, _                                ↦ rows = []
+
+law adds
+  ∀ a : -1‥1, b : -1‥1, c : -1‥1, d : -1‥1. adds rows [all, all] [integer, integer] (_ ↦ None) = any points (x ↦ any points (y ↦ ¬ (x ≤ a ∧ y ≤ b ∨ x ≥ c ∧ y ≥ d)))
+      where span = (x, y ↦ cover_of (Among 0 (Any 0) (Binary 0 "‥" (Constant 0 (Whole x)) (Constant 0 (Whole y))))), all = span (-1) 1, points = [-1, 0, 1], rows = [[span (-1) a, span (-1) b], [span c 1, span d 1]]
+  ∀ a : -3‥3, b : -3‥3, n : -4‥4. adds [[cover_of (Among 0 (Any 0) pair)]] [cover_of (Same 0 (Whole n))] [integer] (_ ↦ None) = (n < -3 ∨ n > 3 ∨ a < n ∧ n < b)
+      where span = (x, y ↦ Binary 0 "‥" (Constant 0 (Whole x)) (Constant 0 (Whole y))), pair = Binary 0 "∪" (span (-3) a) (span b 3)
+  ∀ i : 0‥2. adds [[cover_of (Among 0 (Any 0) letters)]] [cover_of (Same 0 (Sign c))] [character] (_ ↦ None) = (c ≠ 'a' ∧ c ≠ 'λ')
+      where letters = Constant 0 (Phrase "aλ"), c = i ▷ (0 ↦ 'a'; 1 ↦ 'λ'; _ ↦ 'b')
+
+boundaries : List (List Cover) × ℤ × ℤ → List ℤ
+  rows, low, high ↦ flatten (map rows (
+      Intervals spans ∷ _ ↦ map (keep spans ((_, last) ↦ last ≥ low ∧ last < high)) ((_, last) ↦ last + 1);
+      _ ↦ []))
+
+matching : List (List Cover) × Constant → List (List Cover)
+  [], _                           ↦ []
+  (Anything ∷ rest) ∷ rows, item  ↦ rest ∷ matching rows item
+  (Intervals spans ∷ rest) ∷ rows, Whole n  ↦ rest ∷ matching rows (Whole n)   when any spans ((a, b) ↦ a ≤ n ∧ n ≤ b)
+  (Spelling s ∷ rest) ∷ rows, Phrase t  ↦ rest ∷ matching rows (Phrase t)      when s = t
+  _ ∷ rows, item                  ↦ matching rows item
 
 enters : List (List Cover) × Cover × List Cover × Shape × List Type × (Type → Maybe (List Shape)) → Bool
   trust finishes
