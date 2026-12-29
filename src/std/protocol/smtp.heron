@@ -23,11 +23,11 @@ read_replies : Client × Array Byte → Client × List Reply ✗ BadLine
   c, more ↦ c.kept ⧺ more ▷ (b ↦ each_reply c b 0 [])
 
 each_reply : Client × Array Byte × ℤ × List Reply → Client × List Reply ✗ BadLine
-  trust finishes
+  shrinks _, b, at, _ ↦ #b - at
   c, b, at, found  ↦ place_of_all b line_break at ▷ (
       None ↦ #b - at > 65536 ▷ (True ✗ BadLine "a line is too long"; False ↦ (c {kept = part b at (#b - at)}, reverse found));
       Some end ↦ lossy_text (part b at (end - at)) ▷ (line ↦ (whole (take line 3) ▷ (n ↦ n; ✗ _ ✗ BadLine line), take (drop line 3) 1) ▷ (code, mark ↦
-      scalars line < 3 ∨ ¬ code ∈ 200‥599 ∨ c.code ≠ 0 ∧ c.code ≠ code ∨ #c.lines > 1000 ▷ (
+      ¬ code ∈ 200‥599 ∨ c.code ≠ 0 ∧ c.code ≠ code ∨ #c.lines > 1000 ▷ (
           True ✗ BadLine line;
           False ↦ mark = "-" ▷ (
               True ↦ each_reply (c {code, lines = drop line 4 ∷ c.lines}) b (end + 2) found;
@@ -83,16 +83,27 @@ login_next : Array Byte → Array Byte
   b ↦ bytes (to_base64 b) ⧺ line_break
 
 content_bytes : Array Byte → Array Byte
-  b ↦ joined (reverse (each_content_line b 0 []))
+  b ↦ joined (reverse (each_content_line b 0 0 []))
 
-each_content_line : Array Byte × ℤ × List (Array Byte) → List (Array Byte)
-  trust finishes
-  b, at, found  ↦ at ≥ #b ▷ (
-      True ↦ found;
-      False ↦ line_end b at ▷ (end, after ↦ (item_at b at = 46 ▷ (True ↦ one_dot ∷ found; False ↦ found)) ▷ (found ↦ each_content_line b after (line_break ∷ part b at (end - at) ∷ found))))
+each_content_line : Array Byte × ℕ × ℕ × List (Array Byte) → List (Array Byte)
+  shrinks b, _, at, _ ↦ #b - at
+  b, from, at, found  ↦ at ≥ #b ▷ (
+      True ↦ from = at ▷ (True ↦ found; False ↦ with_content b from at found);
+      False ↦ item_at b at ▷ (
+          10 ↦ each_content_line b (at + 1) (at + 1) (with_content b from at found);
+          13 ↦ at + 1 < #b ∧ item_at b (at + 1) = 10 ▷ (
+          True ↦ each_content_line b (at + 2) (at + 2) (with_content b from at found);
+          False ↦ each_content_line b (at + 1) (at + 1) (with_content b from at found));
+          _ ↦ each_content_line b from (at + 1) found))
 
-line_end : Array Byte × ℤ → ℤ × ℤ
-  b, at ↦ at ≥ #b ▷ (True ↦ (at, at); False ↦ item_at b at ▷ (10 ↦ (at, at + 1); 13 ↦ (at, at + 1 < #b ∧ item_at b (at + 1) = 10 ▷ (True ↦ at + 2; False ↦ at + 1)); _ ↦ line_end b (at + 1)))
+with_content : Array Byte × ℕ × ℤ × List (Array Byte) → List (Array Byte)
+  b, from, end, found ↦ line_break ∷ part b from (end - from) ∷ (from < #b ∧ item_at b from = 46 ▷ (True ↦ one_dot ∷ found; False ↦ found))
+
+law content_bytes
+  ∀ a : 0‥2, b : 0‥2, dotted : Bool, extra : Bool. content_bytes (bytes input) = bytes output
+      where ending = (n ↦ n ▷ (0 ↦ "\n"; 1 ↦ "\r"; _ ↦ "\r\n")),
+            input = (dotted ▷ (True ↦ "."; False ↦ "")) ⧺ "a" ⧺ ending a ⧺ ".b" ⧺ ending b ⧺ (extra ▷ (True ↦ ".c"; False ↦ "")),
+            output = (dotted ▷ (True ↦ ".."; False ↦ "")) ⧺ "a\r\n..b\r\n" ⧺ (extra ▷ (True ↦ "..c\r\n"; False ↦ ""))
 
 server : ℤ → Server
   longest ↦ Server {kept = nothing, taking = Lines, longest}
@@ -112,26 +123,35 @@ clean : Text → Text
   line ↦ join (split (join (split line "\r") " ") "\n") " "
 
 read_asked : Server × Array Byte → Server × List Asked
-  s, more ↦ each_asked s (s.kept ⧺ more) 0 []
+  s, more ↦ s.taking ▷ (Bodies fresh ↦ each_body s b 0 0 fresh []; _ ↦ each_asked s b 0 [])
+      where b = s.kept ⧺ more
 
 each_asked : Server × Array Byte × ℤ × List Asked → Server × List Asked
-  trust finishes
-  s, b, at, found  ↦ s.taking ▷ (
-      Bodies fresh ↦ each_body s b at at fresh found;
-      _ ↦ place_of_all b line_break at ▷ (
-          None ↦ #b - at > s.longest ▷ (
-              True ↦ (s {kept = item_at b (#b - 1) = 13 ▷ (True ↦ part b (#b - 1) 1; False ↦ nothing), taking = Skipping}, reverse (s.taking = Skipping ▷ (True ↦ found; False ↦ TooLong ∷ found)));
-              False ↦ (s {kept = part b at (#b - at)}, reverse found));
-          Some end ↦ part b at (end - at) ▷ (line ↦ s.taking ▷ (
-          Skipping ↦ each_asked (s {taking = Lines}) b (end + 2) found;
-          Logins ↦ each_asked (s {taking = Lines}) b (end + 2) (LoginLine (lossy_text line ▷ ("*" ↦ None; t ↦ from_base64 t ▷ (b ↦ Some b; ✗ _ ↦ None))) ∷ found);
-          _ ↦ #line > s.longest ▷ (True ↦ each_asked s b (end + 2) (TooLong ∷ found); False ↦ asked_in line ▷ (asked ↦ each_asked s b (end + 2) (asked ∷ found)))))))
+  shrinks _, b, at, _ ↦ #b - at
+  s, b, at, found  ↦ place_of_all b line_break at ▷ (
+      None ↦ #b - at > s.longest ▷ (
+          True ↦ (s {kept = item_at b (#b - 1) = 13 ▷ (True ↦ part b (#b - 1) 1; False ↦ nothing), taking = Skipping}, reverse (s.taking = Skipping ▷ (True ↦ found; False ↦ TooLong ∷ found)));
+          False ↦ (s {kept = part b at (#b - at)}, reverse found));
+      Some end ↦ part b at (end - at) ▷ (line ↦ s.taking ▷ (
+      Skipping ↦ each_asked (s {taking = Lines}) b (end + 2) found;
+      Logins ↦ each_asked (s {taking = Lines}) b (end + 2) (LoginLine (lossy_text line ▷ ("*" ↦ None; t ↦ from_base64 t ▷ (b ↦ Some b; ✗ _ ↦ None))) ∷ found);
+      _ ↦ each_asked s b (end + 2) ((#line > s.longest ▷ (True ↦ TooLong; False ↦ asked_in line)) ∷ found))))
+
+law read_asked
+  ∀ at : 0‥12, body : Bool. (read_asked start (bytes (take input at)) ▷ (s, first ↦ read_asked s (bytes (drop input at)) ▷ (_, rest ↦ merged (map (first ⧺ rest) asked_text)))) = (body ▷ (
+      True ↦ ["+x\r\n", "end", "quit"];
+      False ↦ ["start", "quit"]))
+      where input = body ▷ (True ↦ "x\r\n.\r\nQUIT\r\n"; False ↦ "DATA\r\nQUIT\r\n"), start = body ▷ (True ↦ takes_content (server 100); False ↦ server 100)
+
+law read_replies
+  ∀ at : 0‥14, high : Bool. read_replies client (bytes (take line at)) ▷ (c, first ↦ read_replies c (bytes (drop line at)) ▷ (_, rest ↦ first ⧺ rest = [Reply {code, lines = ["a", "b"]}]; ✗ _ ↦ False); ✗ _ ↦ False)
+      where code = high ▷ (True ↦ 599; False ↦ 200), line = decimal code ⧺ "-a\r\n" ⧺ decimal code ⧺ " b\r\n"
 
 awaits_login : Server → Server
   s ↦ s {taking = Logins}
 
 each_body : Server × Array Byte × ℤ × ℤ × Bool × List Asked → Server × List Asked
-  trust finishes
+  shrinks _, b, _, at, _, _ ↦ #b - at
   s, b, from, at, fresh, found  ↦ fresh ∧ at < #b ∧ item_at b at = 46 ▷ (
       True ↦ #b - at < 3 ▷ (
           True ↦ #b - at = 2 ∧ item_at b (at + 1) ≠ 13 ▷ (
@@ -175,9 +195,20 @@ heard : Text × ℤ → List Text
   t, n ↦ bytes t ▷ (b ↦ n < 0 ∨ n > #b ▷ (True ↦ []; False ↦ read_asked (server 100) (part b 0 n) ▷ (s, first ↦ read_asked s (part b n (#b - n)) ▷ (_, rest ↦ merged (map (first ⧺ rest) asked_text)))))
 
 merged : List Text → List Text
-  trust finishes
-  a ∷ b ∷ rest  ↦ (without_start a "+", without_start b "+") ▷ (Some _, Some more ↦ merged ((a ⧺ more) ∷ rest); _, _ ↦ a ∷ merged (b ∷ rest))
-  found         ↦ found
+  []        ↦ []
+  a ∷ rest  ↦ with_more a rest
+
+with_more : Text × List Text → List Text
+  a, []        ↦ [a]
+  a, b ∷ rest  ↦ (without_start a "+", without_start b "+") ▷ (Some _, Some more ↦ with_more (a ⧺ more) rest; _, _ ↦ a ∷ with_more b rest)
+
+law merged
+  ∀ a : Bool, b : Bool, c : Bool. merged [x, y, z] = ((a, b, c) ▷ (
+      True, True, True ↦ ["+abc"];
+      True, True, False ↦ ["+ab", z];
+      False, True, True ↦ [x, "+bc"];
+      _, _, _ ↦ [x, y, z]))
+      where x = a ▷ (True ↦ "+a"; False ↦ "a"), y = b ▷ (True ↦ "+b"; False ↦ "b"), z = c ▷ (True ↦ "+c"; False ↦ "c")
 
 asked_text : Asked → Text
   asked ↦ asked ▷ (
