@@ -4,6 +4,9 @@ use data/list
 use data/table
 use problem
 use syntax/tree
+use syntax/signature
+use syntax/migration (migrated, migrated_files)
+use syntax/parser (parse)
 use names/scope
 use names/similar
 
@@ -34,9 +37,15 @@ resolving : List File → List Item × List Reported × (Text × Definition → 
   files ↦ resolved (renewed None files)
 
 resolved : Resolution → List Item × List Reported × (Text × Definition → Maybe Item)
-  Resolution facts pages units ↦ (flatten (map units (Unit _ items _ ↦ items)), flatten (map units (Unit _ _ wrong ↦ wrong)), (path, d ↦ find pages path ▷ (Some v ↦ resolve_definition (Names v facts []) d ▷ (Some item ↦ Some (Item path item); _ ↦ None; ✗ _ ↦ None); None ↦ None)))
+  Resolution facts pages units ↦ (flatten (map units (Unit _ items _ ↦ items)), flatten (map units (Unit _ _ wrong ↦ wrong)), (path, d ↦ find pages path ▷ (Some v ↦ resolve_definition (Names v facts []) (restored d) ▷ (Some item ↦ Some (Item path item); _ ↦ None; ✗ _ ↦ None); None ↦ None)))
+
+restored : Definition → Definition
+  d ↦ migrated [d] ▷ ([e] ↦ e; _ ↦ d)
 
 renewed : Maybe Resolution × List File → Resolution
+  prior, files ↦ resolve_files prior (migrated_files files)
+
+resolve_files : Maybe Resolution × List File → Resolution
   Some (Resolution facts pages units), files  ↦ Resolution next pages (map pairs ((old, file) ↦ revised next pages old file))   when unchanged units files
       where pairs = paired units files, next = fold pairs facts (seen, (old, file) ↦ current_facts pages seen old file)
   _, files  ↦ Resolution facts pages (map∥ scoped (file ↦ resolve_file facts file))
@@ -140,20 +149,70 @@ takes_parts : Written → Bool
   _                               ↦ False
 
 kind_from : Written × List Rule → Kind
-  Every _ t, rules           ↦ kind_from t rules
-  Arrow "⇝" _ _ _ _, _       ↦ OfMachine
-  Arrow "⇝¹" _ _ _ _, rules  ↦ any rules is_script ▷ (True ↦ OfScript; False ↦ OfMachine)
-  Arrow "port" _ _ _ _, _    ↦ OfPort
-  _, _                       ↦ OfFunction
+  Every _ t, rules                   ↦ kind_from t rules
+  Arrow "→" _ (TaskType _ _) _ _, _  ↦ OfScript
+  Arrow "→" _ _ _ _, rules           ↦ OfScript   when any rules is_script
+  Arrow "⇝" _ _ _ _, _               ↦ OfMachine
+  Arrow "⇝¹" _ _ _ _, _              ↦ OfMachine
+  Arrow "port" _ _ _ _, _            ↦ OfPort
+  _, _                               ↦ OfFunction
 
-is_script : Rule → Bool
-  Script _ _ _ _  ↦ True
-  _               ↦ False
+task_result : Names × ℤ × Written → Written ✗ Problem
+  n, at, Every ws t  ↦ Every ws (task_result n at t)
+  Names v facts seen, at, Arrow "→" a (Named w []) fs ps  ↦ meant (Names v facts seen) at (type_key v w) (Named w []) ▷ (
+      TaskType b fails ↦ Arrow "→" a (TaskType b fails) fs ps;
+      _ ↦ Arrow "→" a (Named w []) fs ps)
+  _, _, t            ↦ t
 
-as_kind : Kind × Written → Written
-  OfScript, Every ws t  ↦ Every ws (as_kind OfScript t)
-  OfScript, Arrow _ from to fails ports  ↦ Arrow "script" from to fails ports
-  _, t                  ↦ t
+check_heading : ℤ × Text × Written × List Rule → 𝟙 ✗ Problem
+  at, w, Every ws t, rules  ↦ check_arrow at w (u ↦ Every ws u) t rules
+  at, w, t, rules           ↦ check_arrow at w (u ↦ u) t rules
+
+check_arrow : ℤ × Text × (Written → Written) × Written × List Rule → 𝟙 ✗ Problem
+  at, w, wrap, Arrow "→" a (TaskType b fs) more ps, _  ✗ repair at w "the failures belong to the task, with a single `✗`" (wrap (task_arrow a b (fs ⧺ more) ps))   when more ≠ []
+  at, w, wrap, Arrow "→" a (TaskType b fs) [] _, rules  ✗ repair at w "a machine with states needs `⇝` or `⇝¹`" (wrap (Arrow (machine_arrow rules) a b fs []))   when has_states rules
+  _, _, _, Arrow "→" _ (TaskType _ _) [] _, _  ↦ ()
+  _, _, _, Arrow "port" _ _ _ _, _             ↦ ()
+  at, w, wrap, Arrow kind a b fs ps, rules     ✗ repair at w "a machine never needs ports" (wrap (Arrow kind a b fs []))   when ps ≠ [] ∧ has_states rules ∧ (kind = "⇝" ∨ kind = "⇝¹")
+  at, w, wrap, Arrow "⇝¹" a b fs [], []        ✗ fixed (Problem at "START_MISSING" ("`" ⧺ w ⧺ "` has no rules showing whether it is a machine or a script")) ("give the machine a starting state and rules with `?`, or write `" ⧺ signature w (wrap (task_arrow a b fs [])) ⧺ "` for a script")   when w ≠ ""
+  _, _, _, Arrow "→" _ (Named "Task" _) _ _, _  ↦ ()
+  at, w, wrap, Arrow _ a b fs ps, rules        ✗ repair at w "only a script has steps, and its type has the form `A → Task B`" (wrap (task_arrow a b fs ps))   when any rules is_script
+  at, w, wrap, Arrow kind a b fs ps, _         ✗ repair at w "a machine never needs ports" (wrap (task_arrow a b fs ps))   when ps ≠ [] ∧ (kind = "⇝" ∨ kind = "⇝¹")
+  _, _, _, _, _                                ↦ ()
+
+law check_heading
+  ∀ kind : 0‥5. parse source ▷ (
+      [Signature at w t rules] ↦ check_heading at w t rules ▷ (
+      ✗ Explained (Problem 0 "RULE_MISPLACED" _) [] (Suggest fix) ↦ fix = "write `" ⧺ heading ⧺ after ⧺ "`";
+      _ ↦ False; ✗ _ ↦ False);
+      _ ↦ False; ✗ _ ↦ False)
+      where heading = "m : ∀ (A =). A × A ",
+            (before, body, after) = kind ▷ (
+            0 ↦ ("→ List A", "x, _ ⇒ ! [x]", "→ Task (List A)");
+            1 ↦ ("→ Task (List A) ✗ E needs read", "Go\n  Go ? _  ! []", "⇝¹ List A ✗ E");
+            2 ↦ ("→ Task A", "Go\n  Go ? _  ! 1  ⇒ Go", "⇝ A");
+            3 ↦ ("⇝¹ A needs p", "Go\n  Go ? _  ! 1", "⇝¹ A");
+            4 ↦ ("→ Task A ✗ E ✗ F needs p", "x, _ ⇒ ! x", "→ Task A ✗ E ⊎ F needs p");
+            _ ↦ ("→ (Task A ✗ E) ✗ F", "x, _ ⇒ ! x", "→ Task A ✗ E ⊎ F")),
+            source = heading ⧺ before ⧺ "\n  " ⧺ body ⧺ "\n"
+  ∀ single : Bool, nested : Bool, asking : Bool, steps : Bool. parse source ▷ (
+      [Signature at w t rules] ↦ check_heading at name t rules ▷ (
+      ✗ Explained (Problem 0 "RULE_MISPLACED" _) [] (Suggest fix) ↦ wrong ∧ fix = "write `" ⧺ expected ⧺ "`";
+      _ ↦ ¬ wrong; ✗ _ ↦ False) where name = nested ▷ (True ↦ ""; False ↦ w);
+      _ ↦ False; ✗ _ ↦ False)
+      where link = single ▷ (True ↦ " ⇝¹ "; False ↦ " ⇝ "), ports = asking ▷ (True ↦ " needs p"; False ↦ ""), wrong = asking ∨ steps,
+            body = steps ▷ (True ↦ "\n  x ⇒ ! [x]"; False ↦ nested ▷ (True ↦ ""; False ↦ "\n  S\n  S ? _ ! []")),
+            source = "f : A" ⧺ link ⧺ "List A ✗ E" ⧺ ports ⧺ body ⧺ "\n",
+            expected = (nested ▷ (True ↦ ""; False ↦ "f : ")) ⧺ "A" ⧺ (steps ∨ nested ▷ (True ↦ " → Task (List A) ✗ E" ⧺ ports; False ↦ link ⧺ "List A ✗ E"))
+
+repair : ℤ × Text × Text × Written → Problem
+  at, "", message, t  ↦ fixed (Problem at "RULE_MISPLACED" message) ("write `" ⧺ spelling t ⧺ "`")
+  at, w, message, t   ↦ fixed (Problem at "RULE_MISPLACED" message) ("write `" ⧺ signature w t ⧺ "`")
+
+as_signature : Written → Written
+  Every ws t  ↦ Every ws (as_signature t)
+  Arrow "→" from (TaskType to fails) [] ports  ↦ Arrow "script" from to fails ports
+  t           ↦ t
 
 value_key : Visible × Text → Text
   v, w ↦ find_value v w ▷ (Some k ↦ k; None ↦ w)
@@ -174,7 +233,9 @@ resolve_definition : Names × Definition → Maybe Definition ✗ Problem
   n, Value at w (Some t) e     ↦ Some (Value at (own_value n w) (Some (resolve_type n at [] t)) (resolve_expr n e))
   n, Value at w None e         ↦ is_set n e [] ▷ (True ↦ no_set (resolve_set n e [own_value n w]); False ↦ Some (Value at (own_value n w) None (resolve_expr n e)))
   n, Deferred at w             ↦ Some (Deferred at (own_value n w))
-  n, Signature at w t rules    ↦ Some (Signature at (own_value n w) (as_kind (kind_from t rules) (resolve_signature n at t)) (try_map rules (r ↦ resolve_rule n (kind_from t rules) r)))
+  n, Signature at w t rules    ↦ Some (Signature at (own_value n w) (as_signature (resolve_signature n at t)) (try_map rules (r ↦ resolve_rule n body r)))
+      where heading = task_result n at t, _ = check_heading at w heading rules, kind = kind_from heading rules,
+            body = kind = OfScript ∧ ¬ any rules is_script ▷ (True ↦ OfFunction; False ↦ kind)
   n, Law at w sentences        ↦ Some (Law at (tested n at w) (try_map sentences (s ↦ resolve_sentence n s)))
   _, Test at w None _          ✗ Problem at "TEST_UNSOURCED" ("nothing says where the answers of this test of `" ⧺ w ⧺ "` come from")
   n, Test at w from examples   ↦ Some (Test at (tested n at w) from (try_map examples (x ↦ resolve_example n x)))
@@ -261,6 +322,8 @@ built_in : Text → Maybe ℤ
   "𝟘"        ↦ Some 0
   "List"     ↦ Some 1
   "Array"    ↦ Some 1
+  "Task"     ↦ Some 1
+  "Service"  ↦ Some 2
   "Running"  ↦ Some 1
   "Secret"   ↦ Some 1
   "¹"        ↦ Some 1
@@ -276,7 +339,7 @@ new_variable : Names × ℤ × Text → Text ✗ Problem
       _, _ ✗ Problem at "VARIABLE_IS_TYPE" ("the type variable `" ⧺ w ⧺ "` is also the name of a type"))
 
 resolve_arrow : Names × ℤ × List Text × Written → Written ✗ Problem
-  n, at, params, Arrow kind from to fails ports  ↦ Arrow kind (inner from) (inner to) (resolve_failures n at params fails) (resolved_ports n at ports)
+  n, at, params, Arrow kind from to fails ports  ↦ arrow_at at kind (inner from) (inner to) (resolve_failures n at params fails) (resolved_ports n at ports)
       where inner = (t ↦ resolve_type n at params t)
   _, at, _, _  ✗ Problem at "ARROW_MISSING" "a signature needs an arrow in its type"
 
@@ -315,6 +378,9 @@ is_data : Names × Text → Bool
 resolve_type : Names × ℤ × List Text × Written → Written ✗ Problem
   trust finishes
   _, _, params, Named w []                       ↦ Named w []   when contains params w
+  n, at, params, TaskType t fails                ↦ TaskType (resolve_type n at params t) (resolve_failures n at params fails)
+  n, at, params, ServiceType a b fails           ↦ ServiceType (resolve_type n at params a) (resolve_type n at params b) (resolve_failures n at params fails)
+  _, at, _, Named "Task" [t]                     ✗ fixed (Problem at "TASK_GROUP" "a task inside another type needs parentheses") ("write `" ⧺ as_atom (TaskType t []) ⧺ "`")
   n, at, params, Named "Secret" [t]              ↦ secret_type at (resolve_type n at params t)
   n, at, params, Named w ts                      ↦ meant n at k (Named k (try_map ts (t ↦ resolve_type n at params t)))
       where (k, size) = type_named n at w, _ = right_size at w size (#ts)
@@ -326,8 +392,12 @@ resolve_type : Names × ℤ × List Text × Written → Written ✗ Problem
   _, _, _, Residues n                            ↦ Residues n   when n > 0
   _, at, _, Residues n                           ✗ Problem at "RANGE_EMPTY" ("no number is in `ℤ mod " ⧺ decimal n ⧺ "`")
   _, at, _, Every _ _                            ✗ Problem at "QUANTIFIER_INSIDE" "`∀` can only stand at the start of a signature"
-  n, at, params, Arrow kind from to fails ports  ↦ Arrow kind (inner from) (inner to) (resolve_failures n at params fails) (resolved_ports n at ports)
-      where inner = (t ↦ resolve_type n at params t)
+  n, at, params, Arrow kind from to fails ports  ↦ arrow_at at kind (inner from) (inner to) (resolve_failures n at params fails) (resolved_ports n at ports)
+      where _ = check_heading at "" (Arrow kind from to fails ports) [], inner = (t ↦ resolve_type n at params t)
+
+arrow_at : ℤ × Text × Written × Written × List Written × List Text → Written ✗ Problem
+  at, kind, _, TaskType _ _, _ ∷ _, _  ✗ fixed (Problem at "RULE_MISPLACED" "the failures belong to the task, with a single `✗`") "join the failures after the task with `⊎`"   when kind = "→" ∨ kind = "⇀"
+  _, kind, a, b, fs, ps                ↦ Arrow kind a b fs ps
 
 secret_type : ℤ × Written → Written ✗ Problem
   _, Residues n  ↦ Named "Secret" [Residues n]   when n = 2^8 ∨ n = 2^16 ∨ n = 2^32 ∨ n = 2^64
@@ -351,7 +421,7 @@ type_named : Names × ℤ × Text → Text × ℤ ✗ Problem
           Some (Arity size) ↦ (k, size);
           Some (Group _ _) ✗ Problem at "TYPE_UNKNOWN" ("`" ⧺ w ⧺ "` is a port group, so it belongs after `needs`");
           None ↦ (k, 0));
-      None, None ✗ with_nearest v ["Text", "List", "Char", "Array", "Running", "F64", "F32", "Secret"] w (Problem at "TYPE_UNKNOWN" ("there is no type `" ⧺ w ⧺ "`")))
+      None, None ✗ with_nearest v ["Text", "List", "Char", "Array", "Running", "Task", "Service", "F64", "F32", "Secret"] w (Problem at "TYPE_UNKNOWN" ("there is no type `" ⧺ w ⧺ "`")))
 
 right_size : ℤ × Text × ℤ × ℤ → 𝟙 ✗ Problem
   at, w, wanted, given_size  ✗ Problem at "TYPE_SIZE" ("`" ⧺ w ⧺ "` takes " ⧺ decimal wanted ⧺ " types, not " ⧺ decimal given_size)   when wanted ≠ given_size
@@ -377,7 +447,7 @@ resolve_rule : Names × Kind × Rule → Rule ✗ Problem
   _, _, Transition at _ _ _ _ _          ✗ Problem at "RULE_MISPLACED" "only a machine can receive with `?`"
   n, OfScript, Script at ps guard steps  ↦ resolve_script n at ps guard steps
   n, OfPort, Script at ps guard steps    ↦ resolve_script n at ps guard steps
-  _, _, Script at _ _ _                  ✗ Problem at "RULE_MISPLACED" "only a script has steps, and its type has the arrow `⇝¹`"
+  _, _, Script at _ _ _                  ✗ Problem at "RULE_MISPLACED" "only a script has steps, and its type has the form `A → Task B`"
 
 resolve_script : Names × ℤ × List Pattern × Maybe Expr × List Step → Rule ✗ Problem
   n, at, ps, guard, steps ↦ Script at (try_map ps (p ↦ resolve_pattern n p)) (resolve_guard bound guard) (resolve_steps bound at steps)

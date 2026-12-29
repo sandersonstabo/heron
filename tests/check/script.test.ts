@@ -34,7 +34,7 @@ describe("a script", () => {
 
   test("cannot be used where a value is needed, or the other way round", () => {
     expect(inside("    x ← n + 1\n    ! x")).toEqual(["`←` waits for a task, but this gives ℤ"]);
-    expect(inside("    x = f n\n    ! x")).toEqual(["this is (⇝¹ ℤ ✗ E ⊎ FileError), but ℤ is needed here"]);
+    expect(inside("    x = f n\n    ! x")).toEqual(["this is (Task ℤ ✗ E ⊎ FileError), but ℤ is needed here"]);
     expect(inside("    ← f n\n    ! 1")).toEqual(["this step gives ℤ, so name it before `←`, or write `_ ←` to drop it"]);
     expect(inside("    x ← 1 @ n\n    ! 1")).toEqual(["after `@` comes a port or a started machine, and this is ℤ"]);
     expect(inside("    x = read\n    ! 1")).toEqual(["`read` is a port, so ask it with `@`"]);
@@ -58,7 +58,7 @@ describe("a script", () => {
 
   test("covers every input, and only has steps when its arrow says so", () => {
     expect(problems("f : Bool ⇝¹ ℤ\n  True ⇒ ! 1\n")).toEqual(["`f` has no rule for False"]);
-    expect(problems("f : ℤ → ℤ\n  n ⇒ ! n\n")).toEqual(["only a script has steps, and its type has the arrow `⇝¹`"]);
+    expect(problems("f : ℤ → ℤ\n  n ⇒ ! n\n")).toEqual(["only a script has steps, and its type has the form `A → Task B`"]);
     expect(problems("f : ℤ ⇝¹ ℤ\n  n ↦ n\n  n ⇒ ! n\n")).toEqual(["only a function has rules with `↦`"]);
   });
 
@@ -107,7 +107,7 @@ describe("a port", () => {
   test("is replaced by something of its own type", () => {
     const given = (with_: string) => problems(`port price : Text → ℤ\n\nf : 𝟙 ⇝¹ ℤ needs price\n  () ⇒ ⇒ "a" @ price\n\ng : 𝟙 ⇝¹ ℤ\n  () ⇒ ⇒ f () given price = ${with_}\n`);
     expect(given("(t ↦ answer (scalars t))")).toEqual([]);
-    expect(given("(t ↦ answer t)")).toEqual(["this is (Text → (⇝¹ Text)), but (Text → (⇝¹ ℤ)) is needed here"]);
+    expect(given("(t ↦ answer t)")).toEqual(["this is (Text → Task Text), but (Text → Task ℤ) is needed here"]);
   });
 
   test("never reaches the outside from a test", () => {
