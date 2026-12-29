@@ -2,6 +2,52 @@
 
 Every error starts with one of these codes. `heron explain CODE` prints its part of this file.
 
+## ABSOLUTE_BY_HAND
+
+Group: clearer
+
+This choice gives a number without its sign.
+
+Fix: use `absolute`.
+
+```wrong in heron lint --deep
+gives example
+
+example : ℤ → ℤ
+  x ↦ x < 0 ▷ (True ↦ -x; False ↦ x)
+```
+
+```right in heron lint --deep
+gives example
+
+use std/number/integer (absolute)
+
+example : ℤ → ℤ
+  x ↦ absolute x
+```
+
+## ABSORBED_CONDITION
+
+Group: simpler
+
+The second condition cannot change the answer.
+
+Fix: keep the first one.
+
+```wrong in heron lint
+gives example
+
+example : Bool × Bool → Bool
+  a, b ↦ a ∧ (a ∨ b)
+```
+
+```right in heron lint
+gives example
+
+example : Bool × Bool → Bool
+  a, _ ↦ a
+```
+
 ## ADDRESS_TAKEN
 
 Group: running programs
@@ -17,6 +63,28 @@ Group: machines and scripts
 A started machine answers every message with one value, so each of its rules has to send exactly one.
 
 Fix: send once in every rule, or use the machine on a list instead of starting it.
+
+## APPENDED_AT_THE_END
+
+Group: faster
+
+Every step copies the list made so far, so the time grows with the square of the length.
+
+Fix: use `map` or `flat_map`.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A B. List A × (A → B) → List B
+  xs, f ↦ fold xs [] (ys, x ↦ ys ⧺ [f x])
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A B. List A × (A → B) → List B
+  xs, f ↦ map xs f
+```
 
 ## ARGUMENT_COUNT
 
@@ -86,6 +154,28 @@ A program read a text in a format such as TOML or YAML, and the text breaks a ru
 
 Fix: change the text at that place.
 
+## BOTH_SIDES_MOVED
+
+Group: clearer
+
+Both sides of the comparison hold a constant.
+
+Fix: work out the constants once.
+
+```wrong in heron lint --deep
+gives example
+
+example : ℤ → Bool
+  x ↦ x + 3 < 5
+```
+
+```right in heron lint --deep
+gives example
+
+example : ℤ → Bool
+  x ↦ x < 2
+```
+
 ## CHANGE_UNNOTICED
 
 Group: laws and tests
@@ -93,6 +183,28 @@ Group: laws and tests
 The code was changed in this small way, and every law and test that reaches it still held. A mistake like it would not be noticed.
 
 Fix: write a law that gives another answer for the input that is shown. If the difference does not matter, leave it.
+
+## CHOICE_OF_TRUTH
+
+Group: simpler
+
+This choice between True and False is `∧` or `∨` written out.
+
+Fix: join the two conditions.
+
+```wrong in heron lint --deep
+gives example
+
+example : Bool × Bool → Bool
+  a, b ↦ a ▷ (True ↦ False; False ↦ b)
+```
+
+```right in heron lint --deep
+gives example
+
+example : Bool × Bool → Bool
+  a, b ↦ ¬ a ∧ b
+```
 
 ## CLAIM_FALSE
 
@@ -165,6 +277,32 @@ m : ℤ ⇝ ℤ
   Go _ ? _  ⇒ ⊣
 ```
 
+## CLAMPED_BY_HAND
+
+Group: clearer
+
+This keeps a number between two others.
+
+Fix: use `clamp`.
+
+```wrong in heron lint --deep
+gives example
+
+use std/number/integer (larger, smaller)
+
+example : ℤ × ℤ × ℤ → ℤ
+  x, low, high ↦ larger low (smaller high x)
+```
+
+```right in heron lint --deep
+gives example
+
+use std/number/integer (clamp)
+
+example : ℤ × ℤ × ℤ → ℤ
+  x, low, high ↦ clamp x low high
+```
+
 ## COMMAND_UNKNOWN
 
 Group: commands
@@ -180,6 +318,28 @@ Group: commands
 The command needs other words than the ones it was given.
 
 Fix: `heron help` and the name of the command show what it takes.
+
+## COMPARED_WITH_ITSELF
+
+Group: simpler
+
+A value is compared with itself, so the answer is always the same.
+
+Fix: compare it with the value that was meant.
+
+```wrong in heron lint
+gives example
+
+example : ∀ (A =). A → Bool
+  a ↦ a = a
+```
+
+```right in heron lint
+gives example
+
+example : ∀ (A =). A → Bool
+  _ ↦ True
+```
 
 ## COMPILER_WRONG
 
@@ -223,6 +383,28 @@ size_of : List Char → ℤ
   cs ↦ #cs
 ```
 
+## CONSTANT_RESULT
+
+Group: simpler
+
+The result is the same whatever the value is.
+
+Fix: write the result, or correct the mistake that made both sides alike.
+
+```wrong in heron lint
+gives example
+
+example : ℤ → ℤ
+  x ↦ x * 0
+```
+
+```right in heron lint
+gives example
+
+example : ℤ → ℤ
+  _ ↦ 0
+```
+
 ## CPU_UNSUPPORTED
 
 Group: commands
@@ -253,6 +435,28 @@ Group: running programs
 
 The other side ended the connection.
 
+## DIVIDED_TWICE
+
+Group: faster
+
+Two divisions by constants are one division by their product.
+
+Fix: divide once.
+
+```wrong in heron lint
+gives example
+
+example : ℤ → ℤ
+  x ↦ x / 3 / 5
+```
+
+```right in heron lint
+gives example
+
+example : ℤ → ℤ
+  x ↦ x / 15
+```
+
 ## DIVISION_BY_ZERO
 
 Group: running programs
@@ -260,6 +464,122 @@ Group: running programs
 A number was divided by zero while the program ran.
 
 Fix: check the divisor with a guard first.
+
+## DOUBLE_NEGATION
+
+Group: simpler
+
+`¬` twice gives the value itself.
+
+Fix: leave out both.
+
+```wrong in heron lint
+gives example
+
+example : Bool → Bool
+  a ↦ ¬ (¬ a)
+```
+
+```right in heron lint
+gives example
+
+example : Bool → Bool
+  a ↦ a
+```
+
+## DOUBLE_REVERSE
+
+Group: simpler
+
+Turning a list around twice gives the list itself.
+
+Fix: use the list itself.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A → List A
+  xs ↦ reverse (reverse xs)
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. List A → List A
+  xs ↦ xs
+```
+
+## DROPPED_TWICE
+
+Group: faster
+
+Items are dropped in two walks from the start.
+
+Fix: drop them in one.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (drop)
+
+example : ∀ A. List A → List A
+  xs ↦ drop (drop xs 3) 5
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (drop)
+
+example : ∀ A. List A → List A
+  xs ↦ drop xs 8
+```
+
+## EMPTY_BY_COUNTING
+
+Group: faster
+
+The whole list is walked to count it, and only the first item matters.
+
+Fix: use `is_empty`, which looks at the start.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A → Bool
+  xs ↦ #xs = 0
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (is_empty)
+
+example : ∀ A. List A → Bool
+  xs ↦ is_empty xs
+```
+
+## EMPTY_TEXT_BY_COUNTING
+
+Group: faster
+
+The whole text is read to count its characters, and only the first matters.
+
+Fix: compare it with `""`.
+
+```wrong in heron lint
+gives example
+
+example : Text → Bool
+  t ↦ scalars t = 0
+```
+
+```right in heron lint
+gives example
+
+example : Text → Bool
+  t ↦ t = ""
+```
 
 ## ENDING_WRONG
 
@@ -300,6 +620,78 @@ f : List ℤ → ℤ
 f : List ℤ → ℤ
   []  ↦ 0
   _   ↦ 1
+```
+
+## EVEN_BY_HAND
+
+Group: clearer
+
+This asks whether a number is even.
+
+Fix: use `is_even`.
+
+```wrong in heron lint --deep
+gives example
+
+example : ℤ → Bool
+  n ↦ n mod 2 = 0
+```
+
+```right in heron lint --deep
+gives example
+
+use std/number/integer (is_even)
+
+example : ℤ → Bool
+  n ↦ is_even n
+```
+
+## EXAMPLE_FAILED
+
+Group: laws and tests
+
+The function gives another value for this input than the row of the test says. Either the function or the row is wrong.
+
+Fix: decide which of the two is right, and change the other.
+
+```wrong in heron test
+twice : ℤ → ℤ
+  n ↦ n * n
+
+test twice from "the 2 times table"
+  2 ↦ 4
+  3 ↦ 6
+```
+
+```right in heron test
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+test twice from "the 2 times table"
+  2 ↦ 4
+  3 ↦ 6
+```
+
+## EXCLUSIVE_OF_EQUALS
+
+Group: simpler
+
+`⊕` gives 0 only for two equal numbers.
+
+Fix: compare them with `=`.
+
+```wrong in heron lint
+gives example
+
+example : ℤ × ℤ → Bool
+  a, b ↦ a ⊕ b = 0
+```
+
+```right in heron lint
+gives example
+
+example : ℤ × ℤ → Bool
+  a, b ↦ a = b
 ```
 
 ## FAILURES_ALIKE
@@ -591,6 +983,54 @@ A flag changes how a command works, and this command has no such flag.
 
 Fix: `heron help` and the name of the command show its flags. A program gets the words after its file, as in `heron run main.heron --flag`.
 
+## FLATTEN_MAP
+
+Group: clearer
+
+A list of lists is made only to be joined.
+
+Fix: use `flat_map`.
+
+```wrong in heron lint --deep
+gives example
+
+use std/data/list (flatten)
+
+example : ∀ A B. List A × (A → List B) → List B
+  xs, f ↦ flatten (map xs f)
+```
+
+```right in heron lint --deep
+gives example
+
+use std/data/list (flat_map)
+
+example : ∀ A B. List A × (A → List B) → List B
+  xs, f ↦ flat_map xs f
+```
+
+## FLIPPED_AND_ADDED
+
+Group: simpler
+
+Turning all bits over and adding one gives the opposite number.
+
+Fix: write `-x`.
+
+```wrong in heron lint
+gives example
+
+example : ℤ → ℤ
+  x ↦ (¬ x) + 1
+```
+
+```right in heron lint
+gives example
+
+example : ℤ → ℤ
+  x ↦ -x
+```
+
 ## FOLDER_MISSING
 
 Group: running programs
@@ -598,6 +1038,102 @@ Group: running programs
 The folder of the file does not exist.
 
 Fix: make the folder first.
+
+## FOLD_TO_ANY
+
+Group: faster
+
+The fold goes on after the answer is known.
+
+Fix: use `any`, which stops at the first match.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A × (A → Bool) → Bool
+  xs, f ↦ fold xs False (found, x ↦ found ∨ f x)
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (any)
+
+example : ∀ A. List A × (A → Bool) → Bool
+  xs, f ↦ any xs f
+```
+
+## FOLD_TO_COUNT
+
+Group: clearer
+
+This fold counts the items that pass a question.
+
+Fix: use `count`.
+
+```wrong in heron lint --deep
+gives example
+
+example : ∀ A. List A × (A → Bool) → ℤ
+  xs, f ↦ fold xs 0 (n, x ↦ f x ▷ (True ↦ n + 1; False ↦ n))
+```
+
+```right in heron lint --deep
+gives example
+
+use std/data/list (count)
+
+example : ∀ A. List A × (A → Bool) → ℤ
+  xs, f ↦ count xs f
+```
+
+## FOLD_TO_EVERY
+
+Group: faster
+
+The fold goes on after the answer is known.
+
+Fix: use `every`, which stops at the first failure.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A × (A → Bool) → Bool
+  xs, f ↦ fold xs True (found, x ↦ found ∧ f x)
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (every)
+
+example : ∀ A. List A × (A → Bool) → Bool
+  xs, f ↦ every xs f
+```
+
+## FOLD_TO_SUM
+
+Group: clearer
+
+This fold adds the numbers of a list.
+
+Fix: use `sum`.
+
+```wrong in heron lint --deep
+gives example
+
+example : List ℤ → ℤ
+  xs ↦ fold xs 0 (a, b ↦ a + b)
+```
+
+```right in heron lint --deep
+gives example
+
+use std/data/list (sum)
+
+example : List ℤ → ℤ
+  xs ↦ sum xs
+```
 
 ## GUARD_MAY_FAIL
 
@@ -679,14 +1215,6 @@ use std/language/html
 page = html⟦<b>hi</b>⟧
 ```
 
-## SCRIPT_ARM
-
-Group: syntax
-
-A choice in a pure expression cannot run a task.
-
-Fix: handle a task directly in a step with `← task ▷ (✗ e ⇒ recover e)`, or give a value with `↦`.
-
 ## HANDLER_ALONE
 
 Group: syntax
@@ -702,6 +1230,30 @@ Group: syntax
 Several failures are possible, and the pattern has to say which one it handles.
 
 Fix: start the pattern with a tag of that failure, or use `_` for all of them.
+
+## HIGH_HALF_BY_HAND
+
+Group: simpler
+
+The upper half of a product is made with numbers of unlimited size.
+
+Fix: use `high_product`, which is one instruction.
+
+```wrong in heron lint
+gives example
+
+Word = ℤ mod 2^64
+
+example : ℤ mod 2^64 × ℤ mod 2^64 → ℤ mod 2^64
+  a, b ↦ ((residue a * residue b) ≫ 64) mod Word
+```
+
+```right in heron lint
+gives example
+
+example : ℤ mod 2^64 × ℤ mod 2^64 → ℤ mod 2^64
+  a, b ↦ high_product a b
+```
 
 ## HOLE_EMPTY
 
@@ -741,6 +1293,28 @@ Group: running programs
 
 The address, the request or the answer does not follow HTTP.
 
+## IMPLIED_OTHER_SIDE
+
+Group: simpler
+
+The right side is only reached when the left side is False, so it does not have to say so.
+
+Fix: leave out the repeated condition.
+
+```wrong in heron lint
+gives example
+
+example : Bool × Bool → Bool
+  a, b ↦ a ∨ ¬ a ∧ b
+```
+
+```right in heron lint
+gives example
+
+example : Bool × Bool → Bool
+  a, b ↦ a ∨ b
+```
+
 ## INDEX_OUTSIDE
 
 Group: running programs
@@ -757,6 +1331,28 @@ Group: running programs
 
 Fix: convert the input before it is sent to the program.
 
+## JOINED_PAIR
+
+Group: simpler
+
+Two texts are put in a list only to be joined.
+
+Fix: use `⧺`.
+
+```wrong in heron lint
+gives example
+
+example : Text × Text → Text
+  a, b ↦ join [a, b] ""
+```
+
+```right in heron lint
+gives example
+
+example : Text × Text → Text
+  a, b ↦ a ⧺ b
+```
+
 ## JSON_UNFIT
 
 Group: running programs
@@ -769,30 +1365,246 @@ Group: running programs
 
 The text is not JSON at this place.
 
-## EXAMPLE_FAILED
+## KEEP_EVERYTHING
 
-Group: laws and tests
+Group: simpler
 
-The function gives another value for this input than the row of the test says. Either the function or the row is wrong.
+The question is always answered with True, so every item is kept.
 
-Fix: decide which of the two is right, and change the other.
+Fix: use the list itself.
 
-```wrong in heron test
-twice : ℤ → ℤ
-  n ↦ n * n
+```wrong in heron lint
+gives example
 
-test twice from "the 2 times table"
-  2 ↦ 4
-  3 ↦ 6
+example : ∀ A. List A → List A
+  xs ↦ keep xs (_ ↦ True)
 ```
 
-```right in heron test
-twice : ℤ → ℤ
-  n ↦ n * 2
+```right in heron lint
+gives example
 
-test twice from "the 2 times table"
-  2 ↦ 4
-  3 ↦ 6
+example : ∀ A. List A → List A
+  xs ↦ xs
+```
+
+## KEEP_NOTHING
+
+Group: simpler
+
+The question is always answered with False, so nothing is kept.
+
+Fix: write `[]`.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A → List A
+  xs ↦ keep xs (_ ↦ False)
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. List A → List A
+  _ ↦ []
+```
+
+## KEEP_THEN_ANY
+
+Group: faster
+
+A list is made only to ask about its items.
+
+Fix: join the two conditions with `∧`.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (any)
+
+example : ∀ A. List A × (A → Bool) × (A → Bool) → Bool
+  xs, f, g ↦ any (keep xs f) g
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (any)
+
+example : ∀ A. List A × (A → Bool) × (A → Bool) → Bool
+  xs, f, g ↦ any xs (x ↦ f x ∧ g x)
+```
+
+## KEEP_THEN_COUNT
+
+Group: faster
+
+A list is made only to be counted.
+
+Fix: use `count`, which makes no list.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A × (A → Bool) → ℤ
+  xs, f ↦ #(keep xs f)
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (count)
+
+example : ∀ A. List A × (A → Bool) → ℤ
+  xs, f ↦ count xs f
+```
+
+## KEEP_THEN_EMPTY
+
+Group: faster
+
+A whole list is made only to ask whether it has an item.
+
+Fix: use `any`, which stops at the first.
+
+```wrong in heron lint
+gives example
+
+example : ∀ (A =). List A × (A → Bool) → Bool
+  xs, f ↦ keep xs f = []
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (any)
+
+example : ∀ (A =). List A × (A → Bool) → Bool
+  xs, f ↦ ¬ any xs f
+```
+
+## KEEP_THEN_FIRST
+
+Group: faster
+
+The whole list is searched, and only the first match is used.
+
+Fix: use `find_first`, which stops there.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (first)
+
+example : ∀ A. List A × (A → Bool) → Maybe A
+  xs, f ↦ first (keep xs f)
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (find_first)
+
+example : ∀ A. List A × (A → Bool) → Maybe A
+  xs, f ↦ find_first xs f
+```
+
+## KEEP_THEN_MAP_NOTHING
+
+Group: faster
+
+A list is made only to ask about all of its items.
+
+Fix: ask one question about the first list.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (every)
+
+example : ∀ A. List A × (A → Bool) × (A → Bool) → Bool
+  xs, f, g ↦ every (keep xs f) g
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (every)
+
+example : ∀ A. List A × (A → Bool) × (A → Bool) → Bool
+  xs, f, g ↦ every xs (x ↦ ¬ f x ∨ g x)
+```
+
+## KEEP_TWICE
+
+Group: faster
+
+Two passes over a list can be one, without the list in between.
+
+Fix: join the two conditions with `∧`.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A × (A → Bool) × (A → Bool) → List A
+  xs, f, g ↦ keep (keep xs f) g
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. List A × (A → Bool) × (A → Bool) → List A
+  xs, f, g ↦ keep xs (x ↦ f x ∧ g x)
+```
+
+## LARGER_BY_HAND
+
+Group: clearer
+
+This choice gives the larger of two numbers.
+
+Fix: use `larger`.
+
+```wrong in heron lint --deep
+gives example
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+```
+
+```right in heron lint --deep
+gives example
+
+use std/number/integer (larger)
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ larger a b
+```
+
+## LARGEST_BY_BITS
+
+Group: simpler
+
+Half of the sum with the distance is the larger number.
+
+Fix: use `larger`.
+
+```wrong in heron lint
+gives example
+
+use std/number/integer (absolute)
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ (a + b + absolute (a - b)) / 2
+```
+
+```right in heron lint
+gives example
+
+use std/number/integer (larger)
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ larger a b
 ```
 
 ## LAW_BROKEN
@@ -978,6 +1790,30 @@ law length
   ∀ x. length [x] = 1
 ```
 
+## LETTERS_COUNTED
+
+Group: faster
+
+A list of all characters is made only to be counted.
+
+Fix: use `scalars`.
+
+```wrong in heron lint
+gives example
+
+use std/text/text (characters)
+
+example : Text → ℤ
+  t ↦ #(characters t)
+```
+
+```right in heron lint
+gives example
+
+example : Text → ℤ
+  t ↦ scalars t
+```
+
 ## MAIN_MISSING
 
 Group: names
@@ -1010,6 +1846,168 @@ main : ℤ → ℤ
 ```right
 main : Text → Text
   t ↦ t
+```
+
+## MAP_NOTHING
+
+Group: simpler
+
+This gives every item back unchanged, so the list is copied for nothing.
+
+Fix: use the list itself.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A → List A
+  xs ↦ map xs (x ↦ x)
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. List A → List A
+  xs ↦ xs
+```
+
+## MAP_THEN_ANY
+
+Group: faster
+
+A list is made only to ask about its items.
+
+Fix: ask about the first list, which also stops at the first match.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (any)
+
+example : ∀ A B. List A × (A → B) × (B → Bool) → Bool
+  xs, f, g ↦ any (map xs f) g
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (any)
+
+example : ∀ A B. List A × (A → B) × (B → Bool) → Bool
+  xs, f, g ↦ any xs (x ↦ g (f x))
+```
+
+## MAP_THEN_COUNT
+
+Group: faster
+
+Changing the items does not change how many there are.
+
+Fix: count the list itself.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A B. List A × (A → B) → ℤ
+  xs, f ↦ #(map xs f)
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A B. List A × (A → B) → ℤ
+  xs, _ ↦ #xs
+```
+
+## MAP_THEN_EVERY
+
+Group: faster
+
+A list is made only to ask about its items.
+
+Fix: ask about the first list, which also stops at the first failure.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (every)
+
+example : ∀ A B. List A × (A → B) × (B → Bool) → Bool
+  xs, f, g ↦ every (map xs f) g
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (every)
+
+example : ∀ A B. List A × (A → B) × (B → Bool) → Bool
+  xs, f, g ↦ every xs (x ↦ g (f x))
+```
+
+## MAP_TWICE
+
+Group: faster
+
+Two passes over a list can be one, without the list in between.
+
+Fix: do both steps in one function.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A B C. List A × (A → B) × (B → C) → List C
+  xs, f, g ↦ map (map xs f) g
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A B C. List A × (A → B) × (B → C) → List C
+  xs, f, g ↦ map xs (x ↦ g (f x))
+```
+
+## MASKED_TWICE
+
+Group: faster
+
+Two masks are one mask.
+
+Fix: join the constants.
+
+```wrong in heron lint
+gives example
+
+example : ℤ → ℤ
+  x ↦ x ∧ 3 ∧ 5
+```
+
+```right in heron lint
+gives example
+
+example : ℤ → ℤ
+  x ↦ x ∧ 1
+```
+
+## MAYBE_REBUILT
+
+Group: simpler
+
+The choice takes a value apart and builds the same value again.
+
+Fix: use the value itself.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. Maybe A → Maybe A
+  m ↦ m ▷ (Some x ↦ Some x; None ↦ None)
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. Maybe A → Maybe A
+  m ↦ m
 ```
 
 ## MAY_NOT_RETURN
@@ -1420,11 +2418,99 @@ The value is already True or False.
 
 Fix: leave out the comparison.
 
+## NEGATED_CHOICE
+
+Group: simpler
+
+The choice looks at the opposite of a condition.
+
+Fix: look at the condition itself and swap the two answers.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. Bool × A × A → A
+  c, a, b ↦ (¬ c) ▷ (True ↦ a; False ↦ b)
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. Bool × A × A → A
+  c, a, b ↦ c ▷ (True ↦ b; False ↦ a)
+```
+
+## NEGATED_COMPARISON
+
+Group: simpler
+
+A comparison with `¬` in front is another comparison.
+
+Fix: write the opposite sign.
+
+```wrong in heron lint
+gives example
+
+example : ∀ (A =). A × A → Bool
+  a, b ↦ ¬ a = b
+```
+
+```right in heron lint
+gives example
+
+example : ∀ (A =). A × A → Bool
+  a, b ↦ a ≠ b
+```
+
+## NEITHER_OF_TWO
+
+Group: clearer
+
+Two conditions with `¬` can share one.
+
+Fix: write `¬ (a ∨ b)`.
+
+```wrong in heron lint --deep
+gives example
+
+example : Bool × Bool → Bool
+  a, b ↦ ¬ a ∧ ¬ b
+```
+
+```right in heron lint --deep
+gives example
+
+example : Bool × Bool → Bool
+  a, b ↦ ¬ (a ∨ b)
+```
+
 ## NETWORK_TROUBLE
 
 Group: running programs
 
 The system refused to work with the connection, and gave a number that says why.
+
+## NEUTRAL_PART
+
+Group: simpler
+
+This part never changes the result.
+
+Fix: leave it out.
+
+```wrong in heron lint
+gives example
+
+example : ℤ → ℤ
+  x ↦ x + 0
+```
+
+```right in heron lint
+gives example
+
+example : ℤ → ℤ
+  x ↦ x
+```
 
 ## NOTHING_CONTINUES
 
@@ -1459,6 +2545,32 @@ Group: machines and scripts
 A machine `⇝¹` came to the end of its input without sending an answer.
 
 Fix: send something in the rule for `⊣`.
+
+## NOT_ANY
+
+Group: clearer
+
+No item fails, which is to say that every item passes.
+
+Fix: use `every`.
+
+```wrong in heron lint --deep
+gives example
+
+use std/data/list (any)
+
+example : ∀ A. List A × (A → Bool) → Bool
+  xs, f ↦ ¬ any xs (x ↦ ¬ f x)
+```
+
+```right in heron lint --deep
+gives example
+
+use std/data/list (every)
+
+example : ∀ A. List A × (A → Bool) → Bool
+  xs, f ↦ every xs f
+```
 
 ## NOT_A_MACHINE
 
@@ -1540,6 +2652,32 @@ f : ∀ A. A × A → Bool
 ```right
 f : ∀ (A =). A × A → Bool
   a, b ↦ a < b
+```
+
+## NOT_EVERY
+
+Group: clearer
+
+Not every item fails, which is to say that some item passes.
+
+Fix: use `any`.
+
+```wrong in heron lint --deep
+gives example
+
+use std/data/list (every)
+
+example : ∀ A. List A × (A → Bool) → Bool
+  xs, f ↦ ¬ every xs (x ↦ ¬ f x)
+```
+
+```right in heron lint --deep
+gives example
+
+use std/data/list (any)
+
+example : ∀ A. List A × (A → Bool) → Bool
+  xs, f ↦ any xs f
 ```
 
 ## NOT_IN_RANGE
@@ -1775,6 +2913,28 @@ f : H¹ → H
   h ↦ spent h
 ```
 
+## ONE_PUT_FIRST
+
+Group: clearer
+
+A list of one item is joined to another list.
+
+Fix: put the item in front with `∷`.
+
+```wrong in heron lint --deep
+gives example
+
+example : ∀ A. A × List A → List A
+  x, xs ↦ [x] ⧺ xs
+```
+
+```right in heron lint --deep
+gives example
+
+example : ∀ A. A × List A → List A
+  x, xs ↦ x ∷ xs
+```
+
 ## ORACLE_SHARED
 
 Group: laws and tests
@@ -1803,6 +2963,28 @@ other : ℤ → ℤ
 
 law twice
   ∀ n. twice n = other n
+```
+
+## OUTSIDE_BY_HAND
+
+Group: clearer
+
+Two comparisons say that a number lies outside a range.
+
+Fix: use `∉`.
+
+```wrong in heron lint --deep
+gives example
+
+example : ℤ → Bool
+  x ↦ x < 10 ∨ x > 20
+```
+
+```right in heron lint --deep
+gives example
+
+example : ℤ → Bool
+  x ↦ x ∉ 10‥20
 ```
 
 ## PACKAGE
@@ -1845,6 +3027,28 @@ The name does not match a built-in library or a local archive.
 
 Fix: try sqlite, wayland, vulkan, fonts or paint. For another library give the URL or path of its archive.
 
+## PAIRS_REBUILT
+
+Group: simpler
+
+Every pair is taken apart and built again, so the list is copied for nothing.
+
+Fix: use the list itself.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A B. List (A × B) → List (A × B)
+  xs ↦ map xs (a, b ↦ (a, b))
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A B. List (A × B) → List (A × B)
+  xs ↦ xs
+```
+
 ## PATH_WRONG
 
 Group: syntax
@@ -1877,6 +3081,32 @@ f : List ℤ → ℤ
   ns ↦ ns ▷ ([n] ↦ n; _ ↦ 0)
 ```
 
+## PIECES_TO_FIND
+
+Group: faster
+
+The text is cut into pieces only to see whether something is in it.
+
+Fix: use `holds`.
+
+```wrong in heron lint
+gives example
+
+use std/text/text (split)
+
+example : Text → Bool
+  t ↦ #(split t "-") > 1
+```
+
+```right in heron lint
+gives example
+
+use std/text/text (holds)
+
+example : Text → Bool
+  t ↦ holds t "-"
+```
+
 ## PORT_ALONE
 
 Group: syntax
@@ -1884,48 +3114,6 @@ Group: syntax
 A port is a question to the outside, not a function.
 
 Fix: ask it with `@`.
-
-## PORT_NOT_GIVEN
-
-Group: machines and scripts
-
-A test never reaches the outside, and a program needs an answer for each of its ports.
-
-Fix: write `given port = function` after the call.
-
-```wrong
-f : ℤ → Task 𝟙 needs print
-  n ⇒ ⇒ decimal n @ print
-
-test f from "docs/core.md"
-  1 ↦ ()
-```
-
-```right
-f : ℤ → Task 𝟙 needs print
-  n ⇒ ⇒ decimal n @ print
-
-test f from "docs/core.md"
-  1 given print = (_ ↦ answer ()) ↦ ()
-```
-
-## PORT_UNDECLARED
-
-Group: machines and scripts
-
-The type of a script says everything outside that it can reach.
-
-Fix: add the port to `needs`.
-
-```wrong
-f : ℤ → Task 𝟙
-  n ⇒ ⇒ decimal n @ print
-```
-
-```right
-f : ℤ → Task 𝟙 needs print
-  n ⇒ ⇒ decimal n @ print
-```
 
 ## PORT_CIRCULAR
 
@@ -1971,6 +3159,48 @@ f : 𝟙 → Task 𝟙 needs print
     ⇒ t given print = (_ ↦ answer ())
 ```
 
+## PORT_NOT_GIVEN
+
+Group: machines and scripts
+
+A test never reaches the outside, and a program needs an answer for each of its ports.
+
+Fix: write `given port = function` after the call.
+
+```wrong
+f : ℤ → Task 𝟙 needs print
+  n ⇒ ⇒ decimal n @ print
+
+test f from "docs/core.md"
+  1 ↦ ()
+```
+
+```right
+f : ℤ → Task 𝟙 needs print
+  n ⇒ ⇒ decimal n @ print
+
+test f from "docs/core.md"
+  1 given print = (_ ↦ answer ()) ↦ ()
+```
+
+## PORT_UNDECLARED
+
+Group: machines and scripts
+
+The type of a script says everything outside that it can reach.
+
+Fix: add the port to `needs`.
+
+```wrong
+f : ℤ → Task 𝟙
+  n ⇒ ⇒ decimal n @ print
+```
+
+```right
+f : ℤ → Task 𝟙 needs print
+  n ⇒ ⇒ decimal n @ print
+```
+
 ## PORT_UNKNOWN
 
 Group: machines and scripts
@@ -1978,6 +3208,30 @@ Group: machines and scripts
 There is no port or group of ports with this name.
 
 Fix: check the spelling and the names given by the module. With `use std/protocol/http as http`, write `needs http.Server` to use a group or `given http.respond = route` to replace one port.
+
+## POWER_OF_TWO_TEST
+
+Group: simpler
+
+This asks whether a number is a power of two.
+
+Fix: use `is_power_of_two`, which says so.
+
+```wrong in heron lint
+gives example
+
+example : ℤ → Bool
+  n ↦ n > 0 ∧ (n ∧ (n - 1)) = 0
+```
+
+```right in heron lint
+gives example
+
+use std/data/bits (is_power_of_two)
+
+example : ℤ → Bool
+  n ↦ is_power_of_two n
+```
 
 ## PROFILE_UNKNOWN
 
@@ -2003,6 +3257,28 @@ f : (∀ A. A → A) → ℤ
 ```right
 f : ∀ A. (A → A) → ℤ
   _ ↦ 1
+```
+
+## RANGE_BY_HAND
+
+Group: clearer
+
+Two comparisons say that a number lies in a range.
+
+Fix: use `∈`.
+
+```wrong in heron lint --deep
+gives example
+
+example : ℤ → Bool
+  x ↦ 10 ≤ x ∧ x ≤ 20
+```
+
+```right in heron lint --deep
+gives example
+
+example : ℤ → Bool
+  x ↦ x ∈ 10‥20
 ```
 
 ## RANGE_EMPTY
@@ -2051,6 +3327,50 @@ Group: running programs
 
 A key, a nonce, a point, a signature or sealed content was not taken. The sentence beside the code says which. Content that was changed on the way gives the same code as content sealed with another key, because nobody can tell them apart.
 
+## REMAINDER_BY_HAND
+
+Group: faster
+
+A number without the whole times another fits in it is the remainder.
+
+Fix: use `mod`.
+
+```wrong in heron lint
+gives example
+
+example : ℤ × 1‥ → ℤ
+  a, b ↦ a - a / b * b
+```
+
+```right in heron lint
+gives example
+
+example : ℤ × 1‥ → ℤ
+  a, b ↦ a mod b
+```
+
+## REMAINDER_TWICE
+
+Group: simpler
+
+The remainder is already below the divisor.
+
+Fix: take it once.
+
+```wrong in heron lint
+gives example
+
+example : ℤ × 1‥ → ℤ
+  x, n ↦ x mod n mod n
+```
+
+```right in heron lint
+gives example
+
+example : ℤ × 1‥ → ℤ
+  x, n ↦ x mod n
+```
+
 ## RESULT_DROPPED
 
 Group: rules
@@ -2095,6 +3415,102 @@ m : ℤ ⇝ ℤ
   _ ? ⊣  ⇒ ⊣
   A ? _  ⇒ B ↩
   B ? _  ⇒ A
+```
+
+## REVERSED_BY_HAND
+
+Group: simpler
+
+Putting every item in front of the ones before it turns the list around.
+
+Fix: use `reverse`.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A → List A
+  xs ↦ fold xs [] (ys, x ↦ x ∷ ys)
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. List A → List A
+  xs ↦ reverse xs
+```
+
+## REVERSE_THEN_COUNT
+
+Group: faster
+
+Turning a list around does not change its length.
+
+Fix: count the list itself.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. List A → ℤ
+  xs ↦ #(reverse xs)
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. List A → ℤ
+  xs ↦ #xs
+```
+
+## REVERSE_THEN_FIRST
+
+Group: clearer
+
+The first item of the reversed list is the last one.
+
+Fix: use `last`.
+
+```wrong in heron lint --deep
+gives example
+
+use std/data/list (first)
+
+example : ∀ A. List A → Maybe A
+  xs ↦ first (reverse xs)
+```
+
+```right in heron lint --deep
+gives example
+
+use std/data/list (last)
+
+example : ∀ A. List A → Maybe A
+  xs ↦ last xs
+```
+
+## REVERSE_THEN_SORT
+
+Group: faster
+
+Sorting ends in the same order whatever the order was before.
+
+Fix: sort the list as it is.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (sorted)
+
+example : ∀ (A =). List A → List A
+  xs ↦ sorted (reverse xs)
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (sorted)
+
+example : ∀ (A =). List A → List A
+  xs ↦ sorted xs
 ```
 
 ## RULE_INCOMPLETE
@@ -2161,6 +3577,58 @@ f : ℤ → ℤ
   1  ↦ 1
   _  ↦ 0
 ```
+
+## SAID_TWICE
+
+Group: simpler
+
+The same condition stands on both sides.
+
+Fix: leave one out, or write the condition that was meant.
+
+```wrong in heron lint
+gives example
+
+example : Bool → Bool
+  a ↦ a ∧ a
+```
+
+```right in heron lint
+gives example
+
+example : Bool → Bool
+  a ↦ a
+```
+
+## SAME_EITHER_WAY
+
+Group: simpler
+
+Both answers of this choice are the same, so the condition decides nothing.
+
+Fix: write the answer without the choice.
+
+```wrong in heron lint
+gives example
+
+example : ∀ A. Bool × A → A
+  c, a ↦ c ▷ (True ↦ a; False ↦ a)
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. Bool × A → A
+  _, a ↦ a
+```
+
+## SCRIPT_ARM
+
+Group: syntax
+
+A choice in a pure expression cannot run a task.
+
+Fix: handle a task directly in a step with `← task ▷ (✗ e ⇒ recover e)`, or give a value with `↦`.
 
 ## SCRIPT_FAILED
 
@@ -2287,6 +3755,50 @@ report : ∀ A. A × Shape A → Text
   x, wanted ↦ encode x wanted
 ```
 
+## SHARED_FACTOR
+
+Group: faster
+
+The same factor is multiplied twice.
+
+Fix: add first, and multiply once.
+
+```wrong in heron lint
+gives example
+
+example : ℤ × ℤ × ℤ → ℤ
+  a, b, c ↦ a * b + a * c
+```
+
+```right in heron lint
+gives example
+
+example : ℤ × ℤ × ℤ → ℤ
+  a, b, c ↦ a * (b + c)
+```
+
+## SHIFTED_TWICE
+
+Group: clearer
+
+Two shifts by constants are one shift.
+
+Fix: shift once.
+
+```wrong in heron lint --deep
+gives example
+
+example : ℤ → ℤ
+  x ↦ (x ≫ 3) ≫ 5
+```
+
+```right in heron lint --deep
+gives example
+
+example : ℤ → ℤ
+  x ↦ x ≫ 8
+```
+
 ## SIZE_NEGATIVE
 
 Group: running programs
@@ -2319,6 +3831,134 @@ Every step copies all the text that comes after it, so the time grows with the s
 
 Fix: build the text from the left, or join a list of parts.
 
+## SMALLER_BY_HAND
+
+Group: clearer
+
+This choice gives the smaller of two numbers.
+
+Fix: use `smaller`.
+
+```wrong in heron lint --deep
+gives example
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+```
+
+```right in heron lint --deep
+gives example
+
+use std/number/integer (smaller)
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ smaller a b
+```
+
+## SMALLEST_BY_BITS
+
+Group: simpler
+
+Half of the sum without the distance is the smaller number.
+
+Fix: use `smaller`.
+
+```wrong in heron lint
+gives example
+
+use std/number/integer (absolute)
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ (a + b - absolute (a - b)) / 2
+```
+
+```right in heron lint
+gives example
+
+use std/number/integer (smaller)
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ smaller a b
+```
+
+## SORTED_THEN_FIRST
+
+Group: faster
+
+The whole list is sorted for its smallest item.
+
+Fix: use `smallest`, which looks at each item once.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (first, sorted)
+
+example : ∀ (A =). List A → Maybe A
+  xs ↦ first (sorted xs)
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (smallest)
+
+example : ∀ (A =). List A → Maybe A
+  xs ↦ smallest xs
+```
+
+## SORTED_THEN_LAST
+
+Group: faster
+
+The whole list is sorted for its largest item.
+
+Fix: use `largest`, which looks at each item once.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (last, sorted)
+
+example : ∀ (A =). List A → Maybe A
+  xs ↦ last (sorted xs)
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (largest)
+
+example : ∀ (A =). List A → Maybe A
+  xs ↦ largest xs
+```
+
+## SORTED_TWICE
+
+Group: faster
+
+The list is already sorted.
+
+Fix: sort it once.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (sorted)
+
+example : ∀ (A =). List A → List A
+  xs ↦ sorted (sorted xs)
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (sorted)
+
+example : ∀ (A =). List A → List A
+  xs ↦ sorted xs
+```
+
 ## STACK_EXHAUSTED
 
 Group: running programs
@@ -2326,6 +3966,32 @@ Group: running programs
 A function called itself too many times before the first call was done.
 
 Fix: let the last thing a rule does be the call, and carry the result along as an input.
+
+## START_CUT_TO_COMPARE
+
+Group: clearer
+
+A new text is made only to be compared with the start of another.
+
+Fix: use `starts_with`.
+
+```wrong in heron lint --deep
+gives example
+
+use std/text/text as texts
+
+example : Text × Text → Bool
+  t, s ↦ texts.take t (scalars s) = s
+```
+
+```right in heron lint --deep
+gives example
+
+use std/text/text as texts
+
+example : Text × Text → Bool
+  t, s ↦ texts.starts_with t s
+```
 
 ## START_MISSING
 
@@ -2405,6 +4071,124 @@ The other side said nothing in the time that was given.
 
 Fix: ask again, or give more time.
 
+## SUM_FROM_BITS
+
+Group: simpler
+
+The bits that differ, and twice the bits that are shared, make the sum.
+
+Fix: add the numbers.
+
+```wrong in heron lint
+gives example
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ (a ⊕ b) + 2 * (a ∧ b)
+```
+
+```right in heron lint
+gives example
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ a + b
+```
+
+## SUM_OF_A_RANGE
+
+Group: simpler
+
+The numbers from 1 to n add up to n * (n + 1) / 2, as Gauss found at school.
+
+Fix: work out the sum without the list.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (range, sum)
+
+example : ℕ → ℤ
+  n ↦ sum (range 1 n)
+```
+
+```right in heron lint
+gives example
+
+example : ℕ → ℤ
+  n ↦ n * (n + 1) / 2
+```
+
+## SUM_OF_CUBES
+
+Group: simpler
+
+The cubes from 1 to n add up to the square of the sum of the numbers from 1 to n.
+
+Fix: work out the sum without the list.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (range, sum)
+
+example : ℕ → ℤ
+  n ↦ sum (map (range 1 n) (x ↦ x^3))
+```
+
+```right in heron lint
+gives example
+
+example : ℕ → ℤ
+  n ↦ (n * (n + 1) / 2)^2
+```
+
+## SUM_OF_ODD_NUMBERS
+
+Group: simpler
+
+The first n odd numbers add up to the square of n.
+
+Fix: write `n * n`.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (range, sum)
+
+example : ℕ → ℤ
+  n ↦ sum (map (range 1 n) (x ↦ 2 * x - 1))
+```
+
+```right in heron lint
+gives example
+
+example : ℕ → ℤ
+  n ↦ n * n
+```
+
+## SUM_OF_SQUARES
+
+Group: simpler
+
+The squares from 1 to n add up to n * (n + 1) * (2 * n + 1) / 6.
+
+Fix: work out the sum without the list.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (range, sum)
+
+example : ℕ → ℤ
+  n ↦ sum (map (range 1 n) (x ↦ x * x))
+```
+
+```right in heron lint
+gives example
+
+example : ℕ → ℤ
+  n ↦ n * (n + 1) * (2 * n + 1) / 6
+```
+
 ## SYNTAX
 
 Group: syntax
@@ -2439,6 +4223,30 @@ x = Som 1
 
 ```right
 x = Some 1
+```
+
+## TAKEN_AND_DROPPED
+
+Group: simpler
+
+The first items of a list, followed by the others, are the whole list.
+
+Fix: use the list itself.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (drop, take)
+
+example : ∀ A. List A × ℤ → List A
+  xs, n ↦ take xs n ⧺ drop xs n
+```
+
+```right in heron lint
+gives example
+
+example : ∀ A. List A × ℤ → List A
+  xs, _ ↦ xs
 ```
 
 ## TASK_GROUP
@@ -2560,6 +4368,28 @@ f : ℤ → ℤ
   n ↦ n
 ```
 
+## TURNED_BY_HAND
+
+Group: simpler
+
+Two shifts and a join turn a number round, which the processor does in one instruction.
+
+Fix: use `⋘`.
+
+```wrong in heron lint
+gives example
+
+example : ℤ mod 2^32 → ℤ mod 2^32
+  x ↦ (x ≪ 7) ∨ (x ≫ 25)
+```
+
+```right in heron lint
+gives example
+
+example : ℤ mod 2^32 → ℤ mod 2^32
+  x ↦ x ⋘ 7
+```
+
 ## TYPE_CIRCULAR
 
 Group: types
@@ -2640,6 +4470,28 @@ f : Text → ℤ
   _ ↦ 1
 ```
 
+## UNION_FROM_BITS
+
+Group: simpler
+
+The sum without the shared bits is the union of the bits.
+
+Fix: use `∨`.
+
+```wrong in heron lint
+gives example
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ a + b - (a ∧ b)
+```
+
+```right in heron lint
+gives example
+
+example : ℤ × ℤ → ℤ
+  a, b ↦ a ∨ b
+```
+
 ## UNREACHABLE
 
 Group: running programs
@@ -2712,4 +4564,30 @@ f : ∀ Text. Text → Text
 ```right
 f : ∀ A. A → A
   a ↦ a
+```
+
+## ZIPPED_THEN_MAPPED
+
+Group: faster
+
+Pairs are made only to be taken apart again.
+
+Fix: use `zip_with`.
+
+```wrong in heron lint
+gives example
+
+use std/data/list (zip)
+
+example : ∀ A B C. List A × List B × (A × B → C) → List C
+  xs, ys, f ↦ map (zip xs ys) (x, y ↦ f x y)
+```
+
+```right in heron lint
+gives example
+
+use std/data/list (zip_with)
+
+example : ∀ A B C. List A × List B × (A × B → C) → List C
+  xs, ys, f ↦ zip_with xs ys f
 ```

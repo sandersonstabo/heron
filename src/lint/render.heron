@@ -1,0 +1,287 @@
+gives Origin ⊎, reach, Held ⊎, Scope ⊎, origin_of, plain_scope, holding, instantiated, shown, slice, level, wrapped, folded, sits_loose, written_as, certainly, is_awkward
+
+use data/list
+use data/table
+use names/scope (shown_name)
+use problem (copy_step)
+use syntax/extent (Extent, extent, spans)
+use syntax/extent as marks
+use syntax/mention (bound_in)
+use syntax/parser (level_of)
+use syntax/token
+use syntax/tree
+use std/data/list (sorted_by, zip, find_first, count, last)
+use std/text/text (drop, take)
+
+Origin = Origin {source : Text, spans : List marks.Span}
+Held   = Held {expr : Expr, scope : Scope}
+Scope  = Scope {held : Table Held, preferred : Table Text, origin : Origin, shift : ℤ}
+Piece  = Piece {from : ℤ, to : ℤ, new : Text}
+
+atomic  = 14
+applied = 13
+
+origin_of : Text → Origin
+  source ↦ Origin {source, spans = spans source}
+
+plain_scope : Origin → Scope
+  origin ↦ Scope {held = Empty, preferred = Empty, origin, shift = 0}
+
+holding : Origin × Table Expr × Table Text × Origin → Scope
+  template, holes, preferred, user ↦ Scope {held = mapped_values holes (e ↦ Held e (plain_scope user)), preferred, origin = template, shift = copy_step}
+
+reach : Origin × Expr → Extent
+  origin, e ↦ extent origin.spans e ▷ (from, to ↦ (between origin from (from + 1) = "." ▷ (True ↦ word_before origin from; False ↦ from), to))
+
+word_before : Origin × ℤ → ℤ
+  origin, at ↦ last (keep origin.spans (s ↦ s.from < at ∧ s.to > s.from)) ▷ (Some s ↦ s.from; None ↦ at)
+
+slice : Origin × Expr → Text
+  origin, e ↦ reach origin e ▷ (from, to ↦ drop (take origin.source to) from)
+
+is_plain_scope : Scope → Bool
+  scope ↦ scope.held ▷ (Empty ↦ True; _ ↦ False)
+
+instantiated : Scope × Expr → Expr
+  trust finishes
+  scope, e            ↦ e   when is_plain_scope scope
+  scope, Name at [w]  ↦ find scope.held w ▷ (Some h ↦ h.expr ▷ (Name 0 ws ↦ Name (at + scope.shift) ws; _ ↦ instantiated h.scope h.expr); None ↦ Name (at + scope.shift) [w])
+  scope, e            ↦ folded scope e ▷ (
+      Some n ↦ written_number (place_of e + scope.shift) n;
+      None ↦ e ▷ (
+          Apply at (Name b [w]) es ↦ reduced scope w es ▷ (
+          Some (inner, body) ↦ instantiated inner body;
+          None ↦ Apply (at + scope.shift) (instantiated scope (Name b [w])) (map es (x ↦ instantiated scope x)));
+          Apply at f es ↦ Apply (at + scope.shift) (instantiated scope f) (map es (x ↦ instantiated scope x));
+          Name at ws ↦ Name (at + scope.shift) ws;
+          Tag at w ↦ Tag (at + scope.shift) w;
+          Constant at c ↦ Constant (at + scope.shift) c;
+          Unary at w a ↦ Unary (at + scope.shift) w (instantiated scope a);
+          Binary at w a b ↦ Binary (at + scope.shift) w (instantiated scope a) (instantiated scope b);
+          Tuple at es ↦ Tuple (at + scope.shift) (map es (x ↦ instantiated scope x));
+          Items at es ↦ Items (at + scope.shift) (map es (x ↦ instantiated scope x));
+          Choice at cs ↦ Choice (at + scope.shift) (map cs (c ↦ clause_instantiated scope c))))
+
+written_number : ℤ × ℤ → Expr
+  at, n  ↦ Unary at "-" (Constant (at + 1) (Whole (-n)))   when n < 0
+  at, n  ↦ Constant at (Whole n)
+
+clause_instantiated : Scope × Clause → Clause
+  trust finishes
+  scope, Clause at handles ps out guard ls  ↦ Clause (at + scope.shift) handles (map ps (p ↦ renamed inner p)) (out ▷ (Gives e ↦ Gives (instantiated inner e); Fails e ↦ Fails (instantiated inner e))) (guard ▷ (Some g ↦ Some (instantiated inner g); None ↦ None)) (map ls (Let b p e ↦ Let (b + scope.shift) (renamed inner p) (instantiated inner e)))
+      where inner = under scope ps ls (out ▷ (Gives e ↦ e; Fails e ↦ e))
+
+renamed : Scope × Pattern → Pattern
+  scope, Bind at w       ↦ Bind (at + scope.shift) (new_name scope w)
+  scope, Tagged at w ps  ↦ Tagged (at + scope.shift) w (map ps (p ↦ renamed scope p))
+  scope, Pair at ps      ↦ Pair at (map ps (p ↦ renamed scope p))
+  scope, Several at ps   ↦ Several at (map ps (p ↦ renamed scope p))
+  scope, Prepend at a b  ↦ Prepend at (renamed scope a) (renamed scope b)
+  scope, Among at p set  ↦ Among at (renamed scope p) set
+  _, p                   ↦ p
+
+new_name : Scope × Text → Text
+  scope, w ↦ find scope.held w ▷ (Some (Held (Name _ [v]) _) ↦ v; _ ↦ w)
+
+under : Scope × List Pattern × List Local × Expr → Scope
+  scope, ps, ls, body ↦ scope {held = fold names scope.held (table, (_, w) ↦ put table w (Held (Name 0 [free_name scope (wished_name scope w body) 9]) (plain_scope scope.origin)))}
+      where names = flatten (map ps bound_in) ⧺ flatten (map ls (Let _ p _ ↦ bound_in p))
+
+wished_name : Scope × Text × Expr → Text
+  scope, w, body ↦ find scope.preferred w ▷ (
+      Some v ↦ v when v ≠ "_";
+      _ ↦ given_names scope w body ▷ (v ∷ _ ↦ v; [] ↦ w))
+
+given_names : Scope × Text × Expr → List Text
+  trust finishes
+  scope, w, Apply _ (Name _ [f]) es  ↦ (find scope.held f ▷ (
+      Some (Held (Choice _ [Clause _ False ps _ None []]) _) ↦ flatten (map (zip ps es) ((p, e) ↦ (p, e) ▷ (Bind _ v, Name _ [x] ↦ x = w ▷ (True ↦ [v]; False ↦ []); _, _ ↦ [])));
+      _ ↦ [])) ⧺ flatten (map es (e ↦ given_names scope w e))
+  scope, w, Apply _ _ es             ↦ flatten (map es (e ↦ given_names scope w e))
+  scope, w, Binary _ _ a b           ↦ given_names scope w a ⧺ given_names scope w b
+  scope, w, Unary _ _ a              ↦ given_names scope w a
+  scope, w, Tuple _ es               ↦ flatten (map es (e ↦ given_names scope w e))
+  scope, w, Items _ es               ↦ flatten (map es (e ↦ given_names scope w e))
+  _, _, _                            ↦ []
+
+free_name : Scope × Text × ℤ → Text
+  scope, w, left  ↦ free_name scope (w ⧺ "1") (left - 1)   when left > 0 ∧ any (entries scope.held) (v, h ↦ v ≠ w ∧ contains (free_in h.expr []) w)
+  _, w, _         ↦ w
+
+free_in : Expr × List Text → List Text
+  trust finishes
+  Name _ [w], own      ↦ contains own w ▷ (True ↦ []; False ↦ [w])
+  Apply _ f es, own    ↦ free_in f own ⧺ flatten (map es (e ↦ free_in e own))
+  Unary _ _ e, own     ↦ free_in e own
+  Binary _ _ a b, own  ↦ free_in a own ⧺ free_in b own
+  Tuple _ es, own      ↦ flatten (map es (e ↦ free_in e own))
+  Items _ es, own      ↦ flatten (map es (e ↦ free_in e own))
+  Choice _ cs, own     ↦ flatten (map cs (Clause _ _ ps out guard ls ↦ (map (flatten (map ps bound_in) ⧺ flatten (map ls (Let _ p _ ↦ bound_in p))) (_, w ↦ w) ⧺ own) ▷ (inner ↦
+      free_in (out ▷ (Gives e ↦ e; Fails e ↦ e)) inner ⧺ (guard ▷ (Some g ↦ free_in g inner; None ↦ [])) ⧺ flatten (map ls (Let _ _ e ↦ free_in e inner)))))
+  _, _                 ↦ []
+
+reduced : Scope × Text × List Expr → Maybe (Scope × Expr)
+  scope, w, es ↦ find scope.held w ▷ (
+      Some (Held (Choice _ [Clause _ False ps (Gives body) None []]) inner) ↦ #ps = #es ∧ every ps is_simple ▷ (
+      True ↦ Some (inner {held = fold (zip ps es) inner.held (table, (p, e) ↦ p ▷ (Bind _ v ↦ put table v (Held e scope); _ ↦ table))}, body);
+      False ↦ None);
+      _ ↦ None)
+
+is_simple : Pattern → Bool
+  Bind _ _  ↦ True
+  Any _     ↦ True
+  _         ↦ False
+
+folded : Scope × Expr → Maybe ℤ
+  scope, Binary _ w a b  ↦ (literal scope a, literal scope b) ▷ (Some x, Some y ↦ calculated w x y; _, _ ↦ None)
+  _, _                   ↦ None
+
+literal : Scope × Expr → Maybe ℤ
+  trust finishes
+  _, Constant _ (Whole n)  ↦ Some n
+  scope, Name _ [w]        ↦ find scope.held w ▷ (Some h ↦ literal h.scope h.expr; None ↦ None)
+  scope, Unary _ "-" e     ↦ literal scope e ▷ (Some n ↦ Some (-n); None ↦ None)
+  scope, Binary _ w a b    ↦ (literal scope a, literal scope b) ▷ (Some x, Some y ↦ calculated w x y; _, _ ↦ None)
+  _, _                     ↦ None
+
+calculated : Text × ℤ × ℤ → Maybe ℤ
+  "+", a, b    ↦ Some (a + b)
+  "-", a, b    ↦ Some (a - b)
+  "*", a, b    ↦ Some (a * b)
+  "∧", a, b    ↦ Some (a ∧ b)
+  "∨", a, b    ↦ Some (a ∨ b)
+  "⊕", a, b    ↦ Some (a ⊕ b)
+  "/", a, b    ↦ Some (a / b)              when b ≠ 0
+  "mod", a, b  ↦ Some (a mod b)            when b ≠ 0
+  "≪", a, b    ↦ Some (a * power_of 2 b)   when b ∈ 0‥256
+  "≫", a, b    ↦ Some (a / power_of 2 b)   when b ∈ 0‥256
+  "^", a, b    ↦ Some (power_of a b)       when b ∈ 0‥256
+  _, _, _      ↦ None
+
+power_of : ℤ × ℤ → ℤ
+  a, n  ↦ a * power_of a (n - 1)   when n > 0
+  _, _  ↦ 1
+
+level : Origin × Expr → ℤ
+  origin, Apply at _ _  ↦ token_at origin at ▷ (Some (Mark "▷") ↦ 0; Some (Mark w) ↦ w = "[" ∨ w = "(" ∨ w = "{" ▷ (True ↦ applied; False ↦ #(bytes w) > 0 ▷ (True ↦ level_of w; False ↦ applied)); Some (Word "mod") ↦ 12; _ ↦ applied)
+  _, Binary _ w _ _     ↦ level_of w
+  _, Unary _ "¬" _      ↦ 5
+  _, Unary _ "-" _      ↦ 12
+  _, Unary _ w _        ↦ w = "#" ▷ (True ↦ applied; False ↦ atomic)
+  _, _                  ↦ atomic
+
+token_at : Origin × ℤ → Maybe Token
+  origin, at ↦ find_first origin.spans (s ↦ s.from = at ∧ s.to > at) ▷ (Some s ↦ Some s.token; None ↦ None)
+
+wrapped : Text × ℤ × ℤ → Text
+  t, has, wants  ↦ "(" ⧺ t ⧺ ")"   when has < wants
+  t, _, _        ↦ t
+
+shown : Scope × Expr → Text × ℤ
+  trust finishes
+  scope, Name _ [w]  ↦ find scope.held w ▷ (Some h ↦ h.expr ▷ (Name 0 [v] ↦ (find scope.preferred v ▷ (Some t ↦ t; None ↦ shown_name v), atomic); _ ↦ shown h.scope h.expr); None ↦ (w, atomic))   when find scope.held w ≠ None
+  scope, e           ↦ is_plain_scope scope ▷ (
+      True ↦ unchanged scope.origin e;
+      False ↦ folded scope e ▷ (
+          Some n ↦ (decimal n, n < 0 ▷ (True ↦ 12; False ↦ atomic));
+          None ↦ e ▷ (
+              Apply _ (Name _ [w]) es ↦ reduced scope w es ▷ (
+              Some (inner, body) ↦ shown inner body;
+              None ↦ rebuilt scope e);
+              _ ↦ rebuilt scope e)))
+
+unchanged : Origin × Expr → Text × ℤ
+  origin, Choice _ [Clause _ _ ps (Gives body) None []]  ↦ ("(" ⧺ join (map ps bare_pattern) ", " ⧺ " ↦ " ⧺ slice origin body ⧺ ")", atomic)   when every ps (p ↦ place_in p = 0)
+  origin, e  ↦ (slice origin e, level origin e)
+
+bare_pattern : Pattern → Text
+  Bind _ w  ↦ w
+  _         ↦ "_"
+
+place_in : Pattern → ℤ
+  Bind at _  ↦ at
+  Any at     ↦ at
+  _          ↦ 1
+
+rebuilt : Scope × Expr → Text × ℤ
+  trust finishes
+  scope, e  ↦ (with_pieces scope.origin (reach scope.origin e) (pieces scope e), level scope.origin e)
+
+with_pieces : Origin × Extent × List Piece → Text
+  origin, (from, to), pieces ↦ fold ordered ("", from) ((t, at), p ↦ (t ⧺ between origin at p.from ⧺ p.new, p.to)) ▷ (t, at ↦ t ⧺ between origin at to)
+      where ordered = sorted_by pieces (a, b ↦ a.from ≤ b.from)
+
+between : Origin × ℤ × ℤ → Text
+  origin, from, to ↦ drop (take origin.source to) from
+
+child : Scope × Expr × ℤ → Piece
+  trust finishes
+  scope, e, wants  ↦ reach scope.origin e ▷ (from, to ↦ shown scope e ▷ (t, has ↦ Piece {from, to, new = is_enclosed scope.origin from to ▷ (True ↦ t; False ↦ wrapped t has wants)}))
+
+is_enclosed : Origin × ℤ × ℤ → Bool
+  origin, from, to ↦ between origin (from - 1) from = "(" ∧ between origin to (to + 1) = ")"
+
+pieces : Scope × Expr → List Piece
+  trust finishes
+  scope, Apply at f es   ↦ level scope.origin (Apply at f es) = 0 ▷ (
+      True ↦ child scope f 1 ∷ map es (e ↦ child scope e (#es = 1 ▷ (True ↦ 0; False ↦ atomic)));
+      False ↦ child scope f atomic ∷ map es (e ↦ child scope e atomic))
+  scope, Unary _ w a     ↦ [child scope a (w = "¬" ▷ (True ↦ 5; False ↦ atomic))]
+  scope, Binary _ w a b  ↦ level_of w ▷ (l ↦ [child scope a ((l = 5 ∨ l = 6 ∨ l = 2) ∧ ¬ is_chain scope w a ▷ (True ↦ l + 1; False ↦ l)), child scope b (l = 2 ∨ l = 6 ∨ is_chain scope w b ▷ (True ↦ l; False ↦ l + 1))])
+  scope, Tuple _ es      ↦ map es (e ↦ child scope e 0)
+  scope, Items _ es      ↦ map es (e ↦ child scope e 0)
+  scope, Choice _ cs     ↦ flatten (map cs (c ↦ clause_pieces scope c))
+  _, _                   ↦ []
+
+is_chain : Scope × Text × Expr → Bool
+  scope, w, e ↦ contains ["+", "*", "∧", "∨", "⧺", "⊕"] w ∧ (instantiated scope e ▷ (Binary _ v _ _ ↦ v = w; _ ↦ False))
+
+clause_pieces : Scope × Clause → List Piece
+  trust finishes
+  scope, Clause _ _ ps out guard ls  ↦ flatten (map ps (p ↦ map (bound_in p) (at, w ↦ Piece {from = at, to = at + scalars w, new = new_name inner w}))) ⧺ [child inner (out ▷ (Gives e ↦ e; Fails e ↦ e)) 0] ⧺ (guard ▷ (Some g ↦ [child inner g 0]; None ↦ [])) ⧺ map ls (Let _ _ e ↦ child inner e 0)
+      where inner = under scope ps ls (out ▷ (Gives e ↦ e; Fails e ↦ e))
+
+sits_loose : Origin × Extent → Bool
+  origin, (from, to) ↦ ends_before (find_first origin.spans (s ↦ s.from ≥ to)) ∧ starts_after (keep origin.spans (s ↦ s.from < from))
+
+ends_before : Maybe marks.Span → Bool
+  Some s  ↦ s.token ▷ (Mark w ↦ contains [")", "]", "}", ";", ",", "✗"] w; Word w ↦ w = "when" ∨ w = "where"; Top ↦ True; Line ↦ True; Step ↦ True; End ↦ True; _ ↦ False)
+  None    ↦ True
+
+starts_after : List marks.Span → Bool
+  before ↦ reverse before ▷ (
+      s ∷ _ ↦ s.token ▷ (Mark w ↦ contains ["(", "[", "↦", ";", ",", "=", "✗", "!", "⇒", "←"] w; Word w ↦ w = "when"; _ ↦ False);
+      [] ↦ False)
+
+written_as : Origin × Expr × Scope × Expr → Text
+  user, old, scope, new ↦ shown scope new ▷ (t, has ↦ sits_loose user (reach user old) ▷ (True ↦ t; False ↦ wrapped t has (level user old = 0 ▷ (True ↦ 0; False ↦ level user old))))
+
+certainly : Scope × Expr → Maybe Bool
+  scope, Binary _ "∧" a b  ↦ (certainly scope a, certainly scope b) ▷ (Some x, Some y ↦ Some (x ∧ y); _, _ ↦ None)
+  scope, Binary _ "∨" a b  ↦ (certainly scope a, certainly scope b) ▷ (Some x, Some y ↦ Some (x ∨ y); _, _ ↦ None)
+  scope, Unary _ "¬" a     ↦ certainly scope a ▷ (Some x ↦ Some (¬ x); None ↦ None)
+  scope, Binary _ "≠" (Name _ [w]) (Constant _ (Phrase t))  ↦ find scope.held w ▷ (Some (Held (Constant _ (Phrase s)) _) ↦ Some (s ≠ t); _ ↦ None)
+  scope, Binary _ w a b    ↦ (literal scope a, literal scope b) ▷ (
+      Some x, Some y ↦ (w ▷ ("=" ↦ Some (x = y); "≠" ↦ Some (x ≠ y); "<" ↦ Some (x < y); "≤" ↦ Some (x ≤ y); ">" ↦ Some (x > y); "≥" ↦ Some (x ≥ y); _ ↦ None));
+      _, _ ↦ None)
+  _, _                     ↦ None
+
+is_awkward : Scope × Expr → Bool
+  trust finishes
+  scope, Apply _ (Name _ [w]) es  ↦ any es (e ↦ is_awkward scope e) ∨ (find scope.held w ▷ (
+      Some (Held (Choice _ [Clause _ False ps (Gives body) None []]) _) ↦ #ps ≠ #es ∨ any (zip ps es) ((p, e) ↦ is_repeated p e body);
+      Some (Held (Choice _ _) _) ↦ True;
+      _ ↦ False))
+  scope, Apply _ f es             ↦ is_awkward scope f ∨ any es (e ↦ is_awkward scope e)
+  scope, Unary _ _ e              ↦ is_awkward scope e
+  scope, Binary _ _ a b           ↦ is_awkward scope a ∨ is_awkward scope b
+  scope, Tuple _ es               ↦ any es (e ↦ is_awkward scope e)
+  scope, Items _ es               ↦ any es (e ↦ is_awkward scope e)
+  scope, Choice _ cs              ↦ any cs (Clause _ _ _ out _ _ ↦ is_awkward scope (out ▷ (Gives e ↦ e; Fails e ↦ e)))
+  _, _                            ↦ False
+
+is_repeated : Pattern × Expr × Expr → Bool
+  Any _, _, _            ↦ False
+  Bind _ _, Name _ _, _  ↦ False
+  Bind _ w, _, body      ↦ count (free_in body []) (v ↦ v = w) > 1
+  _, _, _                ↦ True

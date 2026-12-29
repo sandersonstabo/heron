@@ -1,0 +1,110 @@
+gives Advice ⊎, Workplace ⊎, advised, reported
+
+use check/known (type Known, with_signs, SignatureInfo)
+use check/unfold (rules_in, Rules)
+use data/list
+use data/table
+use core/term (Def)
+use finding (Edit)
+use fuzz/world
+use lint/cost
+use lint/lead
+use lint/probe
+use lint/trial
+use generate/whole (definitions_from, Source)
+use names/resolve (Item)
+use problem
+use std/data/list (find_first, flat_map, numbered)
+use syntax/tree
+
+Advice    = Advice {lead : Lead, evidence : Evidence, price : Maybe Price}
+Workplace = Workplace {known : Known, items : List Item, check : Known × Item → Maybe Item, shop : Shop, world : Known × List Item × (Item → Bool) → World, tries : ℤ, steps : ℤ}
+Job       = Job {sheet : Sheet, lead : Lead, probes : List Probe}
+
+advised : Workplace × List (Sheet × List Item) → List Advice
+  place, sheets ↦ jobs_from place (flatten (map∥ sheets (sheet, items ↦ flat_map items (item ↦ map (leads_in place.shop sheet item) (lead ↦ (sheet, lead)))))) ▷ ([] ↦ []; jobs ↦ kept_apart (tried place jobs) [])
+
+kept_apart : List Advice × List Advice → List Advice
+  [], kept          ↦ reverse kept
+  one ∷ rest, kept  ↦ kept_apart rest (any kept (other ↦ overlaps one.lead other.lead) ▷ (True ↦ kept; False ↦ one ∷ kept))
+
+overlaps : Lead × Lead → Bool
+  a, b ↦ any a.edits (x ↦ any b.edits (y ↦ x.file = y.file ∧ x.to > x.from ∧ y.to > y.from ∧ x.from < y.to ∧ y.from < x.to))
+
+jobs_from : Workplace × List (Sheet × Lead) → List Job
+  place, found ↦ flatten (map∥ (numbered found) (n, (sheet, lead) ↦ revised place.shop sheet lead ▷ (
+      Some (item, kept) ↦ [Job {sheet, lead = kept, probes = probes_for place.known n kept item}];
+      None ↦ [])))
+
+tried : Workplace × List Job → List Advice
+  place, jobs ↦ flatten (map∥ checked (job ↦ judged place world rules reached job))
+      where extra = flat_map jobs (job ↦ flat_map job.probes (probe ↦ probe.extra)),
+            known = with_signs place.known (fold extra place.known.signs (signs, Trialling w sign _ ↦ put signs w (Current sign))),
+            ready = fold (map∥ extra (Trialling w _ item ↦ (w, place.check known item))) Empty (table, (w, result) ↦ result ▷ (Some item ↦ put table w item; None ↦ table)),
+            checked = keep (map jobs (job ↦ job {probes = keep job.probes (probe ↦ every probe.extra (Trialling w _ _ ↦ find ready w ≠ None))})) (job ↦ job.probes ≠ []),
+            wanted = fold checked Empty (table, job ↦ fold job.probes table (inner, probe ↦ fold probe.wanted inner (last, w ↦ put last w ()))),
+            world = place.world known (map (entries ready) (_, item ↦ item)) (item ↦ is_wanted wanted item),
+            rules = rules_in world.known world.sound, reached = definitions_from world.known world.sound
+
+is_wanted : Table 𝟙 × Item → Bool
+  wanted, Item _ (Signature _ w _ _)  ↦ find wanted w ≠ None
+  _, _                                ↦ False
+
+judged : Workplace × World × Rules × Source × Job → List Advice
+  place, world, rules, reached, job ↦ first_answer world job.probes place ▷ (
+      Agrees evidence work ↦ price_of world reached job ▷ (price ↦ is_worth job.lead work price ▷ (
+          True ↦ [Advice {lead = job.lead, evidence = proved_same rules job.lead ▷ (True ↦ Proved; False ↦ evidence), price}];
+          False ↦ []));
+      _ ↦ [])
+
+is_worth : Lead × Work × Maybe Price → Bool
+  lead, work, price ↦ lead.claim ▷ (
+      Quicker ↦ price ▷ (Some found ↦ is_cheaper found; None ↦ work.after < work.before);
+      Shorter ↦ lead.at ▷ (from, to ↦ scalars lead.new ≤ to - from);
+      Only ↦ True)
+
+price_of : World × Source × Job → Maybe Price
+  world, reached, job ↦ job.lead.claim = Quicker ▷ (
+      True ↦ find_first job.probes (probe ↦ probe.cost ≠ None) ▷ (
+      Some (Probe {file, cost = Some (old, new)}) ↦ item_named world old ▷ (
+      Some (Item _ d) ↦ subject_of world.known file None d ▷ ([subject] ↦ priced (setting_for world file) subject new (w ↦ definitions_for reached w); _ ↦ None);
+      None ↦ None);
+      _ ↦ None);
+      False ↦ None)
+
+definitions_for : Source × Text → List Def
+  Checked reached, w  ↦ reached [w]
+  _, _                ↦ []
+
+item_named : World × Text → Maybe Item
+  world, w ↦ find_first world.items (Item _ d ↦ d ▷ (Signature _ v _ _ ↦ v = w; _ ↦ False))
+
+first_answer : World × List Probe × Workplace → Verdict
+  _, [], _                    ↦ Unsure
+  world, probe ∷ rest, place  ↦ answer_to world probe place ▷ (Unsure ↦ first_answer world rest place; found ↦ found)
+
+answer_to : World × Probe × Workplace → Verdict
+  world, probe, place ↦ item_named world probe.old ▷ (
+      Some (Item file d) ↦ subject_of world.known file None d ▷ (
+      [subject] ↦ compared_with (setting_for world file) subject (subject.runner = subject.name ▷ (True ↦ probe.new; False ↦ runner_of probe.new)) place.tries place.steps;
+      _ ↦ Unsure);
+      None ↦ Unsure)
+
+reported : (Text → Text) × Advice → Reported
+  reason, advice ↦ Reported (file_of lead.item) (Explained (Problem from lead.code (reason lead.code)) (Why ("this is " ⧺ said advice.evidence) Nowhere ∷ (advice.price ▷ (Some price ↦ [Why (price_said price) Nowhere]; None ↦ []))) (Suggest ("write `" ⧺ lead.new ⧺ "`" ⧺ added lead.edits)))
+      where lead = advice.lead, (from, _) = lead.at
+
+file_of : Item → Text
+  Item file _ ↦ file
+
+added : List Edit → Text
+  edits ↦ edits ▷ (_ ∷ Edit _ _ _ new ∷ _ ↦ " and add `" ⧺ without_breaks new ⧺ "`"; _ ↦ "")
+
+without_breaks : Text → Text
+  t ↦ t ▷ unbroken
+
+unbroken : Char ⇝¹ Text
+  Reading ""
+  Reading t ? ⊣     ! t
+  Reading t ? '\n'  ⇒ Reading t
+  Reading t ? c     ⇒ Reading (t ⧺ text c)
