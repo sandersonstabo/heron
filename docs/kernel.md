@@ -27,8 +27,8 @@ t      ::= n | x | global g | k(t*) | [t*] | ⟨t*⟩
 Here `n` is any integer. A local `x` and a global `g` are different names.
 Each family `D`, constructor `K` and global has a unique name in its own namespace.
 A type parameter `α` with a final `=` requires an ordered type at each instantiation. Its scope is one declaration.
-The fields of a constructor have well-formed types over its parameters, with no arrow in the declaration.
-A field can still receive a function through a parameter. Families may refer to one another.
+The fields of a constructor have well-formed types over its parameters. Families may refer to one another.
+A field may hold a function, but a family may not come back to itself through an arrow. [Levels](../src/kernel/levels.heron) decide this, as said under what remains to prove.
 Data values are finite even when the declaration is recursive.
 
 `()` is the empty product. `𝟘` has no constructors. `Bool` has `False` then `True`.
@@ -55,7 +55,7 @@ The following rules add the failures of the immediate expressions they evaluate,
 | `x` | It has its local type and an empty row. |
 | `global g` | It has a fresh instance of the scheme of `g` and an empty row. |
 | `tuple(ts)` | Its type is the product of the types of `ts`. |
-| `K(ts)` | Instantiate the family once. The arguments have exactly the field types. The result has the instantiated family type. |
+| `K(ts)` | Instantiate the family once. The arguments fit the field types. The result has the instantiated family type. |
 | `[ts]` | All item types fit a common type `A`. The result is a `List A`. |
 | `⟨ts⟩` | All item types fit a common unrestricted type `A`. The result is an `Array A`. |
 | `λ arms` | Check the arms from `A` to `B` with row `E`. The function has type `A → B ✗ E`. Making it has an empty row. |
@@ -142,7 +142,7 @@ All operations below are strict except boolean conjunction and disjunction. They
 * `hide` turns a number into a `Secret` and `reveal` turns one into a `ℤ`. Both return their argument, and work on whole arrays too.
   Negation, `+`, `-`, `*`, `¬`, `∧`, `∨` and `⊕` take operands of one type and return it. Shifts do the same with a count in `ℤ`.
   Division and remainder return the type of the dividend if the divisor is a positive numeral, which for division must be a power of two.
-  Every other operation that takes a number needs a `ℤ`. A type that contains a `Secret`, also in a field of a sum, has no comparison.
+  Every other operation that takes a number needs a `ℤ`. A type that contains a `Secret` or an arrow, also in a field of a sum, has no comparison.
 * [Floats](../src/kernel/float.heron) are bit patterns of IEEE 754 binary32 or binary64, kept as natural numbers. They have no comparison by `order`, `=` or `≠`.
   A pattern means an exact fraction with a sign, an infinity or no number. Without the sign, larger patterns are larger values.
   An operation works on the exact fractions. It then takes the nearest pattern, and the even one of two that are equally near.
@@ -234,11 +234,12 @@ A cycle becomes one group. The kernel rechecks the result independently.
   Calls where it certainly goes down are settled. Repeat for the others, at most four times. A constant rank settles calls between parts that do not call back.
   [Integer elimination](../src/kernel/inequality.heron) decides the facts. A group whose function is used as a value has no such measure.
   A function handed to a call sees items of the size of the argument that holds their type parameter, since the callee cannot make others.
+  This does not hold if an argument could make some, so none may have a function that returns the parameter or data that holds functions over it.
   [Relations between inputs and results](../src/kernel/summaries.heron) of earlier functions are guessed, then dropped until the rest follow from themselves by induction.
   The search only proposes. Evaluation still compares the measures at each call, and the proof must show that this never faults.
 
 `NotCovered` gives a reason for the first unsupported dependency or root.
-This includes partial functions, recursion without a measure, function fields in declarations, nested quantifiers,
+This includes partial functions, recursion without a measure, families over themselves through an arrow, nested quantifiers,
 nonliteral pattern bounds, nested fixed array patterns, tasks, scripts, machines used as values, services and ports.
 Unexpanded forms, missing bodies and other primitives such as hashing of any value, reflection and raw storage access are outside the translation.
 Claims, laws and module directives have no evaluation rule. Translation makes no claim about unchecked source or resource exhaustion.
@@ -253,7 +254,9 @@ Prove termination by induction on groups, with a logical relation for function v
 [Lexicographic descent](../src/kernel/measure.heron) is well founded at fixed width. Each decreasing coordinate can pass below zero only once before an earlier decrease.
 A faultless measure check witnesses a strict decrease. If computing or checking it faults, the call stops before entering the child.
 Prove that [the closure representation](../src/kernel/value.heron) preserves application, including failures carrying functions.
-Arrow depth is one plus the greatest depth of the input, output or failure types. Data takes the maximum depth of its arguments, or zero.
+Arrow depth is one plus the greatest depth of the input, output or failure types.
+Each family has an own depth, the greatest of its fields, and a rise, the most arrows around a parameter. Data takes the greater of the own depth and the rise plus the greatest depth of its arguments.
+These numbers are the least solution over all families, found by repetition from zero. A family that comes back to itself through an arrow has none and is refused.
 Sum the maximum depths of signatures, lambdas and global instances per body, measure and entry, counting a constant as an extra arrow.
 Show that this bounds the types crossing a call after instantiation. A level represents a function over the preceding level.
 Calls reuse these levels. They never consume a step allowance.
