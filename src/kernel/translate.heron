@@ -1,0 +1,90 @@
+gives Library, library, translate
+
+use kernel/lower
+use kernel/recursion
+use kernel/references
+use kernel/term
+use kernel/types (depth)
+use names/resolve (Item)
+use std/algorithm/components (strongly_connected)
+use std/data/array (array_of)
+use std/data/graph (graph_from, Edge)
+use std/data/list (any, every, flat_map, numbered, try_map, unique_by)
+use std/data/table (Table, empty, table_from, find, has, put)
+use syntax/tree as s
+
+Library  = Library (Table Link)
+Link     = Linked Text (List Link) Fragment ⊎ Outside NotCovered
+Fragment = Families (List Family) ⊎ Code Group
+Entry    = Entry Text (List Text) (Result Part)
+Result A = Ready A ⊎ Missing NotCovered
+
+library : List Item → Library
+  items ↦ Library (fold components empty (table, group ↦ link table (flat_map group (i ↦ i ≥ 0 ∧ i < #index ▷ (True ↦ [item_at index i]; False ↦ [])))))
+      where values = table_from (flat_map items (Item _ (s.Value _ w _ _) ↦ [(w, ())]; _ ↦ [])),
+            owners = table_from (flat_map items (Item _ (s.DataType _ w _ cs) ↦ map cs (s.Summand v _ _ ↦ (v, w)); _ ↦ [])),
+            entries = flat_map items (Item _ d ↦ name_of d ▷ (Some w ↦ [entry values owners w d]; None ↦ [])),
+            index = array_of entries, ns = numbered entries, numbers = table_from (map ns (i, Entry w _ _ ↦ (w, i))),
+            edges = flat_map ns (i, Entry _ deps _ ↦ flat_map deps (v ↦ find numbers v ▷ (Some j ↦ [Edge j i 0]; None ↦ []))),
+            components = strongly_connected (graph_from (#entries) edges)
+
+name_of : s.Definition → Maybe Text
+  s.DataType _ w _ _   ↦ Some w
+  s.Value _ w _ _      ↦ Some w
+  s.Signature _ w _ _  ↦ Some w
+  _                    ↦ None
+
+entry : Table 𝟙 × Table Text × Text × s.Definition → Entry
+  values, owners, w, d ↦ lower values d ▷ (
+      part ↦ Entry w (unique_by (flat_map (references part) (u ↦ dependency owners u)) (x ↦ x)) (Ready part);
+      ✗ why ↦ Entry w [] (Missing why))
+
+dependency : Table Text × Use → List Text
+  _, Call w _ _          ↦ [w]
+  _, Passed w            ↦ [w]
+  _, Reference w         ↦ [w]   when w ≠ "List" ∧ w ≠ "𝟘"
+  _, Constructor "[]"    ↦ []
+  _, Constructor "∷"     ↦ []
+  owners, Constructor w  ↦ find owners w ▷ (Some name ↦ [name]; None ↦ [w])
+  _, _                   ↦ []
+
+link : Table Link × List Entry → Table Link
+  table, []       ↦ table
+  table, entries  ↦ fold names table (result, w ↦ put result w group)
+      where names = map entries (Entry w _ _ ↦ w), deps = flat_map entries (Entry _ ns _ ↦ ns),
+            within = (w ↦ any names (v ↦ v = w)),
+            group = linked table names entries (keep deps (w ↦ ¬ within w)) (any deps within) ▷ (result ↦ result; ✗ why ↦ Outside why)
+
+linked : Table Link × List Text × List Entry × List Text × Bool → Link ✗ NotCovered
+  table, w ∷ _, entries, deps, circle  ↦ Linked w prior fragment
+      where parts = try_map entries (Entry _ _ (Ready part) ↦ part; Entry _ _ (Missing why) ✗ why),
+            fragment = together parts circle,
+            prior = try_map deps (v ↦ find table v ▷ (Some (Outside why) ✗ why; Some result ↦ result; None ✗ NotCovered ("missing definition " ⧺ v)))
+  _, [], _, _, _                       ✗ NotCovered "empty group"
+
+together : List Part × Bool → Fragment ✗ NotCovered
+  [Inferred w t], False    ↦ Code (Constant w t)
+  [Defined d None], False  ↦ Code (Single d)
+  Data f ∷ rest, _         ↦ Families (keep families (family ↦ ¬ any builtins (b ↦ b = family)))
+      where families = f ∷ try_map rest (Data family ↦ family; _ ✗ NotCovered "mixed group"),
+            _ = every families (Family _ _ tags ↦ every tags (Tag _ ts ↦ every ts (t ↦ depth t = 0))) ▷ (True ↦ (); False ✗ NotCovered "function field")
+  parts, _                 ↦ Code (recursive parts)
+
+Collected = Collected {seen : Table 𝟙, families : List Family, groups : List Group}
+
+collect : Collected × Link → Collected ✗ NotCovered
+  _, Outside why                 ✗ why
+  found, Linked w _ _            ↦ found   when has found.seen w
+  found, Linked w deps fragment  ↦ fragment ▷ (
+      Families fs ↦ now {families = fs ⧺ now.families};
+      Code group ↦ now {groups = group ∷ now.groups})
+      where now = gather (found {seen = put found.seen w ()}) deps
+
+gather : Collected × List Link → Collected ✗ NotCovered
+  acc, []      ↦ acc
+  acc, x ∷ xs  ↦ gather (collect acc x) xs
+
+translate : Library × Text → Program ✗ NotCovered
+  Library names, w ↦ find names w ▷ (
+      Some root ↦ collect (Collected empty [] []) root ▷ (Collected _ fs groups ↦ Program fs (reverse groups));
+      None ✗ NotCovered "unknown root")
