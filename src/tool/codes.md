@@ -2055,6 +2055,28 @@ Inputs of the law were not tried, because none can be made or they take too long
 
 Fix: use types that a law can make values of, or limit the law to smaller inputs.
 
+## LAW_UNUSED
+
+A name after `∀` appears in neither the claim nor its condition, so the law tries the same thing again for each of its values.
+
+Fix: use the name in the law, or remove it.
+
+```wrong
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n, m. twice n = n + n
+```
+
+```right
+twice : ℤ → ℤ
+  n ↦ n * 2
+
+law twice
+  ∀ n, m. twice (n + m) = twice n + twice m
+```
+
 ## LAW_WEAK
 
 Group: laws and tests
