@@ -482,11 +482,11 @@ A failing input is made as small as possible before it is shown. The same seed i
 
 ### Checks without a law
 
-`heron test` also runs every function a file gives, and every script with made-up answers from its ports, failures included. An input that causes a fault is an error. The most interesting inputs are run again in the compiled program, so the compiler is checked against the evaluator inside it. A function with `trust finishes` that does not seem to finish gives a warning.
+`heron test` also runs every function a file gives, and every script with made-up answers from its ports, failures included. An input that causes a fault is an error. The most interesting inputs without a fault are run again in the compiled program, so the compiler is checked against the evaluator inside it. A function with `trust finishes` that does not seem to finish gives a warning.
 
 ### Laws that say nothing
 
-An input that takes very many steps is tried in the compiled program that `heron test` builds, when the law has no condition. A law is an error when it cannot tell a right function from a wrong one: when it holds whatever the function does, when it is the function's rule once more, when no input meets its condition, or when the other side of `=` calls the function itself. The compiler also changes the function in small ways, such as `<` to `≤`, and a law block that notices none of the changes is an error.
+An input that takes very many steps is tried in the compiled program that `heron test` builds. That program also runs when a function in the same files has a fault, so a known fault never hides a law. When such an input cannot be written into the program, the summary names the law and says how many of its inputs did not run, and does not count the law among those that hold. A law is an error when it cannot tell a right function from a wrong one: when it holds whatever the function does, when it is the function's rule once more, when no input meets its condition, or when the other side of `=` calls the function itself. The compiler also changes the function in small ways, such as `<` to `≤`, and a law block that notices none of the changes is an error.
 
 `heron break` does this for all code. It shows each change that no law notices, with an input that would get another answer. It also names functions that no law reaches, which is not an error.
 

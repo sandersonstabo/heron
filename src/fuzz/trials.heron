@@ -1,4 +1,4 @@
-gives Trials ⊎, trials_of, failed_examples, summary_of, is_good
+gives Trials ⊎, trials_of, failed_examples, summary_of, waiting_laws, is_good
 
 use check/known (known_from)
 use check/unfold (Rules, rules_in)
@@ -16,6 +16,7 @@ use fuzz/value (Setting)
 use fuzz/verdict
 use fuzz/world
 use names/resolve
+use names/scope (shown_name)
 use problem
 use syntax/tree
 
@@ -24,7 +25,7 @@ Trials = Trials {rulings : List Ruling, laws : List Ruling, functions : List Rul
 trials_of : World × List Text × ℤ × ℤ × (Text → List (List ℤ)) → Trials
   world, roots, cases, seed, saved ↦ Trials {rulings = laws ⧺ functions, laws, functions, doubts = doubts_in world hunts, replays = replays_for world hunts found, tried = total hunts found, cases = flatten (map hunts (h ↦ case_in h.subject.name h.found)) ⧺ flatten (map found (t, f ↦ case_in (body_of t) f))}
       where hunts = hunted world (subjects_in world roots) cases seed saved, trials = keep world.trials (t ↦ contains roots t.file),
-            (found, laws) = law_results (rules_in world.known world.sound) trials (ts ↦ map∥ (tried_laws world ts cases seed saved) (t, f ↦ (t, with_patience world t f))) (file ↦ setting_for world file),
+            (found, laws) = law_results (rules_in world.known world.sound) trials (ts ↦ map∥ (tried_laws world ts cases seed saved) (t, f ↦ (t, only_replayable world t (with_patience world t f)))) (file ↦ setting_for world file),
             functions = map hunts (h ↦ ruled h.subject.name h.subject.file h.subject.at h.found (b ↦ fault_problem (setting_for world h.subject.file) h.subject b))
 
 failed_examples : World × List Text → List Reported
@@ -74,16 +75,43 @@ case_in : Text × Found → List (Text × List ℤ)
 is_good : Trials → Bool
   trials ↦ problems_in trials.rulings = []
 
-summary_of : Trials → Text
-  trials ↦ counted held "law holds" "laws hold" ⧺ counted (#trials.functions) "function has no faults" "functions have no faults" ⧺ counted waiting "law is now tried in the compiled program" "laws are now tried in the compiled program"
-      where (held, waiting) = settled trials.laws
+summary_of : Trials × (ℤ × Text → Text) → Text
+  trials, placed ↦ counted found.held "law holds" "laws hold" ⧺ counted (#(keep trials.functions is_sound)) "function has no faults" "functions have no faults" ⧺ counted found.compiled "law is now tried in the compiled program" "laws are now tried in the compiled program" ⧺ skipped_shown found.skipped placed
+      where found = settled trials.laws
 
-settled : List Ruling → ℤ × ℤ
-  []        ↦ (0, 0)
-  r ∷ rest  ↦ r.compiled > 0 ▷ (True ↦ (held, waiting + 1); False ↦ (held + 1, waiting))   where (held, waiting) = settled rest
+skipped_shown : List Ruling × (ℤ × Text → Text) → Text
+  [], _            ↦ ""
+  rulings, placed  ↦ counted (#rulings) "law did not run on every input that was made for it" "laws did not run on every input that was made for them" ⧺ join (map rulings (r ↦ "  `" ⧺ shown_name r.name ⧺ "`  " ⧺ placed r.at r.file ⧺ "\n  " ⧺ inputs_left r.skipped ⧺ "\n")) ""
+
+waiting_laws : List Ruling → List Reported
+  rulings ↦ map (keep rulings (r ↦ is_sound r ∧ r.compiled + r.skipped > 0)) (r ↦ Reported r.file (Problem r.at "LAW_UNTRIED" ("inputs of this law of `" ⧺ shown_name r.name ⧺ "` wait for the compiled program, which `--json` does not start after a problem")))
+
+law waiting_laws
+  ∀ counts : List (0‥2 × 0‥1 × Bool). #(waiting_laws (map counts ruling_with)) = #(keep counts (n, m, good ↦ good ∧ n + m > 0))
+
+inputs_left : ℤ → Text
+  1  ↦ "1 input takes too many steps here and cannot be written into the compiled program"
+  n  ↦ decimal n ⧺ " inputs take too many steps here and cannot be written into the compiled program"
+
+is_sound : Ruling → Bool
+  ruling ↦ ruling.verdict ▷ (Wrong _ ↦ False; _ ↦ True)
+
+Settled = Settled {held : ℤ, compiled : ℤ, skipped : List Ruling}
+
+settled : List Ruling → Settled
+  []        ↦ Settled {held = 0, compiled = 0, skipped = []}
+  r ∷ rest  ↦ settled rest ▷ (found ↦ (is_sound r, r.skipped > 0, r.compiled > 0) ▷ (
+      False, _, _ ↦ found;
+      _, True, _ ↦ found {skipped = r ∷ found.skipped};
+      _, _, True ↦ found {compiled = found.compiled + 1};
+      _ ↦ found {held = found.held + 1}))
 
 law settled
-  ∀ counts : List (0‥2). settled (map counts (n ↦ Ruling {name = "f", file = "f.heron", at = 0, verdict = Sampled 1, unfinished = 0, compiled = n})) = (#(keep counts (n ↦ n = 0)), #(keep counts (n ↦ n ≠ 0)))
+  ∀ counts : List (0‥2 × 0‥1 × Bool). settled (map counts ruling_with) ▷ (found ↦
+      found.held = #(keep counts (n, m, good ↦ good ∧ n = 0 ∧ m = 0)) ∧ found.compiled = #(keep counts (n, m, good ↦ good ∧ n > 0 ∧ m = 0)) ∧ #found.skipped = #(keep counts (_, m, good ↦ good ∧ m > 0)))
+
+ruling_with : ℤ × ℤ × Bool → Ruling
+  compiled, skipped, good ↦ Ruling {name = "f", file = "f.heron", at = 0, verdict = good ▷ (True ↦ Sampled 1; False ↦ Wrong (Problem 0 "LAW_BROKEN" "")), unfinished = 0, compiled, skipped}
 
 counted : ℤ × Text × Text → Text
   0, _, _     ↦ ""
