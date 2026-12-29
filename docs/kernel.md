@@ -10,7 +10,7 @@ A bar separates alternatives. A star means zero or more occurrences. A plus mean
 A program has sum declarations, an ordered sequence of groups and a closed expression to run.
 
 ```
-A, B   ::= ℤ | α | (A*) | D A* | A → B ✗ E
+A, B   ::= ℤ | α | (A*) | D A* | A → B ✗ E | Array A | A¹
 E      ::= A*
 family ::= D α* = (K A*)*
 group  ::= constant g t | definition | recursive m (definition arm)+
@@ -19,7 +19,7 @@ definition ::= g [α*] (A → B ✗ E) arm*
 k      ::= tuple | K
 p      ::= _ | x | n | k(p*)
 arm    ::= p ↦ t | p when t ↦ t
-t      ::= n | x | global g | k(t*) | [t*]
+t      ::= n | x | global g | k(t*) | [t*] | ⟨t*⟩
          | λ arm* | apply t t | match t (arm*) (arm*)
          | raise t | op(t*)
 ```
@@ -32,7 +32,7 @@ A field can still receive a function through a parameter. Families may refer to 
 Data values are finite even when the declaration is recursive.
 
 `()` is the empty product. `𝟘` has no constructors. `Bool` has `False` then `True`.
-`List A` has `[]` then `∷(A, List A)`. A list literal builds nested cons ending in `[]`.
+`List A` has `[]` then `∷(A, List A)`. A list literal `[t*]` builds nested cons ending in `[]`, and `⟨t*⟩` builds an array.
 In a match the first arms take successes and the second arms take failures.
 
 ## Types
@@ -57,6 +57,7 @@ The following rules add the failures of the immediate expressions they evaluate,
 | `tuple(ts)` | Its type is the product of the types of `ts`. |
 | `K(ts)` | Instantiate the family once. The arguments have exactly the field types. The result has the instantiated family type. |
 | `[ts]` | All item types fit a common type `A`. The result is a `List A`. |
+| `⟨ts⟩` | All item types fit a common unrestricted type `A`. The result is an `Array A`. |
 | `λ arms` | Check the arms from `A` to `B` with row `E`. The function has type `A → B ✗ E`. Making it has an empty row. |
 | `apply f x` | Give `f` type `A → B ✗ E`. The type of `x` fits `A`. The result has type `B`. Add `E`. |
 | `raise x` | The result may have any type. Add the type of `x` to the row. |
@@ -73,6 +74,23 @@ Discard guarded patterns and patterns containing a numeral when testing coverage
 Each remaining pattern tests constructors at field paths. A tuple makes no test of its own.
 For every assignment of a tag to each tested path and family, at least one pattern must pass all its tests.
 [The checker](../src/kernel/patterns.heron) splits on one such test at a time.
+
+### Values used exactly once
+
+A type is linear when it is `A¹`, a product with a linear part, an `Array` of a linear type, or a sum with a linear argument or field.
+The [linear families](../src/kernel/linear.heron) are the least set closed under this rule. Arrows and parameters are not linear. Every other type is unrestricted.
+
+Count the uses of a local as a pair of the least and greatest number over all paths to a value.
+
+* `x` counts as `(1, 1)` for itself. Other leaves count as `(0, 0)`. Add the pairs of operands that are all evaluated.
+* For the arms of a match take the smaller least and the larger greatest number, then add the subject. Success and failure arms are alternatives of one choice.
+  With no success arms, a path without uses is one more alternative.
+* The second operand of `∧` and `∨`, a guard and the body of a lambda have least number zero.
+* A pattern that binds the same name hides it.
+
+A binder whose type is linear must have no use in its guard and exactly `(1, 1)` in its body. A binder used in any other way needs an unrestricted type.
+So do a value matched by a wildcard and each instance of a type parameter. A failure that leaves a term abandons the values it held.
+A measure only observes. There a local of type `(Array A)¹` has type `Array A`, wildcards drop anything and only its length and structural size may be taken.
 
 For handlers, consider the distinct failure types of `x`. With several types they must be sums with distinct family names, unless the only handler is an unguarded `_`.
 A constructor pattern names its family. A tuple or numeral needs a product or integer respectively.
@@ -93,12 +111,12 @@ A call through an unconstrained hole assumes an empty failure row. Unresolved co
 
 ## Evaluation
 
-A value is an integer, a constructor with values in its fields, or a closure.
+A value is an integer, an array of values, a constructor with values in its fields, or a closure. A value of type `A¹` is a value of type `A`.
 An outcome is a value, a failure carrying a value, or a fault with a reason.
 Evaluate operands from left to right. Propagate the first failure or fault unless a handler below takes it.
 
 * Read a numeral as itself. Read a variable or global from its environment.
-* Construct a value by evaluating its fields. A lambda closes over its arms and the current environment.
+* Construct a value by evaluating its fields. An array evaluates its items the same way. A lambda closes over its arms and the current environment.
 * Evaluate the function, then the argument. Apply the closure by selecting an arm in its saved environment.
 * To select, take the first pattern that matches and whose guard gives `True`. An absent guard gives `True`.
   A wildcard always matches. A variable binds the value. Numerals must be equal. Constructors must agree and all fields must match.
@@ -128,14 +146,27 @@ All operations below are strict except boolean conjunction and disjunction. They
 * `¬`, `∧`, `∨` and `⊕` act on infinite two's complement integers.
   The first three also work on booleans. `False ∧ t` and `True ∨ t` skip `t`. Otherwise the binary boolean operators return `t`.
 * Compare two values of one ordered type. Integers have their usual order. Compare tags by declaration position, then fields lexicographically.
-  Ordered types are integers, parameters requiring comparison and products or sums with ordered arguments.
+  Ordered types are unrestricted. They are integers, parameters requiring comparison and arrays, products or sums with ordered arguments.
   `order` returns the sign of the comparison. `= ≠ < ≤ > ≥` return booleans.
-* Length counts list items. Reverse and concatenation return lists of the same item type.
-  Indexing returns the item at an integer offset starting at zero. Slicing takes an offset and count and returns that sublist.
-  A negative or out-of-bounds request faults with `IndexOutside`. The empty slice at the end is valid.
+* Length counts the items of a list of unrestricted type. Reverse and concatenation return lists of the same item type.
+* `once : A → A¹` and `spent : A¹ → A` return their argument. For `once`, `A` is an unrestricted sum other than a list.
+* Arrays have [these operations](../src/kernel/arrays.heron). `A` must be unrestricted, since they may copy or drop an item.
+
+  | Operation | Type | Result |
+  | --- | --- | --- |
+  | `array n x` | `ℤ × A → (Array A)¹` | `n` items `x`. A negative `n` faults with `SizeNegative` |
+  | `item_at a i` | `Array A × ℤ → A` | Item `i` |
+  | `look_at a i` | `(Array A)¹ × ℤ → (Array A)¹ × A` | `a` itself and its item `i` |
+  | `put_at a i x` | `(Array A)¹ × ℤ × A → (Array A)¹` | A new array with `x` at `i` and the items of `a` elsewhere |
+  | `freeze a`, `thaw a` | `(Array A)¹ → Array A` and back | `a` itself |
+  | `part a i n` | `Array A × ℤ × ℤ → Array A` | The `n` items from `i` |
+  | `#a`, `a ⧺ b` | `Array A → ℤ`, `Array A × Array A → Array A` | The count, and both in order |
+
+  An index needs `0 ≤ i < #a` and a part needs `0 ≤ i`, `0 ≤ n` and `i + n ≤ #a`. Otherwise they fault with `IndexOutside`.
+  All arguments are evaluated before a size or index is tested. Arrays compare like lists.
 * `scalar` returns its input integer if in `0‥0xD7FF ∪ 0xE000‥0x10FFFF` and faults with `NotAScalar` otherwise.
-  `bytes` applies this check to each integer in a list and returns the concatenated UTF-8 octets as integers.
-* Structural size counts one for the value plus the sizes of all constructor fields. A closure counts as one.
+  `bytes` applies this check to each integer in a list and returns an array of the concatenated UTF-8 octets as integers.
+* Structural size counts one for the value plus the sizes of all constructor fields or array items. A closure counts as one.
 
 ## From checked Heron
 
@@ -153,7 +184,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
 * Arguments form one product unless there is just one. Equations become arms. `where` bindings become nested matches in order.
   A choice becomes a lambda. An immediate choice or `▷` with a choice becomes a match. `✗` in a body raises its result.
   A pipe into a function applies it. Function composition expands to a lambda that applies its functions in sequence.
-* Lists and arrays become lists. Fixed array patterns bind their slots by index. Text becomes a list of scalar codes.
+* Lists become lists and arrays become arrays. `T¹` becomes `A¹`. Fixed array patterns bind their slots by index. Text becomes a list of scalar codes.
   Characters become integers. `code` is the identity. `text` makes a singleton. `scalars` counts items and byte length counts encoded octets.
 * `ℕ`, `ℤ64` and spans erase to `ℤ`. Their bounds and array lengths remain obligations of the source checker.
   Public residues use integers reduced modulo their positive modulus. The high product divides by `2^64`.
@@ -169,7 +200,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
 
 `NotCovered` gives a reason for the first unsupported dependency or root.
 This includes partial functions, `trust finishes`, other recursion plans, function fields in declarations, nested quantifiers,
-nonliteral pattern bounds, nested fixed array patterns, secrets, floats, `T¹`, tasks, scripts, machines, services and ports.
+nonliteral pattern bounds, nested fixed array patterns, secrets, floats, tasks, scripts, machines, services and ports.
 Unexpanded forms, missing bodies and other primitives such as parallel map, hashing, reflection and raw storage access are outside the translation.
 Claims, laws and module directives have no evaluation rule. Translation makes no claim about unchecked source or resource exhaustion.
 
@@ -187,5 +218,16 @@ Arrow depth is one plus the greatest depth of the input, output or failure types
 Sum the maximum depths of signatures, lambdas and global instances per body, measure and entry, counting a constant as an extra arrow.
 Show that this bounds the types crossing a call after instantiation. A level represents a function over the preceding level.
 Calls reuse these levels. They never consume a step allowance.
+
+Prove that changing an array in place cannot be told apart from making a new one. The kernel has no memory, so give compiled programs one.
+A store maps addresses to arrays with a count of references. `put_at` overwrites a slot of its argument and returns the same address.
+`thaw` returns its address when it holds the only reference to the array and to the items it may share with a part, and otherwise a fresh copy.
+Relate a store and an address to the kernel value read from it. The invariant is that each address held as an `(Array A)¹` has exactly one reference.
+That reference comes from the running term or from a linear field with this property itself. Closures and items of arrays hold none.
+Show that every step keeps the relation and the invariant for all other live addresses. It follows that both sides give the same value, failure or fault.
+The steps rest on three facts about typing. No path uses a linear value twice, no unrestricted value contains a linear one, and an instance of a parameter is unrestricted.
+Sharing after `freeze` is harmless because no operation writes to an `Array A`. A failure or fault may abandon an address but never duplicates one.
+
 Finally prove that translation preserves outcomes and that each omitted check would succeed.
 [The laws](../src/kernel/agreement.heron) compare finite examples with the compiler evaluator and both compilation profiles.
+They cover [kept, dropped and interrupted arrays](../src/kernel/agreement/arrays.heron) and [which programs both type checkers accept](../src/kernel/agreement/uses.heron).
