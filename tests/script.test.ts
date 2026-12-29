@@ -223,6 +223,127 @@ used : Checkout ℤ × ℤ → Task 𝟙 needs sleep, print
     ).toMatchObject({ status: 0, stdout: "012301230123" });
   });
 
+  test("no borrower is left waiting, and timers go on while a connection changes hands", () => {
+    expect(
+      ran(`main : List Text → Task 𝟙 needs sleep, print
+  _ ⇒
+    a    ← reservoir 1
+    b    ← reservoir 3
+    many ← all_started [a, b, a, b, b, a, b, b, b, a, b, a]
+    ok   ← all_end many
+    ← said "several stores" ok
+    ok   ← stopped_first 300
+    ← said "the first one stopped" ok
+    ok   ← late_first 20
+    ← said "the first one late" ok
+    ok   ← kept_until_stopped ()
+    ← said "a holder that ends or is stopped" ok
+    ok   ← sleeps_beside 10
+    ← said "a sleep beside them" ok
+
+said : Text × Bool → Task 𝟙 needs print
+  what, ok ⇒ ⇒ what ⧺ (ok ▷ (True ↦ " goes on\\n"; False ↦ " waits\\n")) @ print
+
+all_started : List (Reservoir ℤ) → Task (List (Running 𝟙)) needs sleep
+  []             ⇒ ! []
+  pool ∷ pools  ⇒
+    r    ← start (turns pool 1 3 0)
+    more ← all_started pools
+    ! r ∷ more
+
+all_end : List (Running 𝟙) → Task Bool needs sleep
+  []       ⇒ ! True
+  r ∷ rs  ⇒
+    ended ← ended_within r 3000
+    ⇒ ended ▷ (True ↦ all_end rs; False ↦ answer False)
+
+turns : Reservoir ℤ × ℤ × ℤ × ℤ → Task 𝟙 needs sleep
+  _, _, 0, _              ⇒ ! ()
+  pool, time, left, idle  ⇒
+    found ← borrow_connection pool
+    ← time ▷ (0 ↦ answer (); _ ↦ time @ sleep)
+    ← found ▷ (Some (ticket, _) ↦ returned ticket; None ↦ answer ())
+    ← idles idle
+    ⇒ turns pool time (left - 1) idle
+
+returned : Checkout ℤ → Task 𝟙
+  ticket ⇒
+    _ ← return_connection ticket None
+    ! ()
+
+idles : ℤ → Task 𝟙
+  0 ⇒ ! ()
+  n ⇒
+    ← answer ()
+    ⇒ idles (n - 1)
+
+stopped_first : ℤ → Task Bool needs sleep
+  0 ⇒ ! True
+  n ⇒
+    pool  ← reservoir 1
+    found ← borrow_connection pool
+    first ← start (turns pool 0 1 0)
+    ← idles 5
+    next  ← start (turns pool 0 1 0)
+    _     ← start (idles 600)
+    ← idles 5
+    ← found ▷ (Some (ticket, _) ↦ returned ticket; None ↦ answer ())
+    ← idles n
+    ← stop first
+    ok    ← all_end [next]
+    ⇒ ok ▷ (True ↦ stopped_first (n - 1); False ↦ answer False)
+
+late_first : ℤ → Task Bool needs sleep
+  0 ⇒ ! True
+  n ⇒
+    pool   ← reservoir 1
+    holder ← start (turns pool (n mod 5 + 1) 1 0)
+    ← idles 5
+    first  ← start (turns pool 1 1 0)
+    ← idles 5
+    next   ← start (turns pool 1 1 0)
+    _      ← ended_within first (n mod 7)
+    ← stop first
+    ok     ← all_end [holder, next]
+    ⇒ ok ▷ (True ↦ late_first (n - 1); False ↦ answer False)
+
+keeps : Reservoir ℤ × ℤ → Task 𝟙 needs sleep
+  pool, time ⇒
+    _ ← borrow_connection pool
+    ← time @ sleep
+
+kept_until_stopped : 𝟙 → Task Bool needs sleep
+  () ⇒
+    pool   ← reservoir 1
+    ends   ← start (keeps pool 5)
+    ← idles 5
+    holder ← start (keeps pool 9000)
+    ← idles 5
+    next   ← start (turns pool 1 1 0)
+    ok     ← all_end [ends]
+    ← 5 @ sleep
+    ← stop holder
+    more   ← all_end [next]
+    ! ok ∧ more
+
+sleeps_beside : ℤ → Task Bool needs sleep
+  0 ⇒ ! True
+  n ⇒
+    pool  ← reservoir 1
+    a     ← start (turns pool 0 60000 (n - 1))
+    b     ← start (turns pool 0 60000 (n - 1))
+    ← 2 @ sleep
+    ended ← ended_within a 0
+    ← stop a
+    ← stop b
+    ⇒ ended ▷ (True ↦ answer False; False ↦ sleeps_beside (n - 1))
+`),
+    ).toMatchObject({
+      status: 0,
+      stdout: ["several stores", "the first one stopped", "the first one late", "a holder that ends or is stopped", "a sleep beside them"].map((what) => `${what} goes on\n`).join(""),
+    });
+  });
+
   test("a cancelled checkout frees its place and closing a reservoir wakes waiters", () => {
     expect(
       ran(`main : List Text → Task 𝟙 needs sleep, print
