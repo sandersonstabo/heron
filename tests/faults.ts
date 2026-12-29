@@ -36,7 +36,6 @@ export const known_faults: Readonly<Record<string, ReadonlyArray<string>>> = {
   "src/std/data/bytes.heron": ["big_number", "little_number"],
   "src/std/data/graph.heron": ["edges", "finishing_order", "first_edge", "graph_from", "reached_from", "steps_from", "turned_around", "ways_from"],
   "src/std/data/words.heron": ["copied_in", "hidden32", "hidden32_big", "hidden64", "hidden64_big", "load16", "load16_big", "load32", "load32_big", "load64", "load64_big", "look16", "look32", "look64", "repeated_back", "store16", "store16_big", "store32", "store32_big", "store64", "store64_big", "store_hidden32", "store_hidden32_big", "store_hidden64", "store_hidden64_big"],
-  "src/std/encoding/varint.heron": ["signed_varint_at", "varint_at"],
   "src/std/format/avro.heron": ["next_rows", "value_at"],
   "src/std/format/cbor.heron": ["cbor_at", "token_at"],
   "src/std/format/column_bytes.heron": ["letters_at", "long_at", "number_bytes", "numbers_in", "real_bytes", "reals_in", "wide_in"],
