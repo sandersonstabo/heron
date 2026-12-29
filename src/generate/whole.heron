@@ -1,12 +1,13 @@
-gives outcome, calculated, through_passes, Outcome ⊎
+gives outcome, calculated, through_passes, Outcome ⊎, loaded_program, tried_with, Loaded
 
 use core/borrow
 use core/emit (clean_place, debt_place, heap_words, limit_place)
-use core/evaluate (Data, math)
+use core/evaluate (Data, math, poured, is_same)
+use core/float (kept_float)
 use core/flat (sharpened)
 use core/forward
 use core/improve (improved)
-use core/layout (packed_shape)
+use core/layout (packed_shape, boxed_shape, layouts, is_signed, step_of, float_layout)
 use core/ledger
 use core/reckoning
 use core/term
@@ -15,7 +16,7 @@ use data/list
 use generate/output (piece_of)
 use generate/profile
 use machine/encode (rdi, rdx, rsi, rsp, r13, r14, r15)
-use machine/link (Piece, Unlinked, link)
+use machine/link (Piece, Unlinked, laid_out)
 use machine/code (bytes)
 use machine/features (x86_64)
 use machine/model (Cpu, Ran)
@@ -23,9 +24,11 @@ use machine/model as model
 use machine/program
 use runtime (ledger, prepared, routines)
 use data/table
+use data/slots
 use std/data/array (array_of)
 
 Outcome = Same ⊎ Left ℤ ⊎ Unlike Text
+Free    = Free (Slots ℤ) ℤ
 Loaded  = Loaded {program : Program, places : Table ℤ}
 
 code_base    = 0x401000
@@ -34,11 +37,16 @@ stack_high   = 0x7F0000
 control      = 0x800000
 heap_low     = 0x1000000
 heap_size    = 0x100000
-most_steps   = 100000
+most_steps   = 250000
 last_cleaned = 100
 
 outcome : List ℕ × List ℕ × Tree × Tree × Bool × Bool → Outcome
   first, second, a, b, is_shared, is_release ↦ compared (first_few first 7) (first_few second 5) a b is_shared (is_release ▷ (True ↦ Release; False ↦ Debug)) ▷ (found ↦ found; ✗ why ↦ Unlike why)
+
+law outcome
+  ∀ n : 0‥999. (following (following (n * 7919 + 1)) ▷ (seed ↦ outcome (mixed seed (n mod 8) True) (mixed (seed + 99991) (n / 8 mod 6) True) (tree (seed / 256) 5) (tree (seed / 16384) 5) (n mod 2 = 1) (n / 2 mod 2 = 1))) = Same
+  ∀ way : 0‥191, is_shared, is_release. outcome [5, way, 1, 389] [] (tree 13 3) (tree 5 3) is_shared is_release = Same
+  ∀ way : 0‥191, is_shared, is_release. outcome [15, way] [] (tree 2060123 6) (tree 2011 6) is_shared is_release = Same
 
 compared : List ℕ × List ℕ × Tree × Tree × Bool × Profile → Outcome ✗ Text
   first, second, a, b, is_shared, profile ↦ tried [] defs profile (answered defs quiet_run (data_of a) (data_of other)) [x, y] planted_both
@@ -48,13 +56,18 @@ compared : List ℕ × List ℕ × Tree × Tree × Bool × Profile → Outcome �
 calculated : List ℕ × List ℕ × ℤ × ℤ × Bool → Outcome
   first, second, x, y, is_release ↦ worked_out first second x y (is_release ▷ (True ↦ Release; False ↦ Debug)) ▷ (found ↦ found; ✗ why ↦ Unlike why)
 
+law calculated
+  ∀ n : 0‥1999. (following (following (n * 7919 + 1)) ▷ (seed ↦ calculated (mixed seed (n mod 8) False) (mixed (seed + 99991) (n / 8 mod 5) False) (figure (seed / 256)) (figure (seed / 65536)) (n mod 2 = 1))) = Same
+  ∀ way : 0‥255, i : 0‥3. calculated [1909, 1909, 1781, 1909, 1909, way * 16 + 14] [] (figure (15 + 5 * i)) (figure (27 - i)) (way mod 2 = 1) = Same
+  ∀ way : 0‥255, large : Bool. calculated [1053, 1069, way] [3103, 14, 1166, 2190, 14, 1166, 2190, 142] (figure (large ▷ (True ↦ 26; False ↦ 18))) 0 True = Same
+
 worked_out : List ℕ × List ℕ × ℤ × ℤ × Profile → Outcome ✗ Text
   first, second, x, y, profile ↦ tried number_pieces (map made forward) profile (answered plain (quiet_run {largest = 2^4096}) (Number (small x)) (Number (small y))) [a, b] planted_both
       where plain = [reckoned "main" first True, reckoned "helper" second False], (a, planted_first) = planted_whole x at_start, (b, planted_both) = planted_whole y planted_first,
             made = profile ▷ (Release ↦ through_passes "main" plain; Debug ↦ plain)
 
 through_passes : Text × List Def → List Def
-  root, defs ↦ map (sharpened Empty (map (entries (improved defs [root])) (_, d ↦ from_outside root (unboxed d)))) (d ↦ d {closed = False})
+  root, defs ↦ map (sharpened Empty (map (entries (improved defs (map defs (d ↦ d.name)))) (_, d ↦ from_outside root (unboxed d)))) (d ↦ d.name = root ▷ (True ↦ d {closed = False}; False ↦ d))
 
 from_outside : Text × Def → Def
   root, d ↦ d.name = root ▷ (True ↦ d {closed = True}; False ↦ d)
@@ -63,10 +76,17 @@ number_pieces = keep (map (routines x86_64 False []) prepared) (Piece name _ ↦
     ⧺ map whole_operations (_, name ↦ Piece (name ⧺ ":boxed") (bytes [0x06]))
 
 tried : List Piece × List Def × Profile × Wanted × List ℤ × Cpu → Outcome ✗ Text
-  extra, defs, profile, wanted, inputs, cpu ↦ find loaded.places "main" ▷ (
-      Some at ↦ judged loaded (lent_back (lent_for lent "main") inputs) wanted (settled_flag (any defs (d ↦ d.name = "main" ∧ d.fails)) (went_on loaded most_calls (called loaded.program (given_to inputs cpu) at most_steps)));
-      _ ✗ "main has no place")
+  extra, defs, profile, wanted, inputs, cpu ↦ compared_at loaded "main" (lent_for lent "main") (any defs (d ↦ d.name = "main" ∧ d.fails)) inputs cpu wanted
       where lent = lent_table defs, loaded = loaded_from (extra ⧺ map defs (d ↦ piece_of lent (Build {profile, features = x86_64}) d ▷ (piece, _ ↦ piece)))
+
+tried_with : Loaded × Text × List Bool × Bool × ℤ × ℤ × Data → Outcome ✗ Text
+  loaded, name, lent, fails, x, y, data ↦ compared_at loaded name lent fails [a, b] ready (Answer data)
+      where (a, first) = planted_whole x at_start, (b, ready) = planted_whole y first
+
+compared_at : Loaded × Text × List Bool × Bool × List ℤ × Cpu × Wanted → Outcome ✗ Text
+  loaded, name, lent, fails, inputs, cpu, wanted ↦ find loaded.places name ▷ (
+      Some at ↦ judged loaded (lent_back lent inputs) wanted (settled_flag fails (went_on loaded most_calls (called loaded.program (given_to inputs cpu) at most_steps)));
+      _ ✗ name ⧺ " has no place")
 
 settled_flag : Bool × Ran → Ran
   False, Done cpu  ↦ Done (cpu {flags = cpu.flags {carry = Some False}})
@@ -135,16 +155,22 @@ whole_at : Cpu × ℤ → ℤ ✗ Text
       False ↦ word cpu x / 2^32 = shape_of grown_kind 2 ▷ (True ↦ large_at cpu (word cpu (x + 8)) (word cpu (x + 16)); False ✗ "this is no number"))
 
 large_at : Cpu × ℤ × ℤ → ℤ ✗ Text
-  cpu, negative, header ↦ (size mod 4 = 0, value ≥ -(2^62) ∧ value < 2^62, top = 0) ▷ (
+  _, sign, _             ✗ "an invalid sign"   when sign ≠ 1 ∧ sign ≠ 3
+  cpu, negative, header  ↦ (word cpu header / 2^32 = packed_shape 6, word cpu (header + 16)) ▷ (
+      True, size ↦ magnitude cpu negative (word cpu (header + 8)) size when size ≥ 12 ∧ size ≤ 4 * most_limbs;
+      _, _ ✗ "invalid digits")
+
+magnitude : Cpu × ℤ × ℤ × ℤ → ℤ ✗ Text
+  cpu, negative, data, size ↦ (size mod 4 = 0, value ≥ -(2^62) ∧ value < 2^62, top = 0) ▷ (
       False, _, _ ✗ "a large number with half a digit";
       _, True, _ ✗ "a small number is kept as a large one";
       _, _, True ✗ "a large number starts with a zero digit";
       _ ↦ value)
-      where size = word cpu (header + 16), data = word cpu (header + 8), amount = limbs_at cpu data (size / 4), top = half_word cpu (data + size - 4), value = negative = 1 ▷ (True ↦ amount; False ↦ -amount)
+      where amount = limbs_at cpu data (size / 4), top = half_word cpu (data + size - 4), value = negative = 1 ▷ (True ↦ amount; False ↦ -amount)
 
 limbs_at : Cpu × ℤ × ℤ → ℤ ✗ Text
   _, _, left     ↦ 0   when left ≤ 0
-  cpu, at, left  ↦ half_word cpu at + limb * limbs_at cpu (at + 4) (left - 1)
+  cpu, at, left  ↦ half_word cpu at ▷ (digit ↦ digit + limb * limbs_at cpu (at + 4) (left - 1) when digit < limb; _ ✗ "a digit out of range")
 
 half_word : Cpu × ℤ → ℤ ✗ Text
   cpu, at ↦ model.half_at cpu at ▷ (Some x ↦ x; None ✗ "a digit was never written")
@@ -155,11 +181,15 @@ lent_back : List Bool × List ℤ → List ℤ
   _, _                  ↦ []
 
 loaded_from : List Piece → Loaded ✗ Text
-  functions ↦ link (functions ⧺ map ledger prepared ⧺ map ["%trap", "%zero", "%outside"] (w ↦ Piece w (bytes [0x06]))) code_base ▷ (
-      code, places ↦ Loaded {program = Program {bytes = array_of (map code (n ↦ n mod 256)), base = code_base, outside = place_of places "%zero" ∷ keep (map whole_operations (_, name ↦ place_of places (name ⧺ ":boxed"))) (at ↦ at ≥ 0)}, places};
+  functions ↦ loaded_program (functions ⧺ map ledger prepared ⧺ map ["%trap", "%zero", "%outside"] (w ↦ Piece w (bytes [0x06]))) ("%zero" ∷ map whole_operations (_, name ↦ name ⧺ ":boxed"))
+
+loaded_program : List Piece × List Text → Loaded ✗ Text
+  pieces, external ↦ fill places ▷ (
+      code ↦ Loaded {program = Program {bytes = code, base = code_base, outside = keep (map external (w ↦ place_of places w)) (at ↦ at ≥ 0)}, places};
       ✗ NoPiece w ✗ "no piece called " ⧺ w;
       ✗ NoBlock _ ✗ "a block is missing";
       ✗ InvalidCode why ✗ why)
+      where (fill, places, _) = laid_out pieces code_base
 
 at_start = idle_words ▷ (cpu ↦ cpu {room = [(stack_low, stack_high), (control - 104, control + 0x4000), (heap_low, heap_low + heap_size)]})
 
@@ -188,15 +218,22 @@ raised : Cpu × ℤ → Cpu ✗ Text
 judged : Loaded × List ℤ × Wanted × Ran → Outcome ✗ Text
   _, _, Halted, Lost why          ↦ Same   when why = by_zero
   _, _, Halted, _                 ✗ "a division by zero went on"
-  loaded, rest, wanted, Done cpu  ↦ model.register cpu rsp ≠ stack_high ▷ (
-      True ✗ "the stack is not where it was";
+  loaded, rest, wanted, Done cpu  ↦ ¬ balanced cpu stack_high ▷ (
+      True ✗ "a stack or a runtime register was not restored";
       False ↦ model.register cpu rdi ▷ (x ↦ (cpu.flags.carry, wanted) ▷ (
-          Some False, Answer data ↦ read_back cpu x most_deep = data ▷ (True ↦ emptied loaded (x ∷ rest) cpu; False ✗ "another answer");
-          Some True, Failure data ↦ read_back cpu x most_deep = data ▷ (True ↦ emptied loaded (x ∷ rest) cpu; False ✗ "another failure");
+          Some False, Answer data ↦ is_same (read_back cpu x most_deep) data ▷ (True ↦ emptied loaded (x ∷ rest) cpu; False ✗ "another answer");
+          Some True, Failure data ↦ is_same (read_back cpu x most_deep) data ▷ (True ↦ emptied loaded (x ∷ rest) cpu; False ✗ "another failure");
           None, _ ✗ "nothing says whether it failed";
           _, _ ✗ "an answer instead of a failure, or the other way round")))
   _, _, _, Called _               ✗ "a call was not followed"
   _, _, _, Lost why               ✗ why
+
+balanced : Cpu × ℤ → Bool
+  cpu, top ↦ model.register cpu rsp = top ∧ model.register cpu r13 = heap_low ∧ model.register cpu r14 = control ∧ cpu.floating = None ∧ cpu.control = 0x37F ∧ ¬ cpu.backwards
+
+law balanced
+  ∀ n : 1‥8. balanced cpu stack_high ∧ ¬ balanced (model.with_register cpu rsp (stack_high - 8 * n)) stack_high ∧ ¬ balanced (cpu {floating = Some n}) stack_high
+      where cpu = at_start
 
 most_deep = 200
 
@@ -204,29 +241,93 @@ read_back : Cpu × ℤ × ℤ → Data ✗ Text
   _, _, left    ✗ "too deep"   when left ≤ 0
   cpu, x, left  ↦ x mod 2 = 1 ▷ (
       True ↦ Number (signed_word x);
-      False ↦ word cpu x / 2^32 ▷ (shape ↦ Number (small (whole_at cpu x)) when shape = shape_of grown_kind 2; shape ↦ Cell (shape / 256) (try_map (counted_up 1 (shape mod 256 + 1)) (n ↦ read_back cpu (word cpu (x + 8 * n)) (left - 1)))))
+      False ↦ word cpu x / 2^32 ▷ (
+          shape ↦ Number (small (whole_at cpu x)) when shape = shape_of grown_kind 2;
+          shape ↦ word cpu (x + 16) ▷ (
+          length ↦ Row 0 (length / 2) (poured Bare 0 (try_map (indices (length / 2)) (i ↦ read_back cpu (word cpu (x + 24 + 8 * i)) (left - 1)))) when length mod 2 = 1 ∧ length / 2 ≤ capacity;
+          _ ✗ "invalid array length") when shape = boxed_shape where capacity = word cpu (x + 8);
+          shape ↦ read_span cpu (shape mod 256) (word cpu (x + 8)) (word cpu (x + 16)) when shape / 256 = text_kind;
+          shape ↦ Cell (shape / 256) (try_map (counted_up 1 (shape mod 256 + 1)) (n ↦ read_back cpu (word cpu (x + 8 * n)) (left - 1))) when shape mod 256 > 0 ∧ (shape / 256 = tuple_kind ∨ shape = shape_of cons_kind 2 ∨ shape / 256 ≥ first_tag);
+          _ ✗ "an unknown cell"))
+
+law read_back
+  ∀ n : -4‥4, sign : Bool. planted_whole x at_start ▷ (p, cpu ↦ read_back cpu p 1 = Number (small x); ✗ _ ↦ False)
+      where x = (2^62 + n) * (sign ▷ (True ↦ -1; False ↦ 1))
+  ∀ n : 1‥5. read_back cpu at 2 = Row 0 n (poured Bare 0 (map xs (x ↦ Number x)))
+      ∧ (read_back (put cpu (at + 16) (small (n + 1))) at 2 ▷ (_ ↦ False; ✗ _ ↦ True))
+      where at = heap_low + 16, xs = map (counted_up 0 n) small, cpu = put_all at_start at ([1 + boxed_shape * 2^32, n, small n] ⧺ xs)
+
+indices : ℤ → List ℤ ✗ Text
+  n  ↦ counted_up 0 n   when n ≥ 0 ∧ n ≤ heap_size
+  _  ✗ "a length outside the heap"
+
+read_span : Cpu × ℤ × ℤ × ℤ → Data ✗ Text
+  cpu, 3, at, n       ↦ text_of_bytes (array_of (try_map (indices n) (i ↦ read_bytes cpu (at + i) 1 mod 256))) ▷ (Some t ↦ Letters t; None ✗ "invalid text")
+  cpu, layout, at, n  ↦ n mod width = 0 ▷ (
+      True ↦ Row layout (n / width) (poured Bare 0 (try_map (indices (n / width)) (i ↦ Number (small (unpacked layout width (read_bytes cpu (at + i * width) width))))));
+      False ✗ "part of an array item")
+      when any layouts (n ↦ n = layout)
+      where width = 2^(step_of layout mod 4)
+  _, _, _, _          ✗ "an unknown layout"
+
+read_bytes : Cpu × ℤ × ℤ → ℤ ✗ Text
+  cpu, at, n ↦ model.fetched cpu at n ▷ (Some x ↦ x; None ✗ "an item was never written")
+
+unpacked : ℤ × ℤ × ℤ → ℤ
+  layout, _, x      ↦ kept_float x                when layout = float_layout
+  layout, width, x  ↦ x - 2^(8 * (width mod 9))   when is_signed layout ∧ 2 * x ≥ 2^(8 * (width mod 9))
+  _, _, x           ↦ x
 
 emptied : Loaded × List ℤ × Cpu → Outcome ✗ Text
   loaded, xs, cpu ↦ paid loaded (try_fold xs cpu (now, x ↦ x mod 2 = 1 ▷ (True ↦ now; False ↦ helped loaded "%drop:7" (model.with_register now rdi x)))) most_paid ▷ (after ↦
-      (model.register after r15 - heap_low - 16) / 8 - cleaned after 2 ▷ (0 ↦ Same; n ↦ Left n))
+      model.register after r15 ▷ (end ↦ accounted (cleaned after end) end))
 
 most_paid = 10000
 
 helped : Loaded × Text × Cpu → Cpu ✗ Text
-  loaded, w, cpu ↦ find loaded.places w ▷ (Some at ↦ called loaded.program cpu at most_steps ▷ (Done after ↦ after; Lost why ✗ why; Called _ ✗ "a call was not followed"); None ✗ "a helper is missing")
+  loaded, w, cpu ↦ find loaded.places w ▷ (Some at ↦ called loaded.program cpu at most_steps ▷ (Done after ↦ after when balanced after (model.register cpu rsp); Done _ ✗ "a helper left the machine unbalanced"; Lost why ✗ why; Called _ ✗ "a call was not followed"); None ✗ "a helper is missing")
 
 paid : Loaded × Cpu × ℤ → Cpu ✗ Text
   _, _, left         ✗ "the debt is never paid"   when left ≤ 0
   loaded, cpu, left  ↦ word cpu (control + debt_place) mod 2^32 = 0 ▷ (True ↦ cpu; False ↦ paid loaded (helped loaded "%pay" cpu) (left - 1))
 
-cleaned : Cpu × ℤ → ℤ ✗ Text
-  _, words    ↦ 0   when words > 40
-  cpu, words  ↦ words * listed cpu (word cpu (control + clean_place words)) most_paid + cleaned cpu (words + 1)
+pool_size : ℤ → ℤ
+  n  ↦ n   when n ∈ 2‥40
+  n  ↦ (5 + (n - 29) mod 4) * 2^(((n - 29) / 4) mod 64)   when n ∈ 42‥88
+  _  ↦ 0
 
-listed : Cpu × ℤ × ℤ → ℤ ✗ Text
-  _, 0, _        ↦ 0
-  _, _, left     ✗ "a list of free cells goes round"   when left ≤ 0
-  cpu, at, left  ↦ 1 + listed cpu (word cpu at) (left - 1)
+cleaned : Cpu × ℤ → Free ✗ Text
+  cpu, end ↦ try_fold (counted_up 2 last_cleaned) (Free Vacant 0) (found, pool ↦ listed cpu (word cpu (control + clean_place pool)) (pool_size pool) found end most_paid)
+
+law cleaned
+  ∀ pool : 2‥40. (cleaned back end ▷ (free ↦ accounted free end = Same; ✗ _ ↦ False))
+      ∧ (cleaned (put back at at) end ▷ (_ ↦ False; ✗ _ ↦ True))
+      where at = heap_low + 16, end = at + 8 * pool, back = put (put at_start at 0) (control + clean_place pool) at
+  ∀ i : 0‥4. cleaned back end ▷ (free ↦ accounted free end = Same; ✗ _ ↦ False)
+      where at = heap_low + 16, end = at + 8 * (i ▷ (0 ↦ 48; 1 ↦ 56; 2 ↦ 64; 3 ↦ 80; _ ↦ 96)), back = put (put at_start at 0) (control + clean_place (i + 42)) at
+
+listed : Cpu × ℤ × ℤ × Free × ℤ × ℤ → Free ✗ Text
+  _, 0, _, found, _, _                         ↦ found
+  _, _, _, _, _, left                          ✗ "too many free cells"   when left ≤ 0
+  cpu, at, words, Free found count, end, left  ↦ words < 2 ∨ at < heap_low + 16 ∨ at mod 8 ≠ 0 ∨ at + 8 * words > end ∨ slot_for found at ≠ None ▷ (
+      True ✗ "a free cell outside the heap or returned twice";
+      False ↦ listed cpu (word cpu at) words (Free (with_slot found at words) (count + 1)) end (left - 1))
+
+accounted : Free × ℤ → Outcome
+  _, end                 ↦ Unlike "a heap pointer outside the heap"   when end < heap_low + 16 ∨ end > heap_low + heap_size ∨ end mod 8 ≠ 0
+  Free found count, end  ↦ remaining found (heap_low + 16) end ((end - heap_low) / 8) count 0
+
+law accounted
+  ∀ n : 2‥40. accounted (Free one 1) end = Same ∧ accounted (Free one 1) (end + 8 * n) = Left n
+      ∧ (accounted (Free (with_slot one (at + 8) 2) 2) (end + 16) ▷ (Unlike _ ↦ True; _ ↦ False))
+      where at = heap_low + 16, end = at + 8 * n, one = with_slot Vacant at n
+
+remaining : Slots ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Outcome
+  _, at, end, _, count, missing         ↦ count ≠ 0 ▷ (True ↦ Unlike "overlapping free cells"; False ↦ missing = 0 ▷ (True ↦ Same; False ↦ Left missing))   when at = end
+  _, _, _, left, _, _                   ↦ Unlike "invalid free list"   when left ≤ 0
+  found, at, end, left, count, missing  ↦ slot_for found at ▷ (
+      Some words ↦ remaining found (at + words * 8) end (left - 1) (count - 1) missing;
+      None ↦ remaining found (at + 8) end (left - 1) count (missing + 1))
 
 mixed : ℕ × ℤ × Bool → List ℕ
   _, count, _       ↦ []   when count ≤ 0
@@ -234,13 +335,3 @@ mixed : ℕ × ℤ × Bool → List ℕ
 
 following : ℤ → ℕ
   seed ↦ (seed * 1103515245 + 12345) mod 2^40
-
-law outcome
-  ∀ n : 0‥999. (following (following (n * 7919 + 1)) ▷ (seed ↦ outcome (mixed seed (n mod 8) True) (mixed (seed + 99991) (n / 8 mod 6) True) (tree (seed / 256) 5) (tree (seed / 16384) 5) (n mod 2 = 1) (n / 2 mod 2 = 1))) = Same
-  ∀ way : 0‥191, is_shared, is_release. outcome [5, way, 1, 389] [] (tree 13 3) (tree 5 3) is_shared is_release = Same
-  ∀ way : 0‥191, is_shared, is_release. outcome [15, way] [] (tree 2060123 6) (tree 2011 6) is_shared is_release = Same
-
-law calculated
-  ∀ n : 0‥1999. (following (following (n * 7919 + 1)) ▷ (seed ↦ calculated (mixed seed (n mod 8) False) (mixed (seed + 99991) (n / 8 mod 5) False) (figure (seed / 256)) (figure (seed / 65536)) (n mod 2 = 1))) = Same
-  ∀ way : 0‥255, i : 0‥3. calculated [1909, 1909, 1781, 1909, 1909, way * 16 + 14] [] (figure (15 + 5 * i)) (figure (27 - i)) (way mod 2 = 1) = Same
-  ∀ way : 0‥255, large : Bool. calculated [1053, 1069, way] [3103, 14, 1166, 2190, 14, 1166, 2190, 142] (figure (large ▷ (True ↦ 26; False ↦ 18))) 0 True = Same
