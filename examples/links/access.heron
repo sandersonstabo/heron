@@ -1,0 +1,101 @@
+gives Access ⊎, authenticate, sign_in, issue_key, allowed_origin, cookie, fingerprint, permitted,
+    clear_cookie
+
+use input (Credentials, parameter)
+use store
+use std/database/postgres as db
+use std/protocol/http (Request)
+use std/crypto/argon2
+use std/crypto/secret (same_bytes)
+use std/hash/sha256 (digest)
+use std/encoding/hex (to_hex)
+use std/system/entropy (entropy)
+use std/text/text
+use std/data/list (every)
+
+Access = Access {owner : ℤ, scripted : Bool, key : Text}
+
+fingerprint : Text → Text
+  key ↦ to_hex (digest (bytes key))
+
+allowed_origin : Request × Text → Bool
+  request, origin ↦ request.method = "GET"
+      ∨ (origin ≠ "" ∧ parameter request "origin" = origin)
+      ∨ (starts_with request.path "/api/"
+          ∧ parameter request "origin" = ""
+          ∧ parameter request "cookie" = ""
+          ∧ starts_with (parameter request "content-type") "application/json")
+
+cookie : Text → Text
+  key ↦ "__Host-links=" ⧺ key ⧺ "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=604800"
+
+clear_cookie = "__Host-links=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+
+session : Text → Text
+  value ↦ keep (map (split value ";") (pair ↦ without_start (trim pair) "__Host-links=")) (v ↦
+          v ≠ None)
+      ▷ ([Some key] ↦ key; _ ↦ "")
+
+law session
+  ∀ n : 0‥100. session ("other=42; " ⧺ cookie (decimal n)) = decimal n
+  ∀ n. session (cookie (decimal n) ⧺ "; __Host-links=other") = ""
+
+token : Text → Bool
+  value ↦ scalars value = 64 ∧ every (characters value) (c ↦ c ∈ '0'‥'9' ∨ c ∈ 'a'‥'f')
+
+law token
+  ∀ value. token (fingerprint value) ∧ ¬ token (fingerprint value ⧺ "0")
+  ∀ n : 0‥63. ¬ token (repeat "0" n)
+
+authenticate : db.Pool × Request × ℤ → Task (Maybe Access) ✗ db.Error needs db.Postgres
+  pool, request, now ⇒
+    (scripted, key) = parameter request "authorization" ▷ (
+        ""   ↦ (False, session (parameter request "cookie"));
+        auth ↦ (True, without_start auth "Bearer " ▷ (Some text ↦ text; None ↦ "")))
+    ⇒ token key ▷ (True ↦ lookup pool scripted (fingerprint key) now; False ↦ answer None)
+
+lookup : db.Pool × Bool × Text × ℤ → Task (Maybe Access) ✗ db.Error needs db.Postgres
+  pool, scripted, key, now ⇒
+    rows ← db.execute pool (identify key scripted now)
+    ! rows ▷ ([Identity owner] ↦ Some (Access owner scripted key); _ ↦ None)
+
+issue_key : db.Pool × ℤ × Bool × ℤ → Task Text ✗ db.Error needs db.Postgres, entropy
+  pool, owner, scripted, now ⇒
+    random ← 32 @ entropy
+    key    = to_hex random
+    _      ← db.execute pool
+        (issue (fingerprint key) owner scripted
+            (now + (scripted ▷ (True ↦ 7776000; False ↦ 604800))))
+    ! key
+
+permitted : ℤ → Bool
+  attempts ↦ attempts ∈ 1‥5
+
+law permitted
+  ∀ attempts. permitted attempts = (attempts > 0 ∧ attempts < 6)
+
+password_hash : Text × Array Byte → Array Byte ✗ db.Error
+  password, salt ↦
+      argon2 (Argon2 Argon2id 19456 2 1 32 [] []) (secret_bytes (bytes password)) salt ▷ (
+          key ↦ revealed_bytes key;
+          ✗ _ ✗ db.Aborted "password hashing failed")
+
+sign_in : db.Pool × Credentials × Bool × ℤ → Task (Maybe ℤ) ✗ db.Error needs db.Postgres, entropy
+  pool, user, create, now ⇒
+    attempts ← db.execute pool (limit user.name now)
+    ⇒ attempts ▷ ([Counted (Some n)] ↦ verify pool user create when permitted n; _ ↦ throttled ())
+
+throttled : 𝟙 → Task (Maybe ℤ) ✗ db.Error
+  () ⇒ ✗ db.Aborted "limited"
+
+verify : db.Pool × Credentials × Bool → Task (Maybe ℤ) ✗ db.Error needs db.Postgres, entropy
+  pool, user, True ⇒
+    salt    ← 16 @ entropy
+    hashed  = password_hash user.password salt
+    created ← db.execute pool (register user.name salt hashed)
+    ! created ▷ ([Identity owner] ↦ Some owner; _ ↦ None)
+  pool, user, False ⇒
+    rows   ← db.execute pool (login user.name)
+    salt   = rows ▷ ([Account _ salt _] ↦ salt; _ ↦ bytes "missing password")
+    hashed = password_hash user.password salt
+    ! rows ▷ ([Account owner _ stored] ↦ Some owner when same_bytes stored hashed; _ ↦ None)
