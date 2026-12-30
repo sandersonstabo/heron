@@ -14,7 +14,7 @@ use tool/packages/resolve as installed
 use native/exports/build as exports
 use native/catalog as native
 use std/data/list (any, flat_map, flatten, is_empty, last, unique_by, zip)
-use format (Guests, Language, no_guests, page)
+use format (Guests, can_read, page)
 use tool/guests
 use names/scope (File)
 use tool/target
@@ -35,7 +35,8 @@ use std/system/clock (steady_time)
 use std/system/file (file_facts, make_folder, write_executable)
 use std/text/text (holds, split, starts_with, ends_with, without_end)
 use tool/fixing
-use tool/show (Style, in_style, look_of, opened, printed, show_parcel)
+use view/report (plural)
+use tool/show (Style, in_style, look_of, opened, printed, show_parcel, trouble)
 use tool/terminal (Terminal, style_for, wish_in)
 
 ports Say          = print, report
@@ -52,6 +53,7 @@ Version = Built Bool ⊎ Broken Text
 Ending  = Ended ℤ ⊎ Refused Text
 Going   = Idle ⊎ Going Bool (Running ℤ)
 Source  = Source Text Text Text
+Tidied  = Tidied Text Tidy (List Text)
 PageRead = PageRead {path : Text, text : Text, file : File, root : Text, reader : Text}
 Tidy    = Same ⊎ New Text ⊎ Unread Text
 
@@ -161,10 +163,11 @@ asked : Goal × List Text × Style × Features × Features → Task ℤ ✗ Text
     read        ← pages_read pages place []
     languages   ← languages_for (placed ↦ project_at style place placed)
         (flat_map (zip placed originals) ((_, root), file ↦ asked_in file root) ⧺ map read asked_by)
-    ⇒ tidied looks
-        (map∥ (zip files (zip originals changes)) (path, (before, after) ↦ (path, tidy path before after (guests_in languages before)))
-            ⧺ map∥ read (one ↦ (one.path, tidy_page one languages)))
-        0 style
+    results     = map∥ (zip files (zip originals changes)) (path, (before, after) ↦ tidied_file looks path before after languages)
+        ⧺ map∥ read (one ↦ tidied_page one languages)
+    status      ← tidied looks results 0 style
+    ← left_alone style (flat_map results (Tidied _ _ places ↦ places))
+    ! status
   goal, paths, style, features, _ ⇒
     files ← files_in (keep paths (path ↦ ¬ is_heron_file path)) (keep paths is_heron_file)
     ⇒ with_files goal (sorted files) style features
@@ -492,7 +495,7 @@ pages_read : List (Text × Text) × Text × List PageRead → Task (List PageRea
     sources ← users_of files root (last (split path "/") ▷ (Some w ↦ w; None ↦ path)) []
     ⇒ reader_of_page sources name ▷ (
         Some (file, reader) ↦ pages_read rest here (PageRead {path, text, file, root, reader} ∷ found);
-        None ✗ "no file of this project reads `" ⧺ path ⧺ "`, so its language is not known. A line such as `use html \"page.html\" as page` says it.\n")
+        None ✗ trouble "COMMAND_WRONG" ("no file of this project reads `" ⧺ path ⧺ "`, so its language is not known") "a line such as `use html \"page.html\" as page` in a Heron file says which language it is.")
 
 users_of : List Text × Text × Text × List File → Task (List File) ✗ Text needs read
   [], _, _, found                ⇒ ! found
@@ -503,34 +506,50 @@ users_of : List Text × Text × Text × List File → Task (List File) ✗ Text 
 asked_by : PageRead → Asked
   read ↦ Asked read.file read.root [read.reader]
 
-guests_in : Table Language × File → (Text → Maybe Language)
-  Empty, _                   ↦ no_guests
-  languages, File path _ _  ↦ (reader ↦ find languages (language_key path reader))
-
 path_in : File → Text
   File path _ _ ↦ path
 
-tidy_page : PageRead × Table Language → Tidy
+tidied_page : PageRead × Table Support → Tidied
   read, languages ↦ find languages (language_key (path_in read.file) read.reader) ▷ (
-      None ↦ Same;
-      Some language ↦ page read.text language ▷ (
-          new ↦ new = read.text ▷ (True ↦ Same; False ↦ New new);
-          ✗ mistake ↦ Unread (show_mistake read.path read.text mistake)))
+      None ↦ Tidied read.path Same [read.path];
+      Some Silent ↦ Tidied read.path Same [];
+      Some (Laying language) ↦ page read.text language ▷ (
+          new ↦ Tidied read.path (new = read.text ▷ (True ↦ Same; False ↦ New new)) (can_read read.text language ▷ (True ↦ []; False ↦ [read.path]));
+          ✗ mistake ↦ Tidied read.path (Unread (show_mistake read.path read.text mistake)) []))
+
+tidied_file : Bool × Text × File × File × Table Support → Tidied
+  looks, path, before, after, languages ↦ tidy path before after (guests_for languages (path_in before)) ▷ (result ↦
+      Tidied path result (map (unread_in languages (path_in before) (now_in looks before result)) (at ↦ place_shown [File path (now_in looks before result) []] at path ▷ (place, _ ↦ place))))
+
+now_in : Bool × File × Tidy → Text
+  False, _, New t     ↦ t
+  _, File _ t _, _    ↦ t
 
 tidy : Text × File × File × Guests → Tidy
   path, File key t ds, after, guests ↦ ds = [] ∧ ends_with path ".api" ▷ (
       True ↦ Same;
       False ↦ format_file path (File key t ds) after guests ▷ (new ↦ new = t ▷ (True ↦ Same; False ↦ New new); ✗ why ↦ Unread why))
 
-tidied : Bool × List (Text × Tidy) × ℤ × Style → Task ℤ ✗ Text needs ProjectFiles
-  True, [], n, _   when n > 0 ⇒ ! 1
+left_alone : Style × List Text → Task 𝟙 needs Say
+  _, []                 ⇒ ! ()
+  InJson, _             ⇒ ! ()
+  style, place ∷ places  ⇒ ⇒ said style (in_colour style (left_sentence place (#places + 1)))
+
+left_sentence : Text × ℤ → Text
+  place, 1  ↦ "1 guest text stays as it was written, because it could not be read: " ⧺ place ⧺ "\n"
+  place, n  ↦ decimal n ⧺ " guest texts stay as they were written, because they could not be read. The first: " ⧺ place ⧺ "\n"
+
+tidied : Bool × List Tidied × ℤ × Style → Task ℤ ✗ Text needs ProjectFiles
+  True, [], n, style   when n > 0 ⇒
+    ← noted style ("`heron fmt` would lay out " ⧺ plural n "file" ⧺ ".\n")
+    ! 1
   _, [], 0, style  ⇒
     ← quietly style "already in the standard layout\n"
     ! 0
   _, [], _, _  ⇒ ! 0
-  looks, (_, Same) ∷ rest, n, style  ⇒ ⇒ tidied looks rest n style
-  _, (_, Unread why) ∷ _, _, _  ⇒ ✗ why
-  looks, (path, New t) ∷ rest, n, style  ⇒
+  looks, Tidied _ Same _ ∷ rest, n, style  ⇒ ⇒ tidied looks rest n style
+  _, Tidied _ (Unread why) _ ∷ _, _, _  ⇒ ✗ why
+  looks, Tidied path (New t) _ ∷ rest, n, style  ⇒
     ← improved looks path t
     ⇒ tidied looks rest (n + 1) style
 
