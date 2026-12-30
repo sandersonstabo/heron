@@ -1,62 +1,84 @@
-gives Index ⊎, prepared, restored
+gives Index ⊎, Near ⊎, Content, indexed, described, listed, no_modules, near_row, index_text, restored, digest_for, from_archive
 
-use data/table (Table, entries, find, put)
+use data/table (Table, find, put)
 use names/path (file_flaw)
 use native/package as native
-use std/data/list (any, every, try_fold)
+use std/data/list (any, every, find_first, try_fold)
 use std/system/path (folder_of, join_path)
-use std/text/text (ends_with, holds, lines, split_once, starts_with, without_start, without_end)
-use tool/packages/manifest
+use std/text/text (ends_with, holds, lines, split_once, starts_with, without_end, without_start, words)
 use tool/packages/archive (unpack)
+use tool/packages/contents (listing)
+use tool/packages/manifest
+use tool/packages/refusal (refuse)
 
-Index = Index {name : Text, pins : List Pin, prefix : Text, sources : List Text, native : List Text}
+Content = List (Text × Array Byte)
+Near    = Near {name : Text, library : Maybe Text, hash : Text}
+Index   = Index {sheet : Sheet, near : List Near, prefix : Text, sources : List Text, native : List Text, paths : List Text}
 
-prepared : Array Byte → Index × Text × List (Text × Array Byte) ✗ Text
-  b ↦ unwrapped (entries (unpack b)) ▷ (files ↦ (index, written (Sheet (Some index.name) index.pins) ⧺ "\n" ⧺ join paths "\n", files)
-      where paths = map files (path, _ ↦ path), contents = fold files Empty (table, (path, b) ↦ put table path b),
-      declared = find contents "heron.packages" ▷ (Some data ↦ sheet (as_text data); None ↦ Sheet None []),
-      index = listed declared paths, _ = verified contents index.native ▷ (✗ why ✗ refuse why))
+indexed : Text × Content × List Near → Index ✗ Text
+  name, files, near ↦ index
+      where index = described name files near, contents = fold files Empty (table, (path, b) ↦ put table path b),
+            _ = index.sources = [] ▷ (True ✗ no_modules name; False ↦ ()),
+            _ = verified contents index.native ▷ (✗ why ✗ refuse "PACKAGE_HASH" ("the native code of " ⧺ name ⧺ " is not what its author reviewed, " ⧺ why) "ask the author to freeze it again.")
 
-unwrapped : List (Text × Array Byte) → List (Text × Array Byte)
+no_modules : Text → Text
+  name ↦ refuse "PACKAGE_MISSING" (name ⧺ " has no modules") "a library keeps its `.heron` files in its folder or in `src/`."
+
+described : Text × Content × List Near → Index ✗ Text
+  name, files, near ↦ listed declared near (map files (path, _ ↦ path))
+      where declared = find_first files (path, _ ↦ path = "heron.packages") ▷ (Some (_, data) ↦ sheet ("the heron.packages of " ⧺ name) (as_text data); None ↦ no_sheet)
+
+listed : Sheet × List Near × List Text → Index
+  declared, near, paths ↦ Index {sheet = declared, near, prefix, sources, native = keep paths (p ↦ ends_with p ".native" ∧ ¬ holds p "/"), paths}
+      where prefix = any paths (path ↦ starts_with path "src/") ▷ (True ↦ "src/"; False ↦ ""),
+            sources = fold paths [] (found, path ↦ without_start path prefix ▷ (Some p ↦ p ∷ found when provided p; _ ↦ found))
+
+provided : Text → Bool
+  path ↦ without_end path ".heron" ▷ (Some base ↦ base ≠ "main" ∧ base ≠ "std" ∧ ¬ starts_with base "vendor/" ∧ ¬ starts_with base "std/" ∧ file_flaw base = None; None ↦ False)
+
+digest_for : Content × List Near → Text
+  files, near ↦ native.fingerprint (bytes (listing (map files (path, b ↦ (path, native.fingerprint b))) (map near (n ↦ (n.name, n.hash)))))
+
+index_text : Index → Text
+  index ↦ "near\n" ⧺ written index.sheet ⧺ join (map index.near near_row) "" ⧺ "\n" ⧺ join index.paths "\n"
+
+near_row : Near → Text
+  n ↦ "near " ⧺ n.name ⧺ " " ⧺ (n.library ▷ (Some name ↦ name; None ↦ ".")) ⧺ " " ⧺ n.hash ⧺ "\n"
+
+restored : Text → Index ✗ Text
+  text ↦ split_once text "\n\n" ▷ (
+      Some (header, files) ↦ lines header ▷ (rows ↦ listed (sheet "the package cache" (join (keep rows (row ↦ ¬ starts_with row "near")) "\n")) (fold rows [] with_near) (lines files));
+      None ✗ refuse "PACKAGE_HASH" "the package cache is damaged" "delete the folder `heron/packages` in your cache folder and build again.")
+
+with_near : List Near × Text → List Near
+  found, row ↦ words row ▷ (
+      ["near", name, library, hash] ↦ found ⧺ [Near {name, library = library = "." ▷ (True ↦ None; False ↦ Some library), hash}];
+      _ ↦ found)
+
+as_text : Array Byte → Text ✗ Text
+  b ↦ text_of_bytes b ▷ (Some s ↦ s; None ✗ refuse "PACKAGE_WRONG" "a heron.packages holds something that is not text" "it is written in UTF-8.")
+
+verified : Table (Array Byte) × List Text → 𝟙 ✗ Text
+  files, paths ↦ try_fold paths () (_, path ↦ native.chosen (as_text (required files path)) ▷ (pins ↦ try_fold pins () (_, pin ↦ verified_api files pin)))
+
+required : Table (Array Byte) × Text → Array Byte ✗ Text
+  files, path ↦ find files path ▷ (Some b ↦ b; None ✗ "`" ⧺ path ⧺ "` is missing")
+
+verified_api : Table (Array Byte) × native.File → 𝟙 ✗ Text
+  files, pin ↦ try_fold known.entries () (_, entry ↦ entry ▷ (
+      native.Object file ↦ native.verified file (required files (join_path (folder_of pin.path) file.path)) ▷ (_ ↦ ());
+      _ ↦ ()))   where known = native.frozen (as_text (native.verified pin (required files pin.path)))
+
+from_archive : Text × Array Byte → Index × Content ✗ Text
+  name, b ↦ unwrapped (unpack b) ▷ (files ↦ (indexed name files [], files))
+
+unwrapped : Content → Content
   files ↦ files ▷ (
       (first, _) ∷ _ ↦ split_once first "/" ▷ (
       Some (name, _) ↦ map files (path, b ↦ (without_start path (name ⧺ "/") ▷ (Some s ↦ s; None ↦ path), b)) when name ≠ "src" ∧ every files (path, _ ↦ starts_with path (name ⧺ "/"));
       _ ↦ files);
       [] ↦ [])
 
-restored : Text → Index ✗ Text
-  text ↦ split_once text "\n\n" ▷ (
-      Some (header, files) ↦ listed (sheet header) (lines files);
-      None ✗ refuse "incomplete package index")
-
-listed : Sheet × List Text → Index ✗ Text
-  description, paths ↦ Index name description.pins prefix sources native
-      where prefix = any paths (path ↦ starts_with path "src/") ▷ (True ↦ "src/"; False ↦ ""),
-            sources = fold paths [] (found, path ↦ without_start path prefix ▷ (Some p ↦ p ∷ found when provided p; _ ↦ found)),
-            roots = keep sources (p ↦ ¬ holds p "/"),
-            _ = sources ≠ [] ▷ (True ↦ (); False ✗ refuse "the archive has no library modules"),
-            name = description.name ▷ (Some n ↦ n; None ↦ inferred roots),
-            native = keep paths (p ↦ ends_with p ".native" ∧ ¬ holds p "/")
-
-provided : Text → Bool
-  path ↦ without_end path ".heron" ▷ (Some base ↦ base ≠ "main" ∧ base ≠ "std" ∧ ¬ starts_with base "vendor/" ∧ ¬ starts_with base "std/" ∧ file_flaw base = None; None ↦ False)
-
-inferred : List Text → Text ✗ Text
-  [path]  ↦ without_end path ".heron" ▷ (Some name ↦ package_name name; None ✗ no_name)
-  _       ✗ no_name
-
-no_name = refuse "give the archive a heron.packages file beginning with `package name`"
-
-as_text : Array Byte → Text ✗ Text
-  b ↦ text_of_bytes b ▷ (Some s ↦ s; None ✗ "expected UTF-8 package metadata")
-
-verified : Table (Array Byte) × List Text → 𝟙 ✗ Text
-  files, paths ↦ try_fold paths () (_, path ↦ native.chosen (as_text (required files path)) ▷ (pins ↦ try_fold pins () (_, pin ↦ verified_api files pin)))
-
-required : Table (Array Byte) × Text → Array Byte ✗ Text
-  files, path ↦ find files path ▷ (Some b ↦ b; None ✗ "the archive lacks a file named in its native manifest")
-
-verified_api : Table (Array Byte) × native.File → 𝟙 ✗ Text
-  files, pin ↦ try_fold known.entries () (_, entry ↦ entry ▷ (
-      native.Object file ↦ native.verified file (required files (join_path (folder_of pin.path) file.path)) ▷ (_ ↦ ());
-      _ ↦ ()))   where known = native.frozen (as_text (native.verified pin (required files pin.path)))
+law restored
+  ∀ files : List (0‥9), near : List (0‥9 × Bool), named : Bool. restored (index_text made) ▷ (index ↦ index = made; ✗ _ ↦ False)
+      where made = listed (no_sheet {name = named ▷ (True ↦ Some "own"; False ↦ None)}) (map near (n, several ↦ Near {name = "n" ⧺ decimal n, library = several ▷ (True ↦ Some "l"; False ↦ None), hash = "h" ⧺ decimal n})) (map files (n ↦ (n < 5 ▷ (True ↦ "src/a"; False ↦ "b/c")) ⧺ decimal n ⧺ ".heron"))

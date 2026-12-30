@@ -1,0 +1,110 @@
+gives Reach, live_index, folder_name, Copy ⊎, copies_in, copy_at, copies_text, copies_folder, marker, contents_of, code_folder
+
+use data/table (Table, put)
+use names/path (text_file)
+use std/data/list (any, numbered, repeated, sorted, sorted_by, try_fold)
+use std/system/file (Kind, folder_entries, link_facts)
+use std/system/path (file_name, join_path)
+use std/text/text (ends_with, lines, starts_with, words)
+use tool/packages/address
+use tool/packages/contents
+use tool/packages/files (optional)
+use tool/packages/index
+use tool/packages/manifest
+use tool/packages/refusal (refuse)
+
+ports Reach = folder_entries, read, read_bytes
+
+Copy = Copy {folder : Text, hash : Text, near : List Near}
+
+copies_folder = "libraries"
+marker        = "heron.vendored"
+
+live_index : Text → Task Index ✗ Text needs Reach
+  path ⇒
+    top      ← listed_at path
+    text     ← optional (text_file path "heron.packages")
+    declared = text ▷ (Some t ↦ sheet (text_file path "heron.packages") t; None ↦ no_sheet)
+    start    = any top (name, kind ↦ name = "src" ∧ kind = Folder) ▷ (True ↦ "src"; False ↦ "")
+    files    ← modules_below path [start] []
+    ! listed declared [] (files ⧺ map (keep top (name, kind ↦ kind ≠ Folder ∧ ends_with name ".native")) (name, _ ↦ name))
+
+listed_at : Text → Task (List (Text × Kind)) ✗ Text needs folder_entries
+  path ⇒ ⇒ path @ folder_entries ▷ (
+      ✗ NoFile _ ✗ no_folder path;
+      ✗ NoFolder _ ✗ no_folder path;
+      ✗ e ✗ explained e)
+
+no_folder : Text → Text
+  path ↦ refuse "PACKAGE_MISSING" ("there is no folder `" ⧺ path ⧺ "`") "give the folder of a library, as in `heron add ../colours`."
+
+modules_below : Text × List Text × List Text → Task (List Text) ✗ Text needs folder_entries
+  _, [], found                ⇒ ! found
+  root, folder ∷ rest, found  ⇒
+    names   ← listed_at (below root folder)
+    another = folder ≠ "" ∧ any names (name, _ ↦ name = "heron.packages")
+    seen    = another ▷ (True ↦ []; False ↦ keep names (name, _ ↦ ¬ starts_with name "."))
+    files   = map (keep seen (name, kind ↦ kind ≠ Folder ∧ ends_with name ".heron")) (name, _ ↦ below folder name)
+    folders = keep (map (keep seen (_, kind ↦ kind = Folder)) (name, _ ↦ below folder name)) (path ↦ ¬ set_apart (path ⧺ "/"))
+    ⇒ modules_below root (folders ⧺ rest) (files ⧺ found)
+
+below : Text × Text → Text
+  "", name    ↦ name
+  folder, ""  ↦ folder
+  folder, n   ↦ text_file folder n
+
+folder_name : Text × Text → Maybe Text
+  here, path ↦ short_name (Address {sealed = True, host = "", path = file_name (join_path here path)})
+
+copies_in : Text → Task (Table Copy) ✗ Text needs read
+  home ⇒
+    text ← optional (text_file home (copies_folder ⧺ "/" ⧺ marker))
+    ! text ▷ (None ↦ Empty; Some t ↦ fold (copies_from home t) Empty (table, copy ↦ put table copy.hash copy))
+
+copies_from : Text × Text → List Copy ✗ Text
+  home, text ↦ try_fold (lines text) [] (found, row ↦ (words row, found) ▷ (
+      ["library", folder, hash], _ ↦ Copy {folder, hash, near = []} ∷ found when valid_name folder ∧ is_digest hash;
+      ["near", name, library, hash], copy ∷ rest ↦ copy {near = copy.near ⧺ [Near {name, library = library = "." ▷ (True ↦ None; False ↦ Some library), hash}]} ∷ rest;
+      [], _ ↦ found;
+      _, _ ✗ damaged home)) ▷ (found ↦ reverse found)
+
+damaged : Text → Text
+  home ↦ refuse "PACKAGE_WRONG" (text_file home (copies_folder ⧺ "/" ⧺ marker) ⧺ " is not understood") "`heron vendor` writes it anew."
+
+copies_text : List Copy → Text
+  copies ↦ join (sorted (map copies (copy ↦ "library " ⧺ copy.folder ⧺ " " ⧺ copy.hash ⧺ "\n" ⧺ join (map copy.near near_row) ""))) ""
+
+copy_at : Text × Copy → Task (Text × Index) ✗ Text needs Reach
+  home, copy ⇒
+    folder = text_file home (copies_folder ⧺ "/" ⧺ copy.folder)
+    paths  ← all_below folder [""] []
+    files  ← contents_of folder paths []
+    _      = digest_for files copy.near = copy.hash ▷ (True ↦ (); False ✗ altered copy.folder folder)
+    ! (folder ⧺ "/", described copy.folder files copy.near)
+
+altered : Text × Text → Text
+  name, folder ↦ refuse "PACKAGE_HASH" ("the copy of `" ⧺ name ⧺ "` in " ⧺ folder ⧺ " was changed") ("`heron vendor` makes it anew. To change a library, add a folder of your own, as in `heron add ../" ⧺ name ⧺ "`.")
+
+all_below : Text × List Text × List Text → Task (List Text) ✗ Text needs folder_entries
+  _, [], found                ⇒ ! found
+  root, folder ∷ rest, found  ⇒
+    names ← listed_at (below root folder)
+    ⇒ all_below root (map (keep names (_, kind ↦ kind = Folder)) (name, _ ↦ below folder name) ⧺ rest) (map (keep names (_, kind ↦ kind ≠ Folder)) (name, _ ↦ below folder name) ⧺ found)
+
+contents_of : Text × List Text × Content → Task Content ✗ Text needs read_bytes
+  _, [], found                ⇒ ! reverse found
+  folder, path ∷ rest, found  ⇒
+    b ← text_file folder path @ read_bytes ▷ (✗ e ✗ explained e)
+    ⇒ contents_of folder rest ((path, b) ∷ found)
+
+law copies_text
+  ∀ copies : List (0‥9 × List (0‥9 × Bool)). copies_from "." (copies_text (made copies)) ▷ (found ↦ sorted_by found (a, b ↦ a.folder < b.folder) = sorted_by (made copies) (a, b ↦ a.folder < b.folder); ✗ _ ↦ False)
+
+made : List (0‥9 × List (0‥9 × Bool)) → List Copy
+  copies ↦ map (numbered copies) (i, (n, near) ↦ Copy {folder = "lib_" ⧺ decimal i, hash = join (repeated "ab" 32) "", near = map near (m, several ↦ Near {name = "n" ⧺ decimal (m + n), library = several ▷ (True ↦ Some "l"; False ↦ None), hash = "h" ⧺ decimal m})})
+
+code_folder : Text → Task Text needs link_facts
+  root ⇒
+    main   ← text_file root "main.heron" @ link_facts ▷ (f ↦ f.kind = Plain; ✗ _ ↦ False)
+    inside ← text_file root "src" @ link_facts ▷ (f ↦ f.kind = Folder; ✗ _ ↦ False)
+    ! ¬ main ∧ inside ▷ (True ↦ text_file root "src"; False ↦ root)
