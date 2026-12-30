@@ -326,6 +326,14 @@ The first line of each file in `src/std` lists what it gives, and the laws in it
 
 ## Searching text
 
+Use `fold_matching_lines buffer needle initial step` in `std/data/bytes`
+to scan bytes without turning each line into text. The step receives the
+accumulator, line number starting at one and line bytes without LF. The
+result pairs the final accumulator with the number of lines scanned.
+`count_matching_lines buffer needle` just counts matching lines. An empty
+needle selects every line. A needle containing LF selects none. The last
+line can end at the end of the buffer. A final LF adds no extra line.
+
 `literal t` in `std/text/regex` treats every character as itself. Use
 `regex_from t` for a pattern. Apply `ignoring_case` to either for single
 character case comparisons. Matches and captures keep the original spelling.

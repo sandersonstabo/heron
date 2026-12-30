@@ -1,9 +1,12 @@
-gives place_of, place_of_all, scan_to, next_crlf, same_at, joined, text_at, lossy_text, latin_text,
-    latin_bytes, lower_bytes, same_letters, compare_bytes, big_bytes, little_bytes, big_number,
-    little_number, big_exact, little_exact, reversed_bytes, DoesNotFit ⊎
+gives fold_matching_lines, count_matching_lines, place_of, place_of_all, scan_to, next_crlf,
+    same_at, joined, text_at, lossy_text, latin_text, latin_bytes, lower_bytes, same_letters,
+    compare_bytes, big_bytes, little_bytes, big_number, little_number, big_exact, little_exact,
+    reversed_bytes, DoesNotFit ⊎
 
 use std/inner/numbers as n
 use std/inner/words
+use std/data/list as lists
+use std/text/text as texts
 
 DoesNotFit = DoesNotFit
 
@@ -59,8 +62,95 @@ law next_crlf
 
 place_of_all : Array Byte × Array Byte × ℤ → Maybe ℤ
   b, wanted, at  ↦ at ≤ #b ▷ (True ↦ Some at; False ↦ None)   when #wanted = 0
+  b, wanted, at  ↦ paired b wanted (repeated_mask (item_at wanted 0))
+      (repeated_mask (item_at wanted (#wanted - 1))) at
+      when #wanted ≥ 2 ∧ at ≥ 0
   b, wanted, at  ↦ item_at wanted 0 ▷ (first ↦
       each_start b wanted first (repeated_mask first) (at < 0 ▷ (True ↦ 0; False ↦ at)))
+
+paired : Array Byte × Array Byte × Mask × Mask × ℕ → Maybe ℤ
+  b, wanted, first, last, at  ↦ paired b wanted first last (at + 8)
+      when #wanted ≥ 2
+          ∧ at + #wanted + 7 ≤ #b
+          ∧ (blank_lanes (load64 b at ⊕ first) ∧ blank_lanes (load64 b (at + #wanted - 1) ⊕ last))
+              = 0
+  b, wanted, first, last, at  ↦ same_at b at wanted ▷ (
+      True  ↦ Some at;
+      False ↦ paired b wanted first last (at + 1))
+      when at + #wanted ≤ #b
+  _, _, _, _, _               ↦ None
+
+law place_of_all
+  ∀ n : 0‥33, b : Byte, c : Byte, start : 0‥12.
+      place_of_all input [b, c] start = lists.find_first (lists.range start (#input - 2)) (i ↦
+          same_at input i [b, c])   where input = freeze (array n (b ⊕ 1)) ⧺ [b, c]
+
+blank_lanes : Mask → Mask
+  n ↦ ¬ (((n ∧ 0x7f7f7f7f7f7f7f7f) + 0x7f7f7f7f7f7f7f7f) ∨ n) ∧ 0x8080808080808080
+
+line_count : Array Byte × ℕ × ℤ × ℤ → ℤ
+  b, at, stop, count  ↦
+      line_count b (at + 8) stop (count + residue ((lanes ≫ 7) * 0x0101010101010101 ≫ 56))
+      when at + 8 ≤ stop ∧ stop ≤ #b
+      where lanes = blank_lanes (load64 b at ⊕ 0x0a0a0a0a0a0a0a0a)
+  b, at, stop, count  ↦
+      line_count b (at + 1) stop (count + (item_at b at = 10 ▷ (True ↦ 1; False ↦ 0)))
+      when at < stop ∧ stop ≤ #b
+  _, _, _, count      ↦ count
+
+count_matching_lines : Array Byte × Array Byte → ℤ
+  b, needle  ↦ counted b needle 0 0   when scan_to needle 10 0 = #needle
+  _, _       ↦ 0
+
+counted : Array Byte × Array Byte × ℕ × ℤ → ℤ
+  shrinks b, _, at, _ ↦ #b - at
+  b, _, at, n       ↦ n   when at ≥ #b
+  b, needle, at, n  ↦ place_of_all b needle at ▷ (
+      Some hit ↦ scan_to b 10 (hit + #needle) ▷ (
+          end ↦ counted b needle (end + 1) (n + 1) when end ≥ at;
+          _   ↦ n)
+          when hit ≥ at;
+      _        ↦ n)
+
+law count_matching_lines
+  ∀ n : 0‥26, tail : Bool, which : 0‥3. count_matching_lines (bytes t) (bytes needle)
+      = lists.count (texts.lines t) (row ↦ texts.holds row needle)
+      where t      = texts.repeat "abcd\nab\n\n" n ⧺ (tail ▷ (True ↦ "abc"; False ↦ "")),
+            needle = which ▷ (0 ↦ "ab"; 1 ↦ ""; 2 ↦ "b\n"; _ ↦ "abc")
+
+fold_matching_lines : ∀ A. Array Byte × Array Byte × A × (A × ℤ × Array Byte → A) → A × ℤ
+  b, needle, initial, step ↦ matching b needle initial step 0 0
+
+matching : ∀ A. Array Byte × Array Byte × A × (A × ℤ × Array Byte → A) × ℕ × ℤ → A × ℤ
+  shrinks b, _, _, _, at, _ ↦ #b - at
+  b, _, state, _, at, number          ↦ (state, number)   when at ≥ #b
+  b, needle, state, step, at, number  ↦ place_of_all b needle at ▷ (
+      Some hit ↦
+          before_line b hit ▷ (start ↦
+          scan_to b 10 (hit + #needle) ▷ (end ↦ line_count b at start number + 1 ▷ (
+              line ↦ matching b needle (step state line (part b start (end - start))) step (end + 1)
+                  line
+                  when end ≥ at ∧ start ≥ 0 ∧ end ≥ start ∧ end ≤ #b;
+              _    ↦ (state, number))))
+          when hit ≥ at ∧ hit + #needle ≤ #b ∧ scan_to needle 10 0 = #needle;
+      _        ↦ (
+          state,
+          line_count b at (#b) number + (item_at b (#b - 1) = 10 ▷ (True ↦ 0; False ↦ 1))))
+
+before_line : Array Byte × ℤ → ℤ
+  b, at  ↦ before_line b (at - 1)   when at > 0 ∧ at ≤ #b ∧ item_at b (at - 1) ≠ 10
+  _, at  ↦ at
+
+law fold_matching_lines
+  ∀ n : 0‥30, last : Bool, needle : Text. fold_matching_lines (bytes t) (bytes needle) []
+          (found, i, row ↦ (i - 1, row) ∷ found)
+      = (
+          reverse
+              (keep (lists.numbered (map rows bytes)) ((_, row) ↦
+                  place_of_all row (bytes needle) 0 ≠ None)),
+          #rows)
+      where t    = texts.repeat "a\n\nbb\n" n ⧺ (last ▷ (True ↦ "bb"; False ↦ "")),
+            rows = texts.lines t
 
 each_start : Array Byte × Array Byte × Byte × Mask × ℕ → Maybe ℤ
   b, wanted, first, mask, at ↦ found_from b first mask at ▷ (found ↦ found + #wanted > #b ▷ (
