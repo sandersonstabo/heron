@@ -12,7 +12,7 @@ use tool/lsp/workspace
 use tool/lsp/foreground
 use std/system/process (Child)
 
-ports Editor = Background, ChannelPorts, Inspection, input_part, input_part_within, print
+ports Editor = ChannelPorts, Inspection, input_part, input_part_within, print
 
 Phase = Waiting ⊎ Active ⊎ Closing
 Work  = Clean
@@ -20,7 +20,7 @@ Work  = Clean
       ⊎ Loading (Running (Maybe Child × Json)) Bool
       ⊎ Publish Json Bool
       ⊎ Quiet
-      ⊎ Checking (Running Text)
+      ⊎ Checking (Maybe Child) (Running (Maybe Child × Json))
 State = State {
     phase : Phase,
     encoding : Encoding,
@@ -50,13 +50,13 @@ reading : State × Array Byte → Task ℤ needs Editor
         _, _      ↦ -1 when #b > 0;
         _, Some _ ↦ 0;
         _, _      ↦ (state.requests, state.work) ▷ (
-            _, Loading _ _  ↦ 1;
-            _ ∷ _, _        ↦ 0;
-            [], Dirty       ↦ 5;
-            [], Publish _ _ ↦ 0;
-            [], Quiet       ↦ 450;
-            [], Checking _  ↦ 15;
-            _, _            ↦ -1))
+            _, Loading _ _   ↦ 1;
+            _ ∷ _, _         ↦ 0;
+            [], Dirty        ↦ 5;
+            [], Publish _ _  ↦ 0;
+            [], Quiet        ↦ 450;
+            [], Checking _ _ ↦ 15;
+            _, _             ↦ -1))
     next  ← delay < 0 ▷ (True ↦ () @ input_part; False ↦ delay @ input_part_within)
     ⇒ next ▷ (
         None      ↦ finish state 1;
@@ -72,28 +72,30 @@ idle : State × Array Byte → Task ℤ needs Editor
           Publish result whole, _ ↦ publish state b result whole;
           _, request ∷ rest       ↦ respond (state {requests = rest}) b request;
           Quiet, []               ↦ begin state b when state.docs ≠ [];
-          Checking job, []        ↦ completed state b job;
+          Checking child job, []  ↦ completed state b child job;
           _, _                    ↦ loop (state {work = Clean}) b))
 
 begin : State × Array Byte → Task ℤ needs Editor
   state, b ⇒
-    job ← start (background state.docs)
-    ⇒ loop (state {work = Checking job}) b
+    child ← launch None "--background"
+    job   ← start (checked_by child (background state.docs))
+    ⇒ loop (state {work = Checking child job}) b
 
-completed : State × Array Byte × Running Text → Task ℤ needs Editor
-  state, b, job ⇒
+completed : State × Array Byte × Maybe Child × Running (Maybe Child × Json) → Task ℤ needs Editor
+  state, b, child, job ⇒
     done ← ended_within job 0
-    ⇒ done ▷ (True ↦ merged state b job; False ↦ loop state b)
+    ⇒ done ▷ (True ↦ merged state b child job; False ↦ loop state b)
 
-merged : State × Array Byte × Running Text → Task ℤ needs Editor
-  state, b, job ⇒
-    result ← wait job ▷ (✗ Fault _ ↦ "")
-    worker ← start (checked_by state.child (json_text (Obj [("background", Str result)])))
+merged : State × Array Byte × Maybe Child × Running (Maybe Child × Json) → Task ℤ needs Editor
+  state, b, child, job ⇒
+    (_, result) ← wait job ▷ (✗ Fault _ ↦ (None, Null))
+    ← terminate child
+    worker      ← start (checked_by state.child (json_text (Obj [("background", result)])))
     ⇒ loop (state {work = Loading worker True}) b
 
 refresh : State × Array Byte → Task ℤ needs Editor
   state, b ⇒
-    child  ← launch state.child
+    child  ← launch state.child "--foreground"
     worker ← start (checked_by child (updates state.docs state.encoding state.previous))
     ⇒ loop (state {child, work = Loading worker False}) b
 
@@ -124,6 +126,7 @@ publish : State × Array Byte × Json × Bool → Task ℤ needs Editor
 
 finish : State × ℤ → Task ℤ needs Editor
   state, status ⇒
+    ← stopped state.work
     ← terminate state.child
     ! status
 
@@ -152,9 +155,7 @@ received : State × Array Byte × Json → Task ℤ needs Editor
         "initialize", Waiting, Some _ ↦ sent
             (state {phase = Active, encoding, folders = roots params}) b
             (reply id (capabilities encoding));
-        "shutdown", Active, Some _    ↦ sent
-            (state {phase = Closing, work = Clean, requests = [], outgoing = None}) b
-            (reply id Null);
+        "shutdown", Active, Some _    ↦ closed_down state b id;
         _, Waiting, Some _            ↦ sent state b (error id (-32002) "Initialize first");
         _, Closing, Some _            ↦ sent state b (error id (-32600) "Shutting down");
         "$/cancelRequest", Active, _  ↦ cancelled state b (get params "id");
@@ -175,6 +176,20 @@ cancelled : State × Array Byte × Json → Task ℤ needs Editor
             True  ↦ loop state b;
             False ↦ sent (state {requests}) b (error id (-32800) "Cancelled")))
 
+closed_down : State × Array Byte × Json → Task ℤ needs Editor
+  state, b, id ⇒
+    ← stopped state.work
+    ← terminate state.child
+    ⇒ sent (state {phase = Closing, child = None, work = Clean, requests = [], outgoing = None}) b
+        (reply id Null)
+
+stopped : Work → Task 𝟙 needs Editor
+  Checking child job ⇒
+    ← stop job
+    ⇒ terminate child
+  Loading job _  ⇒ ⇒ stop job
+  _              ⇒ ! ()
+
 notification : State × Array Byte × Text × Json → Task ℤ needs Editor
   state, b, method, params ⇒
     relevant    = any
@@ -183,10 +198,7 @@ notification : State × Array Byte × Text × Json → Task ℤ needs Editor
             "textDocument/didSave", "workspace/didChangeWatchedFiles",
             "workspace/didChangeWorkspaceFolders"]
         (m ↦ method = m)
-    ← (relevant, state.work) ▷ (
-        True, Checking job  ↦ stop job;
-        True, Loading job _ ↦ stop job;
-        _, _                ↦ answer ())
+    ← relevant ▷ (True ↦ stopped state.work; False ↦ answer ())
     interrupted = relevant ∧ (state.work ▷ (Loading _ _ ↦ True; _ ↦ False))
     ← interrupted ▷ (True ↦ terminate state.child; False ↦ answer ())
     child       = interrupted ▷ (True ↦ None; False ↦ state.child)
@@ -222,7 +234,7 @@ roots : Json → List Text
 
 respond : State × Array Byte × Json → Task ℤ needs Editor
   state, b, r ⇒
-    child    ← launch state.child
+    child    ← launch state.child "--foreground"
     result   ← exchange child (query state.folders r)
     response = result ▷ (
         Null ↦ error (get r "id") (-32603) "Compiler process unavailable";
