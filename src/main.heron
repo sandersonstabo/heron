@@ -17,7 +17,7 @@ use tool/packages/edit as packages
 use tool/packages/resolve as installed
 use native/exports/build as exports
 use native/catalog as native
-use std/data/list (any, flat_map, flatten, is_empty, last, unique_by, zip)
+use std/data/list (any, grouped_by, flat_map, flatten, is_empty, last, unique_by, zip)
 use format (Guests, can_read, page)
 use tool/guests
 use names/scope (File)
@@ -37,7 +37,7 @@ use fuzz/trials
 use fuzz/world (World, tested_use)
 use std/system/clock (steady_time)
 use std/system/file (file_facts, make_folder, write_executable)
-use std/text/text (holds, split, starts_with, ends_with, without_end)
+use std/text/text (drop, take, trim, holds, split, starts_with, ends_with, without_end)
 use tool/fixing
 use view/report (plural)
 use tool/show (Style, in_style, look_of, opened, printed, show_parcel, trouble)
@@ -216,11 +216,74 @@ edited : packages.Action × Style → Task ℤ ✗ Text needs packages.Edit, Say
 with_files : Goal × List Text × Style × Features → Task ℤ ✗ Text
     needs installed.Links, CacheFiles, here, ProjectFiles, RunProgram
   goal, files, style, features ⇒
-    place   ← () @ here
-    placed  ← with_roots files place Empty []
+    place  ← () @ here
+    placed ← with_roots files place Empty []
+    groups = goal ▷ (Checking ↦ by_project placed; Linting _ ↦ by_project placed; _ ↦ [])
+    ⇒ groups ▷ (
+        a ∷ b ∷ rest ↦ inspected goal style place features (a ∷ b ∷ rest) [];
+        _            ↦ one_project goal style place features placed)
+
+by_project : List (Text × Text) → List (List (Text × Text))
+  placed ↦ map (grouped_by placed (_, root ↦ root)) (_, files ↦ files)
+
+law by_project
+  ∀ n : 0‥5. by_project [(a, x), (b, y), (c, x)] = [[(a, x), (c, x)], [(b, y)]]
+      where a = decimal n,
+            b = a ⧺ "b",
+            c = a ⧺ "c",
+            x = a ⧺ "/src",
+            y = b ⧺ "/src"
+
+one_project : Goal × Style × Text × Features × List (Text × Text) → Task ℤ ✗ Text
+    needs installed.Links, CacheFiles, ProjectFiles, RunProgram
+  goal, style, place, features, placed ⇒
     initial ← project_at style place placed
     ended   ← started goal (initial {features}) ▷ (status ↦ Ended status; ✗ t ↦ Refused t)
     ⇒ ended ▷ (Ended status ↦ answer status; Refused t ↦ refused initial t)
+
+Inspection = Clean ⊎ Suggestions Text ⊎ Errors Text
+
+inspected : Goal × Style × Text × Features × List (List (Text × Text)) × List Inspection → Task ℤ
+    ✗ Text needs installed.Links, read, Say
+  goal, style, place, features, group ∷ rest, results ⇒
+    result ← inspect goal style place features group ▷ (✗ t ↦ Errors (in_style style t))
+    ⇒ inspected goal style place features rest (result ∷ results)
+  goal, style, _, _, [], results ⇒
+    reports = flat_map (reverse results) (Clean ↦ []; Suggestions t ↦ [t]; Errors t ↦ [t])
+    outcome = combined_reports style goal reports
+    ⇒ finished_inspection style outcome (reports = []) (any results (Errors _ ↦ True; _ ↦ False))
+
+finished_inspection : Style × Text × Bool × Bool → Task ℤ ✗ Text needs Say
+  _, t, _, True      ⇒ ✗ t
+  style, t, True, _  ⇒
+    ← quietly style t
+    ! 0
+  style, t, _, _ ⇒
+    ← said style t
+    ! 1
+
+inspect : Goal × Style × Text × Features × List (Text × Text) → Task Inspection ✗ Text
+    needs installed.Links, read
+  goal, style, place, features, group ⇒
+    initial ← project_at style place group
+    sources ← loaded FirstRead (initial {features})
+    project ← with_catalog sources
+    ! goal ▷ (
+        Linting deep ↦ lint_project project deep ▷ (good, t ↦ good ▷ (
+            True  ↦ Clean;
+            False ↦ Suggestions t));
+        _            ↦ check_project project ▷ (() ↦ Clean))
+
+combined_reports : Style × Goal × List Text → Text
+  InJson, _, reports  ↦
+      "[" ⧺ join (map reports (t ↦ trim t ▷ (a ↦ take (drop a 1) (scalars a - 2)))) "," ⧺ "]\n"
+  _, Checking, []     ↦ "no problems\n"
+  _, _, []            ↦ "nothing to improve\n"
+  _, _, reports       ↦ join reports "\n"
+
+law combined_reports
+  ∀ n : 0‥9. combined_reports InJson Checking ["[" ⧺ decimal n ⧺ "]\n", "[1,2]\n"]
+      = "[" ⧺ decimal n ⧺ ",1,2]\n"
 
 refused : Project × Text → Task ℤ ✗ Text needs read, report
   initial, t ⇒

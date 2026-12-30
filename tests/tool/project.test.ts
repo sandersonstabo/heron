@@ -42,3 +42,20 @@ test.each([
     }),
   ),
 );
+
+test.each(["check", "lint"])("%s keeps native targets and diagnostics separate across roots", (goal) =>
+  Effect.runSync(
+    Effect.sync(() => {
+      const targets = run(compiler(), "", goal, "--json", "packages/fonts", "packages/sqlite");
+      expect(targets.status).toBe(0);
+      expect(JSON.parse(targets.stdout)).toEqual([]);
+      const a = write_files({ "main.heron": "x = missing\n" });
+      const b = write_files({ "main.heron": "x = (\n" });
+      const problems = run(compiler(), "", goal, "--json", a, b);
+      expect(problems.status).toBe(1);
+      expect(JSON.parse(problems.stderr)).toHaveLength(2);
+      expect(problems.stderr).toContain("NAME_UNKNOWN");
+      expect(problems.stderr).toContain("SYNTAX");
+    }),
+  ),
+);
