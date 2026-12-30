@@ -246,7 +246,7 @@ The following paths start with `std/`. See the [naming rules](contributing.md) w
 | `format/yaml/nodes` | YAML as it is written, with styles, names and tags, for tools |
 | `format/zip` | `members` lists the files, `content` unpacks one up to a largest size, and `pack` writes an archive with stored, DEFLATE or Zstandard files. Reads and writes zip64 |
 | `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
-| `hash/blocks` | What a hash of your own needs: `feeding` and `feed` give pieces of any size to a step that takes whole blocks, `closed_big` and `closed_little` add the end and the length, and `hash_of` makes a hash that HMAC, HKDF and PBKDF2 can use |
+| `hash/blocks` | What a hash of your own needs: `feeding` and `feed` give pieces of any size to a step that takes whole blocks, `closed_big` and `closed_little` add the end and the length, and `hash_of` makes a hash that HMAC, HKDF and PBKDF2 can use. For variable-length output, `hash_from` takes a `Method` with a block of at least 64 bytes. It takes the first `size` bytes of the result and pads short results on the right with zero bytes |
 | `hash/crc16`, `hash/crc32`, `hash/crc32c`, `hash/crc64`, `hash/crc`, `hash/adler32` | Checksums. `hash/crc` makes the table for any other polynomial |
 | `hash/sha256`, `hash/sha512`, `hash/sha224`, `hash/sha384`, `hash/sha512_256`, `hash/sha1`, `hash/md5` | The SHA-2 family, and SHA-1 and MD5 for formats that still ask for them |
 | `hash/sha3_224`, `hash/sha3_256`, `hash/sha3_384`, `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |
