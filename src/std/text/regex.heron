@@ -615,6 +615,7 @@ column : Array Byte × ℕ → ℕ
   _, n    ↦ n
 
 saved_transition : Machine × Cache × ℕ × ℕ × Byte → Cache
+  _, cache, _, n, _       ↦ cache   when n ≥ 128 ∧ cache.used ≥ 512
   _, cache, id, n, value  ↦
       cache {wide = put_number cache.wide (id + 128 * n) value, used = cache.used + 1}
       when n ≥ 128
@@ -701,17 +702,23 @@ closed_walk : Walker × ℕ × Maybe Char → ℤ
   w, _, _   ↦ w.best   when stopped w
   w, at, c  ↦ (crossed w at c).best
 
-span : Regex × Array Byte × ℕ × 2‥126 → Maybe (ℕ × ℕ × ℕ)
-  r, b, low, limit ↦ closed_walk w (#b) None ▷ (
-      end ↦ closed_walk
-              (backward (started (machine r Backward limit) (edge_at b end False)) b end low) low
-              (edge_at b low True)
-          ▷ (start ↦ Some (start, end, w.extent) when start ≥ low ∧ start ≤ end; _ ↦ None)
-          when end ≥ low ∧ end ≤ #b;
+Walks = Cold ⊎ Warm Walker Walker
+
+resumed : Regex × Walks × Direction × 2‥126 × Maybe Char → Walker
+  r, Cold, dir, limit, c         ↦ started (machine r dir limit) c
+  _, Warm front back, dir, _, c  ↦ restarted (dir ▷ (Backward ↦ back; _ ↦ front)) c
+
+span : Regex × Array Byte × ℕ × 2‥126 × Walks → Maybe (ℕ × ℕ × Walker × Walker)
+  r, b, low, limit, walks ↦ closed_walk w (#b) None ▷ (
+      end ↦ closed_walk back low (edge_at b low True) ▷ (
+          start ↦ Some (start, end, w, back) when start ≥ low ∧ start ≤ end;
+          _     ↦ None)
+          when end ≥ low ∧ end ≤ #b
+          where back = backward (resumed r walks Backward limit (edge_at b end False)) b end low;
       _   ↦ None)
       where start_at = skipped r b low,
-            w        = forward (started (machine r Forward limit) (edge_at b start_at True)) b
-                start_at (#b)
+            w        =
+                forward (resumed r walks Forward limit (edge_at b start_at True)) b start_at (#b)
 
 cursor : Regex → Cursor
   r ↦ Cursor (started (machine r Probe 126) None) []
@@ -760,9 +767,9 @@ portion : Array Byte × ℕ × ℕ → Text
   _, _, _  ↦ ""
 
 located : Regex × Array Byte × 2‥126 → Maybe Match
-  r, b, limit ↦ span r b 0 limit ▷ (
-      Some (a, z, _) ↦ Some (captured r b a z (scalars (portion b 0 a)));
-      None           ↦ None)
+  r, b, limit ↦ span r b 0 limit Cold ▷ (
+      Some (a, z, _, _) ↦ Some (captured r b a z (scalars (portion b 0 a)));
+      None              ↦ None)
 
 first_match : Regex × Text → Maybe Match
   r, t  ↦ located r (bytes t) 126   when possible r t
@@ -772,28 +779,31 @@ matches : Regex × Text → Bool
   r, t ↦ possible r t ∧ (exact r ∨ probed r (bytes t))
 
 count_matches : Regex × Array Byte → ℕ
-  r, b ↦ fold_spans r b 0 0 0 (n, _, _, _ ↦ n + 1)
+  r, b ↦ fold_spans r b 0 (-1) Cold 0 (n, _, _, _ ↦ n + 1)
 
 all_matches : Regex × Text → List Match
   r, t  ↦ reverse
-      (fold_spans r (bytes t) 0 0 [] (found, a, z, offset ↦
+      (fold_spans r (bytes t) 0 0 Cold [] (found, a, z, offset ↦
           captured r (bytes t) a z offset ∷ found))
       when possible r t
   _, _  ↦ []
 
-fold_spans : ∀ A. Regex × Array Byte × ℕ × ℤ × A × (A × ℕ × ℕ × ℤ → A) → A
-  shrinks _, b, low, _, _, _ ↦ #b - low
-  _, b, low, _, state, _          ↦ state   when low > #b
-  r, b, low, offset, state, step  ↦ span r b low 126 ▷ (
-      None                ↦ state;
-      Some (a, z, extent) ↦ next_start b a z ▷ (
-          next ↦ gather (remaining r b next) b next next (offset + scalars (portion b low next))
-              made step
-              when next > low ∧ next ≤ #b ∧ extent - next > 256 + next - low;
-          next ↦ fold_spans r b next (offset + scalars (portion b low next)) made step
+shifted : Array Byte × ℕ × ℕ × ℤ → ℤ
+  _, _, _, -1      ↦ -1
+  b, a, z, offset  ↦ offset + scalars (portion b a z)
+
+fold_spans : ∀ A. Regex × Array Byte × ℕ × ℤ × Walks × A × (A × ℕ × ℕ × ℤ → A) → A
+  shrinks _, b, low, _, _, _, _ ↦ #b - low
+  _, b, low, _, _, state, _              ↦ state   when low > #b
+  r, b, low, offset, walks, state, step  ↦ span r b low 126 walks ▷ (
+      None                 ↦ state;
+      Some (a, z, w, back) ↦ next_start b a z ▷ (
+          next ↦ gather (remaining r b next) b next next (shifted b low next offset) made step
+              when next > low ∧ next ≤ #b ∧ w.extent - next > 256 + next - low;
+          next ↦ fold_spans r b next (shifted b low next offset) (Warm w back) made step
               when next > low ∧ next ≤ #b;
           _    ↦ made)
-          where made = step state a z (offset + scalars (portion b low a)))
+          where made = step state a z (shifted b low a offset))
 
 roots : Numbered Move × Numbered 𝟙 → Numbered 𝟙
   Bare, seen           ↦ seen
@@ -847,7 +857,7 @@ gather : ∀ A. List (ℕ × ℕ) × Array Byte × ℤ × ℕ × ℤ × A × (A 
   (a, z) ∷ rest, b, low, last, offset, state, step  ↦
       gather rest b (next_start b a z) a here (step state a z here) step
       when low ≤ a
-      where here = offset + scalars (portion b last a)
+      where here = shifted b last a offset
   _ ∷ rest, b, low, last, offset, state, step       ↦ gather rest b low last offset state step
 
 law remaining
@@ -1097,7 +1107,7 @@ next_line : LineReader × Array Byte → LineReader × Bool
   LineReader r old how, b  ↦ (LineReader r (Some done) how, done.best ≥ 0)
       where w             = old ▷ (
                 None      ↦ started (machine r Probe 126) None;
-                Some last ↦ reset last),
+                Some last ↦ restarted last None),
             searched_line = forward w b 0 (#b),
             done          = stopped searched_line ▷ (
                 True  ↦ searched_line;
@@ -1111,8 +1121,8 @@ raw_exact : Regex → Bool
   Regex _ _ _ False False _ info  ↦ info.raw ∧ info.exact ∧ info.choices ≠ []
   _                               ↦ False
 
-reset : Walker → Walker
-  w ↦ registered w.machine w.cache (initial_state w.machine None) ▷ (cache, id, _ ↦
+restarted : Walker × Maybe Char → Walker
+  w, c ↦ registered w.machine w.cache (initial_state w.machine c) ▷ (cache, id, _ ↦
       Walker w.machine cache id (-1) 0)
 
 count_lines : LineReader × Array Byte → LineReader × ℤ
@@ -1144,7 +1154,7 @@ line_counts : Regex × Maybe Walker × Strategy × Array Byte × ℕ × ℤ → 
               when end ≥ at
               where w     = old ▷ (
                         None      ↦ started (machine r Probe 126) None;
-                        Some last ↦ reset last),
+                        Some last ↦ restarted last None),
                     found = forward w b (start_line b i at) end,
                     done  = stopped found ▷ (True ↦ found; False ↦ crossed found end None);
           _   ↦ (LineReader r old how, n)))
