@@ -1,16 +1,18 @@
 gives Server, Client, Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within,
     serve_connection, ServerHandle, start_server, stop_server, stop_listening, Answer ⊎, fetch,
-    ask_for, ask_bytes, ask_within, header, text_response, bytes_response, html_response,
-    json_response, typed_json_response, not_found, request_from, response_text, response_bytes,
-    request_text, body_text, url_decoded, url_encoded, query_from, explain_http
+    Policy ⊎, defaults, Pool, connection_pool, close_pool, ask_with, ask_for, ask_bytes, ask_within,
+    header, text_response, bytes_response, html_response, json_response, typed_json_response,
+    not_found, request_from, response_text, response_bytes, request_text, body_text, url_decoded,
+    url_encoded, query_from, explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
 use std/http/message as message
-use std/protocol/url (BadUrl, Url, url_from)
+use std/protocol/url (BadUrl, Url, url_from, url_text, resolved, origin_of)
+use std/protocol/ip (Place, Address, address_from)
 use std/system/clock
 use std/system/entropy
-use std/system/names (Lookup, usual_resolving)
+use std/system/names (Lookup, usual_resolving, addresses_of)
 use std/system/roots (trusted_roots)
 use std/system/stream
 use std/system/tcp
@@ -38,7 +40,8 @@ Hearing   = Hearing {
     head : Maybe message.Response,
     parts : List (Array Byte),
     whole : Bool,
-    room : Maybe ℤ}
+    room : ℤ,
+    reusable : Bool}
 
 most_head = 65536
 most_body = 10485760
@@ -484,84 +487,262 @@ ask_for : Text × Text × List (Text × Text) × Text → Task Response ✗ Http
     Answer status headers content ← ask_bytes method url headers (bytes body)
     ! Response {status, headers, body = lossy_text content}
 
+Policy     = Policy {
+    timeout : ℕ,
+    most : ℕ,
+    redirects : ℕ,
+    allowed : Url × Place → Bool,
+    pool : Maybe Pool}
+Pool       = Pool (Reservoir IdleStream)
+IdleStream = IdleStream {url : Url, place : Place, stream : Stream}
+Attempt    = Attempt {method : Text, url : Url, headers : List (Text × Text), body : Array Byte}
+Outcome    = Received Answer ⊎ Rejected HttpWrong
+
+defaults = Policy {
+    timeout = 30000,
+    most = most_body,
+    redirects = 0,
+    allowed = (_, _ ↦ True),
+    pool = None}
+
+connection_pool : 1‥ → Task Pool
+  size ⇒
+    store ← reservoir size
+    ! Pool store
+
+close_pool : Pool → Task 𝟙 needs send_bytes, close
+  Pool store ⇒
+    streams ← drain_reservoir store
+    ⇒ closed_streams streams
+
+closed_streams : List IdleStream → Task 𝟙 needs send_bytes, close
+  []           ⇒ ! ()
+  item ∷ rest  ⇒
+    ← leave item.stream
+    ⇒ closed_streams rest
+
 ask_bytes : Text × Text × List (Text × Text) × Array Byte → Task Answer ✗ HttpWrong needs Client
-  method, url, headers, body ⇒ ⇒ asked method url headers body None
+  method, url, headers, body ⇒ ⇒ ask_with defaults method url headers body
 
 ask_within : Text × Text × List (Text × Text) × Array Byte × ℤ → Task Answer ✗ HttpWrong
     needs Client
-  method, url, headers, body, most ⇒ ⇒ asked method url headers body (Some most)
+  method, url, headers, body, most   when most ≥ 0 ⇒
+    ⇒ ask_with (defaults {most}) method url headers body
+  _, _, _, _, _ ⇒ ✗ too_long
 
-asked : Text × Text × List (Text × Text) × Array Byte × Maybe ℤ → Task Answer ✗ HttpWrong
+too_long = HttpWrong 413 "the answer exceeds the body limit"
+too_late = HttpWrong 408 "the HTTP exchange exceeded its deadline"
+
+ask_with : Policy × Text × Text × List (Text × Text) × Array Byte → Task Answer ✗ HttpWrong
     needs Client
-  method, url, headers, body, room ⇒
-    Asked host number is_sealed content = asked_from method url headers body
-    resolving ← usual_resolving ()
-    line      ← reach resolving host number 30000 ▷ (✗ why ✗ stream_wrong why)
-    stream    ← (is_sealed ▷ (True ↦ sealed_for line host; False ↦ answer (Plain line)))
-        ▷ (✗ why ✗ stream_wrong why)
-    stream    ← say stream content ▷ (✗ why ✗ stream_wrong why)
-    ⇒ all_heard stream (Hearing {
-        reader = h1.expecting (h1.response_reader h1.usual_limits) method,
+  policy, method, url, headers, body   when policy.timeout > 0 ⇒
+    work ← start (exchange policy method url headers body)
+    done ← ended_within work policy.timeout
+    ⇒ done ▷ (True ↦ result_of work; False ↦ timed_out work)
+  _, _, _, _, _ ⇒ ✗ too_late
+
+result_of : Running Outcome → Task Answer ✗ HttpWrong
+  work ⇒
+    result ← wait work ▷ (✗ Fault why ✗ HttpWrong 0 why)
+    ! result ▷ (Received a ↦ a; Rejected why ✗ why)
+
+timed_out : Running Outcome → Task Answer ✗ HttpWrong
+  work ⇒
+    ← stop work
+    ✗ too_late
+
+exchange : Policy × Text × Text × List (Text × Text) × Array Byte → Task Outcome needs Client
+  policy, method, url, headers, body ⇒
+    ⇒ first policy method url headers body ▷ (a ↦ Received a; ✗ e ↦ Rejected e)
+
+first : Policy × Text × Text × List (Text × Text) × Array Byte → Task Answer ✗ HttpWrong
+    needs Client
+  policy, method, url, headers, body ⇒
+    target = parsed_url url
+    ⇒ follow policy (Attempt method target headers body) policy.redirects
+
+parsed_url : Text → Url ✗ HttpWrong
+  url ↦ url_from url ▷ (target ↦ target; ✗ BadUrl _ why ✗ HttpWrong 0 why)
+
+follow : Policy × Attempt × ℕ → Task Answer ✗ HttpWrong needs Client
+  policy, request, left ⇒
+    reply ← round_trip policy request
+    next  = redirected request reply policy.redirects left
+    ⇒ next ▷ (Some other ↦ follow policy other (left - 1) when left > 0; _ ↦ answer reply)
+
+among : ∀ (A =). List A × A → Bool
+  xs, x ↦ lists.any xs (y ↦ x = y)
+
+redirected : Attempt × Answer × ℕ × ℕ → Maybe Attempt ✗ HttpWrong
+  _, _, 0, _               ↦ None
+  request, reply, _, left  ↦ header reply.headers "location" ▷ (
+      Some path ↦ redirect request reply.status left path
+          when among [301, 302, 303, 307, 308] reply.status;
+      _         ↦ None)
+
+redirect : Attempt × ℤ × ℕ × Text → Maybe Attempt ✗ HttpWrong
+  _, _, 0, _                ✗ HttpWrong 310 "the HTTP redirect limit was reached"
+  request, status, _, path  ↦
+      parsed_url path ▷ (relative ↦
+      resolved request.url relative ▷ (url ↦ Some (Attempt {
+      method = rewrite ▷ (True ↦ "GET"; False ↦ request.method),
+      url,
+      headers = origin_of request.url = origin_of url ▷ (
+          True  ↦ keep request.headers (name, _ ↦
+              ¬ among ["host", "content-length", "transfer-encoding"] (texts.lower name)
+                  ∧ ¬ (rewrite
+                      ∧ among ["content-type", "content-encoding", "expect"] (texts.lower name)));
+          False ↦ []),
+      body = rewrite ▷ (True ↦ []; False ↦ request.body)})))
+      where rewrite = status = 303 ∧ request.method ≠ "HEAD"
+                ∨ (status = 301 ∨ status = 302) ∧ request.method = "POST"
+
+round_trip : Policy × Attempt → Task Answer ✗ HttpWrong needs Client
+  policy, request ⇒
+    outgoing                  =
+        prepared request.method request.url request.headers request.body (policy.pool ▷ (
+            None ↦ False;
+            _    ↦ True))
+    (ticket, idle)            ← checkout policy.pool
+    item                      ← acquire policy request.url outgoing idle
+    stream                    ← say item.stream outgoing.content ▷ (✗ why ✗ stream_wrong why)
+    (stream, reply, reusable) ← all_heard stream (Hearing {
+        reader = h1.expecting (h1.response_reader h1.usual_limits) request.method,
         head = None,
         parts = [],
         whole = False,
-        room})
+        room = policy.most,
+        reusable = request.method ≠ "CONNECT"
+            ∧ h1.keeps_open 1 request.headers
+            ∧ header request.headers "upgrade" = None})
+    ← returned ticket (item {stream}) reusable
+    ! reply
 
-sealed_for : Connection × Text → Task Stream ✗ StreamWrong needs SecureStream
-  line, host ⇒
+checkout : Maybe Pool → Task (Maybe (Checkout IdleStream) × Maybe IdleStream) ✗ HttpWrong
+  None              ⇒ ! (None, None)
+  Some (Pool pool)  ⇒
+    found ← borrow_connection pool
+    ! found ▷ (
+        Some (ticket, idle) ↦ (Some ticket, idle);
+        None                ✗ HttpWrong 0 "the HTTP pool is closed")
+
+socket_of : Stream → Connection
+  Plain line           ↦ line
+  Sealed line _ _ _ _  ↦ line
+
+clean : Stream → Bool
+  Plain _                ↦ True
+  Sealed _ _ _ [] False  ↦ True
+  _                      ↦ False
+
+returned : Maybe (Checkout IdleStream) × IdleStream × Bool → Task 𝟙 needs send_bytes, close
+  Some ticket, item, True   when clean item.stream ⇒
+    kept ← return_connection ticket (Some (socket_of item.stream, item))
+    ⇒ kept ▷ (True ↦ answer (); False ↦ leave item.stream)
+  ticket, item, _ ⇒
+    ← leave item.stream
+    _ ← (ticket ▷ (Some t ↦ return_connection t None; None ↦ answer True))
+
+acquire : Policy × Url × Asked × Maybe IdleStream → Task IdleStream ✗ HttpWrong needs Client
+  policy, url, outgoing, None       ⇒ ⇒ opened policy url outgoing
+  policy, url, outgoing, Some item  ⇒
+    quiet ← (socket_of item.stream, 0) @ receive_within ▷ (got ↦ got = Quiet; ✗ _ ↦ False)
+    ⇒ (quiet ∧ origin_of url = origin_of item.url ∧ policy.allowed url item.place) ▷ (
+        True  ↦ answer item;
+        False ↦ reopened policy url outgoing item)
+
+reopened : Policy × Url × Asked × IdleStream → Task IdleStream ✗ HttpWrong needs Client
+  policy, url, outgoing, item ⇒
+    ← leave item.stream
+    ⇒ opened policy url outgoing
+
+opened : Policy × Url × Asked → Task IdleStream ✗ HttpWrong needs Client
+  policy, url, outgoing ⇒
+    found         ← (address_from (without_brackets outgoing.host) ▷ (
+        ip  ↦ answer [ip];
+        ✗ _ ↦ looked_up outgoing.host))
+    (place, line) ← connected (destinations policy url outgoing.number found) policy.timeout
+        (HttpWrong 403 "the HTTP destination is not allowed")
+    stream        ← (outgoing.is_sealed ▷ (
+            True  ↦ sealed_for line outgoing.host policy.timeout;
+            False ↦ answer (Plain line)))
+        ▷ (✗ why ✗ stream_wrong why)
+    ! IdleStream url place stream
+
+looked_up : Text → Task (List Address) ✗ HttpWrong needs read, Lookup
+  host ⇒
+    resolving ← usual_resolving ()
+    ⇒ addresses_of resolving host ▷ (✗ why ✗ stream_wrong (NotNamed why))
+
+destinations : Policy × Url × 0‥65535 × List Address → List Place
+  policy, url, port, addresses ↦
+      keep (map addresses (ip ↦ Place ip port)) (place ↦ policy.allowed url place)
+
+connected : List Place × ℤ × HttpWrong → Task (Place × Connection) ✗ HttpWrong needs connect_to
+  [], _, why             ⇒ ✗ why
+  place ∷ rest, time, _  ⇒
+    ⇒ (place, time)
+        @ connect_to
+        ▷ (line ↦ (place, line); ✗ why ⇒ connected rest time (stream_wrong (NotReached why)))
+
+sealed_for : Connection × Text × ℤ → Task Stream ✗ StreamWrong needs SecureStream
+  line, host, time ⇒
     roots ← trusted_roots ()
     now   ← () @ wall_time
     seed  ← 32 @ secret_entropy
     ⇒ sealed line ((usual_config roots (now / 1000000) seed) {protocols = ["http/1.1"]})
-        (without_brackets host) 30000
+        (without_brackets host) time
 
 without_brackets : Text → Text
   host ↦ texts.replace (texts.replace host "[" "") "]" ""
 
-all_heard : Stream × Hearing → Task Answer ✗ HttpWrong needs StreamIo, close
+all_heard : Stream × Hearing → Task (Stream × Answer × Bool) ✗ HttpWrong needs StreamIo, close
   stream, hearing ⇒
-    (stream, got) ← hear stream 60000 ▷ (✗ why ✗ stream_wrong why)
+    (stream, got) ← hear stream 2147483647 ▷ (✗ why ✗ stream_wrong why)
     hearing       = got ▷ (
         Heard b ↦ h1.read_more hearing.reader b ▷ (reader, events ↦
             with_events (hearing {reader}) events);
         Closed  ↦ with_events hearing (h1.read_end hearing.reader);
-        Quiet   ↦ hearing.room ▷ (
-            None   ↦ hearing;
-            Some _ ✗ HttpWrong 408 "the server fell silent in the middle of its answer"))
+        Quiet   ✗ too_late)
     ⇒ hearing.whole ▷ (
         True  ↦ left_with stream hearing;
         False ↦ got = Closed ▷ (True ↦ unanswered (); False ↦ all_heard stream hearing))
 
-unanswered : 𝟙 → Task Answer ✗ HttpWrong
+unanswered : 𝟙 → Task (Stream × Answer × Bool) ✗ HttpWrong
   () ⇒ ✗ HttpWrong 0 "the connection closed before the answer"
 
-left_with : Stream × Hearing → Task Answer ✗ HttpWrong needs send_bytes, close
+left_with : Stream × Hearing → Task (Stream × Answer × Bool) ✗ HttpWrong
   stream, hearing ⇒
-    ← leave stream
-    ⇒ hearing.head ▷ (
-        Some head ↦ answer
-            (Answer {
+    ! hearing.head ▷ (
+        Some head ↦ (
+            stream,
+            Answer {
                 status = head.status,
                 headers = head.fields,
-                content = joined (reverse hearing.parts)});
-        None      ↦ unanswered ())
+                content = joined (reverse hearing.parts)},
+            hearing.reusable ∧ h1.read_end hearing.reader = []);
+        None      ✗ HttpWrong 0 "the connection closed before the answer")
 
 with_events : Hearing × List h1.Event → Hearing ✗ HttpWrong
   hearing, []            ↦ hearing
   hearing, event ∷ rest  ↦ event ▷ (
-      h1.ResponseHead head _ _ ↦ with_events (hearing {head = Some head}) rest;
-      h1.Content b             ↦ hearing.room ▷ (
-          Some n ✗ HttpWrong 413 "the answer is too long" when n < #b;
-          room   ↦ with_events
-              (hearing {
-                  parts = b ∷ hearing.parts,
-                  room = room ▷ (Some n ↦ Some (n - #b); None ↦ None)})
-              rest);
-      h1.Done                  ↦ with_events
+      h1.ResponseHead _ (message.Sized n) _ ✗ too_long when n > hearing.room;
+      h1.ResponseHead head body minor ↦ with_events
+          (hearing {
+              head = Some head,
+              reusable = hearing.reusable
+                  ∧ body ≠ message.UntilClosed
+                  ∧ head.status ≠ 101
+                  ∧ h1.keeps_open minor head.fields})
+          rest;
+      h1.Content b    ✗ too_long when hearing.room < #b;
+      h1.Content b    ↦
+          with_events (hearing {parts = b ∷ hearing.parts, room = hearing.room - #b}) rest;
+      h1.Done         ↦ with_events
           (is_final hearing.head ▷ (True ↦ hearing {whole = True}; False ↦ hearing {head = None}))
           rest;
-      h1.Broken _ why          ✗ HttpWrong 0 why;
-      _                        ↦ with_events hearing rest)
+      h1.Broken _ why ✗ HttpWrong 0 why;
+      _               ↦ with_events hearing rest)
 
 is_final : Maybe message.Response → Bool
   Some head  ↦ head.status = 101 ∨ head.status ≥ 200
@@ -571,15 +752,21 @@ stream_wrong : StreamWrong → HttpWrong
   why ↦ HttpWrong 0 (texts.trim (explain_stream why))
 
 asked_from : Text × Text × List (Text × Text) × Array Byte → Asked ✗ HttpWrong
-  method, url, headers, body ↦ url_from url ▷ (
-      ✗ BadUrl _ why ✗ HttpWrong 0 ("`" ⧺ url ⧺ "` is not an address: " ⧺ why);
-      parts          ↦ (parts.scheme = "http" ∨ parts.scheme = "https", parts.host, parts.user) ▷ (
+  method, url, headers, body ↦ prepared method (parsed_url url) headers body False
+
+prepared : Text × Url × List (Text × Text) × Array Byte × Bool → Asked ✗ HttpWrong
+  method, parts, headers, body, persistent ↦
+      (parts.scheme = "http" ∨ parts.scheme = "https", parts.host, parts.user) ▷ (
           True, Some host, None ↦ sent_to host parts ▷ (named, number ↦
               h1.request_bytes
                       (message.Request {
                           method,
                           target = target_of parts,
-                          fields = with_usual headers [("host", named), ("connection", "close")]
+                          fields = with_usual headers
+                                  ([("host", named)]
+                                      ⧺ (persistent ▷ (
+                                          True  ↦ [];
+                                          False ↦ [("connection", "close")])))
                               ⧺ sized headers method body})
                   ▷ (
                       head                 ↦ Asked {
@@ -591,8 +778,8 @@ asked_from : Text × Text × List (Text × Text) × Array Byte → Asked ✗ Htt
           True, _, Some _       ✗ HttpWrong 0
               "a name and password go into an `authorization` header, not into the address";
           _                     ✗ HttpWrong 0
-              ("only addresses that start with `http://` or `https://` can be fetched, and `" ⧺ url
-                  ⧺ "` does not")))
+              ("only addresses that start with `http://` or `https://` can be fetched, and `"
+                  ⧺ url_text parts ⧺ "` does not"))
 
 sent_to : Text × Url → Text × (0‥0xffff)
   host, url ↦ (url.scheme = "https" ▷ (True ↦ 443; False ↦ 80)) ▷ (usual ↦ url.port ▷ (
@@ -619,7 +806,8 @@ law with_events
                   head = None,
                   parts = [],
                   whole = False,
-                  room = Some most})
+                  room = most,
+                  reusable = False})
               (map sizes (n ↦ h1.Content (freeze (array n 7))))
           ▷ (hearing ↦ #hearing.parts = #sizes; ✗ HttpWrong status _ ↦ status ≠ 413))
       = (lists.sum sizes ≤ most)
@@ -724,3 +912,24 @@ test response_text from "RFC 9112"
       "HTTP/1.1 304 Not Modified\r\netag: x\r\nconnection: close\r\n\r\n"
   (Response {status = 200, headers = [("x", "a\r\nb: c")], body = "é"}, True)  ↦
       "HTTP/1.1 200 OK\r\nx: a  b: c\r\ncontent-length: 2\r\nconnection: close\r\n\r\né"
+
+law destinations
+  ∀ port : 0‥65535, ips : List Address. destinations
+          (defaults {allowed = (target, place ↦ target.scheme = "https" ∧ place.port = 443)})
+          (Url "https" None (Some "example.org") None "/" None None) port ips
+      = (port = 443 ▷ (True ↦ map ips (ip ↦ Place ip 443); False ↦ []))
+
+law redirected
+  ∀ left : 0‥8, limit : 0‥8. (redirected
+          (Attempt "POST" (Url "https" None (Some "example.org") None "/old" None None)
+              [("authorization", "private")] [1])
+          (Answer 303 [("location", "https://elsewhere.example/new")] []) limit left
+      ▷ (
+          None                 ↦ limit = 0;
+          Some next            ↦ limit > 0
+              ∧ left > 0
+              ∧ next.method = "GET"
+              ∧ next.body = []
+              ∧ next.headers = []
+              ∧ next.url.host = Some "elsewhere.example";
+          ✗ HttpWrong status _ ↦ status = 310 ∧ limit > 0 ∧ left = 0))
