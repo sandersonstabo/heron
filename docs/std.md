@@ -86,7 +86,7 @@ settings_from : List Text → Settings ✗ Text
 | `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
 | `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size. `pack_part` and `unpack_part` of `deflate` do one part of a longer stream |
 | `compress/lz4`, `compress/snappy` | The framed forms with `pack` and `unpack`, and single blocks |
-| `compress/matches`, `compress/huffman`, `compress/fse`, `compress/bits`, `compress/output` | What a compressor of your own needs: repeats in the content, Huffman and FSE codes, bits in a row, and output that grows |
+| `compress/matches`, `compress/huffman`, `compress/bits`, `compress/output` | What a compressor of your own needs: repeats in the content, Huffman codes, bits in a row that are read or written into output that grows, and the failures of unpacking |
 | `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
 | `crypto/aes` | The cipher by itself without tables, and counter mode |
 | `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
@@ -151,8 +151,8 @@ settings_from : List Text → Settings ✗ Text
 | `format/elf` | `read` gives the segments, sections, symbols and relocations of a program or library in either width and byte order, and `write` puts them back. `object_file` and `executable` make new ones |
 | `format/flac` | `decode` for samples of up to 32 bits, `encode` and `encode_with` names and values, and `tags` |
 | `format/flatbuffers` | Reading the parts of a FlatBuffers table, and writing one |
-| `format/gif` | `decode` for the first picture and `decode_all` for an animation, `encode` and `encode_all`. More than 256 colours are brought down to the nearest 256 |
-| `format/high_bits` | Bits in a row that start with the highest one, read and written |
+| `format/gif` | `decode` for the first picture and `decode_all` for an animation, `encode` and `encode_all` up to 65,535 pixels wide and high. More than 256 colours are brought down to the nearest 256 |
+| `format/high_bits` | Bits in a row that start with the highest one, read, or written into output that grows |
 | `format/ini` | Settings in sections: `decode` and `encode`, `read_ini` and `ini_text`, and `value_in` |
 | `format/jpeg` | `decode` for baseline and stepwise pictures, `encode`, and `encode_with` for the quality from 1 to 100 and halved colours |
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
