@@ -4,6 +4,7 @@
   import ThemeButton from "#lib/theme-button.svelte";
 
   const tabs = [
+    { href: "/book/", title: "Book" },
     { href: "/examples/", title: "Examples" },
     { href: "/syntax/", title: "Syntax" },
   ];
