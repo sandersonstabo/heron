@@ -32,3 +32,33 @@ test.each(profiles)("a %s worker can outlive its caller and return shared values
   const exe = built(program, profile);
   expect(run(exe, "", "hello", "world")).toMatchObject({ status: 0, stdout: "hello-world! hello-worldhello-world", stderr: "" });
 });
+
+const repeated = `rounds : ℤ × ℤ → Task ℤ
+  0, total ⇒ ! total
+  n, total ⇒
+    word = decimal n
+    shared = freeze (array 16384 word)
+    (original, fresh) ← aside (_ ↦ (shared, freeze (array 16384 (word ⧺ "!"))))
+    length = scalars (item_at original 1) + scalars (item_at fresh 2)
+    ⇒ rounds (n - 1) (total + length)
+
+main : List Text → Task 𝟙 ✗ Text needs read, print
+  [word] ⇒
+    total ← rounds (scalars word) 0
+    status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
+    ← decimal total ⧺ "\\n" ⧺ status @ print
+  _ ⇒ ✗ "one argument"
+`;
+
+test.each(profiles)("the ledger releases shared inputs and copied worker arrays in %s", (profile) => {
+  const exe = built(repeated, profile);
+  const peak = (rounds: number) => {
+    const result = run(exe, "", "x".repeat(rounds));
+    expect(result.status, result.stderr).toBe(0);
+    const digits = Array.from({ length: rounds }, (_, index) => String(index + 1)).join("").length;
+    expect(result.stdout.split("\n")[0]).toBe(String(2 * digits + rounds));
+    expect(result.stdout).toMatch(/Threads:\s+1\n/u);
+    return Number(/VmHWM:\s+(\d+)/u.exec(result.stdout)?.[1]);
+  };
+  expect(peak(160)).toBeLessThan(3 * peak(16));
+});
