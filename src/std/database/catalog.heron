@@ -2,7 +2,7 @@ gives Table ⊎, Tables, schema_of, table_from, find_table, column, nullable_tab
     base_type, array_type, oid_of, kind_of, host_type, is_name
 
 use std/database/sql
-use std/data/list (flat_map, try_map, find_first, any)
+use std/data/list (flat_map, try_fold, try_map, find_first, any)
 use std/language/guest (bits_of)
 use std/text/text (ends_with, without_end, characters)
 
@@ -82,12 +82,44 @@ with_array : Text × Tokens → Text × Tokens
 schema_of : Text → Tables ✗ Problem
   sql ↦
       tokens (bits_of [Raw sql]) ▷ (ts ↦
-      try_map (keep (groups ts ";") describes_table) table_of ▷ (tables ↦
+      try_fold (keep (groups ts ";") describes_table) [] migrated ▷ (tables ↦
           unique (map tables (t ↦ t.name)) ▷ (
-              True  ↦ tables;
+              True  ↦ reverse tables;
               False ✗ Mistake 0 "a table is declared twice in schema.sql")))
 
+migrated : Tables × Tokens → Tables ✗ Problem
+  tables,
+      Token _ "alter" _ ∷ Token _ "table" _ ∷ name ∷ Token _ "add" _ ∷ Token _ "column" _ ∷ spec  ↦
+      find_table tables name ▷ (table ↦
+      table_from name spec definition ▷ (addition ↦ addition.columns ▷ (
+          [field] ↦ extended tables table field addition.defaults;
+          _       ✗ unsupported (place spec) "this column addition")))
+  tables, ts  ↦ table_of ts ∷ tables
+
+extended : Tables × Table × Field × List Text → Tables ✗ Problem
+  _, table, field, _              ✗ Mistake field.at ("duplicate column in " ⧺ table.name)
+      when any table.columns (c ↦ c.name = field.name)
+  tables, table, field, defaults  ↦ map tables (t ↦ t.name = table.name ▷ (
+      True  ↦ t {columns = t.columns ⧺ [field], defaults = t.defaults ⧺ defaults};
+      False ↦ t))
+
 law schema_of
+  ∀ required : Bool. schema_of (table ⧺ change ⧺ suffix ⧺ ";") ▷ (
+      [found] ↦ map found.columns (c ↦ (c.name, c.nullable)) = [
+              ("url", False),
+              ("note", ¬ required)]
+          ∧ found.defaults = ["note"];
+      _       ↦ False;
+      ✗ _     ↦ False)
+      where table  = "create table link (url text not null); create index by_url on link(url);",
+            change = "alter table link add column note text default ''",
+            suffix = required ▷ (True ↦ " not null"; False ↦ "")
+  ∀ early : Bool. schema_of (early ▷ (True ↦ change ⧺ table; False ↦ table ⧺ change ⧺ change)) ▷ (
+      _             ↦ False;
+      ✗ Mistake _ _ ↦ True;
+      ✗ _           ↦ False)
+      where table  = "create table link (url text);",
+            change = "alter table link add column note text;"
   ∀ unique : Bool. schema_of (table ⧺ prefix ⧺ "index by_url on link (url);") ▷ (
       [found] ↦ found.name = "link" ∧ map found.columns (column ↦ column.name) = ["url"];
       _       ↦ False;
