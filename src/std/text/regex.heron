@@ -1,15 +1,16 @@
-gives Cursor, cursor, feed, finished, matches_bytes, count_matches, required_text, Regex,
-    RegexWrong ⊎, Match ⊎, regex, regex_from, ignoring_case, whole_words, literal, matches,
-    first_match, all_matches, replaced, split_by
+gives LineReader, line_reader, next_line, count_lines, Cursor, cursor, feed, finished,
+    matches_bytes, count_matches, required_any, required_text, Regex, RegexWrong ⊎, Match ⊎, regex,
+    regex_from, ignoring_case, whole_words, literal, matches, first_match, all_matches, replaced,
+    split_by
 
 use std/language/guest
 use std/data/list as lists
-use std/text/text (repeat)
+use std/text/text (repeat, lines)
 use std/data/array (array_of)
-use std/data/bytes (decoded_at, lossy_text, place_of_all, lower_bytes)
+use std/data/bytes (fold_matching_lines, scan_to, decoded_at, lossy_text, place_of_all, lower_bytes)
 use std/text/unicode as unicode
 
-Regex      = Regex (Numbered Move) ℤ ℤ Bool Bool Text Tree
+Regex      = Regex (Numbered Move) ℤ ℤ Bool Bool Text Plan
 RegexWrong = RegexWrong ℤ Text
 Match      = Match {start : ℤ, end : ℤ, found : Text, groups : List (Maybe Text)}
 Range      = Range ℤ ℤ
@@ -63,9 +64,70 @@ law regex_from
       ✗ RegexWrong _ _ ↦ True;
       _                ↦ False)
 
+Plan = Plan {tree : Tree, choices : List Text, exact : Bool, first : Maybe Byte, raw : Bool}
+
+plan : Tree × Text → Plan
+  tree, must ↦ Plan tree alternatives (only_literals tree) (leading tree)
+      (lists.every alternatives (t ↦ place_of_all (bytes t) (bytes "�") 0 = None))
+      where alternatives = must = "" ▷ (True ↦ candidates tree; False ↦ [must])
+
+required_any : Regex → List Text
+  Regex _ _ _ True _ _ _  ↦ []
+  Regex _ _ _ _ _ _ info  ↦ info.choices
+
+candidates : Tree → List Text
+  Group _ t            ↦ candidates t
+  Or a b               ↦ combined (required a ▷ ("" ↦ candidates a; ta ↦ [ta])) (required b ▷ (
+      "" ↦ candidates b;
+      tb ↦ [tb]))
+  Then a b             ↦ candidates a ▷ ([] ↦ candidates b; found ↦ found)
+  Many tree least _ _  ↦ candidates tree   when least > 0
+  tree                 ↦ required tree ▷ ("" ↦ []; t ↦ [t])
+
+combined : List Text × List Text → List Text
+  a, b  ↦ a ⧺ b   when a ≠ [] ∧ b ≠ [] ∧ #a + #b ≤ 8
+  _, _  ↦ []
+
+only_literals : Tree → Bool
+  Or a b     ↦ only_literals a ∧ only_literals b
+  Group _ t  ↦ only_literals t
+  t          ↦ single_literal t
+
+single_literal : Tree → Bool
+  One False [Range a b]  ↦ a = b
+  Group _ t              ↦ single_literal t
+  Then a b               ↦ single_literal a ∧ single_literal b
+  _                      ↦ False
+
+leading : Tree → Maybe Byte
+  One False [Range a b]  ↦ Some a      when a = b ∧ a ∈ 0‥127
+  Then a _               ↦ leading a
+  Group _ t              ↦ leading t
+  Many t least _ _       ↦ leading t   when least > 0
+  Or a b                 ↦ leading a ▷ (first ↦ first when first = leading b; _ ↦ None)
+  _                      ↦ None
+
+skipped : Regex × Array Byte × ℕ → ℕ
+  Regex _ _ _ False _ _ (Plan {first = Some c}), b, low  ↦ scan_to b c low
+  _, _, low  ↦ low
+
+candidate : List Text × Array Byte → Bool
+  [], _  ↦ True
+  ts, b  ↦ lists.any ts (t ↦ place_of_all b (bytes t) 0 ≠ None)
+
+exact : Regex → Bool
+  Regex _ _ _ False False _ info  ↦ info.exact ∧ info.choices ≠ []
+  _                               ↦ False
+
+law required_any
+  ∀ n : 1‥12. required_any (regex_from (repeat "a" n ⧺ "|two[0-9]")) = [repeat "a" n, "two"]
+law matches
+  ∀ left, right. matches (regex_from "one|two") (left ⧺ "two" ⧺ right)
+
 prepared : Tree × ℤ → Regex
   tree, count ↦ laid (Built (put_number Bare 0 Found) 1) (Group 0 tree) 0 ▷ (Built moves _, start ↦
-      Regex moves start count False False (required tree) tree)
+      Regex moves start count False False must (plan tree must))
+      where must = required tree
 
 required_text : Regex → Text
   Regex _ _ _ True _ _ _      ↦ ""
@@ -88,9 +150,10 @@ pieces : Tree × (Text × Text) → Text × Text
   _, (current, best)                      ↦ ("", longer current best)
 
 possible : Regex × Text → Bool
-  Regex _ _ _ _ _ "" _, _        ↦ True
-  Regex _ _ _ False _ must _, t  ↦ place_of_all (bytes t) (bytes must) 0 ≠ None
-  Regex _ _ _ True _ must _, t   ↦ scalars must ≠ #(bytes must)
+  Regex _ _ _ False _ "" info, t  ↦ candidate info.choices (bytes t)
+  Regex _ _ _ True _ "" _, _      ↦ True
+  Regex _ _ _ False _ must _, t   ↦ place_of_all (bytes t) (bytes must) 0 ≠ None
+  Regex _ _ _ True _ must _, t    ↦ scalars must ≠ #(bytes must)
       ∨ scalars t ≠ #(bytes t)
       ∨ place_of_all (lower_bytes (bytes t)) (lower_bytes (bytes must)) 0 ≠ None
 
@@ -478,7 +541,7 @@ columns : Numbered 𝟙 × ℕ × ℕ × List Byte → Array Byte × ℕ
   _, _, _, _        ↦ ([], 1)
 
 machine : Regex × Direction × 2‥126 → Machine
-  Regex moves start _ loose word _ tree, dir, limit ↦
+  Regex moves start _ loose word _ (Plan {tree}), dir, limit ↦
       Machine program entry loose word dir ids width limit
       where (program, entry) = dir ▷ (
                 Backward ↦ laid (Built (put_number Bare 0 Found) 1) (backwards tree) 0
@@ -565,6 +628,8 @@ transition : Machine × Cache × ℕ × Maybe Char → Cache × Byte
           registered m cache next
               ▷ (made, dest, reset ↦ (
                   c ▷ (
+                      None      ↦ made {wide = put_number made.wide id (value mod 256)}
+                          when ¬ reset;
                       Some sign ↦
                           saved_transition m made id (code sign mod 0x110000) (value mod 256)
                           when ¬ reset;
@@ -605,7 +670,7 @@ crossed : Walker × ℕ × Maybe Char → Walker
           None       ↦ transition m cache id c))
       ▷ (made, value ↦ Walker m made (value mod 128) (value ≥ 128 ▷ (True ↦ at; False ↦ best)) at)
       where stored = c ▷ (
-                None    ↦ None;
+                None    ↦ find_number cache.wide id;
                 Some ch ↦ find_number cache.wide (id + 128 * code ch) when code ch ≥ 128;
                 Some ch ↦ id * m.width + column m.classes (code ch mod 128) ▷ (
                     ix ↦ item_at cache.table ix ▷ (0 ↦ None; v ↦ Some v) when ix < #cache.table;
@@ -643,7 +708,9 @@ span : Regex × Array Byte × ℕ × 2‥126 → Maybe (ℕ × ℕ × ℕ)
           ▷ (start ↦ Some (start, end, w.extent) when start ≥ low ∧ start ≤ end; _ ↦ None)
           when end ≥ low ∧ end ≤ #b;
       _   ↦ None)
-      where w = forward (started (machine r Forward limit) (edge_at b low True)) b low (#b)
+      where start_at = skipped r b low,
+            w        = forward (started (machine r Forward limit) (edge_at b start_at True)) b
+                start_at (#b)
 
 cursor : Regex → Cursor
   r ↦ Cursor (started (machine r Probe 126) None) []
@@ -663,7 +730,17 @@ finished : Cursor → Bool
   Cursor w tail ↦ closed_walk (forward w tail 0 (#tail)) (#tail) None ≥ 0
 
 matches_bytes : Regex × Array Byte → Bool
-  r, b ↦ closed_walk (forward (started (machine r Probe 126) None) b 0 (#b)) (#b) None ≥ 0
+  Regex moves entry groups False word must info, b  ↦
+      candidate info.choices b ∧ (exact r ∨ probed r b)
+      when info.raw
+      where r = Regex moves entry groups False word must info
+  r, b  ↦ probed r b
+
+probed : Regex × Array Byte → Bool
+  r, b ↦ closed_walk (forward (started (machine r Probe 126) (edge_at b at True)) b at (#b)) (#b)
+          None
+      ≥ 0
+      where at = skipped r b 0
 
 captured : Regex × Array Byte × ℕ × ℕ × ℤ → Match
   Regex _ _ 0 _ _ _ _, b, start, end, offset  ↦
@@ -691,7 +768,7 @@ first_match : Regex × Text → Maybe Match
   _, _  ↦ None
 
 matches : Regex × Text → Bool
-  r, t ↦ possible r t ∧ matches_bytes r (bytes t)
+  r, t ↦ possible r t ∧ (exact r ∨ probed r (bytes t))
 
 count_matches : Regex × Array Byte → ℕ
   r, b ↦ fold_spans r b 0 0 0 (n, _, _, _ ↦ n + 1)
@@ -902,3 +979,58 @@ law feed
   ∀ a : Array Byte, b : Array Byte.
       finished (feed (feed (cursor r) a) b) = matches r (lossy_text (a ⧺ b))
       where r = regex_from "^.*(�|é|猫)$"
+
+LineReader = LineReader Regex (Maybe Walker)
+
+line_reader : Regex → LineReader
+  r ↦ LineReader r None
+
+next_line : LineReader × Array Byte → LineReader × Bool
+  LineReader r old, b  ↦ (LineReader r old, False)   when ¬ raw_candidate r b
+  LineReader r old, _  ↦ (LineReader r old, True)    when raw_exact r
+  LineReader r old, b  ↦ (LineReader r (Some done), done.best ≥ 0)
+      where w             = old ▷ (
+                None      ↦ started (machine r Probe 126) None;
+                Some last ↦ reset last),
+            searched_line = forward w b 0 (#b),
+            done          = stopped searched_line ▷ (
+                True  ↦ searched_line;
+                False ↦ crossed searched_line (#b) None)
+
+raw_candidate : Regex × Array Byte → Bool
+  Regex _ _ _ False _ _ info, b  ↦ ¬ info.raw ∨ candidate info.choices b
+  _, _                           ↦ True
+
+raw_exact : Regex → Bool
+  Regex _ _ _ False False _ info  ↦ info.raw ∧ info.exact ∧ info.choices ≠ []
+  _                               ↦ False
+
+reset : Walker → Walker
+  w ↦ registered w.machine w.cache (initial_state w.machine None) ▷ (cache, id, _ ↦
+      Walker w.machine cache id (-1) 0)
+
+count_lines : LineReader × Array Byte → LineReader × ℤ
+  LineReader r old, b ↦ required_text r ▷ (
+      must ↦ fold_matching_lines b (bytes must) (LineReader r old, 0) ((reader, n), _, raw ↦
+              next_line reader raw ▷ (fresh, hit ↦ (fresh, hit ▷ (True ↦ n + 1; False ↦ n))))
+          ▷ (result, _ ↦ result)
+          when must ≠ "" ∧ place_of_all (bytes must) (bytes "�") 0 = None;
+      _    ↦ line_counts r old b 0 0)
+
+line_counts : Regex × Maybe Walker × Array Byte × ℕ × ℤ → LineReader × ℤ
+  shrinks _, _, b, at, _ ↦ #b - at
+  r, old, b, at, n  ↦ (LineReader r old, n)   when at ≥ #b
+  r, old, b, at, n  ↦ scan_to b 10 at ▷ (
+      end ↦ line_counts r (Some done) b (end + 1) (done.best ≥ 0 ▷ (True ↦ n + 1; False ↦ n))
+          when end ≥ at
+          where w     = old ▷ (None ↦ started (machine r Probe 126) None; Some last ↦ reset last),
+                found = forward w b at end,
+                done  = stopped found ▷ (True ↦ found; False ↦ crossed found end None);
+      _   ↦ (LineReader r old, n))
+
+law count_lines
+  ∀ a : Byte, b : Byte, c : Byte, loose : Bool, word : Bool, raw : Array Byte.
+      count_lines (line_reader r) data ▷ (_, n ↦
+          n = lists.count (lines (lossy_text data)) (t ↦ match_from r (begun t) (-1) ≠ None))
+      where r    = sample_pattern a b c loose word,
+            data = bytes "aAB\nb\n\n" ⧺ raw ⧺ bytes "猫"

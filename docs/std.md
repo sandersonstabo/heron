@@ -356,6 +356,16 @@ empty text when no such shortcut is known. Use it to select candidate lines
 before decoding them. If decoding can insert replacement characters, skip
 the filter when the literal includes one.
 
+`required_any r` returns up to eight alternatives. When that list is
+nonempty, every match contains at least one of them. For example,
+`one|two` gives `["one", "two"]`.
+
+When checking many separate lines, start with `line_reader r`. Pass it
+and the bytes to `next_line` for a Boolean or `count_lines` for a count
+of matching LF-separated lines. Both return the reader for the next call
+first. Keep it to reuse the transition cache. Each input starts fresh,
+including the meaning of `^` and `$`.
+
 For raw bytes, `matches_bytes r buffer` answers yes or no. Use
 `count_matches r buffer` to count non-overlapping matches, including
 empty matches. Both interpret malformed UTF-8 as `lossy_text` does.
