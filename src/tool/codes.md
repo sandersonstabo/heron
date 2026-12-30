@@ -2786,14 +2786,14 @@ The choice looks at the opposite of a condition.
 
 Fix: look at the condition itself and swap the two answers.
 
-```wrong in heron lint
+```wrong in heron lint --deep
 gives example
 
 example : ∀ A. Bool × A × A → A
   c, a, b ↦ (¬ c) ▷ (True ↦ a; False ↦ b)
 ```
 
-```right in heron lint
+```right in heron lint --deep
 gives example
 
 example : ∀ A. Bool × A × A → A
