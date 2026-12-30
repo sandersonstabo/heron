@@ -640,11 +640,11 @@ limits : Request → Task BodyPolicy
 
 For `InPieces limit initial`, also bind `accept_piece` to a script of type `Request × Array Byte → Task (Array Byte) ✗ Response`. Each call gets the previous state in `request.content` and the next bytes separately. Return the next state, or fail with a response to end the upload. On completion `respond` receives the final state in place of the original bytes. Keep the state small and arrange cleanup for interrupted uploads. Both modes reject an oversized declared length or a piece that crosses the limit with 413 and `Connection: close`.
 
-`request.content` holds the original bytes. Use `request_text request` in place of `request.body` to decode UTF-8 on demand. Each malformed sequence uses the same replacement rule as `lossy_text`. Use `text_of_bytes request.content` to reject malformed text.
+`request.content` holds the original bytes. Decode with `text_of_bytes request.content`. Choose `lossy_text` only when replacement is intended. `url_decoded` and `query_from` deliberately recover malformed input, following the permissive WHATWG URL rules.
 
 `bytes_response 200 "image/png" image` sends the exact bytes of an `Array Byte`. `typed_json_response 200 notes shape` sends a list of records as JSON, encoded once. Use `json_response` for a `Json` value. The server computes the length in bytes. A `HEAD` request gets the same length as a `GET` and no body. For 1xx, 204, 304 and successful `CONNECT` replies the server omits both the body and the length, following [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3) and [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6).
 
-A `Response` is either `Response status headers text` or `ByteResponse status headers content`. Both have `.status` and `.headers`. Use `body_text response` in place of `response.body` for a text view of either. It replaces invalid UTF-8. For a wire message with its headers, `response_bytes response last` preserves all bytes and `response_text response last` serializes the text view. For a binary HTTP client, `ask_bytes` returns the original bytes in `.content`.
+A `Response` carries text or bytes. `body_text`, `fetch` and `ask_for` fail with `BadUtf8` on malformed UTF-8. `lossy_body_text` replaces malformed sequences. `body_bytes` and `ask_bytes` preserve the bytes. Use `response_bytes` for the full response and `std/http/h1.request_bytes` for an HTTP/1 request.
 
 ## SQLite
 
