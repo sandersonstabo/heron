@@ -1,0 +1,100 @@
+gives capabilities, answer_to
+
+use std/format/json (Json)
+use std/data/list (any)
+use tool/lsp/completion
+use tool/lsp/layout
+use tool/lsp/index
+use tool/lsp/navigation
+use tool/lsp/wire
+use tool/lsp/workspace
+use tool/lsp/diagnostics
+use tool/lsp/positions
+
+capabilities : Encoding → Json
+  e ↦ Obj [(
+      "capabilities",
+      Obj [
+          ("positionEncoding", Str (e ▷ (UtfEight ↦ "utf-8"; UtfSixteen ↦ "utf-16"))),
+          (
+              "textDocumentSync",
+              Obj [("openClose", Flag True), ("change", Whole 2), ("save", Flag True)]),
+          (
+              "workspace",
+              Obj [(
+                  "workspaceFolders",
+                  Obj [("supported", Flag True), ("changeNotifications", Flag True)])]),
+          ("hoverProvider", Flag True),
+          ("definitionProvider", Flag True),
+          ("referencesProvider", Flag True),
+          ("documentHighlightProvider", Flag True),
+          ("documentSymbolProvider", Flag True),
+          ("workspaceSymbolProvider", Flag True),
+          ("renameProvider", Flag True),
+          ("completionProvider", Obj [("triggerCharacters", Arr (map triggers (w ↦ Str w)))]),
+          ("signatureHelpProvider", Obj [("triggerCharacters", Arr [Str " ", Str ",", Str "("])]),
+          (
+              "codeActionProvider",
+              Obj [("codeActionKinds", Arr [Str "quickfix", Str "source.fixAll.heron"])]),
+          ("documentFormattingProvider", Flag True),
+          (
+              "semanticTokensProvider",
+              Obj [
+                  (
+                      "legend",
+                      Obj [("tokenTypes", Arr (map legend (w ↦ Str w))), ("tokenModifiers", Arr [])]),
+                  ("full", Flag True)])])]
+
+answer_to : Encoding × List Workspace × List Buffer × Json → Task Json needs read, folder
+  e, spaces, docs, r ⇒
+    params = get r "params"
+    method = string r "method"
+    id     = get r "id"
+    path   = path_of (string (get params "textDocument") "uri")
+    ⇒ method = "workspace/symbol" ▷ (
+        True  ↦ search e spaces docs (string params "query") id [];
+        False ↦ in_document e spaces docs path method id params docs)
+
+search : Encoding × List Workspace × List Buffer × Text × Json × List Json → Task Json
+    needs read, folder
+  _, [], _, _, id, found                 ⇒ ! reply id (Arr found)
+  e, w ∷ spaces, docs, query, id, found  ⇒
+    files ← project_files w docs
+    ⇒ search e spaces docs query id (found ⧺ workspace_symbols e files query)
+
+in_document : Encoding × List Workspace × List Buffer × Text × Text × Json × Json × List Buffer
+    → Task Json needs read, folder
+  _, _, _, _, _, id, _, []  ⇒ ! error id (-32602) "Open the file first"
+  e, spaces, docs, path, method, id, params, doc ∷ rest   when doc.path ≠ path ⇒
+    ← answer ()
+    ⇒ in_document e spaces docs path method id params rest
+  e, spaces, docs, _, method, id, params, doc ∷ _ ⇒
+    w = keep spaces (w ↦ doc.root = w.root)
+    ⇒ w ▷ (
+        first ∷ _ ↦ requested e first docs doc method id params;
+        []        ↦ answer (error id (-32603) "Could not read the project"))
+
+requested : Encoding × Workspace × List Buffer × Buffer × Text × Json × Json → Task Json
+    needs read, folder
+  e, w, _, doc, "textDocument/codeAction", id, params  ⇒ ! reply id (actions e w doc params)
+  e, _, _, doc, "textDocument/formatting", id, _       ⇒ ! reply id (formatting e doc.content)
+  e, w, docs, doc, method, id, params                  ⇒
+    wide  = any ["textDocument/references", "textDocument/rename", "textDocument/completion"] (m ↦
+        method = m)
+    files ← wide ▷ (True ↦ project_files w docs; False ↦ answer w.project.files)
+    c     = context w doc files
+    at    = offset e doc.content (get params "position")
+    ! method ▷ (
+        "textDocument/completion"          ↦ reply id (completion c e at);
+        "textDocument/signatureHelp"       ↦ reply id (help c at);
+        "textDocument/semanticTokens/full" ↦ reply id (tokens c e);
+        _ ↦ navigation c e method params at ▷ (
+            result ↦ reply id result;
+            ✗ why  ↦ error id (-32602) why)
+            when any
+                [
+                    "textDocument/definition", "textDocument/references", "textDocument/hover",
+                    "textDocument/rename", "textDocument/documentHighlight",
+                    "textDocument/documentSymbol"]
+                (m ↦ method = m);
+        _ ↦ error id (-32601) "Unknown method")
