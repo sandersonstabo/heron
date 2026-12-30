@@ -25,12 +25,15 @@ hosted : List Piece × List Piece × List (Piece × ℤ) × List (Text × Text) 
             ready  = has target Avx ▷ (True ↦ requiring Avx clear_upper; False ↦ Nothing),
             enter  = (name ↦ then ready (Call ("c:" ⧺ name))),
             all    = map pieces (p ↦ hosted_piece enter p)
-                ⧺ [fixed_piece "%pthread" (pthread_entry enter), fixed_piece "%signal" fault]
+                ⧺ [
+                    fixed_piece "%pthread" (pthread_entry enter "%share"),
+                    fixed_piece "%worker" (pthread_entry enter work_entry),
+                    fixed_piece "%signal" fault]
 
 hosted_piece : (Text → Code) × Piece → Piece
-  enter, Piece "%system_call" _    ↦ fixed_piece "%system_call" (syscall_with (host_call enter))
-  enter, Piece "%system_native" _  ↦ fixed_piece "%system_native" (native_call enter)
-  enter, Piece "%system_keep" _    ↦ fixed_piece "%system_keep"
+  enter, Piece "%system_call" _       ↦ fixed_piece "%system_call" (syscall_with (host_call enter))
+  enter, Piece "%system_native" _     ↦ fixed_piece "%system_native" (native_call enter)
+  enter, Piece "%system_keep" _       ↦ fixed_piece "%system_keep"
       (sequence [
           untagged rdi,
           add_constant rsi 8,
@@ -43,14 +46,17 @@ hosted_piece : (Text → Code) × Piece → Piece
           add_constant rsp 16,
           tagged rax rax,
           give_back])
-  enter, Piece "%start" _          ↦ fixed_piece "%start" (start_host enter)
-  enter, Piece "%leave" _          ↦ fixed_piece "%leave" (leave_with (terminate enter))
-  _, Piece "%system_finish" _      ↦ fixed_piece "%system_finish" (Tail "%system_exit")
-  enter, Piece "%system_exit" _    ↦
+  enter, Piece "%start" _             ↦ fixed_piece "%start" (start_host enter)
+  enter, Piece "%leave" _             ↦ fixed_piece "%leave" (leave_with (terminate enter))
+  _, Piece "%system_finish" _         ↦ fixed_piece "%system_finish" (Tail "%system_exit")
+  enter, Piece "%system_exit" _       ↦
       fixed_piece "%system_exit" (then (untagged rdi) (terminate enter))
-  enter, Piece "%system_spread" _  ↦
+  enter, Piece "%system_offload" _    ↦
+      fixed_piece "%system_offload" (offload_with (launched enter "%worker"))
+  enter, Piece "%system_collected" _  ↦ fixed_piece "%system_collected" (collect_with (wait enter))
+  enter, Piece "%system_spread" _     ↦
       fixed_piece "%system_spread" (spread_with (launch enter) (wait enter))
-  _, p                             ↦ p
+  _, p                                ↦ p
 
 call_host : (Text → Code) × Text → Code
   enter, name ↦ sequence [
@@ -114,14 +120,21 @@ start_host : (Text → Code) → Code
       terminate enter]
 
 launch : (Text → Code) → Code
-  enter ↦ sequence [
-      helper_setup,
+  enter ↦ then helper_setup (launched enter "%pthread")
+
+launched : (Text → Code) × Text → Code
+  enter, entry ↦ sequence [
       move rdi control,
       move rsi rbp,
-      Address rdx "%pthread",
+      Address rdx entry,
       call_host enter "heron_launch",
       store control thread_slot rax,
-      block (sequence [test_bits rax rax, LeaveIf not_equal 0, store control used_place rax])]
+      block
+          (sequence [
+              test_bits rax rax,
+              LeaveIf not_equal 0,
+              store control alive_place rax,
+              store control used_place rax])]
 
 wait : (Text → Code) → Code
   enter ↦ sequence [
@@ -133,8 +146,8 @@ save    =
 restore =
     sequence [add_constant rsp 8, pop r15, pop r14, pop r13, pop r12, pop rbx, pop rbp, give_back]
 
-pthread_entry : (Text → Code) → Code
-  enter ↦ sequence [
+pthread_entry : (Text → Code) × Text → Code
+  enter, entry ↦ sequence [
       save,
       move r14 rdi,
       move rbp rsi,
@@ -144,7 +157,7 @@ pthread_entry : (Text → Code) → Code
       offset_address rcx r14 (-alternate_room),
       attach enter,
       offset_address rsp r14 (-alternate_room),
-      Call "%share",
+      Call entry,
       store r14 used_place r15,
       load rsp r14 saved_stack,
       enter "heron_detach",

@@ -400,6 +400,10 @@ A file write can fail after some bytes have arrived, even on close. Handle `File
 
 `start task` does a task beside the script, and gives a `Running B`. In `start (f a)` the owner works out `a`, and the started script does everything `f` does, also what comes before its first `←`. `wait` is the task that gives its result, and `stop` ends it. `ended_within r time` waits at most `time` milliseconds and says whether `r` has ended, so `stop` or `wait` can follow. Everything started belongs to the script that started it and ends with it, together with the files and connections it holds. An open file or connection belongs to the script that used it last. When that script ends, what its result still holds passes to its owner, and the rest is closed.
 
+For expensive pure work, write `hashed ← aside (_ ↦ password_hash password salt)`. The script waits while other scripts keep running. Put the calculation inside the function. A value computed before the call still takes time on the calling thread. A failure with `✗` becomes the same failure of the task. Use `start` around the task if the caller also has work to do.
+
+At most four calculations run at once per scheduler. The oldest waiting call goes first. Stopping the caller drops a queued call. Work that has begun finishes privately and holds its place until then. The program joins outstanding workers before exit. On one core the scheduler and worker share processor time. If a worker cannot be started, or the heap has a pending delayed computation, the caller computes the answer itself.
+
 For a machine `m : A ⇝ B`, the step `s ← start m` gives a `Service A B`. The task `x @ s` sends the service one `A` and gives its answer. The compiler checks that every rule for an input sends exactly one value and goes on, or fails. When `m` can fail with `E`, the service has type `(Service A B ✗ E)`. A failure leaves the state as it was. The service takes one question at a time, so nobody sees a state in between.
 
 Scripts take turns. A turn ends at a `←`, and never inside an expression, so what runs between two arrows is never interrupted.
