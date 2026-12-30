@@ -5,7 +5,7 @@ use tool/lsp/requests
 
 use std/system/terminal (input_part, input_part_within)
 use std/format/json (Json, member)
-use std/data/list (any, unique_by)
+use std/data/list (any, unique_by, flat_map)
 use tool/lsp/wire
 use tool/lsp/positions
 use tool/lsp/workspace
@@ -22,10 +22,12 @@ State = State {
     spaces : List Workspace,
     previous : List Text,
     work : Work,
-    requests : List Json}
+    requests : List Json,
+    outgoing : Maybe Json,
+    folders : List Text}
 
 serve : 𝟙 → Task ℤ needs Editor
-  () ⇒ ⇒ loop (State Waiting UtfSixteen [] [] [] Clean []) []
+  () ⇒ ⇒ loop (State Waiting UtfSixteen [] [] [] Clean [] None []) []
 
 loop : State × Array Byte → Task ℤ needs Editor
   state, bytes ⇒
@@ -38,14 +40,17 @@ loop : State × Array Byte → Task ℤ needs Editor
 
 reading : State × Array Byte → Task ℤ needs Editor
   state, b ⇒
-    delay = (state.requests, state.work) ▷ (
-        _ ∷ _, _       ↦ 0;
-        [], Dirty      ↦ 5;
-        [], Publish    ↦ 0;
-        [], Quiet      ↦ 450;
-        [], Checking _ ↦ 15;
-        [], Ready      ↦ 0;
-        _, _           ↦ -1)
+    delay = (b, state.outgoing) ▷ (
+        _, _      ↦ -1 when #b > 0;
+        _, Some _ ↦ 0;
+        _, _      ↦ (state.requests, state.work) ▷ (
+            _ ∷ _, _       ↦ 0;
+            [], Dirty      ↦ 5;
+            [], Publish    ↦ 0;
+            [], Quiet      ↦ 450;
+            [], Checking _ ↦ 15;
+            [], Ready      ↦ 0;
+            _, _           ↦ -1))
     next  ← delay < 0 ▷ (True ↦ () @ input_part; False ↦ delay @ input_part_within)
     ⇒ next ▷ (
         None      ↦ answer 1;
@@ -53,14 +58,16 @@ reading : State × Array Byte → Task ℤ needs Editor
         Some more ↦ loop state (b ⧺ more))
 
 idle : State × Array Byte → Task ℤ needs Editor
-  state, b ⇒ ⇒ (state.work, state.requests) ▷ (
-      Dirty, _          ↦ refresh state b;
-      Publish, _        ↦ publish state b Quiet;
-      Ready, _          ↦ publish state b Clean;
-      _, request ∷ rest ↦ respond (state {requests = rest}) b request;
-      Quiet, []         ↦ begin state b when state.docs ≠ [];
-      Checking job, []  ↦ completed state b job;
-      _, _              ↦ loop (state {work = Clean}) b)
+  state, b ⇒ ⇒ state.outgoing ▷ (
+      Some response ↦ sent (state {outgoing = None}) b response;
+      None          ↦ (state.work, state.requests) ▷ (
+          Dirty, _          ↦ refresh state b;
+          Publish, _        ↦ publish state b Quiet;
+          Ready, _          ↦ publish state b Clean;
+          _, request ∷ rest ↦ respond (state {requests = rest}) b request;
+          Quiet, []         ↦ begin state b when state.docs ≠ [];
+          Checking job, []  ↦ completed state b job;
+          _, _              ↦ loop (state {work = Clean}) b))
 
 begin : State × Array Byte → Task ℤ needs Editor
   state, b ⇒
@@ -112,14 +119,24 @@ received : State × Array Byte × Json → Task ℤ needs Editor
             j = Str "utf-8")
         ▷ (True ↦ UtfEight; False ↦ UtfSixteen)
     ⇒ (method, state.phase, member message "id") ▷ (
+        "", _, _                      ↦ loop state b
+            when member message "result" ≠ None ∨ member message "error" ≠ None;
+        "", _, _                      ↦
+            sent state b (error id (-32600) "Expected a JSON-RPC method");
+        "initialize", Active, _       ↦ sent state b (error id (-32600) "Already initialized");
         "exit", _, _                  ↦ answer (state.phase = Closing ▷ (True ↦ 0; False ↦ 1));
-        "initialize", Waiting, Some _ ↦
-            sent (state {phase = Active, encoding}) b (reply id (capabilities encoding));
-        "shutdown", Active, Some _    ↦
-            sent (state {phase = Closing, work = Clean, requests = []}) b (reply id Null);
+        "initialize", Waiting, Some _ ↦ sent
+            (state {phase = Active, encoding, folders = roots params}) b
+            (reply id (capabilities encoding));
+        "shutdown", Active, Some _    ↦ sent
+            (state {phase = Closing, work = Clean, requests = [], outgoing = None}) b
+            (reply id Null);
         _, Waiting, Some _            ↦ sent state b (error id (-32002) "Initialize first");
         _, Closing, Some _            ↦ sent state b (error id (-32600) "Shutting down");
         "$/cancelRequest", Active, _  ↦ cancelled state b (get params "id");
+        _, Active, Some _             ↦
+            sent state b (error id (-32000) "Too many outstanding requests")
+            when #state.requests ≥ 128;
         _, Active, Some _             ↦ loop (state {requests = state.requests ⧺ [message]}) b;
         _, Active, None               ↦ notification state b method params;
         _, _, _                       ↦ loop state b)
@@ -127,9 +144,12 @@ received : State × Array Byte × Json → Task ℤ needs Editor
 cancelled : State × Array Byte × Json → Task ℤ needs Editor
   state, b, id ⇒
     requests = keep state.requests (r ↦ get r "id" ≠ id)
-    ⇒ #requests = #state.requests ▷ (
-        True  ↦ loop state b;
-        False ↦ sent (state {requests}) b (error id (-32800) "Cancelled"))
+    ⇒ state.outgoing ▷ (
+        Some r ↦ sent (state {outgoing = None}) b (error id (-32800) "Cancelled")
+            when get r "id" = id;
+        _      ↦ #requests = #state.requests ▷ (
+            True  ↦ loop state b;
+            False ↦ sent (state {requests}) b (error id (-32800) "Cancelled")))
 
 notification : State × Array Byte × Text × Json → Task ℤ needs Editor
   state, b, method, params ⇒
@@ -143,10 +163,28 @@ notification : State × Array Byte × Text × Json → Task ℤ needs Editor
     docs     ← relevant ▷ (
         True  ↦ changed_text state.encoding state.docs method params;
         False ↦ answer state.docs)
-    ⇒ loop (state {docs, work = relevant ▷ (True ↦ Dirty; False ↦ state.work)}) b
+    event    = get params "event"
+    folders  = method = "workspace/didChangeWorkspaceFolders" ▷ (
+        True  ↦ unique_by
+            (paths (elements event "added")
+                ⧺ keep state.folders (p ↦ ¬ any (paths (elements event "removed")) (old ↦ p = old)))
+            (p ↦ p);
+        False ↦ state.folders)
+    outgoing = state.outgoing ▷ (
+        Some r ↦ Some (error (get r "id") (-32801) "Content modified") when relevant;
+        other  ↦ other)
+    ⇒ loop (state {docs, folders, outgoing, work = relevant ▷ (True ↦ Dirty; False ↦ state.work)}) b
+
+paths : List Json → List Text
+  folders ↦ flat_map folders (item ↦ path_of (string item "uri") ▷ ("" ↦ []; p ↦ [p]))
+
+roots : Json → List Text
+  params ↦ paths (elements params "workspaceFolders") ▷ (
+      []    ↦ path_of (string params "rootUri") ▷ ("" ↦ []; p ↦ [p]);
+      found ↦ found)
 
 respond : State × Array Byte × Json → Task ℤ needs Editor
   state, b, r ⇒
-    worker   ← start (answer_to state.encoding state.spaces state.docs r)
+    worker   ← start (answer_to state.encoding state.spaces state.docs state.folders r)
     response ← wait worker ▷ (✗ Fault why ↦ error (get r "id") (-32603) why)
-    ⇒ sent state b response
+    ⇒ loop (state {outgoing = Some response}) b
