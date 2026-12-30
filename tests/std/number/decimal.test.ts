@@ -82,6 +82,8 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
     ["read -.5", "-1/2 -0.5"],
     ["read 1e3", "no 1000"],
     ["read --1", "no no"],
+    ["read 1e999999999999", "no no"],
+    ["read 1.0000000000000000000000000000000000000000000000001e999999999999", "no no"],
     ["read 3/-6", "-1/2 no"],
   ],
 };
