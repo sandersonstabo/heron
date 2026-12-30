@@ -4,6 +4,7 @@ import { compiler, run, write_files } from "../heron.ts";
 
 const program = `use std/encoding/hex
 use std/text/text (split)
+use std/crypto/rsa as rsa
 use std/crypto/signing
 use std/crypto/x509
 
@@ -34,7 +35,7 @@ answered : Text → Text
       ["show", c] ↦ certificate (un c) ▷ (c ↦ join [to_hex c.serial, decimal c.from, decimal c.until, common_name c ▷ (Some name ↦ name; None ↦ "")] " "; ✗ _ ↦ "broken");
       ["path", leaf, others, roots, time, host, purpose] ↦ certificate (un leaf) ▷ (leaf ↦ certificates_in (words_in others) ▷ (others ↦ certificates_in (words_in roots) ▷ (roots ↦
           trusted leaf others roots (Check {time = time_of time, host = Some (host_of host), purpose = purpose_of purpose}) ▷ (path ↦ decimal (#path); ✗ why ↦ explain_untrusted why); ✗ _ ↦ "broken"); ✗ _ ↦ "broken"); ✗ _ ↦ "broken");
-      ["key", k] ↦ private_key_from (un k) ▷ (key ↦ public_of key ▷ (P256Key p ↦ to_hex p; P384Key p ↦ to_hex p; Ed25519Key p ↦ to_hex p; RsaKey k ↦ to_hex k.exponent ⧺ " " ⧺ decimal k.bits; MlDsaKey _ _ ↦ "?"; ✗ _ ↦ "refused"); ✗ _ ↦ "broken");
+      ["key", k] ↦ private_key_from (un k) ▷ (key ↦ public_of key ▷ (P256Key p ↦ to_hex p; P384Key p ↦ to_hex p; Ed25519Key p ↦ to_hex p; RsaKey k ↦ to_hex (rsa.exponent_bytes k) ⧺ " " ⧺ decimal (rsa.bit_count k); MlDsaKey _ _ ↦ "?"; ✗ _ ↦ "refused"); ✗ _ ↦ "broken");
       _ ↦ "?")
 `;
 
