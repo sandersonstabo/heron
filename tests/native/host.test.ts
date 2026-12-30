@@ -73,6 +73,10 @@ oversized : ℤ → ℤ
   n ↦ item_at (freeze (array (2^36 + n) n)) 0
 
 main : List Text → Task 𝟙 needs print, sleep
+  ["abandon", word] ⇒
+    job ← start (aside (_ ↦ busy (2^48 + scalars word) 2))
+    done ← ended_within job 10
+    ← (done ▷ (True ↦ "early"; False ↦ "late")) @ print
   ["memory", word] ⇒
     job ← start (aside (_ ↦ oversized (scalars word)))
     message ← wait job ▷ (n ↦ decimal n; ✗ Fault t ↦ t)
@@ -80,7 +84,7 @@ main : List Text → Task 𝟙 needs print, sleep
     answer ← aside (_ ↦ word ⧺ word)
     ← answer @ print
   ["stop", word] ⇒
-    job ← start (aside (_ ↦ oversized (busy 6000000 (scalars word))))
+    job ← start (aside (_ ↦ oversized (busy (6000000 + scalars word) 2)))
     _ ← ended_within job 1
     ← stop job
     ← 100 @ sleep
@@ -157,6 +161,7 @@ ${symbols.map((name) => name + ":").join("\n")}
 });
 
 const isolated = (exe: string, ending: string) => {
+  expect(run("timeout", "", "3", exe, "abandon", "ok")).toMatchObject({ status: 0, stdout: "late" + ending, stderr: "" });
   expect(run(exe, "", "memory", "ok")).toMatchObject({
     status: 0, stdout: "[MEMORY_EXHAUSTED]: this program used all the memory it may have\nokok" + ending, stderr: "",
   });

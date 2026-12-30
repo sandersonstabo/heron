@@ -187,7 +187,7 @@ The registration owns an immutable snapshot of the closure, including reachable 
 
 A retained callback and the application share [run-time constants](exports.md#lifetime-in-the-host). A constant already computed by the application stays in its heap. If a callback finishes one first, the program keeps its immutable snapshot. Either way the value lives until program exit, independently of the registration that first needed it.
 
-A callback can run on a foreign thread, concurrently or nested. Checked Heron faults stay inside the call. Invalid C pointers, signals raised by native code, foreign unwinding across the boundary and a kernel OOM kill are outside the contract. Program shutdown unregisters and waits for active callbacks before tearing the runtime down.
+A callback can run on a foreign thread, concurrently or nested. Checked Heron faults stay inside the call. Invalid C pointers, signals raised by native code, foreign unwinding across the boundary and a kernel OOM kill are outside the contract. At exit the host interrupts outstanding pure `aside` calculations with a thread-directed SIGTRAP and returns each worker to its C stack. It joins the threads before restoring the previous signal handlers and running C exit handlers. Rebuild frozen runtime objects with the current host to get this behavior. Program shutdown unregisters and waits for active callbacks before tearing the runtime down.
 
 ## SQLite on a real file
 

@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,7 +11,8 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-typedef struct {
+typedef struct worker {
+    struct worker *next;
     pthread_t thread;
     void *control;
     void *work;
@@ -30,6 +32,10 @@ typedef struct {
 } attachment;
 
 static _Thread_local attachment current;
+static _Thread_local sigjmp_buf return_to_host;
+static _Thread_local volatile sig_atomic_t interruptible;
+static _Atomic int exiting;
+static worker *calculations;
 static const int faults[] = {SIGSEGV, SIGBUS, SIGTRAP};
 static struct sigaction previous[NSIG];
 static uintptr_t code_begin, code_end, landing;
@@ -59,6 +65,10 @@ static void forward(int number, siginfo_t *info, void *context) {
 }
 
 static void fault(int number, siginfo_t *info, void *context) {
+    if (number == SIGTRAP && info->si_code == SI_TKILL && interruptible && exiting) {
+        if (current.active) siglongjmp(return_to_host, 1);
+        return;
+    }
     int saved = errno;
     greg_t *registers = ((ucontext_t *)context)->uc_mcontext.gregs;
     uintptr_t ip = registers[REG_RIP], sp = registers[REG_RSP];
@@ -166,7 +176,14 @@ void heron_detach(void) {
 
 static void *run_worker(void *data) {
     worker *w = data;
-    w->entry(w->control, w->work);
+    if (w->work) {
+        w->entry(w->control, w->work);
+    } else if (sigsetjmp(return_to_host, 1)) {
+        heron_detach();
+    } else {
+        interruptible = 1;
+        w->entry(w->control, NULL);
+    }
     return NULL;
 }
 
@@ -179,13 +196,24 @@ worker *heron_launch(void *control, void *work, void (*entry)(void *, void *)) {
     if (pthread_sigmask(SIG_SETMASK, &set, &saved)) failed();
     int result = pthread_create(&w->thread, NULL, run_worker, w);
     if (pthread_sigmask(SIG_SETMASK, &saved, NULL)) failed();
-    if (!result) return w;
+    if (!result) {
+        if (!work) {
+            w->next = calculations;
+            calculations = w;
+        }
+        return w;
+    }
     free(w);
     return NULL;
 }
 
 void heron_join(worker *w) {
     if (pthread_join(w->thread, NULL)) failed();
+    if (!w->work) {
+        worker **link = &calculations;
+        while (*link != w) link = &(*link)->next;
+        *link = w->next;
+    }
     free(w);
 }
 
@@ -199,6 +227,11 @@ int64_t heron_close(int file) {
 
 _Noreturn void heron_exit(int status) {
     if (getpid() != owner) _exit(status);
+    if (calculations) {
+        exiting = 1;
+        for (worker *w = calculations; w; w = w->next) pthread_kill(w->thread, SIGTRAP);
+        while (calculations) heron_join(calculations);
+    }
     if (heron_drain) heron_drain();
     heron_detach();
     for (size_t i = 0; i < sizeof faults / sizeof *faults; ++i) {
