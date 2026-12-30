@@ -238,7 +238,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
   [Integer elimination](../src/kernel/inequality.heron) decides the facts. A group whose function is used as a value has no such measure.
   A function handed to a call sees items of the size of the argument that holds their type parameter, since the callee cannot make others.
   This does not hold if an argument could make some, so none may have a function that returns the parameter or data that holds functions over it.
-  [Relations between inputs and results](../src/kernel/summaries.heron) of earlier functions are guessed, then dropped until the rest follow from themselves by induction.
+  [Relations between inputs and results](../src/kernel/summaries.heron) of earlier functions are guessed, then dropped until the rest follow from themselves by induction. A relation about the content of a `Maybe` counts only where a pattern finds `Some`.
   The search only proposes. Evaluation still compares the measures at each call, and the proof must show that this never faults.
 
 `NotCovered` gives a reason for the first unsupported dependency or root.
