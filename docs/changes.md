@@ -16,6 +16,10 @@ main : Text → Text
 - Connect your editor to `heron lsp` for completion, diagnostics and quick
   fixes. See [Editing Heron](editors.md) for setup.
 - Run `heron lint` to check your code against 263 rules.
+- Coming from Python or TypeScript? Messages name familiar forms that Heron
+  writes differently. [First programs](first-programs.md) builds five small ones.
+- Read a complete service with accounts, search and PostgreSQL in
+  [Run a team link library](service.md).
 - Write laws beside your functions. `heron test` checks them and looks for
   faults. `heron proof` distinguishes proofs from results based on examples.
 - Run `heron build --features=x86-64 hello.heron hello` to make a program
