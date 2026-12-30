@@ -5,7 +5,7 @@ const program = `use std/format/png as png
 use std/format/jpeg as jpeg
 use std/format/gif as gif
 use std/format/webp as webp
-use std/format/picture (Picture)
+use std/format/picture (Picture, raster)
 use std/hash/crc32 as crc32
 use std/compress/output
 use std/encoding/hex
@@ -25,7 +25,7 @@ told : Text × Array Byte → Text ✗ BadPack
   _, _ ↦ "?"
 
 shown : Picture → Text
-  p ↦ join [decimal p.width, decimal p.height, decimal p.channels, decimal (residue (crc32.digest p.pixels))] " "
+  p ↦ raster p ▷ (p ↦ join [decimal p.width, decimal p.height, decimal p.channels, decimal (residue (crc32.digest p.pixels))] " ")
 `;
 
 const pictures: ReadonlyArray<readonly [string, string, string, string]> = [

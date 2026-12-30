@@ -32,17 +32,18 @@ Tinted    = Tinted {palette : Array Byte, indexes : Array Byte, clear : Bool}
 decode : Array Byte × ℤ → Picture ✗ BadPack
   src, limit ↦ (canvas_of src limit, told_in src) ▷ ((width, height), all ↦ all.images ▷ (
       []        ✗ BadPack 0 "the file has no picture";
-      image ∷ _ ↦ Picture {
+      image ∷ _ ↦ picture_from (Raster {
           width,
           height,
           channels = 4,
           sample_size = 1,
-          pixels = drawn image width height (array (width * height * 4) 0)}))
+          pixels = drawn image width height (array (width * height * 4) 0)})))
 
 law decode
   ∀ n : 1‥3, split : Bool, bad : Bool. decode src 4 ▷ (
-      p              ↦
-          n = 3 ∧ ¬ bad ∧ p.pixels = [0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255];
+      p              ↦ n = 3
+          ∧ ¬ bad
+          ∧ (raster p).pixels = [0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255];
       ✗ CutShort     ↦ n < 3;
       ✗ BadPack at _ ↦ n = 3 ∧ bad ∧ at = 3;
       ✗ _            ↦ False)
@@ -139,7 +140,12 @@ each_frame : List Image × (0‥) × (0‥) × Array Byte → List Frame ✗ Bad
   [], _, _, _                          ↦ []
   image ∷ rest, width, height, before  ↦ drawn image width height (thaw before) ▷ (now ↦
       Frame {
-              picture = Picture {width, height, channels = 4, sample_size = 1, pixels = now},
+              picture = picture_from (Raster {
+                  width,
+                  height,
+                  channels = 4,
+                  sample_size = 1,
+                  pixels = now}),
               delay = image.control.delay}
           ∷ each_frame rest width height (image.control.ending ▷ (
               2 ↦ freeze
@@ -262,14 +268,25 @@ noted : Strings × ℤ × ℤ × ℤ × CodeWidth → Strings × ℤ × CodeWidt
 width_after : ℤ × CodeWidth → CodeWidth
   next, wide ↦ next = 2^wide ∧ wide < 12 ▷ (True ↦ wide + 1; False ↦ wide)
 
-encode : Picture → Array Byte
-  p ↦ encode_all (Animation {
+encode : Picture → Array Byte ✗ BadPack
+  picture ↦ raster picture ▷ (p ↦ encode_all (Animation {
       width = p.width,
       height = p.height,
       loops = None,
-      frames = [Frame {picture = p, delay = 0}]})
+      frames = [Frame {picture, delay = 0}]}))
 
-encode_all : Animation → Array Byte
+encode_all : Animation → Array Byte ✗ BadPack
+  gif ↦
+      ensure (is_side gif.width ∧ is_side gif.height) 0 "a GIF is at most 65535 wide and high"
+      ▷ (_ ↦
+          ensure (gif.loops ▷ (Some n ↦ is_side n; None ↦ True)) 0
+              "a GIF repeats at most 65535 times"
+          ▷ (_ ↦ written gif))
+
+is_side : ℤ → Bool
+  n ↦ n ∈ 0‥0xffff
+
+written : Animation → Array Byte ✗ BadPack
   gif ↦ joined
       ([
               joined [bytes "GIF89a", low_bytes gif.width 2, low_bytes gif.height 2, [0x70, 0, 0]],
@@ -280,11 +297,17 @@ encode_all : Animation → Array Byte
                       bytes "NETSCAPE2.0",
                       [3, 1],
                       low_bytes n 2,
-                      [0]])] ⧺ lists.flat_map gif.frames frame_parts ⧺ [these [0x3b]])
+                      [0]])] ⧺ all_frame_parts gif.frames ⧺ [these [0x3b]])
 
-frame_parts : Frame → List (Array Byte)
+all_frame_parts : List Frame → List (Array Byte) ✗ BadPack
+  []            ↦ []
+  frame ∷ rest  ↦ frame_parts frame ⧺ all_frame_parts rest
+
+frame_parts : Frame → List (Array Byte) ✗ BadPack
   frame ↦
-      with_eight_bits (with_channels frame.picture 4) ▷ (p ↦
+      ensure (frame.delay / 10 ∈ 0‥0xffff) 0 "a frame of a GIF waits at most 655 seconds" ▷ (_ ↦
+      raster (with_eight_bits (with_channels frame.picture 4)) ▷ (p ↦
+      ensure (is_side p.width ∧ is_side p.height) 0 "a GIF is at most 65535 wide and high" ▷ (_ ↦
       tinted p.pixels ▷ (t ↦
       palette_bits (#t.palette / 3) ▷ (bits ↦ [
       joined [
@@ -300,7 +323,7 @@ frame_parts : Frame → List (Array Byte)
           zeros (3 * 2^(bits mod 16) - #t.palette),
           [larger 2 bits mod 256]],
       in_blocks (packed_indexes t.indexes (larger 2 bits)) 0 [],
-      [0]])))
+      [0]])))))
 
 palette_bits : ℤ → ℤ
   shrinks n ↦ n
@@ -452,11 +475,10 @@ each_cell : List Cell × Byte × (Array Byte)¹ → (Array Byte)¹
 packed_indexes : Array Byte × ℤ → Array Byte
   src, bits ↦
       2^(bits mod 16) ▷ (clear ↦
-      put_code (bits_out (#src * 3 / 2 + #src / 1000 + 32)) clear (bits + 1) ▷ (to ↦
-          #src = 0 ▷ (
-              True  ↦ bits_held (put_code to (clear + 1) (bits + 1));
-              False ↦ each_index src 1 (item_at src 0) clear (bits + 1) (bits + 1) (clear + 2)
-                  (array 8192 0) to)))
+      put_code (bits_out (#src * 3 / 2 + #src / 1000 + 32)) clear (bits + 1) ▷ (to ↦ #src = 0 ▷ (
+          True  ↦ bits_held (put_code to (clear + 1) (bits + 1));
+          False ↦ each_index src 1 (item_at src 0) clear (bits + 1) (bits + 1) (clear + 2)
+              (array 8192 0) to)))
 
 put_code : BitsOut × ℤ × ℤ → BitsOut
   to, code, wide ↦ put_bits to code (wide mod 32)

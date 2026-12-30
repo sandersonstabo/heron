@@ -64,13 +64,13 @@ decode : Array Byte × ℤ → Picture ✗ BadPack
           None   ✗ BadPack 12 "the file has no picture");
       False ↦ picture_in sheet.parts sheet.width sheet.height))
 
-first_canvas : Sheet × Piece → Picture
-  sheet, now ↦ Picture {
+first_canvas : Sheet × Piece → Picture ✗ BadPack
+  sheet, now ↦ picture_from (Raster {
       width = sheet.width,
       height = sheet.height,
       channels = 4,
       sample_size = 1,
-      pixels = freeze (placed (array (sheet.width * sheet.height * 4) 0) sheet now 0 False)}
+      pixels = freeze (placed (array (sheet.width * sheet.height * 4) 0) sheet now 0 False)})
 
 picture_in : List Chunk × ℤ × ℤ → Picture ✗ BadPack
   parts, width, height ↦
@@ -84,9 +84,9 @@ picture_in : List Chunk × ℤ × ℤ → Picture ✗ BadPack
                   Some b ↦ vp8l.decode b (width * height);
                   None   ✗ BadPack 12 "the file has no picture"))))
 
-with_clearness : Picture × Array Byte → Picture
-  p, clearness ↦
-      with_channels p 4 ▷ (p ↦ p {pixels = freeze (each_clear clearness 0 (thaw p.pixels))})
+with_clearness : Picture × Array Byte → Picture ✗ BadPack
+  p, clearness ↦ raster (with_channels p 4) ▷ (p ↦
+      picture_from (p {pixels = freeze (each_clear clearness 0 (thaw p.pixels))}))
 
 each_clear : Array Byte × ℤ × (Array Byte)¹ → (Array Byte)¹
   clearness, at, made  ↦ made   when at ≥ #clearness
@@ -166,35 +166,35 @@ each_piece : List Chunk × Sheet × Array Byte × Bool → List Frame ✗ BadPac
   c ∷ rest, sheet, before, untouched  ↦
       piece_in c.content sheet ▷ (now ↦
       is_whole now sheet ▷ (whole ↦
-      untouched ∨ whole ∧ (¬ now.blended ∨ now.picture.channels = 3) ▷ (fresh ↦
+      untouched ∨ whole ∧ (¬ now.blended ∨ (raster now.picture).channels = 3) ▷ (fresh ↦
       freeze (placed (thaw before) sheet now 0 (now.blended ∧ ¬ fresh)) ▷ (pixels ↦
       Frame {
-              picture = Picture {
+              picture = picture_from (Raster {
                   width = sheet.width,
                   height = sheet.height,
                   channels = 4,
                   sample_size = 1,
-                  pixels},
+                  pixels}),
               delay = now.delay}
           ∷ each_piece rest sheet
               (now.cleared ▷ (
-                  True  ↦ freeze (each_cleared (thaw pixels) sheet now 0);
+                  True  ↦ freeze (each_cleared (thaw pixels) sheet now (raster now.picture) 0);
                   False ↦ pixels))
               (now.cleared ∧ (whole ∨ fresh))))))
 
 is_whole : Piece × Sheet → Bool
-  now, sheet ↦ now.picture.width = sheet.width ∧ now.picture.height = sheet.height
+  now, sheet ↦ raster now.picture ▷ (p ↦ p.width = sheet.width ∧ p.height = sheet.height)
 
-each_cleared : (Array Byte)¹ × Sheet × Piece × ℤ → (Array Byte)¹
-  made, sheet, now, y ↦ y ≥ now.picture.height ▷ (
+each_cleared : (Array Byte)¹ × Sheet × Piece × Raster × ℤ → (Array Byte)¹
+  made, sheet, now, p, y ↦ y ≥ p.height ▷ (
       True  ↦ made;
       False ↦ each_cleared
-          (copied_in made (((now.y + y) * sheet.width + now.x) * 4) (zeros (now.picture.width * 4))
-              0 (now.picture.width * 4))
-          sheet now (y + 1))
+          (copied_in made (((now.y + y) * sheet.width + now.x) * 4) (zeros (p.width * 4)) 0
+              (p.width * 4))
+          sheet now p (y + 1))
 
 placed : (Array Byte)¹ × Sheet × Piece × ℤ × Bool → (Array Byte)¹
-  made, sheet, now, _, blended ↦ with_channels now.picture 4 ▷ (p ↦
+  made, sheet, now, _, blended ↦ raster (with_channels now.picture 4) ▷ (p ↦
       each_placed made p.pixels (p.width * 4) (sheet.width * 4) ((now.y * sheet.width + now.x) * 4)
           0 p.height blended)
 
@@ -239,20 +239,31 @@ encode : Picture → Array Byte ✗ BadPack
   p ↦ whole_file [packed "VP8L" (vp8l.encode p)]
 
 encode_all : Animation → Array Byte ✗ BadPack
-  all ↦ whole_file
-      (packed "VP8X"
-              (joined [
-                  these [0x12, 0, 0, 0],
-                  low_bytes (all.width - 1) 3,
-                  low_bytes (all.height - 1) 3])
-          ∷ packed "ANIM"
-              (joined [these [0, 0, 0, 0], low_bytes (all.loops ▷ (Some n ↦ n; None ↦ 1)) 2])
-          ∷ each_frame all.frames all)
+  all ↦
+      ensure (all.width ∈ 1‥16384 ∧ all.height ∈ 1‥16384) 0
+          "the sides of a picture must be from 1 to 16384"
+      ▷ (_ ↦
+          ensure (all.loops ▷ (Some n ↦ n ∈ 0‥0xffff; None ↦ True)) 0
+              "a WebP repeats at most 65535 times"
+          ▷ (_ ↦
+              whole_file
+                  (packed "VP8X"
+                          (joined [
+                              these [0x12, 0, 0, 0],
+                              low_bytes (all.width - 1) 3,
+                              low_bytes (all.height - 1) 3])
+                      ∷ packed "ANIM"
+                          (joined [
+                              these [0, 0, 0, 0],
+                              low_bytes (all.loops ▷ (Some n ↦ n; None ↦ 1)) 2])
+                      ∷ each_frame all.frames all)))
 
 each_frame : List Frame × Animation → List (Array Byte) ✗ BadPack
   [], _              ↦ []
-  frame ∷ rest, all  ↦ ensure (frame.picture.width = all.width ∧ frame.picture.height = all.height)
-          0 "a frame does not have the size of the animation"
+  frame ∷ rest, all  ↦
+      ensure (frame.delay ∈ 0‥0xffffff) 0 "a frame of a WebP waits at most 16777 seconds" ▷ (_ ↦
+      ensure (raster frame.picture ▷ (p ↦ p.width = all.width ∧ p.height = all.height)) 0
+          "a frame does not have the size of the animation"
       ▷ (_ ↦
           packed "ANMF"
                   (joined [
@@ -261,4 +272,4 @@ each_frame : List Frame × Animation → List (Array Byte) ✗ BadPack
                       low_bytes (all.height - 1) 3,
                       low_bytes frame.delay 3,
                       [2],
-                      packed "VP8L" (vp8l.encode frame.picture)]) ∷ each_frame rest all)
+                      packed "VP8L" (vp8l.encode frame.picture)]) ∷ each_frame rest all))
