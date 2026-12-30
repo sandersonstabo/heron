@@ -72,7 +72,15 @@ round : ℤ → Task 𝟙 needs print
 oversized : ℤ → ℤ
   n ↦ item_at (freeze (array (2^36 + n) n)) 0
 
-main : List Text → Task 𝟙 needs print, sleep
+broken : Text × ℤ → ℤ
+  "stack", n ↦ deep n
+  "divide", n ↦ n / 0
+  _, n ↦ oversized n
+
+later : Text × ℤ → Task ℤ
+  kind, seed ⇒ ⇒ aside (_ ↦ broken kind (busy (6000000 + scalars kind) seed))
+
+main : List Text → Task 𝟙 needs print
   ["abandon", word] ⇒
     job ← start (aside (_ ↦ busy (2^48 + scalars word) 2))
     done ← ended_within job 10
@@ -83,12 +91,18 @@ main : List Text → Task 𝟙 needs print, sleep
     ← message @ print
     answer ← aside (_ ↦ word ⧺ word)
     ← answer @ print
-  ["stop", word] ⇒
-    job ← start (aside (_ ↦ oversized (busy (6000000 + scalars word) 2)))
-    _ ← ended_within job 1
-    ← stop job
-    ← 100 @ sleep
-    ← word @ print
+  ["stop", kind] ⇒
+    a ← start (later kind 1)
+    b ← start (later kind 2)
+    c ← start (later kind 3)
+    d ← start (later kind 4)
+    _ ← ended_within d 1
+    ← stop a
+    ← stop b
+    ← stop c
+    ← stop d
+    next ← aside (_ ↦ kind ⧺ " ok")
+    ← next @ print
   ["aside", word] ⇒
     words ← aside (_ ↦ [word, decimal (busy 3003 1), word])
     ← join words ";" @ print
@@ -165,7 +179,9 @@ const isolated = (exe: string, ending: string) => {
   expect(run(exe, "", "memory", "ok")).toMatchObject({
     status: 0, stdout: "[MEMORY_EXHAUSTED]: this program used all the memory it may have\nokok" + ending, stderr: "",
   });
-  expect(run(exe, "", "stop", "ok")).toMatchObject({ status: 0, stdout: "ok" + ending, stderr: "" });
+  for (const kind of ["memory", "stack", "divide"]) {
+    expect(run(exe, "", "stop", kind)).toMatchObject({ status: 0, stdout: kind + " ok" + ending, stderr: "" });
+  }
 };
 
 test.each(profiles)("isolates worker exhaustion in a static %s program", (profile) => {
