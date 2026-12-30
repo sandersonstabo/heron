@@ -7,8 +7,8 @@ use std/hash/inner/blocks
 use std/inner/method
 
 Word   = ℤ mod 2^32
-Tree   = Tree {key : Array Private32, flags : ℤ, chunks : ℤ, waiting : List (Array Private32)}
-Node   = Node {chain : Array Private32, words : Array Private32, count : ℤ, size : ℤ, flags : ℤ}
+Tree   = Tree {key : Private32^8, flags : ℤ, chunks : ℤ, waiting : List (Private32^8)}
+Node   = Node {chain : Private32^8, words : Private32^16, count : ℤ, size : ℤ, flags : ℤ}
 Blake3 = Blake3 (Fed Tree)
 
 chunk_start = 1
@@ -19,7 +19,7 @@ keyed       = 16
 context     = 32
 material    = 64
 
-starting : Array Private32 =
+starting : Private32^8 =
     [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
 
 order : (0‥15)^112 = [
@@ -28,18 +28,21 @@ order : (0‥15)^112 = [
     0, 11, 2, 5, 8, 1, 6, 12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4, 9, 14, 11, 5, 8, 12,
     15, 1, 13, 3, 0, 10, 2, 6, 4, 7, 11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13]
 
-start_from : Array Private32 × ℤ → Blake3
+start_from : Private32^8 × ℤ → Blake3
   key, flags ↦
       Blake3 (Fed {state = Tree {key, flags, chunks = 0, waiting = []}, left = zeros 0, count = 0})
 
 start : Blake3 = start_from starting 0
 
 start_keyed : Hidden^32 → Blake3
-  key ↦ start_from (words_at key 0 8) keyed
+  key ↦ start_from (freeze (each_word (array 8 0) key 0 0 8)) keyed
 
 start_derived : Text → Blake3
   purpose ↦ start_from
-      (words_at (finish_secret (add (start_from starting context) (bytes purpose)) 32) 0 8) material
+      (freeze
+          (each_word (array 8 0)
+              (finish_secret (add (start_from starting context) (bytes purpose)) 32) 0 0 8))
+      material
 
 add_secret : Blake3 × Array Hidden → Blake3
   Blake3 held, content ↦ Blake3 (fed_late held content 1024 grown)
@@ -66,10 +69,7 @@ method : Hash Blake3 = hash_from (Method {
     add = add_secret,
     finish = (held ↦ finish_secret held 32)})
 
-words_at : Array Hidden × ℤ × ℤ → Array Private32
-  src, at, size ↦ freeze (each_word (array size 0) src at 0 size)
-
-each_word : (Array Private32)¹ × Array Hidden × ℤ × ℤ × ℤ → (Array Private32)¹
+each_word : ∀ N. (Private32^N)¹ × Array Hidden × ℤ × ℤ × ℤ → (Private32^N)¹
   made, _, _, i, size     ↦ made   when i ≥ size
   made, src, at, i, size  ↦
       each_word (put_at made i (hidden32 src (at + i * 4))) src at (i + 1) size
@@ -79,7 +79,7 @@ grown : Tree × Array Hidden × ℤ → Tree
       chunks = tree.chunks + 1,
       waiting = merged tree (tree.chunks + 1) (chain_of (chunk tree src at 1024)) tree.waiting}
 
-merged : Tree × ℤ × Array Private32 × List (Array Private32) → List (Array Private32)
+merged : Tree × ℤ × Private32^8 × List (Private32^8) → List (Private32^8)
   tree, n, right, left ∷ older  ↦ merged tree (n / 2) (chain_of (joined tree left right)) older
       when n mod 2 = 0
   _, _, right, waiting          ↦ right ∷ waiting
@@ -87,7 +87,7 @@ merged : Tree × ℤ × Array Private32 × List (Array Private32) → List (Arra
 closed_tree : Tree × Node → Node
   tree, node ↦ fold tree.waiting node (right, left ↦ joined tree left (chain_of right))
 
-joined : Tree × Array Private32 × Array Private32 → Node
+joined : Tree × Private32^8 × Private32^8 → Node
   tree, left, right ↦ Node {
       chain = tree.key,
       words = left ⧺ right,
@@ -98,11 +98,11 @@ joined : Tree × Array Private32 × Array Private32 → Node
 chunk : Tree × Array Hidden × ℤ × ℤ → Node
   tree, src, at, size ↦ each_block tree src at size tree.key chunk_start
 
-each_block : Tree × Array Hidden × ℤ × ℤ × Array Private32 × ℤ → Node
+each_block : Tree × Array Hidden × ℤ × ℤ × Private32^8 × ℤ → Node
   tree, src, at, size, chain, first  ↦ each_block tree src (at + 64) (size - 64)
       (chain_of (Node {
           chain,
-          words = words_at src at 16,
+          words = freeze (each_word (array 16 0) src at 0 16),
           count = tree.chunks,
           size = 64,
           flags = tree.flags + first}))
@@ -110,7 +110,7 @@ each_block : Tree × Array Hidden × ℤ × ℤ × Array Private32 × ℤ → No
       when size > 64
   tree, src, at, size, chain, first  ↦ Node {
       chain,
-      words = words_at (part src at size ⧺ zeros (64 - size)) 0 16,
+      words = freeze (each_word (array 16 0) (part src at size ⧺ zeros (64 - size)) 0 0 16),
       count = tree.chunks,
       size,
       flags = tree.flags + first + chunk_end}
@@ -129,20 +129,20 @@ law each_output
       #(each_output node left n (zeros (64 * n))) = (n + (left + 63) / 64) * 64
       where node = chunk (Tree {key = starting, flags = 0, chunks = 0, waiting = []}) (zeros 0) 0 0
 
-chain_of : Node → Array Private32
+chain_of : Node → Private32^8
   node ↦ part (compressed node) 0 8
 
-compressed : Node → Array Private32
+compressed : Node → Private32^16
   Node chain words count size flags ↦ mixed chain words 0 (item_at chain 0) (item_at chain 1)
       (item_at chain 2) (item_at chain 3) (item_at chain 4) (item_at chain 5) (item_at chain 6)
       (item_at chain 7) (item_at starting 0) (item_at starting 1) (item_at starting 2)
       (item_at starting 3) (secret (count mod Word)) (secret (count / 2^32 mod Word))
       (secret (size mod Word)) (secret (flags mod Word))
 
-mixed : Array Private32 × Array Private32 × (0‥7) × Private32 × Private32 × Private32 × Private32
+mixed : Private32^8 × Private32^16 × (0‥7) × Private32 × Private32 × Private32 × Private32
         × Private32 × Private32 × Private32 × Private32 × Private32 × Private32 × Private32
         × Private32 × Private32 × Private32 × Private32 × Private32
-    → Array Private32
+    → Private32^16
   chain, _, t, v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15  ↦ [
       v0 ⊕ v8, v1 ⊕ v9, v2 ⊕ v10, v3 ⊕ v11, v4 ⊕ v12, v5 ⊕ v13, v6 ⊕ v14, v7 ⊕ v15,
       v8 ⊕ item_at chain 0, v9 ⊕ item_at chain 1, v10 ⊕ item_at chain 2, v11 ⊕ item_at chain 3,
