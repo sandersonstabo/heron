@@ -19,7 +19,7 @@ shown : List ℤ → Text
   ns ↦ join (map ns decimal) " "
 
 answered : Text → Text
-  line ↦ split line " " ▷ (name ∷ n ∷ m ∷ rest ↦ asked name (number n) (number m) (map rest number); _ ↦ "")
+  line ↦ split line " " ▷ (name ∷ n ∷ m ∷ rest ↦ asked name (number n) (number m) (map rest number) ▷ (shown ↦ shown; ✗ _ ↦ "wrong"); _ ↦ "")
 
 made_edges : List ℤ → List Edge
   a ∷ b ∷ c ∷ rest  ↦ Edge a b c ∷ made_edges rest
@@ -37,7 +37,8 @@ flat : List (ℤ × ℤ) → List ℤ
   []             ↦ []
   (a, b) ∷ rest  ↦ a ∷ b ∷ flat rest
 
-asked : Text × ℤ × ℤ × List ℤ → Text
+asked : Text × ℤ × ℤ × List ℤ → Text ✗ NoPoint ⊎ Uneven ⊎ NotRanking
+  _, n, m, _          ✗ Uneven   when n < 0 ∨ m < 0
   "flow", n, _, ns    ↦ made_edges ns ▷ (es ↦ max_flow n es 0 (n - 1) ▷ (flow ↦ shown (flow.total ∷ list_of flow.through) ⧺ "|" ⧺ shown [fold (min_cut n es 0 (n - 1)) 0 (s, e ↦ s + e.cost)]))
   "cheap", n, k, ns   ↦ cheapest_flow n (made_pipes ns) 0 (n - 1) k ▷ (flow ↦ shown (flow.total ∷ flow.cost ∷ list_of flow.through); ✗ EndlessGain _ ↦ "endless")
   "pairs", n, m, ns   ↦ shown (flat (most_pairs n m (made_pairs ns)))
@@ -63,6 +64,13 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
   "the cheapest way to send an amount, and endless gain": [
     ["cheap 4 3 0 1 2 1 0 2 2 2 1 3 1 1 2 3 2 1 1 2 1 0", "3 7 2 1 1 2 1"],
     ["cheap 3 1 0 1 1 1 1 0 9 -3 0 1 9 1 1 2 1 1", "endless"],
+  ],
+  "points, rows and rankings that do not fit": [
+    ["flow 3 0 0 3 1", "wrong"],
+    ["pairs 2 2 0 2", "wrong"],
+    ["any 3 0 4 4", "wrong"],
+    ["assign 2 3 7 5 9 5 6", "wrong"],
+    ["stable 2 0 0 0 1 0 0 1 1 0", "wrong"],
   ],
   "the most pairs between two sides and in any graph": [
     ["pairs 3 3 0 0 0 1 1 0 2 1 2 2", "0 1 1 0 2 2"],
