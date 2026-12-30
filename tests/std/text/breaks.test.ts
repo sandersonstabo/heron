@@ -14,7 +14,7 @@ answered : Text → Text
   line ↦ split line "|" ▷ ([name, t] ↦ asked name t; _ ↦ "?")
 
 asked : Text × Text → Text
-  "words", t      ↦ join (words t) "|"
+  "words", t      ↦ join (word_pieces t) "|"
   "spoken", t     ↦ join (spoken_words t) "|"
   "sentences", t  ↦ join (sentences t) "|"
   "lines", t      ↦ join (map (line_pieces t) (piece, _ ↦ piece)) "|"
