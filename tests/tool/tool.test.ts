@@ -72,7 +72,9 @@ describe("heron fmt", () => {
   });
 
   test("Heron's own files are in the standard layout", () => {
-    expect(heron("fmt", "--check")).toMatchObject({ status: 0 });
+    const { status, stdout, stderr } = heron("fmt", "--check");
+    expect(status).toBe(0);
+    expect(stdout + stderr).not.toContain("could not be read");
   });
 });
 
