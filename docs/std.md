@@ -87,6 +87,27 @@ separately or print the message from `explain_argument`. For a reader that
 accepts repeated and undeclared options, use `arguments_from words ["output"]`.
 `unknown_names` can check the result afterwards.
 
+Use `declared_arguments words specs` for aliases, clusters and repeats.
+An `Option` gives the long name without dashes, an optional short character,
+`Switch` or `Valued`, and `Once` or `Repeated`. With these declarations,
+
+```heron
+use std/system/arguments
+
+specs = [
+    Option "quiet" (Some 'q') Switch Once,
+    Option "glob" (Some 'g') Valued Repeated]
+
+read_options : List Text → Arguments ✗ ArgumentError
+  words ↦ declared_arguments words specs
+```
+
+`-qg*.c --glob=*.h` gives the flag `quiet` and the two `glob` values in
+order. A valued short option takes the rest of its cluster or the next
+word. `-q --quiet` repeats the same option and gives `DuplicateOption`.
+As with `checked_arguments`, a separate value starting with a dash must
+be attached instead. A lone `-` is allowed.
+
 ## Modules
 
 | Module | What it is for |
