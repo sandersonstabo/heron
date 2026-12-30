@@ -4,6 +4,7 @@ gives LineReader, line_reader, next_line, count_lines, Cursor, cursor, feed, fin
     split_by
 
 use std/language/guest
+use std/inner/words (load64)
 use std/data/list as lists
 use std/text/text (repeat, lines)
 use std/data/array (array_of)
@@ -980,15 +981,120 @@ law feed
       finished (feed (feed (cursor r) a) b) = matches r (lossy_text (a ⧺ b))
       where r = regex_from "^.*(�|é|猫)$"
 
-LineReader = LineReader Regex (Maybe Walker)
+Strategy = General
+         ⊎ Pair (Array Byte) (Array Byte)
+         ⊎ Window (List Range) (Array Byte) (List Range)
+         ⊎ Ordered (Array Byte) (Array Byte)
+         ⊎ NonAscii
+
+strategy : Regex → Strategy
+  Regex _ _ _ True _ must _       ↦ NonAscii
+      when lists.any (must ▷ characters) (c ↦
+          code c ≥ 128 ∧ lists.every (unicode.folded (text c) ▷ characters) (ch ↦ code ch ≥ 128))
+  Regex _ _ _ False False _ info  ↦ info.choices ▷ (
+      [a, b] ↦ Pair (bytes a) (bytes b) when info.exact ∧ no_lf a ∧ no_lf b;
+      _      ↦ shape (atoms info.tree []))
+      when info.raw
+  _                               ↦ General
+
+no_lf : Text → Bool
+  t ↦ scan_to (bytes t) 10 0 = #(bytes t)
+
+atoms : Tree × List Tree → List Tree
+  Then a b, rest   ↦ atoms a (atoms b rest)
+  Group _ t, rest  ↦ atoms t rest
+  t, rest          ↦ t ∷ rest
+
+flank : List Tree → List Range × List Tree
+  Many _ 0 _ _ ∷ rest                   ↦ flank rest
+  Many (One False ranges) 1 _ _ ∷ rest  ↦ (ranges, rest)   when ascii_ranges ranges
+  One False ranges ∷ rest               ↦ (ranges, rest)
+      when ascii_ranges ranges ∧ ¬ singleton ranges
+  rest                                  ↦ ([], rest)
+
+singleton : List Range → Bool
+  [Range a b]  ↦ a = b
+  _            ↦ False
+
+ascii_ranges : List Range → Bool
+  ranges ↦ ranges ≠ [] ∧ lists.every ranges (Range a b ↦ a ≥ 0 ∧ b < 128)
+
+shape : List Tree → Strategy
+  parts ↦ (left, right) ▷ (
+      [], [] ↦ literals_between (reverse inner) "" "";
+      _, _   ↦ literals_between (reverse inner) "" "" ▷ (
+          Window _ needle _ ↦ Window left needle right;
+          _                 ↦ General))
+      where (left, more)   = flank parts,
+            (right, inner) = flank (reverse more)
+
+literals_between : List Tree × Text × Text → Strategy
+  [], "", _           ↦ General
+  [], current, ""     ↦ Window [] (bytes current) []
+  [], current, prior  ↦ Ordered (bytes prior) (bytes current)
+  One False [Range n m] ∷ rest, current, prior  ↦
+      literals_between rest (current ⧺ text (scalar n)) prior
+      when n = m ∧ n ∈ 0‥9 ∪ 11‥0xd7ff ∪ 0xe000‥0x10ffff ∧ n ≠ 65533
+  Many (One True [Range 10 10]) 0 (-1) _ ∷ rest, current, ""  ↦ literals_between rest "" current
+      when current ≠ ""
+  _, _, _             ↦ General
+
+following : Array Byte × Array Byte × ℕ → ℕ
+  b, needle, at ↦ place_of_all b needle at ▷ (Some i ↦ i when i ≥ 0; _ ↦ #b)
+
+pair_count : Array Byte × Array Byte × Array Byte × ℕ × ℕ × ℤ → ℤ
+  shrinks b, _, _, i, j, _ ↦ 2 * #b - i - j
+  b, _, _, i, j, n  ↦ n   when i ≥ #b ∧ j ≥ #b
+  b, x, y, i, j, n  ↦ (i < j ▷ (True ↦ scan_to b 10 i; False ↦ scan_to b 10 j)) ▷ (end ↦
+      (
+              i ≤ end ▷ (True ↦ following b x (end + 1); False ↦ i),
+              j ≤ end ▷ (True ↦ following b y (end + 1); False ↦ j))
+          ▷ (
+              a, z ↦ pair_count b x y a z (n + 1) when a + z > i + j ∧ a ≤ #b ∧ z ≤ #b;
+              _, _ ↦ n + 1))
+
+neighbour : Array Byte × ℤ × List Range → Bool
+  _, _, []       ↦ True
+  b, at, ranges  ↦ item_at b at ≠ 10 ∧ inside ranges (item_at b at)   when at ≥ 0 ∧ at < #b
+  _, _, _        ↦ False
+
+window_count : Array Byte × List Range × Array Byte × List Range × ℕ × ℤ → ℤ
+  shrinks b, _, _, _, at, _ ↦ #b - at
+  b, _, _, _, at, n              ↦ n   when at ≥ #b
+  b, left, needle, right, at, n  ↦ place_of_all b needle at ▷ (
+      Some hit ↦ scan_to b 10 (hit + #needle) ▷ (
+          end ↦ window_count b left needle right (end + 1) (n + 1) when end ≥ at;
+          _   ↦ n)
+          when hit ≥ at ∧ neighbour b (hit - 1) left ∧ neighbour b (hit + #needle) right;
+      Some hit ↦ window_count b left needle right (hit + 1) n when hit ≥ at;
+      _        ↦ n)
+
+ordered_count : Array Byte × Array Byte × Array Byte × ℕ × ℕ × ℤ → ℤ
+  shrinks b, _, _, at, _, _ ↦ #b - at
+  b, _, _, at, _, n     ↦ n   when at ≥ #b
+  b, x, y, at, last, n  ↦ place_of_all b x at ▷ (
+      Some hit ↦ scan_to b 10 hit ▷ (
+          end ↦ ordered_count b x y (end + 1) pos (pos < end ▷ (True ↦ n + 1; False ↦ n))
+              when end ≥ at;
+          _   ↦ n)
+          when hit ≥ at
+          where pos = last ≥ hit + #x ▷ (True ↦ last; False ↦ following b y (hit + #x));
+      _        ↦ n)
+
+non_ascii : Array Byte × ℕ → ℕ
+  b, at  ↦ non_ascii b (at + 8)   when at + 8 ≤ #b ∧ (load64 b at ∧ 0x8080808080808080) = 0
+  b, at  ↦ non_ascii b (at + 1)   when at < #b ∧ item_at b at < 128
+  _, at  ↦ at
+
+LineReader = LineReader Regex (Maybe Walker) Strategy
 
 line_reader : Regex → LineReader
-  r ↦ LineReader r None
+  r ↦ LineReader r None (strategy r)
 
 next_line : LineReader × Array Byte → LineReader × Bool
-  LineReader r old, b  ↦ (LineReader r old, False)   when ¬ raw_candidate r b
-  LineReader r old, _  ↦ (LineReader r old, True)    when raw_exact r
-  LineReader r old, b  ↦ (LineReader r (Some done), done.best ≥ 0)
+  LineReader r old how, b  ↦ (LineReader r old how, False)   when ¬ raw_candidate r b
+  LineReader r old how, _  ↦ (LineReader r old how, True)    when raw_exact r
+  LineReader r old how, b  ↦ (LineReader r (Some done) how, done.best ≥ 0)
       where w             = old ▷ (
                 None      ↦ started (machine r Probe 126) None;
                 Some last ↦ reset last),
@@ -1010,27 +1116,54 @@ reset : Walker → Walker
       Walker w.machine cache id (-1) 0)
 
 count_lines : LineReader × Array Byte → LineReader × ℤ
-  LineReader r old, b ↦ required_text r ▷ (
-      must ↦ fold_matching_lines b (bytes must) (LineReader r old, 0) ((reader, n), _, raw ↦
+  LineReader r old how, b ↦ how ▷ (
+      Pair a z                 ↦
+          (LineReader r old how, pair_count b a z (following b a 0) (following b z 0) 0);
+      Window left needle right ↦ (LineReader r old how, window_count b left needle right 0 0);
+      Ordered a z              ↦ (LineReader r old how, ordered_count b a z 0 0 0);
+      NonAscii                 ↦ line_counts r old how b 0 0;
+      General                  ↦ general_lines r old how b)
+
+general_lines : Regex × Maybe Walker × Strategy × Array Byte → LineReader × ℤ
+  r, old, how, b ↦ required_text r ▷ (
+      must ↦ fold_matching_lines b (bytes must) (LineReader r old how, 0) ((reader, n), _, raw ↦
               next_line reader raw ▷ (fresh, hit ↦ (fresh, hit ▷ (True ↦ n + 1; False ↦ n))))
           ▷ (result, _ ↦ result)
           when must ≠ "" ∧ place_of_all (bytes must) (bytes "�") 0 = None;
-      _    ↦ line_counts r old b 0 0)
+      _    ↦ line_counts r old how b 0 0)
 
-line_counts : Regex × Maybe Walker × Array Byte × ℕ × ℤ → LineReader × ℤ
-  shrinks _, _, b, at, _ ↦ #b - at
-  r, old, b, at, n  ↦ (LineReader r old, n)   when at ≥ #b
-  r, old, b, at, n  ↦ scan_to b 10 at ▷ (
-      end ↦ line_counts r (Some done) b (end + 1) (done.best ≥ 0 ▷ (True ↦ n + 1; False ↦ n))
-          when end ≥ at
-          where w     = old ▷ (None ↦ started (machine r Probe 126) None; Some last ↦ reset last),
-                found = forward w b at end,
-                done  = stopped found ▷ (True ↦ found; False ↦ crossed found end None);
-      _   ↦ (LineReader r old, n))
+line_counts : Regex × Maybe Walker × Strategy × Array Byte × ℕ × ℤ → LineReader × ℤ
+  shrinks _, _, _, b, at, _ ↦ #b - at
+  r, old, how, b, at, n  ↦ (LineReader r old how, n)   when at ≥ #b
+  r, old, how, b, at, n  ↦ (how ▷ (NonAscii ↦ non_ascii b at; _ ↦ at)) ▷ (
+      i ↦ line_counts r old how b i n when i > at ∧ i = #b;
+      i ↦ scan_to b 10 i ▷ (
+          end ↦ line_counts r (Some done) how b (end + 1) (done.best ≥ 0 ▷ (
+              True  ↦ n + 1;
+              False ↦ n))
+              when end ≥ at
+              where w     = old ▷ (
+                        None      ↦ started (machine r Probe 126) None;
+                        Some last ↦ reset last),
+                    found = forward w b (start_line b i at) end,
+                    done  = stopped found ▷ (True ↦ found; False ↦ crossed found end None);
+          _   ↦ (LineReader r old how, n)))
 
 law count_lines
+  ∀ n : 0‥9, tail : Bool.
+      count_lines (line_reader (regex_from "[ab]+z")) (bytes data) ▷ (_, hits ↦ hits = n)
+      where data = repeat "azbz\nxz\n" n ⧺ (tail ▷ (True ↦ "z"; False ↦ ""))
+  ∀ n : 0‥9. count_lines (line_reader (regex_from "one|two"))
+          (bytes (repeat "one two\ntwo\nnone\n" n))
+      ▷ (_, hits ↦ hits = 3 * n)
+  ∀ n : 0‥9. count_lines (line_reader (regex_from ".*x.*y")) (bytes (repeat "xxxy\nyx\n" n))
+      ▷ (_, hits ↦ hits = n)
   ∀ a : Byte, b : Byte, c : Byte, loose : Bool, word : Bool, raw : Array Byte.
       count_lines (line_reader r) data ▷ (_, n ↦
           n = lists.count (lines (lossy_text data)) (t ↦ match_from r (begun t) (-1) ≠ None))
       where r    = sample_pattern a b c loose word,
             data = bytes "aAB\nb\n\n" ⧺ raw ⧺ bytes "猫"
+
+start_line : Array Byte × ℕ × ℕ → ℕ
+  b, pos, low  ↦ start_line b (pos - 1) low   when pos > low ∧ pos ≤ #b ∧ item_at b (pos - 1) ≠ 10
+  _, pos, _    ↦ pos
