@@ -1,3 +1,4 @@
+import { readFile, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -252,6 +253,108 @@ test("interrupts a running check and publishes only the replacement", () =>
         Effect.timeout("2 seconds"),
       );
       expect(current.params).toMatchObject({ version: 2, diagnostics: [] });
+      yield* finish;
+    }),
+  ));
+
+test("opens standard definitions as immutable sources and follows their imports", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { initialize, request, send, finish } = client("utf-16");
+      const main = file(write_files({ "main.heron": "" }));
+      yield* initialize;
+      expect((yield* request("unknownMethod", {})).error?.code).toBe(-32601);
+      send("textDocument/didOpen", {
+        textDocument: {
+          ...main,
+          version: 1,
+          text: "use std/data/list (sorted)\nx = sorted [3, 1]\n",
+        },
+      });
+      const first = (yield* request("textDocument/definition", {
+        textDocument: main,
+        position: point(0, 21),
+      })).result as { uri: string; range: { start: { line: number } } };
+      const url = new URL(first.uri);
+      expect(url.pathname).toMatch(/\/sources\/[^/]+\/std\/data\/list\.heron$/);
+      const text = yield* Effect.tryPromise(() => readFile(url, "utf8"));
+      const facts = yield* Effect.tryPromise(() => stat(url));
+      expect(facts.mode & 0o222).toBe(0);
+      const row = first.range.start.line;
+      const lines = text.split("\n");
+      expect(lines[row]).toMatch(/^sorted :/);
+      const textDocument = { uri: first.uri };
+      send("textDocument/didOpen", { textDocument: { ...textDocument, version: 1, text } });
+      const ask = (method: string, column = 0) =>
+        request("textDocument/" + method, {
+          textDocument,
+          position: point(row + 1, column),
+          newName: "changed",
+        });
+      expect((yield* ask("documentSymbol")).result).toContainEqual(
+        expect.objectContaining({ name: "sorted" }),
+      );
+      expect((yield* ask("hover", lines[row + 1]!.indexOf("ordered"))).result).toMatchObject({
+        contents: { value: expect.stringContaining("ordered :") },
+      });
+      expect(
+        (yield* ask("definition", lines[row + 1]!.lastIndexOf("sorted"))).result,
+      ).toMatchObject({
+        uri: expect.stringMatching(/\/std\/data\/array\.heron$/),
+      });
+      expect((yield* ask("formatting")).result).toEqual([]);
+      expect((yield* ask("rename", 8)).error?.code).toBe(-32602);
+      yield* finish;
+    }),
+  ));
+
+test("retains bindings, signatures and independent problems in incomplete definitions", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { initialize, request, receive, send, finish } = client("utf-16");
+      const textDocument = file(write_files({ "main.heron": "" }));
+      const shop = "Shop = Shop {name : Text, seats : ℤ}\n\nf : Shop → Text\n  s ↦ s";
+      const helper = "helper : Text → Text\n  x ↦ x\n\nf : Text → Text\n  t ↦ ";
+      const ask = (method: string, line: number, column: number) =>
+        request("textDocument/" + method, { textDocument, position: point(line, column) });
+      const change = (version: number, text: string) =>
+        send("textDocument/didChange", {
+          textDocument: { ...textDocument, version },
+          contentChanges: [{ text }],
+        });
+      yield* initialize;
+      send("textDocument/didOpen", {
+        textDocument: { ...textDocument, version: 1, text: shop + "." },
+      });
+      const completion = (row: number, col: number) =>
+        ask("completion", row, col).pipe(
+          Effect.map((m) => (m.result as { label: string }[]).map((x) => x.label)),
+        );
+      expect(yield* completion(3, 8)).toEqual(["name", "seats"]);
+      change(2, shop + " {na");
+      expect(yield* completion(3, 11)).toEqual(["name"]);
+      change(3, helper + "hel");
+      const matches = yield* completion(4, 9);
+      expect(matches[0]).toBe("helper");
+      expect(matches.every((label) => label.startsWith("hel"))).toBe(true);
+      change(4, "use std/data/list (sorted)\n\nf : List ℤ → List ℤ\n  t ↦ sorted (ma");
+      expect((yield* completion(3, 16))[0]).toBe("map");
+      change(5, helper + "helper t");
+      expect((yield* ask("signatureHelp", 4, 13)).result).toMatchObject({
+        signatures: [{ label: "helper : Text → Text" }],
+        activeParameter: 0,
+      });
+      change(6, 'broken = "😀\n\nbad : Text = 2\n\ngood = 4\n');
+      const problems = yield* receive((m) => m.params?.version === 6);
+      expect(problems.params?.diagnostics.map((d) => d.code)).toEqual(["SYNTAX", "TYPE_MISMATCH"]);
+      expect((yield* ask("hover", 4, 1)).result).toMatchObject({
+        contents: { value: expect.stringContaining("good :") },
+      });
+      expect((yield* ask("documentSymbol", 4, 0)).result).toContainEqual(
+        expect.objectContaining({ name: "good" }),
+      );
+      const tokens = (yield* ask("semanticTokens/full", 4, 0)).result as { data: number[] };
+      expect(tokens.data.filter((_, i) => i % 5 === 0).reduce((a, b) => a + b, 0)).toBe(4);
       yield* finish;
     }),
   ));
