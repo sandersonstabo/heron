@@ -154,7 +154,7 @@ settings_from : List Text → Settings ✗ Text
 | `format/gif` | `decode` for the first picture and `decode_all` for an animation, `encode` and `encode_all` up to 65,535 pixels wide and high. More than 256 colours are brought down to the nearest 256 |
 | `format/high_bits` | Bits in a row that start with the highest one, read, or written into output that grows |
 | `format/ini` | Settings in sections: `decode` and `encode`, `read_ini` and `ini_text`, and `value_in` |
-| `format/jpeg` | `decode` for baseline and stepwise pictures, `encode`, and `encode_with` for the quality from 1 to 100 and halved colours |
+| `format/jpeg` | `decode` for baseline and stepwise pictures, and up to 65,535 pixels wide and high `encode`, and `encode_with` for the quality from 1 to 100 and halved colours |
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
 | `format/layout` | `layout⟦ … ⟧` describes a binary format once, and `pack` and `unpack` write and read it |
 | `format/messagepack` | MessagePack, with the same functions, and times |
@@ -167,7 +167,7 @@ settings_from : List Text → Settings ✗ Text
 | `format/pdf_objects` | One PDF object, read and written |
 | `format/pdf_text` | `file_text` and `page_text`, and `page_runs` with the place and size of each piece of text |
 | `format/pem` | Keys and certificates as text: `read_pem`, `content_of` and `pem_text` |
-| `format/picture` | The picture all picture formats read and write, and changing its channels |
+| `format/picture` | The picture all picture formats read and write, whose pixels always fill it. `picture` and `picture_from` make one, `raster` gives its size and pixels, `with_channels` and `with_eight_bits` change it |
 | `format/plain` | The tree between a type of your own and a format: numbers, text, bytes, rows and fields. Every format's `decode` and `encode` go through it. `from_words` reads numbers and answers out of text, for formats that only have text, and `from_members` also takes fields of the same name as a list |
 | `format/png` | `decode` with a largest number of pixels, and `encode`. Reads every kind, depth and interlacing, and `chunks` gives the rest of the file |
 | `format/protobuf` | Protocol buffers: `schema` reads a `.proto` file, `decode` and `encode` read and write its messages, `message_plain` and `message_bytes` do so without a type, `delimited_at` for many in a row, and `wire_at` without a schema |
@@ -182,7 +182,7 @@ settings_from : List Text → Settings ✗ Text
 | `format/vp8l` | The lossless picture inside a WebP file, read and written |
 | `format/wasm` | WebAssembly modules: `read` and `write` with types, imports, functions as lists of instructions, tables, memories, globals, tags, elements, data and custom sections, and the names of functions |
 | `format/wav` | `decode` for whole and fractional samples, both byte orders, the A and mu laws and RF64, and `encode` |
-| `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss, and `chunks` for the rest of the file |
+| `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss up to 16,384 pixels wide and high, and `chunks` for the rest of the file |
 | `format/xml` | XML 1.0: `decode` and `encode`, `read_xml` and `xml_text` for a tree, `child`, `children`, `attribute` and `text_inside`, and `with_namespaces`. Other files are never read |
 | `format/xml/tokens` | XML piece by piece, for texts too large for a tree |
 | `format/yaml` | YAML 1.2: `decode`, `decode_at` and `encode`, `read_yaml` and `yaml_text` for a tree, `read_documents` for more than one, and `merged` for `<<` |
