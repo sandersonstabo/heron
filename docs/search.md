@@ -67,6 +67,7 @@ keeps the bytes. Regular expressions see malformed UTF-8 as replacement
 characters, so a dot can match one. File contents are never transcoded
 from UTF-16.
 
+If writing standard output fails, search stops and returns 2.
 The exit status is 0 for a match, 1 for no matches and 2 for an error.
 Search reports unreadable paths on standard error and continues. An error
 takes precedence even if another file matches.

@@ -66,3 +66,11 @@ test("raw paths and bytes survive pipe output and can be recovered from JSON", (
       lines: [{ number: 1, match: true, text: { base64: content.toString("base64") } }],
     });
   })));
+
+test("a failed write stops the walk and reports an output error", () =>
+  Effect.runSync(Effect.sync(() => {
+    const root = write_files({ a: "one\n", b: "two\n" });
+    const result = run("sh", "", "-c", 'exec "$@" >/dev/full', "sh", search, "one|two", root, join(root, "missing"));
+    expect(result.status).toBe(2);
+    expect(result.stderr).toBe("search: standard output: no space left on device\n");
+  })));
