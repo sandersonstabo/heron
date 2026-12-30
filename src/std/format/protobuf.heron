@@ -13,10 +13,11 @@ use std/format/scan
 use std/number/float (infinity, not_a_number)
 use std/text/text (replace)
 
-Wire     = Varint ℤ ⊎ Eight ℤ ⊎ Four ℤ ⊎ Within ℤ ℤ ⊎ Group ℤ ℤ
-Gathered = Gathered {found : Map ℤ (List Wire), last : Table ℤ}
-Word     = ℤ mod 2^32
-Long     = ℤ mod 2^64
+Wire        = Varint ℤ ⊎ Eight ℤ ⊎ Four ℤ ⊎ Within ℤ ℤ ⊎ Group ℤ ℤ
+Gathered    = Gathered {found : Map ℤ (List Wire), last : Table ℤ}
+Word        = ℤ mod 2^32
+FieldNumber = 1‥0x1fffffff
+Long        = ℤ mod 2^64
 
 decode : ∀ A. Schema × Text × Array Byte × Shape A → A ✗ BadData ⊎ UnknownType ⊎ Unfit
   s, name, src, wanted ↦ from_plain (message_plain s name src) wanted
@@ -53,10 +54,10 @@ delimited : Array Byte → Array Byte
 delimited_at : Array Byte × ℤ → Array Byte × ℤ ✗ BadData
   src, at ↦ varint_from src at (#src) ▷ (size, from ↦ content_at src from size)
 
-number_field : ℤ × ℤ → Array Byte
+number_field : FieldNumber × (-9223372036854775808‥18446744073709551615) → Array Byte
   number, n ↦ to_varint (number * 8) ⧺ to_varint (n mod 2^64)
 
-bytes_field : ℤ × Array Byte → Array Byte
+bytes_field : FieldNumber × Array Byte → Array Byte
   number, b ↦ to_varint (number * 8 + 2) ⧺ delimited b
 
 wire_at : Array Byte × ℤ × ℤ → ℤ × Wire × ℤ ✗ BadData
@@ -165,7 +166,7 @@ is_choice : Schema × Text × ℤ → Bool
       Some c ↦ ¬ c.closed ∨ maps.find c.names (as_signed n (2^32)) ≠ None;
       None   ↦ False)
 
-wire_kind : Kind → ℤ
+wire_kind : Kind → 0‥7
   Double      ↦ 1
   Fixed64     ↦ 1
   Sfixed64    ↦ 1
@@ -420,7 +421,7 @@ written_field : Schema × Field × Plain × Array Byte → Array Byte ✗ Unfit
           each_pair s f.number Str v (map ms (w, p ↦ Row [Words w, p])) 0 out;
       _, Many, Row []            ↦ out;
       kind, Many, Row ps         ↦ f.packed ∧ is_number_kind kind ▷ (
-          True  ↦ out ⧺ bytes_field f.number (each_packed s kind ps 0 []);
+          True  ↦ out ⧺ key_bytes f.number 2 ⧺ delimited (each_packed s kind ps 0 []);
           False ↦ each_tagged s f.number kind ps 0 out);
       _, Many, _                 ✗ Unfit [] "a list is needed here";
       kind, Implicit, _          ↦ is_zero s kind p ▷ (
@@ -468,14 +469,17 @@ each_pair : Schema × ℤ × Kind × Kind × List Plain × ℤ × Array Byte →
       Row [a, b] ↦ (tagged_onto s 2 v b (tagged_onto s 1 k a []) ▷ (
               made             ↦ made;
               ✗ Unfit path why ✗ Unfit (decimal at ∷ path) why))
-          ▷ (entry ↦ each_pair s number k v ps (at + 1) (out ⧺ bytes_field number entry));
+          ▷ (entry ↦
+              each_pair s number k v ps (at + 1) (out ⧺ key_bytes number 2 ⧺ delimited entry));
       _          ✗ Unfit [decimal at] "a name and a value are needed here")
 
+key_bytes : ℤ × (0‥7) → Array Byte ✗ Unfit
+  number, wire  ↦ to_varint (number * 8 + wire)   when number ∈ 1‥0x1fffffff
+  number, _     ✗ Unfit [] (decimal number ⧺ " is not the number of a field")
+
 tagged_onto : Schema × ℤ × Kind × Plain × Array Byte → Array Byte ✗ Unfit
-  s, number, kind, p, out ↦
-      value_onto s kind p (out ⧺ to_varint (number * 8 + wire_kind kind)) ▷ (out ↦ kind ▷ (
-          Grouped _ ↦ out ⧺ to_varint (number * 8 + 4);
-          _         ↦ out))
+  s, number, kind, p, out ↦ value_onto s kind p (out ⧺ key_bytes number (wire_kind kind)) ▷ (out ↦
+      kind ▷ (Grouped _ ↦ out ⧺ key_bytes number 4; _ ↦ out))
 
 value_onto : Schema × Kind × Plain × Array Byte → Array Byte ✗ Unfit
   s, kind, p, out ↦ (kind, p) ▷ (
@@ -490,8 +494,10 @@ value_onto : Schema × Kind × Plain × Array Byte → Array Byte ✗ Unfit
       Chosen w, Words t  ↦ out ⧺ to_varint (choice_number s w t mod 2^64);
       Inside w, _        ↦ find s.messages w ▷ (
           Some m ↦ out ⧺ delimited (written_message s m p);
-          None   ↦ out);
-      Grouped w, _       ↦ find s.messages w ▷ (Some m ↦ out ⧺ written_message s m p; None ↦ out);
+          None   ✗ Unfit [] ("there is no message `" ⧺ w ⧺ "`"));
+      Grouped w, _       ↦ find s.messages w ▷ (
+          Some m ↦ out ⧺ written_message s m p;
+          None   ✗ Unfit [] ("there is no message `" ⧺ w ⧺ "`"));
       _, Number n        ↦ whole_onto kind n out;
       _, _               ✗ Unfit [] "this is not what the field holds")
 
@@ -499,8 +505,8 @@ whole_onto : Kind × ℤ × Array Byte → Array Byte ✗ Unfit
   kind, n, out ↦ kind ▷ (
       Int32    ↦ out ⧺ to_varint (ranged n (-(2^31)) (2^31) mod 2^64);
       Int64    ↦ out ⧺ to_varint (ranged n (-(2^63)) (2^63) mod 2^64);
-      Uint32   ↦ out ⧺ to_varint (ranged n 0 (2^32));
-      Uint64   ↦ out ⧺ to_varint (ranged n 0 (2^64));
+      Uint32   ↦ out ⧺ to_varint (ranged n 0 (2^32) mod 2^32);
+      Uint64   ↦ out ⧺ to_varint (ranged n 0 (2^64) mod 2^64);
       Sint32   ↦ out ⧺ to_varint (zigzag (ranged n (-(2^31)) (2^31)));
       Sint64   ↦ out ⧺ to_varint (zigzag (ranged n (-(2^63)) (2^63)));
       Fixed32  ↦ out ⧺ little_bytes (ranged n 0 (2^32)) 4;
