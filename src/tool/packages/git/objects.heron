@@ -1,0 +1,83 @@
+gives Kind ⊎, Object ⊎, Row ⊎, Mode ⊎, object_id, is_id, tree_of, rows_of, row_bytes
+
+use std/data/bytes (joined, lossy_text, place_of, text_at)
+use std/data/list (every)
+use std/encoding/hex (from_hex, to_hex)
+use std/hash/sha1 as sha1
+use std/text/text (characters, holds, without_end, without_start)
+use tool/packages/git/packets (cut)
+
+Kind   = Commit ⊎ Tree ⊎ Blob ⊎ Tag
+Object = Object {kind : Kind, content : Array Byte}
+Mode   = Plain ⊎ Folder ⊎ Link ⊎ Submodule
+Row    = Row {mode : Mode, name : Text, id : Text}
+
+kind_name : Kind → Text
+  Commit  ↦ "commit"
+  Tree    ↦ "tree"
+  Blob    ↦ "blob"
+  Tag     ↦ "tag"
+
+object_id : Object → Text
+  object ↦ to_hex (sha1.finish (sha1.add (sha1.add sha1.start (bytes (kind_name object.kind ⧺ " " ⧺ decimal (#object.content) ⧺ "\0"))) object.content))
+
+test object_id from "git hash-object, git-scm.com/book/en/v2/Git-Internals-Git-Objects"
+  Object Blob (bytes "what is up, doc?")  ↦ "bd9dbf5aae1a3862dd1526723246b20206e5fc37"
+  Object Blob (bytes "test content\n")    ↦ "d670460b4b4aece5915caf5c68d12f560a9fe3e4"
+  Object Tree []                          ↦ "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+is_id : Text → Bool
+  t ↦ #(bytes t) = 40 ∧ every (characters t) (c ↦ c ∈ '0'‥'9' ∪ 'a'‥'f')
+
+tree_of : Object → Text ✗ Text
+  Object Commit b  ↦ text_at b 0 46 ▷ (Some t ↦ without_start t "tree " ▷ (Some rest ↦ without_end rest "\n" ▷ (Some id ↦ id when is_id id; _ ✗ no_tree); None ✗ no_tree); None ✗ no_tree)
+  _                ✗ no_tree
+
+no_tree = "the commit does not name its files"
+
+rows_of : Object → List Row ✗ Text
+  Object Tree b  ↦ rows_from b 0 []
+  _              ✗ "a folder of the repository is not a folder"
+
+rows_from : Array Byte × ℤ × List Row → List Row ✗ Text
+  shrinks b, at, _ ↦ #b - at
+  b, at, found  ↦ reverse found   when at = #b
+  b, at, found  ↦ (place_of b 32 at, place_of b 0 at) ▷ (
+      Some space, Some end ↦ rows_from b (end + 21) (Row {mode = mode_of (lossy_text (part b at (space - at))), name = named (lossy_text (part b (space + 1) (end - space - 1))), id = to_hex (part b (end + 1) 20)} ∷ found) when at ≤ space ∧ space < end ∧ end + 21 ≤ #b;
+      _, _ ✗ "a folder of the repository is cut short")
+
+named : Text → Text ✗ Text
+  name  ✗ "a file of the repository has an impossible name"   when name = "" ∨ holds name "/"
+  name  ↦ name
+
+mode_of : Text → Mode ✗ Text
+  "40000"   ↦ Folder
+  "100644"  ↦ Plain
+  "100755"  ↦ Plain
+  "100664"  ↦ Plain
+  "120000"  ↦ Link
+  "160000"  ↦ Submodule
+  _         ✗ "a file of the repository has an unknown kind"
+
+mode_text : Mode → Text
+  Folder     ↦ "40000"
+  Plain      ↦ "100644"
+  Link       ↦ "120000"
+  Submodule  ↦ "160000"
+
+row_bytes : Row → Array Byte
+  row ↦ bytes (mode_text row.mode ⧺ " " ⧺ row.name ⧺ "\0") ⧺ (from_hex row.id ▷ (✗ _ ↦ []))
+
+law rows_of
+  ∀ modes : List Mode, n : ℕ. rows_of (Object Tree (joined (map (rows_for modes n) row_bytes))) ▷ (rows ↦ rows = rows_for modes n; ✗ _ ↦ False)
+  ∀ mode : Mode, kept : 0‥60. (rows_of (Object Tree (cut (first_row mode) 0 kept)) ▷ (_ ↦ True; ✗ _ ↦ False)) = (kept = 0 ∨ kept = #(first_row mode))   when kept ≤ #(first_row mode)
+  ∀ mode : Mode. rows_of (Object Tree (row_bytes (Row mode "a/b" (object_id (Object Blob []))))) ▷ (_ ↦ False; ✗ _ ↦ True)
+
+first_row : Mode → Array Byte
+  mode ↦ joined (map (rows_for [mode] 0) row_bytes)
+
+rows_for : List Mode × ℕ → List Row
+  modes, n ↦ map modes (mode ↦ Row {mode, name = "é " ⧺ decimal n, id = object_id (Object Blob (bytes (decimal n)))})
+
+law tree_of
+  ∀ n : ℕ, kept : 0‥46. (tree_of (Object Commit (cut (bytes ("tree " ⧺ id ⧺ "\n")) 0 kept)) ▷ (found ↦ found = id ∧ kept = 46; ✗ _ ↦ kept < 46))   where id = object_id (Object Blob (bytes (decimal n)))

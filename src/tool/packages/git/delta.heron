@@ -1,0 +1,85 @@
+gives applied
+
+use std/data/array (array_by, array_of)
+use std/data/bytes (joined)
+use std/data/list (flat_map)
+use tool/packages/git/packets (cut)
+
+Head = Head {number : ℤ, next : ℤ}
+
+applied : Array Byte × Array Byte × ℤ → Array Byte ✗ Text
+  base, delta, limit ↦ (size.number = #base ∧ result.number ≤ limit) ▷ (
+      True ↦ joined (steps base delta result.next result.number []);
+      False ✗ damaged)
+      where size = size_at delta 0 0 1, result = size_at delta size.next 0 1
+
+damaged = "a difference between two files is damaged"
+
+size_at : Array Byte × ℤ × ℤ × ℤ → Head ✗ Text
+  shrinks b, at, _, _ ↦ #b - at
+  b, at, n, scale  ↦ item_at b at ▷ (
+      c ∈ 0‥127 ↦ Head (n + c * scale) (at + 1);
+      c ↦ size_at b (at + 1) (n + (c - 128) * scale) (scale * 128))   when 0 ≤ at ∧ at < #b ∧ scale < 2^56
+  _, _, _, _       ✗ damaged
+
+steps : Array Byte × Array Byte × ℤ × ℤ × List (Array Byte) → List (Array Byte) ✗ Text
+  shrinks _, delta, at, _, _ ↦ (#delta - at, 1)
+  _, delta, at, 0, found        ↦ reverse found   when at = #delta
+  base, delta, at, left, found  ↦ item_at delta at ▷ (
+      0 ✗ damaged;
+      n ∈ 1‥127 ↦ steps base delta (at + 1 + n) (left - n) (part delta (at + 1) n ∷ found) when n ≤ left ∧ at + 1 + n ≤ #delta;
+      _ ∈ 1‥127 ✗ damaged;
+      n ↦ copied base delta at (marked delta (at + 1) (n mod 16) 0 1) (n / 16 mod 8) left found)   when 0 ≤ at ∧ at < #delta
+  _, _, _, _, _                 ✗ damaged
+
+copied : Array Byte × Array Byte × ℤ × Head × (0‥7) × ℤ × List (Array Byte) → List (Array Byte) ✗ Text
+  shrinks _, delta, at, _, _, _, _ ↦ (#delta - at, 0)
+  base, delta, at, Head from next, marks, left, found  ↦ marked delta next marks 0 1 ▷ (Head n end ↦ (n = 0 ▷ (True ↦ 0x10000; False ↦ n)) ▷ (
+      size ↦ steps base delta end (left - size) (part base from size ∷ found) when 0 ≤ from ∧ 0 ≤ size ∧ from + size ≤ #base ∧ size ≤ left ∧ at < end ∧ end ≤ #delta;
+      _ ✗ damaged))
+
+marked : Array Byte × ℤ × (0‥15) × ℤ × ℤ → Head ✗ Text
+  shrinks _, _, marks, _, _ ↦ marks
+  _, at, 0, n, _          ↦ Head n at
+  b, at, marks, n, scale  ↦ marked b at (marks / 2) n (scale * 256)   when marks mod 2 = 0
+  b, at, marks, n, scale  ↦ marked b (at + 1) (marks / 2) (n + item_at b at * scale) (scale * 256)   when 0 ≤ at ∧ at < #b
+  _, _, _, _, _           ✗ damaged
+
+Step = Copy (0‥31) (1‥32) ⊎ Insert (0‥255) (1‥127)
+
+number_bytes : ℕ → Array Byte
+  n  ↦ [n mod 128]   when n < 128
+  n  ↦ [128 + n mod 128] ⧺ number_bytes (n / 128)
+
+step_bytes : Step → Array Byte
+  Copy from size  ↦ from mod 2 = 0 ▷ (True ↦ [0x91, from, size]; False ↦ [0xff, from, 0, 0, 0, size, 0, 0])
+  Insert b n      ↦ [n] ⧺ freeze (array n b)
+
+step_result : Array Byte × Step → Array Byte
+  base, Copy from size  ↦ cut base from size
+  _, Insert b n         ↦ freeze (array n b)
+
+written : Array Byte × List Step → Array Byte
+  base, found ↦ number_bytes (#base) ⧺ number_bytes (#(result_of base found)) ⧺ joined (map found step_bytes)
+
+result_of : Array Byte × List Step → Array Byte
+  base, found ↦ joined (map found (step ↦ step_result base step))
+
+base_for : ℕ → Array Byte
+  n ↦ array_by (64 + n mod 100) (i ↦ (i * 7 + n) mod 256)
+
+law applied
+  ∀ n : ℕ, found : List Step. applied (base_for n) (written (base_for n) found) 100000 ▷ (made ↦ made = result_of (base_for n) found; ✗ _ ↦ False)
+  ∀ n : ℕ, found : List Step. applied (base_for n) (written (base_for n) found) (#(result_of (base_for n) found) - 1) ▷ (_ ↦ False; ✗ _ ↦ True)
+  ∀ n : ℕ, step : Step. applied (base_for (n + 1)) (written (base_for n) [step]) 1000 ▷ (_ ↦ (n + 1) mod 100 = n mod 100; ✗ _ ↦ True)
+  ∀ from : 0‥255, size : 0‥255. (applied (base_for 0) ([64, size = 0 ▷ (True ↦ 1; False ↦ size mod 128), 0x91, from, size]) 1000 ▷ (_ ↦ True; ✗ _ ↦ False)) = (0 < size ∧ size < 128 ∧ from + size ≤ 64)
+  ∀ delta : Array Byte. applied (base_for 0) ([64] ⧺ delta) 200 ▷ (made ↦ #made ≤ 200; ✗ _ ↦ True)
+
+test applied from "git-scm.com/docs/pack-format, size 0 is 0x10000"
+  (freeze (array 0x10000 1), [128, 128, 4, 128, 128, 4, 0x80], 0x10000) ↦ freeze (array 0x10000 1)
+
+law marked
+  ∀ given_bytes : List (Maybe Byte). marked (bytes_in given_bytes) 0 (fold (reverse given_bytes) 0 (n, b ↦ n * 2 + (b = None ▷ (True ↦ 0; False ↦ 1))) mod 16) 0 1 = Head (fold (reverse given_bytes) 0 (n, b ↦ n * 256 + (b ▷ (Some value ↦ value; None ↦ 0)))) (#(bytes_in given_bytes))   when #given_bytes ≤ 4
+
+bytes_in : List (Maybe Byte) → Array Byte
+  found ↦ array_of (flat_map found (Some b ↦ [b]; None ↦ []))
