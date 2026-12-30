@@ -10,16 +10,25 @@ use kernel/types
 use std/data/list (any, every, find_first, flat_map, try_fold, zip, repeated)
 use std/data/bits (is_power_of_two)
 
-Scope = Scope {families : List Family, levels : Levels, owners : List Text, hidden : List Text, globals : List (Text × (List Text × Type)), locals : List (Text × Type)}
+Scope = Scope {
+    families : List Family,
+    levels : Levels,
+    owners : List Text,
+    hidden : List Text,
+    globals : List (Text × (List Text × Type)),
+    locals : List (Text × Type)}
 
 sign : Definition → Text × (List Text × Type)
   d ↦ (d.name, (d.parameters, Arrow d.input d.output d.errors))
 
 checked_families : List Family → Levels ✗ Invalid
   fs ↦ levels_of fs ▷ (Some levels ↦ levels; None ✗ Invalid "a sum holds functions over itself")
-      where names = map fs (Family w _ _ ↦ w), tags = flat_map fs (Family _ _ cs ↦ map cs (Tag w _ ↦ w)),
-            valid = (Family _ ps cs ↦ distinct ps ∧ every cs (Tag _ ts ↦ every ts (t ↦ known_type fs ps t))),
-            _ = require (distinct names ∧ distinct tags ∧ every fs valid) "invalid sum declarations"
+      where names = map fs (Family w _ _ ↦ w),
+            tags  = flat_map fs (Family _ _ cs ↦ map cs (Tag w _ ↦ w)),
+            valid = (Family _ ps cs ↦
+                distinct ps ∧ every cs (Tag _ ts ↦ every ts (t ↦ known_type fs ps t))),
+            _     =
+                require (distinct names ∧ distinct tags ∧ every fs valid) "invalid sum declarations"
 
 ordered : Type → Bool
   Integer      ↦ True
@@ -34,36 +43,49 @@ is_number : Type → Bool
 
 height : Scope × State → ℕ ✗ Invalid
   g, before ↦ fold s.seen 0 (n, t ↦ depth g.levels (actual s t) ▷ (m ↦ m when m > n; _ ↦ n))
-      where s = settled before, _ = require (every s.unrestricted (t ↦ ¬ linear g.owners (actual s t))) "expected a value that can be copied or dropped",
-            _ = require (every s.owned (t ↦ actual s t ▷ (Sum w _ ↦ w ≠ "List" ∧ ¬ linear g.owners (actual s t); _ ↦ False))) "once needs unrestricted data",
-            _ = require (every s.comparable (t ↦ actual s t ▷ (u ↦ ordered u ∧ ¬ holds Private g.hidden u))) "comparison needs data",
+      where s = settled before,
+            _ = require (every s.unrestricted (t ↦ ¬ linear g.owners (actual s t)))
+                "expected a value that can be copied or dropped",
+            _ = require
+                (every s.owned (t ↦ actual s t ▷ (
+                    Sum w _ ↦ w ≠ "List" ∧ ¬ linear g.owners (actual s t);
+                    _       ↦ False)))
+                "once needs unrestricted data",
+            _ = require
+                (every s.comparable (t ↦ actual s t ▷ (u ↦ ordered u ∧ ¬ holds Private g.hidden u)))
+                "comparison needs data",
             _ = require (every s.numbers (t ↦ is_number (actual s t))) "expected a number",
-            _ = require (every s.logical (t ↦ is_number (actual s t) ∨ actual s t = boolean)) "expected a number or a boolean"
+            _ = require (every s.logical (t ↦ is_number (actual s t) ∨ actual s t = boolean))
+                "expected a number or a boolean"
 
 shape_of : List Family × Label × ℤ × State → Type × List Type × State ✗ Invalid
   _, Tuple, n, s     ↦ (Product ts, ts, after)
       where (ts, after) = fold (repeated () n) ([], s) ((xs, a), _ ↦ fresh a ▷ (x, b ↦ (x ∷ xs, b)))
   fs, Named w, n, s  ↦ family_of fs w ▷ (
       Some (Family name ps tags) ↦ find_first tags (Tag v _ ↦ v = w) ▷ (
-      Some (Tag _ fields) ↦ instance s ps (Product (Sum name (map ps (p ↦ Parameter p)) ∷ fields)) ▷ (
-      Product (t ∷ ts), after, _ ↦ (t, ts, after) when #ts = n;
-      _, _, _ ✗ Invalid "wrong number of fields");
-      None ✗ Invalid "no such tag");
-      None ✗ Invalid "no such sum")
+          Some (Tag _ fields) ↦
+              instance s ps (Product (Sum name (map ps (p ↦ Parameter p)) ∷ fields)) ▷ (
+                  Product (t ∷ ts), after, _ ↦ (t, ts, after) when #ts = n;
+                  _, _, _                    ✗ Invalid "wrong number of fields");
+          None                ✗ Invalid "no such tag");
+      None                       ✗ Invalid "no such sum")
 
 bind : Context × List Family × State × Type × Pattern → List (Text × Type) × State ✗ Invalid
   Body, _, s, t, Wild          ↦ ([], shared s t)
   Measure, _, s, _, Wild       ↦ ([], s)
   _, _, s, t, Bind w           ↦ ([(w, t)], s)
   _, _, s, t, Exact _          ↦ ([], equate s t Integer)
-  kind, fs, s, t, Fields k ps  ↦ try_fold (zip binders ts) ([], equate a t owner) ((env, b), (f, u) ↦ f b u ▷ (names, c ↦ (names ⧺ env, c)))
-      where (owner, ts, a) = shape_of fs k (#ps) s, binders = map ps (p ↦ (b, u ↦ bind kind fs b u p))
+  kind, fs, s, t, Fields k ps  ↦ try_fold (zip binders ts) ([], equate a t owner)
+      ((env, b), (f, u) ↦ f b u ▷ (names, c ↦ (names ⧺ env, c)))
+      where (owner, ts, a) = shape_of fs k (#ps) s,
+            binders        = map ps (p ↦ (b, u ↦ bind kind fs b u p))
 
 primitive : Op × List Type × State → Type × State ✗ Invalid
-  op, ts, _            ✗ Invalid "wrong primitive arity"                       when arity op ≠ #ts
+  op, ts, _            ✗ Invalid "wrong primitive arity"      when arity op ≠ #ts
   Own, [t], s          ↦ (Linear t, s {owned = t ∷ s.owned})
   Spend, [t], s        ↦ (x, equate (a {owned = x ∷ a.owned}) t (Linear x))   where (x, a) = fresh s
-  OnFloat w op, ts, s  ↦ (to, try_fold ts s (a, t ↦ equate a t from))         where (from, to) = float_types w op
+  OnFloat w op, ts, s  ↦ (to, try_fold ts s (a, t ↦ equate a t from))
+      where (from, to) = float_types w op
   Size, [_], s         ↦ (Integer, s)
   Bytes, [t], s        ↦ (Vector Integer, equate s t (lists Integer))
   Characters, [t], s   ↦ (lists Integer, equate s t (Vector Integer))
@@ -72,19 +94,26 @@ primitive : Op × List Type × State → Type × State ✗ Invalid
   AnyHash, [t], s      ↦ (Integer, s1 {comparable = t ∷ s1.comparable})       where s1 = shared s t
   Digits, [t], s       ↦ (lists Integer, equate s t Integer)
   Length, [t], s       ↦ (Integer, equate (shared a x) t (lists x))           where (x, a) = fresh s
-  OnArray op, ts, s    ↦ (out, on_words op ▷ (True ↦ number after x; False ↦ after))   where (x, a) = fresh s, (inputs, out) = signature op x, after = same (shared a x) ts inputs
+  OnArray op, ts, s    ↦ (out, on_words op ▷ (True ↦ number after x; False ↦ after))
+      where (x, a)        = fresh s,
+            (inputs, out) = signature op x,
+            after         = same (shared a x) ts inputs
   Reverse, [t], s      ↦ (t, equate a t (lists x))                            where (x, a) = fresh s
   Append, [t, u], s    ↦ (t, equate (equate a t (lists x)) t u)               where (x, a) = fresh s
-  op, t ∷ ts, s        ↦ (op = Order ▷ (True ↦ Integer; False ↦ boolean), now {comparable = t ∷ now.comparable})   when comparison op
+  op, t ∷ ts, s        ↦
+      (op = Order ▷ (True ↦ Integer; False ↦ boolean), now {comparable = t ∷ now.comparable})
+      when comparison op
       where now = same (shared s t) ts [t]
-  op, t ∷ ts, s        ↦ (t, now {logical = t ∷ now.logical})                  when op = Both ∨ op = Either ∨ op = Complement
+  op, t ∷ ts, s        ↦ (t, now {logical = t ∷ now.logical})
+      when op = Both ∨ op = Either ∨ op = Complement
       where now = try_fold ts s (a, u ↦ equate a t u)
   Hide, [t], s         ↦ (Secret, number s t)
   Reveal, [t], s       ↦ (Integer, number s t)
   HideItems, [t], s    ↦ (Vector Secret, equate s t (Vector Integer))
   RevealItems, [t], s  ↦ (Vector Integer, equate s t (Vector Secret))
-  op, [t, u], s        ↦ (t, number (equate s u Integer) t)                    when op = Left ∨ op = Right
-  op, t ∷ ts, s        ↦ (t, number (try_fold ts s (a, u ↦ equate a t u)) t)   when any [Negate, Add, Subtract, Multiply, Xor] (w ↦ op = w)
+  op, [t, u], s        ↦ (t, number (equate s u Integer) t)   when op = Left ∨ op = Right
+  op, t ∷ ts, s        ↦ (t, number (try_fold ts s (a, u ↦ equate a t u)) t)
+      when any [Negate, Add, Subtract, Multiply, Xor] (w ↦ op = w)
   _, ts, s             ↦ (Integer, try_fold ts s (a, t ↦ equate a t Integer))
 
 float_types : Width × FloatOp → Type × Type
@@ -101,72 +130,105 @@ comparison : Op → Bool
 call : State × Type × Type → Type × List Type × State ✗ Invalid
   s, f, t ↦ actual s f ▷ (
       Arrow from to es ↦ (to, es, fits s t from);
-      Hole _ ↦ (to, [], equate a f (Arrow t to [])) where (to, a) = fresh s;
-      _ ✗ Invalid "application needs an arrow")
+      Hole _           ↦ (to, [], equate a f (Arrow t to [])) where (to, a) = fresh s;
+      _                ✗ Invalid "application needs an arrow")
 
 judge : Scope × State × Term → Type × List Type × State ✗ Invalid
   _, s, Number _                    ↦ literal s
-  g, s, Variable w                  ↦ lookup g.locals w ▷ (Some t ↦ (t, [], s); None ✗ Invalid ("unbound variable " ⧺ w))
+  g, s, Variable w                  ↦ lookup g.locals w ▷ (
+      Some t ↦ (t, [], s);
+      None   ✗ Invalid ("unbound variable " ⧺ w))
   g, s, Global w                    ↦ lookup g.globals w ▷ (
-      Some (ps, t) ↦ instance s ps t ▷ (u, a, ts ↦ (u, [], a {seen = u ∷ a.seen, unrestricted = ts ⧺ a.unrestricted}));
-      None ✗ Invalid ("unbound function " ⧺ w))
+      Some (ps, t) ↦ instance s ps t ▷ (u, a, ts ↦
+          (u, [], a {seen = u ∷ a.seen, unrestricted = ts ⧺ a.unrestricted}));
+      None         ✗ Invalid ("unbound function " ⧺ w))
   g, s, Entries xs                  ↦ (Vector t, es, try_fold ts (shared b t) (c, u ↦ fits c u t))
-      where (t, a) = fresh s, (ts, es, b) = same_kind g a xs
+      where (t, a)      = fresh s,
+            (ts, es, b) = same_kind g a xs
   g, s, Elements xs                 ↦ (lists t, es, try_fold ts b (c, u ↦ fits c u t))
-      where (t, a) = fresh s, (ts, es, b) = same_kind g a xs
-  g, s, Construct k xs              ↦ (t, es, try_fold (zip ts fields) b (c, (u, field) ↦ fits c u field))
-      where (t, fields, a) = shape_of g.families k (#xs) s, (ts, es, b) = arguments g a xs
-  g, s, Primitive op [x, Number n]  ↦ (t, es, number a t)   when op = Modulo ∧ n > 0 ∨ op = Divide ∧ is_power_of_two n
+      where (t, a)      = fresh s,
+            (ts, es, b) = same_kind g a xs
+  g, s, Construct k xs              ↦
+      (t, es, try_fold (zip ts fields) b (c, (u, field) ↦ fits c u field))
+      where (t, fields, a) = shape_of g.families k (#xs) s,
+            (ts, es, b)    = arguments g a xs
+  g, s, Primitive op [x, Number n]  ↦ (t, es, number a t)
+      when op = Modulo ∧ n > 0 ∨ op = Divide ∧ is_power_of_two n
       where (t, es, a) = judge g s x
   g, s, Primitive op xs             ↦ (t, es, b)
-      where (ts, es, a) = arguments g s xs, (t, b) = primitive op ts a
+      where (ts, es, a) = arguments g s xs,
+            (t, b)      = primitive op ts a
   g, s, Apply f x                   ↦ (t, ef ⧺ ex ⧺ es, c)
-      where (u, ef, a) = judge g s f, (v, ex, b) = judge g a x, (t, es, c) = call b u v
+      where (u, ef, a) = judge g s f,
+            (v, ex, b) = judge g a x,
+            (t, es, c) = call b u v
   g, s, Raise x                     ↦ (t, e ∷ es, b)
-      where (e, es, judged) = judge g s x, a = settled_failure judged e, (t, b) = fresh a
+      where (e, es, judged) = judge g s x,
+            a               = settled_failure judged e,
+            (t, b)          = fresh a
   g, s, Function arms               ↦ (arrow, [], c {seen = arrow ∷ c.seen})
-      where (from, a) = fresh s, (to, b) = fresh a, (es, c) = branches Body g b from to arms, arrow = Arrow from to es
+      where (from, a) = fresh s,
+            (to, b)   = fresh a,
+            (es, c)   = branches Body g b from to arms,
+            arrow     = Arrow from to es
   g, s, Match x arms catches        ↦ (out, raised ⧺ rest, c)
-      where (t, es, a) = judge g s x, (out, next) = fresh a,
-            (raised, b) = arms ▷ ([] ↦ ([], equate next out t); _ ↦ branches Body g next t out arms),
-            (rest, c) = handled g b es out catches
+      where (t, es, a)  = judge g s x,
+            (out, next) = fresh a,
+            (raised, b) = arms ▷ (
+                [] ↦ ([], equate next out t);
+                _  ↦ branches Body g next t out arms),
+            (rest, c)   = handled g b es out catches
 
 literal : State → Type × List Type × State
   s ↦ fresh s ▷ (t, a ↦ (t, [], number a t))
 
 settled_failure : State × Type → State ✗ Invalid
-  s, e ↦ actual s e ▷ (Hole i ↦ equate s (Hole i) Integer when any s.numbers (t ↦ actual s t = Hole i); _ ↦ s)
+  s, e ↦ actual s e ▷ (
+      Hole i ↦ equate s (Hole i) Integer when any s.numbers (t ↦ actual s t = Hole i);
+      _      ↦ s)
 
 arguments : Scope × State × List Term → List Type × List Type × State ✗ Invalid
   _, s, []      ↦ ([], [], s)
   g, s, x ∷ xs  ↦ (t ∷ ts, first ⧺ rest, b)
-      where (t, first, a) = judge g s x, (ts, rest, b) = arguments g a xs
+      where (t, first, a) = judge g s x,
+            (ts, rest, b) = arguments g a xs
 
 same_kind : Scope × State × List Term → List Type × List Type × State ✗ Invalid
-  g, s, xs ↦ xs ≠ [] ∧ every xs (Number _ ↦ True; _ ↦ False) ▷ (True ↦ literal s ▷ (t, es, a ↦ ([t], es, a)); False ↦ arguments g s xs)
+  g, s, xs ↦ xs ≠ [] ∧ every xs (Number _ ↦ True; _ ↦ False) ▷ (
+      True  ↦ literal s ▷ (t, es, a ↦ ([t], es, a));
+      False ↦ arguments g s xs)
 
 branches : Context × Scope × State × Type × Type × List Arm → List Type × State ✗ Invalid
   _, _, s, from, _, []        ↦ ([], s)   when actual s from = Sum "𝟘" []
-  kind, g, s, from, to, arms  ↦ try_fold arms ([], s) ((es, a), arm ↦ branch kind g a from to arm ▷ (fs, b ↦ (es ⧺ fs, b)))
+  kind, g, s, from, to, arms  ↦
+      try_fold arms ([], s) ((es, a), arm ↦ branch kind g a from to arm ▷ (fs, b ↦ (es ⧺ fs, b)))
       where _ = require (covers g.families arms) "incomplete match"
 
 branch : Context × Scope × State × Type × Type × Arm → List Type × State ✗ Invalid
   kind, g, s, from, to, Arm p guard body ↦ (when_failed ⧺ es, fold names (fits c t to) allowed)
-      where (names, a) = bind kind g.families s from p,
-            _ = require (distinct (map names (w, _ ↦ w))) "repeated binder",
-            local = (w, t ↦ (kind, actual a t) ▷ (Measure, Linear (Vector u) ↦ (w, Vector u); _, _ ↦ (w, t))),
-            inner = g {locals = map names local ⧺ g.locals},
-            (when_failed, b) = guard ▷ (None ↦ ([], a); Some e ↦ judge inner a e ▷ (u, fs, next ↦ (fs, equate next u boolean))),
-            (t, es, c) = judge inner b body,
-            allowed = (now, (w, u) ↦ permitted kind w guard body ▷ (True ↦ now; False ↦ shared now u))
+      where (names, a)       = bind kind g.families s from p,
+            _                = require (distinct (map names (w, _ ↦ w))) "repeated binder",
+            local            = (w, t ↦ (kind, actual a t) ▷ (
+                Measure, Linear (Vector u) ↦ (w, Vector u);
+                _, _                       ↦ (w, t))),
+            inner            = g {locals = map names local ⧺ g.locals},
+            (when_failed, b) = guard ▷ (
+                None   ↦ ([], a);
+                Some e ↦ judge inner a e ▷ (u, fs, next ↦ (fs, equate next u boolean))),
+            (t, es, c)       = judge inner b body,
+            allowed          = (now, (w, u) ↦ permitted kind w guard body ▷ (
+                True  ↦ now;
+                False ↦ shared now u))
 
 applies : List Family × Type × Arm → Bool
-  _, _, Arm Wild _ _             ↦ True
-  _, _, Arm (Bind _) _ _         ↦ True
-  fs, Sum w _, Arm (Fields (Named v) _) _ _  ↦ family_of fs v ▷ (Some (Family name _ _) ↦ name = w; _ ↦ False)
-  _, Integer, Arm (Exact _) _ _  ↦ True
-  _, Product _, Arm (Fields Tuple _) _ _  ↦ True
-  _, _, _                        ↦ False
+  _, _, Arm Wild _ _                         ↦ True
+  _, _, Arm (Bind _) _ _                     ↦ True
+  fs, Sum w _, Arm (Fields (Named v) _) _ _  ↦ family_of fs v ▷ (
+      Some (Family name _ _) ↦ name = w;
+      _                      ↦ False)
+  _, Integer, Arm (Exact _) _ _              ↦ True
+  _, Product _, Arm (Fields Tuple _) _ _     ↦ True
+  _, _, _  ↦ False
 
 separate : List Type → Bool
   []   ↦ True
@@ -175,11 +237,22 @@ separate : List Type → Bool
 
 handled : Scope × State × List Type × Type × List Arm → List Type × State ✗ Invalid
   _, s, es, _, []          ↦ (es, s)
-  g, before, es, to, arms  ↦ try_fold errors ([], s) ((row, a), e ↦ keep arms (arm ↦ accepts e arm) ▷ (
-      [] ↦ (e ∷ row, a);
-      found ↦ branches Body g a e to found ▷ (fs, b ↦ (row ⧺ fs, b))))
-      where s = settled before, errors = fold (map es (e ↦ actual s e)) [] (ts, t ↦ any ts (u ↦ t = u) ▷ (True ↦ ts; False ↦ t ∷ ts)),
-            _ = require (separate errors ∨ (arms ▷ ([Arm Wild None _] ↦ True; _ ↦ False))) "ambiguous failure types",
-            remaining = reverse arms ▷ (Arm (Bind _) _ _ ∷ prior ↦ keep errors (e ↦ ¬ any prior (arm ↦ applies g.families e arm)); _ ↦ []),
-            accepts = (e, arm ↦ arm ▷ (Arm (Bind _) _ _ ↦ #errors = 1 ∨ remaining = [e]; _ ↦ applies g.families e arm)),
-            _ = require (every arms (arm ↦ any errors (e ↦ accepts e arm))) "handler has no matching failure"
+  g, before, es, to, arms  ↦ try_fold errors ([], s) ((row, a), e ↦
+      keep arms (arm ↦ accepts e arm) ▷ (
+          []    ↦ (e ∷ row, a);
+          found ↦ branches Body g a e to found ▷ (fs, b ↦ (row ⧺ fs, b))))
+      where s         = settled before,
+            errors    = fold (map es (e ↦ actual s e)) [] (ts, t ↦ any ts (u ↦ t = u) ▷ (
+                True  ↦ ts;
+                False ↦ t ∷ ts)),
+            _         = require (separate errors ∨ (arms ▷ ([Arm Wild None _] ↦ True; _ ↦ False)))
+                "ambiguous failure types",
+            remaining = reverse arms ▷ (
+                Arm (Bind _) _ _ ∷ prior ↦
+                    keep errors (e ↦ ¬ any prior (arm ↦ applies g.families e arm));
+                _                        ↦ []),
+            accepts   = (e, arm ↦ arm ▷ (
+                Arm (Bind _) _ _ ↦ #errors = 1 ∨ remaining = [e];
+                _                ↦ applies g.families e arm)),
+            _         = require (every arms (arm ↦ any errors (e ↦ accepts e arm)))
+                "handler has no matching failure"
