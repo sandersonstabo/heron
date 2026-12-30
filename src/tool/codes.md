@@ -397,7 +397,7 @@ law handshakes
 ```right in heron lint --deep
 gives handshakes
 
-handshakes : (0‥) → ℤ
+handshakes : (0‥) → 0‥
   n ↦ n * (n + 1) / 2
 
 law handshakes
