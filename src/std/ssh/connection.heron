@@ -23,7 +23,8 @@ use std/hash/blocks (Hidden)
 use std/hash/sha256 as sha256
 use std/ssh/cipher
 use std/ssh/keys
-use std/ssh/wire
+use std/ssh/inner/fields
+use std/ssh/wire (CutShort, Word, field_at, flag, flag_at, names_at, text_at, word_at)
 use std/text/text (starts_with, without_end)
 
 Exchange = Hybrid ⊎ Curve ⊎ Nist256 ⊎ Nist384
@@ -35,7 +36,7 @@ Settings = Settings {
     keys : List PrivateKey,
     knows : PublicKey → Bool,
     methods : List Text,
-    window : ℤ,
+    window : Word,
     name : Text}
 Event    = Met Text PublicKey
          ⊎ MayLogIn
@@ -51,7 +52,7 @@ Event    = Met Text PublicKey
          ⊎ Words (List (Array Hidden))
          ⊎ WantsChannel ℤ Text (Array Byte)
          ⊎ Opened ℤ (Array Byte)
-         ⊎ OpenRefused ℤ ℤ Text
+         ⊎ OpenRefused ℤ Word Text
          ⊎ Content ℤ (Array Byte)
          ⊎ ErrorContent ℤ (Array Byte)
          ⊎ Emptied ℤ
@@ -61,10 +62,10 @@ Event    = Met Text PublicKey
          ⊎ Answered ℤ Bool
          ⊎ GlobalAsked Text (Array Byte) Bool
          ⊎ GlobalAnswered (Maybe (Array Byte))
-         ⊎ Left ℤ Text
-         ⊎ Broken ℤ Text
+         ⊎ Left Word Text
+         ⊎ Broken Word Text
 NotNow   = NotNow Text
-Wrong    = Wrong ℤ Text
+Wrong    = Wrong Byte Text
 Chosen   = Chosen {
     exchange : Exchange,
     scheme : Text,
@@ -79,10 +80,11 @@ Step     = Rests
          ⊎ WantsNew Cover
 Login    = Locked ⊎ Asking ⊎ Trying ⊎ Within
 Channel  = Channel {
-    peer : ℤ,
+    own : Word,
+    peer : Word,
     opened : Bool,
     room : ℤ,
-    largest : ℤ,
+    largest : Word,
     queue : List (Array Byte × ℤ × Bool),
     credit : ℤ,
     ending : Bool,
@@ -107,8 +109,8 @@ Ssh      = Ssh {
     id : Maybe (Array Byte),
     reads : Cover,
     writes : Cover,
-    heard : ℤ,
-    said : ℤ,
+    heard : Word,
+    said : Word,
     since : ℤ,
     kept : List (Array Byte),
     login : Login,
@@ -118,7 +120,7 @@ Ssh      = Ssh {
     waiting : List (Array Byte),
     accepts : List Text,
     channels : Map ℤ Channel,
-    next : ℤ,
+    next : ℕ,
     over : Bool,
     events : List Event,
     out : List (Array Byte)}
@@ -271,7 +273,7 @@ say : Ssh × Array Byte → Ssh
 renewing : Ssh → Ssh
   c ↦ asked_keys (c {turns = c.turns + 1, since = 0})
 
-broken : Ssh × ℤ × Text → Ssh
+broken : Ssh × Byte × Text → Ssh
   c, code, why ↦ (tell (put c (joined [big_bytes 1 1, word code, field (bytes why), word 0]))
       (Broken code why))
       {over = True}
@@ -840,12 +842,13 @@ open_message : Ssh × Byte × Array Byte → Ssh ✗ Wrong
       82  ↦ tell c (GlobalAnswered None);
       90  ↦
           read (_ ↦ asked_open b) ▷ (name, peer, room, largest, extra ↦
-          c.next ▷ (id ↦
-          tell
-              (c {
-                  next = id + 1,
-                  channels = tree.put c.channels id (new_channel c peer room largest)})
-              (WantsChannel id name extra)));
+          c.next ▷ (id ↦ id > 4294967295 ▷ (
+              True  ✗ Wrong 2 "there are no more numbers for channels";
+              False ↦ tell
+                  (c {
+                      next = id + 1,
+                      channels = tree.put c.channels id (new_channel c id peer room largest)})
+                  (WantsChannel id name extra))));
       91  ↦
           read (_ ↦ four_words b) ▷ (id, peer, room, largest ↦
           channel c id ▷ (ch ↦ ch.opened ▷ (
@@ -882,15 +885,15 @@ open_message : Ssh × Byte × Array Byte → Ssh ✗ Wrong
       100 ↦ read (_ ↦ word_at b 1) ▷ (id, _ ↦ channel c id ▷ (_ ↦ tell c (Answered id False)));
       _   ↦ say c (big_bytes 3 1 ⧺ word ((c.heard - 1) mod 4294967296)))
 
-two_words : Array Byte → ℤ × ℤ ✗ CutShort
+two_words : Array Byte → Word × Word ✗ CutShort
   b ↦ word_at b 1 ▷ (x, at ↦ word_at b at ▷ (y, _ ↦ (x, y)))
 
-four_words : Array Byte → ℤ × ℤ × ℤ × ℤ ✗ CutShort
+four_words : Array Byte → Word × Word × Word × Word ✗ CutShort
   b ↦
       word_at b 1 ▷ (x, at ↦
       word_at b at ▷ (y, at ↦ word_at b at ▷ (z, at ↦ word_at b at ▷ (w, _ ↦ (x, y, z, w)))))
 
-id_and_field : Array Byte × ℤ → ℤ × Array Byte ✗ CutShort
+id_and_field : Array Byte × ℤ → Word × Array Byte ✗ CutShort
   b, from ↦ word_at b 1 ▷ (id, _ ↦ field_at b from ▷ (content, _ ↦ (id, content)))
 
 asked_global : Array Byte → Text × Bool × Array Byte ✗ CutShort
@@ -902,21 +905,22 @@ asked_channel : Array Byte → ℤ × Text × Bool × Array Byte ✗ CutShort
       text_at b at ▷ (name, at ↦
       flag_at b at ▷ (wants, at ↦ (id, name, wants, part b at (#b - at)))))
 
-asked_open : Array Byte → Text × ℤ × ℤ × ℤ × Array Byte ✗ CutShort
+asked_open : Array Byte → Text × Word × Word × Word × Array Byte ✗ CutShort
   b ↦
       text_at b 1 ▷ (name, at ↦
       word_at b at ▷ (peer, at ↦
       word_at b at ▷ (room, at ↦
       word_at b at ▷ (largest, at ↦ (name, peer, room, largest, part b at (#b - at))))))
 
-refusal : Array Byte → ℤ × ℤ × Text ✗ CutShort
+refusal : Array Byte → Word × Word × Text ✗ CutShort
   b ↦ word_at b 1 ▷ (id, at ↦ word_at b at ▷ (code, at ↦ text_at b at ▷ (why, _ ↦ (id, code, why))))
 
 channel : Ssh × ℤ → Channel ✗ Wrong
   c, id ↦ tree.find c.channels id ▷ (Some ch ↦ ch; None ✗ Wrong 2 "there is no such channel")
 
-new_channel : Ssh × ℤ × ℤ × ℤ → Channel
-  c, peer, room, largest ↦ Channel {
+new_channel : Ssh × Word × Word × ℤ × Word → Channel
+  c, own, peer, room, largest ↦ Channel {
+      own,
       peer,
       opened = False,
       room,
@@ -985,7 +989,7 @@ law flushed
       None    ↦ False)
       where c       = (started (usual_settings (secret_bytes nothing)) False) {step = WantsInit},
             content = bytes "abcde",
-            ch      = (new_channel c 2 room 2) {
+            ch      = (new_channel c 1 2 room 2) {
                 opened = True,
                 ending,
                 closing,
@@ -1010,17 +1014,21 @@ usable_channel : Ssh × ℤ → Channel ✗ NotNow
 open_channel : Ssh × Text × Array Byte → Ssh × ℤ × Array Byte ✗ NotNow
   c, kind, extra ↦
       is_open c ▷ (_ ↦
-      c.next ▷ (id ↦
-      sent
-          (say (c {next = id + 1, channels = tree.put c.channels id (new_channel c 0 0 0)})
-              (joined [
-                  big_bytes 90 1,
-                  field (bytes kind),
-                  word id,
-                  word c.settings.window,
-                  word 32768,
-                  extra]))
-      ▷ (c, b ↦ (c, id, b))))
+      c.next ▷ (id ↦ id > 4294967295 ▷ (
+          True  ✗ NotNow "there are no more numbers for channels";
+          False ↦ sent
+                  (say
+                      (c {
+                          next = id + 1,
+                          channels = tree.put c.channels id (new_channel c id 0 0 0)})
+                      (joined [
+                          big_bytes 90 1,
+                          field (bytes kind),
+                          word id,
+                          word c.settings.window,
+                          word 32768,
+                          extra]))
+              ▷ (c, b ↦ (c, id, b)))))
 
 accept_channel : Ssh × ℤ → Ssh × Array Byte ✗ NotNow
   c, id ↦ usable_channel c id ▷ (ch ↦ ch.opened ▷ (
@@ -1030,11 +1038,11 @@ accept_channel : Ssh × ℤ → Ssh × Array Byte ✗ NotNow
               (joined [
                   big_bytes 91 1,
                   word ch.peer,
-                  word id,
+                  word ch.own,
                   word c.settings.window,
                   word 32768]))))
 
-refuse_channel : Ssh × ℤ × ℤ × Text → Ssh × Array Byte ✗ NotNow
+refuse_channel : Ssh × ℤ × Word × Text → Ssh × Array Byte ✗ NotNow
   c, id, code, why ↦ usable_channel c id ▷ (ch ↦ ch.opened ▷ (
       True  ✗ NotNow "this channel is open";
       False ↦ sent
@@ -1065,9 +1073,9 @@ unsent : Ssh × ℤ → ℤ
       Some ch ↦ fold ch.queue 0 (n, (b, from, _) ↦ n + #b - from);
       None    ↦ 0)
 
-consumed : Ssh × ℤ × ℤ → Ssh × Array Byte
+consumed : Ssh × ℤ × ℕ → Ssh × Array Byte
   c, id, size ↦ tree.find c.channels id ▷ (
-      Some ch ↦ ch.closed ∨ size ≤ 0 ∨ c.over ∨ ch.credit + size > c.settings.window ▷ (
+      Some ch ↦ ch.closed ∨ size = 0 ∨ c.over ∨ ch.credit + size > c.settings.window ▷ (
           True  ↦ (c, []);
           False ↦ sent
               (say (kept_channel c id (ch {credit = ch.credit + size}))
@@ -1108,17 +1116,17 @@ renew_keys : Ssh → Ssh × Array Byte ✗ NotNow
 is_resting : Ssh → Bool
   c ↦ c.step ▷ (Rests ↦ True; _ ↦ False)
 
-leave : Ssh × ℤ × Text → Ssh × Array Byte
+leave : Ssh × Word × Text → Ssh × Array Byte
   c, code, why ↦ c.over ▷ (
       True  ↦ (c, []);
       False ↦ sent
           ((put c (joined [big_bytes 1 1, word code, field (bytes why), field nothing])) {
               over = True}))
 
-direct_extra : Text × ℤ × Text × ℤ → Array Byte
+direct_extra : Text × (0‥65535) × Text × (0‥65535) → Array Byte
   host, port, from, from_port ↦
       joined [field (bytes host), word port, field (bytes from), word from_port]
 
-terminal_extra : Text × ℤ × ℤ → Array Byte
+terminal_extra : Text × Word × Word → Array Byte
   kind, columns, rows ↦
       joined [field (bytes kind), word columns, word rows, word 0, word 0, field no_modes]

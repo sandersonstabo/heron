@@ -4,14 +4,15 @@ gives BadSftp ⊎, Facts ⊎, OpenHow ⊎, Entry ⊎, Ask ⊎, Answer ⊎, no_fa
 use std/data/arriving
 use std/data/bytes (big_bytes, joined)
 use std/inner/numbers (big_number)
-use std/ssh/wire
+use std/ssh/inner/fields
+use std/ssh/wire (CutShort, Word, field_at, text_at, word_at)
 
 BadSftp = BadSftp Text
 Facts   = Facts {
-    size : Maybe ℤ,
-    owner : Maybe (ℤ × ℤ),
-    mode : Maybe ℤ,
-    times : Maybe (ℤ × ℤ),
+    size : Maybe Long,
+    owner : Maybe (Word × Word),
+    mode : Maybe Word,
+    times : Maybe (Word × Word),
     extra : List (Array Byte × Array Byte)}
 OpenHow = OpenHow {
     reads : Bool,
@@ -21,11 +22,12 @@ OpenHow = OpenHow {
     empties : Bool,
     only_new : Bool}
 Entry   = Entry {name : Array Byte, line : Array Byte, facts : Facts}
-Ask     = Hello ℤ (List (Array Byte × Array Byte))
+Long    = 0‥18446744073709551615
+Ask     = Hello Word (List (Array Byte × Array Byte))
         ⊎ Open (Array Byte) OpenHow Facts
         ⊎ Close (Array Byte)
-        ⊎ Read (Array Byte) ℤ ℤ
-        ⊎ Write (Array Byte) ℤ (Array Byte)
+        ⊎ Read (Array Byte) Long Word
+        ⊎ Write (Array Byte) Long (Array Byte)
         ⊎ LinkFacts (Array Byte)
         ⊎ FileFacts (Array Byte)
         ⊎ PathFacts (Array Byte)
@@ -41,8 +43,8 @@ Ask     = Hello ℤ (List (Array Byte × Array Byte))
         ⊎ ReadLink (Array Byte)
         ⊎ MakeLink (Array Byte) (Array Byte)
         ⊎ Extended (Array Byte) (Array Byte)
-Answer  = Welcome ℤ (List (Array Byte × Array Byte))
-        ⊎ Status ℤ Text
+Answer  = Welcome Word (List (Array Byte × Array Byte))
+        ⊎ Status Word Text
         ⊎ Handle (Array Byte)
         ⊎ Content (Array Byte)
         ⊎ Names (List Entry)
@@ -65,19 +67,20 @@ status_text : ℤ → Text
   8  ↦ "this is not supported"
   _  ↦ "an unknown answer"
 
-wide : ℤ → Array Byte
+wide : Long → Array Byte
   n ↦ big_bytes n 8
 
-message : ℤ × List (Array Byte) → Array Byte
-  kind, parts ↦ field (joined (big_bytes kind 1 ∷ parts))
+message : Byte × List (Array Byte) → Array Byte ✗ BadSftp
+  kind, parts ↦ joined ([kind] ∷ parts) ▷ (b ↦ #b > 4294967295 ▷ (
+      True  ✗ BadSftp "a message is too large";
+      False ↦ field b))
 
 pairs_bytes : List (Array Byte × Array Byte) → Array Byte
   pairs ↦ joined (map pairs (a, b ↦ field a ⧺ field b))
 
 facts_bytes : Facts → Array Byte
-  f ↦ (f.size ≠ None ▷ (True ↦ 1; False ↦ 0)) + (f.owner ≠ None ▷ (True ↦ 2; False ↦ 0))
-          + (f.mode ≠ None ▷ (True ↦ 4; False ↦ 0)) + (f.times ≠ None ▷ (True ↦ 8; False ↦ 0))
-          + (f.extra ≠ [] ▷ (True ↦ 0x80000000; False ↦ 0))
+  f ↦ bit_if (f.size ≠ None) 1 + bit_if (f.owner ≠ None) 2 + bit_if (f.mode ≠ None) 4
+          + bit_if (f.times ≠ None) 8 + bit_if (f.extra ≠ []) 0x80000000
       ▷ (flags ↦ joined [
           word flags,
           f.size ▷ (Some n ↦ wide n; None ↦ []),
@@ -86,14 +89,16 @@ facts_bytes : Facts → Array Byte
           two_bytes f.times,
           f.extra ▷ ([] ↦ []; pairs ↦ word (#pairs) ⧺ pairs_bytes pairs)])
 
-two_bytes : Maybe (ℤ × ℤ) → Array Byte
+two_bytes : Maybe (Word × Word) → Array Byte
   Some (a, b)  ↦ word a ⧺ word b
   None         ↦ []
 
-how_bits : OpenHow → ℤ
-  h ↦ fold
-      [(h.reads, 1), (h.writes, 2), (h.appends, 4), (h.makes, 8), (h.empties, 16), (h.only_new, 32)]
-      0 (sum, (is_set, bit) ↦ is_set ▷ (True ↦ sum + bit; False ↦ sum))
+how_bits : OpenHow → ℕ
+  h ↦ bit_if h.reads 1 + bit_if h.writes 2 + bit_if h.appends 4 + bit_if h.makes 8
+      + bit_if h.empties 16 + bit_if h.only_new 32
+
+bit_if : Bool × ℕ → ℕ
+  is_set, bit ↦ is_set ▷ (True ↦ bit; False ↦ 0)
 
 how_from : ℤ → OpenHow
   n ↦ OpenHow {
@@ -107,7 +112,7 @@ how_from : ℤ → OpenHow
 has_bit : ℤ × ℤ → Bool
   n, bit ↦ bit > 0 ∧ n / bit mod 2 = 1
 
-ask_bytes : ℤ × Ask → Array Byte
+ask_bytes : Word × Ask → Array Byte ✗ BadSftp
   number, ask ↦ word number ▷ (id ↦ ask ▷ (
       Hello version extras      ↦ message 1 [word version, pairs_bytes extras];
       Open path how facts       ↦
@@ -131,7 +136,7 @@ ask_bytes : ℤ × Ask → Array Byte
       MakeLink target path      ↦ message 20 [id, field target, field path];
       Extended name rest        ↦ message 200 [id, field name, rest]))
 
-answer_bytes : ℤ × Answer → Array Byte
+answer_bytes : Word × Answer → Array Byte ✗ BadSftp
   number, answer ↦ word number ▷ (id ↦ answer ▷ (
       Welcome version extras ↦ message 2 [word version, pairs_bytes extras];
       Status code why        ↦ message 101 [id, word code, field (bytes why), field []];
@@ -144,10 +149,10 @@ answer_bytes : ℤ × Answer → Array Byte
       FactsAre facts         ↦ message 105 [id, facts_bytes facts];
       ExtendedAnswer rest    ↦ message 201 [id, rest]))
 
-asks_in : Arriving × Array Byte → Arriving × List (ℤ × Ask) ✗ BadSftp
+asks_in : Arriving × Array Byte → Arriving × List (Word × Ask) ✗ BadSftp
   a, more ↦ messages_in a more ask_from
 
-answers_in : Arriving × Array Byte → Arriving × List (ℤ × Answer) ✗ BadSftp
+answers_in : Arriving × Array Byte → Arriving × List (Word × Answer) ✗ BadSftp
   a, more ↦ messages_in a more answer_from
 
 messages_in : ∀ M. Arriving × Array Byte × (Array Byte → M ✗ CutShort ⊎ BadSftp) → Arriving × List M
@@ -166,10 +171,10 @@ each_message : ∀ M. Array Byte × ℤ × List M × (Array Byte → M ✗ CutSh
                   m          ↦ each_message b (at + 4 + size) (m ∷ found) from;
                   ✗ CutShort ✗ BadSftp "a message ends too early")))))
 
-wide_at : Array Byte × ℤ → ℤ × ℤ ✗ CutShort
+wide_at : Array Byte × ℤ → Long × ℤ ✗ CutShort
   b, at ↦ word_at b at ▷ (high, at ↦ word_at b at ▷ (low, at ↦ (high * 4294967296 + low, at)))
 
-two_at : Array Byte × ℤ → (ℤ × ℤ) × ℤ ✗ CutShort
+two_at : Array Byte × ℤ → (Word × Word) × ℤ ✗ CutShort
   b, at ↦ word_at b at ▷ (x, at ↦ word_at b at ▷ (y, at ↦ ((x, y), at)))
 
 when_set : ∀ T. Bool × Array Byte × ℤ × (Array Byte × ℤ → T × ℤ ✗ CutShort) → Maybe T × ℤ ✗ CutShort
@@ -203,7 +208,7 @@ pairs_to_end : Array Byte × ℤ × List (Array Byte × Array Byte) → List (Ar
       False ↦
           field_at b at ▷ (x, at ↦ field_at b at ▷ (y, at ↦ pairs_to_end b at ((x, y) ∷ found))))
 
-ask_from : Array Byte → ℤ × Ask ✗ CutShort ⊎ BadSftp
+ask_from : Array Byte → Word × Ask ✗ CutShort ⊎ BadSftp
   b ↦
       word_at b 1 ▷ (id, at ↦
       item_at b 0 ▷ (kind ↦ kind = 1 ▷ (
@@ -233,7 +238,7 @@ ask_of : Byte × Array Byte × Array Byte × ℤ → Ask ✗ CutShort ⊎ BadSft
       200 ↦ Extended first (part b at (#b - at));
       _   ✗ BadSftp "a message is of an unknown kind")
 
-answer_from : Array Byte → ℤ × Answer ✗ CutShort ⊎ BadSftp
+answer_from : Array Byte → Word × Answer ✗ CutShort ⊎ BadSftp
   b ↦ word_at b 1 ▷ (id, at ↦ item_at b 0 ▷ (
       2   ↦ (0, Welcome id (pairs_to_end b at []));
       101 ↦ word_at b at ▷ (code, at ↦ (
