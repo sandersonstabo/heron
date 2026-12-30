@@ -1,16 +1,61 @@
-gives Arguments ⊎, arguments_from, option, has_flag, unknown_names
+gives Arguments ⊎, arguments_from, ArgumentError ⊎, checked_arguments, explain_argument, option,
+    has_flag, unknown_names
 
 use std/data/list as lists
-use std/text/text (holds, split_once, starts_with, without_start)
+use std/text/text (characters, holds, split_once, starts_with, without_start)
 
 Arguments = Arguments {options : List (Text × Text), flags : List Text, rest : List Text}
 
+ArgumentError = MissingValue Text ⊎ UnknownOption Text ⊎ DuplicateOption Text ⊎ UnexpectedValue Text
+
+empty = Arguments [] [] []
+
+in_order : Arguments → Arguments
+  a ↦ Arguments (reverse a.options) (reverse a.flags) (reverse a.rest)
+
 arguments_from : List Text × List Text → Arguments
-  words, with_value ↦ sorted_out words with_value (Arguments {options = [], flags = [], rest = []})
-      ▷ (found ↦ Arguments {
-          options = reverse found.options,
-          flags = reverse found.flags,
-          rest = reverse found.rest})
+  words, with_value ↦ in_order (sorted_out words with_value empty)
+
+checked_arguments : List Text × List Text × List Text → Arguments ✗ ArgumentError
+  words, flags, valued ↦ in_order (checked words flags valued empty)
+
+checked : List Text × List Text × List Text × Arguments → Arguments ✗ ArgumentError
+  [], _, _, found                    ↦ found
+  "--" ∷ rest, _, _, found           ↦ found {rest = reverse rest ⧺ found.rest}
+  word ∷ rest, flags, valued, found  ↦ word_kind word valued ▷ (
+      Plain             ↦ checked rest flags valued (found {rest = word ∷ found.rest});
+      Flag name         ↦ declared name flags valued found ▷ (() ↦
+          checked rest flags valued (found {flags = name ∷ found.flags}));
+      Joined name value ↦ declared name flags valued found ▷ (
+          () ✗ UnexpectedValue name when ¬ contains valued name;
+          () ↦ checked rest flags valued (found {options = (name, value) ∷ found.options}));
+      Apart name        ↦ declared name flags valued found ▷ (() ↦ rest ▷ (
+          value ∷ more ↦ checked more flags valued (found {options = (name, value) ∷ found.options})
+              when value = "-" ∨ ¬ starts_with value "-";
+          _            ✗ MissingValue name)))
+
+contains : List Text × Text → Bool
+  names, name ↦ lists.any names (n ↦ n = name)
+
+declared : Text × List Text × List Text × Arguments → 𝟙 ✗ ArgumentError
+  name, flags, valued, _  ✗ UnknownOption name   when ¬ contains flags name ∧ ¬ contains valued name
+  name, _, _, found       ✗ DuplicateOption name
+      when has_flag found name ∨ option found name ≠ None
+  _, _, _, _              ↦ ()
+
+explain_argument : ArgumentError → Text
+  MissingValue name     ↦ "give a value for " ⧺ spelling name
+  UnknownOption name    ↦ "unknown option " ⧺ spelling name
+  DuplicateOption name  ↦ "give " ⧺ spelling name ⧺ " only once"
+  UnexpectedValue name  ↦ spelling name ⧺ " takes no value"
+
+spelling : Text → Text
+  name ↦ "--"
+      ⧺ join
+          (map (characters name) (c ↦ code c ∈ 0‥31 ∪ 127‥159 ∪ 0x2028‥0x202e ∪ 0x2066‥0x2069 ▷ (
+              True  ↦ "�";
+              False ↦ text c)))
+          ""
 
 sorted_out : List Text × List Text × Arguments → Arguments
   [], _, found                     ↦ found
@@ -37,9 +82,7 @@ word_kind : Text × List Text → Kind
           False ↦ Plain))
 
 named : Text × List Text → Kind
-  name, with_value ↦ lists.any with_value (other ↦ other = name) ▷ (
-      True  ↦ Apart name;
-      False ↦ Flag name)
+  name, with_value ↦ contains with_value name ▷ (True ↦ Apart name; False ↦ Flag name)
 
 option : Arguments × Text → Maybe Text
   found, name ↦ lists.last (keep found.options (key, _ ↦ key = name)) ▷ (
@@ -47,7 +90,7 @@ option : Arguments × Text → Maybe Text
       None            ↦ None)
 
 has_flag : Arguments × Text → Bool
-  found, name ↦ lists.any found.flags (flag ↦ flag = name)
+  found, name ↦ contains found.flags name
 
 unknown_names : Arguments × List Text → List Text
   found, known ↦ keep (map found.options (name, _ ↦ name) ⧺ found.flags) (name ↦
@@ -99,3 +142,35 @@ law unknown_names
       unknown_names (found {options = [(name, value)], flags = [flag]}) [flag] = (flag = name ▷ (
           True  ↦ [];
           False ↦ [name]))
+
+law checked_arguments
+  ∀ value : Text, rest : List Text.
+      checked_arguments words ["q"] ["out"] = arguments_from words ["out"]
+      where words = ["-q", "--out=" ⧺ value, "--"] ⧺ rest
+  ∀ value : Text, rest : List Text. checked_arguments (["--out", value, "--q", "--"] ⧺ rest) ["q"] ["out"]
+      = Arguments [("out", value)] ["q"] rest   when value = "-" ∨ ¬ starts_with value "-"
+  ∀ name : Text. checked_arguments ["--" ⧺ name] [] [] ▷ (
+      ✗ UnknownOption n ↦ n = name;
+      _                 ↦ False;
+      ✗ _               ↦ False)                when is_name name
+  ∀ name : Text, value : Text. checked_arguments ["--" ⧺ name ⧺ "=" ⧺ value] [name] [] ▷ (
+      ✗ UnexpectedValue n ↦ n = name;
+      _                   ↦ False;
+      ✗ _                 ↦ False)              when is_name name
+  ∀ name : Text, flags : List Text. checked_arguments (("--" ⧺ name) ∷ "--" ∷ flags) [] [name] ▷ (
+      ✗ MissingValue n ↦ n = name;
+      _                ↦ False;
+      ✗ _              ↦ False)                 when is_name name
+  ∀ name : Text, valued : Bool. checked_arguments [word, word]
+          (valued ▷ (True ↦ []; False ↦ [name])) (valued ▷ (True ↦ [name]; False ↦ []))
+      ▷ (✗ DuplicateOption n ↦ n = name; _ ↦ False; ✗ _ ↦ False)   when is_name name
+      where word = "--" ⧺ name ⧺ (valued ▷ (True ↦ "=x"; False ↦ ""))
+
+  ∀ next : Text. checked_arguments ["--out", "--" ⧺ next] [next] ["out"] ▷ (
+      ✗ MissingValue name ↦ name = "out";
+      _                   ↦ False;
+      ✗ _                 ↦ False)
+  ∀ name : Text. checked_arguments ["--" ⧺ name] [] [name] ▷ (
+      ✗ MissingValue key ↦ key = name;
+      _                  ↦ False;
+      ✗ _                ↦ False)   when is_name name

@@ -59,7 +59,10 @@ Use `decode` to handle the failures separately. `explain_misfit` from `std/forma
 
 ### Options and flags
 
-Give `arguments_from` the words and the names of the options that take a value. A word such as `--quiet` or `-q` is a flag, and `--output=FILE` always has a value. `unknown_names` finds the misspelled ones.
+Give `checked_arguments` the words, flag names and names that take a value.
+Write `--output FILE` or `--output=FILE`. Use the second form for a value
+starting with a dash. A lone `-` is a value. After `--`, every word is a path
+or other positional argument.
 
 ```heron
 use std/system/arguments
@@ -67,12 +70,17 @@ use std/system/arguments
 Settings = Settings {input : Text, output : Maybe Text, quiet : Bool}
 
 settings_from : List Text → Settings ✗ Text
-  words ↦ (unknown_names found ["output", "quiet"], found.rest) ▷ (
-      name ∷ _, _ ✗ "there is no option `" ⧺ name ⧺ "`\n";
-      _, [input] ↦ Settings {input, output = option found "output", quiet = has_flag found "quiet"};
-      _ ✗ "usage: program [--quiet] [--output=FILE] INPUT\n")
-      where found = arguments_from words ["output"]
+  words ↦ checked_arguments words ["quiet"] ["output"] ▷ (
+      ✗ e ✗ explain_argument e;
+      a ↦ a.rest ▷ (
+          [input] ↦ Settings input (option a "output") (has_flag a "quiet");
+          _ ✗ "usage: program [--quiet] [--output=FILE] INPUT"))
 ```
+
+Handle `MissingValue`, `UnknownOption`, `DuplicateOption` and `UnexpectedValue`
+separately or print the message from `explain_argument`. For a reader that
+accepts repeated and undeclared options, use `arguments_from words ["output"]`.
+`unknown_names` can check the result afterwards.
 
 ## Modules
 
