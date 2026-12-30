@@ -1,4 +1,6 @@
-gives serve, Editor
+gives serve, Editor, check_all, Worker
+
+use tool/lsp/background
 
 use std/system/terminal (input_part, input_part_within)
 use std/format/json (Json, member)
@@ -8,10 +10,10 @@ use tool/lsp/positions
 use tool/lsp/workspace
 use tool/lsp/diagnostics
 
-ports Editor = Inspection, input_part, input_part_within, print
+ports Editor = Background, Inspection, input_part, input_part_within, print
 
 Phase = Waiting ⊎ Active ⊎ Closing
-Work  = Clean ⊎ Dirty ⊎ Publish ⊎ Quiet
+Work  = Clean ⊎ Dirty ⊎ Publish ⊎ Quiet ⊎ Checking (Running Text) ⊎ Ready
 State = State {
     phase : Phase,
     encoding : Encoding,
@@ -36,11 +38,13 @@ loop : State × Array Byte → Task ℤ needs Editor
 reading : State × Array Byte → Task ℤ needs Editor
   state, b ⇒
     delay = (state.requests, state.work) ▷ (
-        _ ∷ _, _    ↦ 0;
-        [], Dirty   ↦ 5;
-        [], Publish ↦ 0;
-        [], Quiet   ↦ 450;
-        _, _        ↦ -1)
+        _ ∷ _, _       ↦ 0;
+        [], Dirty      ↦ 5;
+        [], Publish    ↦ 0;
+        [], Quiet      ↦ 450;
+        [], Checking _ ↦ 15;
+        [], Ready      ↦ 0;
+        _, _           ↦ -1)
     next  ← delay < 0 ▷ (True ↦ () @ input_part; False ↦ delay @ input_part_within)
     ⇒ next ▷ (
         None      ↦ answer 1;
@@ -50,9 +54,29 @@ reading : State × Array Byte → Task ℤ needs Editor
 idle : State × Array Byte → Task ℤ needs Editor
   state, b ⇒ ⇒ (state.work, state.requests) ▷ (
       Dirty, _          ↦ refresh state b;
-      Publish, _        ↦ publish state b;
+      Publish, _        ↦ publish state b Quiet;
+      Ready, _          ↦ publish state b Clean;
       _, request ∷ rest ↦ respond (state {requests = rest}) b request;
+      Quiet, []         ↦ begin state b when state.docs ≠ [];
+      Checking job, []  ↦ completed state b job;
       _, _              ↦ loop (state {work = Clean}) b)
+
+begin : State × Array Byte → Task ℤ needs Editor
+  state, b ⇒
+    job ← start (background state.docs)
+    ⇒ loop (state {work = Checking job}) b
+
+completed : State × Array Byte × Running Text → Task ℤ needs Editor
+  state, b, job ⇒
+    done ← ended_within job 0
+    ⇒ done ▷ (True ↦ merged state b job; False ↦ loop state b)
+
+merged : State × Array Byte × Running Text → Task ℤ needs Editor
+  state, b, job ⇒
+    result  ← wait job ▷ (✗ Fault _ ↦ "")
+    spaces  = combine state.spaces result
+    changed = map spaces (w ↦ (w.errors, w.hints)) ≠ map state.spaces (w ↦ (w.errors, w.hints))
+    ⇒ loop (state {spaces, work = changed ▷ (True ↦ Ready; False ↦ Clean)}) b
 
 refresh : State × Array Byte → Task ℤ needs Editor
   state, b ⇒
@@ -64,14 +88,14 @@ refresh : State × Array Byte → Task ℤ needs Editor
 loaded : State × List Text × List Workspace → Task (List Workspace) needs Inspection
   _, [], found               ⇒ ! found
   state, root ∷ rest, found  ⇒
-    w ← load state.docs root state.spaces
+    w ← load state.docs root state.spaces False
     ⇒ loaded state rest (w ∷ found)
 
-publish : State × Array Byte → Task ℤ needs Editor
-  state, b ⇒
+publish : State × Array Byte × Work → Task ℤ needs Editor
+  state, b, work ⇒
     (previous, messages) = publications state.encoding state.docs state.spaces state.previous
     ← join (map messages framed) "" @ print
-    ⇒ loop (state {previous, work = Quiet}) b
+    ⇒ loop (state {previous, work}) b
 
 sent : State × Array Byte × Json → Task ℤ needs Editor
   state, b, message ⇒
@@ -114,6 +138,7 @@ notification : State × Array Byte × Text × Json → Task ℤ needs Editor
             "textDocument/didSave", "workspace/didChangeWatchedFiles",
             "workspace/didChangeWorkspaceFolders"]
         (m ↦ method = m)
+    ← (relevant, state.work) ▷ (True, Checking job ↦ stop job; _, _ ↦ answer ())
     docs     ← relevant ▷ (
         True  ↦ changed_text state.encoding state.docs method params;
         False ↦ answer state.docs)
