@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `std/system/file` can read raw byte names and allocated disk blocks with
+  `disk_entry` and `disk_folders`. The [usage example](usage.md) shows which
+  files and folders take the most space and estimates how much can be rebuilt.
 - HTTP clients can share a bounded pool and set one deadline, a body limit
   and rules for redirects and destinations with `http.ask_with`. A redirect
   never goes from HTTPS to plain HTTP.
