@@ -16,6 +16,7 @@ use tool/fixing (overlaid)
 use tool/lsp/positions
 use tool/lsp/documents (key_of, project_paths)
 use std/system/environment (environment)
+use tool/lsp/independent
 use tool/lsp/recovery (readable)
 use tool/lsp/wire
 use view/parcel
@@ -93,10 +94,14 @@ load : List Buffer × Text × List Workspace × Bool → Task Workspace needs In
     files                 = sorted (unique_by (paths ⧺ project_paths_on_disk) (p ↦ p))
     initial               = project_from Plain "/" (map files (p ↦ (p, root)))
     texts                 = opened_files docs
-    result                ← (checked_buffers initial root (reading previous.session) given read =
-            (path ↦ overlaid texts path))
-        ▷ (project ↦ Ok (reviewed previous project); ✗ why ↦ Broken (reports why))
-    ⇒ result ▷ (Ok w ↦ answer w; Broken errors ↦ other_buffers previous paths texts errors)
+    earlier_read          = any previous.errors.sheets (s ↦ s.finding.code = "SYNTAX") ▷ (
+        True  ↦ FirstRead;
+        False ↦ reading previous.session)
+    result                ←
+        (checked_buffers initial root earlier_read given read = (path ↦ overlaid texts path)) ▷ (
+            project ↦ Ok (reviewed previous project);
+            ✗ why   ↦ Broken (reports why))
+    ⇒ result ▷ (Ok w ↦ answer w; Broken errors ↦ other_buffers previous files texts errors)
 
 Review = Ok Workspace ⊎ Broken Parcel
 
@@ -118,13 +123,16 @@ other_buffers : Workspace × List Text × Table Text × Parcel → Task Workspac
 retried : Workspace × Project × Table Text × Parcel × Workspace → Task Workspace
     needs installed.Links
   previous, initial, texts, errors, fallback ⇒
-    ⇒ (checked_buffers initial previous.root (reading previous.session) given read =
-            (path ↦ overlaid texts path))
-        ▷ (project ↦ combined (reviewed previous project) errors; ✗ _ ↦ fallback)
+    ⇒ (checked_buffers initial previous.root FirstRead given read = (path ↦ overlaid texts path))
+        ▷ (project ↦ recovered previous project errors; ✗ _ ↦ fallback)
 
-combined : Workspace × Parcel → Workspace
-  w, errors ↦
-      w {errors = Parcel (errors.sheets ⧺ w.errors.sheets) (errors.sources ⧺ w.errors.sources)}
+recovered : Workspace × Project × Parcel → Workspace
+  previous, project, errors ↦
+      w {project, errors = Parcel (errors.sheets ⧺ certain) (errors.sources ⧺ w.errors.sources)}
+      where files   = independent project.files,
+            w       = reviewed previous (project {files}),
+            certain =
+                keep w.errors.sheets (s ↦ has_body files s.finding.main.file s.finding.main.from)
 
 checked_buffers : Project × Text × Reading → Task Project ✗ Text needs installed.Links
   initial, root, earlier ⇒
