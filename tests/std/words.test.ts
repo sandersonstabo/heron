@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
 
-const program = `use std/data/words
+const raw_words = { "std/inner/words.heron": readFileSync("src/std/inner/words.heron", "utf8") };
+
+const program = `use std/inner/words
 use std/encoding/hex
 
 Short = ℤ mod 2^16
@@ -54,7 +57,7 @@ const stores = (): string => {
 };
 
 describe.each(["debug", "release"])("words in bytes in a %s build", (profile) => {
-  const root = write_files({ "main.heron": program });
+  const root = write_files({ "main.heron": program, ...raw_words });
   const built = () =>
     run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`);
 
@@ -76,7 +79,7 @@ describe.each(["debug", "release"])("words in bytes in a %s build", (profile) =>
   });
 });
 
-const moving = `use std/data/words
+const moving = `use std/inner/words
 use std/encoding/hex
 
 boxed : ∀ A. List A × ℤ × A → Array A
@@ -138,7 +141,7 @@ const moves: ReadonlyArray<readonly [number, string]> = [
 const wrong = [6, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18];
 
 test.each(["debug", "release"])("runs of bytes are copied and repeated inside their arrays and nowhere else in a %s build", (profile) => {
-  const root = write_files({ "main.heron": moving });
+  const root = write_files({ "main.heron": moving, ...raw_words });
   expect(run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`)).toMatchObject({ status: 0, stderr: "" });
   expect(moves.map(([which]) => run(`${root}/program`, "a".repeat(which)).stdout)).toEqual(moves.map(([, bytes]) => bytes));
   wrong.forEach((which) => expect(run(`${root}/program`, "a".repeat(which)).stderr).toContain("INDEX_OUTSIDE"));

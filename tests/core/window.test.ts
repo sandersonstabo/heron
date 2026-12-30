@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { answers_of, compiler, run, write_files } from "../heron.ts";
 
@@ -52,7 +53,7 @@ test("an upper bound belongs to one array and preserves earlier faults and negat
   expect(run(exe, "-2").stderr).toContain("DIVISION_BY_ZERO");
 });
 
-const records = `use std/data/words (store16_big)
+const records = `use std/inner/words (store16_big)
 use std/encoding/hex (to_hex)
 
 Short = ℤ mod 2^16
@@ -68,7 +69,7 @@ main : Text → Text
 `;
 
 test("adjacent stores check the last byte of a word without moving a fault across division", () => {
-  const dir = write_files({ "main.heron": records });
+  const dir = write_files({ "main.heron": records, "std/inner/words.heron": readFileSync("src/std/inner/words.heron", "utf8") });
   const exe = dir + "/main";
   const built = run(compiler(), "", "build", "--profile=release", dir + "/main.heron", exe);
   expect(built.status, built.stderr).toBe(0);

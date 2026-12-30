@@ -1,11 +1,11 @@
 gives Shader, Texture ⊎, Page ⊎, Patch ⊎, Update ⊎, updated, Geometry ⊎, Batch, compile, spirv,
-    batch, Clip ⊎, scissor, stack, pipeline, payload
+    batch, Clip ⊎, scissor, stack, pipeline, payload, packet, unfit
 
 use shader/parse (parse)
 use shader/interface (checked, Layout, Attribute)
 use shader/module (emit)
 use shader/spirv (Word)
-use std/data/words (store32, copied_in)
+use std/data/words (OutsideBytes, store32, copied_in)
 use std/data/list (flat_map, sorted)
 use std/data/array (array_of)
 use std/algorithm/search (lower_place)
@@ -27,7 +27,7 @@ Shader V U T = Shader {
 Geometry V   = Triangles (List V) ⊎ Instances (List V)
 Batch        = Batch Colour (List Layer) (List Update)
 Plan         = Plan {mode : ℤ, prefix : List ℤ, code : Array Word}
-Layer        = Layer {plan : Plan, data : Bytes, images : List Image, clip : Clip}
+Layer        = Layer {plan : Plan, data : Maybe Bytes, images : List Image, clip : Clip}
 Clip         = Clip {x : ℤ, y : ℤ, width : ℤ, height : ℤ}
 Colour       = (F64 × F64 × F64 × F64)
 
@@ -42,10 +42,10 @@ compile : ∀ V U T. Text × Text × Shape V × Shape U × Shape T × List Part 
             io           = checked declarations vs fs (description vertex) (description uniforms)
                 (description textures)
 
-spirv : ∀ V U T. Shader V U T → Bytes
+spirv : ∀ V U T. Shader V U T → Bytes ✗ OutsideBytes
   shader ↦ freeze (written shader.plan.code 0 0 (array (4 * #shader.plan.code) 0))
 
-written : Array Word × ℤ × ℤ × Bytes¹ → Bytes¹
+written : Array Word × ℤ × ℤ × Bytes¹ → Bytes¹ ✗ OutsideBytes
   words, i, _, output   ↦ output   when i ≥ #words
   words, i, at, output  ↦ written words (i + 1) (at + 4) (store32 output at (item_at words i))
 
@@ -69,18 +69,19 @@ inside : Clip × Clip → Clip
             right  = smaller (a.x + a.width) (b.x + b.width),
             bottom = smaller (a.y + a.height) (b.y + b.height)
 
-pipeline : Batch → Bytes
+pipeline : Batch → Bytes ✗ OutsideBytes
   Batch _ _ (_ ∷ _)  ↦ [3, 0, 0, 0]
   Batch _ [d] []     ↦ freeze (write_plan (array (plan_size d.plan) 0) 0 d.plan)
       when d.clip = whole
   _                  ↦ [2, 0, 0, 0]
 
-payload : Batch → Bytes
-  Batch clear [d] []         ↦ freeze (cleared (thaw d.data) clear)
+payload : Batch → Bytes ✗ OutsideBytes
+  Batch clear [d] []         ↦ freeze (cleared (thaw (data_of d)) clear)
       when d.clip = whole ∧ #d.images = 0
-  Batch clear [d] []         ↦ freeze (uploaded (cleared packed clear) (#d.data) d.images)
+  Batch clear [d] []         ↦ freeze (uploaded (cleared packed clear) (#data) d.images)
       when d.clip = whole
-      where packed = copied_in (array (image_end d.images (#d.data)) 0) 0 d.data 0 (#d.data)
+      where data   = data_of d,
+            packed = copied_in (array (image_end d.images (#data)) 0) 0 data 0 (#data)
   Batch clear draws changes  ↦
       freeze (commands textures start draws (array_of plans) (array_of images))
       where plans      = distinct (map draws (d ↦ d.plan)),
@@ -88,7 +89,7 @@ payload : Batch → Bytes
             table      = changes ▷ ([] ↦ 20; _ ↦ fold changes 24 (n, update ↦ n + size_of update)),
             at         = fold plans (table + 8) (n, plan ↦ n + 4 + plan_size plan),
             start      = image_end images at,
-            bytes      = fold draws start (n, d ↦ n + 4 + #d.data + 4 * #d.images),
+            bytes      = fold draws start (n, d ↦ n + 4 + data_size d + 4 * #d.images),
             background = cleared (array bytes 0) clear,
             counted    = store32 background 16 (#draws mod Word),
             changed    = changes ▷ (
@@ -96,6 +97,11 @@ payload : Batch → Bytes
                 _  ↦ edits (store32 counted 20 (#changes mod Word)) 24 changes),
             prefix     = header changed table [#plans, #images],
             textures   = uploaded (programs_at prefix (table + 8) plans) at images
+
+packet : Batch → Bytes × Bytes ✗ OutsideBytes
+  drawn ↦ (pipeline drawn, payload drawn)
+
+unfit = "a batch does not fit the layout of its shader"
 
 distinct : ∀ (A =). List A → List A
   values ↦ fold (reverse (sorted values)) [] (seen, x ↦ seen ▷ (
@@ -108,7 +114,7 @@ image_end : List Image × ℤ → ℤ
 size_of : Update → ℤ
   change ↦ fold change.patches 24 (n, p ↦ n + 16 + #p.alpha)
 
-edits : Bytes¹ × ℤ × List Update → Bytes¹
+edits : Bytes¹ × ℤ × List Update → Bytes¹ ✗ OutsideBytes
   output, _, []         ↦ output
   output, at, u ∷ rest  ↦ edits (patches prefix (at + 24) u.patches) (at + size_of u) rest
       where Page owner slot generation = u.page,
@@ -116,7 +122,7 @@ edits : Bytes¹ × ℤ × List Update → Bytes¹
             side   = u.side ▷ (n ↦ n when n ∈ 1‥4294967295; _ ↦ 0),
             prefix = header output at [owner, slot, generation, side, clear, #u.patches]
 
-patches : Bytes¹ × ℤ × List Patch → Bytes¹
+patches : Bytes¹ × ℤ × List Patch → Bytes¹ ✗ OutsideBytes
   output, _, []         ↦ output
   output, at, p ∷ rest  ↦
       patches (copied_in rect (at + 16) p.alpha 0 (#p.alpha)) (at + 16 + #p.alpha) rest
@@ -131,21 +137,22 @@ patches : Bytes¹ × ℤ × List Patch → Bytes¹
 plan_size : Plan → ℤ
   Plan _ fields code ↦ 4 * (1 + #fields + #code)
 
-write_plan : Bytes¹ × ℤ × Plan → Bytes¹
+write_plan : Bytes¹ × ℤ × Plan → Bytes¹ ✗ OutsideBytes
   output, at, Plan mode fields code ↦
       written code 0 (at + 4 * (1 + #fields)) (header output at (mode ∷ fields))
 
-programs_at : Bytes¹ × ℤ × List Plan → Bytes¹
+programs_at : Bytes¹ × ℤ × List Plan → Bytes¹ ✗ OutsideBytes
   output, _, []            ↦ output
   output, at, plan ∷ rest  ↦ programs_at (write_plan sized (at + 4) plan) (at + 4 + bytes) rest
       where bytes = plan_size plan,
             sized = store32 output at (bytes mod Word)
 
-commands : Bytes¹ × ℤ × List Layer × Array Plan × Array Image → Bytes¹
+commands : Bytes¹ × ℤ × List Layer × Array Plan × Array Image → Bytes¹ ✗ OutsideBytes
   output, _, [], _, _  ↦ output
-  output, at, Layer plan data images (Clip x y w h) ∷ rest, programs, textures  ↦
+  output, at, Layer plan held images (Clip x y w h) ∷ rest, programs, textures  ↦
       commands packed (at + 4 + #data + 4 * #images) rest programs textures
-      where prefix   = header output at [lower_place programs plan, x, y, w, h],
+      where data     = held ▷ (Some data ↦ data; None ✗ OutsideBytes),
+            prefix   = header output at [lower_place programs plan, x, y, w, h],
             vertices = copied_in prefix (at + 20) data 16 (#data - 16),
             packed   = header vertices (at + 4 + #data) (map images (t ↦ lower_place textures t))
 
@@ -155,12 +162,25 @@ batch : ∀ V U T. Shader V U T × Geometry V × Colour × U × T → Batch
       where layout       = shader.layout,
             (mode, rows) = geometry ▷ (Triangles vs ↦ (0, vs); Instances vs ↦ (1, vs)),
             images       = map (fields (taken_apart textures shader.textures)) image,
-            start        = 20 + layout.bytes,
-            end          = start + #rows * layout.stride,
-            counted      = store32 (array end 0) 16 (#rows mod Word),
-            block        =
-                aligned counted layout.offsets (fields (taken_apart uniforms shader.uniforms)),
-            data         = freeze (vertices block start layout.stride shader.vertex rows)
+            data         = contents layout shader uniforms rows
+
+contents : ∀ V U T. Layout × Shader V U T × U × List V → Maybe Bytes
+  layout, shader, uniforms, rows ↦ laid_out layout shader uniforms rows ▷ (
+      data           ↦ Some data;
+      ✗ OutsideBytes ↦ None)
+
+laid_out : ∀ V U T. Layout × Shader V U T × U × List V → Bytes ✗ OutsideBytes
+  layout, shader, uniforms, rows ↦ freeze (vertices block start layout.stride shader.vertex rows)
+      where start   = 20 + layout.bytes,
+            end     = start + #rows * layout.stride,
+            counted = store32 (array end 0) 16 (#rows mod Word),
+            block   = aligned counted layout.offsets (fields (taken_apart uniforms shader.uniforms))
+
+data_of : Layer → Bytes ✗ OutsideBytes
+  layer ↦ layer.data ▷ (Some data ↦ data; None ✗ OutsideBytes)
+
+data_size : Layer → ℤ
+  layer ↦ layer.data ▷ (Some data ↦ #data; None ↦ 0)
 
 specification : Layout → List ℤ
   layout ↦ [
@@ -170,38 +190,38 @@ specification : Layout → List ℤ
 attribute : Attribute → List ℤ
   Attribute location format offset ↦ [location, format, offset]
 
-header : Bytes¹ × ℤ × List ℤ → Bytes¹
+header : Bytes¹ × ℤ × List ℤ → Bytes¹ ✗ OutsideBytes
   output, _, []         ↦ output
   output, at, n ∷ rest  ↦ header (store32 output at (n mod Word)) (at + 4) rest
 
-cleared : Bytes¹ × Colour → Bytes¹
+cleared : Bytes¹ × Colour → Bytes¹ ✗ OutsideBytes
   output, (r, g, b, a) ↦ put (put (put (put output 0 r) 4 g) 8 b) 12 a
 
 fields : Value → List Value
   TagValue _ parts  ↦ map parts (_, value ↦ value)
   _                 ↦ []
 
-aligned : Bytes¹ × List ℤ × List Value → Bytes¹
+aligned : Bytes¹ × List ℤ × List Value → Bytes¹ ✗ OutsideBytes
   output, offset ∷ rest, value ∷ vs  ↦ aligned next rest vs
       where (next, _) = component output (20 + offset) value
   output, _, _                       ↦ output
 
-vertices : ∀ V. Bytes¹ × ℤ × ℤ × Shape V × List V → Bytes¹
+vertices : ∀ V. Bytes¹ × ℤ × ℤ × Shape V × List V → Bytes¹ ✗ OutsideBytes
   output, _, _, _, []                     ↦ output
   output, at, stride, vertex, row ∷ rest  ↦ vertices next (at + stride) stride vertex rest
       where (next, _) = components output at (fields (taken_apart row vertex))
 
-components : Bytes¹ × ℤ × List Value → Bytes¹ × ℤ
+components : Bytes¹ × ℤ × List Value → Bytes¹ × ℤ ✗ OutsideBytes
   output, at, []      ↦ (output, at)
   output, at, x ∷ xs  ↦ components next past xs   where (next, past) = component output at x
 
-component : Bytes¹ × ℤ × Value → Bytes¹ × ℤ
+component : Bytes¹ × ℤ × Value → Bytes¹ × ℤ ✗ OutsideBytes
   output, at, FloatValue x  ↦ (put output at x, at + 4)
   output, at, WholeValue n  ↦ (store32 output at (n mod Word), at + 4)
   output, at, ListValue xs  ↦ components output at xs
   output, at, _             ↦ (output, at)
 
-put : Bytes¹ × ℤ × F64 → Bytes¹
+put : Bytes¹ × ℤ × F64 → Bytes¹ ✗ OutsideBytes
   output, at, x ↦ store32 output at (single_bits (single x))
 
 image : Value → Image
@@ -213,7 +233,7 @@ image : Value → Image
       when owner ∈ 0‥4294967295 ∧ slot ∈ 0‥4294967295 ∧ generation ∈ 0‥4294967295
   _  ↦ RGBA (Texture 0 0 [])
 
-uploaded : Bytes¹ × ℤ × List Image → Bytes¹
+uploaded : Bytes¹ × ℤ × List Image → Bytes¹ ✗ OutsideBytes
   output, _, []  ↦ output
   output, at, Mask (Page owner slot generation) ∷ rest  ↦
       uploaded (header output at [0, owner, slot, generation]) (at + 16) rest
