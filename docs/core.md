@@ -40,7 +40,7 @@ Row  = List Byte
 
 A definition names a type when it starts with a number, a range, a parenthesis, a type with a size such as `Byte^32`, or one of `ℤ`, `Text`, `Char`, `List` and `Array`. Every other definition makes a data type. A name for a type is only short for it, so it cannot stand for itself.
 
-A value of a range can be used wherever a wider range or `ℤ` is wanted. In the other direction the compiler must show that the value is in the range. It uses the types of the parts, the patterns with `∈`, the guard, the guards of earlier rules that were not chosen, the names in `where`, and what `mod`, `/`, `≫` and `∧` with a constant can give. When it cannot show it, that is an error, and nothing is checked while the program runs. Arithmetic itself gives `ℤ`.
+A value of a range can be used wherever a wider range or `ℤ` is wanted. In the other direction the compiler must show that the value is in the range. It uses the types of the parts, the patterns with `∈`, the guard, the guards of earlier rules that were not chosen, the left side of `∧`, `∨` and `⊃`, the names in `where`, and what `mod`, `/`, `≫` and `∧` with a constant can give. When it cannot show it, that is an error, and nothing is checked while the program runs. Arithmetic itself gives `ℤ`.
 
 ### Numbers modulo n
 
