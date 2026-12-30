@@ -1,13 +1,15 @@
-gives required_text, Regex, RegexWrong ⊎, Match ⊎, regex, regex_from, ignoring_case, whole_words,
-    literal, matches, first_match, all_matches, replaced, split_by
+gives Cursor, cursor, feed, finished, matches_bytes, count_matches, required_text, Regex,
+    RegexWrong ⊎, Match ⊎, regex, regex_from, ignoring_case, whole_words, literal, matches,
+    first_match, all_matches, replaced, split_by
 
 use std/language/guest
 use std/data/list as lists
 use std/text/text (repeat)
-use std/data/bytes (place_of_all, lower_bytes)
+use std/data/array (array_of)
+use std/data/bytes (decoded_at, lossy_text, place_of_all, lower_bytes)
 use std/text/unicode as unicode
 
-Regex      = Regex (Numbered Move) ℤ ℤ Bool Bool Text
+Regex      = Regex (Numbered Move) ℤ ℤ Bool Bool Text Tree
 RegexWrong = RegexWrong ℤ Text
 Match      = Match {start : ℤ, end : ℤ, found : Text, groups : List (Maybe Text)}
 Range      = Range ℤ ℤ
@@ -63,11 +65,11 @@ law regex_from
 
 prepared : Tree × ℤ → Regex
   tree, count ↦ laid (Built (put_number Bare 0 Found) 1) (Group 0 tree) 0 ▷ (Built moves _, start ↦
-      Regex moves start count False False (required tree))
+      Regex moves start count False False (required tree) tree)
 
 required_text : Regex → Text
-  Regex _ _ _ True _ _      ↦ ""
-  Regex _ _ _ False _ must  ↦ must
+  Regex _ _ _ True _ _ _      ↦ ""
+  Regex _ _ _ False _ must _  ↦ must
 
 required : Tree → Text
   tree ↦ pieces tree ("", "") ▷ (current, best ↦ longer current best)
@@ -86,9 +88,9 @@ pieces : Tree × (Text × Text) → Text × Text
   _, (current, best)                      ↦ ("", longer current best)
 
 possible : Regex × Text → Bool
-  Regex _ _ _ _ _ "", _        ↦ True
-  Regex _ _ _ False _ must, t  ↦ place_of_all (bytes t) (bytes must) 0 ≠ None
-  Regex _ _ _ True _ must, t   ↦ scalars must ≠ #(bytes must)
+  Regex _ _ _ _ _ "" _, _        ↦ True
+  Regex _ _ _ False _ must _, t  ↦ place_of_all (bytes t) (bytes must) 0 ≠ None
+  Regex _ _ _ True _ must _, t   ↦ scalars must ≠ #(bytes must)
       ∨ scalars t ≠ #(bytes t)
       ∨ place_of_all (lower_bytes (bytes t)) (lower_bytes (bytes must)) 0 ≠ None
 
@@ -106,10 +108,10 @@ literal : Text → Regex
   t ↦ prepared (fold (t ▷ characters) Nothing (tree, c ↦ after tree (One False [single c]))) 0
 
 ignoring_case : Regex → Regex
-  Regex moves start count _ word must ↦ Regex moves start count True word must
+  Regex moves start count _ word must tree ↦ Regex moves start count True word must tree
 
 whole_words : Regex → Regex
-  Regex moves start count loose _ must ↦ Regex moves start count loose True must
+  Regex moves start count loose _ must tree ↦ Regex moves start count loose True must tree
 
 word_char : Maybe Char → Bool
   None    ↦ False
@@ -345,13 +347,14 @@ is_letter : Maybe Char → Bool
 inside : List Range × ℤ → Bool
   ranges, n ↦ lists.any ranges (Range low high ↦ n ≥ low ∧ n ≤ high)
 
-searched : Regex × ℤ × Maybe Char × List Char × List Thread × Maybe (Numbered ℤ)
+searched : Regex × ℤ × Maybe Char × List Char × List Thread × Maybe (Numbered ℤ) × ℤ
     → Maybe (Numbered ℤ)
-  _, _, _, _, [], Some best  ↦ Some best
-  Regex moves start count loose word must, at, before, cs, threads, best  ↦ cs ▷ (
-      c ∷ rest ↦
-          searched (Regex moves start count loose word must) (at + 1) (Some c) rest next found;
-      []       ↦ found)
+  _, _, _, _, [], Some best, _  ↦ Some best
+  Regex moves start count loose word must tree, at, before, cs, threads, best, stop  ↦ cs ▷ (
+      c ∷ rest ↦ searched (Regex moves start count loose word must tree) (at + 1) (Some c) rest next
+          found stop
+          when at ≠ stop;
+      _        ↦ found)
       where turn            = Turn at before cs,
             (seen, partial) = fold threads (Bare, []) ((visited, all), Thread pc marks ↦
                 opened moves turn pc marks visited all),
@@ -395,15 +398,17 @@ same_case : Char × ℤ → Bool
       when n ∈ 0‥0xd7ff ∪ 0xe000‥0x10ffff
   _, _  ↦ False
 
-match_from : Regex × Turn → Maybe Match
-  Regex moves start count loose word must, turn ↦
-      searched (Regex moves start count loose word must) turn.at turn.before turn.rest [] None ▷ (
-          Some marks ↦ Some (Match {
-              start = mark_at marks 0,
-              end = mark_at marks 1,
-              found = slice turn marks 0,
-              groups = map (lists.range 1 count) (k ↦ group_in turn marks k)});
-          None       ↦ None)
+match_from : Regex × Turn × ℤ → Maybe Match
+  Regex moves start count loose word must tree, turn, stop ↦
+      searched (Regex moves start count loose word must tree) turn.at turn.before turn.rest [] None
+              stop
+          ▷ (
+              Some marks ↦ Some (Match {
+                  start = mark_at marks 0,
+                  end = mark_at marks 1,
+                  found = slice turn marks 0,
+                  groups = map (lists.range 1 count) (k ↦ group_in turn marks k)});
+              None       ↦ None)
 
 mark_at : Numbered ℤ × ℤ → ℤ
   marks, k ↦ find_number marks k ▷ (Some n ↦ n; None ↦ -1)
@@ -427,19 +432,362 @@ characters : Char ⇝ Char
 begun : Text → Turn
   t ↦ Turn {at = 0, before = None, rest = t ▷ characters}
 
+Direction = Forward ⊎ Backward ⊎ Probe
+State     = State {active : List ℤ, previous : Maybe Char, restart : Bool}
+Machine   = Machine {
+    moves : Numbered Move,
+    start : ℤ,
+    loose : Bool,
+    word : Bool,
+    direction : Direction,
+    classes : Array Byte,
+    width : ℕ,
+    limit : 2‥126}
+Cache     = Cache {
+    states : List State,
+    by_id : Numbered State,
+    table : Array Byte,
+    wide : Numbered Byte,
+    used : ℕ,
+    weight : ℕ}
+Walker    = Walker {machine : Machine, cache : Cache, state : ℕ, best : ℤ, extent : ℕ}
+Cursor    = Cursor Walker (Array Byte)
+
+backwards : Tree → Tree
+  Then a b                ↦ Then (backwards b) (backwards a)
+  Or a b                  ↦ Or (backwards a) (backwards b)
+  Group _ t               ↦ backwards t
+  Many t least most more  ↦ Many (backwards t) least most more
+  Begin                   ↦ Finish
+  Finish                  ↦ Begin
+  t                       ↦ t
+
+cuts : Tree × Numbered 𝟙 → Numbered 𝟙
+  Then a b, marks      ↦ cuts b (cuts a marks)
+  Or a b, marks        ↦ cuts b (cuts a marks)
+  Many t _ _ _, marks  ↦ cuts t marks
+  Group _ t, marks     ↦ cuts t marks
+  One _ ranges, marks  ↦
+      fold ranges marks (set, Range a b ↦ put_number (put_number set a ()) (b + 1) ())
+  _, marks             ↦ marks
+
+columns : Numbered 𝟙 × ℕ × ℕ × List Byte → Array Byte × ℕ
+  _, 128, k, ids    ↦ (array_of (reverse ids), k + 1)
+  marks, i, k, ids  ↦ columns marks (i + 1) col ((col mod 256) ∷ ids)   when i < 128
+      where col = i > 0 ∧ find_number marks i ≠ None ▷ (True ↦ k + 1; False ↦ k)
+  _, _, _, _        ↦ ([], 1)
+
+machine : Regex × Direction × 2‥126 → Machine
+  Regex moves start _ loose word _ tree, dir, limit ↦
+      Machine program entry loose word dir ids width limit
+      where (program, entry) = dir ▷ (
+                Backward ↦ laid (Built (put_number Bare 0 Found) 1) (backwards tree) 0
+                    ▷ (Built built _, pc ↦ (built, pc));
+                _        ↦ (moves, start)),
+            (ids, width)     = loose ▷ (
+                True  ↦ (bytes "", 128);
+                False ↦ columns (cuts tree (cuts (One False letters) Bare)) 0 0 [])
+
+category : Bool × Maybe Char → Maybe Char
+  _, None       ↦ None
+  _, Some c     ↦ Some 'a'   when inside letters (code c)
+  True, Some c  ↦ Some 'é'   when word_char (Some c)
+  _, _          ↦ Some ' '
+
+initial_state : Machine × Maybe Char → State
+  m, before ↦ State [] (category m.word before) True
+
+new_cache : Machine × State → Cache
+  m, state ↦ Cache [state] (put_number Bare 1 state) (freeze (array ((m.limit + 1) * m.width) 0))
+      Bare 0 (#state.active)
+
+started : Machine × Maybe Char → Walker
+  m, before ↦ Walker m (new_cache m (initial_state m before)) 1 (-1) 0
+
+advance : Machine × State × Maybe Char → State × Bool
+  m, s, c ↦ accepted m c (reverse ready) [] False ▷ (active, hit ↦
+      (State active (category m.word c) (s.restart ∧ ¬ hit ∧ m.direction ≠ Backward), hit))
+      where turn            = Turn (s.previous = None ▷ (True ↦ 0; False ↦ 1)) s.previous (c ▷ (
+                None    ↦ [];
+                Some ch ↦ [ch])),
+            (seen, partial) = fold s.active (Bare, []) ((visited, all), pc ↦
+                opened m.moves turn pc Bare visited all),
+            ready           = s.restart ∧ ¬ (m.word ∧ word_char s.previous) ▷ (
+                True  ↦ opened m.moves turn m.start Bare seen partial ▷ (_, all ↦ all);
+                False ↦ partial)
+
+accepted : Machine × Maybe Char × List Thread × List ℤ × Bool → List ℤ × Bool
+  _, _, [], next, hit                  ↦ (reverse next, hit)
+  m, c, Thread pc _ ∷ rest, next, hit  ↦ (find_number m.moves pc, c) ▷ (
+      Some Found, _ ↦ m.direction ▷ (
+          Backward ↦ accepted m c rest next True;
+          _        ↦ (reverse next, True))
+          when ¬ (m.word ∧ word_char c);
+      Some (Eat but ranges dest), Some sign ↦ accepted m c rest (dest ∷ next) hit
+          when accepts ranges sign m.loose ≠ but;
+      _, _          ↦ accepted m c rest next hit)
+
+state_id : List State × State × ℤ → ℤ
+  [], _, _             ↦ 0
+  s ∷ rest, target, n  ↦ s = target ▷ (True ↦ n; False ↦ state_id rest target (n - 1))
+
+registered : Machine × Cache × State → Cache × ℕ × Bool
+  _, cache, State [] _ False  ↦ (cache, 127, False)
+  m, cache, state             ↦ state_id cache.states state (#cache.states) ▷ (
+      n ↦ (cache, n, False) when n > 0 ∧ cache.used < 512;
+      _ ↦ (new_cache m state, 1, True)
+          when #cache.states ≥ m.limit ∨ cache.used ≥ 512 ∨ cache.weight + #state.active > 100000;
+      _ ↦ (
+          cache {
+              states = state ∷ cache.states,
+              by_id = put_number cache.by_id next state,
+              weight = cache.weight + #state.active},
+          next,
+          False))
+      where next = #cache.states + 1
+
+column : Array Byte × ℕ → ℕ
+  ids, n  ↦ item_at ids n   when n < #ids
+  _, n    ↦ n
+
+saved_transition : Machine × Cache × ℕ × ℕ × Byte → Cache
+  _, cache, id, n, value  ↦
+      cache {wide = put_number cache.wide (id + 128 * n) value, used = cache.used + 1}
+      when n ≥ 128
+  m, cache, id, n, value  ↦ id * m.width + column m.classes n ▷ (
+      at ↦ cache {table = freeze (put_at (thaw cache.table) at value)} when at < #cache.table;
+      _  ↦ cache)
+
+transition : Machine × Cache × ℕ × Maybe Char → Cache × Byte
+  m, cache, id, c ↦ find_number cache.by_id id ▷ (
+      None       ↦ (cache, 127);
+      Some state ↦ advance m state c ▷ (next, hit ↦
+          registered m cache next
+              ▷ (made, dest, reset ↦ (
+                  c ▷ (
+                      Some sign ↦
+                          saved_transition m made id (code sign mod 0x110000) (value mod 256)
+                          when ¬ reset;
+                      _         ↦ made),
+                  value)
+                  where value = (dest + (hit ▷ (True ↦ 128; False ↦ 0))) mod 256)))
+
+fast : Array Byte × Array Byte × ℕ × Array Byte × ℕ × ℕ × ℕ → ℕ × ℕ
+  ids, table, width, b, at, stop, id  ↦ item_at b at ▷ (
+      n ↦ id * width + column ids n ▷ (
+          index ↦ item_at table index ▷ (
+              dest ↦ fast ids table width b (at + 1) stop dest when dest > 0 ∧ dest < 127;
+              _    ↦ (at, id))
+              when index < #table;
+          _     ↦ (at, id))
+          when n < 128;
+      _ ↦ (at, id))
+      when at < stop ∧ at < #b
+  _, _, _, _, at, _, id               ↦ (at, id)
+
+previous : Array Byte × ℕ → Maybe (Char × ℤ)
+  b, at ↦ earlier b at (at - 4)
+
+earlier : Array Byte × ℕ × ℤ → Maybe (Char × ℤ)
+  _, at, pos  ↦ None   when pos ≥ at
+  b, at, pos  ↦ decoded_at b pos ▷ (
+      Some (c, size) ↦ Some (c, size) when pos + size = at;
+      _              ↦ earlier b at (pos + 1))
+
+edge_at : Array Byte × ℕ × Bool → Maybe Char
+  b, at, back ↦ (back ▷ (True ↦ previous b at; False ↦ decoded_at b at)) ▷ (
+      Some (c, _) ↦ Some c;
+      None        ↦ None)
+
+crossed : Walker × ℕ × Maybe Char → Walker
+  Walker m cache id best _, at, c ↦ (stored ▷ (
+          Some value ↦ (cache, value);
+          None       ↦ transition m cache id c))
+      ▷ (made, value ↦ Walker m made (value mod 128) (value ≥ 128 ▷ (True ↦ at; False ↦ best)) at)
+      where stored = c ▷ (
+                None    ↦ None;
+                Some ch ↦ find_number cache.wide (id + 128 * code ch) when code ch ≥ 128;
+                Some ch ↦ id * m.width + column m.classes (code ch mod 128) ▷ (
+                    ix ↦ item_at cache.table ix ▷ (0 ↦ None; v ↦ Some v) when ix < #cache.table;
+                    _  ↦ None))
+
+stopped : Walker → Bool
+  w ↦ w.state = 127 ∨ w.machine.direction = Probe ∧ w.best ≥ 0
+
+forward : Walker × Array Byte × ℕ × ℕ → Walker
+  shrinks _, _, at, stop ↦ stop - at
+  w, _, at, stop  ↦ w   when at ≥ stop ∨ stopped w
+  w, b, at, stop  ↦ fast w.machine.classes w.cache.table w.machine.width b at stop w.state ▷ (
+      pos, id ↦ w {state = id, extent = pos} when pos ≥ stop;
+      pos, id ↦ decoded_at b pos ▷ (
+          Some (c, n) ↦ forward (crossed (w {state = id}) pos (Some c)) b (pos + n) stop
+              when pos + n > at;
+          _           ↦ w {state = id}))
+
+backward : Walker × Array Byte × ℕ × ℕ → Walker
+  shrinks _, _, at, _ ↦ at
+  w, _, at, low  ↦ w   when at ≤ low ∨ stopped w
+  w, b, at, low  ↦ previous b at ▷ (
+      Some (c, n) ↦ backward (crossed w at (Some c)) b (at - n) low when n > 0 ∧ n ≤ at;
+      _           ↦ w)
+
+closed_walk : Walker × ℕ × Maybe Char → ℤ
+  w, _, _   ↦ w.best   when stopped w
+  w, at, c  ↦ (crossed w at c).best
+
+span : Regex × Array Byte × ℕ × 2‥126 → Maybe (ℕ × ℕ × ℕ)
+  r, b, low, limit ↦ closed_walk w (#b) None ▷ (
+      end ↦ closed_walk
+              (backward (started (machine r Backward limit) (edge_at b end False)) b end low) low
+              (edge_at b low True)
+          ▷ (start ↦ Some (start, end, w.extent) when start ≥ low ∧ start ≤ end; _ ↦ None)
+          when end ≥ low ∧ end ≤ #b;
+      _   ↦ None)
+      where w = forward (started (machine r Forward limit) (edge_at b low True)) b low (#b)
+
+cursor : Regex → Cursor
+  r ↦ Cursor (started (machine r Probe 126) None) []
+
+feed : Cursor × Array Byte → Cursor
+  Cursor w pending, b  ↦ feed_part w (pending ⧺ b)   when #pending > 0
+  Cursor w _, b        ↦ feed_part w b
+
+feed_part : Walker × Array Byte → Cursor
+  w, b  ↦ previous b (#b) ▷ (
+      Some ('�', n) ↦ Cursor (forward w b 0 (#b - n)) (part b (#b - n) n) when n > 0 ∧ n ≤ #b;
+      _             ↦ Cursor (forward w b 0 (#b)) [])
+      when #b > 0 ∧ item_at b (#b - 1) ≥ 128
+  w, b  ↦ Cursor (forward w b 0 (#b)) []
+
+finished : Cursor → Bool
+  Cursor w tail ↦ closed_walk (forward w tail 0 (#tail)) (#tail) None ≥ 0
+
+matches_bytes : Regex × Array Byte → Bool
+  r, b ↦ closed_walk (forward (started (machine r Probe 126) None) b 0 (#b)) (#b) None ≥ 0
+
+captured : Regex × Array Byte × ℕ × ℕ × ℤ → Match
+  Regex _ _ 0 _ _ _ _, b, start, end, offset  ↦
+      Match offset (offset + scalars part_text) part_text []
+      where part_text = portion b start end
+  r, b, start, end, offset                    ↦
+      match_from r (Turn offset (edge_at b start True) (characters_in ⧺ after_end))
+              (offset + scalars part_text)
+          ▷ (Some found ↦ found; None ↦ Match offset (offset + scalars part_text) part_text [])
+      where part_text     = portion b start end,
+            characters_in = part_text ▷ characters,
+            after_end     = edge_at b end False ▷ (Some c ↦ [c]; None ↦ [])
+
+portion : Array Byte × ℕ × ℕ → Text
+  b, a, z  ↦ lossy_text (part b a (z - a))   when z ≥ a ∧ z ≤ #b
+  _, _, _  ↦ ""
+
+located : Regex × Array Byte × 2‥126 → Maybe Match
+  r, b, limit ↦ span r b 0 limit ▷ (
+      Some (a, z, _) ↦ Some (captured r b a z (scalars (portion b 0 a)));
+      None           ↦ None)
+
 first_match : Regex × Text → Maybe Match
-  r, t  ↦ match_from r (begun t)   when possible r t
+  r, t  ↦ located r (bytes t) 126   when possible r t
   _, _  ↦ None
 
 matches : Regex × Text → Bool
-  r, t ↦ first_match r t ≠ None
+  r, t ↦ possible r t ∧ matches_bytes r (bytes t)
+
+count_matches : Regex × Array Byte → ℕ
+  r, b ↦ fold_spans r b 0 0 0 (n, _, _, _ ↦ n + 1)
 
 all_matches : Regex × Text → List Match
-  r, t  ↦ begun t ▷ (Turn at before rest ↦ matches_from r at before rest)   when possible r t
+  r, t  ↦ reverse
+      (fold_spans r (bytes t) 0 0 [] (found, a, z, offset ↦
+          captured r (bytes t) a z offset ∷ found))
+      when possible r t
   _, _  ↦ []
 
+fold_spans : ∀ A. Regex × Array Byte × ℕ × ℤ × A × (A × ℕ × ℕ × ℤ → A) → A
+  shrinks _, b, low, _, _, _ ↦ #b - low
+  _, b, low, _, state, _          ↦ state   when low > #b
+  r, b, low, offset, state, step  ↦ span r b low 126 ▷ (
+      None                ↦ state;
+      Some (a, z, extent) ↦ next_start b a z ▷ (
+          next ↦ gather (remaining r b next) b next next (offset + scalars (portion b low next))
+              made step
+              when next > low ∧ next ≤ #b ∧ extent - next > 256 + next - low;
+          next ↦ fold_spans r b next (offset + scalars (portion b low next)) made step
+              when next > low ∧ next ≤ #b;
+          _    ↦ made)
+          where made = step state a z (offset + scalars (portion b low a)))
+
+roots : Numbered Move × Numbered 𝟙 → Numbered 𝟙
+  Bare, seen           ↦ seen
+  Fork move a b, seen  ↦ roots b (roots a (move ▷ (
+      Some (Eat _ _ pc) ↦ put_number seen pc ();
+      _                 ↦ seen)))
+
+indices : Numbered 𝟙 × ℤ × ℤ × List ℤ → List ℤ
+  Bare, _, _, found                  ↦ found
+  Fork here a b, base, scale, found  ↦
+      indices b (base + 2 * scale) (scale * 2) (indices a (base + scale) (scale * 2) (here ▷ (
+          Some _ ↦ base ∷ found;
+          _      ↦ found)))
+
+winner : Machine × List Thread × Maybe Char × ℕ × Numbered ℕ → Maybe ℕ
+  _, [], _, _, _                      ↦ None
+  m, Thread pc _ ∷ rest, c, at, ends  ↦ (find_number m.moves pc, c) ▷ (
+      Some Found, _ ↦ Some at when ¬ (m.word ∧ word_char c);
+      Some (Eat but ranges next), Some ch ↦ find_number ends next ▷ (
+          None ↦ winner m rest c at ends;
+          hit  ↦ hit)
+          when accepts ranges ch m.loose ≠ but;
+      _, _          ↦ winner m rest c at ends)
+
+suffixes : Machine × List ℤ × Array Byte × ℕ × ℕ × Maybe Char × Numbered ℕ × List (ℕ × ℕ)
+    → List (ℕ × ℕ)
+  shrinks _, _, _, at, _, _, _, _ ↦ at
+  m, pcs, b, at, low, c, ends, found  ↦ prior ▷ (
+      Some (ch, n) ↦ suffixes m pcs b (at - n) low (Some ch) now more
+          when n > 0 ∧ n ≤ at ∧ at > low;
+      _            ↦ more)
+      where prior  = previous b at,
+            before = prior ▷ (Some (ch, _) ↦ Some ch; None ↦ None),
+            turn   = Turn at before (c ▷ (Some ch ↦ [ch]; None ↦ [])),
+            now    = fold pcs Bare (made, pc ↦
+                opened m.moves turn pc Bare Bare [] ▷ (_, ready ↦
+                    winner m (reverse ready) c at ends ▷ (
+                        Some end ↦ put_number made pc end;
+                        None     ↦ made))),
+            more   = find_number now m.start ▷ (
+                Some end ↦ (at, end) ∷ found when ¬ (m.word ∧ word_char before);
+                _        ↦ found)
+
+remaining : Regex × Array Byte × ℕ → List (ℕ × ℕ)
+  r, b, low ↦ suffixes m pcs b (#b) low None Bare []
+      where m   = machine r Forward 126,
+            pcs = indices (roots m.moves (put_number Bare m.start ())) 0 1 []
+
+gather : ∀ A. List (ℕ × ℕ) × Array Byte × ℤ × ℕ × ℤ × A × (A × ℕ × ℕ × ℤ → A) → A
+  [], _, _, _, _, state, _                          ↦ state
+  (a, z) ∷ rest, b, low, last, offset, state, step  ↦
+      gather rest b (next_start b a z) a here (step state a z here) step
+      when low ≤ a
+      where here = offset + scalars (portion b last a)
+  _ ∷ rest, b, low, last, offset, state, step       ↦ gather rest b low last offset state step
+
+law remaining
+  ∀ a : Byte, b : Byte, c : Byte, loose : Bool, word : Bool, t : Text.
+      reverse
+              (gather (remaining r data 0) data 0 0 0 [] (found, start, end, offset ↦
+                  captured r data start end offset ∷ found))
+          = matches_from r 0 None (source ▷ characters)
+      where source = "aab" ⧺ t ⧺ "É!",
+            data   = bytes source,
+            r      = sample_pattern a b c loose word
+
+next_start : Array Byte × ℕ × ℕ → ℤ
+  b, a, z  ↦ decoded_at b z ▷ (Some (_, n) ↦ z + n; None ↦ z + 1)   when a = z
+  _, _, z  ↦ z
+
 matches_from : Regex × ℤ × Maybe Char × List Char → List Match
-  r, at, before, rest ↦ match_from r (Turn at before rest) ▷ (
+  r, at, before, rest ↦ match_from r (Turn at before rest) (-1) ▷ (
       Some found ↦ found
           ∷ (rest ▷ (
               []       ↦ [];
@@ -505,3 +853,52 @@ law replaced
 
 law split_by
   ∀ t. join (split_by (regex_from ",") t) "," = t
+
+sample_atom : ℤ → Text
+  n ↦ n mod 14 ▷ (
+      0  ↦ "a";
+      1  ↦ "[a-z]";
+      2  ↦ "(a|ab)";
+      3  ↦ "(a*)";
+      4  ↦ "[^b]";
+      5  ↦ "\\b";
+      6  ↦ "é";
+      7  ↦ "^";
+      8  ↦ "$";
+      9  ↦ ".";
+      10 ↦ "\\W";
+      11 ↦ "(b?)";
+      12 ↦ "�";
+      _  ↦ "a?")
+
+sample_part : Byte → Text
+  n ↦ "(?:" ⧺ sample_atom n ⧺ ")"
+      ⧺ (n / 14 mod 7 ▷ (0 ↦ "*"; 1 ↦ "+?"; 2 ↦ "?"; 3 ↦ "{1,2}"; 4 ↦ "*?"; _ ↦ ""))
+
+sample_pattern : Byte × Byte × Byte × Bool × Bool → Regex ✗ RegexWrong
+  a, b, c, loose, word ↦
+      regex_from
+          (sample_part a ⧺ sample_part b ⧺ (c < 128 ▷ (True ↦ "|"; False ↦ "")) ⧺ sample_part c)
+      ▷ (r ↦
+          (loose ▷ (True ↦ ignoring_case r; False ↦ r)) ▷ (p ↦ word ▷ (
+              True  ↦ whole_words p;
+              False ↦ p)))
+
+law located
+  ∀ a : Byte, b : Byte, c : Byte, loose : Bool, word : Bool, raw : Array Byte.
+      located r data 2 = match_from r (begun t) (-1)
+          ∧ all_matches r t = expected
+          ∧ count_matches r data = #expected
+          ∧ matches_bytes r data = (expected ≠ [])
+          ∧ finished (feed (feed (cursor r) prefix) suffix) = (expected ≠ [])
+      where r        = sample_pattern a b c loose word,
+            prefix   = bytes "Aabé " ⧺ raw ⧺ [226],
+            suffix   = [130, 172, 255] ⧺ bytes "baba",
+            data     = prefix ⧺ suffix,
+            t        = lossy_text data,
+            expected = matches_from r 0 None (t ▷ characters)
+
+law feed
+  ∀ a : Array Byte, b : Array Byte.
+      finished (feed (feed (cursor r) a) b) = matches r (lossy_text (a ⧺ b))
+      where r = regex_from "^.*(�|é|猫)$"

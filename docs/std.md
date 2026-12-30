@@ -356,6 +356,24 @@ empty text when no such shortcut is known. Use it to select candidate lines
 before decoding them. If decoding can insert replacement characters, skip
 the filter when the literal includes one.
 
+For raw bytes, `matches_bytes r buffer` answers yes or no. Use
+`count_matches r buffer` to count non-overlapping matches, including
+empty matches. Both interpret malformed UTF-8 as `lossy_text` does.
+
+For a pattern that spans reads, start with `cursor r`, pass each block to
+`feed cursor block` and call `finished cursor` at end of input. Blocks may
+split a character. The cursor retains at most three trailing bytes. A
+chunk boundary is neither a word boundary nor an end anchor.
+
+Search caches transitions between ordered sets of instructions. The cache
+is local to a search, holds up to 126 states and 512 non-ASCII transitions
+and resets without losing the live state. Forward search chooses the end,
+reverse search the earliest compatible start. Only captures need the
+original thread matcher inside the span. If repeated searches would scan
+long overlapping suffixes, one backward pass records their winning ends.
+For a fixed expression this keeps the time linear in input length. That
+fallback uses space proportional to the number of possible starts.
+
 ## Opening a file below a folder
 
 Use `disk_entry` from `std/system/file` to open the starting folder. Pass
