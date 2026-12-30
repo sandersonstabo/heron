@@ -6,9 +6,9 @@ gives Column ⊎, Format ⊎, Said ⊎, BadMessage ⊎, Reader, reader, read_mor
 
 use std/crypto/scram
 use std/data/arriving
-use std/data/bytes (big_bytes, joined, lossy_text, scan_to)
+use std/data/bytes (DoesNotFit, big_bytes, big_exact, joined, lossy_text, place_of, scan_to)
 use std/inner/numbers (big_number)
-use std/data/list (any, is_empty)
+use std/data/list (any, is_empty, try_map)
 use std/encoding/hex
 use std/hash/blocks (Hidden)
 use std/hash/md5 as md5
@@ -241,71 +241,89 @@ rows_changed : Text → Maybe ℤ
       w ∷ _ ↦ whole w ▷ (n ↦ Some n; ✗ _ ↦ None);
       []    ↦ None)
 
-ended : Text → Array Byte
-  t ↦ bytes t ⧺ [0]
+whole_bytes : ℤ × ℕ → Array Byte ✗ BadMessage
+  n, size ↦ big_exact n size
+      ▷ (✗ DoesNotFit ✗ BadMessage "a number or a size does not fit into a message")
 
-sized : Array Byte → Array Byte
-  b ↦ big_bytes (#b + 4) 4 ⧺ b
+closed : Array Byte → Array Byte ✗ BadMessage
+  b ↦ place_of b 0 0 ▷ (
+      None   ↦ b ⧺ [0];
+      Some _ ✗ BadMessage "a text holds a zero, where the server would end it")
 
-tagged : Text × List (Array Byte) → Array Byte
+law closed
+  ∀ b : Array Byte. closed b ▷ (
+      made ↦ scan_to made 0 0 = #b ∧ #made = #b + 1;
+      ✗ _  ↦ scan_to b 0 0 < #b)
+
+ended : Text → Array Byte ✗ BadMessage
+  t ↦ closed (bytes t)
+
+sized : Array Byte → Array Byte ✗ BadMessage
+  b ↦ whole_bytes (#b + 4) 4 ⧺ b
+
+tagged : Text × List (Array Byte) → Array Byte ✗ BadMessage
   kind, parts ↦ bytes kind ⧺ sized (joined parts)
 
-startup : List (Text × Text) → Array Byte
-  settings ↦ sized
-      (joined
-          ([big_bytes 196608 4] ⧺ map settings (name, value ↦ ended name ⧺ ended value) ⧺ [zero]))
+startup : List (Text × Text) → Array Byte ✗ BadMessage
+  settings ↦ sized (joined ([big_bytes 196608 4] ⧺ try_map settings setting_bytes ⧺ [zero]))
 
-tls_request : Array Byte = sized (big_bytes 80877103 4)
+setting_bytes : Text × Text → Array Byte ✗ BadMessage
+  "", _        ✗ BadMessage "a setting has no name"
+  name, value  ↦ ended name ⧺ ended value
 
-cancel : ℤ × Array Byte → Array Byte
-  process, secret_key ↦ sized (big_bytes 80877102 4 ⧺ big_bytes process 4 ⧺ secret_key)
+tls_request : Array Byte = [0, 0, 0, 8, 4, 210, 22, 47]
 
-query : Text → Array Byte
+cancel : ℤ × Array Byte → Array Byte ✗ BadMessage
+  process, secret_key ↦ sized (big_bytes 80877102 4 ⧺ whole_bytes process 4 ⧺ secret_key)
+
+query : Text → Array Byte ✗ BadMessage
   t ↦ tagged "Q" [ended t]
 
-parse : Text × Text × List ℤ → Array Byte
+parse : Text × Text × List ℤ → Array Byte ✗ BadMessage
   name, statement, types ↦ tagged "P"
-      ([ended name, ended statement, big_bytes (#types) 2] ⧺ map types (n ↦ big_bytes n 4))
+      ([ended name, ended statement, whole_bytes (#types) 2] ⧺ try_map types (n ↦ whole_bytes n 4))
 
-bind : Text × Text × List (Maybe (Array Byte) × Format) × List Format → Array Byte
+bind : Text × Text × List (Maybe (Array Byte) × Format) × List Format → Array Byte ✗ BadMessage
   portal, statement, values, results ↦ tagged "B"
-      ([ended portal, ended statement, big_bytes (#values) 2]
-          ⧺ map values (_, format ↦ format_bytes format) ⧺ [big_bytes (#values) 2]
-          ⧺ map values (value, _ ↦ cell_bytes value) ⧺ [big_bytes (#results) 2]
+      ([ended portal, ended statement, whole_bytes (#values) 2]
+          ⧺ map values (_, format ↦ format_bytes format) ⧺ [whole_bytes (#values) 2]
+          ⧺ try_map values (value, _ ↦ cell_bytes value) ⧺ [whole_bytes (#results) 2]
           ⧺ map results format_bytes)
 
 format_bytes : Format → Array Byte
   Textual  ↦ [0, 0]
   Binary   ↦ [0, 1]
 
-cell_bytes : Maybe (Array Byte) → Array Byte
+cell_bytes : Maybe (Array Byte) → Array Byte ✗ BadMessage
   None    ↦ [255, 255, 255, 255]
-  Some b  ↦ big_bytes (#b) 4 ⧺ b
+  Some b  ↦ #b > 2147483647 ▷ (
+      True  ✗ BadMessage "a value is too large";
+      False ↦ big_bytes (#b) 4 ⧺ b)
 
-describe_statement : Text → Array Byte
+describe_statement : Text → Array Byte ✗ BadMessage
   name ↦ tagged "D" [bytes "S", ended name]
 
-describe_portal : Text → Array Byte
+describe_portal : Text → Array Byte ✗ BadMessage
   name ↦ tagged "D" [bytes "P", ended name]
 
-execute : Text × ℤ → Array Byte
+execute : Text × (0‥2147483647) → Array Byte ✗ BadMessage
   portal, most ↦ tagged "E" [ended portal, big_bytes most 4]
 
-close_statement : Text → Array Byte
+close_statement : Text → Array Byte ✗ BadMessage
   name ↦ tagged "C" [bytes "S", ended name]
 
-close_portal : Text → Array Byte
+close_portal : Text → Array Byte ✗ BadMessage
   name ↦ tagged "C" [bytes "P", ended name]
 
-sync : Array Byte = tagged "S" []
-flush : Array Byte = tagged "H" []
-copy_done : Array Byte = tagged "c" []
-terminate : Array Byte = tagged "X" []
+sync : Array Byte = [83, 0, 0, 0, 4]
+flush : Array Byte = [72, 0, 0, 0, 4]
+copy_done : Array Byte = [99, 0, 0, 0, 4]
+terminate : Array Byte = [88, 0, 0, 0, 4]
 
-copy_data : Array Byte → Array Byte
+copy_data : Array Byte → Array Byte ✗ BadMessage
   b ↦ tagged "d" [b]
 
-copy_fail : Text → Array Byte
+copy_fail : Text → Array Byte ✗ BadMessage
   why ↦ tagged "f" [ended why]
 
 login : Text × Array Hidden × Text × Binding × Bool → Login
@@ -318,29 +336,31 @@ login : Text × Array Hidden × Text × Binding × Bool → Login
       client = None,
       proven = True}
 
+answered : (𝟙 → Array Byte ✗ BadMessage) → Array Byte ✗ Refused
+  content ↦ tagged "p" [content ()] ▷ (✗ BadMessage why ✗ Refused why)
+
 logged : Login × Said → LoginStep ✗ Refused
   l, said ↦ said ▷ (
       LoggedIn        ↦ l.proven ▷ (
           True  ↦ Entered;
           False ✗ Refused "the server never proved that it knows the password");
       WantsPlain      ↦ l.plain ▷ (
-          True  ↦ Answer l (tagged "p" [revealed_bytes l.password, zero]);
+          True  ↦ Answer l (answered (_ ↦ closed (revealed_bytes l.password)));
           False ✗ Refused "the server wants the password in the open");
-      WantsMd5 salt   ↦ Answer l
-          (tagged "p" [ended
-              ("md5"
-                  ⧺ to_hex
-                      (md5.digest
-                          (bytes (to_hex (md5.digest (revealed_bytes l.password ⧺ bytes l.user)))
-                              ⧺ salt)))]);
+      WantsMd5 salt   ↦ "md5"
+              ⧺ to_hex
+                  (md5.digest
+                      (bytes (to_hex (md5.digest (revealed_bytes l.password ⧺ bytes l.user)))
+                          ⧺ salt))
+          ▷ (proof ↦ Answer l (answered (_ ↦ ended proof)));
       WantsProof ways ↦
           way_for l ways ▷ (way, binding ↦
           client_first "" l.nonce binding ▷ (client, first ↦
           Answer (l {client = Some client, proven = False})
-              (tagged "p" [ended way, big_bytes (#bytes first) 4, bytes first])));
+              (answered (_ ↦ joined [ended way, whole_bytes (#bytes first) 4, bytes first]))));
       ProofGoesOn b   ↦ l.client ▷ (
           Some client ↦ client_final sha256.method client l.password (lossy_text b) ▷ (
-              client, final   ↦ Answer (l {client = Some client}) (tagged "p" [bytes final]);
+              client, final   ↦ Answer (l {client = Some client}) (answered (_ ↦ bytes final));
               ✗ NotProven why ✗ Refused why);
           None        ✗ Refused "the server answers a question nobody asked");
       ProofEnds b     ↦ l.client ▷ (
@@ -544,7 +564,7 @@ value_bytes : ℤ × Value → Maybe (Array Byte) ✗ BadMessage
           21   ↦ Some (fitted n 2);
           23   ↦ Some (fitted n 4);
           20   ↦ Some (fitted n 8);
-          26   ↦ Some (big_bytes n 4);
+          26   ↦ Some (whole_bytes n 4);
           1700 ↦ Some (numeric_bytes n 0);
           _    ✗ BadMessage "a value does not fit its type");
       Fraction x               ↦ type ▷ (
@@ -557,7 +577,9 @@ value_bytes : ℤ × Value → Maybe (Array Byte) ✗ BadMessage
           1700 ↦ Some (endless_numeric t);
           _    ↦ Some (bytes t));
       Raw b                    ↦ Some b;
-      Unique b                 ↦ right_type type [2950] ▷ (_ ↦ Some b);
+      Unique b                 ↦ right_type type [2950] ▷ (_ ↦ #b = 16 ▷ (
+          True  ↦ Some b;
+          False ✗ BadMessage "a value does not fit its type"));
       Instant n                ↦
           right_type type [1114, 1184] ▷ (_ ↦ Some (fitted (n - epoch_moment) 8));
       Day n                    ↦ right_type type [1082] ▷ (_ ↦ Some (fitted (n - epoch_days) 4));
@@ -609,10 +631,11 @@ dropped_zeros : List ℤ → List ℤ
 
 array_bytes : ℤ × List Value → Array Byte ✗ BadMessage
   type, values ↦ sizes_of values ▷ (sizes ↦ is_empty values ▷ (
-      True  ↦ big_bytes 0 4 ⧺ big_bytes 0 4 ⧺ big_bytes type 4;
+      True  ↦ big_bytes 0 4 ⧺ big_bytes 0 4 ⧺ whole_bytes type 4;
       False ↦ joined
-              ([big_bytes (#sizes) 4, big_bytes 1 4, big_bytes type 4]
-                  ⧺ map sizes (n ↦ big_bytes n 4 ⧺ big_bytes 1 4)) ⧺ cells_of type values sizes))
+              ([big_bytes (#sizes) 4, big_bytes 1 4, whole_bytes type 4]
+                  ⧺ try_map sizes (n ↦ whole_bytes n 4 ⧺ big_bytes 1 4))
+          ⧺ cells_of type values sizes))
 
 sizes_of : List Value → List ℤ
   values ↦ #values ∷ (values ▷ (Items _ inner ∷ _ ↦ sizes_of inner; _ ↦ []))

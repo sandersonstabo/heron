@@ -108,8 +108,9 @@ started : Connection × Config → Task Session ✗ Error needs SecureStream, en
     random ← 18 @ entropy
     login  = wire.login c.user c.password (to_base64 random) (binding stream) False
     s      = Session line stream (wire.reader 2147483647) c.milliseconds []
-    s      ← sent s
-        (wire.startup [("user", c.user), ("database", c.database), ("client_encoding", "UTF8")])
+    first  = wire.startup [("user", c.user), ("database", c.database), ("client_encoding", "UTF8")]
+        ▷ (✗ wire.BadMessage why ✗ Protocol why)
+    s      ← sent s first
     ⇒ greeting s login Starting []
 
 secured : Connection × Text × ℤ → Task Stream ✗ Error needs SecureStream
@@ -194,6 +195,11 @@ replied : Session × wire.Login × Phase × List wire.Said × Array Byte → Tas
   s, login, phase, rest, b ⇒
     s ← sent s b
     ⇒ greeting s login phase rest
+
+asked : Session × Text → Task (Session × List wire.Said) ✗ Error needs StreamIo
+  s, t ⇒
+    b = wire.query t ▷ (✗ wire.BadMessage why ✗ Protocol why)
+    ⇒ exchange s b
 
 exchange : Session × Array Byte → Task (Session × List wire.Said) ✗ Error needs StreamIo
   s, b ⇒
@@ -290,7 +296,7 @@ borrowed : ∀ A. Config × Maybe Session × Transaction A → Task (Session × 
 
 begun : ∀ A. Session × Transaction A → Task (Session × A) ✗ Error needs StreamIo
   s, job ⇒
-    (s, messages) ← exchange s (wire.query "BEGIN")
+    (s, messages) ← asked s "BEGIN"
     _             = control messages "BEGIN" 'T'
     ⇒ running s job
 
@@ -303,7 +309,7 @@ control : List wire.Said × Text × Char → 𝟙 ✗ Error
 
 running : ∀ A. Session × Transaction A → Task (Session × A) ✗ Error needs StreamIo
   s, Finish value ⇒
-    (s, messages) ← exchange s (wire.query "COMMIT") ▷ (✗ _ ✗ CommitUnknown)
+    (s, messages) ← asked s "COMMIT" ▷ (✗ _ ✗ CommitUnknown)
     _             = control messages "COMMIT" 'I' ▷ (x ↦ x; ✗ Protocol _ ✗ CommitUnknown; ✗ e ✗ e)
     ! (s, value)
   s, Abort why         ⇒ ⇒ rollback s (Aborted why)
@@ -314,7 +320,7 @@ running : ∀ A. Session × Transaction A → Task (Session × A) ✗ Error need
 
 rollback : ∀ A. Session × Error → Task A ✗ Error needs StreamIo
   s, e ⇒
-    (_, messages) ← exchange s (wire.query "ROLLBACK") ▷ (✗ _ ✗ e)
+    (_, messages) ← asked s "ROLLBACK" ▷ (✗ _ ✗ e)
     _             = control messages "ROLLBACK" 'I' ▷ (_ ↦ (); ✗ _ ✗ e)
     ✗ e
 
@@ -329,10 +335,18 @@ prepared_statement : Session × Request × List ℤ → Task (Session × Attempt
     needs StreamIo
   s, r, types ⇒
     name          = "s" ⧺ decimal (#s.prepared)
-    (s, messages) ←
-        exchange s (wire.parse name r.sql types ⧺ wire.describe_statement name ⧺ wire.sync)
+    (s, messages) ← exchange s (description_asked name r.sql types)
     result        = matches r types name messages ▷ (x ↦ x; ✗ e ↦ Rejected e)
     ! (s {prepared = (r.sql, types, name) ∷ s.prepared}, result)
+
+description_asked : Text × Text × List ℤ → Array Byte ✗ Error
+  name, sql, types ↦ wire.parse name sql types ⧺ wire.describe_statement name ⧺ wire.sync
+      ▷ (✗ wire.BadMessage why ✗ InvalidValue why)
+
+rows_asked : Text × List (Maybe (Array Byte) × wire.Format) → Array Byte ✗ Error
+  name, args ↦ wire.bind "" name args [wire.Binary] ⧺ wire.describe_portal "" ⧺ wire.execute "" 0
+          ⧺ wire.sync
+      ▷ (✗ wire.BadMessage why ✗ InvalidValue why)
 
 matches : Request × List ℤ × Text × List wire.Said → Attempt Text ✗ Error
   r, types, name, [wire.Parsed, wire.Parameters actual, shape, wire.Ready 'T']  ↦ actual = types ▷ (
@@ -354,9 +368,7 @@ executed : ∀ A. Session × Request × Text × List (Maybe (Array Byte) × wire
         × (List Cells → Transaction A ✗ Text)
     → Task (Session × A) ✗ Error needs StreamIo
   s, r, name, args, next ⇒
-    (s, messages) ← exchange s
-        (wire.bind "" name args [wire.Binary] ⧺ wire.describe_portal "" ⧺ wire.execute "" 0
-            ⧺ wire.sync)
+    (s, messages) ← exchange s (rows_asked name args)
     result        = advanced r messages next ▷ (work ↦ work; ✗ e ↦ Rejected e)
     ⇒ result ▷ (Success job ↦ running s job; Rejected e ↦ rollback s e)
 
@@ -379,12 +391,12 @@ refresh : Config × Text × List Text → Task Text ✗ Error needs Postgres
     random       ← 16 @ entropy
     name         = "describe_" ⧺ to_hex random
     s            ← connected admin
-    (s, created) ← exchange s (wire.query ("CREATE DATABASE " ⧺ name ⧺ " TEMPLATE template0"))
+    (s, created) ← asked s ("CREATE DATABASE " ⧺ name ⧺ " TEMPLATE template0")
     _            = control created "CREATE DATABASE" 'I'
     result       ← described_in (admin {database = name}) schema queries ▷ (
         t   ↦ Success t;
         ✗ e ↦ Rejected e)
-    (s, dropped) ← exchange s (wire.query ("DROP DATABASE " ⧺ name ⧺ " WITH (FORCE)"))
+    (s, dropped) ← asked s ("DROP DATABASE " ⧺ name ⧺ " WITH (FORCE)")
     ← orderly s
     _            = control dropped "DROP DATABASE" 'I'
     ! result ▷ (Success t ↦ t; Rejected e ✗ e)
@@ -396,7 +408,7 @@ described_in : Config × Text × List Text → Task Text ✗ Error needs Postgre
 
 installed : Session × Text × List Text → Task Text ✗ Error needs StreamIo, close
   s, schema, queries ⇒
-    (s, applied) ← exchange s (wire.query schema)
+    (s, applied) ← asked s schema
     _            = server_error applied ▷ (Some e ✗ e; None ↦ ())
     _            = reverse applied ▷ (
         wire.Ready 'I' ∷ _ ↦ ();
@@ -413,7 +425,7 @@ descriptions : Session × List Text × List Text → Task Text ✗ Error needs S
         ✗ Mistake _ why ✗ InvalidValue why;
         ✗ Outside _ why ✗ InvalidValue why;
         ✗ Untyped _     ✗ InvalidValue "a parameter needs a type")
-    (s, messages) ← exchange s (wire.parse "" query.sql [] ⧺ wire.describe_statement "" ⧺ wire.sync)
+    (s, messages) ← exchange s (description_asked "" query.sql [])
     line          = described_statement query.sql messages
     _             = one_of line found ▷ (
         True  ✗ InvalidValue "give each statement only once";

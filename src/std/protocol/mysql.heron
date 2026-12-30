@@ -8,16 +8,16 @@ use std/crypto/signing (PublicKey)
 use std/crypto/x509 (Pem, pem_blocks, public_key_from)
 use std/data/array (array_of)
 use std/data/arriving
-use std/data/bytes (joined, little_bytes, lossy_text, place_of)
+use std/data/bytes (DoesNotFit, joined, little_bytes, little_exact, lossy_text, place_of)
 use std/inner/numbers (little_number)
 use std/encoding/hex
 use std/hash/blocks (Hidden)
 use std/hash/sha1 as sha1
 use std/hash/sha256 as sha256
 use std/number/float (read_float)
-use std/number/integer (whole)
+use std/number/integer (power, whole)
 use std/text/text (pad_start, split, split_once, without_start)
-use std/data/list (is_empty)
+use std/data/list (is_empty, try_map)
 
 Bits       = ℤ mod 2^64
 Narrow     = ℤ mod 2^32
@@ -163,7 +163,7 @@ any_size : Array Byte × ℤ → ℤ × ℤ ✗ BadMessage
 sized : Array Byte × ℤ → Array Byte × ℤ ✗ BadMessage
   b, at ↦ any_size b at ▷ (n, at ↦ (piece b at n, at + n))
 
-size_bytes : ℤ → Array Byte
+size_bytes : ℕ → Array Byte
   n  ↦ little_bytes n 1                         when n < 251
   n  ↦ little_bytes 0xfc 1 ⧺ little_bytes n 2   when n < 65536
   n  ↦ little_bytes 0xfd 1 ⧺ little_bytes n 3   when n < 16777216
@@ -228,6 +228,15 @@ greeted : Connection × Array Byte → Connection ✗ BadMessage
 larger : ℤ × ℤ → ℤ
   a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
 
+whole_bytes : ℤ × ℕ → Array Byte ✗ NotNow
+  n, size ↦
+      little_exact n size ▷ (✗ DoesNotFit ✗ NotNow "a number or a size does not fit into a message")
+
+closed : Text → Array Byte ✗ NotNow
+  t ↦ bytes t ▷ (b ↦ place_of b 0 0 ▷ (
+      None   ↦ b ⧺ zero;
+      Some _ ✗ NotNow "a text holds a zero, where the server would end it"))
+
 tls_request : Connection → Connection × Array Byte
   c ↦ flushed
       (put c
@@ -250,10 +259,9 @@ log_in : Connection × Greeting × Text × Array Hidden × Text × Bool → Conn
                           little_bytes 1073741824 4,
                           [45],
                           freeze (array 23 0),
-                          bytes user,
-                          zero,
+                          closed user,
                           sized_bytes (proof way password c.salt plain),
-                          database = "" ▷ (True ↦ nothing; False ↦ bytes database ⧺ zero),
+                          database = "" ▷ (True ↦ nothing; False ↦ closed database),
                           bytes way,
                           zero]))))
 
@@ -508,7 +516,7 @@ prepare : Connection × Text → Connection × Array Byte ✗ NotNow
   c, t ↦ command c Statement 22 (bytes t)
 
 close_statement : Connection × ℤ → Connection × Array Byte ✗ NotNow
-  c, statement ↦ command c Calm 25 (little_bytes statement 4)
+  c, statement ↦ command c Calm 25 (whole_bytes statement 4)
 
 ping : Connection → Connection × Array Byte ✗ NotNow
   c ↦ command c (Answer False) 14 nothing
@@ -525,11 +533,11 @@ quit : Connection → Connection × Array Byte ✗ NotNow
 execute : Connection × ℤ × List Value → Connection × Array Byte ✗ NotNow
   c, statement, values ↦ command c (Answer True) 23
       (joined
-          ([little_bytes statement 4, zero, little_bytes 1 4]
+          ([whole_bytes statement 4, zero, little_bytes 1 4]
               ⧺ (is_empty values ▷ (
                   True  ↦ [];
-                  False ↦
-                      [blanks_in values, one] ⧺ map values type_bytes ⧺ map values value_bytes))))
+                  False ↦ [blanks_in values, one] ⧺ map values type_bytes
+                      ⧺ try_map values value_bytes))))
 
 blanks_in : List Value → Array Byte
   values ↦ array_of (each_blank (map values (value ↦ value ▷ (Null ↦ True; _ ↦ False))) 1 0 [])
@@ -562,7 +570,7 @@ type_bytes : Value → Array Byte
       Moment _ _ _ _ ↦ [12, 0];
       Span _         ↦ [11, 0])
 
-value_bytes : Value → Array Byte
+value_bytes : Value → Array Byte ✗ NotNow
   value ↦ value ▷ (
       Null             ↦ nothing;
       Whole n          ↦ n ≥ -9223372036854775808 ∧ n < 18446744073709551616 ▷ (
@@ -574,26 +582,27 @@ value_bytes : Value → Array Byte
       Raw b            ↦ sized_bytes b;
       Moment year month day clock ↦ joined [
           little_bytes 11 1,
-          little_bytes year 2,
-          little_bytes month 1,
-          little_bytes day 1,
-          little_bytes (clock / 3600000000) 1,
+          whole_bytes year 2,
+          whole_bytes month 1,
+          whole_bytes day 1,
+          whole_bytes (clock / 3600000000) 1,
           little_bytes ((clock / 60000000) mod 60) 1,
           little_bytes ((clock / 1000000) mod 60) 1,
           little_bytes (clock mod 1000000) 4];
       Span n           ↦ (n < 0 ▷ (True ↦ -n; False ↦ n)) ▷ (clock ↦ joined [
           little_bytes 12 1,
           little_bytes (n < 0 ▷ (True ↦ 1; False ↦ 0)) 1,
-          little_bytes (clock / 86400000000) 4,
+          whole_bytes (clock / 86400000000) 4,
           little_bytes ((clock / 3600000000) mod 24) 1,
           little_bytes ((clock / 60000000) mod 60) 1,
           little_bytes ((clock / 1000000) mod 60) 1,
           little_bytes (clock mod 1000000) 4]))
 
-decimal_text : ℤ × ℤ → Text
-  n, places ↦ (n < 0 ▷ (True ↦ ("-", -n); False ↦ ("", n))) ▷ (sign, n ↦ places ≤ 0 ▷ (
-      True  ↦ sign ⧺ decimal n;
-      False ↦ larger 1 (10^(places mod 100000)) ▷ (scale ↦
+decimal_text : ℤ × ℤ → Text ✗ NotNow
+  _, places  ✗ NotNow "a decimal has too many places"   when places < -100000 ∨ places > 100000
+  n, places  ↦ (n < 0 ▷ (True ↦ ("-", -n); False ↦ ("", n))) ▷ (sign, n ↦ places ≤ 0 ▷ (
+      True  ↦ sign ⧺ decimal (n * power 10 (-places));
+      False ↦ larger 1 (power 10 places) ▷ (scale ↦
           sign ⧺ decimal (n / scale) ⧺ "." ⧺ pad_start (decimal (n mod scale)) places '0')))
 
 proven : Text → Text
@@ -627,7 +636,7 @@ each_listed : (Array Byte)¹ × List Byte × ℤ → (Array Byte)¹
 value_text : Value → Text
   value ↦ value ▷ (
       Whole n          ↦ decimal n;
-      Decimal n places ↦ decimal_text n places;
+      Decimal n places ↦ decimal_text n places ▷ (t ↦ t; ✗ NotNow why ↦ why);
       Moment year month day clock ↦ join (map [year, month, day, clock] decimal) " ";
       Span n           ↦ "span " ⧺ decimal n;
       Words t          ↦ t;
