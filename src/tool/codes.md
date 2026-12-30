@@ -5168,6 +5168,19 @@ cost : ℤ → ℤ
   n ↦ ordered n ▷ (order ↦ order.price * order.count)
 ```
 
+```right in heron lint
+gives saved
+
+Order = Order {price : ℤ, count : ℤ}
+
+ordered : ℤ → Order
+  0  ↦ Order {price = 1, count = 1}
+  n  ↦ Order {price = n, count = 2}
+
+saved : ℤ → Value
+  n ↦ taken_apart (ordered n) shape
+```
+
 ## UNSUPPORTED
 
 Group: commands
