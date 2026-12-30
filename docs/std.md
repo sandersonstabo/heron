@@ -59,6 +59,11 @@ Use `decode` to handle the failures separately. `explain_misfit` from `std/forma
 
 ### Options and flags
 
+Compiler options can follow the input, as in
+`heron test examples/usage --profile=release`. With `heron run` and `heron dev`,
+every word after the file belongs to your program. For instance,
+`heron run examples/usage/main.heron --depth 1` passes `--depth` and `1`.
+
 Give `checked_arguments` the words, flag names and names that take a value.
 Write `--output FILE` or `--output=FILE`. Use the second form for a value
 starting with a dash. A lone `-` is a value. After `--`, every word is a path
