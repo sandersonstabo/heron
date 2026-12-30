@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `std/data/largest` keeps the best entries as they arrive. Equal entries
+  keep their original order.
 - `std/system/file` can read raw byte names and allocated disk blocks with
   `disk_entry` and `disk_folders`. The [usage example](usage.md) shows which
   files and folders take the most space and estimates how much can be rebuilt.
