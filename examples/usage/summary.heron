@@ -1,0 +1,110 @@
+gives Size ⊎, Tree ⊎, Report ⊎, Warning ⊎, zero, plus, measured, largest, group, categories, shown,
+    reason, leaf
+
+use std/data/list (sorted_by, take, grouped_by, sum, every)
+use std/data/array (list_of)
+use std/encoding/hex (to_hex)
+use std/number/integer (hex)
+use std/text/text (characters)
+
+Size    = Size {bytes : ℕ, files : ℕ, folders : ℕ}
+Tree    = Tree {name : Text, kind : Text, total : Size, children : List Tree}
+Warning = Warning {path : Text, problem : Text}
+Report  = Report {tree : Tree, rebuildable : Tree, warnings : List Warning}
+
+zero = Size 0 0 0
+
+plus : Size × Size → Size
+  a, b ↦ Size (a.bytes + b.bytes) (a.files + b.files) (a.folders + b.folders)
+
+measured : ℕ × Bool → Size
+  blocks, True   ↦ Size (512 * blocks) 0 1
+  blocks, False  ↦ Size (512 * blocks) 1 0
+
+leaf : Text × Text × Size → Tree
+  name, kind, total ↦ Tree name kind total []
+
+before : Tree × Tree → Bool
+  a, b ↦ a.total.bytes > b.total.bytes ∨ a.total.bytes = b.total.bytes ∧ a.name ≤ b.name
+
+largest : Maybe ℕ × List Tree → List Tree
+  None, trees    ↦ sorted_by trees before
+  Some n, trees  ↦ take (sorted_by trees before) n
+
+group : Text → Maybe Text
+  "node_modules"   ↦ Some "node_modules"
+  "target"         ↦ Some "target"
+  ".cache"         ↦ Some ".cache"
+  "__pycache__"    ↦ Some "Python"
+  ".pytest_cache"  ↦ Some "Python"
+  ".mypy_cache"    ↦ Some "Python"
+  ".ruff_cache"    ↦ Some "Python"
+  ".gradle"        ↦ Some "Gradle"
+  ".next"          ↦ Some "Next.js"
+  ".nuxt"          ↦ Some "Nuxt"
+  ".parcel-cache"  ↦ Some "Parcel"
+  ".turbo"         ↦ Some "Turborepo"
+  "dist"           ↦ Some "dist"
+  "build"          ↦ Some "build"
+  "CMakeFiles"     ↦ Some "CMake"
+  "zig-out"        ↦ Some "Zig"
+  ".zig-cache"     ↦ Some "Zig"
+  _                ↦ None
+
+categories : List (Text × Size) → Tree
+  entries ↦ Tree "Rebuildable" "group" (combined entries)
+      (largest None
+          (map (grouped_by entries (name, _ ↦ name)) (name, xs ↦ leaf name "group" (combined xs))))
+
+combined : List (Text × Size) → Size
+  entries ↦ fold entries zero (acc, (_, size) ↦ plus acc size)
+
+shown : Array Byte → Text
+  raw ↦ text_of_bytes raw ▷ (
+      Some t ↦ join (map (characters t) safe) "";
+      None   ↦ join
+          (map (list_of raw) (b ↦ b ≥ 32 ∧ b ≤ 126 ▷ (
+              True  ↦ safe (scalar b);
+              False ↦ "\\x" ⧺ to_hex [b])))
+          "")
+
+safe : Char → Text
+  '\\'  ↦ "\\\\"
+  c     ↦ "\\x" ⧺ to_hex [code c mod 256]   when code c ∈ 0‥31 ∪ 127‥127
+  c     ↦ "\\u{" ⧺ hex (code c) ⧺ "}"       when code c ∈ 128‥159 ∪ 0x2028‥0x202e ∪ 0x2066‥0x2069
+  c     ↦ text c
+
+reason : ℤ → Text
+  1   ↦ "permission denied"
+  13  ↦ "permission denied"
+  2   ↦ "no longer present"
+  20  ↦ "not a folder"
+  36  ↦ "path too long"
+  38  ↦ "requires Linux with openat2"
+  40  ↦ "symbolic link in path"
+  n   ↦ "system error " ⧺ decimal n
+
+law measured
+  ∀ n : ℕ, m : ℕ. plus (measured n True) (measured m False) = Size ((n + m) * 512) 1 1
+
+law largest
+  ∀ sizes : List ℕ, n : 1‥10.
+      map (largest (Some n) trees) (t ↦ t.total.bytes) = take (reverse (ordered sizes)) n
+      where trees = map sizes (k ↦ leaf "" "file" (Size k 1 0))
+  ∀ x : Text, y : Text. (largest None [leaf x "" zero, leaf y "" zero]) ▷ (
+      [a, b] ↦ a.name ≤ b.name;
+      _      ↦ False)
+
+ordered : List ℕ → List ℕ
+  xs ↦ sorted_by xs (a, b ↦ a ≤ b)
+
+law categories
+  ∀ entries : List (Text × ℕ). result.total.bytes = sum (map entries (_, n ↦ n))
+      ∧ every result.children (t ↦
+          t.total.bytes = sum (map (keep entries (k, _ ↦ k = t.name)) (_, n ↦ n)))
+      where result = categories (map entries (k, n ↦ (k, Size n 1 0)))
+
+law shown
+  ∀ n : 128‥159. shown [n] ≠ escaped ∧ escaped ≠ text (scalar n)
+      where escaped = shown (bytes (text (scalar n)))
+  ∀ n : Byte. shown [n] ≠ shown (bytes ("\\x" ⧺ to_hex [n]))
