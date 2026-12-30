@@ -1,17 +1,20 @@
-gives Price ⊎, priced, is_cheaper, price_said, grouped
+gives Price ⊎, priced, is_cheaper, is_clearly_less, price_said, grouped
 
 use core/evaluate (Data)
-use core/term (type Def)
+use check/type
+use core/term (Def, small, cons_kind, nil_word)
 use fuzz/differ (made_from)
 use fuzz/value (type Setting)
 use fuzz/world (type Subject)
 use generate/whole (instructions)
-use std/data/list (range, sorted_by, take, sum, flat_map)
+use std/data/list (every, flat_map, numbered, range, sorted_by, sum, take, zip_with)
 
-Price = Price {before : ℤ, after : ℤ, inputs : ℤ}
+Price = Price {small : Cost, large : Maybe Cost}
+Cost  = Cost {before : ℤ, after : ℤ, inputs : ℤ}
 
 most_rows        = 6
 most_definitions = 200
+many             = 100
 
 priced : Setting × Subject × Text × (Text → List Def) → Maybe Price
   setting, subject, other, definitions ↦ rows_for setting subject ▷ (
@@ -19,9 +22,19 @@ priced : Setting × Subject × Text × (Text → List Def) → Maybe Price
       rows ↦ (definitions subject.runner, definitions other) ▷ (old, new ↦
           #old > most_definitions ∨ #new > most_definitions ▷ (
               True  ↦ None;
-              False ↦ (instructions subject.runner old rows, instructions other new rows) ▷ (
-                  Some a, Some b ↦ Some (Price {before = sum a, after = sum b, inputs = #rows});
-                  _, _           ↦ None))))
+              False ↦ cost_of subject.runner other old new rows ▷ (
+                  Some small ↦ Some
+                      (Price {
+                          small,
+                          large = enlarged subject.from rows ▷ (
+                              []   ↦ None;
+                              wide ↦ cost_of subject.runner other old new wide)});
+                  None       ↦ None))))
+
+cost_of : Text × Text × List Def × List Def × List (List Data) → Maybe Cost
+  w, v, old, new, rows ↦ (instructions w old rows, instructions v new rows) ▷ (
+      Some a, Some b ↦ Some (Cost {before = sum a, after = sum b, inputs = #rows});
+      _, _           ↦ None)
 
 rows_for : Setting × Subject → List (List Data)
   setting, subject ↦ take
@@ -32,6 +45,27 @@ rows_for : Setting × Subject → List (List Data)
           (a, b ↦ size_of a ≥ size_of b))
       most_rows
 
+enlarged : List Type × List (List Data) → List (List Data)
+  types, rows ↦ flat_map (take rows 2) (row ↦
+      zip_with types row widened ▷ (wide ↦ wide = row ▷ (True ↦ []; False ↦ [wide])))
+
+widened : Type × Data → Data
+  Con "List" _, xs         ↦ items_in xs ▷ ([] ↦ xs; items ↦ repeated_to items items many)
+  Con "Text" _, Letters t  ↦ t = "" ▷ (
+      True  ↦ Letters t;
+      False ↦ Letters (join (map (range 1 (many / scalars t + 1)) (_ ↦ t)) ""))
+  _, x                     ↦ x
+
+items_in : Data → List Data
+  Cell _ [x, rest]  ↦ x ∷ items_in rest
+  _                 ↦ []
+
+repeated_to : List Data × List Data × ℤ → Data
+  _, _, left         ↦ Number nil_word   when left ≤ 0
+  all, x ∷ xs, left  ↦ Cell cons_kind [x, repeated_to all xs (left - 1)]
+  x ∷ xs, [], left   ↦ Cell cons_kind [x, repeated_to (x ∷ xs) xs (left - 1)]
+  [], [], _          ↦ Number nil_word
+
 size_of : List Data → ℤ
   xs ↦ fold xs 0 (n, x ↦
       n
@@ -41,14 +75,41 @@ size_of : List Data → ℤ
               Number k  ↦ (k > 2^64 ∨ k < -(2^64) ▷ (True ↦ -1000; False ↦ 0));
               _         ↦ 0)))
 
+is_clearly_less : ℤ × ℤ → Bool
+  before, after ↦ after * 10 ≤ before * 9 ∧ before > 0
+
 is_cheaper : Price → Bool
-  price ↦ price.after < price.before
+  price ↦ price.large ▷ (
+      Some large ↦
+          is_clearly_less large.before large.after ∧ price.small.after ≤ price.small.before;
+      None       ↦ is_clearly_less price.small.before price.small.after)
 
 price_said : Price → Text
-  price ↦ "it runs " ⧺ grouped price.after ⧺ " instructions instead of " ⧺ grouped price.before
-      ⧺ (price.inputs = 1 ▷ (
-          True  ↦ " for one input";
-          False ↦ " for " ⧺ decimal price.inputs ⧺ " inputs"))
+  price ↦ price.large ▷ (
+      Some large ↦ cost_said (one_input large) ⧺ " when a list or text in the input has "
+          ⧺ decimal many ⧺ " items";
+      None       ↦ cost_said price.small
+          ⧺ (price.small.inputs = 1 ▷ (
+              True  ↦ " for one input";
+              False ↦ " for " ⧺ decimal price.small.inputs ⧺ " inputs")))
+
+one_input : Cost → Cost
+  cost ↦ cost.inputs > 0 ▷ (
+      True  ↦
+          Cost {before = cost.before / cost.inputs, after = cost.after / cost.inputs, inputs = 1};
+      False ↦ cost)
+
+cost_said : Cost → Text
+  cost ↦ "it runs " ⧺ grouped cost.after ⧺ " instructions instead of " ⧺ grouped cost.before
+
+law is_clearly_less
+  ∀ before : 0‥2000, saved : 0‥2000.
+      is_clearly_less before (before - saved) = (before > 0 ∧ 10 * saved ≥ before)
+
+law repeated_to
+  ∀ n : 1‥9, size : 0‥120. items_in (repeated_to row row size) ▷ (found ↦
+      #found = size ∧ every (numbered found) (i, x ↦ x = Number (small (i mod n))))
+      where row = map (range 0 (n - 1)) (i ↦ Number (small i))
 
 grouped : ℤ → Text
   shrinks n ↦ n

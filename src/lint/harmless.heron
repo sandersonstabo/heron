@@ -1,0 +1,131 @@
+gives Ledger, ledger_of, is_harmless, open_checks
+
+use check/known (Chosen)
+use check/type
+use data/list
+use data/table
+use lint/lead (type_at)
+use lint/places (within)
+use names/resolve (Item)
+use names/scope (prelude_name, file_in, shown_name)
+use std/data/list (flat_map)
+use std/text/text (starts_with)
+use syntax/mention (mentioned, mentioned_in)
+use syntax/tree
+
+Ledger = Ledger {risky : Table 𝟙, seen : Table (List Text)}
+
+most_rounds = 200
+
+ledger_of : List Item × (Item → Item) × (Item → List Chosen) × List Text → Ledger
+  items, body, noted, names ↦ spread
+      (gathered named body noted names (Ledger {risky = Empty, seen = Empty}) most_rounds)
+      most_rounds
+      where named = fold items Empty (table, item ↦ put table (name_in item) item)
+
+name_in : Item → Text
+  Item _ (Signature _ w _ _)  ↦ w
+  Item _ (Value _ w _ _)      ↦ w
+  Item _ (Deferred _ w)       ↦ w
+  Item _ (Ports _ w _)        ↦ w
+  Item _ (ReadWith _ w _ _)   ↦ w
+  Item _ (Page _ w _ _ _)     ↦ w
+  _                           ↦ ""
+
+gathered : Table Item × (Item → Item) × (Item → List Chosen) × List Text × Ledger × (0‥) → Ledger
+  named, body, noted, names, ledger, left ↦ fresh ▷ (
+      [] ↦ ledger;
+      _  ↦ (left = 0 ▷ (
+          True  ↦ fold fresh ledger (found, w ↦ found {risky = put found.risky w ()});
+          False ↦ map∥ fresh (w ↦ (w, looked_at named body noted w)) ▷ (looked ↦
+              gathered named body noted (flat_map looked (_, (_, more) ↦ more))
+                  (fold looked ledger (found, (w, (safe, more)) ↦ Ledger {
+                      risky = safe ▷ (True ↦ found.risky; False ↦ put found.risky w ()),
+                      seen = put found.seen w more}))
+                  (left - 1)))))
+      where fresh = entries (fold (keep names is_global) Empty (table, w ↦ find ledger.seen w ▷ (
+                    Some _ ↦ table;
+                    None   ↦ put table w ())))
+                ▷ (found ↦ map found (w, _ ↦ w))
+
+is_global : Text → Bool
+  w ↦ shown_name w ≠ w
+
+looked_at : Table Item × (Item → Item) × (Item → List Chosen) × Text → Bool × List Text
+  named, body, noted, w ↦ find named w ▷ (
+      Some item ↦ file_in w = prelude_name ▷ (
+          True  ↦ (is_steady (body item), []);
+          False ↦
+              body item ▷ (found ↦
+              noted found ▷ (notes ↦ (
+              is_steady found ∧ notes ≠ [] ∧ ¬ any notes is_open,
+              found ▷ (Item _ d ↦ keep (mentioned d) is_global)))));
+      None      ↦ (True, []))
+
+is_steady : Item → Bool
+  Item _ (Signature _ _ t rules)  ↦ gives_always t
+      ∧ every rules (
+          Function _             ↦ True;
+          Start _                ↦ True;
+          Transition _ _ _ _ _ _ ↦ True;
+          Claim _                ↦ True;
+          Shrinks _ _ _          ↦ True;
+          _                      ↦ False)
+  Item _ (Value _ _ _ _)          ↦ True
+  _                               ↦ False
+
+gives_always : Written → Bool
+  Every _ t             ↦ gives_always t
+  Arrow "→" _ to [] []  ↦ ¬ is_task to
+  Arrow "⇝" _ _ [] []   ↦ True
+  Arrow "⇝¹" _ _ [] []  ↦ True
+  Arrow _ _ _ _ _       ↦ False
+  _                     ↦ True
+
+is_task : Written → Bool
+  TaskType _ _       ↦ True
+  ServiceType _ _ _  ↦ True
+  _                  ↦ False
+
+is_open : Chosen → Bool
+  Obligation _ w _ _ _  ↦ w ≠ "always" ∧ w ≠ "never"
+  Unproved _ _          ↦ True
+  _                     ↦ False
+
+spread : Ledger × (0‥) → Ledger
+  ledger, left ↦ keep (entries ledger.seen) (w, more ↦
+          find ledger.risky w = None ∧ any more (v ↦ find ledger.risky v ≠ None))
+      ▷ (
+          []    ↦ ledger;
+          found ↦ fold found ledger (now, (w, _) ↦ now {risky = put now.risky w ()}) ▷ (more ↦
+              left = 0 ▷ (True ↦ more; False ↦ spread more (left - 1))))
+
+open_checks : List Chosen → Table 𝟙
+  notes ↦ fold notes Empty (table, note ↦ note ▷ (
+      Obligation at w _ _ _ ↦ w = "always" ∨ w = "never" ▷ (
+          True  ↦ table;
+          False ↦ put table (decimal at) ());
+      Unproved at _         ↦ put table (decimal at) ();
+      _                     ↦ table))
+
+is_harmless : Ledger × Table 𝟙 × Table Type × Expr → Bool
+  ledger, checks, types, e ↦ every (mentioned_in e) (w ↦ is_global w ▷ (
+          True  ↦ find ledger.risky w = None;
+          False ↦ ¬ starts_with w "%system"))
+      ∧ every (within e) (x ↦ find checks (decimal (place_of x)) = None ∧ is_calm types x)
+
+is_calm : Table Type × Expr → Bool
+  _, Binary _ w _ _              ↦ ¬ contains ["⟦", "⨟", "given", "@"] w
+  types, Apply _ (Name at ws) _  ↦ is_calm types (Name at ws)
+  types, Name at [w]             ↦ is_global w ∨ starts_with w "%" ▷ (
+      True  ↦ True;
+      False ↦ type_at types (Name at [w]) ▷ (Some t ↦ is_value t; None ↦ False))
+  _, Name _ _                    ↦ False
+  _, Unary _ w _                 ↦
+      w = "¬" ∨ w = "-" ∨ w = "#" ∨ starts_with w "." ∨ starts_with w "{"
+  _, _                           ↦ True
+
+is_value : Type → Bool
+  Fun _ _ _ _  ↦ False
+  Con w _      ↦ ¬ contains ["Task", "Service", "⇝", "⇝¹"] w
+  _            ↦ True

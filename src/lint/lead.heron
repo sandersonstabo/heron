@@ -1,5 +1,5 @@
-gives Sheet ⊎, Shop ⊎, Lead ⊎, Claim ⊎, sheet_of, types_in, type_at, leads_in, lead_for, display,
-    text_after, revised, imports_for
+gives Sheet ⊎, Shop ⊎, Lead ⊎, Claim ⊎, Ground ⊎, sheet_of, types_in, type_at, leads_in, lead_for,
+    display, text_after, revised, imports_for, is_open_to
 
 use check/known (Chosen)
 use check/type
@@ -7,32 +7,36 @@ use data/list
 use data/table
 use finding (Edit, edited)
 use lint/form
+use lint/grounds (reason_of)
 use lint/match
 use lint/places
+use lint/reached (is_reached_alike)
 use lint/render
 use lint/rule
+use names/path (may_use)
 use names/resolve (Item)
 use names/scope (File, shown_name, file_in, prelude_name)
-use std/data/list (count, flat_map, find_first, last)
+use std/data/list (count, flat_map, find_first, last, unique_by)
 use std/text/text (drop, holds, take, starts_with, without_end)
 use syntax/extent (Extent)
-use syntax/mention (mentioned_in)
+use syntax/mention (bound_in, mentioned, mentioned_in)
 use syntax/parser (parse)
 use syntax/placeless (key_of)
 use syntax/tree
 
-Sheet = Sheet {
+Sheet  = Sheet {
     file : Text,
     source : Text,
     origin : Origin,
     definitions : List Definition,
     starts : List ℤ}
-Shop  = Shop {
+Shop   = Shop {
     rules : Table (List Equation),
     noted : Item → List Chosen,
     resolve : Text × Definition → Maybe Item}
-Claim = Shorter ⊎ Quicker ⊎ Only
-Lead  = Lead {
+Claim  = Shorter ⊎ Quicker ⊎ Only
+Ground = Shown ⊎ Reasoned Text ⊎ Untold
+Lead   = Lead {
     code : Text,
     group : Group,
     item : Item,
@@ -42,7 +46,9 @@ Lead  = Lead {
     new : Text,
     claim : Claim,
     local : Maybe (Expr × Expr),
-    types : Table Type}
+    types : Table Type,
+    ground : Ground,
+    doubts : List Expr}
 
 sheet_of : File → Sheet
   File file source ds ↦ Sheet {
@@ -85,12 +91,84 @@ lead_from : Shop × Sheet × Item × Table Type × Equation × Expr → Maybe Le
       ▷ (
           None       ↦ None;
           Some found ↦ scope_for shop page rule found ▷ (scope ↦
-              is_allowed scope rule.guard ∧ ¬ is_awkward scope rule.right ▷ (
-                  True  ↦ lead_for page item types rule.code rule.group
-                      (rule.group ▷ (Faster ↦ Quicker; _ ↦ Shorter)) e
-                      (instantiated scope rule.right) (written_as page.origin e scope rule.right)
-                      (imports_for shop page (mentioned_in rule.right));
-                  False ↦ None)))
+              is_allowed scope rule.guard
+                      ∧ ¬ is_awkward scope rule.right
+                      ∧ every (mentioned_in rule.right) (w ↦ is_open_to page.file w)
+                  ▷ (
+                      True  ↦ lead_for page item types rule.code rule.group
+                              (rule.group ▷ (Faster ↦ Quicker; _ ↦ Shorter)) e
+                              (instantiated scope rule.right)
+                              (written_as page.origin e scope rule.right)
+                              (imports_for shop page (mentioned_in rule.right))
+                          ▷ (
+                              Some lead ↦ Some
+                                  (lead {ground = ground_of rule} {
+                                      doubts = doubts_in rule e found});
+                              None      ↦ None);
+                      False ↦ None)))
+
+is_open_to : Text × Text → Bool
+  user, w ↦ shown_name w = w ∨ may_use user (file_in w)
+
+law is_open_to
+  ∀ inside : Bool, inner : Bool. is_open_to
+          (inside ▷ (True ↦ "src/std/data/list.heron"; False ↦ "src/tool/main.heron"))
+          ("f@" ⧺ (inner ▷ (True ↦ "std/data/inner/words"; False ↦ "std/data/words")))
+      = (inside ∨ ¬ inner)
+
+ground_of : Equation → Ground
+  rule ↦ reason_of (shown_name rule.key) ▷ (Some t ↦ Reasoned t; None ↦ Shown)
+
+doubts_in : Equation × Expr × Bindings → List Expr
+  rule, e, found ↦
+      map (keep holes (w, _ ↦ ¬ contains sure w ∨ moved ∧ find found.holes w ≠ None)) (_, x ↦ x)
+      where holes  = entries found.holes,
+            plain  = keep holes (w, _ ↦ ¬ is_function_hole rule w),
+            before = with_holes plain e,
+            truths = flat_map (entries rule.holes) (w, hole ↦ hole = Kind truth ▷ (
+                True  ↦ [w];
+                False ↦ [])),
+            sure   = flat_map holes (w, _ ↦
+                contains (sharing (shown_name rule.key)) w
+                        ∨ ¬ is_function_hole rule w ∧ is_reached_alike w truths before rule.right
+                    ▷ (True ↦ [w]; False ↦ [])),
+            moved  = in_order sure before ≠ in_order sure rule.right
+
+in_order : List Text × Expr → List Text
+  wanted, e ↦ unique_by (keep (mentioned_in e) (w ↦ contains wanted w)) (w ↦ w)
+
+sharing : Text → List Text
+  "keep_then_count"                  ↦ ["f"]
+  "keep_then_first_for_choice"       ↦ ["g", "b"]
+  "keep_then_first_for_empty_first"  ↦ ["g", "b"]
+  "fold_to_count"                    ↦ ["f"]
+  "fold_to_count_for_false"          ↦ ["f"]
+  "flatten_map"                      ↦ ["f"]
+  "appended_at_the_end"              ↦ ["f"]
+  "appended_at_the_end_for_lists"    ↦ ["f"]
+  "zipped_then_mapped"               ↦ ["f"]
+  _                                  ↦ []
+
+is_function_hole : Equation × Text → Bool
+  rule, w ↦ find rule.holes w ▷ (Some (Kind (Fun _ _ _ _)) ↦ True; _ ↦ False)
+
+with_holes : List (Text × Expr) × Expr → Expr
+  holes, e ↦ find_first holes (_, x ↦ form_of x = form_of e) ▷ (
+      Some (w, _) ↦ Name 0 [w];
+      None        ↦ e ▷ (
+          Apply at f es   ↦ Apply at (with_holes holes f) (map es (x ↦ with_holes holes x));
+          Unary at w x    ↦ Unary at w (with_holes holes x);
+          Binary at w a b ↦ Binary at w (with_holes holes a) (with_holes holes b);
+          Tuple at es     ↦ Tuple at (map es (x ↦ with_holes holes x));
+          Items at es     ↦ Items at (map es (x ↦ with_holes holes x));
+          Choice at cs    ↦ Choice at
+              (map cs (Clause b handles ps out guard ls ↦
+                  Clause b handles ps
+                      (out ▷ (
+                          Gives x ↦ Gives (with_holes holes x);
+                          Fails x ↦ Fails (with_holes holes x)))
+                      guard ls));
+          _               ↦ e))
 
 is_in_a_row : Definition × Expr → Bool
   d, e ↦ shifted_part e ▷ (
@@ -200,7 +278,9 @@ lead_for : Sheet × Item × Table Type × Text × Group × Claim × Expr × Expr
               new = t,
               claim,
               local = Some (old, new),
-              types}));
+              types,
+              ground = Untold,
+              doubts = [old]}));
           []                 ↦ None)
 
 revised : Shop × Sheet × Lead → Maybe (Item × Lead)
@@ -215,22 +295,54 @@ same_text : Definition × Definition → Bool
 
 written_out : Shop × Sheet × Lead → Maybe Item
   shop, page, lead ↦ lead.edits ▷ (
-      [_]         ↦ text_after page lead ▷ (
+      [_]             ↦ text_after page lead ▷ (
           Some t ↦ parse t ▷ (
               ds  ↦ (find_first ds (d ↦ name_of d = shown_name (item_name lead.item)) ▷ (
                   Some d ↦ shop.resolve page.file d;
                   None   ↦ None));
               ✗ _ ↦ None);
           None   ↦ None);
-      _ ∷ imports ↦ lead.item ▷ (Item file d ↦ any imports (e ↦ hides_import d e) ▷ (
+      first ∷ imports ↦ lead.item ▷ (Item file d ↦ any imports (e ↦ hides_import d e) ▷ (
           True  ↦ None;
-          False ↦ Some (Item file lead.changed)));
-      []          ↦ None)
+          False ↦ is_as_meant shop page (lead {edits = [first]}) imports ▷ (
+              True  ↦ Some (Item file lead.changed);
+              False ↦ None)));
+      []              ↦ None)
 
 hides_import : Definition × Edit → Bool
-  d, edit ↦ any (expressions d) (
-      Name _ [w] ↦ shown_name w = w ∧ (holds edit.new ("(" ⧺ w ⧺ ")") ∨ edit.new = ", " ⧺ w);
-      _          ↦ False)
+  d, edit ↦ any (mentioned d ⧺ flat_map (patterns_in d) (p ↦ map (bound_in p) (_, w ↦ w))) (w ↦
+      shown_name w = w ∧ imports_name edit w)
+
+imports_name : Edit × Text → Bool
+  edit, w ↦ holds edit.new ("(" ⧺ w ⧺ ")") ∨ edit.new = ", " ⧺ w
+
+is_as_meant : Shop × Sheet × Lead × List Edit → Bool
+  shop, page, lead, imports ↦ text_after page lead ▷ (
+      Some t ↦ parse t ▷ (
+          ds  ↦ find_first ds (d ↦ name_of d = shown_name (item_name lead.item)) ▷ (
+              Some d ↦ shop.resolve page.file (stood_in imports d most_imported) ▷ (
+                  Some (Item _ found) ↦
+                      same_text found (stood_in imports lead.changed most_imported);
+                  None                ↦ False);
+              None   ↦ False);
+          ✗ _ ↦ False);
+      None   ↦ False)
+
+most_imported = 40
+
+stood_in : List Edit × Definition × (0‥) → Definition
+  _, d, 0           ↦ d
+  imports, d, left  ↦ everywhere d (
+          Name _ [w]                   ↦ map (stand_in imports w) (e ↦ Turn () e);
+          Apply at (Name _ [w]) es     ↦ map (stand_in imports w) (e ↦ Turn () (Apply at e es));
+          Binary at "▷" e (Name _ [w]) ↦ map (stand_in imports w) (f ↦ Turn () (Binary at "▷" e f));
+          _                            ↦ [])
+      ▷ (Turn _ changed ∷ _ ↦ stood_in imports changed (left - 1); [] ↦ d)
+
+stand_in : List Edit × Text → List Expr
+  imports, w ↦ any imports (edit ↦ imports_name edit (shown_name w)) ▷ (
+      True  ↦ [Constant 0 (Phrase ("imported " ⧺ shown_name w))];
+      False ↦ [])
 
 item_name : Item → Text
   Item _ d ↦ name_of d
