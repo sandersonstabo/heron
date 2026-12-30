@@ -1,11 +1,11 @@
-gives Node ⊎, Namespace ⊎, read_html, read_fragment
+gives Node ⊎, Namespace ⊎, read_html, read_fragment, html_of
 
 use std/language/html/tokens (
     attribute, Reader, Token, Mode, starting, following, consume, finish, foreign_content, resume)
 use std/language/html/stack
 use std/language/html/foreign (svg_name)
 use std/language/html/insertion (accept, complete)
-use std/text/text (characters, lower, trim)
+use std/text/text (characters, lower, trim, replace, words)
 use std/data/list (flatten, unique_by, find_first, drop_while)
 
 Node      = Element Text Attributes (List Node)
@@ -242,3 +242,58 @@ test read_fragment from "Repairing markup in a body"
   (Element "body" [] [], "<?message a?><?")      ↦ [Order "message" "a"]
   (Element "body" [] [], "<template><tr><div>")  ↦
       [Template [] [Element "tr" [] [], Element "div" [] []]]
+
+html_of : List Node → Text
+  nodes ↦ join (reverse (fold nodes [] (parts, x ↦ written x False parts))) ""
+
+void_names = words
+    "area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr"
+raw_names  = words "style script xmp iframe noembed noframes plaintext"
+
+written : Node × Bool × List Text → List Text
+  Content t, True, out           ↦ t ∷ out
+  Content t, False, out          ↦ escaped t ∷ out
+  Note t, _, out                 ↦ ("<!--" ⧺ t ⧺ "-->") ∷ out
+  Order name t, _, out           ↦ ("<?" ⧺ name ⧺ " " ⧺ t ⧺ "?>") ∷ out
+  DocumentType name _ _, _, out  ↦ ("<!DOCTYPE " ⧺ name ⧺ ">") ∷ out
+  Element w a _, _, out          ↦ opening w a ∷ out   when one_of w void_names
+  Element w a xs, _, out         ↦
+      ending w ∷ fold xs (opening w a ∷ out) (parts, x ↦ written x raw parts)
+      where raw = one_of w raw_names
+  Template a xs, _, out          ↦
+      "</template>" ∷ fold xs (opening "template" a ∷ out) (parts, x ↦ written x False parts)
+  Foreign space w a _, _, out    ↦ opening w a ∷ out   when space = Html ∧ one_of w void_names
+  Foreign space w a xs, _, out   ↦
+      ending w ∷ fold xs (opening w a ∷ out) (parts, x ↦ written x raw parts)
+      where raw = space = Html ∧ one_of w raw_names
+
+opening : Text × Attributes → Text
+  w, attrs ↦ "<" ⧺ w
+      ⧺ join (map attrs (k, v ↦ " " ⧺ k ⧺ "=\"" ⧺ replace (escaped v) "\"" "&quot;" ⧺ "\"")) ""
+      ⧺ ">"
+
+ending : Text → Text
+  w ↦ "</" ⧺ w ⧺ ">"
+
+escaped : Text → Text
+  t ↦ replace (replace (replace (replace t "&" "&amp;") "\u{a0}" "&nbsp;") "<" "&lt;") ">" "&gt;"
+
+page : Text → List Node
+  t ↦ [
+      DocumentType "html" None None,
+      Element "html" [] [
+          Element "head" [] [Element "title" [] [Content ("title " ⧺ value)]],
+          Element "body" [] [
+              Element "p" [("title", value)] [Content ("text " ⧺ value)],
+              Element "br" [] []]]]
+      where value = replace (replace t "\u{0}" "�") "\r" "\n"
+
+law html_of
+  ∀ t : Text. read_html (html_of (page t)) = page t
+
+test html_of from "HTML fragment serialization"
+  [Element "img" [("alt", "\"<&>")] []]  ↦ "<img alt=\"&quot;&lt;&amp;&gt;\">"
+  [Element "script" [] [Content "a<b && c>d"], Content "<\u{a0}>"]          ↦
+      "<script>a<b && c>d</script>&lt;&nbsp;&gt;"
+  [Template [] [Foreign Svg "path" [] []], Note "hi", Order "name" "data"]  ↦
+      "<template><path></path></template><!--hi--><?name data?>"
