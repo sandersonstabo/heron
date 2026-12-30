@@ -342,6 +342,11 @@ includes Unicode letters, marks, decimal digits, connector punctuation and
 join controls. It can choose a longer alternative if the shorter one ends
 inside a word. The existing `\w` and `\b` expressions still use ASCII.
 
+`required_text pattern` gives a literal that every match must contain, or
+empty text when no such shortcut is known. Use it to select candidate lines
+before decoding them. If decoding can insert replacement characters, skip
+the filter when the literal includes one.
+
 ## Opening a file below a folder
 
 Use `disk_entry` from `std/system/file` to open the starting folder. Pass
