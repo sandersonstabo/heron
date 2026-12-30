@@ -3,6 +3,7 @@ gives Header ⊎, combined, encoded, decoded, cache_root, agrees, Snapshot ⊎, 
 
 use data/table
 use tool/blocks (Block, compressed, fast_block, expanded)
+use std/text/text (repeat)
 use std/data/bytes (joined)
 use library/index
 use generate/profile
@@ -14,7 +15,6 @@ use names/path (is_standard_path)
 use names/scope (File)
 use tool/project (Project, exists, main_file)
 use tool/standard as standard
-use std/crypto/processor (has_sha)
 use std/system/file (Kind, link_facts)
 use std/system/path (join_path)
 
@@ -43,8 +43,8 @@ key : Project → Text
 root : Project × Text → Text
   project, path ↦ find project.homes path ▷ (Some home ↦ home; None ↦ ".")
 
-stored : Project × Bool × Text × Maybe (List Source × Block) → Header
-  project, bundled, facts, before ↦ Header
+stored : Bool × Project × Bool × Text × Maybe (List Source × Block) → Header
+  fast_hash, project, bundled, facts, before ↦ Header
       (field (key project) ⧺ field docs ⧺ field embeds ⧺ field probes ⧺ field (pins project.catalog)
           ⧺ natural (#block.plain) ⧺ natural (#block.saved))
       (joined (map rows (row ↦ row.data) ⧺ [block.saved]))
@@ -52,7 +52,7 @@ stored : Project × Bool × Text × Maybe (List Source × Block) → Header
             old            = fold files Empty (table, doc ↦ put table doc.name doc),
             rows           = map∥ project.files (File path source _ ↦
                 saved_source path (root project path)
-                    (contents project.libraries path source bundled old)),
+                    (contents fast_hash project.libraries path source bundled old)),
             block          = compressed (bytes facts) prior,
             docs           = join (map rows (row ↦ row.index)) "",
             embeds         = join
@@ -73,22 +73,30 @@ combined : Header × (Text × Array Byte) → Text × Array Byte
 saved_source : Text × Text × Header → Header
   path, home, row ↦ Header (field path ⧺ field home ⧺ row.index) row.data
 
-contents : Libraries × Text × Text × Bool × Table Source → Header
-  _, path, _, True, _      ↦ Header "i" (bytes "")   when is_standard_path path
-  libs, path, _, _, _      ↦ Header "r" (bytes "")   when installed.provided libs path
-  _, path, source, _, old  ↦ find old path ▷ (
+contents : Bool × Libraries × Text × Text × Bool × Table Source → Header
+  _, _, path, _, True, _              ↦ Header "i" (bytes "")   when is_standard_path path
+  _, libs, path, _, _, _              ↦ Header "r" (bytes "")   when installed.provided libs path
+  fast_hash, _, path, source, _, old  ↦ find old path ▷ (
       Some doc ↦ doc.stored when doc.source = source;
-      _        ↦ compact source)
+      _        ↦ compact fast_hash source)
 
-compact : Text → Header
-  source  ↦ (#saved + #(bytes index) < #plain) ▷ (
+compact : Bool × Text → Header
+  True, source  ↦ (#saved + #(bytes index) < #plain) ▷ (
       True  ↦ Header index saved;
       False ↦ Header (encoded source) (bytes ""))
-      when has_sha ∧ #(bytes source) > 64
+      when #(bytes source) > 64
       where plain = bytes source,
             saved = fast_block plain,
             index = "z" ⧺ natural (#saved) ⧺ natural (#plain) ⧺ field (fingerprint plain)
-  source  ↦ Header (encoded source) (bytes "")
+  _, source     ↦ Header (encoded source) (bytes "")
+
+law compact
+  ∀ fast_hash : Bool. prior (bytes row.index) 0 row.data 0 "" ▷ (
+      original, end, used ↦
+          original = source ∧ end = #(bytes row.index) ∧ used = #row.data ∧ (used > 0) = fast_hash;
+      ✗ _                 ↦ False)
+      where source = repeat "a line of source code" 12,
+            row    = compact fast_hash source
 
 pins : Maybe Catalog → Text
   None          ↦ ""
@@ -155,13 +163,22 @@ validated : Project × (Text × Array Byte) → Task (Maybe Snapshot) ✗ Invali
         image,
         previous = (slice b end (#b - end), part code upto (#code - upto))})
 
-needs_image : Snapshot → Bool
-  record ↦ has_sha ∧ record.image = NoImage
+needs_image : Bool × Image → Bool
+  enabled, image ↦ enabled ∧ image = NoImage
 
-image_of : Profile × Text × Array Byte → Image
-  profile, path, code ↦ has_sha ▷ (
-      True  ↦ Image profile path (#code) (fingerprint code);
-      False ↦ NoImage)
+law needs_image
+  ∀ enabled : Bool, saved : Bool.
+      needs_image enabled (image_of saved Release "app" []) = (enabled ∧ ¬ saved)
+
+image_of : Bool × Profile × Text × Array Byte → Image
+  True, profile, path, code  ↦ Image profile path (#code) (fingerprint code)
+  False, _, _, _             ↦ NoImage
+
+law image_of
+  ∀ enabled : Bool, profile : Profile, path : Text. image_of enabled profile path code ▷ (
+      Image p file size hash ↦
+          enabled ∧ p = profile ∧ file = path ∧ size = #code ∧ hash = fingerprint code;
+      NoImage                ↦ ¬ enabled)   where code = bytes "program"
 
 described_image : Image → Text
   NoImage                       ↦ natural 0
