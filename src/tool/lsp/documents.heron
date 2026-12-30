@@ -1,0 +1,73 @@
+gives LibraryFiles, embedded, key_of, materialized, dependencies
+
+use names/scope (File, prelude_name)
+use std/data/list (flat_map)
+use std/system/environment (variable, environment)
+use std/system/file (
+    Access, open_at, write_at, close_file, make_folders, make_folder, file_facts, link_facts,
+    set_mode, rename)
+use std/system/path (join_path, is_absolute, folder_of)
+use std/system/process (own_number)
+use std/text/text (split, without_start, without_end)
+use syntax/parser (parse)
+use syntax/tree (Definition)
+use tool/cache (cache_home, ensure_folder)
+use tool/standard (prelude, standard_module, sources, library_book)
+
+ports LibraryFiles = environment, file_facts, link_facts, make_folder, open_at, write_at,
+    close_file, set_mode, rename, own_number
+
+version = decimal (hash_text sources)
+
+directory : List (Text × Text) → Maybe Text
+  env ↦ variable env "HERON_CACHE" ▷ (
+      Some path ↦ Some path when is_absolute path;
+      _         ↦ cache_home env ▷ (Some home ↦ Some (join_path home "heron"); None ↦ None))
+
+relative : Text → Text
+  name ↦ "sources/" ⧺ version ⧺ "/" ⧺ (name = prelude_name ▷ (True ↦ name; False ↦ name ⧺ ".heron"))
+
+key_of : Text → Task (Maybe Text) needs environment
+  path ⇒
+    env ← () @ environment
+    ! directory env ▷ (
+        None      ↦ None;
+        Some root ↦ without_start path (join_path root ("sources/" ⧺ version) ⧺ "/") ▷ (
+            Some name ↦ name = prelude_name ▷ (True ↦ Some name; False ↦ without_end name ".heron");
+            None      ↦ None))
+
+embedded : Text → Maybe File
+  name ↦ (name = prelude_name ▷ (True ↦ Some prelude; False ↦ standard_module name)) ▷ (
+      Some source ↦ parse source ▷ (ds ↦ Some (File name source ds); ✗ _ ↦ None);
+      None        ↦ None)
+
+dependencies : File → List File
+  File _ _ ds ↦ flat_map ds (
+      Use _ False path _ _ ↦ library_book path ▷ (Some book ↦ [book.file]; None ↦ []);
+      _                    ↦ [])
+
+materialized : Text → Task Text ✗ FileError needs LibraryFiles
+  name ⇒
+    env   ← () @ environment
+    base  = directory env ▷ (Some root ↦ root; None ✗ NoAccess name)
+    t     = embedded name ▷ (Some (File _ source _) ↦ source; None ✗ NoFile name)
+    owner ← "/proc/self" @ file_facts
+    ← make_folders (folder_of base)
+    _     ← ensure_folder base owner.owner
+    ← prepared base (split (folder_of (relative name)) "/") owner.owner
+    pid   ← () @ own_number
+    path  = join_path base (relative name)
+    next  = path ⧺ "." ⧺ decimal pid
+    file  ← (next, Only) @ open_at
+    ← (file, 0, bytes t) @ write_at
+    ← file @ close_file
+    ← (next, 292) @ set_mode
+    ← (next, path) @ rename
+    ! path
+
+prepared : Text × List Text × ℤ → Task 𝟙 ✗ FileError needs LibraryFiles
+  _, [], _                  ⇒ ! ()
+  root, part ∷ rest, owner  ⇒
+    path = join_path root part
+    _    ← ensure_folder path owner
+    ⇒ prepared path rest owner
