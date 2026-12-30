@@ -17,6 +17,12 @@ test ok from "examples"
 
 test.each([
   [
+    "use std/format/binary as b\nx : (ℤ × ℤ → Array Byte) → Array Byte\n  little_bytes ↦ b.low_bytes 42 2 ⧺ little_bytes 13 1\n",
+    "little_bytes",
+    "low_bytes",
+    "little_bytes_source.little_bytes 42 2 ⧺ little_bytes 13 1",
+  ],
+  [
     "use std/data/list (item)\nuse std/data/map (nth)\nx = nth\ny = item [4] 0\n",
     "item",
     "nth",
