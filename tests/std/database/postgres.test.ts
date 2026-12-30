@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
@@ -218,51 +218,31 @@ test("a failed or cancelled borrower never strands a waiter or lends a dirty ses
   }
 }, 60000);
 
-const completed = (command: string) => {
-  const text = Buffer.from(command + "\0");
-  const head = Buffer.alloc(5);
-  head[0] = 67;
-  head.writeUInt32BE(text.length + 4, 1);
-  return Buffer.concat([head, text]).toString("hex") + "5a0000000549";
-};
-
-test("refresh drops the temporary database on success and error and never executes a described query", async () => {
+test("refresh describes only missing statements and keeps earlier results on failure", async () => {
   const program = build("tools/refresh_postgres.heron", "build");
   const schema = "create table person(id integer, label text);";
   const sql = "with x as (select id, label from person where id = $1) select id, label from x";
-  for (const succeeds of [true, false]) {
-    const root = write_files({ "schema.sql": schema, "picked.sql": "Person | " + sql });
-    const path = join(root, "server");
-    const saved = join(root, "queries.pg");
-    const replies = [
-      startup,
-      completed("CREATE DATABASE"),
-      startup,
-      completed("CREATE TABLE"),
-      (succeeds ? parsed : complaint("42703")).replace(/..$/u, "49"),
-      completed("DROP DATABASE"),
-    ];
+  const root = write_files({ "schema.sql": schema, "picked.sql": "Person | " + sql, "next.sql": "Person | " + sql + " limit 1" });
+  const path = join(root, "server");
+  const saved = join(root, "queries.pg");
+  const args = [path, "postgres", join(root, "schema.sql"), saved, join(root, "picked.sql")];
+  const hex = (text: string) => Buffer.from(text).toString("hex");
+  const row = (statement: string) => hex(statement) + "\t23\tid:23\tlabel:25\n";
+  const first_entry = `postgres-1\t${hex(schema)}\n` + row(sql);
+  for (const succeeds of [false, true]) {
     const seen: string[] = [];
+    const ready = parsed.replace(/..$/u, "49");
+    const replies = succeeds ? [startup, ready] : [startup, ready, startup, complaint("42703").replace(/..$/u, "49")];
     const server = exchange(path, seen, replies);
     server.listen(path);
     await once(server, "listening");
-    const got = await run_beside(program, path, "postgres", join(root, "schema.sql"), saved, join(root, "picked.sql"));
+    const got = await run_beside(program, ...args, join(root, "next.sql"));
     server.close();
-    const database = seen[1]?.split(" ")[2];
-    expect(database).toMatch(/^describe_[0-9a-f]{32}$/u);
-    expect(seen).toContain(`DROP DATABASE ${database} WITH (FORCE)`);
-    expect(seen).toContain(schema);
-    expect(seen).toContain("D");
-    expect(seen).not.toContain("E");
+    expect(seen.filter((tag) => tag !== "X")).toEqual(Array(succeeds ? 1 : 2).fill(["startup", "P", "D", "S"]).flat());
     expect(replies).toEqual([]);
-    if (succeeds) {
-      expect(got.status, got.text).toBe(0);
-      const hex = (text: string) => Buffer.from(text).toString("hex");
-      expect(readFileSync(saved, "utf8")).toBe(`postgres-1\t${hex(schema)}\n${hex(sql)}\t23\tid:23\tlabel:25\n`);
-    } else {
-      expect(got.status).toBe(1);
-      expect(got.text).toContain("42703");
-      expect(existsSync(saved)).toBe(false);
-    }
+    expect(got.status, got.text).toBe(succeeds ? 0 : 1);
+    if (!succeeds) expect(got.text).toContain("42703");
+    expect(readFileSync(saved, "utf8")).toBe(first_entry + (succeeds ? row(sql + " limit 1") : ""));
+    expect((await run_beside(program, ...args)).status).toBe(0);
   }
 });
