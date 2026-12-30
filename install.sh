@@ -29,25 +29,43 @@ case "$directory" in
     /*) ;;
     *) directory=$PWD/$directory ;;
 esac
-mkdir -p "$directory"
-[ ! -d "$directory/heron" ] || fail "$directory/heron is a directory"
-work=$(mktemp -d "$directory/.heron-XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
+case "$base" in
+    https://*) ;;
+    *) fail 'use an HTTPS release mirror or unset HERON_RELEASES' ;;
+esac
+if command -v curl >/dev/null 2>&1; then
+    client=curl
+elif command -v wget >/dev/null 2>&1; then
+    client=wget
+else
+    fail 'install curl or wget with trusted CA certificates and retry'
+fi
+command -v sha256sum >/dev/null 2>&1 || fail 'install sha256sum and retry'
+storage_error() {
+    fail "check free space and write access in $directory or set HERON_INSTALL to a writable directory, then retry"
+}
+mkdir -p "$directory" || storage_error
+[ ! -d "$directory/heron" ] || fail "$directory/heron is a directory. Choose another HERON_INSTALL directory."
+work=$(mktemp -d "$directory/.heron-XXXXXXXX") || storage_error
+trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
 asset=heron-linux-x86_64
 download() {
-    curl -q -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 "$url/$1" -o "$work/$1" ||
-        fail "could not download $1 from $url"
+    case "$client" in
+        curl) curl -q -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 "$url/$1" -o "$work/$1" ;;
+        wget) wget -q -O "$work/$1" "$url/$1" ;;
+    esac || fail "could not download $1 from $url. Check the version, network, certificates and free space, then retry."
 }
 download "$asset.sha256"
 download "$asset"
-[ -s "$work/$asset" ] || fail 'empty download'
+[ -s "$work/$asset" ] || fail 'empty download. Check the connection and retry.'
 (
-    cd "$work"
-    sha256sum "$asset" > actual
-    cmp -s actual "$asset.sha256" || fail 'SHA-256 check failed'
-    chmod 755 "$asset"
-    mv -f "$asset" "$directory/heron"
+    cd "$work" || storage_error
+    actual=$(sha256sum "$asset") || storage_error
+    expected=$(cat "$asset.sha256") || storage_error
+    [ "$actual" = "$expected" ] || fail 'SHA-256 check failed. Retry from a trusted release source.'
+    chmod 755 "$asset" || storage_error
+    mv -f "$asset" "$directory/heron" || storage_error
 )
 printf 'Installed %s/heron\n' "$directory"
 case ":${PATH:-}:" in
