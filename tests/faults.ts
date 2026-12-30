@@ -1,6 +1,5 @@
 export const known_faults: Readonly<Record<string, ReadonlyArray<string>>> = {
   "src/std/algorithm/string_search.heron": ["first_place"],
-  "src/std/algorithm/suffix_array.heron": ["common_starts"],
   "src/std/data/array.heron": ["exchanged"],
   "src/std/data/arriving.heron": ["kept_from"],
   "src/std/id/snowflake.heron": ["first_id_at", "next_id"],

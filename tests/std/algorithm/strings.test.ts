@@ -22,7 +22,7 @@ wide : Text → Array ℤ
 asked : Text × List Text → Text
   "find", [a, b]    ↦ shown (places_of (bytes a) (bytes b) ⧺ places_of (wide a) (wide b)) ⧺ "|" ⧺ shown (list_of (z_sizes (bytes b))) ⧺ "|" ⧺ shown (list_of (borders (bytes b)))
   "hunt", t ∷ ws    ↦ shown (map (hits_in (hunt_for (map ws (w ↦ bytes w))) (bytes t)) (Hit n at size ↦ n * 1000000 + at * 1000 + size))
-  "suffix", [a, w]  ↦ suffix_array (bytes a) ▷ (places ↦ join [shown (list_of places), shown (list_of (common_starts (bytes a) places)), shown (list_of (suffix_places (bytes a) places (bytes w))), decimal (#longest_repeat (bytes a))] "|")
+  "suffix", [a, w]  ↦ suffix_array (bytes a) ▷ (suffixes ↦ join [shown (list_of (places suffixes)), shown (list_of (common_starts suffixes)), shown (list_of (suffix_places suffixes (bytes w))), decimal (#longest_repeat (bytes a))] "|")
   "edit", [a, b]    ↦ (bytes a, bytes b) ▷ (a, b ↦ shown [edit_distance a b, swap_distance a b, weighted_distance a b (Costs 2 3 4), #longest_common a b] ⧺ "|" ⧺ join (map (edits a b) (Keep c ↦ "=" ⧺ text (scalar c); Drop c ↦ "-" ⧺ text (scalar c); Put c ↦ "+" ⧺ text (scalar c))) "")
   _, _              ↦ "?"
 `;

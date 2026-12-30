@@ -79,7 +79,7 @@ settings_from : List Text → Settings ✗ Text
 | `algorithm/sort` | `merge_sorted` keeps equal items in their order, `radix_sorted` sorts by a key of 64 bits, `order_of` gives the places instead of the items |
 | `algorithm/spanning_tree` | The cheapest and the dearest tree that joins all points |
 | `algorithm/string_search` | One pattern (KMP) or many at once (Aho-Corasick) in any array, borders and Z sizes |
-| `algorithm/suffix_array` | Every ending of an array in order, what neighbours share, where a pattern stands and the longest repeat |
+| `algorithm/suffix_array` | Every ending of an array in order, what neighbours share, where a pattern stands and the longest repeat. `suffix_array` gives `Suffixes`, which keep the array and the `places` of its endings together |
 | `algorithm/topological` | An order, or layers, for things that wait for each other, or the circle that stops it |
 | `check/bench` | How long a piece of work takes, measured until it is certain, and how the time grows with the size of the input |
 | `compress/brotli` | Brotli: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
