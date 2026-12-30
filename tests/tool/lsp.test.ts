@@ -192,6 +192,32 @@ test("navigates checked definitions, edits and idle hints in one session", () =>
       expect((yield* ask("codeAction", { range: whole })).result).toContainEqual(
         expect.objectContaining({ kind: "quickfix" }),
       );
+      change(4, "amount = twi\n");
+      expect((yield* ask("completion", { position: point(0, 12) })).result).toContainEqual(
+        expect.objectContaining({
+          label: "twice",
+          additionalTextEdits: [
+            { range: { start: point(0, 0), end: point(0, 0) }, newText: "use price (twice)\n" },
+          ],
+        }),
+      );
+      change(5, "use pri\n");
+      expect((yield* ask("completion", { position: point(0, 7) })).result).toContainEqual(
+        expect.objectContaining({ label: "price" }),
+      );
+      change(6, "f : ℤ |->");
+      expect((yield* ask("completion", { position: point(0, 9) })).result).toContainEqual(
+        expect.objectContaining({
+          textEdit: { range: { start: point(0, 6), end: point(0, 9) }, newText: "↦" },
+        }),
+      );
+      change(7, "Bill = Bill {price : ℤ}\n\ntotal : Bill → ℤ\n  b ↦ b.price\n");
+      expect((yield* ask("completion", { position: point(3, 8) })).result).toContainEqual(
+        expect.objectContaining({ label: "price", detail: "price : ℤ" }),
+      );
+      change(8, "x = html⟦<p>hello</p>⟧\ny = sql⟦select x from t⟧\n");
+      const guest = (yield* ask("semanticTokens/full")).result as { data: number[] };
+      expect(guest.data.length).toBeGreaterThan(70);
       child.stdin.write(
         packet("textDocument/hover", { textDocument, position: point(0, 0) }, 42) +
           packet("$/cancelRequest", { id: 42 }),
