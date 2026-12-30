@@ -22,17 +22,18 @@ Context = Context {
     path : Text,
     now : ℤ,
     id : ℤ,
-    origin : Text}
+    origin : Text,
+    registration : Bool}
 
-handle : db.Pool × Text × Request → Task Response
+handle : db.Pool × Text × Bool × Request → Task Response
     needs db.Postgres, entropy, wall_time, steady_time, print
-  pool, origin, request ⇒
+  pool, origin, registration, request ⇒
     start_time ← () @ steady_time
     clock      ← () @ wall_time
     api        = starts_with request.path "/api/"
     path       = without_start request.path "/api" ▷ (Some rest ↦ rest when api; _ ↦ request.path)
     c          = Context pool request api path (clock / 1000000000)
-        (number (field request.query "id")) origin
+        (number (field request.query "id")) origin registration
     response   ← route c ▷ (
         ✗ db.Aborted "limited"    ↦ problem c 429 "Try again in 15 minutes.";
         ✗ db.Server "23505" _ _ _ ↦ problem c 409 "Account unavailable.";
@@ -81,6 +82,7 @@ route : Context → Task Response ✗ db.Error needs db.Postgres, entropy
     ! json_response 200 json⟦{"ok": true}⟧
   c   when c.request.method = "POST" ∧ (c.path = "/login" ∨ c.path = "/register") ⇒
     chosen = credentials c.request c.api ▷ (
+        user     ↦ enroll c user when c.path = "/register" ∧ ¬ c.registration;
         user     ↦ enter c user;
         ✗ reason ↦ answer (problem c 400 reason))
     ⇒ chosen
@@ -88,14 +90,27 @@ route : Context → Task Response ✗ db.Error needs db.Postgres, entropy
     access ← authenticate c.pool c.request c.now
     ⇒ access ▷ (
         Some user ↦ authorized c user;
-        None      ↦ answer (welcome ()) when c.request.method = "GET" ∧ ¬ c.api ∧ c.path = "/";
+        None      ↦ front c when c.request.method = "GET" ∧ ¬ c.api ∧ c.path = "/";
         None      ↦ answer (problem c 401 "Sign in first."))
+
+enroll : Context × Credentials → Task Response ✗ db.Error needs db.Postgres, entropy
+  c, user ⇒
+    accounts ← db.execute c.pool existing
+    ⇒ accounts ▷ ([] ↦ enter c user; _ ↦ answer (problem c 403 "Registration is closed."))
+
+front : Context → Task Response ✗ db.Error needs db.Postgres
+  c   when c.registration ⇒ ! welcome True
+  c  ⇒
+    accounts ← db.execute c.pool existing
+    ! welcome (accounts = [])
 
 enter : Context × Credentials → Task Response ✗ db.Error needs db.Postgres, entropy
   c, user ⇒
-    owner ← sign_in c.pool user (c.path = "/register") c.now
+    action = c.path = "/register" ▷ (True ↦ Create c.registration; False ↦ Login)
+    owner  ← sign_in c.pool user action c.now
     ⇒ owner ▷ (
         Some id ↦ granted c id c.api;
+        None    ↦ answer (problem c 403 "Registration is closed.") when c.path = "/register";
         None    ↦ answer (problem c 401 "Incorrect name or password."))
 
 granted : Context × ℤ × Bool → Task Response ✗ db.Error needs db.Postgres, entropy
