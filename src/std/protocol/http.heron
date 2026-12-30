@@ -1,9 +1,9 @@
-gives Server, Client, Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within,
-    serve_connection, ServerHandle, start_server, stop_server, stop_listening, Answer ⊎, fetch,
-    Policy ⊎, defaults, Pool, connection_pool, close_pool, ask_with, ask_for, ask_bytes, ask_within,
-    header, text_response, bytes_response, html_response, json_response, typed_json_response,
-    not_found, request_from, response_text, response_bytes, request_text, body_text, url_decoded,
-    url_encoded, query_from, explain_http
+gives Server, Client, BodyPolicy ⊎, body_policy, accept_piece, Request ⊎, Response ⊎, HttpWrong ⊎,
+    respond, serve, serving, serving_within, serve_connection, ServerHandle, start_server,
+    stop_server, stop_listening, Answer ⊎, fetch, Policy ⊎, defaults, Pool, connection_pool,
+    close_pool, ask_with, ask_for, ask_bytes, ask_within, header, text_response, bytes_response,
+    html_response, json_response, typed_json_response, not_found, request_from, response_text,
+    response_bytes, request_text, body_text, url_decoded, url_encoded, query_from, explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
@@ -46,9 +46,17 @@ Hearing   = Hearing {
 most_head = 65536
 most_body = 10485760
 
-ports RequestIo = receive_within, steady_time, send_bytes
-ports Server    = accept, RequestIo, close, finish_sending, finish_receiving
+ports RequestIo = receive_within, steady_time, send_bytes, finish_sending, body_policy, accept_piece
+ports Server    = accept, RequestIo, close, finish_receiving
 ports Client    = read, Lookup, SecureStream
+
+BodyPolicy = Buffered ℕ ⊎ InPieces ℕ (Array Byte)
+
+port body_policy : Request → BodyPolicy
+  _ ⇒ ! Buffered most_body
+
+port accept_piece : Request × Array Byte → Array Byte ✗ Response
+  _, _ ⇒ ✗ text_response 500 "this route needs an upload handler"
 
 port respond : Request → Response
 
@@ -180,8 +188,9 @@ stop_server : ServerHandle × ℤ → Task Bool needs stop_listening, steady_tim
     ← system_release (system_listener_held door)
     ! finished
 
-Incoming = WaitingForHead ⊎ Reading message.Request ℤ ℤ (List (Array Byte))
-Peer     = Peer {
+Incoming   = WaitingForHead ⊎ Reading Request ℤ ℕ Collecting
+Collecting = Stored (List (Array Byte)) ⊎ Streaming
+Peer       = Peer {
     guest : Connection,
     limit : Maybe Registry,
     time : ℤ,
@@ -226,27 +235,69 @@ incoming : Peer × List h1.Event → Task 𝟙 ✗ NetError needs RequestIo, res
         Quiet   ↦ refused client 408 "the request took too long";
         Heard b ↦
             h1.read_more client.reader b ▷ (reader, events ↦ incoming (client {reader}) events))
-  client, h1.Broken status reason ∷ _         ⇒ ⇒ refused client status reason
-  client, h1.RequestHead _ (message.Sized n) _ ∷ _
-      when n > most_body ⇒ ⇒ refused client 413 "the body is too long"
-  client, h1.RequestHead head _ minor ∷ rest  ⇒
+  client, h1.Broken status reason ∷ _            ⇒ ⇒ refused client status reason
+  client, h1.RequestHead head body minor ∷ rest  ⇒
     allowed ← open_for client.limit (Begin client.guest)
-    ⇒ allowed ▷ (True ↦ admitted_request client head minor rest; False ↦ answer ())
+    ⇒ allowed ▷ (True ↦ admitted_request client head body minor rest; False ↦ answer ())
   client, h1.Content b ∷ rest  ⇒ ⇒ client.incoming ▷ (
-      Reading head minor n parts ↦
-          incoming (client {incoming = Reading head minor (n + #b) (b ∷ parts)}) rest
-          when n + #b ≤ most_body;
-      _                          ↦ refused client 413 "the body is too long")
+      Reading request minor room collecting ↦
+          take_piece client request minor room collecting b rest;
+      _ ↦ refused client 400 "a request needs a head")
   client, h1.Done ∷ rest       ⇒ ⇒ client.incoming ▷ (
-      Reading head minor _ parts ↦ responded client head minor (joined (reverse parts)) rest;
-      _                          ↦ refused client 400 "a request needs a head")
+      Reading request minor _ (Stored parts) ↦
+          responded client (request {content = joined (reverse parts)}) minor rest;
+      Reading request minor _ Streaming      ↦ responded client request minor rest;
+      _ ↦ refused client 400 "a request needs a head")
   client, _ ∷ rest             ⇒
     ← answer ()
     ⇒ incoming client rest
 
-refused : Peer × ℤ × Text → Task 𝟙 ✗ NetError needs send_bytes
-  client, status, why ⇒
-      ⇒ (client.guest, response_bytes (text_response status why) True) @ send_bytes
+remaining_room : ℕ × ℕ → Maybe ℕ
+  room, amount  ↦ Some (room - amount)   when amount ≤ room
+  _, _          ↦ None
+
+law remaining_room
+  ∀ room, first, second : ℕ. (remaining_room room first ▷ (
+          Some left ↦ remaining_room left second;
+          None      ↦ None))
+      = remaining_room room (first + second)
+
+take_piece : Peer × Request × ℤ × ℕ × Collecting × Array Byte × List h1.Event → Task 𝟙 ✗ NetError
+    needs RequestIo, respond
+  client, request, minor, room, collecting, b, rest ⇒
+    ⇒ remaining_room room (#b) ▷ (
+        None      ↦ refused client 413 "the body is too long";
+        Some left ↦ collecting ▷ (
+            Stored parts ↦
+                incoming (client {incoming = Reading request minor left (Stored (b ∷ parts))}) rest;
+            Streaming    ↦ streamed client request minor left b rest))
+
+streamed : Peer × Request × ℤ × ℕ × Array Byte × List h1.Event → Task 𝟙 ✗ NetError
+    needs RequestIo, respond
+  client, request, minor, left, b, rest ⇒
+    ⇒ (request, b)
+        @ accept_piece
+        ▷ (
+            state      ⇒ incoming
+                (client {incoming = Reading (request {content = state}) minor left Streaming}) rest;
+            ✗ response ⇒ early client response)
+
+refused : Peer × ℤ × Text → Task 𝟙 ✗ NetError needs RequestIo
+  client, status, why ⇒ ⇒ early client (text_response status why)
+
+early : Peer × Response → Task 𝟙 ✗ NetError needs RequestIo
+  client, response ⇒
+    ← (client.guest, response_bytes response True) @ send_bytes
+    ← client.guest @ finish_sending
+    now ← () @ steady_time
+    ⇒ discarded client.guest (now + 200000000)
+
+discarded : Connection × ℤ → Task 𝟙 needs receive_within, steady_time
+  guest, end ⇒
+    now ← () @ steady_time
+    got ← (now ≥ end ▷ (True ↦ answer Quiet; False ↦ (guest, remaining end now) @ receive_within))
+        ▷ (✗ _ ↦ Closed)
+    ⇒ got ▷ (Heard _ ↦ discarded guest end; _ ↦ answer ())
 
 open_for : Maybe Registry × Change Connection → Task Bool
   None, _              ⇒ ! True
@@ -254,31 +305,45 @@ open_for : Maybe Registry × Change Connection → Task Bool
     (count, _) ← change @ active.changes
     ! count < 0
 
-admitted_request : Peer × message.Request × ℤ × List h1.Event → Task 𝟙 ✗ NetError
+admitted_request : Peer × message.Request × message.Body × ℤ × List h1.Event → Task 𝟙 ✗ NetError
     needs RequestIo, respond
-  client, head, minor, rest ⇒
+  client, head, body, minor, rest ⇒
+    (path, query)             = parts_of head.target
+    request                   = Request {
+        method = head.method,
+        path,
+        query,
+        headers = head.fields,
+        content = []}
+    policy                    ← request @ body_policy
+    (room, state, collecting) = policy ▷ (
+        Buffered n         ↦ (n, bytes "", Stored []);
+        InPieces n initial ↦ (n, initial, Streaming))
+    ⇒ body ▷ (
+        message.Sized n ↦ refused client 413 "the body is too long" when n > room;
+        _               ↦ ready_for_body
+            (client {incoming = Reading (request {content = state}) minor room collecting}) head
+            rest)
+
+ready_for_body : Peer × message.Request × List h1.Event → Task 𝟙 ✗ NetError needs RequestIo, respond
+  client, head, rest ⇒
     ← (message.has_word head.fields "expect" "100-continue" ▷ (
         True  ↦ (client.guest, bytes "HTTP/1.1 100 Continue\r\n\r\n") @ send_bytes;
         False ↦ answer ()))
-    ⇒ incoming (client {incoming = Reading head minor 0 []}) rest
+    ⇒ incoming client rest
 
-responded : Peer × message.Request × ℤ × Array Byte × List h1.Event → Task 𝟙 ✗ NetError
-    needs RequestIo, respond
-  client, head, minor, content, rest ⇒
-    (path, query) = parts_of head.target
-    response      ←
-        Request {method = head.method, path, query, headers = head.fields, content} @ respond
-    serving_more  ← open_for client.limit Check
-    last          = ¬ serving_more
-        ∨ ¬ h1.keeps_open minor head.fields
+responded : Peer × Request × ℤ × List h1.Event → Task 𝟙 ✗ NetError needs RequestIo, respond
+  client, head, minor, rest ⇒
+    response     ← head @ respond
+    serving_more ← open_for client.limit Check
+    last         = ¬ serving_more
+        ∨ ¬ h1.keeps_open minor head.headers
         ∨ message.has_word response.headers "connection" "close"
         ∨ head.method = "CONNECT"
-        ∨ message.has_word head.fields "connection" "upgrade"
+        ∨ message.has_word head.headers "connection" "upgrade"
     ← (client.guest, written_response response last head.method) @ send_bytes
-    now           ← () @ steady_time
-    again         ← (last ▷ (
-        True  ↦ answer False;
-        False ↦ open_for client.limit (Idle client.guest)))
+    now          ← () @ steady_time
+    again        ← (last ▷ (True ↦ answer False; False ↦ open_for client.limit (Idle client.guest)))
     ⇒ again ▷ (
         False ↦ answer ();
         True  ↦
