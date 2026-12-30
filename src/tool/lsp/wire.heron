@@ -1,0 +1,79 @@
+gives get, string, number, elements, path_of, uri, framed, incoming, Frame ⊎, reply, error, notice
+
+use std/format/json
+use std/encoding/percent
+use std/number/integer (whole)
+use std/text/text (split, split_once, lower, trim, without_start, starts_with, holds)
+use std/data/list (flat_map)
+
+get : Json × Text → Json
+  j, key ↦ member j key ▷ (Some x ↦ x; None ↦ Null)
+
+string : Json × Text → Text
+  j, key ↦ get j key ▷ (Str t ↦ t; _ ↦ "")
+
+number : Json × Text → ℤ
+  j, key ↦ get j key ▷ (Whole n ↦ n; _ ↦ -1)
+
+elements : Json × Text → List Json
+  j, key ↦ get j key ▷ (Arr xs ↦ xs; _ ↦ [])
+
+uri : Text → Text
+  path ↦ "file://" ⧺ to_percent_keeping path "/:"
+
+path_of : Text → Text
+  value ↦ without_start value "file://" ▷ (
+      Some t ↦ from_percent t ▷ (
+          path ↦ path when starts_with path "/" ∧ ¬ holds path "\0";
+          _    ↦ "";
+          ✗ _  ↦ "");
+      None   ↦ "")
+
+framed : Json → Text
+  j ↦ "Content-Length: " ⧺ decimal (#(bytes t)) ⧺ "\r\n\r\n" ⧺ t   where t = json_text j
+
+Frame = More ⊎ Bad (Array Byte) ⊎ Message Json (Array Byte)
+
+incoming : Array Byte → Frame
+  b ↦ header b 0
+
+header : Array Byte × ℤ → Frame
+  _, i  ↦ Bad []   when i > 8192
+  b, i  ↦ More     when i + 4 > #b
+  b, i  ↦ length_of (part b 0 i) (part b (i + 4) (#b - i - 4))   when part b i 4 = bytes "\r\n\r\n"
+  b, i  ↦ header b (i + 1)
+
+length_of : Array Byte × Array Byte → Frame
+  head, rest ↦ text_of_bytes head ▷ (
+      Some t ↦ flat_map (split t "\r\n") (line ↦ split_once line ":" ▷ (
+              Some (key, value) ↦ [trim value] when lower key = "content-length";
+              _                 ↦ []))
+          ▷ (
+              [value] ↦ whole value ▷ (
+                  n   ↦ body rest n when n ≥ 0 ∧ n ≤ 33554432;
+                  _   ↦ Bad rest;
+                  ✗ _ ↦ Bad rest);
+              _       ↦ Bad rest);
+      None   ↦ Bad rest)
+
+body : Array Byte × ℤ → Frame
+  b, n  ↦ More   when #b < n
+  b, n  ↦ text_of_bytes (part b 0 n) ▷ (
+      Some t ↦ parse_json t ▷ (j ↦ Message j rest; ✗ _ ↦ Bad rest);
+      None   ↦ Bad rest)
+      where rest = part b n (#b - n)
+
+reply : Json × Json → Json
+  id, result ↦ Obj [("jsonrpc", Str "2.0"), ("id", id), ("result", result)]
+
+error : Json × ℤ × Text → Json
+  id, code, message ↦ Obj [
+      ("jsonrpc", Str "2.0"),
+      ("id", id),
+      ("error", Obj [("code", Whole code), ("message", Str message)])]
+
+notice : Text × Json → Json
+  method, params ↦ Obj [("jsonrpc", Str "2.0"), ("method", Str method), ("params", params)]
+
+law incoming
+  ∀ a, b. incoming (bytes (framed (Str a) ⧺ b)) = Message (Str a) (bytes b)
