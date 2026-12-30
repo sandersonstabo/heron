@@ -27,6 +27,10 @@
   `tag/v1.2.3`. A list of releases is no longer read.
 - Read HTML from bytes or pieces of text, parse documents and fragments,
   and write trees with `std/language/html/tree`.
+- The compiler proves more on its own. It uses what earlier array operations
+  and checks have shown, the lengths of literal tables and the ends of
+  private loops. In Heron's own code 3,138 places remain that it cannot
+  prove, down from 3,785. Every program keeps its checks at run time.
 
 ## 0.2.0
 
