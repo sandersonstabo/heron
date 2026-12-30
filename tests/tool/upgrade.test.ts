@@ -13,13 +13,6 @@ const asset = "heron-linux-x86_64";
 const program = Buffer.concat([Buffer.from("#!/bin/sh\nexit 0\n#"), Buffer.alloc(65536, 65)]);
 const hash = createHash("sha256").update(program).digest("hex");
 const version = "999.10.0";
-const list = JSON.stringify([
-  { tag_name: "v999.9.0", draft: false, prerelease: false },
-  { tag_name: "v999.11.0", draft: false, prerelease: true },
-  { tag_name: "v999.12.0", draft: true, prerelease: false },
-  { tag_name: "v" + version, draft: false, prerelease: false },
-]);
-
 const directory = Effect.try(() => {
   const folder = new_path("release");
   mkdirSync(folder);
@@ -43,7 +36,9 @@ const fixture = Effect.gen(function* () {
     requests.push(path);
     const target = "https://localhost:" + (server.address() as AddressInfo).port + "/" + problem;
     if (problem === "missing") return response.writeHead(404).end();
-    if (path === "") return response.end(list);
+    if (path === "latest") return response.writeHead(301, { location: target + "/moved/latest" }).end();
+    if (path === "moved/latest") return response.writeHead(302, { location: target + "/tag/v" + version }).end();
+    if (path === "" || path.startsWith("tag/")) return response.writeHead(403).end();
     if (path === "payload") {
       response.writeHead(200, { "content-length": program.length });
       return response.end(problem === "cut" ? program.subarray(0, 1000) : program);

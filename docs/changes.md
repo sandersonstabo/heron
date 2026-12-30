@@ -8,6 +8,11 @@
 - HTTP servers can limit bodies by route and handle uploads in pieces.
 - PostgreSQL checks keep column types across row locks. Refreshing asks only
   for missing descriptions and needs no right to create a database.
+- `heron upgrade` no longer fails with HTTP 403 on networks where many
+  people share one address. It finds the newest version through the
+  release page, as the installer does, not through GitHub's limited API. A
+  mirror in `HERON_RELEASES` must answer `latest` with a redirect to
+  `tag/v1.2.3`. A list of releases is no longer read.
 
 ## 0.2.0
 
