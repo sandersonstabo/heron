@@ -31,7 +31,7 @@ main : Text → Text
   t ↦ join (map (split t "\\u{1}") shown) "\\u{1}"
 
 shown : Text → Text
-  t ↦ parse_json t ▷ (json ↦ json_text json; ✗ _ ↦ "no")
+  t ↦ read_json t ▷ (json ↦ json_text json; ✗ _ ↦ "no")
 `, "build");
   const lone_half = /\\ud83d(?!\\ude00)/u;
   const texts = Array.from({ length: 3000 }, (_, seed) => random_text(seed + 1)).filter((text) => !lone_half.test(text));
