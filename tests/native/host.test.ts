@@ -69,6 +69,9 @@ round : ℤ → Task 𝟙 needs print
     ⇒ round (k - 1)
 
 main : List Text → Task 𝟙 needs print
+  ["aside", word] ⇒
+    words ← aside (_ ↦ [word, decimal (busy 3003 1), word])
+    ← join words ";" @ print
   ["faults"] ⇒ ⇒ round 2
   ["divide"] ⇒ ← decimal (busy 20 3 / 0) @ print
   words ⇒
@@ -144,6 +147,7 @@ const checked_program = (exe: string, profile: string) => {
     return n;
   }).reduce((a, b) => a + b, 0);
   expect(run(exe, "", "α", "", "二")).toMatchObject({ status: 0, stdout: `α;;二=${answer}\nclosed\n`, stderr: "" });
+  expect(run(exe, "", "aside", "α")).toMatchObject({ status: 0, stdout: "α;92808;αclosed\n", stderr: "" });
   const full = run("sh", "", "-c", 'exec "$1" > /dev/full', "sh", exe);
   expect(full.status).toBe(1);
   expect(full.stderr).toContain("no space left");

@@ -1,10 +1,15 @@
-gives cores, helper_setup, spread_with, control, alternate_room
+gives offload_with, collect_with, work_entry, cores, helper_setup, spread_with, control,
+    alternate_room
 
 use core/emit
 use machine/code
 use machine/features (Features, Feature, has)
 use machine/encode
-use machine/link (Piece)
+use data/table (find)
+use machine/link (Piece, laid_out)
+use machine/model (Ran)
+use machine/model as model
+use machine/program (Program, called)
 use machine/settle (fixed_piece)
 use runtime/layout
 
@@ -23,6 +28,9 @@ cores : Features → List Piece
 
 plain_cores = [
     fixed_piece "%system_spread" spread,
+    fixed_piece "%system_offload" (offload_with (spawn work_entry)),
+    fixed_piece "%system_collected" (collect_with await_helper),
+    fixed_piece work_entry worked,
     fixed_piece "%broken" broken,
     fixed_piece "%broken:code" broken_code,
     fixed_piece "%system_busy" is_busy,
@@ -214,41 +222,43 @@ helper_setup = sequence [
     store control words_place rax,
     store control first_core_place r14]
 
-start_helper = sequence [
-    helper_setup,
-    constant rdi shares_all,
-    offset_address rsi control (-alternate_room),
-    constant rdx 0,
-    offset_address r10 control alive_place,
-    constant r8 0,
-    request 56,
-    block
-        (sequence [
-            test_bits rax rax,
-            LeaveIf not_equal 0,
-            move r14 control,
-            load r13 r14 own_place,
-            offset_address r15 r13 16,
-            constant rax 8192,
-            push rax,
-            zero rax,
-            push rax,
-            offset_address rax r14 (-alternate_room),
-            push rax,
-            move rdi rsp,
-            constant rsi 0,
-            request 131,
-            Call "%share",
-            store r14 used_place r15,
-            constant rdi 0,
-            request 60]),
-    block
-        (sequence [
-            test_bits rax rax,
-            LeaveIf greater 0,
-            zero rcx,
-            store control alive_place rcx,
-            store control used_place rcx])]
+start_helper = then helper_setup (spawn "%share")
+
+spawn : Text → Code
+  entry ↦ sequence [
+      constant rdi shares_all,
+      offset_address rsi control (-alternate_room),
+      constant rdx 0,
+      offset_address r10 control alive_place,
+      constant r8 0,
+      request 56,
+      block
+          (sequence [
+              test_bits rax rax,
+              LeaveIf not_equal 0,
+              move r14 control,
+              load r13 r14 own_place,
+              offset_address r15 r13 16,
+              constant rax 8192,
+              push rax,
+              zero rax,
+              push rax,
+              offset_address rax r14 (-alternate_room),
+              push rax,
+              move rdi rsp,
+              constant rsi 0,
+              request 131,
+              Call entry,
+              store r14 used_place r15,
+              constant rdi 0,
+              request 60]),
+      block
+          (sequence [
+              test_bits rax rax,
+              LeaveIf greater 0,
+              zero rcx,
+              store control alive_place rcx,
+              store control used_place rcx])]
 
 await_helper = block
     (loop
@@ -529,3 +539,163 @@ settle = sequence [
     Go 3,
     Mark 2,
     give_back]
+
+work_entry   = "%work"
+work_file    = 1360
+work_closure = 1368
+work_fault   = 1376
+work_result  = 1384
+
+offload_with : Code → Code
+  launch ↦ sequence [
+      push control,
+      push rdi,
+      push rsi,
+      push rdx,
+      load rsi r14 heap_words,
+      shift_right rsi 1,
+      and_constant rsi (-4096),
+      add_constant rsi stack_size,
+      zero rdi,
+      constant rdx 3,
+      constant r10 0x4022,
+      constant r8 (-1),
+      zero r9,
+      request 9,
+      compare_constant rax (-4096),
+      GoIf above_equal 1,
+      scaled_address control rax rsi 0 (-control_room),
+      store control own_place rax,
+      store control part_place rsi,
+      subtract_constant rsi stack_size,
+      add rax rsi,
+      store control limit_place rax,
+      shift_right rsi 3,
+      store control heap_words rsi,
+      load rcx r14 words_place,
+      store control words_place rcx,
+      store control first_core_place control,
+      move rdi rax,
+      constant rsi guard_size,
+      zero rdx,
+      request 10,
+      test_bits rax rax,
+      GoIf not_equal 2,
+      load rdi rsp 16,
+      untagged rdi,
+      store control work_file rdi,
+      pin,
+      constant rcx 1,
+      store control alive_place rcx,
+      launch,
+      load rax control alive_place,
+      load rcx control used_place,
+      either_bits rax rcx,
+      GoIf equal 3,
+      tagged rax control,
+      add_constant rsp 24,
+      pop control,
+      give_back,
+      Mark 3,
+      unpin,
+      Mark 2,
+      unmapped,
+      Mark 1,
+      add_constant rsp 24,
+      pop control,
+      constant rax 1,
+      give_back]
+
+worked = sequence [
+    load rdi r14 work_closure,
+    constant rsi 1,
+    load rdx r14 work_fault,
+    Call "%system_guarded",
+    store r14 work_result rax,
+    constant rax 1,
+    push rax,
+    Mark 1,
+    load rdi r14 work_file,
+    move rsi rsp,
+    constant rdx 8,
+    request 1,
+    compare_constant rax (-4),
+    GoIf equal 1,
+    pop rax,
+    give_back]
+
+pin = sequence [
+    load rdi rsp 8,
+    store control work_closure rdi,
+    share_it rdi,
+    load rdi rsp 0,
+    store control work_fault rdi,
+    share_it rdi]
+
+unpin =
+    sequence [load rdi control work_closure, drop_it rdi, load rdi control work_fault, drop_it rdi]
+
+unmapped = sequence [load rdi control own_place, load rsi control part_place, request 11]
+
+collect_with : Code → Code
+  wait ↦ sequence [
+      push control,
+      push rsi,
+      move control rdi,
+      untagged control,
+      wait,
+      pop rax,
+      compare_constant rax 1,
+      GoIf equal 1,
+      load rax control work_result,
+      load r8 control own_place,
+      load r9 control limit_place,
+      zero r10,
+      Call "%bring",
+      push rax,
+      Call "%settle",
+      pop rax,
+      Mark 1,
+      push rax,
+      unpin,
+      unmapped,
+      pop rax,
+      pop control,
+      give_back]
+
+law pin_balanced
+  ∀ count : 1‥8, same : Bool. pin_balanced count same
+
+pin_balanced : ℤ × Bool → Bool
+  count, same ↦ laid_out pieces 0x1000 ▷ (fill, places, _ ↦ fill places ▷ (
+      image ↦ find places "pin" ▷ (
+          Some at ↦ called (Program image 0x1000 []) cpu at 200 ▷ (
+              Done after ↦ model.register after r8 = count + (same ▷ (True ↦ 2; False ↦ 1))
+                  ∧ model.register after r9 = count + (same ▷ (True ↦ 0; False ↦ 1))
+                  ∧ model.word_at after first = Some count
+                  ∧ model.word_at after second = Some count
+                  ∧ model.half_at after (0x20000 + debt_place) = Some 0;
+              _          ↦ False);
+          None    ↦ False);
+      ✗ _   ↦ False))
+      where first  = 0x48000,
+            second = 0x48020,
+            pieces = [fixed_piece "pin"
+                (sequence [
+                    push rsi, push rdx, pin, load r8 rsi 0, load r9 r10 0, unpin,
+                    add_constant rsp 16, give_back])],
+            cpu    = (model.idle
+                [
+                    (rsp, 0x10000),
+                    (r13, first),
+                    (r14, 0x20000),
+                    (control, 0x30000),
+                    (rsi, first),
+                    (rdx, same ▷ (True ↦ first; False ↦ second)),
+                    (r10, second)]
+                [
+                    (0x20000 + heap_words, 0x4000),
+                    (0x20000 + debt_place, 0),
+                    (first, count),
+                    (second, count)])
+                {room = [(0xF000, 0x10000), (0x1FF00, 0x70000)]}
