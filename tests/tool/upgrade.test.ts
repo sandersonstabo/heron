@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statfsSync, statSync } from "node:fs";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -20,8 +20,14 @@ const list = JSON.stringify([
   { tag_name: "v" + version, draft: false, prerelease: false },
 ]);
 
+const directory = Effect.try(() => {
+  const folder = new_path("release");
+  mkdirSync(folder);
+  return folder;
+});
+
 const fixture = Effect.gen(function* () {
-  const root = yield* Effect.try(() => mkdirSync(new_path("release"), { recursive: true })!);
+  const root = yield* directory;
   const cert = join(root, "cert.pem");
   const key = join(root, "key.pem");
   yield* Effect.try(() => execFileSync("openssl", [
@@ -58,14 +64,19 @@ const fixture = Effect.gen(function* () {
 
 const exercise = (tool: string) => Effect.gen(function* () {
   const { cert, base, requests } = yield* fixture;
-  const folder = yield* Effect.try(() => mkdirSync(new_path("release"), { recursive: true })!);
+  const volume = process.env.HERON_TEST_VOLUME;
+  const folder = yield* (volume === undefined ? directory : Effect.try(() => {
+    const temporary = mkdtempSync(join(volume, "heron-"));
+    onTestFinished(() => rmSync(temporary, { recursive: true, force: true }));
+    return temporary;
+  }));
   const path = join(folder, "heron");
   yield* Effect.try(() => copyFileSync(compiler(), path));
   const original = yield* Effect.try(() => statSync(path));
   const invoke = (problem: string, ...args: string[]) => Effect.tryPromise(() =>
     new Promise<{ status: number | string | undefined; text: string }>((resolve) => {
       const command = tool === "upgrade" ? [path, "upgrade"] : ["sh", "install.sh"];
-      const limits = problem === "full" ? ["sh", "-c", 'trap "" XFSZ; ulimit -f 8; exec "$@"', "limited"] : [];
+      const limits = problem === "full" && volume === undefined ? ["sh", "-c", 'trap "" XFSZ; ulimit -f 8; exec "$@"', "limited"] : [];
       const [name = "", ...words] = [...limits, ...command, ...args];
       const trust = problem === "untrusted" ? "/dev/null" : cert;
       const env = { ...process.env, HERON_RELEASES: base + "/" + problem, HERON_INSTALL: folder, SSL_CERT_FILE: trust, CURL_CA_BUNDLE: trust };
@@ -76,15 +87,32 @@ const exercise = (tool: string) => Effect.gen(function* () {
     const protected_folder = problem === "protected" && process.getuid?.() !== 0;
     if (problem === "protected" && !protected_folder) continue;
     if (protected_folder) yield* Effect.try(() => chmodSync(folder, 0o555));
+    const fill = problem === "full" && volume !== undefined;
+    const padding = join(folder, "padding");
+    if (fill) yield* Effect.try(() => {
+      const disk = statfsSync(folder);
+      expect(disk.type).toBe(0x01021994);
+      expect(disk.blocks * disk.bsize).toBeLessThanOrEqual(32 * 1024 * 1024);
+      execFileSync("fallocate", ["-l", String((disk.bavail - 4) * disk.bsize), padding]);
+    });
     const result = yield* invoke(problem, version);
+    if (fill) yield* Effect.try(() => rmSync(padding));
     if (protected_folder) yield* Effect.try(() => chmodSync(folder, 0o755));
     expect(result.status, problem + " " + result.text).toBe(1);
+    if (problem === "full" && tool === "upgrade") expect(result.text).toContain(fill ? "no space left" : "file size limit");
     if (problem === "wrong") expect(result.text).toContain("SHA-256");
     expect(yield* Effect.try(() => readdirSync(folder))).toEqual(["heron"]);
     const after = yield* Effect.try(() => statSync(path));
     expect([after.ino, after.size, after.mtimeMs]).toEqual([original.ino, original.size, original.mtimeMs]);
   }
   requests.length = 0;
+  if (tool === "upgrade") {
+    const unchanged = yield* invoke("good", "0.0.0", "--json");
+    expect(unchanged.status, unchanged.text).toBe(0);
+    const info = yield* Effect.try(() => JSON.parse(unchanged.text) as { version: string; previous: string });
+    expect(info.version).toBe(info.previous);
+    expect(requests).toEqual([]);
+  }
   const result = yield* invoke("good");
   expect(result.status, result.text).toBe(0);
   expect(yield* Effect.try(() => readFileSync(path))).toEqual(program);
