@@ -240,7 +240,7 @@ accepts repeated and undeclared options, use `arguments_from words ["output"]`.
 | `language/html` | `html⟦ … ⟧` and pages from files |
 | `language/html/encoding` | `html_text_of` reads bytes with an optional HTTP Content-Type |
 | `language/html/tokens` | `tokens` for text, `tokenizer` for a stream of pieces, `attribute` for a start tag |
-| `language/html/tree` | `read_html` builds a document, including implied elements |
+| `language/html/tree` | `read_html` for documents, `read_fragment` for an element’s contents, `html_of` to write a tree |
 | `language/markdown/html` | `markdown_html`, and `safe_markdown_html` for text from others, which leaves out raw HTML and links that run code |
 | `language/markdown/letters`, `language/markdown/parts` | What the reader is made of: marks, gaps and folded letters of Unicode, and the ends of links, tags and labels |
 | `language/markdown/text` | `markdown_text` writes the tree as Markdown again |
@@ -484,6 +484,7 @@ reply ← http.ask_with policy "GET" url [("accept", "text/html")] []
 Supply your own `public` predicate. The client tests each candidate before connecting and tests the peer again before reusing a connection. With a positive redirect allowance it follows 301, 302, 303, 307 and 308, resolving relative locations and dropping caller headers on a change of origin. A redirect can still forward a request body. The byte limit applies to each reply. One deadline in milliseconds covers waiting for a pool slot, name lookup, connection, TLS, headers and body across the chain. `HttpWrong` distinguishes a deadline (408), oversized reply (413), exhausted redirects (310) and denied destination (403) from a received `Answer` with the same status.
 
 For repeated calls, create `pool ← http.connection_pool 8` once and pass `policy {pool = Some pool}` to each call. This bounds active and idle connections together. A completed persistent response can leave a connection ready for the same origin. The client does not automatically replay a failed request. Call `http.close_pool pool` when the callers are done.
+
 ## Reading HTML from outside
 
 Use the reader for a page from the network or a browser bookmark export. It accepts broken markup. The result can still contain scripts, event handlers and unsafe URLs. Keep escaping text and checking links when you build a page from it.
@@ -506,9 +507,30 @@ Here `parts` is `[Start "p" [] False, Chars "A & B", End "p"]`. The last field o
 
 Pass the whole Content-Type value to `html_text_of`, or `None`. A byte order mark wins, then the header, then a complete `meta charset` or `meta http-equiv=content-type` declaration in the first 1024 bytes. The default is UTF-8 with replacement for malformed sequences. UTF-16LE and UTF-16BE are available by header or byte order mark. A UTF-16 label in a meta tag means UTF-8. Latin-1 and ASCII labels use Windows-1252. Other labels give `UnsupportedCharset`. Malformed UTF-16 gives `InvalidUtf16`.
 
-`read_html` returns a list of document nodes. It supplies missing `html`, `head`, `body`, table sections and rows, closes common optional tags and repairs simple crossed formatting tags. It recognizes foreign content and template contents. It never runs scripts.
+### Documents and fragments
 
-This is a partial document builder. It has no fragment parser, scripting mode, frameset insertion modes or quirks-mode layout rules. Formatting repair reopens at most eight inline elements and handles a single intervening block. It lacks the full active formatting list and adoption agency algorithm. Table foster parenting handles direct children. Nested tables, templates, select and form handling, repeated document tags, scope boundaries, and SVG and MathML integration and name adjustments can differ from browsers. Use the tokens directly when the source order matters.
+`read_html` returns the nodes of a document in order. It reads with scripting disabled. The doctype selects quirks, limited quirks or standards mode. For example, a table can stay inside a paragraph in quirks mode. Missing tags, crossed formatting, text misplaced in tables and transitions between HTML, SVG and MathML follow the [tree construction rules](https://html.spec.whatwg.org/multipage/parsing.html#tree-construction).
+
+Use `read_fragment context source` for the children of an element. Only the context name, namespace and attributes matter. The context stands alone in a standards-mode document. It has no ancestors, so an outer form is unknown. A non-element context defaults to `body`.
+
+```heron
+use std/language/html/tree
+
+rows = read_fragment (Element "table" [] []) "<td>A &amp; B"
+markup = html_of rows
+```
+
+Here `markup` is `<tbody><tr><td>A &amp; B</td></tr></tbody>`. With `Element "textarea" [] []` the same input gives a single text node containing `<td>A & B`.
+
+`Template` holds the template contents. `Foreign` records the namespace and corrected local name. Attributes keep their qualified spelling, such as `xlink:href`. An `Order` is a processing instruction. The tree has no live DOM, script execution, shadow roots, patch targets or log of parse errors.
+
+The stack of open elements holds up to 512 frames, including the document elements. At that depth a new element closes the current one first. The list of active formatting elements also keeps at most 512 entries since the last marker. Trees past those limits can differ from an unlimited parse. Use `tokens` for source order.
+
+### Writing HTML
+
+`html_of nodes` writes the nodes themselves. It escapes text and quoted attributes, preserves raw script and style text, skips end tags for void elements and writes only the name of a doctype. It is not a sanitizer.
+
+The [serialization rules](https://html.spec.whatwg.org/multipage/parsing.html#serialising-html-fragments) do not promise a round trip for every tree. For example, the reader drops the first newline after `<pre>`, and a literal `</script>` closes a script. The law beside `html_of` checks whole documents with normalized text in a title, a paragraph and an attribute.
 
 ## HTTP bodies
 
