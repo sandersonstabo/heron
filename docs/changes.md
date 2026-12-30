@@ -13,6 +13,9 @@ main : Text → Text
 
 - Run `heron check` to find problems in a project. Use `heron explain CODE`
   to read about a diagnostic and `heron fix --check` to preview fixes.
+- Connect your editor to `heron lsp` for completion, diagnostics and quick
+  fixes. See [Editing Heron](editors.md) for setup.
+- Run `heron lint` to check your code against 263 rules.
 - Write laws beside your functions. `heron test` checks them and looks for
   faults. `heron proof` distinguishes proofs from results based on examples.
 - Run `heron build --features=x86-64 hello.heron hello` to make a program
