@@ -1,0 +1,156 @@
+gives Upgrade, upgrade
+
+use std/data/bytes (lossy_text)
+use std/encoding/hex (from_hex, to_hex)
+use std/format/json (Json, json_text, parse_json, member)
+use std/hash/sha256 (digest)
+use std/protocol/http as http
+use std/system/entropy (entropy)
+use std/system/environment (environment, variable)
+use std/system/file (
+    Access, OpenFile, file_facts, link_facts, link_target, open_at, write_at, close_file, sync,
+    set_mode, rename)
+use std/system/path (folder_of)
+use std/text/text (starts_with, trim_end, split_once)
+use tool/packages/version (Version, version_of, is_newer)
+use tool/release (current)
+use tool/show (Style)
+
+ports Save    = write_at, sync, close_file, set_mode, rename, file_facts, link_facts
+ports Upgrade = http.Client, Save, entropy, link_target, open_at, remove, environment
+
+asset      = "heron-linux-x86_64"
+repository = "sandersonstabo/heron"
+
+number : Version → Text
+  v ↦ join (map v.numbers decimal) "."
+
+stable : Text → Maybe Version
+  t ↦ version_of t ▷ (
+      Some v ↦ Some v when #v.numbers = 3 ∧ v.early = [] ∧ (t = number v ∨ t = "v" ⧺ number v);
+      _      ↦ None)
+
+published : Json → Maybe Version
+  row ↦ (member row "draft", member row "prerelease", member row "tag_name") ▷ (
+      Some (Flag False), Some (Flag False), Some (Str name) ↦ stable name when starts_with name "v";
+      _ ↦ None)
+
+newest : Text → Maybe Version
+  t ↦ parse_json t ▷ (
+      Arr rows ↦ fold rows None (best, row ↦ (best, published row) ▷ (
+          Some a, Some b  ↦ Some b when is_newer b a;
+          None, candidate ↦ candidate;
+          _               ↦ best));
+      _        ↦ None;
+      ✗ _      ↦ None)
+
+checksum : Text → Maybe (Array Byte)
+  t ↦ split_once (trim_end t) "  " ▷ (
+      Some (hex, name) ↦ from_hex hex ▷ (hash ↦ Some hash; ✗ _ ↦ None)
+          when name = asset ∧ #(bytes hex) = 64;
+      _                ↦ None)
+
+failure : Text → Text
+  reason ↦ "[UPGRADE_FAILED]: " ⧺ reason ⧺ "\n"
+
+download : Text × ℤ × ℕ → Task (Array Byte) ✗ Text needs http.Client
+  url, limit, hops ⇒
+    _        = starts_with url "https://" ▷ (
+        True  ↦ ();
+        False ✗ failure "a release needs an HTTPS address")
+    response ← http.ask_within "GET" url [("user-agent", "heron")] [] limit
+        ▷ (✗ why ✗ http.explain_http why)
+    ⇒ (response.status, http.header response.headers "location") ▷ (
+        status, Some next ↦ download next limit (hops - 1)
+            when status ∈ 301‥303 ∪ 307‥308 ∧ hops > 0;
+        200, _            ↦ answer response.content;
+        status, _         ✗ failure ("could not fetch the release (HTTP " ⧺ decimal status ⧺ ")"))
+
+wanted : Maybe Text × Text → Task Version ✗ Text needs http.Client
+  Some name, _  ⇒ ! stable name ▷ (
+      Some v ↦ v;
+      None   ✗ failure "give a version with three numbers, such as 1.2.3")
+  None, url     ⇒
+    listing ← download url (2^24) 5
+    ! newest (lossy_text listing) ▷ (Some v ↦ v; None ✗ failure "no stable release was found")
+
+upgrade : Maybe Text × Style → Task Text ✗ Text needs Upgrade
+  request, style ⇒
+    rows          ← () @ environment
+    (index, base) = variable rows "HERON_RELEASES" ▷ (
+        Some url ↦ (url, url);
+        None     ↦ (
+            "https://api.github.com/repos/" ⧺ repository ⧺ "/releases?per_page=100",
+            "https://github.com/" ⧺ repository ⧺ "/releases"))
+    target        ← wanted request index
+    installed     = stable current ▷ (Some v ↦ v; None ✗ failure "the installed version is invalid")
+    ⇒ is_newer target installed ▷ (
+        True  ↦ changed style (base ⧺ "/download/v" ⧺ number target ⧺ "/" ⧺ asset) target;
+        False ↦ answer (result style current))
+
+result : Style × Text → Text
+  InJson, version  ↦ json_text (Obj [("previous", Str current), ("version", Str version)]) ⧺ "\n"
+  _, version       ↦ "Heron " ⧺ current ⧺ " is already installed. No upgrade needed.\n"
+      when version = current
+  _, version       ↦ "Upgraded Heron from " ⧺ current ⧺ " to " ⧺ version ⧺ ".\n"
+
+changed : Style × Text × Version → Task Text ✗ Text needs Upgrade
+  style, url, target ⇒
+    line     ← download (url ⧺ ".sha256") 1024 5
+    expected = checksum (lossy_text line) ▷ (
+        Some hash ↦ hash;
+        None      ✗ failure "invalid SHA-256 file")
+    program  ← download url (2^28) 5
+    _        = #program > 0 ∧ digest program = expected ▷ (
+        True  ↦ ();
+        False ✗ failure "the download failed its SHA-256 check")
+    ← replace program ▷ (✗ e ✗ explained e)
+    ! result style (number target)
+
+running = "/proc/self/exe"
+
+replace : Array Byte → Task 𝟙 ✗ FileError needs Save, link_target, entropy, open_at, remove
+  content ⇒
+    path      ← running @ link_target
+    random    ← 16 @ entropy
+    temporary = folder_of path ⧺ "/.heron-" ⧺ to_hex random
+    file      ← (temporary, Only) @ open_at
+    problem   ← stage file temporary path content ▷ (_ ↦ None; ✗ e ↦ Some e)
+    ⇒ problem ▷ (None ↦ answer (); Some e ↦ cleaned temporary e)
+
+cleaned : Text × FileError → Task 𝟙 ✗ FileError needs remove
+  temporary, e ⇒
+    ← temporary @ remove ▷ (✗ _ ↦ ())
+    ✗ e
+
+stage : OpenFile × Text × Text × Array Byte → Task 𝟙 ✗ FileError needs Save
+  file, temporary, path, content ⇒
+    ← (file, 0, content) @ write_at
+    facts       ← running @ file_facts
+    ← (temporary, facts.mode mod 512) @ set_mode
+    ← file @ sync
+    ← file @ close_file
+    destination ← path @ link_facts
+    _           = (facts.device, facts.number) = (destination.device, destination.number) ▷ (
+        True  ↦ ();
+        False ✗ FileTrouble path 116)
+    ⇒ (temporary, path) @ rename
+
+sample : ℕ → Json
+  n ↦ Obj [
+      ("draft", Flag False),
+      ("prerelease", Flag False),
+      ("tag_name", Str ("v1." ⧺ decimal n ⧺ ".0"))]
+
+law newest
+  ∀ a, b : 0‥100. newest (json_text (Arr [sample a, Obj [("draft", Flag True)], sample b]))
+      = Some (Version [1, a > b ▷ (True ↦ a; False ↦ b), 0] [])
+
+law checksum
+  ∀ hash : Byte^32. checksum (to_hex hash ⧺ "  heron-linux-x86_64\n") = Some hash
+  ∀ hash : Byte^32, extra : Text. checksum (to_hex hash ⧺ "  other" ⧺ extra) = None
+
+law stable
+  ∀ a, b, c : 0‥100.
+      stable ("v" ⧺ decimal a ⧺ "." ⧺ decimal b ⧺ "." ⧺ decimal c) = Some (Version [a, b, c] [])
+  ∀ name. stable ("v0" ⧺ name ⧺ "/") = None

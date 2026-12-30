@@ -5885,6 +5885,12 @@ The value is named, and the name never appears again.
 
 Fix: write `_` instead of the name, or leave it out after `where` and between `{` and `}`.
 
+## UPGRADE_FAILED
+
+Group: running programs
+
+Heron could not find or verify a release. Check the version and the network connection. The installed program is unchanged.
+
 ## VALUE_CIRCULAR
 
 Group: types
