@@ -10,6 +10,10 @@
   places away. Arithmetic and fixed-point output that would expand the
   scale too far now return `TooManyPlaces`. Use `show_scientific` for
   compact output and give `with_digits` a positive precision.
+- Decimal comparisons no longer expand distant scales. Decimal readers
+  check the scale before arithmetic, and `checked_decimal` lets you set
+  [your own limits](std.md#exact-decimals). Arithmetic and printing keep
+  their existing types. Give `with_digits` a positive precision.
 - Snowflake makers now take the last reserved id. Use `None` only for a
   new machine. Save each id before sharing it and pass `Some last` after
   a restart. See [the library guide](std.md) for the storage rules.
