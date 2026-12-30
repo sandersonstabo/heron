@@ -101,6 +101,7 @@ use std/ssh/cipher
 use std/ssh/connection as ssh
 use std/ssh/keys
 use std/ssh/sftp as sftp
+use std/data/list (try_map)
 
 Try = Nothing ⊎ Password Text ⊎ Signed PrivateKey
 Net = Net {client : ssh.Ssh, server : ssh.Ssh, there : Array Byte, back : Array Byte, tries : List Try, got : Array Byte, text : List Text, flip : ℤ, sent : ℤ, renews : Bool}
@@ -252,7 +253,7 @@ flips : PrivateKey × ℤ × List Text → List Text
 
 files_shown : 𝟙 → Text ✗ sftp.BadSftp
   _ ↦ (sftp.no_facts {size = Some 5000000000, mode = Some 420, extra = [(bytes "x", bytes "yz")]}, sftp.OpenHow {reads = False, writes = True, appends = False, makes = True, empties = True, only_new = False}) ▷ (facts, how ↦
-      [(1, sftp.Open (bytes "a") how facts), (2, sftp.Rename (bytes "a") (bytes "b")), (3, sftp.ReadLink (bytes "c")), (4, sftp.Read [7] 4294967296 100)] ▷ (asks ↦ joined (map asks (n, a ↦ sftp.ask_bytes n a)) ▷ (b ↦
+      [(1, sftp.Open (bytes "a") how facts), (2, sftp.Rename (bytes "a") (bytes "b")), (3, sftp.ReadLink (bytes "c")), (4, sftp.Read [7] 4294967296 100)] ▷ (asks ↦ joined (try_map asks (n, a ↦ sftp.ask_bytes n a)) ▷ (b ↦
           sftp.asks_in nothing_yet (part b 0 30) ▷ (a, first ↦ sftp.asks_in a (part b 30 (#b - 30)) ▷ (_, rest ↦ to_hex b ⧺ (first ⧺ rest = asks ▷ (True ↦ " same"; False ↦ " other")))))))
 `;
 
