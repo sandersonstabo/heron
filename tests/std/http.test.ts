@@ -13,6 +13,7 @@ test("a server answers with pages, JSON and queries that keep values apart from 
 use std/language/html
 use html "page.html" as page
 use std/protocol/http
+use std/data/bytes (lossy_text)
 use std/protocol/ip
 use std/system/tcp
 use std/format/json
@@ -32,20 +33,20 @@ policy : Request → Task BodyPolicy
   r ⇒ ! r.path ▷ ("/tiny" ↦ Buffered 3; "/stream" ↦ InPieces 2000000 []; _ ↦ Buffered 1000000)
 
 accumulated : Request × Array Byte → Task (Array Byte) ✗ Response
-  r, part ⇒ ! bytes (decimal ((whole (request_text r) ▷ (n ↦ n; ✗ _ ↦ 0)) + #part))
+  r, part ⇒ ! bytes (decimal ((whole (lossy_text r.content) ▷ (n ↦ n; ✗ _ ↦ 0)) + #part))
 
 answered : Request → Task Response
   request ⇒ ! routed request.path request
 
 routed : Text × Request → Response
   "/", _           ↦ html_response 200 (page "Guests" ["Ada <3", "Bo"])
-  "/stream", request ↦ text_response 200 (request_text request)
+  "/stream", request ↦ text_response 200 (lossy_text request.content)
   "/bytes", request ↦ text_response 200 (to_hex request.content)
   "/empty", _  ↦ text_response 204 "body"
   "/cached", _ ↦ ByteResponse 304 [("Content-Length", "3")] [0, 128, 255]
   "/raw", request ↦ bytes_response 200 "application/octet-stream" request.content
-  "/json", request ↦ typed_json_response 201 [Post (request_text request) (#request.content)] shape
-  "/echo", request  ↦ json_response 200 json⟦{"query": ⟨map request.query (k, v ↦ json⟦[⟨k⟩, ⟨v⟩]⟧)⟩, "body": ⟨request_text request⟩}⟧
+  "/json", request ↦ typed_json_response 201 [Post (lossy_text request.content) (#request.content)] shape
+  "/echo", request  ↦ json_response 200 json⟦{"query": ⟨map request.query (k, v ↦ json⟦[⟨k⟩, ⟨v⟩]⟧)⟩, "body": ⟨lossy_text request.content⟩}⟧
   "/sql", request  ↦ text_response 200 (join [t, decimal (#values)] ";")   where (t, values) = sql_text (named (header request.query "name") [1, 2])
   _, _             ↦ not_found
 

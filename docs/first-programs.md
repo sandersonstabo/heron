@@ -92,8 +92,9 @@ use std/text/text (split, split_once)
 
 main : List Text → Task 𝟙 ✗ Text needs print, http.Client
   [url] ⇒
-    page ← http.fetch url ▷ (✗ e ✗ http.explain_http e)
-    ⇒ join (links (http.body_text page)) "\n" @ print
+    page ← http.fetch url ▷ (✗ http.BadUtf8 ✗ "invalid UTF-8"; ✗ e ✗ http.explain_http e)
+    body = http.body_text page ▷ (t ↦ t; ✗ _ ✗ "invalid UTF-8")
+    ⇒ join (links body) "\n" @ print
   _ ⇒ ✗ "give a URL"
 
 links : Text → List Text

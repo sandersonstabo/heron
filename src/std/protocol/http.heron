@@ -2,8 +2,8 @@ gives Server, Client, BodyPolicy ⊎, body_policy, accept_piece, Request ⊎, Re
     respond, serve, serving, serving_within, serve_connection, ServerHandle, start_server,
     stop_server, stop_listening, Answer ⊎, fetch, Policy ⊎, defaults, Pool, connection_pool,
     close_pool, ask_with, ask_for, ask_bytes, ask_within, header, text_response, bytes_response,
-    html_response, json_response, typed_json_response, not_found, request_from, response_text,
-    response_bytes, request_text, body_text, url_decoded, url_encoded, query_from, explain_http
+    html_response, json_response, typed_json_response, not_found, BadUtf8 ⊎, response_bytes,
+    body_bytes, body_text, lossy_body_text, url_decoded, url_encoded, query_from, explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
@@ -20,7 +20,7 @@ use std/tls/certified (usual_config)
 use std/language/html (Html, page_text)
 use std/format/json (Json, json_text, encode)
 use std/data/list as lists
-use std/number/integer as numbers (NotNumber)
+use std/number/integer as numbers
 use std/text/text as texts
 
 Request   = Request {
@@ -32,7 +32,7 @@ Request   = Request {
 Response  = Response {status : ℤ, headers : List (Text × Text), body : Text}
           ⊎ ByteResponse {status : ℤ, headers : List (Text × Text), content : Array Byte}
 HttpWrong = HttpWrong ℤ Text
-Coming    = Whole Request Text ⊎ Partial
+BadUtf8   = BadUtf8
 Answer    = Answer {status : ℤ, headers : List (Text × Text), content : Array Byte}
 Asked     = Asked {host : Text, number : 0‥0xffff, is_sealed : Bool, content : Array Byte}
 Hearing   = Hearing {
@@ -43,7 +43,6 @@ Hearing   = Hearing {
     room : ℤ,
     reusable : Bool}
 
-most_head = 65536
 most_body = 10485760
 
 ports RequestIo = receive_within, steady_time, send_bytes, finish_sending, body_policy, accept_piece
@@ -368,58 +367,6 @@ header : List (Text × Text) × Text → Maybe Text
       Some (_, value) ↦ Some value;
       None            ↦ None)
 
-request_from : Text → Coming ✗ HttpWrong
-  t ↦ texts.split_once t "\r\n\r\n" ▷ (
-      Some (head, rest) ↦ texts.lines head ▷ (
-          first ∷ others ↦ texts.split first " " ▷ (
-              [method, target, version] ↦ is_version version ▷ (
-                  True  ↦ with_body method target (map others header_line) rest;
-                  False ✗ HttpWrong 505 "only HTTP/1.0 and HTTP/1.1 are spoken here");
-              _                         ✗
-                  HttpWrong 400 "the first line of a request has a method, a target and a version");
-          []             ✗ HttpWrong 400 "the request is empty");
-      None              ↦ scalars t > most_head ▷ (
-          True  ✗ HttpWrong 431 "the headers are too long";
-          False ↦ Partial))
-
-is_version : Text → Bool
-  w ↦ w = "HTTP/1.1" ∨ w = "HTTP/1.0"
-
-header_line : Text → Text × Text
-  row ↦ texts.split_once row ":" ▷ (
-      Some (name, value) ↦ (texts.lower name, texts.trim value);
-      None               ↦ (texts.lower row, ""))
-
-with_body : Text × Text × List (Text × Text) × Text → Coming ✗ HttpWrong
-  method, target, headers, rest ↦ header headers "transfer-encoding" ▷ (
-      Some _ ✗ HttpWrong 501 "a request has to say the length of its body";
-      None   ↦ body_length headers
-          ▷ (length ↦ cut_bytes (texts.characters rest) length "")
-          ▷ (
-              Some (body, after) ↦ parts_of target ▷ (path, query ↦
-                  Whole (Request {method, path, query, headers, content = bytes body})
-                      (texts.from_characters after));
-              None               ↦ Partial))
-
-body_length : List (Text × Text) → ℤ ✗ HttpWrong
-  headers ↦ header headers "content-length" ▷ (
-      None   ↦ 0;
-      Some w ↦ numbers.whole w ▷ (
-          n             ↦ n > most_body ▷ (True ✗ HttpWrong 413 "the body is too long"; False ↦ n);
-          ✗ NotNumber _ ✗ HttpWrong 400 "the length of the body is not a number"))
-
-size_of : Char → ℤ
-  c ↦ code c < 0x80 ▷ (
-      True  ↦ 1;
-      False ↦ code c < 0x800 ▷ (
-          True  ↦ 2;
-          False ↦ code c < 0x10000 ▷ (True ↦ 3; False ↦ 4)))
-
-cut_bytes : List Char × ℤ × Text → Maybe (Text × List Char)
-  cs, n, t      ↦ Some (t, cs)   when n ≤ 0
-  c ∷ cs, n, t  ↦ cut_bytes cs (n - size_of c) (t ⧺ text c)
-  [], _, _      ↦ None
-
 parts_of : Text → Text × List (Text × Text)
   target ↦ texts.split_once target "?" ▷ (
       Some (path, query) ↦ (url_decoded path, query_from query);
@@ -495,22 +442,26 @@ reason : ℤ → Text
   505  ↦ "HTTP Version Not Supported"
   _    ↦ "Status"
 
-request_text : Request → Text
-  request ↦ lossy_text request.content
+body_text : Response → Text ✗ BadUtf8
+  Response _ _ t            ↦ t
+  ByteResponse _ _ content  ↦ checked_text content
 
-body_text : Response → Text
+checked_text : Array Byte → Text ✗ BadUtf8
+  content ↦ text_of_bytes content ▷ (Some t ↦ t; None ✗ BadUtf8)
+
+lossy_body_text : Response → Text
   Response _ _ t            ↦ t
   ByteResponse _ _ content  ↦ lossy_text content
+
+law body_text
+  ∀ b : Array Byte. body_text (ByteResponse 200 [] b) ▷ (
+      t         ↦ bytes t = b;
+      ✗ BadUtf8 ↦ text_of_bytes b = None)
+  ∀ t. body_text (Response 200 [] t) ▷ (u ↦ u = t; ✗ _ ↦ False)
 
 body_bytes : Response → Array Byte
   Response _ _ t            ↦ bytes t
   ByteResponse _ _ content  ↦ content
-
-response_text : Response × Bool → Text
-  response, last  ↦ response_head response last None
-      when message.has_no_body "GET" response.status
-  response, last  ↦ response_head response last (Some (#bytes body)) ⧺ body
-      where body = body_text response
 
 response_bytes : Response × Bool → Array Byte
   response, last ↦ written_response response last "GET"
@@ -558,13 +509,13 @@ typed : ℤ × Text × Text → Response
 
 not_found = text_response 404 "there is nothing here\n"
 
-fetch : Text → Task Response ✗ HttpWrong needs Client
+fetch : Text → Task Response ✗ HttpWrong ⊎ BadUtf8 needs Client
   url ⇒ ⇒ ask_for "GET" url [] ""
 
-ask_for : Text × Text × List (Text × Text) × Text → Task Response ✗ HttpWrong needs Client
+ask_for : Text × Text × List (Text × Text) × Text → Task Response ✗ HttpWrong ⊎ BadUtf8 needs Client
   method, url, headers, body ⇒
     Answer status headers content ← ask_bytes method url headers (bytes body)
-    ! Response {status, headers, body = lossy_text content}
+    ! Response {status, headers, body = checked_text content}
 
 Policy     = Policy {
     timeout : ℕ,
@@ -907,30 +858,6 @@ law with_events
 explain_http : HttpWrong → Text
   HttpWrong _ sentence ↦ "[HTTP_WRONG]: " ⧺ sentence ⧺ "\n"
 
-test request_from from "RFC 9112"
-  "GET /a%20b?x=1+2&y HTTP/1.1\r\nHost: h\r\n\r\nrest"  ↦
-      Whole
-          (Request {
-              method = "GET",
-              path = "/a b",
-              query = [("x", "1 2"), ("y", "")],
-              headers = [("host", "h")],
-              content = []})
-          "rest"
-  "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\né!GET"   ↦
-      Whole
-          (Request {
-              method = "POST",
-              path = "/",
-              query = [],
-              headers = [("content-length", "3")],
-              content = bytes "é!"})
-          "GET"
-  "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\né"       ↦ Partial
-  "GET / HTTP/1.1\r\nHost"                              ↦ Partial
-  "GET /\r\n\r\n"  ✗
-      HttpWrong 400 "the first line of a request has a method, a target and a version"
-
 test asked_from from "RFC 9112, 3. Request Line"
   ("GET", "https://Host.example?q=1#part", [], [])           ↦ Asked {
       host = "host.example",
@@ -949,14 +876,12 @@ test asked_from from "RFC 9112, 3. Request Line"
   ("GET", "http://a/", [("x", "a\r\nb: c")], [])             ✗
       HttpWrong 0 "the field `x` is not allowed"
 
-law response_text
-  ∀ body. response_text (Response 200 [("Connection", "close")] body) True
-      = response_text (Response 200 [] body) True
-  ∀ status : 200‥599, body.
-      read_back (bytes (response_text (Response status [] body) False)) status (bytes body)
-  ∀ body. read_back (bytes (response_text (text_response 204 body) False)) 204 []
-
 law response_bytes
+  ∀ body. response_bytes (Response 200 [("Connection", "close")] body) True
+      = response_bytes (Response 200 [] body) True
+  ∀ status : 200‥599, body.
+      read_back (response_bytes (Response status [] body) False) status (bytes body)
+  ∀ body. read_back (response_bytes (text_response 204 body) False) 204 []
   ∀ status : 200‥599, body : Array Byte.
       read_back (response_bytes (ByteResponse status [] body) False) status body
   ∀ body : Array Byte. read_back (response_bytes (bytes_response 304 "image/png" body) False) 304 []
@@ -999,11 +924,10 @@ test response_bytes from "RFC 9112"
       True)  ↦
       bytes "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n" ⧺ [0, 128, 255]
 
-test response_text from "RFC 9112"
   (Response 304 [("Content-Length", "8"), ("etag", "x")] "leftover", True)     ↦
-      "HTTP/1.1 304 Not Modified\r\netag: x\r\nconnection: close\r\n\r\n"
+      bytes "HTTP/1.1 304 Not Modified\r\netag: x\r\nconnection: close\r\n\r\n"
   (Response {status = 200, headers = [("x", "a\r\nb: c")], body = "é"}, True)  ↦
-      "HTTP/1.1 200 OK\r\nx: a  b: c\r\ncontent-length: 2\r\nconnection: close\r\n\r\né"
+      bytes "HTTP/1.1 200 OK\r\nx: a  b: c\r\ncontent-length: 2\r\nconnection: close\r\n\r\né"
 
 law destinations
   ∀ port : 0‥65535, ips : List Address. destinations

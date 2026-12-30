@@ -288,7 +288,7 @@ prepared : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQL
 reply : SharedDb × http.Request → Task http.Response needs SQLite
   connection, request ⇒ ⇒ (request.method, request.path) ▷ (
       "GET", "/notes" ↦ rows connection 200 all_notes;
-      "POST", "/notes" ↦ decode (http.request_text request) shape ▷ (
+      "POST", "/notes" ↦ decode (text_of_bytes request.content ▷ (Some t ↦ t; None ↦ "")) shape ▷ (
       Draft title ↦ rows connection 201 (insert title);
       ✗ _ ↦ answer (http.text_response 400 "send {\"title\": \"...\"}\n"));
       _ ↦ answer http.not_found)
