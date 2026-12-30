@@ -1,9 +1,10 @@
-gives Server, Client, BodyPolicy ⊎, body_policy, accept_piece, Request ⊎, Response ⊎, HttpWrong ⊎,
-    respond, serve, serving, serving_within, serve_connection, ServerHandle, start_server,
-    stop_server, stop_listening, Answer ⊎, fetch, Policy ⊎, defaults, Pool, connection_pool,
-    close_pool, ask_with, ask_for, ask_bytes, ask_within, header, text_response, bytes_response,
-    html_response, json_response, typed_json_response, not_found, BadUtf8 ⊎, response_bytes,
-    body_bytes, body_text, lossy_body_text, url_decoded, url_encoded, query_from, explain_http
+gives Persistence ⊎, Server, Client, BodyPolicy ⊎, body_policy, accept_piece, Request ⊎, Response ⊎,
+    HttpWrong ⊎, respond, serve, serving, serving_within, serve_connection, ServerHandle,
+    start_server, stop_server, stop_listening, Answer ⊎, fetch, Policy ⊎, defaults, Pool,
+    connection_pool, close_pool, ask_with, ask_for, ask_bytes, ask_within, header, text_response,
+    bytes_response, html_response, json_response, typed_json_response, not_found, BadUtf8 ⊎,
+    response_bytes, body_bytes, body_text, lossy_body_text, url_decoded, url_encoded, query_from,
+    explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
@@ -22,6 +23,8 @@ use std/format/json (Json, json_text, encode)
 use std/data/list as lists
 use std/number/integer as numbers
 use std/text/text as texts
+
+Persistence = KeepOpen ⊎ CloseAfter
 
 Request   = Request {
     method : Text,
@@ -149,7 +152,7 @@ dispatched : Connection × Listener × ℤ × ℤ × Registry → Task 𝟙 need
 
 busy : Connection × ℤ × Registry → Task 𝟙 needs Server
   guest, maximum, active ⇒
-    ← (guest, response_bytes (text_response 503 "Busy") True) @ send_bytes ▷ (✗ _ ↦ ())
+    ← (guest, response_bytes (text_response 503 "Busy") CloseAfter) @ send_bytes ▷ (✗ _ ↦ ())
     ← guest @ finish_sending
     (count, _) ← Arrive maximum guest @ active.leaving
     ⇒ count < 0 ▷ (True ↦ guest @ close; False ↦ parted guest active)
@@ -300,7 +303,7 @@ refused : Peer × ℤ × Text → Task 𝟙 ✗ NetError needs RequestIo
 
 early : Peer × Response → Task 𝟙 ✗ NetError needs RequestIo
   client, response ⇒
-    ← (client.guest, response_bytes response True) @ send_bytes
+    ← (client.guest, response_bytes response CloseAfter) @ send_bytes
     ← client.guest @ finish_sending
     now ← () @ steady_time
     ⇒ discarded client.guest (now + 200000000)
@@ -463,8 +466,8 @@ body_bytes : Response → Array Byte
   Response _ _ t            ↦ bytes t
   ByteResponse _ _ content  ↦ content
 
-response_bytes : Response × Bool → Array Byte
-  response, last ↦ written_response response last "GET"
+response_bytes : Response × Persistence → Array Byte
+  response, mode ↦ written_response response last "GET"   where last = mode = CloseAfter
 
 written_response : Response × Bool × Text → Array Byte
   response, last, method  ↦ bytes (response_head response last None)
@@ -877,18 +880,19 @@ test asked_from from "RFC 9112, 3. Request Line"
       HttpWrong 0 "the field `x` is not allowed"
 
 law response_bytes
-  ∀ body. response_bytes (Response 200 [("Connection", "close")] body) True
-      = response_bytes (Response 200 [] body) True
+  ∀ body. response_bytes (Response 200 [("Connection", "close")] body) CloseAfter
+      = response_bytes (Response 200 [] body) CloseAfter
   ∀ status : 200‥599, body.
-      read_back (response_bytes (Response status [] body) False) status (bytes body)
-  ∀ body. read_back (response_bytes (text_response 204 body) False) 204 []
+      read_back (response_bytes (Response status [] body) KeepOpen) status (bytes body)
+  ∀ body. read_back (response_bytes (text_response 204 body) KeepOpen) 204 []
   ∀ status : 200‥599, body : Array Byte.
-      read_back (response_bytes (ByteResponse status [] body) False) status body
-  ∀ body : Array Byte. read_back (response_bytes (bytes_response 304 "image/png" body) False) 304 []
+      read_back (response_bytes (ByteResponse status [] body) KeepOpen) status body
+  ∀ body : Array Byte.
+      read_back (response_bytes (bytes_response 304 "image/png" body) KeepOpen) 304 []
 
 read_back : Array Byte × ℤ × Array Byte → Bool
   first, status, body ↦
-      h1.read_more reader (first ⧺ response_bytes (text_response 200 "next") True) ▷ (
+      h1.read_more reader (first ⧺ response_bytes (text_response 200 "next") CloseAfter) ▷ (
           rest, h1.ResponseHead head _ _ ∷ events ↦ head.status = status
               ∧ h1.read_end rest = []
               ∧ (status = 204 ∨ status = 304 ▷ (
@@ -915,18 +919,18 @@ law url_encoded
   ∀ a, b. url_encoded (a ⧺ b) = url_encoded a ⧺ url_encoded b
 
 test response_bytes from "RFC 9112"
-  (ByteResponse 103 [("Content-Length", "2")] [128, 255], False)      ↦
+  (ByteResponse 103 [("Content-Length", "2")] [128, 255], KeepOpen)      ↦
       bytes "HTTP/1.1 103 Status\r\n\r\n"
-  (ByteResponse 204 [("Transfer-Encoding", "chunked")] [255], False)  ↦
+  (ByteResponse 204 [("Transfer-Encoding", "chunked")] [255], KeepOpen)  ↦
       bytes "HTTP/1.1 204 No Content\r\n\r\n"
   (
       ByteResponse 200 [("Content-Length", "1"), ("TRANSFER-ENCODING", "chunked")] [0, 128, 255],
-      True)  ↦
+      CloseAfter)  ↦
       bytes "HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n" ⧺ [0, 128, 255]
 
-  (Response 304 [("Content-Length", "8"), ("etag", "x")] "leftover", True)     ↦
+  (Response 304 [("Content-Length", "8"), ("etag", "x")] "leftover", CloseAfter)     ↦
       bytes "HTTP/1.1 304 Not Modified\r\netag: x\r\nconnection: close\r\n\r\n"
-  (Response {status = 200, headers = [("x", "a\r\nb: c")], body = "é"}, True)  ↦
+  (Response {status = 200, headers = [("x", "a\r\nb: c")], body = "é"}, CloseAfter)  ↦
       bytes "HTTP/1.1 200 OK\r\nx: a  b: c\r\ncontent-length: 2\r\nconnection: close\r\n\r\né"
 
 law destinations

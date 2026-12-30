@@ -184,14 +184,14 @@ without_events : ssh.Ssh × List ssh.Event × Array Byte → ssh.Ssh × Array By
   c, _, b ↦ (c, b)
 
 served : Net × ssh.Event → Net
-  n, ssh.TriesNothing _                    ↦ by_server n (c ↦ without_events (ssh.turn_away c ["publickey", "password"] False))
-  n, ssh.TriesPassword "me" word           ↦ revealed_bytes word = bytes "right" ▷ (True ↦ by_server n ssh.let_in; False ↦ by_server n (c ↦ without_events (ssh.turn_away c ["password"] False)))
+  n, ssh.TriesNothing _                    ↦ by_server n (c ↦ without_events (ssh.turn_away c ["publickey", "password"] ssh.Rejected))
+  n, ssh.TriesPassword "me" word           ↦ revealed_bytes word = bytes "right" ▷ (True ↦ by_server n ssh.let_in; False ↦ by_server n (c ↦ without_events (ssh.turn_away c ["password"] ssh.Rejected)))
   n, ssh.TriesKey "me" _ True              ↦ by_server n ssh.let_in
   n, ssh.WantsChannel id "session" _       ↦ by_server n (c ↦ ssh.accept_channel c id)
   n, ssh.WantsChannel id kind _            ↦ by_server n (c ↦ ssh.refuse_channel c id 3 ("no " ⧺ kind))
-  n, ssh.Requested id "exec" what True     ↦ note (by_server n (c ↦ ssh.answer_request c id True)) ("asked " ⧺ lossy (part what 4 (#what - 4)))
+  n, ssh.Requested id "exec" what True     ↦ note (by_server n (c ↦ ssh.answer_request c id ssh.AcceptRequest)) ("asked " ⧺ lossy (part what 4 (#what - 4)))
   n, ssh.Content id b                      ↦ by_server (by_server (n.renews ▷ (True ↦ by_server_quietly n; False ↦ n)) (c ↦ ssh.send c id b)) (c ↦ ssh.consumed c id (#b))
-  n, ssh.Ended id                          ↦ by_server (by_server n (c ↦ ssh.request c id "exit-status" [0, 0, 0, 7] False)) (c ↦ ssh.close_channel c id)
+  n, ssh.Ended id                          ↦ by_server (by_server n (c ↦ ssh.request c id "exit-status" [0, 0, 0, 7] ssh.NoReplyWanted)) (c ↦ ssh.close_channel c id)
   n, ssh.Broken code why                   ↦ note n ("server " ⧺ decimal code ⧺ " " ⧺ why)
   n, ssh.LoggedIn                          ↦ n
   n, _                                     ↦ n
@@ -213,7 +213,7 @@ asked : Net × ssh.Event → Net
   n, ssh.MayLogIn                  ↦ log_in n
   n, ssh.LogInRefused methods _    ↦ log_in (note n ("refused, " ⧺ join methods " or "))
   n, ssh.LoggedIn                  ↦ opened (opened (note n "in") "session") "odd"
-  n, ssh.Opened id _               ↦ by_client (by_client (by_client n (c ↦ ssh.request c id "exec" ([0, 0, 0, 3] ⧺ bytes "cat") True)) (c ↦ ssh.send c id content)) (c ↦ ssh.end_content c id)
+  n, ssh.Opened id _               ↦ by_client (by_client (by_client n (c ↦ ssh.request c id "exec" ([0, 0, 0, 3] ⧺ bytes "cat") ssh.WantReply)) (c ↦ ssh.send c id content)) (c ↦ ssh.end_content c id)
   n, ssh.OpenRefused _ code why    ↦ note n (why ⧺ " " ⧺ decimal code)
   n, ssh.Content id b              ↦ by_client (n {got = n.got ⧺ b}) (c ↦ ssh.consumed c id (#b))
   n, ssh.Answered _ True           ↦ note n "yes"

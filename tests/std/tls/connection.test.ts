@@ -21,6 +21,7 @@ use std/protocol/ip
 use std/system/entropy
 use std/system/tcp
 use std/tls/certified
+use std/protocol/options
 use std/tls/connection as tls
 use std/tls/config as shake
 
@@ -79,7 +80,7 @@ asked : 0‥65535 × Text → Task 𝟙 ✗ NetError needs connect_to, receive_b
   port, name ⇒
     near ← (Place loopback_v4 port, 5000) @ connect_to
     seed ← 32 @ secret_entropy
-    ← tls.connect (settings seed [shake.X25519, shake.P256]) name None False ▷ (talk, b ↦ Some (talk, b); ✗ shake.Alert _ _ ↦ None) ▷ (start ↦ begun near start)
+    ← tls.connect (settings seed [shake.X25519, shake.P256]) name None WaitForHandshake ▷ (talk, b ↦ Some (talk, b); ✗ shake.Alert _ _ ↦ None) ▷ (start ↦ begun near start)
 
 begun : Connection × Maybe (tls.Connection × Array Byte) → Task 𝟙 ✗ NetError needs receive_bytes, send_bytes, print
   _, None                ⇒ ! ()

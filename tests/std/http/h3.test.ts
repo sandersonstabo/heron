@@ -15,6 +15,7 @@ use std/http/h3 as h3
 use std/http/message
 use std/number/integer (whole)
 use std/protocol/ip
+use std/protocol/options
 use std/quic/connection as quic
 use std/quic/settings (Control, usual_parameters)
 use std/quic/header as wire
@@ -131,8 +132,8 @@ answered : Peer × h3.Event × ℤ → Peer
       _ ↦ p)
 
 replied : Peer × ℤ × ℤ → Peer
-  p, id, now ↦ h3.send_head p.web id (Response {status = 200, fields = [("content-type", "text/plain")]}) False ▷ (
-      web, acts ↦ done (p {web}) acts now ▷ (p ↦ h3.send_content p.web id (body p id) True ▷ (web, acts ↦ done (p {web}) acts now; ✗ h3.NotNow why ↦ p {lines = why}));
+  p, id, now ↦ h3.send_head p.web id (Response {status = 200, fields = [("content-type", "text/plain")]}) MoreComing ▷ (
+      web, acts ↦ done (p {web}) acts now ▷ (p ↦ h3.send_content p.web id (body p id) FinalPiece ▷ (web, acts ↦ done (p {web}) acts now; ✗ h3.NotNow why ↦ p {lines = why}));
       ✗ h3.NotNow why ↦ p {lines = why})
 
 content : ℤ → Array Byte
@@ -154,13 +155,13 @@ asked : 0‥65535 × ℤ → Task 𝟙 ✗ NetError needs open_udp, send_to, rec
     ⇒ each_guest door 1 peers
 
 begun : quic.Settings × Place × ℤ × ℤ → List Peer
-  settings, place, size, now ↦ quic.connect settings wire.One "example.test" (quic.Memory {resumption = None, limits = usual_parameters, token = []}) False place now ▷ (
+  settings, place, size, now ↦ quic.connect settings wire.One "example.test" (quic.Memory {resumption = None, limits = usual_parameters, token = []}) WaitForHandshake place now ▷ (
       c ↦ h3.h3_client h3.usual_settings ▷ (web, acts ↦ [asking (asking (Peer {quic = c, web, later = acts, due = now, bodies = empty, lines = "", waits = 2}) size) 0]);
       ✗ shake.Alert _ _ ↦ [])
 
 asking : Peer × ℤ → Peer
-  p, size ↦ h3.open_request p.web (ask_from (Request {method = "POST", target = "/" ⧺ decimal size, fields = [("host", "example.test")]}) "https") False ▷ (
-      web, id, acts ↦ h3.send_content web id (content size) True ▷ (web, more ↦ p {web, later = p.later ⧺ acts ⧺ more}; ✗ h3.NotNow _ ↦ p);
+  p, size ↦ h3.open_request p.web (ask_from (Request {method = "POST", target = "/" ⧺ decimal size, fields = [("host", "example.test")]}) "https") MoreComing ▷ (
+      web, id, acts ↦ h3.send_content web id (content size) FinalPiece ▷ (web, more ↦ p {web, later = p.later ⧺ acts ⧺ more}; ✗ h3.NotNow _ ↦ p);
       ✗ h3.NotNow _ ↦ p)
 
 sent : Socket × List quic.Outgoing → Task 𝟙 ✗ NetError needs send_to
