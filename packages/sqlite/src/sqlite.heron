@@ -201,7 +201,7 @@ step : ∀ A. Stmt A → Task (Progress A) ✗ DbError ⊎ QueryError needs read
     ⇒ advanced (Stmt next plan) rows
 
 single : ∀ A. Plan A × Bytes → Maybe A ✗ DbError
-  plan, data ↦ rows_at plan data (#(request plan).columns) 0 [] ▷ ([] ↦ None; [row] ↦ Some row; _ ✗ Invalid "expected one row")
+  plan, data ↦ rows_at (cells ↦ decoded plan cells) data (#(request plan).columns) 0 [] ▷ ([] ↦ None; [row] ↦ Some row; _ ✗ Invalid "expected one row")
 
 advanced : ∀ A. Stmt A × Maybe A → Task (Progress A) ✗ DbError ⊎ QueryError needs end_query
   st, Some row  ⇒ ! More st row
@@ -239,7 +239,7 @@ undone : Db × DbError → Task Db ✗ DbError ⊎ QueryError needs SQLite
 
 collect : ∀ A. Session × Plan A × Bytes × List A → Task (Db × List A) ✗ DbError ⊎ QueryError needs read_rows, end_query
   s, plan, data, seen ⇒
-    (next, rows) ← validated s (_ ↦ rows_at plan data (#(request plan).columns) 1 seen)
+    (next, rows) ← validated s (_ ↦ rows_at (cells ↦ decoded plan cells) data (#(request plan).columns) 1 seen)
     ⇒ collected next plan rows (item_at data 0 = 0)
 
 collected : ∀ A. Session × Plan A × List A × Bool → Task (Db × List A) ✗ DbError ⊎ QueryError needs read_rows, end_query
@@ -257,13 +257,37 @@ encoded : Value → List Bytes ✗ DbError
   Letters t  ↦ [[3], little_bytes (#(bytes t)) 8, bytes t]
   Blob b     ↦ [[4], little_bytes (#b) 8, b]
 
-rows_at : ∀ A. Plan A × Bytes × ℤ × ℤ × List A → List A ✗ DbError
+rows_at : ∀ A. (List Value → A ✗ Text) × Bytes × ℤ × ℤ × List A → List A ✗ DbError
   shrinks _, data, _, at, _ ↦ #data - at
   _, data, _, at, seen         ↦ seen   when at = #data
   _, _, 0, _, _                ✗ Invalid "unexpected data after a SQLite command"
-  plan, data, width, at, seen  ↦ at < #data ∧ at < next ▷ (True ↦ rows_at plan data width next (row ∷ seen); False ✗ Invalid "incomplete SQLite row")
+  read, data, width, at, seen  ↦ at < #data ∧ at < next ▷ (True ↦ rows_at read data width next (row ∷ seen); False ✗ Invalid "incomplete SQLite row")
       where (cells, next) = values_at data at width [],
-            row = decoded plan cells ▷ (x ↦ x; ✗ why ✗ Invalid why)
+            row = read cells ▷ (x ↦ x; ✗ why ✗ Invalid why)
+
+law rows_at
+  ∀ count : 0‥12, width : 1‥4. rows_at (cells ↦ cells) (bytes_of count width) width 0 [] ▷ (rows ↦ #rows = count ∧ all_bytes (reverse rows) = bytes_of count width)
+
+numbered : ℤ × ℤ → List (List Value)
+  count, _      ↦ []   when count ≤ 0
+  count, width  ↦ numbered_cells count width ∷ numbered (count - 1) width
+
+numbered_cells : ℤ × ℤ → List Value
+  _, width      ↦ []   when width ≤ 0
+  count, width  ↦ Whole (count * width) ∷ numbered_cells count (width - 1)
+
+bytes_of : ℤ × ℤ → Bytes ✗ DbError
+  count, width ↦ all_bytes (numbered count width)
+
+all_bytes : List (List Value) → Bytes ✗ DbError
+  rows ↦ joined (flatten (try_map (flatten rows) encoded))
+
+is_refused : Bytes × ℤ → Bool
+  data, width ↦ rows_at (cells ↦ cells) data width 0 [] ▷ (_ ↦ False; ✗ _ ↦ True)
+
+law is_refused
+  ∀ count : 0‥12, cut : 1‥8. is_refused (bytes_of count 1 ⧺ part (bytes_of 1 1) 0 cut) 1
+  ∀ t, width : -3‥0. is_refused (bytes t) width   when t ≠ ""
 
 values_at : Bytes × ℤ × ℤ × List Value → List Value × ℤ ✗ DbError
   _, at, 0, seen     ↦ (reverse seen, at)
