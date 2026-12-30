@@ -13,7 +13,7 @@ const in_parts = (files: ReadonlyArray<string>): ReadonlyArray<ReadonlyArray<str
 
 const weight = (part: ReadonlyArray<string>): number => heavy_first.indexOf(dirname(part[0] ?? "")) >>> 0;
 
-const files = globSync(["src/**/*.heron", "tests/core/*.heron", "tests/std/*.heron"]).toSorted();
+const files = globSync(["src/**/*.heron", "packages/**/*.heron", "examples/**/*.heron", "tests/core/*.heron", "tests/std/*.heron"]).toSorted();
 const runs = in_parts(files)
   .flatMap((part) => ["debug", "release"].map((profile) => ({ part, profile })))
   .toSorted((a, b) => weight(a.part) - weight(b.part));
