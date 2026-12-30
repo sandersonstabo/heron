@@ -33,7 +33,9 @@ test.each(profiles)("a %s worker can outlive its caller and return shared values
   expect(run(exe, "", "hello", "world")).toMatchObject({ status: 0, stdout: "hello-world! hello-worldhello-world", stderr: "" });
 });
 
-const repeated = `rounds : ℤ × ℤ → Task ℤ
+const repeated = `use std/text/text (holds)
+
+rounds : ℤ × ℤ → Task ℤ
   0, total ⇒ ! total
   n, total ⇒
     word = decimal n
@@ -42,10 +44,21 @@ const repeated = `rounds : ℤ × ℤ → Task ℤ
     length = scalars (item_at original 1) + scalars (item_at fresh 2)
     ⇒ rounds (n - 1) (total + length)
 
-main : List Text → Task 𝟙 ✗ Text needs read, print
+alone : ℤ → Task Text ✗ Text needs read, sleep
+  left ⇒
+    status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
+    settled = left ≤ 0 ∨ holds status "Threads:\\t1\\n"
+    ⇒ settled ▷ (True ↦ answer status; False ↦ later left)
+
+later : ℤ → Task Text ✗ Text needs read, sleep
+  left ⇒
+    ← 1 @ sleep
+    ⇒ alone (left - 1)
+
+main : List Text → Task 𝟙 ✗ Text needs read, sleep, print
   [word] ⇒
     total ← rounds (scalars word) 0
-    status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
+    status ← alone 2000
     ← decimal total ⧺ "\\n" ⧺ status @ print
   _ ⇒ ✗ "one argument"
 `;
