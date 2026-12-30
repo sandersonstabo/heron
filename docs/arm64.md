@@ -54,3 +54,7 @@ Proposed first command: `heron build --target=aarch64-linux app.heron app`. Defa
 | 7. Native ABI, packaging and distribution | 3–4k | Test musl, glibc, exports and LSP. Reject mixed frozen objects. |
 
 Cross-build the first ARM compiler with the checked-in x86 bootstrap and embedded library. Rebuild twice on ARM and compare like-for-like. Require both profiles, native suites and real multicore runs on each host. Keep architecture-specific bootstraps, release hashes, attestations and installer selection. Update `tool/upgrade.asset` and the release workflow together. Never select a binary by feature string alone.
+
+### Running slice 1
+
+On x86-64, run `build/R run src/machine/arm64/hello.heron build/hello-arm64`, then `qemu-aarch64 build/hello-arm64` or run the file directly on ARM Linux. It writes the five bytes `Hello` and exits with status 0 on a complete write. The generator uses `std/format/elf.write` with explicit segments because `elf.executable` assumes 4 KiB. In `machine/arm64/instruction`, direct branch distances count instructions, ADR counts bytes, ADRP counts architectural 4 KiB pages, scaled offsets count elements and unscaled offsets count bytes.
