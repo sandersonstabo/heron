@@ -1210,8 +1210,8 @@ Fix: use `any`, which stops at the first match.
 ```wrong in heron lint
 gives example
 
-example : ∀ A. List A × (A → Bool) → Bool
-  xs, f ↦ fold xs False (found, x ↦ found ∨ f x)
+example : List ℤ → Bool
+  xs ↦ fold xs False (found, x ↦ found ∨ x > 3)
 ```
 
 ```right in heron lint
@@ -1219,8 +1219,8 @@ gives example
 
 use std/data/list (any)
 
-example : ∀ A. List A × (A → Bool) → Bool
-  xs, f ↦ any xs f
+example : List ℤ → Bool
+  xs ↦ any xs (x ↦ x > 3)
 ```
 
 ## FOLD_TO_COUNT
@@ -1258,8 +1258,8 @@ Fix: use `every`, which stops at the first failure.
 ```wrong in heron lint
 gives example
 
-example : ∀ A. List A × (A → Bool) → Bool
-  xs, f ↦ fold xs True (found, x ↦ found ∧ f x)
+example : List ℤ → Bool
+  xs ↦ fold xs True (found, x ↦ found ∧ x > 3)
 ```
 
 ```right in heron lint
@@ -1267,8 +1267,8 @@ gives example
 
 use std/data/list (every)
 
-example : ∀ A. List A × (A → Bool) → Bool
-  xs, f ↦ every xs f
+example : List ℤ → Bool
+  xs ↦ every xs (x ↦ x > 3)
 ```
 
 ## FOLD_TO_SUM
@@ -1661,8 +1661,8 @@ gives example
 
 use std/data/list (any)
 
-example : ∀ A. List A × (A → Bool) × (A → Bool) → Bool
-  xs, f, g ↦ any (keep xs f) g
+example : List ℤ → Bool
+  xs ↦ any (keep xs (x ↦ x > 3)) (x ↦ x < 9)
 ```
 
 ```right in heron lint
@@ -1670,8 +1670,8 @@ gives example
 
 use std/data/list (any)
 
-example : ∀ A. List A × (A → Bool) × (A → Bool) → Bool
-  xs, f, g ↦ any xs (x ↦ f x ∧ g x)
+example : List ℤ → Bool
+  xs ↦ any xs (x ↦ x > 3 ∧ x < 9)
 ```
 
 ## KEEP_THEN_COUNT
@@ -1709,8 +1709,8 @@ Fix: use `any`, which stops at the first.
 ```wrong in heron lint
 gives example
 
-example : ∀ (A =). List A × (A → Bool) → Bool
-  xs, f ↦ keep xs f = []
+example : List ℤ → Bool
+  xs ↦ keep xs (x ↦ x > 3) = []
 ```
 
 ```right in heron lint
@@ -1718,8 +1718,8 @@ gives example
 
 use std/data/list (any)
 
-example : ∀ (A =). List A × (A → Bool) → Bool
-  xs, f ↦ ¬ any xs f
+example : List ℤ → Bool
+  xs ↦ ¬ any xs (x ↦ x > 3)
 ```
 
 ## KEEP_THEN_FIRST
@@ -1735,8 +1735,8 @@ gives example
 
 use std/data/list (first)
 
-example : ∀ A. List A × (A → Bool) → Maybe A
-  xs, f ↦ first (keep xs f)
+example : List ℤ → Maybe ℤ
+  xs ↦ first (keep xs (x ↦ x > 3))
 ```
 
 ```right in heron lint
@@ -1744,8 +1744,8 @@ gives example
 
 use std/data/list (find_first)
 
-example : ∀ A. List A × (A → Bool) → Maybe A
-  xs, f ↦ find_first xs f
+example : List ℤ → Maybe ℤ
+  xs ↦ find_first xs (x ↦ x > 3)
 ```
 
 ## KEEP_THEN_MAP_NOTHING
@@ -1761,8 +1761,8 @@ gives example
 
 use std/data/list (every)
 
-example : ∀ A. List A × (A → Bool) × (A → Bool) → Bool
-  xs, f, g ↦ every (keep xs f) g
+example : List ℤ → Bool
+  xs ↦ every (keep xs (x ↦ x > 3)) (x ↦ x < 9)
 ```
 
 ```right in heron lint
@@ -1770,8 +1770,8 @@ gives example
 
 use std/data/list (every)
 
-example : ∀ A. List A × (A → Bool) × (A → Bool) → Bool
-  xs, f, g ↦ every xs (x ↦ ¬ f x ∨ g x)
+example : List ℤ → Bool
+  xs ↦ every xs (x ↦ x ≤ 3 ∨ x < 9)
 ```
 
 ## KEEP_TWICE
@@ -1785,15 +1785,15 @@ Fix: join the two conditions with `∧`.
 ```wrong in heron lint
 gives example
 
-example : ∀ A. List A × (A → Bool) × (A → Bool) → List A
-  xs, f, g ↦ keep (keep xs f) g
+example : List ℤ → List ℤ
+  xs ↦ keep (keep xs (x ↦ x > 3)) (x ↦ x < 9)
 ```
 
 ```right in heron lint
 gives example
 
-example : ∀ A. List A × (A → Bool) × (A → Bool) → List A
-  xs, f, g ↦ keep xs (x ↦ f x ∧ g x)
+example : List ℤ → List ℤ
+  xs ↦ keep xs (x ↦ x > 3 ∧ x < 9)
 ```
 
 ## KNOWN_FUNCTION
@@ -2223,8 +2223,8 @@ gives example
 
 use std/data/list (any)
 
-example : ∀ A B. List A × (A → B) × (B → Bool) → Bool
-  xs, f, g ↦ any (map xs f) g
+example : List ℤ → Bool
+  xs ↦ any (map xs (x ↦ x + 1)) (x ↦ x > 3)
 ```
 
 ```right in heron lint
@@ -2232,8 +2232,8 @@ gives example
 
 use std/data/list (any)
 
-example : ∀ A B. List A × (A → B) × (B → Bool) → Bool
-  xs, f, g ↦ any xs (x ↦ g (f x))
+example : List ℤ → Bool
+  xs ↦ any xs (x ↦ x + 1 > 3)
 ```
 
 ## MAP_THEN_COUNT
@@ -2247,15 +2247,15 @@ Fix: count the list itself.
 ```wrong in heron lint
 gives example
 
-example : ∀ A B. List A × (A → B) → ℤ
-  xs, f ↦ #(map xs f)
+example : List ℤ → ℤ
+  xs ↦ #(map xs (x ↦ x + 1))
 ```
 
 ```right in heron lint
 gives example
 
-example : ∀ A B. List A × (A → B) → ℤ
-  xs, _ ↦ #xs
+example : List ℤ → ℤ
+  xs ↦ #xs
 ```
 
 ## MAP_THEN_EVERY
@@ -2271,8 +2271,8 @@ gives example
 
 use std/data/list (every)
 
-example : ∀ A B. List A × (A → B) × (B → Bool) → Bool
-  xs, f, g ↦ every (map xs f) g
+example : List ℤ → Bool
+  xs ↦ every (map xs (x ↦ x + 1)) (x ↦ x > 3)
 ```
 
 ```right in heron lint
@@ -2280,8 +2280,8 @@ gives example
 
 use std/data/list (every)
 
-example : ∀ A B. List A × (A → B) × (B → Bool) → Bool
-  xs, f, g ↦ every xs (x ↦ g (f x))
+example : List ℤ → Bool
+  xs ↦ every xs (x ↦ x + 1 > 3)
 ```
 
 ## MAP_TWICE
@@ -2295,15 +2295,15 @@ Fix: do both steps in one function.
 ```wrong in heron lint
 gives example
 
-example : ∀ A B C. List A × (A → B) × (B → C) → List C
-  xs, f, g ↦ map (map xs f) g
+example : List Text → List ℤ
+  xs ↦ map (map xs (t ↦ t ⧺ "!")) (t ↦ scalars t)
 ```
 
 ```right in heron lint
 gives example
 
-example : ∀ A B C. List A × (A → B) × (B → C) → List C
-  xs, f, g ↦ map xs (x ↦ g (f x))
+example : List Text → List ℤ
+  xs ↦ map xs (t ↦ scalars (t ⧺ "!"))
 ```
 
 ## MASKED_TWICE
