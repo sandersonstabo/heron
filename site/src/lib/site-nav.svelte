@@ -3,7 +3,7 @@
   import GithubMark from "#lib/github-mark.svelte";
 
   const tabs = [
-    { href: "/cookbook/", title: "Cookbook" },
+    { href: "/examples/", title: "Examples" },
     { href: "/syntax/", title: "Syntax" },
   ];
 
