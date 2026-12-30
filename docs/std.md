@@ -219,9 +219,9 @@ settings_from : List Text → Settings ✗ Text
 | `language/markdown/text` | `markdown_text` writes the tree as Markdown again |
 | `language/markdown/tree` | Markdown as a tree: `read_markdown` with GitHub's tables, strikethrough, task lists and bare links, `read_commonmark` without them, and `plain_words` |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
-| `number/decimal` | Exact decimals with seven ways of rounding, division and roots to as many places as asked, sharing an amount out, and money-like output |
+| `number/decimal` | Exact decimals with seven ways of rounding, division and roots to as many places as asked, sharing an amount out, and money-like output. `over` fails with `DividedByZero` from `number/rational` |
 | `number/elementary` | `exp`, `log`, `sin`, `cos`, `tan`, `pow`, `hypotenuse` and their relatives, rounded to the nearest float |
-| `number/exact_matrix` | Matrices of fractions and whole numbers without rounding: determinants, reduced rows, equations, null spaces, characteristic polynomials and the Hermite form |
+| `number/exact_matrix` | Matrices of fractions and whole numbers without rounding: determinants, reduced rows, equations, null spaces, characteristic polynomials and the Hermite form. Rows of different lengths and sizes that do not fit fail with `WrongShape` |
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, the comparisons IEEE 754 leaves open, the next float up or down, powers of two and exact remainders |
 | `number/fourier` | Fourier transforms of any length, over floats and modulo a prime, and exact products of long rows of whole numbers |
 | `number/half` | Numbers with 16 bits: `half_bits` and `float_of_half` |
@@ -231,7 +231,7 @@ settings_from : List Text → Settings ✗ Text
 | `number/modular` | Inverses, powers and square roots modulo a number, remainders together, primes, factors, orders and logarithms |
 | `number/precise` | Whole-number arithmetic with a known error, for π, roots, exponentials, logarithms and angles to as many bits as asked |
 | `number/random` | xoshiro256++, PCG and ChaCha20 behind one type, from a seed: whole numbers without bias, floats, nine distributions, shuffles, samples and weighted choices |
-| `number/rational` | Fractions in lowest terms, continued fractions, and the nearest fraction with a small bottom |
+| `number/rational` | Fractions in lowest terms: `rational` with a bottom of at least 1, and `fraction` with any, which fails with `DividedByZero` for 0. Continued fractions, and the nearest fraction with a small bottom |
 | `number/special` | The error function, the normal distribution, gamma and beta, and the shares of gamma and beta that tests in statistics need |
 | `number/statistics` | Sums and means that round once, spread, quantiles, ranks, correlation, a fitted line, running summaries that can be joined, and the shares below a value for five distributions |
 | `number/tables` | Constants in two floats each, for the functions above |
