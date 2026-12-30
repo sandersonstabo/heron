@@ -5,7 +5,7 @@ use std/protocol/http
 use std/database/postgres as db
 use std/system/entropy (entropy)
 use std/system/clock (wall_time, steady_time)
-use std/format/json (json, json_text)
+use std/format/json (json, json_text, encode)
 use std/text/text (starts_with, without_start)
 use std/data/list (take)
 use input
@@ -13,6 +13,7 @@ use store
 use access
 use page
 use style
+use bookmarks
 
 Context = Context {
     pool : db.Pool,
@@ -112,6 +113,9 @@ authorized : Context × Access → Task Response ✗ db.Error needs db.Postgres,
       "GET", "/edit"     ↦ changed c (get user.owner c.id);
       "GET", "/new"      ↦ answer (editor (Link 0 "" "" "" "" 0));
       "GET", "/settings" ↦ answer (settings ());
+      "GET", "/export"   ↦ download c user;
+      "GET", "/feed"     ↦ atom c user;
+      "POST", "/import"  ↦ upload c user;
       "POST", "/links"   ↦ save c user;
       "POST", "/edit"    ↦ save c user;
       "POST", "/delete"  ↦ changed c (remove_link True c.now user.owner c.id False);
@@ -164,3 +168,44 @@ changed : Context × Plan Link → Task Response ✗ db.Error needs db.Postgres
         [item] ↦ redirect ("/?removed=" ⧺ decimal item.id) when c.path = "/delete";
         [_]    ↦ redirect "/";
         _      ↦ problem c 404 "Link not found.")
+
+download : Context × Access → Task Response ✗ db.Error needs db.Postgres
+  c, user ⇒
+    items ← db.execute c.pool (export_links user.owner)
+    ! c.api ▷ (
+        True  ↦ json_response 200 json⟦{"html": ⟨exported items⟩}⟧;
+        False ↦ Response 200
+            [
+                ("content-type", "text/html; charset=utf-8"),
+                ("content-disposition", "attachment; filename=bookmarks.html")]
+            (exported items))
+
+upload : Context × Access → Task Response ✗ db.Error needs db.Postgres
+  c, user ⇒
+    chosen = imported c.request ▷ (
+        drafts ↦ insert_all c user drafts;
+        ✗ why  ↦ answer (problem c 400 why))
+    ⇒ chosen
+
+insert_all : Context × Access × List Draft → Task Response ✗ db.Error needs db.Postgres
+  c, user, drafts ⇒
+    _ ← db.execute c.pool (import_links user.owner c.now (encode drafts shape))
+    ! c.api ▷ (True ↦ json_response 201 json⟦{"imported": ⟨#drafts⟩}⟧; False ↦ redirect "/")
+
+atom : Context × Access → Task Response ✗ db.Error needs db.Postgres
+  c, user ⇒
+    chosen = filter c.request ▷ (
+        f     ↦ entries c user f.tag when f.tag ≠ "";
+        _     ↦ answer (problem c 400 "Choose a tag.");
+        ✗ why ↦ answer (problem c 400 why))
+    ⇒ chosen
+
+entries : Context × Access × Text → Task Response ✗ db.Error needs db.Postgres
+  c, user, tag ⇒
+    rows  ← db.execute c.pool (search user.owner False tag "" 50 0)
+    items = links rows ▷ (✗ why ✗ db.InvalidValue why)
+    ! feed c.origin tag items ▷ (
+        text  ↦ c.api ▷ (
+            True  ↦ json_response 200 json⟦{"atom": ⟨text⟩}⟧;
+            False ↦ Response 200 [("content-type", "application/atom+xml; charset=utf-8")] text);
+        ✗ why ↦ problem c 422 why)
