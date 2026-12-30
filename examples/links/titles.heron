@@ -4,7 +4,6 @@ use std/protocol/ip
 use std/data/list (any, every, try_map, take_while)
 use std/protocol/http as http
 use std/protocol/url (url_from)
-use std/system/tcp (connect_to)
 use std/system/clock (wall_time)
 use std/database/postgres as db
 use std/language/html/encoding (html_text_of)
@@ -62,10 +61,6 @@ law public
       ∧ ¬ public (V6 (0xffff00000000 + n))
   ∀ n : 0‥255. public (V4 (0x08080800 + n)) ∧ ¬ public (V4 (0x64400000 + n))
 
-outside : Place × ℤ → Task Connection ✗ NetError needs connect_to
-  place, time   when place.port = 443 ∧ public place.address ⇒ ⇒ (place, time) @ connect_to
-  _, _  ⇒ ✗ Unreachable "non-public destination"
-
 page_title : Text → Text
   source ↦ first_title (tokens source)
 
@@ -89,28 +84,21 @@ secure : Text → Bool
 
 fetch : Text → Task Text needs http.Client
   url   when secure url ⇒
-    ⇒ (http.ask_within "GET" url [("accept", "text/html")] [] 524288 given connect_to = outside) ▷ (
-        http.Answer 200 headers content ↦
-            html_text_of content (http.header headers "content-type") ▷ (
-                t   ↦ page_title t;
-                ✗ _ ↦ "");
-        _   ↦ "";
-        ✗ _ ↦ "")
+    ⇒ http.ask_with
+            (http.defaults {
+                timeout = 6000,
+                most = 524288,
+                allowed = (target, place ↦
+                    target.scheme = "https" ∧ place.port = 443 ∧ public place.address)})
+            "GET" url [("accept", "text/html")] []
+        ▷ (
+            http.Answer 200 headers content ↦
+                html_text_of content (http.header headers "content-type") ▷ (
+                    t   ↦ page_title t;
+                    ✗ _ ↦ "");
+            _   ↦ "";
+            ✗ _ ↦ "")
   _ ⇒ ! ""
-
-limited : Text → Task Text needs http.Client
-  url ⇒
-    task ← start (fetch url)
-    done ← ended_within task 6000
-    ⇒ done ▷ (True ↦ result task; False ↦ cancelled task)
-
-result : Running Text → Task Text
-  task ⇒ ⇒ wait task ▷ (✗ _ ↦ "")
-
-cancelled : Running Text → Task Text
-  task ⇒
-    ← stop task
-    ! ""
 
 worker : db.Pool → Task 𝟙 needs db.Postgres, http.Client, sleep, wall_time
   pool ⇒
@@ -120,7 +108,7 @@ worker : db.Pool → Task 𝟙 needs db.Postgres, http.Client, sleep, wall_time
 
 update : db.Pool × ℤ × Text → Task 𝟙 needs db.Postgres, http.Client, wall_time
   pool, id, url ⇒
-    text ← limited url
+    text ← fetch url
     now  ← () @ wall_time
     ⇒ text ≠ "" ∧ valid text 300 ▷ (
         True  ↦ save pool id url text (now / 1000000000);
