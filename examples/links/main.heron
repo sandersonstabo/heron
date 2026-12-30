@@ -1,0 +1,89 @@
+use std/database/postgres
+use std/format/toml (decode_at)
+use std/protocol/http as http
+use std/system/environment (environment, variable)
+use std/system/clock (steady_time, wall_time)
+use std/system/entropy (entropy)
+use std/system/signal
+use routes (handle)
+
+Settings = Settings {
+    port : 1‥65535,
+    origin : Text,
+    database : Text,
+    user : Text,
+    socket : Text,
+    connections : 1‥100}
+Change   = Arrive ⊎ Leave ⊎ Drain
+State    = Open ℤ ⊎ Stopping ℤ
+
+clients : Change ⇝ ℤ
+  Open 0
+  Open n     ? Arrive  ! n + 1  ⇒ Open (n + 1)
+  Open n     ? Leave   ! n - 1  ⇒ Open (n - 1)
+  Open n     ? Drain   ! n      ⇒ Stopping n
+  Stopping n ? Arrive  ! -1     ⇒ Stopping n
+  Stopping n ? Leave   ! n - 1  ⇒ Stopping (n - 1)
+  Stopping n ? Drain   ! n      ⇒ Stopping n
+  _          ? ⊣       ⇒ ⊣
+
+law clients
+  ∀ extra : Bool. clients [Arrive, Drain, (extra ▷ (True ↦ Arrive; False ↦ Drain)), Leave, Drain]
+      = [1, 1, (extra ▷ (True ↦ -1; False ↦ 1)), 0, 0]
+
+ports Serving = http.Server, Postgres, print, entropy, steady_time, wall_time
+
+main : List Text → Task 𝟙 ✗ Text
+    needs read, listen, Serving, signals, next_signal, sleep, environment
+  [path] ⇒
+    source   ← path @ read ▷ (✗ e ✗ explained e)
+    settings = configuration path source
+    env      ← () @ environment
+    password = variable env "PGPASSWORD" ▷ (Some p ↦ p; None ↦ "")
+    socket   = variable env "LINKS_SOCKET" ▷ (Some p ↦ p; None ↦ settings.socket)
+    origin   = variable env "LINKS_ORIGIN" ▷ (Some p ↦ p; None ↦ settings.origin)
+    config   = Config (UnixSocket socket) settings.database settings.user
+        (secret_bytes (bytes password)) 5000
+    pool     ← pool config settings.connections ▷ (✗ e ✗ explain e)
+    signal   ← [Interrupt, Terminate] @ signals ▷ (✗ e ✗ explained e)
+    door     ← ("127.0.0.1", settings.port) @ listen ▷ (✗ e ✗ net_explained e)
+    active   ← start clients
+    server   ← start (accepting door active pool origin)
+    _        ← signal @ next_signal ▷ (✗ e ✗ explained e)
+    ← drain active 300
+    ← stop server
+    ⇒ shutdown pool
+  _ ⇒ ✗ "Give the path to links.toml."
+
+configuration : Text × Text → Settings ✗ Text
+  path, source ↦ decode_at path source shape
+
+drain : Service Change ℤ × ℤ → Task 𝟙 needs sleep
+  active, left ⇒
+    count ← Drain @ active
+    ← (count > 0 ∧ left > 0 ▷ (True ↦ 100 @ sleep; False ↦ answer ()))
+    ⇒ count > 0 ∧ left > 0 ▷ (True ↦ drain active (left - 1); False ↦ answer ())
+
+accepting : Listener × Service Change ℤ × Pool × Text → Task 𝟙 needs Serving, sleep
+  door, active, pool, origin ⇒
+    guest ← door @ accept ▷ (line ↦ Some line; ✗ _ ↦ None)
+    ⇒ guest ▷ (
+        Some line ↦ dispatch door active pool origin line;
+        None      ↦ retry door active pool origin)
+
+retry : Listener × Service Change ℤ × Pool × Text → Task 𝟙 needs Serving, sleep
+  door, active, pool, origin ⇒
+    ← 100 @ sleep
+    ⇒ accepting door active pool origin
+
+dispatch : Listener × Service Change ℤ × Pool × Text × Connection → Task 𝟙 needs Serving, sleep
+  door, active, pool, origin, guest ⇒
+    count ← Arrive @ active
+    _     ← start (serve guest active pool origin count)
+    ⇒ accepting door active pool origin
+
+serve : Connection × Service Change ℤ × Pool × Text × ℤ → Task 𝟙 needs Serving
+  guest, _, _, _, count   when count < 0 ⇒ ← guest @ close
+  guest, active, pool, origin, _  ⇒
+    ← (http.serve_connection guest 5000 given http.respond = (request ↦ handle pool origin request))
+    _ ← Leave @ active

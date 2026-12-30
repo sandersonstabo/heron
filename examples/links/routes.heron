@@ -1,0 +1,166 @@
+gives handle
+
+use std/database/pg (Plan)
+use std/protocol/http
+use std/database/postgres as db
+use std/system/entropy (entropy)
+use std/system/clock (wall_time, steady_time)
+use std/format/json (json, json_text)
+use std/text/text (starts_with, without_start)
+use std/data/list (take)
+use input
+use store
+use access
+use page
+use style
+
+Context = Context {
+    pool : db.Pool,
+    request : Request,
+    api : Bool,
+    path : Text,
+    now : ℤ,
+    id : ℤ,
+    origin : Text}
+
+handle : db.Pool × Text × Request → Task Response
+    needs db.Postgres, entropy, wall_time, steady_time, print
+  pool, origin, request ⇒
+    start_time ← () @ steady_time
+    clock      ← () @ wall_time
+    api        = starts_with request.path "/api/"
+    path       = without_start request.path "/api" ▷ (Some rest ↦ rest when api; _ ↦ request.path)
+    c          = Context pool request api path (clock / 1000000000)
+        (number (field request.query "id")) origin
+    response   ← route c ▷ (
+        ✗ db.Aborted "limited"    ↦ problem c 429 "Try again in 15 minutes.";
+        ✗ db.Server "23505" _ _ _ ↦ problem c 409 "Account unavailable.";
+        ✗ db.InvalidParameter _ _ ↦ problem c 400 "Invalid value.";
+        ✗ _                       ↦ problem c 503 "Database unavailable.")
+    finish     ← () @ steady_time
+    ← json_text json⟦{
+              "at": ⟨c.now⟩,
+              "method": ⟨request.method⟩,
+              "status": ⟨response.status⟩,
+              "microseconds": ⟨(finish - start_time) / 1000⟩
+            }⟧ ⧺ "\n"
+        @ print
+    ! secured response
+
+secured : Response → Response
+  response ↦ response {
+      headers = [
+              ("cache-control", "no-store"),
+              (
+                  "content-security-policy",
+                  "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+              ("referrer-policy", "no-referrer"),
+              ("x-content-type-options", "nosniff"),
+              ("connection", "close")] ⧺ response.headers}
+
+problem : Context × ℤ × Text → Response
+  c, status, reason ↦ c.api ▷ (
+      True  ↦ json_response status json⟦{"error": ⟨reason⟩}⟧;
+      False ↦ notice status reason)
+
+redirect : Text → Response
+  target ↦ Response 303 [("location", target)] ""
+
+route : Context → Task Response ✗ db.Error needs db.Postgres, entropy
+  c
+      when ¬ allowed_origin c.request c.origin ⇒
+          ! problem c 403 "Use the original site to submit forms."
+  c   when #c.request.content > 5242880 ⇒ ! problem c 413 "File too large."
+  c
+      when c.request.method = "GET" ∧ c.path = "/style.css" ⇒
+          ! Response 200 [("content-type", "text/css; charset=utf-8")] stylesheet
+  c   when c.request.method = "GET" ∧ c.path = "/health" ⇒
+    _ ← db.execute c.pool health
+    ! json_response 200 json⟦{"ok": true}⟧
+  c   when c.request.method = "POST" ∧ (c.path = "/login" ∨ c.path = "/register") ⇒
+    chosen = credentials c.request c.api ▷ (
+        user     ↦ enter c user;
+        ✗ reason ↦ answer (problem c 400 reason))
+    ⇒ chosen
+  c ⇒
+    access ← authenticate c.pool c.request c.now
+    ⇒ access ▷ (
+        Some user ↦ authorized c user;
+        None      ↦ answer (welcome ()) when c.request.method = "GET" ∧ ¬ c.api ∧ c.path = "/";
+        None      ↦ answer (problem c 401 "Sign in first."))
+
+enter : Context × Credentials → Task Response ✗ db.Error needs db.Postgres, entropy
+  c, user ⇒
+    owner ← sign_in c.pool user (c.path = "/register") c.now
+    ⇒ owner ▷ (
+        Some id ↦ granted c id c.api;
+        None    ↦ answer (problem c 401 "Incorrect name or password."))
+
+granted : Context × ℤ × Bool → Task Response ✗ db.Error needs db.Postgres, entropy
+  c, owner, scripted ⇒
+    key ← issue_key c.pool owner scripted c.now
+    ! (c.api, scripted) ▷ (
+        True, _ ↦ json_response 201 json⟦{"token": ⟨key⟩}⟧;
+        _, True ↦ secret key;
+        _, _    ↦ Response 303 [("location", "/"), ("set-cookie", cookie key)] "")
+
+authorized : Context × Access → Task Response ✗ db.Error needs db.Postgres, entropy
+  c, user ⇒ ⇒ (c.request.method, c.path) ▷ (
+      "GET", "/"         ↦ listing c user;
+      "GET", "/links"    ↦ listing c user when c.id = 0;
+      "GET", "/links"    ↦ changed c (get user.owner c.id);
+      "GET", "/edit"     ↦ changed c (get user.owner c.id);
+      "GET", "/new"      ↦ answer (editor (Link 0 "" "" "" "" 0));
+      "GET", "/settings" ↦ answer (settings ());
+      "POST", "/links"   ↦ save c user;
+      "POST", "/edit"    ↦ save c user;
+      "POST", "/delete"  ↦ changed c (remove_link True c.now user.owner c.id False);
+      "POST", "/undo"    ↦ changed c (remove_link False c.now user.owner c.id True);
+      "POST", "/logout"  ↦ forget c user;
+      "POST", "/revoke"  ↦ forget c user;
+      "POST", "/token"   ↦ granted c user.owner True when ¬ user.scripted;
+      _, _               ↦ answer (problem c 404 "Page not found."))
+
+forget : Context × Access → Task Response ✗ db.Error needs db.Postgres
+  c, user ⇒
+    _ ← db.execute c.pool (c.path = "/revoke" ▷ (
+        True  ↦ revoke_tokens user.owner;
+        False ↦ revoke user.owner user.key))
+    ! c.api ▷ (
+        True  ↦ json_response 200 json⟦{"ok": true}⟧;
+        False ↦ redirect "/settings" when c.path = "/revoke";
+        False ↦ Response 303 [("location", "/"), ("set-cookie", clear_cookie)] "")
+
+listing : Context × Access → Task Response ✗ db.Error needs db.Postgres
+  c, user ⇒
+    chosen = filter c.request ▷ (f ↦ found c user f; ✗ reason ↦ answer (problem c 400 reason))
+    ⇒ chosen
+
+found : Context × Access × Filter → Task Response ✗ db.Error needs db.Postgres
+  c, user, f ⇒
+    rows  ←
+        db.execute c.pool (search user.owner f.trash f.tag f.query (page_size + 1) (offset f.page))
+    items = links rows ▷ (✗ why ✗ db.InvalidValue why)
+    shown = take items page_size
+    ! c.api ▷ (
+        True  ↦ typed_json_response 200 shown shape;
+        False ↦ library f shown (#items > page_size) (number (field c.request.query "removed")))
+
+save : Context × Access → Task Response ✗ db.Error needs db.Postgres
+  c, user ⇒
+    chosen = draft c.request c.api ▷ (
+        d     ↦ changed c (add user.owner d.url d.title d.note d.tags c.now (d.title = ""))
+            when c.path = "/links";
+        d     ↦ changed c (edit d.url d.title d.note d.tags c.now (d.title = "") user.owner c.id);
+        ✗ why ↦ answer (problem c 400 why))
+    ⇒ chosen
+
+changed : Context × Plan Link → Task Response ✗ db.Error needs db.Postgres
+  c, plan ⇒
+    result ← db.execute c.pool plan
+    ! result ▷ (
+        [item] ↦ typed_json_response 200 item shape when c.api;
+        [item] ↦ editor item when c.request.method = "GET";
+        [item] ↦ redirect ("/?removed=" ⧺ decimal item.id) when c.path = "/delete";
+        [_]    ↦ redirect "/";
+        _      ↦ problem c 404 "Link not found.")
