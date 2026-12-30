@@ -11,7 +11,7 @@ use syntax/mention (bound_in)
 use syntax/parser (level_of)
 use syntax/token
 use syntax/tree
-use std/data/list (sorted_by, zip, find_first, count, last)
+use std/data/list (sorted_by, zip, find_first, flat_map, count, last)
 use std/text/text (drop, take)
 
 Origin = Origin {source : Text, spans : List marks.Span}
@@ -84,20 +84,31 @@ written_number : ℤ × ℤ → Expr
 
 clause_filled : Scope × Clause × (0‥) → Clause
   scope, Clause at handles ps out guard ls, left ↦
-      Clause (at + scope.shift) handles (map ps (p ↦ renamed inner p))
-          (out ▷ (Gives e ↦ Gives (filled inner e left); Fails e ↦ Fails (filled inner e left)))
-          (guard ▷ (Some g ↦ Some (filled inner g left); None ↦ None))
-          (map ls (Let b p e ↦ Let (b + scope.shift) (renamed inner p) (filled inner e left)))
-      where inner = under scope ps ls (out ▷ (Gives e ↦ e; Fails e ↦ e))
+      Clause (at + scope.shift) handles (map ps (p ↦ renamed inner (wanted_by made asked held) p))
+          made asked (map held (Let b p e ↦ Let b (renamed inner (wanted_by made asked held) p) e))
+      where inner = under scope ps ls (out ▷ (Gives e ↦ e; Fails e ↦ e)),
+            made  = out ▷ (
+                Gives e ↦ Gives (filled inner e left);
+                Fails e ↦ Fails (filled inner e left)),
+            asked = guard ▷ (Some g ↦ Some (filled inner g left); None ↦ None),
+            held  = map ls (Let b p e ↦ Let (b + scope.shift) p (filled inner e left))
 
-renamed : Scope × Pattern → Pattern
-  scope, Bind at w       ↦ Bind (at + scope.shift) (new_name scope w)
-  scope, Tagged at w ps  ↦ Tagged (at + scope.shift) w (map ps (p ↦ renamed scope p))
-  scope, Pair at ps      ↦ Pair at (map ps (p ↦ renamed scope p))
-  scope, Several at ps   ↦ Several at (map ps (p ↦ renamed scope p))
-  scope, Prepend at a b  ↦ Prepend at (renamed scope a) (renamed scope b)
-  scope, Among at p set  ↦ Among at (renamed scope p) set
-  _, p                   ↦ p
+wanted_by : Outcome × Maybe Expr × List Local → List Text
+  out, guard, ls ↦ flat_map
+      ((out ▷ (Gives e ↦ e; Fails e ↦ e)) ∷ (guard ▷ (Some g ↦ [g]; None ↦ []))
+          ⧺ map ls (Let _ _ e ↦ e))
+      (e ↦ free_in e [])
+
+renamed : Scope × List Text × Pattern → Pattern
+  scope, wanted, Bind at w       ↦ new_name scope w ▷ (v ↦ contains wanted v ▷ (
+      True  ↦ Bind (at + scope.shift) v;
+      False ↦ Any (at + scope.shift)))
+  scope, wanted, Tagged at w ps  ↦ Tagged (at + scope.shift) w (map ps (p ↦ renamed scope wanted p))
+  scope, wanted, Pair at ps      ↦ Pair at (map ps (p ↦ renamed scope wanted p))
+  scope, wanted, Several at ps   ↦ Several at (map ps (p ↦ renamed scope wanted p))
+  scope, wanted, Prepend at a b  ↦ Prepend at (renamed scope wanted a) (renamed scope wanted b)
+  scope, wanted, Among at p set  ↦ Among at (renamed scope wanted p) set
+  _, _, p                        ↦ p
 
 new_name : Scope × Text → Text
   scope, w ↦ find scope.held w ▷ (Some (Held (Name _ [v]) _) ↦ v; _ ↦ w)
@@ -216,7 +227,7 @@ level : Origin × Expr → ℤ
           False ↦ #(bytes w) > 0 ▷ (True ↦ level_of w; False ↦ applied));
       Some (Word "mod") ↦ 12;
       _                 ↦ applied)
-  _, Binary _ w _ _     ↦ level_of w
+  _, Binary _ w _ _     ↦ level_of w < 0 ▷ (True ↦ atomic; False ↦ level_of w)
   _, Unary _ "¬" _      ↦ 5
   _, Unary _ "-" _      ↦ 12
   _, Unary _ w _        ↦ w = "#" ▷ (True ↦ applied; False ↦ atomic)
@@ -280,10 +291,11 @@ between : Origin × ℤ × ℤ → Text
 child : Scope × Expr × ℤ → Piece
   scope, e, wants ↦
       reach scope.origin e ▷ (from, to ↦
-      shown scope e ▷ (t, has ↦ Piece {
-      from,
-      to,
-      new = is_enclosed scope.origin from to ▷ (True ↦ t; False ↦ wrapped t has wants)}))
+      shown scope e ▷ (t, has ↦ is_enclosed scope.origin from to ▷ (
+          True  ↦ has < wants ▷ (
+              True  ↦ Piece {from, to, new = t};
+              False ↦ Piece {from = from - 1, to = to + 1, new = t});
+          False ↦ Piece {from, to, new = wrapped t has wants})))
 
 is_enclosed : Origin × ℤ × ℤ → Bool
   origin, from, to ↦ between origin (from - 1) from = "(" ∧ between origin to (to + 1) = ")"
@@ -292,7 +304,10 @@ pieces : Scope × Expr → List Piece
   scope, Apply at f es   ↦ level scope.origin (Apply at f es) = 0 ▷ (
       True  ↦ child scope f 1 ∷ map es (e ↦ child scope e (#es = 1 ▷ (True ↦ 0; False ↦ atomic)));
       False ↦ child scope f atomic ∷ map es (e ↦ child scope e atomic))
-  scope, Unary _ w a     ↦ [child scope a (w = "¬" ▷ (True ↦ 5; False ↦ atomic))]
+  scope, Unary _ w a     ↦ [child scope a (w ▷ ("¬" ↦ 5; "-" ↦ applied; _ ↦ atomic))]
+  scope, Binary _ w a b  ↦
+      [child scope a atomic, child scope b (w = "^" ▷ (True ↦ atomic; False ↦ 0))]
+      when level_of w < 0
   scope, Binary _ w a b  ↦ level_of w ▷ (l ↦ [
       child scope a ((l = 5 ∨ l = 6 ∨ l = 2) ∧ ¬ is_chain scope w a ▷ (True ↦ l + 1; False ↦ l)),
       child scope b (l = 2 ∨ l = 6 ∨ is_chain scope w b ▷ (True ↦ l; False ↦ l + 1))])
@@ -307,11 +322,15 @@ is_chain : Scope × Text × Expr → Bool
 
 clause_pieces : Scope × Clause → List Piece
   scope, Clause _ _ ps out guard ls ↦ flatten
-          (map ps (p ↦ map (bound_in p) (at, w ↦
-              Piece {from = at, to = at + scalars w, new = new_name inner w})))
+          (map ps (p ↦ map (bound_in p) (at, w ↦ Piece {
+              from = at,
+              to = at + scalars w,
+              new = new_name inner w ▷ (v ↦ contains wanted v ▷ (True ↦ v; False ↦ "_"))})))
       ⧺ [child inner (out ▷ (Gives e ↦ e; Fails e ↦ e)) 0]
       ⧺ (guard ▷ (Some g ↦ [child inner g 0]; None ↦ [])) ⧺ map ls (Let _ _ e ↦ child inner e 0)
-      where inner = under scope ps ls (out ▷ (Gives e ↦ e; Fails e ↦ e))
+      where inner  = under scope ps ls (out ▷ (Gives e ↦ e; Fails e ↦ e)),
+            wanted = clause_filled scope (Clause 0 False ps out guard ls) most_scopes
+                ▷ (Clause _ _ _ made asked held ↦ wanted_by made asked held)
 
 sits_loose : Origin × Extent → Bool
   origin, (from, to) ↦ ends_before (find_first origin.spans (s ↦ s.from ≥ to))
@@ -319,8 +338,7 @@ sits_loose : Origin × Extent → Bool
 
 ends_before : Maybe marks.Span → Bool
   Some s  ↦ s.token ▷ (
-      Mark w ↦ contains [")", "]", "}", ";", ",", "✗"] w;
-      Word w ↦ w = "when" ∨ w = "where";
+      Mark w ↦ contains [")", "]", "}", ";", ",", "✗", "when", "where"] w;
       Top    ↦ True;
       Line   ↦ True;
       Step   ↦ True;
@@ -331,8 +349,7 @@ ends_before : Maybe marks.Span → Bool
 starts_after : List marks.Span → Bool
   before ↦ reverse before ▷ (
       s ∷ _ ↦ s.token ▷ (
-          Mark w ↦ contains ["(", "[", "↦", ";", ",", "=", "✗", "!", "⇒", "←"] w;
-          Word w ↦ w = "when";
+          Mark w ↦ contains ["(", "[", "↦", ";", ",", "=", "✗", "!", "⇒", "←", "when"] w;
           _      ↦ False);
       []    ↦ False)
 

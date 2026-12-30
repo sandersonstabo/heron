@@ -11,20 +11,21 @@ use lint/ending
 use lint/equal (Claimed, book_of, is_equal)
 use lint/grounds (reason_of)
 use lint/lead (Shop, sheet_of)
-use lint/imports (without_name)
 use lint/number
 use lint/places (place_in)
 use lint/usage
 use lint/weight
 use lint/remark
+use lint/spare
 use lint/rule (type Group, Hole, by_head, claimed_by, is_usual, rules_from)
 use names/resolve (Item)
-use finding (edited, Certainty)
-use std/data/list (flat_map, unique_by)
-use std/text/text (split)
+use finding (Edit, by_place, edited, Certainty)
+use std/data/list (find_first, flat_map, unique_by)
+use std/text/text (lower, split, take)
 use names/path (folder_of, without_ending)
 use names/scope
 use problem
+use syntax/parser (parse)
 use syntax/tree
 use syntax/mention
 
@@ -55,8 +56,9 @@ at_place : Table (List File) × Text → List File
   shelf, place ↦ find shelf (without_ending place) ▷ (Some files ↦ files; None ↦ [])
 
 lint : Table (List File) × File × List Text → List Problem
-  files, File _ source ds, references ↦ flatten
-      (map ds (d ↦ unused_definition used d ⧺ unused_file files source used d ⧺ in_definition d))
+  files, File _ source ds, references ↦ tidied source
+      (flat_map ds (d ↦
+          unused_definition used d ⧺ unused_file files source used d ⧺ in_definition d))
       where used = fold ds (fold references Empty (table, name ↦ put table name ())) (table, d ↦
                 fold (keep (mentioned d) (w ↦ w ≠ name_of d)) table (found, w ↦
                     put (put found w ()) (w ▷ owner_of) ()))
@@ -100,13 +102,14 @@ contraries : Claimed → List Claimed
           Binary 0 "∷" (Constant 0 (Whole 0)) claim.right]
       (wrong ↦ claim {right = wrong})
 
-suggested : Workplace × List File × Bool → List Advice
-  place, files, deep ↦ rewrites ⧺ keep remarks (one ↦ ¬ any rewrites (other ↦ is_inside one other))
+suggested : Workplace × List File × (File → List Text) × Bool → List Advice
+  place, files, referenced, deep ↦ rewrites
+      ⧺ keep remarks (one ↦ ¬ any rewrites (other ↦ is_inside one other))
       ⧺ keep wider (one ↦ ¬ any rewrites (other ↦ is_about place one other))
       where sheets   = map files (file ↦
                 (sheet_of file, keep place.items (Item name _ ↦ name = file_name file))),
             seen     = overview place.items,
-            rewrites = advised place sheets,
+            rewrites = map (advised place sheets) (one ↦ with_blanks files referenced one),
             remarks  = flatten (map∥ sheets (sheet, items ↦
                 number_advice sheet items deep ⧺ usage_advice seen sheet items deep
                     ⧺ flat_map items (item ↦
@@ -117,6 +120,94 @@ suggested : Workplace × List File × Bool → List Advice
                 True  ↦ flat_map sheets (sheet, items ↦ narrower_results place sheet items)
                     ⧺ discoveries place sheets;
                 False ↦ [])
+
+with_blanks : List File × (File → List Text) × Advice → Advice
+  files, referenced, one ↦ find_first files (File name _ _ ↦ name = one.file) ▷ (
+      Some (File name source ds) ↦
+          blanks_for name source ds one.edits ▷ (blanks ↦
+          imports_left_out (referenced (File name source ds)) source ds one.edits ▷ (left_out ↦
+          one {
+              edits = fold left_out one.edits (edits, (at, ws) ↦ without_imports source at ws edits)
+                  ⧺ flat_map blanks (_, edits ↦ edits),
+              fix = one.fix ▷ (
+                  Some t ↦ Some
+                      (join (t ∷ map blanks (said, _ ↦ said) ⧺ map left_out (_, ws ↦ leaving ws))
+                          " and ");
+                  None   ↦ None)}));
+      None                       ↦ one)
+
+imports_left_out : List Text × Text × List Definition × List Edit → List (ℤ × List Text)
+  referenced, source, ds, edits ↦ edits ▷ (
+      Edit file _ _ _ ∷ _ ↦ edited file source edits ▷ (
+          Some t ↦ parse t ▷ (
+              after ↦ used_in after ⧺ referenced ▷ (used ↦ flat_map ds (
+                  Use at False _ None (w ∷ ws) ↦ keep (flat_map (w ∷ ws) offered) (v ↦
+                          contains before v ∧ ¬ contains used v)
+                      ▷ ([] ↦ []; spare ↦ [(at, spare)]);
+                  _                            ↦ []));
+              ✗ _   ↦ []);
+          None   ↦ []);
+      []                  ↦ [])
+      where before = used_in ds
+
+used_in : List Definition → List Text
+  ds ↦ flat_map ds (Use _ _ _ _ _ ↦ []; d ↦ mentioned d)
+
+offered : Import → List Text
+  Offered w  ↦ starts_small w ▷ (True ↦ [w]; False ↦ [])
+  _          ↦ []
+
+starts_small : Text → Bool
+  w ↦ w ≠ "" ∧ take w 1 = lower (take w 1)
+
+blanks_for : Text × Text × List Definition × List Edit → List (Text × List Edit)
+  name, source, ds, edits ↦ edited name source edits ▷ (
+      Some t ↦ parse t ▷ (
+          after ↦ tidied t (keep (flat_map after names_in_definition) (one ↦
+                  place_before edits (place_of_problem one) ▷ (
+                      Some at ↦ ¬ any known (other ↦ place_of_problem other = at);
+                      None    ↦ False)))
+              ▷ (fresh ↦ flat_map fresh (one ↦ edits_for name edits one));
+          ✗ _   ↦ []);
+      None   ↦ [])
+      where known = flat_map ds names_in_definition
+
+names_in_definition : Definition → List Problem
+  d ↦ keep (in_definition d) is_about_a_name
+
+place_of_problem : Problem → ℤ
+  problem ↦ core_of problem ▷ (at, _, _ ↦ at)
+
+edits_for : Text × List Edit × Problem → List (Text × List Edit)
+  file, edits, Explained _ _ (Rewrite t Certain swaps)  ↦
+      try_map swaps (Swap from to new ↦ (place_before edits from, place_before edits to) ▷ (
+              Some a, Some b ↦ b - a = to - from ▷ (
+                  True  ↦ Edit {file, from = a, to = b, new};
+                  False ✗ ());
+              _, _           ✗ ()))
+          ▷ (blanks ↦ [(t, blanks)]; ✗ _ ↦ [])
+  _, _, _  ↦ []
+
+place_before : List Edit × ℤ → Maybe ℤ
+  edits, at ↦ fold (by_place edits) (Some at, 0) ((found, shift), e ↦
+          e.from + shift ▷ (start ↦ (
+          found ▷ (
+              Some _ ↦ at ≤ start ▷ (
+                  True  ↦ found;
+                  False ↦ at < start + scalars e.new ▷ (
+                      True  ↦ None;
+                      False ↦ Some (at - shift - scalars e.new + (e.to - e.from))));
+              None   ↦ None),
+          shift + scalars e.new - (e.to - e.from))))
+      ▷ (found, _ ↦ found)
+
+law place_before
+  ∀ a, b, c, d, x, y. place_before
+          [
+              Edit "f" (scalars a) (scalars (a ⧺ b)) x,
+              Edit "f" (scalars (a ⧺ b ⧺ c)) (scalars (a ⧺ b ⧺ c)) y]
+          (scalars (a ⧺ x ⧺ c ⧺ y ⧺ "-" ⧺ d))
+      = Some (scalars (a ⧺ b ⧺ c ⧺ "-" ⧺ d))
 
 is_inside : Advice × Advice → Bool
   one, other ↦ (one.at, other.at) ▷ ((from, _), (start, end) ↦
@@ -157,36 +248,29 @@ is_used : Table 𝟙 × Text → Bool
 
 unused_definition : Table 𝟙 × Definition → List Problem
   _, Signature _ "main" _ _       ↦ []
-  used, ReadWith at w _ _         ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at w])
-  used, Ports at w _              ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at w])
-  used, Signature at w _ _        ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at w])
-  used, Value at w _ _            ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at w])
-  used, Use at True _ (Some w) _  ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at w])
+  used, ReadWith at w _ _         ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at [w]])
+  used, Ports at w _              ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at [w]])
+  used, Signature at w _ _        ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at [w]])
+  used, Value at w _ _            ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at [w]])
+  used, Use at True _ (Some w) _  ↦ is_used used w ▷ (True ↦ []; False ↦ [unused at [w]])
   _, _                            ↦ []
-
-unused : ℤ × Text → Problem
-  at, w ↦ Problem at "UNUSED_DEFINITION" ("nothing uses `" ⧺ w ⧺ "`")
 
 unused_file : Table (List File) × Text × Table 𝟙 × Definition → List Problem
   _, _, used, Use at False _ (Some alias) []   ↦ is_used used alias ▷ (
       True  ↦ [];
-      False ↦ [unused at alias])
+      False ↦ [unused at [alias]])
   files, _, used, Use at False source None []  ↦
       any (given_by files source) (w ↦ is_used used w) ▷ (
           True  ↦ [];
           False ↦ [Problem at "UNUSED_FILE" ("nothing from `" ⧺ source ⧺ "` is used")])
-  files, text, used, Use at False source _ ws  ↦ flatten (map ws (
-      Offered w  ↦ any (w ∷ tags_from files source w) (name ↦ is_used used name) ▷ (
-          True  ↦ [];
-          False ↦ [unused_import text at w]);
-      TypeOnly w ↦ is_used used w ▷ (True ↦ []; False ↦ [unused_import text at w])))
+  files, text, used, Use at False source _ ws  ↦
+      flat_map ws (
+              Offered w  ↦ any (w ∷ tags_from files source w) (name ↦ is_used used name) ▷ (
+                  True  ↦ [];
+                  False ↦ [w]);
+              TypeOnly w ↦ is_used used w ▷ (True ↦ []; False ↦ [w]))
+          ▷ ([] ↦ []; spare ↦ [unused_imports text at spare])
   _, _, _, _  ↦ []
-
-unused_import : Text × ℤ × Text → Problem
-  source, at, w ↦ without_name source at w ▷ (
-      Some (from, to) ↦
-          mended (unused at w) (Rewrite ("leave `" ⧺ w ⧺ "` out") Certain [Swap from to ""]);
-      None            ↦ unused at w)
 
 tags_from : Table (List File) × Text × Text → List Text
   files, path, w ↦
@@ -212,21 +296,23 @@ in_definition : Definition → List Problem
 in_rule : Rule → List Problem
   Shrinks c _ _        ↦ in_clause c
   Function c           ↦ in_clause c
-  Transition _ from input actions g ls  ↦ unused_names
-          (state_names from ⧺ bound_in input ⧺ local_names ls)
+  Transition _ from input actions g ls  ↦ unused_names (state_names from ⧺ bound_in input) ls
           (flatten (map actions (a ↦ sent a ▷ (Some e ↦ mentioned_in e; None ↦ [])))
               ⧺ mentioned_after g ls)
       ⧺ flatten (map actions (a ↦ sent a ▷ (Some e ↦ in_expr e; None ↦ []))) ⧺ in_rest g ls
-  Script _ ps g steps  ↦ unused_names
-          (flatten (map ps bound_in) ⧺ flatten (map steps names_in_step))
+  Script _ ps g steps  ↦ unused_names (flatten (map ps bound_in) ⧺ flat_map steps names_in_step)
+          (flat_map steps held_in)
           (mentioned_after g [] ⧺ flatten (map ps sets_in) ⧺ flatten (map steps of_step))
       ⧺ in_rest g [] ⧺ flatten (map steps in_step)
   _                    ↦ []
 
 names_in_step : Step → List (ℤ × Text)
   Take _ p _ _  ↦ bound_in p
-  Hold l        ↦ local_names [l]
   _             ↦ []
+
+held_in : Step → List Local
+  Hold l  ↦ [l]
+  _       ↦ []
 
 in_step : Step → List Problem
   Take _ _ e cs     ↦ in_expr e ⧺ flatten (map cs in_clause)
@@ -243,15 +329,17 @@ sent : Action → Maybe Expr
   Fail e    ↦ Some e
   _         ↦ None
 
-local_names : List Local → List (ℤ × Text)
-  ls ↦ flatten (map ls (Let _ p _ ↦ bound_in p))
+unused_names : List (ℤ × Text) × List Local × List Text → List Problem
+  names, ls, used ↦ spare_among names used
+      ⧺ flat_map ls (
+          Let _ (Bind at w) e ↦ contains used w ▷ (True ↦ []; False ↦ [unused_local at w e]);
+          Let _ p _           ↦ spare_among (bound_in p) used)
 
-unused_names : List (ℤ × Text) × List Text → List Problem
-  names, used ↦ map (keep names (_, w ↦ ¬ contains used w)) (at, w ↦
-      Problem at "UNUSED_NAME" ("nothing uses `" ⧺ w ⧺ "`, so write `_` here"))
+spare_among : List (ℤ × Text) × List Text → List Problem
+  names, used ↦ map (keep names (_, w ↦ ¬ contains used w)) unused_name
 
 in_clause : Clause → List Problem
-  Clause _ _ ps out g ls ↦ unused_names (flatten (map ps bound_in) ⧺ local_names ls)
+  Clause _ _ ps out g ls ↦ unused_names (flatten (map ps bound_in)) ls
           (mentioned_by out ⧺ mentioned_after g ls ⧺ flatten (map ps sets_in))
       ⧺ in_expr (result_of out) ⧺ in_rest g ls
 
