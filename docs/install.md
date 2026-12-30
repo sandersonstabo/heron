@@ -77,7 +77,9 @@ gh attestation verify heron-linux-x86_64 --repo sandersonstabo/heron
 ```
 
 Keep `HERON_RELEASES` unset to use GitHub. Setting it delegates trust for
-both the executable and its checksum to that HTTPS mirror. The updater uses
+both the executable and its checksum to that HTTPS mirror. A mirror answers
+`latest` with a redirect to `tag/v1.2.3`, naming its newest version, and
+serves the files under `latest/download` and `download/v1.2.3`. The updater uses
 system roots or the CA bundle named by `SSL_CERT_FILE`.
 
 ## Build from source

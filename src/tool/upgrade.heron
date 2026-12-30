@@ -2,7 +2,7 @@ gives Upgrade, upgrade
 
 use std/data/bytes (lossy_text)
 use std/encoding/hex (from_hex, to_hex)
-use std/format/json (Json, json_text, parse_json, member)
+use std/format/json (Json, json_text)
 use std/hash/sha256 (digest)
 use std/protocol/http as http
 use std/system/entropy (entropy)
@@ -11,7 +11,7 @@ use std/system/file (
     Access, FileFacts, OpenFile, file_facts, link_facts, link_target, open_at, write_at, close_file,
     sync, set_mode, rename)
 use std/system/path (folder_of)
-use std/text/text (starts_with, trim_end, split_once)
+use std/text/text (starts_with, trim_end, split, split_once)
 use tool/packages/version (Version, version_of, is_newer)
 use tool/release (current)
 use tool/show (Style)
@@ -30,19 +30,10 @@ stable : Text → Maybe Version
       Some v ↦ Some v when #v.numbers = 3 ∧ v.early = [] ∧ (t = number v ∨ t = "v" ⧺ number v);
       _      ↦ None)
 
-published : Json → Maybe Version
-  row ↦ (member row "draft", member row "prerelease", member row "tag_name") ▷ (
-      Some (Flag False), Some (Flag False), Some (Str name) ↦ stable name when starts_with name "v";
-      _ ↦ None)
-
-newest : Text → Maybe Version
-  t ↦ parse_json t ▷ (
-      Arr rows ↦ fold rows None (best, row ↦ (best, published row) ▷ (
-          Some a, Some b  ↦ Some b when is_newer b a;
-          None, candidate ↦ candidate;
-          _               ↦ best));
-      _        ↦ None;
-      ✗ _      ↦ None)
+named : Text → Maybe Version
+  location ↦ reverse (split location "/") ▷ (
+      name ∷ "tag" ∷ _ ↦ stable name when starts_with name "v";
+      _                ↦ None)
 
 checksum : Text → Maybe (Array Byte)
   t ↦ split_once (trim_end t) "  " ▷ (
@@ -53,37 +44,46 @@ checksum : Text → Maybe (Array Byte)
 failure : Text → Text
   reason ↦ "[UPGRADE_FAILED]: " ⧺ reason ⧺ "\n"
 
-download : Text × ℤ × ℕ → Task (Array Byte) ✗ Text needs http.Client
+Reply = Moved Text ℕ ⊎ Found (Array Byte)
+
+asked : Text × ℤ × ℕ → Task Reply ✗ Text needs http.Client
   url, limit, hops ⇒
     _        = starts_with url "https://" ▷ (
         True  ↦ ();
         False ✗ failure "a release needs an HTTPS address")
     response ← http.ask_within "GET" url [("user-agent", "heron")] [] limit
         ▷ (✗ why ✗ http.explain_http why)
-    ⇒ (response.status, http.header response.headers "location") ▷ (
-        status, Some next ↦ download next limit (hops - 1)
-            when status ∈ 301‥303 ∪ 307‥308 ∧ hops > 0;
-        200, _            ↦ answer response.content;
+    ! (response.status, http.header response.headers "location") ▷ (
+        status, Some next ↦ Moved next (hops - 1) when status ∈ 301‥303 ∪ 307‥308 ∧ hops > 0;
+        200, _            ↦ Found response.content;
         status, _         ✗ failure ("could not fetch the release (HTTP " ⧺ decimal status ⧺ ")"))
+
+download : Text × ℤ × ℕ → Task (Array Byte) ✗ Text needs http.Client
+  url, limit, hops ⇒
+    reply ← asked url limit hops
+    ⇒ reply ▷ (Moved next left ↦ download next limit left; Found content ↦ answer content)
+
+latest : Text × ℕ → Task Version ✗ Text needs http.Client
+  url, hops ⇒
+    reply ← asked url (2^24) hops
+    ⇒ reply ▷ (
+        Moved next left ↦ named next ▷ (Some v ↦ answer v; None ↦ latest next left);
+        Found _         ✗ failure "no stable release was found")
 
 wanted : Maybe Text × Text → Task Version ✗ Text needs http.Client
   Some name, _  ⇒ ! stable name ▷ (
       Some v ↦ v;
       None   ✗ failure "give a version with three numbers, such as 1.2.3")
-  None, url     ⇒
-    listing ← download url (2^24) 5
-    ! newest (lossy_text listing) ▷ (Some v ↦ v; None ✗ failure "no stable release was found")
+  None, base    ⇒ ⇒ latest (base ⧺ "/latest") 5
 
 upgrade : Maybe Text × Style → Task Text ✗ Text needs Upgrade
   request, style ⇒
-    rows          ← () @ environment
-    (index, base) = variable rows "HERON_RELEASES" ▷ (
-        Some url ↦ (url, url);
-        None     ↦ (
-            "https://api.github.com/repos/" ⧺ repository ⧺ "/releases?per_page=100",
-            "https://github.com/" ⧺ repository ⧺ "/releases"))
-    target        ← wanted request index
-    installed     = stable current ▷ (Some v ↦ v; None ✗ failure "the installed version is invalid")
+    rows      ← () @ environment
+    base      = variable rows "HERON_RELEASES" ▷ (
+        Some url ↦ url;
+        None     ↦ "https://github.com/" ⧺ repository ⧺ "/releases")
+    target    ← wanted request base
+    installed = stable current ▷ (Some v ↦ v; None ✗ failure "the installed version is invalid")
     ⇒ is_newer target installed ▷ (
         True  ↦ changed style (base ⧺ "/download/v" ⧺ number target ⧺ "/" ⧺ asset) target;
         False ↦ answer (result style current))
@@ -141,23 +141,13 @@ saved : OpenFile × Text × (0‥511) × Array Byte → Task 𝟙 ✗ FileError 
     ← (temporary, mode) @ set_mode
     ⇒ file @ sync
 
-sample : ℕ → Json
-  n ↦ Obj [
-      ("draft", Flag False),
-      ("prerelease", Flag False),
-      ("tag_name", Str ("v1." ⧺ decimal n ⧺ ".0"))]
-
-law published
-  ∀ draft, early : Bool, n : 0‥100. published
-          (Obj [
-              ("draft", Flag draft),
-              ("prerelease", Flag early),
-              ("tag_name", Str ("v2.0." ⧺ decimal n))])
-      = (draft ∨ early ▷ (True ↦ None; False ↦ Some (Version [2, 0, n] [])))
-
-law newest
-  ∀ a, b : 0‥100. newest (json_text (Arr [sample a, Obj [("draft", Flag True)], sample b]))
-      = Some (Version [1, a > b ▷ (True ↦ a; False ↦ b), 0] [])
+law named
+  ∀ a, b, c : 0‥100, base : Text. named
+          (base ⧺ "/tag/v" ⧺ decimal a ⧺ "." ⧺ decimal b ⧺ "." ⧺ decimal c)
+      = Some (Version [a, b, c] [])
+  ∀ base : Text. named (base ⧺ "/releases") = None
+  ∀ base : Text. named (base ⧺ "/tag/1.2.3") = None
+  ∀ base : Text. named (base ⧺ "/tag/v1.2.3-beta") = None
 
 law checksum
   ∀ hash : Byte^32. checksum (to_hex hash ⧺ "  heron-linux-x86_64\n") = Some hash
