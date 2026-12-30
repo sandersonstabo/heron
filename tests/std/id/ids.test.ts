@@ -22,7 +22,7 @@ answered : Text → Text
       "sevens" ∷ times ↦ sevens nil (map times number) (xoshiro 1) ▷ (ids ↦ risen ids; ✗ UuidTime at ↦ "no time " ⧺ decimal at);
       "ulids" ∷ times ↦ ulids (Ulid 0) (map times number) (xoshiro 1) ▷ (ids ↦ join ids " "; ✗ UlidTime at ↦ "no time " ⧺ decimal at);
       ["ulid", t] ↦ read_ulid t ▷ (id ↦ show_ulid id ⧺ " " ⧺ decimal (ulid_milliseconds id); ✗ _ ↦ "wrong");
-      "flakes" ∷ machine ∷ times ↦ maker (Layout 0 1 2 1) (number machine) ▷ (from ↦ join (flakes from (map times number)) " "; ✗ NoMachine n ↦ "no machine " ⧺ decimal n);
+      "flakes" ∷ machine ∷ times ↦ maker (Layout 0 1 2 1) (number machine) None ▷ (from ↦ join (flakes from (map times number)) " "; ✗ NoMachine n ↦ "no machine " ⧺ decimal n; ✗ WrongMachine n ↦ "wrong machine " ⧺ decimal n);
       ["parts", id] ↦ id_parts discord (number id) ▷ (Parts a b c ↦ join (map [a, b, c] decimal) " ");
       _ ↦ "?")
 

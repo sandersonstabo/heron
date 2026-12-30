@@ -213,7 +213,7 @@ settings_from : List Text → Settings ✗ Text
 | `http/hpack`, `http/huffman` | The packed fields of HTTP/2, with their table, and the Huffman code below them |
 | `http/message` | What every version of HTTP shares: requests, responses, fields, media types, preferences, ranges, tags and dates |
 | `http/qpack` | The packed fields of HTTP/3, with a table that both sides fill and streams that wait for it |
-| `id/snowflake` | Ids of 64 bits from the time, a machine and a sequence, in any layout with ticks of at least a millisecond. `maker` fails with `NoMachine` for a machine that the layout has no room for, and `next_id` says `TooEarly` or `TooLate` when it cannot make an id of its own |
+| `id/snowflake` | 64-bit ids. Give one writer exclusive use of a machine number and keep the layout fixed. Use `maker layout machine None` only for a new machine. Durably reserve each id from `Made` **before** sharing it, then use the returned maker. Restart with `maker layout machine (Some last)` using the highest reserved id, even after a crash. If the record is lost, retire the machine number. An invalid machine gives `NoMachine`, a mismatched id gives `WrongMachine`, and `TooEarly` tells you when to retry after a clock rollback or an exhausted sequence |
 | `id/ulid` | ULIDs, also in strict order within a millisecond. A time that does not fit fails with `UlidTime` |
 | `id/uuid` | UUIDs from chance (4), from names (3 and 5), from the time and in order (7) and of your own (8), and the time inside one. A time that does not fit fails with `UuidTime` |
 | `language/c` | Bind [reviewed C packages](native.md) to ports with `c⟦…⟧`, `Handle`, `NativeError` and `Refused` |
