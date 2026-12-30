@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `open_below` in `std/system/file` opens a regular file by its byte path
+  under an open folder, refusing links and paths outside that folder.
 - `heron test examples/usage --profile=release` now works. Put compiler
   options before or after the inputs to `test` and `build`. For `run` and
   `dev`, words after the file still go to the program.

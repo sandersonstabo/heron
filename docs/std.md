@@ -324,6 +324,15 @@ accepts repeated and undeclared options, use `arguments_from words ["output"]`.
 
 The first line of each file in `src/std` lists what it gives, and the laws in it say what each function does.
 
+## Opening a file below a folder
+
+Use `disk_entry` from `std/system/file` to open the starting folder. Pass
+`(root, entry.name) @ open_below` a relative byte path to a regular file.
+It opens the file for reading or fails with a Linux error number. As with
+`disk_folders`, the lookup stays below the handle and refuses symbolic links,
+even if a folder changed since the listing. Close both handles with
+`close_file`. This needs Linux 5.6 or newer.
+
 ## Terminal cells
 
 Use `columns` from `std/text/graphemes` on plain text before adding colour.
