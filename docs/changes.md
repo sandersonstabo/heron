@@ -8,6 +8,15 @@
   Literal searches check eight positions together. `required_text` in
   `std/text/regex` can rule out lines before matching.
 - `std/text/regex` adds `literal`, `whole_words` and `ignoring_case`.
+  Matching reuses a bounded cache. Use `matches_bytes` or `count_matches`
+  on bytes and `cursor`, `feed` and `finished` across reads. Patterns above
+  100,000 expanded steps now give `RegexWrong`.
+- `decoded_at` in `std/data/bytes` reads one UTF-8 character and its byte
+  length, replacing malformed input as `lossy_text` does.
+- Declare short names, clusters and repeatable options with
+  `declared_arguments` in `std/system/arguments`. In `search`, try `-iwC2`.
+- `write_stdout` in `std/system/terminal` reports failed writes. A broken
+  pipe or a full output file now makes `search` stop with status 2.
 - `open_below` in `std/system/file` opens a regular file by its byte path
   under an open folder, refusing links and paths outside that folder.
 - `heron test examples/usage --profile=release` now works. Put compiler
