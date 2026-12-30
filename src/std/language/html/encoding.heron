@@ -1,0 +1,71 @@
+gives html_text_of, EncodingError ⊎
+
+use std/data/bytes (lossy_text, latin_text)
+use std/data/array (list_of)
+use std/data/list (any, take_while)
+use std/encoding/utf16 (BadUtf16, from_utf16, from_utf16_big)
+use std/format/scan (starts_at)
+use std/language/html/tokens
+use std/language/html/references (windows_character)
+use std/number/integer (smaller)
+use std/text/text (lower, trim, split, split_once, characters, from_characters, words)
+
+EncodingError = UnsupportedCharset Text ⊎ InvalidUtf16 ℤ
+
+html_text_of : Array Byte × Maybe Text → Text ✗ EncodingError
+  b, _       ↦ lossy_text (part b 3 (#b - 3))           when starts_at b 0 [239, 187, 191]
+  b, _       ↦ read_as (part b 2 (#b - 2)) "utf-16le"   when starts_at b 0 [255, 254]
+  b, _       ↦ read_as (part b 2 (#b - 2)) "utf-16be"   when starts_at b 0 [254, 255]
+  b, header  ↦ (header ▷ (Some mime ↦ charset mime; None ↦ None)) ▷ (
+      Some name ↦ read_as b name;
+      None      ↦ meta (tokens (latin_text (part b 0 (smaller (#b) 1024)))) ▷ (
+          Some name ↦ read_as b name when ¬ any ["utf-16", "utf-16le", "utf-16be"] (w ↦ name = w);
+          _         ↦ lossy_text b))
+
+read_as : Array Byte × Text → Text ✗ EncodingError
+  b, name        ↦ lossy_text b   when any utf (w ↦ w = name)
+  b, name        ↦ from_characters (map (list_of b) windows_character)
+      when any western (w ↦ w = name)
+  b, name        ↦ from_utf16 b ▷ (t ↦ t; ✗ BadUtf16 at ✗ InvalidUtf16 at)
+      when name = "utf-16" ∨ name = "utf-16le"
+  b, "utf-16be"  ↦ from_utf16_big b ▷ (t ↦ t; ✗ BadUtf16 at ✗ InvalidUtf16 at)
+  _, name        ✗ UnsupportedCharset name
+
+utf     = words "utf-8 utf8 unicode-1-1-utf-8 unicode11utf8 unicode20utf8 x-unicode20utf8"
+western = words
+    "ansi_x3.4-1968 ascii cp1252 cp819 csisolatin1 ibm819 iso-8859-1 iso-ir-100 iso8859-1 iso88591 iso_8859-1 iso_8859-1:1987 l1 latin1 us-ascii windows-1252 x-cp1252"
+
+meta : List Token → Maybe Text
+  []                            ↦ None
+  Start "meta" fields _ ∷ rest  ↦ attribute fields "charset" ▷ (
+      Some name ↦ Some (lower (trim name)) when trim name ≠ "";
+      _         ↦ (attribute fields "http-equiv", attribute fields "content") ▷ (
+          Some key, Some value ↦ charset value ▷ (Some name ↦ Some name; None ↦ meta rest)
+              when lower key = "content-type";
+          _, _                 ↦ meta rest))
+  _ ∷ rest                      ↦ meta rest
+
+charset : Text → Maybe Text
+  mime ↦ fold (split (lower mime) ";") None (
+      Some known, _ ↦ Some known;
+      None, piece   ↦ split_once piece "=" ▷ (
+          Some (key, value) ↦ label (characters (trim value)) when trim key = "charset";
+          _                 ↦ None))
+
+label : List Char → Maybe Text
+  []        ↦ None
+  q ∷ rest  ↦ Some (from_characters (take_while rest (c ↦ c ≠ q)))   when q ∈ "'\""
+  cs        ↦ Some (from_characters (take_while cs (c ↦ ¬ (c ∈ " \t\n\r"))))
+
+law html_text_of
+  ∀ t : Text. html_text_of (bytes ("\u{feff}" ⧺ t)) (Some "text/html; charset=bogus") = t
+  ∀ n : 1‥8. html_text_of (bytes ("<meta charset='other'>" ⧺ decimal n)) None ▷ (
+      _   ↦ False;
+      ✗ UnsupportedCharset name ↦ name = "other";
+      ✗ _ ↦ False)
+
+test html_text_of from "HTML encoding precedence"
+  ([255, 254, 65, 0], Some "text/html; charset=other")    ↦ "A"
+  ([254, 255, 0, 66], None)                               ↦ "B"
+  ([128, 233], Some "text/html; CHARSET=\"iso-8859-1\"")  ↦ "€é"
+  ([195, 40], None)  ↦ "�("
