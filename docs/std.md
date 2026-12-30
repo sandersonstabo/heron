@@ -223,7 +223,7 @@ settings_from : List Text → Settings ✗ Text
 | `number/elementary` | `exp`, `log`, `sin`, `cos`, `tan`, `pow`, `hypotenuse` and their relatives, rounded to the nearest float |
 | `number/exact_matrix` | Matrices of fractions and whole numbers without rounding: determinants, reduced rows, equations, null spaces, characteristic polynomials and the Hermite form. Rows of different lengths and sizes that do not fit fail with `WrongShape` |
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, the comparisons IEEE 754 leaves open, the next float up or down, powers of two and exact remainders |
-| `number/fourier` | Fourier transforms of any length, over floats and modulo a prime, and exact products of long rows of whole numbers |
+| `number/fourier` | Fourier transforms of any length, over floats and modulo a prime, and exact products of long rows of whole numbers. `real_back` gives `None` when there are too few waves for the size |
 | `number/half` | Numbers with 16 bits: `half_bits` and `float_of_half` |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |

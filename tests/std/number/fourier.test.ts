@@ -51,15 +51,19 @@ perhaps : Maybe (Array (Array Rational)) → Text
   None    ↦ "none"
 
 answered : Text → Text
-  line ↦ split line "|" ▷ ([name, a, b] ↦ asked name a b; _ ↦ "")
+  line ↦ split line "|" ▷ ([name, a, b] ↦ asked name a b ▷ (t ↦ t; ✗ _ ↦ "wrong shape"); _ ↦ "")
 
-asked : Text × Text × Text → Text
+modulo : Array ℤ × ℤ × ℤ → Text
+  xs, w, p  ↦ f.transform_modulo xs w p ▷ (made ↦ counts made ⧺ "|" ⧺ (f.transform_modulo_back made w p ▷ (Some xs ↦ counts xs; None ↦ "none")))   when p ≥ 1
+  _, _, _   ↦ "none"
+
+asked : Text × Text × Text → Text ✗ e.WrongShape
   "fft", a, b      ↦ waves (f.transform (Waves (floats a) (floats b)))
   "back", a, b     ↦ waves (f.transform_back (Waves (floats a) (floats b)))
-  "real", a, _     ↦ waves (f.real_transform (floats a)) ⧺ "|" ⧺ shown (f.real_back (f.real_transform (floats a)) (#(floats a)))
+  "real", a, _     ↦ waves (f.real_transform (floats a)) ⧺ "|" ⧺ (f.real_back (f.real_transform (floats a)) (#(floats a)) ▷ (Some xs ↦ shown xs; None ↦ "none"))
   "conv", a, b     ↦ shown (f.convolved (floats a) (floats b))
   "whole", a, b    ↦ counts (f.whole_convolved (wholes a) (wholes b))
-  "ntt", a, b      ↦ (split b " ") ▷ ([w, p] ↦ counts (f.transform_modulo (wholes a) (count w) (count p)) ⧺ "|" ⧺ (f.transform_modulo_back (f.transform_modulo (wholes a) (count w) (count p)) (count w) (count p) ▷ (Some xs ↦ counts xs; None ↦ "none")); _ ↦ "?")
+  "ntt", a, b      ↦ (split b " ") ▷ ([w, p] ↦ modulo (wholes a) (count w) (count p); _ ↦ "?")
   "det", a, _      ↦ decimal (e.determinant (array_of (map (split a "/n") wholes)))
   "hermite", a, _  ↦ join (map (list_of (e.hermite (array_of (map (split a "/n") wholes)))) counts) "/n"
   "rref", a, _     ↦ e.reduced (fractions a) ▷ (m, pivots ↦ rows_text m ⧺ "|" ⧺ join (map pivots decimal) " " ⧺ "|" ⧺ join (map (e.null_space (fractions a)) line_text) "/n")
@@ -93,6 +97,10 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
     ["inverse|1 2/n3 4|", "-2 1/n3/2 -1/2"],
     ["inverse|1 2/n2 4|", "none"],
     ["char|2 1/n1 2|", "1 -4 3"],
+  ],
+  "rows of different lengths": [
+    ["det|1 2/n3|", "wrong shape"],
+    ["rref|1 2/n3|", "wrong shape"],
   ],
   "the one reduced form over whole numbers": [
     ["hermite|2 4 4/n-6 6 12/n10 4 16|", "2 0 120/n0 2 20/n0 0 156"],
