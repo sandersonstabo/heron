@@ -1,0 +1,361 @@
+gives Node ⊎, Namespace ⊎, read_html
+
+use std/language/html/tokens
+use std/language/html/doctype (blank)
+use std/language/html/kinds (is_void)
+use std/data/list (any, take_while, drop_while)
+use std/data/table as index
+use std/text/text (characters, from_characters, replace, without_start, words)
+use std/number/integer (larger)
+
+Node       = Element Text Attributes (List Node)
+           ⊎ Template Attributes (List Node)
+           ⊎ Foreign Namespace Text Attributes (List Node)
+           ⊎ Content Text
+           ⊎ Note Text
+           ⊎ Order Text Text
+           ⊎ DocumentType Text (Maybe Text) (Maybe Text)
+Namespace  = Html ⊎ Svg ⊎ Math
+Attributes = List (Text × Text)
+Phase      = Before ⊎ Root ⊎ Head ⊎ Between ⊎ Body ⊎ Trailer ⊎ Done
+Frame      = Frame {
+    name : Text,
+    attributes : Attributes,
+    items : List Node,
+    previous : ℤ,
+    space : Namespace}
+Tree       = Tree {
+    phase : Phase,
+    stack : List Frame,
+    depth : ℤ,
+    positions : index.Table ℤ,
+    doctype : Bool,
+    later : List Node,
+    roots : List Node,
+    line : Bool}
+
+read_html : Text → List Node
+  t ↦ reverse complete.later ▷ (later ↦ reverse (popped complete complete.depth).roots ⧺ later)
+      where initial   = Tree Before [] 0 index.empty False [] [] False,
+            (tree, r) = fold (characters t) (initial, reader) next_char,
+            complete  = body_of (fold (finish r) tree insert)
+
+next_char : (Tree × Reader) × Char → Tree × Reader
+  (tree, r), c ↦ consume r c ▷ (
+      next, []   ↦ (tree, next);
+      next, sent ↦
+          fold sent tree insert ▷ (made ↦ (made, foreign_content next (inside made ≠ Html))))
+
+inside : Tree → Namespace
+  tree ↦ tree.stack ▷ (
+      []    ↦ Html;
+      f ∷ _ ↦ Html when f.space = Svg ∧ one_of f.name ["foreignobject", "desc", "title"];
+      f ∷ _ ↦ Html when f.space = Math ∧ one_of f.name ["mi", "mo", "mn", "ms", "mtext"];
+      f ∷ _ ↦ f.space)
+
+under : Tree × Text → ℤ
+  tree, name ↦ index.find tree.positions name ▷ (Some n ↦ n; None ↦ 0)
+
+top : Tree → Text
+  tree ↦ tree.stack ▷ (f ∷ _ ↦ f.name; [] ↦ "")
+
+add : Tree × Node → Tree
+  tree, node ↦ tree.stack ▷ (
+      []       ↦ tree {roots = node ∷ tree.roots};
+      f ∷ rest ↦ tree {stack = f {items = node ∷ f.items} ∷ rest})
+
+push : Tree × Text × Attributes → Tree
+  tree, name, attrs ↦ push_in tree name attrs Html
+
+push_in : Tree × Text × Attributes × Namespace → Tree
+  tree, name, attrs, space ↦ tree {
+      stack = Frame name attrs [] (under tree name) space ∷ tree.stack,
+      depth = tree.depth + 1,
+      positions = index.put tree.positions name (tree.depth + 1)}
+
+popped : Tree × ℤ → Tree
+  tree, n  ↦ tree   when n ≤ 0
+  tree, n  ↦ tree.stack ▷ (
+      []       ↦ tree;
+      f ∷ rest ↦ popped
+          (placed
+              (tree {
+                  stack = rest,
+                  depth = tree.depth - 1,
+                  positions = index.put tree.positions f.name f.previous})
+              f)
+          (n - 1))
+
+close : Tree × Text → Tree
+  tree, name ↦ under tree name ▷ (0 ↦ tree; n ↦ popped tree (tree.depth + 1 - n))
+
+root_of : Tree → Tree
+  tree  ↦ push (tree {phase = Root}) "html" []   when tree.phase = Before
+  tree  ↦ tree
+
+head_of : Tree → Tree
+  tree  ↦ push ((root_of tree) {phase = Head}) "head" []
+      when tree.phase = Before ∨ tree.phase = Root
+  tree  ↦ tree
+
+after_head : Tree → Tree
+  tree ↦ fold (reverse tree.later) ((close (head_of tree) "head") {phase = Between, later = []}) add
+
+body_of : Tree → Tree
+  tree  ↦ tree   when tree.phase = Body ∨ tree.phase = Trailer ∨ tree.phase = Done
+  tree  ↦ push ((after_head tree) {phase = Body}) "body" []
+
+insert : Tree × Token → Tree
+  tree, Chars t  ↦ characters_in (tree {line = False}) (tree.line ▷ (
+      True  ↦ without_start t "\n" ▷ (Some rest ↦ rest; None ↦ t);
+      False ↦ t))
+  tree, token    ↦ markup (tree {line = False}) token
+
+markup : Tree × Token → Tree
+  tree, Comment t                ↦ tree {later = Note t ∷ tree.later}
+      when tree.phase = Between ∨ tree.phase = Done
+  tree, Comment t                ↦ add tree (Note t)
+  tree, Instruction name t       ↦ add tree (Order name t)
+  tree, Doctype name pub sys _   ↦
+      add (tree {doctype = True}) (DocumentType (name ▷ (Some t ↦ t; None ↦ "")) pub sys)
+      when tree.phase = Before ∧ ¬ tree.doctype
+  tree, Start name attrs self    ↦ foreign_tag tree name attrs self (inside tree)
+      when inside tree ≠ Html ∧ ¬ one_of name break_out
+  tree, Start "svg" attrs self   ↦ foreign_tag (body_of tree) "svg" attrs self Svg
+  tree, Start "math" attrs self  ↦ foreign_tag (body_of tree) "math" attrs self Math
+  tree, Start "html" attrs _     ↦ push (tree {phase = Root}) "html" attrs
+      when tree.phase = Before
+  tree, Start "head" attrs _     ↦ push ((root_of tree) {phase = Head}) "head" attrs
+      when tree.phase = Before ∨ tree.phase = Root
+  tree, Start "body" attrs _     ↦ push ((after_head tree) {phase = Body}) "body" attrs
+      when under tree "body" = 0 ∧ tree.phase ≠ Done ∧ tree.phase ≠ Trailer
+  tree, Start name _ _           ↦ tree   when one_of name ["html", "head", "body"]
+  tree, Start name attrs _       ↦ in_body tree name attrs            when under tree "template" > 0
+  tree, Start name attrs _       ↦ opened (head_of tree) name attrs
+      when head_tag name ∧ one_phase tree
+  tree, Start name attrs _       ↦ opened tree name attrs
+      when tree.phase = Between ∧ head_tag name
+  tree, Start name attrs _       ↦
+      in_body ((body_of (leave_foreign tree)) {phase = Body}) name attrs
+  tree, End "head"               ↦ (head_of tree) {phase = Between}   when one_phase tree
+  tree, End "html"               ↦ (body_of tree) {phase = Done}
+  tree, End "body"               ↦ (body_of tree) {phase = Trailer}
+  tree, End "br"                 ↦ add (body_of tree) (Element "br" [] [])
+  tree, End name                 ↦ closed tree name
+      when tree.phase = Body ∨ tree.phase = Head ∨ tree.phase = Between
+  tree, _                        ↦ tree
+
+one_phase : Tree → Bool
+  t ↦ t.phase = Before ∨ t.phase = Root ∨ t.phase = Head
+
+head_tag : Text → Bool
+  name ↦ one_of name [
+      "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style",
+      "template", "title"]
+
+one_of : Text × List Text → Bool
+  name, names ↦ any names (w ↦ name = w)
+
+characters_in : Tree × Text → Tree
+  tree, ""  ↦ tree
+  tree, t   ↦ text_node tree t   when (tree.phase = Head ∨ tree.phase = Between) ∧ top tree ≠ "head"
+  tree, t   ↦ text_node tree (replace t "\u{0}" "")
+      when tree.phase = Body ∨ tree.phase = Done ∨ tree.phase = Trailer
+  tree, t   ↦ rest = "" ▷ (True ↦ prior; False ↦ text_node ((body_of prior) {phase = Body}) rest)
+      where cs     = characters t,
+            spaces = from_characters (take_while cs blank),
+            rest   = replace (from_characters (drop_while cs blank)) "\u{0}" "",
+            prior  = tree.phase ▷ (
+                Head    ↦ text_node tree spaces;
+                Between ↦ tree {later = Content spaces ∷ tree.later} when spaces ≠ "";
+                _       ↦ tree)
+
+text_node : Tree × Text → Tree
+  tree, ""  ↦ tree
+  tree, t   ↦ add tree (Content t)
+
+opened : Tree × Text × Attributes → Tree
+  tree, name, attrs  ↦ add tree (Element name attrs [])
+      when is_void name ∨ one_of name ["basefont", "bgsound", "frame", "keygen", "param"]
+  tree, name, attrs  ↦ push (tree {line = one_of name ["pre", "textarea", "listing"]}) name attrs
+
+paragraph_breaks = words
+    "address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer header hgroup main menu nav ol p search section summary ul h1 h2 h3 h4 h5 h6 pre listing form li dd dt plaintext hr xmp table"
+
+in_body : Tree × Text × Attributes → Tree
+  tree, "image", attrs  ↦ opened tree "img" attrs
+  tree, "form", _       ↦ tree   when under tree "form" > 0
+  tree, name, attrs     ↦ opened tree name attrs
+      when one_of name table_tags ∧ under tree "template" > under tree "table"
+  tree, name, _         ↦ tree   when one_of name table_tags ∧ under tree "table" = 0
+  tree, name, attrs     ↦ opened (implied prepared name) name attrs
+      where prepared = one_of name paragraph_breaks
+                    ∧ under tree "p" > scope tree ["table", "td", "th", "button"]
+                ▷ (True ↦ close tree "p"; False ↦ tree)
+
+scope : Tree × List Text → ℤ
+  tree, names ↦ fold names 0 (n, w ↦ larger n (under tree w))
+
+implied : Tree × Text → Tree
+  tree, "li"        ↦ close tree "li"   when under tree "li" > scope tree ["ul", "ol", "menu"]
+  tree, name        ↦ popped tree (tree.depth + 1 - scope tree ["dd", "dt"])
+      when (name = "dd" ∨ name = "dt") ∧ scope tree ["dd", "dt"] > under tree "dl"
+  tree, name        ↦ close_ruby tree name
+      when one_of name ["rb", "rtc", "rt", "rp"] ∧ under tree "ruby" > 0
+  tree, "option"    ↦ close tree "option"
+  tree, "optgroup"  ↦ close (close tree "option") "optgroup"
+  tree, "a"         ↦ close tree "a"
+  tree, "button"    ↦ close tree "button"
+  tree, name        ↦ popped tree 1   when one_of name headings ∧ one_of (top tree) headings
+  tree, name        ↦ table_parent tree name   when one_of name table_tags
+  tree, _           ↦ tree
+
+headings   = words "h1 h2 h3 h4 h5 h6"
+table_tags = words "caption col colgroup tbody td tfoot th thead tr"
+sections   = words "thead tbody tfoot"
+
+table_parent : Tree × Text → Tree
+  tree, "col"  ↦ tree                             when top tree = "colgroup"
+  tree, "col"  ↦ push (back_to tree ["table"]) "colgroup" []
+  tree, "tr"   ↦ row_parent tree
+  tree, name   ↦ back_to tree ["tr"]
+      when (name = "td" ∨ name = "th") ∧ under tree "tr" > under tree "table"
+  tree, name   ↦ push (row_parent tree) "tr" []   when name = "td" ∨ name = "th"
+  tree, _      ↦ back_to tree ["table"]
+
+row_parent : Tree → Tree
+  tree  ↦ back_to tree sections   when scope tree sections > under tree "table"
+  tree  ↦ push (back_to tree ["table"]) "tbody" []
+
+back_to : Tree × List Text → Tree
+  tree, names ↦ popped tree (tree.depth - scope tree names)
+
+formatting = words "a b big code em font i nobr s small strike strong tt u"
+
+closed : Tree × Text → Tree
+  tree, "head"  ↦ tree
+  tree, name    ↦ tree                           when under tree name < under tree "template"
+  tree, "p"     ↦ add tree (Element "p" [] [])   when under tree "p" = 0 ∧ tree.phase = Body
+  tree, name    ↦ popped tree (tree.depth + 1 - scope tree headings)
+      when one_of name headings ∧ scope tree headings > 0
+  tree, name    ↦ adopt tree name
+      when one_of name formatting
+          ∧ under tree name = tree.depth - 1
+          ∧ tree.depth > 1
+          ∧ one_of (top tree) paragraph_breaks
+  tree, name    ↦ reopen tree name (tree.depth - under tree name)
+      when one_of name formatting ∧ under tree name > 0
+  tree, name    ↦ close tree name
+
+reopen : Tree × Text × ℤ → Tree
+  tree, name, n  ↦ close tree name   when n > 8
+  tree, name, n  ↦
+      fold (reverse (active tree.stack n)) (close tree name) (t, f ↦ push t f.name f.attributes)
+
+active : List Frame × ℤ → List Frame
+  f ∷ rest, n  ↦ f ∷ active rest (n - 1)   when n > 0 ∧ one_of f.name formatting
+  _, _         ↦ []
+
+built : Frame → Node
+  f ↦ f.space ▷ (
+      Html  ↦ Template f.attributes items when f.name = "template";
+      Html  ↦ Element f.name f.attributes items;
+      space ↦ Foreign space f.name f.attributes items)
+      where items = together f.items [] []
+
+together : List Node × List Text × List Node → List Node
+  [], parts, out                ↦ joined parts out
+  Content t ∷ rest, parts, out  ↦ together rest (t ∷ parts) out
+  x ∷ rest, parts, out          ↦ together rest [] (x ∷ joined parts out)
+
+joined : List Text × List Node → List Node
+  [], out   ↦ out
+  [t], out  ↦ Content t ∷ out
+  ts, out   ↦ Content (join ts "") ∷ out
+
+foreign_tag : Tree × Text × Attributes × Bool × Namespace → Tree
+  tree, name, attrs, True, space   ↦ add tree (Foreign space name attrs [])
+  tree, name, attrs, False, space  ↦ push_in tree name attrs space
+
+break_out = words
+    "b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var"
+
+leave_foreign : Tree → Tree
+  tree  ↦ tree   when inside tree = Html
+  tree  ↦ popped tree (tree.depth - boundary tree.stack tree.depth)
+
+boundary : List Frame × ℤ → ℤ
+  [], _        ↦ 0
+  f ∷ _, n     ↦ n   when f.space = Html
+  _ ∷ rest, n  ↦ boundary rest (n - 1)
+
+close_ruby : Tree × Text → Tree
+  tree, name ↦ popped tree (implied_count tree.stack (name = "rt" ∨ name = "rp"))
+
+implied_count : List Frame × Bool → ℤ
+  f ∷ rest, preserve  ↦ 1 + implied_count rest preserve
+      when one_of f.name ["rb", "rp", "rt", "p", "dd", "dt", "li"] ∨ f.name = "rtc" ∧ ¬ preserve
+  _, _                ↦ 0
+
+adopt : Tree × Text → Tree
+  tree, name ↦ tree.stack ▷ (
+      block ∷ inline ∷ _ ↦ popped
+              (tree {
+                  stack = tail_of tree.stack,
+                  depth = tree.depth - 1,
+                  positions = index.put tree.positions block.name block.previous})
+              1
+          ▷ (outside ↦
+              add (push outside block.name block.attributes)
+                  (built (inline {items = block.items})));
+      _                  ↦ close tree name)
+
+tail_of : List Frame → List Frame
+  _ ∷ rest  ↦ rest
+  []        ↦ []
+
+placed : Tree × Frame → Tree
+  tree, f  ↦ add tree (built f)   when f.name ≠ "table" ∨ f.space ≠ Html
+  tree, f  ↦ fold (reverse f.items) (tree, []) ((t, inside_table), node ↦ valid_child node ▷ (
+          True  ↦ (t, node ∷ inside_table);
+          False ↦ (add t node, inside_table)))
+      ▷ (outside, items ↦ add outside (built (f {items})))
+
+valid_child : Node → Bool
+  Element name _ _  ↦
+      one_of name ["caption", "colgroup", "tbody", "thead", "tfoot", "style", "script", "form"]
+  Content t         ↦ drop_while (characters t) blank = []
+  Note _            ↦ True
+  Order _ _         ↦ True
+  Template _ _      ↦ True
+  _                 ↦ False
+
+law read_html
+  ∀ n : 1‥9. read_html ("<ul><li>" ⧺ decimal n ⧺ "<li>two") = [Element "html" [] [
+      Element "head" [] [],
+      Element "body" [] [Element "ul" [] [
+          Element "li" [] [Content (decimal n)],
+          Element "li" [] [Content "two"]]]]]
+  ∀ n : 1‥9. read_html ("<b><i>" ⧺ decimal n ⧺ "</b>two</i>") = [Element "html" [] [
+      Element "head" [] [],
+      Element "body" [] [
+          Element "b" [] [Element "i" [] [Content (decimal n)]],
+          Element "i" [] [Content "two"]]]]
+
+test read_html from "HTML tree construction"
+  "<table>before<td>x<td>y"     ↦ [Element "html" [] [
+      Element "head" [] [],
+      Element "body" [] [
+          Content "before",
+          Element "table" [] [Element "tbody" [] [Element "tr" [] [
+              Element "td" [] [Content "x"],
+              Element "td" [] [Content "y"]]]]]]]
+  "<svg><![CDATA[a<b]]></svg>"  ↦ [Element "html" [] [
+      Element "head" [] [],
+      Element "body" [] [Foreign Svg "svg" [] [Content "a<b"]]]]
+  "<!doctype html><!--x--><title>&amp;</title><p>a<p>b"  ↦ [
+      DocumentType "html" None None,
+      Note "x",
+      Element "html" [] [
+          Element "head" [] [Element "title" [] [Content "&"]],
+          Element "body" [] [Element "p" [] [Content "a"], Element "p" [] [Content "b"]]]]
