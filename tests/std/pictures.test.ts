@@ -19,7 +19,7 @@ answered : Text → Text
 
 told : Text × Array Byte → Text ✗ BadPack
   "png", b ↦ png.decode b 100000 ▷ (p ↦ shown p ⧺ ";" ⧺ shown (png.decode (png.encode p) 100000))
-  "jpeg", b ↦ jpeg.decode b 100000 ▷ (p ↦ shown p ⧺ ";" ⧺ shown (jpeg.decode (jpeg.encode_with p 100 False) 100000))
+  "jpeg", b ↦ jpeg.decode b 100000 ▷ (p ↦ shown p ⧺ ";" ⧺ shown (jpeg.decode (jpeg.encode_with p 100 jpeg.FullChroma) 100000))
   "gif", b ↦ gif.decode b 100000 ▷ (p ↦ shown p ⧺ ";" ⧺ shown (gif.decode (gif.encode p) 100000))
   "webp", b ↦ webp.decode b 100000 ▷ (p ↦ shown p ⧺ ";" ⧺ shown (webp.decode (webp.encode p) 100000))
   _, _ ↦ "?"
