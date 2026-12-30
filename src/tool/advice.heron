@@ -9,7 +9,8 @@ use problem
 use shape/shown (quoted_text)
 use std/data/list (find_first, flat_map, item, last, unique_by)
 use std/number/integer (hex)
-use std/text/text (trim_end, drop, holds, starts_with, take, split, without_end, without_start)
+use std/text/text (
+    trim_end, drop, holds, replace, starts_with, take, split, without_end, without_start)
 use syntax/extent (type Span, spans)
 use syntax/parser (parse)
 use syntax/token
@@ -43,6 +44,7 @@ named_file : List File × Text → Maybe File
 
 advised_in : List File × File × ℤ × Text × Text × Problem → Problem
   files, file, at, code, sentence, problem ↦ file ▷ (File _ source ds ↦ code ▷ (
+      "GUARD_SHADOWED"     ↦ guard_advice files file (quoted_in sentence) problem;
       "SCRIPT_ARM"         ↦ fixed problem
           "write a function as `(x ↦ x)`, as in `map xs (x ↦ x)`. The arrow `=>` means `⇒` for a script"
           when take (drop source at) 2 = "=>";
@@ -82,6 +84,47 @@ advised_in : List File × File × ℤ × Text × Text × Problem → Problem
           (map (covering_rule ds at) (place ↦
               Why "this rule already takes everything" (SameFile place)));
       _                    ↦ problem))
+
+guard_advice : List File × File × Text × Problem → Problem
+  files, File _ source ds, w, Explained base reasons (Rewrite fix certainty swaps)  ↦
+      Explained base (map reasons (why ↦ outer_site files ds source w why))
+          (safe_rename source w fix certainty swaps)
+  _, _, _, problem  ↦ problem
+
+outer_site : List File × List Definition × Text × Text × Why → Why
+  _, ds, source, w, Why _ Nowhere            ↦
+      find_first ds (Use _ _ _ (Some alias) _ ↦ alias = w; _ ↦ False) ▷ (
+          Some (Use at _ _ _ _) ↦
+              find_first (header_of (spans source) at) (m ↦ m.token = Word w) ▷ (
+                  Some m ↦ Why "this name also stands for a module" (SameFile m.from);
+                  None   ↦ Why "this name also stands for a module" (SameFile at));
+          _                     ↦ Why "also a built-in name" Nowhere)
+  files, _, _, w, Why label (Within path _)  ↦ named_file files path ▷ (
+      Some (File _ _ ds) ↦ first_place ds w copy_step ▷ (
+          at ∷ _ ↦ Why label (Within path at);
+          []     ↦ Why ("also defined in `" ⧺ path ⧺ "`") Nowhere);
+      None               ↦ Why ("also defined in `" ⧺ path ⧺ "`") Nowhere)
+  _, _, _, _, why                            ↦ why
+
+safe_rename : Text × Text × Text × Certainty × List Swap → Repair
+  source, w, fix, certainty, swaps ↦ every swaps (Swap a b _ ↦
+          any marks (m ↦ m.from = a ∧ m.to = b ∧ m.token = Word w) ∧ ¬ shorthand marks a b)
+      ▷ (
+          False ↦ Suggest "give the `where` binding a fresh name and change its uses";
+          True  ↦ Rewrite (replace fix candidate fresh) certainty
+              (map swaps (Swap a b _ ↦ Swap a b fresh)))
+      where marks     = keep (spans source) (m ↦ m.from < m.to),
+            candidate = w ⧺ "_local",
+            fresh     = fold marks candidate (name, m ↦ m.token ▷ (
+                Word taken ↦ taken ⧺ "_"
+                    when starts_with taken candidate ∧ scalars taken ≥ scalars name;
+                _          ↦ name))
+
+shorthand : List Span × ℤ × ℤ → Bool
+  marks, a, b ↦ (last (keep marks (m ↦ m.to ≤ a)), find_first marks (m ↦ m.from ≥ b)) ▷ (
+      Some p, Some q ↦
+          (p.token = Mark "{" ∨ p.token = Mark ",") ∧ (q.token = Mark "}" ∨ q.token = Mark ",");
+      _, _           ↦ False)
 
 with_import : List File × File × ℤ × Text × Problem → Problem
   files, File name source ds, at, w, problem ↦ import_choices files (File name source ds) at w ▷ (
@@ -137,6 +180,8 @@ first_place : List Definition × Text × ℤ → List ℤ
   ds, w, before ↦ flat_map ds (d ↦ place_defining d w ▷ (Some at ↦ [at] when at < before; _ ↦ []))
 
 place_defining : Definition × Text → Maybe ℤ
+  ReadWith at v _ _, w   ↦ Some at   when v = w
+  Deferred at v, w       ↦ Some at   when v = w
   Value at v _ _, w      ↦ Some at   when v = w
   Signature at v _ _, w  ↦ Some at   when v = w
   Alias at v _, w        ↦ Some at   when v = w
@@ -408,3 +453,11 @@ law corrected
       = Problem (scalars (trim_end before)) "SYNTAX" "expected an expression"
       where before = "f : Text → Task ℤ\n  t ⇒\n    x ← t @\n    ",
             at     = scalars before
+
+law safe_rename
+  ∀ n : 0‥9. safe_rename source "x" "rename x_local" Certain [Swap 0 1 "x_local"] ▷ (
+      Rewrite message Certain [Swap 0 1 new] ↦ new ≠ taken ∧ message = "rename " ⧺ new;
+      _ ↦ False)   where taken = "x_local" ⧺ decimal n, source = "x = " ⧺ taken
+  ∀ n : 0‥9. safe_rename ("R {x, y = " ⧺ decimal n ⧺ "}") "x" "" Certain [Swap 3 4 "x_local"] ▷ (
+      Suggest _ ↦ True;
+      _         ↦ False)

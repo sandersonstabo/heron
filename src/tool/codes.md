@@ -1576,6 +1576,26 @@ A condition in a script only decides which rule applies, so it cannot fail.
 
 Fix: ask or compute it in a step, and handle the failure there.
 
+## GUARD_SHADOWED
+
+Group: names
+
+A guard and its result see the same names. A name used in the guard cannot mean both an outer value and a `where` binding.
+
+```wrong
+double : ℤ → ℤ
+  n ↦ n when n > 0 where n = n + n
+  _ ↦ 0
+```
+
+```right
+double : ℤ → ℤ
+  n ↦ doubled when n > 0 where doubled = n + n
+  _ ↦ 0
+```
+
+Fix: rename the `where` binding and its uses. Use the new name in the guard if the guard needs the local value.
+
 ## GUEST_NOT_READY
 
 Group: guest languages
