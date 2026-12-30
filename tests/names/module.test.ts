@@ -80,6 +80,18 @@ describe("a path", () => {
     expect(checked_in(join(root, "orders", "price"), "tax.heron", "../price.heron", "../../main.heron")).toEqual({ status: 0, said: "no problems\n" });
   });
 
+  test("stays inside when a folder is called `inner`", () => {
+    const files = {
+      "orders/inner/rounding.heron": "gives halved\n\nhalved : ℤ → ℤ\n  n ↦ n / 2\n",
+      "orders/price.heron": "gives price\n\nuse orders/inner/rounding\n\nprice : ℤ → ℤ\n  n ↦ halved n\n",
+      "main.heron": `use orders/price\n\n${main}  t ↦ t ⧺ decimal (price 4)\n`,
+      "other.heron": "gives other\n\nuse orders/inner/rounding\n\nother : ℤ → ℤ\n  n ↦ halved n\n",
+    };
+    const root = write_files(files);
+    expect(checked_in(root, "main.heron")).toEqual({ status: 0, said: "no problems\n" });
+    expect(checked_in(root, "other.heron").said).toMatch(/^\[MODULE_CLOSED\]: `orders\/inner\/rounding` is inside a folder `inner`/u);
+  });
+
   test("points at the line that asks for a missing file", () => {
     expect(checked_in(write_files({ "main.heron": `use order\n\n${main}  t ↦ t\n` }), "main.heron").said).toMatch(/^\[FILE_MISSING\]: there is no `order.heron`\n\n {2}╭─ main.heron:1:5\n/u);
   });
