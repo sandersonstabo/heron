@@ -9,6 +9,10 @@ cells_shown : Cells → Text
   trust finishes
   c ↦ join (map (list_of (array_by c.size (i ↦ i))) (i ↦ is_there c i ▷ (True ↦ value_shown c.values i; False ↦ "-"))) ","
 
+rows_shown : Cells × ℤ × ℤ → Text
+  trust finishes
+  c, from, size ↦ cut c from size ▷ (c ↦ cells_shown c; ✗ _ ↦ "not there")
+
 value_shown : Values × ℤ → Text
   trust finishes
   Flags a, i                ↦ item_at a i ▷ (True ↦ "yes"; False ↦ "no")
@@ -16,9 +20,9 @@ value_shown : Values × ℤ → Text
   Fractions a, i            ↦ show_float (item_at a i)
   Texts a, i                ↦ "'" ⧺ item_at a i ⧺ "'"
   Blobs a, i                ↦ to_hex (item_at a i)
-  Lists starts items, i     ↦ "[" ⧺ cells_shown (cut items (item_at starts i) (item_at starts (i + 1) - item_at starts i)) ⧺ "]"
-  Records parts, i          ↦ "{" ⧺ join (map parts (p ↦ cells_shown (cut p i 1))) "," ⧺ "}"
-  Chosen which at parts, i  ↦ decimal (item_at which i) ⧺ ":" ⧺ (lists.item parts (item_at which i) ▷ (Some p ↦ cells_shown (cut p (item_at at i) 1); None ↦ "?"))
+  Lists starts items, i     ↦ "[" ⧺ rows_shown items (item_at starts i) (item_at starts (i + 1) - item_at starts i) ⧺ "]"
+  Records parts, i          ↦ "{" ⧺ join (map parts (p ↦ rows_shown p i 1)) "," ⧺ "}"
+  Chosen which at parts, i  ↦ decimal (item_at which i) ⧺ ":" ⧺ (lists.item parts (item_at which i) ▷ (Some p ↦ rows_shown p (item_at at i) 1; None ↦ "?"))
   _, _                      ↦ "?"
 `;
 

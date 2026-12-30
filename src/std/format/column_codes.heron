@@ -1,18 +1,15 @@
 gives padded, run_numbers, high_numbers, delta_numbers, delta_blobs, joined_blobs, split_bytes,
-    whole_bytes, run_bytes, delta_bytes, delta_blob_bytes, bits_for, number_at, wrapped,
-    packed_bytes
+    whole_bytes, run_bytes, delta_bytes, delta_blob_bytes, bits_for, wrapped, packed_bytes
 
 use std/compress/bits
 use std/compress/output (BadPack)
 use std/data/array
 use std/data/bytes (joined)
-use std/inner/words
 use std/encoding/varint (to_varint, zigzag, from_zigzag)
 use std/format/binary
 use std/format/column_bytes
 use std/format/columns (paid)
-
-Few = ℤ mod 2^32
+use std/format/inner/numbers (number_at)
 
 padded : Array Byte → Array Byte
   content ↦ joined [content, zeros 8]
@@ -35,21 +32,12 @@ each_bit : ℤ × ℤ → ℤ
   n, found  ↦ found   when n ≤ 0
   n, found  ↦ each_bit (n / 2) (found + 1)
 
-small_at : Array Byte × ℤ × ℤ → ℤ
-  src, place, unit ↦ residue ((load64 src (place / 8) ≫ (place mod 8)) mod Few) mod unit
-
-number_at : Array Byte × ℤ × ℤ × ℤ → ℤ
-  src, place, width, unit ↦ width ≤ 32 ▷ (
-      True  ↦ unit > 0 ▷ (True ↦ small_at src place unit; False ↦ 0);
-      False ↦ small_at src place 0x100000000
-          + small_at src (place + 32) (unit / 0x100000000) * 0x100000000)
-
 unit_of : ℤ → ℤ
   width ↦ 2^(width mod 65)
 
 run_numbers : Array Byte × ℤ × ℤ × ℤ × ℤ → Array ℤ × ℤ ✗ BadPack
   src, at, end, width, count ↦
-      ensure (width ≤ 32 ∧ end + 8 ≤ #src ∧ at ≤ end) at "the runs have a wrong size" ▷ (_ ↦
+      ensure (width ∈ 0‥32 ∧ end + 8 ≤ #src ∧ at ≤ end) at "the runs have a wrong size" ▷ (_ ↦
           count ≤ 0 ▷ (
               True  ↦ ([], at);
               False ↦ each_run src at end width (unit_of width) (array count 0) 0 count))
@@ -94,8 +82,9 @@ same_into : (Array ℤ)¹ × ℤ × ℤ × ℤ → (Array ℤ)¹
 high_numbers : Array Byte × ℤ × ℤ × ℤ × ℤ → Array ℤ × ℤ ✗ BadPack
   src, at, end, width, count ↦
       (count * width + 7) / 8 ▷ (size ↦
-      ensure (at + size ≤ end) at "the levels are too short" ▷ (_ ↦
-      (array_by count (i ↦ high_at src (at * 8 + i * width) width 0), at + size)))
+      ensure (count ≥ 0 ∧ width ≥ 0 ∧ at + size ≤ end) at "the levels are too short" ▷ (_ ↦
+      inside src at size ▷ (at ↦
+      (array_by count (i ↦ high_at src (at * 8 + i * width) width 0), at + size))))
 
 high_at : Array Byte × ℤ × ℤ × ℤ → ℤ
   _, _, left, n        ↦ n   when left ≤ 0
@@ -164,7 +153,8 @@ joined_blobs : Array Byte × ℤ × ℤ × Array ℤ → Array (Array Byte) × �
       sums_of sizes ▷ (starts ↦
       at + item_at starts (#sizes) ▷ (after ↦
       ensure (after ≤ end) at "the content is too short" ▷ (_ ↦
-      (array_by (#sizes) (i ↦ part src (at + item_at starts i) (item_at sizes i)), after)))))
+      inside src at (after - at) ▷ (at ↦
+      (array_by (#sizes) (i ↦ part src (at + item_at starts i) (item_at sizes i)), after))))))
 
 none_negative : Array ℤ × ℤ → Bool
   a, n  ↦ True   when n ≥ #a
@@ -194,14 +184,19 @@ split_bytes : Array Byte × ℤ → Array Byte
       array_by (count * width) (i ↦ item_at content (i / count + i mod count * width)))
 
 whole_bytes : Array Byte × ℤ × ℤ × ℤ × ℤ → Array Byte ✗ BadPack
-  src, at, end, width, count ↦ ensure (at + count * width ≤ end) at "the content is too short"
-      ▷ (_ ↦ array_by (count * width) (i ↦ item_at src (at + i mod width * count + i / width)))
+  src, at, end, width, count ↦
+      ensure (count ≥ 0 ∧ width ≥ 0 ∧ at + count * width ≤ end) at "the content is too short" ▷ (_ ↦
+      inside src at (count * width) ▷ (at ↦
+      array_by (count * width) (i ↦ item_at src (at + i mod width * count + i / width))))
 
 larger : ℤ × ℤ → ℤ
   a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
 
-run_bytes : Array ℤ × ℤ → Array Byte
-  a, width ↦ joined (reverse (each_written_run a width 0 0 []))
+suits_width : ℤ → 𝟙 ✗ BadPack
+  width ↦ ensure (width ∈ 0‥64) 0 "a number is packed in at most 64 bits"
+
+run_bytes : Array ℤ × ℤ → Array Byte ✗ BadPack
+  a, width ↦ suits_width width ▷ (_ ↦ joined (reverse (each_written_run a width 0 0 [])))
 
 each_written_run : Array ℤ × ℤ × ℤ × ℤ × List (Array Byte) → List (Array Byte)
   shrinks a, _, _, at, _ ↦ #a - at
@@ -213,11 +208,14 @@ each_written_run : Array ℤ × ℤ × ℤ × ℤ × List (Array Byte) → List 
                   ∷ literal_run a width from at found);
           False ↦ each_written_run a width from (at + 8) found)))
 
-packed_bytes : Array ℤ × ℤ × ℤ → Array Byte
-  a, least, width ↦ width = 0 ▷ (
+packed_bytes : Array ℤ × ℤ × ℤ → Array Byte ✗ BadPack
+  a, least, width ↦ suits_width width ▷ (_ ↦ width = 0 ▷ (
       True  ↦ zeros 0;
-      False ↦ bits_held
-          (each_packed (bits_out 64) a 0 (#a) width least))
+      False ↦ bits_held (each_packed (packed_room (#a * width / 8)) a 0 (#a) width least)))
+
+packed_room : ℤ → BitsOut
+  size  ↦ bits_out (size + 8)   when size ≥ 0
+  _     ↦ bits_out 8
 
 same_until : Array ℤ × ℤ × ℤ → ℤ
   a, value, at  ↦ same_until a value (at + 1)   when at < #a ∧ item_at a at = value
@@ -226,9 +224,8 @@ same_until : Array ℤ × ℤ × ℤ → ℤ
 literal_run : Array ℤ × ℤ × ℤ × ℤ × List (Array Byte) → List (Array Byte)
   _, _, from, end, found      ↦ found   when from ≥ end
   a, width, from, end, found  ↦ (end - from + 7) / 8 ▷ (groups ↦
-      bits_held
-              (each_packed (bits_out 64) a from (from + groups * 8)
-                  width 0) ∷ to_varint (groups * 2 + 1) ∷ found)
+      bits_held (each_packed (packed_room (groups * width)) a from (from + groups * 8) width 0)
+          ∷ to_varint (groups * 2 + 1) ∷ found)
 
 each_packed : BitsOut × Array ℤ × ℤ × ℤ × ℤ × ℤ → BitsOut
   to, _, at, end, _, _          ↦ to   when at ≥ end
@@ -261,9 +258,8 @@ each_delta_written : Array ℤ × ℤ → List (Array Byte)
 delta_part : Array ℤ × Array Byte × ℤ → Array Byte
   block, widths, k ↦ item_at widths k ▷ (width ↦ width = 0 ▷ (
       True  ↦ zeros 0;
-      False ↦ bits_held
-          (each_packed (bits_out 64) block (k * 32) (k * 32 + 32) width
-              0)))
+      False ↦
+          bits_held (each_packed (packed_room (width * 4)) block (k * 32) (k * 32 + 32) width 0)))
 
 least_in : Array ℤ × ℤ × ℤ × ℤ → ℤ
   _, at, end, found  ↦ found   when at ≥ end
