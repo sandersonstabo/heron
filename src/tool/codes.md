@@ -3318,7 +3318,7 @@ Fix: send something in the rule for `⊣`.
 
 Group: simpler
 
-No item fails, which is to say that every item passes.
+No item passes when every item fails, and `every` asks for that directly.
 
 Fix: use `every`.
 
@@ -3426,7 +3426,7 @@ f : ∀ (A =). A × A → Bool
 
 Group: simpler
 
-Not every item fails, which is to say that some item passes.
+Not every item passes when some item fails, and `any` asks for that one.
 
 Fix: use `any`.
 
