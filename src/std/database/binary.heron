@@ -1,6 +1,7 @@
 gives Codec, Argument, oid, parameter, encoded, field, optional, array, boolean, bytea, int8, int2,
     int4, string, varchar, float8, date, timestamptz, numeric, uuid, jsonb
 
+use std/database/field
 use std/data/bytes (place_of)
 use std/data/list (item, try_map)
 use std/format/json (Json, json_text, read_json)
@@ -10,8 +11,8 @@ use std/protocol/postgres as wire
 use std/time/calendar (Day, is_day, day_at, day_number)
 use std/time/instant (Instant)
 
-Codec A  = Codec ℤ (A → wire.Value ✗ Text) (wire.Value → A ✗ Text)
-Argument = Argument ℤ (𝟙 → wire.Value ✗ Text)
+Codec A  = Codec ℤ (A → wire.Value ✗ FieldError) (wire.Value → A ✗ FieldError)
+Argument = Argument ℤ (𝟙 → wire.Value ✗ FieldError)
 
 parameter : ∀ A. Codec A × A → Argument
   Codec type put _, x ↦ Argument type (_ ↦ put x)
@@ -19,17 +20,17 @@ parameter : ∀ A. Codec A × A → Argument
 oid : Argument → ℤ
   Argument type _ ↦ type
 
-encoded : Argument → Maybe (Array Byte) × wire.Format ✗ Text
+encoded : Argument → Maybe (Array Byte) × wire.Format ✗ FieldError
   Argument type put ↦ put () ▷ (x ↦ wire.value_bytes type x ▷ (
       b                     ↦ (b, wire.Binary);
-      ✗ wire.BadMessage why ✗ why))
+      ✗ wire.BadMessage why ✗ InvalidField why))
 
-field : ∀ A. Codec A × List (Maybe (Array Byte)) × ℤ → A ✗ Text
+field : ∀ A. Codec A × List (Maybe (Array Byte)) × ℤ → A ✗ FieldError
   Codec type _ get, cells, n ↦ item cells n ▷ (
-      None   ✗ "missing column";
+      None   ✗ MissingColumn n;
       Some b ↦ wire.value_from type wire.Binary b ▷ (
           value                 ↦ get value;
-          ✗ wire.BadMessage why ✗ why))
+          ✗ wire.BadMessage why ✗ InvalidField why))
 
 optional : ∀ A. Codec A → Codec (Maybe A)
   Codec type put get ↦ Codec type (None ↦ wire.Null; Some x ↦ put x) (
@@ -41,69 +42,74 @@ array : ∀ A. Codec A → Codec (List (Maybe A))
       (xs ↦ wire.Items type (try_map xs (None ↦ wire.Null; Some x ↦ put x)))
       (
           wire.Items t vs ↦ try_map vs (wire.Null ↦ None; v ↦ Some (get v)) when t = type;
-          _               ✗ "expected a one-dimensional array")
+          _               ✗ InvalidField "expected a one-dimensional array")
 
-words : Text → wire.Value ✗ Text
+words : Text → wire.Value ✗ FieldError
   t ↦ place_of (bytes t) 0 0 ▷ (
       None ↦ wire.Words t;
-      _    ✗ "PostgreSQL text cannot contain a zero byte")
+      _    ✗ InvalidField "PostgreSQL text cannot contain a zero byte")
 
 boolean : 𝟙 → Codec Bool
-  () ↦ Codec 16 (x ↦ wire.Truth x) (wire.Truth x ↦ x; _ ✗ "expected non-null boolean")
+  () ↦ Codec 16 (x ↦ wire.Truth x) (wire.Truth x ↦ x; _ ✗ InvalidField "expected non-null boolean")
 
 bytea : 𝟙 → Codec (Array Byte)
-  () ↦ Codec 17 (x ↦ wire.Raw x) (wire.Raw x ↦ x; _ ✗ "expected non-null bytea")
+  () ↦ Codec 17 (x ↦ wire.Raw x) (wire.Raw x ↦ x; _ ✗ InvalidField "expected non-null bytea")
 
 int8 : 𝟙 → Codec ℤ
-  () ↦ Codec 20 (x ↦ wire.Whole x) (wire.Whole x ↦ x; _ ✗ "expected non-null int8")
+  () ↦ Codec 20 (x ↦ wire.Whole x) (wire.Whole x ↦ x; _ ✗ InvalidField "expected non-null int8")
 
 int2 : 𝟙 → Codec ℤ
-  () ↦ Codec 21 (x ↦ wire.Whole x) (wire.Whole x ↦ x; _ ✗ "expected non-null int2")
+  () ↦ Codec 21 (x ↦ wire.Whole x) (wire.Whole x ↦ x; _ ✗ InvalidField "expected non-null int2")
 
 int4 : 𝟙 → Codec ℤ
-  () ↦ Codec 23 (x ↦ wire.Whole x) (wire.Whole x ↦ x; _ ✗ "expected non-null int4")
+  () ↦ Codec 23 (x ↦ wire.Whole x) (wire.Whole x ↦ x; _ ✗ InvalidField "expected non-null int4")
 
 string : 𝟙 → Codec Text
   () ↦ Codec 25 words (
       wire.Words x ↦ x when place_of (bytes x) 0 0 = None;
-      _            ✗ "expected non-null string")
+      _            ✗ InvalidField "expected non-null string")
 
 varchar : 𝟙 → Codec Text
   () ↦ Codec 1043 words (
       wire.Words x ↦ x when place_of (bytes x) 0 0 = None;
-      _            ✗ "expected non-null varchar")
+      _            ✗ InvalidField "expected non-null varchar")
 
 float8 : 𝟙 → Codec F64
-  () ↦ Codec 701 (x ↦ wire.Fraction x) (wire.Fraction x ↦ x; _ ✗ "expected non-null float8")
+  () ↦ Codec 701 (x ↦ wire.Fraction x) (
+      wire.Fraction x ↦ x;
+      _               ✗ InvalidField "expected non-null float8")
 
 date : 𝟙 → Codec Day
-  () ↦ Codec 1082 (x ↦ is_day x ▷ (True ↦ wire.Day (day_number x); False ✗ "invalid calendar date"))
+  () ↦ Codec 1082
+      (x ↦ is_day x ▷ (
+          True  ↦ wire.Day (day_number x);
+          False ✗ InvalidField "invalid calendar date"))
       (
           wire.Day x ↦ day_at x when x ≠ 2147483647 + 10957 ∧ x ≠ -2147483648 + 10957;
-          _          ✗ "expected non-null date")
+          _          ✗ InvalidField "expected non-null date")
 
 timestamptz : 𝟙 → Codec Instant
   () ↦ Codec 1184
       (Instant n ↦ n mod 1000 = 0 ▷ (
           True  ↦ wire.Instant (n / 1000);
-          False ✗ "a timestamp must be a whole number of microseconds"))
+          False ✗ InvalidField "a timestamp must be a whole number of microseconds"))
       (
           wire.Instant x ↦ Instant (x * 1000)
               when x ≠ 9223372036854775807 + 946684800000000
                   ∧ x ≠ -9223372036854775808 + 946684800000000;
-          _              ✗ "expected non-null timestamptz")
+          _              ✗ InvalidField "expected non-null timestamptz")
 
 numeric : 𝟙 → Codec Decimal
   () ↦ Codec 1700 (Decimal n scale ↦ wire.Decimal n scale) (
       wire.Decimal x scale ↦ Decimal x scale;
-      _                    ✗ "expected non-null numeric")
+      _                    ✗ InvalidField "expected non-null numeric")
 
 uuid : 𝟙 → Codec Uuid
   () ↦ Codec 2950 (id ↦ wire.Unique (uuid_bytes id)) (
       wire.Unique x ↦ uuid_from_bytes x when #x = 16;
-      _             ✗ "expected non-null uuid")
+      _             ✗ InvalidField "expected non-null uuid")
 
 jsonb : 𝟙 → Codec Json
   () ↦ Codec 3802 (x ↦ wire.Words (json_text x)) (
-      wire.Words x ↦ read_json x ▷ (v ↦ v; ✗ _ ✗ "invalid jsonb document");
-      _            ✗ "expected non-null jsonb")
+      wire.Words x ↦ read_json x ▷ (v ↦ v; ✗ _ ✗ InvalidField "invalid jsonb document");
+      _            ✗ InvalidField "expected non-null jsonb")

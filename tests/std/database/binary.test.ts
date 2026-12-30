@@ -24,7 +24,8 @@ test("scalar and array parameters decode back into their corresponding result fi
   const root = write_files({
     "schema.sql": `create table sample (${columns.map(([db], i) => `v${i} ${db} not null`).join(", ")});`,
     "sample.sql": `Sample | insert into sample (${names}) values (${columns.map((_, i) => "$" + (i + 1)).join(", ")}) returning ${names}`,
-    "main.heron": `use std/database/pg
+    "main.heron": `use std/database/field
+use std/database/pg
 use std/database/binary (encoded)
 use std/data/list (try_map)
 use std/language/code
@@ -45,9 +46,9 @@ use pg "sample.sql" as insert
 sample : Sample = Sample {${columns.map(([, , value], i) => `v${i} = ${value}`).join(", ")}}
 
 main : Text → Text
-  _ ↦ compared (insert ${columns.map((_, i) => `sample.v${i}`).join(" ")}) ▷ (v ↦ v; ✗ why ↦ why)
+  _ ↦ compared (insert ${columns.map((_, i) => `sample.v${i}`).join(" ")}) ▷ (v ↦ v; ✗ why ↦ explain_field why)
 
-compared : Plan Sample → Text ✗ Text
+compared : Plan Sample → Text ✗ FieldError
   plan ↦ try_map (request plan).args encoded ▷ (args ↦ decoded plan (map args (b, _ ↦ b)) ▷ (actual ↦ encode actual shape = encode sample shape ▷ (True ↦ "ok"; False ↦ "different")))
 `,
   });
