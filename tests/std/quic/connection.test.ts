@@ -11,10 +11,9 @@ use std/encoding/hex
 use std/number/integer (whole)
 use std/protocol/ip
 use std/quic/connection as quic
-use std/quic/frame (usual_parameters)
-use std/quic/packet as wire
-use std/quic/recovery (Control)
-use std/tls/handshake as shake
+use std/quic/settings (Control, usual_parameters)
+use std/quic/header as wire
+use std/tls/config as shake
 use std/tls/schedule (Suite)
 
 Side = Side {quic : quic.Quic, due : Maybe ℤ, said : ℤ, heard : ℤ, wrong : ℤ, ended : Bool, text : Text, memory : Maybe quic.Memory}
