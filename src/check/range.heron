@@ -1,10 +1,11 @@
-gives Around ⊎, weights, Leaves, leaves_from, leaf_name, lies_within, obligation, arguments_at,
-    parameters_of, measurable
+gives with_results, Around ⊎, weights, Leaves, leaves_from, leaf_name, lies_within, obligation,
+    arguments_at, parameters_of, measurable
 
 use check/claim
 use check/emptiness (in_counts)
 use check/fault (Risk, risk_in)
 use check/float
+use check/result
 use check/type
 use core/bounds (all_ones)
 use data/list
@@ -20,14 +21,17 @@ Around = Around (List Pattern) (List Local) (Maybe Expr) (List (List Pattern × 
        ⊎ Returned ℤ Text Expr Expr
        ⊎ Supplied ℤ Text Expr
        ⊎ Completed Expr
-Leaves = Leaves {types : Table Type}
+Leaves = Leaves {types : Table Type, results : Table ResultBound}
 Named  = Named Sum ⊎ Divided Sum Sum Sum ⊎ Hidden
 Seen   = Seen (Table Named) Fact
 
 nothing_known = AtLeastZero (Sum 0 [])
 
 leaves_from : List (Text × Type) → Leaves
-  found ↦ Leaves {types = fold found Empty (table, (w, t) ↦ put table w t)}
+  found ↦ Leaves {results = Empty, types = fold found Empty (table, (w, t) ↦ put table w t)}
+
+with_results : Leaves × Table ResultBound → Leaves
+  leaves, results ↦ leaves {results}
 
 lies_within : Leaves × List Around × Maybe Expr × Type × Type → Bool
   leaves, around, Some e, actual, wanted  ↦ value_within leaves around e actual wanted
@@ -200,11 +204,14 @@ entered : Leaves × Seen × Around → Seen
 
 completed : Leaves × Table Named × Fact × Expr → Fact
   leaves, table, facts, Apply at (Name p [w]) es  ↦
-      fold es known (prior, e ↦ completed leaves table prior e)
-      where known = risk_in Empty (Apply at (Name p [w]) es) ▷ (
+      fold es confirmed (prior, e ↦ completed leaves table prior e)
+      where known     = risk_in Empty (Apply at (Name p [w]) es) ▷ (
                 Some (Risk _ name e) ↦ Both facts (condition leaves table e True)
                     when contains ["item_at", "look_at", "put_at", "part", "array"] name;
-                _                    ↦ facts)
+                _                    ↦ facts),
+            confirmed = (find leaves.results w, es) ▷ (
+                Some Confirmed, g ∷ _ ∷ _ ↦ Both known (learned leaves table g True);
+                _, _                      ↦ known)
   leaves, table, facts, Binary _ w a b            ↦
       completed leaves table (completed leaves table facts a) b
       when contains ["+", "-", "*", "mod", "/", "⊕", "⧺", "∷", "=", "≠", "≥", ">", "<", "≤"] w
@@ -556,40 +563,56 @@ size_fact : Leaves × Table Named × Expr → Fact
 
 about : Leaves × Table Named × Expr → Fact
   leaves, _, e  ↦ nothing_known   when has_class leaves e
-  leaves, table, Binary at "▷" e (Choice b cs)       ↦
+  leaves, table, Binary at "▷" e (Choice b cs)            ↦
       chosen_fact leaves table [e] cs (Binary at "▷" e (Choice b cs))
-  leaves, table, Binary at w a b                     ↦
+  leaves, table, Binary at w a b                          ↦
       Both (about leaves table a)
           (Either (condition leaves table a (w = "∨")) (about leaves table b))
       when (w = "∧" ∨ w = "∨" ∨ w = "⊃")
           ∧ (find leaves.types (leaf_name (Binary at w a b)) ▷ (Some t ↦ t = truth; None ↦ True))
-  leaves, table, Binary at w a b                     ↦
+  leaves, table, Binary at w a b                          ↦
       Both (Both (about leaves table a) (about leaves table b))
           (Both (leaf_fact leaves table (Binary at w a b))
               (Both (cut_fact table (Binary at w a b)) (bits_fact leaves table (Binary at w a b))))
-  leaves, table, Unary _ "#" e                       ↦
+  leaves, table, Unary _ "#" e                            ↦
       Both (about leaves table e) (count_fact leaves table e)
-  leaves, table, Unary at w e                        ↦
+  leaves, table, Unary at w e                             ↦
       Both (about leaves table e) (leaf_fact leaves table (Unary at w e))
-  leaves, table, Apply _ (Name _ ["%size"]) [e]      ↦
+  leaves, table, Apply _ (Name _ ["%size"]) [e]           ↦
       Both (about leaves table e) (count_fact leaves table e)
-  leaves, table, Apply at (Name b ["%scalars"]) [t]  ↦
+  leaves, table, Apply at (Name b ["%scalars"]) [t]       ↦
       Both (about leaves table t)
           (Both (count_fact leaves table t)
               (letters_fact (measured table (Apply at (Name b ["%scalars"]) [t]))
                   (count_of table t)))
-  leaves, table, Apply at (Choice b cs) es           ↦
+  leaves, table, Apply at (Choice b cs) es                ↦
       chosen_fact leaves table es cs (Apply at (Choice b cs) es)
   leaves, table, Apply at (Name p ["%put_at"]) [a, i, x]  ↦
       Both (accessed leaves table a i)
           (size_fact leaves table (Apply at (Name p ["%put_at"]) [a, i, x]))
-  leaves, table, Apply at (Name p ["%item_at"]) [a, i]  ↦
+  leaves, table, Apply at (Name p ["%item_at"]) [a, i]    ↦
       Both (accessed leaves table a i)
           (leaf_fact leaves table (Apply at (Name p ["%item_at"]) [a, i]))
-  leaves, table, Apply at f es                       ↦ is_row leaves (Apply at f es) ▷ (
-      True  ↦ count_fact leaves table (Apply at f es);
-      False ↦ leaf_fact leaves table (Apply at f es))
+  leaves, table, Apply at (Name p [w]) [a, b]             ↦ find leaves.results w ▷ (
+      Some Maximum ↦ extremum leaves table call a b 1;
+      Some Minimum ↦ extremum leaves table call a b (-1);
+      _            ↦ plain_result leaves table call)
+      where call = Apply at (Name p [w]) [a, b]
+  leaves, table, Apply at f es                            ↦
+      plain_result leaves table (Apply at f es)
   leaves, table, e  ↦ leaf_fact leaves table e
+
+plain_result : Leaves × Table Named × Expr → Fact
+  leaves, table, e ↦ is_row leaves e ▷ (
+      True  ↦ count_fact leaves table e;
+      False ↦ leaf_fact leaves table e)
+
+extremum : Leaves × Table Named × Expr × Expr × Expr × ℤ → Fact
+  leaves, table, call, a, b, direction ↦
+      Both (Both (about leaves table a) (about leaves table b)) (Both (bound a) (bound b))
+      where bound = (x ↦
+                AtLeastZero
+                    (times (plus (measured table call) (times (measured table x) (-1))) direction))
 
 accessed : Leaves × Table Named × Expr × Expr → Fact
   leaves, table, a, i ↦ Both (size_fact leaves table a)
