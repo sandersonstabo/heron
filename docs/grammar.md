@@ -61,6 +61,7 @@ pages/cart.html        use html "pages/cart.html" as cart
 - A folder with a file of the same name beside it is a module. Only the module's own files can use what is in `orders/`, and `orders.heron` decides what the others get. It may give what the files inside it give, as if it were its own.
 - A folder without such a file is only a folder.
 - Modules can stand inside modules.
+- A folder called `inner` belongs to the files beside it and below it, so several modules can share it: `orders/inner/rounding` is for everything in `orders/`. `heron test` does not try its functions with every input, because only those files call them.
 - Two modules cannot use each other, also not through a third file.
 - `use std/format/json` brings in a module of the standard library, so a folder of your own cannot be called `std`.
 

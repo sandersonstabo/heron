@@ -2619,7 +2619,7 @@ Fix: move what both need into a file of its own, or join the two.
 
 Group: names
 
-A folder with a file of the same name is a module, and only that file speaks for it.
+A folder with a file of the same name is a module, and only that file speaks for it. A folder called `inner` belongs to the files beside it and below it, whose checks its functions may count on.
 
 ## MODULE_SHARED
 
