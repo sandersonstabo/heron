@@ -2,12 +2,14 @@ gives Options ⊎, Mode ⊎, options, help
 
 use filters (Rule, file_rule)
 use std/text/regex as rx (Regex, RegexWrong)
-use std/text/text (characters, starts_with, split_once, holds)
+use std/text/text (characters, holds)
 use std/number/integer (whole)
 use std/data/list (try_fold)
+use std/system/arguments (
+    Option, Arity, Occurrence, Arguments, declared_arguments, has_flag, explain_argument)
 
-Mode    = Lines ⊎ Count ⊎ Files
-Options = Options {
+Mode     = Lines ⊎ Count ⊎ Files
+Options  = Options {
     pattern : Regex,
     needle : Array Byte,
     simple : Bool,
@@ -16,15 +18,15 @@ Options = Options {
     context : ℕ,
     json : Bool,
     filters : List Rule}
-Flags   = Flags {
-    fixed : Bool,
-    loose : Bool,
-    word : Bool,
-    mode : Mode,
-    context : ℕ,
-    json : Bool,
-    filters : List Rule,
-    positional : List Text}
+declared = [
+    Option "fixed-strings" (Some 'F') Switch Repeated,
+    Option "ignore-case" (Some 'i') Switch Repeated,
+    Option "word-regexp" (Some 'w') Switch Repeated,
+    Option "count" (Some 'c') Switch Repeated,
+    Option "files-with-matches" (Some 'l') Switch Repeated,
+    Option "glob" (Some 'g') Valued Repeated,
+    Option "context" (Some 'C') Valued Repeated,
+    Option "json" None Switch Repeated]
 
 help = join
     [
@@ -42,62 +44,42 @@ help = join
     "\n"
 
 options : List Text → Options ✗ Text
-  words ↦ parsed words (Flags False False False Lines 0 False [] []) ▷ (f ↦
-      reverse f.positional ▷ ([] ✗ "give a pattern"; pattern ∷ paths ↦ prepared f pattern paths))
+  words ↦ declared_arguments words declared ▷ (
+      ✗ e ✗ explain_argument e;
+      a   ↦ a.rest ▷ ([] ✗ "give a pattern"; pattern ∷ paths ↦ prepared a pattern paths))
 
-prepared : Flags × Text × List Text → Options ✗ Text
+values : (ℕ × List Rule) × (Text × Text) → ℕ × List Rule ✗ Text
+  (n, rules), ("glob", value)  ↦ (n, file_rule value ∷ rules)
+  (_, rules), (_, value)       ↦ whole value ▷ (
+      n   ↦ (n, rules) when n ≥ 0;
+      _   ✗ "context must be nonnegative";
+      ✗ _ ✗ "give a number of lines")
+
+output : Mode × Text → Mode
+  _, "count"               ↦ Count
+  _, "files-with-matches"  ↦ Files
+  mode, _                  ↦ mode
+
+prepared : Arguments × Text × List Text → Options ✗ Text
   _, t, _      ✗ "a pattern must fit on one line"   when holds t "\n"
   f, t, paths  ↦ Options final (holds needle "�" ▷ (True ↦ bytes ""; False ↦ bytes needle))
-      (fixed ∧ ¬ f.loose ∧ ¬ f.word ∧ ¬ holds t "�") (paths ▷ ([] ↦ ["."]; _ ↦ paths)) f.mode
-      f.context f.json f.filters
-      where fixed   = f.fixed ∨ ¬ special (characters t),
-            raw     = fixed ▷ (
+      (fixed ∧ ¬ loose ∧ ¬ word ∧ ¬ holds t "�") (paths ▷ ([] ↦ ["."]; _ ↦ paths))
+      (fold f.flags Lines output) context (has_flag f "json") filters
+      where (context, filters) = try_fold f.options (0, []) values,
+            loose              = has_flag f "ignore-case",
+            word               = has_flag f "word-regexp",
+            fixed              = has_flag f "fixed-strings" ∨ ¬ special (characters t),
+            raw                = fixed ▷ (
                 True  ↦ rx.literal t;
                 False ↦ rx.regex_from t
                     ▷ (✗ RegexWrong at why ✗ "pattern at " ⧺ decimal at ⧺ ": " ⧺ why)),
-            pattern = f.loose ▷ (True ↦ rx.ignoring_case raw; False ↦ raw),
-            final   = f.word ▷ (True ↦ rx.whole_words pattern; False ↦ pattern),
-            needle  = rx.required_text final
+            pattern            = loose ▷ (True ↦ rx.ignoring_case raw; False ↦ raw),
+            final              = word ▷ (True ↦ rx.whole_words pattern; False ↦ pattern),
+            needle             = rx.required_text final
 
 special : List Char → Bool
   []      ↦ False
   c ∷ cs  ↦ c ∈ "\\.^$|?*+()[]{}" ∨ special cs
-
-parsed : List Text × Flags → Flags ✗ Text
-  [], f           ↦ f
-  "--" ∷ rest, f  ↦ f {positional = reverse rest ⧺ f.positional}
-  w ∷ rest, f     ↦ valued w rest f   when w = "-C" ∨ w = "-g" ∨ w = "--context" ∨ w = "--glob"
-  w ∷ rest, f     ↦ split_once w "=" ▷ (
-      Some (key, v) ↦ parsed rest (value f key v);
-      None          ↦ parsed rest (switch f w))
-      when starts_with w "--"
-  w ∷ rest, f     ↦ characters w ▷ (
-      '-' ∷ 'C' ∷ cs ↦ parsed rest (value f "-C" (join (map cs text) ""));
-      '-' ∷ 'g' ∷ cs ↦ parsed rest (value f "-g" (join (map cs text) ""));
-      '-' ∷ cs       ↦ parsed rest (try_fold cs f (a, c ↦ switch a ("-" ⧺ text c))) when cs ≠ [];
-      _              ↦ parsed rest (f {positional = w ∷ f.positional}))
-
-valued : Text × List Text × Flags → Flags ✗ Text
-  w, [], _        ✗ "give a value for " ⧺ w
-  w, v ∷ rest, f  ↦ parsed rest (value f w v)
-
-value : Flags × Text × Text → Flags ✗ Text
-  f, key, v  ↦ f {filters = file_rule v ∷ f.filters}   when key = "-g" ∨ key = "--glob"
-  f, key, v  ↦ whole v ▷ (
-      n   ↦ f {context = n} when n ≥ 0;
-      _   ✗ "context must be nonnegative";
-      ✗ _ ✗ "give a number of lines")
-      when key = "-C" ∨ key = "--context"
-  _, key, _  ✗ "unknown option or unexpected value for " ⧺ key
-
-switch : Flags × Text → Flags ✗ Text
-  f, w         ↦ f {fixed = True}   when w = "-F" ∨ w = "--fixed-strings"
-  f, w         ↦ f {word = True}    when w = "-w" ∨ w = "--word-regexp"
-  f, w         ↦ f {loose = True}   when w = "-i" ∨ w = "--ignore-case"
-  f, w         ↦ f {mode = Count}   when w = "-c" ∨ w = "--count"
-  f, w         ↦ f {mode = Files}   when w = "-l" ∨ w = "--files-with-matches"
-  f, "--json"  ↦ f {json = True}
-  _, w         ✗ "unknown option " ⧺ w
 
 law options
   ∀ n : 0‥12, name : Text. options ["-iFw", "-C" ⧺ decimal n, "--", ".", name] ▷ (
