@@ -5,7 +5,7 @@ use curves (Edge, edges)
 use std/number/integer (larger)
 use std/data/list (sorted_by)
 use std/data/bits (bit_length)
-use std/number/float (equal, infinity)
+use std/number/float (equal, infinity, magnitude)
 
 Phase  = 0‥3
 Mask   = Mask {left : ℤ, top : ℤ, width : ℤ, height : ℤ, alpha : Array Byte}
@@ -45,7 +45,7 @@ paint : (ℤ × ℤ) × List Walk × ℤ × ℤ × ℤ × ℤ → Mask ✗ Text
   _, _, _, _, 0, _                    ↦ empty
   (w, h), lines, x, y, width, height  ↦ Mask x y width height pixels   when 0 < width ∧ width ≤ w ∧ height ≤ h
       where stride = width + 2, count = width * height,
-            grid = Grid (float x) (float y) stride,
+            grid = Grid (float x) (float y) stride (stride * height),
             sums = freeze (sweep (array (stride * height) 0.0) grid (sorted_by lines earlier) None grid.y),
             pixels = freeze (shade (array count 0) sums width count 0 0 width 0.0)
   _, _, _, _, _, _                    ✗ "glyph mask does not fit in the available space"
@@ -68,7 +68,7 @@ bounds : Walk × List Walk × Bounds → Bounds
   w, [], Bounds l t r b        ↦ Bounds (minimum l w.left) (minimum t w.top) (maximum r w.right) (maximum b w.bottom)
   w, n ∷ rest, Bounds l t r b  ↦ bounds n rest (Bounds (minimum l w.left) (minimum t w.top) (maximum r w.right) (maximum b w.bottom))
 
-Grid = Grid {x : F64, y : F64, stride : ℤ}
+Grid = Grid {x : F64, y : F64, stride : 1‥, size : ℤ}
 Tree = Tree {
     height : ℤ, first : Walk, last : Walk, before : ℤ, after : ℤ, finish : F64, contact : F64, next : F64, part : Part}
 Part = Trace F64 ⊎ Join Tree Tree
@@ -208,14 +208,14 @@ emit : Areas¹ × Grid × Tree × F64 × F64 → Areas¹
 
 walk : Areas¹ × Grid × F64 × F64 × List Edge × F64 → Areas¹
   out, g, a, b, e ∷ rest, sign  ↦ cell out g b sign e rest (floor e.first) (floor e.top)   when e.top ≥ a ∧ e.bottom ≤ b
-  out, g, a, b, e ∷ rest, sign  ↦ walk (piece out e g.x a (at e a) (floor a + 1.0) (integer (floor a - g.y) * g.stride) g.stride (minimum e.bottom b) sign) g e.bottom b rest sign
+  out, g, a, b, e ∷ rest, sign  ↦ walk (piece out e g.x a (at e a) (floor a + 1.0) (integer (floor a - g.y) * g.stride) g (minimum e.bottom b) sign) g e.bottom b rest sign
       when a < b
   out, _, _, _, _, _            ↦ out
 
 cell : Areas¹ × Grid × F64 × F64 × Edge × List Edge × F64 × F64 → Areas¹
   out, g, b, sign, e, rest, l, t  ↦ inside out g b sign e.top e.bottom ((e.first + e.last - l * 2.0) * (e.bottom - e.top)) rest l (l + 1.0) t (t + 1.0)
       when e.bottom ≤ t + 1.0 ∧ e.last ≥ l ∧ e.last ≤ l + 1.0
-  out, g, b, sign, e, rest, _, t  ↦ walk (piece out e g.x e.top e.first (t + 1.0) (integer (t - g.y) * g.stride) g.stride e.bottom sign) g e.bottom b rest sign
+  out, g, b, sign, e, rest, _, t  ↦ walk (piece out e g.x e.top e.first (t + 1.0) (integer (t - g.y) * g.stride) g e.bottom sign) g e.bottom b rest sign
 
 inside : Areas¹ × Grid × F64 × F64 × F64 × F64 × F64 × List Edge × F64 × F64 × F64 × F64 → Areas¹
   out, g, b, sign, start, end, area, e ∷ rest, l, r, t, bottom  ↦ inside out g b sign start e.bottom (area + (e.first + e.last - l * 2.0) * (e.bottom - end)) rest l r t bottom
@@ -229,11 +229,20 @@ at : Edge × F64 → F64
   e, y  ↦ e.first + (e.last - e.first) * ((y - e.top) / (e.bottom - e.top))   when y - e.top ≤ e.bottom - y
   e, y  ↦ e.last + (e.first - e.last) * ((e.bottom - y) / (e.bottom - e.top))
 
-piece : Areas¹ × Edge × F64 × F64 × F64 × F64 × ℤ × ℤ × F64 × F64 → Areas¹
-  trust finishes
-  out, e, x, y, a, end, i, _, z, sign       ↦ deposit out i (a - x) (at e z - x) ((z - y) * sign)   when z ≤ end
-  out, e, x, y, a, end, i, stride, z, sign  ↦ piece (deposit out i (a - x) (b - x) ((end - y) * sign)) e x end b (end + 1.0) (i + stride) stride z sign
-      where b = at e end
+piece : Areas¹ × Edge × F64 × F64 × F64 × F64 × ℤ × Grid × F64 × F64 → Areas¹
+  shrinks _, _, _, _, _, _, i, g, _, _ ↦ g.size - i
+  out, e, x, y, a, end, i, _, z, sign  ↦ deposit out i (a - x) (at e z - x) ((z - y) * sign)   when z ≤ end
+  out, e, x, y, a, end, i, g, z, sign  ↦ i < g.size ▷ (
+      True ↦ at e end ▷ (b ↦ piece (deposit out i (a - x) (b - x) ((end - y) * sign)) e x end b (end + 1.0) (i + g.stride) g z sign);
+      False ↦ deposit out i (a - x) (at e z - x) ((z - y) * sign))
+
+law piece
+  ∀ rows : 1‥7, width : 5‥7, slant : 0‥3, row : 0‥6. magnitude (total out (row * width) ((row + 1) * width) - 1.0) < 1e-12   when row < rows
+      where edge = Edge 0.0 (float rows) 0.5 (0.5 + float slant * 0.5) 1, size = rows * width,
+            out = freeze (piece (array size 0.0) edge 0.0 0.0 0.5 1.0 0 (Grid 0.0 0.0 width size) (float rows) 1.0)
+
+total : Areas × ℤ × ℤ → F64
+  out, at, end ↦ at < end ▷ (True ↦ item_at out at + total out (at + 1) end; False ↦ 0.0)
 
 deposit : Areas¹ × ℤ × F64 × F64 × F64 → Areas¹
   out, base, a, b, h  ↦ ramp out base b a h   when a > b
