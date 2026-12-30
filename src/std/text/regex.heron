@@ -422,7 +422,7 @@ searched : Regex × ℤ × Maybe Char × List Char × List Thread × Maybe (Numb
       where turn            = Turn at before cs,
             (seen, partial) = fold threads (Bare, []) ((visited, all), Thread pc marks ↦
                 opened moves turn pc marks visited all),
-            ready           = best = None ∧ ¬ (word ∧ word_char before) ▷ (
+            ready           = stop < 0 ∧ best = None ∧ ¬ (word ∧ word_char before) ▷ (
                 True  ↦ opened moves turn start Bare seen partial ▷ (_, all ↦ all);
                 False ↦ partial),
             (next, found)   = advanced loose word moves (reverse ready) (lists.first cs) best []
@@ -464,8 +464,8 @@ same_case : Char × ℤ → Bool
 
 match_from : Regex × Turn × ℤ → Maybe Match
   Regex moves start count loose word must tree, turn, stop ↦
-      searched (Regex moves start count loose word must tree) turn.at turn.before turn.rest [] None
-              stop
+      searched (Regex moves start count loose word must tree) turn.at turn.before turn.rest
+              (stop < 0 ▷ (True ↦ []; False ↦ [Thread start Bare])) None stop
           ▷ (
               Some marks ↦ Some (Match {
                   start = mark_at marks 0,
@@ -507,7 +507,9 @@ Machine   = Machine {
     classes : Array Byte,
     width : ℕ,
     limit : 2‥126}
+Policy    = Building ℕ ℕ ⊎ Threads State Closures
 Cache     = Cache {
+    policy : Policy,
     states : List State,
     by_id : Numbered State,
     table : Array Byte,
@@ -562,8 +564,8 @@ initial_state : Machine × Maybe Char → State
   m, before ↦ State [] (category m.word before) True
 
 new_cache : Machine × State → Cache
-  m, state ↦ Cache [state] (put_number Bare 1 state) (freeze (array ((m.limit + 1) * m.width) 0))
-      Bare 0 (#state.active)
+  m, state ↦ Cache (Building 0 0) [state] (put_number Bare 1 state)
+      (freeze (array ((m.limit + 1) * m.width) 0)) Bare 0 (#state.active)
 
 started : Machine × Maybe Char → Walker
   m, before ↦ Walker m (new_cache m (initial_state m before)) 1 (-1) 0
@@ -595,11 +597,71 @@ state_id : List State × State × ℤ → ℤ
   [], _, _             ↦ 0
   s ∷ rest, target, n  ↦ s = target ▷ (True ↦ n; False ↦ state_id rest target (n - 1))
 
+Closures = Array (List Move)
+
+move_count : Numbered Move → ℕ
+  Bare           ↦ 0
+  Fork here a b  ↦ (here ▷ (None ↦ 0; _ ↦ 1)) + move_count a + move_count b
+
+closures : Machine → Closures
+  m ↦ move_count m.moves ▷ (
+      n ↦ array_of (map (lists.range 0 (n - 1)) (pc ↦
+          opened m.moves (Turn 1 (Some 'a') ['a']) pc Bare Bare [] ▷ (_, ready ↦
+          lists.flat_map (reverse ready) (Thread at _ ↦ find_number m.moves at ▷ (
+              Some move ↦ [move];
+              None      ↦ [])))))
+          when n ≤ 256;
+      _ ↦ [])
+
+Pending = Pending (List ℤ) Bool (ℤ mod 2^64)
+
+stepped : Machine × Closures × State × Maybe Char → State × Bool
+  m, jumps, s, Some c  ↦ completed ▷ (Pending next hit _ ↦ (
+      State (reverse next) (category m.word (Some c)) (s.restart ∧ ¬ hit ∧ m.direction ≠ Backward),
+      hit))
+      when #jumps > 0 ∧ s.previous ≠ None ∧ is_letter s.previous = is_letter (Some c)
+      where visit     = (pending, pc ↦ pc ≥ 0 ∧ pc < #jumps ▷ (
+                True  ↦ consumed m c (item_at jumps pc) pending;
+                False ↦ pending)),
+            partial   = fold s.active (Pending [] False 0) visit,
+            completed = s.restart ∧ ¬ (m.word ∧ word_char s.previous) ▷ (
+                True  ↦ visit partial m.start;
+                False ↦ partial)
+  m, _, s, c           ↦ advance m s c
+
+consumed : Machine × Char × List Move × Pending → Pending
+  m, _, _, Pending next True seen          ↦ Pending next True seen   when m.direction ≠ Backward
+  _, _, [], result                         ↦ result
+  m, c, Found ∷ rest, Pending next _ seen  ↦ consumed m c rest (Pending next True seen)
+      when ¬ (m.word ∧ word_char (Some c))
+  m, c, Eat but ranges dest ∷ rest, Pending next hit seen  ↦
+      consumed m c rest (Pending (dest ∷ next) hit (seen ∨ bit))
+      when accepts ranges c m.loose ≠ but ∧ ((seen ∧ bit) = 0 ∨ ¬ queued next dest)
+      where bit = 1 ≪ (dest mod 64)
+  m, c, _ ∷ rest, result                   ↦ consumed m c rest result
+
+queued : List ℤ × ℤ → Bool
+  [], _            ↦ False
+  pc ∷ rest, dest  ↦ pc = dest ∨ queued rest dest
+
+recycled : Machine × Cache × State → Cache
+  m, cache, state ↦ cache.policy ▷ (
+      Building _ distance ↦ (new_cache m state) {policy = Building 0 0}
+          when m.limit > 2 ∧ distance ≥ 4 * #cache.states;
+      Building n _        ↦ (new_cache m state) {policy = Building (n + 1) 0}
+          when m.limit > 2 ∧ n < 2;
+      _                   ↦ Cache (Threads state (closures m)) [] Bare [] Bare 0 0)
+
+travelled : Cache × ℕ → Cache
+  cache, n ↦ cache.policy ▷ (
+      Building resets distance ↦ cache {policy = Building resets (distance + n)};
+      _                        ↦ cache)
+
 registered : Machine × Cache × State → Cache × ℕ × Bool
   _, cache, State [] _ False  ↦ (cache, 127, False)
   m, cache, state             ↦ state_id cache.states state (#cache.states) ▷ (
       n ↦ (cache, n, False) when n > 0 ∧ cache.used < 512;
-      _ ↦ (new_cache m state, 1, True)
+      _ ↦ (recycled m cache state, 1, True)
           when #cache.states ≥ m.limit ∨ cache.used ≥ 512 ∨ cache.weight + #state.active > 100000;
       _ ↦ (
           cache {
@@ -666,7 +728,14 @@ edge_at : Array Byte × ℕ × Bool → Maybe Char
       Some (c, _) ↦ Some c;
       None        ↦ None)
 
-crossed : Walker × ℕ × Maybe Char → Walker
+crossed : Walker × ℕ × Maybe Char × ℕ → Walker
+  Walker m cache id best _, at, c, n ↦ cache.policy ▷ (
+      Threads state jumps ↦ stepped m jumps state c ▷ (next, hit ↦
+          Walker m (cache {policy = Threads next jumps}) (next ▷ (State [] _ False ↦ 127; _ ↦ 1))
+              (hit ▷ (True ↦ at; False ↦ best)) at);
+      _                   ↦ cached_step (Walker m (travelled cache n) id best at) at c)
+
+cached_step : Walker × ℕ × Maybe Char → Walker
   Walker m cache id best _, at, c ↦ (stored ▷ (
           Some value ↦ (cache, value);
           None       ↦ transition m cache id c))
@@ -685,9 +754,10 @@ forward : Walker × Array Byte × ℕ × ℕ → Walker
   shrinks _, _, at, stop ↦ stop - at
   w, _, at, stop  ↦ w   when at ≥ stop ∨ stopped w
   w, b, at, stop  ↦ fast w.machine.classes w.cache.table w.machine.width b at stop w.state ▷ (
-      pos, id ↦ w {state = id, extent = pos} when pos ≥ stop;
+      pos, id ↦ w {state = id, extent = pos, cache = travelled w.cache (pos - at)} when pos ≥ stop;
       pos, id ↦ decoded_at b pos ▷ (
-          Some (c, n) ↦ forward (crossed (w {state = id}) pos (Some c)) b (pos + n) stop
+          Some (c, n) ↦
+              forward (crossed (w {state = id}) pos (Some c) (pos + n - at)) b (pos + n) stop
               when pos + n > at;
           _           ↦ w {state = id}))
 
@@ -695,30 +765,29 @@ backward : Walker × Array Byte × ℕ × ℕ → Walker
   shrinks _, _, at, _ ↦ at
   w, _, at, low  ↦ w   when at ≤ low ∨ stopped w
   w, b, at, low  ↦ previous b at ▷ (
-      Some (c, n) ↦ backward (crossed w at (Some c)) b (at - n) low when n > 0 ∧ n ≤ at;
+      Some (c, n) ↦ backward (crossed w at (Some c) n) b (at - n) low when n > 0 ∧ n ≤ at;
       _           ↦ w)
 
 closed_walk : Walker × ℕ × Maybe Char → ℤ
   w, _, _   ↦ w.best   when stopped w
-  w, at, c  ↦ (crossed w at c).best
+  w, at, c  ↦ (crossed w at c 0).best
 
-Walks = Cold ⊎ Warm Walker Walker
+Walks = Cold (2‥126) ⊎ Warm Walker Walker
 
-resumed : Regex × Walks × Direction × 2‥126 × Maybe Char → Walker
-  r, Cold, dir, limit, c         ↦ started (machine r dir limit) c
-  _, Warm front back, dir, _, c  ↦ restarted (dir ▷ (Backward ↦ back; _ ↦ front)) c
+resumed : Regex × Walks × Direction × Maybe Char → Walker
+  r, Cold limit, dir, c       ↦ started (machine r dir limit) c
+  _, Warm front back, dir, c  ↦ restarted (dir ▷ (Backward ↦ back; _ ↦ front)) c
 
-span : Regex × Array Byte × ℕ × 2‥126 × Walks → Maybe (ℕ × ℕ × Walker × Walker)
-  r, b, low, limit, walks ↦ closed_walk w (#b) None ▷ (
+span : Regex × Array Byte × ℕ × Walks → Maybe (ℕ × ℕ × Walker × Walker)
+  r, b, low, walks ↦ closed_walk w (#b) None ▷ (
       end ↦ closed_walk back low (edge_at b low True) ▷ (
           start ↦ Some (start, end, w, back) when start ≥ low ∧ start ≤ end;
           _     ↦ None)
           when end ≥ low ∧ end ≤ #b
-          where back = backward (resumed r walks Backward limit (edge_at b end False)) b end low;
+          where back = backward (resumed r walks Backward (edge_at b end False)) b end low;
       _   ↦ None)
       where start_at = skipped r b low,
-            w        =
-                forward (resumed r walks Forward limit (edge_at b start_at True)) b start_at (#b)
+            w        = forward (resumed r walks Forward (edge_at b start_at True)) b start_at (#b)
 
 cursor : Regex → Cursor
   r ↦ Cursor (started (machine r Probe 126) None) []
@@ -767,7 +836,7 @@ portion : Array Byte × ℕ × ℕ → Text
   _, _, _  ↦ ""
 
 located : Regex × Array Byte × 2‥126 → Maybe Match
-  r, b, limit ↦ span r b 0 limit Cold ▷ (
+  r, b, limit ↦ span r b 0 (Cold limit) ▷ (
       Some (a, z, _, _) ↦ Some (captured r b a z (scalars (portion b 0 a)));
       None              ↦ None)
 
@@ -779,11 +848,11 @@ matches : Regex × Text → Bool
   r, t ↦ possible r t ∧ (exact r ∨ probed r (bytes t))
 
 count_matches : Regex × Array Byte → ℕ
-  r, b ↦ fold_spans r b 0 (-1) Cold 0 (n, _, _, _ ↦ n + 1)
+  r, b ↦ fold_spans r b 0 (-1) (Cold 126) 0 (n, _, _, _ ↦ n + 1)
 
 all_matches : Regex × Text → List Match
   r, t  ↦ reverse
-      (fold_spans r (bytes t) 0 0 Cold [] (found, a, z, offset ↦
+      (fold_spans r (bytes t) 0 0 (Cold 126) [] (found, a, z, offset ↦
           captured r (bytes t) a z offset ∷ found))
       when possible r t
   _, _  ↦ []
@@ -795,7 +864,7 @@ shifted : Array Byte × ℕ × ℕ × ℤ → ℤ
 fold_spans : ∀ A. Regex × Array Byte × ℕ × ℤ × Walks × A × (A × ℕ × ℕ × ℤ → A) → A
   shrinks _, b, low, _, _, _, _ ↦ #b - low
   _, b, low, _, _, state, _              ↦ state   when low > #b
-  r, b, low, offset, walks, state, step  ↦ span r b low 126 walks ▷ (
+  r, b, low, offset, walks, state, step  ↦ span r b low walks ▷ (
       None                 ↦ state;
       Some (a, z, w, back) ↦ next_start b a z ▷ (
           next ↦ gather (remaining r b next) b next next (shifted b low next offset) made step
@@ -976,10 +1045,13 @@ law located
   ∀ a : Byte, b : Byte, c : Byte, loose : Bool, word : Bool, raw : Array Byte.
       located r data 2 = match_from r (begun t) (-1)
           ∧ all_matches r t = expected
+          ∧ fold_spans r data 0 (-1) (Cold 2) 0 (n, _, _, _ ↦ n + 1) = #expected
+          ∧ finished (feed (feed small prefix) suffix) = (expected ≠ [])
           ∧ count_matches r data = #expected
           ∧ matches_bytes r data = (expected ≠ [])
           ∧ finished (feed (feed (cursor r) prefix) suffix) = (expected ≠ [])
       where r        = sample_pattern a b c loose word,
+            small    = Cursor (started (machine r Probe 2) None) [],
             prefix   = bytes "Aabé " ⧺ raw ⧺ [226],
             suffix   = [130, 172, 255] ⧺ bytes "baba",
             data     = prefix ⧺ suffix,
@@ -987,6 +1059,12 @@ law located
             expected = matches_from r 0 None (t ▷ characters)
 
 law feed
+  ∀ suffix : Array Byte. partial ▷ (Cursor w _ ↦ w.cache.policy ▷ (
+      Threads _ _ ↦ finished (feed partial suffix) = (match_from r (begun t) (-1) ≠ None);
+      _           ↦ False))
+      where r       = regex_from "ab(c|d)$",
+            partial = feed (Cursor (started (machine r Probe 2) None) []) (bytes "ab"),
+            t       = "ab" ⧺ lossy_text suffix
   ∀ a : Array Byte, b : Array Byte.
       finished (feed (feed (cursor r) a) b) = matches r (lossy_text (a ⧺ b))
       where r = regex_from "^.*(�|é|猫)$"
@@ -1111,7 +1189,7 @@ next_line : LineReader × Array Byte → LineReader × Bool
             searched_line = forward w b 0 (#b),
             done          = stopped searched_line ▷ (
                 True  ↦ searched_line;
-                False ↦ crossed searched_line (#b) None)
+                False ↦ crossed searched_line (#b) None 0)
 
 raw_candidate : Regex × Array Byte → Bool
   Regex _ _ _ False _ _ info, b  ↦ ¬ info.raw ∨ candidate info.choices b
@@ -1122,7 +1200,9 @@ raw_exact : Regex → Bool
   _                               ↦ False
 
 restarted : Walker × Maybe Char → Walker
-  w, c ↦ registered w.machine w.cache (initial_state w.machine c) ▷ (cache, id, _ ↦
+  Walker m (Cache {policy = Threads _ jumps}) _ _ _, c  ↦
+      Walker m (Cache (Threads (initial_state m c) jumps) [] Bare [] Bare 0 0) 1 (-1) 0
+  w, c  ↦ registered w.machine w.cache (initial_state w.machine c) ▷ (cache, id, _ ↦
       Walker w.machine cache id (-1) 0)
 
 count_lines : LineReader × Array Byte → LineReader × ℤ
@@ -1156,7 +1236,7 @@ line_counts : Regex × Maybe Walker × Strategy × Array Byte × ℕ × ℤ → 
                         None      ↦ started (machine r Probe 126) None;
                         Some last ↦ restarted last None),
                     found = forward w b (start_line b i at) end,
-                    done  = stopped found ▷ (True ↦ found; False ↦ crossed found end None);
+                    done  = stopped found ▷ (True ↦ found; False ↦ crossed found end None 0);
           _   ↦ (LineReader r old how, n)))
 
 law count_lines
