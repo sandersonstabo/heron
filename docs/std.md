@@ -229,7 +229,7 @@ settings_from : List Text → Settings ✗ Text
 | `language/markdown/text` | `markdown_text` writes the tree as Markdown again |
 | `language/markdown/tree` | Markdown as a tree: `read_markdown` with GitHub's tables, strikethrough, task lists and bare links, `read_commonmark` without them, and `plain_words` |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
-| `number/decimal` | Exact decimals with seven rounding modes. Comparisons and `show_scientific` never expand the scale. Addition, subtraction, sums, division, roots, rounding, rational conversions and fixed-point output can fail with `TooManyPlaces` when the scale would require more than 16,384 extra decimal places. `with_digits` needs a positive precision. `over` also fails with `DividedByZero`. `read_decimal` accepts exponents up to 6176 |
+| `number/decimal` | [Exact decimals](#exact-decimals) with seven rounding modes. Compare without expanding the scale. `with_digits` needs a positive precision. `over` fails with `DividedByZero` for a zero divisor |
 | `number/elementary` | `exp`, `log`, `sin`, `cos`, `tan`, `pow`, `hypotenuse` and their relatives, rounded to the nearest float |
 | `number/exact_matrix` | Matrices of fractions and whole numbers without rounding: determinants, reduced rows, equations, null spaces, characteristic polynomials and the Hermite form. Rows of different lengths and sizes that do not fit fail with `WrongShape` |
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, the comparisons IEEE 754 leaves open, the next float up or down, powers of two and exact remainders |
@@ -306,6 +306,30 @@ settings_from : List Text → Settings ✗ Text
 | `tls/older`, `tls/message`, `tls/schedule` | The parts below: the TLS 1.2 handshake, the messages as bytes, and how keys come from one another |
 
 The first line of each file in `src/std` lists what it gives, and the laws in it say what each function does.
+
+## Exact decimals
+
+`Decimal 125 2` is 1.25. The second number counts places after the decimal point.
+A negative count shifts the point to the right. Arithmetic keeps the exact
+answer unless you ask for rounding. As with whole numbers, a result can be
+too large to fit in memory. Use `show_scientific` for compact output.
+
+For a scale supplied by a user, `checked_decimal digits places low high`
+returns `Some` with the decimal if the scale is in the inclusive range, or
+`None` otherwise. For instance, `checked_decimal 125 2 0 2` accepts 1.25.
+Choose the bounds before reading the input.
+
+- `read_decimal` checks both the written exponent and the final scale against
+  −6,176 through 6,176. For example, `1.1e-6176` needs 6,177 places and
+  gives `NotDecimal`. Typed record decoders such as `json.decode` apply the
+  same scale limit to a `Decimal` anywhere in the record and give `Unfit`.
+- `from_float` returns an exact decimal with at most 1,074 places for a
+  finite double and `None` for infinities and NaNs.
+- PostgreSQL accepts 0 through 16,383 places and MySQL accepts 0 through 30.
+  SQLite has no decimal storage class. Use `read_decimal` on text to keep
+  all the digits.
+- Arrow accepts scales from −6,176 through 6,176. Parquet requires a
+  nonnegative scale no greater than the precision, up to 76 digits.
 
 ## Byte blocks
 
