@@ -70,6 +70,7 @@ pages/cart.html        use html "pages/cart.html" as cart
 ```
 
 - A project has one `main.heron`. The compiler looks for it from the file upwards, as far as the folder that holds `.git`. A file with no `main.heron` above it is a small program by itself, and its paths start in its own folder.
+- `heron check` and `heron lint` group their input files by project. For example, `heron lint packages/fonts packages/sqlite` uses each project’s own libraries and native target. Files linked into one program still need compatible targets.
 - [Libraries](packages.md) give their modules to `use` as if they stood in the project folder. When several give a module with the same name, put the name of the library first, as in `use colours/palette`. `heron.packages` belongs beside `main.heron`.
 - A folder with a file of the same name beside it is a module. Only the module's own files can use what is in `orders/`, and `orders.heron` decides what the others get. It may give what the files inside it give, as if it were its own.
 - A folder without such a file is only a folder.
