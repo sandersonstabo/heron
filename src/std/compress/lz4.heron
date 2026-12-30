@@ -9,7 +9,10 @@ use std/hash/xxh32 as xxh32
 Word    = ℤ mod 2^32
 Filling = Filling {out : (Array Byte)¹, space : ℤ, used : ℤ}
 
-pack_block : Array Byte → Array Byte
+pack_block : Array Byte → Array Byte ✗ BadPack
+  src ↦ block_length (#src) ▷ (_ ↦ packed_piece src)
+
+packed_piece : Array Byte → Array Byte
   src ↦ put_each src
       (matches_of src (Search {
           window = 65536,
@@ -121,6 +124,10 @@ read_rest : Array Byte × ℤ × ℤ × ℕ → ℕ × ℕ ✗ BadPack
 extended_size : ℕ × Byte → ℕ × ℕ
   width, b ↦ (15 + width * 255 + b, width + 1)
 
+law extended_size
+  ∀ width : ℕ, b : Byte.
+      extended_size width b ▷ (size, read ↦ size - 15 - b = 255 * width ∧ read = width + 1)
+
 pack : Array Byte → Array Byte
   src ↦ each_block src 0 (frame_head ⧺ [checksum_byte frame_head]) ⧺ [0, 0, 0, 0]
       ⧺ freeze (store32 (array 4 0) 0 (xxh32.digest src))
@@ -138,7 +145,7 @@ each_block : Array Byte × ℤ × Array Byte → Array Byte
       True  ↦ made ⧺ size_bytes (#packed) ⧺ packed;
       False ↦ made ⧺ size_bytes (#piece + 2^31) ⧺ piece))
       where piece  = part src at (#src - at < 4194304 ▷ (True ↦ #src - at; False ↦ 4194304)),
-            packed = pack_block piece
+            packed = packed_piece piece
 
 size_bytes : ℤ → Array Byte
   n ↦ freeze (store32 (array 4 0) 0 (n mod Word))
@@ -165,16 +172,29 @@ one_frame : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ BadPack
   src, at, limit ↦ load32 src at ≠ 0x184d2204 ∨ flags / 64 ≠ 1 ∨ flags mod 2 = 1 ▷ (
       True  ✗ BadPack at "this is not an LZ4 frame that can be read";
       False ↦ byte_at src after (#src) = checksum_byte (part src at (after - at)) ▷ (
-          True  ↦ frame_blocks src (after + 1) (flags / 32 mod 2 = 0) (flags / 16 mod 2 = 1) limit
-                  []
-              ▷ (made, end ↦ flags / 4 mod 2 = 0 ▷ (
-                  True  ↦ (made, end);
-                  False ↦ inside (end + 4) (#src) ▷ (next ↦ load32 src end = xxh32.digest made ▷ (
-                      True  ↦ (made, next);
-                      False ✗ BadPack end "the checksum is not right"))));
+          True  ↦
+              frame_blocks src (after + 1) (flags / 32 mod 2 = 0) (flags / 16 mod 2 = 1) limit []
+              ▷ (made, end ↦
+                  checked_size src at flags (#made) ▷ (_ ↦ flags / 4 mod 2 = 0 ▷ (
+                      True  ↦ (made, end);
+                      False ↦ inside (end + 4) (#src) ▷ (next ↦
+                          load32 src end = xxh32.digest made ▷ (
+                              True  ↦ (made, next);
+                              False ✗ BadPack end "the checksum is not right")))));
           False ✗ BadPack after "the checksum of the head is not right"))
       where flags = item_at src (at + 4),
             after = at + 6 + (flags / 8 mod 2 = 1 ▷ (True ↦ 8; False ↦ 0))
+
+checked_size : Array Byte × ℤ × Byte × ℤ → 𝟙 ✗ BadPack
+  src, at, flags, size  ✗ BadPack at "the frame does not have its declared size"
+      when flags / 8 mod 2 = 1 ∧ residue (load64 src (at + 6)) ≠ size
+  _, _, _, _            ↦ ()
+
+law checked_size
+  ∀ high : 0‥0xffffffff, low : 0‥0xffffffff, extra : 0‥1.
+      (checked_size head 0 8 (low + extra * high * 2^32) ▷ (_ ↦ True; ✗ _ ↦ False))
+          = (extra = 1 ∨ high = 0)
+      where head = freeze (store32 (store32 (array 14 0) 6 (low mod Word)) 10 (high mod Word))
 
 frame_blocks : Array Byte × ℤ × Bool × Bool × ℤ × Array Byte → Array Byte × ℤ ✗ BadPack
   _, _, _, _, limit, made               ✗ TooLarge limit   when #made > limit
