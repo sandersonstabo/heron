@@ -1,0 +1,204 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { Effect } from "effect";
+import { expect, onTestFinished, test } from "vitest";
+import { compiler, write_files } from "../heron.ts";
+
+type Message = {
+  id?: number;
+  method?: string;
+  result?: unknown;
+  error?: { code: number };
+  params?: { uri: string; version: number; diagnostics: Array<{ code: string; severity: number }> };
+};
+
+const packet = (method: string, params: object, id?: number) => {
+  const body = JSON.stringify({ jsonrpc: "2.0", method, params, id });
+  return `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+};
+
+async function* messages(stream: NodeJS.ReadableStream): AsyncGenerator<Message, never> {
+  let rest = Buffer.alloc(0);
+  for await (const part of stream) {
+    rest = Buffer.concat([rest, Buffer.from(part)]);
+    while (rest.includes("\r\n\r\n")) {
+      const at = rest.indexOf("\r\n\r\n");
+      const end = at + 4 + Number(rest.toString("ascii", 0, at).split(":")[1]);
+      if (end > rest.length) break;
+      yield JSON.parse(rest.toString("utf8", at + 4, end)) as Message;
+      rest = rest.subarray(end);
+    }
+  }
+  throw new Error("Heron closed its output before replying");
+}
+
+const client = (encoding: string) => {
+  const child = spawn(compiler(), ["lsp"]);
+  onTestFinished(() => {
+    child.kill();
+  });
+  const stream = messages(child.stdout);
+  const receive = (accept: (m: Message) => boolean) =>
+    Effect.tryPromise(async () => {
+      for (;;) {
+        const message = (await stream.next()).value;
+        if (accept(message)) return message;
+      }
+    });
+  const send = (method: string, params: object, id?: number) =>
+    child.stdin.write(packet(method, params, id));
+  const request = (method: string, params: object) => {
+    send(method, params, 7);
+    return receive((m) => m.id === 7);
+  };
+  const initialize = Effect.gen(function* () {
+    const reply = yield* request("initialize", {
+      capabilities: {
+        general: { positionEncodings: encoding === "utf-8" ? ["utf-16", "utf-8"] : [] },
+      },
+    });
+    expect(reply.result).toMatchObject({ capabilities: { positionEncoding: encoding } });
+    send("initialized", {});
+  });
+  const finish = Effect.gen(function* () {
+    expect((yield* request("shutdown", {})).result).toBeNull();
+    const closed = once(child, "exit");
+    send("exit", {});
+    expect((yield* Effect.promise(() => closed))[0]).toBe(0);
+  });
+  return { initialize, finish, request, send, receive, child };
+};
+
+const point = (line: number, character: number) => ({ line, character });
+const whole = { start: point(0, 0), end: point(50, 0) };
+const file = (root: string, name = "main.heron") => ({ uri: pathToFileURL(join(root, name)).href });
+const price = "gives twice\n\ntwice : ℤ → ℤ\n  x ↦ x + x\n";
+const program = "use price (twice)\n\namount : ℤ → ℤ\n  n ↦ twice n\n";
+
+test.each(["utf-8", "utf-16"])("updates unsaved imports beside multibyte text in %s", (encoding) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { initialize, finish, send, receive } = client(encoding);
+      const root = write_files({ "main.heron": "", "price.heron": "" });
+      const main = file(root);
+      const other = file(root, "price.heron");
+      const prefix = '  n ↦ "😀→" ⧺ decimal (';
+      const source = "use price (twice)\n\namount : ℤ → Text\n" + prefix + "twice n)\n";
+      const at = encoding === "utf-8" ? Buffer.byteLength(prefix) : prefix.length;
+      yield* initialize;
+      send("textDocument/didOpen", { textDocument: { ...other, version: 1, text: price } });
+      send("textDocument/didOpen", { textDocument: { ...main, version: 1, text: source } });
+      const problems = (v: number) =>
+        receive((m) => m.params?.uri === main.uri && m.params.version === v);
+      expect((yield* problems(1)).params?.diagnostics).toEqual([]);
+      const range = { start: point(3, at + 2), end: point(3, at + 3) };
+      send("textDocument/didChange", {
+        textDocument: { ...main, version: 2 },
+        contentChanges: [{ range, text: "x" }],
+      });
+      expect((yield* problems(2)).params?.diagnostics).toMatchObject([
+        {
+          range: { start: point(3, at), end: point(3, at + 5) },
+          severity: 1,
+          data: { means: expect.any(String), fix: expect.any(String) },
+        },
+      ]);
+      send("textDocument/didChange", {
+        textDocument: { ...main, version: 3 },
+        contentChanges: [{ range, text: "i" }],
+      });
+      expect((yield* problems(3)).params?.diagnostics).toEqual([]);
+      send("textDocument/didChange", {
+        textDocument: { ...other, version: 2 },
+        contentChanges: [{ text: price.replaceAll("ℤ", "Text").replace("+", "⧺") }],
+      });
+      expect((yield* problems(3)).params?.diagnostics.length).toBeGreaterThan(0);
+      send("textDocument/didChange", {
+        textDocument: { ...other, version: 3 },
+        contentChanges: [{ text: price }],
+      });
+      expect((yield* problems(3)).params?.diagnostics).toEqual([]);
+      yield* finish;
+    }),
+  ),
+);
+
+test("navigates checked definitions, edits and idle hints in one session", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { initialize, finish, send, receive, request, child } = client("utf-16");
+      const root = write_files({ "main.heron": "", "price.heron": price });
+      const textDocument = file(root);
+      const other = file(root, "price.heron");
+      const ask = (name: string, params = {}) =>
+        request("textDocument/" + name, { textDocument, position: point(3, 8), ...params });
+      yield* initialize;
+      send("textDocument/didOpen", {
+        textDocument: { ...textDocument, version: 1, text: program },
+      });
+      expect((yield* ask("hover")).result).toMatchObject({ contents: { value: "twice : ℤ → ℤ" } });
+      expect((yield* ask("definition")).result).toMatchObject(other);
+      expect(
+        (yield* ask("references", { context: { includeDeclaration: true } })).result,
+      ).toHaveLength(4);
+      expect((yield* ask("documentHighlight")).result).toHaveLength(2);
+      expect((yield* ask("rename", { newName: "price_twice" })).result).toMatchObject({
+        changes: { [textDocument.uri]: expect.any(Array), [other.uri]: expect.any(Array) },
+      });
+      expect((yield* ask("rename", { newName: "amount" })).error?.code).toBe(-32602);
+      expect((yield* ask("documentSymbol")).result).toMatchObject([{ name: "amount" }]);
+      expect((yield* request("workspace/symbol", { query: "twice" })).result).toMatchObject([
+        { name: "twice" },
+      ]);
+      expect((yield* ask("completion")).result).toContainEqual(
+        expect.objectContaining({ label: "twice", detail: "twice : ℤ → ℤ" }),
+      );
+      expect((yield* ask("signatureHelp", { position: point(3, 12) })).result).toMatchObject({
+        signatures: [{ label: "twice : ℤ → ℤ" }],
+      });
+      expect((yield* ask("semanticTokens/full")).result).toMatchObject({
+        data: expect.arrayContaining([4, 5]),
+      });
+      const change = (version: number, text: string) =>
+        send("textDocument/didChange", {
+          textDocument: { ...textDocument, version },
+          contentChanges: [{ text }],
+        });
+      change(2, "amount : ℤ -> ℤ\n  n ↦ n + 0\n");
+      expect((yield* ask("formatting")).result).toContainEqual({
+        range: { start: point(0, 11), end: point(0, 13) },
+        newText: "→",
+      });
+      const hints = yield* receive(
+        (m) => m.params?.diagnostics.some((d) => d.severity === 4) === true,
+      );
+      expect(hints.params?.diagnostics).toContainEqual(
+        expect.objectContaining({ code: "NEUTRAL_PART" }),
+      );
+      const actions = yield* ask("codeAction", {
+        range: whole,
+        context: { diagnostics: hints.params?.diagnostics },
+      });
+      expect(actions.result).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: "quickfix" }),
+          expect.objectContaining({ kind: "source.fixAll.heron" }),
+        ]),
+      );
+      change(3, "amount : ℤ → ℤ\n  n ↦ n\n\nx = amoun\n");
+      yield* receive((m) => m.params?.version === 3);
+      expect((yield* ask("codeAction", { range: whole })).result).toContainEqual(
+        expect.objectContaining({ kind: "quickfix" }),
+      );
+      child.stdin.write(
+        packet("textDocument/hover", { textDocument, position: point(0, 0) }, 42) +
+          packet("$/cancelRequest", { id: 42 }),
+      );
+      expect((yield* receive((m) => m.id === 42)).error?.code).toBe(-32800);
+      child.stdin.write("Content-Length: 1\r\n\r\n{");
+      expect((yield* receive((m) => m.error !== undefined)).error?.code).toBe(-32700);
+      yield* finish;
+    }),
+  ));
