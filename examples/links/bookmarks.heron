@@ -1,4 +1,4 @@
-gives exported, imported, unescaped, feed
+gives Batch ⊎, exported, imported, unescaped, feed
 
 use std/format/multipart as form
 use std/format/json (decode)
@@ -10,7 +10,7 @@ use std/language/html
 use std/time/instant (instant_from_seconds)
 use std/time/iso8601 (show_in_utc)
 use store (Link)
-use input (Draft, normalized, parameter)
+use input (Draft, normalized, parameter, safe_url, valid)
 use page (heading)
 
 exported : List Link → Text
@@ -40,32 +40,42 @@ attributes : Text → List (Text × Text)
 attribute : List (Text × Text) × Text → Text
   fields, wanted ↦ keep fields (name, _ ↦ name = wanted) ▷ ([(_, value)] ↦ value; _ ↦ "")
 
-bookmarks : Text → List Draft ✗ Text
-  source ↦ drafts (split source "<") []
+Batch = Batch {items : List Draft, urls : ℤ, tags : ℤ, text : ℤ, shortened : ℤ}
 
-drafts : List Text × List Draft → List Draft ✗ Text
-  [], []               ✗ "No bookmarks found."
-  [], items            ↦ reverse items
+bookmarks : Text → Batch
+  source ↦ fold (drafts (split source "<") []) (Batch [] 0 0 0 0) collected
+
+drafts : List Text × List Draft → List Draft
+  [], items            ↦ items
   piece ∷ rest, items  ↦ split_once piece ">" ▷ (
-      Some (tag, title) ↦ anchor tag title rest items when starts_with (lower tag) "a ";
+      Some (tag, title) ↦ drafts rest (anchor (attributes tag) title ∷ items)
+          when starts_with (lower tag) "a ";
       Some (tag, note)  ↦ drafts rest (items ▷ (
           last ∷ more ↦ last {note = unescaped note} ∷ more;
           []          ↦ []))
           when lower tag = "dd";
       _                 ↦ drafts rest items)
 
-anchor : Text × Text × List Text × List Draft → List Draft ✗ Text
-  tag, title, rest, items ↦ drafts rest
-      (normalized (Draft (attribute fields "href") (unescaped title) "" (attribute fields "tags"))
-          ∷ items)
-      where fields = attributes tag
+anchor : List (Text × Text) × Text → Draft
+  fields, title ↦ Draft (attribute fields "href") (unescaped title) "" (attribute fields "tags")
+
+collected : Batch × Draft → Batch
+  batch, d ↦ normalized clipped ▷ (
+      item ↦ batch {
+          items = item ∷ batch.items,
+          shortened = batch.shortened + (scalars title > 300 ▷ (True ↦ 1; False ↦ 0))};
+      ✗ _  ↦ batch {urls = batch.urls + 1} when ¬ valid d.url 2048 ∨ ¬ safe_url (trim d.url);
+      ✗ _  ↦ batch {text = batch.text + 1} when ¬ valid d.note 8000 ∨ ¬ valid clipped.title 300;
+      ✗ _  ↦ batch {tags = batch.tags + 1})
+      where title   = trim d.title,
+            clipped = d {title = take title 300}
 
 File = File {html : Text}
 
-imported : Request × Bool → List Draft ✗ Text
+imported : Request × Bool → Batch ✗ Text
   request, True   ↦ text_of_bytes request.content ▷ (
       Some body ↦ decode body shape ▷ (
-          File html ↦ checked (bookmarks html);
+          File html ↦ bookmarks html;
           ✗ _       ✗ "Give a bookmark file in html.");
       None      ✗ "Use UTF-8.")
   request, False  ↦ form.boundary_in (parameter request "content-type") ▷ (
@@ -75,25 +85,25 @@ imported : Request × Bool → List Draft ✗ Text
           ✗ _    ✗ "Incomplete upload.");
       None          ↦ parsed request.content)
 
-parsed : Array Byte → List Draft ✗ Text
+parsed : Array Byte → Batch ✗ Text
   content ↦ text_of_bytes content ▷ (
-      Some text ↦ checked (bookmarks text);
+      Some text ↦ bookmarks text;
       None      ✗ "Use a UTF-8 bookmark file.")
 
-checked : List Draft → List Draft ✗ Text
-  []            ↦ []
-  item ∷ items  ↦ normalized item ∷ checked items
-
 law bookmarks
-  ∀ n : 1‥5. bookmarks (exported [item]) ▷ (
-      [draft] ↦ draft = Draft item.url item.title item.note item.tags;
-      _       ↦ False;
-      ✗ _     ↦ False)
+  ∀ n : 1‥5.
+      bookmarks (exported [item]) = Batch [Draft item.url item.title item.note item.tags] 0 0 0 0
       where item = Link n "https://example.org/?a=1&b=2" "Rock & roll" "<Hello> 'there' &amp;"
                 "art,books" n
-  ∀ n : 1‥4. bookmarks ("<DT><A HREF=\"javascript:" ⧺ decimal n ⧺ "\">Unsafe</A>") ▷ (
-      _   ↦ False;
-      ✗ _ ↦ True)
+  ∀ n : 1‥4. bookmarks
+          ("<DL><p><DT><A HREF='place:folder'>Recent</A><DT><A HREF='https://example.org' ADD_DATE='123' TAGS='Art'>"
+              ⧺ repeat "é" (300 + n)
+              ⧺ "</A><DD>Note<DT><A HREF='javascript:void(0)'>Script</A><DD>Ignore<DT><A HREF='https://example.com' TAGS='1,2,3,4,5,6,7,8,9,a,b,c,d'>Many</A></DL>")
+      = Batch [Draft "https://example.org" (repeat "é" 300) "Note" "art"] 2 1 0 1
+  ∀ n : 1‥4. bookmarks
+          ("<DT><H3 PERSONAL_TOOLBAR_FOLDER='true'>Bookmarks bar</H3><DL><p><DT><A HREF='chrome://settings'>Settings</A><DT><A HREF='file:///local'>Local</A><DT><A HREF='https://example.com' ICON='data:image/png;base64,AA=='>"
+              ⧺ decimal n ⧺ "</A></DL>")
+      = Batch [Draft "https://example.com" (decimal n) "" ""] 2 0 0 0
 
 stamp : ℤ → Text
   value ↦ show_in_utc (instant_from_seconds value)
