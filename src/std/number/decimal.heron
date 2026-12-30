@@ -1,7 +1,7 @@
 gives Decimal ⊎, NotDecimal ⊎, Rounding ⊎, whole_decimal, plus, minus, times, over, opposite,
     absolute, power, square_root, compared, is_less, larger, smaller, sum, rounded, with_digits,
     digit_count, trimmed, shared_out, to_rational, from_rational, from_float, to_float,
-    read_decimal, show_decimal, show_grouped, show_scientific
+    checked_decimal, read_decimal, show_decimal, show_grouped, show_scientific
 
 use std/data/bits (trailing_zeros)
 use std/number/ieee (Parts, bits_of_decimal, parts_of, wide)
@@ -230,6 +230,22 @@ without_twos : ℤ × ℤ → Decimal
               * 5^(places ≥ 0 ▷ (True ↦ places; False ↦ 0)))
           places))
 
+checked_decimal : ℤ × ℤ × ℤ × ℤ → Maybe Decimal
+  digits, places, low, high  ↦ Some (Decimal digits places)   when low ≤ places ∧ places ≤ high
+  _, _, _, _                 ↦ None
+
+law checked_decimal
+  ∀ n, k, low, high. checked_decimal n k low high ▷ (
+      Some d ↦ low ≤ k ∧ k ≤ high ∧ d = Decimal n k;
+      None   ↦ k < low ∨ k > high)
+
+law from_float
+  ∀ bits : ℤ mod 2^64. from_float (float_of_bits bits) ▷ (
+      Some d ↦ 0 ≤ d.places
+          ∧ d.places ≤ 1074
+          ∧ float_bits (to_float d) = (residue bits = 2^63 ▷ (True ↦ 0; False ↦ bits));
+      None   ↦ residue bits / 2^52 mod 2048 = 2047)
+
 read_decimal : Text → Decimal ✗ NotDecimal
   t  ↦ long_reading (bytes t) ▷ (Some d ↦ d; None ✗ NotDecimal t)   when system_size t > 40
   t  ↦ t ▷ reading ▷ (Some d ↦ d; None ✗ NotDecimal t)
@@ -249,7 +265,7 @@ reading : Char ⇝¹ Maybe Decimal
   Digits _ _         ? _            ! None
   Dot s n            ? c ∈ '0'‥'9'  ⇒ Fraction s (n * 10 + code c - code '0') 1
   Dot _ _            ? _            ! None
-  Fraction s n k     ? ⊣            ! Some (Decimal (s * n) k)
+  Fraction s n k     ? ⊣            ! checked_decimal (s * n) k (-most_exponent) most_exponent
   Fraction s n k     ? c ∈ '0'‥'9'  ⇒ Fraction s (n * 10 + code c - code '0') (k + 1)
   Fraction s n k     ? _ ∈ "eE"     ⇒ Scale s n k
   Fraction _ _ _     ? _            ! None
@@ -259,7 +275,9 @@ reading : Char ⇝¹ Maybe Decimal
   Scaled s n k r     ? c ∈ '0'‥'9'  ⇒ Exponent s n k r (code c - code '0')
   Scaled _ _ _ _     ? _            ! None
   Exponent s n k r x ? ⊣
-      ! (x ≤ most_exponent ▷ (True ↦ Some (Decimal (s * n) (k - r * x)); False ↦ None))
+      ! (x ≤ most_exponent ▷ (
+          True  ↦ checked_decimal (s * n) (k - r * x) (-most_exponent) most_exponent;
+          False ↦ None))
   Exponent s n k r x ? c ∈ '0'‥'9'  ⇒ Exponent s n k r (x * 10 + code c - code '0')
   Exponent _ _ _ _ _ ? _            ! None
 
@@ -267,26 +285,38 @@ long_reading : Array Byte → Maybe Decimal
   b ↦
       after_sign b 0 ▷ (from ↦
       digits_end b from ▷ (point ↦ is_at b point 46 ▷ (
-          True  ↦ digits_end b (point + 1) ▷ (end ↦ end = point + 1 ▷ (
-              True  ↦ None;
-              False ↦ scaled b end
-                  (digits_value b from point * integers.power 10 (end - point - 1)
-                      + digits_value b (point + 1) end)
-                  (end - point - 1)));
+          True  ↦ digits_end b (point + 1) ▷ (end ↦
+              end = point + 1 ∨ end - point - 1 > 2 * most_exponent ▷ (
+                  True  ↦ None;
+                  False ↦ scaled b end
+                      (digits_value b from point * integers.power 10 (end - point - 1)
+                          + digits_value b (point + 1) end)
+                      (end - point - 1)));
           False ↦ point = from ▷ (
               True  ↦ None;
               False ↦ scaled b point (digits_value b from point) 0))))
 
 scaled : Array Byte × ℤ × ℤ × ℤ → Maybe Decimal
   b, end, n, places ↦ end ≥ #b ▷ (
-      True  ↦ Some (Decimal (signed b 0 n) places);
+      True  ↦ checked_decimal (signed b 0 n) places (-most_exponent) most_exponent;
       False ↦ is_at b end 101 ∨ is_at b end 69 ▷ (
           False ↦ None;
-          True  ↦ after_sign b (end + 1) ▷ (from ↦ digits_end b from = #b ∧ from < #b ▷ (
-              True  ↦ digits_value b from (#b) ▷ (exponent ↦ exponent ≤ most_exponent ▷ (
-                  True  ↦ Some (Decimal (signed b 0 n) (places - signed b (end + 1) exponent));
-                  False ↦ None));
-              False ↦ None))))
+          True  ↦ after_sign b (end + 1) ▷ (from ↦ from < #b ▷ (
+              False ↦ None;
+              True  ↦ exponent_at b from 0 ▷ (
+                  Some x ↦ checked_decimal (signed b 0 n) (places - signed b (end + 1) x)
+                      (-most_exponent) most_exponent;
+                  None   ↦ None)))))
+
+exponent_at : Array Byte × ℤ × ℤ → Maybe ℤ
+  shrinks b, at, _ ↦ #b - at
+  _, _, x   ↦ None     when x > most_exponent
+  b, at, x  ↦ Some x   when at ≥ #b
+  b, at, x  ↦ item_at b at ▷ (
+      digit ↦ exponent_at b (at + 1) (10 * x + digit - 48) when 48 ≤ digit ∧ digit ≤ 57;
+      _     ↦ None)
+      when at ≥ 0
+  _, _, _   ↦ None
 
 is_at : Array Byte × ℤ × Byte → Bool
   b, at, wanted  ↦ item_at b at = wanted   when 0 ≤ at ∧ at < #b
@@ -303,6 +333,11 @@ digits_end : Array Byte × ℤ → ℤ
   _, at  ↦ at
 
 law read_decimal
+  ∀ t : Text. read_decimal t ▷ (d ↦ -6176 ≤ d.places ∧ d.places ≤ 6176; ✗ _ ↦ True)
+  ∀ fraction : 1‥64, exponent : 6100‥6176.
+      read_decimal ("1." ⧺ repeat "0" fraction ⧺ "e-" ⧺ decimal exponent) ▷ (
+          d   ↦ d.places = fraction + exponent ∧ d.places ≤ 6176;
+          ✗ _ ↦ fraction + exponent > 6176)
   ∀ exponent : 6100‥6300, down : Bool, digits : 1‥9.
       (read_decimal
                   (join [decimal digits, "e", down ▷ (True ↦ "-"; False ↦ "+"), decimal exponent]
