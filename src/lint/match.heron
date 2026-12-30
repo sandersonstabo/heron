@@ -8,9 +8,9 @@ use lint/form
 use syntax/placeless
 use syntax/tree
 
-Bindings = Bindings {holes : Table Expr, locals : Table Text}
+Bindings = Bindings {holes : Table Expr, locals : Table Text, is_turned : Bool}
 
-no_bindings = Bindings Empty Empty
+no_bindings = Bindings Empty Empty False
 
 matched : Table 𝟙 × Expr × Expr × Bindings → List Bindings
   names, Name _ [w], e, found                   ↦ hole_filled w e found   when find names w ≠ None
@@ -27,20 +27,86 @@ matched : Table 𝟙 × Expr × Expr × Bindings → List Bindings
   names, Unary _ w a, Unary _ v b, found        ↦ w = v ▷ (
       True  ↦ matched names a b found;
       False ↦ [])
-  names, Binary _ w a b, Binary _ v c d, found  ↦ w = v ▷ (
-      True  ↦ all_matched names [a, b] [c, d] found
-          ⧺ (is_commutative w ▷ (True ↦ all_matched names [a, b] [d, c] found; False ↦ []));
-      False ↦ [])
+  names, Binary _ w a b, Binary _ v c d, found  ↦
+      (w = v ▷ (True ↦ all_matched names [a, b] [c, d] found; False ↦ []))
+          ⧺ (turned_sign w = Some v ▷ (
+              True  ↦ all_matched names [a, b] [d, c] (found {is_turned = found.is_turned ∨ w ≠ v});
+              False ↦ []))
   names, Tuple _ ps, Tuple _ es, found          ↦ all_matched names ps es found
   names, Items _ ps, Items _ es, found          ↦ all_matched names ps es found
-  names, Choice _ cs, Choice _ ds, found        ↦ clauses_matched names cs ds found
+  names, Choice _ cs, Choice _ ds, found        ↦
+      flatten (map (orders_of ds) (es ↦ clauses_matched names cs es found))
   _, _, _, _  ↦ []
 
 is_twin : Text × Text → Bool
   w, v ↦ shown_name w = shown_name v ∧ shown_name w ≠ w ∧ shown_name v ≠ v
 
-is_commutative : Text → Bool
-  w ↦ contains ["+", "*", "∧", "∨", "⊕", "=", "≠"] w
+turned_sign : Text → Maybe Text
+  "<"  ↦ Some ">"
+  ">"  ↦ Some "<"
+  "≤"  ↦ Some "≥"
+  "≥"  ↦ Some "≤"
+  w    ↦ contains ["+", "*", "∧", "∨", "⊕", "=", "≠"] w ▷ (True ↦ Some w; False ↦ None)
+
+law turned_sign
+  ∀ a : ℤ, b : ℤ. every ["<", ">", "≤", "≥", "=", "≠"] (w ↦ holds_for w a b = (turned_sign w ▷ (
+      Some v ↦ holds_for v b a;
+      None   ↦ False)))
+      where holds_for = (w, x, y ↦ w ▷ (
+                "<" ↦ x < y;
+                ">" ↦ x > y;
+                "≤" ↦ x ≤ y;
+                "≥" ↦ x ≥ y;
+                "=" ↦ x = y;
+                _   ↦ x ≠ y))
+
+orders_of : List Clause → List (List Clause)
+  [first, Clause at False [Any n] out None []]                    ↦ (first ▷ (
+      Clause _ False [p] _ None [] ↦ other_shape p ▷ (
+          Some q ↦ [Clause at False [q] out None []] ▷ (last ↦ [first ∷ last, last ⧺ [first]]);
+          None   ↦ [[first, Clause at False [Any n] out None []]]);
+      _                            ↦ [[first, Clause at False [Any n] out None []]]))
+  [Clause at False [p] a None [], Clause to False [q] b None []]  ↦
+      [Clause at False [p] a None [], Clause to False [q] b None []] ▷ (both ↦ are_opposite p q ▷ (
+          True  ↦ [both, reverse both];
+          False ↦ [both]))
+  cs  ↦ [cs]
+
+law orders_of
+  ∀ shape : 0‥2, turned : Bool, short : Bool.
+      shape
+      ▷ (
+          0 ↦ (Tagged 0 "True@" [], Tagged 0 "False@" []);
+          1 ↦ (Tagged 0 "Some@" [Bind 0 "x"], Tagged 0 "None@" []);
+          _ ↦ (Several 0 [], Prepend 0 (Any 0) (Any 0)))
+      ▷ (p, q ↦ turned ▷ (True ↦ (q, p); False ↦ (p, q)))
+      ▷ (p, q ↦
+          [clause p 1, clause (short ▷ (True ↦ Any 0; False ↦ q)) 2] ▷ (cs ↦
+          any (orders_of cs) (one ↦
+              one = [clause (short ▷ (True ↦ unnamed q; False ↦ q)) 2, clause p 1])))
+      where clause  = (p, n ↦ Clause 0 False [p] (Gives (Constant 0 (Whole n))) None []),
+            unnamed = (Tagged at w [Bind _ _] ↦ Tagged at w [Any 0]; q ↦ q)
+
+other_shape : Pattern → Maybe Pattern
+  Tagged _ "True@" []          ↦ Some (Tagged 0 "False@" [])
+  Tagged _ "False@" []         ↦ Some (Tagged 0 "True@" [])
+  Tagged _ "None@" []          ↦ Some (Tagged 0 "Some@" [Any 0])
+  Tagged _ "Some@" [Any _]     ↦ Some (Tagged 0 "None@" [])
+  Tagged _ "Some@" [Bind _ _]  ↦ Some (Tagged 0 "None@" [])
+  Several _ []                 ↦ Some (Prepend 0 (Any 0) (Any 0))
+  Prepend _ a b                ↦ is_open a ∧ is_open b ▷ (True ↦ Some (Several 0 []); False ↦ None)
+  _                            ↦ None
+
+is_open : Pattern → Bool
+  Any _     ↦ True
+  Bind _ _  ↦ True
+  _         ↦ False
+
+are_opposite : Pattern × Pattern → Bool
+  Tagged _ w _, Tagged _ v _   ↦ w ≠ v
+  Several _ [], Prepend _ _ _  ↦ True
+  Prepend _ _ _, Several _ []  ↦ True
+  _, _                         ↦ False
 
 all_matched : Table 𝟙 × List Expr × List Expr × Bindings → List Bindings
   _, [], [], found              ↦ [found]
@@ -115,6 +181,7 @@ pattern_matched : Pattern × Pattern × Table Text → Maybe (Table Text)
   Bind _ w, Bind _ v, locals            ↦ Some (put locals w v)
   Bind _ w, Any _, locals               ↦ Some (put locals w "_")
   Any _, Any _, locals                  ↦ Some locals
+  Any _, Bind _ v, locals               ↦ Some (put locals ("_" ⧺ v) v)
   Same _ a, Same _ b, locals            ↦ a = b ▷ (True ↦ Some locals; False ↦ None)
   Tagged _ w ps, Tagged _ v qs, locals  ↦ w = v ▷ (
       True  ↦ patterns_matched ps qs locals;
