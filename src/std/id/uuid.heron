@@ -1,17 +1,19 @@
-gives Uuid ⊎, NotUuid ⊎, nil, largest, uuid_v3, uuid_v4, uuid_v5, uuid_v7, uuid_v7_after, uuid_v8,
-    dns_names, url_names, oid_names, x500_names, version, milliseconds_in, read_uuid, show_uuid,
-    uuid_bytes, uuid_from_bytes
+gives Uuid ⊎, NotUuid ⊎, UuidTime ⊎, nil, largest, uuid_v3, uuid_v4, uuid_v5, uuid_v7,
+    uuid_v7_after, uuid_v8, dns_names, url_names, oid_names, x500_names, version, milliseconds_in,
+    read_uuid, show_uuid, uuid_bytes, uuid_from_bytes
 
 use std/hash/md5 as md5
 use std/hash/sha1 as sha1
-use std/number/random (Random, bits)
+use std/number/random (Random, bits, xoshiro)
 use std/text/text (characters, from_characters, without_start)
 
-Uuid    = Uuid ℤ
-NotUuid = NotUuid Text
+Value    = 0‥0xffffffffffffffffffffffffffffffff
+Uuid     = Uuid Value
+NotUuid  = NotUuid Text
+UuidTime = UuidTime ℤ
 
 nil     = Uuid 0
-largest = Uuid (2^128 - 1)
+largest = Uuid 0xffffffffffffffffffffffffffffffff
 
 dns_names  = Uuid 0x6ba7b8109dad11d180b400c04fd430c8
 url_names  = Uuid 0x6ba7b8119dad11d180b400c04fd430c8
@@ -19,8 +21,8 @@ oid_names  = Uuid 0x6ba7b8129dad11d180b400c04fd430c8
 x500_names = Uuid 0x6ba7b8149dad11d180b400c04fd430c8
 
 marked : ℤ × ℤ → Uuid
-  n, number ↦
-      Uuid (((n / 2^80 * 16 + number) * 2^12 + n / 2^64 mod 2^12) * 2^64 + 2^63 + n mod 2^62)
+  n, number ↦ Uuid
+      ((((n / 2^80 * 16 + number) * 2^12 + n / 2^64 mod 2^12) * 2^64 + 2^63 + n mod 2^62) mod 2^128)
 
 uuid_v3 : Uuid × Text → Uuid
   space, name ↦ marked (number_in (md5.digest (uuid_bytes space ⧺ bytes name)) 0 16) 3
@@ -31,21 +33,41 @@ uuid_v5 : Uuid × Text → Uuid
 uuid_v4 : Random → Uuid × Random
   random ↦ bits random 128 ▷ (n, random ↦ (marked n 4, random))
 
-uuid_v7 : ℤ × Random → Uuid × Random
-  milliseconds, random ↦
-      bits random 80 ▷ (n, random ↦ (marked (milliseconds mod 2^48 * 2^80 + n) 7, random))
+uuid_v7 : ℤ × Random → Uuid × Random ✗ UuidTime
+  milliseconds, random  ↦
+      bits random 80 ▷ (n, random ↦ (marked (milliseconds * 2^80 + n) 7, random))
+      when 0 ≤ milliseconds ∧ milliseconds < 2^48
+  milliseconds, _       ✗ UuidTime milliseconds
 
-uuid_v7_after : Uuid × ℤ × Random → Uuid × Random
-  Uuid last, milliseconds, random ↦ milliseconds > last / 2^80 ▷ (
+uuid_v7_after : Uuid × ℤ × Random → Uuid × Random ✗ UuidTime
+  _, milliseconds, _               ✗ UuidTime milliseconds   when milliseconds < 0
+  Uuid last, milliseconds, random  ↦ milliseconds > last / 2^80 ▷ (
       True  ↦ uuid_v7 milliseconds random;
-      False ↦ bits random 32 ▷ (step, random ↦ (raised last (step + 1), random)))
+      False ↦ bits random 32 ▷ (step, random ↦ raised last (step + 1) ▷ (
+          Some next ↦ (next, random);
+          None      ✗ UuidTime milliseconds)))
 
-raised : ℤ × ℤ → Uuid
+raised : ℤ × ℤ → Maybe Uuid
   last, step ↦ (last / 2^80 * 2^12 + last / 2^64 mod 2^12) * 2^62 + last mod 2^62 + step ▷ (next ↦
-      marked (next / 2^74 * 2^80 + next / 2^62 mod 2^12 * 2^64 + next mod 2^62) 7)
+      next < 2^122 ▷ (
+          True  ↦
+              Some (marked (next / 2^74 * 2^80 + next / 2^62 mod 2^12 * 2^64 + next mod 2^62) 7);
+          False ↦ None))
 
-uuid_v8 : ℤ → Uuid
-  n ↦ marked (n mod 2^128) 8
+law uuid_v7
+  ∀ milliseconds, seed. (uuid_v7 milliseconds (xoshiro seed) ▷ (
+          id, _        ↦ milliseconds_in id = Some milliseconds;
+          ✗ UuidTime _ ↦ False))
+      = (0 ≤ milliseconds ∧ milliseconds < 2^48)
+
+law uuid_v7_after
+  ∀ first : 0‥0xffffffffffff, milliseconds, seed. uuid_v7 first (xoshiro seed) ▷ (last, random ↦
+      uuid_v7_after last milliseconds random ▷ (
+          next, _      ↦ next > last;
+          ✗ UuidTime _ ↦ milliseconds < 0 ∨ milliseconds ≥ 2^48 ∨ first = 2^48 - 1))
+
+uuid_v8 : Value → Uuid
+  n ↦ marked n 8
 
 version : Uuid → ℤ
   Uuid n ↦ n / 2^76 mod 16
@@ -72,7 +94,10 @@ byte_of : ℤ × 0‥15 → Byte
   n, place ↦ n / 2^(8 * place) mod 256
 
 uuid_from_bytes : Byte^16 → Uuid
-  src ↦ Uuid (number_in src 0 16)
+  src ↦ uuid_from (number_in src 0 16)
+
+uuid_from : ℤ → Uuid
+  n ↦ Uuid (n mod 2^128)
 
 number_in : Array Byte × ℤ × ℤ → ℤ
   src, at, end ↦ gathered src at end 0
@@ -105,11 +130,11 @@ read_uuid : Text → Uuid ✗ NotUuid
   t ↦ characters (without_start t "urn:uuid:" ▷ (Some rest ↦ rest; None ↦ t)) ▷ (
       '{' ∷ rest ↦ reverse rest ▷ ('}' ∷ inside ↦ hyphened (reverse inside) t; _ ✗ NotUuid t);
       cs         ↦ #cs = 32 ▷ (
-          True  ↦ read_digits cs 0 32 t ▷ (n, _ ↦ Uuid n);
+          True  ↦ read_digits cs 0 32 t ▷ (n, _ ↦ uuid_from n);
           False ↦ hyphened cs t))
 
 hyphened : List Char × Text → Uuid ✗ NotUuid
-  cs, t ↦ groups cs [8, 4, 4, 4, 12] 0 t ▷ (n ↦ Uuid n)
+  cs, t ↦ groups cs [8, 4, 4, 4, 12] 0 t ▷ (n ↦ uuid_from n)
 
 groups : List Char × List ℤ × ℤ × Text → ℤ ✗ NotUuid
   cs, [size], n, t        ↦ read_digits cs n size t ▷ (n, rest ↦ rest ▷ ([] ↦ n; _ ✗ NotUuid t))

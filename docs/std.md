@@ -203,9 +203,9 @@ settings_from : List Text → Settings ✗ Text
 | `http/hpack`, `http/huffman` | The packed fields of HTTP/2, with their table, and the Huffman code below them |
 | `http/message` | What every version of HTTP shares: requests, responses, fields, media types, preferences, ranges, tags and dates |
 | `http/qpack` | The packed fields of HTTP/3, with a table that both sides fill and streams that wait for it |
-| `id/snowflake` | Ids of 64 bits from the time, a machine and a sequence, in any layout with ticks of at least a millisecond |
-| `id/ulid` | ULIDs, also in strict order within a millisecond |
-| `id/uuid` | UUIDs from chance (4), from names (3 and 5), from the time and in order (7) and of your own (8), and the time inside one |
+| `id/snowflake` | Ids of 64 bits from the time, a machine and a sequence, in any layout with ticks of at least a millisecond. `maker` fails with `NoMachine` for a machine that the layout has no room for, and `next_id` says `TooEarly` or `TooLate` when it cannot make an id of its own |
+| `id/ulid` | ULIDs, also in strict order within a millisecond. A time that does not fit fails with `UlidTime` |
+| `id/uuid` | UUIDs from chance (4), from names (3 and 5), from the time and in order (7) and of your own (8), and the time inside one. A time that does not fit fails with `UuidTime` |
 | `language/c` | Bind [reviewed C packages](native.md) to ports with `c⟦…⟧`, `Handle`, `NativeError` and `Refused` |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/css` | CSS: `read_css` and `css_text` for a tree of rules, `read_contents` for a `style` attribute, `css_values` for a value, `token_at` for tokens one by one, and `nth` and `character_ranges` for the two notations that need care |
