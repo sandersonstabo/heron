@@ -92,7 +92,7 @@ settings_from : List Text → Settings ✗ Text
 | `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
 | `crypto/argon2`, `crypto/scrypt` | Keys from passwords that also cost memory, with the cost as an argument |
 | `crypto/bcrypt` | Password hashes as `$2b$` text, and the keys OpenSSH locks its files with |
-| `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them |
+| `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them. Keys, nonces and tags are arrays of their exact size |
 | `crypto/chacha20_poly1305` | `sealed` and `opened` with a nonce of 12 bytes, `sealed_long` and `opened_long` with one of 24 bytes that may be picked at random |
 | `crypto/ed25519` | `public_key`, `sign` and `verify` |
 | `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value |
@@ -102,7 +102,7 @@ settings_from : List Text → Settings ✗ Text
 | `crypto/ml_dsa` | Signatures that also withstand quantum computers: `keys` from a seed, `sign` and `verify` with a context, in the sizes 44, 65 and 87 |
 | `crypto/ml_kem` | A shared secret that also withstands quantum computers: `keys` from a seed, `wrapped` for the other side and `unwrapped`, in the sizes 512, 768 and 1024 |
 | `crypto/p256`, `crypto/p384` | `public_key`, `shared`, `sign` with a nonce made from the key and content, `sign_with` that mixes in random bytes, `verify`, and signatures to and from DER |
-| `crypto/processor` | AES, GHASH and SHA-256 on the processor's own instructions, and whether it has them. `crypto/aes`, `crypto/aes_gcm` and `hash/sha256` use them by themselves, and otherwise take the same steps in software |
+| `crypto/processor` | Whether the processor has instructions for AES and SHA-256. `crypto/aes`, `crypto/aes_gcm` and `hash/sha256` use them by themselves, and otherwise take the same steps in software |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
 | `crypto/rsa` | Signatures in the PKCS#1 v1.5 and PSS forms, and `sealed_oaep` and `opened_oaep`, with keys from 1,024 to 16,384 bits |
 | `crypto/scram` | SCRAM for both sides: proving a password without sending it, over any hash; the password is prepared with SASLprep, and used as it is when that refuses it |

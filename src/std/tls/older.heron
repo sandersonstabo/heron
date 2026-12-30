@@ -1,5 +1,5 @@
-gives Older, Act ⊎, fallen_from, heard, changed, older_sealed, older_opened, older_exported,
-    older_finishes
+gives Older, Seal ⊎, Mask ⊎, Act ⊎, fallen_from, heard, changed, older_sealed, older_opened,
+    older_exported, older_finishes
 
 use std/crypto/aes_gcm as gcm
 use std/crypto/chacha20_poly1305 as chacha
@@ -13,16 +13,18 @@ use std/hash/sha384 as sha384
 use std/tls/handshake as shake
 use std/tls/handshake (Alert, Config, Handshake, Identity, Key, Meeting, NotTrusted, Resumption)
 use std/tls/message
-use std/tls/schedule (Sealing, Suite, digest, nonce_for)
+use std/tls/schedule (Suite, digest, nonce_for)
 use std/data/list (any)
 
 Act   = Say (Array Byte)
-      ⊎ Reads Sealing
-      ⊎ Writes Sealing
+      ⊎ Reads Seal
+      ⊎ Writes Seal
       ⊎ Met Meeting
       ⊎ Done Meeting
       ⊎ Kept Resumption
       ⊎ Declines
+Mask  = Mixed (Byte^12) ⊎ Led (Byte^4)
+Seal  = Seal {key : Array Hidden, mask : Mask, count : ℤ}
 Phase = WantsCertificates
       ⊎ WantsShare Key
       ⊎ WantsDone
@@ -64,7 +66,7 @@ whole_points : Array Byte = [1, 0]
 
 lowered : Array Byte = [68, 79, 87, 78, 71, 82, 68, 1]
 
-stretched : Suite × Array Hidden × Text × Array Byte × ℤ → Array Hidden
+stretched : Suite × Array Hidden × Text × Array Byte × ℕ → Array Hidden
   suite, key, label, seed, size ↦ bytes label ⧺ seed ▷ (seed ↦
       each_stretched suite key (secret_bytes seed) (secret_bytes seed) size nothing_hidden)
 
@@ -80,28 +82,25 @@ keyed : Suite × Array Hidden × Array Hidden → Array Hidden
   Aes256, key, content  ↦ hmac_secret sha384.method key content
   _, key, content       ↦ hmac_secret sha256.method key content
 
-aes_nonce : Sealing → Array Byte
-  s ↦ s.nonce ⧺ big_bytes s.count 8
-
-about : Sealing × ℤ × ℤ → Array Byte
+about : Seal × ℤ × ℤ → Array Byte
   s, kind, size ↦
       joined [big_bytes s.count 8, big_bytes kind 1, big_bytes 0x0303 2, big_bytes size 2]
 
-older_sealed : Sealing × ℤ × Array Byte → Array Byte ✗ Refused
-  s, kind, content ↦ secret_bytes content ▷ (hidden ↦ s.suite ▷ (
-      ChaCha ↦ chacha.sealed s.key (nonce_for s.nonce s.count) (about s kind (#content)) hidden;
-      _      ↦
-          big_bytes s.count 8 ⧺ gcm.sealed s.key (aes_nonce s) (about s kind (#content)) hidden))
+older_sealed : Seal × ℤ × Array Byte → Array Byte ✗ Refused
+  s, kind, content ↦ secret_bytes content ▷ (hidden ↦ s.mask ▷ (
+      Mixed nonce ↦ chacha.sealed s.key (nonce_for nonce s.count) (about s kind (#content)) hidden;
+      Led first   ↦ big_bytes s.count 8 ▷ (rest ↦
+          rest ⧺ gcm.sealed s.key (first ⧺ rest) (about s kind (#content)) hidden)))
 
-older_opened : Sealing × ℤ × Array Byte → Array Hidden ✗ Refused
-  s, kind, content ↦ s.suite ▷ (
-      ChaCha ↦ #content < 16 ▷ (
+older_opened : Seal × ℤ × Array Byte → Array Hidden ✗ Refused
+  s, kind, content ↦ s.mask ▷ (
+      Mixed nonce ↦ #content < 16 ▷ (
           True  ✗ BadSeal;
-          False ↦ chacha.opened s.key (nonce_for s.nonce s.count) (about s kind (#content - 16))
-              content);
-      _      ↦ #content < 24 ▷ (
+          False ↦
+              chacha.opened s.key (nonce_for nonce s.count) (about s kind (#content - 16)) content);
+      Led first   ↦ #content < 24 ▷ (
           True  ✗ BadSeal;
-          False ↦ gcm.opened s.key (s.nonce ⧺ part content 0 8) (about s kind (#content - 24))
+          False ↦ gcm.opened s.key (first ⧺ part content 0 8) (about s kind (#content - 24))
               (part content 8 (#content - 8))))
 
 act : Older × Act → Older
@@ -119,8 +118,8 @@ noted : Older × Array Byte → Older
 read : ∀ A. (𝟙 → A ✗ BadHandshake) → A ✗ Alert
   f ↦ f () ▷ (x ↦ x; ✗ BadHandshake code why ✗ Alert code why)
 
-fallen_from : Handshake × Array Byte → Older × List Act ✗ Alert
-  h, b ↦
+fallen_from : Handshake × Message × Array Byte → Older × List Act ✗ Alert
+  h, message, b ↦
       Older {
           base = h,
           phase = WantsCertificates,
@@ -140,7 +139,7 @@ fallen_from : Handshake × Array Byte → Older × List Act ✗ Alert
           meeting = h.meeting {older = True},
           acts = []}
       ▷ (o ↦
-          read (_ ↦ message_from (item_at b 0) (part b 4 (#b - 4)))
+          message
           ▷ (
               ServerHello random session suite extensions  ↦
                   on_server_hello
@@ -152,7 +151,7 @@ fallen_from : Handshake × Array Byte → Older × List Act ✗ Alert
                           said = [b],
                           client_random = random,
                           server_random = joined [part h.random 0 24, lowered]})
-                      (big_number b 4 2) session suites extensions;
+                      (read (_ ↦ number_at b 4 2)) session suites extensions;
               _ ✗ Alert 10 "a message came that nobody expected")
           ▷ (o ↦ taken (each_message (o {kept = nothing}) h.kept 0)))
 
@@ -337,21 +336,22 @@ mastered : Older × Array Hidden → Older
           True  ↦ stretched suite shared "extended master secret" (digest suite o.said) 48;
           False ↦ stretched suite shared "master secret" (o.client_random ⧺ o.server_random) 48)})
 
-sealing_of : Older × Bool → Sealing
-  o, by_server ↦
-      o.meeting.suite ▷ (suite ↦
-      (
-          suite = Aes128 ▷ (True ↦ 16; False ↦ 32),
-          suite = ChaCha ▷ (True ↦ 12; False ↦ 4),
-          by_server ▷ (True ↦ 1; False ↦ 0))
-      ▷ (key, nonce, place ↦
-          stretched suite o.master "key expansion" (o.server_random ⧺ o.client_random)
-              (2 * (key + nonce))
-          ▷ (b ↦ Sealing {
-              suite,
-              key = part b (place * key) key,
-              nonce = revealed_bytes (part b (2 * key + place * nonce) nonce),
-              count = 0})))
+seal_of : Older × Bool → Seal
+  o, by_server ↦ (o.meeting.suite, by_server ▷ (True ↦ 1; False ↦ 0)) ▷ (suite, place ↦ suite ▷ (
+      ChaCha ↦ key_block o 88 ▷ (b ↦ Seal {
+          key = part b (place * 32) 32,
+          mask = Mixed (revealed_bytes (part b (64 + place * 12) 12)),
+          count = 0});
+      _      ↦
+          (suite = Aes128 ▷ (True ↦ 16; False ↦ 32)) ▷ (key ↦
+          key_block o (2 * key + 8) ▷ (b ↦ Seal {
+          key = part b (place * key) key,
+          mask = Led (revealed_bytes (part b (2 * key + place * 4) 4)),
+          count = 0}))))
+
+key_block : Older × ℕ → Array Hidden
+  o, size ↦
+      stretched o.meeting.suite o.master "key expansion" (o.server_random ⧺ o.client_random) size
 
 finish_of : Older × Bool → Array Byte
   o, by_server ↦ o.meeting.suite ▷ (suite ↦
@@ -361,13 +361,13 @@ finish_of : Older × Bool → Array Byte
               (digest suite o.said) 12))
 
 own_finish : Older → Older
-  o ↦ say (act o (Writes (sealing_of o o.base.serves))) 20 (finish_of o o.base.serves)
+  o ↦ say (act o (Writes (seal_of o o.base.serves))) 20 (finish_of o o.base.serves)
 
 changed : Older → Older × List Act ✗ Alert
   o ↦ o.phase ▷ (
       WantsChange ↦ #o.kept > 0 ▷ (
           True  ✗ Alert 10 "a message runs over a change of keys";
-          False ↦ taken (act (o {phase = WantsFinished}) (Reads (sealing_of o (¬ o.base.serves)))));
+          False ↦ taken (act (o {phase = WantsFinished}) (Reads (seal_of o (¬ o.base.serves)))));
       _           ✗ Alert 10 "a change of keys came too early")
 
 on_finished : Older × Array Byte × Array Byte → Older ✗ Alert
