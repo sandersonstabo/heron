@@ -1,15 +1,16 @@
-gives Bits ⊎, bits_at, filled, taken, bits_place, whole_place, BitsOut ⊎, bits_out, put_bits,
-    padded_bits, bits_held
+gives Bits ⊎, bits_at, filled, taken, bits_place, next_place, whole_place, BitsOut, BitsMark ⊎,
+    bits_out, put_bits, padded, put_bytes, bits_held, bits_mark, cut_back
 
 use std/compress/output
 use std/inner/words
 
-Long    = ℤ mod 2^64
-Few     = ℤ mod 2^32
-Bits    = Bits {at : ℤ, hold : Long, count : 0‥64}
-BitsOut = BitsOut {out : (Array Byte)¹, used : ℤ, hold : Long, count : 0‥7}
+Long     = ℤ mod 2^64
+Few      = ℤ mod 2^32
+Bits     = Bits {at : ℕ, hold : Long, count : 0‥64}
+BitsOut  = BitsOut {out : (Array Byte)¹, space : ℕ, used : ℕ, hold : Long, count : 0‥7}
+BitsMark = BitsMark {used : ℕ, hold : Long, count : 0‥7}
 
-bits_at : ℤ → Bits
+bits_at : ℕ → Bits
   at ↦ Bits {at, hold = 0, count = 0}
 
 filled : Array Byte × Bits → Bits
@@ -18,13 +19,13 @@ filled : Array Byte × Bits → Bits
       when count < 57 ∧ at + 8 ≤ #src
   src, Bits at hold count  ↦ each_filled src at hold count
 
-each_filled : Array Byte × ℤ × Long × (0‥64) → Bits
+each_filled : Array Byte × ℕ × Long × (0‥64) → Bits
   src, at, hold, count  ↦
       each_filled src (at + 1) (hold ∨ ((item_at src at mod Long) ≪ count)) (count + 8)
       when count < 57 ∧ at < #src
   _, at, hold, count    ↦ Bits at hold count
 
-taken : Bits × (0‥31) → ℤ × Bits ✗ BadPack
+taken : Bits × (0‥31) → ℕ × Bits ✗ BadPack
   Bits at hold count, n  ↦ (residue (hold mod Few) mod 2^n, Bits at (hold ≫ n) (count - n))
       when n ≤ count
   _, _                   ✗ CutShort
@@ -32,22 +33,67 @@ taken : Bits × (0‥31) → ℤ × Bits ✗ BadPack
 bits_place : Bits → ℤ
   bits ↦ bits.at - bits.count / 8
 
-whole_place : Bits → ℤ ✗ BadPack
-  bits  ↦ bits_place bits   when residue (bits.hold mod Few) mod 2^(bits.count mod 8) = 0
+next_place : Bits → ℕ ✗ BadPack
+  bits ↦ not_before_start (bits_place bits)
+
+not_before_start : ℤ → ℕ ✗ BadPack
+  at  ↦ at   when at ≥ 0
+  at  ✗ BadPack at "more bits are held than were read"
+
+whole_place : Bits → ℕ ✗ BadPack
+  bits  ↦ next_place bits   when residue (bits.hold mod Few) mod 2^(bits.count mod 8) = 0
   bits  ✗ BadPack (bits_place bits) "the bits left over are not zero"
 
-bits_out : (Array Byte)¹ × ℤ → BitsOut
-  out, used ↦ BitsOut {out, used, hold = 0, count = 0}
+bits_out : ℕ → BitsOut
+  room ↦ BitsOut {out = array (room + 8) 0, space = room + 8, used = 0, hold = 0, count = 0}
+
+with_room : BitsOut × ℕ → BitsOut
+  BitsOut out space used hold count, more  ↦ BitsOut {out, space, used, hold, count}
+      when used + more + 8 ≤ space
+  BitsOut out space used hold count, more  ↦ BitsOut {
+      out = copied_in (array (space * 2 + more + 8) 0) 0 (freeze out) 0 used,
+      space = space * 2 + more + 8,
+      used,
+      hold,
+      count}
 
 put_bits : BitsOut × ℤ × (0‥48) → BitsOut
-  BitsOut out used hold count, n, size ↦ (hold ∨ ((n mod Long) ≪ count)) ▷ (now ↦ BitsOut {
+  BitsOut out space used hold count, n, size  ↦ put_now (BitsOut out space used hold count) n size
+      when used + 8 ≤ space
+  to, n, size                                 ↦ put_now (with_room to 0) n size
+
+put_now : BitsOut × ℤ × (0‥48) → BitsOut
+  BitsOut out space used hold count, n, size ↦ (hold ∨ ((n mod Long) ≪ count)) ▷ (now ↦ BitsOut {
       out = store64 out used now,
+      space,
       used = used + (count + size) / 8,
       hold = now ≫ ((count + size) / 8 * 8),
       count = (count + size) mod 8})
 
-padded_bits : BitsOut → (Array Byte)¹ × ℤ
-  BitsOut out used hold count ↦ (store64 out used hold, used + (count + 7) / 8)
+padded : BitsOut → BitsOut
+  to ↦ with_room to 0 ▷ (BitsOut out space used hold count ↦ BitsOut {
+      out = store64 out used hold,
+      space,
+      used = used + (count + 7) / 8,
+      hold = 0,
+      count = 0})
+
+put_bytes : BitsOut × Array Byte → BitsOut
+  to, b ↦ with_room (padded to) (#b) ▷ (BitsOut out space used hold count ↦ BitsOut {
+      out = copied_in out used b 0 (#b),
+      space,
+      used = used + #b,
+      hold,
+      count})
 
 bits_held : BitsOut → Array Byte
-  to ↦ padded_bits to ▷ (out, used ↦ part (freeze out) 0 used)
+  to ↦ padded to ▷ (BitsOut out _ used _ _ ↦ part (freeze out) 0 used)
+
+bits_mark : BitsOut → BitsOut × BitsMark
+  BitsOut out space used hold count ↦
+      (BitsOut {out, space, used, hold, count}, BitsMark {used, hold, count})
+
+cut_back : BitsOut × BitsMark → BitsOut
+  BitsOut out space now _ _, BitsMark used hold count  ↦ BitsOut {out, space, used, hold, count}
+      when used ≤ now
+  to, _  ↦ to
