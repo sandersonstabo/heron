@@ -522,7 +522,7 @@ markup = html_of rows
 
 Here `markup` is `<tbody><tr><td>A &amp; B</td></tr></tbody>`. With `Element "textarea" [] []` the same input gives a single text node containing `<td>A & B`.
 
-`Template` holds the template contents. `Foreign` records the namespace and corrected local name. Attributes keep their qualified spelling, such as `xlink:href`. An `Order` is a processing instruction. The tree has no live DOM, script execution, shadow roots, patch targets or log of parse errors.
+`Template` holds the template contents. `Foreign` records the namespace and corrected local name. Attributes keep their qualified spelling. For a foreign element, `foreign_attribute "xlink:href"` gives `Some (Xlink, "href")`. Unnamespaced attributes give `None`. An `Order` is a processing instruction. The tree has no live DOM, script execution, shadow roots, patch targets or log of parse errors.
 
 The stack of open elements holds up to 512 frames, including the document elements. At that depth a new element closes the current one first. The list of active formatting elements also keeps at most 512 entries since the last marker. Trees past those limits can differ from an unlimited parse. Use `tokens` for source order.
 
