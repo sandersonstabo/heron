@@ -16,6 +16,7 @@ use std/protocol/ip
 use std/system/tcp
 use std/format/json
 use std/language/sql
+use std/number/integer (whole)
 
 Post = Post {title : Text, size : ℤ}
 
@@ -24,13 +25,20 @@ main : List Text → Task 𝟙 ✗ Text needs listen_at, listening_place, Server
     door  ← Place loopback_v4 0 @ listen_at ▷ (✗ e ✗ net_explained e)
     place ← door @ listening_place
     ← ((place ▷ (Some p ↦ decimal p.port; None ↦ "?")) ⧺ "\\n") @ print
-    ← (serving_within door 1500 given respond = answered) ▷ (✗ e ✗ net_explained e)
+    ← (((serving_within door 1500 given respond = answered) given body_policy = policy) given accept_piece = accumulated) ▷ (✗ e ✗ net_explained e)
+
+policy : Request → Task BodyPolicy
+  r ⇒ ! r.path ▷ ("/tiny" ↦ Buffered 3; "/stream" ↦ InPieces 2000000 []; _ ↦ Buffered 1000000)
+
+accumulated : Request × Array Byte → Task (Array Byte) ✗ Response
+  r, part ⇒ ! bytes (decimal ((whole (request_text r) ▷ (n ↦ n; ✗ _ ↦ 0)) + #part))
 
 answered : Request → Task Response
   request ⇒ ! routed request.path request
 
 routed : Text × Request → Response
   "/", _           ↦ html_response 200 (page "Guests" ["Ada <3", "Bo"])
+  "/stream", request ↦ text_response 200 (request_text request)
   "/bytes", request ↦ text_response 200 (to_hex request.content)
   "/empty", _  ↦ text_response 204 "body"
   "/cached", _ ↦ ByteResponse 304 [("Content-Length", "3")] [0, 128, 255]
@@ -80,6 +88,15 @@ row : Text → Html
   }
   const head = Buffer.from("POST /bytes HTTP/1.1\r\nHost: localhost\r\nContent-Length: 256\r\n\r\n");
   const last = Buffer.from("POST /bytes HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n");
+  const rejected = /^HTTP\/1.1 413 [^]*connection: close\r\n\r\n/u;
+  const oversized = Buffer.from("POST /tiny HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2000000\r\nExpect: 100-continue\r\n\r\n");
+  expect(await exchange(port, [oversized])).toMatch(rejected);
+  expect(await exchange(port, [oversized, Buffer.alloc(2_000_000)])).toMatch(rejected);
+  const pieces = (path: string) => Buffer.from(`POST /${path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n`);
+  expect(await exchange(port, [pieces("tiny")])).toMatch(rejected);
+  expect(await exchange(port, [pieces("stream")])).toMatch(/\r\n\r\n4$/u);
+  const upload = await fetch(base + "/stream", { method: "POST", body: Buffer.alloc(1_500_000) });
+  expect(await upload.text()).toBe("1500000");
   const stalled = exchange(port, [head, body.subarray(0, 1)]);
   for (const n of [0, 1, 127, 255, 256]) {
     const result = await exchange(port, [head, body.subarray(0, n), body.subarray(n), last]);
