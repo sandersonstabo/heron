@@ -1,58 +1,8 @@
 # Changes
 
-## Unreleased
+## 0.3.0
 
-- [search](search.md) finds text in files and folders. It reads nested
-  `.gitignore` files and can show context, counts, paths or JSON.
-- `std/data/bytes` adds `fold_matching_lines` and `count_matching_lines`.
-  Literal searches check eight positions together. `required_text` in
-  `std/text/regex` can rule out lines before matching.
-- `std/text/regex` adds `literal`, `whole_words` and `ignoring_case`.
-  Matching reuses a bounded cache. Use `matches_bytes` or `count_matches`
-  on bytes and `cursor`, `feed` and `finished` across reads. Patterns above
-  100,000 expanded steps now give `RegexWrong`.
-- `decoded_at` in `std/data/bytes` reads one UTF-8 character and its byte
-  length, replacing malformed input as `lossy_text` does.
-- Declare short names, clusters and repeatable options with
-  `declared_arguments` in `std/system/arguments`. In `search`, try `-iwC2`.
-- `write_stdout` in `std/system/terminal` reports failed writes. A broken
-  pipe or a full output file now makes `search` stop with status 2.
-- `open_below` in `std/system/file` opens a regular file by its byte path
-  under an open folder, refusing links and paths outside that folder.
-- `heron test examples/usage --profile=release` now works. Put compiler
-  options before or after the inputs to `test` and `build`. For `run` and
-  `dev`, words after the file still go to the program.
-- `checked_arguments` in `std/system/arguments` reports unknown and repeated
-  options, missing values and values given to flags. `usage` uses it.
-- `clip`, `pad_left` and `pad_right` in `std/text/graphemes` work in terminal
-  cells. Compiler excerpts keep combining marks and joined emoji together.
-- `std/data/largest` keeps the best entries as they arrive. Equal entries
-  keep their original order.
-- `std/system/file` can read raw byte names and allocated disk blocks with
-  `disk_entry` and `disk_folders`. The [usage example](usage.md) shows which
-  files and folders take the most space and estimates how much can be rebuilt.
-- HTTP clients can share a bounded pool and set one deadline, a body limit
-  and rules for redirects and destinations with `http.ask_with`. A redirect
-  never goes from HTTPS to plain HTTP.
-- HTTP servers can limit bodies by route and handle uploads in pieces.
-- A full `http.start_server` listens briefly after answering 503, so a
-  request that arrives late no longer resets the connection and hides it.
-- PostgreSQL checks keep column types across row locks. Refreshing asks only
-  for missing descriptions and needs no right to create a database.
-- `heron upgrade` no longer fails with HTTP 403 on networks where many
-  people share one address. It finds the newest version through the
-  release page, as the installer does, not through GitHub's limited API. A
-  mirror in `HERON_RELEASES` must answer `latest` with a redirect to
-  `tag/v1.2.3`. A list of releases is no longer read.
-- Read HTML from bytes or pieces of text, parse documents and fragments,
-  and write trees with `std/language/html/tree`.
-- The compiler proves more on its own. It uses what earlier array operations
-  and checks have shown, the lengths of tables, what a function's result
-  guarantees and the steps of private loops. In Heron's own code 2,862
-  places remain that it cannot prove, down from 3,785. Every program keeps
-  its checks at run time.
-
-### Breaking changes
+### Breaking changes since 0.2.0
 
 Run `heron fix` on old imports and names. `heron check` shows the new
 spelling at the old name. The following changes may need a decision.
@@ -109,6 +59,58 @@ Imports for shared choices come from `std/protocol/options`.
 - JPEG `encode_with` takes `FullChroma`, `HalfChroma`. SQLite file `records`
   takes `ByRowId`, `ByKey`. Huffman `table_of` takes `CompleteTable`,
   `AllowIncomplete`.
+
+### What's new
+
+- [search](search.md) finds text in files and folders. It reads nested
+  `.gitignore` files and can show context, counts, paths or JSON.
+- `std/data/bytes` adds `fold_matching_lines` and `count_matching_lines`.
+  Literal searches check eight positions together. `required_text` in
+  `std/text/regex` can rule out lines before matching.
+- `std/text/regex` adds `literal`, `whole_words` and `ignoring_case`.
+  Matching reuses a bounded cache. Use `matches_bytes` or `count_matches`
+  on bytes and `cursor`, `feed` and `finished` across reads. Patterns above
+  100,000 expanded steps now give `RegexWrong`.
+- `decoded_at` in `std/data/bytes` reads one UTF-8 character and its byte
+  length, replacing malformed input as `lossy_text` does.
+- Declare short names, clusters and repeatable options with
+  `declared_arguments` in `std/system/arguments`. In `search`, try `-iwC2`.
+- `write_stdout` in `std/system/terminal` reports failed writes. A broken
+  pipe or a full output file now makes `search` stop with status 2.
+- `open_below` in `std/system/file` opens a regular file by its byte path
+  under an open folder, refusing links and paths outside that folder.
+- `heron test examples/usage --profile=release` now works. Put compiler
+  options before or after the inputs to `test` and `build`. For `run` and
+  `dev`, words after the file still go to the program.
+- `checked_arguments` in `std/system/arguments` reports unknown and repeated
+  options, missing values and values given to flags. `usage` uses it.
+- `clip`, `pad_left` and `pad_right` in `std/text/graphemes` work in terminal
+  cells. Compiler excerpts keep combining marks and joined emoji together.
+- `std/data/largest` keeps the best entries as they arrive. Equal entries
+  keep their original order.
+- `std/system/file` can read raw byte names and allocated disk blocks with
+  `disk_entry` and `disk_folders`. The [usage example](usage.md) shows which
+  files and folders take the most space and estimates how much can be rebuilt.
+- HTTP clients can share a bounded pool and set one deadline, a body limit
+  and rules for redirects and destinations with `http.ask_with`. A redirect
+  never goes from HTTPS to plain HTTP.
+- HTTP servers can limit bodies by route and handle uploads in pieces.
+- A full `http.start_server` listens briefly after answering 503, so a
+  request that arrives late no longer resets the connection and hides it.
+- PostgreSQL checks keep column types across row locks. Refreshing asks only
+  for missing descriptions and needs no right to create a database.
+- `heron upgrade` no longer fails with HTTP 403 on networks where many
+  people share one address. It finds the newest version through the
+  release page, as the installer does, not through GitHub's limited API. A
+  mirror in `HERON_RELEASES` must answer `latest` with a redirect to
+  `tag/v1.2.3`. A list of releases is no longer read.
+- Read HTML from bytes or pieces of text, parse documents and fragments,
+  and write trees with `std/language/html/tree`.
+- The compiler proves more on its own. It uses what earlier array operations
+  and checks have shown, the lengths of tables, what a function's result
+  guarantees and the steps of private loops. In Heron's own code 2,862
+  places remain that it cannot prove, down from 3,785. Every program keeps
+  its checks at run time.
 
 ## 0.2.0
 
