@@ -169,3 +169,26 @@ test.each(["finished", "expired"])("a bounded server stops accepting before the 
   expect(await active).toEqual(result === "finished" ? expect.stringMatching(/connection: close\r\n\r\ncomplete$/u) : "");
   expect(await server.until("\n")).toBe(result);
 });
+
+test("a bounded server that stops lets an upload in progress finish", async () => {
+  const root = write_files({ "server.heron": bounded });
+  const server = watched(build(join(root, "server.heron"), "build"), []);
+  const port = Number(await server.until("\n"));
+  const trigger = Number(await server.until("\n"));
+  await server.until("\n");
+  const upload = connect(port, "127.0.0.1");
+  const parts: Buffer[] = [];
+  const ended = new Promise<string>((resolve, reject) => {
+    upload.on("data", (part: Buffer) => parts.push(part));
+    upload.once("end", () => resolve(Buffer.concat(parts).toString("latin1")));
+    upload.once("error", reject);
+  });
+  const invited = new Promise<void>((resolve) => upload.once("data", () => resolve()));
+  upload.write("POST /quick HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhe");
+  await invited;
+  await exchange(trigger, []);
+  expect(await server.until("\n")).toBe("stopping");
+  upload.write("llo");
+  expect(await ended).toMatch(/100 Continue\r\n\r\nHTTP\/1.1 200 [^]*connection: close\r\n\r\nquick$/u);
+  expect(await server.until("\n")).toBe("finished");
+});
