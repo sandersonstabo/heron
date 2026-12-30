@@ -48,7 +48,7 @@
   and write trees with `std/language/html/tree`.
 - The compiler proves more on its own. It uses what earlier array operations
   and checks have shown, the lengths of tables, what a function's result
-  guarantees and the steps of private loops. In Heron's own code 2,868
+  guarantees and the steps of private loops. In Heron's own code 2,862
   places remain that it cannot prove, down from 3,785. Every program keeps
   its checks at run time.
 
