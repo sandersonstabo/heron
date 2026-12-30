@@ -1,15 +1,25 @@
 # Releasing Heron
 
-## Prepare 0.1.1
+## Choose the version
 
-1. Start from the latest main after the fixes have merged. Compare it with
-   `v0.1.0`. Keep this patch compatible with 0.1.0. Save breaking changes
-   for a minor release.
-2. Add `## 0.1.1` above `## 0.1.0` in [Changes](changes.md). Describe the
-   fixes and any action users need to take. Link to guides relative to
-   this directory. The release page adds the install command and beta
-   notice, so leave those out of the section.
-3. Change `current` in `src/tool/release.heron` to `"0.1.1"`. Update the
+Before 1.0, reserve patch releases for compatible fixes. If a program that
+worked on the previous release needs an edit, a library call changes its
+contract or a command changes incompatibly, increase the minor number and
+reset the patch to zero. Use a minor release for new features too.
+
+This release is 0.2.0. Some 0.1.0 guards now need a rename, and calls such
+as the Snowflake maker need an extra argument. Calling it 0.1.1 would
+promise compatibility to users who take patch updates.
+
+## Prepare 0.2.0
+
+1. Compare the proposed release with `git log v0.1.0..HEAD` and review
+   the diff for changes users need to know about.
+2. Rename `## Unreleased` to `## 0.2.0` in [Changes](changes.md). Lead
+   with breaking changes and how to migrate, then new features and fixes.
+   Try every example. Link to guides relative to this directory. The release
+   page adds the install command and beta notice.
+3. Change `current` in `src/tool/release.heron` to `"0.2.0"`. Update the
    pinned installation and upgrade examples in [Install](install.md).
    Leave the old release notes and bootstrap compiler alone.
 4. With Node 24.11 or newer in the 24 series and pnpm 11, preview the notes
@@ -17,14 +27,14 @@
 
 ```sh
 pnpm install --frozen-lockfile
-node src/release/notes.ts v0.1.1
+node src/release/notes.ts v0.2.0
 pnpm build
 build/heron version
 pnpm test
 ```
 
 Check that the preview contains only the new section, that documentation
-links use `blob/v0.1.1/`, and that the compiler prints `heron 0.1.1`.
+links use `blob/v0.2.0/`, and that the compiler prints `heron 0.2.0`.
 Merge the release preparation and wait for Check to pass on main.
 
 ## Publish and verify
@@ -41,8 +51,8 @@ git show origin/main:src/tool/release.heron
 Once the commit and version are correct, publish by pushing just the tag.
 
 ```sh
-git tag -a v0.1.1 origin/main -m 'Heron 0.1.1'
-git push origin refs/tags/v0.1.1
+git tag -a v0.2.0 origin/main -m 'Heron 0.2.0'
+git push origin refs/tags/v0.2.0
 ```
 
 Watch Release in GitHub Actions. It checks the tagged tree, compares the
