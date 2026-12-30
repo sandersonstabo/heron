@@ -4278,6 +4278,14 @@ example : ℤ × 1‥ → ℤ
   x, n ↦ x mod n
 ```
 
+## REPEATED_USE
+
+Group: clearer
+
+Two `use` lines take names from the same module.
+
+Fix: take the names together, as in `use std/number/integer (smaller, larger)`.
+
 ## RESULT_DROPPED
 
 Group: rules
