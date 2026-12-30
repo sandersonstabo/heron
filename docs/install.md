@@ -82,7 +82,8 @@ system roots or the CA bundle named by `SSL_CERT_FILE`.
 
 ## Build from source
 
-Start with Git, Node.js 24.11 or newer in the 24 series, and pnpm 11.
+Start with Git, Node.js 24.11 or newer in the 24 series, pnpm 11 and
+`cmp` (on minimal Fedora, install `diffutils`).
 The repository includes a bootstrap compiler. To build the same three
 stages as the release workflow, run the following in a Linux x86-64 shell.
 
