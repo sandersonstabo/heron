@@ -229,7 +229,7 @@ settings_from : List Text → Settings ✗ Text
 | `language/markdown/text` | `markdown_text` writes the tree as Markdown again |
 | `language/markdown/tree` | Markdown as a tree: `read_markdown` with GitHub's tables, strikethrough, task lists and bare links, `read_commonmark` without them, and `plain_words` |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
-| `number/decimal` | Exact decimals with seven ways of rounding, division and roots to as many places as asked, sharing an amount out, and money-like output. `over` fails with `DividedByZero` from `number/rational`. `read_decimal` takes exponents up to 6176, as far as decimal128 goes, so a short text cannot ask for endless digits |
+| `number/decimal` | Exact decimals with seven rounding modes. Comparisons and `show_scientific` never expand the scale. Addition, subtraction, sums, division, roots, rounding, rational conversions and fixed-point output can fail with `TooManyPlaces` when the scale would require more than 16,384 extra decimal places. `with_digits` needs a positive precision. `over` also fails with `DividedByZero`. `read_decimal` accepts exponents up to 6176 |
 | `number/elementary` | `exp`, `log`, `sin`, `cos`, `tan`, `pow`, `hypotenuse` and their relatives, rounded to the nearest float |
 | `number/exact_matrix` | Matrices of fractions and whole numbers without rounding: determinants, reduced rows, equations, null spaces, characteristic polynomials and the Hermite form. Rows of different lengths and sizes that do not fit fail with `WrongShape` |
 | `number/float` | Reading and writing floats in the fewest digits that read back the same, the comparisons IEEE 754 leaves open, the next float up or down, powers of two and exact remainders |
