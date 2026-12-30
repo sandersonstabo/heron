@@ -20,7 +20,7 @@ _ ← signal @ next_signal
 drained ← http.stop_server server 30000
 ```
 
-Start and stop the server from its owning script. Starting needs `http.Server`, `sleep` and the route’s ports. Stopping needs `http.stop_listening` and `steady_time`. It shuts down the listener, closes idle connections and stops reading incomplete requests. Each running handler can finish its response before the connection closes. The result is `True` when all connections have closed or `False` when time ran out and the remaining handlers were stopped. Give it zero milliseconds to stop immediately. See [links](../examples/links/main.heron) for the full signal handling.
+Start and stop the server from its owning script. Starting needs `http.Server`, `sleep` and the route’s ports. Stopping needs `http.stop_listening` and `steady_time`. It shuts down the listener, closes idle connections and stops reading incomplete heads. Once the head has arrived, the handler can finish reading the body and sending its response before the connection closes. The result is `True` when all connections have closed or `False` when time ran out and the remaining handlers were stopped. Give it zero milliseconds to stop immediately. See [links](../examples/links/main.heron) for the full signal handling.
 
 | Group | What it allows |
 |---|---|
@@ -247,7 +247,7 @@ settings_from : List Text → Settings ✗ Text
 | `number/tables` | Constants in two floats each, for the functions above |
 | `number/twofold` | A number as the sum of two floats, about 32 digits |
 | `protocol/dns` | DNS messages with every common kind of record, names, EDNS, and what a DNSSEC signature covers |
-| `protocol/http` | A server with a request deadline (`serving_within` in milliseconds) and raw `Request.content` alongside UTF-8 `body`, and a client for `http://` and `https://`: `fetch` and `ask_for` for text, `ask_bytes` for bytes, `ask_within` for bytes up to a limit |
+| `protocol/http` | A server with a request deadline (`serving_within` in milliseconds) and raw `Request.content` alongside UTF-8 `body`, and a client for `http://` and `https://`: `fetch` and `ask_for` for text, `ask_bytes` for bytes, `ask_with` for a deadline, body limit, redirect and destination rules and a connection pool |
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
 | `protocol/mqtt` | MQTT 3.1.1 and 5: packets, topics, and delivery at each level. Start with `session` for MQTT 3 or `session_for V5` for MQTT 5. MQTT 3 answers unknown packet ids without a reason code. Its `send` returns `None` for an invalid topic, an oversized message or properties. Its writer refuses properties, including wills, with `BadPacket` |
 | `protocol/mysql` | MySQL as a state machine: login, also with the password sealed by the server's key (`seal`), queries, prepared statements, and values as text and as bytes |
@@ -434,7 +434,33 @@ guests_named : Maybe Text × List ℤ → Query
 
 A reader is an ordinary function, so a program can have its own. `grammar.md` says how one works, and how its text is laid out.
 
+## HTTP requests
+
+`http.fetch url` gets a text response over HTTP or HTTPS. Like `ask_for` and `ask_bytes`, it uses `http.defaults`. The whole exchange gets 30 seconds, the response body at most 10 MiB. There is no shared pool. Redirects come back as responses. All destinations, including local addresses, are allowed. For user-supplied URLs, set a rule that checks both the URL and the actual address.
+
+```heron
+policy = http.defaults {
+    timeout = 6000,
+    most = 524288,
+    redirects = 2,
+    allowed = (target, place ↦ target.scheme = "https" ∧ place.port = 443 ∧ public place.address)}
+reply ← http.ask_with policy "GET" url [("accept", "text/html")] []
+```
+
+Supply your own `public` predicate. The client tests each candidate before connecting and tests the peer again before reusing a connection. With a positive redirect allowance it follows 301, 302, 303, 307 and 308, resolving relative locations and dropping caller headers on a change of origin. A redirect can still forward a request body. The byte limit applies to each reply. One deadline in milliseconds covers waiting for a pool slot, name lookup, connection, TLS, headers and body across the chain. `HttpWrong` distinguishes a deadline (408), oversized reply (413), exhausted redirects (310) and denied destination (403) from a received `Answer` with the same status.
+
+For repeated calls, create `pool ← http.connection_pool 8` once and pass `policy {pool = Some pool}` to each call. This bounds active and idle connections together. A completed persistent response can leave a connection ready for the same origin. The client does not automatically replay a failed request. Call `http.close_pool pool` when the callers are done.
+
 ## HTTP bodies
+
+The server calls `http.body_policy` with the request head and empty content before collecting the body or sending 100 Continue. The default is `Buffered 10485760`. To set a limit per route, bind the port alongside `respond`. For example, with `use std/protocol/http` and a handler named `route`, use `((serve host port given respond = route) given body_policy = limits)`.
+
+```heron
+limits : Request → Task BodyPolicy
+  r ⇒ ! r.path ▷ ("/upload" ↦ InPieces 50000000 []; _ ↦ Buffered 65536)
+```
+
+For `InPieces limit initial`, also bind `accept_piece` to a script of type `Request × Array Byte → Task (Array Byte) ✗ Response`. Each call gets the previous state in `request.content` and the next bytes separately. Return the next state, or fail with a response to end the upload. On completion `respond` receives the final state in place of the original bytes. Keep the state small and arrange cleanup for interrupted uploads. Both modes reject an oversized declared length or a piece that crosses the limit with 413 and `Connection: close`.
 
 `request.content` holds the original bytes. Use `request_text request` in place of `request.body` to decode UTF-8 on demand. Each malformed sequence uses the same replacement rule as `lossy_text`. Use `text_of_bytes request.content` to reject malformed text.
 
@@ -486,7 +512,7 @@ badges : ℤ → Plan BadgeRow
 
 A hole binds a value. For a separate file, put the same row name and bar in the file, replace the hole with `$1`, and write `use pg "badges.sql" as badges`. Consecutive parameter numbers give a function in parameter order. Use one style per statement. Add `as name` for calculated fields. For a mutation without returned rows, write `Command |` and expect `Plan 𝟙`.
 
-The reader understands `create table`, aliases, inner, outer and cross joins, projections, boolean and arithmetic expressions, comparisons, grouping by columns, ordering, limits, `count`, `min`, `max`, `avg`, `sum`, `coalesce`, `insert into … (…) values …`, `update`, `delete` and `returning`. A primary key or `not null` proves a required field until an outer join can remove its row. An aggregate over an empty input can give null, except for `count`. Use `Maybe` for nullable fields. SQL integer widths all use ℤ with range checking before binding. Use F64 for float8, Bool for boolean, Text for text and varchar, Array Byte for bytea, Uuid for uuid, Day for date, Instant for timestamptz at whole microseconds, Decimal for finite numeric and Json for jsonb. One-dimensional arrays use `List (Maybe A)`. Name each column explicitly.
+The reader understands `create table`, aliases, inner, outer and cross joins, projections, boolean and arithmetic expressions, comparisons, grouping by columns, ordering, limits, `count`, `min`, `max`, `avg`, `sum`, `coalesce`, `insert into … (…) values …`, `update`, `delete` and `returning`. PostgreSQL row locks (`FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE`, optional `OF` and `NOWAIT` or `SKIP LOCKED`) preserve the projection types. An update or delete can compare a column with a single-column subquery of the same type, as in the [Links queue](../examples/links/queries/claim.sql). A primary key or `not null` proves a required field until an outer join can remove its row. An aggregate over an empty input can give null, except for `count`. Use `Maybe` for nullable fields. SQL integer widths all use ℤ with range checking before binding. Use F64 for float8, Bool for boolean, Text for text and varchar, Array Byte for bytea, Uuid for uuid, Day for date, Instant for timestamptz at whole microseconds, Decimal for finite numeric and Json for jsonb. One-dimensional arrays use `List (Maybe A)`. Name each column explicitly.
 
 ### Apply a PostgreSQL migration
 
@@ -502,13 +528,15 @@ After later migrations, keep the schema input up to date with the resulting `cre
 
 ### Refresh a query
 
-For an expression outside this subset, save the numbered query with its row name in a file. Run the following from the repository, using the path to a local PostgreSQL Unix socket and the name of a role that can create databases. Use a disposable server you control. The command executes the supplied schema in a fresh database based on template0. It sends Parse and Describe for each query, then drops the database. It reads PGPASSWORD from the environment when needed.
+For an expression outside this subset, save the numbered query with its row name in a file. Point the tool at a local database already migrated to match the schema file. It reads `PGDATABASE` (default `postgres`) and `PGPASSWORD`. It sends Parse and Describe, never the schema or an Execute. The role needs no permission to create a database.
 
 ```sh
-heron run tools/refresh_postgres.heron /run/postgresql/.s.PGSQL.5432 postgres schema.sql queries.pg picked.sql
+PGDATABASE=notes heron run tools/refresh_postgres.heron /run/postgresql/.s.PGSQL.5432 notes schema.sql queries.pg picked.sql
 ```
 
-Check in `queries.pg` and add `use "queries.pg" as saved`. Change the binding to `reader pg = checked_query schema saved`. The file identifies the schema and statement text byte for byte after trimming the statement's outer whitespace. Changed SQL or a changed schema needs another refresh. Server descriptions give column names and types, but cannot prove non-nullability. Use `Maybe` for every described field. The driver verifies names, order and type numbers before execution and checks the binary portal before decoding. A changed database can still reject a statement, or send a null where the checked schema promised a value.
+Supply one or more query files. A matching entry needs no connection. Each successful refresh is saved before the next file, preserving other entries for the same schema. Entries are keyed by SQL, so older versions can coexist. A schema change invalidates the entire cache. Supply all queries that need descriptions again.
+
+Check in `queries.pg` and add `use "queries.pg" as saved`. Change the binding to `reader pg = checked_query schema saved`. The file identifies the schema and statement text byte for byte after trimming the statement's outer whitespace. Changed SQL or a changed schema needs another refresh. Server descriptions give column names and types, but cannot prove non-nullability. Use `Maybe` for every described field. Apply `converted plan convert` to check each decoded row. Inside `convert`, `required "label" row.label` returns the value or fails with the column name. A failed conversion aborts the transaction. The driver verifies names, order and type numbers before execution and checks the binary portal before decoding. A changed database can still reject a statement, or send a null where the checked schema promised a value.
 
 ### Connections and transactions
 

@@ -58,14 +58,14 @@ HEAD on a page or health check returns the GET headers without a body. Check `GE
 
 ## Change a query
 
-Keep each statement in [queries](../examples/links/queries) and import it through the reader in [store.heron](../examples/links/store.heron). For each new numbered migration, add it to the ledger script and append its text to the reader expression in the same order. The catalog understands simple `ALTER TABLE … ADD COLUMN` statements. For full-text search, the queue, bulk import, registration lock and login counter, refresh the saved descriptions against a disposable PostgreSQL server with permission to create databases.
+Keep each statement in [queries](../examples/links/queries) and import it through the reader in [store.heron](../examples/links/store.heron). For each new numbered migration, add it to the ledger script and append its text to the reader expression in the same order. The catalog understands simple `ALTER TABLE … ADD COLUMN` statements. The queue claim checks offline. For full-text search, bulk import, registration lock and login counter, refresh saved descriptions against a database with those migrations applied. The role needs no permission to create databases.
 
 ```sh
 cd examples/links
 schema=$(mktemp)
 cat migrations/*.sql > "$schema"
-heron run ../../tools/refresh_postgres.heron "$LINKS_SOCKET" postgres \
-  "$schema" checked.pg queries/claim.sql queries/limit.sql \
+PGDATABASE=links heron run ../../tools/refresh_postgres.heron "$LINKS_SOCKET" links \
+  "$schema" checked.pg queries/limit.sql \
   queries/search.sql queries/import.sql queries/lock.sql
 rm "$schema"
 heron check main.heron

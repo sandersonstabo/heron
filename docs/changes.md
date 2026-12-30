@@ -97,6 +97,13 @@ heron run square.heron abc
 - Release pages now use these notes. After publication, Heron checks the
   public installation and build attestation on Debian, Ubuntu, Alpine
   and Fedora.
+- HTTP clients can share a bounded pool and set one deadline, a body limit and rules for redirects and destinations.
+- HTTP servers can limit bodies by route and handle uploads in pieces.
+- PostgreSQL checks preserve types across row locks. Refresh missing descriptions against a migrated database without creating one.
+- **Breaking change.** A guard cannot use a `where` name that also has an outer meaning.
+  Rename the binding to make the choice explicit. See `heron explain GUARD_SHADOWED`.
+- Use `aside` to run expensive pure work while other scripts continue.
+- `http.start_server` limits open connections and `http.stop_server` lets running requests finish up to a deadline.
 
 ## 0.1.0
 
