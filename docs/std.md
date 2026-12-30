@@ -227,7 +227,7 @@ settings_from : List Text → Settings ✗ Text
 | `number/half` | Numbers with 16 bits: `half_bits` and `float_of_half` |
 | `number/ieee` | The bits of a float, worked out exactly from whole numbers |
 | `number/integer` | Reading numbers, other bases, powers and roots |
-| `number/matrix` | Matrices of floats: products, equations, inverses, Cholesky, QR, least squares, eigenvalues and singular values |
+| `number/matrix` | Matrices of floats: products, equations, inverses, Cholesky, QR, least squares, eigenvalues and singular values. Sizes that do not fit and equations without one answer fail with `NoAnswer`, and `item`, `row` and `column` give `None` outside the matrix |
 | `number/modular` | Inverses, powers and square roots modulo a number, remainders together, primes, factors, orders and logarithms |
 | `number/precise` | Whole-number arithmetic with a known error, for π, roots, exponentials, logarithms and angles to as many bits as asked |
 | `number/random` | xoshiro256++, PCG and ChaCha20 behind one type, from a seed: whole numbers without bias, floats, nine distributions, shuffles, samples and weighted choices |

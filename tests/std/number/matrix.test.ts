@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { answers_of } from "../../heron.ts";
 
 const program = String.raw`use std/number/matrix as m
-use std/number/matrix (Halves, Matrix, Singular, Turned)
+use std/number/matrix (Halves, Matrix, NoAnswer, Singular, Turned)
 use std/number/float (read_float, show_float)
 use std/data/array (list_of, array_of)
 use std/text/text (split)
@@ -19,21 +19,21 @@ row_text : List F64 → Text
 shown : Matrix → Text
   a ↦ join (map (m.to_rows a) row_text) "/"
 
-read : Text → Matrix
+read : Text → Matrix ✗ NoAnswer
   t ↦ m.from_rows (map (split t "/") (line ↦ map (split line " ") number))
 
 answered : Text → Text
-  line ↦ split line "|" ▷ ([name, a, b] ↦ asked name (read a) (read b); _ ↦ "")
+  line ↦ split line "|" ▷ ([name, a, b] ↦ asked name (read a) (read b) ▷ (t ↦ t; ✗ _ ↦ "none"); _ ↦ "")
 
-asked : Text × Matrix × Matrix → Text
+asked : Text × Matrix × Matrix → Text ✗ NoAnswer
   "times", a, b    ↦ shown (m.times a b)
-  "solve", a, b    ↦ m.solve a b ▷ (x ↦ shown x; ✗ _ ↦ "none")
-  "inverse", a, _  ↦ m.inverse a ▷ (x ↦ shown x; ✗ _ ↦ "none")
+  "solve", a, b    ↦ shown (m.solve a b)
+  "inverse", a, _  ↦ shown (m.inverse a)
   "det", a, _      ↦ row_text [m.determinant a, m.trace a, m.size_of a]
   "power", a, _    ↦ shown (m.power a 5)
-  "chol", a, _     ↦ m.cholesky a ▷ (x ↦ shown x; ✗ _ ↦ "none")
+  "chol", a, _     ↦ shown (m.cholesky a)
   "qr", a, _       ↦ m.orthogonal a ▷ (Halves q r ↦ shown q ⧺ "|" ⧺ shown r)
-  "least", a, b    ↦ m.least_squares a b ▷ (x ↦ shown x; ✗ _ ↦ "none")
+  "least", a, b    ↦ shown (m.least_squares a b)
   "sym", a, _      ↦ m.symmetric a ▷ (Turned w v ↦ row_text (list_of w) ⧺ "|" ⧺ shown v)
   "svd", a, _      ↦ m.singular a ▷ (Singular u s v ↦ shown u ⧺ "|" ⧺ row_text (list_of s) ⧺ "|" ⧺ shown v)
   "rank", a, _     ↦ decimal (m.rank a)
@@ -54,6 +54,11 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
     ["solve|1.0 2.0/2.0 4.0|1.0/2.0", "none"],
     ["inverse|4.0 0.0/0.0 0.5|0.0", "0.25 0.0/0.0 2.0"],
     ["least|1.0 0.0/0.0 2.0/0.0 0.0|3.0/4.0/9.0", "3.0/2.0"],
+  ],
+  "rows and shapes that do not fit": [
+    ["det|1.0 2.0/3.0|0.0", "none"],
+    ["times|1.0 2.0|3.0 4.0", "none"],
+    ["power|1.0 2.0|0.0", "none"],
   ],
   "factors": [
     ["chol|4.0 2.0/2.0 10.0|0.0", "2.0 0.0/1.0 3.0"],
