@@ -6,6 +6,7 @@ import { compiler, run, watched, write_files } from "../../heron.ts";
 const echo = `use std/data/bytes (joined)
 use std/data/map as m
 use std/http/fields
+use std/protocol/options
 use std/http/h2 as h2
 use std/http/message
 use std/protocol/ip
@@ -55,12 +56,12 @@ replied : Server × ℤ × Ask × Array Byte → Server
       _ ↦ echoed server id ask body ▷ (server ↦ server; ✗ h2.NotNow _ ↦ server))
 
 whole : Server × ℤ × Array Byte → Server
-  server, id, b ↦ (h2.send_head server.h id (Response {status = 200, fields = []}) False ▷ (h, head ↦ h2.send_content h id b True ▷ (h, rest ↦ server {h, out = rest ∷ head ∷ server.out}))) ▷ (server ↦ server; ✗ h2.NotNow _ ↦ server)
+  server, id, b ↦ (h2.send_head server.h id (Response {status = 200, fields = []}) MoreComing ▷ (h, head ↦ h2.send_content h id b FinalPiece ▷ (h, rest ↦ server {h, out = rest ∷ head ∷ server.out}))) ▷ (server ↦ server; ✗ h2.NotNow _ ↦ server)
 
 echoed : Server × ℤ × Ask × Array Byte → Server ✗ h2.NotNow
   server, id, ask, body ↦
-      with_bytes server (h2.send_head server.h id (Response {status = 200, fields = [("x-path", ask.path), ("Connection", "gone")]}) False) ▷ (server ↦
-      with_bytes server (h2.send_content server.h id body False) ▷ (server ↦
+      with_bytes server (h2.send_head server.h id (Response {status = 200, fields = [("x-path", ask.path), ("Connection", "gone")]}) MoreComing) ▷ (server ↦
+      with_bytes server (h2.send_content server.h id body MoreComing) ▷ (server ↦
       with_bytes server (h2.send_trailers server.h id [("x-size", decimal (#body))])))
 `;
 

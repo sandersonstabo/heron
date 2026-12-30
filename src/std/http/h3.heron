@@ -3,6 +3,7 @@ gives H3, Settings ⊎, Event ⊎, Act ⊎, NotNow ⊎, usual_settings, h3_clien
     send_trailers, send_message, promise, allow_pushes, cancel_push, cancel, shut_down,
     peer_settings
 
+use std/protocol/options
 use std/data/bytes (joined)
 use std/data/map as tree
 use std/data/map (Map)
@@ -155,7 +156,7 @@ peer_settings : H3 → Maybe Settings
 
 hear : H3 × quic.Event → H3 × List Event × List Act
   h, e ↦ e ▷ (
-      quic.Got id b ends     ↦ heard h id b ends;
+      quic.Got id b ends     ↦ heard h id b (ends ▷ (True ↦ FinalPiece; False ↦ MoreComing));
       quic.WasReset id code  ↦ reset_heard h id code;
       quic.WantsStop id code ↦ stop_heard h id code;
       quic.GotMessage b      ↦ message_heard h b;
@@ -170,8 +171,11 @@ each_carried : quic.Quic × List Act × ℤ × List Act → quic.Quic × List Ac
       Say id b ends ↦ is_kept kept id ▷ (
           True  ↦ each_carried c rest now (a ∷ kept);
           False ↦ opened_to c id ▷ (
-              Some c ↦
-                  each_carried (quic.send c id b ends ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c)) rest now kept;
+              Some c ↦ each_carried
+                  (quic.send c id b (ends ▷ (True ↦ FinalPiece; False ↦ MoreComing)) ▷ (
+                      c               ↦ c;
+                      ✗ quic.NotNow _ ↦ c))
+                  rest now kept;
               None   ↦ each_carried c rest now (a ∷ kept)));
       Wipe id code  ↦
           each_carried (quic.reset c id code ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c)) rest now kept;
@@ -189,7 +193,9 @@ opened_to : quic.Quic × ℤ → Maybe quic.Quic
   shrinks c, id ↦ id / 4 - quic.opened_count c id
   c, id  ↦ quic.is_opened c id ▷ (
       True  ↦ Some c;
-      False ↦ quic.open_stream c (id mod 4 < 2) ▷ (c, _ ↦ opened_to c id; ✗ quic.NotNow _ ↦ None))
+      False ↦ quic.open_stream c (id mod 4 < 2 ▷ (True ↦ quic.TwoWay; False ↦ quic.OneWay)) ▷ (
+          c, _            ↦ opened_to c id;
+          ✗ quic.NotNow _ ↦ None))
 
 is_own : H3 × ℤ → Bool
   h, id ↦ (id mod 2 = 0) = h.client
@@ -213,8 +219,8 @@ new_stream : H3 × Var → Stream
 stream_of : H3 × Var → Stream
   h, id ↦ tree.find h.streams id ▷ (Some s ↦ s; None ↦ new_stream h id)
 
-heard : H3 × ℤ × Array Byte × Bool → H3 × List Event × List Act
-  h, id, b, ends ↦ h.over ▷ (
+heard : H3 × ℤ × Array Byte × StreamEnd → H3 × List Event × List Act
+  h, id, b, mode ↦ h.over ▷ (
       True  ↦ (h, [], []);
       False ↦ as_var id ▷ (
           id         ↦ stream_of h id ▷ (s ↦
@@ -224,6 +230,7 @@ heard : H3 × ℤ × Array Byte × Bool → H3 × List Event × List Act
                               (s {kept = #s.kept = 0 ▷ (True ↦ b; False ↦ s.kept ⧺ b), over = ends})
                           ▷ (h ↦ (Some h, None); ✗ w ↦ (None, Some w)))));
           ✗ TooLarge ↦ turned (no_stream h)))
+      where ends = mode = FinalPiece
 
 no_stream : H3 → H3
   h ↦ broken h 0x102 "a stream has a number that cannot be"
@@ -551,8 +558,8 @@ section : H3 × ℤ × List Field → H3 × Array Byte ✗ NotNow
                   packer, inserts, b ↦ (say_on (h {packer}) 1 inserts, frame 1 b);
                   ✗ HpackWrong why   ✗ NotNow why))
 
-open_request : H3 × Ask × Bool → H3 × ℤ × List Act ✗ NotNow
-  h, ask, ends ↦ (
+open_request : H3 × Ask × StreamEnd → H3 × ℤ × List Act ✗ NotNow
+  h, ask, mode ↦ (
           h.client ∧ ¬ h.over ∧ h.leaving = None,
           ask.protocol ≠ None ∧ (h.peer ▷ (Some s ↦ ¬ s.tunnels; None ↦ True)))
       ▷ (
@@ -572,9 +579,10 @@ open_request : H3 × Ask × Bool → H3 × ℤ × List Act ✗ NotNow
                                   (Saying {part = Body, method = ask.method}))})
                       (Say id b ends))
               ▷ (h, acts ↦ (h, id, acts)))))
+      where ends = mode = FinalPiece
 
-send_head : H3 × ℤ × Response × Bool → H3 × List Act ✗ NotNow
-  h, id, response, ends ↦ (h.client, tree.find h.saying id) ▷ (
+send_head : H3 × ℤ × Response × StreamEnd → H3 × List Act ✗ NotNow
+  h, id, response, mode ↦ (h.client, tree.find h.saying id) ▷ (
       False, Some s ↦ s.part ≠ Head ▷ (
           True  ✗ NotNow "this stream has its answer";
           False ↦ section h id (response_fields response) ▷ (h, b ↦
@@ -582,6 +590,7 @@ send_head : H3 × ℤ × Response × Bool → H3 × List Act ✗ NotNow
                   (act (noted h id s (response.status < 200 ▷ (True ↦ Head; False ↦ Body)) ends)
                       (Say id b ends))));
       _, _          ✗ NotNow "this stream waits for no answer")
+      where ends = mode = FinalPiece
 
 noted : H3 × ℤ × Saying × Part × Bool → H3
   h, id, s, part, ends ↦ ends ∧ ¬ h.client ▷ (
@@ -593,11 +602,12 @@ saying_body : H3 × ℤ → Saying ✗ NotNow
       Some s ↦ s.part = Body ▷ (True ↦ s; False ✗ NotNow "this stream takes no content now");
       None   ✗ NotNow "this stream is not open")
 
-send_content : H3 × ℤ × Array Byte × Bool → H3 × List Act ✗ NotNow
-  h, id, content, ends ↦ saying_body h id ▷ (s ↦
+send_content : H3 × ℤ × Array Byte × StreamEnd → H3 × List Act ✗ NotNow
+  h, id, content, mode ↦ saying_body h id ▷ (s ↦
       acting
           (act (noted h id s Body ends)
               (Say id (#content = 0 ▷ (True ↦ nothing; False ↦ frame 0 content)) ends)))
+      where ends = mode = FinalPiece
 
 send_trailers : H3 × ℤ × List Field → H3 × List Act ✗ NotNow
   h, id, fields ↦

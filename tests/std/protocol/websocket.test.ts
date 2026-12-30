@@ -37,7 +37,7 @@ answered : Connection × Talk × Maybe (Array Byte) → Task 𝟙 ✗ NetError n
 turned : Talk × Array Byte → Talk × Array Byte
   Asking reader, b  ↦ h1.read_more reader b ▷ (
       reader, h1.RequestHead request _ _ ∷ _ ↦ ws.wanted_by request ▷ (
-          wanted ↦ ws.answer_to wanted (Some "echo") True ▷ (response, packing ↦ (Open (ws.web_server ws.usual_limits packing), h1.response_bytes response ▷ (b ↦ b; ✗ _ ↦ [])));
+          wanted ↦ ws.answer_to wanted (Some "echo") ws.NegotiateCompression ▷ (response, packing ↦ (Open (ws.web_server ws.usual_limits packing), h1.response_bytes response ▷ (b ↦ b; ✗ _ ↦ [])));
           ✗ ws.NotWebSocket _ ↦ (Over, []));
       reader, _ ↦ (Asking reader, []))
   Open socket, b    ↦ ws.read_more socket b ▷ (socket, events, out ↦ fold events (Open socket, out) heard)

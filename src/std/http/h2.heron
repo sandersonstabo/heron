@@ -1,7 +1,8 @@
-gives H2, Settings ⊎, Event ⊎, NotNow ⊎, usual_settings, h2_client, h2_server, read_more,
-    open_request, promise, send_head, send_content, send_trailers, unsent, consumed, reset, ping,
-    change_settings, shut_down, peer_settings, open_streams, code_name
+gives Initiator ⊎, H2, Settings ⊎, Event ⊎, NotNow ⊎, usual_settings, h2_client, h2_server,
+    read_more, open_request, promise, send_head, send_content, send_trailers, unsent, consumed,
+    reset, ping, change_settings, shut_down, peer_settings, open_streams, code_name
 
+use std/protocol/options
 use std/data/arriving
 use std/data/bytes (big_bytes, joined, same_at)
 use std/inner/numbers (big_number)
@@ -12,6 +13,8 @@ use std/http/inner/hpack
 use std/http/message
 use std/number/integer (hex)
 use std/text/text (split_once)
+
+Initiator = Peer ⊎ Local
 
 Word     = 0‥4294967295
 Settings = Settings {
@@ -453,7 +456,7 @@ begun : H2 × ℤ × Stream × Bool → H2 ✗ Wrong
 request_came : H2 × ℤ × List Field × Bool → H2 ✗ Wrong
   h, id, fields, ends ↦ h {last_peer = id} ▷ (h ↦ is_past h id ▷ (
       True  ↦ h;
-      False ↦ open_streams h False ≥ allowed_streams h ▷ (
+      False ↦ open_streams h Peer ≥ allowed_streams h ▷ (
           True  ↦ put_reset h id 7;
           False ↦ request_from fields ▷ (
               ask           ↦ size_stated ask.fields ▷ (
@@ -486,8 +489,9 @@ new_stream : H2 × Text → Stream
       left = None,
       method}
 
-open_streams : H2 × Bool → ℤ
-  h, own ↦ fold (m.keys h.streams) 0 (n, id ↦ is_own h id = own ▷ (True ↦ n + 1; False ↦ n))
+open_streams : H2 × Initiator → ℤ
+  h, mode ↦ fold (m.keys h.streams) 0 (n, id ↦ is_own h id = own ▷ (True ↦ n + 1; False ↦ n))
+      where own = mode = Local
 
 promise_frame : H2 × Frame → H2 ✗ Wrong
   h, frame ↦ h.client ∧ h.own.push ▷ (
@@ -677,8 +681,8 @@ fit : List Field → 𝟙 ✗ NotNow
       _               ↦ ();
       ✗ BadFields why ✗ NotNow why)
 
-open_request : H2 × Ask × Bool → H2 × ℤ × Array Byte ✗ NotNow
-  h, ask, ends ↦
+open_request : H2 × Ask × StreamEnd → H2 × ℤ × Array Byte ✗ NotNow
+  h, ask, mode ↦
       may_open h ask ▷ (_ ↦
       (request_fields ask, h.next_own) ▷ (fields, id ↦
       fit fields ▷ (_ ↦
@@ -689,12 +693,13 @@ open_request : H2 × Ask × Bool → H2 × ℤ × Array Byte ✗ NotNow
                   m.put h.streams id ((new_stream h ask.method) {said = True, says = ¬ ends})})
           1 id nothing fields (flag ends)
       ▷ (h ↦ sent h ▷ (h, b ↦ (h, id, b))))))
+      where ends = mode = FinalPiece
 
 may_open : H2 × Ask → 𝟙 ✗ NotNow
   h, _    ✗ NotNow "the connection is over"               when h.phase = Over ∨ h.leaving
   h, _    ✗ NotNow "only a client asks"                   when ¬ h.client
   h, _    ✗ NotNow "the other side allows no more streams now"
-      when open_streams h True ≥ h.peer.streams
+      when open_streams h Local ≥ h.peer.streams
   h, _    ✗ NotNow "the connection has no more numbers"   when h.next_own > largest_window
   h, ask  ✗ NotNow "the other side takes no `:protocol`"
       when ask.protocol ≠ None ∧ ¬ h.peer.tunnels
@@ -702,7 +707,7 @@ may_open : H2 × Ask → 𝟙 ✗ NotNow
 
 promise : H2 × ℤ × Ask → H2 × ℤ × Array Byte ✗ NotNow
   h, _, _         ✗ NotNow "the connection has no more numbers"   when h.next_own > largest_window
-  h, parent, ask  ↦ h.client ∨ ¬ h.peer.push ∨ h.leaving ∨ open_streams h True ≥ h.peer.streams ▷ (
+  h, parent, ask  ↦ h.client ∨ ¬ h.peer.push ∨ h.leaving ∨ open_streams h Local ≥ h.peer.streams ▷ (
       True  ✗ NotNow "the other side takes no promises now";
       False ↦ m.find h.streams parent ▷ (
           Some stream ↦ stream.says ∧ ¬ is_own h parent ▷ (
@@ -719,8 +724,8 @@ promise : H2 × ℤ × Ask → H2 × ℤ × Array Byte ✗ NotNow
                   ▷ (h ↦ sent h ▷ (h, b ↦ (h, id, b))))));
           None        ✗ NotNow "the stream has ended"))
 
-send_head : H2 × ℤ × Response × Bool → H2 × Array Byte ✗ NotNow
-  h, id, response, ends ↦ m.find h.streams id ▷ (
+send_head : H2 × ℤ × Response × StreamEnd → H2 × Array Byte ✗ NotNow
+  h, id, response, mode ↦ m.find h.streams id ▷ (
       None        ↦ (h, nothing);
       Some stream ↦ h.client ∨ stream.said ∨ ends ∧ response.status ∈ 100‥199 ▷ (
           True  ✗ NotNow "the head was sent already, or does not belong here";
@@ -729,15 +734,17 @@ send_head : H2 × ℤ × Response × Bool → H2 × Array Byte ✗ NotNow
               fit fields ▷ (_ ↦
               put_fields h 1 id nothing fields (flag ends) ▷ (h ↦
               sent (settled h id (stream {said = response.status > 199, says = ¬ ends})))))))
+      where ends = mode = FinalPiece
 
-send_content : H2 × ℤ × Array Byte × Bool → H2 × Array Byte ✗ NotNow
-  h, id, content, ends ↦ sending h id ▷ (
+send_content : H2 × ℤ × Array Byte × StreamEnd → H2 × Array Byte ✗ NotNow
+  h, id, content, mode ↦ sending h id ▷ (
       None        ↦ (h, nothing);
       Some stream ↦ stream {
               queue = #content = 0 ▷ (True ↦ stream.queue; False ↦ stream.queue ⧺ [content]),
               waiting = stream.waiting + #content,
               ending = ends ▷ (True ↦ Ends; False ↦ Stays)}
           ▷ (stream ↦ sent (poured h id stream)))
+      where ends = mode = FinalPiece
 
 send_trailers : H2 × ℤ × List Field → H2 × Array Byte ✗ NotNow
   h, id, fields ↦ sending h id ▷ (

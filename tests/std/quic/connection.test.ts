@@ -10,6 +10,7 @@ const program = `use std/crypto/p256 as p256
 use std/encoding/hex
 use std/number/integer (whole)
 use std/protocol/ip
+use std/protocol/options
 use std/quic/connection as quic
 use std/quic/settings (Control, usual_parameters)
 use std/quic/header as wire
@@ -54,7 +55,7 @@ main : List Text → Task 𝟙 needs print
   _ ⇒ ! ()
 
 talked : ℤ × ℤ × Maybe quic.Memory → Text × Maybe quic.Memory
-  seed, drops, memory ↦ (memory ▷ (Some m ↦ (m, True); None ↦ (quic.Memory {resumption = None, limits = usual_parameters, token = []}, False))) ▷ (known, early ↦ quic.connect (settings seed) wire.One "example.test" known early here 0 ▷ (
+  seed, drops, memory ↦ (memory ▷ (Some m ↦ (m, True); None ↦ (quic.Memory {resumption = None, limits = usual_parameters, token = []}, False))) ▷ (known, early ↦ quic.connect (settings seed) wire.One "example.test" known (early ▷ (True ↦ TryEarly; False ↦ WaitForHandshake)) here 0 ▷ (
       c ↦ (early ▷ (True ↦ asked c; False ↦ c)) ▷ (c ↦ turned (Net {now = 0, sent = 0, drops, wire = [], client = side c, server = None}) 20000) ▷ (net ↦ (report "client" net.client ⧺ (net.server ▷ (Some s ↦ report "server" s; None ↦ "no server\\n")), net.client.memory));
       ✗ shake.Alert _ why ↦ (why, None)))
 
@@ -62,7 +63,7 @@ report : Text × Side → Text
   name, s ↦ name ⧺ " " ⧺ s.text ⧺ "heard " ⧺ decimal s.heard ⧺ " wrong " ⧺ decimal s.wrong ⧺ (s.ended ▷ (True ↦ " ended"; False ↦ " open")) ⧺ "\\n"
 
 asked : quic.Quic → quic.Quic
-  c ↦ quic.open_stream c True ▷ (c, id ↦ quic.send c id (content 0 size) True ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c); ✗ quic.NotNow _ ↦ c)
+  c ↦ quic.open_stream c quic.TwoWay ▷ (c, id ↦ quic.send c id (content 0 size) FinalPiece ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c); ✗ quic.NotNow _ ↦ c)
 
 turned : Net × ℤ → Net
   net, left  ↦ net   when left ≤ 0
@@ -104,7 +105,7 @@ heard : Side × quic.Event → Side
   s, e ↦ e ▷ (
       quic.Ready m ↦ m.name = "example.test" ∧ (m.early ∨ s.heard > 0 ∨ s.said > 0) ▷ (True ↦ s {text = "early "}; False ↦ s {text = "ready ", quic = m.chain = [] ▷ (True ↦ s.quic; False ↦ asked s.quic)});
       quic.Remember m ↦ s {memory = Some m};
-      quic.Got id b ends ↦ quic.consumed s.quic id (#b) ▷ (c ↦ s {heard = s.heard + #b, wrong = b = content s.heard (#b) ▷ (True ↦ s.wrong; False ↦ s.wrong + 1), ended = ends} ▷ (s ↦ s {said = s.said + #b, quic = is_server s ▷ (True ↦ quic.send c id b ends ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c); False ↦ c)}));
+      quic.Got id b ends ↦ quic.consumed s.quic id (#b) ▷ (c ↦ s {heard = s.heard + #b, wrong = b = content s.heard (#b) ▷ (True ↦ s.wrong; False ↦ s.wrong + 1), ended = ends} ▷ (s ↦ s {said = s.said + #b, quic = is_server s ▷ (True ↦ quic.send c id b (ends ▷ (True ↦ FinalPiece; False ↦ MoreComing)) ▷ (c ↦ c; ✗ quic.NotNow _ ↦ c); False ↦ c)}));
       quic.Broken _ why ↦ s {text = s.text ⧺ why ⧺ " "};
       _ ↦ s)
 
