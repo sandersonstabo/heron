@@ -19,7 +19,6 @@ export const known_faults: Readonly<Record<string, ReadonlyArray<string>>> = {
   "src/std/compress/zlib.heron": ["unpack_from"],
   "src/std/data/array.heron": ["exchanged"],
   "src/std/data/arriving.heron": ["kept_from"],
-  "src/std/data/bytes.heron": ["big_number", "little_number"],
   "src/std/data/graph.heron": ["edges", "finishing_order", "first_edge", "graph_from", "reached_from", "steps_from", "turned_around", "ways_from"],
   "src/std/data/words.heron": ["copied_in", "hidden32", "hidden32_big", "hidden64", "hidden64_big", "load16", "load16_big", "load32", "load32_big", "load64", "load64_big", "look16", "look32", "look64", "repeated_back", "store16", "store16_big", "store32", "store32_big", "store64", "store64_big", "store_hidden32", "store_hidden32_big", "store_hidden64", "store_hidden64_big"],
   "src/std/format/avro.heron": ["next_rows", "value_at"],
