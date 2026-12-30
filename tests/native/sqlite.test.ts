@@ -12,7 +12,7 @@ const distribution = process.env["HERON_SQLITE"] ?? "packages/sqlite";
 const library = "packages/sqlite/src";
 const fixtures = "tests/native/sqlite";
 const read = (name: string) => Effect.runSync(Effect.try(() => readFileSync(name, "utf8")));
-const contents = Effect.runSync(Effect.try(() => Object.fromEntries(readdirSync(fixtures).map((file) => [file, read(join(fixtures, file))]))));
+const contents = Effect.runSync(Effect.try(() => Object.fromEntries(readdirSync(fixtures).filter((file) => file !== "heron.packages").map((file) => [file, read(join(fixtures, file))]))));
 const driver = ["sqlite.heron", "many/start.sql", "many/finish.sql", "many/undo.sql"];
 const root = write_files({ ...contents, ...Object.fromEntries(driver.map((file) => [file, read(join(library, file))])) });
 const invoke = (program: string, ...args: string[]) => {
