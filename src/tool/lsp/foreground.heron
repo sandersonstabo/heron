@@ -1,0 +1,134 @@
+gives foreground, Foreground, launch, exchange, terminate, updates, query, strings, text_list,
+    ChannelPorts
+
+use std/text/text (starts_with)
+use std/format/json (Json, encode, decode, parse_json, json_text)
+use std/system/process
+use std/system/pipe (Pipe, read_pipe, write_pipe, close_pipe)
+use std/data/list (flat_map, unique_by)
+use tool/lsp/positions
+use tool/lsp/wire
+use tool/lsp/workspace
+use tool/lsp/requests
+use tool/lsp/background (combine)
+use tool/lsp/diagnostics (publications)
+
+ports Foreground   = Inspection, line, print
+ports ChannelPorts = Processes, signal_process
+
+strings : List Text → Json
+  xs ↦ Arr (map xs (x ↦ Str x))
+
+text_list : Json × Text → List Text
+  j, key ↦ flat_map (elements j key) (Str x ↦ [x]; _ ↦ [])
+
+updates : List Buffer × Encoding × List Text → Text
+  docs, e, previous ↦ encode (docs, e = UtfEight, previous) shape
+
+query : List Text × Json → Text
+  folders, r ↦ json_text (Obj [("folders", strings folders), ("request", r)])
+
+foreground : 𝟙 → Task ℤ needs Foreground
+  () ⇒ ⇒ serve [] [] UtfSixteen []
+
+serve : List Buffer × List Workspace × Encoding × List Text → Task ℤ needs Foreground
+  docs, spaces, e, previous ⇒
+    next ← () @ line ▷ (✗ _ ↦ None)
+    ⇒ next ▷ (
+        None   ↦ answer 0;
+        Some t ↦ reload spaces t when starts_with t "[";
+        Some t ↦ parse_json t ▷ (
+            Obj fields ↦ request docs spaces e previous (Obj fields);
+            _          ↦ answer 1;
+            ✗ _        ↦ answer 1))
+
+request : List Buffer × List Workspace × Encoding × List Text × Json → Task ℤ needs Foreground
+  docs, spaces, e, previous, j ⇒
+    ⇒ get j "background" ▷ (
+        Str t ↦ merged docs spaces (combine spaces t) e previous;
+        _     ↦ respond docs spaces e previous j)
+
+merged : List Buffer × List Workspace × List Workspace × Encoding × List Text → Task ℤ
+    needs Foreground
+  docs, old, fresh, e, previous ⇒
+    changed = map old (w ↦ (w.errors, w.hints)) ≠ map fresh (w ↦ (w.errors, w.hints))
+    ⇒ changed ▷ (True ↦ send_changes docs fresh e previous; False ↦ unchanged docs old e previous)
+
+unchanged : List Buffer × List Workspace × Encoding × List Text → Task ℤ needs Foreground
+  docs, spaces, e, previous ⇒
+    ← (json_text (Obj [("paths", strings previous)]) ⧺ "\n") @ print
+    ⇒ serve docs spaces e previous
+
+respond : List Buffer × List Workspace × Encoding × List Text × Json → Task ℤ needs Foreground
+  docs, spaces, e, previous, j ⇒
+    r        = get j "request"
+    worker   ← start (answer_to e spaces docs (text_list j "folders") r)
+    response ← wait worker ▷ (✗ Fault why ↦ error (get r "id") (-32603) why)
+    ← (json_text response ⧺ "\n") @ print
+    ⇒ serve docs spaces e previous
+
+snapshot : Text → List Buffer × Bool × List Text
+  t ↦ decode t shape ▷ (found ↦ found; ✗ _ ↦ ([], False, []))
+
+reload : List Workspace × Text → Task ℤ needs Foreground
+  spaces, t ⇒
+    (docs, utf, previous) = snapshot t
+    roots                 = unique_by (map docs (doc ↦ doc.root)) (p ↦ p)
+    worker                ← start (loaded docs spaces roots [])
+    fresh                 ← wait worker ▷ (✗ Fault _ ↦ [])
+    ⇒ send_changes docs fresh (utf ▷ (True ↦ UtfEight; False ↦ UtfSixteen)) previous
+
+send_changes : List Buffer × List Workspace × Encoding × List Text → Task ℤ needs Foreground
+  docs, spaces, e, previous ⇒
+    (paths, messages) = publications e docs spaces previous
+    ← (json_text (Obj [("paths", strings paths), ("messages", Arr messages)]) ⧺ "\n") @ print
+    ⇒ serve docs spaces e paths
+
+loaded : List Buffer × List Workspace × List Text × List Workspace → Task (List Workspace)
+    needs Inspection
+  _, _, [], found                   ⇒ ! found
+  docs, spaces, root ∷ rest, found  ⇒
+    w ← load docs root spaces False
+    ⇒ loaded docs spaces rest (w ∷ found)
+
+launch : Maybe Child → Task (Maybe Child) needs start_process
+  Some c  ⇒ ! Some c
+  None    ⇒
+    cmd = command ["/proc/self/exe", "lsp", "--foreground"]
+    ⇒ (cmd {input = Piped, output = Piped}) @ start_process ▷ (child ↦ Some child; ✗ _ ↦ None)
+
+terminate : Maybe Child → Task 𝟙 needs ChannelPorts
+  None    ⇒ ! ()
+  Some c  ⇒
+    ← (c, 9) @ signal_process ▷ (✗ _ ↦ ())
+    ← c @ process_ended ▷ (_ ↦ (); ✗ _ ↦ ())
+    ← closed c.input
+    ⇒ closed c.output
+
+closed : Maybe Pipe → Task 𝟙 needs close_pipe
+  None    ⇒ ! ()
+  Some p  ⇒ ⇒ p @ close_pipe ▷ (✗ _ ↦ ())
+
+exchange : Maybe Child × Text → Task Json needs ChannelPorts
+  None, _    ⇒ ! Null
+  Some c, t  ⇒ ⇒ (c.input, c.output) ▷ (
+      Some input, Some output ↦ sent input output t;
+      _, _                    ↦ answer Null)
+
+sent : Pipe × Pipe × Text → Task Json needs ChannelPorts
+  input, output, t ⇒
+    ok ← (input, bytes (t ⧺ "\n")) @ write_pipe ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ ok ▷ (True ↦ received output []; False ↦ answer Null)
+
+received : Pipe × Array Byte → Task Json needs read_pipe
+  output, earlier ⇒
+    more ← output @ read_pipe ▷ (✗ _ ↦ None)
+    ⇒ more ▷ (
+        Some b ↦ answer (decoded (earlier ⧺ b)) when #b > 0 ∧ item_at b (#b - 1) = 10;
+        Some b ↦ received output (earlier ⧺ b);
+        None   ↦ answer Null)
+
+decoded : Array Byte → Json
+  b ↦ text_of_bytes b ▷ (
+      Some t ↦ parse_json t ▷ (j ↦ j; ✗ _ ↦ Null);
+      None   ↦ Null)

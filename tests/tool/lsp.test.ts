@@ -233,3 +233,25 @@ test("navigates checked definitions, edits and idle hints in one session", () =>
       yield* finish;
     }),
   ));
+
+test("interrupts a running check and publishes only the replacement", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { initialize, finish, send, receive } = client("utf-16");
+      const textDocument = file(write_files({ "main.heron": "" }));
+      yield* initialize;
+      send("textDocument/didOpen", {
+        textDocument: { ...textDocument, version: 1, text: "x = " + "9".repeat(400000) },
+      });
+      yield* Effect.sleep("200 millis");
+      send("textDocument/didChange", {
+        textDocument: { ...textDocument, version: 2 },
+        contentChanges: [{ text: "x = 3\n" }],
+      });
+      const current = yield* receive((m) => m.params?.uri === textDocument.uri).pipe(
+        Effect.timeout("2 seconds"),
+      );
+      expect(current.params).toMatchObject({ version: 2, diagnostics: [] });
+      yield* finish;
+    }),
+  ));
