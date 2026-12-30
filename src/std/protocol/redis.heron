@@ -1,7 +1,8 @@
 gives Value ⊎, BadReply ⊎, Reader, reader, read_more, command, value_bytes
 
 use std/data/arriving
-use std/data/bytes (joined, lossy_text, next_crlf)
+use std/data/bytes (joined, lossy_text, next_crlf, place_of)
+use std/data/list (try_fold, try_map)
 use std/number/float (infinity, not_a_number, read_float, show_float)
 use std/number/integer (smaller, whole)
 
@@ -123,6 +124,9 @@ block_at : Reader × Array Byte × ℕ × ℕ × ℤ × (Array Byte → Value) �
           True  ↦ One (made (part b after n)) (after + n + 2);
           False ✗ BadReply "a reply is longer than it says")))
 
+is_one_line : Text → Bool
+  t ↦ bytes t ▷ (b ↦ place_of b 10 0 = None ∧ place_of b 13 0 = None)
+
 command : List (Array Byte) → Array Byte
   words ↦ joined (headed "*" (#words) ∷ map words (b ↦ block_bytes "$" b))
 
@@ -132,28 +136,35 @@ headed : Text × ℤ → Array Byte
 block_bytes : Text × Array Byte → Array Byte
   mark, b ↦ joined [headed mark (#b), b, [13, 10]]
 
-value_bytes : Value → Array Byte
+value_bytes : Value → Array Byte ✗ BadReply
   value ↦ joined (reverse (value_parts [] value))
 
-value_parts : List (Array Byte) × Value → List (Array Byte)
+value_parts : List (Array Byte) × Value → List (Array Byte) ✗ BadReply
   parts, value ↦ value ▷ (
       Nothing          ↦ bytes "_\r\n" ∷ parts;
-      Simple t         ↦ bytes ("+" ⧺ t ⧺ "\r\n") ∷ parts;
-      Failure t        ↦ bytes ("-" ⧺ t ⧺ "\r\n") ∷ parts;
+      Simple t         ↦ is_one_line t ▷ (
+          True  ↦ bytes ("+" ⧺ t ⧺ "\r\n") ∷ parts;
+          False ✗ BadReply "a simple text has one line");
+      Failure t        ↦ (is_one_line t ▷ (
+              True  ↦ bytes ("-" ⧺ t ⧺ "\r\n");
+              False ↦ block_bytes "!" (bytes t))) ∷ parts;
       Number n         ↦ bytes
               ((n ∈ -9223372036854775808‥9223372036854775807 ▷ (True ↦ ":"; False ↦ "("))
                   ⧺ decimal n ⧺ "\r\n") ∷ parts;
       Bytes b          ↦ block_bytes "$" b ∷ parts;
       Fraction x       ↦ bytes ("," ⧺ show_float x ⧺ "\r\n") ∷ parts;
       Truth b          ↦ bytes (b ▷ (True ↦ "#t\r\n"; False ↦ "#f\r\n")) ∷ parts;
-      Verbatim kind b  ↦ block_bytes "=" (bytes (kind ⧺ ":") ⧺ b) ∷ parts;
-      Items values     ↦ fold values (headed "*" (#values) ∷ parts) value_parts;
-      Members values   ↦ fold values (headed "~" (#values) ∷ parts) value_parts;
-      Pushed values    ↦ fold values (headed ">" (#values) ∷ parts) value_parts;
-      Pairs pairs      ↦ fold pairs (headed "%" (#pairs) ∷ parts) pair_parts;
-      With facts value ↦ value_parts (fold facts (headed "|" (#facts) ∷ parts) pair_parts) value)
+      Verbatim kind b  ↦ #bytes kind = 3 ▷ (
+          True  ↦ block_bytes "=" (bytes (kind ⧺ ":") ⧺ b) ∷ parts;
+          False ✗ BadReply "the kind of a verbatim text has three letters");
+      Items values     ↦ try_fold values (headed "*" (#values) ∷ parts) value_parts;
+      Members values   ↦ try_fold values (headed "~" (#values) ∷ parts) value_parts;
+      Pushed values    ↦ try_fold values (headed ">" (#values) ∷ parts) value_parts;
+      Pairs pairs      ↦ try_fold pairs (headed "%" (#pairs) ∷ parts) pair_parts;
+      With facts value ↦
+          value_parts (try_fold facts (headed "|" (#facts) ∷ parts) pair_parts) value)
 
-pair_parts : List (Array Byte) × (Value × Value) → List (Array Byte)
+pair_parts : List (Array Byte) × (Value × Value) → List (Array Byte) ✗ BadReply
   parts, (a, b) ↦ value_parts (value_parts parts a) b
 
 read_cut : Text × ℤ → List Value ✗ BadReply
@@ -191,11 +202,16 @@ test read_cut from "RESP3 specification"
   ("?\r\n", 0)  ✗ BadReply "this kind of reply does not exist"
 
 written_again : Value → Bool
-  value ↦ read_more (reader 1000) (value_bytes value) ▷ (
-      _, found     ↦ map found value_bytes = [value_bytes value];
-      ✗ BadReply _ ↦ False)
+  value ↦ twice_written value ▷ (first, second ↦ [first] = second; ✗ BadReply _ ↦ False)
+
+twice_written : Value → Array Byte × List (Array Byte) ✗ BadReply
+  value ↦
+      value_bytes value ▷ (b ↦
+      read_more (reader 1000) b ▷ (_, found ↦ (b, try_map found value_bytes)))
 
 test written_again from "RESP3 specification"
   With [(Simple "a", Truth False)]
       (Pairs [(Number 1, Members [Bytes [0, 255]]), (Nothing, Pushed [Failure "E x"])])  ↦ True
   Items [Number 99999999999999999999, Verbatim "mkd" (bytes "*"), Items []]              ↦ True
+  Items [Failure "one\r\n+two", Simple "three"]  ↦ True
+  Simple "one\r\n+two"  ↦ False
