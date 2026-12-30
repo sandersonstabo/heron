@@ -40,7 +40,7 @@ law clamp
   pre code { white-space: pre; display: block; font-size: inherit; }
 
   pre {
-    background: #ffffff40;
+    background: var(--card);
     border-radius: 6px;
     padding: 1rem;
     font-size: clamp(.8rem, 4.8cqi, 1rem);
@@ -55,7 +55,8 @@ law clamp
     width: 51vw;
     height: min(85svh, 66vw);
     background: url("#lib/water.webp") center bottom / 100% 25% no-repeat;
-    mix-blend-mode: multiply;
+    mix-blend-mode: var(--blend);
+    filter: invert(var(--negative)) hue-rotate(calc(var(--negative) * 180deg));
     mask-image: linear-gradient(to right, transparent, black 25% 75%, transparent);
   }
 

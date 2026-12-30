@@ -31,11 +31,11 @@
     box-sizing: border-box;
     width: min(21rem, 92vw);
     padding: 1.25rem;
-    border: 1px solid #192e2b33;
+    border: 1px solid var(--line);
     border-radius: .6rem;
     color: inherit;
-    background: #f5f8f4;
-    box-shadow: 0 .5rem 1.5rem #192e2b26;
+    background: var(--raised);
+    box-shadow: 0 .5rem 1.5rem var(--shade);
     font-size: 1rem;
   }
 

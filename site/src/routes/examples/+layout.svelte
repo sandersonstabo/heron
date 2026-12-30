@@ -34,10 +34,10 @@
 
   .side {
     position: sticky;
-    top: 0;
+    top: 3.75rem;
     align-self: start;
     box-sizing: border-box;
-    max-height: 100svh;
+    max-height: calc(100svh - 3.75rem);
     padding-block: .5rem 2rem;
     overflow-y: auto;
   }

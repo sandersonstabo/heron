@@ -49,7 +49,7 @@
   p { text-wrap: pretty; }
   section p { margin: 0 0 .75rem; }
   ul { margin: 0; padding: 0; list-style: none; }
-  li { display: grid; grid-template-columns: 15rem 1fr; align-items: baseline; gap: 0 1.5rem; padding: .5rem 0; border-top: 1px solid #192e2b26; }
+  li { display: grid; grid-template-columns: 15rem 1fr; align-items: baseline; gap: 0 1.5rem; padding: .5rem 0; border-top: 1px solid var(--line); }
   li a { justify-self: start; }
   li span { font-size: .9rem; }
   code, li :global(code) { font: .85em/1.45 ui-monospace, monospace; }

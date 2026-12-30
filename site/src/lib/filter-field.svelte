@@ -15,13 +15,12 @@
     width: 100%;
     margin: .5rem 0 1rem;
     padding: .6rem .8rem;
-    border: 1px solid #192e2b55;
+    border: 1px solid var(--edge);
     border-radius: 6px;
-    background: #ffffff40;
+    background: var(--card);
     color: inherit;
     font: inherit;
   }
 
-  input::placeholder { color: #3f5450; }
-  input:focus-visible { outline: 2px solid #192e2b; outline-offset: 1px; }
+  input::placeholder { color: var(--quiet); }
 </style>

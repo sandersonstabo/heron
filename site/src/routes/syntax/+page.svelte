@@ -82,14 +82,14 @@
 
 <style>
   .syntax { display: grid; grid-template-columns: 9rem minmax(0, 56rem); gap: 4rem; padding: 1.5rem 7vw 5rem; }
-  nav { position: sticky; top: 1rem; align-self: start; display: grid; gap: .5rem; font-size: .9rem; }
+  nav { position: sticky; top: 5rem; align-self: start; display: grid; gap: .5rem; font-size: .9rem; }
   nav a { justify-self: start; text-decoration: none; }
   nav a:hover { text-decoration: underline; }
   h1 { margin: 0 0 1rem; font-size: 2rem; font-weight: 500; line-height: 1.2; }
   h2 { margin: 3rem 0 .5rem; font-size: 1.4rem; font-weight: 500; }
   h3 { margin: 0; font-size: 1.1rem; font-weight: 500; }
   p { max-width: 42rem; text-wrap: pretty; }
-  article { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0 1.5rem; padding: 1.25rem 0 .5rem; border-top: 1px solid #192e2b26; }
+  article { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0 1.5rem; padding: 1.25rem 0 .5rem; border-top: 1px solid var(--line); }
   article p { margin: .25rem 0; }
   code, p :global(code) { font: .85em/1.45 ui-monospace, monospace; }
   .symbols p { display: flex; flex-wrap: wrap; gap: 0 .8rem; margin: 0; }
@@ -98,7 +98,7 @@
   .plain code { font-size: .9rem; }
   table { border-collapse: collapse; font-size: .95rem; }
   th { font-weight: 500; text-align: left; }
-  th, td { padding: .35rem 2rem .35rem 0; border-bottom: 1px solid #192e2b26; }
+  th, td { padding: .35rem 2rem .35rem 0; border-bottom: 1px solid var(--line); }
   td code { margin-right: 1rem; white-space: nowrap; }
 
   @media (max-width: 60rem) {

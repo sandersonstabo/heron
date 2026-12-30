@@ -83,6 +83,6 @@
   code, .details :global(code), .summary :global(code) { font: .85em/1.45 ui-monospace, monospace; }
   .details :global(ul) { padding-left: 1.2rem; }
   .details :global(li) { margin: .3rem 0; }
-  nav { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #192e2b33; font-size: .95rem; }
+  nav { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: .95rem; }
   .next { margin-left: auto; }
 </style>
