@@ -103,8 +103,17 @@ describe("the reasons for a problem", () => {
     expect(reasons(`convert : ℤ × ℤ → ℤ mod 256\n  n, k ↦ ${expression}\n`).fix).toBeNull();
   });
 
-  test("the end of the file is where a missing bracket belongs", () => {
-    expect(checked("f : ℤ → ℤ\n  n ↦ (n\n").stderr).toContain("a.heron:2:9\n");
+  test("a missing bracket marks its opener and inserts the closer at the expression end", () => {
+    const result = checked("f : ℤ → ℤ\n  n ↦ (n\n", "--json");
+    expect(JSON.parse(result.stderr)).toMatchObject([
+      {
+        code: "SYNTAX",
+        line: 2,
+        column: 7,
+        why: [{ line: 2, column: 9 }],
+        edits: [{ line: 2, column: 9, end_line: 2, end_column: 9, text: ")" }],
+      },
+    ]);
   });
 });
 
