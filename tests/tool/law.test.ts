@@ -50,6 +50,14 @@ describe("a fault is found without a law", () => {
     expect(run(compiler(), "", "test", join(root, "stack.heron")).status).toBe(0);
   });
 
+  test("and a value that must be used once is written into the compiled program as it was made", () => {
+    const { status, text } = heron(
+      "test",
+      "gives Window, replay, count\n\nTape = Tape (List ℤ)\nWindow = Live ℤ ⊎ Recorded (Tape¹)\n\nreplay : List ℤ → Window\n  l ↦ Recorded (once (Tape l))\n\ncount : Window → ℤ\n  Recorded tape ↦ spent tape ▷ (Tape l ↦ #l)\n  Live n ↦ n\n",
+    );
+    expect({ status, text }).toEqual({ status: 0, text: expect.stringMatching(/\n\d+ passed\n$/u) });
+  });
+
   test("and a function that only claims to finish gives a warning", () => {
     const { status, text } = heron("test", "down : ℤ → ℤ\n  trust finishes\n  0  ↦ 0\n  n  ↦ down (n - 1)\n");
     expect({ status, codes: codes(text) }).toEqual({ status: 0, codes: ["TRUST_DOUBTED"] });
