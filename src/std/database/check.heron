@@ -11,22 +11,28 @@ Projection = Projection Field Info
 
 checked : Text × Source × List Part → Signature ✗ Problem
   schema, query, parts ↦ schema_of schema ▷ (
-      tables          ↦ against tables query (tokens (drop (bits_of parts) query.start)) (w ↦ w);
+      tables          ↦
+          checking PostgreSQL tables query (tokens (drop (bits_of parts) query.start)) (w ↦ w);
       ✗ Mistake _ why ✗ Mistake 0 ("in schema.sql, " ⧺ why);
       ✗ Outside _ why ✗ Outside 0 ("in schema.sql, " ⧺ why);
       ✗ why           ✗ why)
 
 against : Tables × Source × Tokens × (Text → Text) → Signature ✗ Problem
-  tables, query, ts, normalize ↦ groups ts ";" ▷ (
-      [xs]     ↦ statement tables xs query normalize;
-      [xs, []] ↦ statement tables xs query normalize;
+  tables, query, ts, normalize ↦ checking SQLite tables query ts normalize
+
+Dialect = PostgreSQL ⊎ SQLite
+
+checking : Dialect × Tables × Source × Tokens × (Text → Text) → Signature ✗ Problem
+  dialect, tables, query, ts, normalize ↦ groups ts ";" ▷ (
+      [xs]     ↦ statement dialect tables xs query normalize;
+      [xs, []] ↦ statement dialect tables xs query normalize;
       _        ✗ Mistake query.start "give one statement at a time")
 
-statement : Tables × Tokens × Source × (Text → Text) → Signature ✗ Problem
-  tables, ts, query, normalize ↦ (any ts numbered_marker ∧ query.holes ≠ []) ▷ (
+statement : Dialect × Tables × Tokens × Source × (Text → Text) → Signature ✗ Problem
+  dialect, tables, ts, query, normalize ↦ (any ts numbered_marker ∧ query.holes ≠ []) ▷ (
       True  ✗ Mistake query.start "use either numbered parameters or holes throughout the query";
       False ↦
-          body tables ts ▷ (s ↦
+          body dialect tables ts ▷ (s ↦
           try_fold s.slots [] (slots, x ↦ merged slots (x {kind = normalize x.kind})) ▷ (slots ↦
           try_map (numbered (sorted_by slots (a, b ↦ a.index < b.index))) consecutive ▷ (ordered ↦
           s {slots = ordered}))))
@@ -48,21 +54,22 @@ consecutive : ℤ × SlotType → SlotType ✗ Problem
   n, s  ↦ s   when n = s.index
   n, s  ✗ Mistake s.at ("missing parameter $" ⧺ decimal (n + 1))
 
-body : Tables × Tokens → Signature ✗ Problem
-  tables, Token _ "select" _ ∷ ts                           ↦ selection tables ts
-  tables,
+body : Dialect × Tables × Tokens → Signature ✗ Problem
+  dialect, tables, Token _ "select" _ ∷ ts                           ↦
+      selected_rows dialect tables ts
+  _, tables,
       Token _ "insert" _ ∷ Token _ "into" _ ∷ t ∷ Token _ "()" columns ∷ Token _ "values" _
           ∷ rest  ↦ find_table tables t ▷ (r ↦ inserted r columns rest)
-  _, Token _ "insert" _ ∷ Token _ "into" _ ∷ _ ∷ Token at "." _ ∷ _  ✗
+  _, _, Token _ "insert" _ ∷ Token _ "into" _ ∷ _ ∷ Token at "." _ ∷ _  ✗
       unsupported at "a schema-qualified table"
-  tables, Token _ "update" _ ∷ t ∷ rest                     ↦ relation tables t rest ▷ (r, tail ↦
-      tail ▷ (
-          Token _ "set" _ ∷ ts ↦
-              before ts ["where", "returning"] ▷ (changes, after ↦ changed r changes after);
+  dialect, tables, Token _ "update" _ ∷ t ∷ rest                     ↦
+      relation tables t rest ▷ (r, tail ↦ tail ▷ (
+          Token _ "set" _ ∷ ts ↦ before ts ["where", "returning"] ▷ (changes, after ↦
+              changed dialect tables r changes after);
           _                    ✗ unsupported (place tail) "this update"))
-  tables, Token _ "delete" _ ∷ Token _ "from" _ ∷ t ∷ rest  ↦
-      relation tables t rest ▷ (r, tail ↦ modified r [] tail)
-  _, ts  ✗ unsupported (place ts) "this statement"
+  dialect, tables, Token _ "delete" _ ∷ Token _ "from" _ ∷ t ∷ rest  ↦
+      relation tables t rest ▷ (r, tail ↦ modified dialect tables r [] tail)
+  _, _, ts  ✗ unsupported (place ts) "this statement"
 
 clauses  = ["where", "group", "order", "limit", "offset", "having"]
 joins    = ["left", "right", "full", "inner", "cross", "join"]
@@ -79,15 +86,54 @@ relation : Tables × Token × Tokens → Table × Tokens ✗ Problem
           when is_name alias.w ∧ ¬ one_of alias.w reserved;
       _            ↦ (table, ts)))
 
-selection : Tables × Tokens → Signature ✗ Problem
-  _, Token at "distinct" _ ∷ Token _ "on" _ ∷ _        ✗ unsupported at "DISTINCT ON"
-  _, Token _ "distinct" _ ∷ Token at "distinct" _ ∷ _  ✗ Mistake at "DISTINCT is repeated"
-  tables, Token _ "distinct" _ ∷ rest                  ↦ selection tables rest
-  tables, ts  ↦ before ts ("from" ∷ clauses) ▷ (fields, remaining ↦ remaining ▷ (
+selected_rows : Dialect × Tables × Tokens → Signature ✗ Problem
+  SQLite, tables, ts      ↦ selection tables None ts
+  PostgreSQL, tables, ts  ↦ before ts ["for"] ▷ (
+      _, []              ↦ selection tables None ts;
+      front, lock ∷ rest ↦ before rest ["limit", "offset"] ▷ (mode, tail ↦ locking (names mode) ▷ (
+          Some aliases ↦ selection tables (Some aliases) (front ⧺ tail)
+              when word front ≠ "distinct" ∧ ¬ one_of "group" (names front);
+          _            ✗ unsupported lock.at "this locking clause")))
+
+locking : List Text → Maybe (List Text)
+  "no" ∷ "key" ∷ "update" ∷ rest  ↦ contention rest
+  "key" ∷ "share" ∷ rest          ↦ contention rest
+  "share" ∷ rest                  ↦ contention rest
+  "update" ∷ rest                 ↦ contention rest
+  _                               ↦ None
+
+contention : List Text → Maybe (List Text)
+  []                  ↦ Some []
+  ["nowait"]          ↦ Some []
+  ["skip", "locked"]  ↦ Some []
+  "of" ∷ rest         ↦ lock_names rest
+  _                   ↦ None
+
+lock_names : List Text → Maybe (List Text)
+  name ∷ "," ∷ rest  ↦ lock_names rest ▷ (Some xs ↦ Some (name ∷ xs); None ↦ None)
+      when is_name name
+  name ∷ rest        ↦ Some [name]
+      when is_name name ∧ (rest = [] ∨ rest = ["nowait"] ∨ rest = ["skip", "locked"])
+  _                  ↦ None
+
+selection : Tables × Maybe (List Text) × Tokens → Signature ✗ Problem
+  _, _, Token at "distinct" _ ∷ Token _ "on" _ ∷ _        ✗ unsupported at "DISTINCT ON"
+  _, _, Token _ "distinct" _ ∷ Token at "distinct" _ ∷ _  ✗ Mistake at "DISTINCT is repeated"
+  tables, locks, Token _ "distinct" _ ∷ rest              ↦ selection tables locks rest
+  tables, locks, ts  ↦ before ts ("from" ∷ clauses) ▷ (fields, remaining ↦ remaining ▷ (
       Token _ "from" _ ∷ t ∷ rest ↦
           relation tables t rest ▷ (r, tail ↦
-          joined tables [r] [] tail ▷ (scope, checks, tail ↦ selected scope fields checks tail));
-      _                           ↦ selected [] fields [] remaining))
+          joined tables [r] [] tail ▷ (scope, checks, tail ↦
+          selected locks scope fields checks tail));
+      _                           ↦ selected locks [] fields [] remaining))
+
+locked_fields : Maybe (List Text) × Tables × Tokens → List Projection ✗ Problem
+  None, tables, fields        ↦ projections tables fields
+  Some names, tables, fields  ↦ find_first names (name ↦ ¬ any tables (t ↦ t.alias = name)) ▷ (
+      Some name ✗ Mistake (place fields) ("no table or alias `" ⧺ name ⧺ "` to lock");
+      None      ↦ projections tables fields ▷ (
+          ps ↦ ps when ¬ any ps (Projection _ v ↦ v.aggregate);
+          _  ✗ Mistake (place fields) "a locking query cannot return aggregates"))
 
 joined : Tables × Tables × List Info × Tokens → Tables × List Info × Tokens ✗ Problem
   tables, scope, checks, Token _ "join" _ ∷ t ∷ rest                          ↦
@@ -126,15 +172,15 @@ by : Tokens × Text → Tokens × Tokens ✗ Problem
   t ∷ Token _ "by" _ ∷ rest, name  ↦ partition (t ∷ rest) name   when t.w = name
   ts, _                            ↦ ([], ts)
 
-selected : Tables × Tokens × List Info × Tokens → Signature ✗ Problem
-  tables, fields, joins_checked, tail ↦
+selected : Maybe (List Text) × Tables × Tokens × List Info × Tokens → Signature ✗ Problem
+  locks, tables, fields, joins_checked, tail ↦
       partition tail "where" ▷ (predicate, tail ↦
       by tail "group" ▷ (keys, tail ↦
       by tail "order" ▷ (order, tail ↦
       partition tail "limit" ▷ (limit, tail ↦
       partition tail "offset" ▷ (offset, tail ↦ tail ▷ (
           []    ↦
-              projections tables fields ▷ (ps ↦
+              locked_fields locks tables fields ▷ (ps ↦
               try_map (terms order) (term ↦ sort_key tables ps term) ▷ (sorting ↦
               grouped tables ps keys sorting ▷ (values ↦
               finish ps
@@ -240,20 +286,21 @@ row_values : List Field × Tokens → List Info ✗ Problem
       _  ✗ Mistake p "give one value per target column")
   _, ts                        ✗ unsupported (place ts) "these insert values"
 
-changed : Table × Tokens × Tokens → Signature ✗ Problem
-  r, changes, tail ↦
+changed : Dialect × Tables × Table × Tokens × Tokens → Signature ✗ Problem
+  dialect, tables, r, changes, tail ↦
       try_map (groups changes ",") (ts ↦ change r ts) ▷ (pairs ↦
       validate_targets r (map pairs (f, _ ↦ f)) False ▷ (_ ↦
-      modified r (map pairs (_, v ↦ v)) tail))
+      modified dialect tables r (map pairs (_, v ↦ v)) tail))
 
 change : Table × Tokens → Field × Info ✗ Problem
   r, t ∷ Token _ "=" _ ∷ ts  ↦ column [r] "" t ▷ (f ↦ (f, assignment [r] f ts))
   _, ts                      ✗ Mistake (place ts) "write `column = value` after SET"
 
-modified : Table × List Info × Tokens → Signature ✗ Problem
-  r, values, Token _ "where" _ ∷ rest  ↦ before rest ["returning"] ▷ (predicate, tail ↦
-      returned r (condition [r] predicate ∷ values) tail)
-  r, values, ts                        ↦ returned r values ts
+modified : Dialect × Tables × Table × List Info × Tokens → Signature ✗ Problem
+  dialect, tables, r, values, Token _ "where" _ ∷ rest  ↦
+      before rest ["returning"] ▷ (predicate, tail ↦
+          returned r (predicate_info dialect tables r predicate ∷ values) tail)
+  _, _, r, values, ts  ↦ returned r values ts
 
 returned : Table × List Info × Tokens → Signature ✗ Problem
   _, values, []  ↦ finish [] values
@@ -261,3 +308,33 @@ returned : Table × List Info × Tokens → Signature ✗ Problem
       ps ↦ finish ps values when ¬ any ps (Projection _ v ↦ v.aggregate);
       _  ✗ Mistake (place ts) "RETURNING cannot contain aggregates")
   _, _, ts       ✗ unsupported (place ts) "this mutation clause"
+
+predicate_info : Dialect × Tables × Table × Tokens → Info ✗ Problem
+  PostgreSQL, tables, r, [field, Token _ "=" _, Token at "()" (Token _ "select" _ ∷ ts)]  ↦
+      column [r] "" field ▷ (target ↦
+      selected_rows PostgreSQL tables ts ▷ (inner ↦ inner.fields ▷ (
+          [f] ↦ Info "boolean" True inner.slots [] False when f.kind = target.kind;
+          [_] ✗ unsupported at "a subquery comparison with different column types";
+          _   ✗ Mistake at "a scalar subquery must select one column")))
+  _, _, r, predicate  ↦ condition [r] predicate
+
+law checked_fields
+  ∀ nullable : Bool. checked_fields
+          ("select id, label from jobs order by id limit 1 for key share nowait") nullable
+      = [False, nullable]
+  ∀ nullable : Bool. checked_fields
+          ("update jobs set id = id where id = (select id from jobs order by id for update skip locked limit 1) returning id, label")
+          nullable
+      = [False, nullable]
+  ∀ nullable : Bool. checked_fields
+          "select a.id, b.label from jobs a left join jobs b on a.id = b.id for update of a skip locked"
+          nullable
+      = [False, True]
+
+checked_fields : Text × Bool → List Bool
+  sql, nullable ↦ ([Raw ("Row | " ⧺ sql)] ▷ (parts ↦
+          checked
+              ("create table jobs(id bigint primary key, label text"
+                  ⧺ (nullable ▷ (True ↦ ""; False ↦ " not null")) ⧺ ")")
+              (source parts) parts))
+      ▷ (s ↦ map s.fields (f ↦ f.nullable); ✗ _ ↦ [])
