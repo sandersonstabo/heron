@@ -4,7 +4,7 @@ import { asked, built, damaged, profiles } from "./built.ts";
 const program = `use std/format/wav as wav
 use std/format/flac as flac
 use std/format/sound
-use std/data/bytes (joined)
+use std/data/bytes (little_bytes, joined)
 use std/format/binary
 use std/hash/crc32 as crc32
 use std/compress/output
@@ -28,7 +28,7 @@ bits_of : Sound → 1‥32
 
 shown : Sound → Text
   s ↦ s.samples ▷ (
-      Whole bits a ↦ join [decimal s.rate, decimal s.channels, decimal bits, decimal (residue (crc32.digest (joined (map (list_of a) (n ↦ low_bytes n 4)))))] " ";
+      Whole bits a ↦ join [decimal s.rate, decimal s.channels, decimal bits, decimal (residue (crc32.digest (joined (map (list_of a) (n ↦ little_bytes n 4)))))] " ";
       Fractional _ ↦ "?")
 `;
 
