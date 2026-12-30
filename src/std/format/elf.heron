@@ -7,6 +7,7 @@ use std/data/bytes (joined)
 use std/data/list as lists
 use std/inner/words
 use std/format/binary
+use std/format/inner/numbers (power_of_two)
 
 Segment    = Segment {
     kind : ℤ,
@@ -276,8 +277,13 @@ each_needed : Elf × Array Byte × Array Byte × ℤ × ℤ → List Text ✗ Ba
               t ∷ each_needed elf b names (at + size * 2) room);
           _ ↦ each_needed elf b names (at + size * 2) room)))
 
-written_numbers : Order × List (ℤ × ℤ) → Array Byte
-  order, found ↦ joined (map found (n, size ↦ ordered_bytes order n size))
+written_numbers : Order × List (ℤ × ℤ) → Array Byte ✗ BadPack
+  order, found ↦ joined (lists.try_map found (n, size ↦ number_part order n size))
+
+number_part : Order × ℤ × ℤ → Array Byte ✗ BadPack
+  order, n, size ↦ ensure (size ∈ 1‥8 ∧ n ≥ 0 ∧ n < power_of_two (size * 8)) 0
+          "a number does not fit into its field"
+      ▷ (_ ↦ ordered_bytes order n size)
 
 larger : ℤ × ℤ → ℤ
   a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
@@ -302,37 +308,50 @@ write : Elf → Array Byte ✗ BadPack
           ensure (lists.every all (s ↦ s.offset ≥ 0 ∧ (¬ (holds_bytes s) ∨ #s.content = s.size))) 0
               "a section does not have its size"
           ▷ (_ ↦
-              each_put (copied_in (array size 0) 0 elf.file 0 (#elf.file))
-                  ([
-                          (0, head_bytes elf segments sections),
-                          (elf.segments_at, joined (map elf.segments (s ↦ segment_bytes elf s))),
-                          (elf.sections_at, joined (each_head elf all name_places))]
-                      ⧺ map (keep all holds_bytes) (s ↦ (s.offset, s.content))))))))
+              ensure (counts_fit elf sections segments) 0
+                  "the first section does not hold the counts that are too large for the head"
+              ▷ (_ ↦
+                  each_put (copied_in (array size 0) 0 elf.file 0 (#elf.file))
+                      ([
+                              (0, head_bytes elf segments sections),
+                              (
+                                  elf.segments_at,
+                                  joined (lists.try_map elf.segments (s ↦ segment_bytes elf s))),
+                              (elf.sections_at, joined (each_head elf all name_places))]
+                          ⧺ map (keep all holds_bytes) (s ↦ (s.offset, s.content)))))))))
+
+counts_fit : Elf × ℤ × ℤ → Bool
+  elf, sections, segments ↦ elf.sections ▷ (
+      first ∷ _ ↦ (sections < 0xff00 ∨ first.size = sections)
+          ∧ (elf.names < 0xff00 ∨ first.link = elf.names)
+          ∧ (segments < 0xffff ∨ first.info = segments);
+      []        ↦ segments < 0xffff ∧ elf.names < 0xff00)
 
 each_put : (Array Byte)¹ × List (ℤ × Array Byte) → Array Byte
   made, []              ↦ freeze made
   made, (at, b) ∷ rest  ↦ each_put (copied_in made at b 0 (#b)) rest
 
-section_names : Elf → Array Byte × List ℤ
+section_names : Elf → Array Byte × List ℤ ✗ BadPack
   elf ↦ lists.item elf.sections elf.names ▷ (
-      Some s ↦ (s.content, map elf.sections (o ↦ name_place s.content (bytes o.name) 0));
-      None   ↦ ([], map elf.sections (_ ↦ 0)))
+      Some s ↦ (s.content, lists.try_map elf.sections (o ↦ name_place s.content (bytes o.name) 0));
+      None   ↦ ([], lists.try_map elf.sections (o ↦ name_place [] (bytes o.name) 0)))
 
-name_place : Array Byte × Array Byte × ℤ → ℤ
-  table, name, at ↦ name = [] ∨ at + #name + 1 > #table ▷ (
-      True  ↦ 0;
+name_place : Array Byte × Array Byte × ℕ → ℤ ✗ BadPack
+  _, name, _       ↦ 0   when #name = 0
+  table, name, at  ↦ at + #name + 1 > #table ▷ (
+      True  ✗ BadPack at "the name of a section is not in the table of names";
       False ↦ part table at (#name) = name ∧ item_at table (at + #name) = 0 ▷ (
           True  ↦ at;
           False ↦ name_place table name (at + 1)))
 
-each_head : Elf × List Section × List ℤ → List (Array Byte)
+each_head : Elf × List Section × List ℤ → List (Array Byte) ✗ BadPack
   elf, s ∷ rest, name ∷ names  ↦ pointer elf.wide ▷ (p ↦
       written_numbers elf.order [
               (name, 4), (s.kind, 4), (s.flags, p), (s.address, p), (s.offset, p), (s.size, p),
               (s.link, 4), (s.info, 4), (s.align, p), (s.entry_size, p)] ∷ each_head elf rest names)
   _, _, _                      ↦ []
 
-head_bytes : Elf × ℤ × ℤ → Array Byte
+head_bytes : Elf × ℤ × ℤ → Array Byte ✗ BadPack
   elf, segments, sections ↦ pointer elf.wide ▷ (p ↦ joined [
       these [
           127,
@@ -342,8 +361,8 @@ head_bytes : Elf × ℤ × ℤ → Array Byte
           elf.wide ▷ (True ↦ 2; False ↦ 1),
           elf.order ▷ (Low ↦ 1; High ↦ 2),
           1,
-          elf.abi mod 256,
-          elf.abi_version mod 256,
+          small_part elf.abi,
+          small_part elf.abi_version,
           0,
           0,
           0,
@@ -366,7 +385,11 @@ head_bytes : Elf × ℤ × ℤ → Array Byte
           (sections ≥ 0xff00 ▷ (True ↦ 0; False ↦ sections), 2),
           (elf.names ≥ 0xff00 ▷ (True ↦ 0xffff; False ↦ elf.names), 2)]])
 
-segment_bytes : Elf × Segment → Array Byte
+small_part : ℤ → Byte ✗ BadPack
+  n  ↦ n   when n ∈ 0‥255
+  _  ✗ BadPack 0 "a number does not fit into its field"
+
+segment_bytes : Elf × Segment → Array Byte ✗ BadPack
   elf, s ↦ elf.wide ▷ (
       True  ↦ written_numbers elf.order [
           (s.kind, 4), (s.flags, 4), (s.offset, 8), (s.address, 8), (s.physical, 8),
@@ -435,7 +458,7 @@ each_offset : List Section × ℤ × List Section → List Section × ℤ
           False ↦
               each_offset rest (from + #s.content) (s {offset = from, size = #s.content} ∷ found))))
 
-with_symbols : Elf × List Symbol → Elf
+with_symbols : Elf × List Symbol → Elf ✗ BadPack
   elf, found ↦
       (
           keep found (s ↦ s.bind = 0) ⧺ keep found (s ↦ s.bind ≠ 0),
@@ -452,7 +475,8 @@ with_symbols : Elf × List Symbol → Elf
               entry_size = symbol_width elf.wide,
               content = joined
                   (zeros (symbol_width elf.wide)
-                      ∷ lists.zip_with all places (s, place ↦ symbol_bytes elf s place))},
+                      ∷ lists.try_map (lists.zip all places) (s, place ↦
+                          symbol_bytes elf s place))},
           empty_section {
               name = ".strtab",
               kind = 3,
@@ -470,22 +494,24 @@ each_name : List Symbol × ℤ × List (Array Byte) → List ℤ × List (Array 
           joined [bytes s.name, [0]] ▷ (b ↦
           each_name rest (at + #b) (b ∷ names) ▷ (places, names ↦ (at ∷ places, names))))
 
-symbol_bytes : Elf × Symbol × ℤ → Array Byte
-  elf, s, place ↦ s.bind * 16 + s.kind ▷ (info ↦ elf.wide ▷ (
-      True  ↦ written_numbers elf.order [
-          (place, 4),
-          (info, 1),
-          (s.visibility, 1),
-          (s.section, 2),
-          (s.value, 8),
-          (s.size, 8)];
-      False ↦ written_numbers elf.order [
-          (place, 4),
-          (s.value, 4),
-          (s.size, 4),
-          (info, 1),
-          (s.visibility, 1),
-          (s.section, 2)]))
+symbol_bytes : Elf × Symbol × ℤ → Array Byte ✗ BadPack
+  elf, s, place ↦ ensure (s.bind ∈ 0‥15 ∧ s.kind ∈ 0‥15) 0 "there is no such kind of symbol"
+      ▷ (_ ↦ s.bind * 16 + s.kind)
+      ▷ (info ↦ elf.wide ▷ (
+          True  ↦ written_numbers elf.order [
+              (place, 4),
+              (info, 1),
+              (s.visibility, 1),
+              (s.section, 2),
+              (s.value, 8),
+              (s.size, 8)];
+          False ↦ written_numbers elf.order [
+              (place, 4),
+              (s.value, 4),
+              (s.size, 4),
+              (info, 1),
+              (s.visibility, 1),
+              (s.section, 2)]))
 
 with_relocations : Elf × ℤ × List Relocation → Elf ✗ BadPack
   elf, target, found ↦
@@ -498,11 +524,17 @@ with_relocations : Elf × ℤ × List Relocation → Elf ✗ BadPack
       info = target,
       align = p,
       entry_size = p * 3,
-      content = joined
-          (map found (r ↦ written_numbers elf.order [
-              (r.offset, p),
-              (r.symbol * (elf.wide ▷ (True ↦ 0x100000000; False ↦ 256)) + r.kind, p),
-              (r.addend, p)]))}]))
+      content = joined (lists.try_map found (r ↦ relocation_bytes elf r p))}]))
+
+relocation_bytes : Elf × Relocation × ℤ → Array Byte ✗ BadPack
+  elf, r, p ↦
+      (elf.wide ▷ (True ↦ 0x100000000; False ↦ 256), power_of_two (p * 8 - 1)) ▷ (kinds, half ↦
+      ensure (r.kind ≥ 0 ∧ r.kind < kinds ∧ r.addend ≥ -half ∧ r.addend < half) 0
+          "a relocation does not fit into its field"
+      ▷ (_ ↦ written_numbers elf.order [
+          (r.offset, p),
+          (r.symbol * kinds + r.kind, p),
+          (r.addend mod (half * 2), p)]))
 
 place_named : List Section × Text × ℤ → ℤ
   [], _, _           ↦ 0
