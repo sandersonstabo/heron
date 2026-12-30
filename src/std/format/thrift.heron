@@ -122,41 +122,57 @@ kind_of : Thrift → ℤ
   Paired _    ↦ 11
   Struct _    ↦ 12
 
-thrift_bytes : Thrift → Array Byte
+thrift_bytes : Thrift → Array Byte ✗ BadPack
   value ↦ joined (value_parts value)
 
-value_parts : Thrift → List (Array Byte)
+number_part : ℤ × (1‥64) → Array Byte ✗ BadPack
+  n, bits  ↦ to_varint (zigzag n)   when -(2^(bits - 1)) ≤ n ∧ n < 2^(bits - 1)
+  _, _     ✗ BadPack 0 "a number does not fit into its kind"
+
+alike : List Thrift × ℤ → 𝟙 ✗ BadPack
+  [], _           ↦ ()
+  x ∷ rest, kind  ↦ ensure (kind_of x = kind ∨ kind ≤ 2 ∧ kind_of x ≤ 2) 0
+          "a list holds values of two kinds"
+      ▷ (_ ↦ alike rest kind)
+
+value_parts : Thrift → List (Array Byte) ✗ BadPack
   Truth True              ↦ [these [1]]
   Truth _                 ↦ [these [2]]
-  Tiny n                  ↦ [low_bytes n 1]
-  Short n                 ↦ [to_varint (zigzag n)]
-  Middle n                ↦ [to_varint (zigzag n)]
-  Long n                  ↦ [to_varint (zigzag n)]
+  Tiny n                  ↦
+      [ensure (n ∈ -128‥127) 0 "a number does not fit into its kind" ▷ (_ ↦ low_bytes n 1)]
+  Short n                 ↦ [number_part n 16]
+  Middle n                ↦ [number_part n 32]
+  Long n                  ↦ [number_part n 64]
   Real x                  ↦ [low_bytes (residue (float_bits x)) 8]
   Binary b                ↦ [to_varint (#b), b]
   Several []              ↦ [these [12]]
-  Several (x ∷ rest)      ↦ (#rest + 1, kind_of x) ▷ (n, kind ↦
+  Several (x ∷ rest)      ↦
+      alike rest (kind_of x) ▷ (_ ↦
+      (#rest + 1, kind_of x) ▷ (n, kind ↦
       (n < 15 ▷ (
               True  ↦ [low_bytes (n * 16 + kind) 1];
-              False ↦ [low_bytes (0xf0 + kind) 1, to_varint n])) ⧺ each_parts (x ∷ rest))
+              False ↦ [low_bytes (0xf0 + kind) 1, to_varint n])) ⧺ each_parts (x ∷ rest)))
   Paired []               ↦ [these [0]]
   Paired ((k, v) ∷ rest)  ↦
-      [to_varint (#rest + 1), low_bytes (kind_of k * 16 + kind_of v) 1] ⧺ pair_parts ((k, v) ∷ rest)
+      alike (map rest (k, _ ↦ k)) (kind_of k) ▷ (_ ↦
+      alike (map rest (_, v ↦ v)) (kind_of v) ▷ (_ ↦
+      [to_varint (#rest + 1), low_bytes (kind_of k * 16 + kind_of v) 1]
+          ⧺ pair_parts ((k, v) ∷ rest)))
   Struct found            ↦ member_parts found 0
 
-each_parts : List Thrift → List (Array Byte)
+each_parts : List Thrift → List (Array Byte) ✗ BadPack
   []        ↦ []
   x ∷ rest  ↦ value_parts x ⧺ each_parts rest
 
-pair_parts : List (Thrift × Thrift) → List (Array Byte)
+pair_parts : List (Thrift × Thrift) → List (Array Byte) ✗ BadPack
   []             ↦ []
   (k, v) ∷ rest  ↦ value_parts k ⧺ value_parts v ⧺ pair_parts rest
 
-member_parts : List (ℤ × Thrift) × ℤ → List (Array Byte)
+member_parts : List (ℤ × Thrift) × ℤ → List (Array Byte) ✗ BadPack
   [], _                    ↦ [these [0]]
   (n, value) ∷ rest, last  ↦ (n > last ∧ n - last < 16 ▷ (
           True  ↦ [low_bytes ((n - last) * 16 + kind_of value) 1];
-          False ↦ [low_bytes (kind_of value) 1, to_varint (zigzag n)]))
+          False ↦ [low_bytes (kind_of value) 1, number_part n 16]))
       ⧺ (value ▷ (Truth _ ↦ []; _ ↦ value_parts value)) ⧺ member_parts rest n
 
 member : Thrift × ℤ → Maybe Thrift
