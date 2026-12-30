@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterAll, inject, onTestFinished } from "vitest";
@@ -117,4 +117,9 @@ export const answers_of = (program: string, profile: string): ((questions: Reado
     if (status !== 0) throw new Error(stderr);
     return stdout.replace(/\n$/, "").split("\n");
   };
+};
+
+export const pins_at = (folder: string, name: string): string => {
+  const own = join(folder, `${name}.native`);
+  return existsSync(own) ? own : join(folder, "heron.native");
 };

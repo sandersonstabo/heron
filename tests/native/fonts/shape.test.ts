@@ -2,7 +2,7 @@ import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
-import { new_path, run, write_files } from "../../heron.ts";
+import { new_path, pins_at, run, write_files } from "../../heron.ts";
 import { built, read, tools } from "../vulkan/project.ts";
 
 const location = process.env["HERON_FONTS"] ?? "";
@@ -21,7 +21,7 @@ const project = (program: string, profile: string) => {
     "main.heron": read(program),
     "fonts.heron": read("packages/fonts/src/fonts.heron"),
     "outlines.heron": read("packages/fonts/src/outlines.heron"),
-    "heron.native": read(join(location, "heron.native")),
+    "heron.native": read(pins_at(location, "fonts")),
   });
   Effect.runSync(Effect.try(() => cpSync(join(location, "vendor"), join(folder, "vendor"), { recursive: true })));
   return built(folder, profile);
@@ -68,7 +68,7 @@ describe.skipIf(!available).each(["debug", "release"])("font outlines in %s", (p
   let app: string;
   let selection: string;
   beforeAll(() => {
-    app = project("packages/fonts/src/main.heron", profile);
+    app = project("packages/fonts/example/main.heron", profile);
     selection = project("tests/native/fonts/selection.heron", profile);
   });
 

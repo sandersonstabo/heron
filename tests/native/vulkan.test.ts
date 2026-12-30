@@ -8,7 +8,7 @@ import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
 import { compiler, new_path, run, write_files } from "../heron.ts";
 import { distribution, windows, driver, read, library, source_folder, project, built } from "./vulkan/project.ts";
 
-const source = library("main");
+const source = read("packages/vulkan/example/main.heron");
 const renderer = library("drawing");
 
 const program = (profile: string, main = source, drawing = renderer) => {
@@ -141,7 +141,7 @@ const window_project = (main: string) => project(windows, {
   "events.heron": read("packages/wayland/src/events.heron"),
   "screen.heron": library("screen"),
   "main.heron": main,
-});
+}, "screen");
 
 test.skipIf(windows === "")("the same frame cannot be presented twice, dropped or bypassed through the window", () => {
   const line = "surface ← present frame (example v.width v.height)";

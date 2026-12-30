@@ -1,7 +1,7 @@
 import { appendFileSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
-import type { Files } from "../../heron.ts";
+import { pins_at, type Files } from "../../heron.ts";
 import { project, read } from "../vulkan/project.ts";
 
 export const fonts = process.env["HERON_FONTS"] ?? "";
@@ -21,15 +21,15 @@ export const brushes = {
   "stamps.wgsl": read("packages/paint/src/stamps.wgsl"),
 };
 
-export const printer = (distribution: string, files: Files) => Effect.runSync(Effect.try(() => {
+export const printer = (distribution: string, files: Files, name = "drawing") => Effect.runSync(Effect.try(() => {
   const root = project(distribution, {
     ...masks,
     ...brushes,
     "fonts.heron": read("packages/fonts/src/fonts.heron"),
     "lettering.heron": read("packages/paint/src/lettering.heron"),
     ...files,
-  });
-  const pin = read(join(fonts, "heron.native")).split("\n").find((line) => line.startsWith("use vendor/fonts.hni "));
+  }, name);
+  const pin = read(pins_at(fonts, "fonts")).split("\n").find((line) => line.startsWith("use vendor/fonts.hni "));
   appendFileSync(join(root, "heron.native"), "\n" + pin + "\n");
   for (const file of ["fonts.hni", "fonts.hni.o", "fonts.o"]) copyFileSync(join(fonts, "vendor", file), join(root, "vendor", file));
   return root;
