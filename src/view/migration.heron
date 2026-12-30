@@ -1,0 +1,194 @@
+gives migration
+
+use data/list (contains)
+use finding
+use std/data/list (any, count, find_first)
+use std/text/text (drop, take)
+use syntax/extent (Span, spans)
+use syntax/token
+use syntax/tree (Definition, Import)
+use syntax/parser (parse)
+
+Change = Rename Text Text Text
+       ⊎ Move Text Text Text Text
+       ⊎ ModuleMove Text Text
+       ⊎ Advice Text Text Text
+
+changes = [
+    Rename "std/format/json" "parse_json" "read_json",
+    Rename "std/data/array" "zipped" "zip_with",
+    Rename "std/data/map" "nth" "item",
+    Rename "std/data/set" "nth" "item",
+    Rename "std/data/map" "place_of" "rank_of",
+    Rename "std/data/set" "place_of" "rank_of",
+    Rename "std/text/words" "words" "word_pieces",
+    Move "std/format/scan" "starts_at" "std/data/bytes" "same_at",
+    Move "std/format/scan" "big_bytes" "std/data/bytes" "big_bytes",
+    Move "std/format/scan" "little_bytes" "std/data/bytes" "little_bytes",
+    Move "std/format/binary" "low_bytes" "std/data/bytes" "little_bytes",
+    Move "std/format/binary" "high_bytes" "std/data/bytes" "big_bytes",
+    ModuleMove "std/format/xml/doctype" "std/format/xml/document",
+    ModuleMove "std/language/html/stack" "std/language/html/tokens",
+    ModuleMove "std/quic/packet" "std/quic/header",
+    ModuleMove "std/quic/frame" "std/quic/settings",
+    ModuleMove "std/quic/recovery" "std/quic/settings",
+    ModuleMove "std/tls/handshake" "std/tls/config",
+    ModuleMove "std/tls/message" "std/tls/config",
+    ModuleMove "std/ssh/cipher" "std/ssh/algorithms",
+    Advice "std/format/scan" "place_of" "use `find_bytes` and match `Some at` or `None`",
+    Advice "std/protocol/http" "response_text" "use `response_bytes` and send the bytes",
+    Advice "std/protocol/http" "request_text" "use `request_bytes` in `std/http/h1`",
+    Advice "std/protocol/http" "request_from" "read the request as bytes with `std/http/h1`"]
+
+migration : Text × Label × Text × List Suggestion → List Suggestion
+  code, label, source, usual  ↦ changed code label source ▷ (Some found ↦ [found]; None ↦ usual)
+      when contains
+          ["NAME_UNKNOWN", "NAME_NOT_GIVEN", "TAG_UNKNOWN", "TYPE_UNKNOWN", "MODULE_UNKNOWN"] code
+  _, _, _, usual              ↦ usual
+
+changed : Text × Label × Text → Maybe Suggestion
+  "MODULE_UNKNOWN", label, source  ↦ module_change changes label (spelling label source)
+  _, label, source                 ↦ parse source ▷ (
+      ds  ↦ each_change changes ds source label (spelling label source);
+      ✗ _ ↦ None)
+
+spelling : Label × Text → Text
+  label, source ↦ take (drop source label.from) (label.to - label.from)
+
+module_change : List Change × Label × Text → Maybe Suggestion
+  [], _, _                          ↦ None
+  ModuleMove old new ∷ _, label, w  ↦ Some (replacement label old new)   when w = old
+  _ ∷ more, label, w                ↦ module_change more label w
+
+replacement : Label × Text × Text → Suggestion
+  label, old, new ↦ Suggestion (renamed old new) [substitute label new] Certain
+
+renamed : Text × Text → Text
+  old, new ↦ "`" ⧺ old ⧺ "` is now `" ⧺ new ⧺ "`"
+
+substitute : Label × Text → Edit
+  label, new ↦ Edit label.file label.from label.to new
+
+each_change : List Change × List Definition × Text × Label × Text → Maybe Suggestion
+  [], _, _, _, _                  ↦ None
+  c ∷ rest, ds, source, label, w  ↦ match_change c ds source label w ▷ (
+      Some suggestion ↦ Some suggestion;
+      None            ↦ each_change rest ds source label w)
+
+match_change : Change × List Definition × Text × Label × Text → Maybe Suggestion
+  Rename path old new, ds, source, label, w       ↦ imported ds path old new source label ▷ (
+      Some entry ↦ Some (rename_in entry path source ds label old new);
+      None       ↦ qualified ds path source label old new)
+      when old = w
+  Advice path old note, ds, source, label, w      ↦ Some (Suggestion note [] Likely)
+      when old = w ∧ imported ds path old old source label ≠ None
+  Move path old target new, ds, source, label, w  ↦ imported ds path old new source label ▷ (
+      Some entry ↦ Some (moved entry source label old target new ds);
+      None       ↦ Some (replacement label old new)
+          when new ≠ old ∧ selected ds target new ∧ qualifier_before source label = None;
+      None       ↦ None)
+      when old = w
+  _, _, _, _, _  ↦ None
+
+qualified : List Definition × Text × Text × Label × Text × Text → Maybe Suggestion
+  ds, path, source, label, old, new ↦ alias_of ds path ▷ (
+      Some a ↦ Some (Suggestion (renamed old new) [substitute label (a ⧺ "." ⧺ new)] Certain)
+          when qualifier_before source label = None;
+      _      ↦ None)
+
+alias_of : List Definition × Text → Maybe Text
+  [], _             ↦ None
+  Use _ False path (Some a) _ ∷ _, wanted  ↦ Some a   when path = wanted
+  _ ∷ more, wanted  ↦ alias_of more wanted
+
+rename_in : Entry × Text × Text × List Definition × Label × Text × Text → Suggestion
+  entry, _, _, _, label, old, new           ↦ replacement label old new
+      when entry.start < label.from
+  entry, path, source, ds, label, old, new  ↦ Suggestion (renamed old new) edits Certain
+      when count marks (s ↦ s.token = Word new) > listed
+          ∨ any ds (
+              Use _ False other None [] ↦ other ≠ path ∧ contains ["item", "zip_with"] new;
+              _                         ↦ False)
+      where marks    = spans source,
+            listed   = selected ds path new ▷ (True ↦ 1; False ↦ 0),
+            previous = alias_of ds path,
+            a        = previous ▷ (Some name ↦ name; None ↦ available marks (new ⧺ "_source")),
+            more     = previous ▷ (
+                Some _ ↦ [];
+                None   ↦ [Edit label.file entry.at entry.at ("use " ⧺ path ⧺ " as " ⧺ a ⧺ "\n")]),
+            edits    = any entry.names (choice ↦ choice = Offered old) ▷ (
+                True  ↦ removed entry source label (keep entry.names (i ↦ i ≠ Offered old)) more;
+                False ↦ substitute label (a ⧺ "." ⧺ new) ∷ more)
+  _, _, _, _, label, old, new               ↦ replacement label old new
+
+available : List Span × Text → Text
+  marks, base ↦ free_alias marks marks base
+
+free_alias : List Span × List Span × Text → Text
+  _ ∷ rest, marks, name  ↦ free_alias rest marks (name ⧺ "_")
+      when any marks (s ↦ s.token = Word name)
+  _, _, name             ↦ name
+
+Entry = Entry {at : ℤ, alias : Maybe Text, names : List Import, start : ℤ}
+
+imported : List Definition × Text × Text × Text × Text × Label → Maybe Entry
+  [], _, _, _, _, _                          ↦ None
+  Use at False path alias names ∷ _, wanted, old, new, source, label  ↦ Some (Entry {
+      at, alias, names, start})
+      when path = wanted
+          ∧ (prefix ▷ (
+              Some (_, a) ↦ Some a = alias;
+              None        ↦ names = [] ∧ alias = None
+                  ∨ any names (choice ↦ choice = Offered old)
+                  ∨ any names (choice ↦ choice = Offered new)))
+      where prefix = qualifier_before source label,
+            start  = prefix ▷ (Some (p, _) ↦ p; None ↦ label.from)
+  _ ∷ rest, wanted, old, new, source, label  ↦ imported rest wanted old new source label
+
+selected : List Definition × Text × Text → Bool
+  ds, wanted, w ↦ any ds (
+      Use _ False path _ names ↦ path = wanted ∧ any names (choice ↦ choice = Offered w);
+      _                        ↦ False)
+
+qualifier_before : Text × Label → Maybe (ℤ × Text)
+  source, label ↦ qualifier (reverse (keep (spans source) (s ↦ s.to ≤ label.from ∧ s.from < s.to)))
+
+qualifier : List Span → Maybe (ℤ × Text)
+  Span _ _ (Mark ".") ∷ Span p _ (Word a) ∷ _  ↦ Some (p, a)
+  _  ↦ None
+
+moved : Entry × Text × Label × Text × Text × Text × List Definition → Suggestion
+  entry, source, label, old, target, new, ds ↦ Suggestion message edits Certain
+      where first   = entry.at,
+            message = old = new ▷ (
+                True  ↦ "`" ⧺ old ⧺ "` moved to `" ⧺ target ⧺ "`";
+                False ↦ renamed old new ⧺ " in `" ⧺ target ⧺ "`"),
+            rest    = keep entry.names (i ↦ i ≠ Offered old),
+            added   = "use " ⧺ target ⧺ " (" ⧺ new ⧺ ")",
+            needed  = ¬ any ds (
+                Use _ False path alias names ↦ path = target
+                    ∧ (any names (choice ↦ choice = Offered new) ∨ alias = None ∧ names = []);
+                _                            ↦ False),
+            extra   = needed ▷ (True ↦ [Edit label.file first first (added ⧺ "\n")]; False ↦ []),
+            edits   = any entry.names (choice ↦ choice = Offered old) ∧ entry.start = label.from ▷ (
+                True  ↦ removed entry source label rest extra;
+                False ↦ substitute (label {from = entry.start}) new ∷ extra)
+
+removed : Entry × Text × Label × List Import × List Edit → List Edit
+  entry, source, label, rest, extra ↦
+      find_first (spans source) (s ↦ s.from ≥ label.to ∧ s.token = Mark ")") ▷ (
+          None       ↦ [];
+          Some close ↦ Edit label.file entry.at close.to kept ∷ extra)
+      where opening   = find_first (spans source) (s ↦ s.from ≥ entry.at ∧ s.token = Mark "(") ▷ (
+                Some s ↦ s.from;
+                None   ↦ label.from),
+            selection = rest ▷ (
+                [] ↦ "";
+                _  ↦ "(" ⧺ join (map rest (Offered w ↦ w; TypeOnly w ↦ "type " ⧺ w)) ", " ⧺ ")"),
+            kept      = rest = [] ∧ entry.alias = None ▷ (
+                True  ↦ "";
+                False ↦ take (drop source entry.at) (opening - entry.at) ⧺ selection)
+
+law replacement
+  ∀ old, new.
+      edited "file" old (replacement (Label "file" 0 (scalars old) "") old new).edits = Some new
