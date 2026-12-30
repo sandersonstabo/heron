@@ -1,0 +1,123 @@
+gives is_reached_alike
+
+use data/list
+use data/table
+use names/scope (shown_name)
+use std/data/list (item)
+use syntax/mention (mentioned_in)
+use syntax/parser (parse)
+use syntax/tree
+
+Reached = Always ⊎ Perhaps ⊎ Never
+Seen    = Seen {truth : Maybe Bool, reached : Reached}
+
+is_reached_alike : Text × List Text × Expr × Expr → Bool
+  w, truths, left, right ↦ every (settings truths) (known ↦
+      (walked w known left, walked w known right) ▷ (a, b ↦
+      a.reached = b.reached ∧ a.reached ≠ Perhaps))
+
+settings : List Text → List (Table Bool)
+  []        ↦ [Empty]
+  w ∷ rest  ↦ settings rest ▷ (tables ↦
+      map tables (table ↦ put table w True) ⧺ map tables (table ↦ put table w False))
+
+walked : Text × Table Bool × Expr → Seen
+  w, known, Name _ [v]                 ↦
+      Seen {truth = find known v, reached = v = w ▷ (True ↦ Always; False ↦ Never)}
+  _, _, Tag _ v                        ↦ Seen {truth = truth_of v, reached = Never}
+  w, known, Unary _ "¬" e              ↦
+      walked w known e ▷ (seen ↦ seen {truth = seen.truth ▷ (Some b ↦ Some (¬ b); None ↦ None)})
+  w, known, Unary _ _ e                ↦ unsure (walked w known e)
+  w, known, Binary _ "∧" a b           ↦ next (walked w known a) (walked w known b) False
+  w, known, Binary _ "∨" a b           ↦ next (walked w known a) (walked w known b) True
+  w, known, Binary _ "▷" e f           ↦ f ▷ (
+      Choice _ cs ↦ chosen w known (walked w known e) cs;
+      _           ↦ in_turn [walked w known e, walked w known f])
+  w, known, Binary _ _ a b             ↦ in_turn [walked w known a, walked w known b]
+  w, known, Apply _ (Choice _ cs) [e]  ↦ chosen w known (walked w known e) cs
+  w, known, Apply _ (Name _ [f]) es    ↦ in_turn
+      (map es (e ↦ walked w known e)
+          ⧺ (f = w ▷ (True ↦ [Seen {truth = None, reached = Perhaps}]; False ↦ [])))
+  w, known, Apply _ f es               ↦ in_turn (walked w known f ∷ map es (e ↦ walked w known e))
+  w, known, Tuple _ es                 ↦ in_turn (map es (e ↦ walked w known e))
+  w, known, Items _ es                 ↦ in_turn (map es (e ↦ walked w known e))
+  w, _, Choice b cs                    ↦ Seen {
+      truth = None,
+      reached = contains (mentioned_in (Choice b cs)) w ▷ (True ↦ Perhaps; False ↦ Never)}
+  _, _, _                              ↦ Seen {truth = None, reached = Never}
+
+unsure : Seen → Seen
+  seen ↦ seen {truth = None}
+
+next : Seen × Seen × Bool → Seen
+  a, b, ends ↦ a.truth ▷ (
+      Some t ↦ t = ends ▷ (True ↦ a; False ↦ b {reached = after a.reached b.reached});
+      None   ↦ Seen {truth = None, reached = after a.reached (doubted b.reached)})
+
+after : Reached × Reached → Reached
+  Always, _     ↦ Always
+  _, Always     ↦ Always
+  Never, Never  ↦ Never
+  _, _          ↦ Perhaps
+
+doubted : Reached → Reached
+  Never  ↦ Never
+  _      ↦ Perhaps
+
+in_turn : List Seen → Seen
+  parts ↦ Seen {truth = None, reached = fold parts Never (found, part ↦ after found part.reached)}
+
+truth_of : Text → Maybe Bool
+  w ↦ shown_name w ▷ ("True" ↦ Some True; "False" ↦ Some False; _ ↦ None)
+
+chosen : Text × Table Bool × Seen × List Clause → Seen
+  w, known, subject, cs ↦ (cs, subject.truth)
+      ▷ (
+          [Clause at handles [Tagged p v []] out None [], other], Some t ↦ truth_of v = Some t ▷ (
+              True  ↦ in_clause w known (Clause at handles [Tagged p v []] out None []);
+              False ↦ in_clause w known other);
+          _, _ ↦ together (map cs (c ↦ in_clause w known c)))
+      ▷ (body ↦ body {reached = after subject.reached body.reached})
+
+in_clause : Text × Table Bool × Clause → Seen
+  w, known, Clause _ False _ (Gives e) None []  ↦ walked w known e
+  w, _, Clause at handles ps out guard ls       ↦ Seen {
+      truth = None,
+      reached = contains (mentioned_in (Choice at [Clause at handles ps out guard ls])) w ▷ (
+          True  ↦ Perhaps;
+          False ↦ Never)}
+
+together : List Seen → Seen
+  []            ↦ Seen {truth = None, reached = Never}
+  one ∷ others  ↦ any others (other ↦ other.reached ≠ one.reached) ▷ (
+      True  ↦ Seen {truth = None, reached = Perhaps};
+      False ↦ unsure one)
+
+read : Text → Expr
+  t ↦ parse ("x = " ⧺ t ⧺ "\n") ▷ ([Value _ _ _ e] ↦ e; _ ↦ Tuple 0 []; ✗ _ ↦ Tuple 0 [])
+
+alike_for : Text × Text → List Text
+  left, right ↦
+      keep ["a", "b", "x", "f"] (w ↦ is_reached_alike w ["a", "b"] (read left) (read right))
+
+Pairing = Pairing {left : Text, right : Text, alike : List Text}
+
+pairings = [
+    Pairing "a ▷ (True ↦ True; False ↦ b)" "a ∨ b" ["a", "b", "x", "f"],
+    Pairing "a ▷ (True ↦ b; False ↦ False)" "a ∧ b" ["a", "b", "x", "f"],
+    Pairing "a ▷ (False ↦ b; True ↦ False)" "a ∧ b" ["a", "x", "f"],
+    Pairing "a ∧ b" "b ∧ a" ["x", "f"],
+    Pairing "¬ a ∧ ¬ b" "¬ (a ∨ b)" ["a", "b", "x", "f"],
+    Pairing "a ∨ ¬ a ∧ b" "a ∨ b" ["a", "b", "x", "f"],
+    Pairing "a ∧ (a ∨ b)" "a" ["a", "b", "x", "f"],
+    Pairing "a ∨ a ∧ b" "a" ["a", "b", "x", "f"],
+    Pairing "a ∧ False" "False" ["b", "x", "f"],
+    Pairing "x * 0" "0" ["a", "b", "f"],
+    Pairing "x + 0" "x" ["a", "b", "x", "f"],
+    Pairing "a ▷ (True ↦ x; False ↦ x)" "x" ["b", "x", "f"],
+    Pairing "keep x f = []" "¬ any x f" ["a", "b", "x", "f"],
+    Pairing "map x (y ↦ f y)" "x" ["a", "b", "x"],
+    Pairing "x ▷ (Some y ↦ f y; None ↦ b)" "g x b" ["a", "x"]]
+
+law alike_for
+  ∀ n : 0‥14. item pairings n ▷ (Some one ↦ alike_for one.left one.right = one.alike; None ↦ False)

@@ -1,0 +1,490 @@
+gives Claimed ⊎, Book, book_of, is_equal
+
+use check/claim (fact_from)
+use check/type
+use check/unfold (sum_from)
+use data/list
+use data/table
+use logic/linear
+use names/resolve (Item)
+use std/data/list (find_first, flat_map, numbered, range, zip)
+use syntax/placeless
+use syntax/tree
+
+Book    = Book {rules : Table (List Clause), truths : Table 𝟙}
+Claimed = Claimed {inputs : List (Text × Type), left : Expr, right : Expr, guard : Maybe Expr}
+Lemma   = Lemma {free : List Text, left : Expr, right : Expr, guard : Maybe Expr}
+Known   = Known {
+    book : Book,
+    facts : List (Expr × Bool),
+    lemmas : List Lemma,
+    lists : List (Text × Type)}
+Chosen  = Taken Expr ⊎ Passed ⊎ Waiting (Maybe Expr)
+Fit     = Misses ⊎ Open ⊎ Fits (Table Expr)
+
+most_depth  = 40
+most_splits = 7
+
+yes     = Tag 0 "True@"
+no      = Tag 0 "False@"
+nothing = Items 0 []
+
+book_of : List Item → Book
+  items ↦ Book {
+      rules = fold items Empty (table, Item _ d ↦ d ▷ (
+          Signature _ w t rules ↦ is_total t ∧ rules ≠ [] ▷ (
+              True  ↦ try_map rules (
+                      Function (Clause at False ps (Gives e) guard ls) ↦
+                          Clause at False ps (Gives e) guard ls;
+                      _ ✗ ())
+                  ▷ (cs ↦ put table w cs; ✗ _ ↦ table);
+              False ↦ table);
+          _                     ↦ table)),
+      truths = fold items Empty (table, Item _ d ↦ d ▷ (
+          Signature _ w t _ ↦ gives_truth t ▷ (True ↦ put table (w ⧺ "()") (); False ↦ table);
+          _                 ↦ table))}
+
+is_total : Written → Bool
+  Every _ t            ↦ is_total t
+  Arrow "→" _ _ [] []  ↦ True
+  _                    ↦ False
+
+gives_truth : Written → Bool
+  Every _ t  ↦ gives_truth t
+  Arrow "→" _ (Named "Bool@" _) _ _  ↦ True
+  _          ↦ False
+
+is_equal : Book × Claimed → Bool
+  book, claimed ↦ holds_for known goal
+      ∨ any goal.inputs (w, t ↦ by_cases known goal w t)
+      ∨ from_any_start known goal
+      where table = fold claimed.inputs Empty (found, (w, _) ↦ put found w (Name 0 ["∀" ⧺ w])),
+            goal  = Claimed {
+                inputs = map claimed.inputs (w, t ↦ ("∀" ⧺ w, t)),
+                left = with_values table claimed.left,
+                right = with_values table claimed.right,
+                guard = claimed.guard ▷ (Some g ↦ Some (with_values table g); None ↦ None)},
+            known = Known {
+                book = book {
+                    truths = fold goal.inputs book.truths (table, (w, t) ↦ t ▷ (
+                        Fun _ to _ _ ↦ to = truth ▷ (True ↦ put table (w ⧺ "()") (); False ↦ table);
+                        _            ↦ t = truth ▷ (True ↦ put table w (); False ↦ table)))},
+                facts = [],
+                lemmas = [],
+                lists = keep goal.inputs (_, t ↦ shapes_of t "" ≠ [])}
+
+holds_for : Known × Claimed → Bool
+  known, goal ↦ same
+      (known {facts = goal.guard ▷ (Some g ↦ [(worked known g most_depth, True)]; None ↦ [])} {
+          lists = goal.inputs})
+      goal.left goal.right most_splits
+
+shapes_of : Type × Text → List (Expr × List (Text × Type))
+  Con "List" [t], w    ↦ [
+      (nothing, []),
+      item_of t (w ⧺ "∷") ▷ (x, parts ↦
+          (Binary 0 "∷" x (Name 0 [w ⧺ "…"]), (w ⧺ "…", list_of t) ∷ parts))]
+  Con "Maybe@" [t], w  ↦
+      [(Tag 0 "None@", []), item_of t (w ⧺ "?") ▷ (x, parts ↦ (Apply 0 (Tag 0 "Some@") [x], parts))]
+  _, _                 ↦ []
+
+item_of : Type × Text → Expr × List (Text × Type)
+  Con "×" ts, w  ↦ (
+      Tuple 0 (map (numbered ts) (i, _ ↦ Name 0 [w ⧺ decimal i])),
+      map (numbered ts) (i, t ↦ (w ⧺ decimal i, t)))
+  t, w           ↦ (Name 0 [w], [(w, t)])
+
+by_cases : Known × Claimed × Text × Type → Bool
+  known, goal, w, t ↦ shapes_of t w ▷ (
+      []     ↦ False;
+      shapes ↦ every shapes (e, parts ↦
+          holds_for
+              (known {
+                  lemmas = flat_map parts (v, u ↦ u = t ▷ (
+                      True  ↦ [lemma_for known goal w v];
+                      False ↦ []))})
+              (at goal w e) {inputs = parts ⧺ keep goal.inputs (v, _ ↦ v ≠ w)}))
+
+at : Claimed × Text × Expr → Claimed
+  goal, w, e ↦ goal {left = with_values table goal.left} {right = with_values table goal.right} {
+      guard = goal.guard ▷ (Some g ↦ Some (with_values table g); None ↦ None)}
+      where table = put Empty w e
+
+lemma_for : Known × Claimed × Text × Text → Lemma
+  known, goal, w, v ↦ at goal w (Name 0 [v]) ▷ (smaller ↦ Lemma {
+      free = flat_map goal.inputs (u, t ↦ u = w ∨ is_function t ▷ (True ↦ []; False ↦ [u])),
+      left = worked known smaller.left most_depth,
+      right = smaller.right,
+      guard = smaller.guard})
+
+is_function : Type → Bool
+  Fun _ _ _ _  ↦ True
+  _            ↦ False
+
+from_any_start : Known × Claimed → Bool
+  known, goal ↦ (worked known goal.left most_depth, worked known goal.right most_depth) ▷ (a, b ↦
+      from_start known goal a b ∨ from_start known goal b a)
+
+from_start : Known × Claimed × Expr × Expr → Bool
+  known, goal, Apply _ (Name _ ["fold@"]) [xs, start, step], other  ↦
+      any (flat_map ["∨", "∧", "+", "⧺"] (w ↦ [Binary 0 w total other, Binary 0 w other total]))
+          (right ↦
+              same known (with_values (put Empty "∀total" start) right) other most_splits
+                  ∧ (goal {left = Apply 0 (Name 0 ["fold@"]) [xs, total, step]} {right} {
+                          inputs = ("∀total", kind_of start) ∷ goal.inputs}
+                      ▷ (wider ↦
+                          any wider.inputs (w, t ↦ by_cases (with_truth known start) wider w t))))
+      where total = Name 0 ["∀total"]
+  _, _, _, _  ↦ False
+
+kind_of : Expr → Type
+  Constant _ _  ↦ integer
+  Tag _ _       ↦ truth
+  _             ↦ Rigid "total"
+
+with_truth : Known × Expr → Known
+  known, Tag _ _  ↦ known {book = known.book {truths = put known.book.truths "∀total" ()}}
+  known, _        ↦ known
+
+same : Known × Expr × Expr × (0‥) → Bool
+  known, a, b, left ↦ (worked known a most_depth, worked known b most_depth) ▷ (x, y ↦
+      key_of x = key_of y
+          ∨ is_impossible known
+          ∨ follows known (Binary 0 "=" x y) True
+          ∨ (left > 0 ▷ (
+              False ↦ False;
+              True  ↦ alike known x y (left - 1)
+                  ∨ (undecided known (Tuple 0 [x, y]) most_depth ▷ (
+                      Some e ↦ same (supposing known e True) x y (left - 1)
+                          ∧ same (supposing known e False) x y (left - 1);
+                      None   ↦ unopened known (Tuple 0 [x, y]) ▷ (
+                          Some (w, t) ↦ every (shapes_of t w) (e, parts ↦
+                              put Empty w e ▷ (table ↦
+                              same
+                                  (known {lists = parts ⧺ known.lists} {
+                                      facts = map known.facts (f, truth ↦
+                                          (with_values table f, truth))})
+                                  (with_values table x) (with_values table y) (left - 1)));
+                          None        ↦ False))))))
+
+supposing : Known × Expr × Bool → Known
+  known, e, truth ↦ known {facts = (e, truth) ∷ known.facts}
+
+alike : Known × Expr × Expr × (0‥) → Bool
+  known, Apply _ f es, Apply _ g us, left      ↦
+      same_function known f g left ∧ all_same known es us left
+  known, Choice b cs, other, left              ↦ same_function known (Choice b cs) other left
+  known, other, Choice b cs, left              ↦ same_function known (Choice b cs) other left
+  known, Unary _ w a, Unary _ v b, left        ↦ w = v ∧ same known a b left
+  known, Binary _ w a b, Binary _ v c d, left  ↦ w = v ∧ same known a c left ∧ same known b d left
+  known, Tuple _ es, Tuple _ us, left          ↦ all_same known es us left
+  _, _, _, _  ↦ False
+
+all_same : Known × List Expr × List Expr × (0‥) → Bool
+  known, es, us, left ↦ #es = #us ∧ every (zip es us) (e, u ↦ same known e u left)
+
+same_function : Known × Expr × Expr × (0‥) → Bool
+  known, f, g, left ↦ key_of f = key_of g
+      ∨ (left > 0 ▷ (
+          False ↦ False;
+          True  ↦ widest [f, g] ▷ (
+              0 ↦ False;
+              n ↦ map (range 1 n) (i ↦ Name 0 ["ε" ⧺ decimal left ⧺ "." ⧺ decimal i]) ▷ (es ↦
+                  same known (Apply 0 f es) (Apply 0 g es) (left - 1)))))
+
+widest : List Expr → ℤ
+  fs ↦ find_first fs (Choice _ _ ↦ True; _ ↦ False) ▷ (
+      Some (Choice _ (Clause _ _ ps _ _ _ ∷ _)) ↦ #ps;
+      _ ↦ 0)
+
+worked : Known × Expr × (0‥) → Expr
+  _, e, 0                     ↦ e
+  known, Apply _ f es, n      ↦ settled known
+      (called known (worked known f (n - 1)) (map es (e ↦ worked known e (n - 1))) (n - 1)) (n - 1)
+  known, Binary _ "▷" e f, n  ↦ worked known (Apply 0 f [e]) (n - 1)
+  known, Unary _ w e, n       ↦ settled known (simple (Unary 0 w (worked known e (n - 1)))) (n - 1)
+  known, Binary _ w a b, n    ↦
+      settled known (simple (Binary 0 w (worked known a (n - 1)) (worked known b (n - 1)))) (n - 1)
+  known, Items _ (e ∷ es), n  ↦ worked known (Binary 0 "∷" e (Items 0 es)) (n - 1)
+  known, Tuple _ es, n        ↦ Tuple 0 (map es (e ↦ worked known e (n - 1)))
+  known, e, n                 ↦ settled known (placeless e) (n - 1)
+
+settled : Known × Expr × (0‥) → Expr
+  known, e, n ↦ is_truth known e ∧ e ≠ yes ∧ e ≠ no ▷ (
+      True  ↦ find_first known.facts (f, _ ↦ key_of f = key_of e) ▷ (
+          Some (_, truth) ↦ truth ▷ (True ↦ yes; False ↦ no);
+          None            ↦ follows known e True ▷ (
+              True  ↦ yes;
+              False ↦ follows known e False ▷ (True ↦ no; False ↦ by_lemma known e n)));
+      False ↦ by_lemma known e n)
+
+by_lemma : Known × Expr × (0‥) → Expr
+  known, e, n ↦ try_map known.lemmas (lemma ↦ bound lemma.free lemma.left e Empty ▷ (
+          Some table ↦ is_met known lemma.guard table n ▷ (
+              True  ✗ with_values table lemma.right;
+              False ↦ ());
+          None       ↦ ()))
+      ▷ (
+          _       ↦ e;
+          ✗ found ↦ n > 0 ▷ (True ↦ worked (known {lemmas = []}) found (n - 1); False ↦ e))
+
+is_met : Known × Maybe Expr × Table Expr × (0‥) → Bool
+  _, None, _, _            ↦ True
+  _, _, _, 0               ↦ False
+  known, Some g, table, n  ↦ worked (known {lemmas = []}) (with_values table g) (n - 1) = yes
+
+bound : List Text × Expr × Expr × Table Expr → Maybe (Table Expr)
+  free, Name _ [w], e, table                   ↦ find table w ▷ (
+      Some old ↦ key_of old = key_of e ▷ (True ↦ Some table; False ↦ None);
+      None     ↦ Some (put table w e))
+      when contains free w
+  free, Apply _ f es, Apply _ g us, table      ↦ all_bound free (f ∷ es) (g ∷ us) table
+  free, Unary _ w a, Unary _ v b, table        ↦ w = v ▷ (True ↦ bound free a b table; False ↦ None)
+  free, Binary _ w a b, Binary _ v c d, table  ↦ w = v ▷ (
+      True  ↦ all_bound free [a, b] [c, d] table;
+      False ↦ None)
+  free, Tuple _ es, Tuple _ us, table          ↦ all_bound free es us table
+  _, a, b, table                               ↦ key_of a = key_of b ▷ (
+      True  ↦ Some table;
+      False ↦ None)
+
+all_bound : List Text × List Expr × List Expr × Table Expr → Maybe (Table Expr)
+  _, [], [], table              ↦ Some table
+  free, a ∷ as_, b ∷ bs, table  ↦ bound free a b table ▷ (
+      Some more ↦ all_bound free as_ bs more;
+      None      ↦ None)
+  _, _, _, _                    ↦ None
+
+called : Known × Expr × List Expr × (0‥) → Expr
+  known, f, es, n ↦ n > 0 ▷ (
+      True  ↦ rules_of known f ▷ (
+          Some cs ↦ first_taken known cs es (n - 1) ▷ (
+              Taken e ↦ worked known e (n - 1);
+              _       ↦ Apply 0 f es);
+          None    ↦ f ▷ (Name _ [w] ↦ built_in w es; _ ↦ Apply 0 f es));
+      False ↦ Apply 0 f es)
+
+rules_of : Known × Expr → Maybe (List Clause)
+  _, Choice _ cs     ↦ Some cs
+  known, Name _ [w]  ↦ find known.book.rules w
+  _, _               ↦ None
+
+built_in : Text × List Expr → Expr
+  "%reverse", [e]  ↦ turned e
+  w, es            ↦ Apply 0 (Name 0 [w]) es
+
+turned : Expr → Expr
+  Items _ []          ↦ nothing
+  Binary _ "∷" x xs   ↦ simple (Binary 0 "⧺" (turned xs) (Binary 0 "∷" x nothing))
+  Binary _ "⧺" xs ys  ↦ simple (Binary 0 "⧺" (turned ys) (turned xs))
+  e                   ↦ Apply 0 (Name 0 ["%reverse"]) [e]
+
+first_taken : Known × List Clause × List Expr × (0‥) → Chosen
+  _, [], _, _           ↦ Passed
+  known, c ∷ cs, es, n  ↦ taken known c es n ▷ (Passed ↦ first_taken known cs es n; other ↦ other)
+
+taken : Known × Clause × List Expr × (0‥) → Chosen
+  known, Clause _ _ ps (Gives e) guard ls, es, n  ↦ fitted ps (spread ps es) Empty ▷ (
+      Misses     ↦ Passed;
+      Open       ↦ Waiting None;
+      Fits table ↦ with_locals table ls ▷ (
+          Some inner ↦ guard ▷ (
+              None   ↦ Taken (with_values inner e);
+              Some g ↦ n > 0 ▷ (
+                  True  ↦ worked known (with_values inner g) (n - 1) ▷ (
+                      Tag _ "True@"  ↦ Taken (with_values inner e);
+                      Tag _ "False@" ↦ Passed;
+                      open           ↦ Waiting (Some open));
+                  False ↦ Waiting None));
+          None       ↦ Waiting None))
+  _, _, _, _  ↦ Waiting None
+
+spread : List Pattern × List Expr → List Expr
+  _ ∷ _ ∷ _, [Tuple _ es]  ↦ es
+  [Pair _ _], [e]          ↦ [e]
+  [_], e ∷ u ∷ es          ↦ [Tuple 0 (e ∷ u ∷ es)]
+  _, es                    ↦ es
+
+with_locals : Table Expr × List Local → Maybe (Table Expr)
+  table, []  ↦ Some table
+  table, Let _ (Bind _ w) e ∷ ls  ↦ with_locals (put table w (with_values table e)) ls
+  _, _       ↦ None
+
+fitted : List Pattern × List Expr × Table Expr → Fit
+  [], [], table          ↦ Fits table
+  p ∷ ps, e ∷ es, table  ↦ (fit p e table, fitted ps es table) ▷ (
+      Misses, _     ↦ Misses;
+      Open, Misses  ↦ Misses;
+      Open, _       ↦ Open;
+      Fits inner, _ ↦ fitted ps es inner)
+  _, _, _                ↦ Open
+
+fit : Pattern × Expr × Table Expr → Fit
+  Any _, _, table                             ↦ Fits table
+  Bind _ w, e, table                          ↦ Fits (put table w e)
+  Same _ a, Constant _ b, table               ↦ a = b ▷ (True ↦ Fits table; False ↦ Misses)
+  Several _ ps, e, table                      ↦ fit_each ps e table
+  Prepend _ _ _, Items _ [], _                ↦ Misses
+  Prepend _ a b, Binary _ "∷" x xs, table     ↦ fitted [a, b] [x, xs] table
+  Pair _ ps, Tuple _ es, table                ↦ fitted ps es table
+  Tagged _ w ps, Tag _ v, table               ↦ w = v ∧ ps = [] ▷ (
+      True  ↦ Fits table;
+      False ↦ Misses)
+  Tagged _ w ps, Apply _ (Tag _ v) es, table  ↦ w = v ▷ (True ↦ fitted ps es table; False ↦ Misses)
+  _, _, _  ↦ Open
+
+fit_each : List Pattern × Expr × Table Expr → Fit
+  [], Items _ [], table             ↦ Fits table
+  [], Binary _ "∷" _ _, _           ↦ Misses
+  _ ∷ _, Items _ [], _              ↦ Misses
+  p ∷ ps, Binary _ "∷" x xs, table  ↦ (fit p x table, fit_each ps xs table) ▷ (
+      Misses, _     ↦ Misses;
+      _, Misses     ↦ Misses;
+      Fits inner, _ ↦ fit_each ps xs inner;
+      _, _          ↦ Open)
+  _, _, _                           ↦ Open
+
+is_truth : Known × Expr → Bool
+  _, Tag _ w                     ↦ w = "True@" ∨ w = "False@"
+  known, Name _ [w]              ↦ find known.book.truths w ≠ None
+  known, Apply _ (Name _ [w]) _  ↦ find known.book.truths (w ⧺ "()") ≠ None
+  known, Unary _ "¬" e           ↦ is_truth known e
+  known, Binary _ w a b          ↦ contains ["=", "≠", "<", "≤", ">", "≥", "∈", "∉", "⊃"] w
+      ∨ (w = "∧" ∨ w = "∨") ∧ (is_truth known a ∨ is_truth known b)
+  _, _                           ↦ False
+
+undecided : Known × Expr × (0‥) → Maybe Expr
+  _, _, 0      ↦ None
+  known, e, n  ↦ e ▷ (
+      Apply _ f es     ↦ first_found
+          (map es (x ↦ undecided known x (n - 1))
+              ⧺ [
+                  rules_of known f ▷ (
+                      Some cs ↦ first_taken known cs es (n - 1) ▷ (
+                          Waiting (Some g) ↦ undecided known g (n - 1);
+                          _                ↦ None);
+                      None    ↦ None),
+                  atom known e]);
+      Unary _ _ a      ↦ undecided known a (n - 1);
+      Binary _ "∷" a b ↦ first_found [undecided known a (n - 1), undecided known b (n - 1)];
+      Binary _ w a b   ↦ contains ["∧", "∨", "⊃", "+", "-", "*", "⧺"] w ▷ (
+          True  ↦ first_found [undecided known a (n - 1), undecided known b (n - 1)];
+          False ↦ first_found [undecided known a (n - 1), undecided known b (n - 1), atom known e]);
+      Tuple _ es       ↦ first_found (map es (x ↦ undecided known x (n - 1)));
+      _                ↦ atom known e)
+
+atom : Known × Expr → Maybe Expr
+  _, Tag _ _  ↦ None
+  known, e    ↦ is_truth known e ▷ (True ↦ Some e; False ↦ None)
+
+first_found : List (Maybe Expr) → Maybe Expr
+  found ↦ find_first found (one ↦ one ≠ None) ▷ (Some one ↦ one; None ↦ None)
+
+unopened : Known × Expr → Maybe (Text × Type)
+  known, e ↦ find_first known.lists (w, t ↦ shapes_of t w ≠ [] ∧ is_examined known e w)
+
+is_examined : Known × Expr × Text → Bool
+  known, e, w ↦ e ▷ (
+      Apply _ f es   ↦
+          rules_of known f ≠ None ∧ any es (x ↦ is_name x w) ∨ any es (x ↦ is_examined known x w);
+      Unary _ _ a    ↦ is_examined known a w;
+      Binary _ _ a b ↦ is_examined known a w ∨ is_examined known b w;
+      Tuple _ es     ↦ any es (x ↦ is_examined known x w);
+      _              ↦ False)
+
+is_name : Expr × Text → Bool
+  Name _ [v], w  ↦ v = w
+  _, _           ↦ False
+
+facts_in : Known × Expr → Fact
+  known, e ↦ fold
+      (known.facts
+          ⧺ map (sizes_in (Tuple 0 (e ∷ map known.facts (f, _ ↦ f)))) (s ↦
+              (Binary 0 "≥" s (Constant 0 (Whole 0)), True)))
+      (AtLeastZero (Sum 0 [])) (all, (f, truth) ↦ Both all (fact_from shared_out f truth))
+
+sizes_in : Expr → List Expr
+  Unary _ "#" e   ↦ Unary 0 "#" e ∷ sizes_in e
+  Unary _ _ e     ↦ sizes_in e
+  Binary _ _ a b  ↦ sizes_in a ⧺ sizes_in b
+  Tuple _ es      ↦ flat_map es sizes_in
+  Apply _ _ es    ↦ flat_map es sizes_in
+  _               ↦ []
+
+follows : Known × Expr × Bool → Bool
+  known, e, truth ↦ implies (facts_in known e) (fact_from shared_out e truth)
+
+is_impossible : Known → Bool
+  known ↦ contradicts (facts_in known yes)
+
+simple : Expr → Expr
+  Unary _ "¬" e                      ↦ denied e
+  Unary _ "#" e                      ↦ size_of e
+  Binary _ "∧" a b                   ↦ both a b
+  Binary _ "∨" (Tag _ "False@") e    ↦ e
+  Binary _ "∨" e (Tag _ "False@")    ↦ e
+  Binary _ "∨" (Tag _ "True@") _     ↦ yes
+  Binary _ "∨" _ (Tag _ "True@")     ↦ yes
+  Binary _ "≠" a b                   ↦ denied (equal_parts a b)
+  Binary _ "=" a b                   ↦ equal_parts a b
+  Binary _ "⧺" a b                   ↦ appended a b
+  Binary _ "*" a (Binary _ "+" b c)  ↦ Binary 0 "+" (Binary 0 "*" a b) (Binary 0 "*" a c)
+  Binary _ "mod" a b                 ↦ Binary 0 "-" a (Binary 0 "*" (simple_share a b) b)
+  Binary _ "/" a b                   ↦ simple_share a b
+  Binary _ "⊕" a b                   ↦ key_of a = key_of b ▷ (
+      True  ↦ Constant 0 (Whole 0);
+      False ↦ Binary 0 "⊕" a b)
+  Binary _ "+" e (Constant _ (Whole 0))  ↦ e
+  Binary _ "+" (Constant _ (Whole 0)) e  ↦ e
+  e                                  ↦ e
+
+simple_share : Expr × Expr → Expr
+  a, Constant _ (Whole 1)  ↦ a
+  a, b                     ↦ Binary 0 "/" a b
+
+shared_out : Expr → Maybe Sum
+  Binary at "/" a (Constant b (Whole k))  ↦ sum_from a ▷ (
+      Some (Sum c xs) ↦ k > 0 ∧ c mod k = 0 ∧ every xs (_, n ↦ n mod k = 0) ▷ (
+          True  ↦ Some (Sum (c / k) (map xs (w, n ↦ (w, n / k))));
+          False ↦ sum_from (Binary at "/" a (Constant b (Whole k))));
+      None            ↦ None)
+  e  ↦ sum_from e
+
+size_of : Expr → Expr
+  Items _ []          ↦ Constant 0 (Whole 0)
+  Binary _ "∷" _ xs   ↦ Binary 0 "+" (size_of xs) (Constant 0 (Whole 1))
+  Binary _ "⧺" xs ys  ↦ Binary 0 "+" (size_of xs) (size_of ys)
+  e                   ↦ Unary 0 "#" e
+
+appended : Expr × Expr → Expr
+  Items _ [], ys              ↦ ys
+  xs, Items _ []              ↦ xs
+  Constant _ (Phrase ""), ys  ↦ ys
+  xs, Constant _ (Phrase "")  ↦ xs
+  Binary _ "∷" x xs, ys       ↦ Binary 0 "∷" x (appended xs ys)
+  Binary _ "⧺" a b, ys        ↦ appended a (appended b ys)
+  xs, ys                      ↦ Binary 0 "⧺" xs ys
+
+equal_parts : Expr × Expr → Expr
+  Items _ [], Items _ []                        ↦ yes
+  Items _ [], Binary _ "∷" _ _                  ↦ no
+  Binary _ "∷" _ _, Items _ []                  ↦ no
+  Binary _ "∷" x xs, Binary _ "∷" y ys          ↦ both (equal_parts x y) (equal_parts xs ys)
+  Apply _ (Tag _ w) [x], Apply _ (Tag _ v) [y]  ↦ w = v ▷ (True ↦ equal_parts x y; False ↦ no)
+  Tag _ w, Tag _ v                              ↦ w = v ▷ (True ↦ yes; False ↦ no)
+  Tag _ _, Apply _ (Tag _ _) _                  ↦ no
+  Apply _ (Tag _ _) _, Tag _ _                  ↦ no
+  a, b  ↦ key_of a = key_of b ▷ (True ↦ yes; False ↦ Binary 0 "=" a b)
+
+both : Expr × Expr → Expr
+  Tag _ "True@", e   ↦ e
+  e, Tag _ "True@"   ↦ e
+  Tag _ "False@", _  ↦ no
+  _, Tag _ "False@"  ↦ no
+  a, b               ↦ Binary 0 "∧" a b
+
+denied : Expr → Expr
+  Tag _ "True@"   ↦ no
+  Tag _ "False@"  ↦ yes
+  Unary _ "¬" e   ↦ e
+  e               ↦ Unary 0 "¬" e
