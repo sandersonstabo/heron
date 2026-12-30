@@ -1,0 +1,322 @@
+gives Token ⊎, Mode ⊎, Reader, reader, starting, feed, finish, tokenizer, tokens, attribute
+
+use std/language/html/doctype (declaration, blank)
+use std/language/html/references (decoded)
+use std/text/text (characters, from_characters, is_letter, is_digit, lower, starts_with)
+use std/data/table as keys
+use std/data/list (flatten, find_first)
+
+Token  = Start Text (List (Text × Text)) Bool
+       ⊎ End Text
+       ⊎ Chars Text
+       ⊎ Instruction Text Text
+       ⊎ Comment Text
+       ⊎ Doctype (Maybe Text) (Maybe Text) (Maybe Text) Bool
+Mode   = Data
+       ⊎ Raw Text
+       ⊎ Rcdata Text
+       ⊎ Script Text
+       ⊎ Plaintext
+       ⊎ Cdata
+       ⊎ Escaped Text ℤ
+       ⊎ Double Text ℤ
+Reader = Reader {
+    stage : Stage,
+    mode : Mode,
+    automatic : Bool,
+    cr : Bool,
+    buffer : List Char,
+    output : List Token}
+Stage  = Content
+       ⊎ Less
+       ⊎ Slash
+       ⊎ Mark Text
+       ⊎ Bogus
+       ⊎ Target
+       ⊎ Payload Text
+       ⊎ Note Tail
+       ⊎ Declaration
+       ⊎ InTag Phase Tag
+       ⊎ Probe Text
+Tail   = First ⊎ One ⊎ Body ⊎ Dash ⊎ Pair ⊎ Bang
+Phase  = Name ⊎ Before ⊎ Key ⊎ After ⊎ Equal ⊎ Quoted Char ⊎ Unquoted ⊎ Solidus
+Tag    = Tag {
+    closing : Bool,
+    name : List Char,
+    attributes : List (Text × Text),
+    seen : keys.Table Bool,
+    key : List Char,
+    value : List Char}
+
+reader = Reader Content Data True False [] []
+
+starting : Mode → Reader
+  mode ↦ reader {mode, automatic = False}
+
+tokenizer : Text ⇝ List Token
+  Reading reader
+  Reading r ? ⊣  ! finish r  ⇒ ⊣
+  Reading r ? t  ! sent      ⇒ Reading next   where (next, sent) = feed r t
+
+tokens : Text → List Token
+  source ↦ flatten (tokenizer [source])
+
+law tokens
+  ∀ n : 1‥9. tokens ("<title><i>" ⧺ decimal n ⧺ "</title>") = [
+      Start "title" [] False,
+      Chars ("<i>" ⧺ decimal n),
+      End "title"]
+  ∀ a, b, c : Text. tokens (a ⧺ b ⧺ c) = flatten (tokenizer [a, b, c])
+
+attribute : List (Text × Text) × Text → Maybe Text
+  attrs, name ↦ find_first attrs (key, _ ↦ key = lower name) ▷ (Some (_, t) ↦ Some t; None ↦ None)
+
+feed : Reader × Text → Reader × List Token
+  r, piece ↦ (next {output = []}, reverse next.output)
+      where next = fold (characters piece) r advance
+
+advance : Reader × Char → Reader
+  r, '\n'  ↦ r {cr = False}            when r.cr
+  r, '\r'  ↦ step (r {cr = True}) '\n'
+  r, c     ↦ step (r {cr = False}) c   when r.cr
+  r, c     ↦ step r c
+
+step : Reader × Char → Reader
+  r, c ↦ r.stage ▷ (
+      Content         ↦ content r c;
+      Less            ↦ less_than r c;
+      Slash           ↦ after_slash r c;
+      Mark w          ↦ markup r (w ⧺ text c);
+      Target          ↦ instruction r c;
+      Payload name    ↦ payload r name c;
+      Bogus           ↦ c = '>' ▷ (True ↦ comment r; False ↦ append r (clean c));
+      Note tail       ↦ note r tail (clean c);
+      Declaration     ↦ c = '>' ▷ (True ↦ declared r True; False ↦ append r (clean c));
+      InTag phase tag ↦ tag_step r phase tag (clean c);
+      Probe w         ↦ probe r w c)
+
+clean : Char → Char
+  '\u{0}'  ↦ '�'
+  c        ↦ c
+
+append : Reader × Char → Reader
+  r, c ↦ r {buffer = c ∷ r.buffer}
+
+added : Reader × Text → Reader
+  r, t ↦ fold (characters t) r append
+
+emit : Reader × Token → Reader
+  r, token ↦ r {buffer = [], output = token ∷ r.output, stage = Content}
+
+flush : Reader → Reader
+  r  ↦ r   when r.buffer = []
+  r  ↦ emit r (Chars (r.mode ▷ (
+      Data     ↦ decoded cs False;
+      Rcdata _ ↦ decoded cs False;
+      _        ↦ from_characters cs)))
+      where cs = reverse r.buffer
+
+content : Reader × Char → Reader
+  r, c ↦ r.mode ▷ (
+      Data      ↦ c = '<' ▷ (True ↦ r {stage = Less}; False ↦ append r c);
+      Plaintext ↦ append r (clean c);
+      Cdata     ↦ (c, r.buffer) ▷ (
+          '>', ']' ∷ ']' ∷ rest ↦ (flush (r {buffer = rest})) {mode = Data};
+          _, _                  ↦ append r c);
+      _         ↦ c = '<' ▷ (True ↦ r {stage = Probe "<"}; False ↦ raw_char r (clean c)))
+
+raw_char : Reader × Char → Reader
+  r, c ↦ append
+      (r {
+          mode = r.mode ▷ (
+              Escaped w n ↦ escaped w False n c;
+              Double w n  ↦ escaped w True n c;
+              mode        ↦ mode)})
+      c
+
+escaped : Text × Bool × ℤ × Char → Mode
+  w, _, 2, '>'     ↦ Script w
+  w, double, n, c  ↦ double ▷ (True ↦ Double w next; False ↦ Escaped w next)
+      where next = c = '-' ▷ (
+                False ↦ 0;
+                True  ↦ (n = 0 ▷ (True ↦ 1; False ↦ 2)))
+
+target : Mode → Text
+  Raw w        ↦ w
+  Rcdata w     ↦ w
+  Script w     ↦ w
+  Escaped w _  ↦ w
+  Double w _   ↦ w
+  _            ↦ ""
+
+probe : Reader × Text × Char → Reader
+  r, w, c ↦ (r.mode, lower w, c) ▷ (
+      Script _, "<", '!'        ↦ r {stage = Probe "<!"};
+      Script _, "<!", '-'       ↦ r {stage = Probe "<!-"};
+      Script _, "<!-", '-'      ↦
+          added (r {mode = Escaped (target r.mode) 2, stage = Content}) "<!--";
+      Escaped _ _, "<script", _ ↦
+          added (r {mode = Double (target r.mode) 0, stage = Content}) (w ⧺ text c)
+          when delimiter c;
+      Double _ _, "</script", _ ↦
+          added (r {mode = Escaped (target r.mode) 0, stage = Content}) (w ⧺ text c)
+          when delimiter c;
+      Double _ _, _, _          ↦ r {stage = Probe longer}
+          when starts_with "</script" (lower longer);
+      Double _ _, _, _          ↦ content (fold (characters w) (r {stage = Content}) raw_char) c;
+      _, name, _                ↦
+          tag_step (flush r) Name (tagged True (reverse (characters (target r.mode)))) c
+          when name = ending ∧ delimiter c ∧ target r.mode ≠ "";
+      Escaped _ _, _, _         ↦ r {stage = Probe longer}
+          when starts_with "<script" (lower longer);
+      _, _, _                   ↦ r {stage = Probe longer} when starts_with ending (lower longer);
+      _, _, _                   ↦ content (fold (characters w) (r {stage = Content}) raw_char) c)
+      where ending = "</" ⧺ target r.mode,
+            longer = w ⧺ text c
+
+delimiter : Char → Bool
+  c ↦ blank c ∨ c ∈ "/>"
+
+less_than : Reader × Char → Reader
+  r, '!'  ↦ (flush r) {stage = Mark ""}
+  r, '/'  ↦ r {stage = Slash}
+  r, '?'  ↦ (flush r) {stage = Target}
+  r, c    ↦ begin_tag r False c   when is_letter c
+  r, c    ↦ content (append (r {stage = Content}) '<') c
+
+after_slash : Reader × Char → Reader
+  r, '>'  ↦ (flush r) {stage = Content}
+  r, c    ↦ begin_tag r True c   when is_letter c
+  r, c    ↦ append ((flush r) {stage = Bogus}) (clean c)
+
+markup : Reader × Text → Reader
+  r, "--"  ↦ r {stage = Note First}
+  r, w     ↦ r {stage = Declaration}   when lower w = "doctype"
+  r, w     ↦ r {stage = Mark w}        when starts_with "doctype" (lower w) ∨ w = "-"
+  r, w     ↦ last_mark r (characters w)
+
+last_mark : Reader × List Char → Reader
+  r, ['>']     ↦ comment r
+  r, c ∷ rest  ↦ last_mark (append r (clean c)) rest
+  r, []        ↦ r {stage = Bogus}
+
+comment : Reader → Reader
+  r ↦ emit r (Comment (from_characters (reverse r.buffer)))
+
+note : Reader × Tail × Char → Reader
+  r, First, '>'  ↦ comment r
+  r, First, '-'  ↦ r {stage = Note One}
+  r, One, '>'    ↦ comment r
+  r, Pair, '>'   ↦ comment r
+  r, Bang, '>'   ↦ comment r
+  r, Pair, '!'   ↦ r {stage = Note Bang}
+  r, Pair, '-'   ↦ append r '-'
+  r, One, '-'    ↦ r {stage = Note Pair}
+  r, Dash, '-'   ↦ r {stage = Note Pair}
+  r, tail, c     ↦ c = '-' ▷ (
+      True  ↦ seen {stage = Note Dash};
+      False ↦ append (seen {stage = Note Body}) c)
+      where seen = added r (tail ▷ (One ↦ "-"; Dash ↦ "-"; Pair ↦ "--"; Bang ↦ "--!"; _ ↦ ""))
+
+declared : Reader × Bool → Reader
+  r, complete ↦ declaration (reverse r.buffer) complete ▷ (name, pub, sys, good ↦
+      emit r (Doctype name pub sys good))
+
+tagged : Bool × List Char → Tag
+  closing, name ↦ Tag closing name [] keys.empty [] []
+
+begin_tag : Reader × Bool × Char → Reader
+  r, closing, c ↦ (flush r) {stage = InTag Name (tagged closing [c])}
+
+saved : Tag → Tag
+  tag  ↦ tag   when tag.key = []
+  tag  ↦ keys.has tag.seen key ▷ (
+      True  ↦ cleared;
+      False ↦ cleared {
+          seen = keys.put tag.seen key True,
+          attributes = (key, decoded (reverse tag.value) True) ∷ tag.attributes})
+      where key     = lower (from_characters (reverse tag.key)),
+            cleared = tag {key = [], value = []}
+
+tag_step : Reader × Phase × Tag × Char → Reader
+  r, Quoted q, t, c  ↦ c = q ▷ (
+      True  ↦ r {stage = InTag Before (saved t)};
+      False ↦ r {stage = InTag (Quoted q) (t {value = c ∷ t.value})})
+  r, phase, t, '>'   ↦ send_tag r (saved t) (phase = Solidus)
+  r, phase, t, c     ↦ r {stage = next_phase phase t c}
+
+next_phase : Phase × Tag × Char → Stage
+  Equal, t, c     ↦ InTag Equal t                        when blank c
+  Equal, t, c     ↦ InTag (Quoted c) t                   when c ∈ "'\""
+  Equal, t, c     ↦ InTag Unquoted (t {value = [c]})
+  Unquoted, t, c  ↦ InTag Before (saved t)               when blank c
+  Unquoted, t, c  ↦ InTag Unquoted (t {value = c ∷ t.value})
+  _, t, '/'       ↦ InTag Solidus (saved t)
+  Name, t, c      ↦ InTag Name (t {name = c ∷ t.name})   when ¬ blank c
+  Key, t, '='     ↦ InTag Equal t
+  After, t, '='   ↦ InTag Equal t
+  Key, t, c       ↦ InTag Key (t {key = c ∷ t.key})      when ¬ blank c
+  _, t, c         ↦ InTag After t                        when blank c ∧ t.key ≠ []
+  _, t, c         ↦ InTag Before t                       when blank c
+  _, t, c         ↦ InTag Key ((saved t) {key = [c]})
+
+send_tag : Reader × Tag × Bool → Reader
+  r, t, self ↦ t.closing ▷ (
+      True  ↦ emit (r {mode = Data}) (End name);
+      False ↦ emit (r {mode = r.automatic ▷ (True ↦ following name; False ↦ Data)})
+          (Start name (reverse t.attributes) self))
+      where name = lower (from_characters (reverse t.name))
+
+following : Text → Mode
+  "title"      ↦ Rcdata "title"
+  "textarea"   ↦ Rcdata "textarea"
+  "script"     ↦ Script "script"
+  "style"      ↦ Raw "style"
+  "xmp"        ↦ Raw "xmp"
+  "iframe"     ↦ Raw "iframe"
+  "noembed"    ↦ Raw "noembed"
+  "noframes"   ↦ Raw "noframes"
+  "plaintext"  ↦ Plaintext
+  _            ↦ Data
+
+finish : Reader → List Token
+  r ↦ reverse final.output
+      where final = r.stage ▷ (
+                Target      ↦ r;
+                Payload _   ↦ r;
+                Less        ↦ flush (append r '<');
+                Slash       ↦ flush (added r "</");
+                Mark w      ↦ comment (added r w);
+                Note _      ↦ comment r;
+                Bogus       ↦ comment r;
+                Declaration ↦ declared r False;
+                Probe w     ↦ flush (added r w);
+                _           ↦ flush r)
+
+instruction : Reader × Char → Reader
+  r, c  ↦ append r c   when is_letter c ∨ c = '_' ∨ r.buffer ≠ [] ∧ (is_digit c ∨ c = '-')
+  r, c  ↦ target_ended r c (from_characters (reverse r.buffer))
+
+target_ended : Reader × Char × Text → Reader
+  r, c, name  ↦ payload (r {stage = Payload name, buffer = []}) name c
+      when name ≠ "" ∧ (blank c ∨ c ∈ "?>") ∧ lower name ≠ "xml" ∧ lower name ≠ "xml-stylesheet"
+  r, c, _     ↦ c = '>' ▷ (True ↦ comment bogus; False ↦ append bogus (clean c))
+      where bogus = r {stage = Bogus, buffer = r.buffer ⧺ ['?']}
+
+payload : Reader × Text × Char → Reader
+  r, name, '>'  ↦ emit r (Instruction name (from_characters (reverse value)))
+      where value = r.buffer ▷ ('?' ∷ cs ↦ cs; cs ↦ cs)
+  r, _, c       ↦ r   when r.buffer = [] ∧ blank c
+  r, _, c       ↦ append r c
+
+test tokens from "HTML tokenization"
+  "<P x=1 X=2 a='&notin;&notit;'>&notit;</P>"           ↦
+      [Start "p" [("x", "1"), ("a", "∉&notit;")] False, Chars "¬it;", End "p"]
+  "<!--x--!><script><!--<script></script>--></script>"  ↦
+      [Comment "x", Start "script" [] False, Chars "<!--<script></script>-->", End "script"]
+  "<title>1 < 2 &amp; 3</TITLE>"                        ↦
+      [Start "title" [] False, Chars "1 < 2 & 3", End "title"]
+  "<?foo ok?><!doctype html>"                           ↦
+      [Instruction "foo" "ok", Doctype (Some "html") None None True]
+  "<textarea>&#x80;&#0;&#xD800;</textarea>"             ↦
+      [Start "textarea" [] False, Chars "€��", End "textarea"]
