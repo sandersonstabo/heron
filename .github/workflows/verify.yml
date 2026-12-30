@@ -1,0 +1,67 @@
+name: Verify public installation
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [debian:stable-slim, ubuntu:22.04, alpine:latest, fedora:latest]
+    env:
+      IMAGE: ${{ matrix.image }}
+      EXPECTED: ${{ github.event.release.tag_name || github.ref_name }}
+    steps:
+      - name: Resolve the latest published version for a manual run
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "EXPECTED=$tag" >> "$GITHUB_ENV"
+      - name: Install and use the public release
+        run: |
+          mkdir "$RUNNER_TEMP/result"
+          container=$(docker run --rm -d "$IMAGE" sleep 600)
+          trap 'docker rm -f "$container"' EXIT
+          docker exec "$container" sh -ec '
+            if command -v apt-get >/dev/null; then
+              apt-get update -qq
+              apt-get install -yqq --no-install-recommends ca-certificates curl
+            fi'
+          docker exec -i -u 65534:65534 -e EXPECTED "$container" sh -eu <<'USER'
+          export HOME="/tmp/first try"
+          mkdir "$HOME"
+          cd "$HOME"
+          if command -v curl >/dev/null; then
+            curl -fsSL https://raw.githubusercontent.com/sandersonstabo/heron/main/install.sh | sh
+          else
+            wget -qO- https://raw.githubusercontent.com/sandersonstabo/heron/main/install.sh | sh
+          fi
+          export PATH="$HOME/.local/bin:$PATH"
+          heron version
+          test "$(heron version)" = "heron ${EXPECTED#v}"
+          printf 'main : Text → Text\n  _ ↦ "Hello from Heron!\\n"\n' > hello.heron
+          output=$(heron run hello.heron)
+          test "$output" = 'Hello from Heron!'
+          heron check hello.heron
+          heron build --features=x86-64 --profile=release hello.heron hello
+          output=$(./hello)
+          test "$output" = 'Hello from Heron!'
+          heron upgrade
+          test "$(heron version)" = "heron ${EXPECTED#v}"
+          USER
+          docker cp "$container:/tmp/first try/.local/bin/heron" "$RUNNER_TEMP/result/heron-linux-x86_64"
+      - name: Verify the installed executable on the runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh attestation verify "$RUNNER_TEMP/result/heron-linux-x86_64" --repo "$GITHUB_REPOSITORY"
