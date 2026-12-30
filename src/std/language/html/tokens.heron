@@ -2,8 +2,8 @@ gives Token ⊎, Mode ⊎, Reader, reader, starting, feed, finish, tokenizer, to
     consume, foreign_content
 
 use std/language/html/doctype (declaration, blank)
-use std/language/html/references (decoded)
-use std/text/text (characters, from_characters, is_letter, is_digit, lower, starts_with)
+use std/language/html/references (decoded, Reading, more_text)
+use std/text/text (characters, from_characters, is_letter, is_digit, lower, starts_with, repeat)
 use std/data/table as keys
 use std/data/list (flatten, find_first)
 
@@ -27,6 +27,8 @@ Reader = Reader {
     automatic : Bool,
     foreign : Bool,
     cr : Bool,
+    reference : Reading,
+    count : ℤ,
     buffer : List Char,
     output : List Token}
 Stage  = Content
@@ -50,7 +52,7 @@ Tag    = Tag {
     key : List Char,
     value : List Char}
 
-reader = Reader Content Data True False False [] []
+reader = Reader Content Data True False False Plain 0 [] []
 
 starting : Mode → Reader
   mode ↦ reader {mode, automatic = False}
@@ -68,7 +70,7 @@ law tokens
       Start "title" [] False,
       Chars ("<i>" ⧺ decimal n),
       End "title"]
-  ∀ a, b, c : Text. tokens (a ⧺ b ⧺ c) = flatten (tokenizer [a, b, c])
+  ∀ pieces : List Text. tokens (join pieces "") = flatten (tokenizer pieces)
 
 attribute : List (Text × Text) × Text → Maybe Text
   attrs, name ↦ find_first attrs (key, _ ↦ key = lower name) ▷ (Some (_, t) ↦ Some t; None ↦ None)
@@ -85,7 +87,7 @@ advance : Reader × Char → Reader
 
 step : Reader × Char → Reader
   r, c ↦ r.stage ▷ (
-      Content         ↦ content r c;
+      Content         ↦ content (ready r) c;
       Less            ↦ less_than r c;
       Slash           ↦ after_slash r c;
       Mark w          ↦ markup r (w ⧺ text c);
@@ -102,21 +104,26 @@ clean : Char → Char
   c        ↦ c
 
 append : Reader × Char → Reader
-  r, c ↦ r {buffer = c ∷ r.buffer}
+  r, c ↦ r {buffer = c ∷ r.buffer, count = r.count + 1}
 
 added : Reader × Text → Reader
   r, t ↦ fold (characters t) r append
 
 emit : Reader × Token → Reader
-  r, token ↦ r {buffer = [], output = token ∷ r.output, stage = Content}
+  r, token ↦ r {buffer = [], count = 0, output = token ∷ r.output, stage = Content}
 
 flush : Reader → Reader
-  r  ↦ r   when r.buffer = []
-  r  ↦ emit r (Chars (r.mode ▷ (
-      Data     ↦ decoded cs False;
-      Rcdata _ ↦ decoded cs False;
-      _        ↦ from_characters cs)))
-      where cs = reverse r.buffer
+  r  ↦ r   when r.buffer = [] ∧ r.reference = Plain
+  r  ↦ sent_text r True
+
+sent_text : Reader × Bool → Reader
+  r, final ↦ value = "" ▷ (True ↦ cleared; False ↦ emit cleared (Chars value))
+      where cs             = reverse r.buffer,
+            (state, value) = r.mode ▷ (
+                Data     ↦ more_text r.reference cs final;
+                Rcdata _ ↦ more_text r.reference cs final;
+                _        ↦ (Plain, from_characters cs)),
+            cleared        = r {buffer = [], count = 0, reference = state}
 
 content : Reader × Char → Reader
   r, c ↦ r.mode ▷ (
@@ -332,3 +339,13 @@ consume : Reader × Char → Reader × List Token
 
 foreign_content : Reader × Bool → Reader
   r, value ↦ r {foreign = value}
+
+ready : Reader → Reader
+  r  ↦ sent_text r False   when r.count ≥ 4096 ∧ r.mode ≠ Cdata
+  r  ↦ r
+
+law tokenizer
+  ∀ n : 4090‥4096.
+      flatten (tokenizer [prefix, "&No", "tEqualTilde;", "\r", "\n", "<!", "--ok-->"]) ▷ (
+          Chars a ∷ Chars b ∷ Comment "ok" ∷ [] ↦ a ⧺ b = prefix ⧺ "≂̸\n";
+          _ ↦ False)   where prefix = repeat "a" n
