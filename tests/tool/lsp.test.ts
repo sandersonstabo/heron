@@ -578,3 +578,25 @@ test("callers in a second buffer use a whole signature and wait for a missing on
       yield* finish;
     }),
   ));
+
+test("a guard refers to its later where binding", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { initialize, request, send, receive, finish } = client("utf-16");
+      const textDocument = file(write_files({ "main.heron": "" }));
+      const rule = "  n ↦ limit when limit > 0 where limit = n + 1";
+      const text = `f : ℤ → ℤ\n${rule}\n  _ ↦ 0\n`;
+      yield* initialize;
+      send("textDocument/didOpen", { textDocument: { ...textDocument, version: 1, text } });
+      const result = yield* receive((m) => m.params?.uri === textDocument.uri);
+      expect(result.params).toMatchObject({ diagnostics: [] });
+      const position = point(1, rule.indexOf("limit >"));
+      const at = { textDocument, position };
+      expect((yield* request("textDocument/definition", at)).result).toMatchObject({
+        range: { start: point(1, rule.lastIndexOf("limit")) },
+      });
+      expect(JSON.stringify((yield* request("textDocument/hover", at)).result)).toContain("ℤ");
+      expect((yield* request("textDocument/documentHighlight", at)).result).toHaveLength(3);
+      yield* finish;
+    }),
+  ));

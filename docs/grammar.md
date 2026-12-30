@@ -38,6 +38,10 @@ There are no comments. The name of a definition says what it is for, and a law s
 
 ## Measures
 
+A rule can use its own `where` names in `when`. For example, `xs ↦ labels when #labels ≤ 12 where labels = reverse xs`. First the patterns must match. The guard then needs only the bindings it mentions and their earlier dependencies, in written order. A binding used only by the result waits until the guard succeeds. If the guard fails its test, the next rule starts with its own bindings. A trailing `where` belongs to one rule, even among several guarded rules.
+
+A guard that already makes sense with the surrounding names and parameters keeps those meanings. If a name is missing, the guard is read in the same scope as the result. Each binding still sees only earlier bindings. Calls used to decide the guard must finish without assuming the guard is true.
+
 `shrinks` is a keyword. A function or script can have one `shrinks` rule, directly below its type. It takes the ordinary parameter patterns, `↦`, an expression and an optional `where`. For example, `shrinks b, at ↦ left where left = #b - at` gives one whole number. A tuple such as `(left, count)` gives several parts. The patterns have to cover every input. A measure has no `when` or `✗` and cannot occur together with `trust finishes`.
 
 ## Names
