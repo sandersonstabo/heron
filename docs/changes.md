@@ -6,10 +6,6 @@
   Rename the binding to make the choice explicit. See `heron explain GUARD_SHADOWED`.
 - Use `aside` to run expensive pure work while other scripts continue.
 - `http.start_server` limits open connections and `http.stop_server` lets running requests finish up to a deadline.
-- Decimal comparisons work even when the decimal point is billions of
-  places away. Arithmetic and fixed-point output that would expand the
-  scale too far now return `TooManyPlaces`. Use `show_scientific` for
-  compact output and give `with_digits` a positive precision.
 - Decimal comparisons no longer expand distant scales. Decimal readers
   check the scale before arithmetic, and `checked_decimal` lets you set
   [your own limits](std.md#exact-decimals). Arithmetic and printing keep
