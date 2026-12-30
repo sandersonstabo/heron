@@ -3,7 +3,7 @@ gives Frame ⊎, BadFrame ⊎, Parameters ⊎, frames_in, frame_bytes, is_elicit
 
 use std/data/bytes (big_bytes, joined, lossy_text)
 use std/quic/varint
-use std/data/list (any)
+use std/data/list (any, try_map)
 
 Frame      = Ping
            ⊎ Ack {ranges : List (ℤ × ℤ), delay : ℤ, marks : Maybe (ℤ × ℤ × ℤ)}
@@ -101,12 +101,10 @@ law frames_in
             content = sized ▷ (True ↦ body; False ↦ body ⧺ [1]),
             frame   = stream ▷ (True ↦ Stream 1 0 content False; False ↦ Datagram content),
             encoded = sized ▷ (
-                True  ↦ frame_bytes frame;
-                False ↦ (stream ▷ (True ↦ numbers [8, 1]; False ↦ numbers [48])) ⧺ body),
-            input   = numbers [1, 0] ⧺ encoded ⧺ [1]
-  ∀ n : 0‥3. frames_in (numbers [49, n + 1] ⧺ big_bytes 0 n) ▷ (
-      _                 ↦ False;
-      ✗ BadFrame code _ ↦ code = 7)
+                True  ↦ frame_bytes frame ▷ (b ↦ b; ✗ _ ↦ []);
+                False ↦ (stream ▷ (True ↦ bytes "\u{8}\u{1}"; False ↦ bytes "0")) ⧺ body),
+            input   = [1, 0] ⧺ encoded ⧺ [1]
+  ∀ n : 0‥3. frames_in ([49, n + 1] ⧺ big_bytes 0 n) ▷ (_ ↦ False; ✗ BadFrame code _ ↦ code = 7)
 
 each_frame : Array Byte × ℤ × List Frame → List Frame ✗ BadFrame
   b, at, found  ↦ reverse found                 when at ≥ #b
@@ -218,13 +216,16 @@ is_eliciting : Frame → Bool
   Leaving _ _    ↦ False
   _              ↦ True
 
-numbers : List ℤ → Array Byte
-  ns ↦ joined (map ns var_bytes)
+number_bytes : ℤ → Array Byte ✗ BadFrame
+  n ↦ as_var n ▷ (n ↦ var_bytes n; ✗ TooLarge ✗ BadFrame 1 "a number does not fit into a frame")
+
+numbers : List ℤ → Array Byte ✗ BadFrame
+  ns ↦ joined (try_map ns number_bytes)
 
 sized : Array Byte → Array Byte
-  b ↦ var_bytes (#b) ⧺ b
+  b ↦ size_bytes b ⧺ b
 
-frame_bytes : Frame → Array Byte
+frame_bytes : Frame → Array Byte ✗ BadFrame
   frame ↦ frame ▷ (
       Ping                       ↦ numbers [1];
       Ack {ranges, delay, marks} ↦ ack_bytes ranges delay marks;
@@ -243,19 +244,24 @@ frame_bytes : Frame → Array Byte
       DataBlocked n              ↦ numbers [20, n];
       StreamDataBlocked id n     ↦ numbers [21, id, n];
       StreamsBlocked both n      ↦ numbers [both ▷ (True ↦ 22; False ↦ 23), n];
-      NewId {sequence, retire, id, token} ↦
-          joined [numbers [24, sequence, retire], big_bytes (#id) 1, id, token];
+      NewId {sequence, retire, id, token} ↦ #id ∈ 1‥20 ∧ #token = 16 ▷ (
+          True  ↦ joined [numbers [24, sequence, retire], [#id mod 256], id, token];
+          False ✗ BadFrame 1 "an id or its token has the wrong size");
       RetireId n                 ↦ numbers [25, n];
-      Challenge b                ↦ numbers [26] ⧺ b;
-      Response b                 ↦ numbers [27] ⧺ b;
+      Challenge b                ↦ numbers [26] ⧺ eight b;
+      Response b                 ↦ numbers [27] ⧺ eight b;
       Closing code kind why      ↦ numbers [28, code, kind] ⧺ sized (bytes why);
       Leaving code why           ↦ numbers [29, code] ⧺ sized (bytes why);
       Confirmed                  ↦ numbers [30];
       Datagram content           ↦ numbers [49] ⧺ sized content)
 
-ack_bytes : List (ℤ × ℤ) × ℤ × Maybe (ℤ × ℤ × ℤ) → Array Byte
+eight : Array Byte → Array Byte ✗ BadFrame
+  b  ↦ b   when #b = 8
+  _  ✗ BadFrame 1 "a challenge has 8 bytes"
+
+ack_bytes : List (ℤ × ℤ) × ℤ × Maybe (ℤ × ℤ × ℤ) → Array Byte ✗ BadFrame
   ranges, delay, marks ↦ ranges ▷ (
-      []                 ↦ nothing;
+      []                 ✗ BadFrame 1 "an ack names no packet";
       (low, high) ∷ rest ↦ numbers
           ([marks ▷ (Some _ ↦ 3; None ↦ 2), high, delay, #rest, high - low] ⧺ gaps low rest
               ⧺ (marks ▷ (Some (x, y, z) ↦ [x, y, z]; None ↦ []))))
@@ -330,7 +336,7 @@ each_four : Array Byte × ℤ → List ℤ
       False ↦ (item_at b at * 16777216 + item_at b (at + 1) * 65536 + item_at b (at + 2) * 256
               + item_at b (at + 3)) ∷ each_four b (at + 4))
 
-parameters_bytes : Parameters → Array Byte
+parameters_bytes : Parameters → Array Byte ✗ BadFrame
   p ↦ joined [
       said 0 p.first_to,
       counted 1 p.idle 0,
@@ -350,16 +356,20 @@ parameters_bytes : Parameters → Array Byte
       said 15 p.first_from,
       said 16 p.retry_from,
       said 17 (p.versions ▷ (
-          Some versions ↦ Some (joined (map versions (v ↦ big_bytes v 4)));
+          Some versions ↦ Some (joined (try_map versions version_bytes));
           None          ↦ None)),
       counted 32 p.message 0,
       flag 0x2AB2 p.greases]
 
-said : ℤ × Maybe (Array Byte) → Array Byte
+version_bytes : ℤ → Array Byte ✗ BadFrame
+  v  ↦ big_bytes v 4   when v ∈ 0‥4294967295
+  _  ✗ BadFrame 1 "a version has 32 bits"
+
+said : Var × Maybe (Array Byte) → Array Byte
   kind, value ↦ value ▷ (Some b ↦ var_bytes kind ⧺ sized b; None ↦ nothing)
 
-counted : ℤ × ℤ × ℤ → Array Byte
-  kind, n, usual ↦ n = usual ▷ (True ↦ nothing; False ↦ var_bytes kind ⧺ sized (var_bytes n))
+counted : Var × ℤ × ℤ → Array Byte ✗ BadFrame
+  kind, n, usual ↦ n = usual ▷ (True ↦ nothing; False ↦ var_bytes kind ⧺ sized (number_bytes n))
 
-flag : ℤ × Bool → Array Byte
-  kind, is_set ↦ is_set ▷ (True ↦ numbers [kind, 0]; False ↦ nothing)
+flag : Var × Bool → Array Byte
+  kind, is_set ↦ is_set ▷ (True ↦ var_bytes kind ⧺ [0]; False ↦ nothing)
