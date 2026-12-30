@@ -103,7 +103,7 @@ describe.skipIf(!fonts || !harfbuzz).each(["debug", "release"])("paragraphs in %
         ...masks,
         ...paragraphs,
         "main.heron": read("tests/native/paint/paragraph.heron"),
-      }),
+      }, "fonts"),
       profile,
     );
   });
