@@ -1,5 +1,5 @@
-gives decode, encode, cbor_plain, plain_cbor, Cbor ⊎, CborToken ⊎, read_cbor, cbor_at, token_at,
-    cbor_bytes, ordered_cbor_bytes, field
+gives decode, encode, cbor_plain, plain_cbor, Cbor ⊎, TagNumber, CborToken ⊎, read_cbor, cbor_at,
+    token_at, cbor_bytes, ordered_cbor_bytes, field
 
 use std/data/array (array_of)
 use std/data/list (sorted_by)
@@ -10,16 +10,17 @@ use std/number/float (is_number)
 Cbor      = Null
           ⊎ Undefined
           ⊎ Flag Bool
-          ⊎ Simple (0‥255)
+          ⊎ Simple (0‥19)
+          ⊎ LateSimple (32‥255)
           ⊎ Whole ℤ
           ⊎ Real F64
           ⊎ Str Text
           ⊎ Octets (Array Byte)
           ⊎ Arr (List Cbor)
           ⊎ Dict (List (Cbor × Cbor))
-          ⊎ Tagged Tag Cbor
-CborToken = Item Cbor ⊎ ArrStart (Maybe ℤ) ⊎ DictStart (Maybe ℤ) ⊎ TagStart Tag ⊎ End
-Tag       = 0‥18446744073709551615
+          ⊎ Tagged TagNumber Cbor
+TagNumber = 0‥0xffffffffffffffff
+CborToken = Item Cbor ⊎ ArrStart (Maybe ℤ) ⊎ DictStart (Maybe ℤ) ⊎ TagStart TagNumber ⊎ End
 Word      = ℤ mod 2^32
 Long      = ℤ mod 2^64
 Reading   = Top
@@ -28,7 +29,7 @@ Reading   = Top
           ⊎ OpenArr (List Cbor) Reading
           ⊎ InDict (Maybe ℤ) (List (Cbor × Cbor)) Reading
           ⊎ AfterKey (Maybe ℤ) (List (Cbor × Cbor)) Cbor Reading
-          ⊎ InTag Tag Reading
+          ⊎ InTag TagNumber Reading
 
 decode : ∀ A. Array Byte × Shape A → A ✗ BadData ⊎ Unfit
   src, wanted ↦ from_plain (cbor_plain (read_cbor src)) wanted
@@ -37,17 +38,18 @@ encode : ∀ A. A × Shape A → Array Byte
   x, given_shape ↦ cbor_bytes (plain_cbor (to_plain x given_shape))
 
 cbor_plain : Cbor → Plain
-  Null        ↦ NoValue
-  Undefined   ↦ NoValue
-  Flag b      ↦ Truth b
-  Simple n    ↦ Number n
-  Whole n     ↦ Number n
-  Real x      ↦ Fraction x
-  Str t       ↦ Words t
-  Octets b    ↦ Blob b
-  Arr vs      ↦ Row (map vs cbor_plain)
-  Dict ms     ↦ Fields (map ms (k, v ↦ (key_text k, cbor_plain v)))
-  Tagged _ v  ↦ cbor_plain v
+  Null          ↦ NoValue
+  Undefined     ↦ NoValue
+  Flag b        ↦ Truth b
+  Simple n      ↦ Number n
+  LateSimple n  ↦ Number n
+  Whole n       ↦ Number n
+  Real x        ↦ Fraction x
+  Str t         ↦ Words t
+  Octets b      ↦ Blob b
+  Arr vs        ↦ Row (map vs cbor_plain)
+  Dict ms       ↦ Fields (map ms (k, v ↦ (key_text k, cbor_plain v)))
+  Tagged _ v    ↦ cbor_plain v
 
 key_text : Cbor → Text
   Str t    ↦ t
@@ -124,7 +126,7 @@ one_less : Maybe ℤ → Maybe ℤ
   Some n  ↦ Some (n - 1)
   None    ↦ None
 
-tagged : Tag × Cbor → Cbor
+tagged : TagNumber × Cbor → Cbor
   2, Octets b  ↦ Whole (number_in b)        when #b ≤ most_bytes
   3, Octets b  ↦ Whole (-1 - number_in b)   when #b ≤ most_bytes
   n, v         ↦ Tagged n v
@@ -149,7 +151,7 @@ token_at : Array Byte × ℤ → CborToken × ℤ ✗ BadData
           3 ↦ content_at src after n ▷ (b, end ↦ (Item (Str (text_in b after)), end));
           4 ↦ (ArrStart (Some n), after);
           5 ↦ (DictStart (Some n), after);
-          _ ↦ (TagStart (n mod 18446744073709551616), after)))))
+          _ ↦ (TagStart n, after)))))
       when 0 ≤ at ∧ at < #src
   _, at    ✗ BadData at "the content ends too early"
 
@@ -171,14 +173,14 @@ law token_at
                     True  ↦ [];
                     False ↦ open ▷ (True ↦ [255, 0]; False ↦ [0])))
 
-argument_at : Array Byte × ℤ × ℤ → ℤ × ℤ ✗ BadData
+argument_at : Array Byte × ℤ × ℤ → TagNumber × ℤ ✗ BadData
   src, at, low ↦ low < 24 ▷ (
-      True  ↦ (low, at + 1);
+      True  ↦ (low mod 32, at + 1);
       False ↦ low ▷ (
-          24 ↦ (big_at src (at + 1) 1, at + 2);
-          25 ↦ (big_at src (at + 1) 2, at + 3);
-          26 ↦ (big_at src (at + 1) 4, at + 5);
-          27 ↦ (big_at src (at + 1) 8, at + 9);
+          24 ↦ (big_at src (at + 1) 1 mod 256, at + 2);
+          25 ↦ (big_at src (at + 1) 2 mod 0x10000, at + 3);
+          26 ↦ (big_at src (at + 1) 4 mod 0x100000000, at + 5);
+          27 ↦ (big_at src (at + 1) 8 mod 0x10000000000000000, at + 9);
           _  ✗ BadData at "there is no such size"))
 
 pieces_at : Array Byte × ℤ × ℤ × Array Byte → Array Byte × ℤ ✗ BadData
@@ -205,18 +207,18 @@ simple_at : Array Byte × ℤ × ℤ → CborToken × ℤ ✗ BadData
   _, at, 22    ↦ (Item Null, at + 1)
   _, at, 23    ↦ (Item Undefined, at + 1)
   src, at, 24  ↦
-      simple_byte (byte_at src (need src (at + 1) 1 - 1)) at ▷ (n ↦ (Item (Simple n), at + 2))
+      simple_byte (byte_at src (need src (at + 1) 1 - 1)) at ▷ (n ↦ (Item (LateSimple n), at + 2))
   src, at, 25  ↦ (Item (Real (half_float (big_at src (at + 1) 2))), at + 3)
   src, at, 26  ↦ (Item (Real (double (single_of_bits (big_at src (at + 1) 4 mod Word)))), at + 5)
   src, at, 27  ↦ (Item (Real (float_of_bits (big_at src (at + 1) 8 mod Long))), at + 9)
   _, at, 31    ↦ (End, at + 1)
   _, at, n     ↦ simple_low n at ▷ (n ↦ (Item (Simple n), at + 1))
 
-simple_byte : Byte × ℤ → Byte ✗ BadData
+simple_byte : Byte × ℤ → 32‥255 ✗ BadData
   n, _   ↦ n   when n ≥ 32
   _, at  ✗ BadData at "a small simple value is written in one byte"
 
-simple_low : ℤ × ℤ → Byte ✗ BadData
+simple_low : ℤ × ℤ → 0‥19 ✗ BadData
   n, _   ↦ n   when 0 ≤ n ∧ n < 20
   _, at  ✗ BadData at "there is no such simple value"
 
@@ -241,7 +243,8 @@ onto : Array Byte × Cbor × Bool → Array Byte
   out, Undefined, _         ↦ out ⧺ [0xf7]
   out, Flag False, _        ↦ out ⧺ [0xf4]
   out, Flag True, _         ↦ out ⧺ [0xf5]
-  out, Simple n, _          ↦ n < 24 ▷ (True ↦ out ⧺ [(0xe0 + n) mod 256]; False ↦ out ⧺ [0xf8, n])
+  out, Simple n, _          ↦ out ⧺ [0xe0 + n]
+  out, LateSimple n, _      ↦ out ⧺ [0xf8, n]
   out, Whole n, _           ↦ whole_onto out n
   out, Real x, _            ↦ out ⧺ real_bytes x
   out, Str t, _             ↦ bytes t ▷ (b ↦ head_onto out 3 (#b) ⧺ b)
@@ -254,7 +257,7 @@ onto : Array Byte × Cbor × Bool → Array Byte
       fold ms (head_onto out 5 (#ms)) (out, (k, v) ↦ onto (onto out k False) v False)
   out, Tagged n v, ordered  ↦ onto (head_onto out 6 n) v ordered
 
-head_onto : Array Byte × (0‥7) × ℕ → Array Byte
+head_onto : Array Byte × ℤ × ℤ → Array Byte
   out, kind, n  ↦ out ⧺ [(kind * 32 + n) mod 256]                    when n < 24
   out, kind, n  ↦ out ⧺ [(kind * 32 + 24) mod 256, n mod 256]        when n < 256
   out, kind, n  ↦ out ⧺ [(kind * 32 + 25) mod 256] ⧺ big_bytes n 2   when n < 0x10000
@@ -289,6 +292,19 @@ half_bits : ℤ → Maybe ℤ
 small_half : ℤ × ℤ × ℤ → Maybe ℤ
   s, m, shift  ↦ Some (s + m / 2^(shift mod 32))   when m mod 2^(shift mod 32) = 0
   _, _, _      ↦ None
+
+tag_again : TagNumber → Maybe TagNumber
+  n ↦ read_cbor (cbor_bytes (Tagged n Null)) ▷ (Tagged m Null ↦ Some m; _ ↦ None; ✗ _ ↦ None)
+
+law tag_again
+  ∀ n : 0‥0xffffffffffffffff. tag_again n = Some n
+
+simple_again : Cbor → ℤ ✗ BadData
+  v ↦ read_cbor (cbor_bytes v) ▷ (Simple n ↦ n; LateSimple n ↦ n; _ ↦ -1)
+
+law simple_again
+  ∀ n : 0‥19. simple_again (Simple n) = n
+  ∀ n : 32‥255. simple_again (LateSimple n) = n
 
 shown_again : Array Byte → Text
   b ↦ read_cbor b ▷ (
