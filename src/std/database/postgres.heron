@@ -1,5 +1,5 @@
 gives Postgres, Endpoint ⊎, Config ⊎, Error ⊎, explain, Pool, pool, open_database, shutdown,
-    execute, transaction, Transaction, rows, and_then, finish, abort, refresh
+    execute, transaction, Transaction, rows, and_then, finish, abort, refresh, refresh_one
 
 use std/crypto/scram (Binding)
 use std/crypto/x509 (certificate)
@@ -8,8 +8,9 @@ use std/crypto/rsa (RsaHash, digest)
 use std/data/list (try_map, find_first, any, numbered, every)
 use std/database/pg (Plan, Request, Cells, request, decoded)
 use std/database/binary (oid, encoded)
-use std/database/description (header, entry)
-use std/database/sql (Problem, source, one_of)
+use std/database/description (header, entry, described)
+use std/text/text (lines, split_once)
+use std/database/sql (Problem, Source, source)
 use std/encoding/hex (to_hex)
 use std/encoding/base64 (to_base64)
 use std/hash/blocks (Hidden)
@@ -387,50 +388,55 @@ values_of : List wire.Said × List Cells → List Cells ✗ Error
       unexpected messages "rows followed by command completion in the transaction"
 
 refresh : Config × Text × List Text → Task Text ✗ Error needs Postgres
-  admin, schema, queries ⇒
-    random       ← 16 @ entropy
-    name         = "describe_" ⧺ to_hex random
-    s            ← connected admin
-    (s, created) ← asked s ("CREATE DATABASE " ⧺ name ⧺ " TEMPLATE template0")
-    _            = control created "CREATE DATABASE" 'I'
-    result       ← described_in (admin {database = name}) schema queries ▷ (
-        t   ↦ Success t;
-        ✗ e ↦ Rejected e)
-    (s, dropped) ← asked s ("DROP DATABASE " ⧺ name ⧺ " WITH (FORCE)")
-    ← orderly s
-    _            = control dropped "DROP DATABASE" 'I'
-    ! result ▷ (Success t ↦ t; Rejected e ✗ e)
+  config, schema, queries ⇒ ⇒ updated config schema (header schema ⧺ "\n") queries
 
-described_in : Config × Text × List Text → Task Text ✗ Error needs Postgres
-  config, schema, queries ⇒
-    s ← connected config
-    ⇒ installed s schema queries ▷ (✗ e ⇒ broken s.line e)
+updated : Config × Text × Text × List Text → Task Text ✗ Error needs Postgres
+  _, _, saved, []                    ⇒ ! saved
+  config, schema, saved, sql ∷ rest  ⇒
+    next ← refresh_one config schema saved sql
+    ⇒ updated config schema next rest
 
-installed : Session × Text × List Text → Task Text ✗ Error needs StreamIo, close
-  s, schema, queries ⇒
-    (s, applied) ← asked s schema
-    _            = server_error applied ▷ (Some e ✗ e; None ↦ ())
-    _            = reverse applied ▷ (
-        wire.Ready 'I' ∷ _ ↦ ();
-        _                  ✗ Protocol "schema.sql left an open transaction")
-    ⇒ descriptions s queries [header schema]
-
-descriptions : Session × List Text × List Text → Task Text ✗ Error needs StreamIo, close
-  s, [], found ⇒
-    ← orderly s
-    ! join (reverse found) "\n" ⧺ "\n"
-  s, statement ∷ rest, found ⇒
-    query         = source [Raw statement] ▷ (
+refresh_one : Config × Text × Text × Text → Task Text ✗ Error needs Postgres
+  config, schema, saved, statement ⇒
+    query = source [Raw statement] ▷ (
         q               ↦ q;
         ✗ Mistake _ why ✗ InvalidValue why;
         ✗ Outside _ why ✗ InvalidValue why;
         ✗ Untyped _     ✗ InvalidValue "a parameter needs a type")
-    (s, messages) ← exchange s (description_asked "" query.sql [])
+    ⇒ current schema saved query ▷ (
+        True  ↦ answer saved;
+        False ↦ refreshed config schema saved query)
+
+current : Text × Text × Source → Bool
+  schema, saved, query ↦ described schema saved query (Outside 0 "missing") ▷ (
+      _   ↦ True;
+      ✗ _ ↦ False)
+
+refreshed : Config × Text × Text × Source → Task Text ✗ Error needs Postgres
+  config, schema, saved, query ⇒
+    s             ← connected config
+    (s, messages) ← exchange s (description_asked "" query.sql []) ▷ (✗ e ⇒ broken s.line e)
+    ← orderly s
     line          = described_statement query.sql messages
-    _             = one_of line found ▷ (
-        True  ✗ InvalidValue "give each statement only once";
-        False ↦ ())
-    ⇒ descriptions s rest (line ∷ found)
+    ! replaced schema saved query.sql line
+
+replaced : Text × Text × Text × Text → Text
+  schema, saved, sql, line ↦ join (header schema ∷ (others ⧺ [line])) "\n" ⧺ "\n"
+      where key    = to_hex (bytes sql),
+            others = lines saved ▷ (
+                first ∷ entries ↦ keep entries (row ↦ split_once row "\t" ▷ (
+                    Some (other, _) ↦ other ≠ key;
+                    None            ↦ False))
+                    when first = header schema;
+                _               ↦ [])
+
+law replaced
+  ∀ schema : Text.
+      replaced schema (replaced schema "" "a" "61\t") "b" "62\t" = header schema ⧺ "\n61\t\n62\t\n"
+  ∀ schema : Text.
+      replaced schema (replaced schema "" "a" "61\t23") "a" "61\t25" = header schema ⧺ "\n61\t25\n"
+  ∀ schema : Text. replaced (schema ⧺ " ") (replaced schema "" "a" "61\t") "b" "62\t"
+      = header (schema ⧺ " ") ⧺ "\n62\t\n"
 
 described_statement : Text × List wire.Said → Text ✗ Error
   sql, [wire.Parsed, wire.Parameters types, wire.Shape columns, wire.Ready 'I']  ↦
