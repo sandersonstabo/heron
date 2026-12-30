@@ -3,6 +3,8 @@ gives capabilities, answer_to
 use std/format/json (Json)
 use std/data/list (any)
 use std/text/text (starts_with)
+use tool/lsp/documents
+use names/scope (File)
 use tool/lsp/completion
 use tool/lsp/layout
 use tool/lsp/index
@@ -49,12 +51,13 @@ capabilities : Encoding → Json
                   ("full", Flag True)])])]
 
 answer_to : Encoding × List Workspace × List Buffer × List Text × Json → Task Json
-    needs read, folder
+    needs read, folder, LibraryFiles
   e, spaces, docs, folders, r ⇒
     params = get r "params"
     method = string r "method"
     id     = get r "id"
     path   = path_of (string (get params "textDocument") "uri")
+    cached ← key_of path
     ⇒ method ▷ (
         "workspace/symbol" ↦ search e
             (spaces
@@ -63,8 +66,22 @@ answer_to : Encoding × List Workspace × List Buffer × List Text × Json → T
                         ¬ any spaces (w ↦ w.root = p ∨ starts_with w.root (p ⧺ "/"))))
                     empty_space)
             docs (string params "query") id [];
+        _ ↦ in_library e cached method id params when cached ≠ None ∧ supported method;
         _ ↦ in_document e spaces docs path method id params docs when supported method;
         _ ↦ answer (error id (-32601) "Unknown method"))
+
+in_library : Encoding × Maybe Text × Text × Json × Json → Task Json needs read, folder, LibraryFiles
+  _, _, "textDocument/rename", id, _  ⇒ ! error id (-32602) "Library sources are read only"
+  _, _, method, id, _
+      when method = "textDocument/formatting" ∨ method = "textDocument/codeAction" ⇒
+          ! reply id (Arr [])
+  e, key, method, id, params          ⇒
+    space = empty_space "/"
+    ⇒ (key ▷ (Some k ↦ embedded k; None ↦ None)) ▷ (
+        Some (File path source ds) ↦ requested e
+            (space {project = space.project {files = dependencies (File path source ds)}}) []
+            (Buffer path "/" 0 source) method id params;
+        None                       ↦ answer (error id (-32602) "Unknown library source"))
 
 supported : Text → Bool
   method ↦ any
@@ -76,14 +93,14 @@ supported : Text → Bool
       (m ↦ m = method)
 
 search : Encoding × List Workspace × List Buffer × Text × Json × List Json → Task Json
-    needs read, folder
+    needs read, folder, LibraryFiles
   _, [], _, _, id, found                 ⇒ ! reply id (Arr found)
   e, w ∷ spaces, docs, query, id, found  ⇒
     files ← project_files w docs False
     ⇒ search e spaces docs query id (found ⧺ workspace_symbols e files query)
 
 in_document : Encoding × List Workspace × List Buffer × Text × Text × Json × Json × List Buffer
-    → Task Json needs read, folder
+    → Task Json needs read, folder, LibraryFiles
   _, _, _, _, _, id, _, []  ⇒ ! error id (-32602) "Open the file first"
   e, spaces, docs, path, method, id, params, doc ∷ rest   when doc.path ≠ path ⇒
     ← answer ()
@@ -95,21 +112,27 @@ in_document : Encoding × List Workspace × List Buffer × Text × Text × Json 
         []        ↦ answer (error id (-32603) "Could not read the project"))
 
 requested : Encoding × Workspace × List Buffer × Buffer × Text × Json × Json → Task Json
-    needs read, folder
+    needs read, folder, LibraryFiles
   e, w, _, doc, "textDocument/codeAction", id, params  ⇒ ! reply id (actions e w doc params)
   e, _, _, doc, "textDocument/formatting", id, _       ⇒ ! reply id (formatting e doc.content)
   e, w, docs, doc, method, id, params                  ⇒
-    wide  = any ["textDocument/references", "textDocument/rename", "textDocument/completion"] (m ↦
-        method = m)
+    wide  = ¬ library doc.path
+        ∧ any ["textDocument/references", "textDocument/rename", "textDocument/completion"] (m ↦
+            method = m)
     files ← wide ▷ (
         True  ↦ project_files w docs (method = "textDocument/completion");
         False ↦ answer w.project.files)
     c     = context w doc files
     at    = offset e doc.content (get params "position")
-    ! method ▷ (
-        "textDocument/completion"          ↦ reply id (completion c e at);
-        "textDocument/signatureHelp"       ↦ reply id (help c at);
-        "textDocument/semanticTokens/full" ↦ reply id (tokens c e);
-        _ ↦ navigation c e method params at ▷ (
-            result ↦ reply id result;
-            ✗ why  ↦ error id (-32602) why))
+    ⇒ method ▷ (
+        "textDocument/definition" ↦ jump c e at id;
+        _                         ↦ answer (result_for c e at method id params))
+
+result_for : Context × Encoding × ℤ × Text × Json × Json → Json
+  c, e, at, method, id, params ↦ method ▷ (
+      "textDocument/completion"          ↦ reply id (completion c e at);
+      "textDocument/signatureHelp"       ↦ reply id (help c at);
+      "textDocument/semanticTokens/full" ↦ reply id (tokens c e);
+      _ ↦ navigation c e method params at ▷ (
+          result ↦ reply id result;
+          ✗ why  ↦ error id (-32602) why))
