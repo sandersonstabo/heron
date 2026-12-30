@@ -194,29 +194,37 @@ ${steps}
 
   test("borrowers get a connection in the order they asked, also those who ask again", () => {
     expect(
-      ran(`main : List Text → Task 𝟙 needs sleep, print
+      ran(`main : List Text → Task 𝟙 ✗ Text needs print
   _ ⇒
     pool ← reservoir 1
-    a ← start (turns pool 0 3)
-    ← 2 @ sleep
-    b ← start (turns pool 1 3)
-    ← 2 @ sleep
-    c ← start (turns pool 2 3)
-    ← 2 @ sleep
-    d ← start (turns pool 3 3)
-    ← 400 @ sleep
+    first ← borrow_connection pool
+    ⇒ first ▷ (Some (ticket, _) ↦ queued pool ticket; None ↦ missing ())
 
-turns : Reservoir ℤ × ℤ × ℤ → Task 𝟙 needs sleep, print
+missing : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ✗ "No checkout"
+
+queued : Reservoir ℤ × Checkout ℤ → Task 𝟙 ✗ Text needs print
+  pool, ticket ⇒
+    a ← start (turns pool 0 3)
+    b ← start (turns pool 1 3)
+    c ← start (turns pool 2 3)
+    d ← start (turns pool 3 3)
+    _ ← return_connection ticket None
+    ← wait a ▷ (✗ Fault t ✗ t)
+    ← wait b ▷ (✗ Fault t ✗ t)
+    ← wait c ▷ (✗ Fault t ✗ t)
+    ← wait d ▷ (✗ Fault t ✗ t)
+
+turns : Reservoir ℤ × ℤ × ℤ → Task 𝟙 needs print
   _, _, 0 ⇒ ! ()
   pool, n, left ⇒
     found ← borrow_connection pool
     ← found ▷ (Some (ticket, _) ↦ used ticket n; None ↦ answer ())
     ⇒ turns pool n (left - 1)
 
-used : Checkout ℤ × ℤ → Task 𝟙 needs sleep, print
+used : Checkout ℤ × ℤ → Task 𝟙 needs print
   ticket, n ⇒
     ← decimal n @ print
-    ← 20 @ sleep
     _ ← return_connection ticket None
     ! ()
 `),
