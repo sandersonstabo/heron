@@ -1,19 +1,24 @@
 # A window on Wayland
 
-[Add Wayland](packages.md) in an empty directory. Set `HERON` to the absolute path of the Heron checkout to copy the [example application](../packages/wayland/src/main.heron). The package supplies its libraries.
+The [example application](../packages/wayland/example/main.heron) builds in the Heron checkout.
 
 ```sh
-heron add wayland
-cp "$HERON/packages/wayland/src/main.heron" .
+cd packages/wayland/example
 heron build --profile=release main.heron lake
 ./lake
+```
+
+In a project of your own, [add the library](packages.md) first.
+
+```sh
+heron add github.com/sandersonstabo/heron wayland
 ```
 
 The package targets x86-64 Linux with glibc 2.34 or newer, `libwayland-client.so.0`, `libwayland-cursor.so.0` and `libxkbcommon.so.0`. It was built on Ubuntu 24.04. Use a Wayland session with `wl_compositor` version 3 or newer, `wl_shm` and `xdg_wm_base`. The client uses the session's usual `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`. The client asks for a compositor title bar when the protocol is available. Sway supplies one. [WSLg](https://github.com/microsoft/wslg/issues/1064) and [GNOME on Wayland](https://discourse.gnome.org/t/proper-way-to-render-window-decorations-on-wayland-for-non-gtk-apps/6734/5) expect clients to draw their own. Both examples therefore appear without a title bar or a close button there. Use the compositor’s window controls to move or resize the window. Press Escape to close either example.
 
 ## The event loop
 
-Import `window` and `events` to use the window and its input events. You can change the drawing function without changing how the window runs. The [example](../packages/wayland/src/main.heron) drives it like this.
+Import `window` and `events` to use the window and its input events. You can change the drawing function without changing how the window runs. The [example](../packages/wayland/example/main.heron) drives it like this.
 
 ```heron
 watch : Window → Task 𝟙 ✗ Text needs Wayland
@@ -41,55 +46,31 @@ To test the same loop without opening a connection, call `watch (replay [Ready (
 
 ## Rebuild the package
 
-For a release, [repack the reviewed files and refresh the catalog](packages.md#update-the-built-in-catalog) after rebuilding Wayland or Vulkan.
-
 The [native package](native.md) uses the dynamic glibc target. Heron's linker records the selected Wayland and XKB symbols. The system loader fills the addresses in the generated protocol tables, then protects those pages. Other programs keep their original startup and libraries.
 
-Use another empty directory. On Ubuntu 24.04 the build uses GCC, binutils, `libc6-dev`, `libwayland-dev`, `libwayland-bin`, `wayland-protocols` and `libxkbcommon-dev`. Set `PROTOCOLS` to the directory containing `stable` and `unstable` if the XML is installed elsewhere.
+After a change to the C sources, run this in the checkout. On Ubuntu 24.04 it uses GCC, binutils, `libc6-dev`, `libwayland-dev` and `libxkbcommon-dev`. To generate the protocol sources anew, install `libwayland-bin` and `wayland-protocols` and set `PROTOCOLS` to the directory that holds `stable` and `unstable`.
 
 ```sh
-"$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
-src="$HERON/packages/wayland/src"
-mkdir vendor
-cp "$src"/*.heron .
-cp "$src"/*.c "$src"/*.api "$src"/*.h "$HERON/src/native/heron.h" vendor/
-cp "$(cc -print-file-name=crt1.o)" vendor/
-cp /usr/share/common-licenses/LGPL-2.1 vendor/
-cp /usr/share/doc/libc6-dev/copyright vendor/glibc-COPYRIGHT
-protocols=${PROTOCOLS:-/usr/share/wayland-protocols}
-shell="$protocols/stable/xdg-shell/xdg-shell.xml"
-decoration="$protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"
-wayland-scanner client-header "$shell" vendor/xdg-shell.h
-wayland-scanner private-code "$shell" vendor/xdg-shell.c
-wayland-scanner client-header "$decoration" vendor/decoration.h
-wayland-scanner private-code "$decoration" vendor/decoration.c
-for file in xdg-shell decoration display seat shm
-do
-  cc -std=c11 -Werror -Wall -fPIC -O2 -c "vendor/$file.c" -o "vendor/$file.o"
-done
-./freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
-./freeze x86_64-linux-gnu vendor/window.hni vendor/window.api window.h \
-  --link libwayland-client.so.0 --link libwayland-cursor.so.0 --link libxkbcommon.so.0 \
-  xdg-shell.o decoration.o display.o seat.o shm.o -- cc -Ivendor >> proposed
-```
-
-Review the manifests, adapters and objects, then move `proposed` to `heron.native`. Run the socket and replay tests from the checkout with this rebuilt package.
-
-```sh
-export HERON_WAYLAND="$PWD"
-cd "$HERON"
+pnpm run objects wayland vulkan
 npx vp test run --project tests tests/native/wayland.test.ts
 ```
 
+Review the manifests and objects and commit them with the sources. Vulkan holds the same window objects, so the two are built together.
+
 ## Draw with Vulkan
 
-Use the [offscreen example](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start in another empty folder in your Wayland session. [Adding Vulkan](packages.md) also supplies Wayland. You need the system libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. To use Mesa's software driver, set `VK_DRIVER_FILES` to the path of the lavapipe JSON file.
+Use the [offscreen example](native.md#draw-a-triangle-without-a-window) to write a PNG without a display. To put the same triangle in a window, start in the checkout. You need the system libraries above, `libvulkan.so.1` and a driver that supports Wayland presentation. To use Mesa's software driver, set `VK_DRIVER_FILES` to the path of the lavapipe JSON file.
 
 ```sh
-heron add vulkan
-cp "$HERON/packages/vulkan/src/window.heron" main.heron
-heron build --profile=release main.heron triangle
-./triangle
+cd packages/vulkan/example
+heron build --profile=release window.heron window
+./window
+```
+
+[Adding](packages.md) `vulkan` to a project also brings Wayland.
+
+```sh
+heron add github.com/sandersonstabo/heron vulkan
 ```
 
 ### Describe a frame with values
@@ -104,7 +85,7 @@ Command = Clear Colour ⊎ Triangle Vertex Vertex Vertex
 
 Use logical coordinates from the top left, with y increasing downwards. The viewport scales them to the buffer. Use colour components from 0.0 to 1.0. The initial background is opaque black. A clear replaces all earlier drawing. Later triangles cover earlier ones and interpolate the three vertex colours.
 
-The [window program](../packages/vulkan/src/window.heron) uses `screen` and `scene` with `needs Graphics`. Its `Input` cases work like the software loop. Its paint case calls a pure function and submits the resulting batch.
+The [window program](../packages/vulkan/example/window.heron) uses `screen` and `scene` with `needs Graphics`. Its `Input` cases work like the software loop. Its paint case calls a pure function and submits the resulting batch.
 
 ```heron
   Paint frame view _, picture ⇒
@@ -118,7 +99,7 @@ Test the pure builder directly, then use `replay` with a list of signals to test
 
 ### Write a shader
 
-Run `./triangle fjord` in the window project or `./triangle fjord dusk.png` in the offscreen project. Edit the [WGSL file](../packages/vulkan/src/fjord.wgsl) in that project and build again. Heron reads it at compile time, checks the two stages and their inputs, and emits one SPIR-V 1.0 module. The program and its build need no external shader tools. The [reader](../packages/vulkan/src/shader.heron) is ordinary Heron in the package. Use a compiler built from this checkout with `pnpm build`.
+Run `./window fjord`, or `./triangle fjord dusk.png` with the offscreen program. Edit the [WGSL file](../packages/vulkan/src/fjord.wgsl) and build again. Heron reads it at compile time, checks the two stages and their inputs, and emits one SPIR-V 1.0 module. The program and its build need no external shader tools. The [reader](../packages/vulkan/src/shader.heron) is ordinary Heron in the package. Use a compiler built from this checkout with `pnpm build`.
 
 Here is the input contract from [the example](../packages/vulkan/src/fjord.heron). The two strings choose the vertex and fragment entry points.
 
@@ -160,7 +141,7 @@ Build a pure `Batch` with `batch landscape (Instances (tiles boat)) background s
 
 ### Draw several batches in order
 
-Run `./triangle almanac` in the window project or `./triangle almanac print.png` offscreen. The [triptych](../packages/vulkan/src/almanac.heron) draws a gold frame with triangles, three clipped views of the fjord sharing a texture, then the stars on top. It uses two shaders, five draws, one render pass and one submission.
+Run `./window almanac`, or `./triangle almanac print.png` offscreen. The [triptych](../packages/vulkan/src/almanac.heron) draws a gold frame with triangles, three clipped views of the fjord sharing a texture, then the stars on top. It uses two shaders, five draws, one render pass and one submission.
 
 Use `stack` to combine any number of batches. For example, a scrolling list can mix its background, visible rows and foreground.
 
@@ -187,62 +168,36 @@ The renderer uses one graphics queue and four samples where available. The windo
 
 ### Rebuild and test the window renderer
 
-Start with the [rebuilt software window](#rebuild-the-package) and [rebuilt offscreen renderer](native.md#rebuild-and-test-the-renderer). Set `WINDOW` and `DRAWING` to their absolute paths. In an empty directory with development headers for all three libraries and Vulkan, run the following commands.
+`pnpm run objects vulkan` builds the objects of both renderers from the C sources in the checkout. It needs the development headers of Wayland, XKB and Vulkan. To run both sets of tests, install Sway, grim, ImageMagick, lavapipe, SPIR-V Tools and Naga CLI (`cargo install naga-cli --version 29.0.4 --locked`). The [shader tests](../tests/native/vulkan/shader.test.ts) use `spirv-val` for every shader and run the same source through `naga` when it is on `PATH`. They compare every output byte on lavapipe. With a C compiler and Vulkan headers, the [batch tests](../tests/native/vulkan/batches.test.ts) also count pipeline creations, render passes and texture transfers over a sequence of frames. Adjust the driver path if needed.
 
 ```sh
-src="$HERON/packages/vulkan/src"
-mkdir vendor
-"$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
-cp "$WINDOW/events.heron" "$src/screen.heron" .
-cp -r "$src/shader" "$src/shader.heron" "$src/scene.heron" "$src/fjord.heron" "$src/almanac.heron" "$src"/*.wgsl .
-cp "$src/window.heron" main.heron
-for file in xdg-shell decoration display seat shm
-do
-  cp "$WINDOW/vendor/$file".* vendor/
-done
-for file in window.h heron.h crt1.o LGPL-2.1 glibc-COPYRIGHT
-do
-  cp "$WINDOW/vendor/$file" vendor/
-done
-for file in renderer.h renderer.c renderer.o driver.h pipeline.c pipeline.o batches.c batches.o pages.c pages.o
-do
-  cp "$DRAWING/vendor/$file" vendor/
-done
-cp "$src/swapchain.h" "$src/swapchain.c" "$src/swapchain.api" vendor/
-cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -c vendor/swapchain.c -o vendor/swapchain.o
-./freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
-./freeze x86_64-linux-gnu vendor/swapchain.hni vendor/swapchain.api swapchain.h \
-  --load libvulkan.so.1 --link libwayland-client.so.0 --link libwayland-cursor.so.0 --link libxkbcommon.so.0 \
-  xdg-shell.o decoration.o display.o seat.o shm.o renderer.o pipeline.o batches.o pages.o swapchain.o -- cc -Ivendor >> proposed
-```
-
-Review the manifests, adapters and objects, then move `proposed` to `heron.native`. To run both sets of tests, install Sway, grim, ImageMagick, lavapipe, SPIR-V Tools and Naga CLI (`cargo install naga-cli --version 29.0.4 --locked`). The [shader tests](../tests/native/vulkan/shader.test.ts) use `spirv-val` for every shader and run the same source through `naga` when it is on `PATH`. They compare every output byte on lavapipe. With a C compiler and Vulkan headers, the [batch tests](../tests/native/vulkan/batches.test.ts) also count pipeline creations, render passes and texture transfers over a sequence of frames. Adjust the driver path if needed.
-
-```sh
-export HERON_VULKAN="$DRAWING" HERON_VULKAN_WINDOW="$PWD"
+export HERON_VULKAN="$PWD/packages/vulkan" HERON_VULKAN_WINDOW="$PWD/packages/vulkan"
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
-cd "$HERON"
 npx vp test run --project tests tests/native/vulkan
 ```
 
 ## Rounded rectangles, gradients and soft shadows
 
-[Paint](../packages/paint/src/paint.heron) builds a pure `Batch`. Run [heron add paint](packages.md) once to install the shaders and their dependencies. To try the [radio](../packages/paint/src/radio.heron) without a display, start in an empty folder with a Vulkan driver installed.
+[Paint](../packages/paint/src/paint.heron) builds a pure `Batch`. Its `heron.packages` brings the shaders, fonts and Vulkan along. To try the [radio](../packages/paint/src/radio.heron) without a display, build the [poster](../packages/paint/example/poster.heron) in the checkout with a Vulkan driver installed.
 
 ```sh
-heron add paint
-cp "$HERON/packages/paint/src/poster.heron" .
+cd packages/paint/example
 heron build --profile=release poster.heron poster
 ./poster radio.png
 ./poster shore evening.png
 ```
 
-In the same project, run the drawing in a window. Press Escape to close.
+In the same folder, run the drawing in a window. Press Escape to close.
 
 ```sh
-cp "$HERON/packages/paint/src/listen.heron" .
 heron build --profile=release listen.heron listen
 ./listen shore
+```
+
+In a project of your own, [add the library](packages.md) first.
+
+```sh
+heron add github.com/sandersonstabo/heron paint
 ```
 
 Use physical pixels with the origin at the top left. The list is in paint order, back to front. This example clips the face half a pixel into a column and leaves its shadow intact.
@@ -273,16 +228,15 @@ The [paint tests](../tests/native/paint/paint.test.ts) run with `npx vp test run
 
 ## Text in a frame
 
-The `paint` package already includes [font support](fonts.md#try-it). In the same project, try the tuning dial with two faces from URW Base 35 on Ubuntu. The application supplies the files.
+The `paint` package already includes [font support](fonts.md#try-it). In the folder of the examples, try the tuning dial with two faces from URW Base 35 on Ubuntu. The application supplies the files.
 
 ```sh
-cp "$HERON/packages/paint/src/tuning.heron" .
 heron build --profile=release tuning.heron tuned
 faces=/usr/share/fonts/opentype/urw-base35
 ./tuned "$faces/Z003-MediumItalic.otf" "$faces/NimbusSansNarrow-Bold.otf"
 ```
 
-The [radio](../packages/paint/src/tuning.heron) puts frequencies behind the glass and tuning needle, then letters the controls. [`preview`](../packages/paint/src/proof.heron) opens the window, calls a drawing script for each frame, submits its batch and closes on Escape or a close request. `watch` accepts an existing window, including a recorded sequence from `replay`. For example, pass this script to `preview "Dial" [face data] dial`.
+The [radio](../packages/paint/example/tuning.heron) puts frequencies behind the glass and tuning needle, then letters the controls. [`preview`](../packages/paint/src/proof.heron) opens the window, calls a drawing script for each frame, submits its batch and closes on Escape or a close request. `watch` accepts an existing window, including a recorded sequence from `replay`. For example, pass this script to `preview "Dial" [face data] dial`.
 
 ```heron
 use fonts (Fonts, run)
@@ -311,10 +265,9 @@ Run the [lettering tests](../tests/native/paint/letters.test.ts) with the Vulkan
 
 ## Wrap and select text
 
-Start in the [text project](#text-in-a-frame) above. The [postcard](../packages/paint/src/postcard.heron) uses Amiri from the [HarfBuzz source release](fonts.md#rebuild-from-source) as the fallback for Arabic. Set `HARFBUZZ_SRC` to the extracted directory, or substitute your own Arabic font. Resize to reflow the text. Click to set a caret and drag to select.
+Start in the [same folder](#text-in-a-frame). The [postcard](../packages/paint/example/postcard.heron) uses Amiri from the [HarfBuzz source release](fonts.md#rebuild-from-source) as the fallback for Arabic. Set `HARFBUZZ_SRC` to the extracted directory, or substitute your own Arabic font. Resize to reflow the text. Click to set a caret and drag to select.
 
 ```bash
-cp "$HERON/packages/paint/src/postcard.heron" .
 heron build --profile=release postcard.heron postcard
 faces=/usr/share/fonts/opentype/urw-base35
 ./postcard "$faces/P052-Roman.otf" "$HARFBUZZ_SRC/perf/fonts/Amiri-Regular.ttf" \
