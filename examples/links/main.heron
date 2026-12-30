@@ -1,3 +1,4 @@
+use std/data/list (range, repeated)
 use std/database/postgres
 use std/format/toml (decode_at)
 use std/protocol/http as http
@@ -14,23 +15,32 @@ Settings = Settings {
     database : Text,
     user : Text,
     socket : Text,
+    max_clients : Maybe (1‥256),
     registration : Maybe Bool,
     connections : 1‥100}
-Change   = Arrive ⊎ Leave ⊎ Drain
+Change   = Arrive ℤ ⊎ Leave ⊎ Drain
 State    = Open ℤ ⊎ Stopping ℤ
 
 clients : Change ⇝ ℤ
   Open 0
-  Open n     ? Arrive  ! n + 1  ⇒ Open (n + 1)
-  Open n     ? Leave   ! n - 1  ⇒ Open (n - 1)
-  Open n     ? Drain   ! n      ⇒ Stopping n
-  Stopping n ? Arrive  ! -1     ⇒ Stopping n
-  Stopping n ? Leave   ! n - 1  ⇒ Stopping (n - 1)
-  Stopping n ? Drain   ! n      ⇒ Stopping n
-  _          ? ⊣       ⇒ ⊣
+  Open n     ? Arrive maximum  ! -1     ⇒ Open n   when n ≥ maximum
+  Open n     ? Arrive _        ! n + 1  ⇒ Open (n + 1)
+  Open n     ? Leave           ! n - 1  ⇒ Open (n - 1)
+  Open n     ? Drain           ! n      ⇒ Stopping n
+  Stopping n ? Arrive _        ! -1     ⇒ Stopping n
+  Stopping n ? Leave           ! n - 1  ⇒ Stopping (n - 1)
+  Stopping n ? Drain           ! n      ⇒ Stopping n
+  _          ? ⊣               ⇒ ⊣
 
 law clients
-  ∀ extra : Bool. clients [Arrive, Drain, (extra ▷ (True ↦ Arrive; False ↦ Drain)), Leave, Drain]
+  ∀ n : 1‥256. clients (repeated (Arrive n) (n + 1) ⧺ [Leave, Arrive n, Drain, Arrive n])
+      = range 1 n ⧺ [-1, n - 1, n, n, -1]
+  ∀ extra : Bool. clients [
+          Arrive 2,
+          Drain,
+          (extra ▷ (True ↦ Arrive 2; False ↦ Drain)),
+          Leave,
+          Drain]
       = [1, 1, (extra ▷ (True ↦ -1; False ↦ 1)), 0, 0]
 
 ports Serving = http.Server, Postgres, print, entropy, steady_time, wall_time
@@ -82,13 +92,22 @@ retry : Listener × Service Change ℤ × Pool × Settings → Task 𝟙 needs S
 
 dispatch : Listener × Service Change ℤ × Pool × Settings × Connection → Task 𝟙 needs Serving, sleep
   door, active, pool, settings, guest ⇒
-    count ← Arrive @ active
-    _     ← start (serve guest active pool settings count)
+    maximum = settings.max_clients ▷ (Some n ↦ n; None ↦ 128)
+    count   ← Arrive maximum @ active
+    ← (count < 0 ▷ (True ↦ refuse guest; False ↦ admit guest active pool settings))
     ⇒ accepting door active pool settings
 
-serve : Connection × Service Change ℤ × Pool × Settings × ℤ → Task 𝟙 needs Serving
-  guest, _, _, _, count   when count < 0 ⇒ ← guest @ close
-  guest, active, pool, settings, _  ⇒
+refuse : Connection → Task 𝟙 needs send_bytes, close
+  guest ⇒
+    ← (guest, http.response_bytes (http.text_response 503 "Busy") True) @ send_bytes ▷ (✗ _ ↦ ())
+    ← guest @ close
+
+admit : Connection × Service Change ℤ × Pool × Settings → Task 𝟙 needs Serving
+  guest, active, pool, settings ⇒
+    _ ← start (serve guest active pool settings)
+
+serve : Connection × Service Change ℤ × Pool × Settings → Task 𝟙 needs Serving
+  guest, active, pool, settings ⇒
     ← (http.serve_connection guest 5000 given http.respond =
         (request ↦ handle pool settings.origin (settings.registration = Some True) request))
     _ ← Leave @ active
