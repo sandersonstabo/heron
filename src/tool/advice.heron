@@ -1,14 +1,15 @@
 gives advised, corrected
 
-use check/why (quoted_in)
+use check/why (quoted_in, exprs_of, trail_in)
 use data/list
 use finding (Certainty)
 use names/scope (File)
 use names/similar (nearest)
 use problem
 use std/data/list (find_first, flat_map, item, last, unique_by)
-use std/text/text (split, without_end, without_start)
+use std/text/text (trim_end, drop, holds, starts_with, take, split, without_end, without_start)
 use syntax/extent (type Span, spans)
+use syntax/parser (parse)
 use syntax/token
 use syntax/tree
 use tool/delimiters (pointed)
@@ -39,6 +40,10 @@ named_file : List File × Text → Maybe File
 
 advised_in : List File × File × ℤ × Text × Text × Problem → Problem
   files, file, at, code, sentence, problem ↦ file ▷ (File _ source ds ↦ code ▷ (
+      "TYPE_MISMATCH"      ↦ typed_advice source ds at sentence problem;
+      "FIELD_PARTIAL"      ↦ fixed problem
+          "use `body_text page` from `std/protocol/http` to read either kind of response as text"
+          when holds sentence "`ByteResponse` has no field `body`" ∧ imports_http ds;
       "NAME_UNKNOWN"       ↦ missing_comma source at ▷ (
           True  ↦ mended problem (comma_repair source at);
           False ↦ defined_later (spans source) at (quoted_in sentence) ▷ (
@@ -49,6 +54,8 @@ advised_in : List File × File × ℤ × Text × Text × Problem → Problem
               None       ↦ with_import files file at (quoted_in sentence) problem));
       w                    ↦ with_import files file at (quoted_in sentence) problem
           when contains ["TYPE_UNKNOWN", "TAG_UNKNOWN", "GUEST_UNKNOWN"] w;
+      "MODULE_UNKNOWN"     ↦ respelled problem "std/protocol/http"
+          when contains ["std/http/client", "std/http/server", "std/http"] (quoted_in sentence);
       "MODULE_UNKNOWN"     ↦ nearest (quoted_in sentence) (standard_modules ()) ▷ (
           Some near ↦ respelled problem near;
           None      ↦ problem);
@@ -71,7 +78,10 @@ with_import : List File × File × ℤ × Text × Problem → Problem
       []           ↦ familiar_repair w ▷ (
           Some repair ↦ mended problem repair;
           None        ↦ modules_giving w ▷ (
-              []  ↦ problem;
+              []  ↦ called source at ▷ (
+                  True  ↦
+                      fixed problem ("define or import `" ⧺ w ⧺ "`, then call it as `" ⧺ w ⧺ " x`");
+                  False ↦ problem);
               [m] ↦ mended problem
                   (Rewrite ("the module `" ⧺ m ⧺ "` gives it, so add `use " ⧺ m ⧺ "`") Certain [use_line
                       ds source m]);
@@ -136,6 +146,12 @@ after_type : Text × ℤ × Text × Text × Text → Swap
 
 with_failure : Text × List Definition × ℤ × Text × Problem → Problem
   source, ds, at, sentence, problem ↦ (failing_type sentence, definition_around ds at) ▷ (
+      Some type, Some place ↦ fixed problem
+          ("keep `main` failing with Text. After the task write `▷ (✗ e ✗ "
+              ⧺ (type = "FileError" ▷ (True ↦ "explained"; False ↦ "net_explained")) ⧺ " e)`")
+          when contains ["FileError", "NetError"] type
+              ∧ any ds (Signature p "main" _ _ ↦ p = place; _ ↦ False)
+              ∧ holds (take (drop source place) (at - place)) "✗ Text";
       Some type, Some place ↦ type_end (header_of (spans source) place) place ▷ (end, fails ↦
           mended problem
               (Rewrite "say so in the type, or handle the failure with `▷ (x ↦ …; ✗ e ↦ …)`" Likely
@@ -213,7 +229,90 @@ takes_all : Pattern → Bool
   _          ↦ False
 
 corrected : Text × ℤ × Problem → Problem
-  source, at, problem ↦
-      pointed source at (core_of problem ▷ (_, _, t ↦ t)) (syntax_repair source at ▷ (
+  source, at, problem ↦ familiar_syntax source (spelling_at source at) ▷ (
+      Some known ↦ known;
+      None       ↦ pointed source at (core_of problem ▷ (_, _, t ↦ t)) (syntax_repair source at ▷ (
           Some repair ↦ mended problem repair;
-          None        ↦ problem))
+          None        ↦ problem)))
+
+imports_http : List Definition → Bool
+  ds ↦ any ds (Use _ False "std/protocol/http" _ _ ↦ True; _ ↦ False)
+
+typed_advice : Text × List Definition × ℤ × Text × Problem → Problem
+  source, ds, at, sentence, problem ↦ sides_in sentence ▷ (
+      Some (actual, wanted) ↦ fixed problem
+          "give the handler a task result, as in `route : http.Request → Task http.Response`, and write `request ⇒ ! response`"
+          when holds wanted "→ Task "
+              ∧ ¬ holds actual "→ Task "
+              ∧ imports_http ds
+              ∧ holds wanted "Response";
+      Some (actual, wanted) ↦ expression_advice source at actual wanted problem
+          (reverse (trail_in (flat_map ds exprs_of) at));
+      None                  ↦ problem)
+
+expression_advice : Text × ℤ × Text × Text × Problem × List Expr → Problem
+  source, at, actual, wanted, problem, trail ↦ find_first trail (
+          Apply _ (Name p _) [Items _ _] ↦ p = at;
+          Binary _ "+" left right        ↦
+              (place_of left = at ∨ place_of right = at) ∧ wanted = "ℤ";
+          _                              ↦ False)
+      ▷ (
+          Some (Apply _ _ [Items i [_]]) ↦ fixed
+              (because
+                  (Problem i "TYPE_MISMATCH"
+                      "square brackets make a list here. They do not look up an item")
+                  [Why ("this is " ⧺ actual) (SameFile at)])
+              (lookup_hint actual)
+              when take (drop source i) 1 = "["
+                  ∧ (starts_with actual "List " ∨ starts_with actual "Array " ∨ actual = "Text");
+          Some (Binary p "+" _ _)        ↦ mended problem
+              (Rewrite
+                  ("use `⧺` to join two " ⧺ (actual = "Text" ▷ (True ↦ "texts"; False ↦ "lists")))
+                  Likely [Swap p (p + 1) "⧺"])
+              when actual = "Text" ∨ starts_with actual "List ";
+          _                              ↦ fixed problem
+              "write `f x` for one argument or `f x y` for two. Parentheses group a single value, as in `f (x + y)`"
+              when called source at ∧ holds actual " × ";
+          _                              ↦ problem)
+
+lookup_hint : Text → Text
+  "Text"  ↦ "use `item (characters t) 0` with `characters` from `std/text/text` and `item` from `std/data/list`. Handle `Some c` and `None`"
+  actual  ↦ "use `item_at a i` only when `0 ≤ i ∧ i < #a`"   when starts_with actual "Array "
+  _       ↦ "use `item xs 0` from `std/data/list` and match `Some x` or `None`. For the first item alone, match `x ∷ rest` and `[]`"
+
+called : Text × ℤ → Bool
+  t, at ↦ find_first (spans t) (m ↦ m.from = at ∧ m.to > at) ▷ (
+      Some m ↦ m.token ▷ (Word _ ↦ take (drop t m.to) 1 = "("; _ ↦ False);
+      None   ↦ False)
+
+spelling_at : Text × ℤ → ℤ
+  t, at ↦ line_at end t ▷ (_, column, line ↦
+      holds (take line (column - 1)) "=>" ∧ ¬ holds line "!" ∧ ¬ holds line "←" ▷ (
+          True  ↦ find_first (spans t) (m ↦
+                  m.from ≥ end - column + 1
+                      ∧ m.from < at
+                      ∧ m.token = Mark "⇒"
+                      ∧ take (drop t m.from) 2 = "=>")
+              ▷ (Some m ↦ m.from; None ↦ at);
+          False ↦ at))
+      where end = scalars (trim_end (take t at))
+
+law spelling_at
+  ∀ n : 0‥9. spelling_at ("f : ℤ → ℤ\n  x => " ⧺ decimal n ⧺ "\n\ny = 1") 20 = 14
+  ∀ n : 0‥9. spelling_at ("f : ℤ → ℤ\n  x => " ⧺ decimal n) 17 = 14
+
+law typed_advice
+  ∀ n : 0‥9. parse source ▷ (
+      ds  ↦ typed_advice source ds 4 sentence (Problem 4 "TYPE_MISMATCH" sentence) ▷ (
+          Explained (Problem at _ _) [Why _ (SameFile 4)] (Suggest _) ↦ at = 5;
+          _ ↦ False);
+      ✗ _ ↦ False)
+      where source   = "y = x[" ⧺ decimal n ⧺ "]",
+            sentence = not_the_type "List ℤ" "(List ℤ → _)"
+  ∀ n : 0‥9. parse source ▷ (
+      ds  ↦ typed_advice source ds 4 sentence (Problem 4 "TYPE_MISMATCH" sentence) ▷ (
+          Explained _ _ (Rewrite _ Likely [Swap 8 9 "⧺"]) ↦ True;
+          _ ↦ False);
+      ✗ _ ↦ False)
+      where source   = "y = \"" ⧺ decimal n ⧺ "\" + \"b\"",
+            sentence = not_the_type "Text" "ℤ"

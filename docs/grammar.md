@@ -12,11 +12,20 @@ There are no comments. The name of a definition says what it is for, and a law s
 
 ## Coming from another language
 
+[Five first programs](first-programs.md) use files, JSON, CSV and HTTP. In a type, `->` is the ASCII spelling of `→`. In a rule, `|->` gives `↦` and `=>` gives `⇒`. Run `heron fmt` to see the symbols.
+
 | Elsewhere | In Heron |
 |---|---|
 | `if a then b else c` | `a ▷ (True ↦ b; False ↦ c)`, or a rule that ends with `when a` |
 | `a == b`, `a != b`, `a && b`, `a \|\| b` | `a = b`, `a ≠ b`, `a ∧ b`, `a ∨ b` |
 | `length xs`, `length text` | `#xs`, and `scalars t` or `#(bytes t)` |
+| `f(x)` | This works. Write `f x` or group an expression with `f (x + 1)` |
+| `x[0]` | For a list, `item x 0` from `std/data/list` gives `Some value` or `None` |
+| `"a" + "b"` | `"a" ⧺ "b"`. The same sign joins lists |
+| `def double(x):` | Write `double : ℤ → ℤ`, then `x ↦ x + x` two spaces in on the next line |
+| `return x` | Write `x` after `↦` or end a script with `! x` |
+| `let x = value` | `x = value` in a script or `where x = value` below a rule |
+| `// note`, `# note` | Leave comments out. `#xs` counts items |
 | `f(a, b)` | `f a b`. A tuple also works, as in `f (a, b)` |
 | `x -> x + 1` | `(x ↦ x + 1)` |
 | `[first, ...rest]` | `first ∷ rest` |
