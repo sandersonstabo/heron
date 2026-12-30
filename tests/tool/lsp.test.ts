@@ -397,7 +397,7 @@ const damage = (line: string) => [
     line.matchAll(/[()[\]{}]/gu),
     ({ index }) => line.slice(0, index) + line.slice(index + 1),
   ),
-  Array.from(line.matchAll(/\S(?=.)/gu), ({ index }) => line.slice(0, index + 1)),
+  Array.from(line.matchAll(/\S(?=.)/gu), (m) => line.slice(0, m.index + m[0].length)),
   Array.from(line.matchAll(/\S/gu), ({ index }) => line.slice(0, index) + '"' + line.slice(index)),
   Array.from(line.matchAll(/[a-z_]{3,}/gu), (m) =>
     line.slice(0, m.index + Math.ceil(m[0].length / 2)),
@@ -430,6 +430,7 @@ const trials = (lane: number, size: number, seed: number) =>
           contentChanges: [{ text }],
         });
       return receive((m) => m.params?.version === version).pipe(
+        Effect.timeout("3 seconds"),
         Effect.map((m) => m.params!.diagnostics),
       );
     };
