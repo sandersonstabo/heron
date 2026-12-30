@@ -1949,6 +1949,8 @@ law twice
 
 ## LAW_NARROW
 
+Group: laws and tests
+
 Only one of the inputs that were tried meets the condition after `when`, or only one could be made. The law looks general, and is a single example.
 
 Fix: make the condition easier to meet, or build an input that meets it inside the law.
@@ -2078,6 +2080,8 @@ Inputs of the law were not tried, because none can be made or they take too long
 Fix: use types that a law can make values of, or limit the law to smaller inputs.
 
 ## LAW_UNUSED
+
+Group: laws and tests
 
 A name after `∀` appears in neither the claim nor its condition, so the law tries the same thing again for each of its values.
 

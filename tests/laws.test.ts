@@ -28,7 +28,7 @@ const without_known = (text: string): string =>
     })
     .replace(/^\d+ problems?(?: in \d+ files)?\. [^\n]*\n\n/u, "");
 
-const all_ran = /^(?:(?:\d+ (?:laws? holds?|functions? ha(?:s|ve) no faults|laws? (?:is|are) now tried in the compiled program)|With(?:out)? byte blocks|\d+ passed)\n)*\d+ passed\n$/u;
+const all_ran = /^(?:(?:\d+ (?:laws? holds?|functions? ha(?:s|ve) no faults|laws? (?:is|are) now tried in the compiled program|of them (?:has|have) more inputs than were tried, and `heron proof` shows how many)|With(?:out)? byte blocks|\d+ passed)\n)*\d+ passed\n$/u;
 
 describe("every law holds and no function has a new fault", () => {
   const fast = new_path("heron");
