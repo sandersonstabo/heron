@@ -1,6 +1,7 @@
 gives Postgres, Endpoint ⊎, Config ⊎, Error ⊎, explain, Pool, pool, open_database, shutdown,
     execute, transaction, Transaction, rows, and_then, finish, abort, refresh, refresh_one
 
+use std/database/field
 use std/protocol/options
 use std/crypto/scram (Binding)
 use std/crypto/x509 (certificate)
@@ -57,7 +58,7 @@ Transaction A = Finish A
               ⊎ Abort Text
               ⊎ Refused Error
               ⊎ Step Request (List (Maybe (Array Byte) × wire.Format)) (List Cells → Transaction A ✗
-                    Text)
+                    FieldError)
 Phase         = Starting ⊎ Challenge ⊎ Proof ⊎ Proven ⊎ Accepted
 
 explain : Error → Text
@@ -264,8 +265,9 @@ rows : ∀ A. Plan A → Transaction (List A)
   plan ↦ and_then plan (xs ↦ Finish xs)
 
 and_then : ∀ A B. Plan A × (List A → Transaction B) → Transaction B
-  plan, next ↦
-      try_map (numbered r.args) (i, arg ↦ encoded arg ▷ (✗ why ✗ InvalidParameter (i + 1) why)) ▷ (
+  plan, next ↦ try_map (numbered r.args) (i, arg ↦
+          encoded arg ▷ (✗ why ✗ InvalidParameter (i + 1) (explain_field why)))
+      ▷ (
           args ↦ Step r args (values ↦ next (try_map values (cells ↦ decoded plan cells)));
           ✗ e  ↦ Refused e)
       where r = request plan
@@ -367,19 +369,21 @@ checked_fields : Request × wire.Said × wire.Format → 𝟙 ✗ Error
       Changed "the result columns, order, binary formats or types differ from the checked query"
 
 executed : ∀ A. Session × Request × Text × List (Maybe (Array Byte) × wire.Format)
-        × (List Cells → Transaction A ✗ Text)
+        × (List Cells → Transaction A ✗ FieldError)
     → Task (Session × A) ✗ Error needs StreamIo
   s, r, name, args, next ⇒
     (s, messages) ← exchange s (rows_asked name args)
     result        = advanced r messages next ▷ (work ↦ work; ✗ e ↦ Rejected e)
     ⇒ result ▷ (Success job ↦ running s job; Rejected e ↦ rollback s e)
 
-advanced : ∀ A. Request × List wire.Said × (List Cells → Transaction A ✗ Text)
+advanced : ∀ A. Request × List wire.Said × (List Cells → Transaction A ✗ FieldError)
     → Attempt (Transaction A) ✗ Error
   _, wire.BoundTo ∷ wire.Failure fields ∷ _, _  ✗ failure fields
   r, wire.BoundTo ∷ shape ∷ tail, next          ↦
       checked_fields r shape wire.Binary ▷ (_ ↦
-      values_of tail [] ▷ (vs ↦ next vs ▷ (job ↦ Success job; ✗ why ✗ InvalidValue why)))
+      values_of tail [] ▷ (vs ↦ next vs ▷ (
+          job   ↦ Success job;
+          ✗ why ✗ InvalidValue (explain_field why))))
   _, messages, _                                ✗ unexpected messages "a bound portal"
 
 values_of : List wire.Said × List Cells → List Cells ✗ Error

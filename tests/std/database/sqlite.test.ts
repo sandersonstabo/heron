@@ -7,7 +7,8 @@ import { build, compiler, run, write_files } from "../../heron.ts";
 const query_file = (name: string) => Effect.runSync(Effect.try(() => readFileSync(join("tests/std/database/sqlite", name + ".sql"), "utf8").trim()));
 const schema = query_file("schema");
 const select = query_file("select");
-const reader = `use std/database/sqlite
+const reader = `use std/database/field
+use std/database/sqlite
 use std/format/sqlite_file (Value)
 use "schema.sql" as schema
 
@@ -33,15 +34,15 @@ test("file and inline SQLite plans preserve values, order and absence", () => {
 stats : Plan Stats = sqlite⟦Stats | select count(*) as amount, sum(id) as top, avg(id) as mean from notes⟧
 edits : Plan Row = sqlite⟦Row | select id, tag from notes join edits on id = note⟧
 
-result : Text → Text ✗ Text
+result : Text → Text ✗ FieldError
   title ↦ decoded (notes title 7) [Whole 9, Letters title, Blob [0,255], Real 1.5] ▷ (
       row ↦ ((request (insert row.title row.body)).args, (request (notes title 7)).args, (request (insert title None)).args) ▷ (
           [Letters t, Blob b], [Letters x, Whole 7], [Letters y, Null] ↦ t ⧺ decimal (#b) ⧺ (request (insert t None)).sql when b = [0,255] ∧ t = x ∧ t = y;
-          _, _, _ ✗ "bad args") when (decoded stats [Whole 0, Null, Null]).top = None ∧ (decoded edits [Whole 9, Null]).tag = None;
-      _ ✗ "bad row")
+          _, _, _ ✗ InvalidField "bad args") when (decoded stats [Whole 0, Null, Null]).top = None ∧ (decoded edits [Whole 9, Null]).tag = None;
+      _ ✗ InvalidField "bad row")
 
 main : Text → Text
-  title ↦ result title ▷ (answer ↦ answer; ✗ why ↦ why)
+  title ↦ result title ▷ (answer ↦ answer; ✗ why ↦ explain_field why)
 `);
   const program = build(main, "build");
   for (const value of ["' or 1 = 1", "a\0b", "𝛑?", "$1"]) {
@@ -51,7 +52,7 @@ main : Text → Text
 
 test("coalesce widens integer results and stays optional when every alternative can be null", () => {
   const main = source(`main : Text → Text
-  _ ↦ decoded notes [Whole 0, Null, Null] ▷ (Stats n None None ↦ decimal n; _ ↦ "unexpected"; ✗ why ↦ why)
+  _ ↦ decoded notes [Whole 0, Null, Null] ▷ (Stats n None None ↦ decimal n; _ ↦ "unexpected"; ✗ why ↦ explain_field why)
 `, query_file("sums"));
   expect(run(build(main, "build"))).toMatchObject({ status: 0, stdout: "0" });
 });
@@ -72,7 +73,7 @@ main : Text → Text
 
 test("dynamic cells never pass a row decoder with the wrong width or storage class", () => {
   const main = source(`read : List Value → Text
-  cells ↦ decoded (notes "name" 9) cells ▷ (_ ↦ "ok"; ✗ why ↦ why)
+  cells ↦ decoded (notes "name" 9) cells ▷ (_ ↦ "ok"; ✗ why ↦ explain_field why)
 
 main : Text → Text
   _ ↦ join [read [Whole 0], read [Whole 0, Null, Null, Real 1.5], read [Whole 0, Letters "", Letters "", Whole 2], read [Whole 1, Letters "", Blob [], Whole 2]] "\\n"
