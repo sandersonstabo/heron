@@ -11,7 +11,7 @@ export const driver_source = (name: string) =>
     const sources =
       name === "host"
         ? readdirSync("src").filter((path) => path !== "main.heron")
-        : ["native", "data", "machine"];
+        : ["native", "data", "machine", "std"];
     for (const dir of sources) symlinkSync(resolve("src", dir), join(folder, dir));
     return join(folder, "main.heron");
   });
