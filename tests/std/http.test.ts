@@ -95,3 +95,55 @@ const exchange = async (port: number, fragments: readonly Buffer[]) =>
     socket.once("error", reject);
     socket.once("end", () => resolve(Buffer.concat(parts).toString("latin1")));
   });
+
+const bounded = `use std/protocol/http
+use std/protocol/ip
+use std/system/tcp
+
+door : 𝟙 → Task Listener ✗ Text needs listen_at, listening_place, print
+  () ⇒
+    listener ← Place loopback_v4 0 @ listen_at ▷ (✗ e ✗ net_explained e)
+    place ← listener @ listening_place
+    ← ((place ▷ (Some p ↦ decimal p.port; None ↦ "?")) ⧺ "\\n") @ print
+    ! listener
+
+delayed : Listener × Request → Task Response needs accept, close, print
+  release, _ ⇒
+    ← "handling\\n" @ print
+    line ← release @ accept ▷ (x ↦ Some x; ✗ _ ↦ None)
+    ← (line ▷ (Some c ↦ c @ close; None ↦ answer ()))
+    ! text_response 200 "complete"
+
+announced : Listener → Task 𝟙 needs stop_listening, print
+  listener ⇒
+    ← listener @ stop_listening
+    ← "stopping\\n" @ print
+
+main : List Text → Task 𝟙 ✗ Text needs listen_at, listening_place, Server, stop_listening, sleep, print
+  words ⇒
+    listener ← door ()
+    trigger ← door ()
+    release ← door ()
+    server ← (start_server listener 1 5000 given respond = (r ↦ delayed release r))
+    line ← trigger @ accept ▷ (✗ e ✗ net_explained e)
+    ← line @ close
+    finished ← (stop_server server (words = [] ▷ (True ↦ 5000; False ↦ 0)) given stop_listening = announced)
+    ← (finished ▷ (True ↦ "finished\\n"; False ↦ "expired\\n")) @ print
+`;
+
+test.each(["finished", "expired"])("a bounded server stops accepting before the last request has %s", async (result) => {
+  const root = write_files({ "server.heron": bounded });
+  const server = watched(build(join(root, "server.heron"), "build"), result === "expired" ? ["expire"] : []);
+  const port = Number(await server.until("\n"));
+  const trigger = Number(await server.until("\n"));
+  const release = Number(await server.until("\n"));
+  const active = exchange(port, [Buffer.from("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")]);
+  expect(await server.until("\n")).toBe("handling");
+  expect(await exchange(port, [])).toMatch(/^HTTP\/1.1 503/u);
+  await exchange(trigger, []);
+  expect(await server.until("\n")).toBe("stopping");
+  await expect(exchange(port, [])).rejects.toMatchObject({ code: "ECONNREFUSED" });
+  if (result === "finished") await exchange(release, []);
+  expect(await active).toEqual(result === "finished" ? expect.stringMatching(/complete$/u) : "");
+  expect(await server.until("\n")).toBe(result);
+});

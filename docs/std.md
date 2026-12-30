@@ -12,6 +12,16 @@ A program contains only the functions it reaches. The prelude, with lists, text,
 
 Use the library’s port groups to name those effects. With `use std/protocol/http as http`, a client that fetches a document needs `http.Client`. To serve requests with `http.serve "127.0.0.1" 8080 given http.respond = route`, list `needs listen, http.Server` and the ports of `route`.
 
+For a server with a connection limit and a shutdown deadline, give `http.start_server` a listener, the maximum number of clients and a request read timeout in milliseconds. It returns a `ServerHandle` while the server runs. This server handles one request per connection and replies with 503 when full. Use `http.serving_within` for the continuous keep-alive loop.
+
+```heron
+server ← (http.start_server door 128 5000 given http.respond = route)
+_ ← signal @ next_signal
+drained ← http.stop_server server 30000
+```
+
+Start and stop the server from its owning script. Starting needs `http.Server`, `sleep` and the route’s ports. Stopping needs `http.stop_listening` and `steady_time`. It shuts down the listening socket before waiting. The result is `True` when every admitted connection has closed normally or `False` when time ran out and the remaining handlers were stopped. Give it zero milliseconds to stop immediately. See [links](../examples/links/main.heron) for the full signal handling.
+
 | Group | What it allows |
 |---|---|
 | `protocol/http.Server` | Accepting connections, reading requests with a deadline, sending replies and closing connections |

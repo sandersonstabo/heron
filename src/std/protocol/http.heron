@@ -1,8 +1,8 @@
 gives Server, Client, Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within,
-    serve_connection, Answer ⊎, fetch, ask_for, ask_bytes, ask_within, header, text_response,
-    bytes_response, html_response, json_response, typed_json_response, not_found, request_from,
-    response_text, response_bytes, request_text, body_text, url_decoded, url_encoded, query_from,
-    explain_http
+    serve_connection, ServerHandle, start_server, stop_server, stop_listening, Answer ⊎, fetch,
+    ask_for, ask_bytes, ask_within, header, text_response, bytes_response, html_response,
+    json_response, typed_json_response, not_found, request_from, response_text, response_bytes,
+    request_text, body_text, url_decoded, url_encoded, query_from, explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
@@ -63,15 +63,126 @@ serving_within : Listener × ℤ → Task 𝟙 ✗ NetError needs Server, respon
     _     ← start (serve_connection guest time)
     ⇒ serving_within door time
 
+ServerHandle = ServerHandle Listener (Running 𝟙) (Service Change ℤ)
+Change       = Arrive ℤ ⊎ Leave ⊎ Drain ⊎ Check
+Clients      = Open ℤ ⊎ Stopping ℤ
+
+clients : Change ⇝ ℤ
+  Open 0
+  Open n     ? Arrive maximum  ! -1     ⇒ Open n   when n ≥ maximum
+  Open n     ? Arrive _        ! n + 1  ⇒ Open (n + 1)
+  Open n     ? Leave           ! n - 1  ⇒ Open (n - 1)
+  Open n     ? Drain           ! n      ⇒ Stopping n
+  Open n     ? Check           ! -1     ⇒ Open n
+  Stopping n ? Arrive _        ! -1     ⇒ Stopping n
+  Stopping n ? Leave           ! n - 1  ⇒ Stopping (n - 1)
+  Stopping n ? Drain           ! n      ⇒ Stopping n
+  Stopping n ? Check           ! n      ⇒ Stopping n
+  _          ? ⊣               ⇒ ⊣
+
+law clients
+  ∀ n : 1‥256. clients
+          (lists.repeated (Arrive n) (n + 1) ⧺ [Leave, Arrive n, Drain, Arrive n, Check])
+      = lists.range 1 n ⧺ [-1, n - 1, n, n, -1, n]
+  ∀ extra : Bool. clients [
+          Check,
+          Arrive 2,
+          Drain,
+          (extra ▷ (True ↦ Arrive 2; False ↦ Drain)),
+          Leave,
+          Drain,
+          Check]
+      = [-1, 1, 1, (extra ▷ (True ↦ -1; False ↦ 1)), 0, 0, 0]
+
+start_server : Listener × ℕ × ℤ → Task ServerHandle needs Server, respond, sleep
+  door, maximum, time ⇒
+    active ← start clients
+    server ← start (accepting door maximum time active)
+    ! ServerHandle door server active
+
+accepting : Listener × ℤ × ℤ × Service Change ℤ → Task 𝟙 needs Server, respond, sleep
+  door, maximum, time, active ⇒
+    next ← door @ accept ▷ (guest ↦ Some guest; ✗ _ ↦ None)
+    ⇒ next ▷ (
+        Some guest ↦ dispatched guest door maximum time active;
+        None       ↦ retry door maximum time active)
+
+retry : Listener × ℤ × ℤ × Service Change ℤ → Task 𝟙 needs Server, respond, sleep
+  door, maximum, time, active ⇒
+    count ← Check @ active
+    ⇒ count < 0 ▷ (True ↦ retried door maximum time active; False ↦ draining active count)
+
+retried : Listener × ℤ × ℤ × Service Change ℤ → Task 𝟙 needs Server, respond, sleep
+  door, maximum, time, active ⇒
+    ← 100 @ sleep
+    ⇒ accepting door maximum time active
+
+dispatched : Connection × Listener × ℤ × ℤ × Service Change ℤ → Task 𝟙 needs Server, respond, sleep
+  guest, door, maximum, time, active ⇒
+    count ← Arrive maximum @ active
+    ← (count < 0 ▷ (True ↦ busy guest; False ↦ admitted guest time active))
+    ⇒ accepting door maximum time active
+
+busy : Connection → Task 𝟙 needs send_bytes, close
+  guest ⇒
+    ← (guest, response_bytes (text_response 503 "Busy") True) @ send_bytes ▷ (✗ _ ↦ ())
+    ← guest @ close
+
+admitted : Connection × ℤ × Service Change ℤ → Task 𝟙 needs RequestIo, close, respond
+  guest, time, active ⇒
+    _ ← start (tracked guest time active)
+
+tracked : Connection × ℤ × Service Change ℤ → Task 𝟙 needs RequestIo, close, respond
+  guest, time, active ⇒
+    handler ← start (conversation guest time False)
+    ← wait handler ▷ (✗ _ ↦ ())
+    _       ← Leave @ active
+
+port stop_listening : Listener → 𝟙
+  door ⇒
+    file ← system_file_behind (system_listener_held door)
+    _    = file ▷ (Some n ↦ system_call 48 [n, 2]; None ↦ 0)
+    ! ()
+
+draining : Service Change ℤ × ℤ → Task 𝟙 needs sleep
+  _, 0       ⇒ ! ()
+  active, _  ⇒
+    ← 1 @ sleep
+    count ← Check @ active
+    ⇒ draining active count
+
+stop_server : ServerHandle × ℤ → Task Bool needs stop_listening, steady_time
+  ServerHandle door server active, time ⇒
+    now      ← () @ steady_time
+    count    ← Drain @ active
+    ← door @ stop_listening
+    later    ← () @ steady_time
+    finished ← (count = 0 ▷ (
+        True  ↦ answer True;
+        False ↦ ended_within server (remaining (now + time * 1000000) later)))
+    ← stop server
+    ← system_release (system_listener_held door)
+    ! finished
+
 Incoming = WaitingForHead ⊎ Reading message.Request ℤ ℤ (List (Array Byte))
-Peer     = Peer {guest : Connection, time : ℤ, end : ℤ, reader : h1.Reader, incoming : Incoming}
+Peer     = Peer {
+    guest : Connection,
+    persistent : Bool,
+    time : ℤ,
+    end : ℤ,
+    reader : h1.Reader,
+    incoming : Incoming}
 
 serve_connection : Connection × ℤ → Task 𝟙 needs RequestIo, close, respond
-  guest, time ⇒
+  guest, time ⇒ ⇒ conversation guest time True
+
+conversation : Connection × ℤ × Bool → Task 𝟙 needs RequestIo, close, respond
+  guest, time, persistent ⇒
     now ← () @ steady_time
     ← incoming
             (Peer {
                 guest,
+                persistent,
                 time,
                 end = now + time * 1000000,
                 reader = h1.request_reader h1.usual_limits,
@@ -129,7 +240,8 @@ responded : Peer × message.Request × ℤ × Array Byte × List h1.Event → Ta
     (path, query) = parts_of head.target
     response      ←
         Request {method = head.method, path, query, headers = head.fields, content} @ respond
-    last          = ¬ h1.keeps_open minor head.fields
+    last          = ¬ client.persistent
+        ∨ ¬ h1.keeps_open minor head.fields
         ∨ message.has_word response.headers "connection" "close"
         ∨ head.method = "CONNECT"
         ∨ message.has_word head.fields "connection" "upgrade"
