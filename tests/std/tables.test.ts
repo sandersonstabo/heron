@@ -131,7 +131,7 @@ told : Text × Array Byte → Text ✗ BadPack
   "read", b      ↦ shown (parquet.read b 100000)
   "little", b    ↦ shown (parquet.read b 100)
   "one", b       ↦ parquet.open b ▷ (p ↦ shown (parquet.group_columns p 1 ["w", "n"] 100000))
-  "groups", b    ↦ join (map (parquet.open b).groups (g ↦ decimal g.rows)) ","
+  "groups", b    ↦ join (map (parquet.row_groups (parquet.open b)) (g ↦ decimal g.rows)) ","
   "usual", _     ↦ to_hex (parquet.write (sample ()))
   "direct", _    ↦ to_hex (styled GzipPages Direct)
   "deltas", _    ↦ to_hex (styled ZstdPages Deltas)
