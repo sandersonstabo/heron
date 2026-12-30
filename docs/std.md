@@ -415,7 +415,9 @@ chunk boundary is neither a word boundary nor an end anchor.
 
 Search caches transitions between ordered sets of instructions. The cache
 is local to a search, holds up to 126 states and 512 non-ASCII transitions
-and resets without losing the live state. Forward search chooses the end,
+and resets without losing the live state. After three consecutive resets
+with fewer than four bytes per state, the search continues directly with
+the live threads. Forward search chooses the end,
 reverse search the earliest compatible start. Only captures need the
 original thread matcher inside the span. If repeated searches would scan
 long overlapping suffixes, one backward pass records their winning ends.
