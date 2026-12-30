@@ -238,6 +238,9 @@ accepts repeated and undeclared options, use `arguments_from words ["output"]`.
 | `language/guest` | Helpers for writing a reader and a layout for a language of your own |
 | `language/lines` | `lines_of` breaks nested text into lines of at most a given width, for the layout of a guest language |
 | `language/html` | `html⟦ … ⟧` and pages from files |
+| `language/html/encoding` | `html_text_of` reads bytes with an optional HTTP Content-Type |
+| `language/html/tokens` | `tokens` for text, `tokenizer` for a stream of pieces, `attribute` for a start tag |
+| `language/html/tree` | `read_html` builds a document, including implied elements |
 | `language/markdown/html` | `markdown_html`, and `safe_markdown_html` for text from others, which leaves out raw HTML and links that run code |
 | `language/markdown/letters`, `language/markdown/parts` | What the reader is made of: marks, gaps and folded letters of Unicode, and the ends of links, tags and labels |
 | `language/markdown/text` | `markdown_text` writes the tree as Markdown again |
@@ -481,6 +484,31 @@ reply ← http.ask_with policy "GET" url [("accept", "text/html")] []
 Supply your own `public` predicate. The client tests each candidate before connecting and tests the peer again before reusing a connection. With a positive redirect allowance it follows 301, 302, 303, 307 and 308, resolving relative locations and dropping caller headers on a change of origin. A redirect can still forward a request body. The byte limit applies to each reply. One deadline in milliseconds covers waiting for a pool slot, name lookup, connection, TLS, headers and body across the chain. `HttpWrong` distinguishes a deadline (408), oversized reply (413), exhausted redirects (310) and denied destination (403) from a received `Answer` with the same status.
 
 For repeated calls, create `pool ← http.connection_pool 8` once and pass `policy {pool = Some pool}` to each call. This bounds active and idle connections together. A completed persistent response can leave a connection ready for the same origin. The client does not automatically replay a failed request. Call `http.close_pool pool` when the callers are done.
+## Reading HTML from outside
+
+Use the reader for a page from the network or a browser bookmark export. It accepts broken markup. The result can still contain scripts, event handlers and unsafe URLs. Keep escaping text and checking links when you build a page from it.
+
+```heron
+use std/data/list (flatten)
+use std/language/html/tokens
+use std/language/html/tree
+use std/language/html/encoding
+
+parts = flatten (tokenizer ["<p>A &am", "p; B</p>"])
+
+page : Array Byte × Maybe Text → List Node ✗ EncodingError
+  content, header ↦ read_html (html_text_of content header)
+```
+
+Here `parts` is `[Start "p" [] False, Chars "A & B", End "p"]`. The last field of a start tag records a self-closing slash. Names are folded to ASCII lowercase. For repeated attributes the first value wins. Text in `title` and `textarea` has character references decoded. Text in `script` and `style` stays literal. The other tokens are `Doctype` (name, public ID, system ID, whether the token allows standards mode), `Comment` and `Instruction`.
+
+`tokens source` reads one text. The machine sends a list per piece and one last list at end of input. Flattening these lists gives the same tokens however you split the text, including inside a reference, a tag or a CRLF. A long run may give several adjacent `Chars` tokens. To drive the reader yourself, start with `reader`, call `feed state piece` for the next state and list, then call `finish state` once. `starting Data` selects the standalone tokenizer without automatic changes for raw text. The [HTML parsing rules](https://html.spec.whatwg.org/multipage/parsing.html) define recovery. The reader emits tokens without a log of parse errors.
+
+Pass the whole Content-Type value to `html_text_of`, or `None`. A byte order mark wins, then the header, then a complete `meta charset` or `meta http-equiv=content-type` declaration in the first 1024 bytes. The default is UTF-8 with replacement for malformed sequences. UTF-16LE and UTF-16BE are available by header or byte order mark. A UTF-16 label in a meta tag means UTF-8. Latin-1 and ASCII labels use Windows-1252. Other labels give `UnsupportedCharset`. Malformed UTF-16 gives `InvalidUtf16`.
+
+`read_html` returns a list of document nodes. It supplies missing `html`, `head`, `body`, table sections and rows, closes common optional tags and repairs simple crossed formatting tags. It recognizes foreign content and template contents. It never runs scripts.
+
+This is a partial document builder. It has no fragment parser, scripting mode, frameset insertion modes or quirks-mode layout rules. Formatting repair reopens at most eight inline elements and handles a single intervening block. It lacks the full active formatting list and adoption agency algorithm. Table foster parenting handles direct children. Nested tables, templates, select and form handling, repeated document tags, scope boundaries, and SVG and MathML integration and name adjustments can differ from browsers. Use the tokens directly when the source order matters.
 
 ## HTTP bodies
 
