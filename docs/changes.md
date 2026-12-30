@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- [search](search.md) finds text in files and folders. It reads nested
+  `.gitignore` files and can show context, counts, paths or JSON.
+- `std/data/bytes` adds `fold_matching_lines` and `count_matching_lines`.
+  Literal searches check eight positions together. `required_text` in
+  `std/text/regex` can rule out lines before matching.
 - `std/text/regex` adds `literal`, `whole_words` and `ignoring_case`.
 - `open_below` in `std/system/file` opens a regular file by its byte path
   under an open folder, refusing links and paths outside that folder.
