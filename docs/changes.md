@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `heron test examples/usage --profile=release` now works. Put compiler
+  options before or after the inputs to `test` and `build`. For `run` and
+  `dev`, words after the file still go to the program.
 - `checked_arguments` in `std/system/arguments` reports unknown and repeated
   options, missing values and values given to flags. `usage` uses it.
 - `clip`, `pad_left` and `pad_right` in `std/text/graphemes` work in terminal
