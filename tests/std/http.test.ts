@@ -108,6 +108,7 @@ door : 𝟙 → Task Listener ✗ Text needs listen_at, listening_place, print
     ! listener
 
 delayed : Listener × Request → Task Response needs accept, close, print
+  _, request when request.path = "/quick" ⇒ ! text_response 200 "quick"
   release, _ ⇒
     ← "handling\\n" @ print
     line ← release @ accept ▷ (x ↦ Some x; ✗ _ ↦ None)
@@ -124,7 +125,7 @@ main : List Text → Task 𝟙 ✗ Text needs listen_at, listening_place, Server
     listener ← door ()
     trigger ← door ()
     release ← door ()
-    server ← (start_server listener 1 5000 given respond = (r ↦ delayed release r))
+    server ← (start_server listener 2 30000 given respond = (r ↦ delayed release r))
     line ← trigger @ accept ▷ (✗ e ✗ net_explained e)
     ← line @ close
     finished ← (stop_server server (words = [] ▷ (True ↦ 5000; False ↦ 0)) given stop_listening = announced)
@@ -137,6 +138,22 @@ test.each(["finished", "expired"])("a bounded server stops accepting before the 
   const port = Number(await server.until("\n"));
   const trigger = Number(await server.until("\n"));
   const release = Number(await server.until("\n"));
+  const idle = connect(port, "127.0.0.1");
+  const closed = new Promise<void>((resolve, reject) => {
+    idle.once("end", resolve);
+    idle.once("error", reject);
+  });
+  const replies = await new Promise<string>((resolve, reject) => {
+    let text = "";
+    idle.on("data", (part: Buffer) => {
+      text += part.toString();
+      if (text.split("quick").length === 3) resolve(text);
+    });
+    idle.once("end", () => reject(new Error("closed before both responses")));
+    idle.write("GET /quick HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(2));
+  });
+  expect(replies.match(/HTTP\/1.1 200/gu)).toHaveLength(2);
+  expect(replies).not.toContain("connection: close");
   const active = exchange(port, [Buffer.from("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")]);
   expect(await server.until("\n")).toBe("handling");
   expect(await exchange(port, [])).toMatch(/^HTTP\/1.1 503/u);
@@ -147,7 +164,8 @@ test.each(["finished", "expired"])("a bounded server stops accepting before the 
   await exchange(trigger, []);
   expect(await server.until("\n")).toBe("stopping");
   await expect(exchange(port, [])).rejects.toMatchObject({ code: "ECONNREFUSED" });
+  await closed;
   if (result === "finished") await exchange(release, []);
-  expect(await active).toEqual(result === "finished" ? expect.stringMatching(/complete$/u) : "");
+  expect(await active).toEqual(result === "finished" ? expect.stringMatching(/connection: close\r\n\r\ncomplete$/u) : "");
   expect(await server.until("\n")).toBe(result);
 });
