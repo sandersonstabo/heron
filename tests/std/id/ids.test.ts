@@ -19,14 +19,14 @@ answered : Text → Text
       ["uuid", t] ↦ read_uuid t ▷ (id ↦ join [show_uuid id, decimal (version id), milliseconds_in id ▷ (Some n ↦ decimal n; None ↦ "-")] " "; ✗ _ ↦ "wrong");
       ["named", t] ↦ show_uuid (uuid_v3 dns_names t) ⧺ " " ⧺ show_uuid (uuid_v5 dns_names t);
       ["random", seed] ↦ uuid_v4 (xoshiro (number seed)) ▷ (id, _ ↦ join [decimal (version id), decimal (scalars (show_uuid id))] " ");
-      "sevens" ∷ times ↦ risen (sevens nil (map times number) (xoshiro 1));
-      "ulids" ∷ times ↦ join (ulids (Ulid 0) (map times number) (xoshiro 1)) " ";
+      "sevens" ∷ times ↦ sevens nil (map times number) (xoshiro 1) ▷ (ids ↦ risen ids; ✗ UuidTime at ↦ "no time " ⧺ decimal at);
+      "ulids" ∷ times ↦ ulids (Ulid 0) (map times number) (xoshiro 1) ▷ (ids ↦ join ids " "; ✗ UlidTime at ↦ "no time " ⧺ decimal at);
       ["ulid", t] ↦ read_ulid t ▷ (id ↦ show_ulid id ⧺ " " ⧺ decimal (ulid_milliseconds id); ✗ _ ↦ "wrong");
-      "flakes" ∷ times ↦ join (flakes (maker (Layout 0 1 2 1) 3) (map times number)) " ";
+      "flakes" ∷ machine ∷ times ↦ maker (Layout 0 1 2 1) (number machine) ▷ (from ↦ join (flakes from (map times number)) " "; ✗ NoMachine n ↦ "no machine " ⧺ decimal n);
       ["parts", id] ↦ id_parts discord (number id) ▷ (Parts a b c ↦ join (map [a, b, c] decimal) " ");
       _ ↦ "?")
 
-sevens : Uuid × List ℤ × Random → List Uuid
+sevens : Uuid × List ℤ × Random → List Uuid ✗ UuidTime
   _, [], _                   ↦ []
   last, time ∷ rest, random  ↦ uuid_v7_after last time random ▷ (id, random ↦ id ∷ sevens id rest random)
 
@@ -34,13 +34,13 @@ risen : List Uuid → Text
   a ∷ b ∷ rest  ↦ a < b ▷ (True ↦ risen (b ∷ rest); False ↦ "falls")
   _             ↦ "rises"
 
-ulids : Ulid × List ℤ × Random → List Text
+ulids : Ulid × List ℤ × Random → List Text ✗ UlidTime
   _, [], _                   ↦ []
   last, time ∷ rest, random  ↦ ulid_after last time random ▷ (id, random ↦ show_ulid id ∷ ulids id rest random)
 
 flakes : Maker × List ℤ → List Text
   _, []              ↦ []
-  from, time ∷ rest  ↦ next_id from time ▷ (Made id from ↦ decimal id ∷ flakes from rest; TooEarly at ↦ ("wait:" ⧺ decimal at) ∷ flakes from rest)
+  from, time ∷ rest  ↦ next_id from time ▷ (Made id from ↦ decimal id ∷ flakes from rest; TooEarly at ↦ ("wait:" ⧺ decimal at) ∷ flakes from rest; TooLate ↦ ["too late"])
 `;
 
 const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
@@ -58,16 +58,21 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
   "UUIDs from chance and in order of time, also when the clock stands or goes back": [
     ["random 7", "4 36"],
     ["sevens 1700000000000 1700000000000 1699999999999 1700000000001", "rises"],
+    ["sevens 281474976710656", "no time 281474976710656"],
   ],
   "ULIDs count up inside a millisecond": [
     ["ulids 1469918176385 1469918176385 1469918176386", "01ARYZ6S41QX1CZHEGFXQG7GMV 01ARYZ6S41QX1CZHEGFXQG7GMW 01ARYZ6S42QW41K8VXAXBTNX90"],
+    ["ulids -1", "no time -1"],
+    ["ulids 281474976710656", "no time 281474976710656"],
     ["ulid 01arz3ndektsv4rrffq69g5fav", "01ARZ3NDEKTSV4RRFFQ69G5FAV 1469922850259"],
     ["ulid O1ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FAV 1469922850259"],
     ["ulid 8ZZZZZZZZZZZZZZZZZZZZZZZZZ", "wrong"],
     ["ulid 01ARZ3NDEKTSV4RRFFQ69G5FAU", "wrong"],
   ],
   "snowflakes wait when a tick is used up or the clock goes back": [
-    ["flakes 5 5 5 6 5 7", "46 47 wait:6 54 wait:7 62"],
+    ["flakes 3 5 5 5 6 5 7", "46 47 wait:6 54 wait:7 62"],
+    ["flakes 4 5", "no machine 4"],
+    ["flakes 3 -5 2305843009213693951 2305843009213693952", "wait:0 18446744073709551614 too late"],
     ["parts 175928847299117063", "1462015105796 32 7"],
   ],
 };
