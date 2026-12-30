@@ -358,6 +358,10 @@ test("retains bindings, signatures and independent problems in incomplete defini
       );
       const tokens = (yield* ask("semanticTokens/full", 4, 0)).result as { data: number[] };
       expect(tokens.data.filter((_, i) => i % 5 === 0).reduce((a, b) => a + b, 0)).toBe(4);
+      change(7, shop.slice(0, -1) + "(s.");
+      expect(yield* completion(3, 9)).toEqual(["name", "seats"]);
+      change(8, shop.slice(0, -1) + "f (g s.");
+      expect(yield* completion(3, 13)).toEqual(["name", "seats"]);
       yield* finish;
     }),
   ));
