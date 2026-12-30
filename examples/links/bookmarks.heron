@@ -1,11 +1,12 @@
-gives Batch ⊎, exported, imported, unescaped, feed
+gives Batch ⊎, exported, imported, feed
 
 use std/format/multipart as form
 use std/format/json (decode)
 use std/format/xml as xml
 use std/text/text
-use std/text/regex (regex, all_matches, Match)
-use std/protocol/http (Request, url_encoded)
+use std/language/html/tokens as html_reader
+use std/language/html/encoding (html_text_of, EncodingError)
+use std/protocol/http (Request, url_encoded, header)
 use std/language/html
 use std/time/instant (instant_from_seconds)
 use std/time/iso8601 (show_in_utc)
@@ -22,43 +23,35 @@ row : Link → Text
   item ↦ html_text html⟦<dt><a href="⟨item.url⟩" tags="⟨item.tags⟩" add_date="⟨item.updated⟩">⟨item.title⟩</a></dt>⟧
       ⧺ "\n" ⧺ html_text html⟦<dd>⟨item.note⟩</dd>⟧
 
-unescaped : Text → Text
-  value ↦ replace
-      (replace
-          (replace
-              (replace (replace (replace (replace value "&lt;" "<") "&gt;" ">") "&quot;" "\"")
-                  "&#39;" "'")
-              "&#x27;" "'")
-          "&apos;" "'")
-      "&amp;" "&"
+field : List (Text × Text) × Text → Text
+  fields, wanted ↦ html_reader.attribute fields wanted ▷ (Some value ↦ value; None ↦ "")
 
-attributes : Text → List (Text × Text)
-  text ↦ fold (all_matches regex⟦([a-zA-Z_]+)\s*=\s*("[^"]*"|'[^']*')⟧ text) [] (
-      fields, Match _ _ _ [Some name, Some value] ↦
-          (lower name, unescaped (take (drop value 1) (scalars value - 2))) ∷ fields;
-      fields, _ ↦ fields)
-
-attribute : List (Text × Text) × Text → Text
-  fields, wanted ↦ keep fields (name, _ ↦ name = wanted) ▷ ([(_, value)] ↦ value; _ ↦ "")
-
-Batch = Batch {items : List Draft, urls : ℤ, tags : ℤ, text : ℤ, shortened : ℤ}
+Batch   = Batch {items : List Draft, urls : ℤ, tags : ℤ, text : ℤ, shortened : ℤ}
+Capture = Outside ⊎ Anchor (List (Text × Text)) (List Text) ⊎ Description (List Text)
 
 bookmarks : Text → Batch
-  source ↦ fold (drafts (split source "<") []) (Batch [] 0 0 0 0) collected
+  source ↦ fold (completed state drafts) (Batch [] 0 0 0 0) collected
+      where (state, drafts) = fold (html_reader.tokens source) (Outside, []) received
 
-drafts : List Text × List Draft → List Draft
-  [], items            ↦ items
-  piece ∷ rest, items  ↦ split_once piece ">" ▷ (
-      Some (tag, title) ↦ drafts rest (anchor (attributes tag) title ∷ items)
-          when starts_with (lower tag) "a ";
-      Some (tag, note)  ↦ drafts rest (items ▷ (
-          last ∷ more ↦ last {note = unescaped note} ∷ more;
-          []          ↦ []))
-          when lower tag = "dd";
-      _                 ↦ drafts rest items)
+received : (Capture × List Draft) × html_reader.Token → Capture × List Draft
+  (state, items), html_reader.Start "a" fields _     ↦ (Anchor fields [], completed state items)
+  (state, items), html_reader.Start "dd" _ _         ↦ (Description [], completed state items)
+  (state, items), html_reader.Start "dt" _ _         ↦ (Outside, completed state items)
+  (state, items), html_reader.Start "dl" _ _         ↦ (Outside, completed state items)
+  (state, items), html_reader.End "dl"               ↦ (Outside, completed state items)
+  (Anchor fields parts, items), html_reader.End "a"  ↦
+      (Outside, completed (Anchor fields parts) items)
+  (Description parts, items), html_reader.End "dd"   ↦
+      (Outside, completed (Description parts) items)
+  (Anchor fields parts, items), html_reader.Chars t  ↦ (Anchor fields (t ∷ parts), items)
+  (Description parts, items), html_reader.Chars t    ↦ (Description (t ∷ parts), items)
+  current, _  ↦ current
 
-anchor : List (Text × Text) × Text → Draft
-  fields, title ↦ Draft (attribute fields "href") (unescaped title) "" (attribute fields "tags")
+completed : Capture × List Draft → List Draft
+  Anchor fields parts, items      ↦
+      Draft (field fields "href") (join (reverse parts) "") "" (field fields "tags") ∷ items
+  Description parts, last ∷ more  ↦ last {note = join (reverse parts) ""} ∷ more
+  _, items                        ↦ items
 
 collected : Batch × Draft → Batch
   batch, d ↦ normalized clipped ▷ (
@@ -81,15 +74,20 @@ imported : Request × Bool → Batch ✗ Text
       None      ✗ "Use UTF-8.")
   request, False  ↦ form.boundary_in (parameter request "content-type") ▷ (
       Some boundary ↦ form.parts_in boundary request.content ▷ (
-          [part] ↦ parsed part.content;
+          [part] ↦ parsed part.content (header part.headers "content-type");
           _      ✗ "Choose one file.";
           ✗ _    ✗ "Incomplete upload.");
-      None          ↦ parsed request.content)
+      None          ↦ parsed request.content (header request.headers "content-type"))
 
-parsed : Array Byte → Batch ✗ Text
-  content ↦ text_of_bytes content ▷ (
-      Some text ↦ bookmarks text;
-      None      ✗ "Use a UTF-8 bookmark file.")
+parsed : Array Byte × Maybe Text → Batch ✗ Text
+  content, mime ↦ html_text_of content mime ▷ (
+      text                      ↦ bookmarks text;
+      ✗ UnsupportedCharset name ✗ "Unsupported bookmark charset: " ⧺ name;
+      ✗ InvalidUtf16 _          ✗ "Incomplete UTF-16 bookmark file.")
+
+test bookmarks from "Browser bookmark export"
+  "<!-- <a href=wrong> --><DT><A HREF=https://example.com>A <b>&copy;</b> &#33;</A><DD>one &amp; two" ↦
+      Batch [Draft "https://example.com" "A © !" "one & two" ""] 0 0 0 0
 
 law bookmarks
   ∀ n : 1‥5.
