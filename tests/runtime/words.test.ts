@@ -147,12 +147,12 @@ test.each(["debug", "release"])("the first unequal byte or the shorter prefix de
   expect(answers_of(comparisons, profile)(pairs.map(([a, b]) => a + "|" + b))).toEqual(expected);
 });
 
-const copies = String.raw`use std/data/words (copied_in)
+const copies = String.raw`use std/data/words (OutsideBytes, copied_in)
 use std/encoding/hex (to_hex)
 use std/text/text (lines)
 
 copy : Text → Text
-  t ↦ to_hex (freeze (copied_in (thaw src) to src from n)) ⧺ " " ⧺ to_hex src
+  t ↦ copied_in (thaw src) to src from n ▷ (made ↦ to_hex (freeze made) ⧺ " " ⧺ to_hex src; ✗ OutsideBytes ↦ "outside")
       where n = #(bytes t), src = bytes (t ⧺ "0123456789abcdef"), from = n mod 16, to = 16 - from
 
 main : Text → Text

@@ -129,7 +129,7 @@ settings_from : List Text → Settings ✗ Text
 | `data/set` | A set of any values that can be compared, in order, with the nth and the nearest |
 | `data/table` | A table from text to values. `entries` gives them in no useful order |
 | `data/trie` | Keys that are lists: everything that starts alike, and the longest key at the start of a list |
-| `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order |
+| `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order, and runs of bytes copied or repeated. A place that is not all inside the array gives `✗ OutsideBytes` |
 | `database/pg` | Check queries against a project schema and build typed plans |
 | `database/postgres` | Connect, execute plans and manage transactions and pools |
 | `database/sqlite` | Check SQLite queries against a project schema and decode typed rows |

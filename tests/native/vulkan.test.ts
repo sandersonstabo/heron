@@ -106,9 +106,11 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
   test("readback survives growing and reusing the vertex buffer and clearing the scene", () => {
     const several = renderer.replace("use scene (Command, draw)", "use scene (Command, draw, example)\nuse std/data/list (rest_of)").replace("    ← gpu @ close_renderer\n    ! (name, pixels)", `    commands = example width height
     more = draw width height (commands ⧺ rest_of (example width height))
-    (gpu, larger) ← (gpu, pipeline more, payload more) @ draw_scene
-    (gpu, again) ← (gpu, pipeline frame, payload frame) @ draw_scene
-    (gpu, blank) ← (gpu, pipeline frame, payload (draw width height [])) @ draw_scene
+    (more_code, more_data) = packet more
+    (_, nothing) = packet (draw width height [])
+    (gpu, larger) ← (gpu, more_code, more_data) @ draw_scene
+    (gpu, again) ← (gpu, code, data) @ draw_scene
+    (gpu, blank) ← (gpu, code, nothing) @ draw_scene
     ← gpu @ close_renderer
     ! (pixels = larger ∧ pixels = again ∧ pixels ≠ blank ▷ (True ↦ name; False ↦ "corrupt image"), pixels)`);
     expect(several).not.toBe(renderer);
@@ -122,7 +124,7 @@ describe.each(["debug", "release"])("Vulkan through lavapipe in a %s build", { s
     ["[0, 0]", "missing background, draw count or uniform data"],
     ["freeze (array 20 255)", "coordinates and colours must be finite"],
   ])("refused commands (%s) release the device without returning a partial image", (bytes, error) => {
-    const invalid = renderer.replace("payload frame", bytes);
+    const invalid = renderer.replace("(code, data)  = packet frame", "(code, _)     = packet frame").replace("← (gpu, code, data) @", `← (gpu, code, ${bytes}) @`);
     const image = new_path("invalid.png");
     expect(program(profile, source, invalid)(image)).toMatchObject({ status: 1, stderr: error + " (-22)\n" });
     expect(existsSync(image)).toBe(false);
