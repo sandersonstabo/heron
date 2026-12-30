@@ -1,11 +1,12 @@
-gives Regex, RegexWrong ⊎, Match ⊎, regex, regex_from, matches, first_match, all_matches, replaced,
-    split_by
+gives Regex, RegexWrong ⊎, Match ⊎, regex, regex_from, ignoring_case, whole_words, literal, matches,
+    first_match, all_matches, replaced, split_by
 
 use std/language/guest
 use std/data/list as lists
 use std/text/text (repeat)
+use std/text/unicode as unicode
 
-Regex      = Regex (Numbered Move) ℤ ℤ
+Regex      = Regex (Numbered Move) ℤ ℤ Bool Bool
 RegexWrong = RegexWrong ℤ Text
 Match      = Match {start : ℤ, end : ℤ, found : Text, groups : List (Maybe Text)}
 Range      = Range ℤ ℤ
@@ -36,8 +37,47 @@ regex_from : Text → Regex ✗ RegexWrong
 compiled : List Bit → Regex ✗ RegexWrong
   bits ↦ choices bits 1 ▷ (
       Read _ (bit ∷ _) _ ✗ RegexWrong (place_of bit) "this `)` closes nothing";
-      Read tree [] count ↦ laid (Built (put_number Bare 0 Found) 1) (Group 0 tree) 0
-          ▷ (Built moves _, start ↦ Regex moves start (count - 1)))
+      Read tree [] count ↦ prepared tree (count - 1))
+
+prepared : Tree × ℤ → Regex
+  tree, count ↦ laid (Built (put_number Bare 0 Found) 1) (Group 0 tree) 0 ▷ (Built moves _, start ↦
+      Regex moves start count False False)
+
+literal : Text → Regex
+  t ↦ prepared (fold (t ▷ characters) Nothing (tree, c ↦ after tree (One False [single c]))) 0
+
+ignoring_case : Regex → Regex
+  Regex moves start count _ word ↦ Regex moves start count True word
+
+whole_words : Regex → Regex
+  Regex moves start count loose _ ↦ Regex moves start count loose True
+
+word_char : Maybe Char → Bool
+  None    ↦ False
+  Some c  ↦ inside letters (code c)   when code c < 128
+  Some c  ↦ unicode.is_alphabetic c
+      ∨ unicode.is_mark c
+      ∨ code c ∈ 0x200c‥0x200d
+      ∨ (unicode.category c ▷ (
+          unicode.DecimalNumber        ↦ True;
+          unicode.ConnectorPunctuation ↦ True;
+          _                            ↦ False))
+
+law whole_words
+  ∀ left : Bool, right : Bool, n : 1‥6.
+      matches (whole_words (literal "go")) (a ⧺ "go" ⧺ b) = (¬ left ∧ ¬ right)
+      where a = repeat (left ▷ (True ↦ "猫"; False ↦ " ")) n,
+            b = right ▷ (True ↦ "_"; False ↦ "!")
+  ∀ n : 1‥9. first_match (whole_words (regex_from "a|ab")) (repeat " " n ⧺ "ab!")
+      = Some (Match n (n + 2) "ab" [])
+
+law ignoring_case
+  ∀ n : 1‥9. first_match (ignoring_case (regex_from "é[a-z]+")) ("É" ⧺ repeat "B" n)
+      = Some (Match 0 (1 + n) ("É" ⧺ repeat "B" n) [])
+  ∀ n : 1‥7. ¬ matches (ignoring_case (regex_from "[^a-z]")) (repeat "Z" n)
+
+law literal
+  ∀ t : Text. first_match (literal t) t = Some (Match 0 (scalars t) t [])
 
 place_of : Bit → ℤ
   Sign at _    ↦ at
@@ -248,17 +288,17 @@ inside : List Range × ℤ → Bool
 
 searched : Regex × ℤ × Maybe Char × List Char × List Thread × Maybe (Numbered ℤ)
     → Maybe (Numbered ℤ)
-  _, _, _, _, [], Some best                               ↦ Some best
-  Regex moves start count, at, before, cs, threads, best  ↦ cs ▷ (
-      c ∷ rest ↦ searched (Regex moves start count) (at + 1) (Some c) rest next found;
+  _, _, _, _, [], Some best  ↦ Some best
+  Regex moves start count loose word, at, before, cs, threads, best  ↦ cs ▷ (
+      c ∷ rest ↦ searched (Regex moves start count loose word) (at + 1) (Some c) rest next found;
       []       ↦ found)
       where turn            = Turn at before cs,
             (seen, partial) = fold threads (Bare, []) ((visited, all), Thread pc marks ↦
                 opened moves turn pc marks visited all),
-            ready           = best = None ▷ (
+            ready           = best = None ∧ ¬ (word ∧ word_char before) ▷ (
                 True  ↦ opened moves turn start Bare seen partial ▷ (_, all ↦ all);
                 False ↦ partial),
-            (next, found)   = advanced moves (reverse ready) (lists.first cs) best []
+            (next, found)   = advanced loose word moves (reverse ready) (lists.first cs) best []
 
 law first_match
   ∀ first : 0‥5, count : 0‥5, last : 0‥3. first_match (regex_from "[a-c]+") source = expected
@@ -266,19 +306,38 @@ law first_match
             source   = repeat "é" first ⧺ word ⧺ repeat "z" last,
             expected = count = 0 ▷ (True ↦ None; False ↦ Some (Match first (first + count) word []))
 
-advanced : Numbered Move × List Thread × Maybe Char × Maybe (Numbered ℤ) × List Thread
+advanced : Bool × Bool × Numbered Move × List Thread × Maybe Char × Maybe (Numbered ℤ) × List Thread
     → List Thread × Maybe (Numbered ℤ)
-  _, [], _, best, next                          ↦ (reverse next, best)
-  moves, Thread pc marks ∷ rest, c, best, next  ↦ (find_number moves pc, c) ▷ (
-      Some Found, _ ↦ (reverse next, Some marks);
+  _, _, _, [], _, best, next                                 ↦ (reverse next, best)
+  loose, word, moves, Thread pc marks ∷ rest, c, best, next  ↦ (find_number moves pc, c) ▷ (
+      Some Found, _ ↦ (reverse next, Some marks) when ¬ (word ∧ word_char c);
       Some (Eat but ranges after_it), Some sign ↦
-          advanced moves rest c best (Thread after_it marks ∷ next)
-          when inside ranges (code sign) ≠ but;
-      _, _          ↦ advanced moves rest c best next)
+          advanced loose word moves rest c best (Thread after_it marks ∷ next)
+          when accepts ranges sign loose ≠ but;
+      _, _          ↦ advanced loose word moves rest c best next)
+
+accepts : List Range × Char × Bool → Bool
+  ranges, c, loose ↦ inside ranges (code c)
+      ∨ loose
+          ∧ (lists.any (variants c) (n ↦ inside ranges n)
+              ∨ lists.any ranges (Range a b ↦ a = b ∧ same_case c a))
+
+variants : Char → List ℤ
+  c  ↦ [code c + 32]   when c ∈ 'A'‥'Z'
+  c  ↦ [code c - 32]   when c ∈ 'a'‥'z'
+  c  ↦ []              when code c < 128
+  c  ↦ lists.flat_map [unicode.upper (text c), unicode.lower (text c), unicode.folded (text c)] (t ↦
+      t ▷ characters ▷ ([v] ↦ [code v]; _ ↦ []))
+
+same_case : Char × ℤ → Bool
+  c, n  ↦ False   when n < 128 ∧ code c < 128
+  c, n  ↦ unicode.folded (text c) = unicode.folded (text (scalar n))
+      when n ∈ 0‥0xd7ff ∪ 0xe000‥0x10ffff
+  _, _  ↦ False
 
 match_from : Regex × Turn → Maybe Match
-  Regex moves start count, turn ↦
-      searched (Regex moves start count) turn.at turn.before turn.rest [] None ▷ (
+  Regex moves start count loose word, turn ↦
+      searched (Regex moves start count loose word) turn.at turn.before turn.rest [] None ▷ (
           Some marks ↦ Some (Match {
               start = mark_at marks 0,
               end = mark_at marks 1,

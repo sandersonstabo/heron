@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `std/text/regex` adds `literal`, `whole_words` and `ignoring_case`.
 - `open_below` in `std/system/file` opens a regular file by its byte path
   under an open folder, refusing links and paths outside that folder.
 - `heron test examples/usage --profile=release` now works. Put compiler
