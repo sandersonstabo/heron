@@ -1,0 +1,234 @@
+gives scan, Scan
+
+use options (Options)
+use summary
+use std/system/file (DiskEntry, Kind, OpenFile, disk_entry, disk_folders, close_file)
+use std/system/path (file_name)
+use std/system/clock (wall_time)
+use std/data/list (take, drop, zip, sorted_by, numbered, sorted)
+use std/data/set as sets (Set)
+use std/data/map as maps (Map)
+use std/text/text (ends_with)
+
+ports Scan = disk_entry, disk_folders, close_file, wall_time
+
+Path      = Array Byte
+Identity  = ℕ × ℕ
+FolderJob = FolderJob {
+    path : Path,
+    parent : Path,
+    label : Text,
+    depth : ℕ,
+    own : Size,
+    covered : Bool,
+    category : Maybe Text}
+Selection = Hidden ⊎ All (List Tree) ⊎ Top ℕ (Map (ℤ × Text) Tree)
+Tally     = Tally ℕ ℕ Selection
+Direct    = Direct {size : Size, leaves : List Tree}
+State     = State {
+    seen : Set Identity,
+    todo : List FolderJob,
+    done : List (FolderJob × Direct),
+    warnings : List Warning}
+Filter    = Filter {options : Options, device : ℕ, cutoff : Maybe ℤ}
+Gathered  = Gathered {parents : Map Path Direct, groups : List (Text × Size)}
+empty     = Direct zero []
+
+scan : Options → Task Report ✗ Text needs Scan
+  o ⇒
+    time         ← () @ wall_time
+    start        ← bytes o.path @ disk_entry ▷ (✗ code ✗ start_error o.path code)
+    (base, root) = start
+    cutoff       = o.age ▷ (None ↦ None; Some hours ↦ Some (time - hours * 3600000000000))
+    result       ← root ▷ (
+        Unreadable _ code                           ↦ failed_start base o.path code;
+        OnDisk name Folder blocks _ device number _ ↦
+            walk base (Filter o device cutoff)
+                (State (sets.put sets.empty (device, number))
+                    [FolderJob [46] [] (shown name) 0 (folder_size blocks cutoff) False
+                        (group (file_name o.path))]
+                    [] []);
+        OnDisk name kind blocks modified _ _ _      ↦
+            answer
+                (Report
+                    (leaf (shown name) (type_of kind) (old cutoff modified ▷ (
+                        True  ↦ measured blocks False;
+                        False ↦ zero)))
+                    (categories []) []))
+    ← base @ close_file ▷ (✗ e ✗ explained e)
+    ! result
+
+failed_start : OpenFile × Text × ℤ → Task Report ✗ Text needs close_file
+  base, path, code ⇒
+    ← base @ close_file ▷ (✗ _ ↦ ())
+    ✗ start_error path code
+
+start_error : Text × ℤ → Text
+  path, n ↦ shown (bytes path) ⧺ ": "
+      ⧺ (n ▷ (
+          2  ↦ "path or link target does not exist";
+          40 ↦ "symbolic link loop or too many links";
+          _  ↦ reason n))
+
+old : Maybe ℤ × ℤ → Bool
+  None, _                ↦ True
+  Some cutoff, modified  ↦ modified < cutoff
+
+folder_size : ℕ × Maybe ℤ → Size
+  blocks, None  ↦ measured blocks True
+  _, Some _     ↦ Size 0 0 1
+
+type_of : Kind → Text
+  Plain   ↦ "file"
+  Link    ↦ "link"
+  Pipe    ↦ "pipe"
+  Socket  ↦ "socket"
+  Device  ↦ "device"
+  Folder  ↦ "folder"
+
+batch_size = 32
+
+walk : OpenFile × Filter × State → Task Report needs disk_folders
+  _, f, s   when s.todo = [] ⇒ ! finished f s
+  base, f, s  ⇒
+    batch   = take s.todo batch_size
+    entries ← (base, map batch (job ↦ job.path)) @ disk_folders
+    ⇒ walk base f
+        (fold (zip batch entries) (s {todo = drop s.todo batch_size}) (state, (job, rows) ↦
+            record f state job rows))
+
+record : Filter × State × FolderJob × List DiskEntry → State
+  f, s, job, rows ↦
+      fold rows (s, Tally 0 0 (selection job f), [], []) ((state, direct, dirs, links), entry ↦
+          entry ▷ (
+              Unreadable name code            ↦ (
+                  state {
+                      warnings = Warning (warning_path f.options.path job.path name) (reason code)
+                          ∷ state.warnings},
+                  direct,
+                  dirs,
+                  links);
+              OnDisk {device}                 ↦ (state, direct, dirs, links)
+                  when ¬ f.options.cross ∧ device ≠ f.device;
+              OnDisk {kind = Folder}          ↦ (state, direct, entry ∷ dirs, links);
+              OnDisk {modified}               ↦ (state, direct, dirs, links)
+                  when ¬ old f.cutoff modified;
+              OnDisk {links = n}              ↦ (state, direct, dirs, entry ∷ links) when n > 1;
+              OnDisk name kind blocks _ _ _ _ ↦
+                  (state, added direct name kind blocks, dirs, links)))
+      ▷ (state, direct, dirs, links ↦
+          fold (sorted_by links by_name) (state.seen, direct) ((seen, acc), row ↦ row ▷ (
+              OnDisk name kind blocks _ dev ino _ ↦
+                  (sets.put seen (dev, ino), added acc name kind blocks)
+                  when ¬ sets.has seen (dev, ino);
+              _ ↦ (seen, acc)))
+          ▷ (seen, found ↦
+              fold (reverse (sorted_by dirs by_name))
+                  (state {seen, done = (job, listed job.own found) ∷ state.done})
+                  (next, dir ↦ queued f job next dir)))
+
+by_name : DiskEntry × DiskEntry → Bool
+  OnDisk {name = a}, OnDisk {name = b}  ↦ a ≤ b
+  _, _                                  ↦ False
+
+warning_path : Text × Path × Path → Text
+  root, path, name ↦ shown (bytes root) ⧺ shown suffix
+      where relative = joined path name,
+            suffix   = relative ▷ (
+                _ ↦ bytes "" when relative = [46];
+                _ ↦ relative when ends_with root "/";
+                _ ↦ [47] ⧺ relative)
+
+joined : Path × Path → Path
+  path, name  ↦ path   when #name = 0
+  path, name  ↦ name   when path = [46]
+  path, name  ↦ path ⧺ [47] ⧺ name
+
+queued : Filter × FolderJob × State × DiskEntry → State
+  f, job, s, OnDisk name _ blocks _ dev ino _  ↦
+      s {seen = sets.put s.seen (dev, ino), todo = child ∷ s.todo}
+      when ¬ sets.has s.seen (dev, ino)
+      where label    = shown name,
+            covered  = job.covered ∨ job.category ≠ None,
+            category = covered ▷ (True ↦ None; False ↦ group label),
+            child    = FolderJob (joined job.path name) job.path label (job.depth + 1)
+                (folder_size blocks f.cutoff) covered category
+  _, _, s, _  ↦ s
+
+selection : FolderJob × Filter → Selection
+  job, f  ↦ Hidden   when job.depth ≥ f.options.depth
+  _, f    ↦ f.options.top ▷ (None ↦ All []; Some n ↦ Top n maps.empty)
+
+added : Tally × Path × Kind × ℕ → Tally
+  Tally size count best, name, kind, blocks ↦
+      Tally (size + blocks) (count + 1) (selected best name kind blocks)
+
+selected : Selection × Path × Kind × ℕ → Selection
+  Hidden, _, _, _                ↦ Hidden
+  All trees, name, kind, n       ↦ All (leaf (shown name) (type_of kind) (measured n False) ∷ trees)
+  Top limit best, name, kind, n  ↦
+      Top limit (maps.put best (-n, label) (leaf label (type_of kind) (measured n False)))
+      when maps.size best < limit
+      where label = shown name
+  Top limit best, name, kind, n  ↦ maps.last best ▷ (
+      Some ((size, last), _) ↦ Top limit
+          (maps.put (maps.drop best (size, last)) (-n, label)
+              (leaf label (type_of kind) (measured n False)))
+          when -n < size ∨ -n = size ∧ shown name < last
+          where label = shown name;
+      _                      ↦ Top limit best)
+
+listed : Size × Tally → Direct
+  own, Tally blocks count best ↦ Direct (plus own (Size (blocks * 512) count 0)) (best ▷ (
+      Hidden      ↦ [];
+      All trees   ↦ trees;
+      Top _ items ↦ maps.values items))
+
+law selected
+  ∀ sizes : List ℕ, k : 0‥10. fold (numbered sizes) (Top k maps.empty) (best, (i, n) ↦
+          selected best (bytes (decimal i)) Plain n)
+      ▷ (Top _ taken ↦ maps.keys taken = take (sorted paths) k; _ ↦ False)
+      where paths = map (numbered sizes) (i, blocks ↦ (-blocks, decimal i))
+
+found_at : Map Path Direct × Path → Direct
+  parents, path ↦ maps.find parents path ▷ (Some d ↦ d; None ↦ empty)
+
+gather : Filter × Gathered × FolderJob × Direct → Gathered
+  f, g, job, direct ↦ Gathered
+      (maps.put (maps.drop g.parents job.path) job.parent
+          (Direct (plus parent.size total) children))
+      (job.category ▷ (Some label ↦ (label, total) ∷ g.groups when visible; _ ↦ g.groups))
+      where below    = found_at g.parents job.path,
+            total    = plus direct.size below.size,
+            visible  = f.cutoff = None ∨ total.files > 0,
+            parent   = found_at g.parents job.parent,
+            children = job.depth ≤ f.options.depth ∧ (visible ∨ job.depth = 0) ▷ (
+                True  ↦ Tree job.label "folder" total
+                        (largest f.options.top (direct.leaves ⧺ below.leaves)) ∷ parent.leaves;
+                False ↦ parent.leaves)
+
+finished : Filter × State → Report
+  f, s ↦ Report root (categories result.groups) (reverse s.warnings)
+      where result =
+                fold s.done (Gathered maps.empty []) (g, (job, direct) ↦ gather f g job direct),
+            root   = (found_at result.parents []).leaves ▷ (
+                x ∷ _ ↦ x;
+                []    ↦ leaf f.options.path "folder" zero)
+
+law record
+  ∀ cross : Bool, n : 1‥4096, m : 0‥8192. result.tree.total
+          = Size (512 * (n + extra)) (cross ▷ (True ↦ 2; False ↦ 1)) 1
+      ∧ result.warnings = [Warning "root/gone" "no longer present"]
+      where extra   = cross ▷ (True ↦ m; False ↦ 0),
+            root    = FolderJob [46] [] "root" 0 (measured 0 True) False None,
+            f       = Filter (Options "root" 1 None None cross False) 1 None,
+            initial = State sets.empty [] [] [],
+            result  = finished f
+                (record f initial root [
+                    OnDisk (bytes "a") Plain n 0 1 7 2,
+                    Unreadable (bytes "gone") 2,
+                    OnDisk (bytes "b") Plain n 0 1 7 2,
+                    OnDisk (bytes "c") Plain m 0 2 7 2])
+
+law old
+  ∀ at : ℤ, delta : ℤ. old (Some at) (at + delta) = (delta < 0)

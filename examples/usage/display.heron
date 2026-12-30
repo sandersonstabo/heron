@@ -1,0 +1,147 @@
+gives output, Display
+
+use summary
+use std/text/graphemes (columns, graphemes)
+use std/text/text (repeat, pad_start, pad_end, ends_with)
+use std/system/terminal (terminal_size, is_terminal)
+use std/system/environment (environment, variable)
+
+ports Display = terminal_size, is_terminal, environment, print, report
+
+Look = Look {width : ℤ, colour : Bool, bars : ℕ, count : ℕ, total : ℕ}
+
+output : Report → Task 𝟙 needs Display
+  result ⇒
+    tty    ← 1 @ is_terminal
+    size   ← () @ terminal_size
+    env    ← () @ environment
+    width  = tty ▷ (
+        True  ↦ size ▷ (Some (w, _) ↦ w when w > 0; _ ↦ 80);
+        False ↦ 0)
+    paint  = tty ∧ variable env "NO_COLOR" = None ∧ variable env "TERM" ≠ Some "dumb"
+    ← layout result width paint @ print
+    errors ← 2 @ is_terminal
+    ⇒ warnings result.warnings (errors ▷ (True ↦ width; False ↦ 0)) @ report
+
+warnings : List Warning × ℤ → Text
+  [], _      ↦ ""
+  ws, width  ↦ join (map ws (w ↦ fit ("Skipped (" ⧺ w.problem ⧺ ") " ⧺ w.path) width ⧺ "\n")) ""
+
+layout : Report × ℤ × Bool → Text
+  result, width, paint ↦ header look ⧺ line look "" result.tree True
+      ⧺ join (rows look "" result.tree.children []) ""
+      ⧺ (result.rebuildable.children ▷ (
+          []     ↦ "";
+          groups ↦ "\n" ⧺ line look "" result.rebuildable True ⧺ join (rows look "" groups []) ""))
+      where total = result.tree.total,
+            look  = Look width paint
+                (width ▷ (0 ↦ 12; n ↦ 20 when n ≥ 90; n ↦ 9 when n ≥ 60; _ ↦ 0))
+                (width ▷ (
+                    n ↦ 0 when n > 0 ∧ n < 48;
+                    _ ↦ at_least_five (scalars (decimal total.files))))
+                total.bytes
+
+at_least_five : ℤ → ℕ
+  n  ↦ n   when n > 5
+  _  ↦ 5
+
+ink : Look × Text × Text → Text
+  _, "0", word      ↦ word
+  look, role, word  ↦ "\u{1b}[" ⧺ role ⧺ "m" ⧺ word ⧺ "\u{1b}[0m"   when look.colour ∧ word ≠ ""
+  _, _, word        ↦ word
+
+header : Look → Text
+  l  ↦ fit "Path" l.width ⧺ "\n"   when l.width > 0 ∧ l.width < 16
+  l  ↦ ink l "2"
+          (fit
+              ("      Size"
+                  ⧺ (l.bars = 0 ▷ (
+                      True  ↦ (shares l ▷ (True ↦ "     %"; False ↦ ""));
+                      False ↦ "  " ⧺ pad_end "Share of total" (l.bars + 6) ' ')) ⧺ counts l "Files"
+                  ⧺ "  Path")
+              l.width) ⧺ "\n"
+
+shares : Look → Bool
+  l ↦ l.width = 0 ∨ l.width ≥ 35
+
+counts : Look × Text → Text
+  l, word  ↦ "  " ⧺ pad_start word l.count ' '   when l.count > 0
+  _, _     ↦ ""
+
+line : Look × Text × Tree × Bool → Text
+  l, _, t, _            ↦ fit (human t.total.bytes) l.width ⧺ "\n" ⧺ fit t.name l.width ⧺ "\n"
+      when l.width > 0 ∧ l.width < 16
+  l, branch, t, strong  ↦ ink l (strong ▷ (True ↦ "1"; False ↦ "0")) (fit size l.width)
+      ⧺ ink l colour bar ⧺ ink l "2" rest ⧺ ink l style label ⧺ "\n"
+      where size    = pad_start (human t.total.bytes) 10 ' ',
+            colour  = t.kind = "group" ▷ (True ↦ "32"; False ↦ "36"),
+            style   = strong ▷ (
+                True  ↦ "1";
+                False ↦ t.kind ▷ ("folder" ↦ "34"; "group" ↦ "32"; _ ↦ "0")),
+            bar     = l.bars = 0 ▷ (True ↦ ""; False ↦ "  " ⧺ meter t.total.bytes l.total l.bars),
+            percent = shares l ▷ (
+                True  ↦ "  " ⧺ pad_start (share t.total.bytes l.total) 3 ' ' ⧺ "%";
+                False ↦ ""),
+            info    = percent ⧺ counts l (decimal t.total.files) ⧺ "  ",
+            rest    = info ⧺ fit branch (available l (14 + columns info) (columns bar)),
+            tail    = t.kind ▷ (
+                "folder" ↦ "/" when ¬ ends_with t.name "/";
+                "link"   ↦ "@";
+                "group"  ↦ " (estimate)" when strong;
+                _        ↦ ""),
+            label   = fit (t.name ⧺ tail) (available l (10 + columns rest) (columns bar))
+
+share : ℕ × ℕ → Text
+  n, total ↦ fraction n total 100 ▷ (0 ↦ "<1" when n > 0; k ↦ decimal k)
+
+available : Look × ℤ × ℤ → ℤ
+  l, _, _        ↦ 0                       when l.width = 0
+  l, used, bars  ↦ l.width - used - bars   when l.width > used + bars
+  _, _, _        ↦ -1
+
+rows : Look × Text × List Tree × List Text → List Text
+  _, _, [], end                ↦ end
+  l, indent, tree ∷ rest, end  ↦ line l (indent ⧺ fork) tree False
+      ∷ rows l (indent ⧺ stem) tree.children (rows l indent rest end)
+      where (fork, stem) = rest ▷ ([] ↦ ("└─ ", "   "); _ ↦ ("├─ ", "│  "))
+
+meter : ℕ × ℕ × ℕ → Text
+  n, total, width ↦ repeat "━" full ⧺ edge ⧺ repeat "┄" (width - full - scalars edge)
+      where halves = fraction n total (2 * width),
+            full   = halves / 2,
+            edge   = halves mod 2 ▷ (0 ↦ ""; _ ↦ "╸")
+
+fraction : ℕ × ℕ × ℕ → ℤ
+  _, 0, _          ↦ 0
+  n, total, width  ↦ width   when n ≥ total
+  n, total, width  ↦ (n * width + total / 2) / total
+
+human : ℕ → Text
+  n  ↦ decimal n ⧺ " B"   when n < 1024
+  n  ↦ scaled n 1024 ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB", "YiB"]
+
+scaled : ℕ × 1‥× List Text → Text
+  n, unit, _ ∷ rest  ↦ scaled n (1024 * unit) rest   when n ≥ 1024 * unit ∧ rest ≠ []
+  n, unit, name ∷ _  ↦ decimal (tenths / 10) ⧺ "." ⧺ decimal (tenths mod 10) ⧺ " " ⧺ name
+      where tenths = (n * 10 + unit / 2) / unit
+  n, _, []           ↦ decimal n ⧺ " B"
+
+fit : Text × ℤ → Text
+  _, w  ↦ ""   when w < 0
+  t, w  ↦ t    when w = 0 ∨ columns t ≤ w
+  t, w  ↦ join (prefix (graphemes t) (w - 1)) "" ⧺ "…"
+
+prefix : List Text × ℤ → List Text
+  g ∷ gs, n  ↦ g ∷ prefix gs (n - columns g)   when columns g ≤ n
+  _, _       ↦ []
+
+law fit
+  ∀ w : 1‥25, t : Text. columns (fit t w) ≤ w ∧ (columns t > w ∨ fit t w = t)
+  ∀ w : 1‥24. columns (fit (repeat "猫" 15) w) = 2 * ((w - 1) / 2) + 1
+
+law fraction
+  ∀ n : ℕ, total : 1‥, w : 0‥40. fraction n total w ≤ w
+      ∧ columns (meter n total w) = w
+      ∧ (n > total
+          ∨ 2 * (n * w - fraction n total w * total) ≥ -total
+              ∧ 2 * (n * w - fraction n total w * total) ≤ total)
