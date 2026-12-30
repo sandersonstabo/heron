@@ -164,16 +164,30 @@ same_descent : List Graph → Bool
 
 Settling = Settling {results : Table Answer, moves : Table ℤ, now : ℤ, latest : ℤ}
 
-Summary = Summary Text (List Clause) Opening Depth (List Type) (List Text)
+Summary = Summary Text (List Clause) Opening (List Depth) (List Type) (List Text)
 
 summaries : Known × List Item → List Summary
-  known, Item _ (Value at w _ (Constant b (Whole n))) ∷ rest  ↦ Summary w [Clause at False [] (Gives (Constant b (Whole n))) None []] (start_of []) Unbounded [integer] [] ∷ summaries known rest
+  known, Item _ (Value at w _ (Constant b (Whole n))) ∷ rest  ↦ Summary w [Clause at False [] (Gives (Constant b (Whole n))) None []] (start_of []) [Unbounded] [integer] [] ∷ summaries known rest
   _, []            ↦ []
   known, Item _ (Signature at w t rules) ∷ rest  ↦ find_sign known w ▷ (
-      Some (Signed "→" _ (Fun from to _ _)) ↦ Summary w clauses (start_of (types_of from)) (free_result known from to) (types_of to) (called (Signature at w t rules)) ∷ summaries known rest when any rules (Function _ ↦ True; _ ↦ False) ∧ ¬ any rules (Trust _ _ ↦ True; _ ↦ False)
-      where clauses = flatten (map rules (Function c ↦ [c]; _ ↦ []));
+      Some (Signed "→" _ (Fun from to _ _)) ↦ is_trusted rules ▷ (
+      True ↦ is_generic t ▷ (True ↦ summary_of known w from to [unseen_clause at] [] ∷ summaries known rest; False ↦ summaries known rest);
+      False ↦ summary_of known w from to (flatten (map rules (Function c ↦ [c]; _ ↦ []))) (called (Signature at w t rules)) ∷ summaries known rest) when any rules (Function _ ↦ True; _ ↦ False);
       _ ↦ summaries known rest)
   known, _ ∷ rest  ↦ summaries known rest
+
+summary_of : Known × Text × Type × Type × List Clause × List Text → Summary
+  known, w, from, to, cs, calls ↦ Summary w cs (start_of (types_of from)) (map kinds (t ↦ free_result known from t)) kinds calls   where kinds = types_of to
+
+is_trusted : List Rule → Bool
+  rules ↦ any rules (Trust _ _ ↦ True; _ ↦ False)
+
+is_generic : Written → Bool
+  Every _ _  ↦ True
+  _          ↦ False
+
+unseen_clause : ℤ → Clause
+  at ↦ Clause at False [] (Gives (Name at ["trust@"])) None []
 
 settled_results : Known × List Item → Table Answer
   known, items ↦ refine functions (Settling {results = starting functions, moves = Empty, now = 0, latest = -1}) (#functions) 16   where functions = summaries known (reverse items)
@@ -236,19 +250,27 @@ law typed_step
   ∀ n : ℤ. typed_step Unrelated (Range (Some n) None) = (n ≥ 0 ▷ (True ↦ Reach (Linear n []) []; False ↦ Unrelated))
   ∀ l : Linear, facts : List Linear. typed_step s integer = s ∧ typed_step s (Modulo 256) = Unrelated ∧ typed_step s (Con "F64" []) = Unrelated   where s = Reach l facts
 
-with_free : Result × Depth → Result
-  Parts [Returned arcs step Unbounded], free  ↦ Parts [Returned arcs step free]
-  result, _  ↦ result
+with_free : Result × List Depth → Result
+  Parts [part], free  ↦ Parts [no_deeper part (free ▷ ([depth] ↦ depth; _ ↦ deeper (all_deepest free) 1))]
+  Parts parts, free   ↦ Parts (map (zip parts free) no_deeper)   when #parts = #free
+  result, _           ↦ result
+
+no_deeper : Returned × Depth → Returned
+  Returned arcs step depth, free ↦ Returned arcs step (tighter depth free)
 
 free_result : Known × Type × Type → Depth
-  known, from, Rigid w               ↦ held known (types_of from) w 0 (-1)
-  known, from, Con "List" [Rigid w]  ↦ deepest flat (held known (types_of from) w 0 0)
-  _, _, _                            ↦ Unbounded
+  known, from, Rigid w        ↦ held known (types_of from) w 0
+  known, from, Con "List" ts  ↦ deepest flat (free_around known from ts)
+  known, from, Con "×" ts     ↦ free_around known from ts
+  _, _, t                     ↦ levels_of t ▷ (Some most ↦ UpTo most []; None ↦ Unbounded)
 
-held : Known × List Type × Text × ℤ × ℤ → Depth
-  known, types, w, first, step ↦ holders known types w first ▷ (
+free_around : Known × Type × List Type → Depth
+  known, from, ts ↦ deeper (all_deepest (map ts (t ↦ free_result known from t))) 1
+
+held : Known × List Type × Text × ℤ → Depth
+  known, types, w, first ↦ holders known types w first ▷ (
       [] ↦ Unbounded;
-      found ↦ deeper (all_deepest found) step)
+      found ↦ deeper (all_deepest found) (-1))
 
 holders : Known × List Type × Text × ℤ → List Depth
   _, [], _, _                            ↦ []
@@ -271,10 +293,10 @@ holds_hidden : Known × Type → Bool
   _, _            ↦ False
 
 law free_result
-  ∀ shape : 0‥6, other : 0‥4. free_result known (Con "×" [first, second]) (list_of t) = (shape = 4 ∨ shape = 6 ∨ other = 3 ▷ (
+  ∀ shape : 0‥6, other : 0‥4, wanted : 0‥4. free_result known (Con "×" [first, second]) (wanted ▷ (0 ↦ t; 1 ↦ list_of t; 2 ↦ Con "×" [integer, t]; 3 ↦ list_of (Con "×" [list_of integer, t]); _ ↦ Con "×" [t, Con "Tree" [t]])) = (shape = 4 ∨ shape = 6 ∨ other = 3 ∨ wanted = 4 ▷ (
       True ↦ Unbounded;
-      False ↦ UpTo 0 ((0, (shape = 5 ▷ (True ↦ 1; False ↦ 0))) ∷ (other ▷ (0 ↦ []; 1 ↦ [(1, 0)]; 2 ↦ [(1, 1)]; _ ↦ [(1, 0)])))))
-      where t = Rigid "A", known = known_from [Item "" (DataType 0 "Tree" ["A"] [Summand "Fork" [] [Named "A" [], Named "Tree" [Named "A" []]], Summand "Tip" [] []]), Item "" (DataType 0 "Later" ["A"] [Summand "Later" [] [Arrow "→" (Named "𝟙" []) (Named "A" []) [] []]]), Item "" (DataType 0 "Ghost" ["A"] [Summand "Ghost" [] [Named "ℤ" []]])],
+      False ↦ UpTo (wanted ▷ (0 ↦ -1; 1 ↦ 0; 2 ↦ 1; _ ↦ 3)) ((0, (shape = 5 ▷ (True ↦ up; False ↦ up - 1))) ∷ (other ▷ (0 ↦ []; 1 ↦ [(1, up - 1)]; 2 ↦ [(1, up)]; _ ↦ [(1, up - 1)])))))
+      where up = wanted ▷ (0 ↦ 0; 3 ↦ 2; _ ↦ 1), t = Rigid "A", known = known_from [Item "" (DataType 0 "Tree" ["A"] [Summand "Fork" [] [Named "A" [], Named "Tree" [Named "A" []]], Summand "Tip" [] []]), Item "" (DataType 0 "Later" ["A"] [Summand "Later" [] [Arrow "→" (Named "𝟙" []) (Named "A" []) [] []]]), Item "" (DataType 0 "Ghost" ["A"] [Summand "Ghost" [] [Named "ℤ" []]])],
             first = shape ▷ (0 ↦ list_of t; 1 ↦ list_of (list_of t); 2 ↦ Con "Tree" [t]; 3 ↦ Con "Array" [t, integer]; 4 ↦ Con "Later" [t]; 5 ↦ t; _ ↦ Con "Ghost" [t]),
             second = other ▷ (0 ↦ integer; 1 ↦ list_of t; 2 ↦ t; 3 ↦ Fun (list_of (Fun t integer [] False)) t [] False; _ ↦ Fun integer t [] False)
 
@@ -282,7 +304,7 @@ starting : List Summary → Table Answer
   functions ↦ fold functions Empty (table, Summary w _ start _ _ _ ↦ put table w (Answer (roles_in start) Best))
 
 trusts : Item → Maybe Text
-  Item _ (Signature _ w _ rules)  ↦ any rules (Trust _ _ ↦ True; _ ↦ False) ▷ (True ↦ Some w; False ↦ None)
+  Item _ (Signature _ w _ rules)  ↦ is_trusted rules ▷ (True ↦ Some w; False ↦ None)
   _                               ↦ None
 
 node_of : Known × Table Answer × Item → List Node
