@@ -96,7 +96,7 @@ main : List Text → Task ℤ ✗ Text needs read_bytes, write_executable
 test("disk batches keep the opened root and refuse a link substituted below it", () => Effect.runSync(Effect.sync(() => {
   const program = build_text(`use std/system/file
 
-main : List Text → Task 𝟙 ✗ Text needs disk_entry, disk_folders, rename, link, close_file, print
+main : List Text → Task 𝟙 ✗ Text needs disk_entry, disk_folders, open_below, read_at, rename, link, close_file, print
   [path] ⇒
     start ← bytes (path ⧺ "/start/") @ disk_entry ▷ (✗ code ✗ decimal code)
     (root, _) = start
@@ -106,9 +106,14 @@ main : List Text → Task 𝟙 ✗ Text needs disk_entry, disk_folders, rename, 
     ← (path ⧺ "/moved/sub", path ⧺ "/moved/kept") @ rename ▷ (✗ e ✗ explained e)
     ← ("kept", path ⧺ "/moved/sub") @ link ▷ (✗ e ✗ explained e)
     second ← (root, [bytes "kept", bytes "sub", bytes "sub/nested"]) @ disk_folders
+    file ← (root, bytes "kept/nested/data") @ open_below ▷ (✗ n ✗ decimal n)
+    data ← (file, 0, 10) @ read_at ▷ (✗ e ✗ explained e)
+    ← file @ close_file ▷ (✗ e ✗ explained e)
+    refused ← (root, bytes "sub/nested/data") @ open_below ▷ (✗ _ ↦ True; _ ↦ False)
+    outside ← (root, bytes "../other/kept/unexpected") @ open_below ▷ (✗ _ ↦ True; _ ↦ False)
     ← root @ close_file ▷ (✗ e ✗ explained e)
-    ⇒ (first, second) ▷ (
-        [[OnDisk {kind = Folder}]], [[OnDisk {kind = Folder}], [Unreadable _ _], [Unreadable _ _]] ↦ "safe" @ print;
+    ⇒ (first, second, data = bytes "x" ∧ refused ∧ outside) ▷ (
+        [[OnDisk {kind = Folder}]], [[OnDisk {kind = Folder}], [Unreadable _ _], [Unreadable _ _]], True ↦ "safe" @ print;
         _ ✗ "wrong folder")
   _ ⇒ ✗ "give a path"`, "build");
   const path = write_files({ "base/sub/nested/data": "x", "other/kept/unexpected": "x" });
