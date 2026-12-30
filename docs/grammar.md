@@ -42,6 +42,8 @@ A rule can use its own `where` names in `when`. For example, `xs ↦ labels when
 
 The guard and result see the same names. If the guard uses a `where` name that already means something outside the binding, Heron reports `GUARD_SHADOWED`. This includes parameters, machine state fields, enclosing bindings, definitions, imports and the prelude. Choose a distinct name. A binding may still hide an outer name if the guard does not use that name. Each binding sees only earlier bindings.
 
+Bindings needed by the guard are evaluated **before the guard starts**. In `when b ≠ 0 ∧ q > 1 where q = a / b`, division happens even when `b = 0`. Neither `∧` nor `∨` delays a binding. Write `when b ≠ 0 ∧ a / b > 1` to short-circuit the division, or handle zero with an earlier rule and share the quotient. Calls needed by the guard must finish without assuming the guard is true.
+
 `shrinks` is a keyword. A function or script can have one `shrinks` rule, directly below its type. It takes the ordinary parameter patterns, `↦`, an expression and an optional `where`. For example, `shrinks b, at ↦ left where left = #b - at` gives one whole number. A tuple such as `(left, count)` gives several parts. The patterns have to cover every input. A measure has no `when` or `✗` and cannot occur together with `trust finishes`.
 
 ## Names

@@ -36,6 +36,7 @@ describe("a broken law shows a small input", () => {
 
 describe("a fault is found without a law", () => {
   test.each([
+    ["before the guard starts", "divide : ℤ × ℤ → ℤ\n  a, b ↦ q when b ≠ 0 ∧ q > 1 where q = a / b\n  _, _ ↦ 0\n", "divide 0 0"],
     ["in a function", "share : ℤ × ℤ → ℤ\n  all, people ↦ all / people\n", "share 0 0"],
     ["in a script, with a made-up answer from a port", "port ask : ℤ → ℤ ✗ Text\n\nasked : ℤ → Task ℤ ✗ Text needs ask\n  n ⇒\n    m ← n @ ask\n    ! n / (m - 7)\n", "asked 0 (_ ↦ 7)"],
   ])("%s", (_, source, call) => {
