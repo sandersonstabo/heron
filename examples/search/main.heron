@@ -1,0 +1,177 @@
+use options (options, Options, help)
+use filters (Rule, rules_in, excluded, wanted)
+use display (Display, Look, look, path_text, render, safe)
+use scan (Result, searched)
+use std/system/file (
+    OpenFile, Kind, Access, DiskEntry, disk_entry, disk_folders, open_at, open_below, file_facts,
+    file_size, read_at, close_file)
+use std/data/bytes (lossy_text)
+use std/data/list (any, sorted_by)
+use std/text/text (ends_with)
+
+ports Search = Display, disk_entry, disk_folders, open_at, open_below, file_facts, file_size,
+    read_at, close_file, print
+
+Path    = Array Byte
+Job     = Visit Path (List Rule) ⊎ Inspect Path ⊎ Problem Path ℤ
+Run     = Run {options : Options, style : Look, prefix : Path}
+Outcome = Outcome {found : Bool, failed : Bool}
+
+main : List Text → Task ℤ ✗ Text needs Search
+  ["--help"] ⇒
+    ← help @ print
+    ! 0
+  args ⇒ ⇒ options args ▷ (✗ e ↦ invalid e; o ↦ started o)
+
+invalid : Text → Task ℤ needs report
+  why ⇒
+    ← ("search: " ⧺ safe why ⧺ "\nTry search --help.\n") @ report
+    ! 2
+
+started : Options → Task ℤ needs Search
+  o ⇒
+    style  ← look ()
+    result ← roots o style o.roots (Outcome False False)
+    ! result ▷ (Outcome _ True ↦ 2; Outcome True _ ↦ 0; _ ↦ 1)
+
+roots : Options × Look × List Text × Outcome → Task Outcome needs Search
+  _, _, [], state               ⇒ ! state
+  o, style, path ∷ more, state  ⇒
+    prefix = ends_with path "/" ▷ (True ↦ path; False ↦ path ⧺ "/")
+    handle ← start (Run o style (bytes prefix)) path state ▷ (
+        ✗ why ↦ warning state (bytes path) why;
+        next  ↦ unchanged next)
+    result ← handle
+    ⇒ roots o style more result
+
+start : Run × Text × Outcome → Task Outcome ✗ Text needs Search
+  run, path, state ⇒
+    facts ← path @ file_facts ▷ (✗ e ✗ reason e)
+    ⇒ facts.kind ▷ (
+        Plain  ↦ single run path state;
+        Folder ↦ directory run path state;
+        _      ✗ "expected a regular file or folder")
+
+single : Run × Text × Outcome → Task Outcome ✗ Text needs Search
+  run, path, state ⇒
+    file ← (path, Reading) @ open_at ▷ (✗ e ✗ reason e)
+    ⇒ inspect run file (bytes path) state
+
+directory : Run × Text × Outcome → Task Outcome ✗ Text needs Search
+  run, path, state ⇒
+    start     ← bytes (path ⧺ "/") @ disk_entry ▷ (✗ n ✗ problem n)
+    (base, _) = start
+    result    ← walk run base [Visit [] []] state
+    ← base @ close_file ▷ (✗ e ✗ reason e)
+    ! result
+
+walk : Run × OpenFile × List Job × Outcome → Task Outcome needs Search
+  _, _, [], state                          ⇒ ! state
+  run, root, Problem path n ∷ more, state  ⇒
+    next ← warning state (run.prefix ⧺ path) (problem n)
+    ⇒ walk run root more next
+  run, root, Inspect path ∷ more, state ⇒
+    handle ← below run root path state ▷ (
+        ✗ why  ↦ warning state (run.prefix ⧺ path) why;
+        result ↦ unchanged result)
+    next   ← handle
+    ⇒ walk run root more next
+  run, root, Visit path inherited ∷ more, state ⇒
+    listings       ← (root, [#path = 0 ▷ (True ↦ [46]; False ↦ path)]) @ disk_folders
+    entries        = listings ▷ ([es] ↦ es; _ ↦ [Unreadable [] 5])
+    prefix         = #path = 0 ▷ (True ↦ path; False ↦ path ⧺ bytes "/")
+    ignore         = prefix ⧺ bytes ".gitignore"
+    local          ← rules root prefix entries inherited ▷ (
+        ✗ why ↦ unavailable state (run.prefix ⧺ ignore) why inherited;
+        rs    ↦ ready state rs)
+    (next, policy) ← local
+    jobs           = fold (sorted_by entries (a, b ↦ name_of a ≥ name_of b)) more (todo, e ↦
+        selected run policy prefix e todo)
+    ⇒ walk run root jobs next
+
+name_of : DiskEntry → Path
+  OnDisk {name}      ↦ name
+  Unreadable name _  ↦ name
+
+selected : Run × List Rule × Path × DiskEntry × List Job → List Job
+  _, _, prefix, Unreadable name n, rest          ↦ Problem (prefix ⧺ name) n ∷ rest
+  run, rules, prefix, OnDisk {name, kind}, rest  ↦ kind ▷ (
+      Folder ↦ Visit path rules ∷ rest when include;
+      Plain  ↦ Inspect path ∷ rest when include;
+      _      ↦ rest)
+      where path     = prefix ⧺ name,
+            relative = lossy_text path,
+            label    = lossy_text name,
+            hidden   = #name > 0 ∧ item_at name 0 = 46,
+            full     = run.prefix = bytes "./" ▷ (
+                True  ↦ relative;
+                False ↦ lossy_text (run.prefix ⧺ path)),
+            ignored  = excluded rules relative label (kind = Folder),
+            include  = wanted run.options.filters full label (kind = Folder) (hidden ∨ ignored)
+
+rules : OpenFile × Path × List DiskEntry × List Rule → Task (List Rule) ✗ Text needs Search
+  _, _, entries, inherited   when ¬ any entries is_ignore ⇒ ! inherited
+  root, prefix, _, inherited  ⇒
+    file    ← (root, prefix ⧺ bytes ".gitignore") @ open_below ▷ (✗ n ✗ problem n)
+    content ← read_rules file ▷ (✗ _ ↦ None; data ↦ Some data)
+    ← file @ close_file ▷ (✗ e ✗ reason e)
+    ! content ▷ (
+        Some b ↦ rules_in (lossy_text prefix) (lossy_text b) inherited;
+        None   ✗ "cannot read ignore rules")
+
+is_ignore : DiskEntry → Bool
+  OnDisk {name, kind = Plain}  ↦ name = bytes ".gitignore"
+  _                            ↦ False
+
+read_rules : OpenFile → Task Path ✗ FileError needs file_size, read_at
+  file ⇒
+    n ← file @ file_size
+    ⇒ (file, 0, n) @ read_at
+
+below : Run × OpenFile × Path × Outcome → Task Outcome ✗ Text needs Search
+  run, root, path, state ⇒
+    file ← (root, path) @ open_below ▷ (✗ n ✗ problem n)
+    ⇒ inspect run file (run.prefix ⧺ path) state
+
+inspect : Run × OpenFile × Path × Outcome → Task Outcome ✗ Text needs Search
+  run, file, path, state ⇒
+    result ← searched file run.options ▷ (✗ e ↦ Failed (reason e); r ↦ Read r)
+    ← file @ close_file ▷ (✗ e ✗ reason e)
+    ⇒ result ▷ (Failed why ✗ why; Read r ↦ emit run path state r)
+
+ReadingResult = Read Result ⊎ Failed Text
+
+emit : Run × Path × Outcome × Result → Task Outcome needs print_bytes
+  _, _, state, result   when result.count = 0 ⇒ ! state
+  run, path, state, result  ⇒
+    ← render run.options run.style path result state.found @ print_bytes
+    ! state {found = True}
+
+unchanged : Outcome → Task Outcome
+  state ⇒ ! state
+
+ready : Outcome × List Rule → Task (Outcome × List Rule)
+  state, rules ⇒ ! (state, rules)
+
+unavailable : Outcome × Path × Text × List Rule → Task (Outcome × List Rule) needs report
+  state, name, why, rules ⇒
+    next ← warning state name why
+    ! (next, rules)
+
+warning : Outcome × Path × Text → Task Outcome needs report
+  state, path, why ⇒
+    ← ("search: " ⧺ path_text path ⧺ ": " ⧺ why ⧺ "\n") @ report
+    ! state {failed = True}
+
+reason : FileError → Text
+  NoFile _         ↦ "file does not exist"
+  NoFolder _       ↦ "folder does not exist"
+  NoAccess _       ↦ "permission denied"
+  FileTrouble _ n  ↦ problem n
+  _                ↦ "not UTF-8"
+
+problem : ℤ → Text
+  2   ↦ "file disappeared"
+  13  ↦ "permission denied"
+  40  ↦ "symbolic link"
+  n   ↦ "system error " ⧺ decimal n

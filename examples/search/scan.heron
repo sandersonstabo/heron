@@ -1,0 +1,77 @@
+gives Row ⊎, Result ⊎, searched, empty
+
+use options (Options, Mode)
+use std/system/file (OpenFile, read_at, file_size)
+use std/data/bytes (
+    scan_to, count_matching_lines, fold_matching_lines, place_of_all, joined, lossy_text)
+use std/data/list (take, range)
+use std/text/regex (matches, literal)
+use std/number/integer (smaller, absolute)
+
+Row      = Row {line : ℤ, hit : Bool, content : Array Byte}
+Result   = Result {count : ℤ, rows : List Row}
+Progress = Progress {result : Result, line : ℤ, previous : List Row, left : ℤ}
+
+empty   = Result 0 []
+initial = Progress empty 1 [] 0
+block   = 131072
+
+searched : OpenFile × Options → Task Result ✗ FileError needs file_size, read_at
+  file, o ⇒
+    size ← file @ file_size
+    ⇒ read_more file o 0 size [] initial
+
+read_more : OpenFile × Options × ℤ × ℤ × List (Array Byte) × Progress → Task Result ✗ FileError
+    needs read_at
+  file, o, at, size, pieces, state ⇒
+    data ← (file, at, smaller block (size - at)) @ read_at
+    next = at + #data
+    ⇒ scan_to data 0 0 < #data ▷ (
+        True  ↦ answer empty;
+        False ↦ next ≥ size ∨ #data = 0 ▷ (
+            True  ↦ answer (scanned o (together pieces data) state).result;
+            False ↦ last_break data (#data) ▷ (
+                0 ↦ read_more file o next size (data ∷ pieces) state;
+                n ↦ read_more file o next size [part data n (#data - n)]
+                    (scanned o (together pieces (part data 0 n)) state))))
+
+answer : Result → Task Result
+  result ⇒ ! result
+
+last_break : Array Byte × ℤ → ℤ
+  b, at  ↦ last_break b (at - 1)   when at > 0 ∧ at ≤ #b ∧ item_at b (at - 1) ≠ 10
+  _, at  ↦ at
+
+together : List (Array Byte) × Array Byte → Array Byte
+  [], data      ↦ data
+  pieces, data  ↦ joined (reverse (data ∷ pieces))
+
+scanned : Options × Array Byte × Progress → Progress
+  o, _, s  ↦ s   when o.mode = Files ∧ s.result.count > 0
+  o, b, s  ↦ s {result = Result (s.result.count + count_matching_lines b o.needle) []}
+      when o.simple ∧ o.mode ≠ Lines
+  o, b, s  ↦ fold_matching_lines b needle s (state, i, raw ↦
+          seen o (state {line = s.line + i - 1}) (Row (s.line + i - 1) (hit o raw context) raw))
+      ▷ (result, count ↦ result {line = s.line + count})
+      where context = o.mode = Lines ∧ o.context > 0,
+            needle  = context ▷ (True ↦ bytes ""; False ↦ o.needle)
+
+hit : Options × Array Byte × Bool → Bool
+  o, raw, context ↦ (¬ context ∨ place_of_all raw o.needle 0 ≠ None)
+      ∧ (o.simple ∨ matches o.pattern (lossy_text raw))
+
+seen : Options × Progress × Row → Progress
+  o, s, row  ↦ Progress (Result (s.result.count + 1) rows) (s.line + 1) [] o.context   when row.hit
+      where rows = o.mode = Lines ▷ (True ↦ row ∷ s.previous ⧺ s.result.rows; False ↦ [])
+  o, s, row  ↦ Progress (Result s.result.count (row ∷ s.result.rows)) (s.line + 1) [] (s.left - 1)
+      when s.left > 0 ∧ o.mode = Lines
+  o, s, row  ↦ s {line = s.line + 1, previous = take (row ∷ s.previous) o.context}
+      when o.context > 0 ∧ o.mode = Lines
+  _, s, _    ↦ s {line = s.line + 1}
+
+law seen
+  ∀ n : 0‥8, k : 0‥6. map (reverse done.result.rows) (row ↦ row.line) = keep (range 1 12) (i ↦
+      absolute (i - 3) ≤ k ∨ absolute (i - n - 4) ≤ k)
+      where o    = Options (literal "x") (bytes "x") True [] Lines k False [],
+            done = fold (range 1 12) initial (s, line ↦
+                seen o s (Row line (line = 3 ∨ line = n + 4) []))

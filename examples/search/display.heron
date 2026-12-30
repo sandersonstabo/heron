@@ -1,0 +1,145 @@
+gives Look, Display, look, render, safe, path_text
+
+use options (Options, Mode)
+use scan (Row, Result)
+use std/system/terminal (terminal_size, is_terminal)
+use std/system/environment (environment, variable)
+use std/data/bytes (joined, lossy_text)
+use std/data/array (list_of)
+use std/text/text (characters, take, drop, holds, repeat)
+use std/text/regex (Match, all_matches)
+use std/text/graphemes (clip, columns, graphemes)
+use std/format/json (Json, json_text)
+use std/encoding/base64 (to_base64)
+use std/encoding/hex (to_hex)
+
+ports Display = terminal_size, is_terminal, environment, print_bytes, report
+
+Look = Look {width : Maybe ℕ, colour : Bool}
+
+look : 𝟙 → Task Look needs Display
+  () ⇒
+    tty  ← 1 @ is_terminal
+    size ← () @ terminal_size
+    env  ← () @ environment
+    ! Look
+        (tty ▷ (
+            False ↦ None;
+            True  ↦ size ▷ (Some (w, _) ↦ Some (columns_in w); _ ↦ Some 80)))
+        (tty ∧ variable env "NO_COLOR" = None ∧ variable env "TERM" ≠ Some "dumb")
+
+safe : Text → Text
+  t ↦ join
+      (map (characters t) (c ↦ code c ∈ 0‥31 ∪ 127‥159 ∪ 0x2028‥0x202e ∪ 0x2066‥0x2069 ▷ (
+          True  ↦ "�";
+          False ↦ text c)))
+      ""
+
+path_text : Array Byte → Text
+  path ↦ text_of_bytes path ▷ (
+      Some t ↦ safe t;
+      None   ↦ join
+          (map (list_of path) (n ↦ n ∈ 32‥126 ▷ (
+              True  ↦ text (scalar n);
+              False ↦ "\\x" ⧺ to_hex [n])))
+          "")
+
+field : Array Byte → Json
+  b ↦ text_of_bytes b ▷ (Some t ↦ Str t; None ↦ Obj [("base64", Str (to_base64 b))])
+
+json_result : Array Byte × Result × Mode → Text
+  path, result, mode ↦ json_text
+          (Obj
+              (("path", field path)
+                  ∷ (mode ▷ (
+                      Files ↦ [];
+                      Count ↦ counts;
+                      Lines ↦ (
+                              "lines",
+                              Arr
+                                  (map (reverse result.rows) (row ↦ Obj [
+                                      ("number", Whole row.line),
+                                      ("match", Flag row.hit),
+                                      ("text", field row.content)]))) ∷ counts)))) ⧺ "\n"
+      where counts = [("count", Whole result.count)]
+
+render : Options × Look × Array Byte × Result × Bool → Array Byte
+  o, _, path, result, _            ↦ bytes (json_result path result o.mode)   when o.json
+  o, style, path, result, earlier  ↦ o.mode ▷ (
+      Files ↦ name ⧺ [10];
+      Count ↦ style.width ▷ (
+          None   ↦ joined [path, bytes (":" ⧺ decimal result.count ⧺ "\n")];
+          Some w ↦ bytes (counted style (path_text path) result.count w ⧺ "\n"));
+      Lines ↦ joined (header ∷ rows o style path (reverse result.rows) 0))
+      where name   = style.width ▷ (
+                None   ↦ path;
+                Some _ ↦ bytes (paint style "1;36" (clip (path_text path) style.width))),
+            header = style.width ▷ (
+                None   ↦ earlier ∧ o.context > 0 ▷ (True ↦ bytes "--\n"; False ↦ []);
+                Some _ ↦ joined [earlier ▷ (True ↦ [10]; False ↦ []), name, [10]])
+
+rows : Options × Look × Array Byte × List Row × ℤ → List (Array Byte)
+  _, _, _, [], _                    ↦ []
+  o, style, path, row ∷ rest, last  ↦ gap ∷ line ∷ rows o style path rest row.line
+      where gap   = last > 0 ∧ last + 1 < row.line ∧ o.context > 0 ▷ (
+                True  ↦ bytes (clip "--" style.width ⧺ "\n");
+                False ↦ []),
+            sep   = row.hit ▷ (True ↦ ":"; False ↦ "-"),
+            label = decimal row.line ⧺ sep,
+            line  = style.width ▷ (
+                None       ↦ joined [path, bytes (sep ⧺ label), row.content, [10]];
+                Some width ↦ bytes
+                    (paint style "32" (clip label style.width)
+                        ⧺ body o style row (width - columns label) ⧺ "\n"))
+
+paint : Look × Text × Text → Text
+  style, code, t ↦ style.colour ▷ (True ↦ "\u{1b}[" ⧺ code ⧺ "m" ⧺ t ⧺ "\u{1b}[0m"; False ↦ t)
+
+counted : Look × Text × ℤ × ℕ → Text
+  style, name, n, w ↦ columns suffix < w ▷ (
+      True  ↦ paint style "1;36" (clip name (Some (room (w - columns suffix)))) ⧺ suffix;
+      False ↦ clip (decimal n) (Some w))
+      where suffix = ":" ⧺ decimal n
+
+room : ℤ → ℕ
+  n  ↦ n   when n ≥ 0
+  _  ↦ 0
+
+body : Options × Look × Row × ℤ → Text
+  _, _, _, width        ↦ ""   when width ≤ 0
+  _, _, row, width      ↦ clip (safe (lossy_text row.content)) (Some width)   when ¬ row.hit
+  o, style, row, width  ↦ focused style (safe original) width (all_matches o.pattern original)
+      where original = lossy_text row.content
+
+focused : Look × Text × ℕ × List Match → Text
+  style, t, width, hits ↦
+      mark ⧺ (style.colour ▷ (False ↦ visible; True ↦ join (highlighted style visible at hits) ""))
+      where at      = hits ▷ (
+                first ∷ _ ↦ offset (graphemes t) first.start 0
+                    when columns t > width ∧ columns (take t first.start) ≥ width / 2;
+                _         ↦ 0),
+            mark    = at > 0 ∧ width > 0 ▷ (True ↦ "…"; False ↦ ""),
+            visible = clip (drop t at) (Some (room (width - columns mark)))
+
+offset : List Text × ℤ × ℤ → ℤ
+  g ∷ rest, target, at  ↦ offset rest target (at + scalars g)   when at + scalars g ≤ target
+  _, _, at              ↦ at
+
+law focused
+  ∀ n : 1‥24, size : 4‥16. columns
+              (focused (Look (Some size) False) t size [Match n (n + 1) "x" []])
+          ≤ size
+      ∧ holds (focused (Look (Some size) False) t size [Match n (n + 1) "x" []]) "x"
+      where t = repeat "猫" n ⧺ "x" ⧺ repeat "猫" n
+
+highlighted : Look × Text × ℤ × List Match → List Text
+  _, t, _, []             ↦ [t]
+  style, t, at, m ∷ more  ↦ take t (m.start - at)
+      ∷ paint style "1;31" (take (drop t (m.start - at)) (m.end - m.start))
+      ∷ highlighted style (drop t (m.end - at)) m.end more
+      when m.start - at < scalars t
+  _, t, _, _              ↦ [t]
+
+columns_in : ℤ → ℕ
+  w  ↦ w   when w > 0
+  _  ↦ 80
