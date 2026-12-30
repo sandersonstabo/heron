@@ -25,7 +25,7 @@ check_finishing : Known × List Item → List Reported
   known, items ↦ check_groups known items (item ↦ item)
 
 Certificates = Certificates (Array (List ℤ)) (List ((List ℤ) × Evidence))
-Evidence     = Trusted ⊎ Independent ⊎ Measured Bool (List (Table Answer))
+Evidence     = Trusted ⊎ Independent ⊎ Measured (Table Answer)
 
 vertices : List Item → List Item
   items ↦ keep items (item ↦ name_of item ≠ None)
@@ -141,7 +141,7 @@ inferred : Known × List Item × (𝟙 → List Item) × List Text → Evidence 
   known, items, others, guarded ↦ same_descent (graphs_for known items Empty (guarded = []) False) ▷ (
       True ↦ (Independent, []);
       False ↦ (proof, failures = [] ▷ (True ↦ []; False ↦ blamed failures items when guarded = []; False ↦ missing_measures failures items))
-      where (proof, results) = settled_results known (others () ⧺ items), unproved = (counting ↦ endless (graphs_for known items results (guarded = []) counting) guarded),
+      where results = settled_results known (others () ⧺ items), proof = Measured results, unproved = (counting ↦ endless (graphs_for known items results (guarded = []) counting) guarded),
       failures = unproved False ▷ ([] ↦ []; _ ↦ unproved True))
 
 endless : List Graph × List Text → List Graph
@@ -162,6 +162,8 @@ same_descent : List Graph → Bool
   []                        ↦ True
   Graph _ _ _ links ∷ rest  ↦ any links (Link i j step ↦ step < 0 ∧ i = j ∧ every rest (Graph _ _ _ other ↦ any other (Link k l less ↦ less < 0 ∧ k = i ∧ l = i)))
 
+Settling = Settling {results : Table Answer, moves : Table ℤ, now : ℤ, latest : ℤ}
+
 Summary = Summary Text (List Clause) Opening Depth (List Type) (List Text)
 
 summaries : Known × List Item → List Summary
@@ -173,17 +175,21 @@ summaries : Known × List Item → List Summary
       _ ↦ summaries known rest)
   known, _ ∷ rest  ↦ summaries known rest
 
-settled_results : Known × List Item → Evidence × Table Answer
-  known, items ↦ refine functions (starting functions) (_ ↦ True) 0 []   where functions = summaries known items
+settled_results : Known × List Item → Table Answer
+  known, items ↦ refine functions (Settling {results = starting functions, moves = Empty, now = 0, latest = -1}) (#functions) 16   where functions = summaries known (reverse items)
 
-refine : List Summary × Table Answer × (List Text → Bool) × ℤ × List (Table Answer) → Evidence × Table Answer
-  functions, results, is_due, n, earlier  ↦ moved ▷ (
-      Empty ↦ (Measured True (results ∷ earlier), results) when n > 0;
-      _ ↦ refine functions next (calls ↦ any calls (g ↦ find moved g ≠ None)) (n + 1) (results ∷ earlier))   when n < 16
-      where (next, moved) = fold functions (Empty, Empty) ((table, moved), Summary w cs start extra types calls ↦ (find results w, is_due calls) ▷ (
-            Some same, False ↦ (put table w same, moved);
-            before, _ ↦ settled results (Summary w cs start extra types calls) ▷ (now ↦ (put table w now, before = Some now ▷ (True ↦ moved; False ↦ put moved w ())))))
-  _, results, _, _, earlier               ↦ (Measured False (results ∷ earlier), Empty)
+refine : List Summary × Settling × ℤ × ℤ → Table Answer
+  functions, state, width, rounds  ↦ fold functions state (reached, f ↦ settled_further reached f width) ▷ (
+      next ↦ next.results when next.latest < state.now;
+      next ↦ refine functions next width (rounds - 1))   when rounds > 0
+  _, _, _, _                       ↦ Empty
+
+settled_further : Settling × Summary × ℤ → Settling
+  state, Summary w cs start extra types calls, width ↦ state.now < width ∨ any calls (g ↦ find state.moves g ▷ (Some at ↦ at ≥ state.now - width; None ↦ False)) ▷ (
+      False ↦ state {now = state.now + 1};
+      True ↦ settled state.results (Summary w cs start extra types calls) ▷ (now ↦ find state.results w = Some now ▷ (
+      True ↦ state {now = state.now + 1};
+      False ↦ Settling {results = put state.results w now, moves = put state.moves w state.now, now = state.now + 1, latest = state.now})))
 
 settled : Table Answer × Summary → Answer
   results, Summary _ cs start extra types _ ↦ Answer (roles_in start) (with_types (with_free (result_of_function results cs start) extra) types)
@@ -198,23 +204,16 @@ same_signature : Item × Item → Bool
   old, new  ↦ old = new
 
 same_results_for : Known × Evidence × List Item → Bool
-  _, Trusted, _      ↦ True
-  _, Independent, _  ↦ True
-  known, Measured done (last ∷ earlier), items  ↦ every items (item ↦ name_of item ▷ (Some w ↦ find last w = None ∨ any functions (Summary g _ _ _ _ _ ↦ g = w); None ↦ True)) ∧ replayed functions last (done ▷ (True ↦ last ∷ earlier; False ↦ earlier))
+  _, Trusted, _                   ↦ True
+  _, Independent, _               ↦ True
+  known, Measured results, items  ↦ every items (item ↦ name_of item ▷ (Some w ↦ find results w = None ∨ any functions (Summary g _ _ _ _ _ ↦ g = w); None ↦ True)) ∧ every functions (Summary w cs start extra types calls ↦ find results w = Some (settled results (Summary w cs start extra types calls)))
       where functions = summaries known items
-  _, _, _            ↦ False
-
-replayed : List Summary × Table Answer × List (Table Answer) → Bool
-  _, _, []                            ↦ True
-  summaries, after, before ∷ earlier  ↦ every summaries (Summary w cs start extra types calls ↦ find after w = Some (settled before (Summary w cs start extra types calls))) ∧ replayed summaries before earlier
 
 same_calls : Known × Evidence × Item × Item → Bool
-  _, _, old, item                ↦ False   when measures [old, item] ≠ []
-  _, Trusted, _, item            ↦ trusts item ≠ None
-  known, Independent, old, item  ↦ trusts old = trusts item ∧ effect known Empty old = effect known Empty item
-  known, Measured done (last ∷ _), old, item  ↦ trusts old = trusts item ∧ effect known results old = effect known results item
-      where results = done ▷ (True ↦ last; False ↦ Empty)
-  _, _, _, _                     ↦ False
+  _, _, old, item                     ↦ False   when measures [old, item] ≠ []
+  _, Trusted, _, item                 ↦ trusts item ≠ None
+  known, Independent, old, item       ↦ trusts old = trusts item ∧ effect known Empty old = effect known Empty item
+  known, Measured results, old, item  ↦ trusts old = trusts item ∧ effect known results old = effect known results item
 
 effect : Known × Table Answer × Item → List Node
   known, results, item ↦ map (node_of known results item) (Node file w cs ↦ Node file w (map cs (Call _ to sizes lower facts ↦ Call 0 to sizes lower facts)))
