@@ -27,10 +27,11 @@ copy of the embedded module under `sources/<version>-<hash>/` in Heron's
 cache. Hover, document symbols and further jumps work there. The server
 excludes these files from project scans and declines renames and formatting.
 
-While a definition has a syntax error, the editor keeps the compiler's
-diagnostic and resumes checking at the next top-level definition. You may
-see extra problems in the editor until you fix the syntax error and
-`heron check` can check the rest of the file.
+When a definition has a syntax error, the editor keeps the syntax diagnostic
+and checks independent definitions in the file and its callers. A complete
+function signature still describes the call even if the body is unfinished.
+If the broken text leaves a binding or its type uncertain, diagnostics that
+depend on it wait until the editor can resolve it again.
 
 ## VS Code
 
