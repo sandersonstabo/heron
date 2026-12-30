@@ -1,0 +1,194 @@
+gives inferred
+
+use check/calls (types_of)
+use check/known
+use check/range (is_sequence, measurable)
+use check/result
+use check/type
+use data/list
+use data/table
+use logic/linear
+use names/resolve (Item)
+use std/data/list (flat_map, numbered, zip)
+use syntax/tree
+
+Form   = Direct Sum ⊎ Via Text (List (Text × Sum)) Sum ⊎ Unclear
+Branch = Branch Fact Form
+Source = Source Text (List Type) Bool (List Branch)
+Scope  = Scope {known : Known, names : Table (Bool × Sum)}
+zero   = Sum 0 []
+answer = sum_of "result"
+
+inferred : Known × List Item → Table ResultBound
+  known, items ↦ fold sources known.results (table, Source w ts row _ ↦ bounds verified w ▷ (
+      []   ↦ table;
+      sums ↦ put table w (Inferred ts row sums)))
+      where sources  = flat_map items (item ↦ source known item),
+            guesses  =
+                fold sources Empty (table, Source w ts row bs ↦ put table w (proposed ts row bs)),
+            verified = inductive sources guesses (flat_map (root_first guesses []) (_, ss ↦ ss))
+
+signature : Known × Text → Maybe (List Type × Bool)
+  known, w ↦ find_sign known w ▷ (
+      Some (Signed kind _ (Fun from to _ _)) ↦ Some (types_of from, is_sequence to)
+          when (kind = "→" ∨ kind = "⇀") ∧ measurable to;
+      _ ↦ None)
+
+source : Known × Item → List Source
+  known, Item _ (Signature _ w _ rules)  ↦ (find known.results w, signature known w) ▷ (
+      None, Some (ts, row) ↦ bs ▷ (
+          [] ↦ [];
+          _  ↦ [Source w ts row bs] when every bs (Branch _ Unclear ↦ False; _ ↦ True);
+          _  ↦ [])
+          where bs = branches known ts row rules Unknown;
+      _, _                 ↦ [])
+  _, _  ↦ []
+
+branches : Known × List Type × Bool × List Rule × Fact → List Branch
+  _, _, _, [], _                               ↦ []
+  known, ts, row, Function (Clause _ False ps out guard []) ∷ rest, prior  ↦
+      current ⧺ branches known ts row rest later
+      when #ps = #ts
+      where args    = numbered (zip ts ps),
+            scope   = Scope {
+                known,
+                names = fold args Empty (table, (i, (t, p)) ↦ bind table t p (sum_of (decimal i)))},
+            facts   = fold args prior (f, (i, (t, p)) ↦ Both f (matches t p (sum_of (decimal i)))),
+            current = out ▷ (
+                Fails _ ↦ [];
+                Gives e ↦ [Branch (Both facts (tested scope guard True)) (form scope row e)]),
+            later   = every ps (Bind _ _ ↦ True; Any _ ↦ True; _ ↦ False) ▷ (
+                True  ↦ Both prior (tested scope guard False);
+                False ↦ prior)
+  known, ts, row, Shrinks _ _ _ ∷ rest, prior  ↦ branches known ts row rest prior
+  _, _, _, _, _                                ↦ [Branch Unknown Unclear]
+
+bind : Table (Bool × Sum) × Type × Pattern × Sum → Table (Bool × Sum)
+  table, t, Bind _ w, x  ↦ put table w (is_sequence t, x)   when measurable t
+  table, Con "List" [_], Prepend _ _ (Bind _ w), x  ↦ put table w (True, plus x (Sum (-1) []))
+  table, _, _, _         ↦ table
+
+matches : Type × Pattern × Sum → Fact
+  t, Same _ (Whole n), x            ↦ equal x (Sum n [])       when is_whole t
+  t, Several _ ps, x                ↦ equal x (Sum (#ps) [])   when is_sequence t
+  Con "List" [_], Prepend _ _ _, x  ↦ AtLeastZero (plus x (Sum (-1) []))
+  t, _, x                           ↦ AtLeastZero x            when is_sequence t
+  t, _, x                           ↦ ends_of t ▷ (
+      Some (a, b) ↦ Both (lower x a) (lower (times x (-1)) (b ▷ (Some n ↦ Some (-n); None ↦ None)));
+      None        ↦ Unknown)
+      when is_whole t
+  _, _, _                           ↦ Unknown
+
+lower : Sum × Maybe ℤ → Fact
+  x, Some n  ↦ AtLeastZero (plus x (Sum (-n) []))
+  _, None    ↦ Unknown
+
+equal : Sum × Sum → Fact
+  x, y ↦ Both (AtLeastZero d) (AtLeastZero (times d (-1)))   where d = plus x (times y (-1))
+
+tested : Scope × Maybe Expr × Bool → Fact
+  scope, Some (Binary _ op a b), yes  ↦ (form scope False a, form scope False b) ▷ (
+      Direct x, Direct y ↦ comparison x op y yes;
+      _, _               ↦ Unknown)
+  _, _, _                             ↦ Unknown
+
+comparison : Sum × Text × Sum × Bool → Fact
+  x, op, y, yes ↦ op ▷ (
+      "<" ↦ lower d (Some (yes ▷ (True ↦ 1; False ↦ 0)));
+      "≤" ↦ lower d (Some (yes ▷ (True ↦ 0; False ↦ 1)));
+      ">" ↦ lower (times d (-1)) (Some (yes ▷ (True ↦ 1; False ↦ 0)));
+      "≥" ↦ lower (times d (-1)) (Some (yes ▷ (True ↦ 0; False ↦ 1)));
+      _   ↦ equal x y when op = "=" ∧ yes ∨ op = "≠" ∧ ¬ yes;
+      _   ↦ Unknown)
+      where d = times (plus y (times x (-1))) (yes ▷ (True ↦ 1; False ↦ -1))
+
+form : Scope × Bool × Expr → Form
+  scope, row, Name _ [w]                             ↦ find scope.names w ▷ (
+      Some (r, x) ↦ Direct x when r = row;
+      _           ↦ Unclear)
+  _, False, Constant _ (Whole n)                     ↦ Direct (Sum n [])
+  _, True, Items _ es                                ↦ Direct (Sum (#es) [])
+  _, True, Constant _ (Phrase s)                     ↦ Direct (Sum (#(bytes s)) [])
+  scope, False, Unary _ "#" a                        ↦ form scope True a
+  scope, False, Binary _ "+" a b                     ↦
+      added (form scope False a) (form scope False b)
+  scope, False, Binary _ "-" a b                     ↦ form scope False b ▷ (
+      Direct s ↦ added (form scope False a) (Direct (times s (-1)));
+      _        ↦ Unclear)
+  scope, True, Binary _ "⧺" a b                      ↦ added (form scope True a) (form scope True b)
+  scope, True, Binary _ "∷" _ b                      ↦ added (Direct (Sum 1 [])) (form scope True b)
+  scope, True, Apply _ (Name _ [w]) [a]              ↦ form scope True a
+      when contains ["%freeze", "%thaw", "%bytes"] w
+  scope, True, Apply _ (Name _ ["%put_at"]) [a, _, _]  ↦ form scope True a
+  scope, True, Apply _ (Name _ ["%array"]) [n, _]    ↦ form scope False n
+  scope, True, Apply _ (Name _ ["%part"]) [_, _, n]  ↦ form scope False n
+  scope, False, Apply _ (Name _ ["%size"]) [a]       ↦ form scope True a
+  scope, row, Apply _ (Name _ [w]) es                ↦ signature scope.known w ▷ (
+      Some (ts, r) ↦ Via w
+          (flat_map (numbered (zip ts (map es (arg ↦ (size ↦ form scope size arg))))) (i, (t, e) ↦
+              measurable t ▷ (
+                  True  ↦ e (is_sequence t) ▷ (Direct s ↦ [(decimal i, s)]; _ ↦ []);
+                  False ↦ [])))
+          zero
+          when row = r ∧ #ts = #es ∧ find scope.names w = None;
+      _            ↦ Unclear)
+  _, _, _  ↦ Unclear
+
+added : Form × Form → Form
+  Direct a, Direct b      ↦ Direct (plus a b)
+  Via w args a, Direct b  ↦ Via w args (plus a b)
+  Direct a, Via w args b  ↦ Via w args (plus a b)
+  _, _                    ↦ Unclear
+
+proposed : List Type × Bool × List Branch → List Sum
+  ts, row, bs ↦ flat_map
+      (fold (bases ⧺ args ⧺ pairs ⧺ [zero]) [] (found, s ↦
+          any found (x ↦ plus x (times s (-1)) = zero) ▷ (True ↦ found; False ↦ s ∷ found)))
+      (x ↦ [plus answer (times x (-1)), plus x (times answer (-1))])
+      where bases = flat_map bs (Branch _ (Direct x) ↦ [x]; _ ↦ []),
+            args  = flat_map (numbered ts) (i, t ↦ measurable t ▷ (
+                True  ↦ [sum_of (decimal i)];
+                False ↦ [])),
+            pairs = row ▷ (
+                False ↦ [];
+                True  ↦ flat_map args (x ↦ flat_map args (y ↦ x = y ▷ (
+                    True  ↦ [];
+                    False ↦ [plus x y]))))
+
+bounds : Table (List Sum) × Text → List Sum
+  table, w ↦ find table w ▷ (Some ss ↦ ss; None ↦ [])
+
+inductive : List Source × Table (List Sum) × List Sum → Table (List Sum)
+  _, _, []                  ↦ Empty
+  sources, prior, _ ∷ fuel  ↦ changed ▷ (
+      [] ↦ prior;
+      _  ↦ inductive sources (fold changed prior (table, (w, ss) ↦ put table w ss)) fuel)
+      where changed = flat_map sources
+                (Source w _ _ bs ↦ #next = #ss ▷ (True ↦ []; False ↦ [(w, next)])
+                    where ss   = bounds prior w,
+                          next = fold bs ss (remaining, b ↦ verified prior b remaining))
+
+verified : Table (List Sum) × Branch × List Sum → List Sum
+  _, _, []  ↦ []
+  _, Branch facts (Direct x), ss               ↦ supported facts x ss
+  table, Branch facts (Via w args offset), ss  ↦ supported known (plus returned offset) ss
+      where returned = sum_of "call",
+            known    = fold (bounds table w) facts (prior, s ↦
+                replace (("result", returned) ∷ args) s ▷ (
+                    Some value ↦ Both prior (AtLeastZero value);
+                    None       ↦ prior))
+  _, _, _  ↦ []
+
+supported : Fact × Sum × List Sum → List Sum
+  facts, x, sums ↦ keep sums (Sum n parts ↦
+      implies_within 48 facts
+          (AtLeastZero
+              (fold parts (Sum n []) (prior, (name, k) ↦
+                  plus prior (times (name = "result" ▷ (True ↦ x; False ↦ sum_of name)) k)))))
+
+law verified
+  ∀ offset : -2‥2. verified table (Branch Unknown (Via "loop" [("0", arg)] (Sum offset []))) [goal]
+      = (offset ≥ 0 ▷ (True ↦ [goal]; False ↦ []))
+      where arg   = sum_of "0",
+            goal  = plus answer (times arg (-1)),
+            table = put Empty "loop" [goal]
