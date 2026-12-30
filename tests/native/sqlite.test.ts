@@ -6,9 +6,9 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { Effect } from "effect";
 import { beforeAll, describe, expect, onTestFinished, test } from "vitest";
-import { build, compiler, new_path, run, write_files } from "../heron.ts";
+import { build, compiler, new_path, pins_at, run, write_files } from "../heron.ts";
 
-const distribution = process.env["HERON_SQLITE"] ?? "";
+const distribution = process.env["HERON_SQLITE"] ?? "packages/sqlite";
 const library = "packages/sqlite/src";
 const fixtures = "tests/native/sqlite";
 const read = (name: string) => Effect.runSync(Effect.try(() => readFileSync(name, "utf8")));
@@ -24,8 +24,7 @@ const invoke = (program: string, ...args: string[]) => {
 beforeAll(() => {
   const pins = join(root, "heron.native");
   const supplied = Effect.try(() => {
-    const packaged = join(distribution, "sqlite.native");
-    copyFileSync(existsSync(packaged) ? packaged : join(distribution, "heron.native"), pins);
+    copyFileSync(pins_at(distribution, "sqlite"), pins);
     cpSync(join(distribution, "vendor"), join(root, "vendor"), { recursive: true });
   });
   const local = Effect.gen(function* () {

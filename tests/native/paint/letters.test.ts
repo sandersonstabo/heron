@@ -92,7 +92,7 @@ describe.each(["debug", "release"])("glyphs in %s", (profile) => {
       "events.heron": read("packages/wayland/src/events.heron"),
       "proof.heron": read("packages/paint/src/proof.heron"),
       "main.heron": read("tests/native/paint/resized.heron"),
-    });
+    }, "screen");
     const result = run("env", "", "WAYLAND_DISPLAY=", "VK_DRIVER_FILES=", built(folder, profile), face);
     expect(result.status, result.stderr).toBe(0);
     expect(result.bytes.toString()).toBe("160 upload\n180 reuse\n360 upload\n160 reuse\n");

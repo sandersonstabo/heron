@@ -2,7 +2,7 @@ import { copyFileSync, cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
-import { build, compiler, new_path, run, write_files } from "../heron.ts";
+import { build, compiler, new_path, pins_at, run, write_files } from "../heron.ts";
 
 const distribution = process.env["HERON_WAYLAND"] ?? "";
 const library = "packages/wayland/src";
@@ -14,7 +14,7 @@ const root = write_files({
   "events.heron": read(join(library, "events.heron")),
   "window.heron": read(join(library, "window.heron")),
   "picture.heron": read(join(library, "picture.heron")),
-  "main.heron": read(join(library, "main.heron")),
+  "main.heron": read("packages/wayland/example/main.heron"),
   "laws.heron": read(join(fixtures, "laws.heron")),
 });
 const peer = new_path("compositor");
@@ -27,7 +27,7 @@ const invoke = (program: string, ...args: string[]) => {
 beforeAll(() => {
   const pins = join(root, "heron.native");
   const supplied = Effect.try(() => {
-    copyFileSync(join(distribution, "heron.native"), pins);
+    copyFileSync(pins_at(distribution, "window"), pins);
     cpSync(join(distribution, "vendor"), join(root, "vendor"), { recursive: true });
     invoke("cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", join(fixtures, "compositor.c"), "-o", peer);
   });

@@ -406,9 +406,9 @@ describe.skipIf(!fonts || !harfbuzz).each(["debug", "release"])("paragraphs in %
         "events.heron": read("packages/wayland/src/events.heron"),
         "proof.heron": read("packages/paint/src/proof.heron"),
         "stationery.heron": read("packages/paint/src/stationery.heron"),
-        "postcard.heron": read("packages/paint/src/postcard.heron"),
+        "postcard.heron": read("packages/paint/example/postcard.heron"),
         "main.heron": read("tests/native/paint/drag.heron"),
-      });
+      }, "screen");
       const result = run(
         "env",
         "",

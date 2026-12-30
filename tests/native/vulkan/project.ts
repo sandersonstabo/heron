@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, cpSync, readFileSync, writeFileSync } from "no
 import { join } from "node:path";
 import { Effect } from "effect";
 import { expect } from "vitest";
-import { compiler, new_path, run, write_files, type Files } from "../../heron.ts";
+import { compiler, new_path, pins_at, run, write_files, type Files } from "../../heron.ts";
 
 export const distribution = process.env["HERON_VULKAN"] ?? "";
 export const windows = process.env["HERON_VULKAN_WINDOW"] ?? "";
@@ -23,11 +23,11 @@ export const source_folder = (files: Files) =>
     return root;
   }));
 
-export const project = (location: string, files: Files) =>
+export const project = (location: string, files: Files, name = "drawing") =>
   Effect.runSync(Effect.try(() => {
     const root = source_folder(files);
     chmodSync(root, 0o700);
-    copyFileSync(join(location, "heron.native"), join(root, "heron.native"));
+    copyFileSync(pins_at(location, name), join(root, "heron.native"));
     cpSync(join(location, "vendor"), join(root, "vendor"), { recursive: true });
     return root;
   }));
