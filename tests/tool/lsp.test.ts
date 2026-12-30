@@ -218,6 +218,11 @@ test("navigates checked definitions, edits and idle hints in one session", () =>
       change(8, "x = html⟦<p>hello</p>⟧\ny = sql⟦select x from t⟧\n");
       const guest = (yield* ask("semanticTokens/full")).result as { data: number[] };
       expect(guest.data.length).toBeGreaterThan(70);
+      change(9, 'message = "TYPE_MISMATCH"');
+      expect((yield* ask("hover", { position: point(0, 17) })).result).toMatchObject({
+        contents: { value: expect.stringContaining("TYPE_MISMATCH") },
+        range: { start: point(0, 11), end: point(0, 24) },
+      });
       child.stdin.write(
         packet("textDocument/hover", { textDocument, position: point(0, 0) }, 42) +
           packet("$/cancelRequest", { id: 42 }),
