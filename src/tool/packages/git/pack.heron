@@ -1,0 +1,173 @@
+gives Limits ⊎, usual_limits, objects_in, too_large
+
+use data/table (Table, find, mapped_values, put)
+use std/compress/zlib as zlib
+use std/data/array (array_of, mapped)
+use std/data/bytes (big_bytes, big_number, joined, same_at)
+use std/data/list (every, range, sum)
+use std/hash/sha1 as sha1
+use tool/packages/git/delta (applied)
+use tool/packages/git/objects
+use tool/packages/git/packets (cut)
+use std/encoding/hex (from_hex, to_hex)
+
+Limits  = Limits {objects : ℤ, size : ℤ, total : ℤ, depth : ℤ}
+Base    = Whole Kind ⊎ Before ℤ ⊎ Named Text
+Entry   = Entry {at : ℤ, base : Base, content : Array Byte}
+Settled = Settled {object : Object, depth : ℤ}
+Known   = Known {places : Table Settled, names : Table Settled, room : ℤ}
+Head    = Head {kind : 0‥7, size : ℤ, next : ℤ}
+
+usual_limits = Limits {objects = 500000, size = 2^27, total = 2^29, depth = 4096}
+
+rounds = 64
+
+too_large = "the repository is larger than Heron takes"
+damaged   = "the files arrived damaged"
+
+objects_in : Array Byte × Limits → Table Object ✗ Text
+  b, limits  ↦ count > limits.objects ▷ (True ✗ too_large; False ↦ settled (Known Empty Empty limits.total) (entries_from b 12 count limits.total limits []) limits rounds)   when begins_well b
+      where count = big_number b 8 4
+  _, _       ✗ damaged
+
+begins_well : Array Byte → Bool
+  b ↦ #b ≥ 32 ∧ (same_at b 0 (bytes "PACK\0\0\0\u{2}") ∨ same_at b 0 (bytes "PACK\0\0\0\u{3}")) ∧ sha1.digest (cut b 0 (#b - 20)) = cut b (#b - 20) 20
+
+entries_from : Array Byte × ℤ × ℤ × ℤ × Limits × List Entry → List Entry ✗ Text
+  shrinks _, _, count, _, _, _ ↦ count
+  b, at, 0, _, _, found              ↦ at = #b - 20 ▷ (True ↦ reverse found; False ✗ damaged)
+  b, at, count, room, limits, found  ↦ head_at b at ▷ (head ↦ head.size > limits.size ∨ head.size > room ▷ (
+      True ✗ too_large;
+      False ↦ base_at b at head ▷ (base, next ↦ zlib.unpack_from b next head.size ▷ (
+          content, end ↦ entries_from b end (count - 1) (room - head.size) limits (Entry {at, base, content} ∷ found) when #content = head.size;
+          _ ✗ damaged;
+          ✗ _ ✗ damaged))))   when count > 0
+  _, _, _, _, _, _                   ✗ damaged
+
+head_at : Array Byte × ℤ → Head ✗ Text
+  b, at  ↦ size_from b (at + 1) (first / 16 mod 8) (first mod 16) 16 (first ≥ 128)   when 0 ≤ at ∧ at < #b
+      where first = item_at b at
+  _, _   ✗ damaged
+
+size_from : Array Byte × ℤ × (0‥7) × ℤ × ℤ × Bool → Head ✗ Text
+  shrinks b, at, _, _, _, _ ↦ #b - at
+  _, at, kind, size, _, False     ↦ Head {kind, size, next = at}
+  b, at, kind, size, scale, True  ↦ size_from b (at + 1) kind (size + c mod 128 * scale) (scale * 128) (c ≥ 128)   when 0 ≤ at ∧ at < #b ∧ scale < 2^50
+      where c = item_at b at
+  _, _, _, _, _, _                ✗ damaged
+
+base_at : Array Byte × ℤ × Head → Base × ℤ ✗ Text
+  b, at, head ↦ head.kind ▷ (
+      1 ↦ (Whole Commit, head.next);
+      2 ↦ (Whole Tree, head.next);
+      3 ↦ (Whole Blob, head.next);
+      4 ↦ (Whole Tag, head.next);
+      6 ↦ distance_at b head.next 0 ▷ (back, next ↦ (Before (at - back), next));
+      7 ↦ named_at b head.next;
+      _ ✗ damaged)
+
+named_at : Array Byte × ℤ → Base × ℤ ✗ Text
+  b, at  ↦ (Named (to_hex (part b at 20)), at + 20)   when 0 ≤ at ∧ at + 20 ≤ #b
+  _, _   ✗ damaged
+
+distance_at : Array Byte × ℤ × ℤ → ℤ × ℤ ✗ Text
+  shrinks b, at, _ ↦ #b - at
+  b, at, n  ↦ item_at b at ▷ (
+      c ∈ 0‥127 ↦ (n * 128 + c, at + 1);
+      c ↦ distance_at b (at + 1) (n * 128 + c - 127))   when 0 ≤ at ∧ at < #b ∧ n < 2^50
+  _, _, _   ✗ damaged
+
+settled : Known × List Entry × Limits × ℤ → Table Object ✗ Text
+  shrinks _, _, _, left ↦ left
+  known, found, limits, left  ↦ one_round known found limits [] ▷ (
+      known, [] ↦ mapped_values known.names (s ↦ s.object);
+      known, waiting ↦ settled known waiting limits (left - 1) when #waiting < #found;
+      _ ✗ damaged)   when left > 0
+  _, _, _, _                  ✗ "the files are stored as too long a chain of differences"
+
+one_round : Known × List Entry × Limits × List Entry → Known × List Entry ✗ Text
+  known, [], _, waiting                 ↦ (known, reverse waiting)
+  known, entry ∷ rest, limits, waiting  ↦ entry.base ▷ (
+      Whole kind ↦ one_round (kept known entry.at (Settled (Object kind entry.content) 0)) rest limits waiting;
+      Before at ↦ on_base known (find known.places (decimal at)) entry rest limits waiting;
+      Named id ↦ on_base known (find known.names id) entry rest limits waiting)
+
+on_base : Known × Maybe Settled × Entry × List Entry × Limits × List Entry → Known × List Entry ✗ Text
+  known, None, entry, rest, limits, waiting       ↦ one_round known rest limits (entry ∷ waiting)
+  known, Some base, entry, rest, limits, waiting  ↦ base.depth ≥ limits.depth ▷ (
+      True ✗ "the files are stored as too long a chain of differences";
+      False ↦ applied base.object.content entry.content (smaller limits.size known.room) ▷ (content ↦ one_round (kept (known {room = known.room - #content}) entry.at (Settled (Object base.object.kind content) (base.depth + 1))) rest limits waiting))
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+kept : Known × ℤ × Settled → Known
+  known, at, s ↦ known {places = put known.places (decimal at) s, names = put known.names (object_id s.object) s}
+
+Plan    = Full Kind (0‥40) Byte ⊎ ByPlace Byte ⊎ ByName Byte
+Written = Written {at : ℤ, pieces : List (Array Byte), made : List (ℤ × Object)}
+
+head_bytes : ℤ × ℤ → Array Byte
+  kind, size  ↦ [(kind * 16 + size) mod 256]   when size < 16
+  kind, size  ↦ [(128 + kind * 16 + size mod 16) mod 256, size / 16 mod 128]
+
+distance_bytes : ℤ → Array Byte
+  n  ↦ [n mod 128]   when n < 128
+  n  ↦ [(n / 128 + 127) mod 256, n mod 128]
+
+kind_number : Kind → ℤ
+  Commit  ↦ 1
+  Tree    ↦ 2
+  Blob    ↦ 3
+  Tag     ↦ 4
+
+plan_written : Written × Plan → Written
+  w, Full kind n b  ↦ with_piece w (head_bytes (kind_number kind) n ⧺ zlib.pack content) (Object kind content)   where content = freeze (array n b)
+  w, ByPlace b      ↦ w.made ▷ (
+      (at, base) ∷ _ ↦ longer base b ▷ (delta, object ↦ with_piece w (head_bytes 6 (#delta) ⧺ distance_bytes (w.at - at) ⧺ zlib.pack delta) object);
+      [] ↦ w)
+  w, ByName b       ↦ w.made ▷ (
+      (_, base) ∷ _ ↦ longer base b ▷ (delta, object ↦ with_piece w (named_piece base delta) object);
+      [] ↦ w)
+
+named_piece : Object × Array Byte → Array Byte
+  base, delta ↦ head_bytes 7 (#delta) ⧺ (from_hex (object_id base) ▷ (✗ _ ↦ [])) ⧺ zlib.pack delta
+
+longer : Object × Byte → Array Byte × Object
+  Object kind base, b ↦ (#base = 0 ▷ (True ↦ [0, 1, 1, b]; False ↦ [#base mod 128, (#base + 1) mod 128, 0x90, #base mod 256, 1, b]), Object kind (base ⧺ [b]))
+
+with_piece : Written × Array Byte × Object → Written
+  w, piece, object ↦ Written {at = w.at + #piece, pieces = piece ∷ w.pieces, made = (w.at, object) ∷ w.made}
+
+pack_of : List (Array Byte) → Array Byte
+  pieces ↦ content ⧺ sha1.digest content   where content = bytes "PACK\0\0\0\u{2}" ⧺ big_bytes (#pieces) 4 ⧺ joined pieces
+
+written : List Plan → Written
+  plans ↦ fold plans (Written 12 [] []) plan_written
+
+chain : ℕ → List (Array Byte) × Object
+  n ↦ fold (range 1 n) ([head_bytes 3 1 ⧺ zlib.pack [65]], Object Blob [65]) ((pieces, base), i ↦ longer base (i mod 256) ▷ (delta, object ↦ (named_piece base delta ∷ pieces, object)))
+
+holds_all : Table Object × List (ℤ × Object) → Bool
+  found, made ↦ every made (_, object ↦ find found (object_id object) = Some object)
+
+law objects_in
+  ∀ plans : List Plan. objects_in (pack_of (reverse w.pieces)) usual_limits ▷ (found ↦ holds_all found w.made; ✗ _ ↦ False)   where w = written plans
+  ∀ plans : List Plan, at : 0‥300, change : 1‥255. objects_in (cut b 0 at ⧺ mapped (cut b at 1) (n ↦ n ⊕ change) ⧺ cut b (at + 1) (#b - at - 1)) usual_limits ▷ (_ ↦ at ≥ #b; ✗ _ ↦ True)   where b = pack_of (reverse (written plans).pieces)
+  ∀ plans : List Plan, lost : 1‥300. objects_in (cut b 0 (#b - lost)) usual_limits ▷ (_ ↦ False; ✗ _ ↦ True)                  where b = pack_of (reverse (written plans).pieces)
+  ∀ n : 0‥8, backwards : Bool. chain n ▷ (pieces, last ↦ objects_in (pack_of (backwards ▷ (True ↦ pieces; False ↦ reverse pieces))) usual_limits ▷ (found ↦ find found (object_id last) = Some last; ✗ _ ↦ False))
+  ∀ n : 0‥8, depth : 0‥8. chain n ▷ (pieces, _ ↦ (objects_in (pack_of (reverse pieces)) (usual_limits {depth}) ▷ (_ ↦ True; ✗ _ ↦ False)) = (n ≤ depth))
+  ∀ plans : List Plan, most : 0‥6. (objects_in (pack_of (reverse (written plans).pieces)) (usual_limits {objects = most}) ▷ (_ ↦ True; ✗ _ ↦ False)) = (#(written plans).pieces ≤ most)
+  ∀ sizes : List (0‥40), room : 0‥80. (objects_in (pack_of (reverse (written (map sizes (n ↦ Full Blob n 7))).pieces)) (usual_limits {total = room}) ▷ (_ ↦ True; ✗ _ ↦ False)) = (sum sizes ≤ room)
+  ∀ n : 0‥40, most : 0‥40. (objects_in (pack_of [head_bytes 3 n ⧺ zlib.pack (freeze (array n 7))]) (usual_limits {size = most}) ▷ (_ ↦ True; ✗ _ ↦ False)) = (n ≤ most)
+
+law distance_at
+  ∀ first : List (0‥127), end : 0‥127. distance_at (array_of (map first (d ↦ d + 128) ⧺ [end])) 0 0 = (fold (first ⧺ [end]) (-1) (n, d ↦ (n + 1) * 128 + d), #first + 1)   when #first < 6
+
+law head_at
+  ∀ kind : 0‥7, low : 0‥15, more : List (0‥127). head_at (array_of (continued (kind * 16 + low ∷ more))) 0 = Head {kind, size = low + 16 * fold (reverse more) 0 (n, d ↦ n * 128 + d), next = #more + 1}   when #more < 6
+
+continued : List (0‥127) → List Byte
+  []        ↦ []
+  [d]       ↦ [d]
+  d ∷ rest  ↦ d + 128 ∷ continued rest
