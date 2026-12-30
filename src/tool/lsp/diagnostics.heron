@@ -1,4 +1,4 @@
-gives publications, actions, changes, location, edit
+gives publications, related_sources, actions, changes, location, edit
 
 use std/format/json (Json)
 use std/data/list (flat_map, find_first, grouped_by, unique_by)
@@ -6,6 +6,8 @@ use finding
 use tool/fixing (certain_in, edits_of)
 use tool/packages/resolve (source_at)
 use tool/lsp/positions
+use tool/lsp/documents (materialized, LibraryFiles)
+use tool/lsp/index (library)
 use tool/lsp/wire
 use tool/lsp/workspace
 use view/sheet
@@ -24,8 +26,23 @@ changes : List (Text × Json) → Json
           (map (grouped_by edits (file, _ ↦ file)) (path, items ↦
               (uri path, Arr (map items (_, j ↦ j))))))]
 
-diagnostic : Encoding × Workspace × Parcel × ℤ × Sheet → Json
-  e, w, found, severity, sheet ↦ Obj [
+related_sources : List Workspace → Task (List (Text × Text)) needs LibraryFiles
+  spaces ⇒
+    names = flat_map spaces (w ↦ flat_map (w.errors.sheets ⧺ w.hints.sheets) (sheet ↦
+        flat_map sheet.whys (Reason _ place ↦ place ▷ (
+            Some label ↦ [label.file] when library label.file;
+            _          ↦ []))))
+    ⇒ saved_sources (unique_by names (name ↦ name))
+
+saved_sources : List Text → Task (List (Text × Text)) needs LibraryFiles
+  []            ⇒ ! []
+  name ∷ names  ⇒
+    entry ← materialized name ▷ (path ↦ [(name, path)]; ✗ _ ↦ [])
+    rest  ← saved_sources names
+    ! entry ⧺ rest
+
+diagnostic : List (Text × Text) × Encoding × Workspace × Parcel × ℤ × Sheet → Json
+  saved, e, w, found, severity, sheet ↦ Obj [
       ("range", range_of e (source found f.main.file) f.main.from f.main.to),
       ("severity", Whole severity),
       ("code", Str f.code),
@@ -39,21 +56,25 @@ diagnostic : Encoding × Workspace × Parcel × ℤ × Sheet → Json
               Some label ↦ [Obj [
                   (
                       "location",
-                      location (source_at w.project.libraries label.file)
+                      location
+                          (find_first saved (name, _ ↦ name = label.file) ▷ (
+                              Some (_, path) ↦ path;
+                              None           ↦ source_at w.project.libraries label.file))
                           (range_of e (source found label.file) label.from label.to)),
                   ("message", Str message)]]))))]
       where f       = sheet.finding,
             fix     = f.suggestions ▷ (s ∷ _ ↦ s.sentence; [] ↦ ""),
             reasons = sheet.whys ⧺ map f.others (label ↦ Reason label.words (Some label))
 
-in_workspace : Encoding × Workspace × Text → List (Text × Json)
-  e, w, fallback ↦ flat_map [(w.errors, 1), (w.hints, 4)] (found, severity ↦
+in_workspace : List (Text × Text) × Encoding × Workspace × Text → List (Text × Json)
+  saved, e, w, fallback ↦ flat_map [(w.errors, 1), (w.hints, 4)] (found, severity ↦
       map found.sheets (sheet ↦ (
           sheet.finding.main.file ▷ ("" ↦ fallback; path ↦ source_at w.project.libraries path),
-          diagnostic e w found severity sheet)))
+          diagnostic saved e w found severity sheet)))
 
-publications : Encoding × List Buffer × List Workspace × List Text → List Text × List Json
-  e, docs, spaces, previous ↦ (
+publications : List (Text × Text) × Encoding × List Buffer × List Workspace × List Text
+    → List Text × List Json
+  saved, e, docs, spaces, previous ↦ (
       current,
       map all (path ↦
           notice "textDocument/publishDiagnostics"
@@ -69,7 +90,7 @@ publications : Encoding × List Buffer × List Workspace × List Text → List T
                           Some doc ↦ [("version", Whole doc.version)];
                           None     ↦ []))))))
       where problems = flat_map spaces (w ↦ buffers_in docs w.root ▷ (
-                doc ∷ _ ↦ in_workspace e w doc.path;
+                doc ∷ _ ↦ in_workspace saved e w doc.path;
                 []      ↦ [])),
             current  =
                 unique_by (map docs (doc ↦ doc.path) ⧺ map problems (path, _ ↦ path)) (p ↦ p),

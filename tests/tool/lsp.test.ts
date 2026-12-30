@@ -600,3 +600,48 @@ test("a guard refers to its later where binding", () =>
       yield* finish;
     }),
   ));
+
+test("the guard fix renames the binding and its uses without capturing the parameter", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { initialize, request, send, receive, finish } = client("utf-16");
+      const textDocument = file(write_files({ "main.heron": "" }));
+      const line = "  x ↦ x + later when x > 0 where x = x + 1, later = x";
+      const text = "f : ℤ → ℤ\n" + line + "\n  _ ↦ 0\n";
+      yield* initialize;
+      send("textDocument/didOpen", { textDocument: { ...textDocument, version: 1, text } });
+      const diagnostics = (yield* receive((m) => m.params?.uri === textDocument.uri)).params?.diagnostics;
+      const at = (column: number) => ({ start: point(1, column), end: point(1, column + 1) });
+      const binding = line.indexOf("x =");
+      expect(diagnostics).toMatchObject([{
+        code: "GUARD_SHADOWED",
+        range: at(line.indexOf("x >")),
+        relatedInformation: [
+          { location: { range: at(binding) } },
+          { location: { range: at(2) } },
+        ],
+      }]);
+      const reply = yield* request("textDocument/codeAction", { textDocument, range: whole, context: { diagnostics } });
+      const edits = [binding, line.lastIndexOf("x"), line.indexOf("x +")].map((column) => ({
+        range: at(column),
+        newText: "x_local",
+      }));
+      expect(reply.result).toContainEqual(expect.objectContaining({
+        kind: "quickfix",
+        edit: { changes: { [textDocument.uri]: edits } },
+      }));
+      send("textDocument/didChange", {
+        textDocument: { ...textDocument, version: 2 },
+        contentChanges: [{ text: "f : ℤ → ℤ\n  n ↦ map when map [n] (x ↦ x) = [1] where map = n\n  _ ↦ 0\n" }],
+      });
+      const prelude = yield* receive((m) => m.params?.version === 2);
+      expect(prelude.params?.diagnostics).toMatchObject([{
+        code: "GUARD_SHADOWED",
+        relatedInformation: [
+          { location: { uri: textDocument.uri } },
+          { location: { uri: expect.stringMatching(/^file:\/\/\/.*\/sources\/.*\/prelude\.heron$/u) } },
+        ],
+      }]);
+      yield* finish;
+    }),
+  ));
