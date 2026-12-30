@@ -283,7 +283,7 @@ settings_from : List Text → Settings ✗ Text
 | `text/diff` | The fewest changed lines between two texts, as hunks or a unified patch, and patches read, applied and turned back |
 | `text/distance` | How far or how alike two words are, and the closest of the known ones for "did you mean" |
 | `text/glob` | Patterns for paths: `*`, `?`, `[a-z]`, `{a,b}` and `**`, which also stands for no folder at all |
-| `text/graphemes` | What a reader sees as one character, how many there are, and the columns a terminal needs for a text |
+| `text/graphemes` | Characters and [terminal cells](#terminal-cells) |
 | `text/line_breaks` | Where a line may or must break, and text wrapped to a width |
 | `text/normalize` | The four normal forms of Unicode, and whether two texts are the same however they are written, with or without case |
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
@@ -307,6 +307,14 @@ settings_from : List Text → Settings ✗ Text
 | `tls/older`, `tls/message`, `tls/schedule` | The parts below: the TLS 1.2 handshake, the messages as bytes, and how keys come from one another |
 
 The first line of each file in `src/std` lists what it gives, and the laws in it say what each function does.
+
+## Terminal cells
+
+Use `columns` from `std/text/graphemes` on plain text before adding colour.
+`clip t (Some n)` fits whole graphemes into `n` cells, reserving one cell for
+`…` when the text is too long. A single cell turns `猫` into `…`. Zero cells
+give empty text. `clip t None` leaves the text alone. `pad_left t n` and
+`pad_right t n` add spaces up to a minimum width and never shorten the text.
 
 ## Largest entries
 
