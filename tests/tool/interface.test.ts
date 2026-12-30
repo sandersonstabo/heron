@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, symlinkSync, unlinkSync } from "nod
 import { Effect } from "effect";
 import { expect, onTestFinished, test } from "vitest";
 import { compiler, run } from "../heron.ts";
-import { pack, project } from "./packages/inputs.ts";
+import { project } from "./packages/inputs.ts";
 
 const show = (...args: ReadonlyArray<string>) => run(compiler(), "", "show", ...args);
 
@@ -62,12 +62,13 @@ execute : Text × Text → Task Text needs print
 secret_operation = "private"
 `;
   Effect.runSync(Effect.try(() => {
-    p.save("storage.tar.gz", pack({ "storage.heron": library }));
+    mkdirSync(p.path("shelf"));
+    p.save("shelf/storage.heron", library);
     p.save("unfinished.heron", "missing :");
     mkdirSync(p.path("sales"));
     p.save("sales/invoices.heron", local);
   }));
-  expect(p.command("add", "storage.tar.gz").status).toBe(0);
+  expect(p.command("add", "./shelf", "as", "storage").status).toBe(0);
   const browse = (...words: ReadonlyArray<string>) =>
     spawnSync(compiler(), ["show", ...words], { cwd: p.path("sales"), env: p.env, encoding: "utf8" });
   const paths = browse("execute").stdout.trimEnd().split("\n");
