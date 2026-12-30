@@ -1,0 +1,238 @@
+gives Context ⊎, Symbol ⊎, LocalName ⊎, context, visible, identifier, resolve_name, symbols, locals,
+    at_token, project_files, key_for, library, declarations, exported, arguments, fields, nearby,
+    type_at, label_for
+
+use data/table
+use check/infer as inference
+use check/known (Known, Signed, find_sign)
+use check/type as types
+use check/usage (locals_of)
+use check/why (exprs_of, parts_of, trail_in)
+use library/lines (place, starts)
+use names/scope
+use names/path
+use names/resolve (Item)
+use syntax/extent as extent (type Span, spans)
+use syntax/mention (bound_in)
+use syntax/parser (parse_at)
+use syntax/signature (signature, spelling)
+use syntax/token
+use syntax/tree
+use tool/lsp/workspace
+use tool/session (accepted)
+use tool/standard (library_book)
+use tool/command (files_in)
+use tool/project (located)
+use tool/packages/resolve (source_at)
+use std/data/list (any, flat_map, find_first, last, zip, unique_by)
+use std/text/text (starts_with, holds, take, drop, split, trim)
+
+Symbol    = Symbol {name : Text, detail : Text, kind : ℤ, at : ℤ, parameters : List Text}
+LocalName = LocalName {name : Text, at : ℤ, first : ℤ, end : ℤ, detail : Text}
+Context   = Context {
+    doc : Buffer,
+    files : List File,
+    scopes : Scopes,
+    file : File,
+    marks : List Span,
+    visible : Maybe Visible,
+    locals : List LocalName,
+    space : Workspace}
+
+library : Text → Bool
+  path ↦ path = prelude_name ∨ is_standard_path path
+
+standard = library_book prelude_name ▷ (Some book ↦ [book.file]; None ↦ [])
+
+context : Workspace × Buffer × List File → Context
+  w, doc, files ↦ Context doc all scopes file marks (visible scopes file) (locals file marks) w
+      where file   =
+                find_first files (File path source _ ↦ path = doc.path ∧ source = doc.content) ▷ (
+                    Some f ↦ f;
+                    None   ↦ recovered w doc.path doc.content),
+            all    = file ∷ standard ⧺ keep files (File path _ _ ↦ path ≠ doc.path),
+            scopes = scopes_of all,
+            marks  = spans doc.content
+
+visible : Scopes × File → Maybe Visible
+  scopes, file ↦ visible_in scopes file ▷ (found ↦ Some found; ✗ _ ↦ None)
+
+recovered : Workspace × Text × Text → File
+  w, path, t ↦ File path t (flat_map (zip points (rest points ⧺ [scalars t])) (a, b ↦
+      parse_at (take (drop t a) (b - a)) a ▷ (
+          ds  ↦ flat_map ds (d ↦ located w.project.libraries w.root d ▷ (
+              found ↦ [found];
+              ✗ _   ↦ []));
+          ✗ _ ↦ [])))
+      where points = map (starts t) (at, _ ↦ at)
+
+rest : List ℤ → List ℤ
+  _ ∷ xs  ↦ xs
+  []      ↦ []
+
+project_files : Workspace × List Buffer → Task (List File) needs folder, read
+  w, docs ⇒
+    paths   ← w.root = "/" ▷ (True ↦ answer []; False ↦ files_in [w.root] []) ▷ (✗ _ ↦ [])
+    current = opened_files docs
+    files   = keep w.project.files (File path t _ ↦ find current path ▷ (
+        Some newer ↦ newer = t;
+        None       ↦ True))
+    known   = fold files Empty (table, File path _ _ ↦ put table path ())
+    ⇒ added w current
+        (keep (unique_by (paths ⧺ map (buffers_in docs w.root) (doc ↦ doc.path)) (p ↦ p)) (path ↦
+            find known path = None))
+        files
+
+added : Workspace × Table Text × List Text × List File → Task (List File) needs read
+  _, _, [], files               ⇒ ! files
+  w, docs, path ∷ paths, files  ⇒
+    t ← find docs path ▷ (Some text ↦ answer text; None ↦ path @ read) ▷ (✗ _ ↦ "")
+    ⇒ added w docs paths (recovered w path t ∷ files)
+
+declarations : File → List Definition
+  File _ _ ds ↦ ds
+
+exported : File → List Text
+  file ↦ flat_map (declarations file) (Exports _ names ↦ map names (Given w _ ↦ w); _ ↦ [])
+
+identifier : Token → Text
+  Word w     ↦ w
+  Capital w  ↦ w
+  _          ↦ ""
+
+at_token : List Span × ℤ → Maybe Span
+  marks, at ↦ find_first marks (m ↦ m.from ≤ at ∧ at < m.to) ▷ (
+      Some s ↦ Some s;
+      None   ↦ find_first marks (m ↦ m.from < at ∧ at = m.to))
+
+key_for : Maybe Visible × Text → Maybe Text
+  None, _    ↦ None
+  Some v, w  ↦ find_value v w ▷ (
+      Some k ↦ Some k;
+      None   ↦ find_type v w ▷ (Some k ↦ Some k; None ↦ find_tag v w))
+
+nearby : List LocalName × ℤ → List LocalName
+  names, at ↦ keep names (local ↦ local.first ≤ at ∧ at < local.end)
+
+resolve_name : Context × Span → Maybe Text
+  c, m ↦ find_first (nearby c.locals m.from) (local ↦ local.name = w ∧ ¬ dotted) ▷ (
+      Some local ↦ Some (local.name ⧺ "#" ⧺ decimal local.at ⧺ "@" ⧺ c.doc.path);
+      None       ↦ key_for c.visible (dotted ▷ (True ↦ owner ⧺ "." ⧺ w; False ↦ w)))
+      where w               = identifier m.token,
+            (dotted, owner) = reverse (keep c.marks (s ↦ s.to ≤ m.from ∧ s.from < s.to)) ▷ (
+                extent.Span _ _ (Mark ".") ∷ p ∷ _ ↦ (True, identifier p.token);
+                _ ↦ (False, ""))
+
+arguments : Written → List Written
+  Every _ t                 ↦ arguments t
+  Arrow _ (Times ts) _ _ _  ↦ ts
+  Arrow _ t _ _ _           ↦ [t]
+  _                         ↦ []
+
+symbols : File → List Symbol
+  File _ t ds ↦ flat_map ds (d ↦ defined d t)
+
+defined : Definition × Text → List Symbol
+  Signature at w t _, _     ↦ [Symbol w (signature w t) 12 at (map (arguments t) spelling)]
+  Value at w (Some t) _, _  ↦ [Symbol w (signature w t) 14 at []]
+  Value at w None _, _      ↦ [Symbol w w 14 at []]
+  Alias at w t, _           ↦ [Symbol w (w ⧺ " = " ⧺ spelling t) 26 at []]
+  Ports at w _, _           ↦ [Symbol w w 11 at []]
+  ReadWith at w _ _, _      ↦ [Symbol w w 12 at []]
+  DataType at w _ ss, t     ↦ Symbol w w 10 at []
+      ∷ map ss (Summand name _ ts ↦
+          Symbol name
+              (name ⧺ " : " ⧺ (#ts = 0 ▷ (True ↦ ""; False ↦ join (map ts spelling) " × " ⧺ " → "))
+                  ⧺ w)
+              22 (tag_at t at name) (map ts spelling))
+  _, _                      ↦ []
+
+tag_at : Text × ℤ × Text → ℤ
+  t, at, w ↦ find_first (spans (drop t at)) (s ↦ s.from > 0 ∧ identifier s.token = w) ▷ (
+      Some s ↦ at + s.from;
+      None   ↦ at)
+
+fields : File → List (Text × Text × Text)
+  file ↦ flat_map (declarations file) (
+      DataType _ w _ ss ↦
+          flat_map ss (Summand _ names ts ↦ map (zip names ts) (name, t ↦ (w, name, spelling t)));
+      _                 ↦ [])
+
+locals : File × List Span → List LocalName
+  File _ t ds, marks ↦ flat_map (zip ds (rest (map ds place) ⧺ [scalars t + 1])) (d, end ↦
+      nested (exprs_of d) marks
+          ⧺ (d ▷ (
+              Signature _ _ type rules ↦ rule_names rules (arguments type) end;
+              Law _ _ sentences        ↦ flat_map sentences (Sentence at bs _ _ ls _ ↦
+                  map bs (Binder p w ty ↦ LocalName w p at end (ty ▷ (
+                          Some typed ↦ spelling typed;
+                          None       ↦ ""))) ⧺ let_names ls at end);
+              _                        ↦ [])))
+
+nested : List Expr × List Span → List LocalName
+  [], _          ↦ []
+  e ∷ es, marks  ↦ nested (parts_of e) marks
+      ⧺ (e ▷ (
+          Choice _ cs ↦ flat_map cs (clause ↦
+              extent.clause_extent marks clause ▷ (a, b ↦ clause_names clause [] a b));
+          _           ↦ [])) ⧺ nested es marks
+
+rule_start : Rule → ℤ
+  Function (Clause at _ _ _ _ _)     ↦ at
+  Shrinks (Clause at _ _ _ _ _) _ _  ↦ at
+  Script at _ _ _                    ↦ at
+  Transition at _ _ _ _ _            ↦ at
+  _                                  ↦ -1
+
+rule_names : List Rule × List Written × ℤ → List LocalName
+  rules, ts, end ↦ flat_map (zip rules (rest (map rules rule_start) ⧺ [end])) (rule, b ↦ rule ▷ (
+      Function clause             ↦ clause_names clause ts (rule_start rule) b;
+      Shrinks clause _ _          ↦ clause_names clause ts (rule_start rule) b;
+      Script at ps _ steps        ↦ parameters ps ts at b ⧺ let_names (locals_of steps) at b;
+      Transition at from p _ _ ls ↦
+          parameters (from ▷ (Some q ↦ [q, p]; None ↦ [p])) [] at b ⧺ let_names ls at b;
+      _                           ↦ []))
+
+clause_names : Clause × List Written × ℤ × ℤ → List LocalName
+  Clause _ _ ps _ _ ls, ts, a, b ↦ parameters ps ts a b ⧺ let_names ls a b
+
+parameters : List Pattern × List Written × ℤ × ℤ → List LocalName
+  [], _, _, _       ↦ []
+  p ∷ ps, ts, a, b  ↦ map (bound_in p) (at, w ↦ LocalName w at a b detail) ⧺ parameters ps next a b
+      where (detail, next) = ts ▷ (t ∷ rest ↦ (spelling t, rest); [] ↦ ("", []))
+
+let_names : List Local × ℤ × ℤ → List LocalName
+  ls, a, b ↦ flat_map ls (Let _ p _ ↦ parameters [p] [] a b)
+
+label_for : Context × Text → Text
+  c, k ↦ accepted c.space.session ▷ (
+      Some found ↦ find_sign found.known k ▷ (
+          Some (Signed _ _ t) ↦ shown_name k ⧺ " : " ⧺ types.show_type t;
+          None                ↦ "");
+      None       ↦ "")
+
+type_at : Context × ℤ → Text
+  c, at ↦ accepted c.space.session ▷ (
+      Some found ↦ last (keep found.sound (Item path d ↦ path = c.doc.path ∧ place d ≤ at)) ▷ (
+          Some (Item _ d) ↦ inferred found.known d at;
+          None            ↦ "");
+      None       ↦ "")
+
+inferred : Known × Definition × ℤ → Text
+  known, d, at ↦ last (trail_in (exprs_of d) at) ▷ (
+      Some e ↦ inference.infer env e state ▷ (
+          t, s ↦ types.show_type (inference.whole_in t s);
+          ✗ _  ↦ "");
+      None   ↦ "")
+      where base         = inference.Env known Empty [],
+            (env, state) = d ▷ (
+                Signature _ _ ty rules ↦ last (keep rules (rule ↦ rule_start rule ≤ at)) ▷ (
+                    Some (Function (Clause _ _ ps _ _ ls)) ↦ inference.bind_all base ps
+                            (map (arguments ty) (t ↦ types.from_written t [])) inference.fresh_state
+                        ▷ (
+                            inside, s ↦ inference.check_locals inside ls s ▷ (
+                                result ↦ result;
+                                ✗ _    ↦ (inside, s));
+                            ✗ _       ↦ (base, inference.fresh_state));
+                    _ ↦ (base, inference.fresh_state));
+                _                      ↦ (base, inference.fresh_state))

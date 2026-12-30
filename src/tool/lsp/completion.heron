@@ -1,0 +1,155 @@
+gives completion, help, triggers
+
+use data/table
+use names/scope
+use names/path (place_below, is_standard_path)
+use std/data/list (any, flat_map, find_first, last, take_while, unique_by)
+use std/format/json (Json)
+use std/text/text (
+    characters, from_characters, starts_with, ends_with, without_end, split, trim_start, take, drop,
+    is_letter, is_digit)
+use syntax/token
+use syntax/extent
+use tool/standard (standard_modules, public_names_in)
+use tool/lsp/navigation
+use tool/lsp/index
+use tool/lsp/positions
+use tool/lsp/diagnostics
+
+triggers  = [".", "/", " ", "=", ">", "+", "\\", "[", "!", "*", "|"]
+spellings = [
+    ("|->", "↦"), ("->", "→"), ("forall", "∀"), ("/\\", "∧"), ("\\/", "∨"), ("!", "¬"), ("<=", "≤"),
+    (">=", "≥"), ("/=", "≠"), ("!=", "≠"), ("union", "⊎"), ("**", "×"), ("times", "×"), ("|>", "▷"),
+    ("++", "⧺"), ("[[", "⟦⟧"), ("=>", "⇒"), ("|<", "←"), ("::", "∷"), ("~>", "⇝"), ("-/>", "⇀"),
+    ("..", "‥"), ("<~", "↩"), (">>", "⨟"), ("<+>", "⊕")]
+
+item : Text × Text × ℤ → Json
+  label, detail, kind ↦ Obj [("label", Str label), ("detail", Str detail), ("kind", Whole kind)]
+
+symbols_for : Encoding × Text × Text × ℤ → List Json
+  e, t, prefix, at ↦ find_first spellings (ascii, _ ↦ ends_with prefix ascii) ▷ (
+      Some (ascii, symbol) ↦ [Obj [
+          ("label", Str symbol),
+          ("filterText", Str ascii),
+          ("kind", Whole 24),
+          ("sortText", Str "0"),
+          ("textEdit", edit (range_of e t (at - scalars ascii) at) symbol)]];
+      None                 ↦ [])
+
+word_before : Text → Text
+  prefix ↦ from_characters
+      (reverse (take_while (reverse (characters prefix)) (c ↦ is_letter c ∨ is_digit c ∨ c = '_')))
+
+module_name : Context × Text → Text
+  _, path  ↦ path   when is_standard_path path
+  c, path  ↦ place_below "/" c.doc.root path
+
+completion : Context × Encoding × ℤ → Json
+  c, e, at ↦ Arr
+      (special
+          ⧺ (starts_with line "use " ▷ (
+              True  ↦ modules c e at (drop line 4);
+              False ↦ without_end before "." ▷ (
+                  Some receiver ↦ members c (word_before receiver) at;
+                  None          ↦ available c e at word))))
+      where prefix  = take c.doc.content at,
+            line    = last (split prefix "\n") ▷ (Some t ↦ trim_start t; None ↦ ""),
+            word    = word_before line,
+            before  = take line (scalars line - scalars word),
+            special = symbols_for e c.doc.content line at
+
+modules : Context × Encoding × ℤ × Text → List Json
+  c, e, at, prefix ↦ map
+      (keep
+          (unique_by
+              (standard_modules ()
+                  ⧺ flat_map c.files (File path _ _ ↦ path = c.doc.path ∨ library path ▷ (
+                      True  ↦ [];
+                      False ↦ [module_name c path])))
+              (p ↦ p))
+          (path ↦ starts_with path prefix))
+      (path ↦ Obj [
+          ("label", Str path),
+          ("kind", Whole 9),
+          ("textEdit", edit (range_of e c.doc.content (at - scalars prefix) at) path)])
+
+members : Context × Text × ℤ → List Json
+  c, owner, at ↦ unique_by (qualified ⧺ records) (j ↦ get_label j)
+      where names     = c.visible ▷ (Some v ↦ names_seen v; None ↦ []),
+            qualified = flat_map names (w ↦ starts_with w (owner ⧺ ".") ▷ (
+                True  ↦ [item (drop w (scalars owner + 1)) (named_detail c w) 3];
+                False ↦ [])),
+            ty        = find_first (nearby c.locals at) (l ↦ l.name = owner) ▷ (
+                Some local ↦ local.detail;
+                None       ↦ ""),
+            records   = flat_map c.files (file ↦ flat_map (fields file) (type, name, t ↦
+                (ty = "" ∨ ty = type ∨ starts_with ty (type ⧺ " ")) ▷ (
+                    True  ↦ [item name (name ⧺ " : " ⧺ t) 5];
+                    False ↦ [])))
+
+get_label : Json → Text
+  Obj (("label", Str w) ∷ _)  ↦ w
+  _                           ↦ ""
+
+named_detail : Context × Text → Text
+  c, w ↦ key_for c.visible w ▷ (Some k ↦ detail c k; None ↦ "")
+
+standard = public_names_in ()
+
+available : Context × Encoding × ℤ × Text → List Json
+  c, e, at, prefix ↦ unique_by (local ⧺ global) get_label ⧺ imports
+      where names   = c.visible ▷ (Some v ↦ names_seen v; None ↦ map (symbols c.file) (s ↦ s.name)),
+            local   = map (nearby c.locals at) (l ↦ item l.name l.detail 6),
+            cache   = fold c.files Empty (table, File path t ds ↦
+                put table path (symbols (File path t ds))),
+            global  = map (keep names (w ↦ starts_with w prefix)) (w ↦ key_for c.visible w ▷ (
+                Some k ↦ find cache (file_in k) ▷ (
+                    Some ss ↦ find_first ss (s ↦ s.name = shown_name k) ▷ (
+                        Some s ↦ item w s.detail (s.kind ▷ (22 ↦ 4; 12 ↦ 3; 10 ↦ 13; _ ↦ 6));
+                        None   ↦ item w w 6);
+                    None    ↦ item w w 6);
+                None   ↦ item w w 6)),
+            others  = flat_map c.files (File path t ds ↦ path = c.doc.path ∨ library path ▷ (
+                True  ↦ [];
+                False ↦ [(module_name c path, exported (File path t ds))])),
+            imports = prefix = "" ▷ (
+                True  ↦ [];
+                False ↦ flat_map (others ⧺ standard) (path, ws ↦
+                    map (keep ws (w ↦ starts_with w prefix ∧ key_for c.visible w = None)) (w ↦
+                        Obj [
+                            ("label", Str w),
+                            ("detail", Str ("use " ⧺ path)),
+                            ("kind", Whole 9),
+                            (
+                                "additionalTextEdits",
+                                Arr [edit (range_of e c.doc.content 0 0)
+                                    ("use " ⧺ path ⧺ " (" ⧺ w ⧺ ")\n")])])))
+
+help : Context × ℤ → Json
+  c, at ↦ call c (reverse (keep c.marks (m ↦ m.from < at))) 0 0
+
+call : Context × List Span × ℤ × ℤ → Json
+  _, [], _, _                ↦ Null
+  c, m ∷ rest, level, count  ↦ m.token ▷ (
+      Mark ")" ↦ call c rest (level + 1) count;
+      Mark "(" ↦ call c rest (level - 1) count when level > 0;
+      _        ↦ call c rest level count when level > 0;
+      Line     ↦ Null;
+      Top      ↦ Null;
+      Mark "↦" ↦ Null;
+      Mark "," ↦ call c rest level (count + 1);
+      _        ↦ resolve_name c m ▷ (
+          Some k ↦ symbol_for c k ▷ (
+              Some s ↦ Obj [
+                  (
+                      "signatures",
+                      Arr [Obj [
+                          ("label", Str s.detail),
+                          ("parameters", Arr (map s.parameters (p ↦ Obj [("label", Str p)])))]]),
+                  ("activeSignature", Whole 0),
+                  (
+                      "activeParameter",
+                      Whole (count < #s.parameters ▷ (True ↦ count; False ↦ #s.parameters - 1)))]
+                  when s.parameters ≠ [];
+              _      ↦ call c rest level (count + 1));
+          None   ↦ call c rest level (count + 1)))

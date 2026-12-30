@@ -1,0 +1,163 @@
+gives formatting, tokens, legend
+
+use std/format/json (Json)
+use std/data/list (any, flat_map, numbered, zip, take_while)
+use std/text/text (
+    characters, split, take, drop, trim_start, lower, starts_with, is_letter, is_digit, is_space)
+use std/language/sql (sql_text_meaning)
+use syntax/extent (Span)
+use syntax/token
+use names/scope (find_type, find_tag, find_value)
+use tool/lsp/index
+use tool/lsp/positions
+use tool/lsp/diagnostics (edit)
+use format (format)
+
+common : List Char × List Char × ℤ → ℤ
+  a ∷ xs, b ∷ ys, n  ↦ common xs ys (n + 1)   when a = b
+  _, _, n            ↦ n
+
+difference : Text × Text → ℤ × ℤ × Text
+  before, after ↦ (first, scalars before - end, drop (take after (scalars after - end)) first)
+      where first = common (characters before) (characters after) 0,
+            end   = common (reverse (characters (drop before first)))
+                (reverse (characters (drop after first))) 0
+
+law difference
+  ∀ a, b. difference a b ▷ (first, end, t ↦ first ≤ end ∧ take a first ⧺ t ⧺ drop a end = b)
+
+formatting : Encoding × Text → Json
+  e, t ↦ format t ▷ (
+      after ↦ Arr [] when after = t;
+      after ↦ Arr
+          (map (keep (numbered (zip before lines)) (_, (a, b) ↦ a ≠ b)) (row, (a, b) ↦
+              difference a b ▷ (first, end, replacement ↦
+              edit
+                  (Obj [
+                      ("start", point row (width e (take a first))),
+                      ("end", point row (width e (take a end)))])
+                  replacement)))
+          when #(split t "\n") = #(split after "\n")
+          where before = split t "\n",
+                lines  = split after "\n";
+      after ↦ difference t after ▷ (first, end, replacement ↦
+          Arr [edit (range_of e t first end) replacement]);
+      ✗ _   ↦ Arr [])
+
+width : Encoding × Text → ℤ
+  e, t ↦ fold (characters t) 0 (n, c ↦ n + units e c)
+
+legend = [
+    "keyword", "operator", "type", "enumMember", "function", "parameter", "variable", "property",
+    "number", "string", "namespace", "comment"]
+
+kind : Context × Span × Token → ℤ
+  c, Span at _ (Word w), previous  ↦ previous ▷ (
+      Mark "."   ↦ 7;
+      Mark "use" ↦ 10;
+      _          ↦ any c.locals (l ↦ l.name = w ∧ l.first ≤ at ∧ at < l.end) ▷ (
+          True  ↦ 5;
+          False ↦ c.visible ▷ (
+              Some v ↦ find_value v w ▷ (Some _ ↦ 4; None ↦ 6);
+              None   ↦ 6)))
+  c, Span _ _ (Capital w), _       ↦ c.visible ▷ (
+      Some v ↦ find_tag v w ≠ None ∧ find_type v w = None ▷ (True ↦ 3; False ↦ 2);
+      None   ↦ 2)
+  _, Span _ _ (Mark w), _          ↦ any (characters w) is_letter ▷ (True ↦ 0; False ↦ 1)
+  _, Span _ _ (Number _), _        ↦ 8
+  _, Span _ _ (Point _ _), _       ↦ 8
+  _, _, _                          ↦ 9
+
+Piece  = Piece ℤ ℤ ℤ
+Cursor = Cursor {
+    row : ℤ,
+    column : ℤ,
+    at : ℤ,
+    left : List Char,
+    line : ℤ,
+    start : ℤ,
+    output : List Json}
+
+tokens : Context × Encoding → Json
+  c, e ↦ Obj [("data", Arr (reverse result.output))]
+      where initial        = Cursor 0 0 0 (characters c.doc.content) 0 0 [],
+            (result, _, _) = fold c.marks (initial, End, "") ((cursor, previous, guest), m ↦ (
+                fold (pieces c m previous guest) cursor (state, p ↦ colour e state p),
+                m.token,
+                m.token ▷ (Mark "⟦" ↦ identifier previous; Mark "⟧" ↦ ""; _ ↦ guest)))
+
+pieces : Context × Span × Token × Text → List Piece
+  _, Span a _ (Raw raw), _, guest  ↦ embedded guest raw a
+  c, m, previous, _                ↦ m.from < m.to ▷ (
+      True  ↦ [Piece m.from m.to (kind c m previous)];
+      False ↦ [])
+
+move : Encoding × Cursor × ℤ → Cursor
+  e, c, target ↦ c.left ▷ (
+      x ∷ rest ↦ move e
+          (c {
+              left = rest,
+              at = c.at + 1,
+              row = c.row + (x = '\n' ▷ (True ↦ 1; False ↦ 0)),
+              column = x = '\n' ▷ (True ↦ 0; False ↦ c.column + units e x)})
+          target
+          when c.at < target;
+      _        ↦ c)
+
+colour : Encoding × Cursor × Piece → Cursor
+  e, c, Piece a b k ↦ (last.row ≠ first.row ∨ last.column ≤ first.column) ▷ (
+      True  ↦ last;
+      False ↦ last {
+          line = first.row,
+          start = first.column,
+          output = Whole 0 ∷ Whole k ∷ Whole (last.column - first.column) ∷ Whole column
+              ∷ Whole (first.row - c.line) ∷ c.output})
+      where first  = move e c a,
+            last   = move e first b,
+            column = first.row = c.line ▷ (True ↦ first.column - c.start; False ↦ first.column)
+
+embedded : Text × Text × ℤ → List Piece
+  guest, raw, at ↦ fold (split raw "\n") (at, []) ((base, all), line ↦ (
+          base + scalars line + 1,
+          all
+              ⧺ (guest ▷ (
+                  "sql"  ↦ sql_parts line base (split (sql_text_meaning line) " ");
+                  "html" ↦ html_parts (characters line) base False False;
+                  _      ↦ [Piece base (base + scalars line) 9]))))
+      ▷ (_, pieces ↦ pieces)
+
+sql_parts : Text × ℤ × List Text → List Piece
+  _, _, []            ↦ []
+  line, base, w ∷ ws  ↦ Piece a b (sql_kind w) ∷ sql_parts (drop t (scalars w)) b ws
+      where t = trim_start line,
+            a = base + scalars line - scalars t,
+            b = a + scalars w
+
+sql_kind : Text → ℤ
+  w  ↦ 0
+      when any
+          [
+              "select", "from", "where", "as", "order", "by", "limit", "join", "on", "group",
+              "having", "insert", "into", "values", "update", "set", "delete", "returning", "and",
+              "or", "not", "null", "with", "in", "distinct", "left", "right", "case", "end",
+              "create", "table"]
+          (key ↦ key = w)
+  w  ↦ characters w ▷ (
+      c ∷ _ ↦ 8 when is_digit c;
+      c ∷ _ ↦ 9 when c = '\'';
+      c ∷ _ ↦ 7 when is_letter c;
+      _     ↦ 1)
+
+html_parts : List Char × ℤ × Bool × Bool → List Piece
+  [], _, _, _              ↦ []
+  '<' ∷ cs, at, _, _       ↦ Piece at (at + 1) 1 ∷ html_parts cs (at + 1) True True
+  '>' ∷ cs, at, _, _       ↦ Piece at (at + 1) 1 ∷ html_parts cs (at + 1) False False
+  c ∷ cs, at, inside, tag  ↦ html_parts cs (at + 1) inside tag   when is_space c ∨ c = '/'
+  c ∷ cs, at, inside, tag  ↦ Piece at next (inside ▷ (
+          True  ↦ tag ▷ (True ↦ 2; False ↦ 7);
+          False ↦ 9)) ∷ html_parts rest next inside False
+      where (rest, next) = word_end cs (at + 1)
+
+word_end : List Char × ℤ → List Char × ℤ
+  c ∷ cs, at  ↦ word_end cs (at + 1)   when is_letter c ∨ is_digit c ∨ c ∈ "-_:"
+  cs, at      ↦ (cs, at)

@@ -1,0 +1,160 @@
+gives navigation, workspace_symbols, detail, symbol_for, focused
+
+use std/format/json (Json)
+use std/text/text (holds, lower, starts_with, trim, take, drop, split_once)
+use std/data/list (any, find_first, flat_map, last)
+use tool/lsp/wire
+use tool/lsp/index
+use tool/lsp/positions
+use tool/lsp/diagnostics
+use tool/lsp/workspace
+use tool/explain (explained_code)
+use tool/show (Style)
+use tool/interface (declared)
+use tool/standard (standard_module, prelude)
+use tool/packages/resolve (source_at)
+use names/scope
+use syntax/token
+use syntax/extent
+use syntax/tree (Definition)
+use library/lines (place)
+
+Occurrence = Occurrence {path : Text, source : Text, at : ℤ, name : Text, declaration : Bool}
+
+focused : Context × ℤ → Maybe Span
+  c, at ↦ at_token c.marks at
+
+document : Context × Text → Maybe File
+  c, path ↦ find_first c.files (File name _ _ ↦ name = path)
+
+symbol_for : Context × Text → Maybe Symbol
+  c, k ↦ document c (file_in k) ▷ (
+      Some file ↦ find_first (symbols file) (s ↦ s.name = shown_name k);
+      None      ↦ None)
+
+detail : Context × Text → Text
+  c, k ↦ symbol_for c k ▷ (Some s ↦ s.detail when s.detail ≠ s.name; _ ↦ label_for c k)
+
+description : Context × Text → Text
+  c, k ↦ library path ▷ (
+      True  ↦ find_first (declared text []) (name, _ ↦ name = shown_name k) ▷ (
+          Some (_, line) ↦ line;
+          None           ↦ detail c k)
+          where text = path = prelude_name ▷ (
+                    True  ↦ prelude;
+                    False ↦ standard_module path ▷ (Some t ↦ t; None ↦ ""));
+      False ↦ detail c k)
+      where path = file_in k
+
+hover : Context × Span → Text
+  c, m ↦ (word, resolve_name c m) ▷ (
+      _, Some k ↦ split_once (shown_name k) "#" ▷ (
+          Some _ ↦ local_detail c m word;
+          None   ↦ description c k);
+      _, None   ↦ explained_code Plain word ▷ (text ↦ text; ✗ _ ↦ type_at c m.from)
+          when holds word "_";
+      _, None   ↦ type_at c m.from)
+      where word = identifier m.token
+
+local_detail : Context × Span × Text → Text
+  c, m, w ↦ find_first (nearby c.locals m.from) (l ↦ l.name = w) ▷ (
+      Some l ↦ w ⧺ " : " ⧺ l.detail when l.detail ≠ "";
+      _      ↦ type_at c m.from)
+
+target : Context × Text → Maybe Occurrence
+  c, key ↦ find_first c.locals (l ↦ l.name ⧺ "#" ⧺ decimal l.at ⧺ "@" ⧺ c.doc.path = key) ▷ (
+      Some local ↦ Some (Occurrence c.doc.path c.doc.content local.at local.name True);
+      None       ↦ document c (file_in key) ▷ (
+          Some (File path t ds) ↦ symbol_for c key ▷ (
+              Some s ↦ Some (Occurrence path t s.at s.name True);
+              None   ↦ None);
+          None                  ↦ None))
+
+references : Context × Text × Occurrence × File → List Occurrence
+  c, k, origin, File path t ds  ↦ []
+      when library path ∨ ¬ holds t origin.name ∨ holds k "#" ∧ path ≠ origin.path
+  c, k, origin, File path t ds  ↦ map
+      (keep marks (s ↦ identifier s.token = origin.name ∧ resolve_name here s = Some k))
+      (s ↦ Occurrence path t s.from origin.name (origin.path = path ∧ origin.at = s.from))
+      where file  = File path t ds,
+            marks = spans t,
+            here  = c {
+                file,
+                doc = c.doc {path, content = t},
+                marks,
+                visible = visible c.scopes file,
+                locals = locals file marks}
+
+range : Encoding × Occurrence → Json
+  e, o ↦ range_of e o.source o.at (o.at + scalars o.name)
+
+located : Encoding × Context × Occurrence → Json
+  e, c, o ↦ location (source_at c.space.project.libraries o.path) (range e o)
+
+valid : Text × Text → Bool
+  before, after ↦
+      (keep (spans before) (m ↦ m.from < m.to), keep (spans after) (m ↦ m.from < m.to)) ▷ (
+          [Span _ _ (Word _)], [Span _ _ (Word w)]       ↦ w = after;
+          [Span _ _ (Capital _)], [Span _ _ (Capital w)] ↦ w = after;
+          _, _ ↦ False)
+
+conflict : Context × List Occurrence × Text × File → Bool
+  c, os, name, File path t ds  ↦ False   when ¬ any os (o ↦ path = o.path)
+  c, os, name, File path t ds  ↦ key_for (visible c.scopes file) name ≠ None
+      ∨ any (locals file (spans t)) (l ↦
+          l.name = name ∧ any os (o ↦ path = o.path ∧ l.first ≤ o.at ∧ o.at < l.end))
+      where file = File path t ds
+
+navigation : Context × Encoding × Text × Json × ℤ → Json ✗ Text
+  c, e, "textDocument/documentSymbol", _, _  ↦ Arr
+      (map (symbols c.file) (s ↦ Obj [
+          ("name", Str s.name),
+          ("kind", Whole s.kind),
+          ("detail", Str s.detail),
+          ("range", range_of e c.doc.content s.at (s.at + scalars s.name)),
+          ("selectionRange", range_of e c.doc.content s.at (s.at + scalars s.name))]))
+  c, e, method, params, at                   ↦ focused c at ▷ (
+      Some m ↦ hover c m ▷ (
+          ""   ↦ Null;
+          text ↦ Obj [
+              ("contents", Obj [("kind", Str "plaintext"), ("value", Str text)]),
+              ("range", range_of e c.doc.content m.from m.to)])
+          when method = "textDocument/hover";
+      Some m ↦ resolve_name c m ▷ (
+          Some k ↦ target c k ▷ (Some origin ↦ on_name c e method params k origin; None ↦ Null);
+          None   ↦ Null);
+      None   ↦ Null)
+
+on_name : Context × Encoding × Text × Json × Text × Occurrence → Json ✗ Text
+  c, e, "textDocument/definition", _, _, origin         ↦ library origin.path ▷ (
+      True  ↦ Null;
+      False ↦ located e c origin)
+  c, e, "textDocument/documentHighlight", _, k, origin  ↦
+      Arr
+          (map (references c k origin c.file) (o ↦
+              Obj [("range", range e o), ("kind", Whole (o.declaration ▷ (True ↦ 3; False ↦ 2)))]))
+  c, e, method, params, k, origin                       ↦ method ▷ (
+      "textDocument/references" ↦ Arr
+          (map
+              (keep os (o ↦
+                  ¬ o.declaration ∨ get (get params "context") "includeDeclaration" = Flag True))
+              (o ↦ located e c o));
+      "textDocument/rename"     ↦ changes (map os (o ↦ (o.path, edit (range e o) name)))
+          when ¬ library origin.path
+              ∧ valid origin.name name
+              ∧ os ≠ []
+              ∧ ¬ any c.files (file ↦ conflict c os name file);
+      "textDocument/rename"     ✗
+          "Choose an unused name of the same kind in editable project files.";
+      _                         ↦ Null)
+      where os   = flat_map c.files (file ↦ references c k origin file),
+            name = string params "newName"
+
+workspace_symbols : Encoding × List File × Text → List Json
+  e, files, query ↦ flat_map files (File path t ds ↦ library path ▷ (
+      True  ↦ [];
+      False ↦ map (keep (symbols (File path t ds)) (s ↦ holds (lower s.name) (lower query))) (s ↦
+          Obj [
+              ("name", Str s.name),
+              ("kind", Whole s.kind),
+              ("location", location path (range_of e t s.at (s.at + scalars s.name)))])))
