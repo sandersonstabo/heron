@@ -109,7 +109,7 @@ heard : Side × quic.Event → Side
       _ ↦ s)
 
 is_server : Side → Bool
-  s ↦ s.quic.serves
+  s ↦ quic.is_server s.quic
 `;
 
 describe.each(["debug", "release"])("QUIC in a %s build", (profile) => {

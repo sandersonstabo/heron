@@ -126,7 +126,7 @@ answered : Peer × h3.Event × ℤ → Peer
       h3.Requested id ask ↦ p {bodies = put p.bodies (key_of id) [], lines = p.lines ⧺ ask.method ⧺ " " ⧺ ask.path ⧺ "\\n"};
       h3.Answered _ r ↦ p {lines = p.lines ⧺ decimal r.status ⧺ " " ⧺ (field r.fields "content-type" ▷ (Some t ↦ t; None ↦ "")) ⧺ "\\n"};
       h3.Content id b ↦ p {bodies = put p.bodies (key_of id) (body p id ⧺ b)};
-      h3.Done id ↦ p.quic.serves ▷ (True ↦ replied p id now; False ↦ p {lines = p.lines ⧺ decimal (#(body p id)) ⧺ (body p id = content (#(body p id)) ▷ (True ↦ " right\\n"; False ↦ " wrong\\n")), waits = p.waits - 1} ▷ (p ↦ p.waits = 0 ▷ (True ↦ p {quic = quic.close p.quic 256 "" now}; False ↦ p)));
+      h3.Done id ↦ quic.is_server p.quic ▷ (True ↦ replied p id now; False ↦ p {lines = p.lines ⧺ decimal (#(body p id)) ⧺ (body p id = content (#(body p id)) ▷ (True ↦ " right\\n"; False ↦ " wrong\\n")), waits = p.waits - 1} ▷ (p ↦ p.waits = 0 ▷ (True ↦ p {quic = quic.close p.quic 256 "" now}; False ↦ p)));
       h3.Broken _ why ↦ p {lines = p.lines ⧺ why ⧺ "\\n"};
       _ ↦ p)
 
