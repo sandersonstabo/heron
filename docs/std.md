@@ -249,7 +249,7 @@ settings_from : List Text → Settings ✗ Text
 | `protocol/dns` | DNS messages with every common kind of record, names, EDNS, and what a DNSSEC signature covers |
 | `protocol/http` | A server with a request deadline (`serving_within` in milliseconds) and raw `Request.content` alongside UTF-8 `body`, and a client for `http://` and `https://`: `fetch` and `ask_for` for text, `ask_bytes` for bytes, `ask_within` for bytes up to a limit |
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
-| `protocol/mqtt` | MQTT 3.1.1 and 5: packets, topics, and delivery at each level. The writer refuses properties on MQTT 3 packets, including wills, with `BadPacket` |
+| `protocol/mqtt` | MQTT 3.1.1 and 5: packets, topics, and delivery at each level. Start with `session` for MQTT 3 or `session_for V5` for MQTT 5. MQTT 3 answers unknown packet ids without a reason code. Its `send` returns `None` for an invalid topic, an oversized message or properties. Its writer refuses properties, including wills, with `BadPacket` |
 | `protocol/mysql` | MySQL as a state machine: login, also with the password sealed by the server's key (`seal`), queries, prepared statements, and values as text and as bytes |
 | `protocol/oauth` | OAuth 2 and OpenID Connect for both sides: asking with PKCE, every grant, tokens, devices, discovery and proofs of a key |
 | `protocol/postgres` | PostgreSQL: login, simple and prepared queries, copying, notices, and values as text and as bytes |

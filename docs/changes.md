@@ -21,7 +21,8 @@
   `pack_block` now returns `TooLarge` above 2³¹ − 1 bytes. Zstandard uses
   raw blocks beyond that limit and keeps the full frame length.
 - The MQTT 3 writer returns `BadPacket` for MQTT 5 properties, including
-  those on a will. Choose MQTT 5 to send them.
+  those on a will. Use `session_for V5` to send them. The default MQTT 3
+  session now answers unknown packet ids without MQTT 5 reason codes.
 - Running `heron fmt` from a parent directory now finds guest readers
   and their packages in nested projects.
 
