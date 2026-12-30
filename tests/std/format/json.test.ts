@@ -78,7 +78,7 @@ depth : Tree → ℤ
 
 test("a late tag visits each layer once even when the recursive field comes first", () => {
   const file = "src/std/format/read.heron";
-  const reader = readFileSync("src/std/format/json/read.heron", "utf8").replace("\nbyte :", count_bytes);
+  const reader = readFileSync("src/std/format/inner/json/read.heron", "utf8").replace("\nbyte :", count_bytes);
   const program = build(join(write_files({ [file]: reader + tree }), file), "build");
   const visits = (depth: number) => {
     const input = '{"next":'.repeat(depth) + '"Leaf"' + ',"size":1,"tag":"Node"}'.repeat(depth);
@@ -113,7 +113,7 @@ test.each(profiles)("JSON keys and values keep their exact escaping across word 
   expect(ran(profile, writing, input)).toBe(expected);
 });
 
-const scan = String.raw`use std/format/json/read (end_of_run)
+const scan = String.raw`use std/format/inner/json/read (end_of_run)
 use std/text/text (split)
 
 main : Text → Text
@@ -128,6 +128,6 @@ test.each(profiles)("the first JSON string stop is exact in every lane in %s", (
   );
   const inputs = [...fields, ...controls, prefix, prefix + "#]" + prefix];
   const expected = inputs.map((s) => Buffer.byteLength(s.split(/[\u0000-\u001f"\\]/u, 1)[0]!) + 1);
-  const output = ran(profile, scan, inputs.map((s) => ":" + s).join("\uffff"));
+  const output = ran(profile, scan, inputs.map((s) => ":" + s).join("\uffff"), "std/format/inner/json/read.heron");
   expect(output.split(" ").map(Number)).toEqual(expected);
 });

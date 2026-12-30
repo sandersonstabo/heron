@@ -41,10 +41,10 @@ test.each(["debug", "release"])(
       "t",
       "trim (trim t)",
       "decimal (scalars t + 1)",
-      "decimal (huffman_size (bytes t))",
+      "to_base64 (bytes t)",
     ]) {
       const file = program(
-        `use std/text/text (trim)\nuse std/http/huffman (huffman_size)\n\nmain : Text → Text\n  t ↦ ${body}\n`,
+        `use std/text/text (trim)\nuse std/encoding/base64 (to_base64)\n\nmain : Text → Text\n  t ↦ ${body}\n`,
       );
       expect(compare_builds(file, profile)).toBe(0);
     }

@@ -22,7 +22,7 @@ use std/system/entropy
 use std/system/tcp
 use std/tls/certified
 use std/tls/connection as tls
-use std/tls/handshake as shake
+use std/tls/config as shake
 
 settings : Array Hidden × List shake.Group → shake.Config
   seed, groups ↦ usual_config (certificates_in "${quoted(certificate)}" ▷ (roots ↦ roots; ✗ _ ↦ [])) 1800000000000 seed ▷ (config ↦

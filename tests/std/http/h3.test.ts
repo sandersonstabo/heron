@@ -16,13 +16,12 @@ use std/http/message
 use std/number/integer (whole)
 use std/protocol/ip
 use std/quic/connection as quic
-use std/quic/frame (usual_parameters)
-use std/quic/packet as wire
-use std/quic/recovery (Control)
+use std/quic/settings (Control, usual_parameters)
+use std/quic/header as wire
 use std/system/clock
 use std/system/entropy
 use std/system/udp
-use std/tls/handshake as shake
+use std/tls/config as shake
 use std/tls/schedule (Suite)
 
 Peer = Peer {quic : quic.Quic, web : h3.H3, later : List h3.Act, due : ℤ, bodies : Table (Array Byte), lines : Text, waits : ℤ}

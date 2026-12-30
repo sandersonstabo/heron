@@ -97,7 +97,7 @@ use std/data/bytes (joined)
 use std/hash/blocks (Hidden)
 use std/encoding/hex
 use std/number/integer (whole)
-use std/ssh/cipher
+use std/ssh/algorithms
 use std/ssh/connection as ssh
 use std/ssh/keys
 use std/ssh/sftp as sftp

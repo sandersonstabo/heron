@@ -1,8 +1,8 @@
-gives Version ⊎, Kind ⊎, Packet ⊎, Keys ⊎, Shape ⊎, NotQuic ⊎, Unreadable ⊎, version_number,
-    version_from, packet_at, initial_keys, keys_for, next_secret, renewed, packet_sealed,
+gives Keys ⊎, Shape ⊎, Unreadable ⊎, initial_keys, keys_for, next_secret, renewed, packet_sealed,
     packet_opened, number_size, head_size, retry_bytes, is_own_retry, negotiation_bytes,
     versions_offered, reset_bytes
 
+use std/quic/header
 use std/crypto/aes
 use std/crypto/aes_gcm as gcm
 use std/crypto/chacha20 as chacha
@@ -11,25 +11,13 @@ use std/data/bytes (big_bytes, joined)
 use std/inner/numbers (big_number, little_number)
 use std/encoding/hex
 use std/hash/blocks (Hidden)
-use std/quic/varint
+use std/quic/inner/varint
 use std/inner/labels
 use std/tls/schedule
 
-Version    = One ⊎ Two
-Kind       = Initial ⊎ Early ⊎ Handshake ⊎ Retry ⊎ Negotiation ⊎ Short
-Packet     = Packet {
-    kind : Kind,
-    version : ℤ,
-    to : Array Byte,
-    from : Array Byte,
-    token : Array Byte,
-    start : ℤ,
-    number_at : ℤ,
-    end : ℤ}
 Keys       = Keys {sealing : Sealing, hides : Array Hidden}
 Word       = 0‥4294967295
 Shape      = Long Kind Version (Array Byte) (Array Byte) (Array Byte) ⊎ Brief (Array Byte) Bool Bool
-NotQuic    = NotQuic
 Unreadable = Unreadable ⊎ BadReserved
 
 salt_one : Array Byte = [
@@ -54,15 +42,6 @@ retry_nonce_two : Array Byte =
 
 nothing : Array Byte = []
 
-version_number : Version → ℤ
-  One  ↦ 1
-  Two  ↦ 0x6B3343CF
-
-version_from : ℤ → Maybe Version
-  1           ↦ Some One
-  0x6B3343CF  ↦ Some Two
-  _           ↦ None
-
 prefix : Version → Text
   One  ↦ "quic "
   Two  ↦ "quicv2 "
@@ -76,75 +55,6 @@ kind_bits : Version × Kind → ℤ
   Two, Early      ↦ 2
   Two, Handshake  ↦ 3
   Two, _          ↦ 0
-
-kind_from : ℤ × ℤ → Kind
-  0x6B3343CF, bits  ↦ bits ▷ (1 ↦ Initial; 2 ↦ Early; 3 ↦ Handshake; _ ↦ Retry)
-  _, bits           ↦ bits ▷ (0 ↦ Initial; 1 ↦ Early; 2 ↦ Handshake; _ ↦ Retry)
-
-id_at : Array Byte × ℤ → Array Byte × ℤ ✗ NotQuic
-  b, at ↦ at ≥ #b ∨ at < 0 ▷ (
-      True  ✗ NotQuic;
-      False ↦ item_at b at ▷ (size ↦ at + 1 + size > #b ▷ (
-          True  ✗ NotQuic;
-          False ↦ (part b (at + 1) size, at + 1 + size))))
-
-number_after : Array Byte × ℤ → ℤ × ℤ ✗ NotQuic
-  b, at ↦ var_at b at ▷ (n, at ↦ (n, at); ✗ CutShort ✗ NotQuic)
-
-packet_at : Array Byte × ℤ × ℕ → Packet ✗ NotQuic
-  b, at, id_size ↦ at < 0 ∨ at ≥ #b ▷ (
-      True  ✗ NotQuic;
-      False ↦ item_at b at < 128 ▷ (
-          True  ↦ at + 1 + id_size + 20 > #b ▷ (
-              True  ✗ NotQuic;
-              False ↦ Packet {
-                  kind = Short,
-                  version = 0,
-                  to = part b (at + 1) id_size,
-                  from = nothing,
-                  token = nothing,
-                  start = at,
-                  number_at = at + 1 + id_size,
-                  end = #b});
-          False ↦ at + 6 > #b ▷ (True ✗ NotQuic; False ↦ long_at b at (big_number b (at + 1) 4))))
-
-long_at : Array Byte × ℤ × ℤ → Packet ✗ NotQuic
-  b, at, version ↦
-      id_at b (at + 5) ▷ (to, next ↦
-      id_at b next ▷ (from, next ↦
-      Packet {
-              kind = Negotiation,
-              version,
-              to,
-              from,
-              token = nothing,
-              start = at,
-              number_at = next,
-              end = #b}
-          ▷ (packet ↦ version = 0 ▷ (
-              True  ↦ packet;
-              False ↦ version_from version = None ▷ (
-                  True  ↦ packet {kind = Initial, token = nothing};
-                  False ↦ #to > 20 ∨ #from > 20 ▷ (
-                      True  ✗ NotQuic;
-                      False ↦ kind_from version (item_at b at / 16 mod 4) ▷ (
-                          Retry   ↦ #b - next < 16 ▷ (
-                              True  ✗ NotQuic;
-                              False ↦ packet {
-                                  kind = Retry,
-                                  token = part b next (#b - next - 16),
-                                  number_at = #b - 16});
-                          Initial ↦ number_after b next ▷ (size, next ↦ next + size > #b ▷ (
-                              True  ✗ NotQuic;
-                              False ↦ with_length b
-                                  (packet {kind = Initial, token = part b next size})
-                                  (next + size)));
-                          kind    ↦ with_length b (packet {kind}) next)))))))
-
-with_length : Array Byte × Packet × ℤ → Packet ✗ NotQuic
-  b, packet, at ↦ number_after b at ▷ (size, next ↦ size < 20 ∨ next + size > #b ▷ (
-      True  ✗ NotQuic;
-      False ↦ packet {number_at = next, end = next + size}))
 
 initial_keys : Version × Array Byte × Bool → Keys
   version, id, by_server ↦ extracted Aes128

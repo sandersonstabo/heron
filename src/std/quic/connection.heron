@@ -2,6 +2,8 @@ gives Quic ⊎, Settings ⊎, Event ⊎, Memory ⊎, Outgoing ⊎, NotNow ⊎, u
     hear, pass_time, outcome, open_stream, send, consumed, reset, stop, send_message, message_room,
     ping, renew_keys, move_to, give_token, close, export, own_ids, is_opened, is_done
 
+use std/tls/config
+use std/quic/settings
 use std/data/bytes (joined)
 use std/data/list (any, is_empty, try_fold, try_map)
 use std/data/map as tree
@@ -10,15 +12,16 @@ use std/data/ranges
 use std/hash/blocks (Hidden)
 use std/number/integer (larger, smaller)
 use std/protocol/ip (Place)
-use std/quic/frame
-use std/quic/packet as wire
-use std/quic/packet (Keys, Packet, Version)
-use std/quic/recovery
-use std/quic/stream
-use std/quic/varint (Var)
-use std/tls/handshake as shake
-use std/tls/handshake (Alert, Config, Meeting, Resumption)
-use std/tls/message (extension)
+use std/quic/inner/frame
+use std/quic/inner/packet as wire
+use std/quic/inner/packet (Keys)
+use std/quic/header (Packet, Version)
+use std/quic/header as header
+use std/quic/inner/recovery
+use std/quic/inner/stream
+use std/quic/inner/varint (Var)
+use std/tls/inner/handshake as shake
+use std/tls/inner/message (extension)
 use std/tls/schedule (Suite, spread)
 
 Settings = Settings {
@@ -294,7 +297,7 @@ connect : Settings × Version × Text × Memory × Bool × Place × ℤ → Quic
               ▷ (✗ Fault _ _ why ✗ Alert 80 why))))
 
 accept : Settings × Packet × Maybe (Array Byte) × Place × ℤ → Quic ✗ NotNow
-  settings, packet, asked_first, place, now ↦ wire.version_from packet.version ▷ (
+  settings, packet, asked_first, place, now ↦ header.version_from packet.version ▷ (
       None         ✗ NotNow "this version is not known";
       Some version ↦
           settings.limits {
@@ -497,7 +500,7 @@ hear : Quic × Place × Array Byte × ℤ → Quic
       _                   ↦ c)
 
 each_seen : Array Byte × ℤ × Quic → Bool
-  b, at, c ↦ wire.packet_at b at id_size ▷ (packet ↦ is_own c packet.to; ✗ wire.NotQuic ↦ False)
+  b, at, c ↦ header.packet_at b at id_size ▷ (packet ↦ is_own c packet.to; ✗ header.NotQuic ↦ False)
 
 with_heard : Quic × Place × ℤ → Quic
   c, place, size ↦ place = c.path.place ▷ (
@@ -523,9 +526,9 @@ each_packet : Quic × Place × Array Byte × ℤ × ℤ → Quic
   shrinks c, _, b, at, _ ↦ (held_size c.held + #b - at, #b - at, 3)
   c, place, b, at, now  ↦ at ≥ #b ∨ ¬ is_going c ▷ (
       True  ↦ c;
-      False ↦ wire.packet_at b at id_size ▷ (
-          packet         ↦ each_packet (one_packet c place b packet now) place b packet.end now;
-          ✗ wire.NotQuic ↦ was_forgotten c b now))
+      False ↦ header.packet_at b at id_size ▷ (
+          packet           ↦ each_packet (one_packet c place b packet now) place b packet.end now;
+          ✗ header.NotQuic ↦ was_forgotten c b now))
 
 was_forgotten : Quic × Array Byte × ℤ → Quic
   c, b, now ↦ #b < 21
@@ -541,17 +544,17 @@ one_packet : Quic × Place × Array Byte × Packet × ℤ → Quic
   shrinks c, _, _, packet, _ ↦
       (held_size c.held + packet.end - packet.start, packet.end - packet.start, 2)
   c, place, b, packet, now  ↦ packet.kind ▷ (
-      wire.Negotiation ↦ c.serves ∨ c.heard_any ∨ ¬ is_own c packet.to ▷ (
+      header.Negotiation ↦ c.serves ∨ c.heard_any ∨ ¬ is_own c packet.to ▷ (
           True  ↦ c;
           False ↦ wire.versions_offered b packet ▷ (versions ↦
-              keep versions (v ↦ v = wire.version_number c.version) ≠ [] ▷ (
+              keep versions (v ↦ v = header.version_number c.version) ≠ [] ▷ (
                   True  ↦ c;
                   False ↦ (tell c (Versions versions)) {status = Over})));
-      wire.Retry       ↦ on_retry c b packet;
-      _                ↦ ¬ is_own c packet.to
-              ∨ packet.kind ≠ wire.Short ∧ packet.version ≠ wire.version_number c.version
+      header.Retry       ↦ on_retry c b packet;
+      _                  ↦ ¬ is_own c packet.to
+              ∨ packet.kind ≠ header.Short ∧ packet.version ≠ header.version_number c.version
           ▷ (
-              True  ↦ packet.kind = wire.Short ▷ (True ↦ was_forgotten c b now; False ↦ c);
+              True  ↦ packet.kind = header.Short ▷ (True ↦ was_forgotten c b now; False ↦ c);
               False ↦ keys_in c packet ▷ (level, keys ↦ (space c level).closed ▷ (
                   True  ↦ c;
                   False ↦ keys ▷ (
@@ -563,10 +566,10 @@ one_packet : Quic × Place × Array Byte × Packet × ℤ → Quic
 
 keys_in : Quic × Packet → Level × Maybe Keys
   c, packet ↦ packet.kind ▷ (
-      wire.Initial   ↦ (First, c.first.reads);
-      wire.Handshake ↦ (Hands, c.hands.reads);
-      wire.Early     ↦ (Main, c.early_reads);
-      _              ↦ (Main, c.done ▷ (True ↦ c.main.reads; False ↦ None)))
+      header.Initial   ↦ (First, c.first.reads);
+      header.Handshake ↦ (Hands, c.hands.reads);
+      header.Early     ↦ (Main, c.early_reads);
+      _                ↦ (Main, c.done ▷ (True ↦ c.main.reads; False ↦ None)))
 
 on_retry : Quic × Array Byte × Packet → Quic
   c, b, packet ↦ c.serves
@@ -574,7 +577,7 @@ on_retry : Quic × Array Byte × Packet → Quic
           ∨ c.retry_from ≠ None
           ∨ ¬ is_own c packet.to
           ∨ #packet.token = 0
-          ∨ packet.version ≠ wire.version_number c.version
+          ∨ packet.version ≠ header.version_number c.version
           ∨ ¬ wire.is_own_retry c.version c.first_to b packet
       ▷ (
           True  ↦ c;
@@ -614,7 +617,7 @@ opened_packet : Quic × Place × Array Byte × Packet × Level × Keys × ℤ �
                       frames_in content ▷ (
                           frames              ↦ taken c place packet level number newest frames now;
                           ✗ BadFrame code why ↦ failed c code why now)));
-              None                           ↦ packet.kind = wire.Short ▷ (
+              None                           ↦ packet.kind = header.Short ▷ (
                   True  ↦ was_forgotten c b now;
                   False ↦ c))))
 
@@ -624,11 +627,11 @@ is_ancient : Ranges × ℤ → Bool
 readable : Quic × Packet × Array Byte × Keys × ℤ → Maybe (Array Byte × ℤ × Bool)
   c, packet, b, keys, newest ↦ wire.packet_opened keys b packet newest ▷ (
       content, number, head ↦ c.traffic ▷ (
-          Some t ↦ packet.kind = wire.Short ∧ (item_at head 0 / 4 mod 2 = 1) ≠ t.in_phase ▷ (
+          Some t ↦ packet.kind = header.Short ∧ (item_at head 0 / 4 mod 2 = 1) ≠ t.in_phase ▷ (
               True  ↦ None;
               False ↦ Some (content, number, False));
           None   ↦ Some (content, number, False));
-      ✗ _                   ↦ packet.kind ≠ wire.Short ▷ (
+      ✗ _                   ↦ packet.kind ≠ header.Short ▷ (
           True  ↦ None;
           False ↦ c.traffic ▷ (
               Some t ↦ wire.packet_opened t.next b packet newest ▷ (
@@ -686,7 +689,7 @@ taken : Quic × Place × Packet × Level × ℤ × ℤ × List Frame × ℤ → 
               each_heard c place packet level frames now ▷ (
                   c                  ↦ (c.serves
                               ∧ level = Main
-                              ∧ packet.kind = wire.Short
+                              ∧ packet.kind = header.Short
                               ∧ place ≠ c.path.place
                               ∧ number > newest
                               ∧ any frames (f ↦ ¬ is_probing f)
@@ -745,7 +748,7 @@ let_in : Quic × ℤ → Quic
               each_packet c c.path.place b 0 now)))
 
 can_read : Quic × Array Byte → Bool
-  c, b ↦ wire.packet_at b 0 id_size ▷ (
+  c, b ↦ header.packet_at b 0 id_size ▷ (
       packet ↦ keys_in c packet ▷ (_, Some _ ↦ True; level, None ↦ (space c level).closed);
       ✗ _    ↦ True)
 
@@ -755,14 +758,14 @@ each_heard : Quic × Place × Packet × Level × List Frame × ℤ → Quic ✗ 
       True  ↦ each_heard (one_frame c place packet level frame now) place packet level rest now;
       False ✗ Fault 10 0 "a frame came in the wrong packet")
 
-may_come : wire.Kind × Frame → Bool
+may_come : header.Kind × Frame → Bool
   kind, frame ↦ frame ▷ (
       Ping          ↦ True;
       Closing _ _ _ ↦ True;
-      Ack _ _ _     ↦ kind ≠ wire.Early;
-      Crypto _ _    ↦ kind ≠ wire.Early;
-      _             ↦ kind = wire.Short
-          ∨ kind = wire.Early
+      Ack _ _ _     ↦ kind ≠ header.Early;
+      Crypto _ _    ↦ kind ≠ header.Early;
+      _             ↦ kind = header.Short
+          ∨ kind = header.Early
               ∧ (frame ▷ (
                   NewToken _ ↦ False;
                   Response _ ↦ False;
@@ -1383,12 +1386,12 @@ plan_of : Quic × Level × Keys × Bool × Array Byte × List Frame → Plan
 
 shape_of : Quic × Level × Bool → wire.Shape
   c, level, early ↦ (c.ids ▷ (one ∷ _ ↦ one.id; [] ↦ nothing)) ▷ (own ↦ level ▷ (
-      First ↦ wire.Long wire.Initial c.version (peer_id c) (id_named c.settings 0) (c.serves ▷ (
+      First ↦ wire.Long header.Initial c.version (peer_id c) (id_named c.settings 0) (c.serves ▷ (
           True  ↦ nothing;
           False ↦ c.token));
-      Hands ↦ wire.Long wire.Handshake c.version (peer_id c) (id_named c.settings 0) nothing;
+      Hands ↦ wire.Long header.Handshake c.version (peer_id c) (id_named c.settings 0) nothing;
       Main  ↦ early ▷ (
-          True  ↦ wire.Long wire.Early c.version (peer_id c) own nothing;
+          True  ↦ wire.Long header.Early c.version (peer_id c) own nothing;
           False ↦ wire.Brief (peer_id c) False (c.traffic ▷ (Some t ↦ t.out_phase; None ↦ False)))))
 
 plan_size : Plan → ℤ

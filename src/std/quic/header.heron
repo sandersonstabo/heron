@@ -1,0 +1,97 @@
+gives Version ⊎, Kind ⊎, Packet ⊎, NotQuic ⊎, packet_at, version_number, version_from
+
+use std/quic/inner/varint
+use std/inner/numbers (big_number)
+
+Version = One ⊎ Two
+Kind    = Initial ⊎ Early ⊎ Handshake ⊎ Retry ⊎ Negotiation ⊎ Short
+Packet  = Packet {
+    kind : Kind,
+    version : ℤ,
+    to : Array Byte,
+    from : Array Byte,
+    token : Array Byte,
+    start : ℤ,
+    number_at : ℤ,
+    end : ℤ}
+NotQuic = NotQuic
+
+nothing : Array Byte = []
+
+kind_from : ℤ × ℤ → Kind
+  0x6B3343CF, bits  ↦ bits ▷ (1 ↦ Initial; 2 ↦ Early; 3 ↦ Handshake; _ ↦ Retry)
+  _, bits           ↦ bits ▷ (0 ↦ Initial; 1 ↦ Early; 2 ↦ Handshake; _ ↦ Retry)
+
+id_at : Array Byte × ℤ → Array Byte × ℤ ✗ NotQuic
+  b, at ↦ at ≥ #b ∨ at < 0 ▷ (
+      True  ✗ NotQuic;
+      False ↦ item_at b at ▷ (size ↦ at + 1 + size > #b ▷ (
+          True  ✗ NotQuic;
+          False ↦ (part b (at + 1) size, at + 1 + size))))
+
+number_after : Array Byte × ℤ → ℤ × ℤ ✗ NotQuic
+  b, at ↦ var_at b at ▷ (n, at ↦ (n, at); ✗ CutShort ✗ NotQuic)
+
+packet_at : Array Byte × ℤ × ℕ → Packet ✗ NotQuic
+  b, at, id_size ↦ at < 0 ∨ at ≥ #b ▷ (
+      True  ✗ NotQuic;
+      False ↦ item_at b at < 128 ▷ (
+          True  ↦ at + 1 + id_size + 20 > #b ▷ (
+              True  ✗ NotQuic;
+              False ↦ Packet {
+                  kind = Short,
+                  version = 0,
+                  to = part b (at + 1) id_size,
+                  from = nothing,
+                  token = nothing,
+                  start = at,
+                  number_at = at + 1 + id_size,
+                  end = #b});
+          False ↦ at + 6 > #b ▷ (True ✗ NotQuic; False ↦ long_at b at (big_number b (at + 1) 4))))
+
+long_at : Array Byte × ℤ × ℤ → Packet ✗ NotQuic
+  b, at, version ↦
+      id_at b (at + 5) ▷ (to, next ↦
+      id_at b next ▷ (from, next ↦
+      Packet {
+              kind = Negotiation,
+              version,
+              to,
+              from,
+              token = nothing,
+              start = at,
+              number_at = next,
+              end = #b}
+          ▷ (packet ↦ version = 0 ▷ (
+              True  ↦ packet;
+              False ↦ version_from version = None ▷ (
+                  True  ↦ packet {kind = Initial, token = nothing};
+                  False ↦ #to > 20 ∨ #from > 20 ▷ (
+                      True  ✗ NotQuic;
+                      False ↦ kind_from version (item_at b at / 16 mod 4) ▷ (
+                          Retry   ↦ #b - next < 16 ▷ (
+                              True  ✗ NotQuic;
+                              False ↦ packet {
+                                  kind = Retry,
+                                  token = part b next (#b - next - 16),
+                                  number_at = #b - 16});
+                          Initial ↦ number_after b next ▷ (size, next ↦ next + size > #b ▷ (
+                              True  ✗ NotQuic;
+                              False ↦ with_length b
+                                  (packet {kind = Initial, token = part b next size})
+                                  (next + size)));
+                          kind    ↦ with_length b (packet {kind}) next)))))))
+
+with_length : Array Byte × Packet × ℤ → Packet ✗ NotQuic
+  b, packet, at ↦ number_after b at ▷ (size, next ↦ size < 20 ∨ next + size > #b ▷ (
+      True  ✗ NotQuic;
+      False ↦ packet {number_at = next, end = next + size}))
+
+version_number : Version → ℤ
+  One  ↦ 1
+  Two  ↦ 0x6B3343CF
+
+version_from : ℤ → Maybe Version
+  1           ↦ Some One
+  0x6B3343CF  ↦ Some Two
+  _           ↦ None
