@@ -1,6 +1,6 @@
 gives Number, Version ⊎, Packet ⊎, Message ⊎, Will ⊎, Choice ⊎, Property ⊎, Held ⊎, BadPacket ⊎,
     Reader, Session, Event ⊎, reader, speaks, read_more, packet_bytes, topic_fits, is_topic,
-    is_filter, session, send, heard, sent_again, message
+    is_filter, session, session_for, send, heard, sent_again, message
 
 use std/data/arriving
 use std/data/list (every)
@@ -56,7 +56,11 @@ BadPacket = BadPacket Text
 Reader    = Reader {version : Version, largest : ℤ, arriving : Arriving}
 Stage     = AwaitsDone Message ⊎ AwaitsReceived Message ⊎ AwaitsComplete
 Event     = Arrived Message ⊎ Settled Number Byte
-Session   = Session {next : Number, sending : Map Number Stage, seen : Map Number 𝟙}
+Session   = Session {
+    version : Version,
+    next : Number,
+    sending : Map Number Stage,
+    seen : Map Number 𝟙}
 
 nothing : Array Byte = []
 
@@ -519,9 +523,19 @@ message : Text × Array Byte × (0‥2) → Message
       id = 0,
       properties = []}
 
-session : Session = Session {next = 1, sending = m.empty, seen = m.empty}
+session : Session = session_for V3
+
+session_for : Version → Session
+  version ↦ Session {version, next = 1, sending = m.empty, seen = m.empty}
+
+fits_three : Message → Bool
+  msg ↦ msg.properties = []
+      ∧ is_topic msg.topic
+      ∧ system_size msg.topic ≤ 65535
+      ∧ system_size msg.topic + #msg.content + (msg.level = 0 ▷ (True ↦ 2; False ↦ 4)) ≤ 268435455
 
 send : Session × Message → Session × Maybe Message
+  s, sending  ↦ (s, None)                      when s.version = V3 ∧ ¬ fits_three sending
   s, sending  ↦ (s, Some (sending {id = 0}))   when sending.level = 0
   s, sending  ↦ free_id s s.next 65535 ▷ (
       None    ↦ (s, None);
@@ -541,7 +555,10 @@ free_id : Session × Number × ℤ → Maybe Number
           False ↦ Some id))
 
 heard : Session × Packet → Session × List Event × List Packet
-  s, packet ↦ packet ▷ (
+  s, Publish got     ↦ (s, [], [])   when got.level ≠ 0 ∧ got.id = 0
+  s, Received 0 _ _  ↦ (s, [], [])
+  s, Release 0 _ _   ↦ (s, [], [])
+  s, packet          ↦ packet ▷ (
       Publish got              ↦ got.level ▷ (
           0 ↦ (s, [Arrived got], []);
           1 ↦ (s, [Arrived got], [Acknowledged got.id 0 []]);
@@ -556,15 +573,45 @@ heard : Session × Packet → Session × List Event × List Packet
           Some _ ↦ reason ≥ 128 ▷ (
               True  ↦ (s {sending = m.drop s.sending id}, [Settled id reason], []);
               False ↦ (s {sending = m.put s.sending id AwaitsComplete}, [], [Release id 0 []]));
-          None   ↦ (s, [], [Release id 146 []]));
+          None   ↦ (s, [], [Release id (unknown_id s.version) []]));
       Release id _ _           ↦ (
           s {seen = m.drop s.seen id},
           [],
-          [Complete id (m.has s.seen id ▷ (True ↦ 0; False ↦ 146)) []]);
+          [Complete id (m.has s.seen id ▷ (True ↦ 0; False ↦ unknown_id s.version)) []]);
       Complete id reason _     ↦ m.find s.sending id ▷ (
           Some AwaitsComplete ↦ (s {sending = m.drop s.sending id}, [Settled id reason], []);
           _                   ↦ (s, [], []));
       _                        ↦ (s, [], []))
+
+unknown_id : Version → Byte
+  V3  ↦ 0
+  V5  ↦ 146
+
+law receiving
+  ∀ id : 1‥65535, version : Version. replies = [Release id reason [], Complete id reason []]
+      ∧ every replies (p ↦ packet_bytes version p ▷ (_ ↦ True; ✗ _ ↦ False))
+      where reason  = version ▷ (V3 ↦ 0; V5 ↦ 146),
+            replies = receiving (session_for version) [Received id 0 [], Release id 0 []]
+                ▷ (_, _, out ↦ out)
+
+law send
+  ∀ steps : List (Maybe Message × Packet). fold steps (session, True) ((s, ok), (request, packet) ↦
+          (request ▷ (Some msg ↦ send s msg; None ↦ (s, None))) ▷ (s, ready ↦
+          heard s packet ▷ (after, _, answers ↦ (
+          after,
+          ok
+              ∧ every ((ready ▷ (Some m ↦ [Publish m]; None ↦ [])) ⧺ answers ⧺ sent_again after)
+                  (p ↦ packet_bytes V3 p ▷ (_ ↦ True; ✗ _ ↦ False))))))
+      ▷ (_, ok ↦ ok)
+  ∀ level : 0‥2, p : Property.
+      send session ((message "a" [] level) {properties = [p]}) ▷ (_, ready ↦ ready = None)
+
+law heard
+  ∀ level : 0‥2, id : 1‥65535. send session (message "a" [] level) ▷ (
+      s, Some ready ↦ heard s (Received id 0 []) ▷ (after, _, answers ↦
+          every ([Publish ready] ⧺ sent_again s ⧺ answers ⧺ sent_again after) (p ↦
+              packet_bytes V3 p ▷ (_ ↦ True; ✗ _ ↦ False)));
+      _, None       ↦ False)
 
 sent_again : Session → List Packet
   s ↦ map (m.entries s.sending) (id, stage ↦ stage ▷ (
