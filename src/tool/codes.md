@@ -947,7 +947,7 @@ law twice
 
 Group: laws and tests
 
-The law was not tried for any input, because no input can be made or each one takes too long. A law without a condition is tried in the compiled program when its inputs take long.
+Inputs of the law were not tried, because none can be made or they take too long. An input that takes long is tried in the compiled program when it can be written there. With `--json` that program does not start after another problem.
 
 Fix: use types that a law can make values of, or limit the law to smaller inputs.
 
