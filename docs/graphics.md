@@ -99,9 +99,9 @@ Test the pure builder directly, then use `replay` with a list of signals to test
 
 ### Write a shader
 
-Run `./window fjord`, or `./triangle fjord dusk.png` with the offscreen program. Edit the [WGSL file](../packages/vulkan/src/fjord.wgsl) and build again. Heron reads it at compile time, checks the two stages and their inputs, and emits one SPIR-V 1.0 module. The program and its build need no external shader tools. The [reader](../packages/vulkan/src/shader.heron) is ordinary Heron in the package. Use a compiler built from this checkout with `pnpm build`.
+Run `./window fjord`, or `./triangle fjord dusk.png` with the offscreen program. Edit the [WGSL file](../packages/vulkan/example/fjord.wgsl) and build again. Heron reads it at compile time, checks the two stages and their inputs, and emits one SPIR-V 1.0 module. The program and its build need no external shader tools. The [reader](../packages/vulkan/src/shader.heron) is ordinary Heron in the package. Use a compiler built from this checkout with `pnpm build`.
 
-Here is the input contract from [the example](../packages/vulkan/src/fjord.heron). The two strings choose the vertex and fragment entry points.
+Here is the input contract from [the example](../packages/vulkan/example/fjord.heron). The two strings choose the vertex and fragment entry points.
 
 ```heron
 use shader
@@ -137,11 +137,11 @@ Convert an `f32` to `i32` or `u32` with the [WGSL conversion rules](https://www.
 
 Use ascending or descending edges for [`smoothstep`](https://www.w3.org/TR/WGSL/#smoothstep-builtin). The reader reports equal literal edges, reversed literal `clamp` bounds and negative literal arguments to `sqrt` or the base of a constant `pow`. For values known only when drawing, equal edges give zero and `clamp` computes `min(max(x, low), high)`. Outside the WGSL domain of `sqrt` and `pow`, a negative argument to `sqrt` or a negative base is treated as zero. A zero exponent gives one.
 
-Build a pure `Batch` with `batch landscape (Instances (tiles boat)) background setting maps`. The background is an RGBA tuple of four `F64` values. Each instance runs four vertices in a strip. For a triangle list use `Triangles vertices`. The [fjord](../packages/vulkan/src/fjord.heron) draws the sky, water and boat in one call. Use `open_canvas` for one sample per pixel, pass the batch to `submit frame` or take an offscreen picture with `captured width height batch`. Pipelines, descriptors, staging buffers and unchanged texture uploads are reused on the owner thread. Use `spirv landscape` to inspect the bytecode, whose entry points are named `vs` and `fs`.
+Build a pure `Batch` with `batch landscape (Instances (tiles boat)) background setting maps`. The background is an RGBA tuple of four `F64` values. Each instance runs four vertices in a strip. For a triangle list use `Triangles vertices`. The [fjord](../packages/vulkan/example/fjord.heron) draws the sky, water and boat in one call. Use `open_canvas` for one sample per pixel, pass the batch to `submit frame` or take an offscreen picture with `captured width height batch`. Pipelines, descriptors, staging buffers and unchanged texture uploads are reused on the owner thread. Use `spirv landscape` to inspect the bytecode, whose entry points are named `vs` and `fs`.
 
 ### Draw several batches in order
 
-Run `./window almanac`, or `./triangle almanac print.png` offscreen. The [triptych](../packages/vulkan/src/almanac.heron) draws a gold frame with triangles, three clipped views of the fjord sharing a texture, then the stars on top. It uses two shaders, five draws, one render pass and one submission.
+Run `./window almanac`, or `./triangle almanac print.png` offscreen. The [triptych](../packages/vulkan/example/almanac.heron) draws a gold frame with triangles, three clipped views of the fjord sharing a texture, then the stars on top. It uses two shaders, five draws, one render pass and one submission.
 
 Use `stack` to combine any number of batches. For example, a scrolling list can mix its background, visible rows and foreground.
 
@@ -178,7 +178,7 @@ npx vp test run --project tests tests/native/vulkan
 
 ## Rounded rectangles, gradients and soft shadows
 
-[Paint](../packages/paint/src/paint.heron) builds a pure `Batch`. Its `heron.packages` brings the shaders, fonts and Vulkan along. To try the [radio](../packages/paint/src/radio.heron) without a display, build the [poster](../packages/paint/example/poster.heron) in the checkout with a Vulkan driver installed.
+[Paint](../packages/paint/src/paint.heron) builds a pure `Batch`. Its `heron.packages` brings the shaders, fonts and Vulkan along. To try the [radio](../packages/paint/example/radio.heron) without a display, build the [poster](../packages/paint/example/poster.heron) in the checkout with a Vulkan driver installed.
 
 ```sh
 cd packages/paint/example

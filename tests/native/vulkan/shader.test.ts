@@ -17,7 +17,7 @@ test.each([
   expect(result.text).toContain("2 laws hold");
 });
 
-const landscape = read("packages/vulkan/src/fjord.wgsl");
+const landscape = read("packages/vulkan/example/fjord.wgsl");
 const vertex = "struct Tile {";
 const cases = [
   ["bounds: vec4<f32>", "bounds: vec3<f32>", "needs F32^3"],
@@ -63,7 +63,7 @@ test.each([
   ["layer : 0‥4294967295", "layer : ℤ", "vertex", "0‥4294967295"],
   ["tide : F32", "tide : F64", "uniform", "F32"],
 ])("a host field %s cannot be supplied as %s", (field, other, context, hint) => {
-  const root = source_folder({ "fjord.heron": library("fjord").replace(field, other) });
+  const root = source_folder({ "fjord.heron": read("packages/vulkan/example/fjord.heron").replace(field, other) });
   const result = run(compiler(), "", "check", join(root, "fjord.heron"));
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("shader " + context);
