@@ -3,6 +3,7 @@ gives Number, Version ⊎, Packet ⊎, Message ⊎, Will ⊎, Choice ⊎, Proper
     is_filter, session, send, heard, sent_again, message
 
 use std/data/arriving
+use std/data/list (every)
 use std/data/bytes (DoesNotFit, big_bytes, big_exact, joined, place_of)
 use std/inner/numbers (big_number)
 use std/data/map (Map)
@@ -365,7 +366,8 @@ flag : Bool × ℕ → ℕ
   False, _  ↦ 0
 
 properties_bytes : Version × List Property → Array Byte ✗ BadPacket
-  V3, _           ↦ nothing
+  V3, []          ↦ nothing
+  V3, _           ✗ BadPacket "MQTT 3 cannot carry properties"
   V5, properties  ↦ joined_properties properties [] ▷ (b ↦ size_bytes (#b) ⧺ b)
 
 joined_properties : List Property × List (Array Byte) → Array Byte ✗ BadPacket
@@ -385,7 +387,13 @@ property_bytes : Property → Array Byte ✗ BadPacket
           _, _                   ✗ BadPacket "a property holds the wrong kind of value"))
 
 packet_bytes : Version × Packet → Array Byte ✗ BadPacket
-  version, packet ↦ packet ▷ (
+  version, Connect chosen _ _ _ _ _ _ _  ✗
+      BadPacket "the connection version does not match the writer"
+      when chosen ≠ version
+  V3, Prove _ _                          ✗ BadPacket "MQTT 3 has no authentication packet"
+  V3, Unsubscribed _ (_ ∷ _) _           ✗
+      BadPacket "MQTT 3 cannot acknowledge individual unsubscribe results"
+  version, packet                        ↦ packet ▷ (
       Connect version client fresh alive user password will properties ↦ framed 16 [
           written "MQTT",
           [version = V3 ▷ (True ↦ 4; False ↦ 5)],
@@ -426,9 +434,7 @@ packet_bytes : Version × Packet → Array Byte ✗ BadPacket
               ⧺ (version = V3 ▷ (True ↦ []; False ↦ map reasons one_byte)));
       Ping                                ↦ framed 192 [];
       Pong                                ↦ framed 208 [];
-      Disconnect reason properties        ↦ version = V3 ▷ (
-          True  ↦ framed 224 [];
-          False ↦ framed 224 [[reason], properties_bytes version properties]);
+      Disconnect reason properties        ↦ framed 224 [reason_fields version reason properties];
       Prove reason properties             ↦
           framed 240 [[reason], properties_bytes version properties])
 
@@ -437,9 +443,41 @@ publish_head : Message → Byte
       + (message.retained ▷ (True ↦ 1; False ↦ 0))
 
 reason_bytes : Version × Byte × Number × Byte × List Property → Array Byte ✗ BadPacket
-  version, head, id, reason, properties ↦ version = V3 ▷ (
-      True  ↦ framed head [id_bytes id];
-      False ↦ framed head [id_bytes id, [reason], properties_bytes version properties])
+  version, head, id, reason, properties ↦
+      framed head [id_bytes id, reason_fields version reason properties]
+
+reason_fields : Version × Byte × List Property → Array Byte ✗ BadPacket
+  V3, 0, properties       ↦ properties_bytes V3 properties
+  V3, _, _                ✗ BadPacket "MQTT 3 cannot carry a reason here"
+  V5, reason, properties  ↦ [reason] ⧺ properties_bytes V5 properties
+
+law packet_bytes
+  ∀ version : Version, chosen : Version. (packet_bytes version
+              (Connect chosen "client" True 0 None None None [])
+          ▷ (_ ↦ True; ✗ _ ↦ False))
+      = (version = chosen)
+  ∀ n : Byte. packet_bytes V5 (Disconnect n [Property 1 (Small 1)]) ▷ (
+      b   ↦ b = [224, 4, n, 2, 1, 1];
+      ✗ _ ↦ False)
+  ∀ p : Property, rest : List Property, id : 1‥65535.
+      every
+          [
+              Connect V3 "a" True 0 None None None ps,
+              Connect V3 "a" True 0 None None (Some (Will "a" [] 0 False ps)) [],
+              Connected False 0 ps,
+              Publish (Message "a" [] 0 False False 0 ps),
+              Acknowledged id 0 ps,
+              Received id 0 ps,
+              Release id 0 ps,
+              Complete id 0 ps,
+              Subscribe id [] ps,
+              Subscribed id [] ps,
+              Unsubscribe id [] ps,
+              Unsubscribed id [] ps,
+              Disconnect 0 ps,
+              Prove 0 ps]
+          (packet ↦ packet_bytes V3 packet ▷ (_ ↦ False; ✗ BadPacket _ ↦ True))
+      where ps = p ∷ rest
 
 choice_parts : List Choice → List (Array Byte) ✗ BadPacket
   []        ↦ []
