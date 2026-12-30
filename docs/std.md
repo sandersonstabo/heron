@@ -116,7 +116,7 @@ settings_from : List Text → Settings ✗ Text
 | `data/bitset` | A set of small whole numbers, one bit each, with counts and the next member |
 | `data/blocks` | Reading, writing and rearranging [64 bytes at a time](#byte-blocks) |
 | `data/bloom` | A Bloom filter: "certainly not" or "probably", in about 10 bits for each value |
-| `data/bytes` | Finding, joining and comparing bytes, and bytes as text or as a number |
+| `data/bytes` | Finding, joining and comparing bytes, and bytes as text or as a number: `big_number` and `little_number` read all the bytes they are given |
 | `data/deque` | A queue that takes and gives at both ends |
 | `data/graph` | Points and edges with costs in packed arrays: the ways from a point, the steps to every other, and what can be reached |
 | `data/heap` | The smallest first: `put`, `first`, `rest`, and two heaps `united` |
