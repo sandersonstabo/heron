@@ -72,7 +72,7 @@ settings_from : List Text → Settings ✗ Text
 | `algorithm/edit_distance` | Edit distances with your own costs, the longest common part, and the fewest edits (Myers) |
 | `algorithm/flow` | The largest flow, the smallest cut, and the cheapest flow of an amount |
 | `algorithm/geometry` | Points with whole coordinates and answers without rounding: hulls, crossings, inside or outside, closest and farthest pairs, and simpler lines |
-| `algorithm/matching` | The most pairs between two sides or in any graph, the cheapest assignment, and stable pairs |
+| `algorithm/matching` | The most pairs between two sides or in any graph, the cheapest assignment, and stable pairs. Tables with rows of different lengths and wishes that leave somebody out are refused |
 | `algorithm/search` | Places in a sorted array, and the first or last number for which something holds |
 | `algorithm/select` | The nth smallest, the smallest or largest few and the median, without sorting everything |
 | `algorithm/shortest_path` | The cheapest ways: Dijkstra, Bellman-Ford with negative costs, A* over a graph or over states of your own, and between all pairs |
@@ -118,7 +118,7 @@ settings_from : List Text → Settings ✗ Text
 | `data/bloom` | A Bloom filter: "certainly not" or "probably", in about 10 bits for each value |
 | `data/bytes` | Finding, joining and comparing bytes, and bytes as text or as a number: `big_number` and `little_number` read all the bytes they are given. `big_exact` and `little_exact` write a number into a size and fail with `DoesNotFit` when it needs more, where `big_bytes` and `little_bytes` keep only its lowest bytes |
 | `data/deque` | A queue that takes and gives at both ends |
-| `data/graph` | Points and edges with costs in packed arrays: the ways from a point, the steps to every other, and what can be reached |
+| `data/graph` | Points and edges with costs in packed arrays: the ways from a point, the steps to every other, and what can be reached. `graph_from` fails with `NoPoint` when an edge names a point that is not there |
 | `data/heap` | The smallest first: `put`, `first`, `rest`, and two heaps `united` |
 | `data/interval` | Ranges with a value each, found by a place inside them or by what they touch |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |

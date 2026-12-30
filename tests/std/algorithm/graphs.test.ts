@@ -28,7 +28,7 @@ known : Maybe ℤ → ℤ
   None    ↦ -999
 
 answered : Text ⇀ Text
-  line ↦ split line " " ▷ (name ∷ n ∷ rest ↦ asked name (number n) (made_edges (map rest number)); _ ↦ "")
+  line ↦ split line " " ▷ (name ∷ n ∷ rest ↦ asked name (number n) (made_edges (map rest number)) ▷ (shown ↦ shown; ✗ NoPoint point ↦ "no point " ⧺ decimal point); _ ↦ "")
 
 made_edges : List ℤ → List Edge
   a ∷ b ∷ c ∷ rest  ↦ Edge a b c ∷ made_edges rest
@@ -47,7 +47,8 @@ ways : Paths × ℤ → Text
 grid : ℤ × ℤ × ℤ → List ((ℤ × ℤ) × ℤ)
   x, y, n ↦ keep [((x + 1, y), 1 + x mod 3), ((x, y + 1), 1 + y mod 5), ((x - 1, y), 1), ((x, y - 1), 2)] ((a, b), _ ↦ a ≥ 0 ∧ b ≥ 0 ∧ a < n ∧ b < n ∧ (a * 7 + b * 3) mod 5 ≠ 1)
 
-asked : Text × ℤ × List Edge ⇀ Text
+asked : Text × ℤ × List Edge ⇀ Text ✗ NoPoint
+  _, n, _             ✗ NoPoint n   when n < 0
   "edges", n, es      ↦ lists (map (edges (graph_from n es)) (Edge a b c ↦ [a, b, c])) ⧺ "|" ⧺ shown (list_of (steps_from (graph_from n es) 0)) ⧺ "|" ⧺ shown (reached_from (graph_from n es) 0) ⧺ "|" ⧺ join (map (ways_from (turned_around (graph_from n es)) 0) (a, b ↦ shown [a, b])) "/"
   "dijkstra", n, es   ↦ cheapest_from (graph_from n es) 0 ▷ (paths ↦ ways paths n; ✗ NegativeCost ↦ "negative")
   "bellman", n, es    ↦ cheapest_with_debts (graph_from n es) 0 ▷ (paths ↦ ways paths n; ✗ EndlessGain circle ↦ "circle " ⧺ shown circle)
@@ -89,6 +90,10 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
   "an order for things that wait for each other, or the circle that stops it": [
     ["order 5 0 2 1 1 2 1 2 3 1 1 4 1", "0 1/2 4/3"],
     ["order 4 0 1 1 1 2 1 2 1 1", "circle 2 1"],
+  ],
+  "an edge to a point that is not there": [
+    ["edges 3 0 1 4 1 3 1", "no point 3"],
+    ["tree 3 0 1 4 -1 2 1", "no point -1"],
   ],
   "the cheapest and the dearest tree": [
     ["tree 5 0 1 4 0 2 1 2 1 2 1 3 5 2 3 8 3 4 3", "11 20 4"],
