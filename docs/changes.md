@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `clip`, `pad_left` and `pad_right` in `std/text/graphemes` work in terminal
+  cells. Compiler excerpts keep combining marks and joined emoji together.
 - `std/data/largest` keeps the best entries as they arrive. Equal entries
   keep their original order.
 - `std/system/file` can read raw byte names and allocated disk blocks with
