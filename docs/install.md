@@ -2,13 +2,19 @@
 
 Heron runs on **Linux x86-64**. Check with `uname -sm` and look for
 `Linux x86_64`. The release is a static executable with the standard library
-inside. The installer needs a POSIX shell, curl, a working CA certificate
+inside. The installer needs a POSIX shell, curl or wget, a working CA certificate
 store, sha256sum and the usual Linux file utilities.
 
 ## Install for your account
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/sandersonstabo/heron/main/install.sh | sh
+```
+
+With wget instead of curl, use the following command.
+
+```sh
+wget -qO- https://raw.githubusercontent.com/sandersonstabo/heron/main/install.sh | sh
 ```
 
 The [installer](../install.sh) downloads the latest stable release and checks
