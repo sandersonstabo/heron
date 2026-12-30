@@ -7,13 +7,14 @@ const root = "https://github.com/sandersonstabo/heron/blob/v1.2.3/";
 
 test("selects one release and resolves Markdown links against the tagged changelog", () => {
   const changes = [
-    "## 1.2.30", "later", "## 1.2.3", "### Tools",
+    "## Unreleased", "pending", "## 1.2.30", "later", "## 1.2.3", "### Tools",
     "[Guide](guide.md#help) [Example](../examples/hello.heron)",
     "[Web](https://example.org) [Here](#tools) `[literal](file)`",
     "[ref]: ./install.md", "```", "## example", "[literal](file)", "```",
     "## 1.2.2", "earlier",
   ].join("\r\n");
   const notes = release_notes(tag, source, changes);
+  expect(notes).not.toContain("pending");
   expect(notes.indexOf("curl -fsSL")).toBeGreaterThanOrEqual(0);
   expect(notes.indexOf("### Tools")).toBeGreaterThan(notes.indexOf("curl -fsSL"));
   expect(notes.slice(notes.indexOf("### Tools"))).toBe([
