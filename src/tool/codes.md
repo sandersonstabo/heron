@@ -307,9 +307,9 @@ example : ℤ × ℤ × ℤ → ℤ
 
 Group: faster
 
-The results of this loop are those of a short formula.
+It looks as if a short formula gives the results of this loop.
 
-Fix: write the formula, which takes the same time for every input.
+Fix: write a law that compares the two. When it is proved, write the formula, which takes the same time for every input.
 
 ```wrong in heron lint --deep
 gives handshakes
@@ -1299,7 +1299,7 @@ example : List ℤ → ℤ
 
 Group: safer
 
-A row of calls of this function can be grouped in any way, and no law says so.
+It looks as if a row of calls of this function can be grouped in any way, and no law says so.
 
 Fix: write it down as a law. It allows a fold to be split into parts that run at the same time.
 
@@ -1324,7 +1324,7 @@ law shorter
 
 Group: faster
 
-Twice as many items take four times the work.
+The work grew with the square of the number of items when it was measured.
 
 Fix: add at the front and reverse at the end, or look things up in a `Table` or a `Set`.
 
@@ -1800,9 +1800,9 @@ example : List ℤ → List ℤ
 
 Group: simpler
 
-This function gives the same results as one that exists already.
+It looks as if this function does the same as one that exists already.
 
-Fix: use the function that exists.
+Fix: write a law that compares the two. When it is proved, use the function that exists.
 
 ```wrong in heron lint --deep
 gives shared
@@ -2932,7 +2932,7 @@ example : ℤ → ℤ
 
 Group: safer
 
-This value changes nothing on either side of the function, and no law says so.
+It looks as if this value changes nothing on either side of the function, and no law says so.
 
 Fix: write it down as a law. It is the value to start a fold with.
 
@@ -2961,7 +2961,7 @@ law spoken
 
 Group: safer
 
-A larger input never gives a smaller result, and no law says so.
+It looks as if a larger input never gives a smaller result, and no law says so.
 
 Fix: write it down as a law.
 
@@ -3471,7 +3471,7 @@ law twice
 
 Group: safer
 
-The two inputs of this function can change places, and no law says so.
+It looks as if the two inputs of this function can change places, and no law says so.
 
 Fix: write it down as a law, so that a change that breaks it is noticed.
 
@@ -5017,7 +5017,7 @@ example : ℤ mod 2^32 → ℤ mod 2^32
 
 Group: safer
 
-Doing this a second time changes nothing, and no law says so.
+It looks as if doing this a second time changes nothing, and no law says so.
 
 Fix: write it down as a law.
 
@@ -5126,7 +5126,7 @@ f : Text → ℤ
 
 Group: safer
 
-One function gives back what the other was given, and no law says so.
+It looks as if one function gives back what the other was given, and no law says so.
 
 Fix: write it down as a law. It finds most mistakes in a reader and its writer.
 
@@ -5159,7 +5159,7 @@ law sealed
 
 Group: safer
 
-Doing this twice gives back the input, and no law says so.
+It looks as if doing this twice gives back the input, and no law says so.
 
 Fix: write it down as a law.
 
@@ -5355,7 +5355,7 @@ f : ∀ A. A → A
 
 Group: safer
 
-This can be worked out for the parts of a list and put together, and no law says so.
+It looks as if this can be worked out for the parts of a list and put together, and no law says so.
 
 Fix: write it down as a law. It allows the work to be split.
 
