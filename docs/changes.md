@@ -25,7 +25,8 @@
   release page, as the installer does, not through GitHub's limited API. A
   mirror in `HERON_RELEASES` must answer `latest` with a redirect to
   `tag/v1.2.3`. A list of releases is no longer read.
-- Read HTML from bytes or pieces of text with `std/language/html/encoding`, `tokens` and `tree`.
+- Read HTML from bytes or pieces of text, parse documents and fragments,
+  and write trees with `std/language/html/tree`.
 
 ## 0.2.0
 
