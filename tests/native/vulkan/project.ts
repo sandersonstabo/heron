@@ -18,7 +18,7 @@ export const substitute = {
 
 export const source_folder = (files: Files) =>
   Effect.runSync(Effect.try(() => {
-    const root = write_files({ "scene.heron": scene, "almanac.heron": library("almanac"), "fjord.heron": library("fjord"), "fjord.wgsl": read("packages/vulkan/src/fjord.wgsl"), "shader.heron": library("shader"), "triangle.wgsl": read("packages/vulkan/src/triangle.wgsl"), ...files });
+    const root = write_files({ "scene.heron": scene, "almanac.heron": read("packages/vulkan/example/almanac.heron"), "fjord.heron": read("packages/vulkan/example/fjord.heron"), "fjord.wgsl": read("packages/vulkan/example/fjord.wgsl"), "shader.heron": library("shader"), "triangle.wgsl": read("packages/vulkan/src/triangle.wgsl"), ...files });
     cpSync("packages/vulkan/src/shader", join(root, "shader"), { recursive: true });
     return root;
   }));

@@ -405,7 +405,7 @@ describe.skipIf(!fonts || !harfbuzz).each(["debug", "release"])("paragraphs in %
         "screen.heron": library("screen"),
         "events.heron": read("packages/wayland/src/events.heron"),
         "proof.heron": read("packages/paint/src/proof.heron"),
-        "stationery.heron": read("packages/paint/src/stationery.heron"),
+        "stationery.heron": read("packages/paint/example/stationery.heron"),
         "postcard.heron": read("packages/paint/example/postcard.heron"),
         "main.heron": read("tests/native/paint/drag.heron"),
       }, "screen");

@@ -7,7 +7,7 @@ import { assembled, built, distribution, driver, library, plan_from, project, re
 const fixtures = {
   "paint.heron": read("packages/paint/src/paint.heron"),
   "paint.wgsl": read("packages/paint/src/paint.wgsl"),
-  "radio.heron": read("packages/paint/src/radio.heron"),
+  "radio.heron": read("packages/paint/example/radio.heron"),
   "figures.heron": read("tests/native/paint/figures.heron"),
 };
 
