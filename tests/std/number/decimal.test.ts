@@ -4,7 +4,7 @@ import { answers_of } from "../../heron.ts";
 const program = String.raw`use std/number/rational as r
 use std/number/rational (Rational)
 use std/number/decimal as d
-use std/number/decimal (Decimal, Rounding, TooManyPlaces)
+use std/number/decimal (Decimal, Rounding)
 use std/number/float (read_float, show_float)
 use std/number/integer (whole)
 use std/text/text (split)
@@ -34,12 +34,12 @@ real : Text → F64
   t ↦ read_float t ▷ (x ↦ x; ✗ _ ↦ 0.0)
 
 shown : Decimal → Text
-  x ↦ d.show_decimal x ▷ (t ↦ t; ✗ _ ↦ "too large")
+  x ↦ d.show_decimal x
 
 answered : Text → Text
-  line ↦ split line " " ▷ (name ∷ rest ↦ asked name rest ▷ (t ↦ t; ✗ _ ↦ "too large"); _ ↦ "")
+  line ↦ split line " " ▷ (name ∷ rest ↦ asked name rest; _ ↦ "")
 
-asked : Text × List Text → Text ✗ TooManyPlaces
+asked : Text × List Text → Text
   "dec", [a, b, places, how, n]  ↦ (made a, made b, number places, rounding how) ▷ (a, b, places, how ↦ join [shown (d.plus a b), shown (d.minus a b), shown (d.times a b), d.over a b places how ▷ (x ↦ shown x; ✗ _ ↦ "-"), shown (d.rounded a places how), number n ▷ (count ↦ shown (d.with_digits a count how) when count > 0; _ ↦ "invalid precision"), decimal (d.compared a b), d.square_root a places how ▷ (Some x ↦ shown x; None ↦ "none"), shown (d.trimmed a), d.show_grouped a ",", d.show_scientific a, show_float (d.to_float a), shown (d.power a 3), r.show_rational (d.to_rational a)] " ")
   "float", [a]                   ↦ (d.from_float (real a) ▷ (Some x ↦ shown x; None ↦ "none")) ⧺ " " ⧺ (r.from_float (real a) ▷ (Some x ↦ r.show_rational x; None ↦ "none"))
   "share", a ∷ ns                ↦ join (map (d.shared_out (made a) (map ns number)) shown) " "
