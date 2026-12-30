@@ -52,6 +52,64 @@
   places remain that it cannot prove, down from 3,785. Every program keeps
   its checks at run time.
 
+### Breaking changes
+
+Run `heron fix` on old imports and names. `heron check` shows the new
+spelling at the old name. The following changes may need a decision.
+
+- Use `read_json`, array `zip_with`, map and set `item` and `rank_of`, and
+  `word_pieces` for Unicode word boundaries.
+- In `std/data/bytes`, use `same_at` for `starts_at`, `little_bytes` for
+  `low_bytes` and `big_bytes` for `high_bytes`. Both writers take a number
+  and the exact byte count. In `std/format/scan`, match `find_bytes` with
+  `Some at` or `None` instead of testing the `place_of` result against the
+  input length. Use `quoted_bytes` to get quoted-printable bytes directly.
+- Use `timed milliseconds work` and `growth sizes milliseconds prepare work`
+  in `std/check/bench`.
+- Counts, sizes, capacities and `absolute` now give ℕ. Check that the
+  exponent of `power` and the argument of `square_root` are nonnegative
+  before calling them. The root also gives ℕ.
+- Send `response_bytes` and `std/http/h1`'s `request_bytes` directly. For
+  `request_from`, feed bytes to `request_reader` in `std/http/h1`. Handle
+  `BadUtf8` from `body_text`, `fetch` and `ask_for`. Use `body_bytes` for
+  arbitrary data or `lossy_body_text` to replace invalid sequences.
+- Match Redis `BlobFailure bytes` separately from textual failures.
+- SQLite and PostgreSQL row decoders, parameter encoding, `required` and
+  `converted` use `FieldError` from `std/database/field`. Match it directly
+  or call `explain_field` for the message.
+- Open files with the PDF, SQLite and Parquet readers. Use `document_limit`,
+  `schema` and `row_groups` instead of inspecting parser state. Use
+  `is_server` and `opened_count` on a QUIC connection. Build paint elements
+  with `artwork`. The radio, stationery, almanac and fjord now live under
+  the paint and Vulkan example folders.
+- Use the public reader or connection instead of its `inner` modules.
+  Import `Doctype` from `std/format/xml/document` and `Attributes` from
+  `std/language/html/tokens`. Use `std/quic/header`, `std/quic/settings`,
+  `std/tls/config` and `std/ssh/algorithms` for public transport types.
+  Use WebP for VP8 and VP8L, the compressors for matching, and the text
+  modules for Unicode properties.
+
+Replace policy flags with these choices, in former `False`, `True` order.
+Imports for shared choices come from `std/protocol/options`.
+
+- Shared password policies for MySQL and PostgreSQL use `RefusePlain`,
+  `AllowPlain`. TLS and QUIC `connect` share `WaitForHandshake`, `TryEarly`.
+  HTTP/2 and HTTP/3 sends, HTTP/3 `heard` and QUIC `send` share
+  `MoreComing`, `FinalPiece`.
+- WebAuthn options use `Preferred`, `Required`. File `lock_file` takes
+  `SharedLock`, `ExclusiveLock`, including in port implementations.
+- HTTP `response_bytes` takes `KeepOpen`, `CloseAfter`. Cache calls take
+  `PrivateCache`, `SharedCache`. `same_tag` uses `WeakMatch`, `StrongMatch`.
+  HTTP/2 `open_streams` uses `Peer`, `Local`. WebSocket negotiation uses
+  `NoCompression`, `NegotiateCompression`.
+- Use `OneWay`, `TwoWay` for QUIC `open_stream` and `NoKeyReply`, `AskPeer`
+  for TLS `renew_keys`. SSH requests take `NoReplyWanted`, `WantReply`,
+  `turn_away` takes `Rejected`, `PartlyAccepted` and `answer_request` takes
+  `RefuseRequest`, `AcceptRequest`.
+- JPEG `encode_with` takes `FullChroma`, `HalfChroma`. SQLite file `records`
+  takes `ByRowId`, `ByKey`. Huffman `table_of` takes `CompleteTable`,
+  `AllowIncomplete`.
+
 ## 0.2.0
 
 ### Breaking changes since 0.1.0
