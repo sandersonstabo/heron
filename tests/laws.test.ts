@@ -14,9 +14,11 @@ const in_parts = (files: ReadonlyArray<string>): ReadonlyArray<ReadonlyArray<str
 const weight = (part: ReadonlyArray<string>): number => heavy_first.indexOf(dirname(part[0] ?? "")) >>> 0;
 
 const files = globSync(["src/**/*.heron", "packages/**/*.heron", "examples/**/*.heron", "tests/core/*.heron", "tests/std/*.heron"]).toSorted();
+const shard = process.env.HERON_LAW_SHARD;
 const runs = in_parts(files)
   .flatMap((part) => ["debug", "release"].map((profile) => ({ part, profile })))
-  .toSorted((a, b) => weight(a.part) - weight(b.part));
+  .toSorted((a, b) => weight(a.part) - weight(b.part))
+  .filter((_, index) => shard === undefined || String(index % 4 + 1) === shard);
 
 const all_ran = /^(?:(?:\d+ (?:laws? holds?|functions? ha(?:s|ve) no faults|laws? (?:is|are) now tried in the compiled program|of them (?:has|have) more inputs than were tried, and `heron proof` shows how many)|With(?:out)? byte blocks|\d+ passed)\n)*\d+ passed\n$/u;
 
