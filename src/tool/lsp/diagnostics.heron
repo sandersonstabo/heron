@@ -1,0 +1,103 @@
+gives publications, actions, changes, location, edit
+
+use std/format/json (Json)
+use std/data/list (flat_map, find_first, grouped_by, unique_by)
+use std/text/text (starts_with)
+use finding
+use tool/fixing (certain_in, edits_of)
+use tool/packages/resolve (source_at)
+use tool/lsp/positions
+use tool/lsp/wire
+use tool/lsp/workspace
+use view/sheet
+use view/parcel
+
+location : Text × Json → Json
+  path, range ↦ Obj [("uri", Str (uri path)), ("range", range)]
+
+edit : Json × Text → Json
+  range, replacement ↦ Obj [("range", range), ("newText", Str replacement)]
+
+changes : List (Text × Json) → Json
+  edits ↦ Obj [(
+      "changes",
+      Obj
+          (map (grouped_by edits (file, _ ↦ file)) (path, items ↦
+              (uri path, Arr (map items (_, j ↦ j))))))]
+
+diagnostic : Encoding × Workspace × Parcel × ℤ × Sheet → Json
+  e, w, found, severity, sheet ↦ Obj [
+      ("range", range_of e (source found f.main.file) f.main.from f.main.to),
+      ("severity", Whole severity),
+      ("code", Str f.code),
+      ("source", Str "heron"),
+      ("message", Str (join (keep [f.sentence, f.reason, fix] (t ↦ t ≠ "")) "\n")),
+      ("data", Obj [("means", Str f.reason), ("fix", Str fix)]),
+      (
+          "relatedInformation",
+          Arr (flat_map reasons (Reason message place ↦ place ▷ (
+              None       ↦ [];
+              Some label ↦ [Obj [
+                  (
+                      "location",
+                      location (source_at w.project.libraries label.file)
+                          (range_of e (source found label.file) label.from label.to)),
+                  ("message", Str message)]]))))]
+      where f       = sheet.finding,
+            fix     = f.suggestions ▷ (s ∷ _ ↦ s.sentence; [] ↦ ""),
+            reasons = sheet.whys ⧺ map f.others (label ↦ Reason label.words (Some label))
+
+in_workspace : Encoding × Workspace × Text → List (Text × Json)
+  e, w, fallback ↦ flat_map [(w.errors, 1), (w.hints, 4)] (found, severity ↦
+      map found.sheets (sheet ↦ (
+          sheet.finding.main.file ▷ ("" ↦ fallback; path ↦ source_at w.project.libraries path),
+          diagnostic e w found severity sheet)))
+
+publications : Encoding × List Buffer × List Workspace × List Text → List Text × List Json
+  e, docs, spaces, previous ↦ (
+      current,
+      map all (path ↦
+          notice "textDocument/publishDiagnostics"
+              (Obj
+                  ([
+                          ("uri", Str (uri path)),
+                          (
+                              "diagnostics",
+                              Arr (flat_map problems (file, j ↦ path = file ▷ (
+                                  True  ↦ [j];
+                                  False ↦ []))))]
+                      ⧺ (find_first docs (doc ↦ doc.path = path) ▷ (
+                          Some doc ↦ [("version", Whole doc.version)];
+                          None     ↦ []))))))
+      where problems = flat_map spaces (w ↦ buffers_in docs w.root ▷ (
+                doc ∷ _ ↦ in_workspace e w doc.path;
+                []      ↦ [])),
+            current  =
+                unique_by (map docs (doc ↦ doc.path) ⧺ map problems (path, _ ↦ path)) (p ↦ p),
+            all      = unique_by (current ⧺ previous) (p ↦ p)
+
+action : Encoding × Parcel × Text × Text × List Edit → Json
+  e, found, title, kind, edits ↦ Obj [
+      ("title", Str title),
+      ("kind", Str kind),
+      (
+          "edit",
+          changes
+              (map edits (x ↦
+                  (x.file, edit (range_of e (source found x.file) x.from x.to) x.new))))]
+
+actions : Encoding × Workspace × Buffer × Json → Json
+  e, w, doc, params ↦ Arr (flat_map [w.errors, w.hints] (found ↦
+      flat_map found.sheets (sheet ↦
+              sheet.finding.main ▷ (label ↦
+                  label.file = doc.path ∧ label.to ≥ a ∧ label.from ≤ b ▷ (
+                      True  ↦ map (keep sheet.finding.suggestions (s ↦ s.edits ≠ [])) (s ↦
+                          action e found s.sentence "quickfix" s.edits);
+                      False ↦ [])))
+          ⧺ (edits_of (certain_in w.project found) ▷ (
+              []    ↦ [];
+              edits ↦
+                  [action e found "Fix all certain Heron problems" "source.fixAll.heron" edits]))))
+      where r = get params "range",
+            a = offset e doc.content (get r "start"),
+            b = offset e doc.content (get r "end")
