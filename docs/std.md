@@ -190,7 +190,7 @@ settings_from : List Text → Settings ✗ Text
 | `format/yaml/nodes` | YAML as it is written, with styles, names and tags, for tools |
 | `format/zip` | `members` lists the files, `content` unpacks one up to a largest size, and `pack` writes an archive with stored, DEFLATE or Zstandard files. Reads and writes zip64 |
 | `hash/blake2b`, `hash/blake2s`, `hash/blake3` | BLAKE2 with a key, a salt and a size of your own, and BLAKE3 with keys, derived keys and any size |
-| `hash/blocks` | What a hash of your own needs: feeding pieces of any size to a step that takes whole blocks |
+| `hash/blocks` | What a hash of your own needs: `feeding` and `feed` give pieces of any size to a step that takes whole blocks, `closed_big` and `closed_little` add the end and the length, and `hash_of` makes a hash that HMAC, HKDF and PBKDF2 can use |
 | `hash/crc16`, `hash/crc32`, `hash/crc32c`, `hash/crc64`, `hash/crc`, `hash/adler32` | Checksums. `hash/crc` makes the table for any other polynomial |
 | `hash/sha256`, `hash/sha512`, `hash/sha224`, `hash/sha384`, `hash/sha512_256`, `hash/sha1`, `hash/md5` | The SHA-2 family, and SHA-1 and MD5 for formats that still ask for them |
 | `hash/sha3_224` to `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |
@@ -355,7 +355,7 @@ pieces   = sha256.finish (sha256.add (sha256.add sha256.start (bytes "a")) (byte
 answer   = hmac sha256.method (bytes "key") (bytes "content")
 ```
 
-`method` is the hash as a value, for everything that works over any hash. `add_secret` and `finish_secret` do the same with secret bytes. SHAKE and BLAKE3 also take the size of the answer, and a CRC, xxHash or SipHash gives a number.
+`method` is the hash as a value, for everything that works over any hash. `add_secret` and `finish_secret` do the same with secret bytes. SHAKE and BLAKE3 also take the size of the answer, and a CRC, xxHash or SipHash gives a number. `expand` of `crypto/hkdf` fails with `TooLong` when a hash cannot give that many bytes, and `expand_short` gives up to 255 bytes with every hash.
 
 ## Languages inside Heron
 

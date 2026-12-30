@@ -23,7 +23,7 @@ un : Text → Array Byte
 answered : Text → Text
   line ↦ split line " " ▷ ([name, a, b, c, n] ↦ asked name (un a) (un b) (un c) (from_hex n ▷ (b ↦ item_at b 0 * 256 + item_at b 1; ✗ _ ↦ 0)); _ ↦ "")
 
-asked : Text × Array Byte × Array Byte × Array Byte × ℤ → Text
+asked : Text × Array Byte × Array Byte × Array Byte × ℕ → Text
   "sha256", a, b, _, _   ↦ to_hex (hmac sha256.method a b)
   "sha512", a, b, _, _   ↦ to_hex (hmac sha512.method a b)
   "sha1", a, b, _, _     ↦ to_hex (hmac sha1.method a b)
