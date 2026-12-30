@@ -1,33 +1,88 @@
 gives independent, has_body
 
 use library/lines (place)
-use names/resolve (resolve)
-use names/scope (File, prelude_name)
+use names/resolve (resolve, Item)
+use syntax/mention (mentioned)
+use syntax/extent as extent (spans)
+use syntax/token (Token)
+use syntax/parser (parse)
+use tool/lsp/recovery (sections)
+use std/text/text (holds, without_start)
+use names/scope (File, prelude_name, file_in, shown_name)
 use names/path (is_standard_path)
 use problem (Reported, core_of)
 use std/data/list (any, flat_map, zip)
-use syntax/tree (Definition)
+use syntax/tree (Definition, Summand)
 use tool/standard (library_book)
 
-independent : List File → List File
-  files ↦ library_book prelude_name ▷ (
-      Some book ↦ closed book.file files (1 + fold files 0 (n, File _ _ ds ↦ n + 2 * #ds));
+Missing = AnyName ⊎ Binding Text ⊎ Imported ⊎ Constructors
+
+independent : List File × List (Text × Text) → List File
+  files, damaged ↦ library_book prelude_name ▷ (
+      Some book ↦
+          closed book.file files uncertain (1 + fold files 0 (n, File _ _ ds ↦ n + 2 * #ds));
       None      ↦ [])
+      where uncertain = map damaged (path, t ↦ (
+                path,
+                flat_map (sections t) (_, part ↦ parse part ▷ (
+                    _   ↦ [];
+                    ✗ _ ↦ [missing (map (spans part) (m ↦ m.token))]))))
 
-closed : File × List File × ℤ → List File
-  shrinks _, _, n ↦ n
-  _, _, n             ↦ []   when n ≤ 0
-  standard, files, n  ↦ wrong ▷ (
+missing : List Token → Missing
+  Top ∷ rest            ↦ missing rest
+  Mark "use" ∷ _        ↦ Imported
+  Capital _ ∷ _         ↦ Constructors
+  Word w ∷ Mark op ∷ _  ↦ Binding w   when op = "=" ∨ op = ":"
+  _                     ↦ AnyName
+
+possible : Missing × Text → Bool
+  Binding w, k     ↦ shown_name k = w
+  Imported, k      ↦ file_in k = prelude_name
+  Constructors, k  ↦ k ≠ "" ∧ item_at (bytes k) 0 ∈ 65‥90
+  AnyName, _       ↦ True
+
+uncertain_reference : Text × List Missing × Text → Bool
+  path, lost, key ↦ without_start key "%" ▷ (
+      Some w ↦ any lost (m ↦ possible m w);
+      None   ↦ holds key "@" ∧ file_in key ≠ path ∧ any lost (m ↦ possible m key))
+
+closed : File × List File × List (Text × List Missing) × ℤ → List File
+  shrinks _, _, _, n ↦ n
+  _, _, _, n                     ↦ []   when n ≤ 0
+  standard, files, uncertain, n  ↦ bad ▷ (
       [] ↦ files;
-      _  ↦ next = files ▷ (True ↦ []; False ↦ closed standard next (n - 1))
-          where next = map files (file ↦ reduced file wrong))
-      where (_, wrong) = resolve (standard ∷ files)
+      _  ↦ next = files ▷ (True ↦ []; False ↦ closed standard next (uncertain ⧺ lost) (n - 1))
+          where changes = map files (file ↦ reduced file bad),
+                next    = map changes (file, _, _ ↦ file),
+                lost    = flat_map changes (_, path, names ↦ names = [] ▷ (
+                    True  ↦ [];
+                    False ↦ [(path, names)])))
+      where (items, wrong) = resolve (standard ∷ files),
+            bad            = map wrong (Reported path problem ↦
+                    (path, core_of problem ▷ (at, _, _ ↦ at)))
+                ⧺ flat_map items (Item path d ↦
+                    any uncertain (file, lost ↦
+                            path = file ∧ any (mentioned d) (w ↦ uncertain_reference path lost w))
+                        ▷ (True ↦ [(path, place d)]; False ↦ []))
 
-reduced : File × List Reported → File
-  File path t ds, wrong ↦ File path t (remaining ds bad)
-      where bad = flat_map wrong (Reported name problem ↦ path = name ∧ ¬ is_standard_path path ▷ (
-                True  ↦ [core_of problem ▷ (at, _, _ ↦ at)];
-                False ↦ []))
+lost_names : Definition → List Missing
+  Use _ _ _ _ _      ↦ [Imported]
+  Signature _ w _ _  ↦ [Binding w]
+  Value _ w _ _      ↦ [Binding w]
+  DataType _ w _ ss  ↦ Binding w ∷ map ss (Summand tag _ _ ↦ Binding tag)
+  Alias _ w _        ↦ [Binding w]
+  _                  ↦ []
+
+reduced : File × List (Text × ℤ) → File × Text × List Missing
+  File path t ds, wrong ↦ (File path t (remaining ds bad), path, lost)
+      where bad  = flat_map wrong (name, at ↦ path = name ∧ ¬ is_standard_path path ▷ (
+                True  ↦ [at];
+                False ↦ [])),
+            lost = bad = [] ▷ (
+                True  ↦ [];
+                False ↦ flat_map (intervals ds) (d, end ↦ any bad (at ↦ covers d end at) ▷ (
+                    True  ↦ lost_names d;
+                    False ↦ [])))
 
 remaining : List Definition × List ℤ → List Definition
   ds, []   ↦ ds
