@@ -1,6 +1,7 @@
 <script lang="ts">
   import { page } from "$app/state";
   import GithubMark from "#lib/github-mark.svelte";
+  import SearchDialog from "#lib/search/search-dialog.svelte";
   import ThemeButton from "#lib/theme-button.svelte";
 
   const tabs = [
@@ -20,6 +21,7 @@
       <a {href} aria-current={current(href)}>{title}</a>
     {/each}
     <div class="tools">
+      <SearchDialog />
       <ThemeButton />
       <a class="source" href="https://github.com/sandersonstabo/heron" aria-label="Heron on GitHub"><GithubMark /></a>
     </div>
