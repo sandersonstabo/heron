@@ -1,5 +1,5 @@
-gives Program, Covered, SearchResult ⊎, program_of, updated_program, program_table, empty_covered,
-    run_program, run_boxed, run_boxed_quiet, run_searched, run_searched_checked
+gives Program, Covered, SearchResult ⊎, program_of, with_settled, updated_program, program_table,
+    empty_covered, run_program, run_boxed, run_boxed_quiet, run_searched, run_searched_checked
 
 use core/equivalence (Flow, definitions, entry, example, joined_text, literal, repeated_call)
 use core/evaluate
@@ -21,6 +21,7 @@ Program = Program {
     names : Index ℤ,
     closures : Index ℤ,
     defs : Array Compiled,
+    unsettled : Array Compiled,
     marks : Numbered ℤ,
     raw_marks : Array ℤ,
     mark_count : ℤ,
@@ -154,7 +155,8 @@ program_of : Table Def → Program
       ids,
       names = lookup.from pairs,
       closures = lookup.from (closure_pairs table raw ids []),
-      defs = compiled_array entries count,
+      defs,
+      unsettled = defs,
       marks,
       raw_marks = raw_marks_array raw_list mark_count,
       mark_count,
@@ -162,7 +164,8 @@ program_of : Table Def → Program
       where raw                           = root_first table [],
             (ids, pairs, count)           = numbered_defs raw Empty [] 0,
             (marks, raw_list, mark_count) = collect_all_marks raw Bare [] 0,
-            entries                       = map raw (_, d ↦ compile_def ids marks d)
+            defs                          =
+                compiled_array (map raw (_, d ↦ compile_def ids marks d)) count
 
 closure_pairs : Table Def × List (Text × Def) × Table ℤ × List (Text × ℤ) → List (Text × ℤ)
   _, [], _, acc                   ↦ acc
@@ -227,29 +230,62 @@ blank_compiled = Compiled {
     safe = False,
     source = Def "" [] 0 False False False (Give [])}
 
+settling_steps = 200000
+
+with_settled : Program × List Text → Program
+  program, constants ↦ program {
+      defs = freeze
+          (with_replaced (thaw program.defs) (map∥ constants (w ↦ settled_constant program w)))}
+
+with_replaced : (Array Compiled)¹ × List (Maybe (ℤ × Compiled)) → (Array Compiled)¹
+  defs, []                    ↦ defs
+  defs, Some (id, d) ∷ found  ↦ with_replaced (put_at defs id d) found
+  defs, None ∷ found          ↦ with_replaced defs found
+
+settled_constant : Program × Text → Maybe (ℤ × Compiled)
+  program, w ↦ find program.ids w ▷ (
+      Some id ↦ item_at program.defs id ▷ (d ↦
+          d.arity = 0 ∧ d.source.results = 1 ∧ ¬ d.raw ∧ ¬ d.closed ∧ ¬ d.source.fails ▷ (
+              True  ↦ run_boxed_quiet program w [] settling_steps ▷ (
+                  [x], _ ↦ holding program d x ▷ (Some made ↦ Some (id, made); None ↦ None);
+                  _      ↦ None;
+                  ✗ _    ↦ None);
+              False ↦ None));
+      None    ↦ None)
+
+holding : Program × Compiled × Data → Maybe Compiled
+  program, d, x ↦
+      compile_def program.ids program.marks (d.source {body = Give [Quoted ""]}) ▷ (made ↦
+          #made.consts = 1 ▷ (
+              True  ↦ Some (made {consts = freeze (array 1 x)} {source = d.source});
+              False ↦ None))
+
 updated_program : Program × List Def → Program
   program, []  ↦ program
   program, ds  ↦ added = [] ▷ (
-      True  ↦ program {
-          table,
-          closures = any_closure_change existing program.defs ▷ (
-              True  ↦ lookup.from (closure_pairs table (root_first table []) ids []);
-              False ↦ program.closures),
-          defs = freeze (write_existing (thaw program.defs) existing ids marks),
-          marks,
-          raw_marks,
-          mark_count};
-      False ↦ program {
-          table,
-          ids,
-          names = lookup.from (root_first ids []),
-          closures = lookup.from (closure_pairs table (root_first table []) ids []),
-          defs = freeze
-              (write_existing (grown_compiled program.defs count) (existing ⧺ added) ids marks),
-          marks,
-          raw_marks,
-          mark_count,
-          count})
+      True  ↦ with_defs
+          (program {
+              table,
+              closures = any_closure_change existing program.unsettled ▷ (
+                  True  ↦ lookup.from (closure_pairs table (root_first table []) ids []);
+                  False ↦ program.closures),
+              marks,
+              raw_marks,
+              mark_count})
+          (freeze (write_existing (thaw program.unsettled) existing ids marks));
+      False ↦ with_defs
+          (program {
+              table,
+              ids,
+              names = lookup.from (root_first ids []),
+              closures = lookup.from (closure_pairs table (root_first table []) ids []),
+              marks,
+              raw_marks,
+              mark_count,
+              count})
+          (freeze
+              (write_existing (grown_compiled program.unsettled count) (existing ⧺ added) ids
+                  marks)))
       where table                          = fold ds program.table (t, d ↦ put t d.name d),
             (ids, existing, added, count)  = assign_updates ds program.ids [] [] program.count,
             (marks, new_marks, mark_count) =
@@ -257,6 +293,9 @@ updated_program : Program × List Def → Program
             raw_marks                      = new_marks = [] ▷ (
                 True  ↦ program.raw_marks;
                 False ↦ freeze (fill_ints (grown_ints program.raw_marks mark_count) new_marks))
+
+with_defs : Program × Array Compiled → Program
+  program, defs ↦ program {defs, unsettled = defs}
 
 any_closure_change : List (ℤ × Def) × Array Compiled → Bool
   [], _                 ↦ False
@@ -916,6 +955,9 @@ run_searched : Program × Text × List Data × ℤ × Covered → SearchResult
       finish_search covered (call_searched_raw program w xs fuel covered)
 
 run_searched_checked : Program × Text × List Data × ℤ × Covered → SearchResult
+  program, w, xs, fuel, seen ↦ checked_run (program {defs = program.unsettled}) w xs fuel seen
+
+checked_run : Program × Text × List Data × ℤ × Covered → SearchResult
   program, w, xs, fuel, covered ↦ finish_search_checked program w covered
       (call_searched_raw program w xs fuel covered)
       (plain_boxed_outcome program.table w xs (new_run fuel))
