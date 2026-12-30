@@ -1,0 +1,21 @@
+# Changes
+
+## 0.1.0
+
+This first release brings the compiler, tools and standard library together
+in one executable for Linux x86-64. [Install Heron](install.md), save this
+as `hello.heron` and run `heron run hello.heron`.
+
+```heron
+main : Text → Text
+  _ ↦ "Hello from Heron!\n"
+```
+
+- Run `heron check` to find problems in a project. Use `heron explain CODE`
+  to read about a diagnostic and `heron fix --check` to preview fixes.
+- Write laws beside your functions. `heron test` checks them and looks for
+  faults. `heron proof` distinguishes proofs from results based on examples.
+- Run `heron build --features=x86-64 hello.heron hello` to make a program
+  you can copy to another Linux x86-64 machine.
+- Use `heron version` to see what you have and `heron upgrade` to look for
+  a newer release. Heron only checks for compiler updates when you ask.
