@@ -131,6 +131,7 @@ settings_from : List Text → Settings ✗ Text
 | `data/graph` | Points and edges with costs in packed arrays: the ways from a point, the steps to every other, and what can be reached. `graph_from` fails with `NoPoint` when an edge names a point that is not there |
 | `data/heap` | The smallest first: `put`, `first`, `rest`, and two heaps `united` |
 | `data/interval` | Ranges with a value each, found by a place inside them or by what they touch |
+| `data/largest` | [Keep the best entries as they arrive](#largest-entries) |
 | `data/list` | Sorting, grouping, searching, cutting and joining lists |
 | `data/map` | A map from any keys that can be compared to values, with its entries in order, the nth entry and the nearest one `above` or `below` a key |
 | `data/ranges` | Whole numbers kept as ranges, for what has arrived out of many |
@@ -306,6 +307,15 @@ settings_from : List Text → Settings ✗ Text
 | `tls/older`, `tls/message`, `tls/schedule` | The parts below: the TLS 1.2 handshake, the messages as bytes, and how keys come from one another |
 
 The first line of each file in `src/std` lists what it gives, and the laws in it say what each function does.
+
+## Largest entries
+
+Start with `largest_by n before` from `std/data/largest`. Pass each item to
+`offer` and read the current `winners` at any time. This gives the first `n`
+items of `sorted_by items before`, keeping earlier arrivals first on ties.
+For example, to keep the five highest scores, use
+`fold scores (largest_by 5 (a, b ↦ a > b)) offer`. The selection holds at most
+two batches of `n` items. You can keep raw records and format only the winners.
 
 ## Exact decimals
 
