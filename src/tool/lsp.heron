@@ -1,0 +1,140 @@
+gives serve, Editor
+
+use std/system/terminal (input_part, input_part_within)
+use std/format/json (Json, member)
+use std/data/list (any, find_first, unique_by)
+use tool/lsp/wire
+use tool/lsp/positions
+use tool/lsp/workspace
+use tool/lsp/diagnostics
+
+ports Editor = Inspection, input_part, input_part_within, print
+
+Phase = Waiting ⊎ Active ⊎ Closing
+Work  = Clean ⊎ Dirty ⊎ Publish ⊎ Quiet
+State = State {
+    phase : Phase,
+    encoding : Encoding,
+    docs : List Buffer,
+    spaces : List Workspace,
+    previous : List Text,
+    work : Work,
+    requests : List Json}
+
+serve : 𝟙 → Task ℤ needs Editor
+  () ⇒ ⇒ loop (State Waiting UtfSixteen [] [] [] Clean []) []
+
+loop : State × Array Byte → Task ℤ needs Editor
+  state, bytes ⇒
+    ← answer ()
+    ⇒ incoming bytes ▷ (
+        Message message rest ↦ received state rest message;
+        Bad rest             ↦
+            sent state rest (error Null (-32700) "Invalid JSON or Content-Length");
+        More                 ↦ reading state bytes)
+
+reading : State × Array Byte → Task ℤ needs Editor
+  state, b ⇒
+    delay = (state.requests, state.work) ▷ (
+        _ ∷ _, _    ↦ 0;
+        [], Dirty   ↦ 5;
+        [], Publish ↦ 0;
+        [], Quiet   ↦ 450;
+        _, _        ↦ -1)
+    next  ← delay < 0 ▷ (True ↦ () @ input_part; False ↦ delay @ input_part_within)
+    ⇒ next ▷ (
+        None      ↦ answer 1;
+        Some more ↦ idle state b when #more = 0;
+        Some more ↦ loop state (b ⧺ more))
+
+idle : State × Array Byte → Task ℤ needs Editor
+  state, b ⇒ ⇒ (state.work, state.requests) ▷ (
+      Dirty, _          ↦ refresh state b;
+      Publish, _        ↦ publish state b;
+      _, request ∷ rest ↦ respond (state {requests = rest}) b request;
+      _, _              ↦ loop (state {work = Clean}) b)
+
+refresh : State × Array Byte → Task ℤ needs Editor
+  state, b ⇒
+    roots  = unique_by (map state.docs (doc ↦ doc.root)) (p ↦ p)
+    worker ← start (loaded state roots [])
+    spaces ← wait worker ▷ (✗ Fault _ ↦ [])
+    ⇒ loop (state {spaces, work = Publish}) b
+
+loaded : State × List Text × List Workspace → Task (List Workspace) needs Inspection
+  _, [], found               ⇒ ! found
+  state, root ∷ rest, found  ⇒
+    w ← load state.docs root state.spaces
+    ⇒ loaded state rest (w ∷ found)
+
+publish : State × Array Byte → Task ℤ needs Editor
+  state, b ⇒
+    (previous, messages) = publications state.encoding state.docs state.spaces state.previous
+    ← join (map messages framed) "" @ print
+    ⇒ loop (state {previous, work = Quiet}) b
+
+sent : State × Array Byte × Json → Task ℤ needs Editor
+  state, b, message ⇒
+    ← framed message @ print
+    ⇒ loop state b
+
+received : State × Array Byte × Json → Task ℤ needs Editor
+  state, b, message ⇒
+    method   = string message "method"
+    params   = get message "params"
+    id       = get message "id"
+    encoding = any (elements (get (get params "capabilities") "general") "positionEncodings") (j ↦
+            j = Str "utf-8")
+        ▷ (True ↦ UtfEight; False ↦ UtfSixteen)
+    ⇒ (method, state.phase, member message "id") ▷ (
+        "exit", _, _                  ↦ answer (state.phase = Closing ▷ (True ↦ 0; False ↦ 1));
+        "initialize", Waiting, Some _ ↦
+            sent (state {phase = Active, encoding}) b (reply id (capabilities encoding));
+        "shutdown", Active, Some _    ↦
+            sent (state {phase = Closing, work = Clean, requests = []}) b (reply id Null);
+        _, Waiting, Some _            ↦ sent state b (error id (-32002) "Initialize first");
+        _, Closing, Some _            ↦ sent state b (error id (-32600) "Shutting down");
+        "$/cancelRequest", Active, _  ↦ cancelled state b (get params "id");
+        _, Active, Some _             ↦ loop (state {requests = state.requests ⧺ [message]}) b;
+        _, Active, None               ↦ notification state b method params;
+        _, _, _                       ↦ loop state b)
+
+cancelled : State × Array Byte × Json → Task ℤ needs Editor
+  state, b, id ⇒
+    requests = keep state.requests (r ↦ get r "id" ≠ id)
+    ⇒ #requests = #state.requests ▷ (
+        True  ↦ loop state b;
+        False ↦ sent (state {requests}) b (error id (-32800) "Cancelled"))
+
+notification : State × Array Byte × Text × Json → Task ℤ needs Editor
+  state, b, method, params ⇒
+    relevant = any
+        [
+            "textDocument/didOpen", "textDocument/didChange", "textDocument/didClose",
+            "textDocument/didSave", "workspace/didChangeWatchedFiles",
+            "workspace/didChangeWorkspaceFolders"]
+        (m ↦ method = m)
+    docs     ← relevant ▷ (
+        True  ↦ changed_text state.encoding state.docs method params;
+        False ↦ answer state.docs)
+    ⇒ loop (state {docs, work = relevant ▷ (True ↦ Dirty; False ↦ state.work)}) b
+
+capabilities : Encoding → Json
+  e ↦ Obj [(
+      "capabilities",
+      Obj [
+          ("positionEncoding", Str (e ▷ (UtfEight ↦ "utf-8"; UtfSixteen ↦ "utf-16"))),
+          ("textDocumentSync", Whole 2),
+          ("codeActionProvider", Flag True)])]
+
+respond : State × Array Byte × Json → Task ℤ needs Editor
+  state, b, r ⇒
+    params = get r "params"
+    path   = path_of (string (get params "textDocument") "uri")
+    id     = get r "id"
+    ⇒ sent state b (find_first state.docs (doc ↦ doc.path = path) ▷ (
+        Some doc ↦ find_first state.spaces (w ↦ w.root = doc.root) ▷ (
+            Some w ↦ reply id (actions state.encoding w doc params)
+                when string r "method" = "textDocument/codeAction";
+            _      ↦ error id (-32601) "Unknown method");
+        None     ↦ error id (-32602) "Open the file first"))

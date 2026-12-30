@@ -1,0 +1,109 @@
+gives Buffer ⊎, Workspace ⊎, load, changed_text, buffers_in, source, opened_files, reports, blank,
+    Inspection, linted
+
+use std/format/json (Json, parse_json)
+use std/data/list (find_first, unique_by, sorted, flat_map)
+use std/text/text (starts_with, ends_with)
+use std/system/file (file_facts)
+use data/table
+use finding
+use names/path
+use names/scope (File)
+use tool/command as command
+use tool/project
+use tool/packages/resolve as installed
+use tool/show
+use tool/session
+use tool/fixing (overlaid)
+use tool/lsp/positions
+use tool/lsp/wire
+use view/parcel
+use view/sheet
+
+ports Inspection = installed.Links, file_facts, folder
+
+Buffer    = Buffer {path : Text, root : Text, version : ℤ, content : Text}
+Workspace = Workspace {
+    root : Text,
+    session : Session,
+    project : Project,
+    errors : Parcel,
+    hints : Parcel}
+
+blank = Parcel [] []
+
+buffers_in : List Buffer × Text → List Buffer
+  docs, root ↦ keep docs (doc ↦ doc.root = root)
+
+changed_text : Encoding × List Buffer × Text × Json → Task (List Buffer) needs file_facts
+  encoding, docs, method, params ⇒
+    item    = get params "textDocument"
+    path    = path_of (string item "uri")
+    version = number item "version"
+    other   = keep docs (doc ↦ doc.path ≠ path)
+    old     = find_first docs (doc ↦ doc.path = path)
+    root    ← old
+        ▷ (Some doc ↦ answer doc.root; None ↦ root_of "/" (folder_of path))
+        ▷ (✗ _ ↦ folder_of path)
+    ! (method, old) ▷ (
+        _, _                               ↦ docs when path = "";
+        "textDocument/didClose", _         ↦ other;
+        "textDocument/didOpen", _          ↦ Buffer path root version (string item "text") ∷ other;
+        "textDocument/didChange", Some doc ↦ doc {
+                version,
+                content = fold (elements params "contentChanges") doc.content (t, change ↦
+                    altered encoding t change)} ∷ other
+            when version > doc.version;
+        _, _                               ↦ docs)
+
+opened_files : List Buffer → Table Text
+  docs ↦ fold docs Empty (table, doc ↦ put table doc.path doc.content)
+
+source : Parcel × Text → Text
+  found, file ↦ find_first found.sources (path, _ ↦ path = file) ▷ (Some (_, t) ↦ t; None ↦ "")
+
+reports : Text → Parcel
+  why ↦ opened why ▷ (
+      Some found ↦ found;
+      None       ↦ parse_json (in_style InJson why) ▷ (
+          Arr (j ∷ _) ↦ Parcel
+              [sheet_from
+                  (Finding (string j "code") (string j "sentence") (Label "" 0 0 "") []
+                      (string j "means") [])]
+              [];
+          _           ↦ blank;
+          ✗ _         ↦ blank))
+
+load : List Buffer × Text × List Workspace → Task Workspace needs Inspection
+  docs, root, earlier ⇒
+    opened   = buffers_in docs root
+    paths    = map opened (doc ↦ doc.path)
+    previous = find_first earlier (w ↦ w.root = root) ▷ (
+        Some w ↦ w;
+        None   ↦ Workspace root empty_session (project_from Plain "/" []) blank blank)
+    main     = text_file root "main.heron"
+    present  ← main @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    disk     ←
+        (present ∧ root ≠ "/") ▷ (True ↦ command.files_in [root] []; False ↦ answer []) ▷ (✗ _ ↦ [])
+    files    = sorted (unique_by (paths ⧺ disk) (p ↦ p))
+    initial  = project_from Plain "/" (map files (p ↦ (p, root)))
+    texts    = opened_files docs
+    ⇒ (checked_buffers initial root (reading previous.session) given read =
+            (path ↦ overlaid texts path))
+        ▷ (
+            project ↦ reviewed previous project;
+            ✗ why   ↦ previous {errors = reports why, hints = blank})
+
+checked_buffers : Project × Text × Reading → Task Project ✗ Text needs installed.Links
+  initial, root, earlier ⇒
+    libraries ← installed.libraries "/" [root] installed.empty
+    project   ← loaded earlier (initial {libraries})
+    ⇒ with_catalog project
+
+reviewed : Workspace × Project → Workspace
+  previous, project ↦ Workspace previous.root session project errors blank
+      where (session, verdict) = updated previous.session project,
+            errors             = verdict ▷ (Accepted _ ↦ blank; Rejected why ↦ reports why)
+
+linted : Project → Parcel
+  project ↦ lints_of project False ▷ (found ↦ reports (parcel project.files found); ✗ _ ↦ blank)
