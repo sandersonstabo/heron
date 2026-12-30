@@ -14,7 +14,7 @@ describe("the page of error codes", () => {
     const printed = [...sources.matchAll(/"([A-Z]+(?:_[A-Z]+)+|SYNTAX|UNSUPPORTED)"|\[([A-Z_]{5,})\]: /gu)].map(([, quoted, shown]) => quoted ?? shown);
     const rules = globSync("src/lint/rules/*.heron").map((path) => readFileSync(path, "utf8")).join("\n");
     const suggested = [...rules.matchAll(/^law ([a-z_]+)$/gmu)].map(([, name = ""]) => name.split("_for_", 1).join("").toUpperCase());
-    const unnamed = new Set(["NAMELESS", "CODE_UNKNOWN", "SSL_CERT_FILE", "HERON_CACHE", "XDG_CACHE_HOME", "GH_TOKEN", "GITHUB_TOKEN", "NO_COLOR"]);
+    const unnamed = new Set(["NAMELESS", "CODE_UNKNOWN", "SSL_CERT_FILE", "HERON_CACHE", "HERON_RELEASES", "XDG_CACHE_HOME", "GH_TOKEN", "GITHUB_TOKEN", "NO_COLOR"]);
     expect(new Set(sections.map(({ code }) => code))).toEqual(new Set([...suggested, ...printed.filter((code) => code !== undefined && !unnamed.has(code))]));
   });
 
