@@ -92,12 +92,12 @@ settings_from : List Text → Settings ✗ Text
 | `algorithm/suffix_array` | Every ending of an array in order, what neighbours share, where a pattern stands and the longest repeat. `suffix_array` gives `Suffixes`, which keep the array and the `places` of its endings together |
 | `algorithm/topological` | An order, or layers, for things that wait for each other, or the circle that stops it |
 | `check/bench` | How long a piece of work takes, measured until it is certain, and how the time grows with the size of the input |
-| `compress/brotli` | Brotli: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
+| `compress/brotli` | Brotli: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size. Inputs of 2³¹ bytes or more use raw blocks in one frame |
 | `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
 | `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size. `pack_part` and `unpack_part` of `deflate` do one part of a longer stream |
 | `compress/lz4`, `compress/snappy` | The framed forms with `pack` and `unpack`, and single blocks. `pack_block` fails with `TooLarge` above 2³¹ − 1 bytes. Use the framed writer for larger inputs |
 | `compress/matches`, `compress/huffman`, `compress/bits`, `compress/output` | What a compressor of your own needs: repeats in the content, Huffman codes, bits in a row that are read or written into output that grows, and the failures of unpacking |
-| `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
+| `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size. Inputs of 2³¹ bytes or more use raw blocks in one frame |
 | `crypto/aes` | The cipher by itself without tables, and counter mode |
 | `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
 | `crypto/argon2`, `crypto/scrypt` | Keys from passwords that also cost memory, with the cost as an argument |
