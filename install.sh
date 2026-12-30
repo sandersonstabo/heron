@@ -37,6 +37,9 @@ if command -v curl >/dev/null 2>&1; then
     client=curl
 elif command -v wget >/dev/null 2>&1; then
     client=wget
+    if wget --version 2>/dev/null | grep -q "GNU Wget"; then
+        client=gnu_wget
+    fi
 else
     fail 'install curl or wget with trusted CA certificates and retry'
 fi
@@ -53,6 +56,7 @@ asset=heron-linux-x86_64
 download() {
     case "$client" in
         curl) curl -q -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 "$url/$1" -o "$work/$1" ;;
+        gnu_wget) wget -q -t 1 -O "$work/$1" "$url/$1" ;;
         wget) wget -q -O "$work/$1" "$url/$1" ;;
     esac || fail "could not download $1 from $url. Check the version, network, certificates and free space, then retry."
 }
