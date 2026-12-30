@@ -11,7 +11,7 @@ test.each(["std/protocol/http", "std/format/csv", "std/system/file", "std/databa
   "%s exposes only the public names in declaration order",
   (path) => {
     const source = readFileSync(path === "prelude" ? "src/prelude/prelude.heron" : `src/${path}.heron`, "utf8");
-    const names = source.split("\n")[0]?.slice("gives ".length).split(", ").filter((w) => !w.startsWith("system_")) ?? [];
+    const names = source.split("\n\n")[0]?.slice("gives ".length).split(/,\s+/u).filter((w) => !w.startsWith("system_")) ?? [];
     const result = show(path);
     expect(result.status, result.stderr).toBe(0);
     const lines = result.stdout.trimEnd().split("\n");

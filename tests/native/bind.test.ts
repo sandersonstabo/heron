@@ -197,13 +197,13 @@ main : Text → Text
 test("the suggested declaration parses and the corrected binding checks", () => {
   const source = read(path("library.heron"));
   for (const name of ["scan", "combine", "echo"]) {
-    const broken = source.replace(new RegExp("port " + name + " : .*"), "port " + name + " : Text → Text ✗ NativeError");
+    const broken = source.replace(new RegExp("port " + name + " : .*(?:\\n {4}.*)*"), "port " + name + " : Text → Text ✗ NativeError");
     const invalid = broken.replace("port " + name + " : Text → Text", "port " + name + " : Text → Byte");
     save("suggestion.heron", invalid);
     const { stderr } = run(compiler(), "", "check", path("suggestion.heron"));
     const declaration = stderr.match(/needs .(port .+).$/mu)?.[1];
     expect(declaration, stderr).toBeDefined();
-    save("suggestion.heron", invalid.replace(new RegExp("port " + name + " : .*"), declaration!));
+    save("suggestion.heron", invalid.replace(new RegExp("port " + name + " : .*(?:\\n {4}.*)*"), declaration!));
     invoke(compiler(), "check", path("suggestion.heron"));
   }
 });
