@@ -169,7 +169,7 @@ poem_layout : List Part × ℤ → List Line
 
 It gets the parts and the number of columns there are. Here the text in `Hole n t` is the source of the expression in the hole, already formatted, so that its width is known. `Line` comes from `std/language/guest`: `Line step parts` is one line that stands `2 * step` columns deeper than the line with `⟦`. The first line follows `⟦` directly, and `⟧` follows the last one. An empty list means that the text stays as it is.
 
-The formatter does not trust a layout. It runs the reader on the text before and after, and uses the new text only when both are equal and the holes stand in the same order. When the reader does not accept the text, or there is no layout, the text stays as it was written.
+The formatter does not trust a layout. It runs the reader on the text before and after, and uses the new text only when both are equal and the holes stand in the same order. When the reader does not accept the text, or its project does not load, the text stays as it was written, and `heron fmt` says how many such texts there are and where the first one is. A language without a layout stays as it was written too, and that is not a problem.
 
 Some data also holds places or spaces that mean nothing. Then `poem_meaning` says what has to stay the same. It takes what the reader gives and leaves out the rest.
 
