@@ -40,13 +40,13 @@ To choose a version and a directory, pass the version to the shell and set
 `HERON_INSTALL` to a directory on your PATH.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sandersonstabo/heron/main/install.sh | HERON_INSTALL="$HOME/bin" sh -s -- 0.1.0
+curl -fsSL https://raw.githubusercontent.com/sandersonstabo/heron/main/install.sh | HERON_INSTALL="$HOME/bin" sh -s -- 0.2.0
 ```
 
 ## Upgrade and remove
 
 `heron upgrade` looks for a newer stable release. To request a particular
-newer version, use `heron upgrade 0.1.0` with the number you want. A leading
+newer version, use `heron upgrade 0.2.0` with the number you want. A leading
 `v` is optional. Heron checks the download and replaces the running executable
 in its own directory. You need write access there and a mounted `/proc`.
 If a download or write fails, the previous copy remains usable. To go back
