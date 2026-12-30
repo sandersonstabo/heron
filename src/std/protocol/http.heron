@@ -1,4 +1,4 @@
-gives Server, Client, Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within, Answer ⊎, fetch, ask_for, ask_bytes, header, text_response, bytes_response, html_response, json_response, typed_json_response, not_found, request_from, response_text, response_bytes, request_text, body_text, url_decoded, url_encoded, query_from, explain_http
+gives Server, Client, Request ⊎, Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within, Answer ⊎, fetch, ask_for, ask_bytes, ask_within, header, text_response, bytes_response, html_response, json_response, typed_json_response, not_found, request_from, response_text, response_bytes, request_text, body_text, url_decoded, url_encoded, query_from, explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
@@ -23,7 +23,7 @@ HttpWrong = HttpWrong ℤ Text
 Coming    = Whole Request Text ⊎ Partial
 Answer    = Answer {status : ℤ, headers : List (Text × Text), content : Array Byte}
 Asked     = Asked {host : Text, number : 0‥0xffff, is_sealed : Bool, content : Array Byte}
-Hearing   = Hearing {reader : h1.Reader, head : Maybe message.Response, parts : List (Array Byte), whole : Bool}
+Hearing   = Hearing {reader : h1.Reader, head : Maybe message.Response, parts : List (Array Byte), whole : Bool, room : Maybe ℤ}
 
 most_head = 65536
 most_body = 10485760
@@ -267,13 +267,19 @@ ask_for : Text × Text × List (Text × Text) × Text → Task Response ✗ Http
     ! Response {status, headers, body = lossy_text content}
 
 ask_bytes : Text × Text × List (Text × Text) × Array Byte → Task Answer ✗ HttpWrong needs Client
-  method, url, headers, body ⇒
+  method, url, headers, body ⇒ ⇒ asked method url headers body None
+
+ask_within : Text × Text × List (Text × Text) × Array Byte × ℤ → Task Answer ✗ HttpWrong needs Client
+  method, url, headers, body, most ⇒ ⇒ asked method url headers body (Some most)
+
+asked : Text × Text × List (Text × Text) × Array Byte × Maybe ℤ → Task Answer ✗ HttpWrong needs Client
+  method, url, headers, body, room ⇒
     Asked host number is_sealed content = asked_from method url headers body
     resolving ← usual_resolving ()
     line      ← reach resolving host number 30000 ▷ (✗ why ✗ stream_wrong why)
     stream    ← (is_sealed ▷ (True ↦ sealed_for line host; False ↦ answer (Plain line))) ▷ (✗ why ✗ stream_wrong why)
     stream    ← say stream content ▷ (✗ why ✗ stream_wrong why)
-    ⇒ all_heard stream (Hearing {reader = h1.expecting (h1.response_reader h1.usual_limits) method, head = None, parts = [], whole = False})
+    ⇒ all_heard stream (Hearing {reader = h1.expecting (h1.response_reader h1.usual_limits) method, head = None, parts = [], whole = False, room})
 
 sealed_for : Connection × Text → Task Stream ✗ StreamWrong needs SecureStream
   line, host ⇒
@@ -291,7 +297,7 @@ all_heard : Stream × Hearing → Task Answer ✗ HttpWrong needs StreamIo, clos
     hearing       = got ▷ (
         Heard b ↦ h1.read_more hearing.reader b ▷ (reader, events ↦ with_events (hearing {reader}) events);
         Closed ↦ with_events hearing (h1.read_end hearing.reader);
-        Quiet ↦ hearing)
+        Quiet ↦ hearing.room ▷ (None ↦ hearing; Some _ ✗ HttpWrong 408 "the server fell silent in the middle of its answer"))
     ⇒ hearing.whole ▷ (
         True ↦ left_with stream hearing;
         False ↦ got = Closed ▷ (True ↦ unanswered (); False ↦ all_heard stream hearing))
@@ -308,7 +314,9 @@ with_events : Hearing × List h1.Event → Hearing ✗ HttpWrong
   hearing, []            ↦ hearing
   hearing, event ∷ rest  ↦ event ▷ (
       h1.ResponseHead head _ _ ↦ with_events (hearing {head = Some head}) rest;
-      h1.Content b ↦ with_events (hearing {parts = b ∷ hearing.parts}) rest;
+      h1.Content b ↦ hearing.room ▷ (
+          Some n ✗ HttpWrong 413 "the answer is too long" when n < #b;
+          room ↦ with_events (hearing {parts = b ∷ hearing.parts, room = room ▷ (Some n ↦ Some (n - #b); None ↦ None)}) rest);
       h1.Done ↦ with_events (is_final hearing.head ▷ (True ↦ hearing {whole = True}; False ↦ hearing {head = None})) rest;
       h1.Broken _ why ✗ HttpWrong 0 why;
       _ ↦ with_events hearing rest)
@@ -342,6 +350,9 @@ with_usual : List (Text × Text) × List (Text × Text) → List (Text × Text)
 
 sized : List (Text × Text) × Text × Array Byte → List (Text × Text)
   headers, method, body ↦ header headers "content-length" ≠ None ∨ #body = 0 ∧ (method = "GET" ∨ method = "HEAD") ▷ (True ↦ []; False ↦ [("content-length", decimal (#body))])
+
+law with_events
+  ∀ sizes : List (0‥9), most : 0‥40. (with_events (Hearing {reader = h1.response_reader h1.usual_limits, head = None, parts = [], whole = False, room = Some most}) (map sizes (n ↦ h1.Content (freeze (array n 7)))) ▷ (hearing ↦ #hearing.parts = #sizes; ✗ HttpWrong status _ ↦ status ≠ 413)) = (lists.sum sizes ≤ most)
 
 explain_http : HttpWrong → Text
   HttpWrong _ sentence ↦ "[HTTP_WRONG]: " ⧺ sentence ⧺ "\n"

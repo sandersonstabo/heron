@@ -237,7 +237,7 @@ settings_from : List Text → Settings ✗ Text
 | `number/tables` | Constants in two floats each, for the functions above |
 | `number/twofold` | A number as the sum of two floats, about 32 digits |
 | `protocol/dns` | DNS messages with every common kind of record, names, EDNS, and what a DNSSEC signature covers |
-| `protocol/http` | A server with a request deadline (`serving_within` in milliseconds) and raw `Request.content` alongside UTF-8 `body`, and a client for `http://` and `https://`: `fetch` and `ask_for` for text, `ask_bytes` for bytes |
+| `protocol/http` | A server with a request deadline (`serving_within` in milliseconds) and raw `Request.content` alongside UTF-8 `body`, and a client for `http://` and `https://`: `fetch` and `ask_for` for text, `ask_bytes` for bytes, `ask_within` for bytes up to a limit |
 | `protocol/ip` | Addresses, places with a port, and networks, for IPv4 and IPv6 |
 | `protocol/mqtt` | MQTT 3.1.1 and 5: packets, topics, and delivery at each level |
 | `protocol/mysql` | MySQL as a state machine: login, also with the password sealed by the server's key (`seal`), queries, prepared statements, and values as text and as bytes |
