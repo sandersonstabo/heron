@@ -1,9 +1,11 @@
 gives Config ⊎, Group ⊎, Identity ⊎, Key ⊎, Asking ⊎, NotTrusted ⊎, Level ⊎, Act ⊎, Meeting ⊎,
     Resumption ⊎, Alert ⊎, Handshake ⊎, connect, serve, heard, exported, group_number, next_traffic,
-    finishes, private_key, agreed_on, fit_identity, random_bytes, right, must, chosen_protocol,
-    common_protocol, numbers_or_none, shown_name, versions_in, is_rsa, older_number, older_suite
+    finishes, private_key, protocol_said, schemes_said, agreed_on, fit_identity, random_bytes,
+    right, must, chosen_protocol, common_protocol, numbers_or_none, shown_name, versions_in, is_rsa,
+    older_number, older_suite
 
 use std/crypto/chacha20_poly1305 (opened_long, sealed_long)
+use std/crypto/hkdf (TooLong, expand)
 use std/crypto/ml_kem as kem
 use std/crypto/ml_kem (MlKem)
 use std/crypto/p256 as p256
@@ -15,16 +17,18 @@ use std/data/bytes (big_bytes, joined)
 use std/inner/numbers (big_number)
 use std/data/list (any, try_map)
 use std/hash/blocks (Hidden)
+use std/hash/sha256 as sha256
+use std/hash/sha384 as sha384
 use std/protocol/ip (address_from)
 use std/tls/message
+use std/inner/labels
 use std/tls/schedule
-use std/tls/schedule as keys
 
 Group      = X25519 ⊎ P256 ⊎ P384 ⊎ X25519MlKem768
 Level      = Plain ⊎ Early ⊎ Shaking ⊎ Open
 Asking     = Never ⊎ Asks ⊎ Demands
-NotTrusted = NotTrusted ℤ Text
-Alert      = Alert ℤ Text
+NotTrusted = NotTrusted Byte Text
+Alert      = Alert Byte Text
 Key        = Key {schemes : List ℤ, verify : ℤ × Array Byte × Array Byte → Bool}
 Identity   = Identity
     {
@@ -176,8 +180,10 @@ begun : Config × Bool × Text → Handshake
 act : Handshake × Act → Handshake
   h, a ↦ h {acts = a ∷ h.acts}
 
-say : Handshake × Level × Message → Handshake
-  h, level, message ↦ message_bytes message ▷ (b ↦ act (h {said = h.said ⧺ [b]}) (Say level b))
+say : Handshake × Level × Message → Handshake ✗ Alert
+  h, level, message ↦ message_bytes message ▷ (
+      b                       ↦ act (h {said = h.said ⧺ [b]}) (Say level b);
+      ✗ BadHandshake code why ✗ Alert code why)
 
 taken : Handshake → Handshake × List Act
   h ↦ (h {acts = []}, reverse h.acts)
@@ -259,30 +265,34 @@ hello_said : Handshake × Group → Handshake ✗ Alert
       try_map (shares_first h group) (g ↦
           private_key h.config g 3 ▷ (key, public ↦ (g, key, public)))
       ▷ (made ↦
-          h.config ▷ (config ↦
           tries_early h ▷ (early ↦
-          [(43, falls_back h ▷ (True ↦ both_offered; False ↦ newest_offered))]
-              ⧺ (falls_back h ▷ (
-                  True  ↦ [
-                      (23, nothing),
-                      (0xFF01, no_renewal),
-                      (11, whole_points),
-                      (35, older_ticket h)];
-                  False ↦ [])) ⧺ (is_host h.name ▷ (True ↦ [(0, name_bytes h.name)]; False ↦ []))
-              ⧺ [
-                  (10, numbers_bytes (map config.groups group_number) 2),
-                  (13, numbers_bytes config.schemes 2)]
-              ⧺ (config.protocols = [] ▷ (True ↦ []; False ↦ [(16, words_bytes config.protocols)]))
-              ⧺ [
-                  (45, fresh_keys),
-                  (51, shares_bytes (map made (g, _, public ↦ (group_number g, public))))]
-              ⧺ (h.cookie ▷ (Some b ↦ [(44, b)]; None ↦ []))
-              ⧺ (early ▷ (True ↦ [(42, nothing)]; False ↦ [])) ⧺ config.extras
-          ▷ (extensions ↦
-              hello_bytes h extensions ▷ (b ↦
-              act (h {privates = map made (g, key, _ ↦ (g, key)), hello = b, said = h.said ⧺ [b]})
-                      (Say Plain b)
-                  ▷ (h ↦ early ▷ (True ↦ early_opened h; False ↦ h)))))))
+              hello_bytes h
+                      (hello_extensions h (map made (g, _, public ↦ (group_number g, public)))
+                          early)
+                  ▷ (
+                      b                       ↦ act
+                              (h {
+                                  privates = map made (g, key, _ ↦ (g, key)),
+                                  hello = b,
+                                  said = h.said ⧺ [b]})
+                              (Say Plain b)
+                          ▷ (h ↦ early ▷ (True ↦ early_opened h; False ↦ h));
+                      ✗ BadHandshake code why ✗ Alert code why)))
+
+hello_extensions : Handshake × List (ℤ × Array Byte) × Bool → List Extension ✗ BadHandshake
+  h, shares, early ↦ h.config ▷ (config ↦
+      [(43, falls_back h ▷ (True ↦ both_offered; False ↦ newest_offered))]
+          ⧺ (falls_back h ▷ (
+              True  ↦
+                  [(23, nothing), (0xFF01, no_renewal), (11, whole_points), (35, older_ticket h)];
+              False ↦ [])) ⧺ (is_host h.name ▷ (True ↦ [(0, name_bytes h.name)]; False ↦ []))
+          ⧺ [
+              (10, numbers_bytes (map config.groups group_number) 2),
+              (13, numbers_bytes config.schemes 2)]
+          ⧺ (config.protocols = [] ▷ (True ↦ []; False ↦ [(16, words_bytes config.protocols)]))
+          ⧺ [(45, fresh_keys), (51, shares_bytes shares)]
+          ⧺ (h.cookie ▷ (Some b ↦ [(44, b)]; None ↦ []))
+          ⧺ (early ▷ (True ↦ [(42, nothing)]; False ↦ [])) ⧺ config.extras)
 
 tries_early : Handshake → Bool
   h ↦ h.wants_early
@@ -336,14 +346,14 @@ writes_early : Handshake → Bool
 is_host : Text → Bool
   name ↦ name ≠ "" ∧ (address_from name ▷ (_ ↦ False; ✗ _ ↦ True))
 
-hello_with : Handshake × List Extension → Array Byte
+hello_with : Handshake × List Extension → Array Byte ✗ BadHandshake
   h, extensions ↦ message_bytes (ClientHello {
       random = h.random,
       session = h.session,
       suites = suites_said h,
       extensions})
 
-hello_bytes : Handshake × List Extension → Array Byte
+hello_bytes : Handshake × List Extension → Array Byte ✗ BadHandshake
   h, extensions ↦ (h.resumption ▷ (
           Some r ↦ r.older ▷ (True ↦ None; False ↦ Some r);
           None   ↦ None))
@@ -466,11 +476,11 @@ numbers_or_none : List Extension × ℤ → List ℤ ✗ Alert
       Some b ↦ numbers_in b 2 ▷ (ns ↦ ns; ✗ BadHandshake code why ✗ Alert code why);
       None   ↦ [])
 
-must : ∀ A. Maybe A × ℤ × Text → A ✗ Alert
+must : ∀ A. Maybe A × Byte × Text → A ✗ Alert
   Some x, _, _     ↦ x
   None, code, why  ✗ Alert code why
 
-right : Bool × ℤ × Text → 𝟙 ✗ Alert
+right : Bool × Byte × Text → 𝟙 ✗ Alert
   True, _, _        ↦ ()
   False, code, why  ✗ Alert code why
 
@@ -822,15 +832,14 @@ server_flight : Handshake × Maybe Resumption × List ℤ × Bool × Array Byte 
       h.meeting ▷ (meeting ↦
       say h Shaking
           (Encrypted
-              ((meeting.protocol ▷ (Some p ↦ [(16, words_bytes [p])]; None ↦ []))
+              (protocol_said meeting.protocol
                   ⧺ (meeting.early ▷ (True ↦ [(42, nothing)]; False ↦ [])) ⧺ h.config.extras))
       ▷ (h ↦
           (ticket ▷ (
               Some _ ↦ h;
               None   ↦ (h.config.asking = Never ▷ (
                       True  ↦ h;
-                      False ↦
-                          say h Shaking (Request nothing [(13, numbers_bytes h.config.schemes 2)])))
+                      False ↦ say h Shaking (Request nothing [schemes_said h.config])))
                   ▷ (h ↦
                       fit_identity h.config.identities h.name (keep schemes (n ↦ is_fit schemes n))
                           ▷ (
@@ -854,6 +863,13 @@ server_flight : Handshake × Maybe Resumption × List ℤ × Bool × Array Byte 
                           (ReadWith Shaking meeting.suite h.client_traffic)
                       ▷ (h ↦ h {phase = after_early h, level = Shaking}))))))))
 
+protocol_said : Maybe Text → List Extension ✗ Alert
+  None    ↦ []
+  Some p  ↦ words_bytes [p] ▷ (b ↦ [(16, b)]; ✗ BadHandshake code why ✗ Alert code why)
+
+schemes_said : Config → Extension ✗ Alert
+  config ↦ numbers_bytes config.schemes 2 ▷ (b ↦ (13, b); ✗ BadHandshake code why ✗ Alert code why)
+
 after_early : Handshake → Phase
   h ↦ h.config.asking = Never ∨ h.meeting.resumed ▷ (
       True  ↦ WantsFinished;
@@ -876,37 +892,38 @@ on_client_finished : Handshake × Array Byte × Array Byte → Handshake ✗ Ale
                   (Done h.meeting)
               ▷ (h ↦ h.config.asking = Never ▷ (True ↦ ticket_given h; False ↦ h)))))
 
-ticket_given : Handshake → Handshake
+ticket_given : Handshake → Handshake ✗ Alert
   h ↦ h.config.tickets ▷ (
       None     ↦ h;
-      Some key ↦
-          h.meeting.suite ▷ (suite ↦
-          (
-                  big_number (revealed_bytes (random_bytes h.config "ticket age" 4)) 0 4,
-                  revealed_bytes (random_bytes h.config "ticket nonce" 24))
-              ▷ (add, nonce ↦
-                  sealed_long key nonce (bytes "heron ticket")
-                          (secret_bytes
-                                  (joined [
-                                      big_bytes (suite_number suite) 2,
-                                      big_bytes h.config.now 8,
-                                      big_bytes add 4,
-                                      vector
-                                          (h.meeting.protocol ▷ (Some p ↦ bytes p; None ↦ nothing))
-                                          1,
-                                      vector (bytes h.name) 2])
-                              ⧺ expanded suite h.secret_now "resumption" ticket_nonce
-                                  (hash_size suite))
-                      ▷ (
-                          b   ↦ act h (Say Open (message_bytes (Ticket {
-                              lasts = h.config.ticket_lasts,
-                              add,
-                              nonce = ticket_nonce,
-                              ticket = nonce ⧺ b,
-                              extensions = h.config.early > 0 ▷ (
-                                  True  ↦ [(42, big_bytes h.config.early 4)];
-                                  False ↦ [])})));
-                          ✗ _ ↦ h))))
+      Some key ↦ (
+              big_number (revealed_bytes (random_bytes h.config "ticket age" 4)) 0 4,
+              revealed_bytes (random_bytes h.config "ticket nonce" 24))
+          ▷ (add, nonce ↦ ticket_inside h add ▷ (
+              inside                  ↦ sealed_long key nonce (bytes "heron ticket") inside ▷ (
+                  b   ↦ ticket_bytes h.config add (nonce ⧺ b) ▷ (
+                      b                       ↦ act h (Say Open b);
+                      ✗ BadHandshake code why ✗ Alert code why);
+                  ✗ _ ↦ h);
+              ✗ BadHandshake code why ✗ Alert code why)))
+
+ticket_inside : Handshake × ℤ → Array Hidden ✗ BadHandshake
+  h, add ↦ h.meeting.suite ▷ (suite ↦
+      secret_bytes
+              (joined [
+                  wide (suite_number suite) 2,
+                  wide h.config.now 8,
+                  wide add 4,
+                  vector (h.meeting.protocol ▷ (Some p ↦ bytes p; None ↦ nothing)) 1,
+                  vector (bytes h.name) 2])
+          ⧺ expanded suite h.secret_now "resumption" ticket_nonce (hash_size suite))
+
+ticket_bytes : Config × ℤ × Array Byte → Array Byte ✗ BadHandshake
+  config, add, ticket ↦ message_bytes (Ticket {
+      lasts = config.ticket_lasts,
+      add,
+      nonce = ticket_nonce,
+      ticket,
+      extensions = config.early > 0 ▷ (True ↦ [(42, wide config.early 4)]; False ↦ [])})
 
 taken_ticket : Handshake × Array Byte × Suite × Text × List Extension → Maybe Resumption ✗ Alert
   h, hello, suite, name, extensions ↦ (extension extensions 41, h.config.tickets) ▷ (
@@ -977,7 +994,15 @@ near : ℤ × ℤ → Bool
   a, b ↦ a - b < 10000 ∧ b - a < 10000
 
 exported : Handshake × Text × Array Byte × ℕ → Array Hidden ✗ Refused
-  h, label, context, size ↦ keys.exported h.meeting.suite h.exporter label context size
+  _, label, _, _           ✗ BadLength   when #(bytes label) > 249
+  h, label, context, size  ↦
+      h.meeting.suite ▷ (suite ↦
+      (derived suite h.exporter label [], purpose "exporter" (digest suite [context]) size)
+      ▷ (key, info ↦
+          (suite ▷ (
+                  Aes256 ↦ expand sha384.method key info size;
+                  _      ↦ expand sha256.method key info size))
+              ▷ (✗ TooLong _ ✗ BadLength)))
 
 next_traffic : Suite × Array Hidden → Array Hidden
   suite, traffic ↦ expanded suite traffic "traffic upd" nothing (hash_size suite)

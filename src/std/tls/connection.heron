@@ -6,8 +6,8 @@ use std/inner/numbers (big_number)
 use std/hash/blocks (Hidden)
 use std/tls/handshake as shake
 use std/tls/handshake (Alert, Config, Handshake, Meeting, Resumption)
-use std/tls/message (Message, message_bytes)
 use std/tls/older as old
+use std/inner/labels
 use std/tls/schedule
 
 NotNow     = NotNow Text
@@ -40,6 +40,9 @@ Connection = Connection {
 largest = 16384
 
 renew_after = 16777216
+
+renewal : Bool → Array Byte
+  asks ↦ [24, 0, 0, 1, asks ▷ (True ↦ 1; False ↦ 0)]
 
 mark : Array Byte = [20, 3, 3, 0, 1, 1]
 
@@ -96,36 +99,36 @@ each_record : Connection × Array Byte × ℤ → Connection
                           c                ↦ each_record c b (at + 5 + size);
                           ✗ Alert code why ↦ broken c code why))))))
 
-broken : Connection × ℤ × Text → Connection
+broken : Connection × Byte × Text → Connection
   c, code, why ↦
       alerted c 2 code ▷ (c ↦ c {over = True, closed = True, events = Broken code why ∷ c.events})
 
-alerted : Connection × ℤ × ℤ → Connection
-  c, grade, code ↦ put c 21 (joined [big_bytes grade 1, big_bytes code 1])
+alerted : Connection × Byte × Byte → Connection
+  c, grade, code ↦ put c 21 [grade, code]
 
-put : Connection × ℤ × Array Byte → Connection
+put : Connection × Byte × Array Byte → Connection
   c, kind, content ↦ each_put c kind content 0
 
-each_put : Connection × ℤ × Array Byte × ℤ → Connection
+each_put : Connection × Byte × Array Byte × ℤ → Connection
   c, kind, content, at ↦ #content - at > largest ▷ (
       True  ↦ each_put (put_record c kind (part content at largest)) kind content (at + largest);
       False ↦ put_record c kind (part content at (#content - at)))
 
-put_record : Connection × ℤ × Array Byte → Connection
+put_record : Connection × Byte × Array Byte → Connection
   c, kind, content ↦ c.writes.cover ▷ (
       Bare    ↦ c {
           out = joined [
-                  big_bytes kind 1,
+                  [kind],
                   big_bytes (c.answered ∨ c.handshake.serves ▷ (True ↦ 0x0303; False ↦ 0x0301)) 2,
                   big_bytes (#content) 2,
                   content] ∷ c.out};
       Older s ↦ old.older_sealed s kind content ▷ (
           b   ↦ c {
               writes = c.writes {cover = Older (s {count = s.count + 1})},
-              out = b ∷ joined [big_bytes kind 1, big_bytes 0x0303 2, big_bytes (#b) 2] ∷ c.out};
+              out = b ∷ joined [[kind, 3, 3], big_bytes (#b) 2] ∷ c.out};
           ✗ _ ↦ unsealable c);
       Newer s ↦ joined [big_bytes 0x170303 3, big_bytes (#content + 1 + seal_size) 2] ▷ (head ↦
-          sealed_with s head (secret_bytes (content ⧺ big_bytes kind 1)) ▷ (
+          sealed_with s head (secret_bytes (content ⧺ [kind])) ▷ (
               b   ↦ c {
                   writes = c.writes {cover = Newer (s {count = s.count + 1})},
                   out = b ∷ head ∷ c.out};
@@ -134,7 +137,7 @@ put_record : Connection × ℤ × Array Byte → Connection
 unsealable : Connection → Connection
   c ↦ c {over = True, closed = True, events = Broken 80 "a record could not be sealed" ∷ c.events}
 
-one_record : Connection × ℤ × Array Byte × Array Byte → Connection ✗ Alert
+one_record : Connection × Byte × Array Byte × Array Byte → Connection ✗ Alert
   c, kind, head, content ↦ kind = 20 ∧ ¬ is_open c ▷ (
       True  ↦ content = part mark 5 1 ▷ (
           True  ↦ c.older ▷ (
@@ -270,7 +273,7 @@ marked : Connection → Connection
       False ↦ c {marked = True, out = mark ∷ c.out})
 
 renewed : Connection × Bool → Connection
-  c, asks ↦ put c 22 (message_bytes (NewKeys asks)) ▷ (c ↦ c {writes = turned c c.writes})
+  c, asks ↦ put c 22 (renewal asks) ▷ (c ↦ c {writes = turned c c.writes})
 
 renew_keys : Connection × Bool → Connection × Array Byte ✗ NotNow
   c, asks ↦ c.closed ∨ ¬ shake.finishes c.handshake ▷ (
@@ -305,5 +308,6 @@ export : Connection × Text × Array Byte × ℕ → Array Hidden ✗ NotNow
           ▷ (✗ _ ✗ NotNow "the label or the size is too long for one key");
       True, Some o ↦ old.older_exported o label context size ▷ (
           Some b ↦ b;
-          None   ✗ NotNow "this connection has no keys to give");
+          None   ✗ NotNow "this connection has no keys to give";
+          ✗ _    ✗ NotNow "the context is too long for one key");
       _, _         ✗ NotNow "the connection is not open yet")
