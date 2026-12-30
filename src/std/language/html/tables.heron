@@ -1,0 +1,151 @@
+gives table_mode, spaces, flush_table
+
+use std/language/html/stack
+use std/language/html/tokens (Token)
+use std/language/html/body (body, hidden)
+use std/language/html/doctype (blank)
+use std/data/list (every)
+use std/text/text (characters, replace, words, from_characters)
+
+spaces : Text → Bool
+  t ↦ every (characters t) blank
+
+table_mode : Builder × Token → Result
+  b, t ↦ b.mode ▷ (
+      InTableText   ↦ table_text b t;
+      InCaption     ↦ caption b t;
+      InColumnGroup ↦ columns b t;
+      InTableBody   ↦ section b t;
+      InRow         ↦ row b t;
+      InCell        ↦ cell b t;
+      _             ↦ table b t)
+
+fostered : Builder × Token → Result
+  b, t ↦ body (b {foster = True}) t ▷ (
+      Accepted out ↦ Accepted (out {foster = False});
+      Again out    ↦ Again (out {foster = False}))
+
+flush_table : Builder → Builder
+  b  ↦ b   when b.mode ≠ InTableText
+  b  ↦ value = "" ▷ (
+      True  ↦ prior;
+      False ↦ append prior (Leaf (Chars value)) when spaces value;
+      False ↦ fostered prior (Chars value) ▷ (Accepted out ↦ out; Again out ↦ out))
+      where value = replace (join (reverse b.pending) "") "\u{0}" "",
+            prior = b {mode = b.original, pending = []}
+
+table_text : Builder × Token → Result
+  b, Chars t  ↦ Accepted (b {pending = t ∷ b.pending})
+  b, _        ↦ Again (flush_table b)
+
+table_base  = ["table", "template", "html"]
+group_base  = sections ⧺ ["template", "html"]
+row_base    = ["tr", "template", "html"]
+outer_start = ["caption", "col", "colgroup"] ⧺ sections
+ignored     = words "body caption col colgroup html tbody td tfoot th thead tr"
+
+table : Builder × Token → Result
+  b, Chars t               ↦ Accepted (b {original = b.mode, mode = InTableText, pending = [t]})
+      when one_of (top b) table_context ∨ top b = "template"
+  b, Comment t             ↦ Accepted (append b (Leaf (Comment t)))
+  b, Instruction n t       ↦ Accepted (append b (Leaf (Instruction n t)))
+  b, Doctype _ _ _ _       ↦ Accepted b
+  b, Start "caption" a _   ↦ Accepted (marker (section_start b InCaption "caption" a))
+  b, Start "colgroup" a _  ↦ Accepted (section_start b InColumnGroup "colgroup" a)
+  b, Start "col" _ _       ↦ Again (section_start b InColumnGroup "colgroup" [])
+  b, Start w a _           ↦ Accepted (section_start b InTableBody w a)   when one_of w sections
+  b, Start w _ _           ↦ Again (section_start b InTableBody "tbody" [])
+      when one_of w cells ∨ w = "tr"
+  b, Start "table" _ _     ↦ finish_table b True
+  b, End "table"           ↦ finish_table b False
+  b, End w                 ↦ Accepted b                                   when one_of w ignored
+  b, Start w a self        ↦ body b (Start w a self)   when one_of w ["style", "script", "template"]
+  b, End "template"        ↦ body b (End "template")
+  b, Start "input" a _     ↦ Accepted (void b "input" a)                  when hidden a
+  b, Start "form" a _      ↦ Accepted (void (b {form = Some (-2)}) "form" a)
+      when b.form = None ∧ ¬ has_template b
+  b, Start "form" _ _      ↦ Accepted b
+  b, t                     ↦ fostered b t
+
+section_start : Builder × Insertion × Text × Attributes → Builder
+  b, m, w, a ↦ insert (clear_to (b {mode = m}) table_base) w a
+
+finish_table : Builder × Bool → Result
+  b, again  ↦ again ▷ (True ↦ Again out; False ↦ Accepted out)   when in_set b TableScope ["table"]
+      where out = reset (close b TableScope ["table"])
+  b, _      ↦ Accepted b
+
+caption : Builder × Token → Result
+  b, End "caption"  ↦ finish_caption b False
+  b, Start w _ _    ↦ finish_caption b True   when one_of w table_parts
+  b, End "table"    ↦ finish_caption b True
+  b, End w          ↦ Accepted b              when one_of w ignored
+  b, t              ↦ body b t
+
+finish_caption : Builder × Bool → Result
+  b, again  ↦ again ▷ (True ↦ Again out; False ↦ Accepted out)
+      when in_set b TableScope ["caption"]
+      where out = clear_marker (close (b {mode = InTable}) TableScope ["caption"])
+  b, _      ↦ Accepted b
+
+columns : Builder × Token → Result
+  b, Chars t          ↦ Accepted (append b (Leaf (Chars t)))   when spaces t
+  b, Chars t          ↦ from_characters (keep (characters t) blank) ▷ (
+      "" ↦ Accepted b;
+      ws ↦ Accepted (append b (Leaf (Chars ws))))
+      when top b ≠ "colgroup"
+  b, Comment t        ↦ Accepted (append b (Leaf (Comment t)))
+  b, Instruction n t  ↦ Accepted (append b (Leaf (Instruction n t)))
+  b, Doctype _ _ _ _  ↦ Accepted b
+  b, Start w a self   ↦ body b (Start w a self)                when w = "html" ∨ w = "template"
+  b, Start "col" a _  ↦ Accepted (void b "col" a)
+  b, End "template"   ↦ body b (End "template")
+  b, End "col"        ↦ Accepted b
+  b, _                ↦ Accepted b                             when top b ≠ "colgroup"
+  b, End "colgroup"   ↦ Accepted (pop (b {mode = InTable}))
+  b, _                ↦ Again (pop (b {mode = InTable}))
+
+section : Builder × Token → Result
+  b, Start "tr" a _  ↦ Accepted (insert (clear_to (b {mode = InRow}) group_base) "tr" a)
+  b, Start w _ _     ↦ Again (insert (clear_to (b {mode = InRow}) group_base) "tr" [])
+      when one_of w cells
+  b, End w           ↦ finish_section b [w] False       when one_of w sections
+  b, Start w _ _     ↦ finish_section b sections True   when one_of w outer_start
+  b, End "table"     ↦ finish_section b sections True
+  b, End w           ↦ Accepted b                       when one_of w ignored
+  b, t               ↦ table b t
+
+finish_section : Builder × List Text × Bool → Result
+  b, names, again  ↦ again ▷ (True ↦ Again out; False ↦ Accepted out)
+      when in_set b TableScope names
+      where out = pop (clear_to (b {mode = InTable}) group_base)
+  b, _, _          ↦ Accepted b
+
+row : Builder × Token → Result
+  b, Start w a _  ↦ Accepted (marker (insert (clear_to (b {mode = InCell}) row_base) w a))
+      when one_of w cells
+  b, End "tr"     ↦ finish_row b False
+  b, Start w _ _  ↦ finish_row b True   when one_of w outer_start ∨ w = "tr"
+  b, End "table"  ↦ finish_row b True
+  b, End w        ↦ finish_row b True   when one_of w sections ∧ in_set b TableScope [w]
+  b, End w        ↦ Accepted b          when one_of w ignored
+  b, t            ↦ table b t
+
+finish_row : Builder × Bool → Result
+  b, again  ↦ again ▷ (True ↦ Again out; False ↦ Accepted out)   when in_set b TableScope ["tr"]
+      where out = pop (clear_to (b {mode = InTableBody}) row_base)
+  b, _      ↦ Accepted b
+
+cell : Builder × Token → Result
+  b, End w        ↦ finish_cell b [w] False    when one_of w cells
+  b, Start w _ _  ↦ finish_cell b cells True   when one_of w table_parts
+  b, End w        ↦ finish_cell b cells True
+      when one_of w ["table", "tbody", "tfoot", "thead", "tr"] ∧ in_set b TableScope [w]
+  b, End w        ↦ Accepted b                 when one_of w ignored ∨ w = "table"
+  b, t            ↦ body b t
+
+finish_cell : Builder × List Text × Bool → Result
+  b, names, again  ↦ again ▷ (True ↦ Again out; False ↦ Accepted out)
+      when in_set b TableScope names
+      where out = clear_marker (close (b {mode = InRow}) TableScope names)
+  b, _, _          ↦ Accepted b
