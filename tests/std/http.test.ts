@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { expect, test } from "vitest";
 import { build, run_beside, watched, write_files } from "../heron.ts";
 
@@ -187,6 +188,36 @@ test.each(["finished", "expired"])("a bounded server stops accepting before the 
   if (result === "finished") await exchange(release, []);
   expect(await active).toEqual(result === "finished" ? expect.stringMatching(/connection: close\r\n\r\ncomplete$/u) : "");
   expect(await server.until("\n")).toBe(result);
+});
+
+test("a full server's refusal survives a request that arrives after it", async () => {
+  const root = write_files({ "server.heron": bounded });
+  const server = watched(build(join(root, "server.heron"), "build"), []);
+  const port = Number(await server.until("\n"));
+  await server.until("\n");
+  const release = Number(await server.until("\n"));
+  const request = Buffer.from("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  const active = exchange(port, [Buffer.from("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")]);
+  expect(await server.until("\n")).toBe("handling");
+  const idle = connect(port, "127.0.0.1");
+  await once(idle, "connect");
+  const guest = connect({ port, host: "127.0.0.1", allowHalfOpen: true });
+  guest.pause();
+  await once(guest, "connect");
+  await pause(50);
+  guest.write(request);
+  await pause(20);
+  guest.write(request);
+  await pause(20);
+  let reply = "";
+  guest.on("data", (part: Buffer) => { reply += part.toString(); });
+  guest.resume();
+  await once(guest, "end");
+  expect(reply).toMatch(/^HTTP\/1.1 503/u);
+  guest.destroy();
+  idle.destroy();
+  await exchange(release, []);
+  expect(await active).toMatch(/complete$/u);
 });
 
 test("a bounded server that stops lets an upload in progress finish", async () => {

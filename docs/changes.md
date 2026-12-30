@@ -26,6 +26,8 @@
   and rules for redirects and destinations with `http.ask_with`. A redirect
   never goes from HTTPS to plain HTTP.
 - HTTP servers can limit bodies by route and handle uploads in pieces.
+- A full `http.start_server` listens briefly after answering 503, so a
+  request that arrives late no longer resets the connection and hides it.
 - PostgreSQL checks keep column types across row locks. Refreshing asks only
   for missing descriptions and needs no right to create a database.
 - `heron upgrade` no longer fails with HTTP 403 on networks where many
