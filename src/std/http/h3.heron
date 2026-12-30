@@ -17,7 +17,7 @@ use std/quic/connection as quic
 use std/quic/varint
 use std/data/list (any)
 
-Settings = Settings {table : ℤ, waits : ℤ, fields : ℤ, tunnels : Bool, messages : Bool}
+Settings = Settings {table : Var, waits : Var, fields : Var, tunnels : Bool, messages : Bool}
 Event    = Requested ℤ Ask
          ⊎ Answered ℤ Response
          ⊎ Promised ℤ ℤ Ask
@@ -32,13 +32,13 @@ Event    = Requested ℤ Ask
          ⊎ Settled Settings
          ⊎ Leaving ℤ
          ⊎ Broken ℤ Text
-Act      = Say ℤ (Array Byte) Bool ⊎ Wipe ℤ ℤ ⊎ Stop ℤ ℤ ⊎ Post (Array Byte) ⊎ Quit ℤ Text
+Act      = Say ℤ (Array Byte) Bool ⊎ Wipe ℤ Var ⊎ Stop ℤ Var ⊎ Post (Array Byte) ⊎ Quit Var Text
 NotNow   = NotNow Text
-Wrong    = Wrong ℤ Text ⊎ WrongStream ℤ
+Wrong    = Wrong Var Text ⊎ WrongStream Var
 Kind     = Unnamed ⊎ Exchange ⊎ Control ⊎ Inserts ⊎ Answers ⊎ Push ⊎ Ignored
 Part     = Head ⊎ Body ⊎ Tail
 Stream   = Stream {
-    id : ℤ,
+    id : Var,
     kind : Kind,
     part : Part,
     kept : Array Byte,
@@ -87,11 +87,11 @@ quiet_settings = Settings {
     tunnels = False,
     messages = False}
 
-numbers : List ℤ → Array Byte
+numbers : List Var → Array Byte
   ns ↦ joined (map ns var_bytes)
 
-frame : ℤ × Array Byte → Array Byte
-  kind, content ↦ joined [var_bytes kind, var_bytes (#content), content]
+frame : Var × Array Byte → Array Byte
+  kind, content ↦ joined [var_bytes kind, size_bytes content, content]
 
 h3_client : Settings → H3 × List Act
   settings ↦ greeted True settings
@@ -194,7 +194,7 @@ opened_to : quic.Quic × ℤ → Maybe quic.Quic
 is_own : H3 × ℤ → Bool
   h, id ↦ (id mod 2 = 0) = h.client
 
-new_stream : H3 × ℤ → Stream
+new_stream : H3 × Var → Stream
   h, id ↦ Stream {
       id,
       kind = id mod 4 < 2 ▷ (True ↦ Exchange; False ↦ Unnamed),
@@ -210,18 +210,23 @@ new_stream : H3 × ℤ → Stream
       tunnel = False,
       method = tree.find h.saying id ▷ (Some s ↦ s.method; None ↦ "")}
 
-stream_of : H3 × ℤ → Stream
+stream_of : H3 × Var → Stream
   h, id ↦ tree.find h.streams id ▷ (Some s ↦ s; None ↦ new_stream h id)
 
 heard : H3 × ℤ × Array Byte × Bool → H3 × List Event × List Act
   h, id, b, ends ↦ h.over ▷ (
       True  ↦ (h, [], []);
-      False ↦ stream_of h id ▷ (s ↦
-          turned
-              (safely h s
-                  (one_heard h
-                          (s {kept = #s.kept = 0 ▷ (True ↦ b; False ↦ s.kept ⧺ b), over = ends})
-                      ▷ (h ↦ (Some h, None); ✗ w ↦ (None, Some w))))))
+      False ↦ as_var id ▷ (
+          id         ↦ stream_of h id ▷ (s ↦
+              turned
+                  (safely h s
+                      (one_heard h
+                              (s {kept = #s.kept = 0 ▷ (True ↦ b; False ↦ s.kept ⧺ b), over = ends})
+                          ▷ (h ↦ (Some h, None); ✗ w ↦ (None, Some w)))));
+          ✗ TooLarge ↦ turned (no_stream h)))
+
+no_stream : H3 → H3
+  h ↦ broken h 0x102 "a stream has a number that cannot be"
 
 safely : H3 × Stream × (Maybe H3 × Maybe Wrong) → H3
   h, s, (after, wrong) ↦ (after, wrong) ▷ (
@@ -230,13 +235,13 @@ safely : H3 × Stream × (Maybe H3 × Maybe Wrong) → H3
       _, Some (WrongStream code) ↦ refused h s.id code;
       _, None                    ↦ h)
 
-broken : H3 × ℤ × Text → H3
+broken : H3 × Var × Text → H3
   h, code, why ↦ act (tell (h {over = True}) (Broken code why)) (Quit code why)
 
-refused : H3 × ℤ × ℤ → H3
+refused : H3 × Var × Var → H3
   h, id, code ↦ act (act (tell (forgotten h id) (Reset id code)) (Stop id code)) (Wipe id code)
 
-forgotten : H3 × ℤ → H3
+forgotten : H3 × Var → H3
   h, id ↦ (tree.find h.streams id ▷ (
           Some s ↦ s.waits ▷ (True ↦ cancel_reading h id; False ↦ h);
           None   ↦ h))
@@ -244,7 +249,7 @@ forgotten : H3 × ℤ → H3
           streams = tree.put h.streams id ((new_stream h id) {kind = Ignored}),
           saying = tree.drop h.saying id})
 
-cancel_reading : H3 × ℤ → H3
+cancel_reading : H3 × Var → H3
   h, id ↦ qpack.cancel h.unpacker id ▷ (unpacker, b ↦ say_on (h {unpacker}) 2 b)
 
 one_heard : H3 × Stream → H3 ✗ Wrong
@@ -351,7 +356,7 @@ each_frame : H3 × Stream → H3 ✗ Wrong
                                               False ↦ on_frame h after kind b ▷ (h, s ↦
                                                   each_frame h s))))))))))))
 
-frame_head : Array Byte → Maybe (ℤ × ℤ × ℤ)
+frame_head : Array Byte → Maybe (Var × Var × ℕ)
   b ↦ var_at b 0 ▷ (
       kind, at   ↦ var_at b at ▷ (size, at ↦ Some (kind, size, at); ✗ CutShort ↦ None);
       ✗ CutShort ↦ None)
@@ -496,7 +501,7 @@ each_setting : Array Byte × ℤ × List ℤ × Settings → Settings ✗ Wrong
                       _    ↦ s));
                   _, _         ✗ Wrong 0x109 "a setting is wrong")))
 
-setting_at : Array Byte × ℤ → ℤ × ℤ × ℤ ✗ Wrong
+setting_at : Array Byte × ℤ → Var × Var × ℕ ✗ Wrong
   b, at ↦ var_at b at ▷ (
       kind, at   ↦ var_at b at ▷ (
           n, at      ↦ (kind, n, at);
@@ -506,12 +511,16 @@ setting_at : Array Byte × ℤ → ℤ × ℤ × ℤ ✗ Wrong
 reset_heard : H3 × ℤ × ℤ → H3 × List Event × List Act
   h, id, code ↦ h.over ▷ (
       True  ↦ (h, [], []);
-      False ↦ stream_of h id ▷ (s ↦ s.kind = Control ∨ s.kind = Inserts ∨ s.kind = Answers ▷ (
-          True  ↦ turned (broken h 0x104 "a stream that has to stay was closed");
-          False ↦ (s.waits ▷ (True ↦ cancel_reading h id; False ↦ h)) ▷ (h ↦
-              turned
-                  ((s.kind = Exchange ∨ s.kind = Push ▷ (True ↦ tell h (Reset id code); False ↦ h))
-                      {streams = tree.drop h.streams id})))))
+      False ↦ as_var id ▷ (
+          id         ↦ turned (stream_reset h (stream_of h id) code);
+          ✗ TooLarge ↦ turned (no_stream h)))
+
+stream_reset : H3 × Stream × ℤ → H3
+  h, s, code ↦ s.kind = Control ∨ s.kind = Inserts ∨ s.kind = Answers ▷ (
+      True  ↦ broken h 0x104 "a stream that has to stay was closed";
+      False ↦ (s.waits ▷ (True ↦ cancel_reading h s.id; False ↦ h)) ▷ (h ↦
+          (s.kind = Exchange ∨ s.kind = Push ▷ (True ↦ tell h (Reset s.id code); False ↦ h)) {
+              streams = tree.drop h.streams s.id}))
 
 stop_heard : H3 × ℤ × ℤ → H3 × List Event × List Act
   h, id, code ↦ h.over ▷ (
@@ -598,8 +607,11 @@ send_trailers : H3 × ℤ × List Field → H3 × List Act ✗ NotNow
 
 send_message : H3 × ℤ × Array Byte → List Act ✗ NotNow
   h, id, content ↦ (h.peer ▷ (Some s ↦ s.messages ∧ h.own.messages; None ↦ False)) ▷ (
-      True  ↦ [Post (var_bytes (id / 4) ⧺ content)];
+      True  ↦ [Post (var_bytes (said_var (id / 4)) ⧺ content)];
       False ✗ NotNow "the other side takes no messages")
+
+said_var : ℤ → Var ✗ NotNow
+  n ↦ as_var n ▷ (✗ TooLarge ✗ NotNow "a number is too large for HTTP/3")
 
 promise : H3 × ℤ × Ask → H3 × ℤ × List Act ✗ NotNow
   h, id, ask ↦ h.client ∨ h.next_push > h.pushes ∨ ¬ tree.has h.saying id ▷ (
@@ -616,29 +628,29 @@ promise : H3 × ℤ × Ask → H3 × ℤ × List Act ✗ NotNow
                           next_one_way = h.next_one_way + 1,
                           saying =
                               tree.put h.saying stream (Saying {part = Head, method = ask.method})})
-                      (Say id (frame 5 (var_bytes push ⧺ fields)) False))
-                  (Say stream (numbers [1, push]) False))
+                      (Say id (frame 5 (var_bytes (said_var push) ⧺ fields)) False))
+                  (Say stream (numbers [1, said_var push]) False))
           ▷ (h, acts ↦ (h, stream, acts))))))
 
 frame_content : Array Byte → Array Byte
   b ↦ frame_head b ▷ (Some (_, size, at) ↦ part b at size; None ↦ nothing)
 
-allow_pushes : H3 × ℤ → H3 × List Act ✗ NotNow
+allow_pushes : H3 × Var → H3 × List Act ✗ NotNow
   h, most ↦ h.client ∧ most > h.pushes ▷ (
       True  ↦
           acting (act (h {pushes = most}) (Say (own_stream h 0) (frame 13 (var_bytes most)) False));
       False ✗ NotNow "as many pushes are allowed already")
 
-cancel_push : H3 × ℤ → List Act
+cancel_push : H3 × Var → List Act
   h, push ↦ [Say (own_stream h 0) (frame 3 (var_bytes push)) False]
 
-cancel : H3 × ℤ × ℤ → H3 × List Act
+cancel : H3 × ℤ × Var → H3 × List Act ✗ NotNow
   h, id, code ↦ (tree.has h.streams id ∨ tree.has h.saying id) ▷ (
       False ↦ (h, []);
-      True  ↦ acting (act (act (forgotten h id) (Stop id code)) (Wipe id code)))
+      True  ↦ acting (act (act (forgotten h (said_var id)) (Stop id code)) (Wipe id code)))
 
-shut_down : H3 → H3 × List Act
+shut_down : H3 → H3 × List Act ✗ NotNow
   h ↦ (h.client ▷ (True ↦ 0; False ↦ h.last + 4)) ▷ (least ↦
       acting
           (act (h {leaving = h.client ▷ (True ↦ h.leaving; False ↦ Some least)})
-              (Say (own_stream h 0) (frame 7 (var_bytes least)) False)))
+              (Say (own_stream h 0) (frame 7 (var_bytes (said_var least))) False)))

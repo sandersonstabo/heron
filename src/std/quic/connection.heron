@@ -3,7 +3,7 @@ gives Quic ⊎, Settings ⊎, Event ⊎, Memory ⊎, Outgoing ⊎, NotNow ⊎, u
     ping, renew_keys, move_to, give_token, close, export, own_ids, is_opened, is_done
 
 use std/data/bytes (joined)
-use std/data/list (any, is_empty)
+use std/data/list (any, is_empty, try_fold, try_map)
 use std/data/map as tree
 use std/data/map (Map)
 use std/data/ranges
@@ -15,6 +15,7 @@ use std/quic/packet as wire
 use std/quic/packet (Keys, Packet, Version)
 use std/quic/recovery
 use std/quic/stream
+use std/quic/varint (Var)
 use std/tls/handshake as shake
 use std/tls/handshake (Alert, Config, Meeting, Resumption)
 use std/tls/message (extension)
@@ -271,12 +272,12 @@ started : Settings × Bool × Version × shake.Handshake × Array Byte × Array 
           full = False,
           events = []}))
 
-tls_for : Settings × Parameters → Config
+tls_for : Settings × Parameters → Config ✗ Alert
   settings, own ↦ settings.tls {
       over_records = False,
       older = False,
       early = settings.early ▷ (True ↦ 0xFFFFFFFF; False ↦ 0),
-      extras = [(57, parameters_bytes own)]}
+      extras = [(57, parameters_bytes own ▷ (✗ BadFrame _ why ✗ Alert 80 why))]}
 
 connect : Settings × Version × Text × Memory × Bool × Place × ℤ → Quic ✗ Alert
   settings, version, name, memory, early, place, now ↦
@@ -303,7 +304,8 @@ accept : Settings × Packet × Maybe (Array Byte) × Place × ℤ → Quic ✗ N
                   Some _ ↦ Some (reset_token settings (id_named settings 0));
                   None   ↦ None)}
           ▷ (own ↦
-              started settings True version (shake.serve (tls_for settings own)) packet.to
+              started settings True version
+                  (shake.serve (tls_for settings own ▷ (✗ Alert _ why ✗ NotNow why))) packet.to
                   packet.from place now
               ▷ (c ↦ c {path = c.path {valid = asked_first ≠ None}})))
 
@@ -1171,14 +1173,14 @@ send : Quic × ℤ × Array Byte × Bool → Quic ✗ NotNow
           False ↦ in_turn (c {streams = tree.put c.streams id (queued s content ends)}) id);
       None   ✗ NotNow "this stream is not open")
 
-reset : Quic × ℤ × ℤ → Quic ✗ NotNow
+reset : Quic × ℤ × Var → Quic ✗ NotNow
   c, id, code ↦ tree.find c.streams id ▷ (
       Some s ↦ s.says ∧ s.wiped = None ∧ says_more s ▷ (
           True  ↦ wiped c s code;
           False ✗ NotNow "this stream has said everything");
       None   ✗ NotNow "this stream is not open")
 
-stop : Quic × ℤ × ℤ → Quic ✗ NotNow
+stop : Quic × ℤ × Var → Quic ✗ NotNow
   c, id, code ↦ tree.find c.streams id ▷ (
       Some s ↦ s.hears ∧ s.end = None ▷ (
           True  ↦ control c (StopSending id code);
@@ -1206,7 +1208,7 @@ renew_keys : Quic → Quic ✗ NotNow
           False ✗ NotNow "the last new keys are not in use yet");
       None   ✗ NotNow "the connection is not open yet")
 
-close : Quic × ℤ × Text × ℤ → Quic
+close : Quic × Var × Text × ℤ → Quic
   c, code, why, now ↦ is_going c ▷ (
       True  ↦ c {
           status = Parting (Leaving code why) (now + 3 * probe_span c),
@@ -1325,10 +1327,12 @@ can_say : Quic × ℤ → Bool
       None   ↦ False)
 
 outcome : Quic × ℤ → Quic × List Event × List Outgoing × Maybe ℤ
-  c, now ↦ each_datagram c now [] ▷ (c, out ↦
-      (c {events = []}, reverse c.events, reverse out, deadline c now))
+  c, now ↦ (each_datagram c now [] ▷ (
+          c, out           ↦ (c, out);
+          ✗ BadFrame _ why ↦ ((tell c (Broken 1 why)) {status = Over}, [])))
+      ▷ (c, out ↦ (c {events = []}, reverse c.events, reverse out, deadline c now))
 
-each_datagram : Quic × ℤ × List Outgoing → Quic × List Outgoing
+each_datagram : Quic × ℤ × List Outgoing → Quic × List Outgoing ✗ BadFrame
   shrinks _, _, out ↦ 64 - #out
   c, now, out  ↦ #out ≥ 64 ▷ (
       True  ↦ (c, out);
@@ -1343,9 +1347,9 @@ each_datagram : Quic × ℤ × List Outgoing → Quic × List Outgoing
               False ↦ (c, out));
           _               ↦ (c, out)))
 
-farewell : Quic × Frame → Quic × Array Byte
+farewell : Quic × Frame → Quic × Array Byte ✗ BadFrame
   c, frame ↦
-      fold levels (c, []) (state, level ↦
+      try_fold levels (c, []) (state, level ↦
           state ▷ (c, plans ↦ keys_out c level ▷ (
               Some (keys, early) ↦ level = Main ∧ early ∨ (level ≠ Main ∧ c.agreed) ▷ (
                   True  ↦ (c, plans);
@@ -1404,13 +1408,13 @@ filled_up : List Plan × ℤ → List Plan
               (one {content = one.content ⧺ freeze (array missing 0), padded = True} ∷ rest);
           []         ↦ [])))
 
-sealed_all : Quic × List Plan → Quic × Array Byte
+sealed_all : Quic × List Plan → Quic × Array Byte ✗ BadFrame
   c, plans ↦ (
       fold plans c (c, p ↦
           space c p.level ▷ (s ↦ with_space c p.level (s {number = s.number + 1}))),
-      joined (map plans (p ↦ wire.packet_sealed p.keys p.shape p.number p.size p.content ▷ (
+      joined (try_map plans (p ↦ wire.packet_sealed p.keys p.shape p.number p.size p.content ▷ (
           b   ↦ b;
-          ✗ _ ↦ nothing))))
+          ✗ _ ✗ BadFrame 1 "a packet could not be sealed"))))
 
 has_room : Quic → Bool
   c ↦ c.path.valid ∨ room_left c ≥ 200
@@ -1422,10 +1426,10 @@ room_left : Quic → ℤ
           (3 * c.path.heard - c.path.said
               - (c.path.challenge = None ∨ c.path.asks ▷ (True ↦ 0; False ↦ least_datagram))))
 
-going_datagram : Quic × ℤ → Quic × Maybe Outgoing
+going_datagram : Quic × ℤ → Quic × Maybe Outgoing ✗ BadFrame
   c, now ↦ room_left c ▷ (room ↦ room < 40 ▷ (
       True  ↦ (c, None);
-      False ↦ fold levels (c, []) (state, level ↦
+      False ↦ try_fold levels (c, []) (state, level ↦
               state ▷ (c, plans ↦ planned c level (room - plans_size plans) now ▷ (
                   c, Some p ↦ (c, plans ⧺ [p]);
                   c, None   ↦ (c, plans))))
@@ -1470,7 +1474,7 @@ noted_sent : Quic × Plan × ℤ → Quic
 
 Draft = Draft {content : List (Array Byte), room : ℤ, frames : List Frame}
 
-planned : Quic × Level × ℤ × ℤ → Quic × Maybe Plan
+planned : Quic × Level × ℤ × ℤ → Quic × Maybe Plan ✗ BadFrame
   c, level, room, now ↦ keys_out c level ▷ (
       None               ↦ (c, None);
       Some (keys, early) ↦
@@ -1503,16 +1507,16 @@ planned : Quic × Level × ℤ × ℤ → Quic × Maybe Plan
                                               (joined (reverse draft.content))
                                               (reverse draft.frames))))))))))))))
 
-ack_room : Space × Bool → ℤ
+ack_room : Space × Bool → ℤ ✗ BadFrame
   s, early ↦ s.owed = 0 ∨ early ▷ (True ↦ 0; False ↦ #(ack_frame s))
 
-ack_frame : Space → Array Byte
+ack_frame : Space → Array Byte ✗ BadFrame
   s ↦ frame_bytes (ack_of s 0x3FFF)
 
 ack_of : Space × ℤ → Frame
   s, delay ↦ Ack {ranges = ranges_down s.heard, delay, marks = None}
 
-with_ack : Quic × Level × Bool × Draft × ℤ → Quic × Draft
+with_ack : Quic × Level × Bool × Draft × ℤ → Quic × Draft ✗ BadFrame
   c, level, early, draft, now ↦ space c level ▷ (s ↦
       early ∨ s.owed = 0 ∨ draft.frames = [] ∧ (s.ack_at ▷ (Some at ↦ now < at; None ↦ True)) ▷ (
           True  ↦ (c, draft);
@@ -1531,7 +1535,7 @@ with_ack : Quic × Level × Bool × Draft × ℤ → Quic × Draft
 own_exponent : Quic → 0‥20
   c ↦ c.settings.limits.delay_exponent ▷ (n ↦ n when n ∈ 0‥20; _ ↦ 3)
 
-added : Draft × Frame → Maybe Draft
+added : Draft × Frame → Maybe Draft ✗ BadFrame
   draft, frame ↦ frame_bytes frame ▷ (b ↦ #b > draft.room ▷ (
       True  ↦ None;
       False ↦ Some
@@ -1540,7 +1544,7 @@ added : Draft × Frame → Maybe Draft
               frames = frame ∷ draft.frames,
               room = draft.room - #b})))
 
-filled_in : Quic × Level × Bool × Draft → Quic × Draft
+filled_in : Quic × Level × Bool × Draft → Quic × Draft ✗ BadFrame
   c, level, early, draft ↦ each_crypto c level draft ▷ (c, draft ↦ level ≠ Main ▷ (
       True  ↦ (draft.frames = [] ∧ (space c level).probes > 0 ▷ (
           True  ↦ (c, added draft Ping ▷ (Some d ↦ d; None ↦ draft));
@@ -1553,7 +1557,7 @@ filled_in : Quic × Level × Bool × Draft → Quic × Draft
               each_message c.messages draft ▷ (messages, draft ↦
               each_stream (c {messages}) draft (#c.turn) ▷ (c, draft ↦ (blocked c draft)))))))
 
-with_challenge : Quic × Draft → Quic × Draft
+with_challenge : Quic × Draft → Quic × Draft ✗ BadFrame
   c, draft ↦ (c.path.challenge, c.path.asks) ▷ (
       Some b, True ↦ added draft (Challenge b) ▷ (
           Some d ↦ (c {path = c.path {asks = False}}, d);
@@ -1563,7 +1567,7 @@ with_challenge : Quic × Draft → Quic × Draft
 asked_times : Quic → 0‥8
   c ↦ c.path.asked ▷ (n ↦ n when n ∈ 0‥8; _ ↦ 8)
 
-each_crypto : Quic × Level × Draft → Quic × Draft
+each_crypto : Quic × Level × Draft → Quic × Draft ✗ BadFrame
   shrinks _, _, draft ↦ draft.room
   c, level, draft  ↦ space c level ▷ (s ↦ s.crypto ▷ (
       []             ↦ (c, draft);
@@ -1579,7 +1583,7 @@ each_crypto : Quic × Level × Draft → Quic × Draft
                       draft);
                   None       ↦ (c, draft)))))))
 
-each_control : Quic × Draft → Quic × Draft
+each_control : Quic × Draft → Quic × Draft ✗ BadFrame
   shrinks _, draft ↦ draft.room
   c, draft  ↦ c.main.control ▷ (
       []           ↦ (c, draft);
@@ -1587,7 +1591,7 @@ each_control : Quic × Draft → Quic × Draft
           Some draft ↦ each_control (c {main = c.main {control = rest}}) draft;
           None       ↦ (c, draft)))
 
-each_message : List (Array Byte) × Draft → List (Array Byte) × Draft
+each_message : List (Array Byte) × Draft → List (Array Byte) × Draft ✗ BadFrame
   [], draft        ↦ ([], draft)
   b ∷ rest, draft  ↦ added draft (Datagram b) ▷ (
       Some draft ↦ each_message rest draft;
@@ -1597,14 +1601,14 @@ law each_message
   ∀ room : 0‥16, busy : Bool. each_message [b, b] draft ▷ (rest, after ↦
       #rest = waiting ∧ after.room = room - used * width ∧ #after.content = used)
       where b       = bytes "abcd",
-            width   = #(frame_bytes (Datagram b)),
+            width   = 6,
             draft   = Draft {content = [], room, frames = busy ▷ (True ↦ [Ping]; False ↦ [])},
             used    = room < width ▷ (
                 True  ↦ 0;
                 False ↦ room < 2 * width ▷ (True ↦ 1; False ↦ 2)),
             waiting = used = 0 ∧ ¬ busy ▷ (True ↦ 0; False ↦ 2 - used)
 
-each_stream : Quic × Draft × ℤ → Quic × Draft
+each_stream : Quic × Draft × ℤ → Quic × Draft ✗ BadFrame
   c, draft, left ↦ left ≤ 0 ∨ draft.room < 32 ▷ (
       True  ↦ (c, draft);
       False ↦ c.turn ▷ (
@@ -1624,12 +1628,12 @@ each_stream : Quic × Draft × ℤ → Quic × Draft
                           draft (left - 1);
                       None       ↦ (c, draft))))))
 
-blocked : Quic × Draft → Quic × Draft
+blocked : Quic × Draft → Quic × Draft ✗ BadFrame
   c, draft ↦ c.data_said ≥ c.data_limit ∧ c.data_blocked ≠ c.data_limit ∧ c.turn ≠ [] ▷ (
       True  ↦ added draft (DataBlocked c.data_limit) ▷ (
           Some draft ↦ (c {data_blocked = c.data_limit}, draft);
           None       ↦ (c, draft));
-      False ↦ fold c.turn (c, draft) (state, id ↦
+      False ↦ try_fold c.turn (c, draft) (state, id ↦
           state ▷ (c, draft ↦ tree.find c.streams id ▷ (
               Some s ↦ s.said_to ≥ s.limit ∧ s.blocked_at ≠ s.limit ∧ s.given_to > s.said_to ▷ (
                   True  ↦ added draft (StreamDataBlocked id s.limit) ▷ (
