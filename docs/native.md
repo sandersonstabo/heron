@@ -2,7 +2,7 @@
 
 For the other direction, see [Calling Heron from C](exports.md).
 
-A project opts in with [heron add](packages.md) or a locally reviewed `heron.native` next to its entry file. A binding supplies default answers to ordinary ports. Callers list the ports in `needs`, can supply test answers with `given` and see the failure type. No imported function is assumed pure. An application with no live native call keeps the freestanding startup.
+A project opts in with a [library](packages.md) that holds native code, or with a reviewed `heron.native` next to its own entry file. In a library, that file stands beside `heron.packages`. Call it `drawing.native` when only `drawing.heron` needs it. A binding supplies default answers to ordinary ports. Callers list the ports in `needs`, can supply test answers with `given` and see the failure type. No imported function is assumed pure. An application with no live native call keeps the freestanding startup.
 
 ## Try it
 
@@ -191,10 +191,10 @@ A callback can run on a foreign thread, concurrently or nested. Checked Heron fa
 
 ## SQLite on a real file
 
-In a new folder, [add the package](packages.md). This selects SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron) and its reviewed native bindings for x86-64 Linux.
+In a new folder, [add the library](packages.md). It holds SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron) and its reviewed native bindings for x86-64 Linux.
 
 ```sh
-heron add sqlite
+heron add github.com/sandersonstabo/heron sqlite
 ```
 
 Copy [the notes example](../packages/sqlite/example) into this folder or write the two files below. Commit `heron.packages` alongside them.
@@ -301,7 +301,7 @@ rows : SharedDb × ℤ × Plan Note → Task http.Response needs SQLite
 ```
 
 ```sh
-heron add sqlite
+heron add github.com/sandersonstabo/heron sqlite
 heron build main.heron notes
 ./notes notes.db &
 curl -d '{"title":"buy milk"}' http://127.0.0.1:8080/notes
@@ -318,43 +318,16 @@ For PostgreSQL, `open_database` and `pool` from `std/database/postgres` give a v
 
 ### Rebuild and test the package
 
-The following builds the same set of inputs from the repository root. Set `MUSL` to a musl sysroot and `SQLITE` to the unpacked SQLite amalgamation directory containing `sqlite3.c` and `sqlite3.h`. Use absolute paths. For the distributed build the sysroot contains Ubuntu's `musl` and `musl-dev` 1.2.4-2 for amd64. The SQLite archive `sqlite-amalgamation-3500400.zip` had SHA-256 `1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032`. The compiler was GCC 13.3.0. The preprocessed file and object digests depend on the toolchain.
+After a change to the C sources, run this in the checkout. Set `MUSL` to a musl sysroot and `SQLITE` to the unpacked SQLite amalgamation directory containing `sqlite3.c` and `sqlite3.h`. Use absolute paths. The sysroot of the committed objects contains Ubuntu's `musl` and `musl-dev` 1.2.4-2 for amd64. The SQLite archive `sqlite-amalgamation-3500400.zip` had SHA-256 `1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032`. The compiler was GCC 13.3.0. The object digests depend on the toolchain.
 
 ```sh
-build/heron build --profile=release src/native/freeze.heron build/freeze
-target=x86_64-linux-musl
-inc="$MUSL/usr/include/$target"
-lib="$MUSL/usr/lib/$target"
-package="$PWD/packages/sqlite/src"
-dest="$PWD/build/sqlite"
-mkdir -p "$dest/vendor"
-cp "$lib/crt1.o" "$lib/libc.a" "$dest/vendor/"
-cp "$package/sqlite.heron" "$dest/"
-cp -R "$package/many" "$dest/"
-gcc -O2 -fno-pie -nostdinc -isystem "$inc" -isystem "$(gcc -print-file-name=include)" \
-    -DSQLITE_OMIT_LOAD_EXTENSION -Dmalloc=heron_sqlite_malloc -Dfree=heron_sqlite_free \
-    -c "$SQLITE/sqlite3.c" -o "$dest/vendor/sqlite3.o"
-set -- -nostdinc -isystem "$inc" -isystem "$(gcc -print-file-name=include)" \
-    -I"$SQLITE" -I"$PWD/src/native" -I"$package" -fno-pic -fno-pie \
-    -fno-stack-protector -fno-asynchronous-unwind-tables
-gcc -std=c11 -O2 -Wall -Wextra -Werror "$@" -c "$package/sqlite.c" -o "$dest/vendor/sqlite.o"
-tool="$PWD/build/freeze"
-(
-    cd "$dest" || exit
-    "$tool" "$target" vendor/runtime.hni runtime crt1.o libc.a -- gcc -nostdinc -isystem "$inc" > proposed
-    "$tool" "$target" vendor/sqlite.hni "$package/sqlite.api" sqlite.h sqlite.o sqlite3.o -- gcc "$@" -include sqlite3.h >> proposed
-)
+MUSL="$MUSL" SQLITE="$SQLITE" pnpm run objects sqlite
+npx vp test run --project tests tests/native/sqlite.test.ts tests/native/objects.test.ts
 ```
+
+Review the manifest and objects and commit them with the sources. Retain the musl copyright notice when distributing them. The second test compares the C sources with the ones the objects were built from, and names the command to run when they differ.
 
 The two allocation flags apply only to the SQLite amalgamation. During a row read, the worker can reuse up to 32 freed blocks totaling at most 256 KiB per connection. This avoids repeatedly mapping temporary storage for `RETURNING` with musl. Other allocations use the system allocator. All retained blocks are freed at close.
-
-After review, move `proposed` to `heron.native` inside the package. Retain the musl copyright notice when distributing it. Point `HERON_SQLITE` at either the extracted package or the directory just built to run the real file, journal, cancellation and process tests. Before distributing a change, [update the package archive and catalog](packages.md#update-the-built-in-catalog).
-
-```sh
-HERON_SQLITE="$dest" npx vp test run --project tests tests/native/sqlite.test.ts
-```
-
-Without a package the suite still checks the driver, row codecs, declarations and ownership. The tests requiring SQLite objects are skipped.
 
 ## Use a driver entry point
 
@@ -372,13 +345,12 @@ When any operation uses `through:`, only the named entry points come from the sh
 
 ## Draw a triangle without a window
 
-The [program](../packages/vulkan/src/main.heron) passes a list of [draw commands](../packages/vulkan/src/scene.heron) to `rendered width height commands`. This [script](../packages/vulkan/src/drawing.heron) returns the device name and a packed array of RGBA bytes, top row first. It owns the renderer and closes it on success or refusal. The [Wayland example](graphics.md#draw-with-vulkan) uses the same scene. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write. Use `./triangle almanac print.png` to draw [several batches in order](graphics.md#draw-several-batches-in-order) with one call to `captured`.
+The [program](../packages/vulkan/example/main.heron) passes a list of [draw commands](../packages/vulkan/src/scene.heron) to `rendered width height commands`. This [script](../packages/vulkan/src/drawing.heron) returns the device name and a packed array of RGBA bytes, top row first. It owns the renderer and closes it on success or refusal. The [Wayland example](graphics.md#draw-with-vulkan) uses the same scene. The [linked wrapper](../packages/vulkan/src/renderer.c) asks `vkGetInstanceProcAddr` for Vulkan operations. It creates a graphics queue, renders to an RGBA image, copies to host-visible memory and waits for the queue. The adapter copies those bytes before Heron closes the device. Heron encodes the PNG and checks the file write. Use `./triangle almanac print.png` to draw [several batches in order](graphics.md#draw-several-batches-in-order) with one call to `captured`.
 
-[Add Vulkan](packages.md) to an empty folder. The `drawing` module uses glibc 2.34 or newer on x86-64 Linux. Install the Vulkan loader and Mesa's lavapipe driver. Set `HERON` to the checkout to copy the example. Point `VK_DRIVER_FILES` at your installed driver manifest if its name differs.
+The `drawing` module uses glibc 2.34 or newer on x86-64 Linux. Install the Vulkan loader and Mesa's lavapipe driver. Point `VK_DRIVER_FILES` at your installed driver manifest if its name differs. Run this in the checkout.
 
 ```sh
-heron add vulkan
-cp "$HERON/packages/vulkan/src/main.heron" .
+cd packages/vulkan/example
 heron build --profile=release main.heron triangle
 unset DISPLAY WAYLAND_DISPLAY
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
@@ -389,32 +361,10 @@ The program prints the device name and writes a 768 by 640 PNG. Run `./triangle 
 
 ### Rebuild and test the renderer
 
-Run from a clean directory with `HERON` set as above. The rebuild uses GCC and Vulkan development headers. Heron compiles the shader when it builds the application.
+`pnpm run objects vulkan` builds the objects from the C sources in the checkout. It uses GCC and the Vulkan development headers. Heron compiles the shader when it builds the application. Review the manifests, adapters and objects and commit them with the sources. Run the tests with `VK_DRIVER_FILES` set as above. Install SPIR-V Tools and [Naga CLI](graphics.md#rebuild-and-test-the-window-renderer) for validation and independent pixel comparisons. The tests use ImageMagick to decode the PNG. They calculate coverage from the four [standard sample locations](https://docs.vulkan.org/spec/latest/chapters/primsrast.html#primsrast-multisampling) and interpolate colour at the pixel centre. Each RGB channel may differ by one after rounding. Empty background pixels and every alpha byte must match exactly. The tests also cover overlapping triangles, growing and reusing a vertex buffer, malformed commands and driver errors.
 
 ```sh
-src="$HERON/packages/vulkan/src"
-mkdir vendor
-"$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
-cp "$src/main.heron" "$src/drawing.heron" .
-cp -r "$src/shader" "$src/shader.heron" "$src/scene.heron" "$src/fjord.heron" "$src/almanac.heron" "$src"/*.wgsl .
-cp "$src/renderer.c" "$src/pipeline.c" "$src/batches.c" "$src/pages.c" "$src/renderer.h" "$src/driver.h" "$src/drawing.api" "$HERON/src/native/heron.h" vendor/
-cp "$(cc -print-file-name=crt1.o)" vendor/
-cp /usr/share/common-licenses/LGPL-2.1 vendor/
-cp /usr/share/doc/libc6-dev/copyright vendor/glibc-COPYRIGHT
-for file in renderer pipeline batches pages
-do
-  cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c "vendor/$file.c" -o "vendor/$file.o"
-done
-./freeze x86_64-linux-gnu vendor/runtime.hni runtime crt1.o -- cc > proposed
-./freeze x86_64-linux-gnu vendor/drawing.hni vendor/drawing.api renderer.h \
-  --load libvulkan.so.1 renderer.o pipeline.o batches.o pages.o -- cc -Ivendor >> proposed
-```
-
-Review the manifests, adapters and objects, then move `proposed` to `heron.native`. Run the tests from the checkout with either package. Set `VK_DRIVER_FILES` as above. Install SPIR-V Tools and [Naga CLI](graphics.md#rebuild-and-test-the-window-renderer) for validation and independent pixel comparisons. The tests use ImageMagick to decode the PNG. They calculate coverage from the four [standard sample locations](https://docs.vulkan.org/spec/latest/chapters/primsrast.html#primsrast-multisampling) and interpolate colour at the pixel centre. Each RGB channel may differ by one after rounding. Empty background pixels and every alpha byte must match exactly. The tests also cover overlapping triangles, growing and reusing a vertex buffer, malformed commands and driver errors.
-
-```sh
-export HERON_VULKAN="$PWD"
-cd "$HERON"
+export HERON_VULKAN="$PWD/packages/vulkan"
 npx vp test run --project tests tests/native/vulkan
 ```
 
@@ -422,7 +372,7 @@ npx vp test run --project tests tests/native/vulkan
 
 A resource belongs to one pthread. Opening it, using it, running its release function and reporting errors all happen on that thread. A successful open transfers a new handle to the caller. A failed open releases any partially created value. A close consumes the handle even if release reports an error.
 
-For a short use the script can take a reply directly, before registering a wait on the event file. The owner and caller each spin briefly. If the owner has not started when the spin ends, they yield the CPU instead for the next few exchanges. If a yield takes long, other programs want the CPU too, so the next exchanges sleep on the event file at once. A longer call also uses the event file and lets other scripts run. Rebuild the runtime package to pick up this behavior.
+For a short use the script can take a reply directly, before registering a wait on the event file. The owner and caller each spin briefly. If the owner has not started when the spin ends, they yield the CPU instead for the next few exchanges. If a yield takes long, other programs want the CPU too, so the next exchanges sleep on the event file at once. A longer call also uses the event file and lets other scripts run.
 
 Each use consumes its input handle and returns a successor, including on a C error or a refused Heron callback. A wrapper must keep the resource valid on these paths. It must never free or replace the borrowed pointer. A callback refusal returns zero to C, refuses further callbacks for that call, and reports failure to Heron. A later call can use callbacks again.
 
