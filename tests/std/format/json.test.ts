@@ -19,7 +19,7 @@ typed : Text → Result
   t ↦ decode t shape ▷ (v ↦ Read v; ✗ Unfit path why ↦ Wrong path why; ✗ err ↦ Broken err)
 
 through_tree : Text → Result
-  t ↦ from_plain (json_plain (parse_json t)) shape ▷ (v ↦ Read v; ✗ Unfit path why ↦ Wrong path why; ✗ err ↦ Broken err)
+  t ↦ from_plain (json_plain (read_json t)) shape ▷ (v ↦ Read v; ✗ Unfit path why ↦ Wrong path why; ✗ err ↦ Broken err)
 `;
 
 const strings = Array.from({ length: 32 }, (_, n) =>

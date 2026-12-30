@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { answers_of } from "../../heron.ts";
 
-const program = String.raw`use std/format/json (parse_json)
+const program = String.raw`use std/format/json (read_json)
 use std/text/template
 use std/text/text (split)
 
@@ -12,7 +12,7 @@ answered : Text → Text
   line ↦ split line " ~ " ▷ ([made, data] ↦ filled made data; _ ↦ "?")
 
 filled : Text × Text → Text
-  t, data ↦ parse_json data ▷ (data ↦ template t ▷ (made ↦ rendered made data partials ▷ (t ↦ t; ✗ TemplateWrong at why ↦ "partial " ⧺ decimal at ⧺ ": " ⧺ why); ✗ TemplateWrong at why ↦ decimal at ⧺ ": " ⧺ why); ✗ _ ↦ "not JSON")
+  t, data ↦ read_json data ▷ (data ↦ template t ▷ (made ↦ rendered made data partials ▷ (t ↦ t; ✗ TemplateWrong at why ↦ "partial " ⧺ decimal at ⧺ ": " ⧺ why); ✗ TemplateWrong at why ↦ decimal at ⧺ ": " ⧺ why); ✗ _ ↦ "not JSON")
 
 partials : Text → Maybe Text
   "row"   ↦ Some "<{{name}}>"

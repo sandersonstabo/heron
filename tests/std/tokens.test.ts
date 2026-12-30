@@ -20,7 +20,7 @@ named : Text → List Jwa
   t      ↦ keep all (one ↦ algorithm_name one = t)
 
 key_of : Text → List Jwk
-  t ↦ parse_json (words_in t) ▷ (json ↦ jwk_from json ▷ (key ↦ [key]; ✗ _ ↦ []); ✗ _ ↦ [])
+  t ↦ read_json (words_in t) ▷ (json ↦ jwk_from json ▷ (key ↦ [key]; ✗ _ ↦ []); ✗ _ ↦ [])
 
 expected : Expected = Expected {issuer = Some "me", audience = Some "you", time = 1800000000000, slack = 0, endless = False}
 
