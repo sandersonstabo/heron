@@ -2,7 +2,9 @@ gives keeps_proofs
 
 use check/known (Chosen)
 use logic/linear
-use std/data/list (flat_map)
+use data/list
+use data/table
+use std/data/list (flat_map, range, unique_by)
 use syntax/mention (bound_in)
 use syntax/tree
 
@@ -10,8 +12,59 @@ Need = Need {about : Text, inputs : List Text, facts : Fact, wanted : Fact}
      ⊎ Handed {about : Text, inputs : List Text, facts : Fact, values : List (Text × Sum)}
      ⊎ Lost Text
 
-keeps_proofs : List Chosen × List Chosen → Bool
-  before, after ↦ before ≠ [] ∧ after ≠ [] ∧ all_met (needs_in before) (needs_in after)
+most_rounds = 200
+
+keeps_proofs : (Text → List Chosen) × List Chosen × List Chosen → Bool
+  notes_of, before, after ↦
+      before ≠ [] ∧ after ≠ [] ∧ is_kept notes_of (needs_in before) (needs_in after)
+
+is_kept : (Text → List Chosen) × List Need × List Need → Bool
+  notes_of, old, new ↦ all_met old new
+      ∨ all_settled_but_calls old new
+          ∧ (open_among notes_of (flat_map (old ⧺ new) called) ▷ (still ↦
+              all_met (keep old (need ↦ matters still need))
+                  (keep new (need ↦ matters still need))))
+
+all_settled_but_calls : List Need × List Need → Bool
+  old, new ↦ all_met (keep old is_own) (keep new is_own)
+
+is_own : Need → Bool
+  need ↦ called need = []
+
+called : Need → List Text
+  Handed w _ _ _  ↦ [w]
+  _               ↦ []
+
+matters : Table 𝟙 × Need → Bool
+  still, need ↦ every (called need) (w ↦ find still w ≠ None)
+
+open_among : (Text → List Chosen) × List Text → Table 𝟙
+  notes_of, names ↦ spread_up seen
+      (fold (entries seen) Empty (table, (w, wants) ↦ any wants is_own ▷ (
+          True  ↦ put table w ();
+          False ↦ table)))
+      most_rounds
+      where seen = gathered notes_of names Empty most_rounds
+
+gathered : (Text → List Chosen) × List Text × Table (List Need) × (0‥) → Table (List Need)
+  notes_of, names, seen, left ↦ unique_by (keep names (w ↦ find seen w = None)) (w ↦ w) ▷ (
+      []    ↦ seen;
+      fresh ↦ left = 0 ▷ (
+          True  ↦ fold fresh seen (table, w ↦ put table w [Lost w]);
+          False ↦ map fresh (w ↦ (w, notes_of w ▷ ([] ↦ [Lost w]; notes ↦ needs_in notes)))
+              ▷ (looked ↦
+                  gathered notes_of (flat_map looked (_, wants ↦ flat_map wants called))
+                      (fold looked seen (table, (w, wants) ↦ put table w wants)) (left - 1))))
+
+spread_up : Table (List Need) × Table 𝟙 × (0‥) → Table 𝟙
+  seen, still, left ↦ keep (entries seen) (w, wants ↦
+          find still w = None ∧ any (flat_map wants called) (v ↦ find still v ≠ None))
+      ▷ (
+          []    ↦ still;
+          found ↦ left = 0 ▷ (
+              True  ↦ fold (entries seen) still (table, (w, _) ↦ put table w ());
+              False ↦
+                  spread_up seen (fold found still (table, (w, _) ↦ put table w ())) (left - 1)))
 
 needs_in : List Chosen → List Need
   notes ↦ flat_map notes (
@@ -42,13 +95,25 @@ is_met : Need × Need → Bool
   _, _  ↦ False
 
 law keeps_proofs
-  ∀ a : 0‥3, b : 0‥3, wide : Bool. keeps_proofs [risk a 5] [risk b 5] = (b ≥ a)
-      ∧ keeps_proofs [visit a 1] [visit b (wide ▷ (True ↦ 1; False ↦ 2))] = (b ≥ a ∧ wide)
-  ∀ a : 0‥3, b : 0‥3. keeps_proofs (start ∷ times a (Unproved 0 "/"))
+  ∀ a : 0‥3, b : 0‥3, wide : Bool. keeps_proofs unsettled [risk a 5] [risk b 5] = (b ≥ a)
+      ∧ keeps_proofs unsettled [visit a 1] [visit b (wide ▷ (True ↦ 1; False ↦ 2))] = (b ≥ a ∧ wide)
+  ∀ a : 0‥3, b : 0‥3. keeps_proofs unsettled (start ∷ times a (Unproved 0 "/"))
           (start ∷ times b (Unproved 0 "/"))
       = (b ≤ a)   where start = Chosen 0 ""
-  ∀ n : 1‥3. keeps_proofs (times n (risk 1 5)) (times (n + 1) (risk 1 5)) = False
-      ∧ keeps_proofs [Chosen 0 ""] [] = False
+  ∀ n : 1‥3. keeps_proofs unsettled (times n (risk 1 5)) (times (n + 1) (risk 1 5)) = False
+      ∧ keeps_proofs unsettled [Chosen 0 ""] [] = False
+
+law keeps_proofs
+  ∀ open_at : 0‥3, depth : 0‥3. keeps_proofs
+          (w ↦ w = chain open_at ▷ (
+              True  ↦ [risk 1 5];
+              False ↦ map (keep (range 0 depth) (n ↦ w = chain n ∧ n < depth)) (n ↦
+                      Visit 0 (chain (n + 1)) [] Unknown []) ⧺ [Chosen 0 ""]))
+          [Visit 0 (chain 0) [Bind 0 "x"] (least 1) []] [Visit 0 (chain 0) [Bind 0 "x"] Unknown []]
+      = (open_at > depth)   where chain = (n ↦ "f" ⧺ decimal n)
+
+unsettled : Text → List Chosen
+  _ ↦ [Unproved 0 "/"]
 
 times : ∀ A. ℤ × A → List A
   n, x ↦ n ≤ 0 ▷ (True ↦ []; False ↦ x ∷ times (n - 1) x)
