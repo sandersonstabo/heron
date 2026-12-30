@@ -1,112 +1,333 @@
-gives Libraries ⊎, Links, empty, source_at, resource_root, provided, manifests, read_sheet, libraries, resolved, dependencies
+gives Libraries ⊎, Home ⊎, Link ⊎, Node ⊎, Solution ⊎, Links, empty, source_at, provided, linked, home_from, manifests, sheet_for, libraries, resolved, with_project, names_at, kept_under, sent_on, node_home, module_of, modules_in, is_open, live_folders
 
 use data/table (Table, entries, find, put)
-use library/index (field)
-use names/path (text_file)
-use std/data/list (flat_map, try_fold, try_map, unique_by)
+use names/path (folders_of, text_file)
+use std/data/list (any, find_first, flat_map, grouped_by, try_map)
+use std/protocol/url as url
 use std/system/file (link_facts)
-use std/text/text (sorted, without_end, split_once)
-use tool/packages/download (resolved_from)
+use std/system/path (file_name, folder_of, join_path)
+use std/text/text (ends_with, holds, split_once, without_end, without_start)
+use tool/packages/address
+use tool/packages/choice
 use tool/packages/files (optional, cache_folder)
+use tool/packages/folder
+use tool/packages/index
 use tool/packages/manifest
+use tool/packages/refusal (refuse)
 use tool/packages/store
 
-ports Links = Store
+ports Links = Store, Reach, link_facts
 
-Libraries = Libraries {files : Table Provided, folders : Table Text, key : Text}
-Provided  = Provided {path : Text, name : Text, native : List Text}
-Request   = Request {by : Text, pin : Pin}
-Solution  = Solution {libraries : Libraries, requests : Table Request}
+Home      = Home {folder : Text, native : List Text}
+Link      = Found {file : Text, by : Text} ⊎ Shared (List Text)
+Libraries = Libraries {homes : Table Home, links : Table Link, owners : Table Text, key : Text}
+Node      = Node {id : Text, place : Text, source : Source, folder : Text, index : Index, uses : List (Text × Text)}
+Search    = Search {seen : Table 𝟙, nodes : List Node, asked : List Request, opened : Table (Text × Index)}
+Place     = Place {here : Text, folder : Text, sheet : Sheet, store : Text, copies : Table Copy}
+Solution  = Solution {folder : Text, sheet : Sheet, uses : List (Text × Text), nodes : List Node, opened : Table (Text × Index)}
 
-empty = Libraries Empty Empty ""
+empty = Libraries Empty Empty Empty ""
 
-resource_root : Libraries × Text × Text → Text
-  Libraries Empty _ _, _, home  ↦ home
-  tree, file, home              ↦ find tree.files file ▷ (None ↦ home; Some p ↦ text_file home p.name ⧺ ":/")
-
-resource : Libraries × Text → Maybe Text
-  tree, path ↦ split_once path "://" ▷ (
-      Some (name, file) ↦ find tree.folders name ▷ (Some folder ↦ Some (folder ⧺ file); None ↦ None);
-      None ↦ None)
-
-provided : Libraries × Text → Bool
-  Libraries Empty _ _, _  ↦ False
-  tree, name              ↦ find tree.files name ≠ None ∨ resource tree name ≠ None
+mark   = "//"
+scheme = "://"
 
 source_at : Libraries × Text → Text
-  Libraries Empty _ _, name  ↦ name
-  tree, name                 ↦ find tree.files name ▷ (Some offered ↦ offered.path; None ↦ resource tree name ▷ (Some path ↦ path; None ↦ name))
+  tree, path ↦ kept_at tree path ▷ (Some (kept, file) ↦ kept.folder ⧺ file; None ↦ path)
 
-manifests : Libraries × List Text → List Text
-  Libraries Empty _ _, _  ↦ []
-  tree, paths             ↦ unique_by (flat_map paths (path ↦ find tree.files path ▷ (Some entry ↦ entry.native; None ↦ []))) (path ↦ path)
+provided : Libraries × Text → Bool
+  tree, path ↦ kept_at tree path ≠ None
 
-read_sheet : Text → Task Sheet ✗ Text needs read
-  home ⇒
+kept_at : Libraries × Text → Maybe (Home × Text)
+  Libraries Empty _ _ _, _  ↦ None
+  tree, path                ↦ split_once path mark ▷ (
+      Some (home, file) ↦ find tree.homes (home ⧺ "/") ▷ (Some kept ↦ Some (kept, file); None ↦ None);
+      None ↦ None)
+
+is_kept_home : Text → Bool
+  home ↦ ends_with home "/" ∧ home ≠ "/"
+
+live_folders : Libraries → List Text
+  tree ↦ flat_map (keep (entries tree.homes) (home, _ ↦ ¬ is_kept_home home)) (home, _ ↦ file_name home = "src" ▷ (True ↦ [home, folder_of home]; False ↦ [home]))
+
+link_key : Text × Text → Text
+  home, path ↦ home ⧺ "\n" ⧺ path
+
+linked : Libraries × Text × Text → Maybe Link
+  Libraries _ Empty _ _, _, _  ↦ None
+  tree, home, path             ↦ find tree.links (link_key home path)
+
+home_from : Libraries × Text → Maybe Text
+  Libraries _ _ Empty _, _  ↦ None
+  tree, path                ↦ find tree.owners path
+
+manifests : Libraries × List (Text × Text) → List Text × List Text
+  Libraries Empty _ _ _, _  ↦ ([], [])
+  tree, files               ↦ (natives tree (keep files (_, home ↦ is_kept_home home)), natives tree (keep files (_, home ↦ ¬ is_kept_home home)))
+
+natives : Libraries × List (Text × Text) → List Text
+  tree, files ↦ map (entries (fold files Empty (seen, (path, home) ↦ find tree.homes home ▷ (
+      Some found ↦ fold found.native seen (seen, native ↦ binds native home path ▷ (True ↦ put seen native (); False ↦ seen));
+      None ↦ seen)))) (native, _ ↦ native)
+
+binds : Text × Text × Text → Bool
+  native, home, path ↦ without_end (file_name native) ".native" ▷ (Some name ↦ name = "heron" ∨ path = text_file home (name ⧺ ".heron"); None ↦ False)
+
+sheet_for : Text × Text → Task (Text × Sheet) ✗ Text needs read
+  here, home ⇒
     file ← optional (text_file home "heron.packages")
-    ! file ▷ (Some t ↦ sheet t; None ↦ Sheet None [])
+    ⇒ file ▷ (
+        Some t ↦ answer (home, sheet (text_file home "heron.packages") t);
+        None ↦ file_name (join_path here home) = "src" ▷ (True ↦ sheet_above home; False ↦ answer (home, no_sheet)))
 
-libraries : List Text × Libraries → Task Libraries ✗ Text needs Links
-  [], tree           ⇒ ! tree
-  home ∷ rest, tree  ⇒
-    description ← read_sheet home
-    known       ← resolved home description tree
-    ⇒ libraries rest known.libraries
+sheet_above : Text → Task (Text × Sheet) ✗ Text needs read
+  home ⇒
+    above = join_path home ".."
+    file  ← optional (text_file above "heron.packages")
+    ! file ▷ (Some t ↦ (above, sheet (text_file above "heron.packages") t); None ↦ (home, no_sheet))
 
-resolved : Text × Sheet × Libraries → Task Solution ✗ Text needs Links
-  _, Sheet _ [], tree      ⇒ ! Solution tree Empty
-  home, description, tree  ⇒
-    store   ← cache_folder ()
-    pending = requests "heron.packages" (text_file home "heron.packages") description.pins
-    ⇒ solve home store pending (Solution tree Empty)
+libraries : Text × List Text × Libraries → Task Libraries ✗ Text needs Links
+  _, [], tree              ⇒ ! tree
+  here, home ∷ rest, tree  ⇒
+    (folder, declared) ← sheet_for here home
+    solution           ← resolved here folder declared
+    own                ← own_native folder declared
+    full               ← with_project tree home solution own
+    ⇒ libraries here rest full
 
-requests : Text × Text × List Pin → List Request ✗ Text
-  from, path, pins ↦ try_map pins (pin ↦ Request from (pin {source = resolved_from path pin.source}))
+own_native : Text × Sheet → Task (List Text) ✗ Text needs Reach
+  _, Sheet None _ _  ⇒ ! []
+  folder, _          ⇒
+    index ← live_index folder
+    ! map index.native (name ↦ text_file folder name)
 
-solve : Text × Text × List Request × Solution → Task Solution ✗ Text needs Links
-  _, _, [], solution                     ⇒ ! solution
-  home, store, request ∷ rest, solution  ⇒
-    pin   = request.pin
-    known = find solution.requests pin.name ▷ (
-        None ↦ False;
-        Some old ↦ True when old.pin.hash = pin.hash;
-        Some old ✗ conflict old.by old.pin request.by pin)
-    ⇒ known ▷ (True ↦ solve home store rest solution; False ↦ included home store request rest solution)
+resolved : Text × Text × Sheet → Task Solution ✗ Text needs Links
+  _, folder, Sheet name [] moved  ⇒ ! Solution folder (Sheet name [] moved) [] [] Empty
+  here, folder, declared          ⇒
+    store  ← (any declared.pins (pin ↦ is_kept pin.source) ▷ (True ↦ cache_folder (); False ↦ answer ""))
+    copies ← copies_in folder
+    ⇒ searched (Place {here, folder, sheet = declared, store, copies}) Empty Empty 64
 
-included : Text × Text × Request × List Request × Solution → Task Solution ✗ Text needs Links
-  home, store, request, rest, solution ⇒
-    pin      = request.pin
-    item     ← installed store pin.source (Some pin.hash)
-    _        = item.index.name = pin.name ▷ (True ↦ (); False ✗ refuse ("expected `" ⧺ pin.name ⧺ "`, but the archive contains `" ⧺ item.index.name ⧺ "`"))
-    required = requests pin.name pin.source item.index.pins
-    tree     = extended solution.libraries home item
-    ← unclaimed home pin.name item.index.sources
-    ⇒ solve home store (rest ⧺ required) (Solution tree (put solution.requests pin.name request))
+is_kept : Source → Bool
+  Beside _  ↦ False
+  _         ↦ True
 
-unclaimed : Text × Text × List Text → Task 𝟙 ✗ Text needs link_facts
-  _, _, []                 ⇒ ! ()
-  home, name, path ∷ rest  ⇒
-    file = text_file home path
-    ← file @ link_facts ▷ (
-        _ ✗ "[PACKAGE_CONFLICT]: the project and `" ⧺ name ⧺ "` both provide `" ⧺ file ⧺ "`\n";
-        ✗ NoFile _ ↦ ();
-        ✗ e ✗ explained e)
-    ⇒ unclaimed home name rest
+project_name = "this project"
 
-extended : Libraries × Text × Cached → Libraries ✗ Text
-  tree, home, item ↦ Libraries (try_fold item.index.sources tree.files (table, path ↦ offered table (text_file home path) (provider item path))) folders (tree.key ⧺ field home ⧺ item.hash)
-      where folders = put tree.folders (text_file home item.index.name) (item.folder ⧺ item.index.prefix)
+searched : Place × Table Request × Table (Text × Index) × ℤ → Task Solution ✗ Text needs Links
+  place, choices, opened, left ⇒
+    roots  = asks_of place project_name (Beside place.folder) (listed place.sheet [] [])
+    fixed  = fold roots Empty (table, r ↦ put table r.id r)
+    search ← walked place (fold roots choices (table, r ↦ put table r.id r)) roots (Search Empty [] [] opened)
+    used   = fold search.nodes Empty (table, node ↦ put table node.id node.source)
+    free   = keep search.asked (r ↦ find fixed r.id = None)
+    ⇒ left > 0 ∧ any free (r ↦ find used r.id ▷ (Some source ↦ is_higher r.source source; None ↦ False)) ▷ (
+        True ↦ searched place (fold free choices raised) search.opened (left - 1);
+        False ↦ answer (Solution place.folder place.sheet (map roots (r ↦ (r.name, r.id))) (agreed free search.nodes) search.opened))
 
-offered : Table Provided × Text × Provided → Table Provided ✗ Text
-  table, path, item ↦ find table path ▷ (
-      None ↦ put table path item;
-      Some other ✗ "[PACKAGE_CONFLICT]: `" ⧺ item.name ⧺ "` and `" ⧺ other.name ⧺ "` both provide `" ⧺ path ⧺ "`\n")
+raised : Table Request × Request → Table Request
+  choices, r ↦ find choices r.id ▷ (
+      Some old ↦ is_higher r.source old.source ▷ (True ↦ put choices r.id r; False ↦ choices);
+      None ↦ put choices r.id r)
 
-provider : Cached × Text → Provided
-  item, path ↦ Provided (item.folder ⧺ item.index.prefix ⧺ path) item.index.name bindings
-      where bindings = without_end path ".heron" ▷ (
-                Some name ↦ map (keep item.index.native (file ↦ file = "heron.native" ∨ file = name ⧺ ".native")) (file ↦ item.folder ⧺ file);
-                None ↦ [])
+agreed : List Request × List Node → List Node ✗ Text
+  asked, nodes ↦ first_text (map (grouped_by asked (r ↦ r.id)) (_, together ↦ disagreement together)) ▷ (Some why ✗ why; None ↦ reverse nodes)
 
-dependencies : Solution → List Text
-  solution ↦ sorted (map (keep (entries solution.requests) (_, r ↦ r.by ≠ "heron.packages")) (name, _ ↦ name))
+first_text : List (Maybe Text) → Maybe Text
+  []             ↦ None
+  Some t ∷ _     ↦ Some t
+  None ∷ others  ↦ first_text others
+
+walked : Place × Table Request × List Request × Search → Task Search ✗ Text needs Links
+  _, _, [], search                  ⇒ ! search
+  place, choices, r ∷ rest, search  ⇒
+    noted = search {asked = r ∷ search.asked}
+    ⇒ find search.seen r.id ▷ (Some _ ↦ walked place choices rest noted; None ↦ entered place choices r rest noted)
+
+entered : Place × Table Request × Request × List Request × Search → Task Search ✗ Text needs Links
+  place, choices, r, rest, search ⇒
+    source          = find choices r.id ▷ (Some chosen ↦ chosen.source; None ↦ r.source)
+    (folder, index) ← opened_at place r source search.opened
+    name            = r.by = project_name ▷ (True ↦ r.name; False ↦ r.by ⧺ "/" ⧺ r.name)
+    children        = asks_of place name source index
+    node            = Node {id = r.id, place = name, source, folder, index, uses = map children (child ↦ (child.name, child.id))}
+    ⇒ walked place choices (rest ⧺ children) (search {seen = put search.seen r.id (), nodes = node ∷ search.nodes, opened = put search.opened (kept_under source) (folder, index)})
+
+kept_under : Source → Text
+  Repository _ _ _ _ hash  ↦ hash
+  Archive hash _           ↦ hash
+  Beside folder            ↦ folder
+
+opened_at : Place × Request × Source × Table (Text × Index) → Task (Text × Index) ✗ Text needs Links
+  place, r, source, opened ⇒ ⇒ (find opened (kept_under source), find place.copies (kept_under source), source) ▷ (
+      Some known, _, _ ↦ answer known;
+      _, _, Beside folder ↦ live_at folder;
+      _, Some copy, _ ↦ copy_at place.folder copy;
+      _ ↦ stored_at place.store r.name source)
+
+live_at : Text → Task (Text × Index) ✗ Text needs Reach
+  folder ⇒
+    index ← live_index folder
+    ! (folder ⧺ "/", index)
+
+stored_at : Text × Text × Source → Task (Text × Index) ✗ Text needs Store
+  store, name, source ⇒
+    entry ← installed store name source
+    ! (entry.folder, entry.index)
+
+asks_of : Place × Text × Source × Index → List Request ✗ Text
+  place, by, parent, index ↦ try_map index.sheet.pins (pin ↦ asked_as by pin.name (sent_on place.folder place.sheet (absolute by parent index pin)))
+
+asked_as : Text × Text × Source → Request
+  by, name, source ↦ Request {by, name, source, id = source ▷ (
+      Repository address library _ _ _ ↦ identity address ⧺ (library ▷ (Some w ↦ " " ⧺ w; None ↦ ""));
+      Beside folder ↦ "folder " ⧺ folder;
+      Archive _ _ ↦ "archive " ⧺ name)}
+
+absolute : Text × Source × Index × Pin → Source ✗ Text
+  by, parent, index, pin ↦ (parent, pin.source) ▷ (
+      _, Repository address library version commit hash ↦ Repository address library version commit hash;
+      Beside folder, Beside path ↦ Beside (join_path folder path);
+      Beside folder, Archive hash location ↦ Archive hash (holds location scheme ▷ (True ↦ location; False ↦ join_path folder location));
+      Repository address _ version commit _, Beside path ↦ find_first index.near (n ↦ n.name = pin.name) ▷ (
+      Some near ↦ Repository address near.library version commit near.hash;
+      None ✗ no_folder_in by path);
+      Archive _ from, Archive hash location ↦ Archive hash (location_from from location);
+      _, Beside path ✗ no_folder_in by path;
+      _, source ↦ source)
+
+no_folder_in : Text × Text → Text
+  by, path ↦ refuse "PACKAGE_WRONG" ("`" ⧺ by ⧺ "` uses the folder `" ⧺ path ⧺ "`, and that did not come with it") "ask its author to put that library in a repository."
+
+location_from : Text × Text → Text
+  _, to     ↦ to   when holds to scheme
+  from, to  ↦ holds from scheme ▷ (
+      True ↦ url.url_from from ▷ (base ↦ url.url_from to ▷ (next ↦ url.url_text (url.resolved base next); ✗ _ ↦ to); ✗ _ ↦ to);
+      False ↦ join_path (folder_of from) to)
+
+sent_on : Text × Sheet × Source → Source ✗ Text
+  base, declared, Repository address library version commit hash  ↦ find_first declared.moved (from, _ ↦ identity from = identity address) ▷ (
+      Some (_, to) ↦ Beside (in_folder (join_path base to) library) when is_folder to;
+      Some (_, to) ↦ Repository (address_from to) library version commit hash;
+      None ↦ Repository address library version commit hash)
+  _, _, source  ↦ source
+
+in_folder : Text × Maybe Text → Text
+  folder, Some name  ↦ text_file folder name   when file_name folder ≠ name
+  folder, _          ↦ folder
+
+Bound = Bound {name : Text, home : Text, sources : List Text, modules : Table 𝟙}
+
+node_home : Text × Node → Text
+  home, node ↦ node.source ▷ (
+      Beside folder ↦ node.index.prefix = "" ▷ (True ↦ folder; False ↦ text_file folder "src");
+      _ ↦ text_file home node.place ⧺ "/")
+
+with_project : Libraries × Text × Solution × List Text → Task Libraries ✗ Text needs link_facts
+  tree, home, solution, native ⇒
+    ⇒ solution.nodes = [] ∧ native = [] ▷ (True ↦ answer tree; False ↦ bound_project tree home solution native)
+
+bound_project : Libraries × Text × Solution × List Text → Task Libraries ✗ Text needs link_facts
+  tree, home, solution, native ⇒
+    known = fold solution.nodes Empty (table, node ↦ put table node.id (Bound "" (node_home home node) node.index.sources (modules_in node.index.sources)))
+    roots = bounds_for known solution.uses
+    own   ← own_modules home roots
+    first = tree {homes = put tree.homes home (Home "" native), links = links_for tree.links home own roots}
+    full  = fold solution.nodes first (table, node ↦ with_node table home known node)
+    ! full {key = tree.key ⧺ key_for home solution own}
+
+key_for : Text × Solution × Table 𝟙 → Text
+  home, solution, own ↦ join ([home] ⧺ map solution.sheet.pins (pin ↦ pin.name) ⧺ map (entries own) (path, _ ↦ path) ⧺ flat_map solution.nodes (node ↦ [node.id, node.place, kept_under node.source] ⧺ (node.source ▷ (Beside _ ↦ node.index.sources ⧺ map node.uses (name, id ↦ name ⧺ " " ⧺ id); _ ↦ [])))) "\n"
+
+modules_in : List Text → Table 𝟙
+  sources ↦ fold sources Empty (table, path ↦ put table (module_of path) ())
+
+bounds_for : Table Bound × List (Text × Text) → List Bound
+  known, uses ↦ flat_map uses (name, id ↦ find known id ▷ (Some bound ↦ [bound {name}]; None ↦ []))
+
+with_node : Libraries × Text × Table Bound × Node → Libraries
+  tree, home, known, node ↦ find tree.homes place ▷ (
+      Some _ ↦ tree;
+      None ↦ tree {
+          homes = put tree.homes place (Home (node.folder ⧺ node.index.prefix) (map node.index.native (name ↦ node.folder ⧺ name))),
+          owners = fold node.index.sources tree.owners (table, path ↦ put table (text_file place path) place),
+          links = links_for tree.links place (modules_in node.index.sources) (bounds_for known node.uses)})
+      where place = node_home home node
+
+module_of : Text → Text
+  path ↦ without_end path ".heron" ▷ (Some name ↦ name; None ↦ path)
+
+is_open : Table 𝟙 × Text → Bool
+  modules, name ↦ ¬ any (folders_of name) (folder ↦ find modules folder ≠ None)
+
+links_for : Table Link × Text × Table 𝟙 × List Bound → Table Link
+  links, home, own, bounds ↦ fold bounds plain (table, b ↦ fold b.sources table (table, path ↦ put table (link_key home (b.name ⧺ "/" ⧺ module_of path)) (found_in b path)))
+      where opened = fold bounds links (table, b ↦ fold (keep b.sources (path ↦ is_open b.modules (module_of path) ∧ find own (module_of path) = None)) table (table, path ↦ shared table (link_key home (module_of path)) (found_in b path))),
+            plain = fold bounds opened (table, b ↦ fold (keep b.sources (path ↦ find own (module_of path) = None)) table (table, path ↦ find table (link_key home (module_of path)) ▷ (None ↦ put table (link_key home (module_of path)) (found_in b path); Some _ ↦ table)))
+
+found_in : Bound × Text → Link
+  b, path ↦ Found {file = text_file b.home path, by = b.name}
+
+shared : Table Link × Text × Link → Table Link
+  table, key, new ↦ put table key (find table key ▷ (None ↦ new; Some old ↦ both old new))
+
+both : Link × Link → Link
+  Found file by, Found other name  ↦ file = other ▷ (True ↦ Found file by; False ↦ Shared [by, name])
+  Shared names, Found _ name       ↦ Shared (names ⧺ [name])
+  old, _                           ↦ old
+
+names_at : Libraries × Text → List (Text × Text)
+  tree, home ↦ entries (fold (entries tree.links) Empty (table, (key, link) ↦ (without_start key (link_key home ""), link) ▷ (
+      Some name, Found file _ ↦ find table file ▷ (Some old ↦ scalars old ≤ scalars name ▷ (True ↦ table; False ↦ put table file name); None ↦ put table file name);
+      _, _ ↦ table)))
+
+own_modules : Text × List Bound → Task (Table 𝟙) ✗ Text needs link_facts
+  home, bounds ⇒ ⇒ each_own home (entries (fold bounds Empty (table, b ↦ fold b.sources table (table, path ↦ put table (module_of path) ())))) Empty bounds
+
+each_own : Text × List (Text × 𝟙) × Table 𝟙 × List Bound → Task (Table 𝟙) ✗ Text needs link_facts
+  home, [], own, bounds ⇒
+    ← unclaimed home bounds
+    ! own
+  home, (name, _) ∷ rest, own, bounds ⇒
+    found ← is_there (text_file home (name ⧺ ".heron"))
+    ⇒ each_own home rest (found ▷ (True ↦ put own name (); False ↦ own)) bounds
+
+is_there : Text → Task Bool needs link_facts
+  path ⇒ ⇒ path @ link_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+
+unclaimed : Text × List Bound → Task 𝟙 ✗ Text needs link_facts
+  _, []           ⇒ ! ()
+  home, b ∷ rest  ⇒
+    found ← is_there (text_file home b.name)
+    ← found ▷ (True ↦ unclaimed_modules home b b.sources; False ↦ answer ())
+    ⇒ unclaimed home rest
+
+unclaimed_modules : Text × Bound × List Text → Task 𝟙 ✗ Text needs link_facts
+  _, _, []              ⇒ ! ()
+  home, b, path ∷ rest  ⇒
+    file  = text_file home (b.name ⧺ "/" ⧺ path)
+    found ← is_there file
+    _     = found ▷ (True ✗ refuse "PACKAGE_CONFLICT" ("your file `" ⧺ file ⧺ "` and the library `" ⧺ b.name ⧺ "` are both `" ⧺ b.name ⧺ "/" ⧺ module_of path ⧺ "`") "give the library another name with `as`, as in `heron add ADDRESS as other_name`."; False ↦ ())
+    ⇒ unclaimed_modules home b rest
+
+bounds_of : List (0‥2 × 0‥4) → List Bound
+  given_by ↦ map [0, 1, 2] (n ↦ keep [0, 1, 2, 3, 4] (m ↦ any given_by (found ↦ found = (n, m))) ▷ (modules ↦ map modules (m ↦ "m" ⧺ decimal m ⧺ ".heron") ▷ (sources ↦ Bound {name = "lib_" ⧺ decimal n, home = "lib_" ⧺ decimal n ⧺ "/", sources, modules = modules_in sources})))
+
+law links_for
+  ∀ given_by : List (0‥2 × 0‥4), own : List (0‥4), m : 0‥4. find (links_for Empty "." (modules_in (map own (n ↦ "m" ⧺ decimal n ⧺ ".heron"))) (bounds_of given_by)) (link_key "." ("m" ⧺ decimal m)) = (any own (n ↦ n = m) ▷ (
+      True ↦ None;
+      False ↦ keep [0, 1, 2] (n ↦ any given_by (found ↦ found = (n, m))) ▷ (
+      [] ↦ None;
+      [n] ↦ Some (Found {file = "lib_" ⧺ decimal n ⧺ "//m" ⧺ decimal m ⧺ ".heron", by = "lib_" ⧺ decimal n});
+      several ↦ Some (Shared (map several (n ↦ "lib_" ⧺ decimal n))))))
+  ∀ given_by : List (0‥2 × 0‥4), own : List (0‥4), n : 0‥2, m : 0‥4. (find (links_for Empty "." (modules_in (map own (k ↦ "m" ⧺ decimal k ⧺ ".heron"))) (bounds_of given_by)) (link_key "." ("lib_" ⧺ decimal n ⧺ "/m" ⧺ decimal m)) = Some (Found {file = "lib_" ⧺ decimal n ⧺ "//m" ⧺ decimal m ⧺ ".heron", by = "lib_" ⧺ decimal n})) = any given_by (found ↦ found = (n, m))
+
+law sent_on
+  ∀ library : Maybe Bool, other : Bool, away : Bool. sent_on "." (Sheet None [] [(address other, away ▷ (True ↦ "h.example/new"; False ↦ "../folder"))]) (at (address True) library) ▷ (
+      found ↦ found = (other ▷ (
+          False ↦ at (address True) library;
+          True ↦ away ▷ (True ↦ at (Address True "h.example" "new") library; False ↦ Beside ("../folder" ⧺ (library ▷ (Some b ↦ "/" ⧺ name_of b; None ↦ ""))))));
+      ✗ _ ↦ False)
+      where address = (same ↦ Address True "h.example" (same ▷ (True ↦ "o/r"; False ↦ "o/other"))), at = (where_, library ↦ Repository {address = where_, library = library ▷ (Some b ↦ Some (name_of b); None ↦ None), version = "v1", commit = "c", hash = "h"})
+
+name_of : Bool → Text
+  b ↦ b ▷ (True ↦ "ink"; False ↦ "pen")

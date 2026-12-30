@@ -1,0 +1,157 @@
+gives Stock ⊎, Offer ⊎, Taken ⊎, stocked, offers_in, chosen, library_of, taken, several_libraries
+
+use data/table (Table, entries, find, put)
+use std/data/bytes (lossy_text)
+use std/data/list (any, count, find_first, flat_map, flatten, numbered, sorted, try_fold, try_map)
+use std/system/path (is_absolute, join_path)
+use std/text/text (ends_with, lines, without_end, without_start, words)
+use tool/packages/address
+use tool/packages/contents
+use tool/packages/git/leaves
+use tool/packages/git/objects (Object, Mode, tree_of)
+use tool/packages/git/server
+use tool/packages/index
+use tool/packages/manifest
+use tool/packages/refusal (refuse)
+
+Stock  = Stock {server : Server, leaves : List Leaf, blobs : Table Object}
+Offer  = Offer {folder : Text, name : Maybe Text}
+Taken  = Taken {hash : Text, index : Index, files : Content}
+Choice = One Offer ⊎ Several (List Text) ⊎ Unknown (List Text) ⊎ Repeated
+
+stocked : Server × Text → Task Stock ✗ Text needs Internet
+  server, commit ⇒
+    known  ← commit_from server commit
+    tree   = find known commit ▷ (Some object ↦ tree_of object ▷ (✗ why ✗ unusable server.address why); None ✗ unusable server.address "the commit is missing from it")
+    leaves = leaves_of known tree ▷ (✗ why ✗ unusable server.address why)
+    ⇒ with_blobs (Stock {server, leaves, blobs = known}) (keep leaves is_description)
+
+unusable : Address × Text → Text
+  address, why ↦ refuse "PACKAGE_SERVER" ("the answer from " ⧺ address.host ⧺ " cannot be used, " ⧺ why) "try again."
+
+is_description : Leaf → Bool
+  leaf ↦ leaf.mode = Plain ∧ (leaf.path = "heron.packages" ∨ ends_with leaf.path "/heron.packages")
+
+with_blobs : Stock × List Leaf → Task Stock ✗ Text needs Internet
+  stock, leaves ⇒
+    missing = keep (unique_ids leaves) (id ↦ find stock.blobs id = None)
+    ⇒ missing ▷ ([] ↦ answer stock; ids ↦ with_answer stock ids)
+
+unique_ids : List Leaf → List Text
+  leaves ↦ map (entries (fold leaves Empty (table, leaf ↦ put table leaf.id ()))) (id, _ ↦ id)
+
+with_answer : Stock × List Text → Task Stock ✗ Text needs Internet
+  stock, ids ⇒
+    more ← files_from stock.server ids
+    ! stock {blobs = fold (entries more) stock.blobs (table, (id, object) ↦ put table id object)}
+
+content_of : Stock × Leaf → Array Byte ✗ Text
+  stock, leaf ↦ find stock.blobs leaf.id ▷ (Some object ↦ object.content; None ✗ unusable stock.server.address ("`" ⧺ leaf.path ⧺ "` is missing from it"))
+
+offers_in : Stock → List Offer ✗ Text
+  stock ↦ any offers (o ↦ o.folder = "") ▷ (True ↦ offers; False ↦ Offer "" None ∷ offers)
+      where offers = try_map (keep stock.leaves is_description) (leaf ↦ Offer {folder = without_end leaf.path "heron.packages" ▷ (Some folder ↦ folder; None ↦ ""), name = name_in (lossy_text (content_of stock leaf))})
+
+name_in : Text → Maybe Text
+  t ↦ find_first (map (lines t) words) (["package", name] ↦ valid_name name; _ ↦ False) ▷ (Some ["package", name] ↦ Some name; _ ↦ None)
+
+library_of : Offer → Maybe Text
+  offer ↦ offer.folder = "" ▷ (True ↦ None; False ↦ offer.name)
+
+choice : List Offer × Maybe Text → Choice
+  offers, None       ↦ (find_first offers (o ↦ o.folder = ""), named offers) ▷ (
+      Some root, names ↦ One root when root.name ≠ None ∨ names = [];
+      _, names ↦ Several names)
+  offers, Some name  ↦ keep offers (o ↦ o.name = Some name) ▷ (
+      [offer] ↦ One offer;
+      [] ↦ Unknown (named offers);
+      _ ↦ Repeated)
+
+named : List Offer → List Text
+  offers ↦ sorted (flat_map offers (o ↦ o.name ▷ (Some name ↦ [name]; None ↦ [])))
+
+law choice
+  ∀ others : List (0‥5), root : Maybe (0‥5), library : Maybe (0‥5). (choice (offers_for root others) (library ▷ (Some n ↦ Some (decimal n); None ↦ None)) ▷ (
+      One offer ↦ (library ▷ (Some n ↦ offer.name = Some (decimal n) ∧ times root others n = 1; None ↦ offer.folder = "" ∧ (root ≠ None ∨ others = [])));
+      Several names ↦ library = None ∧ root = None ∧ #names = #others ∧ others ≠ [];
+      Unknown _ ↦ (library ▷ (Some n ↦ times root others n = 0; None ↦ False));
+      Repeated ↦ (library ▷ (Some n ↦ times root others n > 1; None ↦ False))))
+
+times : Maybe (0‥5) × List (0‥5) × (0‥5) → ℤ
+  root, others, n ↦ count others (m ↦ m = n) + (root = Some n ▷ (True ↦ 1; False ↦ 0))
+
+offers_for : Maybe (0‥5) × List (0‥5) → List Offer
+  root, others ↦ Offer "" (root ▷ (Some n ↦ Some (decimal n); None ↦ None)) ∷ map (numbered others) (i, n ↦ Offer ("f" ⧺ decimal i ⧺ "/") (Some (decimal n)))
+
+several_libraries : Text × List Text × Text → Text
+  place, names, example ↦ refuse "PACKAGE_CHOICE" (place ⧺ " has " ⧺ (names ▷ (
+      [name] ↦ "one library in a folder, `" ⧺ name ⧺ "`";
+      _ ↦ decimal (#names) ⧺ " libraries: " ⧺ join (map names (name ↦ "`" ⧺ name ⧺ "`")) ", "))) ("add the one you want, as in `heron add " ⧺ example ⧺ "`")
+
+chosen : Stock × List Offer × Maybe Text → Offer ✗ Text
+  stock, offers, library ↦ choice offers library ▷ (
+      One offer ↦ offer;
+      Several names ✗ several_libraries place names (place ⧺ " " ⧺ (names ▷ (name ∷ _ ↦ name; [] ↦ "NAME")));
+      Unknown names ✗ refuse "PACKAGE_MISSING" (place ⧺ " has no library `" ⧺ wanted_name ⧺ "`") (names ▷ (
+      [] ↦ "add it without a name, as in `heron add " ⧺ place ⧺ "`.";
+      _ ↦ "it has " ⧺ join (map names (name ↦ "`" ⧺ name ⧺ "`")) ", " ⧺ "."));
+      Repeated ✗ refuse "PACKAGE_WRONG" (place ⧺ " gives the name `" ⧺ wanted_name ⧺ "` to several libraries") "ask its author to rename one of them.")
+      where place = address_text stock.server.address, wanted_name = library ▷ (Some name ↦ name; None ↦ "")
+
+leaves_at : Stock × Text → List Leaf ✗ Text
+  stock, folder ↦ try_map (keep stock.leaves (leaf ↦ find inside leaf.path ≠ None)) (leaf ↦ leaf.mode ▷ (
+      Plain ↦ leaf;
+      Submodule ✗ unsafe stock ("`" ⧺ leaf.path ⧺ "` is a repository inside it");
+      _ ✗ unsafe stock ("`" ⧺ leaf.path ⧺ "` is a link")))
+      where paths = map (contained (map stock.leaves (leaf ↦ leaf.path)) folder) (path ↦ folder ⧺ path),
+            _ = safe_paths paths ▷ (✗ why ✗ unsafe stock why), inside = fold paths Empty (table, path ↦ put table path ())
+
+unsafe : Stock × Text → Text
+  stock, why ↦ refuse "PACKAGE_UNSAFE" (address_text stock.server.address ⧺ " cannot be used, " ⧺ why) "a library holds only ordinary files. Its author can keep it in `src/` and the rest outside."
+
+near_folders : Stock × List Offer × Text → List (Text × Offer) ✗ Text
+  stock, offers, folder ↦ try_fold (sheet_at stock folder).pins [] (found, pin ↦ pin.source ▷ (
+      Beside path ↦ found ⧺ [(pin.name, near_offer stock offers folder path)];
+      _ ↦ found))
+
+sheet_at : Stock × Text → Sheet ✗ Text
+  stock, folder ↦ find_first stock.leaves (leaf ↦ leaf.path = folder ⧺ "heron.packages") ▷ (
+      Some leaf ↦ sheet (address_text stock.server.address ⧺ "/" ⧺ leaf.path) (lossy_text (content_of stock leaf));
+      None ↦ no_sheet)
+
+near_offer : Stock × List Offer × Text × Text → Offer ✗ Text
+  stock, offers, folder, path ↦ find_first offers (o ↦ o.folder = target ∧ (o.name ≠ None ∨ target = "") ∧ target ≠ folder) ▷ (
+      Some offer ↦ offer;
+      None ✗ refuse "PACKAGE_WRONG" (address_text stock.server.address ⧺ " cannot be added, because it uses the folder `" ⧺ path ⧺ "`, and that is not a library in the same repository") "its author can put that library in a repository and add it from there.")
+      where target = is_absolute path ▷ (True ↦ path; False ↦ join_path folder path ▷ ("." ↦ ""; place ↦ place ⧺ "/"))
+
+closure : Stock × List Offer × List Text × Table 𝟙 × ℤ → Table 𝟙 ✗ Text
+  shrinks _, _, _, _, left ↦ left
+  _, _, [], seen, _                         ↦ seen
+  stock, offers, folder ∷ rest, seen, left  ↦ find seen folder ▷ (
+      Some _ ↦ closure stock offers rest seen (left - 1);
+      None ↦ closure stock offers (map (near_folders stock offers folder) (_, offer ↦ offer.folder) ⧺ rest) (put seen folder ()) (left - 1))   when left > 0
+  stock, _, _, _, _                         ✗ in_circle stock
+
+in_circle : Stock → Text
+  stock ↦ refuse "PACKAGE_WRONG" ("the libraries of " ⧺ address_text stock.server.address ⧺ " use each other in a circle") "ask its author to take the circle out."
+
+taken : Stock × List Offer × Offer → Task (Taken × List Taken) ✗ Text needs Internet
+  stock, offers, offer ⇒
+    folders = entries (closure stock offers [offer.folder] Empty 4096)
+    full    ← with_blobs stock (flatten (try_map folders (folder, _ ↦ leaves_at stock folder)))
+    known   = settled full offers offer.folder Empty Empty (#offers)
+    ! (find known offer.folder ▷ (Some first ↦ first; None ✗ in_circle stock), flat_map (entries known) (folder, found ↦ folder = offer.folder ▷ (True ↦ []; False ↦ [found])))
+
+settled : Stock × List Offer × Text × Table 𝟙 × Table Taken × ℤ → Table Taken ✗ Text
+  shrinks _, _, _, _, _, left ↦ left
+  _, _, folder, _, known, _                  ↦ known             when find known folder ≠ None
+  stock, _, folder, trail, _, left           ✗ in_circle stock   when left ≤ 0 ∨ find trail folder ≠ None
+  stock, offers, folder, trail, known, left  ↦ put full folder (Taken {hash = digest_for files beside, index = indexed (label stock folder) files beside, files})
+      where near = near_folders stock offers folder,
+            full = try_fold near known (found, (_, offer) ↦ settled stock offers offer.folder (put trail folder ()) found (left - 1)),
+            beside = map near (name, offer ↦ Near {name, library = library_of offer, hash = find full offer.folder ▷ (Some found ↦ found.hash; None ↦ "")}),
+            files = try_map (leaves_at stock folder) (leaf ↦ (without_start leaf.path folder ▷ (Some path ↦ path; None ↦ leaf.path), content_of stock leaf))
+
+label : Stock × Text → Text
+  stock, folder ↦ address_text stock.server.address ⧺ (folder = "" ▷ (True ↦ ""; False ↦ "/" ⧺ (without_end folder "/" ▷ (Some path ↦ path; None ↦ folder))))

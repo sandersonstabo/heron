@@ -1,69 +1,110 @@
-gives Pin ⊎, Sheet ⊎, sheet, written, package_name, location, valid_name, digest_of, refuse, conflict
+gives Source ⊎, Pin ⊎, Sheet ⊎, no_sheet, sheet, written, row, package_name, valid_name, is_digest, short_commit
 
 use data/table (Table, find, put)
 use names/path (file_flaw)
-use std/data/list (numbered, sorted_by, every)
-use std/encoding/hex as hex
-use std/protocol/url (url_from)
-use std/text/text (characters, holds, lines, trim, trim_start, words, without_start, starts_with, is_before)
+use std/data/list (every, numbered, sorted)
+use std/encoding/hex (from_hex, to_hex)
+use std/text/text (characters, holds, lines, pad_start, take, trim, trim_start, without_start, words)
+use tool/packages/address
+use tool/packages/git/objects (is_id)
+use tool/packages/refusal (refuse)
 
-Pin   = Pin {name : Text, hash : Text, source : Text}
-Sheet = Sheet {name : Maybe Text, pins : List Pin}
+Source = Repository {address : Address, library : Maybe Text, version : Text, commit : Text, hash : Text} ⊎ Beside Text ⊎ Archive Text Text
+Pin    = Pin {name : Text, source : Source}
+Sheet  = Sheet {name : Maybe Text, pins : List Pin, moved : List (Address × Text)}
 
-refuse : Text → Text
-  why ↦ "[PACKAGE]: " ⧺ why ⧺ "\n"
+no_sheet = Sheet {name = None, pins = [], moved = []}
 
 valid_name : Text → Bool
   name ↦ name ≠ "std" ∧ ¬ holds name "/" ∧ file_flaw name = None
 
 package_name : Text → Text ✗ Text
   name  ↦ name   when valid_name name
-  _     ✗ refuse "a package name looks like `my_library`"
+  _     ✗ refuse "PACKAGE_WRONG" "the name of a library has small letters, digits and `_`" "write it like `my_library`."
 
-digest_of : Text → Text ✗ Text
-  hash  ↦ hash   when #(bytes hash) = 64 ∧ (hex.from_hex hash ▷ (b ↦ hex.to_hex b = hash; ✗ _ ↦ False))
-  _     ✗ refuse "expected a SHA-256 digest of 64 lower-case hex digits"
+is_digest : Text → Bool
+  hash ↦ #(bytes hash) = 64 ∧ (from_hex hash ▷ (b ↦ to_hex b = hash; ✗ _ ↦ False))
 
-location : Text → Text ✗ Text
-  s  ✗ refuse "give a package archive path or an HTTP(S) URL"   when s = "" ∨ trim s ≠ s ∨ ¬ every (characters s) (c ↦ code c ≥ 32 ∧ code c ≠ 127)
-  s  ✗ refuse "keep credentials out of package sources. Use a stable URL without a user name, query or fragment"   when holds s "?" ∨ holds s "#"
-  s  ↦ url_from s ▷ (
-      url ↦ s when (url.scheme = "https" ∨ url.scheme = "http") ∧ url.user = None ∧ url.host ≠ None ∧ url.host ≠ Some "";
-      _ ✗ refuse "use an http:// or https:// address without credentials";
-      ✗ _ ✗ refuse "invalid package URL")   when holds s "://" ∨ starts_with s "//"
-  s  ↦ s
+short_commit : Text → Text
+  commit ↦ take commit 12
 
-sheet : Text → Sheet ✗ Text
-  source ↦ parsed (numbered (map (lines source) trim)) (Sheet None []) Empty
+sheet : Text × Text → Sheet ✗ Text
+  path, source ↦ parsed path (numbered (map (lines source) trim)) no_sheet Empty
 
-parsed : List (ℤ × Text) × Sheet × Table Pin → Sheet ✗ Text
-  [], s, _                   ↦ s {pins = reverse s.pins}
-  (_, "") ∷ rest, s, seen    ↦ parsed rest s seen
-  (i, line) ∷ rest, s, seen  ↦ words line ▷ (
-      ["package", name] ↦ parsed rest (Sheet (Some (package_name name)) []) seen when s.name = None ∧ s.pins = [];
-      "use" ∷ name ∷ hash ∷ _ ↦ pin_for name hash (after (after (after line "use") name) hash) ▷ (pin ↦ find seen pin.name ▷ (
-      None ↦ parsed rest (s {pins = pin ∷ s.pins}) (put seen pin.name pin);
-      Some old ✗ duplicate old pin));
-      _ ✗ refuse ("expected `use name sha256 source` on line " ⧺ decimal (i + 1) ⧺ " of heron.packages"))
+parsed : Text × List (ℤ × Text) × Sheet × Table 𝟙 → Sheet ✗ Text
+  _, [], s, _                      ↦ s {pins = reverse s.pins, moved = reverse s.moved}
+  path, (_, "") ∷ rest, s, seen    ↦ parsed path rest s seen
+  path, (i, line) ∷ rest, s, seen  ↦ words line ▷ (
+      ["package", name] ↦ parsed path rest (s {name = Some (package_name name)}) seen when s.name = None;
+      "use" ∷ name ∷ _ ∷ _ ↦ source_from (after (after line "use") name) ▷ (
+      Some source ↦ find seen name ▷ (
+          None ↦ parsed path rest (s {pins = Pin (package_name name) source ∷ s.pins}) (put seen name ());
+          Some _ ✗ refuse "PACKAGE_WRONG" (path ⧺ " gives the name `" ⧺ name ⧺ "` to two libraries") "remove one of the two lines, or change its name.");
+      None ✗ unclear path i line);
+      "moved" ∷ from ∷ _ ∷ _ ↦ parsed path rest (s {moved = (address_from from, place_from (after (after line "moved") from)) ∷ s.moved}) seen;
+      _ ✗ unclear path i line)
 
-pin_for : Text × Text × Text → Pin ✗ Text
-  name, hash, source ↦ Pin (package_name name) (digest_of hash) (location source)
+unclear : Text × ℤ × Text → Text
+  path, i, line ↦ refuse "PACKAGE_WRONG" ("line " ⧺ decimal (i + 1) ⧺ " of " ⧺ path ⧺ " is not understood") (words line ▷ (
+      ["use", _, address] ↦ "it has no commit yet. Remove the line and run `heron add " ⧺ address ⧺ "`." when holds address "/" ∧ ¬ holds address "\\";
+      _ ↦ "`heron add` writes these lines. A newer Heron may know this one."))
+
+place_from : Text → Text ✗ Text
+  t  ↦ t   when is_folder t ∧ printable t
+  t  ↦ address_text (address_from t)
+
+printable : Text → Bool
+  t ↦ every (characters t) (c ↦ code c ≥ 32 ∧ code c ≠ 127)
+
+source_from : Text → Maybe Source ✗ Text
+  t ↦ words t ▷ (
+      _ ↦ (printable t ▷ (True ↦ Some (Beside t); False ↦ None)) when is_folder t;
+      hash ∷ _ ∷ _ ↦ after t hash ▷ (location ↦ printable location ∧ ¬ holds location "@" ∧ ¬ holds location "?" ▷ (True ↦ Some (Archive hash location); False ↦ None)) when is_digest hash;
+      [address, version, commit, hash] ↦ pinned address None version commit hash;
+      [address, library, version, commit, hash] ↦ pinned address (Some library) version commit hash;
+      _ ↦ None)
+
+pinned : Text × Maybe Text × Text × Text × Text → Maybe Source ✗ Text
+  address, library, version, commit, hash  ↦ Some (Repository {address = address_from address, library, version, commit, hash})   when is_digest hash ∧ is_id commit ∧ (library ▷ (Some name ↦ valid_name name; None ↦ True))
+  _, _, _, _, _                            ↦ None
 
 after : Text × Text → Text
   s, prefix ↦ without_start s prefix ▷ (Some t ↦ trim_start t; None ↦ "")
 
-duplicate : Pin × Pin → Text
-  a, b  ↦ conflict "heron.packages" a "heron.packages" b   when a.hash ≠ b.hash
-  a, _  ↦ refuse ("the package `" ⧺ a.name ⧺ "` is listed twice in heron.packages")
-
-conflict : Text × Pin × Text × Pin → Text
-  first, a, second, b ↦ "[PACKAGE_CONFLICT]: two versions of `" ⧺ a.name ⧺ "` are required\n  " ⧺ first ⧺ " needs " ⧺ a.hash ⧺ "\n  " ⧺ second ⧺ " needs " ⧺ b.hash ⧺ "\nChoose libraries that agree on one version.\n"
-
 written : Sheet → Text
-  s ↦ (s.name ▷ (None ↦ ""; Some name ↦ "package " ⧺ name ⧺ "\n")) ⧺ join (map (sorted_by s.pins (a, b ↦ is_before a.name b.name)) row) ""
+  s ↦ (s.name ▷ (None ↦ ""; Some name ↦ "package " ⧺ name ⧺ "\n"))
+      ⧺ join (map (sorted (map s.pins row)) (t ↦ t ⧺ "\n")) ""
+      ⧺ join (map s.moved (from, to ↦ "moved " ⧺ address_text from ⧺ " " ⧺ to ⧺ "\n")) ""
 
 row : Pin → Text
-  pin ↦ "use " ⧺ pin.name ⧺ " " ⧺ pin.hash ⧺ " " ⧺ pin.source ⧺ "\n"
+  pin ↦ "use " ⧺ pin.name ⧺ " " ⧺ (pin.source ▷ (
+      Beside folder ↦ folder;
+      Archive hash location ↦ hash ⧺ " " ⧺ location;
+      Repository address library version commit hash ↦ join ([address_text address] ⧺ (library ▷ (Some name ↦ [name]; None ↦ [])) ⧺ [version, commit, hash]) " "))
+
+Example = OfRepository Bool Bool ℕ ⊎ OfFolder Bool ℕ ⊎ OfArchive ℕ
+
+source_for : Example → Source
+  OfRepository sealed several n  ↦ Repository {address = address_for sealed n, library = several ▷ (True ↦ Some ("lib_" ⧺ decimal n); False ↦ None), version = "v" ⧺ decimal n, commit = to_hex (freeze (array 20 (n mod 256))), hash = hash_for n}
+  OfFolder up n                  ↦ Beside ((up ▷ (True ↦ "../"; False ↦ "./")) ⧺ "my folder " ⧺ decimal n)
+  OfArchive n                    ↦ Archive (hash_for n) ("https://h.example/a b " ⧺ decimal n ⧺ ".tar.gz")
+
+hash_for : ℕ → Text
+  n ↦ to_hex (freeze (array 32 (n mod 256)))
+
+address_for : Bool × ℕ → Address
+  sealed, n ↦ Address {sealed, host = "h.example:80", path = "o/r" ⧺ decimal n}
+
+sheet_for : Bool × List Example × List (Bool × Bool × ℕ) → Sheet
+  named, examples, moves ↦ Sheet {
+      name = named ▷ (True ↦ Some "own"; False ↦ None),
+      pins = map (numbered examples) (i, e ↦ Pin ("n" ⧺ pad_start (decimal i) 5 '0') (source_for e)),
+      moved = map moves (sealed, folder, n ↦ (address_for sealed n, folder ▷ (True ↦ "../a b"; False ↦ address_text (address_for True (n + 1)))))}
 
 law sheet
-  ∀ n : ℕ. sheet (written (Sheet None [p])) ▷ (s ↦ s.pins = [p]; ✗ _ ↦ False)   where p = Pin ("library_" ⧺ decimal n) (hex.to_hex (freeze (array 32 (n mod 256)))) ("../folder " ⧺ decimal n ⧺ "/file.tar.gz")
+  ∀ named : Bool, examples : List Example, moves : List (Bool × Bool × ℕ). sheet "p" (written (sheet_for named examples moves)) ▷ (s ↦ s = sheet_for named examples moves; ✗ _ ↦ False)
+  ∀ examples : List Example, extra : 0‥5. sheet "p" (written (sheet_for False examples []) ⧺ (extra ▷ (0 ↦ "use"; 1 ↦ "used a b"; 2 ↦ "use n00000 ../twice\nuse n00000 ../twice"; 3 ↦ "use a h.example/r"; 4 ↦ "package A"; _ ↦ "use A ../a")) ⧺ "\n") ▷ (_ ↦ False; ✗ _ ↦ True)
+  ∀ example : Example. sheet "p" ("  \n\t" ⧺ row (Pin "a" (source_for example)) ⧺ "  \n\n") ▷ (s ↦ s.pins = [Pin "a" (source_for example)]; ✗ _ ↦ False)
+
+law written
+  ∀ named : Bool, examples : List Example, moves : List (Bool × Bool × ℕ). written (s {pins = reverse s.pins}) = written s   where s = sheet_for named examples moves

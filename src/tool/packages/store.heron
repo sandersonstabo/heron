@@ -1,74 +1,125 @@
-gives Store, Cached ⊎, installed
+gives Store, Held ⊎, cached, installed, kept_all
 
 use native/package (fingerprint)
-use std/system/file (rename, file_facts)
-use std/text/text (holds)
-use tool/packages/download
-use tool/packages/manifest
-use tool/packages/index
+use std/protocol/http as http
+use std/protocol/url (resolved, url_from, url_text)
+use std/text/text (holds, starts_with)
+use tool/packages/address
 use tool/packages/files
+use tool/packages/git/server (Internet, reached)
+use tool/packages/index
+use tool/packages/manifest
+use tool/packages/refusal (is_refusal, refuse, refuse_with)
+use tool/packages/repository
 
-ports Store = Folders, Fetch
+ports Store = Folders, Internet, read_bytes
 
-Cached = Cached {hash : Text, folder : Text, index : Index}
+Held = Held {hash : Text, folder : Text, index : Index}
 
-installed : Text × Text × Maybe Text → Task Cached ✗ Text needs Store
-  store, source, expected ⇒
-    known ← pinned store expected
-    ⇒ known ▷ (Some entry ↦ answer entry; None ↦ reserved store source expected)
+cached : Text × Text → Task (Maybe Held) ✗ Text needs read
+  store, hash ⇒
+    folder = store ⧺ "/" ⧺ hash
+    record ← optional (folder ⧺ "/index")
+    ! record ▷ (None ↦ None; Some content ↦ Some (Held hash (folder ⧺ "/files/") (restored content)))
 
-pinned : Text × Maybe Text → Task (Maybe Cached) ✗ Text needs read
-  _, None           ⇒ ! None
-  store, Some hash  ⇒
-    dir    = store ⧺ "/" ⧺ hash
-    record ← optional (dir ⧺ "/index")
-    ! record ▷ (None ↦ None; Some content ↦ Some (Cached hash (dir ⧺ "/files/") (restored content)))
+installed : Text × Text × Source → Task Held ✗ Text needs Store
+  store, name, source ⇒
+    known ← cached store (hash_of source)
+    ⇒ known ▷ (Some entry ↦ answer entry; None ↦ reserved store name source)
 
-reserved : Text × Text × Maybe Text → Task Cached ✗ Text needs Store
-  store, source, expected ⇒
-    lock   ← locked store
-    result ← found store source expected ▷ (v ↦ Done v; ✗ e ↦ Failed e)
-    ⇒ finished lock result
+hash_of : Source → Text
+  Repository _ _ _ _ hash  ↦ hash
+  Archive hash _           ↦ hash
+  Beside _                 ↦ ""
 
-found : Text × Text × Maybe Text → Task Cached ✗ Text needs Store
-  store, source, Some hash ⇒
-    cached ← pinned store (Some hash)
-    ⇒ cached ▷ (Some entry ↦ answer entry; None ↦ discovered store source (Some hash))
-  store, source, None ⇒
-    key     ← source_key source
-    path    = store ⧺ "/source-" ⧺ key
-    receipt ← optional path
-    hash    = receipt ▷ (None ↦ None; Some s ↦ Some (digest_of s))
-    cached  ← pinned store hash
-    ⇒ cached ▷ (Some entry ↦ answer entry; None ↦ saved_download store source None path)
+reserved : Text × Text × Source → Task Held ✗ Text needs Store
+  store, name, source ⇒
+    lock    ← locked store
+    outcome ← fetched store name source ▷ (v ↦ Done v; ✗ e ↦ Failed e)
+    ⇒ finished lock outcome
 
-source_key : Text → Task Text ✗ Text needs file_facts
-  url   when holds url "://" ⇒ ! fingerprint (bytes url)
-  path  ⇒
-    info ← path @ file_facts ▷ (✗ e ✗ explained e)
-    ! fingerprint (bytes (join (map [info.device, info.number, info.changed, info.size] decimal) " "))
+fetched : Text × Text × Source → Task Held ✗ Text needs Store
+  store, name, source ⇒
+    known ← cached store (hash_of source)
+    ⇒ known ▷ (Some entry ↦ answer entry; None ↦ source ▷ (
+        Archive hash location ↦ from_location store name hash location;
+        Repository address library version commit hash ↦ from_repository store name (Repository address library version commit hash);
+        Beside _ ↦ nowhere ()))
 
-discovered : Text × Text × Maybe Text → Task Cached ✗ Text needs Store
-  store, source, expected ⇒
-    key ← source_key source
-    ⇒ saved_download store source expected (store ⧺ "/source-" ⧺ key)
+nowhere : 𝟙 → Task Held ✗ Text
+  () ⇒ ✗ refuse "PACKAGE_WRONG" "a folder is read where it is" ""
 
-saved_download : Text × Text × Maybe Text × Text → Task Cached ✗ Text needs Store
-  store, source, expected, path ⇒
-    entry   ← downloaded store source expected
-    partial = store ⧺ "/.source"
-    ← (partial, entry.hash) @ write ▷ (✗ e ✗ explained e)
-    ← (partial, path) @ rename ▷ (✗ e ✗ explained e)
-    ! entry
+from_repository : Text × Text × Source → Task Held ✗ Text needs Store
+  store, name, Repository address library _ commit hash ⇒
+    server          ← reached address ▷ (✗ why ✗ absent name why)
+    stock           ← stocked server commit
+    offers          = offers_in stock
+    (first, others) ← taken stock offers (chosen stock offers library)
+    _               = first.hash = hash ▷ (True ↦ (); False ✗ changed name (address_text address ⧺ " at " ⧺ short_commit commit) hash first.hash)
+    ← published_all store (first ∷ others)
+    ⇒ found_again store name hash
+  _, _, _ ⇒ ⇒ nowhere ()
 
-downloaded : Text × Text × Maybe Text → Task Cached ✗ Text needs Store
-  store, source, expected ⇒
-    (hash, b) ← fetch source expected
-    cached    ← expected ▷ (None ↦ pinned store (Some hash); Some _ ↦ answer None)
-    ⇒ cached ▷ (Some entry ↦ answer entry; None ↦ installed_bytes store hash b)
+absent : Text × Text → Text
+  name, why ↦ is_refusal why "PACKAGE_OFFLINE" ▷ (True ↦ unreachable name; False ↦ why)
 
-installed_bytes : Text × Text × Array Byte → Task Cached ✗ Text needs Folders
-  store, hash, b ⇒
-    (index, content, files) = prepared b
-    ← published store hash content files ▷ (✗ e ✗ explained e)
-    ! Cached hash (store ⧺ "/" ⧺ hash ⧺ "/files/") index
+unreachable : Text → Text
+  name ↦ refuse "PACKAGE_OFFLINE" ("`" ⧺ name ⧺ "` is not on this computer yet, and its server cannot be reached") "connect once and build again. After `heron vendor` a project needs no network at all."
+
+changed : Text × Text × Text × Text → Text
+  name, place, expected, received ↦ refuse_with "PACKAGE_HASH" ("the files of `" ⧺ name ⧺ "` are not the ones that were pinned") ["pinned as " ⧺ expected, "received " ⧺ received ⧺ " from " ⧺ place] "do not use this copy before you know why. `heron remove " ⧺ name ⧺ "` and `heron add` pin what is there now."
+
+found_again : Text × Text × Text → Task Held ✗ Text needs read
+  store, name, hash ⇒
+    entry ← cached store hash
+    ! entry ▷ (Some found ↦ found; None ✗ refuse "PACKAGE_HASH" ("`" ⧺ name ⧺ "` could not be kept in the package cache") "try again.")
+
+kept_all : Text × List Taken → Task 𝟙 ✗ Text needs Store
+  store, found ⇒
+    lock    ← locked store
+    outcome ← published_all store found ▷ (v ↦ Done v; ✗ e ↦ Failed e)
+    ⇒ finished lock outcome
+
+published_all : Text × List Taken → Task 𝟙 ✗ Text needs Folders
+  _, []                  ⇒ ! ()
+  store, taken ∷ others  ⇒
+    known ← cached store taken.hash
+    ← known ▷ (Some _ ↦ answer (); None ↦ published store taken.hash (index_text taken.index) taken.files)
+    ⇒ published_all store others
+
+from_location : Text × Text × Text × Text → Task Held ✗ Text needs Store
+  store, name, hash, location ⇒
+    b              ← (holds location "://" ▷ (True ↦ downloaded name location 5; False ↦ from_disk location))
+    received       = fingerprint b
+    _              = received = hash ▷ (True ↦ (); False ✗ changed name location hash received)
+    (index, files) = from_archive name b
+    ← published store hash (index_text index) files
+    ! Held hash (store ⧺ "/" ⧺ hash ⧺ "/files/") index
+
+downloaded : Text × Text × ℤ → Task (Array Byte) ✗ Text needs http.Client
+  name, url, hops ⇒
+    answer_given ← http.ask_within "GET" url [("user-agent", "heron"), ("accept", starts_with url "https://api.github.com/" ▷ (True ↦ "application/vnd.github.raw+json"; False ↦ "*/*"))] [] (2^27) ▷ (✗ _ ✗ unreachable name)
+    ⇒ passed_on name url hops answer_given
+
+passed_on : Text × Text × ℤ × http.Answer → Task (Array Byte) ✗ Text needs http.Client
+  _, _, _, http.Answer 200 _ b        ⇒ ! b
+  name, url, hops, http.Answer status headers _   when status ∈ 301‥303 ∪ 307‥308 ∧ hops > 0 ⇒ ⇒ http.header headers "location" ▷ (Some to ↦ downloaded name (redirect url to) (hops - 1); None ↦ gone name status)
+  name, _, _, http.Answer status _ _  ⇒ ⇒ gone name status
+
+gone : Text × ℤ → Task (Array Byte) ✗ Text
+  name, status ⇒ ✗ refuse "PACKAGE_GONE" ("the archive of `" ⧺ name ⧺ "` cannot be fetched, its server answered with HTTP " ⧺ decimal status) "`heron update` takes one of Heron's own libraries from its repository. For another one ask its author."
+
+redirect : Text × Text → Text ✗ Text
+  from, to ↦ url_from from ▷ (base ↦ resolved base (url_from to ▷ (✗ _ ✗ astray)) ▷ (
+      u ↦ url_text u when u.user = None ∧ u.host ≠ None ∧ (u.scheme = "https" ∨ u.scheme = "http" ∧ base.scheme = "http");
+      _ ✗ astray);
+      ✗ _ ✗ astray)
+
+astray = refuse "PACKAGE_SERVER" "the server sends Heron on to an address it does not trust" "check the address in heron.packages."
+
+law redirect
+  ∀ secure : Bool, target : Bool, user : Bool. (redirect ((secure ▷ (True ↦ "https"; False ↦ "http")) ⧺ "://a.example/x/y") ((target ▷ (True ↦ "https"; False ↦ "http")) ⧺ "://" ⧺ (user ▷ (True ↦ "me@"; False ↦ "")) ⧺ "b.example/z") ▷ (_ ↦ True; ✗ _ ↦ False)) = (¬ user ∧ (target ∨ ¬ secure))
+  ∀ n : ℕ. redirect "https://a.example/x/y" ("z" ⧺ decimal n) ▷ (to ↦ to = "https://a.example/x/z" ⧺ decimal n; ✗ _ ↦ False)
+
+from_disk : Text → Task (Array Byte) ✗ Text needs read_bytes
+  path ⇒ ⇒ path @ read_bytes ▷ (✗ e ✗ explained e)

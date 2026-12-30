@@ -2621,6 +2621,14 @@ Group: names
 
 A folder with a file of the same name is a module, and only that file speaks for it.
 
+## MODULE_SHARED
+
+Group: packages and C
+
+Several libraries give a module with this name, so the short name does not say which one is meant.
+
+Fix: write the name of the library before the module, as in `use colours/palette`.
+
 ## MODULE_UNKNOWN
 
 Group: names
@@ -3506,45 +3514,93 @@ example : ℤ → Bool
   x ↦ x ∉ 10‥20
 ```
 
-## PACKAGE
+## PACKAGE_CHOICE
 
 Group: packages and C
 
-Heron could not read a package description or archive.
+A repository can hold several libraries, each in its own folder.
 
-Fix: use one `use name sha256 source` line per library in heron.packages. Supply a tar or gzip-compressed tar of regular files and directories with relative names. Keep credentials out of URLs.
+Fix: add one of them by its name.
 
 ## PACKAGE_CONFLICT
 
 Group: packages and C
 
-Two libraries need different contents under the same name, or a source file is supplied twice.
+The libraries of a project share each library they have in common, so all of them have to go together with one version of it.
 
-Fix: choose releases that agree on the same SHA-256 for the shared dependency. If the project already has a copy of a module, keep just one provider.
+Fix: pin the version that all should use. The pin of the project decides.
+
+## PACKAGE_GONE
+
+Group: packages and C
+
+The pinned commit is no longer in its repository. That happens when an author rewrites a branch.
+
+Fix: pin what the repository has now, or bring a copy back with `heron vendor` on a computer that still has the files.
 
 ## PACKAGE_HASH
 
 Group: packages and C
 
-The archive has a different SHA-256 from the one the project requested. Heron stopped before unpacking it.
+The files of a library do not match the hash in `heron.packages`. Heron never uses files that changed after they were pinned.
 
-Fix: recover the pinned archive from its publisher. For an intentional upgrade, review the new contents and digest before changing the pin.
+Fix: find out why they changed before you pin them anew.
+
+## PACKAGE_LARGE
+
+Group: packages and C
+
+A repository is larger than Heron takes: 128 MB for one file and 512 MB together.
+
+Fix: ask the author to keep large files elsewhere.
+
+## PACKAGE_MISSING
+
+Group: packages and C
+
+There is no library, repository or version here with this name, or it holds no modules.
+
+Fix: check the name and the address.
+
+## PACKAGE_MOVED
+
+Group: packages and C
+
+A version tag names other files than when it was pinned. The pinned files stay in use.
+
+Fix: ask the author why, and pin the new files if you trust them.
 
 ## PACKAGE_OFFLINE
 
 Group: packages and C
 
-Heron needs an archive that is missing from the shared package cache and could not download it.
+A library is not in the cache of this computer, and its server does not answer.
 
-Fix: check the connection and server, or populate the cache with a verified local copy using `heron add ./library.tar.gz#sha256=DIGEST`.
+Fix: connect to the network once. A project with its libraries in it, made by `heron vendor`, needs none.
 
-## PACKAGE_UNKNOWN
+## PACKAGE_SERVER
 
 Group: packages and C
 
-The name does not match a built-in library or a local archive.
+The server answers in a way that git does not.
 
-Fix: try sqlite, wayland, vulkan, fonts or paint. For another library give the URL or path of its archive.
+Fix: check the address, and try again later.
+
+## PACKAGE_UNSAFE
+
+Group: packages and C
+
+A library holds a file that could reach outside its folder or that cannot exist on every computer: a link, a submodule, a path with `..`, or two names that differ only in capital letters.
+
+Fix: ask its author to take that file out.
+
+## PACKAGE_WRONG
+
+Group: packages and C
+
+A line of `heron.packages`, an address or a name is not in the form that Heron reads.
+
+Fix: write it as the message shows.
 
 ## PAIRS_REBUILT
 
