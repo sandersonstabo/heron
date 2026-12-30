@@ -44,7 +44,7 @@ most_head = 65536
 most_body = 10485760
 
 ports RequestIo = receive_within, steady_time, send_bytes
-ports Server    = accept, RequestIo, close, finish_sending
+ports Server    = accept, RequestIo, close, finish_sending, finish_receiving
 ports Client    = read, Lookup, SecureStream
 
 port respond : Request → Response
@@ -63,63 +63,74 @@ serving_within : Listener × ℤ → Task 𝟙 ✗ NetError needs Server, respon
     _     ← start (serve_connection guest time)
     ⇒ serving_within door time
 
-ServerHandle = ServerHandle Listener (Running 𝟙) (Service Change ℤ)
-Change       = Arrive ℤ ⊎ Leave ⊎ Drain ⊎ Check
-Clients      = Open ℤ ⊎ Stopping ℤ
+Registry     = Registry {changes : Service (Change Connection) (ℤ × List Connection)}
+ServerHandle = ServerHandle Listener (Running 𝟙) Registry
+Change A     = Arrive ℤ A ⊎ Begin A ⊎ Idle A ⊎ Leave A ⊎ Drain ⊎ Check ⊎ Collect
+Clients A    = Open ℤ (List A) ⊎ Stopping ℤ (List A)
 
-clients : Change ⇝ ℤ
-  Open 0
-  Open n     ? Arrive maximum  ! -1     ⇒ Open n   when n ≥ maximum
-  Open n     ? Arrive _        ! n + 1  ⇒ Open (n + 1)
-  Open n     ? Leave           ! n - 1  ⇒ Open (n - 1)
-  Open n     ? Drain           ! n      ⇒ Stopping n
-  Open n     ? Check           ! -1     ⇒ Open n
-  Stopping n ? Arrive _        ! -1     ⇒ Stopping n
-  Stopping n ? Leave           ! n - 1  ⇒ Stopping (n - 1)
-  Stopping n ? Drain           ! n      ⇒ Stopping n
-  Stopping n ? Check           ! n      ⇒ Stopping n
-  _          ? ⊣               ⇒ ⊣
+clients : ∀ (A =). Change A ⇝ (ℤ × List A)
+  Open 0 []
+  _             ? ⊣                 ⇒ ⊣
+  Open n xs     ? Arrive maximum _  ! (-1, [])     ⇒ Open n xs   when n ≥ maximum
+  Open n xs     ? Arrive _ x        ! (n + 1, [])  ⇒ Open (n + 1) (x ∷ xs)
+  Open n xs     ? Begin x           ! (-1, [])     ⇒ Open n (keep xs (y ↦ y ≠ x))
+  Open n xs     ? Idle x            ! (-1, [])     ⇒ Open n (x ∷ xs)
+  Open n xs     ? Leave x           ! (n - 1, [])  ⇒ Open (n - 1) (keep xs (y ↦ y ≠ x))
+  Open n xs     ? Drain             ! (n, [])      ⇒ Stopping n xs
+  Open n xs     ? _                 ! (-1, [])     ⇒ Open n xs
+  Stopping n xs ? Arrive _ _        ! (-1, [])     ⇒ Stopping n xs
+  Stopping n xs ? Leave x           ! (n - 1, [])  ⇒ Stopping (n - 1) (keep xs (y ↦ y ≠ x))
+  Stopping n xs ? Collect           ! (n, xs)      ⇒ Stopping n []
+  Stopping n xs ? _                 ! (n, [])      ⇒ Stopping n xs
 
 law clients
-  ∀ n : 1‥256. clients
-          (lists.repeated (Arrive n) (n + 1) ⧺ [Leave, Arrive n, Drain, Arrive n, Check])
+  ∀ n : 1‥256. map
+          (clients
+              (map (lists.range 1 (n + 1)) (x ↦ Arrive n x)
+                  ⧺ [Leave 1, Arrive n 0, Drain, Arrive n 1, Check]))
+          (count, _ ↦ count)
       = lists.range 1 n ⧺ [-1, n - 1, n, n, -1, n]
-  ∀ extra : Bool. clients [
-          Check,
-          Arrive 2,
-          Drain,
-          (extra ▷ (True ↦ Arrive 2; False ↦ Drain)),
-          Leave,
-          Drain,
-          Check]
-      = [-1, 1, 1, (extra ▷ (True ↦ -1; False ↦ 1)), 0, 0, 0]
+  ∀ first, second : ℤ. clients [
+          Arrive 2 first, Arrive 2 second, Begin first, Idle first, Begin second, Drain,
+          Begin first, Collect, Idle second, Leave first, Leave second, Check]
+      = [
+          (1, []), (2, []), (-1, []), (-1, []), (-1, []), (2, []), (2, []), (2, [first]), (2, []),
+          (1, []), (0, []), (0, [])]   when first ≠ second
 
 start_server : Listener × ℕ × ℤ → Task ServerHandle needs Server, respond, sleep
   door, maximum, time ⇒
-    active ← start clients
-    server ← start (accepting door maximum time active)
+    changes ← start clients
+    active  = Registry {changes}
+    server  ← start (accepting door maximum time active)
     ! ServerHandle door server active
 
-accepting : Listener × ℤ × ℤ × Service Change ℤ → Task 𝟙 needs Server, respond, sleep
+accepting : Listener × ℤ × ℤ × Registry → Task 𝟙 needs Server, respond, sleep
   door, maximum, time, active ⇒
     next ← door @ accept ▷ (guest ↦ Some guest; ✗ _ ↦ None)
     ⇒ next ▷ (
         Some guest ↦ dispatched guest door maximum time active;
         None       ↦ retry door maximum time active)
 
-retry : Listener × ℤ × ℤ × Service Change ℤ → Task 𝟙 needs Server, respond, sleep
+retry : Listener × ℤ × ℤ × Registry → Task 𝟙 needs Server, respond, sleep
   door, maximum, time, active ⇒
-    count ← Check @ active
+    (count, idle) ← Collect @ active.changes
+    ← wake idle
     ⇒ count < 0 ▷ (True ↦ retried door maximum time active; False ↦ draining active count)
 
-retried : Listener × ℤ × ℤ × Service Change ℤ → Task 𝟙 needs Server, respond, sleep
+wake : List Connection → Task 𝟙 needs finish_receiving
+  []            ⇒ ! ()
+  guest ∷ rest  ⇒
+    ← guest @ finish_receiving
+    ⇒ wake rest
+
+retried : Listener × ℤ × ℤ × Registry → Task 𝟙 needs Server, respond, sleep
   door, maximum, time, active ⇒
     ← 100 @ sleep
     ⇒ accepting door maximum time active
 
-dispatched : Connection × Listener × ℤ × ℤ × Service Change ℤ → Task 𝟙 needs Server, respond, sleep
+dispatched : Connection × Listener × ℤ × ℤ × Registry → Task 𝟙 needs Server, respond, sleep
   guest, door, maximum, time, active ⇒
-    count ← Arrive maximum @ active
+    (count, _) ← Arrive maximum guest @ active.changes
     ← (count < 0 ▷ (True ↦ busy guest; False ↦ admitted guest time active))
     ⇒ accepting door maximum time active
 
@@ -130,15 +141,15 @@ busy : Connection → Task 𝟙 needs send_bytes, finish_sending, receive_within
     _ ← (guest, 0) @ receive_within ▷ (✗ _ ↦ Closed)
     ← guest @ close
 
-admitted : Connection × ℤ × Service Change ℤ → Task 𝟙 needs RequestIo, close, respond
+admitted : Connection × ℤ × Registry → Task 𝟙 needs RequestIo, close, respond
   guest, time, active ⇒
     _ ← start (tracked guest time active)
 
-tracked : Connection × ℤ × Service Change ℤ → Task 𝟙 needs RequestIo, close, respond
+tracked : Connection × ℤ × Registry → Task 𝟙 needs RequestIo, close, respond
   guest, time, active ⇒
-    handler ← start (conversation guest time False)
+    handler ← start (conversation guest time (Some active))
     ← wait handler ▷ (✗ _ ↦ ())
-    _       ← Leave @ active
+    _       ← Leave guest @ active.changes
 
 port stop_listening : Listener → 𝟙
   door ⇒
@@ -146,20 +157,20 @@ port stop_listening : Listener → 𝟙
     _    = file ▷ (Some n ↦ system_call 48 [n, 2]; None ↦ 0)
     ! ()
 
-draining : Service Change ℤ × ℤ → Task 𝟙 needs sleep
+draining : Registry × ℤ → Task 𝟙 needs sleep
   _, 0       ⇒ ! ()
   active, _  ⇒
     ← 1 @ sleep
-    count ← Check @ active
+    (count, _) ← Check @ active.changes
     ⇒ draining active count
 
 stop_server : ServerHandle × ℤ → Task Bool needs stop_listening, steady_time
   ServerHandle door server active, time ⇒
-    now      ← () @ steady_time
-    count    ← Drain @ active
+    now        ← () @ steady_time
+    (count, _) ← Drain @ active.changes
     ← door @ stop_listening
-    later    ← () @ steady_time
-    finished ← (count = 0 ▷ (
+    later      ← () @ steady_time
+    finished   ← (count = 0 ▷ (
         True  ↦ answer True;
         False ↦ ended_within server (remaining (now + time * 1000000) later)))
     ← stop server
@@ -169,22 +180,22 @@ stop_server : ServerHandle × ℤ → Task Bool needs stop_listening, steady_tim
 Incoming = WaitingForHead ⊎ Reading message.Request ℤ ℤ (List (Array Byte))
 Peer     = Peer {
     guest : Connection,
-    persistent : Bool,
+    limit : Maybe Registry,
     time : ℤ,
     end : ℤ,
     reader : h1.Reader,
     incoming : Incoming}
 
 serve_connection : Connection × ℤ → Task 𝟙 needs RequestIo, close, respond
-  guest, time ⇒ ⇒ conversation guest time True
+  guest, time ⇒ ⇒ conversation guest time None
 
-conversation : Connection × ℤ × Bool → Task 𝟙 needs RequestIo, close, respond
-  guest, time, persistent ⇒
+conversation : Connection × ℤ × Maybe Registry → Task 𝟙 needs RequestIo, close, respond
+  guest, time, limit ⇒
     now ← () @ steady_time
     ← incoming
             (Peer {
                 guest,
-                persistent,
+                limit,
                 time,
                 end = now + time * 1000000,
                 reader = h1.request_reader h1.usual_limits,
@@ -226,7 +237,7 @@ incoming : Peer × List h1.Event → Task 𝟙 ✗ NetError needs RequestIo, res
           when n + #b ≤ most_body;
       _                          ↦ refused client 413 "the body is too long")
   client, h1.Done ∷ rest       ⇒ ⇒ client.incoming ▷ (
-      Reading head minor _ parts ↦ responded client head minor (joined (reverse parts)) rest;
+      Reading head minor _ parts ↦ offered client head minor (joined (reverse parts)) rest;
       _                          ↦ refused client 400 "a request needs a head")
   client, _ ∷ rest             ⇒
     ← answer ()
@@ -236,22 +247,38 @@ refused : Peer × ℤ × Text → Task 𝟙 ✗ NetError needs send_bytes
   client, status, why ⇒
       ⇒ (client.guest, response_bytes (text_response status why) True) @ send_bytes
 
+open_for : Maybe Registry × Change Connection → Task Bool
+  None, _              ⇒ ! True
+  Some active, change  ⇒
+    (count, _) ← change @ active.changes
+    ! count < 0
+
+offered : Peer × message.Request × ℤ × Array Byte × List h1.Event → Task 𝟙 ✗ NetError
+    needs RequestIo, respond
+  client, head, minor, content, rest ⇒
+    allowed ← open_for client.limit (Begin client.guest)
+    ⇒ allowed ▷ (True ↦ responded client head minor content rest; False ↦ answer ())
+
 responded : Peer × message.Request × ℤ × Array Byte × List h1.Event → Task 𝟙 ✗ NetError
     needs RequestIo, respond
   client, head, minor, content, rest ⇒
     (path, query) = parts_of head.target
     response      ←
         Request {method = head.method, path, query, headers = head.fields, content} @ respond
-    last          = ¬ client.persistent
+    serving_more  ← open_for client.limit Check
+    last          = ¬ serving_more
         ∨ ¬ h1.keeps_open minor head.fields
         ∨ message.has_word response.headers "connection" "close"
         ∨ head.method = "CONNECT"
         ∨ message.has_word head.fields "connection" "upgrade"
     ← (client.guest, written_response response last head.method) @ send_bytes
     now           ← () @ steady_time
-    ⇒ last ▷ (
-        True  ↦ answer ();
-        False ↦
+    again         ← (last ▷ (
+        True  ↦ answer False;
+        False ↦ open_for client.limit (Idle client.guest)))
+    ⇒ again ▷ (
+        False ↦ answer ();
+        True  ↦
             incoming (client {incoming = WaitingForHead, end = now + client.time * 1000000}) rest)
 
 header : List (Text × Text) × Text → Maybe Text
