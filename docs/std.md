@@ -324,6 +324,16 @@ accepts repeated and undeclared options, use `arguments_from words ["output"]`.
 
 The first line of each file in `src/std` lists what it gives, and the laws in it say what each function does.
 
+## Searching text
+
+`literal t` in `std/text/regex` treats every character as itself. Use
+`regex_from t` for a pattern. Apply `ignoring_case` to either for single
+character case comparisons. Matches and captures keep the original spelling.
+`whole_words` requires that neither neighbour is a word character. This
+includes Unicode letters, marks, decimal digits, connector punctuation and
+join controls. It can choose a longer alternative if the shorter one ends
+inside a word. The existing `\w` and `\b` expressions still use ASCII.
+
 ## Opening a file below a folder
 
 Use `disk_entry` from `std/system/file` to open the starting folder. Pass
