@@ -38,7 +38,7 @@ export const printer = (distribution: string, files: Files, name = "drawing") =>
 export const bidi = {
   "paragraph/properties.heron": read("packages/paint/src/paragraph/properties.heron"),
   "paragraph/bidi.heron": read("packages/paint/src/paragraph/bidi.heron"),
-  "paragraph/implicit.heron": read("packages/paint/src/paragraph/implicit.heron"),
+  "paragraph/inner/implicit.heron": read("packages/paint/src/paragraph/inner/implicit.heron"),
 };
 
 export const paragraphs = {
