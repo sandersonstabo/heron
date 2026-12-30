@@ -1,0 +1,142 @@
+gives pointed
+
+use data/list (any, contains)
+use finding (Certainty)
+use library/lines (starts)
+use problem
+use std/data/list (find_first, last)
+use std/text/text (drop, ends_with, holds, starts_with, take, trim_end)
+use syntax/extent (Span, spans)
+use syntax/token
+
+pairs = [("(", ")"), ("[", "]"), ("{", "}"), ("⟦", "⟧"), ("⟨", "⟩")]
+
+Opening = Opening ℤ Text Text
+
+waiting : List Span → List Opening
+  marks ↦ fold marks [] (stack, s ↦ s.token ▷ (
+      Top    ↦ [];
+      Mark w ↦ find_first pairs (open, _ ↦ open = w) ▷ (
+          Some (_, close) ↦ Opening s.from w close ∷ stack;
+          None            ↦ stack ▷ (Opening _ _ end ∷ rest ↦ rest when end = w; _ ↦ stack));
+      _      ↦ stack))
+
+law waiting
+  ∀ n : 0‥4. waiting (spans ("x = ([a, " ⧺ decimal n ⧺ "]")) = [Opening 4 "(" ")"]
+
+pointed : Text × ℤ × Text × Problem → Problem
+  t, at, expected, problem ↦ expected ▷ (
+      "expected a closing quote"              ↦ missing_quote t at;
+      "expected a closing quote on the same line" ↦ missing_quote t at;
+      "expected `⟧` after this"               ↦ guest t at;
+      "expected one character between quotes" ↦ line_at at t ▷ (
+          _, column, line ↦ unclosed at "'" "'" (at + 2) "character" when scalars line = column + 1;
+          _, _, _         ↦ problem);
+      _ ↦ located t at expected problem (spans t))
+
+missing_quote : Text × ℤ → Problem
+  t, at ↦ unclosed at "\"" "\"" end "text"
+      where (_, column, line) = line_at at t,
+            end               = at + scalars line - column + 1
+
+guest : Text × ℤ → Problem
+  t, at ↦ unclosed start "⟦" "⟧" end "guest text"
+      where start = last (keep (spans (take t (at + 1) ⧺ "⟧")) (m ↦ m.token = Mark "⟦")) ▷ (
+                Some m ↦ m.from;
+                None   ↦ at),
+            end   = find_first (starts t) (p, _ ↦ p > at ∧ begins_definition (drop t p)) ▷ (
+                Some (p, _) ↦ scalars (trim_end (take t p));
+                None        ↦ scalars (trim_end t))
+
+located : Text × ℤ × Text × Problem × List Span → Problem
+  t, at, expected, problem, marks ↦ waiting before ▷ (
+      Opening start open close ∷ _ ↦ unclosed start open close end (kind t start open)
+          when ¬ mismatched
+              ∧ (boundary ∨ expected = "expected `" ⧺ close ⧺ "`" ∧ ¬ closed_later marks at close);
+      Opening start open close ∷ _ ↦ mended
+          (because (Problem at "SYNTAX" ("`" ⧺ found ⧺ "` cannot close `" ⧺ open ⧺ "`")) [Why
+              ("this `" ⧺ open ⧺ "` opens here") (SameFile start)])
+          (Rewrite ("close it with `" ⧺ close ⧺ "`") Likely [Swap at (at + 1) close])
+          when mismatched ∧ found ≠ close;
+      _ ↦ fixed problem "separate the names or items with a comma"
+          when expected = "expected `)`"
+              ∧ starts_with (take t at ▷ last_line) "use "
+              ∧ ¬ mismatched;
+      _ ↦ fixed
+          (Problem at "SYNTAX" (expected ⧺ ", but `" ⧺ found ⧺ "` has no matching opening bracket"))
+          "remove it or add the opening bracket"
+          when mismatched ∧ waiting before = [];
+      _ ↦ Problem end "SYNTAX" expected
+          when end < at
+              ∧ any marks (m ↦ m.from = at ∧ starts_row m.token)
+              ∧ (contains
+                      [
+                          "expected an action", "expected a step", "expected a name",
+                          "expected a path such as `orders/price`", "expected an expression",
+                          "expected a type", "expected a pattern", "expected a capitalized name",
+                          "expected a lowercase name"]
+                      expected
+                  ∨ starts_with expected "expected `" ∧ ¬ holds expected "∀");
+      _ ↦ unfinished t at expected problem)
+      where before     = keep marks (s ↦ s.from < at),
+            boundary   = at ≥ scalars (trim_end t) ∨ any marks (s ↦ s.from = at ∧ s.token = Top),
+            end        = scalars (trim_end (take t at)),
+            found      = take (drop t at) 1,
+            mismatched = any pairs (_, close ↦ found = close)
+
+last_line : Text → Text
+  t ↦ line_at (scalars t) t ▷ (_, _, line ↦ line)
+
+closed_later : List Span × ℤ × Text → Bool
+  marks, at, close ↦
+      find_first marks (s ↦ s.from ≥ at ∧ (starts_row s.token ∨ s.token = Mark close)) ▷ (
+          Some s ↦ s.token = Mark close;
+          None   ↦ False)
+
+kind : Text × ℤ × Text → Text
+  t, at, "("  ↦ "choice"   when ends_with (trim_end (take t at)) "▷"
+  _, _, "["   ↦ "list"
+  _, _, "{"   ↦ "record"
+  _, _, _     ↦ "expression"
+
+unclosed : ℤ × Text × Text × ℤ × Text → Problem
+  at, open, close, end, what ↦ mended
+      (because (Problem at "SYNTAX" ("this `" ⧺ open ⧺ "` has no closing `" ⧺ close ⧺ "`")) [Why
+          ("the " ⧺ what ⧺ " ends here") (SameFile end)])
+      (Rewrite ("close the " ⧺ what ⧺ " with `" ⧺ close ⧺ "`") Likely [Swap end end close])
+
+unfinished : Text × ℤ × Text × Problem → Problem
+  t, at, "expected the next definition", Problem _ _ _  ↦ line_at at t ▷ (
+      _, _, line ↦ fixed (Problem at "SYNTAX" "this line does not start a rule or a step")
+          "indent rules by two spaces and script steps by four"
+          when starts_with line " " ∧ ¬ starts_with line "  ";
+      _, _, line ↦ fixed (Problem at "SYNTAX" "this rule needs a result")
+          "write `pattern ↦ result` or `pattern ⇒` followed by script steps"
+          when starts_with line "  "
+              ∧ ¬ starts_with line "   "
+              ∧ ¬ holds line "↦"
+              ∧ ¬ holds line "⇒";
+      _, _, _    ↦ fixed (Problem at "SYNTAX" "unexpected text after this definition")
+          "check for a missing separator or start the next definition on a new line")
+  _, _, _, problem  ↦ problem
+
+law pointed
+  ∀ n : 0‥20. pointed t at message (Problem at "SYNTAX" message)
+      = unclosed 4 "(" ")" (scalars body) "expression"
+      where body    = "x = (" ⧺ decimal n,
+            at      = scalars body + 2,
+            t       = body ⧺ "\n\ny = 1",
+            message = "expected `)`"
+
+begins_definition : Text → Bool
+  t ↦ line_at 0 t ▷ (_, _, line ↦ starts_with line "use " ∨ holds line " : " ∨ holds line " = ")
+
+law pointed
+  ∀ n : 0‥20. pointed t 4 message (Problem 4 "SYNTAX" message)
+      = unclosed 4 "\"" "\"" (scalars body) "text"
+      where body    = "x = \"" ⧺ decimal n,
+            t       = body ⧺ "\ny = 1",
+            message = "expected a closing quote on the same line"
+
+starts_row : Token → Bool
+  t ↦ t = Top ∨ t = Line ∨ t = Step
