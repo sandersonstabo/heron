@@ -345,6 +345,13 @@ be attached instead. A lone `-` is allowed.
 
 The first line of each file in `src/std` lists what it gives, and the laws in it say what each function does.
 
+## Writing to standard output
+
+Use `content @ write_stdout` from `std/system/terminal` to write an array
+of bytes and handle a `FileError`, including a full device or a pipe whose
+reader has closed. It leaves standard output open. Use `print_bytes` when
+the caller does not need to know whether the output arrived.
+
 ## Searching text
 
 `decoded_at buffer offset` in `std/data/bytes` returns a character and the

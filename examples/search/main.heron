@@ -2,6 +2,7 @@ use options (options, Options, help)
 use filters (Rule, rules_in, excluded, wanted)
 use display (Display, Look, look, path_text, render, safe)
 use scan (Result, searched)
+use std/system/terminal (write_stdout)
 use std/system/file (
     OpenFile, Kind, Access, DiskEntry, disk_entry, disk_folders, open_at, open_below, file_facts,
     file_size, read_at, close_file)
@@ -10,17 +11,17 @@ use std/data/list (any, sorted_by)
 use std/text/text (ends_with)
 
 ports Search = Display, disk_entry, disk_folders, open_at, open_below, file_facts, file_size,
-    read_at, close_file, print
+    read_at, close_file, write_stdout
 
 Path    = Array Byte
 Job     = Visit Path (List Rule) ⊎ Inspect Path ⊎ Problem Path ℤ
 Run     = Run {options : Options, style : Look, prefix : Path}
-Outcome = Outcome {found : Bool, failed : Bool}
+Outcome = Outcome {found : Bool, failed : Bool, stopped : Bool}
 
 main : List Text → Task ℤ ✗ Text needs Search
   ["--help"] ⇒
-    ← help @ print
-    ! 0
+    shown ← output (bytes help) (Outcome False False False)
+    ! status shown
   args ⇒ ⇒ options args ▷ (✗ e ↦ invalid e; o ↦ started o)
 
 invalid : Text → Task ℤ needs report
@@ -31,10 +32,16 @@ invalid : Text → Task ℤ needs report
 started : Options → Task ℤ needs Search
   o ⇒
     style  ← look ()
-    result ← roots o style o.roots (Outcome False False)
-    ! result ▷ (Outcome _ True ↦ 2; Outcome True _ ↦ 0; _ ↦ 1)
+    result ← roots o style o.roots (Outcome False False False)
+    ! status result
+
+status : Outcome → ℤ
+  s  ↦ 2   when s.failed ∨ s.stopped
+  s  ↦ 0   when s.found
+  _  ↦ 1
 
 roots : Options × Look × List Text × Outcome → Task Outcome needs Search
+  _, _, _, state   when state.stopped ⇒ ! state
   _, _, [], state               ⇒ ! state
   o, style, path ∷ more, state  ⇒
     prefix = ends_with path "/" ▷ (True ↦ path; False ↦ path ⧺ "/")
@@ -66,6 +73,7 @@ directory : Run × Text × Outcome → Task Outcome ✗ Text needs Search
     ! result
 
 walk : Run × OpenFile × List Job × Outcome → Task Outcome needs Search
+  _, _, _, state   when state.stopped ⇒ ! state
   _, _, [], state                          ⇒ ! state
   run, root, Problem path n ∷ more, state  ⇒
     next ← warning state (run.prefix ⧺ path) (problem n)
@@ -141,11 +149,18 @@ inspect : Run × OpenFile × Path × Outcome → Task Outcome ✗ Text needs Sea
 
 ReadingResult = Read Result ⊎ Failed Text
 
-emit : Run × Path × Outcome × Result → Task Outcome needs print_bytes
+emit : Run × Path × Outcome × Result → Task Outcome needs write_stdout, report
   _, _, state, result   when result.count = 0 ⇒ ! state
-  run, path, state, result  ⇒
-    ← render run.options run.style path result state.found @ print_bytes
-    ! state {found = True}
+  run, path, state, result  ⇒ ⇒ output (render run.options run.style path result state.found) state
+
+output : Array Byte × Outcome → Task Outcome needs write_stdout, report
+  data, state ⇒
+    sent ← data
+        @ write_stdout
+        ▷ (
+            ✗ e ↦ warning (state {stopped = True}) (bytes "standard output") (reason e);
+            ()  ↦ unchanged (state {found = True}))
+    ⇒ sent
 
 unchanged : Outcome → Task Outcome
   state ⇒ ! state
@@ -173,5 +188,7 @@ reason : FileError → Text
 problem : ℤ → Text
   2   ↦ "file disappeared"
   13  ↦ "permission denied"
+  28  ↦ "no space left on device"
+  32  ↦ "broken pipe"
   40  ↦ "symbolic link"
   n   ↦ "system error " ⧺ decimal n
