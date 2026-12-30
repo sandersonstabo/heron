@@ -140,6 +140,10 @@ test.each(["finished", "expired"])("a bounded server stops accepting before the 
   const active = exchange(port, [Buffer.from("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")]);
   expect(await server.until("\n")).toBe("handling");
   expect(await exchange(port, [])).toMatch(/^HTTP\/1.1 503/u);
+  if (result === "finished") {
+    const request = Buffer.from("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    for (let attempt = 0; attempt < 200; attempt++) expect(await exchange(port, [request])).toMatch(/^HTTP\/1.1 503/u);
+  }
   await exchange(trigger, []);
   expect(await server.until("\n")).toBe("stopping");
   await expect(exchange(port, [])).rejects.toMatchObject({ code: "ECONNREFUSED" });
