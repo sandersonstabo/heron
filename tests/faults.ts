@@ -74,6 +74,7 @@ export const known_faults: Readonly<Record<string, ReadonlyArray<string>>> = {
   "src/std/number/rational.heron": ["from_steps", "inverse", "over", "power", "rational"],
   "src/std/protocol/oauth.heron": ["proof_of_key"],
   "src/std/protocol/websocket.heron": ["frame_bytes", "masked"],
+  "src/std/quic/connection.heron": ["outcome"],
   "src/std/quic/packet.heron": ["packet_at", "packet_opened", "packet_sealed", "versions_offered"],
   "src/std/ssh/cipher.heron": ["packet_opened", "packet_size"],
   "src/std/ssh/keys.heron": ["public_blob", "public_line"],

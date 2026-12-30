@@ -1,38 +1,75 @@
 gives Inflow ⊎, no_inflow, took_in, handed_out, Piece ⊎, Flow ⊎, Fault ⊎, new_stream, is_near, is_one_way, hears_more, says_more, queued, next_piece, piece_back, piece_acked, has_pieces, is_over
 
 use std/data/bytes (joined)
+use std/data/list (any)
+use std/data/map as maps
 use std/data/ranges
+use std/text/text (drop, take)
 
-Inflow = Inflow {at : ℤ, parts : List (ℤ × Array Byte), held : ℤ}
+Inflow = Inflow {at : ℤ, parts : maps.Map ℤ (Array Byte), held : ℤ}
 Piece  = Piece {at : ℤ, content : Array Byte, ends : Bool}
 Fault  = Fault ℤ ℤ Text
 Flow   = Flow {id : ℤ, hears : Bool, inflow : Inflow, heard_to : ℤ, end : Maybe ℤ, credit : ℤ, step : ℤ, eaten : ℤ, says : Bool, front : List Piece, back : List Piece, given_to : ℤ, said_to : ℤ, limit : ℤ, blocked_at : ℤ, finishing : Bool, finished : Bool, acked : Ranges, end_acked : Bool, wiped : Maybe ℤ}
 
-no_inflow : Inflow = Inflow {at = 0, parts = [], held = 0}
+no_inflow : Inflow = Inflow {at = 0, parts = maps.empty, held = 0}
 
 took_in : Inflow × ℤ × Array Byte → Inflow
-  f, at, b ↦ (at < f.at ▷ (True ↦ at + #b ≤ f.at ▷ (True ↦ (f.at, part b 0 0); False ↦ (f.at, part b (f.at - at) (at + #b - f.at))); False ↦ (at, b))) ▷ (at, b ↦ #b = 0 ▷ (True ↦ f; False ↦ laid f.parts at b 0 ▷ (parts, more ↦ f {parts, held = f.held + more})))
+  f, at, b ↦ after_held f at (past_held f at) b
 
-laid : List (ℤ × Array Byte) × ℤ × Array Byte × ℤ → List (ℤ × Array Byte) × ℤ
-  [], at, b, more                   ↦ ([(at, b)], more + #b)
-  (from, held) ∷ rest, at, b, more  ↦ at + #b ≤ from ▷ (
-      True ↦ ((at, b) ∷ (from, held) ∷ rest, more + #b);
-      False ↦ at ≥ from + #held ▷ (
-          True ↦ laid rest at b more ▷ (rest, more ↦ ((from, held) ∷ rest, more));
-          False ↦ (at + #b > from + #held ▷ (True ↦ laid rest (from + #held) (part b (from + #held - at) (at + #b - from - #held)) more; False ↦ (rest, more))) ▷ (rest, more ↦
-          at < from ▷ (True ↦ ((at, part b 0 (from - at)) ∷ (from, held) ∷ rest, more + from - at); False ↦ ((from, held) ∷ rest, more)))))
+after_held : Inflow × ℤ × ℤ × Array Byte → Inflow
+  f, at, from, b  ↦ f   when from ≥ at + #b
+  f, at, from, b  ↦ laid f from (part b (from - at) (at + #b - from))   when from > at
+  f, at, _, b     ↦ laid f at b
+
+past_held : Inflow × ℤ → ℤ
+  f, at ↦ larger at f.at ▷ (from ↦ maps.at_or_below f.parts from ▷ (Some (start, held) ↦ larger from (start + #held); None ↦ from))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+laid : Inflow × ℤ × Array Byte → Inflow
+  shrinks _, _, b ↦ #b
+  f, _, b   ↦ f   when #b = 0
+  f, at, b  ↦ maps.at_or_above f.parts at ▷ (
+      Some (from, held) ↦ laid (put_part f at (part b 0 (from - at))) (from + #held) (after_bytes b (from + #held - at)) when at ≤ from ∧ from < at + #b ∧ #held > 0;
+      _ ↦ put_part f at b)
+
+put_part : Inflow × ℤ × Array Byte → Inflow
+  f, _, b   ↦ f   when #b = 0
+  f, at, b  ↦ f {parts = maps.put f.parts at b, held = f.held + #b}
+
+after_bytes : Array Byte × ℤ → Array Byte
+  b, n  ↦ part b n (#b - n)   when 0 ≤ n ∧ n < #b
+  _, _  ↦ []
 
 handed_out : Inflow → Inflow × Array Byte
-  f ↦ each_ready f.parts f.at f.held [] ▷ (f, ready ↦ (f, ready ▷ ([one] ↦ one; _ ↦ joined (reverse ready))))
+  f ↦ each_ready f [] ▷ (f, ready ↦ (f, ready ▷ ([one] ↦ one; _ ↦ joined (reverse ready))))
 
-each_ready : List (ℤ × Array Byte) × ℤ × ℤ × List (Array Byte) → Inflow × List (Array Byte)
-  (at, b) ∷ rest, next, held, ready  ↦ each_ready rest (at + #b) (held - #b) (b ∷ ready)   when at = next
-  parts, at, held, ready             ↦ (Inflow {at, parts, held}, ready)
+each_ready : Inflow × List (Array Byte) → Inflow × List (Array Byte)
+  shrinks f, _ ↦ maps.size f.parts
+  f, ready  ↦ maps.find f.parts f.at ▷ (
+      Some b ↦ each_ready (Inflow {at = f.at + #b, parts = maps.drop f.parts f.at, held = f.held - #b}) (b ∷ ready);
+      None ↦ (f, ready))
 
 law handed_out
   ∀ a : 0‥5, b : 0‥5, gap : 0‥1. handed_out (took_in (took_in no_inflow (a + gap) y) 0 x) ▷ (f, content ↦
       content = (gap = 0 ▷ (True ↦ x ⧺ y; False ↦ x)) ∧ f.at = #content ∧ f.held = gap * b)
       where x = part (bytes "abcde") 0 a, y = part (bytes "12345") 0 b
+
+law took_in
+  ∀ places : List ((0‥9) × (0‥5)). handed_out (fold places no_inflow (f, (at, size) ↦ took_in f at (bytes (take (drop letters at) size)))) ▷ (f, content ↦ content = bytes (take letters f.at) ∧ f.at = first_gap places 0 ∧ f.held = count_from places f.at)
+      where letters = "abcdefghijklmnop"
+
+is_covered : List ((0‥9) × (0‥5)) × ℤ → Bool
+  places, n ↦ any places (at, size ↦ at ≤ n ∧ n < at + size)
+
+first_gap : List ((0‥9) × (0‥5)) × ℤ → ℤ
+  places, n  ↦ first_gap places (n + 1)   when n < 16 ∧ is_covered places n
+  _, n       ↦ n
+
+count_from : List ((0‥9) × (0‥5)) × ℤ → ℤ
+  places, n  ↦ (is_covered places n ▷ (True ↦ 1; False ↦ 0)) + count_from places (n + 1)   when n < 16
+  _, _       ↦ 0
 
 is_near : ℤ × Bool → Bool
   id, serves ↦ (id mod 2 = 1) = serves
