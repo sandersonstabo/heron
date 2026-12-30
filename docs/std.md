@@ -110,7 +110,7 @@ settings_from : List Text → Settings ✗ Text
 | `crypto/weierstrass` | The curves below them, for any curve of the same shape. `curve` refuses numbers that do not make a sound curve |
 | `crypto/x25519` | `public_key`, and `shared` for the secret two keys agree on |
 | `crypto/x509` | Certificates and PEM: `certificate` reads one, `trusted` finds a path to a root and checks times, host, purpose and limits on names, and `private_key_from` and `public_key_from` read keys |
-| `data/array` | Arrays from lists and functions, `mapped`, `folded`, `kept`, `sorted`, `windows`, `chunks` and the rest |
+| `data/array` | Arrays from lists and functions, `mapped`, `folded`, `kept`, `sorted`, `windows`, `chunks` and the rest. `exchanged` fails with `Outside` for a place that is not in the array |
 | `data/arriving` | Bytes that come in pieces, put together once enough are there |
 | `data/bits` | Counting, finding, turning around, spreading and gathering the bits of a number, and Gray codes |
 | `data/bitset` | A set of small whole numbers, one bit each, with counts and the next member |
@@ -203,7 +203,7 @@ settings_from : List Text → Settings ✗ Text
 | `http/hpack`, `http/huffman` | The packed fields of HTTP/2, with their table, and the Huffman code below them |
 | `http/message` | What every version of HTTP shares: requests, responses, fields, media types, preferences, ranges, tags and dates |
 | `http/qpack` | The packed fields of HTTP/3, with a table that both sides fill and streams that wait for it |
-| `id/snowflake` | Ids of 64 bits from the time, a machine and a sequence, in any layout |
+| `id/snowflake` | Ids of 64 bits from the time, a machine and a sequence, in any layout with ticks of at least a millisecond |
 | `id/ulid` | ULIDs, also in strict order within a millisecond |
 | `id/uuid` | UUIDs from chance (4), from names (3 and 5), from the time and in order (7) and of your own (8), and the time inside one |
 | `language/c` | Bind [reviewed C packages](native.md) to ports with `c⟦…⟧`, `Handle`, `NativeError` and `Refused` |
@@ -287,7 +287,7 @@ settings_from : List Text → Settings ✗ Text
 | `time/cron` | Schedules of five fields and the next time they are due, also when the clocks change |
 | `time/date` | Moments, dates and ISO 8601 |
 | `time/duration` | Exact lengths of time in nanoseconds, written like `1h30m` |
-| `time/instant` | Moments that are the same everywhere, in nanoseconds from 1970, and the seconds added to the clocks of the world |
+| `time/instant` | Moments that are the same everywhere, in nanoseconds from 1970, rounded down to a step above zero, and the seconds added to the clocks of the world |
 | `time/iso8601` | Days, moments, periods and spans read and written by ISO 8601 and RFC 3339 |
 | `time/zone` | Time zones from the files of the system or from a rule: the offset at a moment, local times that come twice or never, and the next change |
 | `tls/certified` | Usual settings for TLS, judging the other side by X.509 certificates, and your own identity from PEM |
