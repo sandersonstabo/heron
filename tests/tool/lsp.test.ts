@@ -36,7 +36,7 @@ async function* messages(stream: NodeJS.ReadableStream): AsyncGenerator<Message,
 }
 
 const client = (encoding: string) => {
-  const child = spawn(compiler(), ["lsp"]);
+  const child = spawn(process.env.HERON_LSP_COMPILER ?? compiler(), ["lsp"]);
   onTestFinished(() => {
     child.kill();
   });
@@ -362,6 +362,218 @@ test("retains bindings, signatures and independent problems in incomplete defini
       expect(yield* completion(3, 9)).toEqual(["name", "seats"]);
       change(8, shop.slice(0, -1) + "f (g s.");
       expect(yield* completion(3, 13)).toEqual(["name", "seats"]);
+      yield* finish;
+    }),
+  ));
+
+const sources = [
+  "src/data/slots",
+  "src/data/list",
+  "src/generate/scripts/orders",
+  "src/tool/packages/git/packets",
+  "src/core/reciprocal",
+  "src/kernel/measure",
+  "src/fuzz/tape",
+  "src/std/data/ring",
+  "src/std/data/arriving",
+  "src/std/data/ranges",
+  "src/std/data/bloom",
+  "src/std/number/twofold",
+  "src/std/algorithm/search",
+  "src/std/algorithm/spanning_tree",
+  "src/std/language/code",
+  "src/std/language/html/kinds",
+  "src/std/time/instant",
+  "src/std/format/plain/form",
+  "examples/chat",
+  "examples/config",
+  "examples/index",
+  "examples/report",
+  "examples/show_json",
+];
+
+const damage = (line: string) => [
+  Array.from(
+    line.matchAll(/[()[\]{}]/gu),
+    ({ index }) => line.slice(0, index) + line.slice(index + 1),
+  ),
+  Array.from(line.matchAll(/\S(?=.)/gu), ({ index }) => line.slice(0, index + 1)),
+  Array.from(line.matchAll(/\S/gu), ({ index }) => line.slice(0, index) + '"' + line.slice(index)),
+  Array.from(line.matchAll(/[a-z_]{3,}/gu), (m) =>
+    line.slice(0, m.index + Math.ceil(m[0].length / 2)),
+  ),
+  Array.from(line.matchAll(/[→×⊎]|:\s*[A-Z][a-z]+/gu), (m) =>
+    line.slice(0, m.index + Math.ceil(m[0].length / 2)),
+  ),
+  Array.from(line.matchAll(/^use .*?\(.*$/gu), (m) =>
+    m[0].slice(0, Math.floor((m[0].indexOf("(") + m[0].length) / 2)),
+  ),
+];
+
+const trials = (lane: number, size: number, seed: number) =>
+  Effect.gen(function* () {
+    const { initialize, send, receive, finish } = client("utf-16");
+    const textDocument = file(write_files({ "main.heron": "" }));
+    let state = seed * 1009 + lane;
+    const choose = (count: number) => {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+      return Math.floor((state / 4294967296) * count);
+    };
+    let version = 0;
+    const publish = (text: string) => {
+      version += 1;
+      if (version === 1)
+        send("textDocument/didOpen", { textDocument: { ...textDocument, version, text } });
+      else
+        send("textDocument/didChange", {
+          textDocument: { ...textDocument, version },
+          contentChanges: [{ text }],
+        });
+      return receive((m) => m.params?.version === version).pipe(
+        Effect.map((m) => m.params!.diagnostics),
+      );
+    };
+    yield* initialize;
+    const samples = yield* Effect.forEach(sources, (path) =>
+      Effect.gen(function* () {
+        const text = yield* Effect.tryPromise(() => readFile(path + ".heron", "utf8"));
+        const lines = text.split("\n");
+        const variants = lines.map(damage);
+        const plant_at = lines.flatMap((line, i) => (/^[a-zA-Z]/u.test(line) ? [i] : []));
+        const at = plant_at[choose(plant_at.length)]!;
+        const planted = lines.toSpliced(at, 0, "planted_mismatch : Text = 42", "");
+        expect(yield* publish(text), path).toEqual([]);
+        const reference = yield* publish(planted.join("\n"));
+        expect(reference, path).toMatchObject([{ code: "TYPE_MISMATCH" }]);
+        return { path, lines, planted, at, reference, variants };
+      }),
+    );
+    let kept = 0;
+    let accepted = 0;
+    for (let i = 0; i < size && accepted < size * 30;) {
+      const sample = samples[choose(samples.length)]!;
+      const mode = i % 6;
+      const rows = sample.variants.flatMap((v, index) => (v[mode]!.length ? [index] : []));
+      if (!rows.length) continue;
+      const row = rows[choose(rows.length)]!;
+      const options = sample.variants[row]![mode]!;
+      const changed = options[choose(options.length)]!;
+      const planted = (Math.floor(i / 6) + lane) % 2 === 0;
+      const source = planted ? sample.planted : sample.lines;
+      const index = row + (planted && row >= sample.at ? 2 : 0);
+      const results = yield* publish(source.with(index, changed).join("\n"));
+      if (!results.some((d) => d.code === "SYNTAX")) {
+        accepted += 1;
+        continue;
+      }
+      const other = results.filter((d) => d.code !== "SYNTAX");
+      if (other.length) {
+        expect(other, JSON.stringify({ file: sample.path, row, changed, planted })).toEqual(
+          planted ? sample.reference : [],
+        );
+        kept++;
+      }
+      i++;
+    }
+    yield* finish;
+    expect(accepted).toBeLessThan(size * 30);
+    return kept;
+  });
+
+test("a syntax break adds no problems absent after repair", { timeout: 120000 }, () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const size = Number(process.env.HERON_RECOVERY_CASES ?? 12);
+      const seed = Number(process.env.HERON_RECOVERY_SEED ?? 1);
+      const counts = yield* Effect.forEach([0, 1, 2, 3], (lane) => trials(lane, size, seed), {
+        concurrency: 4,
+      });
+      const kept = counts.reduce((a, b) => a + b, 0);
+      expect(kept).toBeGreaterThan(size);
+      if (size > 12)
+        process.stdout.write(
+          JSON.stringify({ seed, cases: size * 4, planted: size * 2, kept }) + "\n",
+        );
+    }),
+  ),
+);
+
+test("an unresolved declaration cannot redirect its callers to the prelude", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { initialize, send, receive, finish } = client("utf-16");
+      const textDocument = file(write_files({ "main.heron": "" }));
+      yield* initialize;
+      const uses = "\n\nx : Text = map\n";
+      send("textDocument/didOpen", {
+        textDocument: { ...textDocument, version: 1, text: 'map = "hello"' + uses },
+      });
+      const errors = (version: number) =>
+        receive((m) => m.params?.version === version).pipe(
+          Effect.map((m) => m.params!.diagnostics.map((d) => d.code)),
+        );
+      expect(yield* errors(1)).toEqual([]);
+      const changes = [
+        'map = "hello' + uses,
+        "ma" + uses,
+        "helper : Text → Text\n  t ↦ (t\n\nmain : Text → Text\n  t ↦ helper t\n\nlaw helper\n  ∀ t : Text. helper t = t",
+        "Kind = Open ⊎\n\nx : Kind = Closed",
+        'Shop = Shop {name : Text,\n\nx : Shop = Shop "a" 2\n\ny = x.name',
+        "use std/data/list (sor\n\nx = sorted [2,1]",
+        'said = "hello\n\ny = said ⧺ "!"',
+      ];
+      for (const [i, text] of changes.entries()) {
+        send("textDocument/didChange", {
+          textDocument: { ...textDocument, version: i + 2 },
+          contentChanges: [{ text }],
+        });
+        expect(yield* errors(i + 2), text).toEqual(["SYNTAX"]);
+      }
+      yield* finish;
+    }),
+  ));
+
+test("callers in a second buffer use a whole signature and wait for a missing one", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { initialize, send, receive, finish } = client("utf-16");
+      const root = write_files({ "main.heron": "", "other.heron": "" });
+      const main = file(root);
+      const other = file(root, "other.heron");
+      yield* initialize;
+      const header = "gives helper\n\nhelper : Text → Text\n";
+      send("textDocument/didOpen", {
+        textDocument: {
+          ...main,
+          version: 1,
+          text: "use other (helper)\n\nx = helper 3\n\ny : Text = 42\n",
+        },
+      });
+      send("textDocument/didOpen", {
+        textDocument: { ...other, version: 1, text: header + "  t ↦ t" },
+      });
+      for (const [i, text] of [
+        header + "  t ↦ t",
+        header + "  t ↦ (t",
+        "gives helper\n\nhel",
+        header + "  t ↦ t",
+      ].entries()) {
+        if (i)
+          send("textDocument/didChange", {
+            textDocument: { ...other, version: i + 1 },
+            contentChanges: [{ text }],
+          });
+        const changed = yield* receive(
+          (m) => m.params?.uri === other.uri && m.params.version === i + 1,
+        );
+        expect(changed.params!.diagnostics.map((d) => d.code)).toEqual(
+          i === 1 || i === 2 ? ["SYNTAX"] : [],
+        );
+        const caller = yield* receive((m) => m.params?.uri === main.uri);
+        expect(caller.params!.diagnostics.map((d) => d.code)).toEqual(
+          i === 2 ? ["TYPE_MISMATCH"] : ["TYPE_MISMATCH", "TYPE_MISMATCH"],
+        );
+      }
       yield* finish;
     }),
   ));
