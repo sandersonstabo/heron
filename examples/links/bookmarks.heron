@@ -1,0 +1,116 @@
+gives exported, imported, unescaped, feed
+
+use std/format/multipart as form
+use std/format/xml as xml
+use std/text/text
+use std/text/regex (regex, all_matches, Match)
+use std/protocol/http (Request, url_encoded)
+use std/language/html
+use std/time/instant (instant_from_seconds)
+use std/time/iso8601 (show_in_utc)
+use store (Link)
+use input (Draft, normalized, parameter)
+use page (heading)
+
+exported : List Link → Text
+  items ↦ "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n"
+      ⧺ join (map items row) "\n" ⧺ "\n</DL><p>\n"
+
+row : Link → Text
+  item ↦ html_text html⟦<dt><a href="⟨item.url⟩" tags="⟨item.tags⟩" add_date="⟨item.updated⟩">⟨item.title⟩</a></dt>⟧
+      ⧺ "\n" ⧺ html_text html⟦<dd>⟨item.note⟩</dd>⟧
+
+unescaped : Text → Text
+  value ↦ replace
+      (replace
+          (replace
+              (replace (replace (replace (replace value "&lt;" "<") "&gt;" ">") "&quot;" "\"")
+                  "&#39;" "'")
+              "&#x27;" "'")
+          "&apos;" "'")
+      "&amp;" "&"
+
+attributes : Text → List (Text × Text)
+  text ↦ fold (all_matches regex⟦([a-zA-Z_]+)\s*=\s*("[^"]*"|'[^']*')⟧ text) [] (
+      fields, Match _ _ _ [Some name, Some value] ↦
+          (lower name, unescaped (take (drop value 1) (scalars value - 2))) ∷ fields;
+      fields, _ ↦ fields)
+
+attribute : List (Text × Text) × Text → Text
+  fields, wanted ↦ keep fields (name, _ ↦ name = wanted) ▷ ([(_, value)] ↦ value; _ ↦ "")
+
+bookmarks : Text → List Draft ✗ Text
+  source ↦ drafts (split source "<") []
+
+drafts : List Text × List Draft → List Draft ✗ Text
+  [], []               ✗ "No bookmarks found."
+  [], items            ↦ reverse items
+  piece ∷ rest, items  ↦ split_once piece ">" ▷ (
+      Some (tag, title) ↦ anchor tag title rest items when starts_with (lower tag) "a ";
+      Some (tag, note)  ↦ drafts rest (items ▷ (
+          last ∷ more ↦ last {note = unescaped note} ∷ more;
+          []          ↦ []))
+          when lower tag = "dd";
+      _                 ↦ drafts rest items)
+
+anchor : Text × Text × List Text × List Draft → List Draft ✗ Text
+  tag, title, rest, items ↦ drafts rest
+      (normalized (Draft (attribute fields "href") (unescaped title) "" (attribute fields "tags"))
+          ∷ items)
+      where fields = attributes tag
+
+imported : Request → List Draft ✗ Text
+  request ↦ form.boundary_in (parameter request "content-type") ▷ (
+      Some boundary ↦ form.parts_in boundary request.content ▷ (
+          [part] ↦ parsed part.content;
+          _      ✗ "Choose one file.";
+          ✗ _    ✗ "Incomplete upload.");
+      None          ↦ parsed request.content)
+
+parsed : Array Byte → List Draft ✗ Text
+  content ↦ text_of_bytes content ▷ (
+      Some text ↦ checked (bookmarks text);
+      None      ✗ "Use a UTF-8 bookmark file.")
+
+checked : List Draft → List Draft ✗ Text
+  []            ↦ []
+  item ∷ items  ↦ normalized item ∷ checked items
+
+law bookmarks
+  ∀ n : 1‥5. bookmarks (exported [item]) ▷ (
+      [draft] ↦ draft = Draft item.url item.title item.note item.tags;
+      _       ↦ False;
+      ✗ _     ↦ False)
+      where item = Link n "https://example.org/?a=1&b=2" "Rock & roll" "<Hello> 'there' &amp;"
+                "art,books" n
+  ∀ n : 1‥4. bookmarks ("<DT><A HREF=\"javascript:" ⧺ decimal n ⧺ "\">Unsafe</A>") ▷ (
+      _   ↦ False;
+      ✗ _ ↦ True)
+
+stamp : ℤ → Text
+  value ↦ show_in_utc (instant_from_seconds value)
+
+element : Text × Text → xml.Xml
+  name, value ↦ xml.Element name [] [xml.Content value]
+
+entry : Text × Link → xml.Xml
+  origin, item ↦ xml.Element "entry" [] [
+      element "title" (heading item),
+      element "id" (origin ⧺ "/links?id=" ⧺ decimal item.id),
+      element "updated" (stamp item.updated),
+      xml.Element "link" [("href", item.url)] [],
+      element "summary" item.note]
+
+feed : Text × Text × List Link → Text ✗ Text
+  origin, tag, items ↦ xml.xml_text
+          (xml.Element "feed" [("xmlns", "http://www.w3.org/2005/Atom")]
+              ([
+                      element "title" ("Folio: " ⧺ tag),
+                      element "id" address,
+                      xml.Element "link" [("href", address), ("rel", "self")] [],
+                      xml.Element "author" [] [element "name" "Folio"],
+                      element "updated" (stamp (fold items 0 (time, item ↦ item.updated > time ▷ (
+                          True  ↦ item.updated;
+                          False ↦ time))))] ⧺ map items (item ↦ entry origin item)))
+      ▷ (text ↦ text; ✗ _ ✗ "Invalid XML content.")
+      where address = origin ⧺ "/feed?tag=" ⧺ url_encoded tag
