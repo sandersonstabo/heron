@@ -209,6 +209,7 @@ A cycle becomes one group. The kernel rechecks the result independently.
 * Lists become lists and arrays become arrays. `T¹` becomes `A¹`. Fixed array patterns bind their slots by index. Text becomes a list of scalar codes.
   Characters become integers. `code` is the identity. `text` makes a singleton. `scalars` counts items and byte length counts encoded octets.
 * `decimal`, `text_of_bytes` and `map∥` mean `digits`, `is_text` with `characters`, and `map`. Their bodies use the representation of values and are not translated.
+  The kernel describes a processor without instructions for AES or SHA. Asking for them gives no, and the four functions that use them fault. That they agree with the portable code is not covered, and no law compares them, because the machine model has no such instructions.
   A byte of a text is an item of its bytes. A slice reads the characters of a part of them.
   A compiled program does not test the places of either, nor that a slice ends between characters. The source checker must show it.
   A word read from an array of secrets is a `Secret`, and storing one needs no `reveal`.
