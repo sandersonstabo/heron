@@ -143,3 +143,55 @@ use html "page.html" as page
 ```
 
 A hole `⟨title : Text⟩` in the file names a parameter with its type and shows it. `⟨users : List User ↦ map users row⟩` names one and shows something made from it. Every other hole is an expression that may use the parameters. Here `page` is a function of the typed holes in the order they are written, or a plain value when there are none.
+
+`heron fmt page.html` lays such a file out. It looks in the project for the `use` that reads the file, and that line says which language it is.
+
+## The standard layout
+
+`heron fmt` decides where lines break, so the breaks in the source do not matter. It keeps one blank line where there were some, because groups are the author's choice. It never changes a token: a formatted program is the same program.
+
+- A line has at most 100 columns, so that two files fit beside each other on a screen. Only a text or a name that is longer by itself goes over it.
+- What fits on one line stands on one line. Otherwise the outermost place breaks first, and each part gets a line of its own only when it has to.
+- When a list, record, tuple or choice breaks, every element gets its own line. A list of plain names or numbers is filled instead.
+- A continued line stands four columns deeper than what it belongs to.
+- A chain of `▷`, `∧`, `∨`, `⧺` or `⊎` breaks before the operator.
+- `where` starts a line when it does not fit after the rule. Then each name has its own line.
+- The arrows of neighbouring rules and the `=` of neighbouring names stand below each other. A line whose left side is much longer than the others does not push them away.
+
+## The layout of a guest language
+
+A language says how its text is laid out in the same file as its reader. For a reader `poem` that is the function `poem_layout`:
+
+```text
+poem        : List Part → Poem ✗ Flaw
+poem_layout : List Part × ℤ → List Line
+```
+
+It gets the parts and the number of columns there are. Here the text in `Hole n t` is the source of the expression in the hole, already formatted, so that its width is known. `Line` comes from `std/language/guest`: `Line step parts` is one line that stands `2 * step` columns deeper than the line with `⟦`. The first line follows `⟦` directly, and `⟧` follows the last one. An empty list means that the text stays as it is.
+
+The formatter does not trust a layout. It runs the reader on the text before and after, and uses the new text only when both are equal and the holes stand in the same order. When the reader does not accept the text, or there is no layout, the text stays as it was written.
+
+Some data also holds places or spaces that mean nothing. Then `poem_meaning` says what has to stay the same. It takes what the reader gives and leaves out the rest.
+
+```heron
+use std/language/guest (Line)
+use std/text/text (split, words)
+
+poem : List Part → List Text ✗ Flaw
+  [Raw t]  ↦ split t "\n"
+  _        ✗ Flaw 1 0 "a poem has no holes"
+
+poem_meaning : List Text → List (List Text)
+  verses ↦ keep (map verses words) (verse ↦ verse ≠ [])
+
+poem_layout : List Part × ℤ → List Line
+  [Raw t], _  ↦ [Line 0 []] ⧺ map (poem_meaning (split t "\n")) indented ⧺ [Line 0 []]
+  _, _        ↦ []
+
+indented : List Text → Line
+  verse ↦ Line 1 [Raw (join verse " ")]
+```
+
+A reader made with `reader pg = checked_query schema ""` uses `checked_query_layout` and `checked_query_meaning`.
+
+`std/language/lines` helps with languages that nest. A layout there is a list of `Doc`: words, a `Space`, a `Fold` where a line may break without a space, `inside` for what stands deeper, and `group` for what stays on one line when it fits. `lines_of` turns it into lines. `is_settled` and `is_within` are for laws: laying out twice changes nothing, and no line is too wide where it could break.

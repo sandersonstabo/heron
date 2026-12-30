@@ -212,7 +212,8 @@ settings_from : List Text → Settings ✗ Text
 | `language/css` | CSS: `read_css` and `css_text` for a tree of rules, `read_contents` for a `style` attribute, `css_values` for a value, `token_at` for tokens one by one, and `nth` and `character_ranges` for the two notations that need care |
 | `language/entities` | `named_character` for the names in `&name;` |
 | `language/graphql` | GraphQL: `read_graphql` and `graphql_text` for documents of either kind, requests and schemas, with the place of every part for messages of your own, and `value_plain` for a value with its variables filled in |
-| `language/guest` | Helpers for writing a reader for a language of your own |
+| `language/guest` | Helpers for writing a reader and a layout for a language of your own |
+| `language/lines` | `lines_of` breaks nested text into lines of at most a given width, for the layout of a guest language |
 | `language/html` | `html⟦ … ⟧` and pages from files |
 | `language/markdown/html` | `markdown_html`, and `safe_markdown_html` for text from others, which leaves out raw HTML and links that run code |
 | `language/markdown/letters`, `language/markdown/parts` | What the reader is made of: marks, gaps and folded letters of Unicode, and the ends of links, tags and labels |
@@ -396,7 +397,9 @@ guests_named : Maybe Text × List ℤ → Query
   name, ids ↦ sql⟦select id, name from guests where ⟨by_name name⟩ and id in ⟨ids⟩ limit ⟨10⟩⟧
 ```
 
-A reader is an ordinary function, so a program can have its own. `grammar.md` says how one works.
+`heron fmt` lays out the text of these languages too. In `html`, elements nest and no space that shows is added or removed, so what stands in `<pre>`, `<textarea>`, `<style>` and `<script>` is left as it is. In `sql`, keywords are in lower case, and a query that does not fit on one line gets a line for every clause. `checked_query` of `std/database/pg` and `std/database/sqlite` is laid out like `sql`, `json` and `layout` have their usual form, and the lines of a C binding stand below each other. In a `regex` every space counts, so it stays as it was written.
+
+A reader is an ordinary function, so a program can have its own. `grammar.md` says how one works, and how its text is laid out.
 
 ## HTTP bodies
 
