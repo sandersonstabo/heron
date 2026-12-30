@@ -1,0 +1,268 @@
+gives Modulus ⊎, Limbs, modulus, limbs_from, bytes_from, limbs_from_little, bytes_from_little, into,
+    out_of, times, squared, plus, minus, negated, power, power_known, none, single, is_zero,
+    is_same, is_below, chosen, looked_up, reduced, limb_count
+
+use std/crypto/secret as s
+use std/inner/words (hidden64, store_hidden64)
+use std/hash/blocks (Hidden)
+
+Long      = ℤ mod 2^64
+Private64 = Secret (ℤ mod 2^64)
+Limbs     = Array Private64
+Modulus   = Modulus {
+    limbs : Array Private64,
+    count : ℤ,
+    factor : Private64,
+    one : Array Private64,
+    square : Array Private64}
+
+low52 = 0xfffffffffffff
+
+limb_count : ℤ → ℤ
+  size ↦ (size * 8 + 2 + 51) / 52
+
+modulus : Array Private64 → Modulus
+  limbs ↦
+      Modulus {
+          limbs,
+          count = #limbs,
+          factor = (-(inverted (item_at limbs 0) 1 6)) ∧ low52,
+          one = [],
+          square = []}
+      ▷ (m ↦
+          radix m ▷ (one ↦ m {
+          one,
+          square = each_square m (plus m one one) (52 * #limbs) (highest_bit (52 * #limbs) 0 - 1)}))
+
+radix : Modulus → Limbs
+  m ↦ is_long m ▷ (
+      True  ↦ doubled_often m (freeze (put_at (array m.count 0) (m.count - 1) 1)) 52;
+      False ↦ doubled_often m (single m.count) (52 * m.count))
+
+is_long : Modulus → Bool
+  m ↦ m.count > 1 ∧ residue (revealed (s.is_zero (item_at m.limbs (m.count - 1)))) = 0
+
+inverted : Private64 × Private64 × ℤ → Private64
+  _, x, n  ↦ x   when n ≤ 0
+  a, x, n  ↦ inverted a (x * (2 - a * x)) (n - 1)
+
+highest_bit : ℤ × ℤ → ℤ
+  n, found  ↦ found   when n ≤ 1
+  n, found  ↦ highest_bit (n / 2) (found + 1)
+
+doubled_often : Modulus × Limbs × ℤ → Limbs
+  _, a, n  ↦ a   when n ≤ 0
+  m, a, n  ↦ doubled_often m (plus m a a) (n - 1)
+
+each_square : Modulus × Limbs × ℤ × ℤ → Limbs
+  _, a, _, at  ↦ a   when at < 0
+  m, a, n, at  ↦ times m a a ▷ (b ↦
+      each_square m (n / 2^larger_of 0 at mod 2 = 1 ▷ (True ↦ plus m b b; False ↦ b)) n (at - 1))
+
+larger_of : ℤ × ℤ → 0‥
+  _, b  ↦ b   when b ≥ 0
+  _, _  ↦ 0
+
+none : ℤ → Limbs
+  count ↦ freeze (array count 0)
+
+single : ℤ → Limbs
+  count ↦ freeze (put_at (array count 0) 0 1)
+
+times : Modulus × Limbs × Limbs → Limbs
+  m, a, b ↦ settled m (each_row m a b (array m.count 0) 0)
+
+squared : Modulus × Limbs → Limbs
+  m, a ↦ times m a a
+
+each_row : Modulus × Limbs × Limbs × (Array Private64)¹ × ℤ → (Array Private64)¹
+  _, _, b, t, i  ↦ t   when i ≥ #b
+  m, a, b, t, i  ↦ look_at t 0 ▷ (t, t0 ↦
+      each_row m a b (first_step a m.limbs t (item_at b i) m.factor t0) (i + 1))
+
+first_step : Limbs × Limbs × (Array Private64)¹ × Private64 × Private64 × Private64
+    → (Array Private64)¹
+  a, n, t, b, factor, t0 ↦ each_step a n t b q (b ≪ 12) (q ≪ 12)
+      (high_product (b ≪ 12) (item_at a 0) + high_product (q ≪ 12) (item_at n 0)
+          + (low + ((q * item_at n 0) ∧ low52) ≫ 52))
+      1
+      where low = t0 + ((b * item_at a 0) ∧ low52),
+            q   = (low * factor) ∧ low52
+
+each_step : Limbs × Limbs × (Array Private64)¹ × Private64 × Private64 × Private64 × Private64
+        × Private64 × ℤ
+    → (Array Private64)¹
+  _, n, t, _, _, _, _, carry, j        ↦ put_at t (#n - 1) carry   when j ≥ #n
+  a, n, t, b, q, b_up, q_up, carry, j  ↦ look_at t j ▷ (t, before ↦
+      each_step a n (put_at t (j - 1) (before + carry + ((b * x) ∧ low52) + ((q * y) ∧ low52))) b q
+          b_up q_up (high_product b_up x + high_product q_up y) (j + 1))
+      where x = item_at a j,
+            y = item_at n j
+
+settled : Modulus × (Array Private64)¹ → Limbs
+  m, t ↦ each_carry t 0 m.count 0 ▷ (t, over ↦ reduced m (freeze t) over)
+
+each_carry : (Array Private64)¹ × ℤ × ℤ × Private64 → (Array Private64)¹ × Private64
+  t, j, n, carry  ↦ (t, carry)   when j ≥ n
+  t, j, n, carry  ↦ look_at t j ▷ (t, x ↦
+      each_carry (put_at t j ((x + carry) ∧ low52)) (j + 1) n (x + carry ≫ 52))
+
+reduced : Modulus × Limbs × Private64 → Limbs
+  m, a, over ↦ each_less a m.limbs (array m.count 0) 0 0 ▷ (less, borrow ↦
+      chosen (over ∨ (borrow ⊕ 1)) (freeze less) a)
+
+each_less : Limbs × Limbs × (Array Private64)¹ × ℤ × Private64 → (Array Private64)¹ × Private64
+  a, _, made, j, borrow  ↦ (made, borrow)   when j ≥ #a
+  a, b, made, j, borrow  ↦ item_at a j - item_at b j - borrow ▷ (x ↦
+      each_less a b (put_at made j (x ∧ low52)) (j + 1) (x ≫ 63))
+
+chosen : Private64 × Limbs × Limbs → Limbs
+  one_or_zero, a, b ↦ each_chosen (-one_or_zero) a b (array (#b) 0) 0
+
+each_chosen : Private64 × Limbs × Limbs × (Array Private64)¹ × ℤ → Limbs
+  _, a, _, made, j     ↦ freeze made   when j ≥ #a
+  mask, a, b, made, j  ↦ each_chosen mask a b
+      (put_at made j (item_at b j ⊕ (mask ∧ (item_at a j ⊕ item_at b j)))) (j + 1)
+
+plus : Modulus × Limbs × Limbs → Limbs
+  m, a, b ↦ each_sum a b (array m.count 0) 0 0 ▷ (made, over ↦ reduced m (freeze made) over)
+
+each_sum : Limbs × Limbs × (Array Private64)¹ × ℤ × Private64 → (Array Private64)¹ × Private64
+  a, _, made, j, carry  ↦ (made, carry)   when j ≥ #a
+  a, b, made, j, carry  ↦ item_at a j + item_at b j + carry ▷ (x ↦
+      each_sum a b (put_at made j (x ∧ low52)) (j + 1) (x ≫ 52))
+
+minus : Modulus × Limbs × Limbs → Limbs
+  m, a, b ↦
+      each_less a b (array m.count 0) 0 0 ▷ (made, borrow ↦ each_back made m.limbs (-borrow) 0 0)
+
+each_back : (Array Private64)¹ × Limbs × Private64 × ℤ × Private64 → Limbs
+  made, n, _, j, _         ↦ freeze made   when j ≥ #n
+  made, n, mask, j, carry  ↦
+      look_at made j ▷ (made, x ↦
+      x + (item_at n j ∧ mask) + carry ▷ (y ↦
+      each_back (put_at made j (y ∧ low52)) n mask (j + 1) (y ≫ 52)))
+
+negated : Modulus × Limbs → Limbs
+  m, a ↦ minus m (none m.count) a
+
+is_zero : Limbs → Private64
+  a ↦ s.is_zero (gathered a 0 0)
+
+gathered : Limbs × ℤ × Private64 → Private64
+  a, j, found  ↦ found   when j ≥ #a
+  a, j, found  ↦ gathered a (j + 1) (found ∨ item_at a j)
+
+is_same : Limbs × Limbs → Private64
+  a, b ↦ s.is_zero (differences a b 0 0)
+
+differences : Limbs × Limbs × ℤ × Private64 → Private64
+  a, _, j, found  ↦ found   when j ≥ #a
+  a, b, j, found  ↦ differences a b (j + 1) (found ∨ (item_at a j ⊕ item_at b j))
+
+is_below : Limbs × Limbs → Private64
+  a, b ↦ each_borrow a b 0 0
+
+each_borrow : Limbs × Limbs × ℤ × Private64 → Private64
+  a, _, j, borrow  ↦ borrow   when j ≥ #a
+  a, b, j, borrow  ↦ each_borrow a b (j + 1) (item_at a j - item_at b j - borrow ≫ 63)
+
+limbs_from : Array Hidden × ℤ → Limbs
+  src, count ↦ limbs_from_little (freeze (each_turned src (array (#src) 0) 0)) count
+
+limbs_from_little : Array Hidden × ℤ → Limbs
+  src, count ↦ each_limb (src ⧺ freeze (array (count * 13 / 2 + 16) 0)) (array count 0) 0 count
+
+each_turned : Array Hidden × (Array Hidden)¹ × ℤ → (Array Hidden)¹
+  src, made, at  ↦ made   when at ≥ #src
+  src, made, at  ↦ each_turned src (put_at made at (item_at src (#src - 1 - at))) (at + 1)
+
+each_limb : Array Hidden × (Array Private64)¹ × ℤ × ℤ → Limbs
+  _, made, j, count    ↦ freeze made   when j ≥ count
+  src, made, j, count  ↦ each_limb src
+      (put_at made j ((hidden64 src (j * 13 / 2) ≫ j mod 2 * 4) ∧ low52)) (j + 1) count
+
+bytes_from : Limbs × ℤ → Array Hidden
+  a, size ↦ freeze (each_turned (bytes_from_little a size) (array size 0) 0)
+
+bytes_from_little : Limbs × ℤ → Array Hidden
+  a, size ↦ part (each_word a (array (size + 8) 0) 0 size) 0 size
+
+each_word : Limbs × (Array Hidden)¹ × ℤ × ℤ → Array Hidden
+  _, made, at, size  ↦ freeze made   when at ≥ size
+  a, made, at, size  ↦
+      each_word a (store_hidden64 made at (word_at a (at * 8 / 52) (at * 8 mod 52))) (at + 8) size
+
+word_at : Limbs × ℤ × (0‥51) → Private64
+  a, j, from  ↦ (item_or_none a j ≫ from)
+      ∨ (item_or_none a (j + 1) ≪ 52 - from)
+      ∨ (item_or_none a (j + 2) ≪ 104 - from)
+      when from > 40
+  a, j, from  ↦ (item_or_none a j ≫ from) ∨ (item_or_none a (j + 1) ≪ 52 - from)
+
+item_or_none : Limbs × ℤ → Private64
+  a, j  ↦ item_at a j   when j < #a
+  _, _  ↦ 0
+
+into : Modulus × Limbs → Limbs
+  m, a ↦ each_part m a (none m.count) ((#a + m.count - 1) / m.count - 1)
+
+each_part : Modulus × Limbs × Limbs × ℤ → Limbs
+  _, _, found, at  ↦ found   when at < 0
+  m, a, found, at  ↦ each_part m a
+      (plus m (times m found m.square) (times m m.square (padded a (at * m.count) m.count)))
+      (at - 1)
+
+padded : Limbs × ℤ × ℤ → Limbs
+  a, from, count ↦ each_copied a from (array count 0) 0 count
+
+each_copied : Limbs × ℤ × (Array Private64)¹ × ℤ × ℤ → Limbs
+  _, _, made, j, count     ↦ freeze made   when j ≥ count
+  a, from, made, j, count  ↦
+      each_copied a from (put_at made j (item_or_none a (from + j))) (j + 1) count
+
+out_of : Modulus × Limbs → Limbs
+  m, a ↦ times m a (single m.count)
+
+power_known : Modulus × Limbs × Array Byte → Limbs
+  m, a, exponent ↦ each_known_bit m a exponent 0 (#exponent * 8) m.one
+
+each_known_bit : Modulus × Limbs × Array Byte × ℤ × ℤ × Limbs → Limbs
+  _, _, _, at, end, found         ↦ found   when at ≥ end
+  m, a, exponent, at, end, found  ↦ each_known_bit m a exponent (at + 1) end (at_bit exponent at ▷ (
+      True  ↦ times m (squared m found) a;
+      False ↦ squared m found))
+
+at_bit : Array Byte × ℤ → Bool
+  src, at ↦ item_at src (at / 8) / 2^(7 - at mod 8) mod 2 = 1
+
+power : Modulus × Limbs × Array Hidden → Limbs
+  m, a, exponent ↦ each_window m (table_of m a) exponent 0 (#exponent * 2) m.one
+
+table_of : Modulus × Limbs → Limbs
+  m, a ↦ each_multiple m a m.one [] 16
+
+each_multiple : Modulus × Limbs × Limbs × Limbs × ℤ → Limbs
+  _, _, _, found, left     ↦ found   when left ≤ 0
+  m, a, last, found, left  ↦ each_multiple m a (times m last a) (found ⧺ last) (left - 1)
+
+each_window : Modulus × Limbs × Array Hidden × ℤ × ℤ × Limbs → Limbs
+  _, _, _, at, end, found             ↦ found   when at ≥ end
+  m, table, exponent, at, end, found  ↦ each_window m table exponent (at + 1) end
+      (times m (squared m (squared m (squared m (squared m found))))
+          (looked_up table 0 16 m.count
+              ((item_at exponent (at / 2) mod Long ≫ (1 - at mod 2) * 4) ∧ 15)))
+
+looked_up : Limbs × ℤ × ℤ × ℤ × Private64 → Limbs
+  table, from, count, size, at ↦ each_entry table from size at 0 count (array size 0)
+
+each_entry : Limbs × ℤ × ℤ × Private64 × ℤ × ℤ × (Array Private64)¹ → Limbs
+  _, _, _, _, i, count, made             ↦ freeze made   when i ≥ count
+  table, from, size, at, i, count, made  ↦ each_entry table from size at (i + 1) count
+      (each_masked table (from + i * size) (-(s.is_equal at (secret (i mod Long)))) made 0 size)
+
+each_masked : Limbs × ℤ × Private64 × (Array Private64)¹ × ℤ × ℤ → (Array Private64)¹
+  _, _, _, made, j, size            ↦ made   when j ≥ size
+  table, from, mask, made, j, size  ↦ look_at made j ▷ (made, x ↦
+      each_masked table from mask (put_at made j (x ∨ (mask ∧ item_at table (from + j)))) (j + 1)
+          size)

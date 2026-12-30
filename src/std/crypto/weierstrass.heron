@@ -1,328 +1,48 @@
-gives Curve ⊎, Point ⊎, curve, public_key, shared, sign_digest, verify_digest, decoded, encoded,
-    der_of, raw_of
+gives Curve, curve, is_point, public_key, shared, sign_digest, verify_digest, der_of, raw_of
 
-use std/crypto/hmac
-use std/crypto/montgomery as m
-use std/crypto/montgomery (Modulus, Limbs)
+use std/crypto/inner/weierstrass as w
 use std/crypto/refused
-use std/hash/blocks
+use std/hash/blocks (Hash, Hidden)
 
-Long      = ℤ mod 2^64
-Private64 = Secret (ℤ mod 2^64)
-Curve     = Curve {
-    field : Modulus,
-    order : Modulus,
-    b : Limbs,
-    base : Point,
-    size : ℤ,
-    root : Array Byte,
-    inverting : Array Byte,
-    order_inverting : Array Byte,
-    table : Limbs}
-Point     = Point {x : Limbs, y : Limbs, z : Limbs}
+Curve = Curve {inner : w.Curve, half : 1‥124}
 
-curve : Array Byte × Array Byte × Array Byte × Array Byte × Array Byte → Curve
-  prime, group, b, x, y ↦
-      (modulus_of prime, modulus_of group) ▷ (field, order ↦
-      Curve {
-          field,
-          order,
-          b = read field b,
-          base = Point {x = read field x, y = read field y, z = field.one},
-          size = #prime,
-          root = less_and_halved prime,
-          inverting = less_two prime,
-          order_inverting = less_two group,
-          table = []}
-      ▷ (c ↦ c {table = each_row c c.base (#prime * 2) []}))
+curve : Array Byte × Array Byte × Array Byte × Array Byte × Array Byte → Curve ✗ Refused
+  prime, group, b, x, y  ↦ w.curve prime group b x y ▷ (inner ↦
+      w.is_sound inner group ([4] ⧺ x ⧺ y) ▷ (
+          True  ↦ Curve {inner, half = #prime};
+          False ✗ BadChoice))
+      when #prime ≥ 16
+          ∧ #prime ≤ 124
+          ∧ is_shaped prime group
+          ∧ #b = #prime
+          ∧ #x = #prime
+          ∧ #y = #prime
+          ∧ w.is_under b prime
+  _, _, _, _, _          ✗ BadChoice
 
-modulus_of : Array Byte → Modulus
-  n ↦ m.modulus (m.limbs_from (secret_bytes n) (m.limb_count (#n)))
+is_shaped : Array Byte × Array Byte → Bool
+  prime, group ↦ #group = #prime
+      ∧ item_at prime 0 ≠ 0
+      ∧ item_at prime (#prime - 1) mod 4 = 3
+      ∧ item_at group (#group - 1) mod 2 = 1
 
-read : Modulus × Array Byte → Limbs
-  field, n ↦ m.into field (m.limbs_from (secret_bytes n) field.count)
-
-less_two : Array Byte → Array Byte
-  n ↦ whole_bytes (whole_of n 0 0 - 2) (#n)
-
-less_and_halved : Array Byte → Array Byte
-  n ↦ whole_bytes ((whole_of n 0 0 + 1) / 4) (#n)
-
-whole_of : Array Byte × ℤ × ℤ → ℤ
-  n, at, found  ↦ found   when at ≥ #n
-  n, at, found  ↦ whole_of n (at + 1) (found * 256 + item_at n at)
-
-whole_bytes : ℤ × ℤ → Array Byte
-  n, size ↦ freeze (each_whole_byte (array size 0) n (size - 1))
-
-each_whole_byte : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
-  made, _, at  ↦ made   when at < 0
-  made, n, at  ↦ each_whole_byte (put_at made at (n mod 256)) (n / 256) (at - 1)
-
-nothing : Curve → Point
-  c ↦ Point {x = m.none c.field.count, y = c.field.one, z = m.none c.field.count}
-
-added : Curve × Point × Point → Point
-  c, Point x1 y1 z1, Point x2 y2 z2 ↦ Point {
-      x = m.minus f (m.times f t3 p3) (m.times f t4 v3),
-      y = m.plus f (m.times f p3 r3) (m.times f w3 v3),
-      z = m.plus f (m.times f t4 r3) (m.times f t3 w3)}
-      where f  = c.field,
-            t0 = m.times f x1 x2,
-            t1 = m.times f y1 y2,
-            t2 = m.times f z1 z2,
-            t3 = m.minus f (m.times f (m.plus f x1 y1) (m.plus f x2 y2)) (m.plus f t0 t1),
-            t4 = m.minus f (m.times f (m.plus f y1 z1) (m.plus f y2 z2)) (m.plus f t1 t2),
-            u  = m.minus f (m.times f (m.plus f x1 z1) (m.plus f x2 z2)) (m.plus f t0 t2),
-            q  = tripled f (m.minus f u (m.times f c.b t2)),
-            r3 = m.minus f t1 q,
-            p3 = m.plus f t1 q,
-            s3 = tripled f t2,
-            v3 = tripled f (m.minus f (m.minus f (m.times f c.b u) s3) t0),
-            w3 = m.minus f (tripled f t0) s3
-
-tripled : Modulus × Limbs → Limbs
-  f, a ↦ m.plus f (m.plus f a a) a
-
-doubled : Curve × Point → Point
-  c, Point x y z ↦ Point {
-      x = m.minus f (m.times f p t3) (m.times f t5 v),
-      y = m.plus f (m.times f p q) (m.times f w v),
-      z = twice f (twice f (m.times f t5 t1))}
-      where f  = c.field,
-            t0 = m.squared f x,
-            t1 = m.squared f y,
-            t2 = m.squared f z,
-            t3 = twice f (m.times f x y),
-            t4 = twice f (m.times f x z),
-            r  = tripled f (m.minus f (m.times f c.b t2) t4),
-            p  = m.minus f t1 r,
-            q  = m.plus f t1 r,
-            s  = tripled f t2,
-            v  = tripled f (m.minus f (m.minus f (m.times f c.b t4) s) t0),
-            w  = m.minus f (tripled f t0) s,
-            t5 = twice f (m.times f y z)
-
-twice : Modulus × Limbs → Limbs
-  f, a ↦ m.plus f a a
-
-doubled_often : Curve × Point × ℤ → Point
-  _, p, n  ↦ p   when n ≤ 0
-  c, p, n  ↦ doubled_often c (doubled c p) (n - 1)
-
-each_row : Curve × Point × ℤ × Limbs → Limbs
-  _, _, n, found  ↦ found   when n ≤ 0
-  c, p, n, found  ↦
-      each_row c (doubled_often c p 4) (n - 1) (each_multiple c p (nothing c) 16 found)
-
-each_multiple : Curve × Point × Point × ℤ × Limbs → Limbs
-  _, _, _, n, found     ↦ found   when n ≤ 0
-  c, p, last, n, found  ↦
-      each_multiple c p (added c last p) (n - 1) (found ⧺ last.x ⧺ last.y ⧺ last.z)
-
-point_at : Curve × Limbs × ℤ × Private64 → Point
-  c, table, from, digit ↦ m.looked_up table from 16 (c.field.count * 3) digit ▷ (found ↦ Point {
-      x = part found 0 c.field.count,
-      y = part found c.field.count c.field.count,
-      z = part found (c.field.count * 2) c.field.count})
-
-digit_at : Array Hidden × ℤ → Private64
-  scalar, i ↦ ((item_at scalar (#scalar - 1 - i / 2) mod Long) ≫ i mod 2 * 4) ∧ 15
-
-times_base : Curve × Array Hidden → Point
-  c, scalar ↦ each_base c scalar 0 (#scalar * 2) (nothing c)
-
-each_base : Curve × Array Hidden × ℤ × ℤ × Point → Point
-  _, _, i, end, p       ↦ p   when i ≥ end
-  c, scalar, i, end, p  ↦ each_base c scalar (i + 1) end
-      (added c p (point_at c c.table (i * 48 * c.field.count) (digit_at scalar i)))
-
-times : Curve × Point × Array Hidden → Point
-  c, p, scalar ↦
-      each_digit c (each_multiple c p (nothing c) 16 []) scalar (#scalar * 2 - 1) (nothing c)
-
-each_digit : Curve × Limbs × Array Hidden × ℤ × Point → Point
-  _, _, _, i, p           ↦ p   when i < 0
-  c, table, scalar, i, p  ↦ each_digit c table scalar (i - 1)
-      (added c (doubled_often c p 4) (point_at c table 0 (digit_at scalar i)))
-
-known : Private64 → Bool
-  n ↦ residue (revealed n) = 1
-
-affine : Curve × Point → Limbs × Limbs
-  c, Point x y z ↦ m.power_known c.field z c.inverting ▷ (over ↦
-      (m.out_of c.field (m.times c.field x over), m.out_of c.field (m.times c.field y over)))
-
-encoded : Curve × Point → Array Byte
-  c, p ↦ affine c p ▷ (x, y ↦ [4] ⧺ revealed_bytes (m.bytes_from x c.size ⧺ m.bytes_from y c.size))
-
-decoded : Curve × Array Byte → Point ✗ Refused
-  c, src  ↦
-      on_curve c (coordinate c (part src 1 c.size)) (coordinate c (part src (1 + c.size) c.size))
-      when #src = 1 + 2 * c.size ∧ item_at src 0 = 4
-  c, src  ↦
-      coordinate c (part src 1 c.size) ▷ (x ↦
-      m.power_known c.field (right_side c x) c.root ▷ (y ↦
-      on_curve c x (chosen_sign c y (item_at src 0 mod 2))))
-      when #src = 1 + c.size ∧ (item_at src 0 = 2 ∨ item_at src 0 = 3)
-  _, _    ✗ BadPoint
-
-chosen_sign : Curve × Limbs × ℤ → Limbs
-  c, y, sign ↦ residue (revealed (item_at (m.out_of c.field y) 0)) mod 2 = sign ▷ (
-      True  ↦ y;
-      False ↦ m.negated c.field y)
-
-coordinate : Curve × Array Byte → Limbs ✗ Refused
-  c, src ↦ m.limbs_from (secret_bytes src) c.field.count ▷ (a ↦
-      known (m.is_below a c.field.limbs) ▷ (True ↦ m.into c.field a; False ✗ BadPoint))
-
-right_side : Curve × Limbs → Limbs
-  c, x ↦ m.plus c.field
-      (m.minus c.field (m.times c.field (m.squared c.field x) x) (tripled c.field x)) c.b
-
-on_curve : Curve × Limbs × Limbs → Point ✗ Refused
-  c, x, y ↦ known (m.is_same (m.squared c.field y) (right_side c x)) ▷ (
-      True  ↦ Point {x, y, z = c.field.one};
-      False ✗ BadPoint)
-
-scalar_of : Curve × Array Hidden → Limbs ✗ Refused
-  c, key  ✗ BadKey   when #key ≠ c.size
-  c, key  ↦ m.limbs_from key c.order.count ▷ (d ↦
-      known (m.is_below d c.order.limbs) ∧ ¬ known (m.is_zero d) ▷ (True ↦ d; False ✗ BadKey))
+is_point : Curve × Array Byte → Bool
+  c, src ↦ w.decoded c.inner src ▷ (_ ↦ True; ✗ _ ↦ False)
 
 public_key : Curve × Array Hidden → Array Byte ✗ Refused
-  c, key ↦ scalar_of c key ▷ (_ ↦ encoded c (times_base c key))
+  c, key ↦ w.public_key c.inner key
 
 shared : Curve × Array Hidden × Array Byte → Array Hidden ✗ Refused
-  c, key, point ↦
-      scalar_of c key ▷ (_ ↦
-      decoded c point ▷ (p ↦ affine c (times c p key) ▷ (x, _ ↦ m.bytes_from x c.size)))
-
-digest_number : Curve × Array Byte → Limbs
-  c, digest ↦ m.into c.order
-      (m.limbs_from (secret_bytes (part digest 0 (smaller_of (#digest) c.size))) c.order.count)
-
-smaller_of : ℤ × ℤ → ℤ
-  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+  c, key, point ↦ w.shared c.inner key point
 
 sign_digest : ∀ S. Curve × Hash S × Array Hidden × Array Byte × Array Hidden → Array Byte ✗ Refused
-  c, method, key, digest, extra ↦
-      scalar_of c key ▷ (d ↦
-      digest_number c digest ▷ (z ↦
-      key ⧺ m.bytes_from (m.out_of c.order z) c.size ⧺ extra ▷ (seed ↦
-      stirred method (freeze (array (method_of method).size 0))
-          (freeze (array (method_of method).size 1)) 0 seed
-      ▷ (k, v ↦
-          stirred method k v 1 seed ▷ (k, v ↦ each_nonce c method (m.into c.order d) z k v)))))
-
-stirred : ∀ S. Hash S × Array Hidden × Array Hidden × Hidden × Array Hidden
-    → Array Hidden × Array Hidden
-  method, k, v, mark, seed ↦
-      hmac_secret method k (v ⧺ [mark] ⧺ seed) ▷ (k ↦ (k, hmac_secret method k v))
-
-each_nonce : ∀ S. Curve × Hash S × Limbs × Limbs × Array Hidden × Array Hidden → Array Byte
-  trust finishes
-  c, method, d, z, k, v  ↦
-      filled method k v c.size [] ▷ (made, v ↦
-      part made 0 c.size ▷ (nonce ↦ signed_with c d z nonce (m.limbs_from nonce c.order.count) ▷ (
-          []    ↦ stirred method k v 0 [] ▷ (k, v ↦ each_nonce c method d z k v);
-          parts ↦ flat_bytes parts)))
-
-flat_bytes : List (Array Byte) → Array Byte
-  []        ↦ []
-  a ∷ rest  ↦ a ⧺ flat_bytes rest
-
-filled : ∀ S. Hash S × Array Hidden × Array Hidden × ℤ × Array Hidden → Array Hidden × Array Hidden
-  shrinks _, _, _, size, made ↦ size - #made
-  method, k, v, size, made  ↦ #made ≥ size ▷ (
-      True  ↦ (made, v);
-      False ↦ hmac_secret method k v ▷ (v ↦ filled method k v size (made ⧺ v)))
-
-signed_with : Curve × Limbs × Limbs × Array Hidden × Limbs → List (Array Byte)
-  c, d, z, nonce, k ↦ known (m.is_below k c.order.limbs) ∧ ¬ known (m.is_zero k) ▷ (
-      False ↦ [];
-      True  ↦
-          affine c (times_base c nonce) ▷ (x, _ ↦
-          m.into c.order x ▷ (r ↦
-          m.times c.order (m.power_known c.order (m.into c.order k) c.order_inverting)
-                  (m.plus c.order z (m.times c.order r d))
-              ▷ (s ↦ known (m.is_zero r) ∨ known (m.is_zero s) ▷ (
-                  True  ↦ [];
-                  False ↦ [
-                      revealed_bytes (m.bytes_from (m.out_of c.order r) c.size),
-                      revealed_bytes (m.bytes_from (m.out_of c.order s) c.size)])))))
+  c, method, key, digest, extra ↦ w.sign_digest c.inner method key digest extra
 
 verify_digest : Curve × Array Byte × Array Byte × Array Byte → Bool
-  c, _, _, signature         ↦ False   when #signature ≠ c.size * 2
-  c, key, digest, signature  ↦ (
-          scalar_of c (secret_bytes (part signature 0 c.size)),
-          scalar_of c (secret_bytes (part signature c.size c.size)),
-          decoded c key)
-      ▷ (
-          r, s, p ↦
-              m.power_known c.order (m.into c.order s) c.order_inverting ▷ (over ↦
-              added c (times_base c (scaled c (digest_number c digest) over))
-                  (times c p (scaled c (m.into c.order r) over))
-              ▷ (sum ↦
-                  ¬ known (m.is_zero sum.z)
-                      ∧ (affine c sum ▷ (x, _ ↦
-                          known (m.is_same (m.into c.order x) (m.into c.order r))))));
-          ✗ _     ↦ False)
+  c, key, digest, signature ↦ w.verify_digest c.inner key digest signature
 
-scaled : Curve × Limbs × Limbs → Array Hidden
-  c, a, over ↦ m.bytes_from (m.out_of c.order (m.times c.order a over)) c.size
+der_of : Curve × Array Byte → Array Byte ✗ Refused
+  c, signature ↦ w.der_of signature c.half
 
-der_of : Array Byte → Array Byte
-  signature ↦
-      #signature / 2 ▷ (half ↦
-      whole_der (part signature 0 half) 0 ⧺ whole_der (part signature half half) 0 ▷ (body ↦
-      [0x30] ⧺ der_size (#body) ⧺ body))
-
-der_size : ℤ → Array Byte
-  n  ↦ [n mod 256]   when n < 128
-  n  ↦ [0x81, n mod 256]
-
-whole_der : Array Byte × ℤ → Array Byte
-  n, at  ↦ whole_der n (at + 1)                                  when at + 1 < #n ∧ item_at n at = 0
-  n, at  ↦ [2, (#n - at + 1) mod 256, 0] ⧺ part n at (#n - at)   when item_at n at ≥ 128
-  n, at  ↦ [2, (#n - at) mod 256] ⧺ part n at (#n - at)
-
-raw_of : Array Byte × ℤ → Array Byte ✗ Refused
-  der, half ↦
-      der_head der ▷ (at ↦
-      whole_at der at half ▷ (r, next ↦
-      whole_at der next half ▷ (s, last ↦ last = #der ▷ (True ↦ r ⧺ s; False ✗ BadSignature))))
-
-der_head : Array Byte → ℤ ✗ Refused
-  der  ↦ 2   when #der ≥ 8 ∧ item_at der 0 = 0x30 ∧ item_at der 1 < 128 ∧ item_at der 1 = #der - 2
-  der  ↦ 3
-      when #der ≥ 8
-          ∧ item_at der 0 = 0x30
-          ∧ item_at der 1 = 0x81
-          ∧ item_at der 2 ≥ 128
-          ∧ item_at der 2 = #der - 3
-  _    ✗ BadSignature
-
-whole_at : Array Byte × ℤ × ℤ → Array Byte × ℤ ✗ Refused
-  der, at, _     ✗ BadSignature   when at + 3 > #der ∨ item_at_or der at ≠ 2
-  der, at, half  ↦ item_at der (at + 1) ▷ (size ↦
-      size = 0
-              ∨ size > half + 1
-              ∨ at + 2 + size > #der
-              ∨ item_at der (at + 2) ≥ 128
-              ∨ (size > 1 ∧ item_at der (at + 2) = 0 ∧ item_at_or der (at + 3) < 128)
-              ∨ (size = half + 1 ∧ item_at der (at + 2) ≠ 0)
-          ▷ (
-              True  ✗ BadSignature;
-              False ↦ (
-                  freeze (array (larger_of 0 (half - size)) 0)
-                      ⧺ part der (size > half ▷ (True ↦ at + 3; False ↦ at + 2))
-                          (smaller_of size half),
-                  at + 2 + size)))
-
-larger_of : ℤ × ℤ → ℤ
-  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
-
-item_at_or : Array Byte × ℤ → ℤ
-  src, at  ↦ item_at src at   when at < #src
-  _, _     ↦ -1
+raw_of : Curve × Array Byte → Array Byte ✗ Refused
+  c, der ↦ w.raw_of der c.half

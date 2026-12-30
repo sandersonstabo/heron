@@ -95,20 +95,19 @@ settings_from : List Text → Settings ✗ Text
 | `crypto/chacha20`, `crypto/poly1305` | The two parts by themselves, for protocols that ask for them. Keys, nonces and tags are arrays of their exact size |
 | `crypto/chacha20_poly1305` | `sealed` and `opened` with a nonce of 12 bytes, `sealed_long` and `opened_long` with one of 24 bytes that may be picked at random |
 | `crypto/ed25519` | `public_key`, `sign` and `verify` |
-| `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value |
+| `crypto/field25519`, `crypto/montgomery` | What a curve of your own needs: numbers modulo 2^255 - 19, and modulo any odd number, in the same steps for every value. A `Residue` remembers its modulus, and `plus` and `times` refuse two that do not belong together |
 | `crypto/hmac`, `crypto/hkdf`, `crypto/pbkdf2` | Keys from keys and passwords, over any hash |
 | `crypto/jose` | Signed tokens: `token` and `claims_in` for JWT, `signed` and `opened` for any content, and JWK keys with their thumbprints. The caller says which algorithms are allowed |
-| `crypto/lattice` | Packing of the polynomials that the lattice schemes send |
 | `crypto/ml_dsa` | Signatures that also withstand quantum computers: `keys` from a seed, `sign` and `verify` with a context, in the sizes 44, 65 and 87 |
 | `crypto/ml_kem` | A shared secret that also withstands quantum computers: `keys` from a seed, `wrapped` for the other side and `unwrapped`, in the sizes 512, 768 and 1024 |
-| `crypto/p256`, `crypto/p384` | `public_key`, `shared`, `sign` with a nonce made from the key and content, `sign_with` that mixes in random bytes, `verify`, and signatures to and from DER |
+| `crypto/p256`, `crypto/p384` | `public_key`, `shared`, `sign` with a nonce made from the key and content, `sign_with` that mixes in random bytes, `verify`, `point_from` for a point that may be compressed, and signatures to and from DER |
 | `crypto/processor` | Whether the processor has instructions for AES and SHA-256. `crypto/aes`, `crypto/aes_gcm` and `hash/sha256` use them by themselves, and otherwise take the same steps in software |
 | `crypto/refused` | Why a key, nonce, seal, point or signature was not taken |
-| `crypto/rsa` | Signatures in the PKCS#1 v1.5 and PSS forms, and `sealed_oaep` and `opened_oaep`, with keys from 1,024 to 16,384 bits |
+| `crypto/rsa` | Signatures in the PKCS#1 v1.5 and PSS forms, and `sealed_oaep` and `opened_oaep`, with keys from 1,024 to 16,384 bits. `bit_count`, `modulus_bytes` and `exponent_bytes` tell about a key |
 | `crypto/scram` | SCRAM for both sides: proving a password without sending it, over any hash; the password is prepared with SASLprep, and used as it is when that refuses it |
 | `crypto/secret` | Comparing, choosing and looking up with secret numbers, in the same steps for every value |
 | `crypto/signing` | One type for the keys and one for the schemes of RSA, ECDSA, Ed25519 and ML-DSA, with `sign`, `verify` and `public_of` |
-| `crypto/weierstrass` | The curves below them, for any curve of the same shape |
+| `crypto/weierstrass` | The curves below them, for any curve of the same shape. `curve` refuses numbers that do not make a sound curve |
 | `crypto/x25519` | `public_key`, and `shared` for the secret two keys agree on |
 | `crypto/x509` | Certificates and PEM: `certificate` reads one, `trusted` finds a path to a root and checks times, host, purpose and limits on names, and `private_key_from` and `public_key_from` read keys |
 | `data/array` | Arrays from lists and functions, `mapped`, `folded`, `kept`, `sorted`, `windows`, `chunks` and the rest |

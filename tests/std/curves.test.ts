@@ -8,6 +8,8 @@ use std/crypto/x25519 as x25519
 use std/crypto/ed25519 as ed25519
 use std/crypto/p256 as p256
 use std/crypto/p384 as p384
+use std/crypto/weierstrass as own
+use std/crypto/refused
 
 main : Text → Text
   t ↦ join (map (split t "\\n") answered) "\\n"
@@ -31,11 +33,15 @@ asked : Text × Array Byte × Array Byte × Array Byte → Text
   "p256-shared", a, b, _     ↦ p256.shared (secret_bytes a) b ▷ (p ↦ to_hex (revealed_bytes p); ✗ _ ↦ "refused")
   "p256-sign", a, b, _       ↦ p256.sign (secret_bytes a) b ▷ (p ↦ to_hex p; ✗ _ ↦ "refused")
   "p256-verify", a, b, c     ↦ told (p256.verify a b c)
-  "p256-der", _, _, c        ↦ p256.raw_of c ▷ (raw ↦ told (p256.der_of raw = c); ✗ _ ↦ "refused")
+  "p256-der", _, _, c        ↦ p256.raw_of c ▷ (raw ↦ p256.der_of raw ▷ (made ↦ told (made = c); ✗ _ ↦ "refused"); ✗ _ ↦ "refused")
   "p384-public", a, _, _     ↦ p384.public_key (secret_bytes a) ▷ (p ↦ to_hex p; ✗ _ ↦ "refused")
   "p384-shared", a, b, _     ↦ p384.shared (secret_bytes a) b ▷ (p ↦ to_hex (revealed_bytes p); ✗ _ ↦ "refused")
   "p384-verify", a, b, c     ↦ told (p384.verify a b c)
+  "own-public", a, b, c      ↦ own_curve a (part b 0 32) (part b 32 32) (part c 0 32) (part c 32 32) ▷ (p ↦ to_hex p; ✗ _ ↦ "refused")
   _, _, _, _                 ↦ "?"
+
+own_curve : Array Byte × Array Byte × Array Byte × Array Byte × Array Byte → Array Byte ✗ Refused
+  prime, group, b, x, y ↦ own.curve prime group b x y ▷ (made ↦ own.public_key made (secret_bytes ([0] ⧺ part prime 1 31)))
 `;
 
 type Case = readonly [question: string, answer: string];
@@ -108,7 +114,27 @@ const der_cases: ReadonlyArray<Case> = [
   [asked("p256-der", Buffer.alloc(0), Buffer.alloc(0), der.subarray(0, -1)), "refused"],
 ];
 
-const cases = [...x25519_cases, ...ed25519_cases, ...nist_cases, ...deterministic_nonce, ...der_cases];
+const nist_p256 = {
+  prime: "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+  group: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+  b: "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b",
+  x: "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+  y: "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+};
+const own_curve = (change: Partial<typeof nist_p256>): string => {
+  const { prime, group, b, x, y } = { ...nist_p256, ...change };
+  return `own-public ${prime} ${group}${b} ${x}${y}`;
+};
+const own_key = Buffer.from(`00${nist_p256.prime.slice(2)}`, "hex");
+const own_cases: ReadonlyArray<Case> = [
+  [own_curve({}), hex(last(p256_of(own_key), 65))],
+  [own_curve({ prime: nist_p256.prime.replace(/ff$/, "fb") }), "refused"],
+  [own_curve({ group: nist_p256.group.replace(/51$/, "53") }), "refused"],
+  [own_curve({ b: nist_p256.b.replace(/4b$/, "4c") }), "refused"],
+  [own_curve({ y: nist_p256.y.replace(/f5$/, "f4") }), "refused"],
+];
+
+const cases = [...x25519_cases, ...own_cases, ...ed25519_cases, ...nist_cases, ...deterministic_nonce, ...der_cases];
 
 describe.each(["debug", "release"])("curves in a %s build", (profile) => {
   test("keys, shared secrets and signatures agree with OpenSSL and damaged ones are refused", () => {
