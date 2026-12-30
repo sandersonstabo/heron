@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statfsSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, symlinkSync } from "node:fs";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -64,6 +64,14 @@ const fixture = Effect.gen(function* () {
 
 const exercise = (tool: string) => Effect.gen(function* () {
   const { cert, base, requests } = yield* fixture;
+  const tools = yield* directory;
+  if (tool === "wget") yield* Effect.try(() => {
+    const commands = ["sh", "wget", "cat", "chmod", "grep", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum", "uname"];
+    for (const command of commands) {
+      const source = execFileSync("sh", ["-c", 'command -v "$1"', "find", command], { encoding: "utf8" }).trim();
+      symlinkSync(source, join(tools, command));
+    }
+  });
   const volume = process.env.HERON_TEST_VOLUME;
   const folder = yield* (volume === undefined ? directory : Effect.try(() => {
     const temporary = mkdtempSync(join(volume, "heron-"));
@@ -79,7 +87,7 @@ const exercise = (tool: string) => Effect.gen(function* () {
       const limits = problem === "full" && volume === undefined ? ["sh", "-c", 'trap "" XFSZ; ulimit -f 8; exec "$@"', "limited"] : [];
       const [name = "", ...words] = [...limits, ...command, ...args];
       const trust = problem === "untrusted" ? "/dev/null" : cert;
-      const env = { ...process.env, HERON_RELEASES: base + "/" + problem, HERON_INSTALL: folder, SSL_CERT_FILE: trust, CURL_CA_BUNDLE: trust };
+      const env = { ...process.env, PATH: tool === "wget" ? tools : process.env.PATH, HERON_RELEASES: base + "/" + problem, HERON_INSTALL: folder, SSL_CERT_FILE: trust, CURL_CA_BUNDLE: trust };
       execFile(name, words, { env, timeout: 15000 }, (error, stdout, stderr) =>
         resolve({ status: error === null ? 0 : error.code, text: stdout + stderr }));
     }));
@@ -128,4 +136,4 @@ const exercise = (tool: string) => Effect.gen(function* () {
   }
 });
 
-test.each(["install", "upgrade"])("%s verifies TLS and preserves the executable on failure", { timeout: 60000 }, (tool) => Effect.runPromise(exercise(tool)));
+test.each(["install", "wget", "upgrade"])("%s verifies TLS and preserves the executable on failure", { timeout: 60000 }, (tool) => Effect.runPromise(exercise(tool)));
