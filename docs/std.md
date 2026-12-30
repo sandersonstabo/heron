@@ -108,7 +108,22 @@ word. `-q --quiet` repeats the same option and gives `DuplicateOption`.
 As with `checked_arguments`, a separate value starting with a dash must
 be attached instead. A lone `-` is allowed.
 
+## Packages
+
+These five packages have their own versions. Use the module names below with
+`use`. The examples stay in the checkout.
+
+| Package | Status | Modules |
+|---|---|---|
+| `fonts` | Font reading and rasterization, separately versioned | `curves`, `fonts`, `outlines`, `raster` |
+| `paint` | Drawing and typography, separately versioned | `atlas`, `cursor`, `lettering`, `paint`, `paragraph`, `proof`, `stamps`, `viewer` |
+| `sqlite` | Embedded database, separately versioned | `sqlite` |
+| `vulkan` | Rendering and shaders, separately versioned | `drawing`, `scene`, `screen`, `shader` |
+| `wayland` | Windows and input, separately versioned | `events`, `picture`, `window` |
+
 ## Modules
+
+The following paths start with `std/`. See the [naming rules](contributing.md) when adding a module.
 
 | Module | What it is for |
 |---|---|
@@ -130,7 +145,7 @@ be attached instead. A lone `-` is allowed.
 | `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
 | `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size. `pack_part` and `unpack_part` of `deflate` do one part of a longer stream |
 | `compress/lz4`, `compress/snappy` | The framed forms with `pack` and `unpack`, and single blocks. `pack_block` fails with `TooLarge` above 2³¹ − 1 bytes. Use the framed writer for larger inputs |
-| `compress/matches`, `compress/huffman`, `compress/bits`, `compress/output` | What a compressor of your own needs: repeats in the content, Huffman codes, bits in a row that are read or written into output that grows, and the failures of unpacking |
+| `compress/huffman`, `compress/bits`, `compress/output` | What a compressor of your own needs: Huffman codes, bits in a row that are read or written into output that grows, and the failures of unpacking |
 | `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size. Inputs of 2³¹ bytes or more use raw blocks in one frame |
 | `crypto/aes` | The cipher by itself without tables, and counter mode |
 | `crypto/aes_gcm` | `sealed` and `opened` with a key of 16, 24 or 32 bytes |
@@ -175,6 +190,7 @@ be attached instead. A lone `-` is allowed.
 | `data/table` | A table from text to values. `entries` gives them in no useful order |
 | `data/trie` | Keys that are lists: everything that starts alike, and the longest key at the start of a list |
 | `data/words` | Numbers of 2, 4 and 8 bytes at any place in an array, in either byte order, and runs of bytes copied or repeated. A place that is not all inside the array gives `✗ OutsideBytes` |
+| `database/field` | `FieldError` for PostgreSQL and SQLite, and `explain_field` |
 | `database/pg` | Check queries against a project schema and build typed plans |
 | `database/postgres` | Connect, execute plans and manage transactions and pools |
 | `database/sqlite` | Check SQLite queries against a project schema and decode typed rows |
@@ -190,14 +206,12 @@ be attached instead. A lone `-` is allowed.
 | `format/avro/schema` | `avro_schema` reads a schema, `canonical_text` and `fingerprint` tell two apart |
 | `format/binary` | What a reader of a binary format of your own needs: numbers in either byte order, pieces and texts, all checked against the end |
 | `format/cbor` | CBOR (RFC 8949): `decode` and `encode` for a type of your own, `read_cbor` and `cbor_bytes` for a tree, `ordered_cbor_bytes` for signing, and `token_at` for reading piece by piece |
-| `format/column_bytes`, `format/column_codes`, `format/decimal_fractions` | What the formats with columns are made of: numbers side by side, runs, differences between numbers, and fractions kept as whole numbers |
 | `format/columns` | The table that `format/arrow` and `format/parquet` share: fields with their kinds, cells with gaps, rows inside rows, and `cut`, `picked` and `together` |
 | `format/csv` | Tables: `decode` and `encode` for a list of records with a first line of names, `read_csv` and `csv_text` for rows of text, other separators, and `row_at` for one row at a time |
 | `format/elf` | `read` gives the segments, sections, symbols and relocations of a program or library in either width and byte order, and `write` puts them back. `object_file` and `executable` make new ones |
 | `format/flac` | `decode` for samples of up to 32 bits, `encode` and `encode_with` names and values, and `tags` |
 | `format/flatbuffers` | Reading the parts of a FlatBuffers table, and writing one |
 | `format/gif` | `decode` for the first picture and `decode_all` for an animation, `encode` and `encode_all` up to 65,535 pixels wide and high. More than 256 colours are brought down to the nearest 256 |
-| `format/high_bits` | Bits in a row that start with the highest one, read, or written into output that grows |
 | `format/ini` | Settings in sections: `decode` and `encode`, `read_ini` and `ini_text`, and `value_in` |
 | `format/jpeg` | `decode` for baseline and stepwise pictures, and up to 65,535 pixels wide and high `encode`, and `encode_with` for the quality from 1 to 100 and halved colours |
 | `format/json` | `decode` to a type of your own and `encode` from one, reading and writing without a type, `json⟦ … ⟧` and questions such as `text_in v "name"` |
@@ -208,7 +222,6 @@ be attached instead. A lone `-` is allowed.
 | `format/parquet` | Apache Parquet: `read` with a largest size, `open`, `group` and `group_columns` for a part of a file, `write`, and `write_with` for the packing, the size of the groups and the way each column is written |
 | `format/pdf` | `open` reads the objects of a file, however they are kept, and finds them again when its table is broken. `pages`, `field` and `stream_content` go through them, and `pdf_file` writes objects |
 | `format/pdf_draw` | `document` makes pages of words, boxes, lines, pictures and photos with the standard fonts, `text_width` and `broken_lines` fit text |
-| `format/pdf_letters` | The letters and widths of the standard fonts, and the names of letters |
 | `format/pdf_objects` | One PDF object, read and written |
 | `format/pdf_text` | `file_text` and `page_text`, and `page_runs` with the place and size of each piece of text |
 | `format/pem` | Keys and certificates as text: `read_pem`, `content_of` and `pem_text` |
@@ -223,12 +236,11 @@ be attached instead. A lone `-` is allowed.
 | `format/tar` | `unpack` and `pack` for ustar, pax and GNU archives |
 | `format/thrift` | Values in the compact form of Apache Thrift, read and written |
 | `format/toml` | TOML 1.1: `decode` and `encode`, `read_toml` and `toml_text` for a tree with days and times in it |
-| `format/vp8` | The lossy picture inside a WebP file, read |
-| `format/vp8l` | The lossless picture inside a WebP file, read and written |
 | `format/wasm` | WebAssembly modules: `read` and `write` with types, imports, functions as lists of instructions, tables, memories, globals, tags, elements, data and custom sections, and the names of functions |
 | `format/wav` | `decode` for whole and fractional samples, both byte orders, the A and mu laws and RF64, and `encode` |
 | `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss up to 16,384 pixels wide and high, and `chunks` for the rest of the file |
 | `format/xml` | XML 1.0: `decode` and `encode`, `read_xml` and `xml_text` for a tree, `child`, `children`, `attribute` and `text_inside`, and `with_namespaces`. Other files are never read |
+| `format/xml/document` | The `Doctype` of an XML document |
 | `format/xml/tokens` | XML piece by piece, for texts too large for a tree |
 | `format/yaml` | YAML 1.2: `decode`, `decode_at` and `encode`, `read_yaml` and `yaml_text` for a tree, `read_documents` for more than one, and `merged` for `<<` |
 | `format/yaml/nodes` | YAML as it is written, with styles, names and tags, for tools |
@@ -237,7 +249,7 @@ be attached instead. A lone `-` is allowed.
 | `hash/blocks` | What a hash of your own needs: `feeding` and `feed` give pieces of any size to a step that takes whole blocks, `closed_big` and `closed_little` add the end and the length, and `hash_of` makes a hash that HMAC, HKDF and PBKDF2 can use |
 | `hash/crc16`, `hash/crc32`, `hash/crc32c`, `hash/crc64`, `hash/crc`, `hash/adler32` | Checksums. `hash/crc` makes the table for any other polynomial |
 | `hash/sha256`, `hash/sha512`, `hash/sha224`, `hash/sha384`, `hash/sha512_256`, `hash/sha1`, `hash/md5` | The SHA-2 family, and SHA-1 and MD5 for formats that still ask for them |
-| `hash/sha3_224` to `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |
+| `hash/sha3_224`, `hash/sha3_256`, `hash/sha3_384`, `hash/sha3_512`, `hash/shake128`, `hash/shake256`, `hash/keccak` | SHA-3, hashes of any size, and the sponge below them |
 | `hash/xxh32`, `hash/xxh64`, `hash/siphash` | Fast hashes for tables, SipHash with a secret key |
 | `http/cache` | Which answers may be kept, how old they are, when to ask again, and what a new answer changes |
 | `http/cookie` | Reading and writing cookies, which ones a client keeps, and where it sends them |
@@ -245,13 +257,11 @@ be attached instead. A lone `-` is allowed.
 | `http/h1` | HTTP/1.0 and 1.1 as a state machine for both sides: bytes in, heads, content and trailers out |
 | `http/h2` | HTTP/2 as a state machine for both sides: many streams, room for content in both directions, trailers, promises and resets |
 | `http/h3` | HTTP/3 for both sides as a state machine over streams: requests, answers, trailers, pushes, messages and shutting down. `hear` and `carry` tie it to `quic/connection` |
-| `http/hpack`, `http/huffman` | The packed fields of HTTP/2, with their table, and the Huffman code below them |
 | `http/message` | What every version of HTTP shares: requests, responses, fields, media types, preferences, ranges, tags and dates |
-| `http/qpack` | The packed fields of HTTP/3, with a table that both sides fill and streams that wait for it |
 | `id/snowflake` | 64-bit ids. Give one writer exclusive use of a machine number and keep the layout fixed. Use `maker layout machine None` only for a new machine. Durably reserve each id from `Made` **before** sharing it, then use the returned maker. Restart with `maker layout machine (Some last)` using the highest reserved id, even after a crash. If the record is lost, retire the machine number. An invalid machine gives `NoMachine`, a mismatched id gives `WrongMachine`, and `TooEarly` tells you when to retry after a clock rollback or an exhausted sequence |
 | `id/ulid` | ULIDs, also in strict order within a millisecond. A time that does not fit fails with `UlidTime` |
 | `id/uuid` | UUIDs from chance (4), from names (3 and 5), from the time and in order (7) and of your own (8), and the time inside one. A time that does not fit fails with `UuidTime` |
-| `language/c` | Bind [reviewed C packages](native.md) to ports with `c⟦…⟧`, `Handle`, `NativeError` and `Refused` |
+| `language/c` | **Unstable.** Bind [reviewed C packages](native.md) to ports with `c⟦…⟧`, `Handle`, `NativeError` and `Refused` |
 | `language/code` | What a reader gives when it writes code instead of data, as `layout` does |
 | `language/css` | CSS: `read_css` and `css_text` for a tree of rules, `read_contents` for a `style` attribute, `css_values` for a value, `token_at` for tokens one by one, and `nth` and `character_ranges` for the two notations that need care |
 | `language/entities` | `named_character` for the names in `&name;` |
@@ -263,7 +273,6 @@ be attached instead. A lone `-` is allowed.
 | `language/html/tokens` | `tokens` for text, `tokenizer` for a stream of pieces, `attribute` for a start tag |
 | `language/html/tree` | `read_html` for documents, `read_fragment` for an element’s contents, `html_of` to write a tree |
 | `language/markdown/html` | `markdown_html`, and `safe_markdown_html` for text from others, which leaves out raw HTML and links that run code |
-| `language/markdown/letters`, `language/markdown/parts` | What the reader is made of: marks, gaps and folded letters of Unicode, and the ends of links, tags and labels |
 | `language/markdown/text` | `markdown_text` writes the tree as Markdown again |
 | `language/markdown/tree` | Markdown as a tree: `read_markdown` with GitHub's tables, strikethrough, task lists and bare links, `read_commonmark` without them, and `plain_words` |
 | `language/sql` | `sql⟦ … ⟧` for PostgreSQL, with every value kept apart from the text |
@@ -290,6 +299,7 @@ be attached instead. A lone `-` is allowed.
 | `protocol/mqtt` | MQTT 3.1.1 and 5: packets, topics, and delivery at each level. Start with `session` for MQTT 3 or `session_for V5` for MQTT 5. MQTT 3 answers unknown packet ids without a reason code. Its `send` returns `None` for an invalid topic, an oversized message or properties. Its writer refuses properties, including wills, with `BadPacket` |
 | `protocol/mysql` | MySQL as a state machine: login, also with the password sealed by the server's key (`seal`), queries, prepared statements, and values as text and as bytes |
 | `protocol/oauth` | OAuth 2 and OpenID Connect for both sides: asking with PKCE, every grant, tokens, devices, discovery and proofs of a key |
+| `protocol/options` | Choices shared across protocols for passwords, stream endings and early data |
 | `protocol/postgres` | PostgreSQL: login, simple and prepared queries, copying, notices, and values as text and as bytes |
 | `protocol/redis` | Redis: commands, and replies in RESP2 and RESP3 |
 | `protocol/smtp` | SMTP for both sides: commands, replies and the content of mail |
@@ -297,10 +307,10 @@ be attached instead. A lone `-` is allowed.
 | `protocol/url` | Addresses on the web by RFC 3986: reading, writing, and following one from another |
 | `protocol/webauthn` | Passkeys: the options for the browser, and checking new keys and logins |
 | `protocol/websocket` | WebSocket for both sides over HTTP/1 and HTTP/2, with compression, and its frames by themselves |
+| `quic/header` | Read packet headers to route datagrams to connections |
+| `quic/settings` | Transport parameters, their defaults and congestion control |
 | `quic/connection` | QUIC 1 and 2 for both sides without sockets or clocks: datagrams and the time go in, and events, datagrams and the next deadline come out. Streams, messages, early content, new keys, and moving to another address |
-| `quic/packet`, `quic/frame`, `quic/varint` | The bytes of QUIC: protected packets, retry and version answers, frames and transport parameters |
-| `quic/recovery`, `quic/stream` | What was lost, how fast to send with Reno or Cubic, and streams put together from pieces |
-| `ssh/cipher`, `ssh/wire` | The parts below: sealed packets, and fields as bytes |
+| `ssh/algorithms` | Choose ciphers and message authentication codes for SSH |
 | `ssh/connection` | SSH 2 for both sides over any stream: `connect`, `serve`, `read_more`, logging in with keys, passwords and questions, channels with windows, requests, tunnels and new keys. Whom to trust and whom to let in is up to you |
 | `ssh/keys` | OpenSSH keys: reading and writing the files, also locked with a password, lines and fingerprints, signing and checking |
 | `ssh/sftp` | The messages of SFTP 3 for both sides, as values and as bytes |
@@ -326,11 +336,11 @@ be attached instead. A lone `-` is allowed.
 | `text/regex` | `regex⟦ … ⟧`, matches with groups, and replacing |
 | `text/saslprep` | SASLprep (RFC 4013): the one form of a user name or password, or nothing when it has characters that are not allowed |
 | `text/sentences` | The sentences of a text |
-| `text/tables/breaks`, `text/tables/cases`, `text/tables/collation`, `text/tables/normal`, `text/tables/properties`, `text/tables/stages` | The tables of Unicode 18.0, packed, and how to look in them |
+| `text/tables/stages` | Pack and look up Unicode properties in stages, also used by paint |
 | `text/template` | Mustache templates over JSON values, with partials, other delimiters and parents with blocks |
 | `text/text` | Splitting, trimming, padding, replacing and cases |
 | `text/unicode` | Category, script, width, number and other properties of a character, and upper, lower, title and folded case of a text, also for Turkic languages |
-| `text/words` | The words of a text by the rules of Unicode, with or without what stands between them |
+| `text/words` | `word_pieces` splits the words of a text by the rules of Unicode, with or without what stands between them |
 | `time/calendar` | Days as numbers and back, weekdays, ISO weeks, the nth weekday of a month, Easter, and adding months, days and time |
 | `time/cron` | Schedules of five fields and the next time they are due, also when the clocks change |
 | `time/date` | Moments, dates and ISO 8601 |
@@ -339,9 +349,9 @@ be attached instead. A lone `-` is allowed.
 | `time/iso8601` | Days, moments, periods and spans read and written by ISO 8601 and RFC 3339 |
 | `time/zone` | Time zones from the files of the system or from a rule: the offset at a moment, local times that come twice or never, and the next change |
 | `tls/certified` | Usual settings for TLS, judging the other side by X.509 certificates, and your own identity from PEM |
+| `tls/config` | TLS identities, key exchange, resumption and negotiated settings |
 | `tls/connection` | TLS 1.3 and 1.2 for both sides over any stream: `connect`, `serve`, `read_more`, `send`, `close`, new keys, and keys to `export` |
-| `tls/handshake` | The TLS 1.3 handshake without records, as QUIC needs it: certificates of both sides, ALPN, tickets and early content. Who is trusted is a function you give |
-| `tls/older`, `tls/message`, `tls/schedule` | The parts below: the TLS 1.2 handshake, the messages as bytes, and how keys come from one another |
+| `tls/schedule` | TLS cipher suites and the key schedule |
 
 The first line of each file in `src/std` lists what it gives, and the laws in it say what each function does.
 
@@ -566,6 +576,11 @@ guests_named : Maybe Text × List ℤ → Query
 A reader is an ordinary function, so a program can have its own. `grammar.md` says how one works, and how its text is laid out.
 
 ## HTTP requests
+
+`url_decoded` and `query_from` follow the permissive WHATWG rule for percent
+escapes. An incomplete or invalid escape stays literal. If the resulting bytes
+are not UTF-8, `url_decoded` returns its input. Only `query_from` treats a
+plus sign as a space before decoding each key and value.
 
 `http.fetch url` gets a text response over HTTP or HTTPS. Like `ask_for` and `ask_bytes`, it uses `http.defaults`. The whole exchange gets 30 seconds, the response body at most 10 MiB. There is no shared pool. Redirects come back as responses. All destinations, including local addresses, are allowed. For user-supplied URLs, set a rule that checks both the URL and the actual address.
 
