@@ -1,26 +1,102 @@
 # Changes
 
-## Unreleased
+## 0.2.0
 
-- **Breaking change.** A guard cannot use a `where` name that also has an outer meaning.
-  Rename the binding to make the choice explicit. See `heron explain GUARD_SHADOWED`.
-- Use `aside` to run expensive pure work while other scripts continue.
-- `http.start_server` limits open connections and `http.stop_server` lets running requests finish up to a deadline.
-- Decimal comparisons no longer expand distant scales. Decimal readers
-  check the scale before arithmetic, and `checked_decimal` lets you set
-  [your own limits](std.md#exact-decimals). Arithmetic and printing keep
-  their existing types. Give `with_digits` a positive precision.
-- Snowflake makers now take the last reserved id. Use `None` only for a
-  new machine. Save each id before sharing it and pass `Some last` after
-  a restart. See [the library guide](std.md) for the storage rules.
-- For LZ4 and Snappy, use framed `pack` for large inputs. A single
-  `pack_block` now returns `TooLarge` above 2³¹ − 1 bytes. Zstandard uses
-  raw blocks beyond that limit and keeps the full frame length.
-- The MQTT 3 writer returns `BadPacket` for MQTT 5 properties, including
-  those on a will. Use `session_for V5` to send them. The default MQTT 3
-  session now answers unknown packet ids without MQTT 5 reason codes.
-- Running `heron fmt` from a parent directory now finds guest readers
-  and their packages in nested projects.
+### Breaking changes since 0.1.0
+
+- **Guards.** If a name in `when` has both an outer meaning and a `where`
+  binding, you now get `GUARD_SHADOWED`. Run `heron fix --check` to preview
+  the rename and `heron fix` to apply it. The guard keeps using the outer
+  value, as in 0.1.0. To test the local value instead, use its new name
+  in the guard too.
+- **Snowflake IDs.** Give `maker` a third argument. Use `None` only for a
+  new machine number. Keep one writer per number and the same layout.
+  Save each ID durably before sharing it. Restart with `Some last`, using
+  the highest reserved ID, so a restart in the same tick cannot repeat it.
+  Handle `WrongMachine` if the ID belongs to another machine. If you cannot
+  recover the last ID, retire that machine number.
+- **Decimal precision.** Give `with_digits` a positive count. Change a
+  parameter that holds the count from `ℤ` to `1‥` or check it is at least
+  one before calling. Decimal arithmetic and printing keep their types.
+- **LZ4 and Snappy.** A single `pack_block` now fails with `TooLarge` above
+  2,147,483,647 input bytes. Handle or propagate `BadPack` from
+  `std/compress/output`. If the reader accepts framed data, use `pack`
+  to split large inputs into blocks.
+- **MQTT 3.** `packet_bytes V3` returns `BadPacket` for fields MQTT 3
+  cannot send. Remove properties, including those on wills, use zero for
+  publish acknowledgements and disconnect reasons, and omit individual
+  unsubscribe results. Match the connection and writer versions. For
+  MQTT 5 properties or enhanced authentication, use `session_for V5` and
+  `packet_bytes V5`. The default `session` uses MQTT 3 and `send` returns
+  `None` for messages it cannot write.
+- **HTTP server ports.** If you list the ports for `http.serve` or
+  `http.serving` individually, add `finish_sending` and `finish_receiving`
+  from `std/system/tcp` or use the `http.Server` group. Code that already
+  uses the group needs no edit.
+
+### What's new
+
+- [`aside`](core.md#starting) runs a pure calculation while other scripts
+  continue. Put the work inside the function you pass to `aside`. Up to
+  four calculations can run at once per scheduler. If you freeze your own
+  native runtime, [rebuild it](native.md#freeze-a-package) so workers stop
+  before C cleanup.
+- [`http.start_server`](std.md) limits open connections and replies with 503
+  when full. `http.stop_server` closes idle connections and gives active
+  requests a deadline to finish.
+  The [Links service](service.md#deploy-and-upgrade) uses both server calls
+  and runs password hashing with `aside`.
+- A guard can use its rule's [`where` bindings](grammar.md#measures).
+  Bindings it needs run before the guard starts. Handle a zero divisor in
+  an earlier rule if a binding divides by it.
+- A [choice](grammar.md#reading-order) on a pure expression that can fail
+  can now select a task. Only the selected task runs.
+- Give `heron check` or `heron lint` several projects at once. Each uses
+  its own packages and native target.
+
+Save this as `square.heron`. The guard shares the digits with the result.
+The choice runs the calculation only if the argument is a whole number.
+
+```heron
+use std/number/integer (whole)
+
+label : ℤ → Text
+  n  ↦ digits   when scalars digits ≤ 6   where digits = decimal n
+  _  ↦ "too long"
+
+main : List Text → Task 𝟙 needs print
+  args ⇒
+    text ← whole (join args "") ▷ (n ↦ aside (_ ↦ label (n^2)); ✗ _ ↦ answer "give a number")
+    ← (text ⧺ "\n") @ print
+```
+
+These print `144`, `too long` and `give a number`, respectively.
+
+```sh
+heron run square.heron 12
+heron run square.heron 1000
+heron run square.heron abc
+```
+
+### Fixes
+
+- [Decimal](std.md#exact-decimals) comparisons avoid expanding distant
+  scales. Printing wide values uses less memory. Decimal readers and
+  the Arrow and Parquet writers now check scale limits. Use
+  `checked_decimal` to set your own bounds on user input.
+- Zstandard keeps the full frame length for large inputs and switches to
+  raw blocks at 2 GiB. LZ4 checks declared frame sizes and Snappy rejects
+  lengths that do not fit in 32 bits.
+- MQTT 3 sessions answer unknown packet IDs without MQTT 5 reason codes.
+- `heron fmt` finds guest readers in nested projects with their own
+  packages. `heron test` runs the prelude's laws when you name it explicitly.
+- Method call suggestions keep the whole expression before the dot.
+  Editor diagnostics can open related declarations in the standard library.
+- Directory listings and file watches stay within the bytes returned by
+  the operating system.
+- Release pages now use these notes. After publication, Heron checks the
+  public installation and build attestation on Debian, Ubuntu, Alpine
+  and Fedora.
 
 ## 0.1.0
 
