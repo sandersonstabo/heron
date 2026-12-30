@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
 import { build, compiler, new_path, run, run_beside, write_files } from "../heron.ts";
+import { built, profiles } from "../std/built.ts";
 import { assemble, driver_source } from "./inputs.ts";
 
 const observer = `#define _GNU_SOURCE
@@ -68,7 +69,22 @@ round : ℤ → Task 𝟙 needs print
     ← fault @ print
     ⇒ round (k - 1)
 
-main : List Text → Task 𝟙 needs print
+oversized : ℤ → ℤ
+  n ↦ item_at (freeze (array (2^36 + n) n)) 0
+
+main : List Text → Task 𝟙 needs print, sleep
+  ["memory", word] ⇒
+    job ← start (aside (_ ↦ oversized (scalars word)))
+    message ← wait job ▷ (n ↦ decimal n; ✗ Fault t ↦ t)
+    ← message @ print
+    answer ← aside (_ ↦ word ⧺ word)
+    ← answer @ print
+  ["stop", word] ⇒
+    job ← start (aside (_ ↦ oversized (busy 6000000 (scalars word))))
+    _ ← ended_within job 1
+    ← stop job
+    ← 100 @ sleep
+    ← word @ print
   ["aside", word] ⇒
     words ← aside (_ ↦ [word, decimal (busy 3003 1), word])
     ← join words ";" @ print
@@ -140,7 +156,19 @@ ${symbols.map((name) => name + ":").join("\n")}
   expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining(".preinit_array") });
 });
 
+const isolated = (exe: string, ending: string) => {
+  expect(run(exe, "", "memory", "ok")).toMatchObject({
+    status: 0, stdout: "[MEMORY_EXHAUSTED]: this program used all the memory it may have\nokok" + ending, stderr: "",
+  });
+  expect(run(exe, "", "stop", "ok")).toMatchObject({ status: 0, stdout: "ok" + ending, stderr: "" });
+};
+
+test.each(profiles)("isolates worker exhaustion in a static %s program", (profile) => {
+  isolated(built(source, profile), "");
+});
+
 const checked_program = (exe: string, profile: string) => {
+  isolated(exe, "closed\n");
   const answer = Array.from({ length: 400 }, (_, at) => {
     let n = at + 1;
     for (let k = 3003; k > 0; k--) n = (n * 31 + k) % 1000003;
