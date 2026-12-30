@@ -1,0 +1,153 @@
+gives accept, complete
+
+use std/language/html/stack
+use std/language/html/tokens (Token)
+use std/language/html/body (body, head_names, head_start, end_template, in_template)
+use std/language/html/tables (table_mode, spaces, flush_table)
+use std/language/html/foreign (dispatched)
+use std/language/html/quirks (compatibility)
+use std/language/html/doctype (blank)
+use std/text/text (characters, from_characters, without_start)
+use std/data/list (take_while, drop)
+
+accept : Builder × Token → Builder
+  b, Chars t  ↦ characters_in (b {newline = False}) (without_start t "\n" ▷ (Some s ↦ s; None ↦ t))
+      when b.newline
+  b, Chars t  ↦ characters_in b t
+  b, t        ↦ send (b {newline = False}) t
+
+characters_in : Builder × Text → Builder
+  b, ""  ↦ b
+  b, t   ↦ send b (Chars t)   when b.mode = InBody ∨ b.mode = InText ∨ (adjusted b).space ≠ Normal
+  b, t   ↦ take_while cs blank ▷ (
+      [] ↦ send b (Chars t);
+      ws ↦ send b (Chars t) when #ws = #cs;
+      ws ↦ send (send b (Chars (from_characters ws))) (Chars (from_characters (drop cs (#ws)))))
+      where cs = characters t
+
+send : Builder × Token → Builder
+  b, t ↦ dispatched b t ▷ (Accepted out ↦ out; Again out ↦ process out t 16)
+
+complete : Builder → Builder
+  b ↦ process (flush_table b) (End "") (cap + 16)
+
+process : Builder × Token × ℤ → Builder
+  b, _, n  ↦ b   when n ≤ 0
+  b, t, n  ↦ step b t ▷ (Accepted out ↦ out; Again out ↦ process out t (n - 1))
+
+step : Builder × Token → Result
+  b, t                           ↦ text_mode b t            when b.mode = InText
+  b, t                           ↦ table_mode b t           when b.mode = InTableText
+  b, End ""                      ↦ Again (end_template b)   when has_template b
+  b, Doctype name pub sys valid  ↦ Accepted
+      (append (b {mode = BeforeHtml, compatibility = compatibility name pub sys valid})
+          (Leaf (Doctype name pub sys valid)))
+      when b.mode = Initial
+  b, Doctype _ _ _ _             ↦ Accepted b
+  b, Comment t                   ↦ Accepted (comment b (Leaf (Comment t)))
+  b, Instruction n t             ↦ Accepted (comment b (Leaf (Instruction n t)))
+  b, t                           ↦ b.mode ▷ (
+      InBody             ↦ body b t;
+      Initial            ↦ before_html b t;
+      BeforeHtml         ↦ before_html b t;
+      BeforeHead         ↦ before_head b t;
+      InHead             ↦ head_mode b t;
+      InHeadNoscript     ↦ noscript b t;
+      AfterHead          ↦ after_head b t;
+      InTemplate         ↦ in_template b t;
+      AfterBody          ↦ trailer b t;
+      AfterAfterBody     ↦ trailer b t;
+      InFrameset         ↦ frameset b t;
+      AfterFrameset      ↦ frameset b t;
+      AfterAfterFrameset ↦ frameset b t;
+      _                  ↦ table_mode b t)
+
+comment : Builder × Item → Builder
+  b, item  ↦ b {after = item ∷ b.after}   when b.mode = AfterBody
+  b, item  ↦ b {outside = item ∷ b.outside}
+      when b.mode = AfterAfterBody ∨ b.mode = AfterAfterFrameset
+  b, item  ↦ append b item
+
+text_mode : Builder × Token → Result
+  b, Chars t  ↦ Accepted (append b (Leaf (Chars t)))
+  b, End ""   ↦ Again (pop (b {mode = b.original}))
+  b, _        ↦ Accepted (pop (b {mode = b.original}))
+
+before_html : Builder × Token → Result
+  b, Chars t           ↦ Accepted b   when spaces t
+  b, Start "html" a _  ↦ Accepted (insert (b {mode = BeforeHead}) "html" a)
+  b, End w             ↦ Accepted (b {mode = BeforeHtml})
+      when ¬ one_of w ["", "head", "body", "html", "br"]
+  b, _                 ↦ Again (insert (b {mode = BeforeHead}) "html" [])
+
+before_head : Builder × Token → Result
+  b, Chars t              ↦ Accepted b   when spaces t
+  b, Start "html" a self  ↦ body b (Start "html" a self)
+  b, Start "head" a _     ↦ Accepted (insert (b {mode = InHead, head = True}) "head" a)
+  b, End w                ↦ Accepted b   when ¬ one_of w ["", "head", "body", "html", "br"]
+  b, _                    ↦ Again (insert (b {mode = InHead, head = True}) "head" [])
+
+head_mode : Builder × Token → Result
+  b, Chars t               ↦ Accepted (append b (Leaf (Chars t)))   when spaces t
+  b, Start "html" a self   ↦ body b (Start "html" a self)
+  b, Start "head" _ _      ↦ Accepted b
+  b, Start "noscript" a _  ↦ Accepted (insert (b {mode = InHeadNoscript}) "noscript" a)
+  b, Start w a _           ↦ Accepted (head_start b w a)            when one_of w head_names
+  b, End "template"        ↦ Accepted (end_template b)
+  b, End "head"            ↦ Accepted (pop (b {mode = AfterHead}))
+  b, End w                 ↦ Accepted b   when ¬ one_of w ["", "body", "html", "br"]
+  b, _                     ↦ Again (pop (b {mode = AfterHead}))
+
+noscript : Builder × Token → Result
+  b, Chars t         ↦ head_mode b (Chars t)   when spaces t
+  b, Start w a self  ↦ head_mode b (Start w a self)
+      when one_of w ["html", "basefont", "bgsound", "link", "meta", "noframes", "style"]
+  b, Start w _ _     ↦ Accepted b              when w = "head" ∨ w = "noscript"
+  b, End "noscript"  ↦ Accepted (pop (b {mode = InHead}))
+  b, End w           ↦ Accepted b              when w ≠ "br" ∧ w ≠ ""
+  b, _               ↦ Again (pop (b {mode = InHead}))
+
+after_head : Builder × Token → Result
+  b, Chars t               ↦ Accepted (append b (Leaf (Chars t)))   when spaces t
+  b, Start "html" a self   ↦ body b (Start "html" a self)
+  b, Start "head" _ _      ↦ Accepted b
+  b, Start "body" a _      ↦ Accepted (insert (b {mode = InBody, frameset = False}) "body" a)
+  b, Start "frameset" a _  ↦ Accepted (insert (b {mode = InFrameset}) "frameset" a)
+  b, Start w a _           ↦
+      Accepted (remove_open (head_start (b {stack = pointer ∷ b.stack}) w a) (-1))
+      when one_of w head_names
+      where pointer = frame_of ((html "head" []) {id = -1}) False
+  b, End "template"        ↦ Accepted (end_template b)
+  b, End w                 ↦ Accepted b   when ¬ one_of w ["", "body", "html", "br"]
+  b, _                     ↦ Again (insert (b {mode = InBody}) "body" [])
+
+trailer : Builder × Token → Result
+  b, Chars t              ↦ body b (Chars t)   when spaces t
+  b, Start "html" a self  ↦ body b (Start "html" a self)
+  b, End "html"           ↦ Accepted (b {mode = AfterAfterBody})
+      when b.context = None ∧ b.mode = AfterBody
+  b, End "html"           ↦ Accepted b         when b.context ≠ None
+  b, End ""               ↦ Accepted b
+  b, _                    ↦ Again (b {mode = InBody})
+
+frameset : Builder × Token → Result
+  b, Chars t               ↦ from_characters (keep (characters t) blank) ▷ (
+      "" ↦ Accepted b;
+      ws ↦ body b (Chars ws))
+      when b.mode = AfterAfterFrameset
+  b, Chars t               ↦ append_spaces b (from_characters (keep (characters t) blank))
+  b, Start "html" a self   ↦ body b (Start "html" a self)
+  b, Start "noframes" a _  ↦ Accepted (head_start b "noframes" a)
+  b, End "html"            ↦ Accepted (b {mode = AfterAfterFrameset})   when b.mode = AfterFrameset
+  b, _                     ↦ Accepted b                                 when b.mode ≠ InFrameset
+  b, Start "frameset" a _  ↦ Accepted (insert b "frameset" a)
+  b, End "frameset"        ↦ pop b ▷ (
+      out ↦ Accepted (out {mode = AfterFrameset}) when b.context = None ∧ top out ≠ "frameset";
+      out ↦ Accepted out)
+      when top b ≠ "html"
+  b, Start "frame" a _     ↦ Accepted (void b "frame" a)
+  b, _                     ↦ Accepted b
+
+append_spaces : Builder × Text → Result
+  b, ""  ↦ Accepted b
+  b, t   ↦ Accepted (append b (Leaf (Chars t)))

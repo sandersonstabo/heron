@@ -1,0 +1,161 @@
+gives body, head_names, head_start, end_template, hidden, in_template, start_template
+
+use std/language/html/stack
+use std/language/html/tokens (Token, attribute)
+use std/language/html/foreign (foreign_tag)
+use std/language/html/formatting
+use std/language/html/doctype (blank)
+use std/text/text (lower, words, replace, characters)
+use std/data/list (every, drop)
+
+head_names = words "base basefont bgsound link meta noframes script style template title"
+
+blocks   = words
+    "address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer header hgroup main menu nav ol p search section summary ul"
+closable = words
+    "address article aside blockquote button center details dialog dir div dl fieldset figcaption figure footer header hgroup listing main menu nav ol pre search section select summary ul"
+marked   = ["applet", "marquee", "object"]
+
+hidden : Attributes → Bool
+  attrs ↦ attribute attrs "type" ▷ (Some t ↦ lower t = "hidden"; None ↦ False)
+
+start_template : Builder × Attributes → Builder
+  b, attrs ↦ marker
+      (insert (b {mode = InTemplate, templates = InTemplate ∷ b.templates, frameset = False})
+          "template" attrs)
+
+end_template : Builder → Builder
+  b  ↦ reset (clear_marker (close (b {templates = drop b.templates 1}) Anywhere ["template"]))
+      when has_template b
+  b  ↦ b
+
+head_start : Builder × Text × Attributes → Builder
+  b, "template", attrs  ↦ start_template b attrs
+  b, w, attrs           ↦ text_element b w attrs
+      when one_of w ["title", "style", "noframes", "script"]
+  b, w, attrs           ↦ void b w attrs
+
+in_template : Builder × Token → Result
+  b, Start w attrs _  ↦ Accepted (head_start b w attrs)   when one_of w head_names
+  b, Start w _ _      ↦ Again (b {mode = next, templates = next ∷ drop b.templates 1})
+      where next = w ▷ (
+                "col" ↦ InColumnGroup;
+                "tr"  ↦ InTableBody;
+                _     ↦ InRow when one_of w cells;
+                _     ↦ InTable when one_of w ["caption", "colgroup", "tbody", "tfoot", "thead"];
+                _     ↦ InBody)
+  b, End "template"   ↦ Accepted (end_template b)
+  b, End _            ↦ Accepted b
+  b, t                ↦ body b t
+
+body : Builder × Token → Result
+  b, Chars t                ↦ Accepted (body_text b (replace t "\u{0}" ""))
+  b, Start name attrs self  ↦ Accepted (opening b name attrs self)
+  b, End "html"             ↦ Again (b {mode = AfterBody})   when in_scope b "body"
+  b, End name               ↦ Accepted (closing b name)
+  b, Doctype _ _ _ _        ↦ Accepted b
+  b, t                      ↦ Accepted (append b (Leaf t))
+
+body_text : Builder × Text → Builder
+  b, ""  ↦ b
+  b, t   ↦
+      place (reconstruct (b {frameset = b.frameset ∧ every (characters t) blank})) (Leaf (Chars t))
+
+finish_p : Builder → Builder
+  b  ↦ close b Button ["p"]   when b.paragraphs > 0
+  b  ↦ b
+
+list_end : List Frame × List Text × ℤ → ℤ
+  [], _, _            ↦ 0
+  f ∷ rest, names, n  ↦ list_end rest names (n + 1)   when f.removed
+  f ∷ _, names, n     ↦ n   when one_of (tag_name f.tag) names
+  f ∷ _, _, _         ↦ 0   when special f.tag ∧ ¬ one_of (tag_name f.tag) ["address", "div", "p"]
+  _ ∷ rest, names, n  ↦ list_end rest names (n + 1)
+
+list_start : Builder × Text × Attributes → Builder
+  b, name, attrs ↦ insert (finish_p (pop_many (b {frameset = False}) n)) name attrs
+      where n = list_end b.stack (name = "li" ▷ (True ↦ ["li"]; False ↦ ["dt", "dd"])) 1
+
+in_select : Builder → Bool
+  b ↦ b.context ▷ (Some t ↦ tag_name t = "select"; None ↦ False)
+
+opening : Builder × Text × Attributes × Bool → Builder
+  b, "html", attrs, _       ↦ has_template b ▷ (True ↦ b; False ↦ merge_into b "html" attrs)
+  b, "body", attrs, _       ↦ merge_into (b {frameset = False}) "body" attrs
+      when in_stack b "body" ∧ ¬ has_template b
+  b, "frameset", attrs, _   ↦ insert
+      (fold (reverse b.after)
+          (b {mode = InFrameset, stack = drop b.stack (#b.stack - 1), after = []}) append)
+      "frameset" attrs
+      when b.frameset ∧ in_stack b "body"
+  b, w, _, _                ↦ b
+      when one_of w ["head", "body", "frameset", "frame"] ∨ one_of w table_parts
+  b, w, attrs, _            ↦ head_start b w attrs          when one_of w head_names
+  b, w, attrs, _            ↦ insert (finish_p b) w attrs   when one_of w blocks
+  b, w, attrs, _            ↦ finish_p b ▷ (prior ↦
+      insert (one_of (top prior) headings ▷ (True ↦ pop prior; False ↦ prior)) w attrs)
+      when one_of w headings
+  b, w, attrs, _            ↦ insert (finish_p (b {newline = True, frameset = False})) w attrs
+      when one_of w ["pre", "listing"]
+  b, "form", _, _           ↦ b                             when b.form ≠ None ∧ ¬ has_template b
+  b, "form", attrs, _       ↦ insert (finish_p b) "form" attrs ▷ (opened ↦ has_template b ▷ (
+      True  ↦ opened;
+      False ↦ opened {form = Some opened.serial}))
+  b, w, attrs, _            ↦ list_start b w attrs          when one_of w ["li", "dt", "dd"]
+  b, "plaintext", attrs, _  ↦ insert (finish_p b) "plaintext" attrs
+  b, "button", attrs, _     ↦
+      insert (reconstruct (close (b {frameset = False}) Ordinary ["button"])) "button" attrs
+  b, w, attrs, _            ↦ formatted b w attrs           when one_of w formatting
+  b, w, attrs, _            ↦ marker (insert (reconstruct (b {frameset = False})) w attrs)
+      when one_of w marked
+  b, "table", attrs, _      ↦ insert (prior {mode = InTable, frameset = False}) "table" attrs
+      where prior = b.compatibility = Quirks ▷ (True ↦ b; False ↦ finish_p b)
+  b, "image", attrs, _      ↦ void (reconstruct (b {frameset = False})) "img" attrs
+  b, w, attrs, _            ↦ void (reconstruct (b {frameset = False})) w attrs
+      when one_of w ["area", "br", "embed", "img", "keygen", "wbr"]
+  b, w, _, _                ↦ b   when (w = "input" ∨ w = "select") ∧ in_select b
+  b, "input", attrs, _      ↦ void
+      (reconstruct (close (b {frameset = b.frameset ∧ hidden attrs}) Ordinary ["select"])) "input"
+      attrs
+  b, w, attrs, _            ↦ void b w attrs   when one_of w ["param", "source", "track"]
+  b, "hr", attrs, _         ↦ finish_p (b {frameset = False}) ▷ (prior ↦
+      void (in_scope prior "select" ▷ (True ↦ implied prior ""; False ↦ prior)) "hr" attrs)
+  b, "textarea", attrs, _   ↦ text_element (b {newline = True, frameset = False}) "textarea" attrs
+  b, "xmp", attrs, _        ↦
+      text_element (reconstruct (finish_p (b {frameset = False}))) "xmp" attrs
+  b, "iframe", attrs, _     ↦ text_element (b {frameset = False}) "iframe" attrs
+  b, "noembed", attrs, _    ↦ text_element b "noembed" attrs
+  b, "select", _, _         ↦ close b Ordinary ["select"]   when in_scope b "select"
+  b, "select", attrs, _     ↦ insert (reconstruct (b {frameset = False})) "select" attrs
+  b, w, attrs, _            ↦ insert (reconstruct (option_parent b w)) w attrs
+      when w = "option" ∨ w = "optgroup"
+  b, w, attrs, _            ↦
+      insert (implied b (one_of w ["rp", "rt"] ▷ (True ↦ "rtc"; False ↦ ""))) w attrs
+      when one_of w ["rb", "rp", "rt", "rtc"] ∧ in_scope b "ruby"
+  b, w, attrs, _            ↦ insert b w attrs              when one_of w ["rb", "rp", "rt", "rtc"]
+  b, "math", attrs, self    ↦ foreign_tag (reconstruct b) Formula "math" attrs self
+  b, "svg", attrs, self     ↦ foreign_tag (reconstruct b) Vector "svg" attrs self
+  b, w, attrs, _            ↦ insert (reconstruct b) w attrs
+
+option_parent : Builder × Text → Builder
+  b, w  ↦ implied b (w = "option" ▷ (True ↦ "optgroup"; False ↦ ""))   when in_scope b "select"
+  b, _  ↦ pop b   when top b = "option"
+  b, _  ↦ b
+
+closing : Builder × Text → Builder
+  b, "template"  ↦ end_template b
+  b, "body"      ↦ b {mode = AfterBody}                  when in_scope b "body"
+  b, w           ↦ b   when one_of w ["body", "html", ""]
+  b, "form"      ↦ close b Ordinary ["form"]             when has_template b
+  b, "form"      ↦ b.form ▷ (
+      Some id ↦ remove_open (implied (b {form = None}) "") id when scoped_id b Ordinary id > 0;
+      _       ↦ b {form = None})
+  b, "p"         ↦ finish_p b   when b.paragraphs > 0 ∧ in_set b Button ["p"]
+  b, "p"         ↦ void b "p" []
+  b, "li"        ↦ close b Listing ["li"]
+  b, w           ↦ close b Ordinary [w]   when one_of w closable ∨ w = "dd" ∨ w = "dt"
+  b, w           ↦ close b Ordinary headings             when one_of w headings
+  b, w           ↦ adopted b w                           when one_of w formatting
+  b, w           ↦ clear_marker (close b Ordinary [w])   when one_of w marked ∧ in_scope b w
+  b, "br"        ↦ void (reconstruct (b {frameset = False})) "br" []
+  b, w           ↦ close b Generic [w]
