@@ -1,0 +1,101 @@
+gives Draft ⊎, Filter ⊎, Credentials ⊎, draft, filter, credentials, field, parameter, number, valid,
+    normalized, safe_url, page_size, offset, tag_list
+
+use std/text/text
+use std/data/list as lists
+use std/number/integer (whole)
+use std/protocol/http (Request, header, query_from)
+use std/protocol/url (url_from)
+use std/format/json as json
+
+Draft       = Draft {url : Text, title : Text, note : Text, tags : Text}
+Filter      = Filter {page : ℤ, tag : Text, query : Text, trash : Bool}
+Credentials = Credentials {name : Text, password : Text}
+
+page_size = 20
+
+field : List (Text × Text) × Text → Text
+  pairs, name ↦ keep pairs (key, _ ↦ key = name) ▷ ([(_, value)] ↦ value; _ ↦ "")
+
+parameter : Request × Text → Text
+  request, key ↦ header request.headers key ▷ (Some value ↦ value; None ↦ "")
+
+number : Text → ℤ
+  value ↦ whole value ▷ (n ↦ n when n > 0 ∧ n ≤ 9223372036854775807; _ ↦ 0; ✗ _ ↦ 0)
+
+offset : ℤ → ℤ
+  page  ↦ (page - 1) * page_size   when page ∈ 1‥100000000
+  _     ↦ 0
+
+law offset
+  ∀ page : 1‥99999999. offset (page + 1) = offset page + page_size
+  ∀ page. offset page ≥ 0 ∧ offset page mod page_size = 0
+
+filter : Request → Filter ✗ Text
+  request ↦ checked_filter (Filter page tag query (field pairs "trash" = "1"))
+      where pairs = request.query,
+            tag   = lower (trim (field pairs "tag")),
+            query = trim (field pairs "q"),
+            page  = field pairs "page" ▷ ("" ↦ 1; value ↦ number value)
+
+checked_filter : Filter → Filter ✗ Text
+  f  ↦ f   when f.page ∈ 1‥100000000 ∧ valid f.query 200 ∧ valid f.tag 40
+  _  ✗ "Check the page number, tag and search length."
+
+valid : Text × ℤ → Bool
+  value, size ↦ scalars value ≤ size
+      ∧ lists.every (characters value) (c ↦ code c ≥ 32 ∨ c = '\t' ∨ c = '\n' ∨ c = '\r')
+
+safe_url : Text → Bool
+  value ↦ url_from value ▷ (
+      url ↦ (url.scheme = "https" ∨ url.scheme = "http")
+          ∧ url.user = None
+          ∧ url.host ≠ None
+          ∧ url.host ≠ Some "";
+      ✗ _ ↦ False)
+
+tag_list : Text → List Text
+  tags ↦ lists.unique_by (keep (map (split tags ",") (tag ↦ lower (trim tag))) (t ↦ t ≠ "")) (t ↦ t)
+
+law tag_list
+  ∀ input. tag_list (join (tag_list input) ",") = tag_list input
+  ∀ input. tag_list (input ⧺ "," ⧺ input) = tag_list input
+
+normalized : Draft → Draft ✗ Text
+  d ↦ checked_draft d (tag_list d.tags)
+
+checked_draft : Draft × List Text → Draft ✗ Text
+  Draft url title note tags, labels  ↦ Draft (trim url) (trim title) note (join labels ",")
+      when valid url 2048
+          ∧ safe_url (trim url)
+          ∧ valid title 300
+          ∧ valid note 8000
+          ∧ valid tags 500
+          ∧ #labels ≤ 12
+          ∧ lists.every labels (t ↦ valid t 40 ∧ ¬ holds t "\n" ∧ ¬ holds t "\r")
+  _, _                               ✗ "Use an HTTP or HTTPS URL, up to 300 title characters, 8000 note characters and 12 short tags."
+
+body : Request → Text ✗ Text
+  request ↦ text_of_bytes request.content ▷ (Some text ↦ text; None ✗ "Use UTF-8.")
+
+draft : Request × Bool → Draft ✗ Text
+  request, True   ↦ json.decode (body request) shape ▷ (
+      value ↦ normalized value;
+      ✗ _   ✗ "Give url, title, note and tags as strings.")
+  request, False  ↦ normalized
+      (Draft (field fields "url") (field fields "title") (field fields "note")
+          (field fields "tags"))
+      where fields = query_from (body request)
+
+credentials : Request × Bool → Credentials ✗ Text
+  request, True   ↦ json.decode (body request) shape ▷ (
+      value ↦ checked value;
+      ✗ _   ✗ "Give a name and password.")
+  request, False  ↦ checked (Credentials (field fields "name") (field fields "password"))
+      where fields = query_from (body request)
+
+checked : Credentials → Credentials ✗ Text
+  Credentials name password  ↦ Credentials (lower (trim name)) password
+      when valid name 64 ∧ scalars (trim name) ≥ 3 ∧ valid password 256 ∧ scalars password ≥ 12
+  _                          ✗
+      "Use a name of 3 to 64 characters and a password of 12 to 256 characters."
