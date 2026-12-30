@@ -1,0 +1,105 @@
+# Install Heron
+
+Heron runs on **Linux x86-64**. Check with `uname -sm` and look for
+`Linux x86_64`. The release is a static executable with the standard library
+inside. The installer needs a POSIX shell, curl, a working CA certificate
+store, sha256sum and the usual Linux file utilities.
+
+## Install for your account
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sandersonstabo/heron/main/install.sh | sh
+```
+
+The [installer](../install.sh) downloads the latest stable release and checks
+its SHA-256 before putting it in `$HOME/.local/bin/heron`. It needs no root
+access. You can run it again after an interruption.
+
+If your shell cannot find Heron, add the following line to your shell profile
+and run it in the current shell too.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Check which copy you are running and read the built-in help.
+
+```sh
+command -v heron
+heron version
+heron help
+```
+
+To choose a version and a directory, pass the version to the shell and set
+`HERON_INSTALL` to a directory on your PATH.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sandersonstabo/heron/main/install.sh | HERON_INSTALL="$HOME/bin" sh -s -- 0.1.0
+```
+
+## Upgrade and remove
+
+`heron upgrade` looks for a newer stable release. To request a particular
+newer version, use `heron upgrade 0.1.0` with the number you want. A leading
+`v` is optional. Heron checks the download and replaces the running executable
+in its own directory. You need write access there and a mounted `/proc`.
+If a download or write fails, the previous copy remains usable. To go back
+to an older version, run the installer with that version.
+
+Only `upgrade` checks for compiler releases. `heron update` updates project
+[libraries](packages.md). Use `heron --version --json` to read the installed
+version in a script.
+
+To uninstall, remove the executable and any PATH entry you added only for
+Heron. Use your chosen directory if you changed the default.
+
+```sh
+rm "$HOME/.local/bin/heron"
+```
+
+## Verify a release
+
+The checksum detects incomplete or changed downloads. Both files come
+from the same release. To check build provenance separately, download
+`heron-linux-x86_64` and `heron-linux-x86_64.sha256` from the
+[release page](https://github.com/sandersonstabo/heron/releases) and use the
+GitHub CLI in that directory.
+
+```sh
+sha256sum -c heron-linux-x86_64.sha256
+gh attestation verify heron-linux-x86_64 --repo sandersonstabo/heron
+```
+
+Keep `HERON_RELEASES` unset to use GitHub. Setting it delegates trust for
+both the executable and its checksum to that HTTPS mirror. The updater uses
+system roots or the CA bundle named by `SSL_CERT_FILE`.
+
+## Build from source
+
+Start with Git, Node.js 24.11 or newer in the 24 series, and pnpm 11.
+The repository includes a bootstrap compiler. To build the same three
+stages as the release workflow, run the following in a Linux x86-64 shell.
+
+```sh
+git clone https://github.com/sandersonstabo/heron.git
+cd heron
+pnpm install --frozen-lockfile
+pnpm --silent library
+mkdir -p build
+bootstrap/heron build --features=x86-64 --profile=release src/main.heron build/A
+build/A build --features=x86-64 --profile=release src/main.heron build/heron
+build/heron build --features=x86-64 --profile=release src/main.heron build/R2
+cmp build/heron build/R2 && echo SAME
+build/heron version
+```
+
+`SAME` means the last two compilers are byte for byte identical. The release
+uses the baseline CPU target so it can run on other x86-64 machines.
+`build/heron help license` prints the licence and bundled data notices.
+
+## Before 1.0
+
+Versions have three numbers, major, minor and patch. Before 1.0, anything
+may change between minor versions, including syntax, libraries and command
+output. Patch releases are intended for compatible fixes. Read the
+[release notes](changes.md) for what changed before upgrading.
