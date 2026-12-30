@@ -60,7 +60,10 @@ const client = (encoding: string) => {
         general: { positionEncodings: encoding === "utf-8" ? ["utf-16", "utf-8"] : [] },
       },
     });
-    expect(reply.result).toMatchObject({ capabilities: { positionEncoding: encoding } });
+    expect(reply.result).toMatchObject({
+      capabilities: { positionEncoding: encoding },
+      serverInfo: { name: "Heron", version: expect.stringMatching(/^\d+\.\d+\.\d+/) },
+    });
     send("initialized", {});
   });
   const finish = Effect.gen(function* () {
