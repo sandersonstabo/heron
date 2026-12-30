@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- **Breaking change.** A guard cannot use a `where` name that also has an outer meaning.
+  Rename the binding to make the choice explicit. See `heron explain GUARD_SHADOWED`.
+
 ## 0.1.0
 
 This first release brings the compiler, tools and standard library together

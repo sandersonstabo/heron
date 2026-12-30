@@ -1,6 +1,8 @@
 gives compose, field_values, sends_result, same_declaration, Resolution, renewed, resolved, Item ⊎,
     takes_parts, resolve, resolving, ports_in, names_in, is_primitive
 
+use syntax/mention (bound_in)
+use finding (Certainty)
 use data/list
 use data/table
 use problem
@@ -9,7 +11,7 @@ use syntax/signature
 use syntax/parser (parse)
 use names/scope
 use names/similar
-use std/data/list (range)
+use std/data/list (range, find_first, flat_map, unique_by, zip)
 use std/text/text (drop, starts_with)
 
 Item      = Item Text Definition
@@ -19,7 +21,8 @@ Declared  = Arity ℤ ⊎ Group Visible (List Text)
 Expansion = Expansion {ports : List Text, groups : Table 𝟙}
 Facts     = Facts (Table Home) (Table Kind) (Table Declared) (Table (List Text)) (Table Reader)
 Reader    = Reader Visible Written ⊎ WithInputs Visible Text
-Names     = Names Visible Facts (List Text)
+Site      = (ℤ × Text)
+Names     = Names Visible Facts (List Site)
 
 passed = "⨟"
 
@@ -317,7 +320,7 @@ resolve_definition : Names × Definition → Maybe Definition ✗ Problem
   n, Page _ w reader params e  ↦ Some
       (page_definition (own_value n w) (read_type n reader)
           (try_map params (v, t ↦ (v, resolve_type n 0 [] t)))
-          (resolve_expr (with_names n (map params (v, _ ↦ v))) e))
+          (resolve_expr (with_names n (map params (v, _ ↦ (0, v)))) e))
   n, DataType at w params ss   ↦
       Some (DataType at (own_type n w) params (try_map ss (s ↦ resolve_summand n at params s)))
   n, Ports at _ ws             ↦ None   where _ = resolved_ports n at ws
@@ -398,11 +401,12 @@ resolve_sentence : Names × Sentence → Sentence ✗ Problem
       (try_map binders (Binder b w t ↦ Binder b w (t ▷ (
           Some type ↦ Some (resolve_type n b [] type);
           None      ↦ None))))
-      (with_runs inside (resolve_expr inside e)) (guard_with bound inside guard locals) locals sides
-      where names            = map binders (Binder _ w _ ↦ w),
-            _                = all_new at names,
+      (with_runs inside result) (guard_with bound inside guard locals [result]) locals sides
+      where names            = map binders (Binder b w _ ↦ (b, w)),
+            _                = all_new at (map names (_, w ↦ w)),
             bound            = with_names n names,
-            (locals, inside) = resolve_locals bound ls
+            (locals, inside) = resolve_locals bound ls,
+            result           = resolve_expr inside e
 
 with_runs : Names × Expr → Expr
   n, Binary at "=" a b  ↦ Binary at "=" (as_run n a) (as_run n b)
@@ -573,9 +577,9 @@ meant : Names × ℤ × Text × Written → Written ✗ Problem
       Some (WithInputs _ _)    ↦ t;
       Some _                   ✗
           Problem at "TYPE_CIRCULAR" ("the type `" ⧺ shown_name k ⧺ "` is defined by itself")
-          when contains seen k;
-      Some (Reader home inner) ↦
-          resolve_type (Names home (Facts homes kinds sizes labels readers) (k ∷ seen)) at [] inner)
+          when mentions seen k;
+      Some (Reader home inner) ↦ resolve_type
+          (Names home (Facts homes kinds sizes labels readers) ((at, k) ∷ seen)) at [] inner)
 
 has_members : ℤ × Maybe ℤ × Maybe ℤ → 𝟙 ✗ Problem
   at, Some low, Some high  ✗
@@ -633,14 +637,15 @@ resolve_rule : Names × Kind × Rule → Rule ✗ Problem
   _, _, Start e                            ✗
       Problem (place_of e) "RULE_INCOMPLETE" "a rule of a script or a port needs `⇒`"
   n, OfMachine, Transition at from input actions guard ls  ↦
-      Transition at state found (try_map actions (a ↦ resolve_action inside a))
-          (guard_with bound inside guard locals) locals
+      Transition at state found results
+          (guard_with bound inside guard locals (flat_map results action_values)) locals
       where state            = resolve_from n from,
             found            = resolve_pattern n input,
-            names            = names_in_from from ⧺ names_in input,
-            _                = all_new at names,
+            names            = names_in_from from ⧺ bound_in input,
+            _                = all_new at (map names (_, w ↦ w)),
             bound            = with_names n names,
-            (locals, inside) = resolve_locals bound ls
+            (locals, inside) = resolve_locals bound ls,
+            results          = try_map actions (a ↦ resolve_action inside a)
   _, _, Transition at _ _ _ _ _            ✗
       Problem at "RULE_MISPLACED" "only a machine can receive with `?`"
   _, _, Holding w ts                       ↦ Holding w ts
@@ -652,8 +657,8 @@ resolve_rule : Names × Kind × Rule → Rule ✗ Problem
 resolve_script : Names × ℤ × List Pattern × Maybe Expr × List Step → Rule ✗ Problem
   n, at, ps, guard, steps ↦ Script at (try_map ps (p ↦ resolve_pattern n p))
       (resolve_guard bound guard) (resolve_steps bound at steps)
-      where names = flatten (map ps names_in),
-            _     = all_new at names,
+      where names = flatten (map ps bound_in),
+            _     = all_new at (map names (_, w ↦ w)),
             bound = with_names n names
 
 resolve_rule_clause : Names × Clause → Clause ✗ Problem
@@ -676,7 +681,7 @@ resolve_steps : Names × ℤ × List Step → List Step ✗ Problem
           (resolve_handlers n at cs) ∷ resolve_steps (with_new n at p) at ss
 
 with_new : Names × ℤ × Pattern → Names ✗ Problem
-  n, at, p ↦ with_names n names   where names = names_in p, _ = all_new at names
+  n, at, p ↦ with_names n names   where names = bound_in p, _ = all_new at (map names (_, w ↦ w))
 
 resolve_handlers : Names × ℤ × List Clause → List Clause ✗ Problem
   _, _, []   ↦ []
@@ -700,9 +705,9 @@ resolve_ending : Names × Action → Action ✗ Problem
   n, Become e  ↦ Become (resolve_expr n e)
   n, a         ↦ resolve_action n a
 
-names_in_from : Maybe Pattern → List Text
+names_in_from : Maybe Pattern → List Site
   None    ↦ []
-  Some p  ↦ names_in p
+  Some p  ↦ bound_in p
 
 resolve_from : Names × Maybe Pattern → Maybe Pattern ✗ Problem
   _, None                   ↦ None
@@ -714,8 +719,8 @@ resolve_from : Names × Maybe Pattern → Maybe Pattern ✗ Problem
 resolve_claim : Names × Expr → Expr ✗ Problem
   n, Binary at "∧" a b                       ↦ Binary at "∧" (resolve_claim n a) (resolve_claim n b)
   n, Binary at "⊃" (Tag a w) e               ↦ Binary at "⊃" (Tag a w) (resolve_expr n e)
-  n, Binary at "⊃" (Apply b (Tag a w) es) e  ↦
-      Binary at "⊃" (Apply b (Tag a w) es) (resolve_expr (with_names n names) e)
+  n, Binary at "⊃" (Apply b (Tag a w) es) e  ↦ Binary at "⊃" (Apply b (Tag a w) es)
+      (resolve_expr (with_names n (zip (map es place_of) names)) e)
       where names = try_map es claimed_name,
             _     = all_new b names
   _, e  ✗ Problem (place_of e) "CLAIM_UNCLEAR"
@@ -737,7 +742,11 @@ resolve_action : Names × Action → Action ✗ Problem
   n, Fail e    ↦ Fail (resolve_expr n e)
   _, action    ↦ action
 
-with_names : Names × List Text → Names
+mentions : List Site × Text → Bool
+  [], _                ↦ False
+  (_, name) ∷ rest, w  ↦ name = w ∨ mentions rest w
+
+with_names : Names × List Site → Names
   Names v facts locals, ws ↦ Names v facts (ws ⧺ locals)
 
 all_new : ℤ × List Text → 𝟙 ✗ Problem
@@ -749,66 +758,118 @@ resolve_guard : Names × Maybe Expr → Maybe Expr ✗ Problem
   _, None    ↦ None
   n, Some e  ↦ Some (resolve_expr n e)
 
-guard_with : Names × Names × Maybe Expr × List Local → Maybe Expr ✗ Problem
-  bound, _, guard, []            ↦ resolve_guard bound guard
-  _, _, None, _                  ↦ None
-  bound, inside, Some e, locals  ↦ resolve_expr bound e ▷ (
-      found      ↦ Some found;
-      ✗ original ↦ resolve_expr inside e ▷ (
-          found ↦ Some
-              (given_locals bound locals found (needed_by (reverse locals) (free_names found) []));
-          ✗ _   ✗ original))
+action_values : Action → List Expr
+  Send e    ↦ [e]
+  Fail e    ↦ [e]
+  Become e  ↦ [e]
+  _         ↦ []
 
-free_names : Expr → List Text
-  Name _ ws       ↦ ws
+outcome_value : Outcome → Expr
+  Gives e  ↦ e
+  Fails e  ↦ e
+
+guard_with : Names × Names × Maybe Expr × List Local × List Expr → Maybe Expr ✗ Problem
+  _, inside, guard, [], _                 ↦ resolve_guard inside guard
+  _, _, None, _, _                        ↦ None
+  bound, inside, Some e, locals, results  ↦ Some (given_locals found early)
+      where found = resolve_expr inside e,
+            uses  = free_names found,
+            early = needed_by (reverse locals) uses [],
+            sites = flat_map early (Let _ p _ ↦ bound_in p),
+            _     = early ▷ (
+                [] ↦ ();
+                _  ↦ unambiguous bound locals uses results
+                    (any uses (_, w ↦ mentions sites w ∧ outer_meaning bound w = None)))
+
+outer_meaning : Names × Text → Maybe Spot
+  Names v _ locals, w ↦ find_first locals (_, name ↦ w = name) ▷ (
+      Some (at, _) ↦ Some (SameFile at);
+      None         ↦ find_value v w ▷ (
+          Some k ↦ Some (Within (file_in k) 0);
+          None   ↦ Some Nowhere
+              when contains primitives w ∨ is_trusted v ∧ contains system_primitives w;
+          None   ↦ Some Nowhere when any (names_seen v) (name ↦ starts_with name (w ⧺ "."));
+          None   ↦ None))
+
+unambiguous : Names × List Local × List Site × List Expr × Bool → 𝟙 ✗ Problem
+  _, [], _, _, _                             ↦ ()
+  n, Let _ p _ ∷ rest, uses, results, inner  ↦ find_first uses (_, w ↦
+          mentions sites w
+              ∧ outer_meaning n w ≠ None
+              ∧ ¬ any rest (Let _ q _ ↦ contains (names_in q) w))
+      ▷ (
+          Some (at, w) ✗ shadowed n at w sites rest results (inner ▷ (True ↦ uses; False ↦ []));
+          None         ↦ unambiguous (with_names n sites) rest uses results inner)
+      where sites = bound_in p
+
+shadowed : Names × ℤ × Text × List Site × List Local × List Expr × List Site → Problem
+  n, at, w, sites, rest, results, guard ↦ mended
+      (because (Problem at "GUARD_SHADOWED" ("`" ⧺ w ⧺ "` in this guard has two meanings")) [
+          Why "bound here by `where`" (SameFile binding),
+          Why
+              (outer = Nowhere ▷ (
+                  True  ↦ "also in scope outside this rule";
+                  False ↦ "already in scope here"))
+              outer])
+      (Rewrite ("rename the `where` binding to `" ⧺ new ⧺ "` and " ⧺ choice) Certain
+          (map changes (pos, _ ↦ Swap pos (pos + scalars w) new)))
+      where binding = find_first sites (_, name ↦ name = w) ▷ (Some (pos, _) ↦ pos; None ↦ at),
+            outer   = outer_meaning n w ▷ (Some spot ↦ spot; None ↦ Nowhere),
+            new     = w ⧺ "_local",
+            choice  = guard ▷ (
+                [] ↦ "keep the outer `" ⧺ w ⧺ "` in the guard";
+                _  ↦ "use it in the guard"),
+            refs    = guard ⧺ before_locals (reverse rest) (flat_map results free_names),
+            changes =
+                unique_by ((binding, w) ∷ keep refs (_, name ↦ name = w)) (pos, _ ↦ decimal pos)
+
+free_names : Expr → List Site
+  Name at ws      ↦ map ws (w ↦ (at, w))
   Apply _ f es    ↦ free_names f ⧺ flatten (map es free_names)
   Unary _ _ e     ↦ free_names e
   Binary _ _ a b  ↦ free_names a ⧺ free_names b
   Tuple _ es      ↦ flatten (map es free_names)
   Items _ es      ↦ flatten (map es free_names)
-  Choice _ cs     ↦ flatten
-      (map cs (Clause _ _ ps out guard ls ↦
-          keep
-              (before_locals (reverse ls) (out ▷ (Gives e ↦ free_names e; Fails e ↦ free_names e))
-                  ⧺ (guard ▷ (Some g ↦ free_names g; None ↦ [])))
-              (w ↦ ¬ any ps (p ↦ contains (names_in p) w))))
+  Choice _ cs     ↦ flat_map cs (Clause _ _ ps out guard ls ↦
+      keep
+          (before_locals (reverse ls)
+              (free_names (outcome_value out) ⧺ (guard ▷ (Some g ↦ free_names g; None ↦ []))))
+          (_, w ↦ ¬ any ps (p ↦ contains (names_in p) w)))
   _               ↦ []
 
-before_locals : List Local × List Text → List Text
+before_locals : List Local × List Site → List Site
   [], names                ↦ names
   Let _ p e ∷ rest, names  ↦
-      before_locals rest (free_names e ⧺ keep names (w ↦ ¬ contains (names_in p) w))
+      before_locals rest (free_names e ⧺ keep names (_, w ↦ ¬ contains (names_in p) w))
 
-needed_by : List Local × List Text × List Local → List Local
+needed_by : List Local × List Site × List Local → List Local
   [], _, needed                     ↦ needed
-  Let at p e ∷ rest, names, needed  ↦ any bound (w ↦ contains names w) ▷ (
-      True  ↦
-          needed_by rest (free_names e ⧺ keep names (w ↦ ¬ contains bound w)) (Let at p e ∷ needed);
+  Let at p e ∷ rest, names, needed  ↦ any bound (w ↦ mentions names w) ▷ (
+      True  ↦ needed_by rest (free_names e ⧺ keep names (_, w ↦ ¬ contains bound w))
+          (Let at p e ∷ needed);
       False ↦ needed_by rest names needed)
       where bound = names_in p
 
-given_locals : Names × List Local × Expr × List Local → Expr
-  Names _ _ outer, all, e, locals ↦ Binary at "▷" (Tuple at [])
-      (Choice at [Clause at False [Bind at marker] (Gives e) None locals])
-      where at     = place_of e,
-            names  = flatten (map all (Let _ p _ ↦ names_in p)),
-            marker = (any names (w ↦ contains outer w) ∨ repeated names ≠ None) ▷ (
-                True  ↦ "$condition";
-                False ↦ "$guard")
+given_locals : Expr × List Local → Expr
+  e, []      ↦ e
+  e, locals  ↦ Binary at "▷" (Tuple at [])
+      (Choice at [Clause at False [Bind at "$guard"] (Gives e) None locals])
+      where at = place_of e
 
 resolve_clause : Names × Clause → Clause ✗ Problem
   n, Clause at handles ps out guard ls ↦ Clause at handles (try_map ps (p ↦ resolve_pattern n p))
-      (resolve_outcome inside out) (guard_with bound inside guard locals) locals
-      where names            = flatten (map ps names_in),
-            _                = all_new at names,
+      result (guard_with bound inside guard locals [outcome_value result]) locals
+      where names            = flatten (map ps bound_in),
+            _                = all_new at (map names (_, w ↦ w)),
             bound            = with_names n names,
-            (locals, inside) = resolve_locals bound ls
+            (locals, inside) = resolve_locals bound ls,
+            result           = resolve_outcome inside out
 
 resolve_locals : Names × List Local → List Local × Names ✗ Problem
   n, []                 ↦ ([], n)
   n, Let at p e ∷ rest  ↦ (Let at (resolve_pattern n p) (resolve_expr n e) ∷ others, inside)
       where _                = all_new at (names_in p),
-            (others, inside) = resolve_locals (with_names n (names_in p)) rest
+            (others, inside) = resolve_locals (with_names n (bound_in p)) rest
 
 names_in : Pattern → List Text
   Bind _ w       ↦ [w]
@@ -913,7 +974,7 @@ at_home : Names × Visible → Names
 
 home_of : Names × Text × List Text → Maybe (Text × Home)
   Names v (Facts _ _ _ _ _) locals, w, seen  ↦ None
-      when contains locals w ∨ contains seen (value_key v w)
+      when mentions locals w ∨ contains seen (value_key v w)
   Names v (Facts homes _ _ _ _) _, w, _      ↦ find homes k ▷ (
       Some home ↦ Some (k, home);
       None      ↦ None)
@@ -946,12 +1007,12 @@ system_primitives = [
     "system_single", "system_double", "system_single_bits", "system_single_of_bits"]
 
 global_name : Names × ℤ × Text → Expr ✗ Problem
-  Names _ _ locals, at, w  ↦ Name at [w]   when contains locals w
+  Names _ _ locals, at, w  ↦ Name at [w]   when mentions locals w
   Names v _ locals, at, w  ↦ find_value v w ▷ (
       Some k ↦ Name at [k];
       None   ↦ Name at ["%" ⧺ w]
           when contains primitives w ∨ is_trusted v ∧ contains system_primitives w;
-      None   ✗ with_nearest v locals w
+      None   ✗ with_nearest v (map locals (_, name ↦ name)) w
           (Problem at "NAME_UNKNOWN" ("there is no value called `" ⧺ w ⧺ "`")))
 
 with_nearest : Visible × List Text × Text × Problem → Problem
@@ -1031,7 +1092,7 @@ resolve_expr : Names × Expr → Expr ✗ Problem
   n, Binary at w a b          ↦ resolve_binary n at w a b
 
 is_alias : Names × Text → Bool
-  Names v _ locals, t ↦ ¬ contains locals t
+  Names v _ locals, t ↦ ¬ mentions locals t
       ∧ find_value v t = None
       ∧ any (names_seen v) (name ↦ starts_with name (t ⧺ "."))
 
@@ -1041,7 +1102,7 @@ not_given : Names × ℤ × Text × Text → Problem
           ("the file used as `" ⧺ t ⧺ "` does not give `" ⧺ drop w 1 ⧺ "`"))
 
 is_aliased : Names × Text × Text → Bool
-  Names v _ locals, t, w ↦ ¬ contains locals t ∧ find_value v (t ⧺ w) ≠ None
+  Names v _ locals, t, w ↦ ¬ mentions locals t ∧ find_value v (t ⧺ w) ≠ None
 
 resolve_many : Names × List Expr → List Expr ✗ Problem
   n, es ↦ try_map es (e ↦ resolve_expr n e)
@@ -1109,3 +1170,13 @@ resolve_reader : Names × Expr → Expr ✗ Problem
 
 compose : ℤ × Expr × Expr → Expr ✗ Problem
   at, a, b ↦ function_of at (called_with at b [called_with at a [Name at [passed]]])
+
+law free_names
+  ∀ inner : Bool. free_names (Choice 0 [clause]) = (inner ▷ (
+      True  ↦ [(4, "x")];
+      False ↦ [(4, "x"), (3, "x")]))
+      where local  = Let 5 (Bind 5 "y") (Name 4 ["x"]),
+            clause =
+                Clause 1 False [Bind 1 "z"] (Gives (Name 2 ["y"])) (Some (Name 3 ["x"])) (inner ▷ (
+                    True  ↦ [local, Let 6 (Bind 6 "x") (Name 7 ["z"])];
+                    False ↦ [local]))
