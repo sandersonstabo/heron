@@ -334,6 +334,11 @@ result pairs the final accumulator with the number of lines scanned.
 needle selects every line. A needle containing LF selects none. The last
 line can end at the end of the buffer. A final LF adds no extra line.
 
+Counted repeats accept bounds through 1000. To prevent nested counts from
+exhausting memory, `regex_from` returns `RegexWrong` above 100,000 expanded
+steps. Each repeated copy counts, including optional branches and group
+markers. A literal pattern made with `literal` needs no such expansion.
+
 `literal t` in `std/text/regex` treats every character as itself. Use
 `regex_from t` for a pattern. Apply `ignoring_case` to either for single
 character case comparisons. Matches and captures keep the original spelling.
