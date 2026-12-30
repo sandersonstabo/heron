@@ -80,8 +80,8 @@ steps : Text → Task 𝟙 ✗ FileError needs open_at, write_at, read_at, file_
     ← (file, 5, bytes "world") @ write_at
     ← (file, 0, bytes "hello") @ write_at
     other ← (a, Reading) @ open_at
-    alone ← (file, True) @ lock_file
-    again ← (other, True) @ lock_file
+    alone ← (file, ExclusiveLock) @ lock_file
+    again ← (other, ExclusiveLock) @ lock_file
     ← file @ unlock_file
     part_ ← (other, 3, 100) @ read_at
     ← (file, 7) @ set_size
