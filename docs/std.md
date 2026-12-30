@@ -326,6 +326,10 @@ The first line of each file in `src/std` lists what it gives, and the laws in it
 
 ## Searching text
 
+`decoded_at buffer offset` in `std/data/bytes` returns a character and the
+number of bytes consumed, or `None` outside the buffer. It replaces each
+malformed UTF-8 subpart just as `lossy_text` does.
+
 Use `fold_matching_lines buffer needle initial step` in `std/data/bytes`
 to scan bytes without turning each line into text. The step receives the
 accumulator, line number starting at one and line bytes without LF. The
