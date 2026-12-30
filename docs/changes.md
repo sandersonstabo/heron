@@ -6,6 +6,20 @@
   Rename the binding to make the choice explicit. See `heron explain GUARD_SHADOWED`.
 - Use `aside` to run expensive pure work while other scripts continue.
 - `http.start_server` limits open connections and `http.stop_server` lets running requests finish up to a deadline.
+- Decimal comparisons work even when the decimal point is billions of
+  places away. Arithmetic and fixed-point output that would expand the
+  scale too far now return `TooManyPlaces`. Use `show_scientific` for
+  compact output and give `with_digits` a positive precision.
+- Snowflake makers now take the last reserved id. Use `None` only for a
+  new machine. Save each id before sharing it and pass `Some last` after
+  a restart. See [the library guide](std.md) for the storage rules.
+- For LZ4 and Snappy, use framed `pack` for large inputs. A single
+  `pack_block` now returns `TooLarge` above 2³¹ − 1 bytes. Zstandard uses
+  raw blocks beyond that limit and keeps the full frame length.
+- The MQTT 3 writer returns `BadPacket` for MQTT 5 properties, including
+  those on a will. Choose MQTT 5 to send them.
+- Running `heron fmt` from a parent directory now finds guest readers
+  and their packages in nested projects.
 
 ## 0.1.0
 
