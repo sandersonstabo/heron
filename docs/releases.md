@@ -7,19 +7,19 @@ worked on the previous release needs an edit, a library call changes its
 contract or a command changes incompatibly, increase the minor number and
 reset the patch to zero. Use a minor release for new features too.
 
-This release is 0.2.0. Some 0.1.0 guards now need a rename, and calls such
-as the Snowflake maker need an extra argument. Calling it 0.1.1 would
-promise compatibility to users who take patch updates.
+This release is 0.3.0. Library names and arguments change, so programs
+written for 0.2.0 may need `heron fix` and a few edits by hand. Calling it
+0.2.1 would promise compatibility to users who take patch updates.
 
-## Prepare 0.2.0
+## Prepare 0.3.0
 
-1. Compare the proposed release with `git log v0.1.0..HEAD` and review
+1. Compare the proposed release with `git log v0.2.0..HEAD` and review
    the diff for changes users need to know about.
-2. Rename `## Unreleased` to `## 0.2.0` in [Changes](changes.md). Lead
+2. Rename `## Unreleased` to `## 0.3.0` in [Changes](changes.md). Lead
    with breaking changes and how to migrate, then new features and fixes.
    Try every example. Link to guides relative to this directory. The release
    page adds the install command and beta notice.
-3. Change `current` in `src/tool/release.heron` to `"0.2.0"`. Update the
+3. Change `current` in `src/tool/release.heron` to `"0.3.0"`. Update the
    pinned installation and upgrade examples in [Install](install.md).
    Leave the old release notes and bootstrap compiler alone.
 4. With Node 24.11 or newer in the 24 series and pnpm 11, preview the notes
@@ -27,14 +27,14 @@ promise compatibility to users who take patch updates.
 
 ```sh
 pnpm install --frozen-lockfile
-node src/release/notes.ts v0.2.0
+node src/release/notes.ts v0.3.0
 pnpm build
 build/heron version
 pnpm test
 ```
 
 Check that the preview contains only the new section, that documentation
-links use `blob/v0.2.0/`, and that the compiler prints `heron 0.2.0`.
+links use `blob/v0.3.0/`, and that the compiler prints `heron 0.3.0`.
 Merge the release preparation and wait for Check to pass on main.
 
 ## Publish and verify
@@ -51,8 +51,8 @@ git show origin/main:src/tool/release.heron
 Once the commit and version are correct, publish by pushing just the tag.
 
 ```sh
-git tag -a v0.2.0 origin/main -m 'Heron 0.2.0'
-git push origin refs/tags/v0.2.0
+git tag -a v0.3.0 origin/main -m 'Heron 0.3.0'
+git push origin refs/tags/v0.3.0
 ```
 
 Watch Release in GitHub Actions. It checks the tagged tree, compares the
