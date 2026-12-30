@@ -71,8 +71,6 @@ describe("the reasons for a problem", () => {
   });
 
   test.each([
-    ["⇒ whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)", "⇒", "chosen =", "chosen = whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    ⇒ chosen"],
-    ["x ← whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    ! x", "←", "x ← chosen", "chosen = whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    x ← chosen\n    ! x"],
     ["⇒ whole key ▷ (✗ _ ↦ 0)", "⇒", "`!`", "! whole key ▷ (✗ _ ↦ 0)"],
     ["x ← whole key ▷ (✗ _ ↦ 0)\n    ! x", "←", "`=`", "x = whole key ▷ (✗ _ ↦ 0)\n    ! x"],
     ["⇒ whole key ▷ (✗ _ ⇒ answer 0)", "⇒", "n ↦ answer n", "chosen = whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)\n    ⇒ chosen"],

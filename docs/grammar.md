@@ -83,6 +83,7 @@ A script can use `⇒` and steps. The arrows `⇝` and `⇝¹` go with machine r
 ## Reading order
 
 - A parenthesis holds a choice when `↦`, `✗` or `⇒` appears in it outside any inner bracket. When a step handles a task, a rule in its choice may use `⇒` to run another task. Otherwise it holds a value or a tuple.
+- In `⇒ e ▷ (…)` and `x ← e ▷ (…)`, a task on the left runs first. Its rules handle the result. If `e` has a known ordinary type, even one that can fail, a choice with `↦` rules can instead give a task. Only the selected task runs. For example, `⇒ whole key ▷ (n ↦ answer n; ✗ _ ↦ answer 0)`. An arrow `⇒` inside a rule still requires a task on the left.
 - `.` and `{` bind tightest, so `f p.name` gives `f` the name, and `f p {age = 1}` gives it the changed `p`.
 - `¬` covers a whole comparison, so `¬ x = y` is `¬ (x = y)`.
 - `^` binds tighter than `-` before it, so `-x^2` is `-(x^2)`. It groups to the right.
