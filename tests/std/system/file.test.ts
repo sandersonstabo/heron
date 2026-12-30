@@ -1,5 +1,6 @@
-import { chmodSync, readFileSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Effect } from "effect";
 import { describe, expect, test } from "vitest";
 import { build_text, compiler, run, watched, write_files } from "../../heron.ts";
 
@@ -91,3 +92,28 @@ main : List Text → Task ℤ ✗ Text needs read_bytes, write_executable
   expect(statSync(path).mode & 0o777).toBe(0o700);
   expect(run(copy, "", copy, join(root, "missing", "file")).stderr).toContain("[FOLDER_MISSING]");
 });
+
+test("disk batches keep the opened root and refuse a link substituted below it", () => Effect.runSync(Effect.sync(() => {
+  const program = build_text(`use std/system/file
+
+main : List Text → Task 𝟙 ✗ Text needs disk_entry, disk_folders, rename, link, close_file, print
+  [path] ⇒
+    start ← bytes (path ⧺ "/start/") @ disk_entry ▷ (✗ code ✗ decimal code)
+    (root, _) = start
+    first ← (root, [bytes "."]) @ disk_folders
+    ← (path ⧺ "/base", path ⧺ "/moved") @ rename ▷ (✗ e ✗ explained e)
+    ← ("other", path ⧺ "/base") @ link ▷ (✗ e ✗ explained e)
+    ← (path ⧺ "/moved/sub", path ⧺ "/moved/kept") @ rename ▷ (✗ e ✗ explained e)
+    ← ("kept", path ⧺ "/moved/sub") @ link ▷ (✗ e ✗ explained e)
+    second ← (root, [bytes "kept", bytes "sub", bytes "sub/nested"]) @ disk_folders
+    ← root @ close_file ▷ (✗ e ✗ explained e)
+    ⇒ (first, second) ▷ (
+        [[OnDisk {kind = Folder}]], [[OnDisk {kind = Folder}], [Unreadable _ _], [Unreadable _ _]] ↦ "safe" @ print;
+        _ ✗ "wrong folder")
+  _ ⇒ ✗ "give a path"`, "build");
+  const path = write_files({ "base/sub/nested/data": "x", "other/kept/unexpected": "x" });
+  symlinkSync("base", join(path, "start"));
+  const result = run(program, "", path);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toBe("safe");
+})));

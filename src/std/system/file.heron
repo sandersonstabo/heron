@@ -1,9 +1,10 @@
 gives OpenFile, Access ⊎, Kind ⊎, FileFacts ⊎, open_at, read_at, map_at, map_file, write_at,
     write_executable, file_size, set_size, sync, lock_file, unlock_file, close_file, append_to,
     file_facts, link_facts, rename, make_folder, make_folders, remove_folder, link, link_target,
-    hard_link, set_mode, copy_file, folder_entries
+    hard_link, set_mode, copy_file, folder_entries, DiskEntry ⊎, disk_entry, disk_folders
 
-use std/data/array (array_of)
+use std/data/array (array_of, any_item)
+use std/inner/words (load16, load32, load64)
 use std/data/list (any, flat_map, repeated, sum)
 use std/system/path (folder_of)
 
@@ -329,34 +330,118 @@ copied_by_hand : ℤ × ℤ × Text → ℤ
 
 port folder_entries : Text → List (Text × Kind) ✗ FileError
   path ⇒
-    file  = usable path (system_restarted 2 [with_end path, 0x90000, 0])
-    found = each_entries path file []
-    _     = system_call 3 [file]
-    ! found
+    file            = usable path (system_restarted 2 [with_end path, 0x90000, 0])
+    (found, status) = directory_records file [] text_entry
+    _               = system_call 3 [file]
+    _               = usable path status
+    ! reverse found
 
-each_entries : Text × ℤ × List (Text × Kind) → List (Text × Kind) ✗ FileError
+text_entry : List (Text × Kind) × Array Byte × Kind × ℤ → List (Text × Kind)
+  found, name, kind, _ ↦ text_of_bytes name ▷ (None ↦ found; Some t ↦ (t, kind) ∷ found)
+
+directory_records : ∀ A. ℤ × A × (A × Array Byte × Kind × ℤ → A) → A × ℤ
   trust finishes
-  path, file, found  ↦ usable path (system_call 217 [file, system_as space, 65536]) ▷ (
-      0 ↦ reverse found;
-      n ↦ each_entries path file (entries_in space 0 n found))
+  file, found, add  ↦ system_restarted 217 [file, system_as space, 65536] ▷ (
+      n ↦ (found, n) when n ≤ 0;
+      n ↦ entries_in space 0 n found add ▷ (
+          next, 0 ↦ directory_records file next add;
+          problem ↦ problem))
       where space = system_space 65536
 
-entries_in : Text × ℤ × ℤ × List (Text × Kind) → List (Text × Kind)
-  shrinks _, at, end, _ ↦ end - at
-  space, at, end, found  ↦ at ≥ end ▷ (
-      True  ↦ found;
-      False ↦
-          system_number_in space (at + 16) 2 ▷ (size ↦
-          name_at space (at + 19) 0 ▷ (name ↦
-          entries_in space (at + size) end (name = "." ∨ name = ".." ∨ ¬ system_is_unicode name ▷ (
-              True  ↦ found;
-              False ↦ (name, kind_of (system_byte space (at + 18))) ∷ found)))))
+entries_in : ∀ A. Text × ℤ × ℤ × A × (A × Array Byte × Kind × ℤ → A) → A × ℤ
+  shrinks _, at, end, _, _ ↦ end - at
+  _, at, end, found, _        ↦ (found, 0)   when at ≥ end
+  space, at, end, found, add  ↦ system_number_in space (at + 16) 2 ▷ (
+      size ↦ (found, -5) when size < 20 ∨ at + size > end;
+      size ↦ name_end space (at + 19) (at + size) ▷ (
+          stop ↦ (found, -5) when stop ≥ at + size;
+          stop ↦ entries_in space (at + size) end
+              (name = [46] ∨ name = [46, 46] ▷ (
+                  True  ↦ found;
+                  False ↦ add found name (kind_of (system_byte space (at + 18)))
+                      (system_address space + at + 19)))
+              add
+              where name = part (bytes space) (at + 19) (stop - at - 19)))
 
-name_at : Text × ℤ × ℤ → Text
-  shrinks space, at, n ↦ system_size space - at - n
-  space, at, n  ↦ system_byte space (at + n) = 0 ▷ (
-      True  ↦ system_part space at n;
-      False ↦ name_at space at (n + 1))
+name_end : Text × ℤ × ℤ → ℤ
+  space, at, end  ↦ name_end space (at + 1) end   when at < end ∧ system_byte space at ≠ 0
+  _, at, _        ↦ at
+
+DiskEntry = OnDisk {
+                name : Array Byte,
+                kind : Kind,
+                blocks : ℕ,
+                modified : ℤ,
+                device : ℕ,
+                number : ℕ,
+                links : ℕ}
+          ⊎ Unreadable (Array Byte) ℤ
+
+port disk_entry : Array Byte → OpenFile × DiskEntry ✗ ℤ
+  path ⇒
+    file = disk_opened (-100) path 0x2a0000 0 ▷ (n ✗ -n when n < 0; n ↦ n)
+    held ← system_hold file
+    ! (OpenFile held (text_of_bytes path ▷ (Some t ↦ t; None ↦ "")), start_entry file path)
+
+start_entry : ℤ × Array Byte → DiskEntry
+  file, path ↦ entry ▷ (
+      OnDisk {kind = Link} ↦ inspected (-100) path (system_as (system_text (path ⧺ [0]))) 0 ▷ (
+          Unreadable name code ↦ Unreadable name code;
+          _                    ↦ entry);
+      _                    ↦ entry)
+      where entry = inspected file path (system_as "\0") 0x1100
+
+port disk_folders : OpenFile × List (Array Byte) → List (List DiskEntry)
+  OpenFile held _, paths ⇒
+    root ← system_file_behind held
+    ! root ▷ (
+        Some file ↦ map∥ paths (path ↦ contents file path);
+        None      ↦ map paths (_ ↦ [Unreadable [] 9]))
+
+disk_opened : ℤ × Array Byte × ℤ × ℤ → ℤ
+  _, path, _, _               ↦ -22   when any_item path (b ↦ b = 0)
+  base, path, flags, resolve  ↦
+      system_restarted 437 [base, system_as (system_text (path ⧺ [0])), system_as how, 24]
+      where how = system_pack
+                (system_little_bytes flags 8 ⧺ system_little_bytes 0 8
+                    ⧺ system_little_bytes resolve 8)
+
+contents : ℤ × Array Byte → List DiskEntry
+  base, path ↦ disk_opened base path 0xb0000 12 ▷ (
+      file ↦ [Unreadable [] (-file)] when file < 0;
+      file ↦ directory_records file [] (found, name, _, address ↦
+              inspected file name address 0x100 ∷ found)
+          ▷ (entries, status ↦ status < 0 ▷ (
+              True  ↦ Unreadable [] (-status) ∷ entries;
+              False ↦ entries)
+              where _ = system_call 3 [file]))
+
+inspected : ℤ × Array Byte × ℤ × ℤ → DiskEntry
+  file, name, address, flags ↦
+      system_restarted 332 [file, address, flags, 0x767, system_as space] ▷ (
+          0 ↦ from_stat name (bytes space);
+          n ↦ Unreadable name (-n))
+      where space = system_space 256
+
+from_stat : Array Byte × Array Byte → DiskEntry
+  name, b  ↦ Unreadable name 5   when #b < 144
+  name, b  ↦ OnDisk {
+      name,
+      kind = kind_of (residue (load16 b 28) / 4096),
+      blocks = residue (load64 b 48),
+      modified = signed seconds * 1000000000 + residue (load32 b 120),
+      device = residue (load32 b 136) * 2^32 + residue (load32 b 140),
+      number = residue (load64 b 32),
+      links = residue (load32 b 16)}
+      where seconds = residue (load64 b 112)
+
+law from_stat
+  ∀ n : 0‥0xffffffffffffffff, seconds : -100000‥100000, name : Array Byte.
+      from_stat name (array_of (map record (n ↦ n mod 256)))
+          = OnDisk name Plain n (seconds * 1000000000 + 39) (2^32 + 7) n 2
+      where record = repeated 0 16 ⧺ [2] ⧺ repeated 0 12 ⧺ [128, 0, 0] ⧺ system_little_bytes n 8
+                ⧺ repeated 0 8 ⧺ system_little_bytes n 8 ⧺ repeated 0 56
+                ⧺ system_little_bytes seconds 8 ⧺ [39] ⧺ repeated 0 15 ⧺ [1, 0, 0, 0, 7, 0, 0, 0]
 
 port write_executable : Text × Array Byte → 𝟙 ✗ FileError
   path, content ⇒ ! system_executable path (system_text content)
