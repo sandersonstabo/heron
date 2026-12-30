@@ -1,7 +1,9 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { build, watched, write_files } from "../heron.ts";
+import { build, run_beside, watched, write_files } from "../heron.ts";
 
 test("a server answers with pages, JSON and queries that keep values apart from code", async () => {
   const root = write_files({
@@ -191,4 +193,49 @@ test("a bounded server that stops lets an upload in progress finish", async () =
   upload.write("llo");
   expect(await ended).toMatch(/100 Continue\r\n\r\nHTTP\/1.1 200 [^]*connection: close\r\n\r\nquick$/u);
   expect(await server.until("\n")).toBe("finished");
+});
+
+test("HTTP policies bound a redirect chain, check reused destinations and free a timed out slot", async () => {
+  const root = write_files({ "client.heron": `use std/protocol/http
+
+show : Policy × Text → Task 𝟙 needs Client, print
+  policy, url ⇒
+    status ← ask_with policy "GET" url [] [] ▷ (Answer n _ _ ↦ n; ✗ HttpWrong n _ ↦ n)
+    ← decimal status ⧺ " " @ print
+
+main : List Text → Task 𝟙 needs Client, print
+  words ⇒
+    base = join words ""
+    pool ← connection_pool 1
+    policy = defaults {pool = Some pool, most = 4, redirects = 1, allowed = (url, _ ↦ url.path ≠ "/blocked")}
+    ← show (policy {redirects = 0}) (base ⧺ "/redirect")
+    ← show policy (base ⧺ "/redirect")
+    ← show policy (base ⧺ "/denied")
+    ← show policy (base ⧺ "/loop")
+    ← show policy (base ⧺ "/large")
+    ← show (policy {timeout = 150, most = 1000}) (base ⧺ "/slow")
+    ← show policy (base ⧺ "/ok")
+    ← close_pool pool
+` });
+  const bin = build(join(root, "client.heron"), "build");
+  const paths: string[] = [];
+  const peers: number[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? "";
+    paths.push(path);
+    peers.push(request.socket.remotePort ?? 0);
+    if (path === "/slow") {
+      const interval = setInterval(() => response.write("x"), 15);
+      response.once("close", () => clearInterval(interval));
+    } else if (path === "/large") response.end("12345");
+    else if (path === "/ok") response.end("1234");
+    else response.writeHead(302, { location: path === "/denied" ? "/blocked" : path === "/loop" ? "/loop" : "/ok" }).end();
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  const result = await run_beside(bin, "http://127.0.0.1:" + (address && typeof address === "object" ? address.port : 0));
+  server.close();
+  expect(result).toEqual({ status: 0, text: "302 200 403 310 413 408 200 " });
+  expect(paths).toEqual(["/redirect", "/redirect", "/ok", "/denied", "/loop", "/loop", "/large", "/slow", "/ok"]);
+  expect(new Set(peers.slice(0, 4)).size).toBe(1);
 });
