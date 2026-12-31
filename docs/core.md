@@ -414,7 +414,7 @@ Scripts take turns. A turn ends at a `←`, and never inside an expression, so w
 
 The caller starts alone and gets help when the work has lasted 0.1 ms, also in the middle of the first item, so a short list costs almost nothing extra. Each core has its own memory, and the results are moved to the caller's when all are done.
 
-Work inside work shares the same cores. When items use `map∥` themselves, free cores help there too, and the outermost list that still has items left gets help first. Everything together uses at most as many cores as the program may run on, and at most 16. Calls that are more than 256 deep inside each other get no more help.
+Work inside work shares the same cores. When items use `map∥` themselves, free cores help there too, and the outermost list that still has items left gets help first. An inner list asks for help after 0.5 ms. Everything together uses at most as many cores as the program may run on, and at most 16. Calls that are more than 256 deep inside each other get no more help.
 
 After a fault the items behind it no longer matter. They are not started, and a helper that is working on one stops at its next `map∥`.
 
