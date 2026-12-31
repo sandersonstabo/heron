@@ -11,7 +11,8 @@ use machine/model (Cpu, Ran)
 use machine/model as model
 use machine/program (Program, called)
 use data/table (find)
-use std/data/list (range)
+use std/data/list (range, every)
+use std/number/integer (smaller)
 use machine/settle (fixed_piece)
 use runtime/layout
 
@@ -22,9 +23,10 @@ ledger = map (rax ∷ pool) (r ↦ fixed_piece (stub_register "%drop" r) (then (
         fixed_piece "%space" space,
         fixed_piece "%unspace" unspace,
         fixed_piece "%pay" pay,
+        fixed_piece "%grow" (grown advised read_clock),
         fixed_piece "%exhausted" exhausted]
 
-least_madvised = 131072
+least_madvised = 524288
 
 new_stubs : ℤ → List Piece
   words  ↦ []   when words > 40
@@ -43,7 +45,7 @@ new_cell : ℤ → Code
       move rax r15,
       add_constant r15 (words * 8),
       compare_memory r15 r14 limit_place,
-      TailIf above "%exhausted",
+      TailIf above "%grow",
       give_back]
 
 lone_stub : ℤ → Code
@@ -54,6 +56,183 @@ lone_stub : ℤ → Code
       give_back]
 
 memory_fault = "[MEMORY_EXHAUSTED]: this program used all the memory it may have\n"
+
+grown : (ℤ → Code) × Code → Code
+  advise, clock ↦ sequence [
+      push rax,
+      push rcx,
+      push rdx,
+      push rsi,
+      push rdi,
+      push r11,
+      load rcx r14 end_place,
+      compare r15 rcx,
+      GoIf above 4,
+      next_step,
+      load rax r14 plain_place,
+      test_bits rax rax,
+      GoIf not_equal 2,
+      push rsi,
+      advise 14,
+      clock,
+      store r14 plain_place rax,
+      filled_ahead,
+      advise 23,
+      clock,
+      load rcx r14 plain_place,
+      subtract rax rcx,
+      pop rsi,
+      compare_constant rax slow_step,
+      GoIf above 1,
+      set_word r14 plain_place 0,
+      Go 3,
+      Mark 1,
+      advise 15,
+      Go 3,
+      Mark 2,
+      filled_ahead,
+      advise 23,
+      Mark 3,
+      pop r11,
+      pop rdi,
+      pop rsi,
+      pop rdx,
+      pop rcx,
+      pop rax,
+      give_back,
+      Mark 4,
+      add_constant rsp 48,
+      Tail "%exhausted"]
+
+noted_at = 1400
+clock_at = 1408
+
+noted : ℤ → Code
+  advice ↦ sequence [
+      constant rdx advice,
+      load rax r14 noted_at,
+      scaled_address rax rdx rax 3 0,
+      scaled_address rax rsi rax 3 0,
+      store r14 noted_at rax,
+      constant rax 7,
+      constant rcx 7,
+      constant r11 7]
+
+ticking : ℤ → Code
+  ticks ↦ sequence [
+      load rax r14 clock_at,
+      offset_address rdx rax ticks,
+      store r14 clock_at rdx,
+      constant rdx 7]
+
+growing : ℤ → Maybe (Program × ℤ)
+  ticks ↦ laid_out
+          [
+              fixed_piece "%grow" (grown noted (ticking ticks)),
+              fixed_piece "%exhausted" (then (constant rax 0x999) give_back)]
+          0x1000
+      ▷ (fill, places, _ ↦ fill places ▷ (
+          image ↦ find places "%grow" ▷ (Some at ↦ Some (Program image 0x1000 [], at); None ↦ None);
+          ✗ _   ↦ None))
+
+After = After {kept : Bool, limit : ℤ, noted : ℤ, plain : ℤ} ⊎ Exhausted ⊎ Failed
+
+ran_grown : ℤ × ℤ × ℤ × ℤ → After
+  ticks, plain, top, end ↦ growing ticks ▷ (
+      Some (program, at) ↦ called program cpu at 120 ▷ (
+          Done after ↦ model.register after rax = 0x999 ▷ (
+              True  ↦ Exhausted;
+              False ↦ (
+                      model.word_at after (0x30000 + limit_place),
+                      model.word_at after (0x30000 + noted_at),
+                      model.word_at after (0x30000 + plain_place))
+                  ▷ (
+                      Some limit, Some noted, Some plain ↦ After {
+                          kept = every held (r, n ↦ model.register after r = n),
+                          limit,
+                          noted,
+                          plain};
+                      _, _, _                            ↦ Failed));
+          _          ↦ Failed);
+      None               ↦ Failed)
+      where held = map [rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11, rbx, rbp, r12] (r ↦ (r, 40 + r)),
+            cpu  = (model.idle ([(rsp, 0x10000), (r13, 0), (r14, 0x30000), (r15, top)] ⧺ held) [
+                (0x30000 + limit_place, large_page),
+                (0x30000 + end_place, end),
+                (0x30000 + plain_place, plain),
+                (0x30000 + noted_at, 0),
+                (0x30000 + clock_at, 1000)])
+                {room = [(0xF000, 0x10000), (0x2F000, 0x31000)]}
+
+tape : List (ℤ × ℤ) → ℤ
+  requests ↦ fold requests 0 (before, (advice, size) ↦ size + 8 * advice + 64 * before)
+
+law ran_grown
+  ∀ slow : Bool, plain : Bool, beyond : 1‥12, room : -2‥8.
+      ran_grown (slow ▷ (True ↦ slow_step + 1; False ↦ slow_step)) (plain ▷ (True ↦ 1; False ↦ 0))
+              top end
+          = (room < 0 ▷ (
+              True  ↦ Exhausted;
+              False ↦ After {
+                  kept = True,
+                  limit = large_page + size,
+                  noted = tape ((plain, slow) ▷ (
+                      True, _  ↦ [(23, ahead)];
+                      _, True  ↦ [(14, size), (23, ahead), (15, size)];
+                      _, False ↦ [(14, size), (23, ahead)])),
+                  plain = (plain, slow) ▷ (True, _ ↦ 1; _, True ↦ 1000; _, False ↦ 0)}))
+      where top   = large_page + beyond * 0x40000,
+            end   = top + room * 0x48000,
+            next  = (top + large_page - 1) / large_page * large_page,
+            size  = smaller next end - large_page,
+            ahead = smaller size large_page
+
+slow_step = 2000000
+
+next_step = sequence [
+    load rdi r14 limit_place,
+    offset_address rsi r15 (large_page - 1),
+    and_constant rsi (-large_page),
+    scaled_address rax r15 r15 0 0,
+    subtract rax r13,
+    and_constant rax (-4096),
+    compare rsi rax,
+    move_if above rsi rax,
+    compare rsi rcx,
+    move_if above rsi rcx,
+    store r14 limit_place rsi,
+    subtract rsi rdi]
+
+stepped : ℤ × ℤ × ℤ × ℤ → Maybe (ℤ × ℤ × ℤ)
+  base, limit, top, end ↦ model.ran next_step cpu ▷ (
+      Done after ↦ model.word_at after place ▷ (
+          Some moved ↦ Some (model.register after rdi, model.register after rsi, moved);
+          None       ↦ None);
+      _          ↦ None)
+      where place = 0x30000 + limit_place,
+            cpu   =
+                model.idle [(r13, base), (r14, 0x30000), (r15, top), (rcx, end)] [(place, limit)]
+
+law stepped
+  ∀ used : 0‥12, beyond : 1‥12, room : 0‥11. stepped base limit top end ▷ (
+      Some (from, size, moved) ↦ from = limit
+          ∧ from + size = moved
+          ∧ moved ≥ top
+          ∧ moved ≤ end
+          ∧ moved - top < large_page
+          ∧ moved - base ≤ 2 * (top - base)
+          ∧ (moved = end ∨ moved mod large_page = 0 ∨ moved = (2 * top - base) / 4096 * 4096);
+      None                     ↦ False)
+      where base  = 0x500000,
+            limit = base + 0x80000 + used * 0x43000,
+            top   = limit + beyond * 0x1F808,
+            end   = top + room * 0x41000
+
+advised : ℤ → Code
+  advice ↦ sequence [constant rdx advice, request 28]
+
+filled_ahead =
+    sequence [compare_constant rsi large_page, skip below_equal (constant rsi large_page)]
 
 exhausted = sequence [
     load rcx r14 recovery_place,
@@ -104,7 +283,7 @@ space = sequence [
     move rax r15,
     scaled_address r15 r15 rcx 3 0,
     compare_memory r15 r14 limit_place,
-    TailIf above "%exhausted",
+    skip below_equal (Call "%grow"),
     pop rdx,
     give_back]
 
@@ -122,10 +301,10 @@ unspace = sequence [
     push rax,
     push rdi,
     push r11,
-    offset_address rdi rax 4103,
+    offset_address rdi rax (large_page + 7),
     scaled_address rsi rax rcx 3 0,
-    and_constant rdi (-4096),
-    and_constant rsi (-4096),
+    and_constant rdi (-large_page),
+    and_constant rsi (-large_page),
     subtract rsi rdi,
     constant rdx 4,
     request 28,
