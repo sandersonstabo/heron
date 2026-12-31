@@ -59,6 +59,26 @@ describe("heron lint", () => {
   });
 });
 
+describe("a script step without its sign", () => {
+  const script = (body: string): string => `main : List Text → Task 𝟙 ✗ Text needs print\n  _ ⇒${body}\n\ntold : ℤ → Task ℤ needs print\n  n ⇒\n    ← decimal n @ print\n    ! n + 1\n`;
+  const suggested = (body: string): ReadonlyArray<string> => {
+    const root = write_files({ "main.heron": script(body) });
+    return JSON.parse(heron("check", "--json", join(root, "main.heron")).stderr).map(({ sentence, edits }: { sentence: string; edits: ReadonlyArray<{ text: string }> }) => `${sentence}: ${edits.map(({ text }) => text).join("")}`);
+  };
+
+  test("says which sign the step needs", () => {
+    expect(suggested("\n    x = 1\n    \"a\" @ print")).toEqual(["expected `⇒` or `!` before the last step: ⇒ "]);
+    expect(suggested("\n    ()")).toEqual(["expected `⇒` or `!` before the last step: ! "]);
+    expect(suggested("\n    told 1\n    ! ()")).toEqual(["expected `←` before this step, or a name and `=`: ← "]);
+  });
+
+  test("heron fix turns `<-` into `←`", () => {
+    const root = write_files({ "main.heron": script("\n    x <- told 1\n    ⇒ decimal x @ print") });
+    heron("fix", root);
+    expect(heron("run", join(root, "main.heron")).stdout).toBe("12");
+  });
+});
+
 describe("heron lint --dead", () => {
   const said = (root: string, ...words: ReadonlyArray<string>): ReadonlyArray<string> =>
     JSON.parse(heron("lint", "--json", ...words, root).stdout).map(({ code, sentence, file }: { code: string; sentence: string; file: string }) => `${code} ${file.slice(root.length + 1)}: ${sentence}`);
