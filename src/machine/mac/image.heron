@@ -1,0 +1,156 @@
+gives mac_program
+
+use data/table
+use machine/arm64/encode as arm
+use machine/code (Code)
+use machine/encode (little)
+use machine/fields (fields, rounded)
+use machine/link (Piece, Unlinked, laid_out)
+use std/data/array (array_of, list_of)
+use std/data/bytes (joined)
+use std/data/list (flat_map, range)
+use std/encoding/base64 (from_base64)
+use std/hash/sha256 (digest)
+use std/inner/words (copied_in, load32, load64)
+use "machine/mac/shell.txt" as encoded_shell
+
+image_base  = 0x200000000000
+mapped_page = 16384
+hashed_page = 4096
+shell_door  = image_base - mapped_page
+signer      = bytes "heron\0"
+code_header = 88
+most_live   = 0x2000000
+
+Command = Command {at : ℤ, kind : ℤ, segment : ℤ}
+Change  = Narrow ℤ ℤ ⊎ Wide ℤ ℤ
+Layout  = Layout {program : ℤ, tables : ℤ, signature : ℤ, first : ℤ}
+
+heron_segment  = 0x004E4F5245485F5F
+tables_segment = 0x44454B4E494C5F5F
+text_segment   = 0x0000545845545F5F
+
+shell : 𝟙 → Array Byte
+  () ↦ from_base64 encoded_shell ▷ (found ↦ found; ✗ _ ↦ bytes "")
+
+mac_program : Bool × List Piece × ℤ × Text → Array Byte ✗ Unlinked
+  live, pieces, offset, start ↦ laid_out (Piece "%kernel" through_door ∷ pieces)
+          (image_base + offset + 16)
+      ▷ (fill, table, length ↦
+          (live ∧ length > most_live, find table start, find table "%live") ▷ (
+              True, _, _            ✗
+                  InvalidCode "a program larger than 32 MB cannot change while it runs";
+              _, Some at, Some rows ↦ signed (with_program (shell ()) (fill table) at (live ▷ (
+                  True  ↦ rows;
+                  False ↦ 0)));
+              _, _, _               ✗ NoPiece start))
+
+through_door = Arm (array_of (map (flat_map door_words (w ↦ little w 4)) (n ↦ n mod 256))) []
+
+door_words = arm.constant_words 16 shell_door ⧺ [arm.load_at 64 16 16 0, arm.jump_register 16]
+
+number32 : Array Byte × ℤ → ℤ
+  xs, at ↦ residue (load32 xs at)
+
+number64 : Array Byte × ℤ → ℤ
+  xs, at ↦ residue (load64 xs at)
+
+commands : Array Byte × ℤ × ℤ → List Command
+  shrinks _, _, left ↦ left
+  _, _, left    ↦ []   when left ≤ 0
+  xs, at, left  ↦ Command {at, kind = number32 xs at mod 0x80000000, segment = number64 xs (at + 8)}
+      ∷ commands xs (at + number32 xs (at + 4)) (left - 1)
+
+commands_of : Array Byte → List Command
+  xs ↦ commands xs 32 (number32 xs 16)
+
+layout_of : Array Byte × List Command → Layout
+  xs, found ↦ fold found (Layout {program = 0, tables = 0, signature = 0, first = 0}) (known, c ↦
+      (c.kind, c.segment) ▷ (
+          0x19, segment ↦ segment = heron_segment ▷ (
+              True  ↦ known {program = number64 xs (c.at + 40)};
+              False ↦ segment = tables_segment ▷ (
+                  True  ↦ known {tables = number64 xs (c.at + 40)};
+                  False ↦ segment = text_segment ▷ (
+                      True  ↦ known {first = number64 xs (c.at + 48)};
+                      False ↦ known)));
+          0x1D, _       ↦ known {signature = number32 xs (c.at + 8)};
+          _, _          ↦ known))
+
+changes : Array Byte × Command × ℤ × ℤ × Layout → List Change
+  xs, c, size, more, known ↦ c.kind ▷ (
+      0x02 ↦ moved [8, 16];
+      0x0B ↦ moved [32, 40, 48, 56, 64, 72];
+      0x22 ↦ moved [8, 16, 24, 32, 40];
+      0x26 ↦ moved [8];
+      0x29 ↦ moved [8];
+      0x33 ↦ moved [8];
+      0x34 ↦ moved [8];
+      0x1D ↦ Narrow (c.at + 12) signature_size ∷ moved [8];
+      0x19 ↦ c.segment = heron_segment ▷ (
+          True  ↦ [Wide (c.at + 32) size, Wide (c.at + 48) size, Wide (c.at + 112) size];
+          False ↦ c.segment = tables_segment ▷ (
+              True  ↦ [
+                  Wide (c.at + 24) (number64 xs (c.at + 24) + more),
+                  Wide (c.at + 32) (whole_pages tables_size),
+                  Wide (c.at + 40) (known.tables + more),
+                  Wide (c.at + 48) tables_size];
+              False ↦ []));
+      _    ↦ [])
+      where signature_size = signature_room (known.signature + more),
+            tables_size    = known.signature - known.tables + signature_size,
+            moved          = (places ↦ flat_map places (place ↦ number32 xs (c.at + place) ▷ (
+                0 ↦ [];
+                n ↦ [Narrow (c.at + place) (n + more)])))
+
+whole_pages : ℤ → ℤ
+  n ↦ (n + mapped_page - 1) / mapped_page * mapped_page
+
+signature_room : ℤ → ℤ
+  length ↦ (20 + code_header + #signer + 32 * hashed_pages length + 15) / 16 * 16
+
+hashed_pages : ℤ → ℤ
+  length ↦ (length + hashed_page - 1) / hashed_page
+
+changed : Array Byte × List Change → Array Byte
+  xs, found ↦ fields xs (flat_map found (
+      Narrow at n ↦ [(at, n)];
+      Wide at n   ↦ [(at, n mod 2^32), (at + 4, n / 2^32)]))
+
+Unsigned = Unsigned {file : Array Byte, first : ℤ}
+
+with_program : Array Byte × Array Byte × ℤ × ℤ → Unsigned
+  shell, code, start, rows ↦ Unsigned {
+      file = changed (freeze filled)
+          (Wide known.program start ∷ Wide (known.program + 8) rows
+              ∷ flat_map found (c ↦ changes shell c size more known)),
+      first = known.first}
+      where found  = commands_of shell,
+            known  = layout_of shell found,
+            size   = rounded (#code + 16) mapped_page,
+            more   = size - (known.tables - known.program),
+            filled = copied_in
+                (copied_in (copied_in (array (known.signature + more) 0) 0 shell 0 known.program)
+                    (known.program + 16) code 0 (#code))
+                (known.tables + more) shell known.tables (known.signature - known.tables)
+
+big : ℤ × ℤ → List ℤ
+  n, width ↦ reverse (little n width)
+
+page_size : ℤ × ℤ → ℤ
+  size, i ↦ (i + 1) * hashed_page ≤ size ▷ (True ↦ hashed_page; False ↦ size - i * hashed_page)
+
+signed : Unsigned → Array Byte
+  Unsigned file first ↦ joined [file, array_of (map (padded (super ⧺ directory)) (n ↦ n mod 256))]
+      where pages     = hashed_pages (#file),
+            hashes    = flat_map
+                (map∥ (range 0 (pages - 1)) (i ↦
+                    digest (part file (i * hashed_page) (page_size (#file) i))))
+                (hash ↦ list_of hash),
+            length    = code_header + #signer + 32 * pages,
+            super     = big 0xFADE0CC0 4 ⧺ big (20 + length) 4 ⧺ big 1 4 ⧺ big 0 4 ⧺ big 20 4,
+            directory = big 0xFADE0C02 4 ⧺ big length 4 ⧺ big 0x20400 4 ⧺ big 0x20002 4
+                ⧺ big (code_header + #signer) 4 ⧺ big code_header 4 ⧺ big 0 4 ⧺ big pages 4
+                ⧺ big (#file) 4 ⧺ [32, 2, 0, 12] ⧺ big 0 4 ⧺ big 0 4 ⧺ big 0 4 ⧺ big 0 4 ⧺ big 0 8
+                ⧺ big 0 8 ⧺ big first 8 ⧺ big 1 8 ⧺ list_of signer ⧺ hashes,
+            padded    = (xs ↦ xs ⧺ list_of (freeze (array ((-#xs) mod 16) 0)))
