@@ -1,8 +1,10 @@
 # Install Heron
 
-Heron runs on **Linux x86-64**. Check with `uname -sm` and look for
-`Linux x86_64`. The release is a static executable with the standard library
-inside. The installer needs a POSIX shell, curl or wget, a working CA certificate
+Heron runs on **Linux x86-64** and **Windows x86-64**. The release is one
+executable with the standard library inside, and every release can
+[build for both](core.md#building-for-another-system).
+
+On Linux, check with `uname -sm` and look for `Linux x86_64`. The installer needs a POSIX shell, curl or wget, a working CA certificate
 store, sha256sum and the usual Linux file utilities.
 
 ## Install for your account
@@ -43,12 +45,27 @@ To choose a version and a directory, pass the version to the shell and set
 curl -fsSL https://raw.githubusercontent.com/sandersonstabo/heron/main/install.sh | HERON_INSTALL="$HOME/bin" sh -s -- 0.3.0
 ```
 
+## Windows
+
+Run this in PowerShell on 64-bit Windows 10 or newer.
+
+```powershell
+irm https://raw.githubusercontent.com/sandersonstabo/heron/main/install.ps1 | iex
+```
+
+The [installer](../install.ps1) downloads the latest stable release, checks
+its SHA-256, puts it in `%LOCALAPPDATA%\Programs\heron` and adds that folder
+to your user's `Path`. It needs no administrator. Set `HERON_INSTALL` for
+another folder. For another version, save the script and run
+`.\install.ps1 0.3.0`.
+
 ## Upgrade and remove
 
 `heron upgrade` looks for a newer stable release. To request a particular
 newer version, use `heron upgrade 0.3.0` with the number you want. A leading
 `v` is optional. Heron checks the download and replaces the running executable
-in its own directory. You need write access there and a mounted `/proc`.
+in its own directory. You need write access there and, on Linux, a mounted
+`/proc`.
 If a download or write fails, the previous copy remains usable. To go back
 to an older version, run the installer with that version.
 
@@ -63,13 +80,18 @@ Heron. Use your chosen directory if you changed the default.
 rm "$HOME/.local/bin/heron"
 ```
 
+```powershell
+Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\heron"
+```
+
 ## Verify a release
 
 The checksum detects incomplete or changed downloads. Both files come
 from the same release. To check build provenance separately, download
 `heron-linux-x86_64` and `heron-linux-x86_64.sha256` from the
 [release page](https://github.com/sandersonstabo/heron/releases) and use the
-GitHub CLI in that directory.
+GitHub CLI in that directory. The Windows files are named
+`heron-windows-x86_64.exe`.
 
 ```sh
 sha256sum -c heron-linux-x86_64.sha256

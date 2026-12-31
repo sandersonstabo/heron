@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- `heron build --target=linux-x86-64` gives the same bytes on every machine
-  that builds it, whichever folder the project lies in. Without a target, a build still uses everything the CPU of
-  the building machine can do.
+- Heron runs on Windows x86-64, with its whole standard library, `heron dev`
+  and the language server. [Install it](install.md#windows) with one line of
+  PowerShell.
+- `heron build --target=windows-x86-64` makes a Windows program and
+  `--target=linux-x86-64` a Linux one, from either system. The same source
+  gives the same bytes on every machine that builds it, whichever folder the
+  project lies in. Without a target, a build is for the machine it runs on
+  and uses everything its CPU can do.
 - `map∥` gets help after 0.1 ms even when the first item is still running.
   Before, one slow item had to end first, so a list of two slow items was no
   faster than `map`. Now it takes half the time.

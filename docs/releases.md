@@ -57,8 +57,9 @@ git push origin refs/tags/v0.3.0
 
 Watch Release in GitHub Actions. It checks the tagged tree, compares the
 last two compiler builds, checks the version and notes, verifies the
-checksum, attests the binary and publishes it with its checksum and
-attestation bundle. Inspect the public notes and all three assets.
+checksums, attests the binaries and publishes each with its checksum and
+attestation bundle. Inspect the public notes and the three assets of each
+system.
 
 The final job calls Verify public installation directly because releases
 created with the workflow token do not trigger another release event.
