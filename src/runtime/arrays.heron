@@ -3,11 +3,14 @@ gives arrays, variants
 use core/emit
 use core/layout
 use core/term (shape_of, grown_kind)
+use data/list
+use std/data/list (range)
+use std/number/integer (absolute)
 use data/table (find)
 use machine/code
 use machine/encode
 use machine/link (laid_out)
-use machine/model (Ran)
+use machine/model (Cpu, Ran)
 use machine/model as model
 use machine/packed
 use machine/program (Program, called)
@@ -257,6 +260,33 @@ boxes = sequence [
     give_back]
 
 pour = sequence [
+    compare_half rdi 4 boxed_shape,
+    GoIf not_equal 1,
+    Mark 3,
+    compare_constant rcx 8,
+    GoIf below 1,
+    load_scaled rax rdi rsi 3 24,
+    push rcx,
+    sequence
+        (map [1, 2, 3, 4, 5, 6, 7] (n ↦
+            then (load_scaled rcx rdi rsi 3 (24 + 8 * n)) (both_bits rax rcx))),
+    low_bits rax 1,
+    pop rcx,
+    GoIf equal 1,
+    sequence
+        (map [0, 1, 2, 3, 4, 5, 6, 7] (n ↦
+            then (load_scaled rax rdi rsi 3 (24 + 8 * n)) (store rdx (8 * n) rax))),
+    add_constant rsi 8,
+    add_constant rdx 64,
+    subtract_constant rcx 8,
+    move rax rdx,
+    and_constant rax (slice_size * 8 - 1),
+    compare_constant rax 64,
+    GoIf above_equal 3,
+    push rcx,
+    service,
+    pop rcx,
+    Go 3,
     Mark 1,
     test_bits rcx rcx,
     GoIf equal 2,
@@ -893,3 +923,64 @@ law ran_array
                   ∧ model.register after r11 ≠ 0x2222
                   ∧ model.register after r11 ≥ 0x1000;
               _          ↦ False))
+
+Pouring = Pouring {count : ℤ, from : ℤ, shared : ℤ, kind : 0‥2}
+
+ran_pour : Pouring → Ran
+  p ↦ laid_out
+          [
+              fixed_piece "%pour" pour,
+              fixed_piece "%item_any" item_any,
+              fixed_piece "%outside" (sequence [zero r12, give_back]),
+              fixed_piece "%box_kept" give_back,
+              fixed_piece "%float_kept" give_back,
+              fixed_piece "%box_any" give_back,
+              fixed_piece "%pay" (sequence [add_constant r12 1, give_back])]
+          0x1000
+      ▷ (fill, places, _ ↦ fill places ▷ (
+          image ↦ find places "%pour" ▷ (
+              Some at ↦ called (Program image 0x1000 []) (before_pour p) at 2000;
+              None    ↦ Lost "missing");
+          ✗ _   ↦ Lost "link"))
+
+before_pour : Pouring → Cpu
+  p ↦ (model.idle
+      [
+          (rsp, 0x10000), (r12, 0), (r13, 0x30000), (r14, 0x20000), (rdi, 0x31000), (rsi, p.from),
+          (rcx, p.count), (rdx, pour_target)]
+      ([
+              (0x20000 + heap_words, 0x8000),
+              (0x20000 + debt_place, p.kind = 1 ▷ (True ↦ 1; False ↦ 0)),
+              (0x31000, (p.kind = 2 ▷ (True ↦ packed_shape 4; False ↦ boxed_shape)) * 2^32 + 1),
+              (0x31008, 0x32000),
+              (0x31010, p.kind = 2 ▷ (True ↦ p.from + p.count; False ↦ 2 * (p.from + p.count) + 1)),
+              (shared_cell, 5)]
+          ⧺ map (range 0 3) (k ↦ (
+              0x32000 + 8 * k,
+              fold (range 0 7) 0 (sum, i ↦ sum + 3 * (8 * k + i) * 256^(absolute i))))
+          ⧺ map (range 0 (p.from + p.count - 1)) (j ↦ (
+              0x31018 + 8 * j,
+              p.kind = 2 ▷ (True ↦ 1; False ↦ item_poured p j)))))
+      {
+          room = [
+              (0xF000, 0x10000),
+              (pour_target, pour_target + 8 * p.count),
+              (shared_cell, shared_cell + 8)]}
+
+pour_target = 0x361E0
+shared_cell = 0x34000
+
+item_poured : Pouring × ℤ → ℤ
+  p, j ↦ j = p.shared ∧ p.kind ≠ 2 ▷ (True ↦ shared_cell; False ↦ 6 * j + 1)
+
+law ran_pour
+  ∀ count : 0‥25, from : 0‥1, shared : 0‥11, kind : 0‥2. ran_pour p ▷ (
+      Done after ↦ every (range 0 (count - 1)) (j ↦
+              model.word_at after (pour_target + 8 * j) = Some (item_poured p (from + j)))
+          ∧ model.word_at after shared_cell
+              = Some (kind ≠ 2 ∧ shared ≥ from ∧ shared < from + count ▷ (True ↦ 6; False ↦ 5))
+          ∧ model.register after rsp = 0x10000
+          ∧ model.register after rdi = 0x31000
+          ∧ (kind = 1 ∨ model.register after r12 = 0)
+          ∧ (model.register after r12 > 0 ∨ kind ≠ 1 ∨ count < 13);
+      _          ↦ False)   where p = Pouring {count, from, shared, kind}
