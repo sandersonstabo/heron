@@ -53,6 +53,8 @@
   `spread` and `gathered` from `std/data/bits` take one instruction each in
   release builds when the processor has it. Counting is about 8 times as fast
   and `spread` and `gathered` hundreds of times.
+- `decimal` works out eight digits at a time and puts them straight into the
+  text. Turning a number into text takes about 35% fewer cycles.
 - A function sets up room on the stack only on the paths that need it. A path
   that answers at once, such as the end of a list or a leaf, no longer does.
 - Functions start at multiples of 16 bytes. Where a function landed could make
