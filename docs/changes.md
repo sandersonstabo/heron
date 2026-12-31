@@ -141,6 +141,16 @@
 - Loops over arrays with numbers of four bytes also multiply, divide and take
   remainders eight items at a time. They check while reading whether the
   numbers are small enough for that and go on one by one when they are not.
+- Steps that follow each other on a list or an array run as one loop, without
+  the lists and arrays in between. This covers `map`, `keep`, `mapped`,
+  `kept`, `reversed`, `zip_with`, `array_by`, `range` and `list_of`, followed
+  by `fold`, `folded`, `any`, `every`, `any_item`, `every_item`, `count`, `#`
+  or another such step. A result in between may have a name, by `where` or
+  `▷`, if it is used once. A program that stops with an error stops with the
+  same one: steps stay apart when the compiler cannot see that. Work stops as
+  soon as the answer is known: `every` after `map` over 10,000 numbers takes
+  up to 1,800 times fewer cycles, a `fold` over a `range` 25 times and
+  counting after `keep` 10 times.
 
 ## 0.3.0
 
