@@ -55,6 +55,19 @@
   reads the parts of the map beside its way.
 - A cell that is reused after a branch keeps the fields that stay the same
   instead of writing them again.
+- Loops over arrays of whole numbers handle eight items per instruction with
+  AVX-512 and four with AVX2: sums, products, remainders, comparisons, the
+  largest or smallest item, searches, and loops that write what they work out
+  into an array. That also holds for `folded`, `mapped`, `zip_with`,
+  `any_item`, `every_item`, `place_of` and `reversed`. A group with a big
+  number in it is left to the ordinary loop, so results never change. These
+  loops run 5 to 80 times as fast as before, and a matrix multiplication over
+  `Array ℤ` takes about 22 times fewer instructions.
+- A function value such as `((s, x) ↦ s + x)` takes both parts directly. The
+  pair is no longer built only to be taken apart.
+- A function that ends in `∧`, `∨` or `⊃` goes on in the last part instead of
+  waiting for its answer, so `x = y ∨ among xs y` runs as a loop.
+- Copying and freeing an array passes over eight plain numbers at a time.
 
 ## 0.3.0
 
