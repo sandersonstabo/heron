@@ -138,6 +138,9 @@
 - Loops that keep only some of the items, as `kept` does, work on eight items
   at a time on processors with AVX-512. Choosing from an array of bytes takes
   about an eighth of the cycles.
+- Loops over arrays with numbers of four bytes also multiply, divide and take
+  remainders eight items at a time. They check while reading whether the
+  numbers are small enough for that and go on one by one when they are not.
 
 ## 0.3.0
 

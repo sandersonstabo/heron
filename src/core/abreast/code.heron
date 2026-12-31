@@ -129,7 +129,16 @@ items_for : Trial × ℤ × ℤ → List ℤ
               True  ↦ j = 17 + (t.seed + salt) mod 11 ▷ (
                   True  ↦ odd_word t.oddity n;
                   False ↦ small n);
-              False ↦ n)))
+              False ↦ j = 17 + (t.seed + salt) mod 11 ▷ (
+                  True  ↦ odd_item layout t.oddity n;
+                  False ↦ n))))
+
+odd_item : ℤ × ℤ × ℤ → ℤ
+  6, k, n  ↦ k mod 4 ▷ (0 ↦ 2^32 - 1 - n; 1 ↦ 2^31 + n; 2 ↦ 2^29 - 20 + n; _ ↦ 2^24 + n)
+      when k ≥ 0
+  9, k, n  ↦ k mod 4 ▷ (0 ↦ 12 + n - 2^31; 1 ↦ 2^31 - 41 + n; 2 ↦ 2^29 - 20 + n; _ ↦ 20 - 2^29 + n)
+      when k ≥ 0
+  _, _, n  ↦ n
 
 odd_word : ℤ × ℤ → ℤ
   7, n  ↦ small (2^33 + n)
@@ -298,10 +307,7 @@ is_after : Trial × State × ℤ × Cpu → Bool
       None       ↦ False)
 
 is_right : Trial × Found → Bool
-  t, Untaken                   ↦ t.is_dependent
-      ∨ is_too_large t.first
-      ∨ is_too_large t.second
-      ∨ ¬ t.wide ∧ second_layout t ≠ 0 ∧ t.loop.writes = 2
+  t, Untaken                   ↦ t.is_dependent ∨ ¬ t.wide ∧ second_layout t ≠ 0 ∧ t.loop.writes = 2
   _, Broken _                  ↦ False
   _, Helped                    ↦ False
   t, Reached done start after  ↦ done ≥ 0
@@ -315,9 +321,6 @@ is_right : Trial × Found → Bool
           ∨ done = turns - turns mod lanes)
       where turns = turns_possible t start 60,
             lanes = t.wide ▷ (True ↦ 8; False ↦ 4)
-
-is_too_large : ℤ → Bool
-  layout ↦ layout = 6 ∨ layout = 9
 
 law ran_loop
   ∀ which : 0‥36, n : 0‥53. is_right t (ran_loop t)    where t = trial_from which n
@@ -369,11 +372,16 @@ reach_of : Mode × List ℤ × ℤ → 20‥40
 
 most_reach = 40
 
+is_checked : Mode × List ℤ × ℤ × ℤ → Bool
+  mode, pressed, n, layout ↦ layout = 0 ∨ has pressed n ∧ scale_of layout = 2 ∧ mode.reach < 34
+
 largest : Mode × Plan × List ℤ × Slots ℤ × ℤ × Node → ℤ
   mode, plan, pressed, sizes, own, node ↦ (n ↦ size_of sizes n) ▷ (of ↦ node ▷ (
       Cell _ layout _ ↦ layout = 0 ▷ (
           True  ↦ 2^(reach_of mode pressed own - 1);
-          False ↦ 2^(8 * width_of layout));
+          False ↦ is_checked mode pressed own layout ▷ (
+              True  ↦ 2^(mode.reach - 2);
+              False ↦ 2^(8 * width_of layout)));
       Spread l        ↦ fold l.parts
           (absolute l.plus + absolute (step_of plan.raw plan.endings l) * mode.chunk)
           (sum, (v, times) ↦
@@ -764,25 +772,30 @@ made_node : Site × ℤ × Node × Gen → Gen
   _, _, Spread (Linear _ []), g   ↦ g
   _, n, Spread _, g               ↦ homed (after {steady = (n, r) ∷ after.steady}) n r
       where (r, after) = fixed_lane g
-  site, n, Cell r layout spot, g  ↦ layout ≠ 0 ▷ (
-      True  ↦ emitted (homed g3 n to) code;
-      False ↦ so_far < 0 ▷ (
+  site, n, Cell r layout spot, g  ↦ is_checked site.mode site.pressed n layout ▷ (
+      False ↦ emitted (homed g3 n to) code;
+      True  ↦ so_far < 0 ▷ (
           True  ↦ emitted
               (homed (is_tight ▷ (True ↦ g4 {checked = chk}; False ↦ g4 {eased = chk})) n to)
-              (then code (word_math site.wide Vpaddq chk to with))
+              (then code (raised_to chk))
               where (chk, g4) = fixed_lane g3;
           False ↦ released
               (emitted (homed g5 n to)
-                  (then3 code (word_math site.wide Vpaddq more to with)
-                      (word_math site.wide Vpor so_far so_far more)))
+                  (then3 code (raised_to more) (word_math site.wide Vpor so_far so_far more)))
               more True
               where (more, g5) = fresh g3))
       where is_tight   = has site.pressed n,
             (bias, _)  = lane_check (reach_of site.mode site.pressed n),
-            (with, g1) = layout = 0 ▷ (True ↦ constant_lane g bias; False ↦ (0, g)),
+            (with, g1) = is_checked site.mode site.pressed n layout ▷ (
+                True  ↦ constant_lane g (layout = 0 ▷ (True ↦ bias; False ↦ bias + 1));
+                False ↦ (0, g)),
             (to, g2)   = fresh g1,
             (code, g3) = loaded_lane site g2 to r layout spot,
-            so_far     = is_tight ▷ (True ↦ g3.checked; False ↦ g3.eased)
+            so_far     = is_tight ▷ (True ↦ g3.checked; False ↦ g3.eased),
+            raised_to  = (lane ↦ layout = 0 ▷ (
+                True  ↦ word_math site.wide Vpaddq lane to with;
+                False ↦ then (word_math site.wide Vpaddq lane to to)
+                    (word_math site.wide Vpaddq lane lane with)))
   site, n, Sum a b, g             ↦ math site n Vpaddq a b g
   site, n, Less a b, g            ↦ math site n Vpsubq a b g
   site, n, Scaled a c k, g        ↦
