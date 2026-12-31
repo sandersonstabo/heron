@@ -39,6 +39,9 @@
   for its simplest case before the call. More than half of such calls ended
   there at once, and those calls are now gone. `fib` takes about 20% fewer
   cycles.
+- Loops inside a function borrow the values they only read, as functions did
+  already, so they no longer count who holds each value at every step.
+  Compiling Heron itself takes 21% fewer instructions.
 - A function sets up room on the stack only on the paths that need it. A path
   that answers at once, such as the end of a list or a leaf, no longer does.
 - Functions start at multiples of 16 bytes. Where a function landed could make
