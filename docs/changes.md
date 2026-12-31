@@ -119,6 +119,12 @@
 - Loops over arrays that mix numbers with `and`, `or`, `xor`, `∧`, `∨` or `⊕`
   work on several items at a time in release builds. A loop with `⊕` takes
   about an eighth of the cycles.
+- Release builds give a function over any type its own copy for arrays of
+  bytes, other small numbers, `F64` and `ℤ mod 2^64` as well, and use what an
+  inline function returns to choose the copy. `mapped` over bytes takes about
+  a twelfth of the cycles and over `F64` about a fortieth, and arrays made
+  that way take up to eight times less memory. Nothing has to be written for
+  it.
 
 ## 0.3.0
 
