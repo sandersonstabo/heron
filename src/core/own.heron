@@ -2,8 +2,10 @@ gives owned
 
 use data/slots
 use data/list
+use data/table
 use core/alive
 use core/borrow
+use core/layout (is_view_read, view_layout)
 use core/rename (top_number)
 use core/term
 use core/walks (walked_twice)
@@ -70,6 +72,51 @@ law owned
                 raw = False,
                 body = reads done}
 
+Reading = Kept ⊎ Unused ⊎ Stored ⊎ Beside ⊎ Within ⊎ Later ⊎ WithinLent ⊎ Outliving
+
+law cares_in
+  ∀ use_of : Reading. cares_in (owned (lent use_of) False (reading use_of)).body = (use_of ▷ (
+      Kept       ↦ [Dup 2, Drop 0];
+      Unused     ↦ [];
+      Stored     ↦ [Dup 2];
+      Beside     ↦ [Dup 2];
+      Within     ↦ [Dup 2, Drop 0, Unpack 2 2 [(4, 1)] (-1)];
+      Later      ↦ [Dup 4, Drop 0];
+      WithinLent ↦ [Dup 4];
+      Outliving  ↦ [Dup 2]))
+      where lent = (way ↦ way = WithinLent ▷ (
+                True  ↦ Lent (put Empty "read" [True]);
+                False ↦ all_owned))
+
+cares_in : Term → List Care
+  Mind care t  ↦ care ∷ cares_in t
+  Set v (Prim "%item_at" [_, _, _]) t  ↦ Dup v ∷ cares_in t
+  Set _ _ t    ↦ cares_in t
+  Alive _ t    ↦ cares_in t
+  _            ↦ []
+
+reading : Reading → Def
+  use_of ↦ Def {
+      name = "read",
+      params = [0],
+      results = 1,
+      fails = False,
+      closed = False,
+      raw = False,
+      body = Set 2 (Prim "%item_at" [Var 0, Word 1, Word (small view_layout)]) rest}
+      where first = Set 4 (Read (Var 2) 1 (shape_of tuple_kind 2)) (Give [Var 4]),
+            rest  = use_of ▷ (
+                Kept       ↦ Give [Var 2];
+                Unused     ↦ Give [Var 0];
+                Stored     ↦ Set 4 (Prim "%put_at" [Var 0, Word 3, Var 2, Word 1]) (Give [Var 4]);
+                Beside     ↦ Set 4 (Make tuple_kind [Var 0, Var 2] (-1)) (Give [Var 4]);
+                Within     ↦ first;
+                Later      ↦ Set 4 (Read (Var 2) 1 (shape_of tuple_kind 2))
+                    (Set 7 (Prim "%size" [Var 0, Word 1]) (Give [Var 4]));
+                WithinLent ↦ first;
+                Outliving  ↦ Set 4 (Prim "%put_at" [Var 0, Word 3, Word 1, Word 1])
+                    (Set 6 (Make tuple_kind [Var 4, Var 2] (-1)) (Give [Var 6])))
+
 with_params : Own × List ℤ × List Bool → Own
   o, [], _                 ↦ o
   o, v ∷ vs, True ∷ flags  ↦ with_params (o {holds = with_slot o.holds v Theirs}) vs flags
@@ -94,6 +141,16 @@ walked : Own × Term × ℤ → Term × ℤ
   o, Alive live t, n                 ↦ (minded cares body, n2)
       where (settled, cares, n1) = settle o (dead o.mine live) live t [] n,
             (body, n2)           = walked settled t n1
+  o, Set v (Prim w [Var x, i, form]) (Alive live t), n  ↦ has_views ▷ (
+      True  ↦ (minded cares (Set v (Prim w [Var x, i]) next), n1)
+          where (next, n1) = walked (seen_in settled v x (-1) row_shape) (Alive live t) n;
+      False ↦ (minded cares (Set v (Prim "%item_at" [Var x, i, Word 1]) next), n1)
+          where (next, n1) = walked (gained settled v) (Alive live t) n)
+      when is_view_read w [Var x, i, form]
+      where (settled, cares) = taken o [] [Var x, i] live [],
+            has_views        = ¬ is_live live v
+                ∨ is_lasting o x
+                ∨ ¬ is_given o (x ∷ parents o x) [v] (Alive live t)
   o, Set v op (Alive live t), n      ↦ (minded cares (Set v made next), n1)
       where (o1, cares) = taken o (takes_of op) (looks_at op) live [],
             (o2, made)  = with_cell o1 op,
@@ -224,6 +281,10 @@ settle : Own × List ℤ × List ℤ × Term × List Care × ℤ → Own × List
       []    ↦ settle (lost o v) vs live t (Drop v ∷ cares) n;
       _     ↦ settle o vs live t cares n
           when any o.watched (w ↦ is_live live w ∧ is_live (parents o w) v);
+      _     ↦
+          settle (gained_all (lost o v) held) vs live t (Drop v ∷ map held (w ↦ Dup w) ⧺ cares) n
+          when is_row o v
+          where held = live_below o v live;
       views ↦ settle
           (fold (map views (w, _ ↦ w))
               ((lost o v) {cells = wanted ▷ (True ↦ (n, size) ∷ o.cells; False ↦ o.cells)}) gained)
@@ -234,6 +295,12 @@ settle : Own × List ℤ × List ℤ × Term × List Care × ℤ → Own × List
           where size           = size_below o v,
                 wanted         = o.reuse ∧ size < 40 ∧ wants o.aims t size,
                 (first, again) = parted_by_field views [] [])
+
+live_below : Own × ℤ × List ℤ → List ℤ
+  trust finishes
+  o, v, live  ↦ flatten (map (fields o v) (Look w _ _ ↦ is_pointer w ▷ (
+      True  ↦ is_live live w ▷ (True ↦ [w]; False ↦ live_below o w live);
+      False ↦ [])))
 
 parted_by_field : List (ℤ × ℤ) × List (ℤ × ℤ) × List (ℤ × ℤ) → List (ℤ × ℤ) × List (ℤ × ℤ)
   [], first, again              ↦ (first, again)
@@ -333,11 +400,53 @@ found_cell : List (ℤ × ℤ) × ℤ → Maybe ℤ
   (v, size) ∷ _, n  ↦ Some v   when size = n
   _ ∷ more, n       ↦ found_cell more n
 
-after_op : Own × ℤ × Op → Own
-  o, v, Read (Var x) at shape  ↦ o {
+row_shape = -1
+
+is_row : Own × ℤ → Bool
+  o, v ↦ fields o v ▷ (Look _ _ shape ∷ _ ↦ shape = row_shape; [] ↦ False)
+
+is_lasting : Own × ℤ → Bool
+  o, v ↦ any (v ∷ parents o v) (w ↦ hold_of o w = Theirs)
+
+is_given : Own × List ℤ × List ℤ × Term → Bool
+  o, rows, seen, Alive live t                ↦
+      any seen (v ↦ is_live live v) ∧ is_given o rows seen t
+  o, rows, seen, Set v (Read (Var x) _ _) t  ↦
+      is_given o rows (any seen (w ↦ w = x) ▷ (True ↦ v ∷ seen; False ↦ seen)) t
+  o, rows, seen, Set v op t                  ↦ has_any (takes_of op) rows
+      ∨ is_given o rows (looks_through op seen ▷ (True ↦ v ∷ seen; False ↦ seen)) t
+  o, rows, seen, Invoke _ f atoms failing t  ↦ has_any
+          (chosen_by_flags atoms (callee_flags o f) False) rows
+      ∨ (failing ▷ (Some (_, other) ↦ is_given o rows seen other; None ↦ False))
+      ∨ is_given o rows seen t
+  o, rows, seen, Branch _ a b                ↦ is_given o rows seen a ∨ is_given o rows seen b
+  o, rows, seen, Join _ _ a b                ↦ is_given o rows seen a ∨ is_given o rows seen b
+  o, rows, seen, Loops blocks t              ↦
+      any blocks (Stage _ _ body ↦ is_given o rows seen body) ∨ is_given o rows seen t
+  o, rows, _, Goto l atoms                   ↦ has_any
+      (chosen_by_flags atoms (slot_for o.walks l ▷ (Some lent ↦ lent; None ↦ o.by_loop l)) False)
+      rows
+  _, rows, _, Give atoms                     ↦ has_any atoms rows
+  _, rows, _, Throw a                        ↦ has_any [a] rows
+  o, rows, seen, Mind _ t                    ↦ is_given o rows seen t
+  _, _, _, Stop _                            ↦ False
+
+has_any : List Atom × List ℤ → Bool
+  atoms, vs ↦ any vs (v ↦ contains_var atoms v)
+
+looks_through : Op × List ℤ → Bool
+  Prim w (Var x ∷ more), seen  ↦ any seen (w ↦ w = x)   when is_view_read w (Var x ∷ more)
+  _, _                         ↦ False
+
+seen_in : Own × ℤ × ℤ × ℤ × ℤ → Own
+  o, v, x, at, shape  ↦ o {
       holds = is_pointer v ▷ (True ↦ with_slot o.holds v (View x); False ↦ o.holds),
       looks = with_slot o.looks x (Look v at shape ∷ fields o x)}
       when is_pointer x
+  o, _, _, _, _       ↦ o
+
+after_op : Own × ℤ × Op → Own
+  o, v, Read (Var x) at shape  ↦ seen_in o v x at shape
   o, _, Read _ _ _             ↦ o
   o, v, _                      ↦ is_pointer v ▷ (True ↦ gained o v; False ↦ o)
 
