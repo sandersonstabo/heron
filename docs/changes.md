@@ -24,6 +24,9 @@
   also holds for arrays of `F64`, 64-bit words and secrets, and for loops
   inside loops. A loop that changes every number of an `F64` array runs about
   twice as fast.
+- `F64` numbers stay in the processor's float registers for a whole loop, and
+  constants are loaded before it. Loops over `F64` run two to nine times as
+  fast as before, and matrix multiplication three times.
 
 ## 0.3.0
 
