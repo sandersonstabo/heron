@@ -30,7 +30,6 @@ use names/resolve (Item)
 use names/scope (File, prelude_name)
 use syntax/tree
 use tool/project
-use tool/packages/resolve (Libraries)
 use tool/record
 use tool/standard (library_book)
 
@@ -98,7 +97,7 @@ indexed : Project × Checked → Text ✗ Invalid
                 (found.cached
                     ∧ distinct project.files
                         (put (mapped_values project.texts (_ ↦ ())) prelude_name ())
-                    ∧ every found.sound (item ↦ simple project item)),
+                    ∧ every found.sound simple),
             (proofs, choices) = found.proofs ▷ (Some pair ↦ pair; None ✗ Invalid),
             marks             = marked_files choices,
             nodes             = vertices found.sound,
@@ -143,9 +142,15 @@ distinct : List File × Table 𝟙 → Bool
 count_of : Table ℤ × Text → ℤ
   counts, path ↦ find counts path ▷ (Some n ↦ n; None ↦ 0)
 
-simple : Project × Item → Bool
-  project, Item path (Law _ _ _)  ↦ ¬ contains project.roots path
-  _, item                         ↦ claim_problem item = None
+simple : Item → Bool
+  item ↦ claim_problem item = None
+
+is_law : Definition → Bool
+  Law _ _ _  ↦ True
+  _          ↦ False
+
+is_rooted_law : List Text × Item → Bool
+  roots, Item path d ↦ is_law d ∧ contains roots path
 
 marked_files : List (Item × List Chosen) → Table (Numbered Text)
   checked ↦ fold checked Empty (table, pair ↦ pair ▷ (
@@ -207,19 +212,20 @@ continued_with : Bool × Project × Snapshot × Maybe Profile → Revision ✗ I
             outlines               =
                 fold indexes Empty (seen, index ↦ put seen index.doc.name index.head),
             (initial_edits, texts) = try_fold record.edits (Empty, Empty) (
-                (seen, before), Change doc actual      ↦ (
-                    put seen doc.name (edited initial.libraries doc actual outlines eager []),
-                    before);
+                (seen, before), Change doc actual      ↦
+                    (put seen doc.name (edited initial doc actual outlines eager []), before);
                 (seen, before), ChangedText path prior ↦ (seen, put before path prior)),
             _                      = agrees (texts = Empty ∨ initial_edits = Empty ∧ readers ≠ ""),
-            edits                  =
-                importers initial.libraries indexes initial_edits outlines eager,
+            edits                  = importers initial indexes initial_edits outlines eager,
             uses                   =
                 fold indexes Empty (seen, index ↦ put seen index.doc.name index.used),
             active                 = (build ∨ readers ≠ "") ▷ (
                 True  ↦ None;
-                False ↦ Some (needed uses (map (entries edits) (path, _ ↦ path)) Empty)),
-            (files, books)         = documents initial.libraries indexes active eager edits []
+                False ↦ Some
+                    (needed uses
+                        (map (entries edits) (path, _ ↦ path) ⧺ rooted_laws initial.roots indexes)
+                        Empty)),
+            (files, books)         = documents initial indexes active eager edits []
                 (put Empty prelude_name (required_book prelude_name)),
             starts                 = active ▷ (
                 None   ↦ None;
@@ -288,10 +294,17 @@ needed : Table (List Text) × List Text × Table 𝟙 → Table 𝟙 ✗ Invalid
       Some names ↦ needed uses (names ⧺ rest) (put seen w ());
       None       ✗ Invalid)
 
+rooted_laws : List Text × List Index → List Text ✗ Invalid
+  roots, indexes ↦
+      try_fold (keep indexes (index ↦ contains roots index.doc.name)) [] (found, index ↦
+          any (loose_in index.doc.source index.head) is_law ▷ (
+              True  ↦ index.doc.name ∷ found;
+              False ↦ found))
+
 required_book : Text → Book ✗ Invalid
   path ↦ library_book path ▷ (Some book ↦ book; None ✗ Invalid)
 
-documents : Libraries × List Index × Maybe (Table 𝟙) × Bool × Table Edit × List File × Table Book
+documents : Project × List Index × Maybe (Table 𝟙) × Bool × Table Edit × List File × Table Book
     → List File × Table Book ✗ Invalid
   _, [], _, _, _, files, books                            ↦ (reverse files, books)
   tree, index ∷ rest, active, eager, edits, files, books  ↦
@@ -304,18 +317,21 @@ documents : Libraries × List Index × Maybe (Table 𝟙) × Bool × Table Edit 
                         when find names doc.name = None;
                     _          ↦ document tree doc index.head books eager))
 
-document : Libraries × Source × Text × Table Book × Bool → File × Table Book ✗ Invalid
+document : Project × Source × Text × Table Book × Bool → File × Table Book ✗ Invalid
   _, doc, _, books, _            ↦ (book.file, put books doc.name book)
       when is_standard_path doc.name
       where book = required_book doc.name
   tree, doc, head, books, eager  ↦ (File path source definitions, put books path book)
       where book                 = local_book doc.name doc.source head eager,
             File path source raw = book.file,
-            definitions          = try_map raw (d ↦ located tree doc.home d ▷ (
+            laws                 = contains tree.roots doc.name ▷ (
+                True  ↦ keep (loose_in doc.source head) is_law;
+                False ↦ []),
+            definitions          = try_map (raw ⧺ laws) (d ↦ located tree.libraries doc.home d ▷ (
                 found ↦ found;
                 ✗ _   ✗ Invalid))
 
-importers : Libraries × List Index × Table Edit × Table Text × Bool → Table Edit ✗ Invalid
+importers : Project × List Index × Table Edit × Table Text × Bool → Table Edit ✗ Invalid
   tree, indexes, edits, outlines, eager ↦ public ▷ (
       Empty ↦ edits;
       _     ↦ try_fold indexes edits (table, index ↦
@@ -330,7 +346,7 @@ importers : Libraries × List Index × Table Edit × Table Text × Bool → Tabl
                 Rearranged _ _ (w ∷ ws) ↦ put seen path (w ∷ ws);
                 _                       ↦ seen))
 
-edited : Libraries × Source × Text × Table Text × Bool × List Text → Edit ✗ Invalid
+edited : Project × Source × Text × Table Text × Bool × List Text → Edit ✗ Invalid
   tree, doc, actual, outlines, eager, imports ↦ Edit {
       file = File doc.name actual definitions,
       book,
@@ -345,8 +361,10 @@ edited : Libraries × Source × Text × Table Text × Bool × List Text → Edit
             head           = updated parts Bare,
             book           = local_book doc.name actual head eager,
             File _ _ raw   = book.file,
-            definitions    = try_map raw (d ↦
-                located tree doc.home (replacement delta (place d) ▷ (
+            laws           = keep (loose_in actual head) (d ↦
+                replacement delta (place d) ≠ None ∨ is_law d ∧ contains tree.roots doc.name),
+            definitions    = try_map (raw ⧺ laws) (d ↦
+                located tree.libraries doc.home (replacement delta (place d) ▷ (
                         Some current ↦ current;
                         None         ↦ d))
                     ▷ (found ↦ found; ✗ _ ✗ Invalid))
@@ -390,11 +408,12 @@ revised : Project × Table Book × Maybe (Table ℤ) × Text × List Segment × 
             prior          = previous_pages project first.file texts context ready known pages,
             external       = (Item path _ ↦ find project.texts path ≠ None),
             _              = agrees (check_uses items fresh project.roots = []),
-            results        = try_map items (item ↦ (local item ∨ external item) ▷ (
-                True  ↦ checked_page pages item ▷ (
-                    Some page ↦ (page, []);
-                    None      ↦ inspection project context known item);
-                False ↦ (item, []))),
+            results        = try_map items (item ↦
+                (local item ∨ external item ∨ is_rooted_law project.roots item) ▷ (
+                    True  ↦ checked_page pages item ▷ (
+                        Some page ↦ (page, []);
+                        None      ↦ inspection project context known item);
+                    False ↦ (item, []))),
             sound          = map results (item, _ ↦ item),
             lookup         = (item ↦ restored project context known books local item),
             next           = moved_files edits ▷ (
@@ -415,9 +434,10 @@ revised : Project × Table Book × Maybe (Table ℤ) × Text × List Segment × 
                     ∧ ¬ (profile = Release ∧ is_machine_named known w)
                     ∧ previous archive profile w;
                 _, _ ↦ False)),
-            body           = (item ↦ (bundled item ∨ available item) ▷ (
-                True  ↦ loaded_body books resolve known item;
-                False ↦ item)),
+            body           = (item ↦
+                (bundled item ∨ available item ∨ goal = None ∧ ¬ local item) ▷ (
+                    True  ↦ loaded_body books resolve known item;
+                    False ↦ item)),
             loader         = (cache, item ↦ (bundled item ∨ available item) ▷ (
                 True  ↦ loaded_cached books resolve known cache item;
                 False ↦ (cache, item))),
@@ -504,6 +524,6 @@ inspected : Project × Context × Known × Item → Item ✗ Invalid
 inspection : Project × Context × Known × Item → Item × List Chosen ✗ Invalid
   project, context, known, item ↦
       checked_body known context.items item project.roots context.sees ▷ (
-          found, notes ↦ (found, notes) when simple project found;
+          found, notes ↦ (found, notes) when simple found;
           _, _         ✗ Invalid;
           ✗ _          ✗ Invalid)

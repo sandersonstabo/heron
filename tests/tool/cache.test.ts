@@ -823,3 +823,82 @@ test("a check shares a CPU-specific record without relabelling lowered or emitte
     expect(compiled("x86-64").equals(plain)).toBe(true);
   }
 });
+
+const drawn = (at: { root: string; env: NodeJS.ProcessEnv }, command: string): string =>
+  spawnSync("script", ["-qefc", `stty cols 100; ${compiler()} ${command}`, "/dev/null"], {
+    cwd: at.root,
+    env: { ...at.env, TERM: "xterm", NO_COLOR: undefined, CI: undefined },
+    encoding: "utf8",
+  }).stdout;
+
+test("a small edit continues from the saved record, also beside laws and embedded text", () => {
+  const main = (n: number) => `use rules\nuse std/data/list (${n === 4 ? "first, " : ""}last)\n\nmain : Text → Text\n  t ↦ rule t ⧺ decimal (twice ${n})\n\ntwice : ℤ → ℤ\n  n ↦ n + n\n\nlaw twice\n  ∀ n : 0‥${n}. twice n = 2 * n\n\nends : List ℤ → Maybe ℤ\n  ns ↦ last ns\n`;
+  const rules = (sign: string, law: string) => `gives rule\n\nuse "rules/note" as note\n\nrule : Text → Text\n  t ↦ t ⧺ note ⧺ "${sign}"\n${law}`;
+  const { root, env, change, check, build } = project({ "main.heron": main(1), "rules.heron": rules("a", ""), "rules/note": "!" });
+  const at = { root, env };
+  for (const command of ["check main.heron", "build main.heron program", "build --profile=release main.heron program"]) {
+    change("rules.heron", rules("a", ""));
+    change("main.heron", main(1));
+    drawn(at, command);
+    for (const edit of [
+      () => change("rules.heron", rules("b", "")),
+      () => change("main.heron", main(2)),
+      () => change("rules.heron", rules("b", "\nlaw rule\n  ∀ t. scalars (rule t) = scalars t + 2\n")),
+      () => change("rules.heron", rules("b", "\nlaw rule\n  ∀ t. scalars (rule t) > scalars t\n")),
+      () => change("rules.heron", rules("c", "")),
+      () => change("main.heron", main(4)),
+      () => change("main.heron", main(3)),
+    ]) {
+      edit();
+      const seen = drawn(at, command);
+      expect(seen).not.toContain("Checking");
+      expect(seen).not.toContain("]:");
+    }
+  }
+  expect(check().status).toBe(0);
+  expect(build("debug").status).toBe(0);
+});
+
+test.each(["debug", "release"])("edited laws and imported names match clean %s builds", (profile) => {
+  const law = "\nlaw size\n  ∀ n : 0‥3. size n = n + 1\n";
+  const row = (uses: string, body: string, laws: string) => `gives render, size\n\nuse words (${uses})\n\nrender : Text → Text\n  t ↦ ${body}\n\nsize : ℤ → ℤ\n  n ↦ n + 1\n${laws}`;
+  const main = (body: string, claim: string) => `use row\n\nmain : Text → Text\n  t ↦ render t ⧺ decimal (size 2)\n\nmore : ℤ → ℤ\n  n ↦ ${body}\n\nother : ℤ → ℤ\n  n ↦ n + 1\n\nlaw more\n  ∀ n : 0‥5. ${claim}\n`;
+  const { change, check, build } = project({
+    "main.heron": main("n + 1", "more n = size n"),
+    "row.heron": row("mark", "t ⧺ mark", ""),
+    "words.heron": 'gives mark, scalars, tail\n\nmark = "#"\n\nscalars : Text → ℤ\n  _ ↦ 7\n\ntail = "."\n',
+  });
+  const kept = () => {
+    expect(check("--json").status).toBe(0);
+    expect(build(profile).status).toBe(0);
+  };
+  const refused = (code: string) => {
+    expect(check("--json").stderr).toContain(code);
+    expect(build(profile).stderr).toContain(code);
+  };
+  kept();
+  change("row.heron", row("mark", "t ⧺ mark ⧺ decimal (scalars t)", ""));
+  kept();
+  change("row.heron", row("mark, scalars", "t ⧺ mark ⧺ decimal (scalars t)", law));
+  kept();
+  change("row.heron", row("mark, scalars", "t ⧺ mark ⧺ decimal (scalars t)", law.replace("size n =", "size True =")));
+  refused("TYPE_MISMATCH");
+  change("row.heron", row("mark", "t ⧺ mark ⧺ decimal (scalars t)", law + law.replace("0‥3", "0‥4")));
+  kept();
+  change("row.heron", row("mark, tail", "t ⧺ mark ⧺ tail", law));
+  kept();
+  change("row.heron", row("mark", "t ⧺ mark ⧺ tail", law));
+  refused("NAME_UNKNOWN");
+  change("row.heron", row("mark", "t ⧺ mark", ""));
+  kept();
+  change("main.heron", main("n + 1", "more n = n + 1"));
+  refused("LAW_REPEATS");
+  change("main.heron", main("n + 2 - 1", "more n = n + 1"));
+  kept();
+  change("main.heron", main("n + 1", "more n = n + 1"));
+  refused("LAW_REPEATS");
+  change("main.heron", main("other n", "more n = other n"));
+  refused("LAW_REPEATS");
+  change("main.heron", main("n + 1", "more n = other n"));
+  kept();
+});

@@ -7,7 +7,7 @@ use library/index
 use library/lines
 use library/outline
 use names/resolve (Item, same_declaration)
-use std/text/text (trim_end)
+use std/text/text (take, trim_end)
 use syntax/mention (mentioned)
 use syntax/parser (parse)
 use syntax/tree
@@ -33,7 +33,8 @@ rearranged : Text × Text × Text × List Text
                     ⧺ flatten (map next (row ↦ row.d ▷ (
                         Use _ False _ (Some alias) _ ↦ [alias];
                         _                            ↦ [])))),
-            lookups         = fold external changes (seen, w ↦ put seen w ()),
+            renamed         = import_changes (map old (row ↦ row.d)) (map next (row ↦ row.d)),
+            lookups         = fold (external ⧺ renamed) changes (seen, w ↦ put seen w ()),
             table           = named old,
             new             = named next,
             (before, other) = exports old table,
@@ -43,19 +44,25 @@ rearranged : Text × Text × Text × List Text
             _               = (fixed = other ∧ every fixed (Given w _ ↦ find lookups w = None)) ▷ (
                 True  ↦ ();
                 False ✗ Invalid),
-            kept            = keep old (row ↦ helper row.d = None ∧ ¬ offers row.d),
+            kept            =
+                keep old (row ↦ helper row.d = None ∧ ¬ offers row.d ∧ ¬ stands_loose row.d),
             result          = try_fold next (Matches kept [] Bare Bare) (state, row ↦
                 matched table lookups state row),
             _               = result.fixed ▷ ([] ↦ (); _ ✗ Invalid),
-            order           =
-                map (keep old (row ↦ ¬ offers row.d)) (row ↦ find_number result.moves (place row.d))
+            order           = map (keep old (row ↦ ¬ offers row.d ∧ ¬ stands_loose row.d)) (row ↦
+                find_number result.moves (place row.d))
 
 offers : Definition → Bool
   Exports _ _  ↦ True
   _            ↦ False
 
 named : List Row → Table Row
-  rows ↦ fold rows Empty (found, row ↦ helper row.d ▷ (Some w ↦ put found w row; None ↦ found))
+  rows ↦ fold rows Empty (found, row ↦ helper row.d ▷ (
+      Some w ↦ put found w row;
+      None   ↦ stands_loose row.d ▷ (True ↦ put found (loose_name row) row; False ↦ found)))
+
+loose_name : Row → Text
+  row ↦ " " ⧺ row.source
 
 exports : List Row × Table Row → List Text × List Given
   rows, table ↦ fold (flatten (map rows (row ↦ row.d ▷ (Exports _ ws ↦ ws; _ ↦ [])))) ([], [])
@@ -75,9 +82,16 @@ helper : Definition → Maybe Text
 
 matched : Table Row × Table 𝟙 × Matches × Row → Matches ✗ Invalid
   _, _, state, Row (Exports _ _) _ index  ↦ state {parts = Kept (index ⧺ field "*") ∷ state.parts}
+  table, changes, state, row              ↦ (find table (loose_name row) ▷ (
+      Some old ↦ state {parts = Kept (row.encoded ⧺ old.encoded) ∷ state.parts}
+          when ¬ touched changes (mentioned row.d);
+      _        ↦ state {
+          parts = Fresh row.encoded (place row.d) ∷ state.parts,
+          dirty = put_number state.dirty (place row.d) row.d}))
+      when stands_loose row.d
   table, changes, state, row              ↦ earlier ▷ (
       Some old ↦ next {parts = Kept (row.encoded ⧺ old.encoded) ∷ state.parts}
-          when old.source = row.source ∧ ¬ touched changes uses;
+          when is_import old.d ∧ is_import row.d ∨ old.source = row.source ∧ ¬ touched changes uses;
       _        ↦
           next {parts = Fresh row.encoded at ∷ state.parts, dirty = put_number state.dirty at row.d}
           when replaceable changes earlier row.d;
@@ -91,6 +105,32 @@ matched : Table Row × Table 𝟙 × Matches × Row → Matches ✗ Invalid
                 Some old ↦ put_number state.moves (place old.d) at;
                 None     ↦ state.moves),
             next             = state {fixed, moves}
+
+import_changes : List Definition × List Definition → List Text ✗ Invalid
+  before, after ↦ names_changed (keep before is_import) (keep after is_import)
+
+is_import : Definition → Bool
+  Use _ _ _ _ _  ↦ True
+  _              ↦ False
+
+names_changed : List Definition × List Definition → List Text ✗ Invalid
+  Use _ q path alias xs ∷ before, Use _ r other name ys ∷ after  ↦
+      changed_between xs ys ⧺ names_changed before after
+      when q = r ∧ path = other ∧ alias = name
+  [], []  ↦ []
+  _, _    ✗ Invalid
+
+changed_between : List Import × List Import → List Text ✗ Invalid
+  xs, ys ↦ xs = ys ▷ (
+      True  ↦ [];
+      False ↦ without (value_names xs) (value_names ys) ⧺ without (value_names ys) (value_names xs))
+
+value_names : List Import → List Text ✗ Invalid
+  []  ✗ Invalid
+  xs  ↦ try_map xs (Offered w ↦ w when starts_small w; _ ✗ Invalid)
+
+starts_small : Text → Bool
+  w ↦ take w 1 ≥ "a" ∧ take w 1 ≤ "z"
 
 replaceable : Table 𝟙 × Maybe Row × Definition → Bool
   _, _, d  ↦ True   when helper d ≠ None
