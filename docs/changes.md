@@ -49,6 +49,10 @@
   calls.
 - Reading a record, a list or a text from an array only looks at it, without
   counting who holds it. Loops over such arrays take about 28% fewer cycles.
+- `count_ones`, `trailing_zeros`, `leading_zeros`, `bytes_turned_around`,
+  `spread` and `gathered` from `std/data/bits` take one instruction each in
+  release builds when the processor has it. Counting is about 8 times as fast
+  and `spread` and `gathered` hundreds of times.
 - A function sets up room on the stack only on the paths that need it. A path
   that answers at once, such as the end of a list or a leaf, no longer does.
 - Functions start at multiples of 16 bytes. Where a function landed could make
