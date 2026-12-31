@@ -7,7 +7,7 @@
   faster than `map`. Now it takes half the time.
 - `map∥` inside `map∥` uses the cores that are free. Before, only the
   outermost one was shared. Two groups of 32 items take about an eighth of the
-  time on 16 cores.
+  time on 16 cores. A call inside another one asks for help after 0.5 ms.
 - Items behind a fault are no longer started in `map∥`. A debug build cuts a
   message about a fault through very many cores after 4,000 bytes.
 - Fixed a wrong result in release builds. A loop that rebuilds a record with

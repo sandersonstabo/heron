@@ -133,4 +133,25 @@ main : List Text → Task 𝟙 needs print
     expect(stderr.length).toBeLessThan(20_000);
     expect(stderr.trimEnd().endsWith("and more")).toBe(true);
   });
+
+  test.runIf(availableParallelism() >= 4)("uses the memory of helpers again for later work inside work", () => {
+    const program = build_text(`${shared}
+total : List ℤ → ℤ
+  ns ↦ fold ns 0 (a, b ↦ (a + b) mod 1000003)
+
+rounds : ℤ × ℤ × ℤ → ℤ
+  n, _, t  ↦ t   when n ≤ 0
+  n, k, t  ↦ rounds (n - 1) k (total (map∥ (numbers 5 []) (o ↦ total (map∥ (numbers 6 []) (i ↦ busy (k + o) (o * i + t))))))
+
+main : List Text → Task 𝟙 ✗ Text needs read, print
+  words ⇒
+    ← decimal (rounds 200 (40000 + #words) 0) ⧺ "\\n" @ print
+    status ← "/proc/self/stat" @ read ▷ (✗ e ✗ explained e)
+    ← status @ print
+`, "build");
+    const { status, stdout } = run(program);
+    const page_faults = Number(stdout.split("\n")[1]?.split(" ")[9]);
+    expect(status).toBe(0);
+    expect(page_faults).toBeLessThan(4_000);
+  });
 });
