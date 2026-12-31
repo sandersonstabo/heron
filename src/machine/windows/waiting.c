@@ -869,13 +869,17 @@ static Word scratch_made(void) {
   Wide *path = VirtualAlloc(0, PATH_ROOM * 2, COMMIT | RESERVE, READ_WRITE);
   if (!path) return NOMEM;
   uint32_t length = GetTempPathW(PATH_ROOM - 64, path);
-  letters_put(path + length, "heron", GetCurrentProcessId(), __sync_add_and_fetch(&pipe_number, 1));
-  uint32_t end = length;
-  while (path[end]) end++;
-  memcpy(path + end, u".exe", 10);
-  Handle handle = CreateFileW(path, 0x40000000, 7, 0, 1, 0x80, 0);
-  Word result = handle == INVALID ? failure() : file_added(0, Scratch);
-  if (handle != INVALID) CloseHandle(handle);
+  Handle handle = INVALID;
+  for (int tries = 0; tries < 16 && handle == INVALID; tries++) {
+    uint32_t chance[2];
+    if (random_bytes((char *)chance, sizeof chance) < 0) break;
+    letters_put(path + length, "heron", chance[0], chance[1]);
+    uint32_t end = length;
+    while (path[end]) end++;
+    memcpy(path + end, u".exe", 10);
+    handle = CreateFileW(path, 0x10000, 7, 0, 1, 0x04000080, 0);
+  }
+  Word result = handle == INVALID ? failure() : file_added(handle, Scratch);
   if (result >= 0) files[result].memory = (char *)path;
   else VirtualFree(path, 0, RELEASE);
   return result;

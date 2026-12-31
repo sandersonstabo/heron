@@ -152,7 +152,7 @@ void *memcpy(void *to, const void *from, size_t count) {
 
 static File *files;
 static Region regions[MOST_REGIONS];
-static volatile long region_count, file_lock;
+static volatile long region_count, region_lock, file_lock;
 static Word handlers[32];
 static uint32_t own_slot;
 
@@ -212,10 +212,12 @@ enum { RAX = 0x78, RSP = 0x98, RSI = 0xA8, RDI = 0xB0, RDX = 0x88, R13 = 0xE0, R
 #define REGISTER(context, at) (*(Word *)((context) + (at)))
 
 static Region *region_of(char *at) {
-  long count = region_count;
-  for (long i = 0; i < count; i++)
-    if (at >= regions[i].start && at < regions[i].start + regions[i].length) return &regions[i];
-  return 0;
+  Region *found = 0;
+  locked(&region_lock);
+  for (long i = 0; i < region_count && !found; i++)
+    if (at >= regions[i].start && at < regions[i].start + regions[i].length) found = &regions[i];
+  unlocked(&region_lock);
+  return found;
 }
 
 static long troubled(Trouble *trouble) {
@@ -275,14 +277,19 @@ static Word mapped(Frame *f) {
   char *start = VirtualAlloc(0, length, RESERVE, READ_WRITE);
   if (!start) return NOMEM;
   if (f->r14 && length == 1073741824) return stack_prepared(start + MEBIBYTE, start + length) ? (Word)start : NOMEM;
-  long at = __sync_fetch_and_add(&region_count, 1);
-  if (at >= MOST_REGIONS) {
+  locked(&region_lock);
+  long at = 0;
+  while (at < region_count && regions[at].length) at++;
+  if (at < MOST_REGIONS) {
+    regions[at].start = start;
+    __atomic_store_n(&regions[at].length, length, __ATOMIC_RELEASE);
+    if (at == region_count) __atomic_store_n(&region_count, at + 1, __ATOMIC_RELEASE);
+  }
+  unlocked(&region_lock);
+  if (at == MOST_REGIONS) {
     VirtualFree(start, 0, RELEASE);
-    __sync_fetch_and_sub(&region_count, 1);
     return NOMEM;
   }
-  regions[at].length = length;
-  regions[at].start = start;
   return (Word)start;
 }
 
@@ -290,8 +297,7 @@ static Word unmapped(char *start, size_t length) {
   Region *found = region_of(start);
   if (!found) return view_closed(start) ? 0 : INVAL;
   if (found->start == start && length >= found->length) {
-    found->start = 0;
-    found->length = 0;
+    __atomic_store_n(&found->length, 0, __ATOMIC_RELEASE);
     return VirtualFree(start, 0, RELEASE) ? 0 : failure();
   }
   return VirtualFree(start, length, DECOMMIT) ? 0 : failure();
@@ -635,6 +641,8 @@ static Word long_facts(Word folder, const char *path, Word flags, char *to) {
         if (GetFileType(file.handle) != 1) file.kind = Console;
         result = facts_of(&file, &facts);
         CloseHandle(file.handle);
+        File *held = same_start(path, "/proc/") ? file_at(descriptor_in(path)) : 0;
+        if (held && held->kind == Scratch) facts.links = 0;
       }
     }
     VirtualFree(wide, 0, RELEASE);
@@ -903,13 +911,18 @@ static Word waited(uint32_t *at, Word kind, uint32_t value, Word *limit) {
   return wait(at, &value, 4, patience) ? 0 : GetLastError() == 1460 ? TIMEDOUT : -4;
 }
 
-typedef struct { Frame frame; char *stack; uint32_t *cleared; } Newborn;
+typedef struct { Frame frame; char *stack; uint32_t *cleared; char *top, *limit, *low; uint32_t kept; } Newborn;
 
 static uint32_t born(void *given) {
   Newborn mine = *(Newborn *)given;
   VirtualFree(given, 0, RELEASE);
   char *control = mine.stack + ALTERNATE_ROOM;
-  TlsSetValue(own_slot, mine.cleared);
+  char *t = teb();
+  mine.top = *(char **)(t + 0x08);
+  mine.limit = *(char **)(t + 0x10);
+  mine.low = *(char **)(t + 0x1478);
+  mine.kept = *(uint32_t *)(t + 0x1748);
+  TlsSetValue(own_slot, &mine);
   if (!stack_prepared(control - 254 * (Word)MEBIBYTE, mine.stack)) ExitThread(1);
   heron_resume(&mine.frame, mine.stack);
   return 0;
@@ -928,13 +941,24 @@ static Word started(Frame *f) {
   return number;
 }
 
-static void thread_left(void) {
-  uint32_t *cleared = TlsGetValue(own_slot);
-  if (cleared) {
-    __atomic_store_n(cleared, 0, __ATOMIC_SEQ_CST);
-    woken(cleared, 1);
+static void thread_gone(void) {
+  Newborn *mine = TlsGetValue(own_slot);
+  if (mine->cleared) {
+    __atomic_store_n(mine->cleared, 0, __ATOMIC_SEQ_CST);
+    woken(mine->cleared, 1);
   }
   ExitThread(0);
+}
+
+static void thread_left(void) {
+  Newborn *mine = TlsGetValue(own_slot);
+  if (!mine) ExitThread(0);
+  char *t = teb();
+  *(char **)(t + 0x08) = mine->top;
+  *(char **)(t + 0x10) = mine->limit;
+  *(char **)(t + 0x1478) = mine->low;
+  *(uint32_t *)(t + 0x1748) = mine->kept;
+  heron_enter(thread_gone, (char *)(((uintptr_t)mine - 256) & ~(uintptr_t)15) - 8);
 }
 
 #include "waiting.c"
