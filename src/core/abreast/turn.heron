@@ -1,0 +1,174 @@
+gives State ⊎, Row ⊎, one_turn
+
+use core/abreast/plan (step_of_layout)
+use core/evaluate (Data, math, primitive)
+use core/layout (is_signed)
+use core/term
+use data/list
+use std/data/list as list
+use data/slots
+use machine/encode (equal, not_equal, less, less_equal, greater, greater_equal)
+
+Row   = Row {name : ℤ, layout : ℤ, items : List ℤ}
+State = State {words : Slots ℤ, names : Slots ℤ, rows : List Row}
+Label = Label {at : ℤ, params : List ℤ, body : Term}
+
+one_turn : ℤ × List ℤ × Term × State → Maybe State
+  l, vs, body, state ↦ walked (Label {at = l, params = vs, body}) [] body state 200
+
+walked : Label × List Label × Term × State × ℤ → Maybe State
+  _, _, _, _, fuel                            ↦ None   when fuel ≤ 0
+  loop, joins, Alive _ t, state, fuel         ↦ walked loop joins t state (fuel - 1)
+  loop, joins, Mind care t, state, fuel       ↦ is_kept state care ▷ (
+      True  ↦ walked loop joins t state (fuel - 1);
+      False ↦ None)
+  loop, joins, Set v op t, state, fuel        ↦ done_by state v op ▷ (
+      Some after ↦ walked loop joins t after (fuel - 1);
+      None       ↦ None)
+  loop, joins, Join l vs a b, state, fuel     ↦
+      walked loop (Label {at = l, params = vs, body = a} ∷ joins) b state (fuel - 1)
+  loop, joins, Branch asked a b, state, fuel  ↦ holds state asked ▷ (
+      Some True  ↦ walked loop joins a state (fuel - 1);
+      Some False ↦ walked loop joins b state (fuel - 1);
+      None       ↦ None)
+  loop, joins, Goto l xs, state, fuel         ↦ l = loop.at ▷ (
+      True  ↦ Some (entered state loop.params xs);
+      False ↦ keep joins (j ↦ j.at = l) ▷ (
+          j ∷ _ ↦ walked loop joins j.body (entered state j.params xs) (fuel - 1);
+          []    ↦ None))
+  _, _, _, _, _                               ↦ None
+
+is_kept : State × Care → Bool
+  state, Dup v   ↦ is_number state v
+  state, Drop v  ↦ is_number state v
+  _, _           ↦ False
+
+is_number : State × ℤ → Bool
+  state, v ↦ slot_for state.words v ▷ (Some n ↦ n mod 2 = 1; None ↦ False)
+
+entered : State × List ℤ × List Atom → State
+  state, vs, xs ↦ state {
+      words = fold (list.zip vs xs) state.words (table, (v, x) ↦ word_of state x ▷ (
+          Some n ↦ with_slot table v n;
+          None   ↦ table)),
+      names = fold (list.zip vs xs) state.names (table, (v, x) ↦ name_of state x ▷ (
+          Some n ↦ with_slot table v n;
+          None   ↦ table))}
+
+word_of : State × Atom → Maybe ℤ
+  state, Var v  ↦ slot_for state.words v
+  _, Word n     ↦ Some n
+  _, _          ↦ None
+
+name_of : State × Atom → Maybe ℤ
+  state, Var v  ↦ slot_for state.names v
+  _, _          ↦ None
+
+holds : State × Test → Maybe Bool
+  state, Compare c a b  ↦ related state c a b
+  state, Ordered c a b  ↦ related state c a b
+  _, _                  ↦ None
+
+related : State × ℤ × Atom × Atom → Maybe Bool
+  state, c, a, b ↦ (word_of state a, word_of state b) ▷ (
+      Some x, Some y ↦ in_order c x y;
+      _, _           ↦ None)
+
+in_order : ℤ × ℤ × ℤ → Maybe Bool
+  c, x, y  ↦ Some (x = y)   when c = equal
+  c, x, y  ↦ Some (x ≠ y)   when c = not_equal
+  c, x, y  ↦ Some (x < y)   when c = less
+  c, x, y  ↦ Some (x ≤ y)   when c = less_equal
+  c, x, y  ↦ Some (x > y)   when c = greater
+  c, x, y  ↦ Some (x ≥ y)   when c = greater_equal
+  _, _, _  ↦ None
+
+done_by : State × ℤ × Op → Maybe State
+  state, v, Math op a b                                ↦ (word_of state a, word_of state b) ▷ (
+      Some x, Some y ↦ math op (Number x) (Number y) ▷ (
+          Number z ↦ with_word state v z;
+          _        ↦ None;
+          ✗ _      ↦ None);
+      _, _           ↦ None)
+  state, v, Truth asked                                ↦ holds state asked ▷ (
+      Some yes ↦ with_word state v (yes ▷ (True ↦ 3; False ↦ 1));
+      None     ↦ None)
+  state, v, Prim "%item_at" (a ∷ i ∷ form)             ↦
+      seen state v a (word_of state i) (form ▷ ([Word n] ↦ n / 2; _ ↦ 0)) False
+  state, v, Prim "%inside" (a ∷ i ∷ Word form ∷ Word at ∷ _)  ↦
+      seen state v a (raised (word_of state i) at (form / 2)) (form / 2) True
+  state, v, Prim "%inside" (a ∷ i ∷ Word form ∷ _)     ↦
+      seen state v a (word_of state i) (form / 2) False
+  state, v, Prim "%inside" [a, i]                      ↦ seen state v a (word_of state i) 0 False
+  state, v, Prim "%put_at" (a ∷ i ∷ x ∷ form)          ↦
+      put state v a (word_of state i) (word_of state x) (form ▷ ([Word n] ↦ n / 2; _ ↦ 0)) False
+  state, v, Prim "%store" (a ∷ i ∷ x ∷ Word form ∷ Word at ∷ _)  ↦
+      put state v a (raised (word_of state i) at (form / 2)) (word_of state x) (form / 2) True
+  state, v, Prim "%store" (a ∷ i ∷ x ∷ Word form ∷ _)  ↦
+      put state v a (word_of state i) (word_of state x) (form / 2) False
+  state, v, Prim "%store" [a, i, x]                    ↦
+      put state v a (word_of state i) (word_of state x) 0 False
+  state, v, Prim "%size" (a ∷ _)                       ↦ row_named state (name_of state a) ▷ (
+      Some row ↦ with_word state v (small (#row.items));
+      None     ↦ None)
+  state, v, Prim name args                             ↦
+      primitive name (flatten (map args (a ↦ word_of state a ▷ (Some n ↦ [Number n]; None ↦ []))))
+          ▷ (Number z ↦ with_word state v z; _ ↦ None; ✗ _ ↦ None)
+  _, _, _  ↦ None
+
+with_word : State × ℤ × ℤ → Maybe State
+  state, v, n  ↦ Some (state {words = with_slot state.words v n})   when n ≥ -(2^63) ∧ n < 2^63
+  _, _, _      ↦ None
+
+raised : Maybe ℤ × ℤ × ℤ → Maybe ℤ
+  Some i, at, layout  ↦ Some (small (i + at / 2^(step_of_layout layout)))
+  None, _, _          ↦ None
+
+row_named : State × Maybe ℤ → Maybe Row
+  state, Some n  ↦ keep state.rows (row ↦ row.name = n) ▷ (row ∷ _ ↦ Some row; [] ↦ None)
+  _, None        ↦ None
+
+seen : State × ℤ × Atom × Maybe ℤ × ℤ × Bool → Maybe State
+  state, v, a, i, layout, is_plain ↦ (row_named state (name_of state a), i) ▷ (
+      Some row, Some at ↦ item_of row.items (at / 2) ▷ (
+          Some x ↦ with_word state v (layout = 0 ∨ is_plain ▷ (True ↦ x; False ↦ small x))
+              when layout ≠ 0 ∨ x mod 2 = 1;
+          _      ↦ None)
+          when row.layout = layout ∧ at mod 2 = 1;
+      _, _              ↦ None)
+
+put : State × ℤ × Atom × Maybe ℤ × Maybe ℤ × ℤ × Bool → Maybe State
+  state, v, a, i, x, layout, is_plain ↦ (row_named state (name_of state a), i, x) ▷ (
+      Some row, Some at, Some n ↦ Some
+          (state {
+              names = with_slot state.names v row.name,
+              rows = map state.rows (other ↦ other.name = row.name ▷ (
+                  True  ↦ other {items = replaced other.items (at / 2) kept};
+                  False ↦ other))})
+          when row.layout = layout
+              ∧ at mod 2 = 1
+              ∧ at > 0
+              ∧ at / 2 < #row.items
+              ∧ (layout ≠ 0 ∨ is_number_at row.items (at / 2))
+          where kept = layout = 0 ▷ (
+                    True  ↦ n;
+                    False ↦ fitted layout (is_plain ▷ (True ↦ n; False ↦ n / 2)));
+      _, _, _                   ↦ None)
+
+fitted : ℤ × ℤ → ℤ
+  layout, n ↦ is_signed layout ∧ 2 * low ≥ size ▷ (True ↦ low - size; False ↦ low)
+      where size = 2^(8 * 2^(step_of_layout layout)),
+            low  = n mod size
+
+is_number_at : List ℤ × ℤ → Bool
+  items, n ↦ item_of items n ▷ (Some x ↦ x mod 2 = 1; None ↦ False)
+
+item_of : List ℤ × ℤ → Maybe ℤ
+  x ∷ xs, n  ↦ n ≤ 0 ▷ (
+      True  ↦ (n = 0 ▷ (True ↦ Some x; False ↦ None));
+      False ↦ item_of xs (n - 1))
+  [], _      ↦ None
+
+replaced : List ℤ × ℤ × ℤ → List ℤ
+  x ∷ xs, n, y  ↦ n = 0 ▷ (True ↦ y ∷ xs; False ↦ x ∷ replaced xs (n - 1) y)
+  [], _, _      ↦ []
