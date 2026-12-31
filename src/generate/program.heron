@@ -9,6 +9,7 @@ use core/flat
 use core/forward
 use core/improve
 use core/lower
+use core/variants
 use core/script
 use core/term
 use core/tidy
@@ -84,7 +85,7 @@ build_from : Generation × Maybe Plan × Known × List Item × (Item → Item)
             channels               = (w ↦ channel_rules named helpers body w),
             base_context           = (global_of known items) {measures = channels},
             g                      = profile = Release ∧ ¬ is_live goal ▷ (
-                True  ↦ base_context {channels};
+                True  ↦ base_context {channels, has_variants = True};
                 False ↦ base_context),
             examples               = examples_for g items goal,
             groups                 = grouped_names (map examples (w, _ ↦ w)) 0,
@@ -100,12 +101,12 @@ build_from : Generation × Maybe Plan × Known × List Item × (Item → Item)
             earlier                = for_target previous build target,
             seen                   = previous_groups earlier profile known items,
             lower                  = (BuildCache pages active_known, w ↦ find seen w ▷ (
-                Some (d ∷ ds) ↦ (BuildCache pages active_known, d ∷ ds);
-                _             ↦ lookup.get named w ▷ (
+                Some (d ∷ ds) ↦ (BuildCache pages active_known, d ∷ ds) when ¬ is_variant w;
+                _             ↦ lookup.get named (item_of w) ▷ (
                     Some item ↦ loader pages item
                         ▷ (next, loaded ↦ (
                             BuildCache next next_known,
-                            algorithm fast (defs_in (g {known = next_known}) loaded))
+                            algorithm fast (defs_named (g {known = next_known}) w loaded))
                             where next_known = item ▷ (
                                       Item _ (Deferred _ _)       ↦ cache_signs active_known loaded;
                                       Item _ (Signature _ _ _ []) ↦ cache_signs active_known loaded;
@@ -278,6 +279,7 @@ global_of : Known × List Item → Global
       known,
       tags = tag_table items,
       values = values_in items,
+      has_variants = False,
       channels = (_ ↦ []),
       measures = (w ↦ rules_in items w)}
 
@@ -366,7 +368,18 @@ values_in : List Item → Table Expr
       _                      ↦ table))
 
 defs_in : Global × Item → List Def
-  g, item ↦ map (raw_defs g item) (d ↦ d {body = tidy d.body})
+  g, item ↦ tidied (raw_defs g item "")
+
+defs_named : Global × Text × Item → List Def
+  g, w, item ↦ variant_of w ▷ (
+      Some (_, marks) ↦ tidied (raw_defs g item marks);
+      None            ↦ defs_in g item)
+
+item_of : Text → Text
+  w ↦ variant_of w ▷ (Some (base, _) ↦ base; None ↦ w)
+
+tidied : List Def → List Def
+  defs ↦ map defs (d ↦ d {body = tidy d.body})
 
 call_sign : Known × Text → Maybe Signed
   known, w ↦ find_sign known w ▷ (
@@ -374,17 +387,18 @@ call_sign : Known × Text → Maybe Signed
           Some (Signed "script" params (Fun from (task_of to (row_of fails)) [] False));
       sign ↦ sign)
 
-raw_defs : Global × Item → List Def
-  g, Item _ (Value _ w _ e)           ↦ lower_constant g w e
-  g, Item _ (Signature at w _ rules)  ↦ call_sign g.known w ▷ (
+raw_defs : Global × Item × Text → List Def
+  g, Item _ (Value _ w _ e), _               ↦ lower_constant g w e
+  g, Item _ (Signature at w _ rules), marks  ↦ call_sign g.known w ▷ (
       Some sign ↦ is_machine sign ▷ (
           True  ↦ lower_machine g w sign rules;
-          False ↦ lower_function g w sign
-              (checked_calls g.known g.measures at w rules (flatten (map rules (
-                  Function c ↦ [c];
-                  rule       ↦ script_clause rule)))));
+          False ↦ lower_function g (marks = "" ▷ (True ↦ w; False ↦ w ⧺ "#" ⧺ marks)) sign clauses
+              (sign ▷ (Signed _ params _ ↦ filling params marks)));
       None      ↦ [])
-  _, _                                ↦ []
+      where clauses = checked_calls g.known g.measures at w rules (flatten (map rules (
+                Function c ↦ [c];
+                rule       ↦ script_clause rule)))
+  _, _, _  ↦ []
 
 wrapper_for : Known × Text → Maybe Def
   known, w ↦ call_sign known w ▷ (Some sign ↦ Some (wrapper_of known w sign); None ↦ None)

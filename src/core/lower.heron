@@ -28,12 +28,14 @@ use core/script
 use core/names
 use core/term
 use core/update (single_update)
+use core/variants
 use core/channel
 
 Global    = Global {
     known : Known,
     tags : Table ℤ,
     values : Table Expr,
+    has_variants : Bool,
     channels : Text → List Rule,
     measures : Text → List Rule}
 Value     = One Atom ⊎ Many (List Atom)
@@ -921,8 +923,14 @@ lower_direct : Ctx × Text × Signed × List Expr × Work → Value × Type × W
                 False ↦ (never, s2)),
             (found, s5)        = received ctx vs types boxes
                 (s4 {
-                    wraps = CallW vs (Direct (direct_name to w es ctx.g.channels)) atoms failing
+                    wraps = CallW vs (Direct (called_name ctx to w es params args)) atoms failing
                         ∷ s4.wraps})
+
+called_name : Ctx × Type × Text × List Expr × List Text × Arguments → Text
+  ctx, to, w, es, params, args ↦ direct_name to w es ctx.g.channels ▷ (
+      same ↦ args ▷ (Inferred _ table ↦ variant_name w params table; Concrete ↦ w)
+          when same = w ∧ ctx.g.has_variants;
+      name ↦ name)
 
 direct_name : Type × Text × List Expr × (Text → List Rule) → Text
   Con "Array" [Con "Text" _, _], "sorted@std/data/array", _, rules          ↦
@@ -1277,20 +1285,30 @@ deliver : Ctx × Aim × Value × Type × Work → Term × Work
 lower_to : Ctx × Expr × Aim × Work → Term × Work
   _, Apply _ (Name _ ["%not_smaller"]) [Constant _ (Phrase message)], _, s  ↦
       (closed s.wraps (Stop message), s)
-  ctx, Binary _ "▷" e (Choice _ cs), aim, s  ↦ lower_choice ctx e cs aim s
-  ctx, Apply at (Choice _ cs) es, aim, s     ↦
+  ctx, Binary _ "▷" e (Choice _ cs), aim, s    ↦ lower_choice ctx e cs aim s
+  ctx, Apply at (Choice _ cs) es, aim, s       ↦
       lower_choice ctx (es ▷ ([e] ↦ e; _ ↦ Tuple at es)) cs aim s
-  ctx, Apply _ (Name _ [w]) es, Final, s     ↦ (closed s2.wraps (Goto 0 raws), s2)
-      when w = ctx.self ∧ ctx.fail < 0
-      where (params, from) = find_sign (known_in ctx) w ▷ (
+  ctx, Apply at (Name place [w]) es, Final, s  ↦ is_own_call ▷ (
+      True  ↦ (closed s2.wraps (Goto 0 raws), s2);
+      False ↦ lower_given ctx (Apply at (Name place [w]) es) Final s)
+      when is_own_name ctx w ∧ ctx.fail < 0
+      where (params, from)    = find_sign (known_in ctx) w ▷ (
                 Some (Signed _ ps (Fun from _ _ _)) ↦ (ps, from);
                 _ ↦ ([], unknown)),
-            (atoms, _, s1) = lower_all_arguments ctx es params from s,
-            (raws, s2)     = sent ctx atoms (boxes_in from) s1
-  ctx, Binary at w a b, aim, s               ↦ lower_truth ctx (Binary at w a b) aim s
+            (atoms, args, s1) = lower_all_arguments ctx es params from s,
+            (raws, s2)        = sent ctx atoms (boxes_in from) s1,
+            is_own_call       = called_name ctx unknown w es params args = ctx.self
+  ctx, Binary at w a b, aim, s                 ↦ lower_truth ctx (Binary at w a b) aim s
       when contains ["∧", "∨", "⊃", "∈", "∉"] w
-  ctx, e, aim, s                             ↦ deliver ctx aim v t s1
+  ctx, e, aim, s                               ↦ lower_given ctx e aim s
+
+lower_given : Ctx × Expr × Aim × Work → Term × Work
+  ctx, e, aim, s ↦ deliver ctx aim v t s1
       where (v, t, s1) = lower ctx e (aim ▷ (Final ↦ ctx.width; Into _ want ↦ want)) s
+
+is_own_name : Ctx × Text → Bool
+  ctx, w ↦ w = ctx.self
+      ∨ ctx.g.has_variants ∧ (variant_of ctx.self ▷ (Some (base, _) ↦ base = w; None ↦ False))
 
 lower_truth : Ctx × Expr × Aim × Work → Term × Work
   ctx, Binary _ w a b, Final, s  ↦
@@ -1890,8 +1908,8 @@ test_of : Atom × Key → Test
   a, Listed        ↦ Compare not_equal a (Word nil_word)
   a, Spelled t     ↦ SameText a (Quoted t)
 
-lower_function : Global × Text × Signed × List Clause → List Def
-  g, w, Signed kind generic t, cs ↦ Def {
+lower_function : Global × Text × Signed × List Clause × Table Type → List Def
+  g, w, Signed kind generic t, cs, filled ↦ Def {
           name = w,
           params,
           results = ctx.width,
@@ -1901,7 +1919,7 @@ lower_function : Global × Text × Signed × List Clause → List Def
           body = Loops [Stage 0 inner (closed s3.wraps body)] (Goto 0 (map params (p ↦ Var p)))}
       ∷ s4.defs
       where (from, to)   = t ▷ (Fun a b _ _ ↦ (a, b); _ ↦ (unknown, unknown)),
-            types        = types_in (generic = [] ▷ (True ↦ from; False ↦ filled_in from Empty)),
+            types        = types_in (generic = [] ▷ (True ↦ from; False ↦ filled_in from filled)),
             boxes        = map types box_of,
             (params, s1) = passing_vars g.known types (new_work 1),
             (inner, s2)  = passing_vars g.known types s1,
