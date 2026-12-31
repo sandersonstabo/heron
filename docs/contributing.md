@@ -1,4 +1,14 @@
-# Naming a library operation
+# Contributing
+
+## What the compiler aims for
+
+1. Be as lazy as possible. Work that nobody needs is never done.
+2. The fast path is the easy path. Plain Heron code gets the fast result
+   without annotations, special spellings or a harder way to write it.
+3. Use the best instructions the processor has, down to the rarest
+   extensions.
+
+## Naming a library operation
 
 Start with the [module list](std.md). Look at neighbouring modules with
 `heron show` and reuse their vocabulary and argument order.
