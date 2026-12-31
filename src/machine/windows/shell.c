@@ -74,6 +74,7 @@ API Handle GetStdHandle(uint32_t);
 API void GetSystemTimePreciseAsFileTime(uint64_t *);
 API int GlobalMemoryStatusEx(void *);
 API Handle LoadLibraryExW(const Wide *, Handle, uint32_t);
+API int K32GetProcessMemoryInfo(Handle, void *, uint32_t);
 API void *GetProcAddress(Handle, const char *);
 API int MoveFileExW(const Wide *, const Wide *, uint32_t);
 API int MultiByteToWideChar(uint32_t, uint32_t, const char *, int, Wide *, int);
@@ -95,28 +96,13 @@ API int WideCharToMultiByte(uint32_t, uint32_t, const Wide *, int, char *, int, 
 API int WriteConsoleW(Handle, const void *, uint32_t, uint32_t *, void *);
 API int WriteFile(Handle, const void *, uint32_t, uint32_t *, void *);
 
-enum { NOPERM = -1, NOENT = -2, IO = -5, BADF = -9, NOMEM = -12, ACCES = -13, EXISTS = -17, XDEV = -18, NOTDIR = -20, ISDIR = -21,
+enum { NOPERM = -1, NOENT = -2, IO = -5, BADF = -9, NOMEM = -12, ACCES = -13, EXISTS = -17, XDEV = -18, LOOPS = -40, NOTDIR = -20, ISDIR = -21,
        INVAL = -22, MFILE = -24, NOSPC = -28, SPIPE = -29, PIPE = -32, NOSYS = -38, NOTEMPTY = -39, TIMEDOUT = -110, AGAIN = -11 };
 
 typedef struct { Word rax, rbx, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, rbp, back; } Frame;
 typedef enum { Free, Plain, Console, Pipe, Folder, Memory, Unmade, Counter, Program, Socket, Signals, Watch, Scratch } Kind;
 typedef struct { uint64_t internal[2]; uint64_t place; Handle event; } Overlapped;
 typedef struct { Handle folder; Overlapped work; uint32_t room[4096]; } Watched;
-#ifdef TRACE
-static void traced(const char *w, Word a, Word b) {
-  char t[64]; int n = 0; uint32_t d;
-  while (*w) t[n++] = *w++;
-  for (int i = 60; i >= 0; i -= 4) t[n++] = "0123456789abcdef"[a >> i & 15];
-  t[n++] = ' ';
-  for (int i = 60; i >= 0; i -= 4) t[n++] = "0123456789abcdef"[b >> i & 15];
-  t[n++] = '\n';
-  WriteFile(GetStdHandle(-12), t, n, &d, 0);
-}
-#define TRACED(f) traced("call ", f->rax, f->rsi);
-#else
-#define TRACED(f)
-#define traced(a, b, c)
-#endif
 typedef struct { Handle handle; Kind kind; int appends, restart; uint32_t held; char holds[4]; char *memory; Word size, at; int quiet, overlaps, asked, family, partner; Overlapped work; uint64_t count; Watched *folders[64]; int folder_count; Handle folder_lock; } File;
 typedef struct { char *start; size_t length; } Region;
 
@@ -225,7 +211,6 @@ static long troubled(Trouble *trouble) {
   Record *record = trouble->record;
   char *context = trouble->context;
   int signal = 0;
-  traced("trouble ", record->facts[1], REGISTER(context, RIP));
   Word address = 0;
   if (record->code == 0xC0000005 || record->code == 0xC0000006) {
     address = record->facts[1];
@@ -390,6 +375,11 @@ static Word wide_path(const char *path, Wide *out) {
     if (size && out[4] == '\\' && out[5] == '\\')
       for (uint32_t i = 0; i <= size; i++) out[i] = out[i + 4];
   }
+  for (uint32_t end = 0; found && size; end++)
+    if (!out[end]) {
+      while (end > 7 && out[end - 1] == '\\') out[--end] = 0;
+      break;
+    }
   Word result = found && size ? 0 : NOENT;
   VirtualFree(plain, 0, RELEASE);
   return result;
@@ -397,7 +387,59 @@ static Word wide_path(const char *path, Wide *out) {
 
 #define HERE -100
 
+
 static int is_absolute(const char *path) { return path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':'); }
+
+static void steps_followed(Wide *path, uint32_t from) {
+  uint32_t to = from, at = from;
+  while (path[at]) {
+    uint32_t start = at, size;
+    while (path[at] && path[at] != '/' && path[at] != '\\') at++;
+    size = at - start;
+    if (path[at]) at++;
+    if (!size || (size == 1 && path[start] == '.')) continue;
+    if (size == 2 && path[start] == '.' && path[start + 1] == '.') {
+      if (to > 7) to--;
+      while (to > 7 && path[to - 1] != '\\') to--;
+      continue;
+    }
+    for (uint32_t i = 0; i < size; i++) path[to++] = path[start + i];
+    path[to++] = '\\';
+  }
+  if (to > 7 && path[to - 1] == '\\') to--;
+  path[to] = 0;
+}
+
+static int stays_below(const char *path) {
+  int depth = 0;
+  if (is_absolute(path)) return 0;
+  while (*path) {
+    int size = 0;
+    while (path[size] && path[size] != '/' && path[size] != '\\') size++;
+    if (size == 2 && path[0] == '.' && path[1] == '.') {
+      if (--depth < 0) return 0;
+    } else if (size && !(size == 1 && path[0] == '.')) depth++;
+    path += size + (path[size] != 0);
+  }
+  return 1;
+}
+
+static int passes_link(Wide *path, uint32_t from) {
+  for (uint32_t at = from;; at++) {
+    if (path[at] && path[at] != '\\') continue;
+    Wide after = path[at];
+    uint32_t tag[2] = {0, 0};
+    path[at] = 0;
+    Handle one = CreateFileW(path, 0x80, 7, 0, 3, 0x02200000, 0);
+    path[at] = after;
+    if (one != INVALID) {
+      GetFileInformationByHandleEx(one, 9, tag, sizeof tag);
+      CloseHandle(one);
+      if (tag[0] & 0x400 && (tag[1] == 0xA000000C || tag[1] == 0xA0000003)) return 1;
+    }
+    if (!after) return 0;
+  }
+}
 
 static Word wide_below(Word folder, const char *path, Wide *out) {
   if (folder == HERE || is_absolute(path)) return wide_path(path, out);
@@ -409,18 +451,21 @@ static Word wide_below(Word folder, const char *path, Wide *out) {
   if (path[0] == '.' && !path[1]) return 0;
   if (out[length - 1] != '\\') out[length++] = '\\';
   int size = MultiByteToWideChar(65001, 8, path, -1, out + length, PATH_ROOM - length);
-  for (int i = 0; i < size; i++)
-    if (out[length + i] == '/') out[length + i] = '\\';
+  if (size) steps_followed(out, length);
   return size ? 0 : NOENT;
 }
 
 typedef struct { Wide first[PATH_ROOM], second[PATH_ROOM]; } Paths;
 
 static Word provided(const char *);
+static Word closed(Word);
 static char *variables_text(Word *);
 
 static Word opened(Word folder, const char *path, Word flags) {
   Word made_up = provided(path);
+  uint32_t last = 0;
+  while (path[last]) last++;
+  if (last > 1 && path[last - 1] == '/') flags &= ~(Word)0x20000;
   if (made_up != NOSYS) return made_up;
   if (same(path, "/proc/self/environ")) {
     Word made = file_added(0, Memory);
@@ -436,7 +481,7 @@ static Word opened(Word folder, const char *path, Word flags) {
     uint32_t access = (flags & 3) == 0 ? 0x80000000 : (flags & 3) == 1 ? 0x40000000 : 0xC0000000;
     uint32_t how = flags & 0x40 ? (flags & 0x80 ? 1 : flags & 0x200 ? 2 : 4) : flags & 0x200 ? 5 : 3;
     if (flags & 0x400) access = (access & 0x80000000) | 4 | 0x100000;
-    Handle handle = CreateFileW(room->first, access, 7, 0, how, 0x02000080, 0);
+    Handle handle = CreateFileW(room->first, access, 7, 0, how, 0x02000080 | (flags & 0x20000 ? 0x00200000 : 0), 0);
     if (handle == INVALID) result = failure();
     else {
       uint32_t facts[13];
@@ -447,6 +492,30 @@ static Word opened(Word folder, const char *path, Word flags) {
         result = file_added(handle, folder ? Folder : kind_of(handle));
         if (result >= 0) files[result].restart = 1, files[result].appends = (flags & 0x400) != 0;
       }
+    }
+  }
+  VirtualFree(room, 0, RELEASE);
+  return result;
+}
+
+static Word opened_within(Word folder, const char *path, const uint64_t *how) {
+  Word flags = (Word)how[0], checks = (Word)how[2];
+  if (checks & 8 && !stays_below(path)) return XDEV;
+  if (!(checks & 4)) return opened(folder, path, flags);
+  Paths *room = VirtualAlloc(0, sizeof *room, COMMIT | RESERVE, READ_WRITE);
+  if (!room) return NOMEM;
+  File *base = file_at(folder);
+  uint32_t length = base && base->kind == Folder ? GetFinalPathNameByHandleW(base->handle, room->second, PATH_ROOM, 0) : 0;
+  Word result = wide_below(folder, path, room->first);
+  if (!result && room->first[length] == '\\' && passes_link(room->first, length + 1)) result = LOOPS;
+  if (!result) result = opened(folder, path, flags | 0x20000);
+  if (result >= 0) {
+    uint32_t found = GetFinalPathNameByHandleW(files[result].handle, room->first, PATH_ROOM, 0);
+    int within = length && found >= length;
+    for (uint32_t i = 0; i < length && within; i++) within = room->first[i] == room->second[i];
+    if (!within || (found > length && room->second[length - 1] != '\\' && room->first[length] != '\\')) {
+      closed(result);
+      result = XDEV;
     }
   }
   VirtualFree(room, 0, RELEASE);
@@ -734,7 +803,6 @@ static Word replaced_by(const Wide *from, const Wide *to, int keeps) {
 
 static void letters_put(Wide *, const char *, Word, Word);
 static Word put_in_place(const Wide *from, const Wide *to, int keeps) {
-  static volatile long asides;
   Word result = replaced_by(from, to, keeps);
   if (result != ACCES || keeps) return result;
   Wide *aside = VirtualAlloc(0, PATH_ROOM * 2, COMMIT | RESERVE, READ_WRITE);
@@ -744,11 +812,16 @@ static Word put_in_place(const Wide *from, const Wide *to, int keeps) {
     aside[end] = to[end];
     if (to[end] == '\\') cut = end + 1;
   }
-  letters_put(aside + cut, ".heron-old", GetCurrentProcessId(), __sync_add_and_fetch(&asides, 1));
-  if (!replaced_by(to, aside, 1)) {
+  for (int i = 0; i < 16; i++) {
+    letters_put(aside + cut, ".heron-old", 0, i);
+    DeleteFileW(aside);
+    Word moved = replaced_by(to, aside, 1);
+    if (moved == EXISTS) continue;
+    if (moved) break;
     result = replaced_by(from, to, 0);
     if (result) replaced_by(aside, to, 1);
     else DeleteFileW(aside);
+    break;
   }
   VirtualFree(aside, 0, RELEASE);
   return result;
@@ -764,6 +837,27 @@ static Word renamed(Word here_from, const char *from, Word here_to, const char *
   return result;
 }
 
+static int leads_to_folder(const Wide *link, const Wide *target) {
+  Wide *path = VirtualAlloc(0, PATH_ROOM * 4, COMMIT | RESERVE, READ_WRITE);
+  uint32_t cut = 0, size = 0;
+  if (!path) return 0;
+  if (target[0] != '\\' && !(target[0] && target[1] == ':')) {
+    for (uint32_t i = 0; link[i]; i++) {
+      path[i] = link[i];
+      if (link[i] == '\\') cut = i + 1;
+    }
+  }
+  for (; target[size]; size++) path[cut + size] = target[size];
+  path[cut + size] = 0;
+  if (cut) steps_followed(path, cut);
+  Handle handle = CreateFileW(path, 0x80, 7, 0, 3, 0x02000000, 0);
+  uint32_t info[13];
+  int folder = handle != INVALID && GetFileInformationByHandle(handle, info) && info[0] & 16;
+  if (handle != INVALID) CloseHandle(handle);
+  VirtualFree(path, 0, RELEASE);
+  return folder;
+}
+
 static Word linked(const char *from, const char *to, int soft) {
   Paths *room = VirtualAlloc(0, sizeof *room, COMMIT | RESERVE, READ_WRITE);
   if (!room) return NOMEM;
@@ -774,9 +868,7 @@ static Word linked(const char *from, const char *to, int soft) {
     if (!size) result = NOENT;
     for (int i = 0; i < size; i++)
       if (room->first[i] == '/') room->first[i] = '\\';
-    char facts[256];
-    int folder = !result && long_facts(HERE, from, 0, facts) == 0 && (*(uint16_t *)(facts + 28) & 0170000) == 040000;
-    if (!result) result = CreateSymbolicLinkW(room->second, room->first, 2 | folder) ? 0 : failure();
+    if (!result) result = CreateSymbolicLinkW(room->second, room->first, 2 | leads_to_folder(room->second, room->first)) ? 0 : failure();
   } else if (!result) {
     result = CreateHardLinkW(room->second, room->first, 0) ? 0 : failure();
   }
@@ -1049,15 +1141,7 @@ static Word accessible(const char *path) {
   return long_facts(-100, path, 0, facts);
 }
 
-static Word answered(Frame *f);
 Word heron_answer(Frame *f) {
-  TRACED(f)
-  Word result = answered(f);
-  traced("  gives ", result, GetLastError());
-  return result;
-}
-
-static Word answered(Frame *f) {
   switch (f->rax) {
     case 0: return read_from(f->rdi, (char *)f->rsi, f->rdx, -1);
     case 1: return write_to(f->rdi, (const char *)f->rsi, f->rdx, -1);
@@ -1140,6 +1224,7 @@ static Word answered(Frame *f) {
     case 332: return long_facts(f->rdi, (const char *)f->rsi, f->rdx, (char *)f->r8);
     case 424: return program_signalled(f->rdi, f->rsi);
     case 434: return program_found((uint32_t)f->rdi);
+    case 437: return opened_within(f->rdi, (const char *)f->rsi, (const uint64_t *)f->rdx);
     case 1000: return program_started((char **)f->rdi, (char **)f->rsi, (char *)f->rdx, f->r10, f->r8, f->r9);
     default: return NOSYS;
   }

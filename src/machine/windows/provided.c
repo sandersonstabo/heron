@@ -219,7 +219,25 @@ static Word system_name(void) {
   return text ? kept_text(text, put_word(text, "Windows\n")) : NOMEM;
 }
 
+static int put_kilobytes(char *to, const char *name, size_t bytes) {
+  char digits[24];
+  int size = put_word(to, name), count = 0;
+  for (size_t left = bytes / 1024; left || !count; left /= 10) digits[count++] = (char)('0' + left % 10);
+  while (count) to[size++] = digits[--count];
+  return size + put_word(to + size, " kB\n");
+}
+
+static Word own_status(void) {
+  size_t facts[9] = {sizeof facts};
+  char *text = VirtualAlloc(0, 4096, COMMIT | RESERVE, READ_WRITE);
+  if (!text) return NOMEM;
+  K32GetProcessMemoryInfo(GetCurrentProcess(), facts, sizeof facts);
+  int size = put_kilobytes(text, "VmHWM:\t", facts[1]);
+  return kept_text(text, size + put_kilobytes(text + size, "VmRSS:\t", facts[2]));
+}
+
 static Word provided(const char *path) {
+  if (same(path, "/proc/self/status")) return own_status();
   if (same(path, "/proc/sys/kernel/ostype")) return system_name();
   static const char zones[] = "/usr/share/zoneinfo/";
   if (path[0] != '/' || (path[1] != 'e' && path[1] != 'u')) return NOSYS;

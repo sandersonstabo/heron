@@ -939,10 +939,10 @@ static Word folder_watched(Word number, const char *path) {
 static Word file_mapped(Frame *f) {
   File *file = file_at(f->r8);
   if (!file || file->kind != Plain) return BADF;
-  Handle mapping = CreateFileMappingW(file->handle, 0, 2, 0, 0, 0);
+  Handle mapping = CreateFileMappingW(file->handle, 0, 8, 0, 0, 0);
   if (!mapping) return failure();
   Word skipped = f->r9 & 65535, from = f->r9 - skipped;
-  char *view = MapViewOfFile(mapping, 4, (uint32_t)(from >> 32), (uint32_t)from, f->rsi + skipped);
+  char *view = MapViewOfFile(mapping, 1, (uint32_t)(from >> 32), (uint32_t)from, f->rsi + skipped);
   Word result = view ? (Word)(view + skipped) : failure();
   CloseHandle(mapping);
   if (!view) return result;
