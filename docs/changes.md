@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased
+
+- `heron lint` finds dead code across the whole program: functions and types
+  nothing reaches from `main`, groups that only use each other, files nobody
+  uses, and names in `gives` that no other file needs. `heron fix` takes such
+  names out of `gives` and leaves removing code to you. Public modules of a
+  library always count as used.
+- `heron lint --dead` looks only for that and takes well under a second on
+  Heron's own 187,000 lines. Add `--deep` to also see code that only laws and
+  tests need.
+- `heron fix` joins two imports of one module under the right path.
+
 ## 0.3.0
 
 ### Breaking changes since 0.2.0

@@ -1,0 +1,162 @@
+gives world_around, with_roots, with_dead_code, only_dead_code
+
+use data/table
+use names/path (folder_of, is_library_path, library_module, named_from_root, shown_from)
+use data/list (contains)
+use std/data/list (any, find_first, flat_map, flatten, try_map, zip)
+use std/system/file (file_facts)
+use std/system/path (file_name, join_path)
+use std/system/path as paths
+use std/text/text (ends_with, holds, split, starts_with)
+use tool/command (files_in)
+use lint (Source, Openness, Gist, about, dead_code, file_of, gist_of, reported)
+use names/scope (File, prelude_name)
+use native/bind (referenced)
+use problem (Reported)
+use syntax/tree (Definition)
+use tool/project
+
+Kind = Program ⊎ Library ⊎ Unknown
+
+ports Around = folder, file_facts, read
+
+world_around : Text × List Text → Task (Maybe Surroundings) needs Around
+  here, homes ⇒
+      ⇒ gathered here homes (Surroundings {places = [], programs = [], libraries = []}) ▷ (
+          world ↦ Some world;
+          ✗ _   ↦ None)
+
+gathered : Text × List Text × Surroundings → Task Surroundings ✗ Text needs Around
+  _, [], world              ⇒ ! world
+  here, home ∷ rest, world  ⇒
+    kind   ← kind_of here home
+    files  ← kind = Unknown ▷ (True ↦ answer []; False ↦ files_in [home] [])
+    placed ← with_roots files here Empty []
+    ⇒ gathered here rest
+        (world {
+            places = keep placed (_, root ↦ root = home) ⧺ world.places,
+            programs = kind = Program ▷ (True ↦ home ∷ world.programs; False ↦ world.programs),
+            libraries = kind = Library ▷ (True ↦ home ∷ world.libraries; False ↦ world.libraries)})
+
+kind_of : Text × Text → Task Kind needs file_facts, read
+  here, home ⇒
+    whole  = join_path here home
+    beside = file_name whole = "src" ▷ (True ↦ paths.folder_of whole; False ↦ whole)
+    pinned ← join_path beside "heron.packages" @ read ▷ (t ↦ Some t; ✗ _ ↦ None)
+    starts ← join_path whole "main.heron" @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    ! pinned ▷ (
+        Some t ↦ Library when any (split t "\n") (line ↦ starts_with line "package ") ∨ ¬ starts;
+        _      ↦ starts ▷ (True ↦ Program; False ↦ Unknown))
+
+with_roots : List Text × Text × Table Text × List (Text × Text) → Task (List (Text × Text)) ✗ Text
+    needs file_facts
+  [], _, _, placed                   ⇒ ! reverse placed
+  file ∷ files, here, roots, placed  ⇒
+    path   = holds file "/" ▷ (True ↦ shown_from here file; False ↦ file)
+    folder = folder_of path
+    root   ← find roots folder ▷ (Some root ↦ answer root; None ↦ root_of here folder)
+    name   = folder = root ▷ (True ↦ path; False ↦ named_from_root here root path)
+    ⇒ with_roots files here (put roots folder root) ((name, root) ∷ placed)
+
+Summary = Summary {gist : Gist, home : Text, texts : List Text, pages : List Text} ⊎ Unreadable Text
+
+with_dead_code : Project → Task Project needs read
+  project ⇒
+    found ← dead_code_in project False ▷ (found ↦ found; ✗ _ ↦ ([], []))
+    ! found ▷ (dead, _ ↦ project {dead})
+
+only_dead_code : Project × Bool → Task (Bool × Text) ✗ Text needs read
+  project, deep ⇒
+    (found, texts) ← dead_code_in project deep
+    ! shown_lints (project {files = map texts (path, t ↦ File path t [])}) found
+
+dead_code_in : Project × Bool → Task (List Reported × List (Text × Text)) ✗ Text needs read
+  project, deep ⇒ ⇒ project.around ▷ (
+      None        ↦ answer ([], []);
+      Some around ↦ surveyed project around deep)
+
+surveyed : Project × Surroundings × Bool → Task (List Reported × List (Text × Text)) ✗ Text
+    needs read
+  project, around, deep ⇒
+    known  = fold around.places Empty (table, (path, _) ↦ put table path ())
+    places = around.places
+        ⧺ map (keep project.roots (path ↦ find known path = None)) (path ↦
+            (path, home_of project path))
+    texts  ← each_text places []
+    base   = project {files = [], dead = [], around = None, books = Empty}
+    first  = map∥ (zip places texts) ((path, home), t ↦ summary_of base path home t Empty)
+    pages  ← page_texts (flat_map first (Summary {pages} ↦ pages; _ ↦ [])) Empty
+    all    = map (zip first (zip places texts)) (one, ((path, home), t) ↦ one ▷ (
+        Summary {pages = _ ∷ _} ↦ summary_of base path home t pages;
+        _                       ↦ one))
+    ⇒ find_first all (Unreadable _ ↦ True; _ ↦ False) ▷ (
+        Some (Unreadable why) ✗ why;
+        _                     ↦ answer (told project around all (zip places texts) deep))
+
+each_text : List (Text × Text) × List Text → Task (List Text) ✗ Text needs read
+  [], found                ⇒ ! reverse found
+  (path, _) ∷ rest, found  ⇒
+    t ← path @ read ▷ (✗ e ✗ explained e)
+    ⇒ each_text rest (t ∷ found)
+
+page_texts : List Text × Table Text → Task (Table Text) needs read
+  [], found           ⇒ ! found
+  path ∷ rest, found  ⇒
+    t ← path @ read ▷ (✗ _ ↦ "")
+    ⇒ page_texts rest (put found path t)
+
+summary_of : Project × Text × Text × Text × Table Text → Summary
+  base, path, home, t, pages ↦ module (base {homes = put Empty path home}) path t ▷ (
+      File _ source ds ↦ try_map ds (d ↦ with_text pages d) ▷ (
+          found ↦ Summary {
+              gist = gist_of (File (canonical path) source found) (referenced path False found),
+              home,
+              texts = flat_map ds (Use _ True text _ _ ↦ [text]; _ ↦ []),
+              pages = flat_map ds (Embed _ _ page _ ↦ [page]; _ ↦ [])};
+          ✗ why ↦ Unreadable why);
+      ✗ why            ↦ Unreadable why)
+
+canonical : Text → Text
+  path  ↦ prelude_name          when ends_with path "prelude/prelude.heron"
+  path  ↦ library_module path   when is_library_path path
+  path  ↦ path
+
+told : Project × Surroundings × List Summary × List ((Text × Text) × Text) × Bool
+    → List Reported × List (Text × Text)
+  project, around, all, sources, deep ↦
+      dead_code
+          (map (zip all sources) (one, ((path, _), _) ↦ source_of project around used path one))
+          deep
+      ▷ (findings ↦
+          fold findings Empty (table, finding ↦
+              file_of finding ▷ (file ↦
+              put table file (finding ∷ (find table file ▷ (Some more ↦ more; None ↦ [])))))
+          ▷ (told_in ↦
+              keep sources ((path, _), _ ↦ find told_in (canonical path) ≠ None) ▷ (chosen ↦ (
+              flatten (map∥ chosen ((path, home), t ↦
+                  module (base {homes = put Empty path home}) path t ▷ (
+                      file ↦ map
+                          (reverse (find told_in (canonical path) ▷ (
+                              Some found ↦ found;
+                              None       ↦ [])))
+                          (finding ↦ reported (about file finding));
+                      ✗ _  ↦ []))),
+              map chosen ((path, _), t ↦ (path, t))))))
+      where used = fold all Empty (table, one ↦ one ▷ (
+                Summary {texts} ↦ fold texts table (more, path ↦ put more path ());
+                _               ↦ table)),
+            base = project {files = [], dead = [], around = None, books = Empty}
+
+source_of : Project × Surroundings × Table 𝟙 × Text × Summary → Source
+  project, around, used, path, one ↦ one ▷ (
+      Summary {gist, home} ↦ Source {
+          gist,
+          openness = canonical path = prelude_name ∨ find used path ≠ None ▷ (
+              True  ↦ Everything;
+              False ↦ contains around.programs home ∧ ¬ is_library_path path
+                      ∨ contains (around.programs ⧺ around.libraries) home
+                          ∧ contains (split path "/") "inner"
+                  ▷ (True ↦ OnlyMain; False ↦ WhatItGives)),
+          is_judged = contains project.roots path};
+      Unreadable _         ↦
+          Source {gist = gist_of (File path "" []) [], openness = Everything, is_judged = False})

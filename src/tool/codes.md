@@ -640,6 +640,14 @@ T = T (T → ℤ)
 T = T (ℤ → ℤ)
 ```
 
+## DEAD_CODE
+
+Group: clearer
+
+Nothing that runs reaches this code. `heron lint` starts at every `main` and at what a library gives, and follows every use from there. Laws and tests of a definition do not count as uses of it.
+
+Fix: remove it, or use it.
+
 ## DIFFERENCE_TO_COMPARE
 
 Group: simpler
@@ -3120,6 +3128,14 @@ The value is already True or False.
 
 Fix: leave out the comparison.
 
+## NEEDLESS_EXPORT
+
+Group: clearer
+
+`gives` offers a name that no other file of the program uses. Without it, the name can change without a look at the other files.
+
+Fix: leave the name out of `gives`.
+
 ## NEGATED_CHOICE
 
 Group: simpler
@@ -3766,6 +3782,14 @@ gives example
 example : ∀ A. A × List A → List A
   x, xs ↦ x ∷ xs
 ```
+
+## ONLY_TESTED
+
+Group: clearer
+
+Only laws and tests reach this code, and they also test code that runs. It may be a helper of theirs or a function the program no longer uses. Only `heron lint --dead --deep` tells.
+
+Fix: remove it if no law or test needs it.
 
 ## ORACLE_SHARED
 

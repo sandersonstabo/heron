@@ -20,6 +20,7 @@ use native/catalog as native
 use std/data/list (any, grouped_by, flat_map, flatten, is_empty, last, unique_by, zip)
 use format (Guests, can_read, page)
 use tool/guests
+use tool/world (with_dead_code, with_roots, only_dead_code, world_around)
 use names/scope (File)
 use tool/target
 use machine/features (Features, x86_64)
@@ -27,7 +28,7 @@ use machine/processor (detected)
 use std/system/processor (cpu_registers)
 use tool/help (help_page, misused)
 use tool/interface
-use names/path (folder_of, named_from_root, shown_from)
+use names/path (folder_of)
 use data/table
 use tool/progress
 use tool/project
@@ -214,7 +215,7 @@ edited : packages.Action × Style → Task ℤ ✗ Text needs packages.Edit, Say
     ! outcome.alarm ▷ (Some why ✗ why; None ↦ 0)
 
 with_files : Goal × List Text × Style × Features → Task ℤ ✗ Text
-    needs installed.Links, CacheFiles, here, ProjectFiles, RunProgram
+    needs installed.Links, CacheFiles, here, ProjectFiles, RunProgram, folder
   goal, files, style, features ⇒
     place  ← () @ here
     placed ← with_roots files place Empty []
@@ -235,7 +236,7 @@ law by_project
             y = b ⧺ "/src"
 
 one_project : Goal × Style × Text × Features × List (Text × Text) → Task ℤ ✗ Text
-    needs installed.Links, CacheFiles, ProjectFiles, RunProgram
+    needs installed.Links, CacheFiles, ProjectFiles, RunProgram, folder
   goal, style, place, features, placed ⇒
     initial ← project_at style place placed
     ended   ← started goal (initial {features}) ▷ (status ↦ Ended status; ✗ t ↦ Refused t)
@@ -244,7 +245,7 @@ one_project : Goal × Style × Text × Features × List (Text × Text) → Task 
 Inspection = Clean ⊎ Suggestions Text ⊎ Errors Text
 
 inspected : Goal × Style × Text × Features × List (List (Text × Text)) × List Inspection → Task ℤ
-    ✗ Text needs installed.Links, read, Say
+    ✗ Text needs installed.Links, read, Say, folder
   goal, style, place, features, group ∷ rest, results ⇒
     result ← inspect goal style place features group ▷ (✗ t ↦ Errors (in_style style t))
     ⇒ inspected goal style place features rest (result ∷ results)
@@ -263,13 +264,26 @@ finished_inspection : Style × Text × Bool × Bool → Task ℤ ✗ Text needs 
     ! 1
 
 inspect : Goal × Style × Text × Features × List (Text × Text) → Task Inspection ✗ Text
-    needs installed.Links, read
+    needs installed.Links, read, folder
   goal, style, place, features, group ⇒
     initial ← project_at style place group
-    sources ← loaded FirstRead (initial {features})
-    project ← with_catalog sources
+    placed  ← goal ▷ (Linting _ ↦ in_world initial; _ ↦ answer initial)
+    ⇒ goal ▷ (
+        Linting (DeadCode deep) ↦ dead_inspection placed deep;
+        _                       ↦ inspected_whole goal (placed {features}))
+
+dead_inspection : Project × Bool → Task Inspection ✗ Text needs read
+  project, deep ⇒
+    (good, t) ← only_dead_code project deep
+    ! good ▷ (True ↦ Clean; False ↦ Suggestions t)
+
+inspected_whole : Goal × Project → Task Inspection ✗ Text needs installed.Links, read
+  goal, initial ⇒
+    sources ← loaded FirstRead initial
+    listed  ← with_catalog sources
+    project ← goal ▷ (Linting _ ↦ with_dead_code listed; _ ↦ answer listed)
     ! goal ▷ (
-        Linting deep ↦ lint_project project deep ▷ (good, t ↦ good ▷ (
+        Linting care ↦ lint_with care project ▷ (good, t ↦ good ▷ (
             True  ↦ Clean;
             False ↦ Suggestions t));
         _            ↦ check_project project ▷ (() ↦ Clean))
@@ -292,10 +306,11 @@ refused : Project × Text → Task ℤ ✗ Text needs read, report
     ← erased initial.style
     ✗ opened t ▷ (Some found ↦ show_parcel initial.style found solved; None ↦ t)
 
-fixed_files : Project × Bool → Task ℤ ✗ Text needs read, write, Say
+fixed_files : Project × Bool → Task ℤ ✗ Text needs read, write, Say, folder, file_facts
   initial, looks ⇒
     ← stage initial.style "Looking for fixes"
-    done ← mended_project initial
+    placed ← in_world initial
+    done   ← mended_project placed
     ← said initial.style (show_fixes initial.style done)
     ← looks ▷ (True ↦ answer (); False ↦ written_texts (texts_to_write done))
     ← said initial.style (show_ending initial.style looks done)
@@ -315,13 +330,19 @@ project_at : Style × Text × List (Text × Text) → Task Project ✗ Text need
     libraries ← installed.libraries place homes installed.empty
     ! (project_from style place placed) {libraries}
 
-started : Goal × Project → Task ℤ ✗ Text needs CacheFiles, ProjectFiles, RunProgram
+started : Goal × Project → Task ℤ ✗ Text needs CacheFiles, ProjectFiles, RunProgram, folder
   Fixing looks, initial             ⇒ ⇒ fixed_files initial looks
   Checking, initial                 ⇒ ⇒ cached Checking initial
   Building output profile, initial  ⇒ ⇒ cached (Building output profile) initial
-  goal, initial                     ⇒
+  Linting (DeadCode deep), initial  ⇒
+    placed    ← in_world initial
+    (good, t) ← only_dead_code placed deep
+    ← good ▷ (True ↦ quietly initial.style t; False ↦ said initial.style t)
+    ! (good ▷ (True ↦ 0; False ↦ 1))
+  goal, initial ⇒
     ← stage initial.style "Checking"
-    sources ← loaded FirstRead initial
+    placed  ← goal ▷ (Linting _ ↦ in_world initial; _ ↦ answer initial)
+    sources ← loaded FirstRead placed
     project ← with_packages sources (is_build goal)
     ⇒ reached goal project
 
@@ -335,9 +356,23 @@ cached : Goal × Project → Task ℤ ✗ Text needs CacheFiles, read_bytes, Say
     location ← cache.available_cache (cache_root initial)
     ⇒ location ▷ (None ↦ recorded None goal initial; Some target ↦ reused target goal initial)
 
-linted : Project × Bool → Task ℤ ✗ Text needs Say
-  project, deep ⇒
-    (good, t) = lint_project project deep
+lint_with : Care × Project → Bool × Text ✗ Text
+  Deep, project  ↦ lint_project project True
+  _, project     ↦ lint_project project False
+
+in_world : Project → Task Project ✗ Text needs folder, file_facts, read
+  project ⇒
+    around ← world_around project.here (homes_of project.roots project.homes)
+    ! project {around}
+
+homes_of : List Text × Table Text → List Text
+  roots, homes ↦ unique_by
+      (flat_map roots (path ↦ find homes path ▷ (Some home ↦ [home]; None ↦ []))) (home ↦ home)
+
+linted : Project × Care → Task ℤ ✗ Text needs Say, read
+  initial, care ⇒
+    project   ← with_dead_code initial
+    (good, t) = lint_with care project
     ← good ▷ (True ↦ quietly project.style t; False ↦ said project.style t)
     ! (good ▷ (True ↦ 0; False ↦ 1))
 
@@ -416,16 +451,6 @@ recorded : Maybe Cache × Goal × Project → Task ℤ ✗ Text
         Some folder ↦ resumed folder goal (remembered has_sha project found);
         None        ↦ accepted goal project found)
 
-with_roots : List Text × Text × Table Text × List (Text × Text) → Task (List (Text × Text)) ✗ Text
-    needs file_facts
-  [], _, _, placed                   ⇒ ! reverse placed
-  file ∷ files, here, roots, placed  ⇒
-    path   = holds file "/" ▷ (True ↦ shown_from here file; False ↦ file)
-    folder = folder_of path
-    root   ← find roots folder ▷ (Some root ↦ answer root; None ↦ root_of here folder)
-    name   = folder = root ▷ (True ↦ path; False ↦ named_from_root here root path)
-    ⇒ with_roots files here (put roots folder root) ((name, root) ∷ placed)
-
 reached : Goal × Project → Task ℤ ✗ Text needs ProjectFiles, RunProgram
   BuildingLibrary output profile, project  ⇒
       ⇒ library_files output project (checked project) profile
@@ -437,7 +462,7 @@ reached : Goal × Project → Task ℤ ✗ Text needs ProjectFiles, RunProgram
   Breaking, project        ⇒
     (world, breaker) = world_of project
     ⇒ told project.style True (break_project project world breaker)
-  Linting deep, project           ⇒ ⇒ linted project deep
+  Linting care, project           ⇒ ⇒ linted project care
   Running words profile, project  ⇒ ⇒ executed project.style (build_program project profile) words
   Testing profile, project        ⇒ ⇒ begun_test (trial_roots project) profile
   _, project                      ⇒ ⇒ executed project.style (build_tests project Debug) []

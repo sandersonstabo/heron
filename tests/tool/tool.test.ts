@@ -59,6 +59,70 @@ describe("heron lint", () => {
   });
 });
 
+describe("heron lint --dead", () => {
+  const said = (root: string, ...words: ReadonlyArray<string>): ReadonlyArray<string> =>
+    JSON.parse(heron("lint", "--json", ...words, root).stdout).map(({ code, sentence, file }: { code: string; sentence: string; file: string }) => `${code} ${file.slice(root.length + 1)}: ${sentence}`);
+  const main = "main : Text → Text\n  t ↦ ";
+
+  test("follows every use from main and groups what falls away together", () => {
+    const root = write_files({
+      "main.heron": `use helper as h\nuse shapes\n\n${main}h.used (named (Round t))\n`,
+      "helper.heron": 'gives used, orphan, local\n\nused : Text → Text\n  t ↦ local t\n\nlocal : Text → Text\n  t ↦ t ⧺ "!"\n\norphan : Text → Text\n  t ↦ deeper t\n\ndeeper : Text → Text\n  t ↦ t ⧺ "?"\n\nping : ℕ → ℕ\n  0  ↦ 0\n  n  ↦ pong (n - 1)\n\npong : ℕ → ℕ\n  0  ↦ 0\n  n  ↦ ping (n - 1)\n\nlaw ping\n  ∀ n : 0‥9. ping n = 0\n',
+      "shapes.heron": "gives Shape ⊎, named\n\nShape = Round Text ⊎ Flat\n\nnamed : Shape → Text\n  Round t  ↦ t\n  Flat     ↦ \"flat\"\n",
+      "nobody.heron": "gives alone\n\nalone : ℕ = 3\n",
+    });
+    const found = [
+      "DEAD_CODE helper.heron: nothing reaches `orphan` and `deeper`",
+      "DEAD_CODE helper.heron: nothing reaches `ping` and `pong` apart from laws and tests",
+      "DEAD_CODE nobody.heron: nothing uses this file",
+      "NEEDLESS_EXPORT helper.heron: no other file uses `local`",
+    ];
+    expect([...said(root, "--dead")].sort()).toEqual(found);
+    expect(said(root)).toEqual(expect.arrayContaining(found));
+    expect([...said(join(root, "helper.heron"), "--dead")]).toHaveLength(3);
+    heron("fix", root);
+    expect(readFileSync(join(root, "helper.heron"), "utf8")).toMatch(/^gives used, orphan\n/u);
+  });
+
+  test("counts pages, imports and laws about running code as uses", () => {
+    const root = write_files({
+      "page.html": "<p>⟨name : Text ↦ html⟦<b>⟨shown name⟩</b>⟧⟩</p>",
+      "main.heron": `use std/language/html\nuse html "page.html" as page\nuse a (shown, Kept)\nuse "a.txt" as words\n\n${main}html_text (page (t ⧺ words))\n\nkept : Kept = Kept 1\n\nlaw page\n  ∀ n : 0‥9. checked n = kept\n\nchecked : ℕ → Kept\n  _ ↦ Kept 1\n`,
+      "a.txt": "words",
+      "a.heron": 'gives shown, Kept ⊎\n\nKept = Kept ℕ\n\nshown : Text → Text\n  name ↦ name ⧺ "!"\n',
+    });
+    expect(said(root, "--dead").filter((line) => line.includes("a.heron"))).toEqual([]);
+  });
+
+  test("counts the tags that guest text names", () => {
+    const root = write_files({
+      "main.heron": `use std/database/pg (checked_query)\nuse pg "all.sql" as all\n\npg = checked_query "create table a (id integer not null)" ""\n\nTotal = Total {id : ℤ}\nFirst = First {id : ℤ}\nSpare = Spare {id : ℤ}\n\nmain : List Text → Task 𝟙\n  _ ⇒ ! told all (pg⟦First | select id from a⟧)\n`,
+      "all.sql": "Total | select id from a\n",
+    });
+    expect(said(root, "--dead")).toEqual(["DEAD_CODE main.heron: nothing uses `Spare`"]);
+  });
+
+  test("keeps what a library gives, except below inner", () => {
+    const root = write_files({
+      "heron.packages": "package colours\n",
+      "colours.heron": 'gives warm, cold\n\nuse colours/inner/codes\n\nwarm : Text → Text\n  t ↦ code ⧺ t\n\ncold : Text → Text\n  t ↦ t\n',
+      "colours/inner/codes.heron": 'gives code, spare\n\ncode : Text = "1"\n\nspare : Text = "2"\n',
+    });
+    expect(said(root, "--dead")).toEqual(["DEAD_CODE colours/inner/codes.heron: nothing uses `spare`"]);
+  });
+
+  test("leaves the only `gives` of a file with nothing but laws", () => {
+    const root = write_files({ "main.heron": `${main}t\n`, "laws.heron": "gives twice\n\ntwice : ℕ → ℕ\n  n ↦ added n n\n\nadded : ℕ × ℕ → ℕ\n  a, b ↦ a + b\n\nlaw twice\n  ∀ n : 0‥9. twice n = n + n\n\nlaw shown\n  ∀ n : 0‥9. shown n = decimal n\n\nshown : ℕ → Text\n  n ↦ decimal n\n" });
+    expect(said(root, "--dead").filter((line) => line.startsWith("NEEDLESS_EXPORT"))).toEqual([]);
+  });
+
+  test("lists code that only laws need with --deep", () => {
+    const root = write_files({ "main.heron": `${main}twice t\n\ntwice : Text → Text\n  t ↦ t ⧺ t\n\nlaw twice\n  ∀ t. twice t = same (t ⧺ t)\n\nsame : Text → Text\n  t ↦ t\n` });
+    expect(said(root, "--dead")).toEqual([]);
+    expect(said(root, "--dead", "--deep")).toEqual(["ONLY_TESTED main.heron: only laws and tests use `same`"]);
+  });
+});
+
 describe("heron fmt", () => {
   test("only looks with --check, and writes without it", () => {
     const messy = "f:ℤ->ℤ\n  0|->1\n  n   |-> n+1 when n>0\n  _ |-> 0\n";

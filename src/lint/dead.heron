@@ -1,0 +1,545 @@
+gives Gist, gist_of, Source ⊎, Openness ⊎, Finding, dead_code, about, file_of
+
+use data/table
+use finding (Edit, Certainty)
+use lint/remark
+use lint/spare (Row, cuts, leaving, quoted, row_after)
+use names/scope (type File, File, prelude_name)
+use problem (Swap)
+use std/data/array (array_of, list_of)
+use std/number/integer (larger)
+use std/data/list (any, find_first, flat_map, flatten, is_empty, numbered, range, sorted)
+use std/text/text (drop, repeat, split_once, starts_with, take)
+use syntax/extent (type Span, spans)
+use syntax/mention (mentioned)
+use syntax/parser (parse)
+use syntax/token
+use syntax/tree (Definition, Import, Given, Summand)
+
+Openness = Everything ⊎ WhatItGives ⊎ OnlyMain
+Bring    = Bring {path : Text, alias : Maybe Text, names : List Text}
+Part     = Part {
+    name : Text,
+    at : ℤ,
+    uses : Array ℕ,
+    heading : Array ℕ,
+    is_type : Bool,
+    tags : List Text}
+Claims   = Claims {subject : Text, place : ℕ, at : ℤ, uses : Array ℕ}
+Pool     = Pool {places : Table ℕ, words : List Text, count : ℕ}
+Gist     = Gist {
+    path : Text,
+    offered : Maybe (List Text),
+    brings : List Bring,
+    parts : List Part,
+    claims : List Claims,
+    named : List Text,
+    words : List Text}
+Source   = Source {gist : Gist, openness : Openness, is_judged : Bool}
+Offer    = Offer {id : ℕ, owner : Text}
+Module   = Module {own : Table (List Offer), shared : Table (List Offer)}
+Place    = Place {source : Source, start : ℕ, first_slot : ℕ}
+Leaf     = Leaf {
+    source : Source,
+    start : ℕ,
+    first_slot : ℕ,
+    slots : ℕ,
+    shared : List ℕ,
+    meanings : List (List ℕ),
+    taken : List ℕ}
+Survey   = Survey {
+    running : Array Bool,
+    reached : Array Bool,
+    outside : Array Bool,
+    emptied : Table 𝟙,
+    edges : Array (List ℕ)}
+Finding  = WholeFile Text
+         ⊎ Unreached {file : Text, names : List (Text × ℤ), claims : List ℤ, is_held : Bool}
+         ⊎ OnlyTested Text (List (Text × ℤ))
+         ⊎ Needless Text (List Text)
+
+gist_of : File × List Text → Gist
+  File path _ ds, named ↦ fold ds ([], [], Pool {places = Empty, words = [], count = 0})
+          ((parts, claims, pool), d ↦ summary_of d ▷ (
+              Defines name at is_type tags ↦
+                  pooled pool (mentioned d) ▷ (uses, more ↦
+                  pooled more (heading_of d) ▷ (heading, last ↦
+                  (Part {name, at, uses, heading, is_type, tags} ∷ parts, claims, last)));
+              Says subject at              ↦ pooled pool (mentioned d) ▷ (uses, more ↦ (
+                  parts,
+                  Claims {subject, place = place_in more subject, at, uses} ∷ claims,
+                  more));
+              Else                         ↦ (parts, claims, pool)))
+      ▷ (parts, claims, pool ↦ Gist {
+          path,
+          offered = find_first ds (Exports _ _ ↦ True; _ ↦ False) ▷ (
+              Some (Exports _ names) ↦ Some (map names (Given w _ ↦ w));
+              _                      ↦ None),
+          brings = flat_map ds (
+              Use _ False from alias names ↦
+                  [Bring {path = from, alias, names = map names imported}];
+              _                            ↦ []),
+          parts = reverse parts,
+          claims = reverse claims,
+          named,
+          words = reverse pool.words})
+
+place_in : Pool × Text → ℕ
+  pool, w ↦ find pool.places w ▷ (Some place ↦ place; None ↦ 0)
+
+Summary = Defines Text ℤ Bool (List Text) ⊎ Says Text ℤ ⊎ Else
+
+summary_of : Definition → Summary
+  Signature at w _ _  ↦ Defines w at False []
+  Value at w _ _      ↦ Defines w at False []
+  ReadWith at w _ _   ↦ Defines w at False []
+  Page _ w _ _ _      ↦ Defines w (-1) False []
+  DataType at w _ ss  ↦ Defines w at True (map ss (Summand tag _ _ ↦ tag))
+  Alias at w _        ↦ Defines w at True []
+  Ports at w _        ↦ Defines w at True []
+  Law at w _          ↦ Says w at
+  Test at w _ _       ↦ Says w at
+  _                   ↦ Else
+
+heading_of : Definition → List Text
+  Signature _ _ t _     ↦ mentioned (Alias 0 "" t)
+  Value _ _ (Some t) _  ↦ mentioned (Alias 0 "" t)
+  Value _ _ None _      ↦ []
+  d                     ↦ mentioned d
+
+imported : Import → Text
+  Offered w   ↦ w
+  TypeOnly w  ↦ w
+
+pooled : Pool × List Text → Array ℕ × Pool
+  pool, words ↦ fold words (Empty, [], pool) ((seen, places, so_far), w ↦ find seen w ▷ (
+          Some _ ↦ (seen, places, so_far);
+          None   ↦ find so_far.places w ▷ (
+              Some i ↦ (put seen w (), i ∷ places, so_far);
+              None   ↦ (
+                  put seen w (),
+                  so_far.count ∷ places,
+                  Pool {
+                      places = put so_far.places w so_far.count,
+                      words = w ∷ so_far.words,
+                      count = so_far.count + 1}))))
+      ▷ (_, places, last ↦ (array_of places, last))
+
+dead_code : List Source × Bool → List Finding
+  sources, deep ↦
+      fold sources 0 (n, one ↦ n + #one.gist.parts) ▷ (count ↦
+      placed_from sources 0 count ▷ (places ↦
+      modules_of places ▷ (modules ↦
+      map∥ places (place ↦ leaf_of modules place) ▷ (leaves ↦
+      surveyed count leaves ▷ (survey ↦
+      flat_map (keep leaves (leaf ↦ leaf.source.is_judged)) (leaf ↦ found_in survey leaf deep))))))
+
+placed_from : List Source × ℕ × ℕ → List Place
+  [], _, _                          ↦ []
+  source ∷ rest, start, first_slot  ↦ Place {source, start, first_slot}
+      ∷ placed_from rest (start + #source.gist.parts) (first_slot + #source.gist.words)
+
+modules_of : List Place → Table Module
+  places ↦ fold places Empty (table, one ↦
+          put table one.source.gist.path (own_names one.source one.start))
+      ▷ (closed ↦ fold places closed (table, one ↦ one.source.gist.offered ▷ (
+          None       ↦ table;
+          Some names ↦ find closed one.source.gist.path ▷ (
+              Some module ↦ put table one.source.gist.path
+                  (module {shared = given_names closed one.source.gist module names});
+              None        ↦ table))))
+
+own_names : Source × ℕ → Module
+  source, start ↦ fold source.gist.parts (Empty, start) ((table, id), part ↦ (
+          fold part.tags (offer table part.name (Offer {id, owner = part.name})) (more, tag ↦
+              tag = part.name ▷ (
+                  True  ↦ more;
+                  False ↦ offer more tag (Offer {id, owner = part.name}))),
+          id + 1))
+      ▷ (own, _ ↦ Module {own, shared = own})
+
+offer : Table (List Offer) × Text × Offer → Table (List Offer)
+  table, w, one ↦ put table w (one ∷ offers table w)
+
+offers : Table (List Offer) × Text → List Offer
+  table, w ↦ find table w ▷ (Some found ↦ found; None ↦ [])
+
+given_names : Table Module × Gist × Module × List Text → Table (List Offer)
+  modules, gist, module, names ↦ fold
+      (module.own
+          ∷ flat_map gist.brings (one ↦ find modules one.path ▷ (
+              Some other ↦ [other.own];
+              None       ↦ [])))
+      Empty
+      (table, own ↦ fold (entries own) table (more, (w, found) ↦
+          keep found (one ↦ find wanted one.owner ≠ None) ▷ (
+              []   ↦ more;
+              kept ↦ put more w (kept ⧺ offers more w))))
+      where wanted = fold names Empty (table, w ↦ put table w ())
+
+leaf_of : Table Module × Place → Leaf
+  modules, Place source start first_slot ↦ Leaf {
+      source,
+      start,
+      first_slot,
+      shared = source.gist.offered ▷ (
+          None       ↦ has_main source.gist ▷ (
+              True  ↦ [];
+              False ↦ map (numbered_from start source.gist.parts) (id, _ ↦ id));
+          Some names ↦ flat_map names (w ↦ map (offers exposed w) (one ↦ one.id))),
+      slots = #source.gist.words,
+      meanings = map source.gist.words (w ↦
+          meant own brought w
+              ⧺ (starts_with w "system_" ▷ (
+                  True  ↦ map (offers machine w) (one ↦ one.id);
+                  False ↦ []))),
+      taken = flat_map brought (one, shared ↦
+          flat_map one.names (w ↦ map (offers shared w) (found ↦ found.id)))}
+      where own     = find modules source.gist.path ▷ (Some module ↦ module.own; None ↦ Empty),
+            exposed = find modules source.gist.path ▷ (Some module ↦ module.shared; None ↦ Empty),
+            machine = find modules prelude_name ▷ (Some module ↦ module.own; None ↦ Empty),
+            brought = map source.gist.brings (one ↦ (
+                one,
+                find modules one.path ▷ (Some module ↦ module.shared; None ↦ Empty)))
+
+meant : Table (List Offer) × List (Bring × Table (List Offer)) × Text → List ℕ
+  own, brought, w ↦ map (offers own w) (one ↦ one.id)
+      ⧺ flat_map brought (one, shared ↦ one.alias ▷ (
+          None   ↦ chosen one (offers shared w);
+          Some a ↦ split_once w "." ▷ (
+              Some (before, after) ↦ before = a ▷ (
+                  True  ↦ map (offers shared after) (found ↦ found.id);
+                  False ↦ []);
+              None                 ↦ is_empty one.names ▷ (
+                  True  ↦ [];
+                  False ↦ chosen one (offers shared w)))))
+
+chosen : Bring × List Offer → List ℕ
+  one, found ↦ flat_map found (each ↦ is_empty one.names ∨ any one.names (w ↦ w = each.owner) ▷ (
+      True  ↦ [each.id];
+      False ↦ []))
+
+surveyed : ℕ × List Leaf → Survey
+  count, leaves ↦ Survey {
+      running,
+      reached = reach tests
+          (roots
+              ⧺ flat_map leaves (leaf ↦ flat_map leaf.source.gist.claims (one ↦
+                  subjects_in edges leaf one ▷ (subjects ↦
+                      any (subjects ⧺ used_by edges leaf one.uses) (id ↦ item_at touching id) ▷ (
+                          True  ↦ subjects;
+                          False ↦ [])))))
+          room,
+      outside = freeze
+          (marked (array room False)
+              (flat_map leaves (leaf ↦
+                  keep (leaf.taken ⧺ flatten leaf.meanings) (id ↦ ¬ is_own leaf id)))),
+      emptied = fold leaves Empty (table, leaf ↦ fold leaf.source.gist.brings table (more, one ↦
+          is_empty one.names ▷ (True ↦ put more one.path (); False ↦ more))),
+      edges}
+      where room     = fold leaves count (n, leaf ↦ n + leaf.slots),
+            edges    = array_of
+                (flat_map leaves (leaf ↦
+                        map leaf.source.gist.parts (part ↦ slots_of leaf part.uses))
+                    ⧺ flat_map leaves (leaf ↦ leaf.meanings)),
+            tests    = freeze
+                (with_all (thaw edges)
+                    (flat_map leaves (leaf ↦ flat_map leaf.source.gist.claims (one ↦
+                        map (subjects_in edges leaf one) (id ↦ (id, slots_of leaf one.uses)))))),
+            roots    = flat_map leaves roots_in,
+            running  = reach edges roots room,
+            touching = reach
+                (freeze (with_all (array room []) (flat_map leaves (leaf ↦
+                    flat_map (parts_with leaf) (id, part ↦ item_at running id ▷ (
+                        True  ↦ [];
+                        False ↦ map (used_by edges leaf part.uses) (used ↦ (used, [id]))))))))
+                (flat_map leaves (leaf ↦ flat_map (parts_with leaf) (id, _ ↦ item_at running id ▷ (
+                    True  ↦ [id];
+                    False ↦ []))))
+                room
+
+parts_with : Leaf → List (ℕ × Part)
+  leaf ↦ numbered_from leaf.start leaf.source.gist.parts
+
+numbered_from : ℕ × List Part → List (ℕ × Part)
+  _, []            ↦ []
+  id, part ∷ rest  ↦ (id, part) ∷ numbered_from (id + 1) rest
+
+slots_of : Leaf × Array ℕ → List ℕ
+  leaf, uses ↦ map (list_of uses) (i ↦ leaf.first_slot + i)
+
+used_by : Array (List ℕ) × Leaf × Array ℕ → List ℕ
+  edges, leaf, uses ↦ flat_map (slots_of leaf uses) (slot ↦ edges_at edges slot)
+
+edges_at : Array (List ℕ) × ℕ → List ℕ
+  edges, at ↦ at < #edges ▷ (True ↦ item_at edges at; False ↦ [])
+
+subjects_in : Array (List ℕ) × Leaf × Claims → List ℕ
+  edges, leaf, one ↦ edges_at edges (leaf.first_slot + one.place)
+
+with_all : (Array (List ℕ))¹ × List (ℕ × List ℕ) → (Array (List ℕ))¹
+  made, []                ↦ made
+  made, (at, ids) ∷ rest  ↦ with_all (added_to made at ids) rest
+
+added_to : (Array (List ℕ))¹ × ℕ × List ℕ → (Array (List ℕ))¹
+  made, at, ids ↦ look_at made at ▷ (same, before ↦ put_at same at (ids ⧺ before))
+
+reach : Array (List ℕ) × List ℕ × ℕ → Array Bool
+  edges, wanted, room ↦ freeze (spread edges wanted (array room False))
+
+spread : Array (List ℕ) × List ℕ × (Array Bool)¹ → (Array Bool)¹
+  trust finishes
+  _, [], seen             ↦ seen
+  edges, id ∷ rest, seen  ↦ look_at seen id ▷ (same, before ↦ before ▷ (
+      True  ↦ spread edges rest same;
+      False ↦ spread edges (fold (edges_at edges id) rest (more, next ↦ next ∷ more))
+          (put_at same id True)))
+
+marked : (Array Bool)¹ × List ℕ → (Array Bool)¹
+  made, []         ↦ made
+  made, id ∷ rest  ↦ marked (put_at made id True) rest
+
+is_own : Leaf × ℕ → Bool
+  leaf, id ↦ id ≥ leaf.start ∧ id < leaf.start + #leaf.source.gist.parts
+
+roots_in : Leaf → List ℕ
+  leaf ↦ flat_map (parts_with leaf) (id, part ↦ is_root leaf part ▷ (True ↦ [id]; False ↦ []))
+      ⧺ (leaf.source.openness = WhatItGives ▷ (True ↦ leaf.shared; False ↦ []))
+
+is_root : Leaf × Part → Bool
+  leaf, part ↦ leaf.source.openness = Everything
+      ∨ part.name = "main"
+      ∨ part.at < 0
+      ∨ any leaf.source.gist.named (w ↦ w = part.name)
+
+has_main : Gist → Bool
+  gist ↦ any gist.parts (part ↦ part.name = "main")
+
+found_in : Survey × Leaf × Bool → List Finding
+  survey, leaf, deep ↦ keep (parts_with leaf) (id, _ ↦ ¬ item_at survey.reached id) ▷ (dead ↦
+      dead ≠ [] ∧ #dead = #leaf.source.gist.parts ▷ (
+          True  ↦ [WholeFile leaf.source.gist.path];
+          False ↦ map (grouped survey leaf dead) (group ↦ unreached survey leaf group)
+              ⧺ needless survey leaf ⧺ (deep ▷ (True ↦ tested_only survey leaf; False ↦ []))))
+
+tested_only : Survey × Leaf → List Finding
+  survey, leaf ↦
+      keep (parts_with leaf) (id, _ ↦ item_at survey.reached id ∧ ¬ item_at survey.running id) ▷ (
+          []   ↦ [];
+          some ↦ [OnlyTested leaf.source.gist.path (map some (_, part ↦ (part.name, part.at)))])
+
+grouped : Survey × Leaf × List (ℕ × Part) → List (List (ℕ × Part))
+  survey, leaf, dead ↦ fold (entries_among edges dead ⧺ dead) (Empty, [])
+          ((claimed, groups), (id, part) ↦ is_claimed claimed id ▷ (
+              True  ↦ (claimed, groups);
+              False ↦ claim edges [id] claimed ▷ (after ↦ (
+                  after,
+                  ((id, part)
+                          ∷ keep dead (other, _ ↦
+                              other ≠ id ∧ ¬ is_claimed claimed other ∧ is_claimed after other))
+                      ∷ groups))))
+      ▷ (_, groups ↦ reverse groups)
+      where edges = fold dead Empty (table, (id, part) ↦
+                put table (decimal id) (used_by survey.edges leaf part.uses))
+
+is_claimed : Table 𝟙 × ℕ → Bool
+  claimed, id ↦ find claimed (decimal id) ≠ None
+
+entries_among : Table (List ℕ) × List (ℕ × Part) → List (ℕ × Part)
+  edges, dead ↦ keep dead (id, _ ↦ ¬ is_claimed called id)
+      where called = fold dead Empty (table, (id, _) ↦ fold (known edges id) table (seen, used ↦
+                used = id ▷ (True ↦ seen; False ↦ put seen (decimal used) ())))
+
+known : Table (List ℕ) × ℕ → List ℕ
+  edges, id ↦ find edges (decimal id) ▷ (Some ids ↦ ids; None ↦ [])
+
+claim : Table (List ℕ) × List ℕ × Table 𝟙 → Table 𝟙
+  trust finishes
+  _, [], claimed             ↦ claimed
+  edges, id ∷ rest, claimed  ↦ is_claimed claimed id ∨ find edges (decimal id) = None ▷ (
+      True  ↦ claim edges rest claimed;
+      False ↦ claim edges (known edges id ⧺ rest) (put claimed (decimal id) ()))
+
+unreached : Survey × Leaf × List (ℕ × Part) → Finding
+  survey, leaf, group ↦ Unreached {
+      file = leaf.source.gist.path,
+      names = map group (_, part ↦ (part.name, part.at)),
+      claims = flat_map leaf.source.gist.claims (one ↦
+          any group (_, part ↦ part.name = one.subject) ▷ (True ↦ [one.at]; False ↦ [])),
+      is_held = any group (id, _ ↦ item_at survey.outside id)}
+
+needless : Survey × Leaf → List Finding
+  survey, leaf  ↦ []   when stands_alone survey leaf
+  survey, leaf  ↦ (leaf.source.openness, leaf.source.gist.offered) ▷ (
+      OnlyMain, Some names ↦ fold names Empty (table, w ↦ put table w ()) ▷ (offered ↦
+          keep (parts_with leaf) (id, part ↦
+                  find offered part.name ≠ None
+                      ∧ part.name ≠ "main"
+                      ∧ item_at survey.reached id
+                      ∧ ¬ item_at survey.outside id
+                      ∧ ¬ any leaf.source.gist.named (w ↦ w = part.name)
+                      ∧ ¬ (part.is_type
+                          ∧ (find survey.emptied leaf.source.gist.path ≠ None
+                              ∨ is_shown survey leaf offered id)))
+              ▷ (
+                  []    ↦ [];
+                  spare ↦ [Needless leaf.source.gist.path (map spare (_, part ↦ part.name))]));
+      _, _                 ↦ [])
+
+stands_alone : Survey × Leaf → Bool
+  survey, leaf ↦
+      ¬ has_main leaf.source.gist ∧ ¬ any (parts_with leaf) (id, _ ↦ item_at survey.outside id)
+
+is_shown : Survey × Leaf × Table 𝟙 × ℕ → Bool
+  survey, leaf, offered, id ↦ any (parts_with leaf) (other, part ↦
+      other ≠ id
+          ∧ find offered part.name ≠ None
+          ∧ any (used_by survey.edges leaf part.heading) (used ↦ used = id))
+
+file_of : Finding → Text
+  WholeFile file        ↦ file
+  Unreached file _ _ _  ↦ file
+  OnlyTested file _     ↦ file
+  Needless file _       ↦ file
+
+about : File × Finding → Advice
+  File file source ds, finding ↦ finding ▷ (
+      WholeFile _                   ↦ remark "DEAD_CODE" file (0, 0) "nothing uses this file";
+      Unreached _ names claims held ↦ (remark "DEAD_CODE" file (first_place names)
+          (sentence_for names (claims ≠ [])))
+          {
+              fix = Some (#names = 1 ▷ (True ↦ "remove it"; False ↦ "remove them")),
+              edits = held ▷ (True ↦ []; False ↦ removal (File file source ds) names claims)};
+      OnlyTested _ names            ↦ remark "ONLY_TESTED" file (first_place names)
+          ("only laws and tests use " ⧺ quoted (map names (w, _ ↦ w)));
+      Needless _ names              ↦ spans source ▷ (marks ↦
+          (remark "NEEDLESS_EXPORT" file (place_of_name ds marks names)
+              ("no other file uses " ⧺ quoted names))
+              {
+                  fix = Some (leaving names ⧺ " of `gives`"),
+                  edits = unoffered (File file source ds) marks names,
+                  certainty = Certain}))
+
+first_place : List (Text × ℤ) → ℤ × ℤ
+  (_, at) ∷ _  ↦ (at, at)
+  []           ↦ (0, 0)
+
+sentence_for : List (Text × ℤ) × Bool → Text
+  names, tested ↦ said ⧺ (tested ▷ (True ↦ " apart from laws and tests"; False ↦ ""))
+      where said = map names (w, _ ↦ w) ▷ (
+                w ∷ _ ∷ _ ∷ _ ∷ rest ↦ "nothing reaches " ⧺ quoted [w] ⧺ " and "
+                    ⧺ decimal (3 + #rest) ⧺ " more definitions only it needs";
+                [w] ↦ "nothing uses " ⧺ quoted [w];
+                ws  ↦ "nothing reaches " ⧺ quoted ws)
+
+removal : File × List (Text × ℤ) × List ℤ → List Edit
+  File file source ds, names, claims ↦
+      spans source ▷ (marks ↦
+      keep marks (s ↦ s.token = Top) ▷ (tops ↦
+      map
+              (joined_up (sorted (flat_map (map names (_, at ↦ at) ⧺ claims) (at ↦
+                  region tops (scalars source) at ▷ (Some place ↦ [place]; None ↦ [])))))
+              (from, to ↦ spaced source from to ▷ (start, end ↦ Edit file start end ""))
+          ⧺ unoffered (File file source ds) marks (map names (w, _ ↦ w))))
+
+joined_up : List (ℤ × ℤ) → List (ℤ × ℤ)
+  places ↦ reverse (fold places [] (made, (from, to) ↦ made ▷ (
+      (start, end) ∷ rest ↦ (start, larger to end) ∷ rest when from ≤ end;
+      _                   ↦ (from, to) ∷ made)))
+
+spaced : Text × ℤ × ℤ → ℤ × ℤ
+  source, from, to ↦ (is_blank_before source from, is_blank_before source to) ▷ (
+      False, True ↦ from > 0 ▷ (True ↦ (from, to - 1); False ↦ (from, to));
+      True, False ↦ (from - 1, to) when to = scalars source;
+      _, _        ↦ (from, to))
+
+is_blank_before : Text × ℤ → Bool
+  source, at ↦ at ≥ 2 ∧ take (drop source (at - 2)) 2 = "\n\n"
+
+law spaced
+  ∀ before : 0‥1, after : 0‥2.
+      shortened source (spaced source (scalars above) (scalars above + 6 + gap)) = (after = 0 ▷ (
+          True  ↦ "a = 1\n";
+          False ↦ "a = 1\n" ⧺ (before + gap > 0 ▷ (True ↦ "\n"; False ↦ "")) ⧺ "c = 3\n"))
+      where above  = "a = 1\n" ⧺ repeat "\n" before,
+            gap    = after = 2 ▷ (True ↦ 1; False ↦ 0),
+            below  = after = 0 ▷ (True ↦ ""; False ↦ repeat "\n" gap ⧺ "c = 3\n"),
+            source = above ⧺ "b = 2\n" ⧺ below
+
+shortened : Text × (ℤ × ℤ) → Text
+  source, (from, to) ↦ take source from ⧺ drop source to
+
+region : List Span × ℤ × ℤ → Maybe (ℤ × ℤ)
+  a ∷ b ∷ rest, end, at  ↦ b.from ≤ at ▷ (
+      True  ↦ region (b ∷ rest) end at;
+      False ↦ a.from ≤ at ▷ (True ↦ Some (a.from, b.from); False ↦ None))
+  [a], end, at           ↦ a.from ≤ at ▷ (True ↦ Some (a.from, end); False ↦ None)
+  [], _, _               ↦ None
+
+unoffered : File × List Span × List Text → List Edit
+  File file source ds, marks, names ↦ given_row ds marks ▷ (
+      Some row ↦ flat_map (numbered row.pieces) (i, piece ↦ named_in piece ▷ (
+              Some (w, _) ↦ any names (v ↦ v = w) ▷ (True ↦ [i]; False ↦ []);
+              None        ↦ []))
+          ▷ (gone ↦ #gone = #row.pieces ▷ (
+              True  ↦ gone ▷ (
+                  [] ↦ [];
+                  _  ↦ region (keep marks (s ↦ s.token = Top)) (scalars source) row.start ▷ (
+                      Some (from, to) ↦ [Edit file from to ""];
+                      None            ↦ []));
+              False ↦ map (cuts row gone) (Swap from to new ↦ Edit {file, from, to, new})));
+      None     ↦ [])
+
+given_row : List Definition × List Span → Maybe Row
+  ds, marks ↦ find_first ds (Exports _ _ ↦ True; _ ↦ False) ▷ (
+      Some (Exports at _) ↦ keep marks (s ↦ s.from > at ∨ s.from = at ∧ s.token ≠ Top) ▷ (
+          opener ∷ rest ↦ Some (row_after opener rest);
+          []            ↦ None);
+      _                   ↦ None)
+
+named_in : List Span → Maybe (Text × ℤ)
+  piece ↦ piece ▷ (
+      s ∷ _ ↦ s.token ▷ (Word w ↦ Some (w, s.from); Capital w ↦ Some (w, s.from); _ ↦ None);
+      []    ↦ None)
+
+place_of_name : List Definition × List Span × List Text → ℤ × ℤ
+  ds, marks, names ↦ (given_row ds marks, names) ▷ (
+      Some row, w ∷ _ ↦ flat_map row.pieces (piece ↦ named_in piece ▷ (
+              Some (v, at) ↦ v = w ▷ (True ↦ [at]; False ↦ []);
+              None         ↦ []))
+          ▷ (at ∷ _ ↦ (at, at + scalars w); [] ↦ (0, 0));
+      _, _            ↦ (0, 0))
+
+law dead_code
+  ∀ start : 0‥31, a : 0‥31, b : 0‥31, c : 0‥31, d : 0‥31, e : 0‥31.
+      parse (join (map (numbered (start ∷ links)) line_for) "") ▷ (
+          ds  ↦ unreached_in
+                  (dead_code
+                      [Source {
+                          gist = gist_of (File "main.heron" "" ds) [],
+                          openness = OnlyMain,
+                          is_judged = True}]
+                      False)
+              = map (keep (range 0 4) (i ↦ ¬ links_to (followed links start 5) i)) name_for;
+          ✗ _ ↦ False)   where links = [a, b, c, d, e]
+
+line_for : ℤ × ℤ → Text
+  i, links ↦ (i = 0 ▷ (True ↦ "main"; False ↦ name_for (i - 1))) ⧺ " : ℤ = 0"
+      ⧺ join (map (keep (range 0 4) (j ↦ links_to links j)) (j ↦ " + " ⧺ name_for j)) "" ⧺ "\n"
+
+name_for : ℤ → Text
+  i ↦ "f" ⧺ decimal i
+
+links_to : ℤ × ℤ → Bool
+  links, i ↦ i ≥ 0 ▷ (True ↦ (links ≫ i) mod 2 = 1; False ↦ False)
+
+followed : List ℤ × ℤ × (0‥) → ℤ
+  _, seen, 0         ↦ seen
+  links, seen, left  ↦ followed links
+      (fold (numbered links) seen (more, (i, next) ↦ links_to seen i ▷ (
+          True  ↦ more ∨ next;
+          False ↦ more)))
+      (left - 1)
+
+unreached_in : List Finding → List Text
+  findings ↦ sorted (flat_map findings (Unreached _ names _ _ ↦ map names (w, _ ↦ w); _ ↦ []))
