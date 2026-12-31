@@ -11,6 +11,9 @@
   Heron's own 187,000 lines. Add `--deep` to also see code that only laws and
   tests need.
 - `heron fix` joins two imports of one module under the right path.
+- A script step without its sign now says which one it needs and shows the
+  line with it, where it used to say only that it expected `=`. `heron fix`
+  turns `x <- task` into `x ← task`.
 
 ## 0.3.0
 
