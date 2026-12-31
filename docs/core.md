@@ -412,7 +412,13 @@ Scripts take turns. A turn ends at a `←`, and never inside an expression, so w
 
 `map∥ xs f` gives exactly what `map xs f` gives, and computes the items on every core. Nothing else can be seen: the result has the same order, and if an item has a fault, the program stops with the fault of the first item that has one. `f` is pure, so it cannot matter which item is computed first.
 
-The caller starts alone and only gets help when the work has lasted 0.1 ms, so a short list costs nothing extra. Each core has its own memory, and the results are moved to the caller's when all are done.
+The caller starts alone and gets help when the work has lasted 0.1 ms, also in the middle of the first item, so a short list costs almost nothing extra. Each core has its own memory, and the results are moved to the caller's when all are done.
+
+Work inside work shares the same cores. When items use `map∥` themselves, free cores help there too, and the outermost list that still has items left gets help first. Everything together uses at most as many cores as the program may run on, and at most 16. Calls that are more than 256 deep inside each other get no more help.
+
+After a fault the items behind it no longer matter. They are not started, and a helper that is working on one stops at its next `map∥`.
+
+For very small items plain `map` is faster, because sharing a list has a cost for each item. The same goes for a function that calls itself through `map∥` down to its smallest cases. Let it use `map` there.
 
 ### Faults
 

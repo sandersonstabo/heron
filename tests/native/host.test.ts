@@ -108,6 +108,11 @@ main : List Text → Task 𝟙 needs print
     ← join words ";" @ print
   ["faults"] ⇒ ⇒ round 2
   ["divide"] ⇒ ← decimal (busy 20 3 / (busy 1 3 - busy 1 3)) @ print
+  ["nested"] ⇒
+    work = (n ↦ busy (400000 + n) 7)
+    shared = map∥ [1, 2] (n ↦ map∥ (numbers 40 []) (m ↦ work (n * m)))
+    alone = map [1, 2] (n ↦ map (numbers 40 []) (m ↦ work (n * m)))
+    ← (shared = alone ▷ (True ↦ "same"; False ↦ "different")) @ print
   words ⇒
     result = fold (map∥ (numbers 400 []) (n ↦ busy (3000 + #words) n)) 0 (a, b ↦ a + b)
     ⇒ join words ";" ⧺ "=" ⧺ decimal result ⧺ "\\n" @ print
@@ -197,6 +202,7 @@ const checked_program = (exe: string, profile: string) => {
   }).reduce((a, b) => a + b, 0);
   expect(run(exe, "", "α", "", "二")).toMatchObject({ status: 0, stdout: `α;;二=${answer}\nclosed\n`, stderr: "" });
   expect(run(exe, "", "aside", "α")).toMatchObject({ status: 0, stdout: "α;92808;αclosed\n", stderr: "" });
+  expect(run(exe, "", "nested")).toMatchObject({ status: 0, stdout: "sameclosed\n", stderr: "" });
   const full = run("sh", "", "-c", 'exec "$1" > /dev/full', "sh", exe);
   expect(full.status).toBe(1);
   expect(full.stderr).toContain("no space left");
