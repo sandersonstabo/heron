@@ -1,0 +1,642 @@
+gives plan_of, Plan ⊎, Linear ⊎, Node ⊎, Write ⊎, Ending ⊎, Turns ⊎, step_of, uses, step_of_layout
+
+use core/alive (is_live)
+use core/edges (gotos)
+use core/term
+use data/list
+use std/data/list as list
+use std/data/bits (is_power_of_two)
+use data/slots
+use machine/encode (equal, not_equal, less, greater_equal, less_equal, greater)
+use std/number/integer (absolute)
+
+Linear = Linear {plus : ℤ, parts : List (ℤ × ℤ)}
+Value  = Flat Linear ⊎ Lane ℤ ℤ ⊎ Grown ℤ ℤ ℤ ⊎ Best ℤ Bool ℤ ℤ ⊎ Row ℤ ⊎ Asked Ask ⊎ Unknown
+Ask    = Ask ℤ Value Value
+Node   = Cell ℤ ℤ Linear
+       ⊎ Spread Linear
+       ⊎ Sum ℤ ℤ
+       ⊎ Less ℤ ℤ
+       ⊎ Scaled ℤ ℤ ℤ
+       ⊎ Product ℤ ℤ ℤ ℤ
+       ⊎ Rest ℤ ℤ ℤ
+       ⊎ Share ℤ ℤ ℤ
+       ⊎ Masked ℤ ℤ ℤ
+       ⊎ Test ℤ ℤ ℤ ℤ
+       ⊎ Pick ℤ ℤ ℤ ℤ
+       ⊎ Both ℤ ℤ
+       ⊎ Either ℤ ℤ
+Write  = Write {row : ℤ, layout : ℤ, spot : Linear, node : ℤ, plus : ℤ, is_raw : Bool}
+Tree   = Leave ⊎ Go (List Value) (List Write) ⊎ Fork Ask Tree Tree
+Pool   = Pool {nodes : List (ℤ × Node), count : ℤ, named : List ℤ}
+Work   = Work {
+    label : ℤ,
+    params : List ℤ,
+    raw : List ℤ,
+    carried : List ℤ,
+    known : Slots Value,
+    joins : List (ℤ × List ℤ × Term),
+    writes : List Write}
+Ending = Moves ℤ ℤ ⊎ Grows ℤ ℤ ℤ ⊎ Tops ℤ Bool ℤ ℤ
+Turns  = Turns {left : Linear, by : ℤ}
+Plan   = Plan {
+    named : List ℤ,
+    raw : List ℤ,
+    turns : Turns,
+    nodes : List (ℤ × Node),
+    spots : List (ℤ × ℤ × Linear),
+    stop : Maybe ℤ,
+    writes : List Write,
+    endings : List Ending}
+
+most_nodes = 40
+most_steps = 200
+most_step  = 2^10
+
+plan_of : ℤ × List ℤ × Term → Maybe Plan
+  l, vs, Alive live body  ↦ settled l vs live body (raw_in body []) [] (#vs)
+  _, _, _                 ↦ None
+
+settled : ℤ × List ℤ × List ℤ × Term × List ℤ × List ℤ × ℤ → Maybe Plan
+  _, _, _, _, _, _, rounds                 ↦ None   when rounds < 0
+  l, vs, live, body, raw, carried, rounds  ↦ traced
+          (Work {label = l, params = vs, raw, carried, known = Vacant, joins = [], writes = []})
+          (Pool {nodes = [], count = 0, named = []}) most_steps body
+      ▷ (
+          Some (tree, pool) ↦ counted tree ▷ (
+              Some (ask, rest) ↦ resolved pool rest ▷ (
+                  Some (stop, Some (values, writes), after) ↦ ended raw vs live carried values ▷ (
+                      Finished endings ↦ planned raw ask stop writes endings after;
+                      Again more       ↦ settled l vs live body raw (more ⧺ carried) (rounds - 1);
+                      Hopeless         ↦ None);
+                  _ ↦ None);
+              None             ↦ None);
+          None              ↦ None)
+
+Verdict = Finished (List Ending) ⊎ Again (List ℤ) ⊎ Hopeless
+
+ended : List ℤ × List ℤ × List ℤ × List ℤ × List Value → Verdict
+  raw, v ∷ vs, live, carried, x ∷ xs  ↦ rest ▷ (
+      Finished endings ↦ ending raw v x ▷ (
+          Some end ↦ Finished (end ∷ endings);
+          None     ↦ any carried (c ↦ c = v) ▷ (True ↦ Hopeless; False ↦ Again [v]))
+          when is_live live v;
+      Again more       ↦ Again (ending raw v x = None ▷ (True ↦ v ∷ more; False ↦ more))
+          when is_live live v ∧ ¬ any carried (c ↦ c = v);
+      _                ↦ rest)
+      where rest = ended raw vs live carried xs
+  _, _, _, _, _                       ↦ Finished []
+
+ending : List ℤ × ℤ × Value → Maybe Ending
+  raw, v, Flat l        ↦ Some (Moves v by)       when l.parts = own.parts ∧ absolute by ≤ most_step
+      where own = symbol raw v,
+            by  = l.plus - own.plus
+  _, v, Row r           ↦ Some (Moves v 0)        when r = v
+  _, v, Grown u n c     ↦ Some (Grows v n c)      when u = v ∧ absolute c < 2^20
+  _, v, Best u top n c  ↦ Some (Tops v top n c)   when u = v
+  _, _, _               ↦ None
+
+symbol : List ℤ × ℤ → Linear
+  raw, v ↦ any raw (k ↦ k = v) ▷ (
+      True  ↦ Linear {plus = 0, parts = [(v, 1)]};
+      False ↦ Linear {plus = 1, parts = [(v, 2)]})
+
+raw_in : Term × List ℤ → List ℤ
+  Set _ (Prim "%tag_word" [a]) t, found  ↦ raw_in t (with_raw [a] found)
+  Set v (Math op a b) t, found           ↦ raw_in t (with_raw [Var v, a, b] found)
+      when any ["%+", "%-", "%*", "%∧"] (raw ↦ raw = op)
+  Set _ _ t, found                       ↦ raw_in t found
+  Alive _ t, found                       ↦ raw_in t found
+  Mind _ t, found                        ↦ raw_in t found
+  Join _ _ a b, found                    ↦ raw_in b (raw_in a found)
+  Branch (Compare _ (Var a) (Var b)) x y, found  ↦ any inner (v ↦ v = a ∨ v = b) ▷ (
+      True  ↦ with_raw [Var a, Var b] inner;
+      False ↦ inner)
+      where inner = raw_in y (raw_in x found)
+  Branch _ a b, found                    ↦ raw_in b (raw_in a found)
+  _, found                               ↦ found
+
+with_raw : List Atom × List ℤ → List ℤ
+  Var v ∷ rest, found  ↦ with_raw rest (v ∷ found)   when ¬ is_pointer v
+  _ ∷ rest, found      ↦ with_raw rest found
+  [], found            ↦ found
+
+fixed : ℤ → Linear
+  plus ↦ Linear {plus, parts = []}
+
+counted : Tree → Maybe (Ask × Tree)
+  Fork ask Leave t  ↦ Some (opposed ask, t)
+  Fork ask t Leave  ↦ Some (ask, t)
+  _                 ↦ None
+
+opposed : Ask → Ask
+  Ask c a b ↦ Ask (c + 1 - c mod 2 * 2) a b
+
+planned : List ℤ × Ask × Maybe ℤ × List Write × List Ending × Pool → Maybe Plan
+  raw, Ask c (Flat a) (Flat b), stop, writes, endings, pool  ↦
+      turns_of raw c (joined a b (-1)) endings ▷ (
+          Some turns ↦ Some (Plan {
+              named = pool.named,
+              raw,
+              turns,
+              nodes = needed pool.nodes
+                  (flatten [
+                      stop ▷ (Some n ↦ [n]; None ↦ []),
+                      flatten (map writes (w ↦ w.node ∷ old_cells pool.nodes w)),
+                      flatten (map endings ending_nodes)])
+                  [],
+              spots = spots_of pool.nodes writes,
+              stop,
+              writes,
+              endings})
+              when apart raw writes pool.nodes endings ∧ is_useful writes stop endings;
+          _          ↦ None)
+  _, _, _, _, _, _  ↦ None
+
+spots_of : List (ℤ × Node) × List Write → List (ℤ × ℤ × Linear)
+  nodes, writes ↦ flatten (map nodes (_, node ↦ node ▷ (
+          Cell r layout spot ↦ [(r, layout, spot)];
+          _                  ↦ [])))
+      ⧺ map (keep writes (w ↦ w.layout ≠ 0)) (w ↦ (w.row, w.layout, w.spot))
+
+is_useful : List Write × Maybe ℤ × List Ending → Bool
+  writes, stop, endings ↦ writes ≠ [] ∨ stop ≠ None ∨ any endings (Moves _ _ ↦ False; _ ↦ True)
+
+ending_nodes : Ending → List ℤ
+  Grows _ n _   ↦ [n]   when n ≥ 0
+  Tops _ _ n _  ↦ [n]
+  _             ↦ []
+
+old_cells : List (ℤ × Node) × Write → List ℤ
+  nodes, w ↦ map (keep nodes (_, node ↦ node = Cell w.row w.layout w.spot)) (n, _ ↦ n)
+
+needed : List (ℤ × Node) × List ℤ × List (ℤ × Node) → List (ℤ × Node)
+  [], _, found                     ↦ found
+  (n, node) ∷ rest, wanted, found  ↦ any wanted (k ↦ k = n) ▷ (
+      True  ↦ needed rest (uses node ⧺ wanted) ((n, node) ∷ found);
+      False ↦ needed rest wanted found)
+
+uses : Node → List ℤ
+  Cell _ _ _       ↦ []
+  Spread _         ↦ []
+  Sum a b          ↦ [a, b]
+  Less a b         ↦ [a, b]
+  Scaled a _ _     ↦ [a]
+  Product a _ b _  ↦ [a, b]
+  Rest a _ _       ↦ [a]
+  Share a _ _      ↦ [a]
+  Masked a _ _     ↦ [a]
+  Test _ a b _     ↦ [a, b]
+  Pick m a b _     ↦ [m, a, b]
+  Both a b         ↦ [a, b]
+  Either a b       ↦ [a, b]
+
+apart : List ℤ × List Write × List (ℤ × Node) × List Ending → Bool
+  raw, writes, nodes, endings ↦ every writes (w ↦
+      absolute (step_of raw endings w.spot) = 2
+          ∧ list.count writes (x ↦ x.row = w.row) = 1
+          ∧ every nodes (_, node ↦ node ▷ (
+              Cell row _ spot ↦ row ≠ w.row
+                  ∨ spot.parts = w.spot.parts
+                      ∧ (spot.plus - w.spot.plus) * step_of raw endings w.spot ≥ 0;
+              _               ↦ True)))
+
+step_of : List ℤ × List Ending × Linear → ℤ
+  raw, endings, l ↦ fold l.parts 0 (sum, (v, times) ↦ sum + times * number_step raw endings v)
+
+number_step : List ℤ × List Ending × ℤ → ℤ
+  raw, Moves u by ∷ rest, v  ↦ u = v ▷ (
+      True  ↦ any raw (k ↦ k = v) ▷ (True ↦ by; False ↦ by / 2);
+      False ↦ number_step raw rest v)
+  raw, _ ∷ rest, v           ↦ number_step raw rest v
+  _, [], _                   ↦ 0
+
+turns_of : List ℤ × ℤ × Linear × List Ending → Maybe Turns
+  raw, c, gap, endings ↦ whole ∧ falls ▷ (
+      True  ↦ Some (Turns {left = left {plus = left.plus + extra}, by = absolute by});
+      False ↦ None)
+      where by    = step_of raw endings gap,
+            left  = by > 0 ▷ (True ↦ scaled_flat gap (-1); False ↦ gap),
+            extra = c = less_equal ∨ c = greater_equal ▷ (True ↦ absolute by; False ↦ 0),
+            falls = c = not_equal
+                ∨ (by > 0 ▷ (
+                    True  ↦ c = less ∨ c = less_equal;
+                    False ↦ c = greater ∨ c = greater_equal)),
+            whole = absolute by = 1
+                ∨ absolute by = 2
+                    ∧ gap.plus mod 2 = 0
+                    ∧ every gap.parts (_, times ↦ times mod 2 = 0)
+
+joined : Linear × Linear × ℤ → Linear
+  a, b, sign ↦ Linear {
+      plus = a.plus + sign * b.plus,
+      parts = keep (fold b.parts a.parts (parts, (v, times) ↦ with_part parts v (sign * times)))
+          (_, times ↦ times ≠ 0)}
+
+with_part : List (ℤ × ℤ) × ℤ × ℤ → List (ℤ × ℤ)
+  [], v, times               ↦ [(v, times)]
+  (u, old) ∷ rest, v, times  ↦ u < v ▷ (
+      True  ↦ (u, old) ∷ with_part rest v times;
+      False ↦ u = v ▷ (True ↦ (u, old + times) ∷ rest; False ↦ (v, times) ∷ (u, old) ∷ rest))
+
+scaled_flat : Linear × ℤ → Linear
+  _, 0      ↦ fixed 0
+  l, times  ↦ Linear {plus = l.plus * times, parts = map l.parts (v, old ↦ (v, old * times))}
+
+added : Pool × Node → ℤ × Pool
+  pool, node ↦ keep pool.nodes (_, other ↦ other = node) ▷ (
+      (n, _) ∷ _ ↦ (n, pool);
+      []         ↦
+          (pool.count, pool {nodes = (pool.count, node) ∷ pool.nodes, count = pool.count + 1}))
+
+lane : Pool × Value → Maybe (ℤ × ℤ × Pool)
+  pool, Lane n c  ↦ Some (n, c, pool)
+  pool, Flat l    ↦ Some (n, l.plus, after)   where (n, after) = added pool (Spread (l {plus = 0}))
+  _, _            ↦ None
+
+both_lanes : Pool × Value × Value → Maybe (ℤ × ℤ × ℤ × ℤ × Pool)
+  pool, a, b ↦ lane pool a ▷ (
+      Some (n, c, p) ↦ lane p b ▷ (Some (m, d, q) ↦ Some (n, c, m, d, q); None ↦ None);
+      None           ↦ None)
+
+made : Pool × Node × ℤ → Value × Pool
+  pool, node, plus ↦ (Lane n plus, after)   where (n, after) = added pool node
+
+raised : Value × ℤ → Value
+  Flat l, k       ↦ Flat (l {plus = l.plus + k})
+  Lane n c, k     ↦ Lane n (c + k)
+  Grown v n c, k  ↦ Grown v n (c + k)
+  _, _            ↦ Unknown
+
+plus : Pool × Value × Value → Value × Pool
+  pool, Flat a, Flat b         ↦ (Flat (joined a b 1), pool)
+  pool, a, Flat (Linear k [])  ↦ (raised a k, pool)
+  pool, Flat (Linear k []), b  ↦ (raised b k, pool)
+  pool, Grown v n c, b         ↦ grown_by pool v n c b False
+  pool, a, Grown v n c         ↦ grown_by pool v n c a False
+  pool, a, b                   ↦ both_lanes pool a b ▷ (
+      Some (n, c, m, d, p) ↦ made p (Sum n m) (c + d);
+      None                 ↦ (Unknown, pool))
+
+minus : Pool × Value × Value → Value × Pool
+  pool, Flat a, Flat b         ↦ (Flat (joined a b (-1)), pool)
+  pool, a, Flat (Linear k [])  ↦ (raised a (-k), pool)
+  pool, Grown v n c, b         ↦ grown_by pool v n c b True
+  pool, a, b                   ↦ both_lanes pool a b ▷ (
+      Some (n, c, m, d, p) ↦ made p (Less n m) (c - d);
+      None                 ↦ (Unknown, pool))
+
+grown_by : Pool × ℤ × ℤ × ℤ × Value × Bool → Value × Pool
+  pool, v, n, c, x, is_less ↦ lane pool x ▷ (
+      Some (m, d, p) ↦ is_less ▷ (
+          True  ↦ (Grown v k (c - d), after)
+              where (from, q)  = n < 0 ▷ (True ↦ added p (Spread (fixed 0)); False ↦ (n, p)),
+                    (k, after) = added q (Less from m);
+          False ↦ n < 0 ▷ (
+              True  ↦ (Grown v m (c + d), p);
+              False ↦ (Grown v k (c + d), after) where (k, after) = added p (Sum n m)));
+      None           ↦ (Unknown, pool))
+
+times : Pool × Value × ℤ → Value × Pool
+  pool, _, 0       ↦ (Flat (fixed 0), pool)
+  pool, x, 1       ↦ (x, pool)
+  pool, Flat l, k  ↦ (Flat (scaled_flat l k), pool)
+      when every l.parts (_, old ↦ absolute (old * k) < 2^20)
+  pool, x, k       ↦ lane pool x ▷ (
+      Some (n, c, p) ↦ made p (Scaled n c k) 0 when absolute k < 2^31;
+      _              ↦ (Unknown, pool))
+
+calculated : Pool × Text × Value × Value → Value × Pool
+  pool, "+", a, b                           ↦ plus pool a (raised b (-1))
+  pool, "-", a, b                           ↦ minus pool (raised a 1) b
+  pool, "%+", a, b                          ↦ plus pool a b
+  pool, "%-", a, b                          ↦ minus pool a b
+  pool, "*", a, Flat (Linear k [])          ↦ next (times pool (raised a (-1)) (k / 2)) 1
+  pool, "*", Flat (Linear k []), b          ↦ next (times pool (raised b (-1)) (k / 2)) 1
+  pool, "%*", a, Flat (Linear k [])         ↦ times pool a k
+  pool, "%*", Flat (Linear k []), b         ↦ times pool b k
+  pool, "*", a, b                           ↦ both_lanes pool a b ▷ (
+      Some (n, c, m, d, p) ↦ made p (Product n (c - 1) m d) 1;
+      None                 ↦ (Unknown, pool))
+  pool, "mod", a, Flat (Linear k [])        ↦ rest_by pool a k            when k ≥ 3 ∧ k < 2^30
+  pool, "/", a, Flat (Linear k [])          ↦ shared pool (raised a (-1)) (k - 1) ▷ (
+      Lane q c, p ↦ made p (Sum q q) (2 * c + 1);
+      _, p        ↦ (Unknown, p))
+      when k ≥ 3 ∧ k < 2^30
+  pool, "and", a, Flat (Linear k [])        ↦ masked pool a k
+  pool, "%∧", a, Flat (Linear k [])         ↦ masked pool a k
+  pool, "%sar", Flat l, Flat (Linear 3 [])  ↦ halved l ▷ (
+      Some half ↦ (Flat half, pool);
+      None      ↦ (Unknown, pool))
+  pool, "%sar", a, Flat (Linear k [])       ↦ shared pool a (2^(k / 2))   when k ≥ 1 ∧ k < 50
+  pool, _, _, _                             ↦ (Unknown, pool)
+
+next : (Value × Pool) × ℤ → Value × Pool
+  (x, pool), k ↦ (raised x k, pool)
+
+halved : Linear → Maybe Linear
+  l ↦ every l.parts (_, k ↦ k mod 2 = 0) ▷ (
+      True  ↦ Some (Linear {plus = l.plus / 2, parts = map l.parts (v, k ↦ (v, k / 2))});
+      False ↦ None)
+
+rest_by : Pool × Value × ℤ → Value × Pool
+  pool, a, k ↦ lane pool a ▷ (
+      Some (n, c, p) ↦ is_power_of_two (k - 1) ▷ (
+          True  ↦ made p (Masked n c (k - 2)) 0;
+          False ↦ made p (Rest n (c - 1) (k - 1)) 1);
+      None           ↦ (Unknown, pool))
+
+shared : Pool × Value × ℤ → Value × Pool
+  pool, a, by ↦ lane pool a ▷ (Some (n, c, p) ↦ made p (Share n c by) 0; None ↦ (Unknown, pool))
+
+masked : Pool × Value × ℤ → Value × Pool
+  pool, a, k ↦ lane pool a ▷ (Some (n, c, p) ↦ made p (Masked n c k) 0; None ↦ (Unknown, pool))
+
+value : Work × Atom → Value
+  w, Var v   ↦ slot_for w.known v ▷ (
+      Some x ↦ x;
+      None   ↦ any w.carried (c ↦ c = v) ▷ (True ↦ Grown v (-1) 0; False ↦ Flat (symbol w.raw v)))
+  _, Word n  ↦ Flat (fixed n)
+  _, _       ↦ Unknown
+
+row_of : Work × ℤ → Maybe ℤ
+  w, a ↦ value w (Var a) ▷ (Row r ↦ Some r; Flat (Linear 1 [(r, 2)]) ↦ Some r when r ≥ 0; _ ↦ None)
+
+leaves : Work × Term → Bool
+  w, t ↦ gotos w.label t = [] ∧ every w.joins (l, _, _ ↦ gotos l t = [])
+
+is_readable : Op → Bool
+  Math _ _ _  ↦ True
+  Truth _     ↦ True
+  Read _ _ _  ↦ True
+  _           ↦ False
+
+traced : Work × Pool × ℤ × Term → Maybe (Tree × Pool)
+  _, pool, fuel, _                               ↦ None   when fuel ≤ 0 ∨ pool.count > most_nodes
+  w, pool, fuel, Alive _ t                       ↦ traced w pool (fuel - 1) t
+  w, pool, fuel, Mind care t                     ↦ freed w pool care ▷ (
+      Some after ↦ traced w after (fuel - 1) t;
+      None       ↦ None)
+  w, pool, fuel, Set v (Math op a b) t           ↦
+      traced (w {known = with_slot w.known v x}) p (fuel - 1) t
+      where (x, p) = calculated pool op (value w a) (value w b)
+  w, pool, fuel, Set v (Prim "%tag_word" [a]) t  ↦
+      traced (w {known = with_slot w.known v x}) p (fuel - 1) t
+      where (x, p) = tagged pool (value w a)
+  w, pool, fuel, Set v (Prim "%remainder" [a, _, _, Word by]) t  ↦
+      traced (w {known = with_slot w.known v x}) p (fuel - 1) t
+      where (x, p) = rest_by pool (value w a) (1 - by)
+  w, pool, fuel, Set v (Prim "%size" (Var a ∷ form)) t  ↦ row_of w a ▷ (
+      Some r ↦ traced
+          (w {
+              known = with_slot w.known v
+                  (Flat (Linear {plus = 1, parts = [(length_of r layout, 2)]}))})
+          pool (fuel - 1) t;
+      None   ↦ None)
+      when is_narrow layout
+      where layout = layout_in form
+  w, pool, fuel, Set v (Prim p args) t           ↦ touched w pool v p args ▷ (
+      Some (after, q) ↦ traced after q (fuel - 1) t;
+      None            ↦ None)
+  w, pool, fuel, Set v (Truth question) t        ↦
+      traced
+          (w {known = with_slot w.known v (asked w question ▷ (Some x ↦ Asked x; None ↦ Unknown))})
+          pool (fuel - 1) t
+  w, pool, fuel, Set v op t                      ↦
+      traced (w {known = with_slot w.known v Unknown}) pool (fuel - 1) t
+      when is_readable op
+  w, _, _, Join _ _ _ _                          ↦ None   when #w.joins > 3
+  w, pool, fuel, Join l vs a b                   ↦ leaves w a ▷ (
+      True  ↦ traced w pool (fuel - 1) b;
+      False ↦ traced (w {joins = (l, vs, a) ∷ w.joins}) pool (fuel - 1) b)
+  w, pool, fuel, Branch question a b             ↦ asked w question ▷ (
+      Some ask ↦ side w pool (fuel - 1) a ▷ (
+          Some (first, p) ↦ side w p (fuel - 1) b ▷ (
+              Some (second, q) ↦ Some (Fork ask first second, q);
+              None             ↦ None);
+          None            ↦ None);
+      None     ↦ None)
+  w, pool, fuel, Goto l xs                       ↦ l = w.label ▷ (
+      True  ↦ Some (Go (map xs (x ↦ value w x)) w.writes, pool);
+      False ↦ keep w.joins (k, _, _ ↦ k = l) ▷ (
+          (_, vs, t) ∷ _ ↦ traced (w {known = bound w vs xs}) pool (fuel - 1) t;
+          []             ↦ None))
+  _, _, _, _  ↦ None
+
+touched : Work × Pool × ℤ × Text × List Atom → Maybe (Work × Pool)
+  w, pool, v, "%item_at", Var a ∷ i ∷ form                       ↦
+      read w pool v a (value w i) (layout_in form) False
+  w, pool, v, "%inside", Var a ∷ i ∷ Word form ∷ Word at ∷ _     ↦
+      read w pool v a (in_words (value w i) at (form / 2)) (form / 2) True
+      when form > 1
+  w, pool, v, "%inside", Var a ∷ i ∷ Word form ∷ _               ↦
+      read w pool v a (value w i) (form / 2) False
+      when form > 1
+  w, pool, v, "%inside", [Var a, i]                              ↦
+      read w pool v a (value w i) 0 False
+  w, pool, v, "%put_at", Var a ∷ i ∷ x ∷ form                    ↦
+      saved w pool v a (value w i) (layout_in form) (value w x) False
+  w, pool, v, "%store", Var a ∷ i ∷ x ∷ Word form ∷ Word at ∷ _  ↦
+      saved w pool v a (in_words (value w i) at (form / 2)) (form / 2) (value w x) True
+      when form > 1
+  w, pool, v, "%store", Var a ∷ i ∷ x ∷ Word form ∷ _            ↦
+      saved w pool v a (value w i) (form / 2) (value w x) False
+      when form > 1
+  w, pool, v, "%store", [Var a, i, x]                            ↦
+      saved w pool v a (value w i) 0 (value w x) False
+  _, _, _, _, _  ↦ None
+
+read : Work × Pool × ℤ × ℤ × Value × ℤ × Bool → Maybe (Work × Pool)
+  w, pool, v, a, i, layout, is_raw_item ↦ (row_of w a, i) ▷ (
+      Some r, Flat spot ↦ Some (w {known = with_slot w.known v x}, q)
+          when is_narrow layout ∧ ¬ any w.writes (y ↦ y.row = r)
+          where (n, p) = added pool (Cell r layout spot),
+                (x, q) = layout = 0 ∨ is_raw_item ▷ (
+                    True  ↦ (Lane n 0, p);
+                    False ↦ made p (Sum n n) 1);
+      _, _              ↦ None)
+
+saved : Work × Pool × ℤ × ℤ × Value × ℤ × Value × Bool → Maybe (Work × Pool)
+  w, pool, v, a, i, layout, x, is_raw ↦ (row_of w a, i, lane pool x) ▷ (
+      Some r, Flat spot, Some (n, c, p) ↦ Some (
+          w {
+              known = with_slot w.known v (Row r),
+              writes = Write {row = r, layout, spot, node = n, plus = c, is_raw} ∷ w.writes},
+          after)
+          when is_narrow layout
+          where after = layout = 0 ▷ (True ↦ added p (Cell r layout spot) ▷ (_, q ↦ q); False ↦ p);
+      _, _, _                           ↦ None)
+
+layout_in : List Atom → ℤ
+  [Word n]  ↦ n / 2
+  []        ↦ 0
+  _         ↦ -1
+
+is_narrow : ℤ → Bool
+  layout ↦ layout = 0 ∨ layout ≥ 4 ∧ layout ≤ 9
+
+length_of : ℤ × ℤ → ℤ
+  r, layout ↦ -(16 * r + layout) - 1
+
+in_words : Value × ℤ × ℤ → Value
+  Flat l, at, layout  ↦
+      Flat (raised_flat (scaled_flat l 2) (1 + 2 * (at / 2^(step_of_layout layout))))
+  _, _, _             ↦ Unknown
+
+raised_flat : Linear × ℤ → Linear
+  l, k ↦ l {plus = l.plus + k}
+
+step_of_layout : ℤ → 0‥2
+  layout ↦ (layout - 4) mod 3
+
+tagged : Pool × Value → Value × Pool
+  pool, x ↦ next (plus pool x x) 1
+
+side : Work × Pool × ℤ × Term → Maybe (Tree × Pool)
+  w, pool, fuel, t ↦ leaves w t ▷ (True ↦ Some (Leave, pool); False ↦ traced w pool (fuel - 1) t)
+
+bound : Work × List ℤ × List Atom → Slots Value
+  w, vs, xs ↦
+      fold (list.zip vs (map xs (x ↦ value w x))) w.known (known, (v, x) ↦ with_slot known v x)
+
+freed : Work × Pool × Care → Maybe Pool
+  w, pool, Drop v  ↦ counted_as_number w pool v
+  w, pool, Dup v   ↦ counted_as_number w pool v
+  _, _, _          ↦ None
+
+counted_as_number : Work × Pool × ℤ → Maybe Pool
+  w, pool, v ↦ value w (Var v) ▷ (
+      Lane _ _    ↦ Some pool;
+      Grown _ _ _ ↦ Some pool;
+      Flat l      ↦ Some (pool {named = map l.parts (u, _ ↦ u) ⧺ pool.named})
+          when slot_for w.known v ≠ None ∨ any w.params (p ↦ p = v);
+      _           ↦ None)
+
+asked : Work × Test → Maybe Ask
+  w, Compare c a b  ↦ (value w a, value w b) ▷ (
+      Asked (Ask k x y), Flat (Linear 3 []) ↦ Some (c = equal ▷ (
+          True  ↦ Ask k x y;
+          False ↦ opposed (Ask k x y)))
+          when c = equal ∨ c = not_equal;
+      x, y ↦ compared c x y)
+  w, Ordered c a b  ↦ compared c (value w a) (value w b)
+  _, _              ↦ None
+
+compared : ℤ × Value × Value → Maybe Ask
+  c, x, y  ↦ Some (Ask c x y)
+      when (c = equal ∨ c = not_equal ∨ c ≥ less ∧ c ≤ greater) ∧ is_known x ∧ is_known y
+  _, _, _  ↦ None
+
+is_known : Value → Bool
+  Flat _       ↦ True
+  Lane _ _     ↦ True
+  Grown _ n c  ↦ n < 0 ∧ c = 0
+  _            ↦ False
+
+resolved : Pool × Tree → Maybe (Maybe ℤ × Maybe (List Value × List Write) × Pool)
+  pool, Leave         ↦ Some (None, None, pool)
+  pool, Go xs writes  ↦ Some (None, Some (xs, writes), pool)
+  pool, Fork ask a b  ↦ resolved pool a ▷ (
+      Some (first, gone, p) ↦ resolved p b ▷ (
+          Some (second, other, q) ↦ forked q ask first gone second other;
+          None                    ↦ None);
+      None                  ↦ None)
+
+forked : Pool × Ask × Maybe ℤ × Maybe (List Value × List Write) × Maybe ℤ
+        × Maybe (List Value × List Write)
+    → Maybe (Maybe ℤ × Maybe (List Value × List Write) × Pool)
+  pool, ask, _, None, stop, other  ↦ stopped_or pool ask stop other
+  pool, ask, stop, other, _, None  ↦ stopped_or pool (opposed ask) stop other
+  pool, ask, first, Some (xs, early), second, Some (ys, late)  ↦ stops_in pool ask first second ▷ (
+      Some (stop, p) ↦ merged_writes p ask early late ▷ (
+          Some (writes, q) ↦ Some (stop, Some (values, writes), after)
+              where (values, after) = merged_all q ask xs ys;
+          None             ↦ None);
+      None           ↦ None)
+
+stopped_or : Pool × Ask × Maybe ℤ × Maybe (List Value × List Write)
+    → Maybe (Maybe ℤ × Maybe (List Value × List Write) × Pool)
+  pool, ask, stop, other ↦ gate pool ask ▷ (
+      Some (m, p) ↦ stop ▷ (
+          None   ↦ Some (Some m, other, p);
+          Some n ↦ Some (Some k, other, q) where (k, q) = added p (Either m n));
+      None        ↦ None)
+
+stops_in : Pool × Ask × Maybe ℤ × Maybe ℤ → Maybe (Maybe ℤ × Pool)
+  pool, _, None, None       ↦ Some (None, pool)
+  pool, ask, first, second  ↦ (gated pool ask first) ▷ (
+      Some (a, p) ↦ gated p (opposed ask) second ▷ (
+          Some (b, q) ↦ (a, b) ▷ (
+              Some m, Some n ↦ Some (Some k, r) where (k, r) = added q (Either m n);
+              Some m, None   ↦ Some (Some m, q);
+              None, n        ↦ Some (n, q));
+          None        ↦ None);
+      None        ↦ None)
+
+gated : Pool × Ask × Maybe ℤ → Maybe (Maybe ℤ × Pool)
+  pool, _, None      ↦ Some (None, pool)
+  pool, ask, Some n  ↦ gate pool ask ▷ (
+      Some (m, p) ↦ Some (Some k, q) where (k, q) = added p (Both m n);
+      None        ↦ None)
+
+gate : Pool × Ask → Maybe (ℤ × Pool)
+  pool, Ask c a b ↦ both_lanes pool a b ▷ (
+      Some (n, x, m, y, p) ↦ Some (added p (Test c n m (y - x)));
+      None                 ↦ None)
+
+merged_writes : Pool × Ask × List Write × List Write → Maybe (List Write × Pool)
+  pool, _, [], []      ↦ Some ([], pool)
+  pool, ask, [a], []   ↦ write_picked pool ask a (kept_cell pool a) True
+  pool, ask, [], [b]   ↦ write_picked pool ask b (kept_cell pool b) False
+  pool, ask, [a], [b]  ↦ write_picked pool ask a (Lane b.node b.plus) True
+      when a.row = b.row ∧ a.spot = b.spot
+  _, _, _, _           ↦ None
+
+kept_cell : Pool × Write → Value
+  pool, w ↦ old_cells pool.nodes w ▷ (n ∷ _ ↦ Lane n 0; [] ↦ Unknown)
+
+write_picked : Pool × Ask × Write × Value × Bool → Maybe (List Write × Pool)
+  pool, ask, w, other, is_first ↦ (is_first ▷ (
+          True  ↦ picked pool ask (Lane w.node w.plus) other;
+          False ↦ picked pool ask other (Lane w.node w.plus)))
+      ▷ (Lane n c, p ↦ Some ([w {node = n, plus = c}], p); _, _ ↦ None)
+
+merged_all : Pool × Ask × List Value × List Value → List Value × Pool
+  pool, ask, x ∷ xs, y ∷ ys  ↦ (z ∷ zs, after)
+      where (z, p)      = merged pool ask x y,
+            (zs, after) = merged_all p ask xs ys
+  pool, _, _, _              ↦ ([], pool)
+
+merged : Pool × Ask × Value × Value → Value × Pool
+  pool, _, x, y                             ↦ (x, pool)       when x = y
+  pool, _, Row r, Flat (Linear 1 [(v, 2)])  ↦ (Row r, pool)   when r = v
+  pool, _, Flat (Linear 1 [(v, 2)]), Row r  ↦ (Row r, pool)   when r = v
+  pool, ask, Grown v (-1) 0, y              ↦ (Best v (is_top (opposed ask) y) n c, p)
+      when lane pool y ≠ None ∧ is_between ask v y
+      where (n, c, p) = lane_or pool y
+  pool, ask, x, Grown v (-1) 0              ↦ (Best v (is_top ask x) n c, p)
+      when lane pool x ≠ None ∧ is_between ask v x
+      where (n, c, p) = lane_or pool x
+  pool, ask, Grown u n c, Grown v m d       ↦ picked q ask (Lane a c) (Lane b d) ▷ (
+      Lane k e, r ↦ (Grown v k e, r);
+      _, r        ↦ (Unknown, r))
+      when u = v
+      where (a, p) = n < 0 ▷ (True ↦ added pool (Spread (fixed 0)); False ↦ (n, pool)),
+            (b, q) = m < 0 ▷ (True ↦ added p (Spread (fixed 0)); False ↦ (m, p))
+  pool, ask, x, y                           ↦ picked pool ask x y
+
+lane_or : Pool × Value → ℤ × ℤ × Pool
+  pool, x ↦ lane pool x ▷ (Some found ↦ found; None ↦ (0, 0, pool))
+
+is_between : Ask × ℤ × Value → Bool
+  Ask c a b, v, x ↦ c ≥ less ∧ (a = own ∧ b = x ∨ a = x ∧ b = own)   where own = Grown v (-1) 0
+
+is_top : Ask × Value → Bool
+  Ask c a _, x ↦ (c = greater ∨ c = greater_equal) = (a = x)
+
+picked : Pool × Ask × Value × Value → Value × Pool
+  pool, ask, x, y ↦ gate pool ask ▷ (
+      Some (m, p) ↦ both_lanes p x y ▷ (
+          Some (n, c, k, d, q) ↦ made q (Pick m n k (d - c)) c;
+          None                 ↦ (Unknown, pool));
+      None        ↦ (Unknown, pool))
