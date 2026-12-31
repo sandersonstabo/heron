@@ -22,6 +22,7 @@ use core/recurrence
 use core/induction (walk)
 use core/term
 use core/tidy
+use core/waiting
 
 Projections = NoReads ⊎ FirstField ℤ Atom ℤ Term Projections
 
@@ -125,7 +126,7 @@ improved_again : Table Visit × Table Def × Table Def × (Def → Array Byte) �
     → Table Def × Table Visit × Effect
   prior, old, lowered, stamp, defs, order, same ↦
       (same ▷ (True ↦ isolated prior defs inputs; False ↦ None)) ▷ (
-          Some (next, changed) ↦ (done, next, same_after_handlers prior done changed)
+          Some (next, changed) ↦ (done, next, same_after_handlers prior next done changed)
               where done = completed next;
           None                 ↦ traced prior defs order inputs)
       where inputs = map∥ defs (d ↦ input d prior old lowered stamp)
@@ -179,11 +180,47 @@ law improved_again
                 improved_again Empty Empty before (_ ↦ bytes "") [old, caller] order False,
             (warm, _, effect) = improved_again visits before (put table "value" next) (_ ↦ bytes "")
                 [next, caller] order True
+  ∀ first : Calm, last : Calm, same : Bool, between : 0‥2.
+      warm = improved next order
+          ∧ every old (d ↦ effect.previous d.name = find before d.name)
+          ∧ every next (d ↦ ¬ effect.unchanged d.name ∨ find before d.name = find warm d.name)
+          ∧ ((find warm "go" ▷ (Some d ↦ calls_first d.body; None ↦ True)) = (last = Stops))
+      where called            = between ▷ (0 ↦ "work"; 1 ↦ "middle"; _ ↦ "outer"),
+            caller            = Def "go" [6] 1 True False False
+                (Invoke [8] (Direct called) [Var 6] None
+                    (Branch (Compare less (Var 6) (literal 0)) (Give [Var 8]) (Throw (Var 6)))),
+            passing           = (name, inner ↦
+                countdown name (Invoke [4] (Direct inner) [Var 2] None (Give [Var 4]))),
+            steady            = [caller, passing "outer" "middle", passing "middle" "work"],
+            old               = countdown "work" (ending first) ∷ steady,
+            next              = countdown "work" (ending last) ∷ steady,
+            order             = ["go", "outer", "middle", "work"],
+            before            = improved old order,
+            (_, visits, _)    =
+                improved_again Empty Empty (definitions old) (_ ↦ bytes "") old order False,
+            (warm, _, effect) = improved_again visits (definitions old) (definitions next)
+                (_ ↦ bytes "") next order same
+
+calls_first : Term → Bool
+  Invoke _ _ _ _ _  ↦ True
+  _                 ↦ False
+
+ending : Calm → Term
+  Stops   ↦ Stop "[INDEX_OUTSIDE]: an index is outside the array\n"
+  Writes  ↦ Set 4 (Prim "%thaw" [Var 2]) (Give [Var 4])
+  Reads   ↦ Give [Var 2]
+
+countdown : Text × Term → Def
+  name, last ↦ Def name [2] 1 True False False
+      (Branch (Ordered less (Var 2) (literal 1)) last
+          (Set 6 (Math "-" (Var 2) (literal 1))
+              (Invoke [8] (Direct name) [Var 6] None
+                  (Set 10 (Make tuple_kind [Var 8, Var 2] (-1)) (Give [Var 10])))))
 
 traced : Table Visit × List Def × List Text × List (Text × Origin × Bool)
     → Table Def × Table Visit × Effect
   prior, defs, order, inputs ↦ shop.history ▷ (
-      Tracking _ _ _ changed ↦ (done, shop.done, same_after_handlers prior done changed);
+      Tracking _ _ _ changed ↦ (done, shop.done, same_after_handlers prior shop.done done changed);
       _                      ↦ (done, Empty, Effect (_ ↦ False) (_ ↦ None) None))
       where history = Tracking {
                 prior,
@@ -228,7 +265,9 @@ independent : Table Influence × Request → Bool
   _, _                      ↦ True
 
 revisit : Table Visit × Table (𝟙 → Def) × Def × Visit × Origin → Visit ✗ Break
-  prior, source, d, old, key ↦ current.reads = old.reads ▷ (True ↦ current; False ✗ Break)
+  prior, source, d, old, key ↦ current.reads = old.reads ∧ current.calm = old.calm ▷ (
+      True  ↦ current;
+      False ✗ Break)
       where made         = fold old.reads Empty (seen, read ↦ read ▷ (
                 Result w BuiltNow ↦ put seen w ();
                 _                 ↦ seen)),
@@ -251,20 +290,19 @@ revisit : Table Visit × Table (𝟙 → Def) × Def × Visit × Origin → Visi
 previous : Table Visit × Table Visit × Text → Table Visit
   prior, table, w ↦ find prior w ▷ (Some v ↦ put table w v; None ↦ table)
 
-same_after_handlers : Table Visit × Table Def × Table 𝟙 → Effect
-  prior, done, changed  ↦ try_map (root_first changed []) (w, _ ↦ (find prior w, find done w) ▷ (
-          Some old, Some d ↦ (old.answer {body = sure_calls prior old.answer.body}, d)
-              when old.answer.fails = d.fails;
-          _, _             ✗ ()))
+same_after_handlers : Table Visit × Table Visit × Table Def × Table 𝟙 → Effect
+  prior, now, done, changed  ↦ try_map (root_first changed []) (w, _ ↦
+          (find prior w, find done w) ▷ (
+              Some old, Some d ↦ (settled_in prior old.answer, d)
+                  when old.answer.fails = d.fails ∧ calm_named prior w = calm_named now w;
+              _, _             ✗ ()))
       ▷ (
           changes ↦ Effect (w ↦ find changed w = None)
-              (w ↦ find prior w ▷ (
-                  Some v ↦ Some (v.answer {body = sure_calls prior v.answer.body});
-                  None   ↦ None))
+              (w ↦ find prior w ▷ (Some v ↦ Some (settled_in prior v.answer); None ↦ None))
               (Some changes);
           ✗ _     ↦ compared_visits prior done)
       when count_names prior = count_names done
-  prior, done, _        ↦ compared_visits prior done
+  prior, _, done, _          ↦ compared_visits prior done
 
 compared_visits : Table Visit × Table Def → Effect
   prior, done ↦ Effect (w ↦ find previous w = find done w) (w ↦ find previous w) None
@@ -299,7 +337,10 @@ improving : List Def × List Text × History → Shop
       where source = fold defs Empty (table, d ↦ put table d.name (_ ↦ d))
 
 completed : Table Visit → Table Def
-  done ↦ mapped_values done (v ↦ v.answer {body = sure_calls done v.answer.body})
+  done ↦ mapped_values done (v ↦ settled_in done v.answer)
+
+settled_in : Table Visit × Def → Def
+  done, d ↦ d {body = waiting (w ↦ calm_named done w) (sure_calls done d.body)}
 
 noted : Shop × Request → Shop
   shop, request ↦ shop.history ▷ (Fresh ↦ shop; _ ↦ shop {reads = request ∷ shop.reads})
@@ -359,11 +400,39 @@ optimized : Def × Shop × Shop → Shop
 
 evaluated : Def × Origin × Shop → Visit × Shop
   d, origin, begun ↦ (
-      Visit {answer = result, reads = first_reads (reverse after.reads) Empty Empty, origin},
+      Visit {
+          answer = result,
+          reads = first_reads (reverse after.reads ⧺ others) Empty Empty,
+          origin,
+          calm},
       after)
       where (changed, after) = rounds d 3 (begun {next = top_number d, room = most_grown}),
             result           =
-                changed {fails = changed.closed ∨ changed.fails ∧ throws changed.body}
+                changed {fails = changed.closed ∨ changed.fails ∧ throws changed.body},
+            calm             = calm_of
+                (w ↦ w = d.name ▷ (True ↦ Reads; False ↦ calm_named after.done w)) changed.body,
+            others           = after.history ▷ (
+                Fresh ↦ [];
+                _     ↦ unread d.name (called changed.body []) after)
+
+unread : Text × List Text × Shop → List Request
+  own, names, shop ↦ map (root_first news []) (w, _ ↦ Result w (access shop w))
+      where known = fold shop.reads (put Empty own ()) (table, read ↦ read ▷ (
+                Result w _ ↦ put table w ();
+                _          ↦ table)),
+            news  = fold names Empty (table, w ↦ find known w = None ▷ (
+                True  ↦ put table w ();
+                False ↦ table))
+
+law calm_named
+  ∀ w : Text, calm : Calm. calm_named (put Empty w (Visit Lowered [] never calm)) w = calm
+      ∧ calm_named Empty w = Stops
+      ∧ calm_named Empty "decimal@" = Reads   where never = Def w [] 1 True False False (Give [])
+
+calm_named : Table Visit × Text → Calm
+  done, w ↦ takes_everything w ▷ (
+      True  ↦ Reads;
+      False ↦ find done w ▷ (Some visit ↦ visit.calm; None ↦ Stops))
 
 first_reads : List Request × Table 𝟙 × Table 𝟙 → List Request
   [], _, _                          ↦ []
@@ -398,7 +467,9 @@ finished : Shop × Shop × Visit × Bool → Shop
                     changed = put changed w ()}
                     when prior ≠ Empty
                         ∧ ¬ reused
-                        ∧ (find prior w ▷ (Some old ↦ old.answer ≠ d; None ↦ True));
+                        ∧ (find prior w ▷ (
+                            Some old ↦ old.answer ≠ d ∨ old.calm ≠ decision.calm;
+                            None     ↦ True));
                 kept                               ↦ kept)
 
 present : Shop × Text → Bool
@@ -1223,12 +1294,12 @@ Action = Inline Def ⊎ Prefix Op ⊎ Call
 
 inlined_body : Env × Shop × Text × List Atom × List ℤ × Term × Maybe (ℤ × Term) → Action
   env, shop, w, args, vs, t, failing ↦ find shop.done w ▷ (
-      Some (Visit _ _ d) ↦ Inline d when shop.room > 0 ∧ worth_inlining d (AtCall env args vs t);
-      Some (Visit _ _ d) ↦ bounded_prefix d args ▷ (
+      Some (Visit _ _ d _) ↦ Inline d when shop.room > 0 ∧ worth_inlining d (AtCall env args vs t);
+      Some (Visit _ _ d _) ↦ bounded_prefix d args ▷ (
           Some (a, op) ↦ Prefix op when prior (arithmetic_at env a) op = None;
           _            ↦ Call)
           when failing = None ∧ d.results = 1 ∧ ¬ d.fails ∧ ¬ d.closed;
-      _                  ↦ Call)
+      _                    ↦ Call)
 
 Site = AnyCall ⊎ AtCall Env (List Atom) (List ℤ) Term
 
