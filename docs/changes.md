@@ -26,7 +26,11 @@
   twice as fast.
 - `F64` numbers stay in the processor's float registers for a whole loop, and
   constants are loaded before it. Loops over `F64` run two to nine times as
-  fast as before, and matrix multiplication three times.
+  fast as before.
+- Loops that work through `F64` arrays item by item handle eight numbers per
+  instruction with AVX-512 and four with AVX2. The rest at the end goes
+  through a mask instead of one by one. Results stay the same to the last
+  bit. Matrix multiplication runs about 12 times as fast as before.
 
 ## 0.3.0
 

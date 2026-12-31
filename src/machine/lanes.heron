@@ -3,7 +3,7 @@ gives load_256, store_256, equal_256, add_bytes_256, and_256, or_256, shift_righ
     broadcast_512, signs_256, greater_bytes_256, shuffle_256, repeat_256, test_256, extreme_256,
     repeat_512, repeat_byte, equal_bytes_512, greater_bytes_512, byte_mask, test_bytes,
     test_bytes_masked, test_words, ternary_512, shift_right_words_512, combine_512, LaneBits ⊎,
-    word_math, LaneMath ⊎
+    word_math, LaneMath ⊎, real_lanes, RealLanes ⊎, spread_lane
 
 use data/list (every)
 use machine/code
@@ -162,13 +162,13 @@ law broadcast_512
                     _ ↦ "vpbroadcastq gpr"))
 
 transfer : ℤ × Byte → Opcode
-  step, op ↦ Opcode Map0f (step = 2 ▷ (True ↦ Pf3; False ↦ Pf2)) (step = 1) op
+  step, op ↦ Opcode Map0f (step ≥ 2 ▷ (True ↦ Pf3; False ↦ Pf2)) (step mod 2 = 1) op
 
 load_512 : ℤ × Mask × ℤ × Operand → Code
   step, mask, to, from ↦ evex (transfer step 0x6F) Zmm mask Full to 0 from
 
 law load_512
-  ∀ step : 0‥2, mask : Mask, to : 0‥31. every wide_offsets (n ↦
+  ∀ step : 0‥3, mask : Mask, to : 0‥31. every wide_offsets (n ↦
       d.vector_instruction (load_512 step mask to (Memory base n))
           = Some (Evex name 512 k z [d.Whole to, d.At base n] []))
       where (k, z) = masking mask,
@@ -179,7 +179,7 @@ store_512 : ℤ × Mask × Operand × ℤ → Code
   step, mask, to, from ↦ evex (transfer step 0x7F) Zmm mask Full from 0 to
 
 law store_512
-  ∀ step : 0‥2, k : 0‥7, from : 0‥31. every wide_offsets (n ↦
+  ∀ step : 0‥3, k : 0‥7, from : 0‥31. every wide_offsets (n ↦
       d.vector_instruction (store_512 step mask (Memory base n) from)
           = Some (Evex name 512 k False [d.At base n, d.Whole from] []))
       where mask = active k,
@@ -191,7 +191,8 @@ wide_offsets = d.offsets ⧺ [-8256, -8192, -64, 64, 8128, 8192]
 transfer_name : ℤ → Text
   0  ↦ "vmovdqu8"
   1  ↦ "vmovdqu16"
-  _  ↦ "vmovdqu32"
+  2  ↦ "vmovdqu32"
+  _  ↦ "vmovdqu64"
 
 masking : Mask → ℤ × Bool
   Unmasked  ↦ (0, False)
@@ -378,3 +379,33 @@ law word_math
       where a    = 31 - to,
             b    = (to + 7) mod 32,
             name = op ▷ (Vpaddq ↦ "vpaddq"; Vpsubq ↦ "vpsubq"; Vpor ↦ "vporq"; Vpmuldq ↦ "vpmuldq")
+
+RealLanes = Vaddpd ⊎ Vsubpd ⊎ Vmulpd ⊎ Vdivpd
+
+real_lanes : Bool × RealLanes × ℤ × ℤ × ℤ → Code
+  wide, op, to, a, b ↦ wide ▷ (
+      True  ↦ evex instruction Zmm Unmasked Full to a (Register b);
+      False ↦ vex instruction True to a (Register b))
+      where instruction = Opcode Map0f P66 wide (op ▷ (
+                Vaddpd ↦ 0x58;
+                Vsubpd ↦ 0x5C;
+                Vmulpd ↦ 0x59;
+                Vdivpd ↦ 0x5E))
+
+law real_lanes
+  ∀ op : RealLanes, to : 0‥15, a : 0‥15. d.vector_instruction (real_lanes False op to a b)
+          = Some (Vex name True [d.Whole to, d.Whole a, d.Whole b])
+      ∧ d.vector_instruction (real_lanes True op to a b)
+          = Some (Evex name 512 0 False [d.Whole to, d.Whole a, d.Whole b] [])
+      where b    = (to + a) mod 16,
+            name = op ▷ (Vaddpd ↦ "vaddpd"; Vsubpd ↦ "vsubpd"; Vmulpd ↦ "vmulpd"; Vdivpd ↦ "vdivpd")
+
+spread_lane : Bool × ℤ × ℤ → Code
+  True, to, from   ↦ evex (Opcode Map38 P66 True 0x59) Zmm Unmasked Full to 0 (Register from)
+  False, to, from  ↦ vex (Opcode Map38 P66 False 0x59) True to 0 (Register from)
+
+law spread_lane
+  ∀ to : 0‥15, from : 0‥15. d.vector_instruction (spread_lane False to from)
+          = Some (Vex "vpbroadcastq" True [d.Whole to, d.Whole from])
+      ∧ d.vector_instruction (spread_lane True to from)
+          = Some (Evex "vpbroadcastq" 512 0 False [d.Whole to, d.Whole from] [])

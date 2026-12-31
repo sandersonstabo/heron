@@ -1,0 +1,459 @@
+gives element_loop
+
+use core/alive (is_live)
+use core/floats (is_double_math)
+use core/place
+use core/term
+use data/list
+use std/data/list (range)
+use std/data/list as list
+use data/slots
+use machine/code
+use machine/encode
+use machine/features as cpu (Feature, Features)
+use machine/lanes
+use machine/link (laid_out)
+use machine/model (Ran, Cpu)
+use machine/model as model
+use machine/program (Program, called)
+use machine/settle (fixed_piece)
+use std/number/ieee (bits_of_ratio, wide)
+use data/table (find)
+use machine/vector
+
+Step  = Fetch ℤ Spot ⊎ Work Text ℤ ℤ ℤ ⊎ Save Spot ℤ
+Spot  = Spot {data : ℤ, index : ℤ, disp : ℤ}
+Limit = Limit {index : ℤ, offset : ℤ, size : ℤ, margin : ℤ}
+Trace = Trace {
+    label : ℤ,
+    params : List ℤ,
+    live : List ℤ,
+    indexes : Slots (ℤ × ℤ),
+    arrays : Slots ℤ,
+    lanes : List (Atom × ℤ),
+    free : List ℤ,
+    outer : List (Atom × ℤ),
+    steps : List Step,
+    limits : List Limit,
+    moves : List (ℤ × ℤ)}
+Count = Count {index : ℤ, from : Atom, step : ℤ, more : ℤ}
+
+fewest = 4
+
+element_loop : Features × ℤ × List ℤ × Term × List Held × ℤ → Maybe (Code × ℤ × ℤ)
+  target, l, params, Alive live (Branch (Compare c a b) yes no), held, next  ↦
+      counted params c a b ▷ (
+          Some (count, turns) ↦
+              traced (begun l params live held) (turns ▷ (True ↦ yes; False ↦ no)) ▷ (
+                  Some trace ↦
+                      generated target count (trace {steps = reverse trace.steps}) held next
+                      when is_sound count trace held;
+                  _          ↦ None);
+          None                ↦ None)
+      when cpu.has target Avx2
+  _, _, _, _, _, _  ↦ None
+
+counted : List ℤ × ℤ × Atom × Atom → Maybe (Count × Bool)
+  params, c, Var i, b  ↦ (c ▷ (
+      12 ↦ Some (up 0, True);
+      13 ↦ Some (up 0, False);
+      14 ↦ Some (up 1, True);
+      15 ↦ Some (down 0, True);
+      _  ↦ None))
+      when has params i ∧ is_steady params b
+      where up   = (more ↦ Count {index = i, from = b, step = 1, more}),
+            down = (more ↦ Count {index = i, from = b, step = -1, more})
+  _, _, _, _           ↦ None
+
+is_steady : List ℤ × Atom → Bool
+  params, Var v  ↦ ¬ has params v
+  _, Word n      ↦ fits_word n
+  _, _           ↦ False
+
+begun : ℤ × List ℤ × List ℤ × List Held → Trace
+  label, params, live, held ↦ Trace {
+      label,
+      params,
+      live,
+      indexes = fold params Vacant (table, v ↦ is_pointer v ▷ (
+          True  ↦ table;
+          False ↦ with_slot table v (v, 0))),
+      arrays = Vacant,
+      lanes = [],
+      free = keep (0 ∷ 1 ∷ double_lanes) (n ↦ ¬ any held (h ↦ h.slot = n + lane_place - 16)),
+      outer = [],
+      steps = [],
+      limits = [],
+      moves = []}
+
+traced : Trace × Term → Maybe Trace
+  p, Alive _ t                          ↦ traced p t
+  p, Set v (Math w (Var i) (Word k)) t  ↦ slot_for p.indexes i ▷ (
+      Some (base, n) ↦ traced
+          (p {indexes = with_slot p.indexes v (base, w = "%+" ▷ (True ↦ n + k; False ↦ n - k))}) t;
+      None           ↦ None)
+      when (w = "%+" ∨ w = "%-") ∧ k > -65536 ∧ k < 65536
+  p, Set v (Math w a b) t               ↦ placed_lane p a ▷ (
+      Some (x, p1) ↦ placed_lane p1 b ▷ (
+          Some (y, p2) ↦ p2.free ▷ (
+              to ∷ free ↦ traced
+                  (p2 {free, lanes = (Var v, to) ∷ p2.lanes, steps = Work w to x y ∷ p2.steps}) t;
+              []        ↦ None);
+          None         ↦ None);
+      None         ↦ None)
+      when is_double_math w
+  p, Set v (Prim "%inside" (_ ∷ Var i ∷ Word 23 ∷ Word disp ∷ Var data ∷ bounds)) t  ↦
+      (spot_at p i data disp, p.free) ▷ (
+          Some spot, to ∷ free ↦ limited p i bounds ▷ (
+              Some limits ↦ traced
+                  (p {free, limits, lanes = (Var v, to) ∷ p.lanes, steps = Fetch to spot ∷ p.steps})
+                  t;
+              None        ↦ None)
+              when ¬ any p.steps is_save;
+          _, _                 ↦ None)
+  p, Set v (Prim "%store" (Var a ∷ Var i ∷ x ∷ Word 23 ∷ Word disp ∷ Var data ∷ bounds)) t  ↦
+      (spot_at p i data disp, placed_lane p x) ▷ (
+          Some spot, Some (from, p1) ↦ limited p1 i bounds ▷ (
+              Some limits ↦ traced
+                  (p1 {
+                      limits,
+                      arrays = with_slot p1.arrays v (root_of p1 a),
+                      steps = Save spot from ∷ p1.steps})
+                  t;
+              None        ↦ None)
+              when ¬ any p.steps is_save;
+          _, _                       ↦ None)
+  p, Goto l atoms                       ↦ moved p p.params atoms
+      when l = p.label ∧ any p.steps is_save
+  _, _                                  ↦ None
+
+is_save : Step → Bool
+  Save _ _  ↦ True
+  _         ↦ False
+
+root_of : Trace × ℤ → ℤ
+  p, a ↦ slot_for p.arrays a ▷ (Some b ↦ b; None ↦ a)
+
+spot_at : Trace × ℤ × ℤ × ℤ → Maybe Spot
+  p, i, data, disp ↦ slot_for p.indexes i ▷ (
+      Some (index, n) ↦ Some (Spot {data, index, disp = disp + 8 * n})
+          when ¬ has p.params data ∧ fits_word (disp + 8 * n);
+      _               ↦ None)
+
+limited : Trace × ℤ × List Atom → Maybe (List Limit)
+  p, _, []                       ↦ Some p.limits
+  p, i, [Var size]               ↦ with_limit p i size 0
+  p, i, [Var size, Word margin]  ↦ with_limit p i size margin
+  _, _, _                        ↦ None
+
+with_limit : Trace × ℤ × ℤ × ℤ → Maybe (List Limit)
+  p, i, size, margin ↦ slot_for p.indexes i ▷ (
+      Some (index, offset) ↦ Some (Limit {index, offset, size, margin} ∷ p.limits)
+          when ¬ has p.params size ∧ margin ≥ 0 ∧ margin < 65536;
+      _                    ↦ None)
+
+placed_lane : Trace × Atom → Maybe (ℤ × Trace)
+  p, a ↦ known_lane p.lanes a ▷ (
+      Some n ↦ Some (n, p);
+      None   ↦ (is_outer p a, p.free) ▷ (
+          True, to ∷ free ↦
+              Some (to, p {free, lanes = (a, to) ∷ p.lanes, outer = (a, to) ∷ p.outer});
+          _, _            ↦ None))
+
+known_lane : List (Atom × ℤ) × Atom → Maybe ℤ
+  (b, n) ∷ rest, a  ↦ a = b ▷ (True ↦ Some n; False ↦ known_lane rest a)
+  [], _             ↦ None
+
+is_outer : Trace × Atom → Bool
+  p, Var v   ↦ slot_for p.indexes v ▷ (
+      Some (base, n) ↦ base = v ∧ n = 0;
+      None           ↦ slot_for p.arrays v = None)
+  _, Word _  ↦ True
+  _, _       ↦ False
+
+moved : Trace × List ℤ × List Atom → Maybe Trace
+  p, v ∷ params, a ∷ atoms  ↦ ¬ is_live p.live v ∨ a = Var v ▷ (
+      True  ↦ moved p params atoms;
+      False ↦ a ▷ (
+          Var k ↦ slot_for p.indexes k ▷ (
+              Some (base, n) ↦ base = v ▷ (
+                  True  ↦ moved (p {moves = (v, n) ∷ p.moves}) params atoms;
+                  False ↦ None);
+              None           ↦ slot_for p.arrays k = Some v ▷ (
+                  True  ↦ moved p params atoms;
+                  False ↦ None));
+          _     ↦ None))
+  p, [], []                 ↦ Some p
+  _, _, _                   ↦ None
+
+step_for : Trace × ℤ → ℤ
+  p, v ↦ keep p.moves (k, _ ↦ k = v) ▷ ((_, n) ∷ _ ↦ n; [] ↦ 0)
+
+reg : List Held × ℤ → ℤ
+  held, v ↦ (held_for held v).reg
+
+spots : List Step → List Spot
+  steps ↦ flatten (map steps (step ↦ step ▷ (Fetch _ spot ↦ [spot]; Save spot _ ↦ [spot]; _ ↦ [])))
+
+is_sound : Count × Trace × List Held → Bool
+  count, p, held ↦ step_for p count.index = count.step
+      ∧ reg held count.index ≥ 0
+      ∧ is_ready held count.from
+      ∧ every p.moves (v, _ ↦ reg held v ≥ 0)
+      ∧ every p.outer (a, _ ↦ is_kept p a ∧ is_somewhere held a)
+      ∧ every p.limits (x ↦ step_for p x.index = 1 ∧ reg held x.index ≥ 0 ∧ reg held x.size ≥ 0)
+      ∧ every all (s ↦ step_for p s.index = 1 ∧ reg held s.index ≥ 0 ∧ reg held s.data ≥ 0)
+      ∧ every all (s ↦ every saved (t ↦ s = t ∨ s.data ≠ t.data))
+      where all   = spots p.steps,
+            saved = spots (keep p.steps is_save)
+
+is_ready : List Held × Atom → Bool
+  held, Var v  ↦ ¬ is_pointer v ∧ reg held v ≥ 0
+  _, Word _    ↦ True
+  _, _         ↦ False
+
+is_kept : Trace × Atom → Bool
+  p, Var v  ↦ step_for p v = 0
+  _, _      ↦ True
+
+is_somewhere : List Held × Atom → Bool
+  held, a ↦ source_of held a ▷ (Loc _ ↦ True; Fix _ ↦ True; Unplaced _ ↦ False)
+
+generated : Features × Count × Trace × List Held × ℤ → Maybe (Code × ℤ × ℤ)
+  target, count, p, held, next ↦ Some (
+      sequence [
+          turns_left count held,
+          sequence (map p.limits (x ↦ within x held slow)),
+          compare_constant rax (wide ▷ (True ↦ fewest; False ↦ width)),
+          GoIf less slow,
+          sequence
+              (map (keep all (s ↦ ¬ any saved (t ↦ s.data = t.data))) (s ↦
+                  sequence (map saved (t ↦ apart s t held (width * 8) slow)))),
+          requiring (wide ▷ (True ↦ Avx512bw; False ↦ Avx2))
+              (sequence [
+                  sequence (map p.outer (a, to ↦ spread_from held a to wide)),
+                  compare_constant rax width,
+                  GoIf less tail,
+                  Mark again,
+                  sequence (map p.steps (step ↦ worked step held wide Unmasked Unmasked)),
+                  sequence (map p.moves (v, n ↦ add_constant (reg held v) (n * width))),
+                  subtract_constant rax width,
+                  compare_constant rax width,
+                  GoIf greater_equal again,
+                  Mark tail,
+                  wide ▷ (True ↦ ending p held done; False ↦ Nothing),
+                  Mark done,
+                  clear_upper]),
+          Mark slow],
+      slow,
+      next + 4)
+      where wide  = cpu.has target Avx512bw,
+            width = wide ▷ (True ↦ 8; False ↦ 4),
+            slow  = next,
+            again = next + 1,
+            tail  = next + 2,
+            done  = next + 3,
+            all   = spots p.steps,
+            saved = spots (keep p.steps is_save)
+
+ending : Trace × List Held × ℤ → Code
+  p, held, done ↦ sequence [
+      test_bits rax rax,
+      GoIf equal done,
+      move rcx rax,
+      prefix_mask 1,
+      sequence (map p.steps (step ↦ worked step held True (Zeroed 1) (Merge 1))),
+      sequence (map p.moves (v, n ↦ n = 1 ▷ (
+          True  ↦ add (reg held v) rcx;
+          False ↦ then (multiply_constant rax rcx n) (add (reg held v) rax))))]
+
+turns_left : Count × List Held → Code
+  Count i from step more, held ↦ step > 0 ▷ (
+      True  ↦ then3 (from ▷ (Word n ↦ constant rax n; Var v ↦ move rax (reg held v); _ ↦ Nothing))
+          (subtract rax (reg held i)) (more = 0 ▷ (True ↦ Nothing; False ↦ add_constant rax more));
+      False ↦ then (move rax (reg held i)) (from ▷ (
+          Word 0 ↦ Nothing;
+          Word n ↦ subtract_constant rax n;
+          Var v  ↦ subtract rax (reg held v);
+          _      ↦ Nothing)))
+
+within : Limit × List Held × ℤ → Code
+  Limit index offset size margin, held, slow ↦ sequence [
+      offset_address rcx (reg held index) offset,
+      test_bits rcx rcx,
+      GoIf less slow,
+      negate rcx,
+      add rcx (reg held size),
+      margin = 0 ▷ (True ↦ Nothing; False ↦ subtract_constant rcx margin),
+      compare rax rcx,
+      move_if greater rax rcx]
+
+apart : Spot × Spot × List Held × ℤ × ℤ → Code
+  Spot a i n, Spot b j k, held, reach, slow ↦ sequence [
+      push rax,
+      scaled_address rcx (reg held b) (reg held j) 3 k,
+      scaled_address rax (reg held a) (reg held i) 3 n,
+      subtract rcx rax,
+      pop rax,
+      subtract_constant rcx 1,
+      compare_constant rcx (reach - 1),
+      GoIf below slow]
+
+spread_from : List Held × Atom × ℤ × Bool → Code
+  held, a, to, wide ↦ source_of held a ▷ (
+      Loc from ↦ spread_lane wide to (from - lane_place) when from ≥ lane_place;
+      Loc from ↦ then (carried (lane_place + to) from) (spread_lane wide to to);
+      Fix x    ↦ then3 (loaded rcx x) (into_float 64 to rcx) (spread_lane wide to to);
+      _        ↦ Nothing)
+
+worked : Step × List Held × Bool × Mask × Mask → Code
+  Fetch to spot, held, wide, active, _   ↦ wide ▷ (
+      True  ↦ load_512 3 active to (operand spot held);
+      False ↦ load_256 True to (operand spot held))
+  Work p to a b, _, wide, _, _           ↦ real_lanes wide
+      (p ▷ ("%f64:+" ↦ Vaddpd; "%f64:-" ↦ Vsubpd; "%f64:*" ↦ Vmulpd; _ ↦ Vdivpd)) to a b
+  Save spot from, held, wide, _, active  ↦ wide ▷ (
+      True  ↦ store_512 3 active (operand spot held) from;
+      False ↦ store_256 (operand spot held) from)
+
+operand : Spot × List Held → Operand
+  Spot data index disp, held ↦ Indexed (reg held data) (reg held index) 3 disp
+
+Trial = Trial {
+    turns : ℤ,
+    from : ℤ,
+    to : ℤ,
+    source : ℤ,
+    room : ℤ,
+    limit : ℤ,
+    bounded : Bool,
+    third : Bool}
+
+first_word = 0x20000
+words_held = 48
+store_word = 12
+
+starting : ℤ → ℤ
+  n ↦ n * 3 mod 17 + 1
+
+line_of : Trial → Term
+  t ↦ Alive all (Branch (Compare greater (Var 5) (Word 0)) (Alive all work) (Give [Var 2]))
+      where all    = [21, 19, 17, 15, 9, 5, 3, 2, 1],
+            size   = (v ↦ t.bounded ▷ (True ↦ [Var v]; False ↦ [])),
+            stored = Set 30
+                (Prim "%store"
+                    ([
+                            Var 2,
+                            Var 1,
+                            Var (t.third ▷ (True ↦ 27; False ↦ 29)),
+                            Word 23,
+                            Word 0,
+                            Var 15] ⧺ size 19))
+                (Set 31 (Math "%+" (Var 1) (Word 1))
+                    (Set 33 (Math "%+" (Var 3) (Word 1))
+                        (Set 35 (Math "%-" (Var 5) (Word 1))
+                            (Goto 7 [Var 31, Var 33, Var 35, Var 30])))),
+            work   = Set 23 (Prim "%inside" ([Var 2, Var 1, Word 23, Word 0, Var 15] ⧺ size 19))
+                (Set 25 (Prim "%inside" ([Var 8, Var 3, Word 23, Word 8, Var 17] ⧺ size 21))
+                    (Set 27 (Math "%f64:*" (Var 9) (Var 25))
+                        (Set 29 (Math "%f64:+" (Var 23) (Var 27)) stored)))
+
+homes = map [(1, rdi), (3, rsi), (5, rdx), (2, r8), (15, r9), (17, r10), (19, r11), (21, rbx)]
+        (var, reg ↦ Held {var, reg, slot = -1})
+    ⧺ [Held {var = 9, reg = -1, slot = lane_place - 16 + 3}]
+
+ran_line : Features × Trial → Maybe Cpu
+  target, t ↦ element_loop target 7 [1, 3, 5, 2] (line_of t) homes 0 ▷ (
+      None              ↦ None;
+      Some (code, _, _) ↦
+          laid_out [fixed_piece "s" (then code give_back)] 0x1000 ▷ (fill, places, _ ↦
+              fill places ▷ (
+                  image ↦ find places "s" ▷ (
+                      Some at ↦ called (Program image 0x1000 []) (before t) at 800 ▷ (
+                          Done after ↦ Some after;
+                          _          ↦ None);
+                      None    ↦ None);
+                  ✗ _   ↦ None)))
+
+before : Trial → Cpu
+  t ↦ model.with_vector
+      ((model.idle
+          [
+              (rsp, 0x10000),
+              (r14, 0x30000),
+              (rdi, t.to),
+              (rsi, t.from),
+              (rdx, t.turns),
+              (r9, first_word + 8 * store_word),
+              (r10, first_word + 8 * t.source),
+              (r11, t.room),
+              (rbx, t.limit)]
+          (map (range 0 (words_held - 1)) (n ↦ (first_word + 8 * n, real (starting n)))))
+          {room = [(0xF000, 0x10000), (first_word, first_word + 8 * words_held)]})
+      3 (real 2)
+
+real : ℤ → ℤ
+  n ↦ bits_of_ratio n 1 wide
+
+scalar : Trial × ℤ × List ℤ → List ℤ
+  _, n, words  ↦ words   when n ≤ 0
+  t, n, words  ↦ replaced_at made (store_word + t.to + n - 1) value
+      where made   = scalar t (n - 1) words,
+            scaled = 2 * number_at made (t.source + t.from + n),
+            value  = t.third ▷ (
+                True  ↦ scaled;
+                False ↦ number_at made (store_word + t.to + n - 1) + scaled)
+
+number_at : List ℤ × ℤ → ℤ
+  x ∷ rest, n  ↦ n ≤ 0 ▷ (True ↦ x; False ↦ number_at rest (n - 1))
+  [], _        ↦ 0
+
+replaced_at : List ℤ × ℤ × ℤ → List ℤ
+  x ∷ rest, n, y  ↦ n = 0 ▷ (True ↦ y ∷ rest; False ↦ x ∷ replaced_at rest (n - 1) y)
+  [], _, _        ↦ []
+
+is_right : Trial × Cpu → Bool
+  t, after ↦ done ≥ 0
+      ∧ (done = 0 ∨ done ≤ t.turns)
+      ∧ (¬ t.bounded
+          ∨ done = 0
+          ∨ t.to ≥ 0 ∧ t.from ≥ 0 ∧ t.to + done ≤ t.room ∧ t.from + done ≤ t.limit)
+      ∧ model.register after rsi = (t.from + done) mod 2^64
+      ∧ model.register after rdx = (t.turns - done) mod 2^64
+      ∧ model.register after rsp = 0x10000
+      ∧ model.vector after 3 mod 2^64 = real 2
+      ∧ every (list.numbered wanted) (n, x ↦
+          model.word_at after (first_word + 8 * n) = Some (real x))
+      where done   = signed_word (model.register after rdi) - t.to,
+            wanted = scalar t done (map (range 0 (words_held - 1)) starting)
+
+trial_from : ℤ → Trial
+  n ↦ Trial {
+      turns = n mod 21 - 1,
+      from = n / 3 mod 4 - 1,
+      to = n / 5 mod 4 - 1,
+      source = n * 7 mod 27,
+      room = 9 + n / 7 mod 8,
+      limit = 9 + n / 11 mod 8,
+      bounded = n mod 4 ≠ 0,
+      third = n mod 3 = 0}
+
+law ran_line
+  ∀ n : 0‥399. every [Avx512bw, Avx2] (feature ↦
+      ran_line (cpu.features [feature]) (trial_from n) ▷ (
+          Some after ↦ is_right (trial_from n) after;
+          None       ↦ False))
+  ∀ turns : 4‥19. ran_line (cpu.features [Avx512bw]) (long_trial turns) ▷ (
+      Some after ↦ model.register after rdx = 0;
+      None       ↦ False)
+
+long_trial : ℤ → Trial
+  turns ↦ Trial {
+      turns,
+      from = 0,
+      to = 0,
+      source = 0,
+      room = 20,
+      limit = 20,
+      bounded = True,
+      third = False}
