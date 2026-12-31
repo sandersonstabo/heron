@@ -902,3 +902,27 @@ test.each(["debug", "release"])("edited laws and imported names match clean %s b
   change("main.heron", main("n + 1", "more n = other n"));
   kept();
 });
+
+test("loops in nameless functions borrow the same values with and without a record", () => {
+  const program = (sign: string, start: string) => `port ask : Text → Text
+
+main : List Text → Task 𝟙 needs print
+  words ⇒ ⇒ (asked words) given ask = (w ↦ answer (join (keep words (v ↦ v ${sign} w)) "${start}"))
+
+asked : List Text → Task 𝟙 needs ask, print
+  []         ⇒ ! ()
+  w ∷ words  ⇒
+    t ← w @ ask
+    ← t @ print
+    ⇒ asked words
+`;
+  const { build, change } = project({ "main.heron": program("≠", "-") });
+  const built = () => expect(build("release")).toMatchObject({ status: 0, stderr: "" });
+  built();
+  change("main.heron", program("=", "-"));
+  built();
+  change("main.heron", program("=", "+"));
+  built();
+  change("main.heron", program("≠", "-"));
+  built();
+});
