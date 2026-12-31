@@ -113,11 +113,11 @@ test.each(profiles)("JSON keys and values keep their exact escaping across word 
   expect(ran(profile, writing, input)).toBe(expected);
 });
 
-const scan = String.raw`use std/format/inner/json/read (end_of_run)
+const scan = String.raw`use std/format/inner/json/read (scan_string)
 use std/text/text (split)
 
 main : Text → Text
-  input ↦ join (map (split input "\u{FFFF}") (s ↦ decimal (end_of_run (bytes s) 1))) " "
+  input ↦ join (map (split input "\u{FFFF}") (s ↦ decimal (scan_string (bytes s) 1))) " "
 `;
 
 test.each(profiles)("the first JSON string stop is exact in every lane in %s", (profile) => {
