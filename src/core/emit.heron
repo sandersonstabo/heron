@@ -23,12 +23,13 @@ use core/reciprocal
 use core/rename (larger)
 use core/search (search_call)
 use core/evaluate as evaluator (Data)
+use core/floats
+use std/number/ieee (bits_of_ratio, wide)
 use core/term
 use std/data/array (array_of)
 use std/data/list as list
 use std/inner/words (load16, load32, load64)
 
-Goal        = Goal {live : List ℤ, params : List ℤ, loops : Bool}
 Entry       = Entry {held : List Held, spots : List ℤ, target : ℤ}
 Asked       = Asked Code (Maybe Code) ℤ (List Held)
 Work        = Work {
@@ -42,6 +43,7 @@ Env         = Env {
     results : ℤ,
     fails : Bool,
     quick : Bool,
+    lanes : Bool,
     rethrow : ℤ,
     features : Features,
     flat_slots : Slots Atom,
@@ -61,6 +63,7 @@ plain = Env {
     results = 0,
     fails = False,
     quick = True,
+    lanes = True,
     rethrow = 0,
     features = x86_64,
     flat_slots = Vacant,
@@ -86,7 +89,7 @@ emit : Def × Bool × Features → Code × ℤ
           where rethrow      = highest_label d.body (fold d.params 0 larger) + 1,
                 (held, late) = arrivals d.params 0 [],
                 start        = Work {
-                    top = fold held 0 (top, h ↦ larger top (h.slot + 1)),
+                    top = fold held 0 raised,
                     next = rethrow + 1,
                     goals = Vacant,
                     entries = Vacant,
@@ -97,11 +100,24 @@ emit : Def × Bool × Features → Code × ℤ
                         results = d.results,
                         fails = d.fails ∨ d.closed,
                         quick,
+                        lanes = quick ∧ has_floats d.body,
                         rethrow,
                         features,
                         flat_slots = Vacant,
                         fields = Vacant})
                     held d.body start)
+
+has_floats : Term → Bool
+  Set _ (Math w _ _) t    ↦ is_double_math w ∨ is_double_order w ∨ has_floats t
+  Set _ _ t               ↦ has_floats t
+  Invoke _ _ _ failing t  ↦
+      has_floats t ∨ (failing ▷ (Some (_, other) ↦ has_floats other; None ↦ False))
+  Branch _ a b            ↦ has_floats a ∨ has_floats b
+  Join _ _ a b            ↦ has_floats a ∨ has_floats b
+  Loops blocks t          ↦ has_floats t ∨ any blocks (Stage _ _ body ↦ has_floats body)
+  Mind _ t                ↦ has_floats t
+  Alive _ t               ↦ has_floats t
+  _                       ↦ False
 
 has_trap : Code × Text → Bool
   Then (Quote r t) (Call "%trap"), want  ↦ r = rdi ∧ t = want
@@ -249,8 +265,25 @@ register_at : List ℤ × ℤ → ℤ
 fresh : Work → ℤ × Work
   w ↦ (w.next, w {next = w.next + 1})
 
+raised : ℤ × Held → ℤ
+  top, h ↦ is_lane h.slot ▷ (True ↦ top; False ↦ larger top (h.slot + 1))
+
 with_top : Work × List Held → Work
-  w, held ↦ w {top = fold held w.top (top, h ↦ larger top (h.slot + 1))}
+  w, held ↦ w {top = fold held w.top raised}
+
+sheltered : Env × List Held × List ℤ × Work → (Code → Code) × Work
+  env, held, live, w ↦ lanes = [] ▷ (
+      True  ↦ ((code ↦ code), w);
+      False ↦ ((code ↦ then3 away code back), w {top = w.top + #lanes}))
+      where lanes        = env.lanes ▷ (
+                True  ↦ keep (only_live held live) (h ↦ is_lane h.slot);
+                False ↦ []),
+            (away, back) = put_away lanes (w.top + 16)
+
+put_away : List Held × ℤ → Code × Code
+  [], _           ↦ (Nothing, Nothing)
+  h ∷ rest, slot  ↦ (then (carried slot (16 + h.slot)) away, then (carried (16 + h.slot) slot) back)
+      where (away, back) = put_away rest (slot + 1)
 
 past_live : Term → Term
   Alive _ t  ↦ t
@@ -263,6 +296,10 @@ later_live : Term → List ℤ
 term : Env × List Held × Term × Work → Code × Work
   trust finishes
   env, held, Alive live t, w                       ↦ term env (only_live held live) t w
+  env, held, t, w                                  ↦ (then code rest, done)
+      when env.lanes ∧ ¬ is_quiet t ∧ any held (h ↦ is_lane h.slot)
+      where (kept, code) = landed held (slots_used held),
+            (rest, done) = term env kept t (with_top w kept)
   env, held, Give atoms, w                         ↦ (
       then4 (moves_code (zipped_places argument_registers atoms held)) Shrink
           (env.fails ▷ (True ↦ clear_carry; False ↦ Nothing)) give_back,
@@ -303,8 +340,42 @@ term : Env × List Held × Term × Work → Code × Work
             (to, after, spill) = placed held v (later_live t) [],
             (rest, done)       = term env after (past_live t) (with_top w after)
   env, held, Set v (Math p a b) (Alive live t), w  ↦
-      double_block env held [] (Set v (Math p a b) (Alive live t)) w
+      (then4 spill first (then second (real_math p lane x y)) (then finish rest), done)
       when env.quick ∧ is_double_math p
+      where (lane, after, spill, finish) = real_home env held v live t
+                (lanes_of held (is_even p ▷ (True ↦ [a, b]; False ↦ [a])))
+                (is_even p ▷ (True ↦ []; False ↦ lanes_of held [b])) w,
+            (first, x)                   = in_lane held a (lane_in held b = lane ▷ (
+                True  ↦ 0;
+                False ↦ lane)),
+            (second, y)                  = in_lane held b 1,
+            (rest, done)                 = term env after t (with_top (with_top w held) after)
+  env, held, Set c (Math p a b) (Alive _ (Branch (Compare k (Var d) (Word n)) yes no)), w  ↦
+      decided env
+          (Asked (then3 first second (real_order y x)) None
+              (k = equal ∧ n = 3 ∨ k = not_equal ∧ n = 1 ▷ (
+                  True  ↦ order_flag p;
+                  False ↦ opposite (order_flag p)))
+              (only_live held (joined_live (later_live yes) (later_live no))))
+          yes no (with_top w held)
+      when env.quick
+          ∧ c = d
+          ∧ is_double_order p
+          ∧ (k = equal ∨ k = not_equal)
+          ∧ (n = 1 ∨ n = 3)
+          ∧ ¬ is_live (later_live yes) c
+          ∧ ¬ is_live (later_live no) c
+      where (first, x)  = in_lane held a 0,
+            (second, y) = in_lane held b 1
+  env, held, Set v (Prim "%inside" (a ∷ i ∷ Word 23 ∷ Word disp ∷ data)) (Alive live t), w  ↦ (
+      then4 spill (then3 (checked_index held i data) code at) (load_real_at lane base index 3 disp)
+          (then finish rest),
+      done)
+      when env.lanes ∧ is_live live v ∧ is_wanted w.goals t v
+      where (code, base)                 = array_base held a data,
+            (at, index)                  = in_register held i rcx,
+            (lane, after, spill, finish) = real_home env held v live t [] [] w,
+            (rest, done)                 = term env after t (with_top (with_top w held) after)
   env, held, Set v (Math p a b) (Alive _ (Mind (Drop i) t)), w  ↦
       (then5 warm spill code (move to rax) rest, done)
       when env.quick ∧ slow_function p ≠ None ∧ tested_operand p a b i
@@ -312,7 +383,8 @@ term : Env × List Held × Term × Work → Code × Work
             (warm, ready)         = warmed held [a, b] (later_live cont),
             cleanup               =
                 then3 (push rax) (sequence (map drops (u ↦ released ready u))) (pop rax),
-            (code, out, next, w1) = calculation ready v p a b cont cleanup w,
+            (safe, guarded_work)  = sheltered env ready (later_live cont) w,
+            (code, out, next, w1) = calculation safe ready v p a b cont cleanup guarded_work,
             (to, after, spill)    = placed ready out (later_live next) (likely ready a),
             (rest, done)          =
                 term env after (past_live next) (with_top (with_top w1 ready) after)
@@ -341,13 +413,16 @@ term : Env × List Held × Term × Work → Code × Work
             (first, from)        = in_register held (Var a) rax,
             (second, index)      = in_register held i rcx,
             (value, reg)         = in_register middle x rcx,
-            (other, w1)          = fresh w,
+            (safe, w0)           =
+                sheltered env held (later_live t) (with_top (with_top w middle) after),
+            (other, w1)          = fresh w0,
             (end, w2)            = fresh w1,
             (_, read)            =
                 array_use env held "%item_at" [Var a, i, Word 1] old True (is_pointer v) other,
             (_, write)           =
                 array_use env middle "%put_at" [Var c, j, x, Word 1] to True True other,
-            cold                 = then6 w2.cold (Mark other) read save write (Go end),
+            cold                 =
+                then4 w2.cold (Mark other) (safe (then3 read save write)) (Go end),
             (rest, done)         = term (remember_write env b j x) after (past_live t)
                 (with_top (with_top (w2 {cold}) middle) after)
   env, held, Set v op t, w                         ↦ (then3 warm code rest, w3)
@@ -366,15 +441,26 @@ term : Env × List Held × Term × Work → Code × Work
   env, held, Join l params body t, w               ↦ (then code inner, w2)
       where (code, w1)  = term env held t
                 (w {
-                    goals = with_slot w.goals l
-                        (Goal {live = later_live body, params, loops = False})}),
+                    goals = with_slot w.goals l (Goal {
+                        live = later_live body,
+                        params,
+                        floats = env.lanes ▷ (
+                            True  ↦ float_homes w.goals body params [];
+                            False ↦ []),
+                        loops = False})}),
             (inner, w2) = stage env (Stage l params body) w1
   env, held, Loops blocks t, w                     ↦ stages env blocks code w1
       where (code, w1) = term env held t
                 (w {
                     goals = fold blocks w.goals (table, Stage l params body ↦
-                        with_slot table l
-                            (Goal {live = later_live body, params, loops = calls_in body}))})
+                        with_slot table l (Goal {
+                            live = later_live body,
+                            params,
+                            floats = env.lanes ▷ (
+                                True  ↦ float_homes w.goals body (later_live body)
+                                    (map blocks (Stage k _ _ ↦ k));
+                                False ↦ []),
+                            loops = calls_in body}))})
   _, held, Goto l atoms, w                         ↦ gone held l atoms w
 
 stage : Env × Stage × Work → Code × Work
@@ -385,14 +471,12 @@ stage : Env × Stage × Work → Code × Work
       None       ↦ (Nothing, w))
 
 loop_code : Env × ℤ × List ℤ × Term × Entry × Work → Code × Term × Work
-  env, l, params, body, entry, w  ↦ floating_loop l params body entry.held w.next (w.next + 1) ▷ (
-      Some (fast, exit) ↦ (fast, exit, w {next = w.next + 2});
-      None              ↦ update_loop env.features l params body entry.held w.next ▷ (
-          Some (code, target, next) ↦
-              (code, body, w {next, entries = with_slot w.entries l (entry {target})});
-          None                      ↦ (code, rest, w {next})
-              where (code, rest, next) = radix_loop env.features l params body entry.held w.next))
-      when env.quick
+  env, l, params, body, entry, w  ↦ update_loop env.features l params body entry.held w.next ▷ (
+      Some (code, target, next) ↦
+          (code, body, w {next, entries = with_slot w.entries l (entry {target})});
+      None                      ↦ (code, rest, w {next})
+          where (code, rest, next) = radix_loop env.features l params body entry.held w.next)
+      when env.quick ∧ ¬ any entry.held (h ↦ is_lane h.slot)
   _, _, _, body, _, w             ↦ (Nothing, body, w)
 
 stages : Env × List Stage × Code × Work → Code × Work
@@ -436,7 +520,7 @@ in_register : List Held × Atom × ℤ → Code × ℤ
   held, a, scratch ↦ source_of held a ▷ (
       Loc from   ↦ from < 16 ▷ (
           True  ↦ (Nothing, from);
-          False ↦ (load scratch rsp (slot_at (from - 16)), scratch));
+          False ↦ (into_register scratch from, scratch));
       Fix other  ↦ (loaded scratch other, scratch);
       Unplaced v ↦ (no_location v, scratch))
 
@@ -500,6 +584,12 @@ equal_result : Asked × ℤ × List ℤ × Work → Ready × Work
 
 operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
   env, held, v, Math p a b, live, w                          ↦
+      (Ready (then3 spill (single (quick {slow = safe quick.slow})) (move to rax)) after, done)
+      when env.lanes ∧ slow_function p ≠ None ∧ ¬ (¬ is_pointer v ∧ is_flat_atom a ∧ is_flat_atom b)
+      where (to, after, spill) = placed held v live (likely held a),
+            (safe, done)       = sheltered env held live w,
+            quick              = arithmetic p held a b (is_pointer v) Nothing
+  env, held, v, Math p a b, live, w                          ↦
       (Ready (then spill (calculated env.features p held a b to (is_pointer v))) after, w)
       where (to, after, spill) = placed held v live (likely held a)
   _, held, v, Read a at _, live, w                           ↦
@@ -522,9 +612,11 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
   _, held, v, Truth (Compare c a b), live, w                 ↦
       (Ready (then4 spill (compared held a b) (truth_byte c rax) (doubled to rax 1)) after, w)
       where (to, after, spill) = placed held v live []
-  _, held, v, Truth (Ordered c a b), live, w                 ↦
-      (Ready (then4 spill (ordered held c a b) (truth_byte c rax) (doubled to rax 1)) after, w)
-      where (to, after, spill) = placed held v live []
+  env, held, v, Truth (Ordered c a b), live, w               ↦ (
+      Ready (then4 spill (ordered safe held c a b) (truth_byte c rax) (doubled to rax 1)) after,
+      done)
+      where (to, after, spill) = placed held v live [],
+            (safe, done)       = sheltered env held live w
   env, held, v, Make kind atoms cell, live, w                ↦ (
       Ready
           (then4 spill (built held shape atoms cell env.fields)
@@ -647,10 +739,11 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
             (first, x)         = in_register held a rax
   env, held, v, Prim p atoms, live, w                        ↦ (
       Ready (then3 spill quick (Mark end)) after,
-      w2 {cold = then4 w2.cold (Mark other) slow (Go end)})
+      w2 {cold = then4 w2.cold (Mark other) (safe slow) (Go end)})
       when is_array_use p
       where (to, after, spill) = placed held v live [],
-            (other, w1)        = fresh w,
+            (safe, w0)         = sheltered env held live w,
+            (other, w1)        = fresh w0,
             (end, w2)          = fresh w1,
             (quick, slow)      = array_use env held p atoms to (is_live live v) (is_pointer v) other
   env, held, v, Prim p atoms, live, w                        ↦ is_inline p ▷ (
@@ -703,14 +796,16 @@ write_item : Env × List Held × ℤ × Atom × Atom × Atom × ℤ → Code
       when slot_for env.flat_slots a = Some i
   env, held, layout, a, _, x, to  ↦ then3 (in_bounds layout rax rcx)
       (layout = 0 ▷ (
-          True  ↦ sequence [
-              scaled_address rax rax rcx 2 20,
-              load rcx rax 0,
-              store r14 scratch_place rcx,
-              second,
-              store rax 0 value,
-              load rax r14 scratch_place,
-              dropped env rax];
+          True  ↦ then3 (scaled_address rax rax rcx 2 20)
+              (value = rcx ▷ (
+                  True  ↦ sequence [
+                      load rcx rax 0,
+                      store r14 scratch_place rcx,
+                      second,
+                      store rax 0 value,
+                      load rax r14 scratch_place];
+                  False ↦ then3 (load rcx rax 0) (store rax 0 value) (move rax rcx)))
+              (dropped env rax);
           False ↦ then5 (load rax rax 8) (add rcx rax) (brought held x rax)
               (is_raw_layout layout ▷ (True ↦ Nothing; False ↦ shift_right rax 1))
               (store_plain (step_of layout) rcx rax)))
@@ -971,10 +1066,11 @@ more_steps : List Held × ℤ × Term × ℤ × Form → Maybe Chain
       when v = x ∧ v = d ∧ is_flat_atom b ∧ can_chain p ∧ ¬ is_live (later_live t) v
   _, _, _, _, _  ↦ None
 
-calculation : List Held × ℤ × Text × Atom × Atom × Term × Code × Work → Code × ℤ × Term × Work
-  held, v, p, a, b, t, cleanup, w ↦
+calculation : (Code → Code) × List Held × ℤ × Text × Atom × Atom × Term × Code × Work
+    → Code × ℤ × Term × Work
+  safe, held, v, p, a, b, t, cleanup, w ↦
       (c.overflow ∧ can_chain p ▷ (True ↦ more_steps held v t w.next c.form; False ↦ None)) ▷ (
-          None                            ↦ (single c, v, t, w);
+          None                            ↦ (single (c {slow = safe c.slow}), v, t, w);
           Some (Chain fast slow out next) ↦ (
               then6 c.setup tests c.step (GoIf overflow w.next) fast (Mark end),
               out,
@@ -982,7 +1078,7 @@ calculation : List Held × ℤ × Text × Atom × Atom × Term × Code × Work �
               w {next = end + 1, cold})
               where tests = sequence (map c.tests (r ↦ then (low_bits r 1) (GoIf equal w.next))),
                     end   = w.next + 1,
-                    cold  = then5 w.cold (Mark w.next) c.slow slow (Go end))
+                    cold  = then4 w.cold (Mark w.next) (safe (then c.slow slow)) (Go end))
       where c = arithmetic p held a b (is_pointer v) cleanup
 
 single : Calculation → Code
@@ -1294,119 +1390,61 @@ arithmetic : Text × List Held × Atom × Atom × Bool × Code → Calculation
                     grows ∧ may_overflow w b,
                     then3 (arguments held a b) (Call (slow_name name)) cleanup))
 
-is_double_math : Text → Bool
-  w ↦ w = "%f64:+" ∨ w = "%f64:-" ∨ w = "%f64:*" ∨ w = "%f64:/"
+lane_in : List Held × Atom → ℤ
+  held, a ↦ source_of held a ▷ (Loc from ↦ from - lane_place when from ≥ lane_place; _ ↦ -1)
 
-continues : Term → Bool
-  Set _ (Math w _ _) _  ↦ is_double_math w
-  _                     ↦ False
+lanes_of : List Held × List Atom → List ℤ
+  held, atoms ↦ map (keep atoms (a ↦ lane_in held a ≥ 0)) (a ↦ lane_in held a + lane_place - 16)
 
-to_lane : List Held × List Held × Atom × ℤ → Code
-  held, lanes, a, lane ↦ likely lanes a ▷ (
-      from ∷ _ ↦ copy_lane lane from;
-      []       ↦ then first (into_float 64 lane from) where (first, from) = in_register held a rax)
+in_lane : List Held × Atom × ℤ → Code × ℤ
+  held, a, scratch ↦ source_of held a ▷ (
+      Loc from ↦ (
+          from ≥ lane_place ▷ (True ↦ Nothing; False ↦ carried (scratch + lane_place) from),
+          from ≥ lane_place ▷ (True ↦ from - lane_place; False ↦ scratch));
+      _        ↦ (then first (into_float 64 scratch from), scratch)
+          where (first, from) = in_register held a rax)
 
-double_block : Env × List Held × List Held × Term × Work → Code × Work
-  env, held, lanes, Set v (Math p a b) (Alive live t), w  ↦ (then3 step save rest, after)
-      when is_double_math p
-      where step          = then3 (to_lane held lanes a 0) (to_lane held lanes b 1) (double_math p),
-            kept          = only_live lanes live,
-            free          = first_free double_lanes (taken_registers kept),
-            (save, next, current) = free ≥ 0 ∧ continues t ▷ (
-                True  ↦ (
-                    copy_lane free 0,
-                    only_live held live,
-                    Held {var = v, reg = free, slot = -1} ∷ kept);
-                False ↦ (then spill (lane_to_register to 0), assigned, kept)
-                    where (to, assigned, spill) = placed held v live []),
-            (rest, after) = double_block env next current t (with_top w next)
-  env, held, [], t, w         ↦ term env held t w
-  env, held, h ∷ lanes, t, w  ↦ (then3 spill (lane_to_register to h.reg) rest, after)
-      where (to, others, spill) = register_for held [] held,
-            next                = Held {var = h.var, reg = to, slot = -1} ∷ others,
-            (rest, after)       = double_block env next lanes t (with_top w next)
+real_home : Env × List Held × ℤ × List ℤ × Term × List ℤ × List ℤ × Work
+    → ℤ × List Held × Code × Code
+  env, held, v, live, t, liked, avoided, w ↦ lane < 0 ▷ (
+      True  ↦ (0, after, Nothing, then spill (lane_to_register to 0))
+          where (to, after, spill) = placed held v live [];
+      False ↦
+          (lane - lane_place + 16, Held {var = v, reg = -1, slot = lane} ∷ kept, Nothing, Nothing))
+      where kept = only_live held live,
+            lane = env.lanes ∧ is_live live v ∧ is_wanted w.goals t v ▷ (
+                True  ↦ lane_home liked (avoided ⧺ slots_used kept);
+                False ↦ -1)
 
-floating_loop : ℤ × List ℤ × Term × List Held × ℤ × ℤ → Maybe (Code × Term)
-  l, [n, x],
-      Alive _
-          (Branch (Ordered c (Var i) (Word 1)) (Alive _ (Set d (Math "-" (Var j) (Word 3)) t))
-              exit), held, again, done  ↦ floating_steps l d t [(Var x, 0)] Nothing Nothing ▷ (
-      Some (setup, body) ↦ Some (
-          sequence [
-              compare_constant count 1,
-              GoIf less_equal done,
-              into_float 64 0 value,
-              setup,
-              subtract_constant count 1,
-              Mark again,
-              body,
-              subtract_constant count 2,
-              GoIf not_equal again,
-              constant count 1,
-              lane_to_register value 0,
-              Mark done],
-          exit);
-      None               ↦ None)
-      when c = greater
-          ∧ i = n
-          ∧ j = n
-          ∧ ¬ is_pointer n
-          ∧ ¬ is_pointer d
-          ∧ ¬ is_pointer x
-          ∧ (held_for held n).reg ≥ 0
-          ∧ (held_for held x).reg ≥ 0
-      where count = (held_for held n).reg,
-            value = (held_for held x).reg
-  _, _, _, _, _, _                      ↦ None
+real_math : Text × ℤ × ℤ × ℤ → Code
+  p, to, x, y  ↦ double_step (double_opcode p) to y   when to = x
+  p, to, x, y  ↦ double_step (double_opcode p) to x   when to = y ∧ is_even p
+  p, to, x, y  ↦ then3 (copy_lane 0 x) (double_step (double_opcode p) 0 y) (copy_lane to 0)
+      when to = y
+  p, to, x, y  ↦ then (copy_lane to x) (double_step (double_opcode p) to y)
 
-law floating_loop
-  ∀ mode : 0‥5.
-      (floating_loop 1 [1, 3] body held 2 3 ▷ (Some _ ↦ True; None ↦ False)) = (mode = 0)
-      where c    = mode = 1 ▷ (True ↦ greater_equal; False ↦ greater),
-            i    = mode = 2 ▷ (True ↦ 3; False ↦ 1),
-            j    = mode = 3 ▷ (True ↦ 3; False ↦ 1),
-            d    = mode = 4 ▷ (True ↦ 6; False ↦ 5),
-            held = [
-                Held {var = 1, reg = rdi, slot = -1},
-                Held {var = 3, reg = mode = 5 ▷ (True ↦ -1; False ↦ rsi), slot = 0}],
-            body = Alive [1, 3]
-                (Branch (Ordered c (Var i) (Word 1))
-                    (Alive [1, 3]
-                        (Set d (Math "-" (Var j) (Word 3))
-                            (Alive [d, 3]
-                                (Set 7 (Math "%f64:+" (Var 3) (Word 0x3FF0000000000000))
-                                    (Alive [d, 7] (Goto 1 [Var d, Var 7]))))))
-                    (Give [Var 3]))
+is_even : Text → Bool
+  p ↦ p = "%f64:+" ∨ p = "%f64:*"
 
-lane_for : List (Atom × ℤ) × Atom → ℤ
-  [], _             ↦ -1
-  (a, r) ∷ rest, b  ↦ a = b ▷ (True ↦ r; False ↦ lane_for rest b)
+law real_math
+  ∀ which : 0‥3, to : 0‥15, x : 0‥15, y : 0‥15, a : -9‥9, b : 1‥9.
+      model.ran (real_math p to x y)
+              (model.with_vector (model.with_vector (model.idle [] []) y (real b)) x (real a))
+          ▷ (
+              Done after ↦ model.vector after to mod 2^64 = expected
+                  ∧ (x = to ∨ x = 0 ∨ model.vector after x = real a)
+                  ∧ (y = to ∨ y = 0 ∨ x = y ∨ model.vector after y = real b);
+              _          ↦ False)   when y ≠ 0 ∧ (x ≠ y ∨ a = b)
+      where p        = which ▷ (0 ↦ "%f64:+"; 1 ↦ "%f64:-"; 2 ↦ "%f64:*"; _ ↦ "%f64:/"),
+            real     = (n ↦ bits_of_ratio n 1 wide),
+            expected = which ▷ (
+                0 ↦ real (a + b);
+                1 ↦ real (a - b);
+                2 ↦ a = 0 ▷ (True ↦ 0; False ↦ real (a * b));
+                _ ↦ bits_of_ratio a b wide)
 
-constant_lane : List (Atom × ℤ) × Code × Atom → List (Atom × ℤ) × Code
-  lanes, setup, Word n  ↦ ((Word n, r) ∷ lanes, then3 setup (constant rax n) (into_float 64 r rax))
-      when lane_for lanes (Word n) < 0 ∧ #lanes < 16
-      where r = #lanes
-  lanes, setup, _       ↦ (lanes, setup)
-
-floating_steps : ℤ × ℤ × Term × List (Atom × ℤ) × Code × Code → Maybe (Code × Code)
-  l, d, Alive _ (Set v (Math p a b) t), lanes, setup, body   ↦ x ≥ 0 ∧ y ≥ 0 ∧ dest < 16 ▷ (
-      False ↦ None;
-      True  ↦ floating_steps l d t ((Var v, dest) ∷ all) ready
-          (then3 body (copy_lane dest x) (double_step (double_opcode p) dest y)))
-      when is_double_math p
-      where (one, first) = constant_lane lanes setup a,
-            (all, ready) = constant_lane one first b,
-            dest         = #all,
-            x            = lane_for all a,
-            y            = lane_for all b
-  l, d, Alive _ (Goto k [Var i, Var y]), lanes, setup, body  ↦
-      Some (setup, then body (copy_lane 0 r))
-      when k = l ∧ i = d ∧ lane_for lanes (Var y) > 0
-      where r = lane_for lanes (Var y)
-  _, _, _, _, _, _  ↦ None
-
-double_math : Text → Code
-  p ↦ float_step 64 (double_opcode p)
+order_flag : Text → ℤ
+  p ↦ p = "%f64:<" ▷ (True ↦ above; False ↦ above_equal)
 
 double_opcode : Text → ℤ
   "%f64:+"  ↦ float_add
@@ -1625,7 +1663,9 @@ compared : List Held × Atom × Atom → Code
           True  ↦ test_bits from from;
           False ↦ from < 16 ▷ (
               True  ↦ compare_constant from n;
-              False ↦ compare_word rsp (slot_at (from - 16)) n));
+              False ↦ from ≥ lane_place ▷ (
+                  True  ↦ then (into_register rax from) (compare_constant rax n);
+                  False ↦ compare_word rsp (slot_at (from - 16)) n)));
       Fix other  ↦ then (loaded rax other) (compare_constant rax n);
       Unplaced v ↦ no_location v)
       when fits_word n
@@ -1633,27 +1673,27 @@ compared : List Held × Atom × Atom → Code
       where (first, x)  = in_register held a rax,
             (second, y) = in_register held b rcx
 
-ordered : List Held × ℤ × Atom × Atom → Code
-  held, c, a, b       ↦ same_integer held a b   when c = equal ∨ c = not_equal
-  held, _, a, b       ↦ compared held a b       when is_flat_atom a ∧ is_flat_atom b
-  held, _, a, Word n  ↦ then first
+ordered : (Code → Code) × List Held × ℤ × Atom × Atom → Code
+  safe, held, c, a, b       ↦ same_integer safe held a b   when c = equal ∨ c = not_equal
+  _, held, _, a, b          ↦ compared held a b            when is_flat_atom a ∧ is_flat_atom b
+  safe, held, _, a, Word n  ↦ then first
       (guarded [x] (compare_constant x n) False
-          (then (arguments held a (Word n)) (Call (slow_name order_function))))
+          (safe (then (arguments held a (Word n)) (Call (slow_name order_function)))))
       when fits_word n
       where (first, x) = in_register held a rax
-  held, _, a, b       ↦ then3 first second
+  safe, held, _, a, b       ↦ then3 first second
       (guarded (unsure [(a, x), (b, y)]) (compare x y) False
-          (then (arguments held a b) (Call (slow_name order_function))))
+          (safe (then (arguments held a b) (Call (slow_name order_function)))))
       where (first, x)  = in_register held a rax,
             (second, y) = in_register held b rcx
 
-same_integer : List Held × Atom × Atom → Code
-  held, a, b  ↦ compared held a b   when is_flat_atom a ∨ is_flat_atom b
-  held, a, b  ↦
+same_integer : (Code → Code) × List Held × Atom × Atom → Code
+  _, held, a, b     ↦ compared held a b   when is_flat_atom a ∨ is_flat_atom b
+  safe, held, a, b  ↦
       then4 first second (compare x y) (skip equal (then (low_bits x 1) (skip not_equal large)))
       where (first, x)  = in_register held a rax,
             (second, y) = in_register held b rcx,
-            large       = then3 (copied rax x) (copied rcx y) (Call "%equal_large")
+            large       = safe (then3 (copied rax x) (copied rcx y) (Call "%equal_large"))
 
 copied : ℤ × ℤ → Code
   to, from ↦ to = from ▷ (True ↦ Nothing; False ↦ move to from)
@@ -1843,6 +1883,8 @@ packed_write : List Held × Atom × ℤ × ℤ × ℤ × ℤ × ℤ → Code
       where value = base = rax ▷ (True ↦ rcx; False ↦ rax)
 
 word_write : List Held × Atom × ℤ × ℤ × ℤ × ℤ × ℤ → Code
+  held, x, 3, base, index, scale, disp     ↦ store_real_at base index scale disp (lane_in held x)
+      when lane_in held x ≥ 0
   held, x, step, base, index, scale, disp  ↦
       then3 (scaled_address rcx base index scale disp) first (store_plain step rcx value)
       when base = rax ∧ index = rcx
@@ -2058,14 +2100,14 @@ jump_only : Env × List Held × Term × Work → Maybe (ℤ × Work)
 opposite : ℤ → ℤ
   n ↦ n + 1 - n mod 2 * 2
 
-asked_code : List Held × Test × List ℤ → Asked
-  held, Compare c a b, live    ↦ Asked (compared held a b) None c (only_live held live)
-  held, Ordered c a b, live    ↦ Asked (ordered held c a b) None c (only_live held live)
-  held, Shaped a kind n, live  ↦ Asked (then code (low_bits from 7))
+asked_code : (Code → Code) × List Held × Test × List ℤ → Asked
+  _, held, Compare c a b, live     ↦ Asked (compared held a b) None c (only_live held live)
+  safe, held, Ordered c a b, live  ↦ Asked (ordered safe held c a b) None c (only_live held live)
+  _, held, Shaped a kind n, live   ↦ Asked (then code (low_bits from 7))
       (Some (compare_half from 4 (shape_of kind n))) equal (only_live held live)
       where (code, from) = in_register held a rax
-  held, Equal a b, live        ↦ equal_call held live a b "%equal"
-  held, SameText a b, live     ↦ text_test held live a b
+  _, held, Equal a b, live         ↦ equal_call held live a b "%equal"
+  _, held, SameText a b, live      ↦ text_test held live a b
 
 atoms_asked : Test → List Atom
   Compare _ a b  ↦ [a, b]
@@ -2075,20 +2117,24 @@ atoms_asked : Test → List Atom
   SameText _ _   ↦ []
 
 branched : Env × List Held × Test × Term × Term × Work → Code × Work
-  env, held, asked, a, b, w ↦ jump_only env after b w0 ▷ (
-      Some (l, w1) ↦ (then5 warm code (late l) (GoIf (opposite c) l) yes, w2)
+  env, held, asked, a, b, w ↦ (then warm code, done)
+      where live          = joined_live (later_live a) (later_live b),
+            (warm, held0) = warmed held (atoms_asked asked) live,
+            (safe, w1)    = sheltered env held0 live (with_top w held0),
+            (code, done)  = decided env (asked_code safe held0 asked live) a b w1
+
+decided : Env × Asked × Term × Term × Work → Code × Work
+  env, Asked code early c after, a, b, w ↦ jump_only env after b w0 ▷ (
+      Some (l, w1) ↦ (then4 code (late l) (GoIf (opposite c) l) yes, w2)
           where (yes, w2) = term env after a w1;
       None         ↦ (early = None ▷ (True ↦ jump_only env after a w0; False ↦ None)) ▷ (
-          Some (l, w1) ↦ (then4 warm code (GoIf c l) no, w2) where (no, w2) = term env after b w1;
-          None         ↦ (sequence [warm, code, late l, GoIf (opposite c) l, yes, Mark l, no], w3)
+          Some (l, w1) ↦ (then3 code (GoIf c l) no, w2) where (no, w2) = term env after b w1;
+          None         ↦ (sequence [code, late l, GoIf (opposite c) l, yes, Mark l, no], w3)
               where (l, w1)   = fresh w0,
                     (yes, w2) = term env after a w1,
                     (no, w3)  = term env after b w2))
-      where live          = joined_live (later_live a) (later_live b),
-            (warm, held0) = warmed held (atoms_asked asked) live,
-            Asked code early c after = asked_code held0 asked live,
-            w0            = with_top (with_top w held0) after,
-            late          = (l ↦ early ▷ (Some more ↦ then (GoIf not_equal l) more; None ↦ Nothing))
+      where w0   = with_top w after,
+            late = (l ↦ early ▷ (Some more ↦ then (GoIf not_equal l) more; None ↦ Nothing))
 
 gone : List Held × ℤ × List Atom × Work → Code × Work
   held, l, atoms, w ↦ slot_for w.entries l ▷ (
@@ -2099,19 +2145,26 @@ gone : List Held × ℤ × List Atom × Work → Code × Work
               (Go entry.target),
           w);
       None       ↦ (
-          then3 stored (moves_code (spot_moves held spots atoms)) (Go l),
+          then3 stored (moves_code (outer_moves held homed [] ⧺ spot_moves held spots atoms))
+              (Go l),
           with_top (w {entries = with_slot w.entries l (Entry {held = entry, spots, target = l})})
               entry)
           where outer          = keep (only_live held goal.live) (h ↦ ¬ has goal.params h.var),
+                homed          = goal.floats = [] ▷ (
+                    True  ↦ [];
+                    False ↦ with_lanes (keep outer (h ↦ has goal.floats h.var)) (slots_used outer)),
+                settled        = homed = [] ▷ (
+                    True  ↦ outer;
+                    False ↦ keep outer (h ↦ ¬ any homed (k ↦ k.var = h.var))),
                 (kept, stored) = goal.loops ▷ (
-                    True  ↦ with_slots held outer Backup;
-                    False ↦ (outer, Nothing)),
-                spots          = spots_for goal.live goal.params atoms held (taken_registers kept)
-                    (slots_used kept),
-                entry          = spotted goal.params spots ⧺ kept)
+                    True  ↦ with_slots held settled Backup;
+                    False ↦ (settled, Nothing)),
+                spots          = spots_for goal atoms held (taken_registers kept)
+                    (slots_used homed ⧺ slots_used kept),
+                entry          = spotted goal.params spots ⧺ homed ⧺ kept)
       where goal = slot_for w.goals l ▷ (
                 Some goal ↦ goal;
-                None      ↦ Goal {live = [], params = [], loops = False})
+                None      ↦ Goal {live = [], params = [], floats = [], loops = False})
 
 outer_moves : List Held × List Held × List ℤ → List (ℤ × Source)
   held, entry, params ↦
@@ -2136,12 +2189,26 @@ spotted : List ℤ × List ℤ → List Held
               False ↦ Held {var = v, reg = -1, slot = to - 16})) ∷ spotted vs rest)
   _, _               ↦ []
 
-spots_for : List ℤ × List ℤ × List Atom × List Held × List ℤ × List ℤ → List ℤ
-  live, v ∷ vs, a ∷ atoms, held, regs, slots  ↦ is_live live v ▷ (
-      False ↦ -1 ∷ spots_for live vs atoms held regs slots;
-      True  ↦ to ∷ spots_for live vs atoms held (to ∷ regs) (to - 16 ∷ slots)
-          where to = spot_for (likely held a) (flatten (map atoms (other ↦ likely held other))) regs
-                    slots)
+with_lanes : List Held × List ℤ → List Held
+  [], _           ↦ []
+  h ∷ rest, used  ↦ is_lane h.slot ▷ (
+      True  ↦ h {reg = -1} ∷ with_lanes rest used;
+      False ↦ lane_home [] used ▷ (
+          -1   ↦ [];
+          slot ↦ h {reg = -1, slot} ∷ with_lanes rest (slot ∷ used)))
+
+spots_for : Goal × List Atom × List Held × List ℤ × List ℤ → List ℤ
+  goal, atoms, held, regs, slots ↦ spots_from goal goal.params atoms held regs slots
+
+spots_from : Goal × List ℤ × List Atom × List Held × List ℤ × List ℤ → List ℤ
+  goal, v ∷ vs, a ∷ atoms, held, regs, slots  ↦ is_live goal.live v ▷ (
+      False ↦ -1 ∷ spots_from goal vs atoms held regs slots;
+      True  ↦ to ∷ spots_from goal vs atoms held (to ∷ regs) (to - 16 ∷ slots)
+          where lane = has goal.floats v ▷ (True ↦ lane_home (lanes_of held [a]) slots; False ↦ -1),
+                to   = lane ≥ 0 ▷ (
+                    True  ↦ lane + 16;
+                    False ↦ spot_for (likely held a)
+                        (flatten (map atoms (other ↦ likely held other))) regs slots))
   _, _, _, _, _, _                            ↦ []
 
 spot_for : List ℤ × List ℤ × List ℤ × List ℤ → ℤ
@@ -2309,7 +2376,11 @@ meeting : List Held × List Held × List ℕ × List ℕ × ℤ × Bool → Meet
       work = Work {
           top = 0,
           next = 9,
-          goals = with_slot Vacant 5 (Goal {live, params = arrival_params, loops}),
+          goals = with_slot Vacant 5 (Goal {
+              live,
+              params = arrival_params,
+              floats = keep [106, 102, 79, 73] (v ↦ mask mod 3 = 0 ∨ v > 100 ∧ mask mod 3 = 1),
+              loops}),
           entries = Vacant,
           cold = Nothing,
           throws = False}}
