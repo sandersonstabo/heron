@@ -1,7 +1,9 @@
-gives argument, gotos, gotos_changed, ends_changed
+gives argument, gotos, gotos_changed, ends_changed, calls_changed, sites, Site ⊎
 
 use core/term
 use data/list (flatten)
+
+Site = Site {results : List ℤ, atoms : List Atom, failing : Maybe (ℤ × Term), rest : Term, next : ℤ}
 
 gotos : ℤ × Term → List (List Atom)
   l, Goto m atoms            ↦ l = m ▷ (True ↦ [atoms]; False ↦ [])
@@ -42,3 +44,86 @@ ends_changed : Term × (List Atom → Term) × (Atom → Term) → Term
 argument : ℤ × List ℤ × List Atom → Atom
   v, x ∷ vs, a ∷ xs  ↦ v = x ▷ (True ↦ a; False ↦ argument v vs xs)
   _, _, _            ↦ Var (-1)
+
+calls_changed : Term × Text × ℤ × (Site → Term × ℤ) → Term × ℤ
+  Set v op t, w, n, f                   ↦ (Set v op rest, m)
+      where (rest, m) = calls_changed t w n f
+  Mind care t, w, n, f                  ↦ (Mind care rest, m)
+      where (rest, m) = calls_changed t w n f
+  Alive live t, w, n, f                 ↦ (Alive live rest, m)
+      where (rest, m) = calls_changed t w n f
+  Branch asked a b, w, n, f             ↦ (Branch asked yes no, k)
+      where (yes, m) = calls_changed a w n f,
+            (no, k)  = calls_changed b w m f
+  Join l vs a b, w, n, f                ↦ (Join l vs inner rest, k)
+      where (inner, m) = calls_changed a w n f,
+            (rest, k)  = calls_changed b w m f
+  Loops blocks t, w, n, f               ↦ (Loops inner rest, k)
+      where (inner, m) = stages_changed blocks w n f,
+            (rest, k)  = calls_changed t w m f
+  Invoke vs g atoms failing t, w, n, f  ↦ g = Direct w ▷ (
+      True  ↦ f (Site {results = vs, atoms, failing = caught, rest, next = k});
+      False ↦ (Invoke vs g atoms caught rest, k))
+      where (caught, m) = failing ▷ (
+                Some (v, other) ↦ calls_changed other w n f ▷ (body, m ↦ (Some (v, body), m));
+                None            ↦ (None, n)),
+            (rest, k)   = calls_changed t w m f
+  t, _, n, _                            ↦ (t, n)
+
+law calls_changed
+  ∀ t : Term, n : 0‥9. calls_changed t "f" n (site ↦ (as_call "f" site, site.next)) = (t, n)
+  ∀ a : 0‥2, b : 0‥2, c : 0‥2, d : 0‥2, wanted : 0‥2.
+      calls_changed (nest (a, b, c, d)) (name_of wanted) 5 (site ↦
+              (as_call "new" site, site.next + 1))
+          = (
+              nest (swapped a, swapped b, swapped c, swapped d),
+              5 + #(keep [a, b, c, d] (k ↦ k = wanted)))
+      where swapped = (k ↦ k = wanted ▷ (True ↦ 3; False ↦ k))
+
+name_of : ℤ → Text
+  3  ↦ "new"
+  k  ↦ "f" ⧺ decimal k
+
+as_call : Text × Site → Term
+  w, site ↦ Invoke site.results (Direct w) site.atoms site.failing site.rest
+
+nest : ℤ × ℤ × ℤ × ℤ → Term
+  a, b, c, d ↦ Invoke [2] (Direct (name_of a)) [Var 0] (Some (4, one 6 b (Throw (Var 6))))
+      (Join 8 [10] (one 12 c (Give [Var 12]))
+          (Loops
+              [Stage 14 [16]
+                  (Branch (Compare 4 (Var 16) (Word 1)) (one 18 d (Goto 8 [Var 18]))
+                      (Set 20 (Math "+" (Var 16) (Word 3))
+                          (Invoke [22] (Through (Var 0)) [Var 20] None (Goto 14 [Var 22]))))]
+              (Goto 14 [Var 2])))
+
+one : ℤ × ℤ × Term → Term
+  v, k, t ↦ Mind (Dup 0) (Alive [0] (Invoke [v] (Direct (name_of k)) [Var 0] None t))
+
+law sites
+  ∀ a : 0‥2, b : 0‥2, c : 0‥2, d : 0‥2, wanted : 0‥2.
+      #(sites (name_of wanted) t) = count wanted ∧ #(sites "new" (renewed t)) = count wanted
+      where t       = nest (a, b, c, d),
+            count   = (k ↦ #(keep [a, b, c, d] (one ↦ one = k))),
+            renewed = (before ↦
+                calls_changed before (name_of wanted) 0 (site ↦ (as_call "new" site, site.next))
+                ▷ (after, _ ↦ after))
+
+sites : Text × Term → List Site
+  w, Invoke vs f atoms failing t  ↦ f = Direct w ▷ (
+      True  ↦ Site {results = vs, atoms, failing, rest = t, next = 0} ∷ later;
+      False ↦ later)
+      where later = (failing ▷ (Some (_, other) ↦ sites w other; None ↦ [])) ⧺ sites w t
+  w, Set _ _ t                    ↦ sites w t
+  w, Branch _ a b                 ↦ sites w a ⧺ sites w b
+  w, Join _ _ a b                 ↦ sites w a ⧺ sites w b
+  w, Loops blocks t               ↦ sites w t ⧺ flatten (map blocks (Stage _ _ body ↦ sites w body))
+  w, Alive _ t                    ↦ sites w t
+  w, Mind _ t                     ↦ sites w t
+  _, _                            ↦ []
+
+stages_changed : List Stage × Text × ℤ × (Site → Term × ℤ) → List Stage × ℤ
+  Stage l vs body ∷ rest, w, n, f  ↦ (Stage l vs inner ∷ others, k)
+      where (inner, m)  = calls_changed body w n f,
+            (others, k) = stages_changed rest w m f
+  [], _, n, _                      ↦ ([], n)
