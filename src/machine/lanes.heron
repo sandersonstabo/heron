@@ -3,7 +3,9 @@ gives load_256, store_256, equal_256, add_bytes_256, and_256, or_256, shift_righ
     broadcast_512, signs_256, greater_bytes_256, shuffle_256, repeat_256, test_256, extreme_256,
     repeat_512, repeat_byte, equal_bytes_512, greater_bytes_512, byte_mask, test_bytes,
     test_bytes_masked, test_words, ternary_512, shift_right_words_512, combine_512, LaneBits ⊎,
-    word_math, LaneMath ⊎, real_lanes, RealLanes ⊎, spread_lane
+    word_math, LaneMath ⊎, real_lanes, RealLanes ⊎, spread_lane, shifted_lanes, LaneShift ⊎,
+    compared_lanes, compared_256, chosen_lanes, extreme_lanes, mask_math, MaskMath ⊎, widened_lanes,
+    narrowed_lanes, permuted_lanes, turned_lanes
 
 use data/list (every)
 use machine/code
@@ -357,28 +359,38 @@ law combine_512
                 Vpermi2b       ↦ "vpermi2b";
                 Vpmultishiftqb ↦ "vpmultishiftqb")
 
-LaneMath = Vpaddq ⊎ Vpsubq ⊎ Vpor ⊎ Vpmuldq
+LaneMath = Vpaddq ⊎ Vpsubq ⊎ Vpor ⊎ Vpand ⊎ Vpmuldq ⊎ Vpmuludq
 
 word_math : Bool × LaneMath × ℤ × ℤ × ℤ → Code
   wide, op, to, a, b ↦ wide ▷ (
       True  ↦ evex instruction Zmm Unmasked Full to a (Register b);
       False ↦ vex instruction True to a (Register b))
       where instruction = op ▷ (
-                Vpaddq  ↦ Opcode Map0f P66 wide 0xD4;
-                Vpsubq  ↦ Opcode Map0f P66 wide 0xFB;
-                Vpor    ↦ Opcode Map0f P66 wide 0xEB;
-                Vpmuldq ↦ Opcode Map38 P66 wide 0x28)
+                Vpaddq   ↦ Opcode Map0f P66 wide 0xD4;
+                Vpsubq   ↦ Opcode Map0f P66 wide 0xFB;
+                Vpor     ↦ Opcode Map0f P66 wide 0xEB;
+                Vpand    ↦ Opcode Map0f P66 wide 0xDB;
+                Vpmuldq  ↦ Opcode Map38 P66 wide 0x28;
+                Vpmuludq ↦ Opcode Map0f P66 wide 0xF4)
+
+lane_name : LaneMath → Text
+  Vpaddq    ↦ "vpaddq"
+  Vpsubq    ↦ "vpsubq"
+  Vpor      ↦ "vpor"
+  Vpand     ↦ "vpand"
+  Vpmuldq   ↦ "vpmuldq"
+  Vpmuludq  ↦ "vpmuludq"
 
 law word_math
   ∀ op : LaneMath, to : 0‥15, a : 0‥15. d.vector_instruction (word_math False op to a b)
       = Some (Vex name True [d.Whole to, d.Whole a, d.Whole b])
       where b    = (to + a) mod 16,
-            name = op ▷ (Vpaddq ↦ "vpaddq"; Vpsubq ↦ "vpsubq"; Vpor ↦ "vpor"; Vpmuldq ↦ "vpmuldq")
+            name = lane_name op
   ∀ op : LaneMath, to : 0‥31. d.vector_instruction (word_math True op to a b)
       = Some (Evex name 512 0 False [d.Whole to, d.Whole a, d.Whole b] [])
       where a    = 31 - to,
             b    = (to + 7) mod 32,
-            name = op ▷ (Vpaddq ↦ "vpaddq"; Vpsubq ↦ "vpsubq"; Vpor ↦ "vporq"; Vpmuldq ↦ "vpmuldq")
+            name = op ▷ (Vpor ↦ "vporq"; Vpand ↦ "vpandq"; _ ↦ lane_name op)
 
 RealLanes = Vaddpd ⊎ Vsubpd ⊎ Vmulpd ⊎ Vdivpd
 
@@ -409,3 +421,117 @@ law spread_lane
           = Some (Vex "vpbroadcastq" True [d.Whole to, d.Whole from])
       ∧ d.vector_instruction (spread_lane True to from)
           = Some (Evex "vpbroadcastq" 512 0 False [d.Whole to, d.Whole from] [])
+
+LaneShift = Vpsrlq ⊎ Vpsrad
+
+shifted_lanes : Bool × LaneShift × ℤ × ℤ × ℤ → Code
+  wide, op, to, from, n ↦ wide ▷ (
+      True  ↦ evex_byte instruction Zmm Unmasked code to (Register from) n;
+      False ↦ vex_byte instruction True code to (Register from) n)
+      where (instruction, code) = op ▷ (
+                Vpsrlq ↦ (Opcode Map0f P66 wide 0x73, 2);
+                Vpsrad ↦ (Opcode Map0f P66 False 0x72, 4))
+
+law shifted_lanes
+  ∀ op : LaneShift, to : 0‥15, from : 0‥15. every [1, 32, 63] (n ↦
+      d.vector_instruction (shifted_lanes False op to from n)
+              = Some (Vex name True [d.Whole to, d.Whole from, d.Whole n])
+          ∧ d.vector_instruction (shifted_lanes True op to from n)
+              = Some (Evex name 512 0 False [d.Whole to, d.Whole from] [n]))
+      where name = op ▷ (Vpsrlq ↦ "vpsrlq"; Vpsrad ↦ "vpsrad")
+
+compared_lanes : ℤ × ℤ × ℤ × ℤ → Code
+  to, a, b, predicate ↦
+      evex_byte (Opcode Map3a P66 True 0x1F) Zmm Unmasked to a (Register b) predicate
+
+law compared_lanes
+  ∀ to : 0‥7, a : 0‥31, p : 0‥7. d.vector_instruction (compared_lanes to a b p)
+      = Some (Evex "vpcmpq" 512 0 False [d.Whole to, d.Whole a, d.Whole b] [p])   where b = 31 - a
+
+compared_256 : Bool × ℤ × ℤ × ℤ → Code
+  same, to, a, b ↦
+      vex (Opcode Map38 P66 False (same ▷ (True ↦ 0x29; False ↦ 0x37))) True to a (Register b)
+
+law compared_256
+  ∀ same : Bool, to : 0‥15, a : 0‥15. d.vector_instruction (compared_256 same to a b)
+      = Some (Vex name True [d.Whole to, d.Whole a, d.Whole b])
+      where b    = (to + a) mod 16,
+            name = same ▷ (True ↦ "vpcmpeqq"; False ↦ "vpcmpgtq")
+
+chosen_lanes : Bool × ℤ × (0‥15) × ℤ × ℤ → Code
+  wide, to, mask, no, yes ↦ wide ▷ (
+      True  ↦ evex (Opcode Map38 P66 True 0x64) Zmm (active mask) Full to no (Register yes);
+      False ↦ vex_byte (Opcode Map3a P66 False 0x4C) True to no (Register yes) (mask * 16))
+
+law chosen_lanes
+  ∀ to : 0‥15, no : 0‥15, mask : 1‥7. d.vector_instruction (chosen_lanes False to mask no yes)
+          = Some (Vex "vpblendvb" True [d.Whole to, d.Whole no, d.Whole yes, d.Whole mask])
+      ∧ d.vector_instruction (chosen_lanes True to mask no yes)
+          = Some (Evex "vpblendmq" 512 mask False [d.Whole to, d.Whole no, d.Whole yes] [])
+      where yes = (to + no) mod 16
+
+extreme_lanes : Bool × ℤ × ℤ × ℤ → Code
+  top, to, a, b ↦ evex (Opcode Map38 P66 True (top ▷ (True ↦ 0x3D; False ↦ 0x39))) Zmm Unmasked Full
+      to a (Register b)
+
+law extreme_lanes
+  ∀ top : Bool, to : 0‥31, a : 0‥31. d.vector_instruction (extreme_lanes top to a b)
+      = Some (Evex name 512 0 False [d.Whole to, d.Whole a, d.Whole b] [])
+      where b    = (to + a) mod 32,
+            name = top ▷ (True ↦ "vpmaxsq"; False ↦ "vpminsq")
+
+MaskMath = Kandw ⊎ Kandnw ⊎ Korw
+
+mask_math : MaskMath × ℤ × ℤ × ℤ → Code
+  op, to, a, b ↦ vex (Opcode Map0f NoPrefix False (op ▷ (Kandw ↦ 0x41; Kandnw ↦ 0x42; Korw ↦ 0x45)))
+      True to a (Register b)
+
+law mask_math
+  ∀ op : MaskMath, to : 0‥7, a : 0‥7, b : 0‥7. d.vector_instruction (mask_math op to a b)
+      = Some (Vex name True [d.Whole to, d.Whole a, d.Whole b])
+      where name = op ▷ (Kandw ↦ "kandw"; Kandnw ↦ "kandnw"; Korw ↦ "korw")
+
+widened_lanes : Bool × Bool × (0‥2) × ℤ × Operand → Code
+  wide, signed, step, to, from ↦ wide ▷ (
+      True  ↦ evex instruction Zmm Unmasked (Part (8 * 2^step)) to 0 from;
+      False ↦ vex instruction True to 0 from)
+      where start       = signed ▷ (True ↦ 0x20; False ↦ 0x30),
+            instruction = Opcode Map38 P66 False (start + (step ▷ (0 ↦ 2; 1 ↦ 4; _ ↦ 5)))
+
+law widened_lanes
+  ∀ signed : Bool, step : 0‥2, to : 0‥15, base : 0‥15. every d.offsets (n ↦
+      d.vector_instruction (widened_lanes False signed step to (Memory base n))
+              = Some (Vex name True [d.Whole to, d.At base n])
+          ∧ d.vector_instruction (widened_lanes True signed step to (Memory base n))
+              = Some (Evex name 512 0 False [d.Whole to, d.At base n] []))
+      where name = (signed ▷ (True ↦ "vpmovsx"; False ↦ "vpmovzx"))
+                ⧺ (step ▷ (0 ↦ "bq"; 1 ↦ "wq"; _ ↦ "dq"))
+  ∀ to : 0‥15, from : 0‥15. d.vector_instruction (widened_lanes False False 0 to (Register from))
+          = Some (Vex "vpmovzxbq" True [d.Whole to, d.Whole from])
+      ∧ d.vector_instruction (widened_lanes True False 0 to (Register from))
+          = Some (Evex "vpmovzxbq" 512 0 False [d.Whole to, d.Whole from] [])
+
+narrowed_lanes : (0‥2) × Operand × ℤ → Code
+  step, to, from ↦ evex (Opcode Map38 Pf3 False (0x30 + (step ▷ (0 ↦ 2; 1 ↦ 4; _ ↦ 5)))) Zmm
+      Unmasked (Part (8 * 2^step)) from 0 to
+
+law narrowed_lanes
+  ∀ step : 0‥2, from : 0‥31, base : 0‥15. every d.offsets (n ↦
+      d.vector_instruction (narrowed_lanes step (Memory base n) from)
+          = Some (Evex name 512 0 False [d.At base n, d.Whole from] []))
+      where name = step ▷ (0 ↦ "vpmovqb"; 1 ↦ "vpmovqw"; _ ↦ "vpmovqd")
+
+permuted_lanes : ℤ × ℤ × ℤ → Code
+  to, order, from ↦ evex (Opcode Map38 P66 True 0x36) Zmm Unmasked Full to order (Register from)
+
+law permuted_lanes
+  ∀ to : 0‥31, order : 0‥31. d.vector_instruction (permuted_lanes to order from)
+      = Some (Evex "vpermq" 512 0 False [d.Whole to, d.Whole order, d.Whole from] [])
+      where from = 31 - to
+
+turned_lanes : ℤ × ℤ → Code
+  to, from ↦ vex_byte (Opcode Map3a P66 True 0x00) True to 0 (Register from) 0x1B
+
+law turned_lanes
+  ∀ to : 0‥15, from : 0‥15. d.vector_instruction (turned_lanes to from)
+      = Some (Vex "vpermq" True [d.Whole to, d.Whole from, d.Whole 27])
