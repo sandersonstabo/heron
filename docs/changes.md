@@ -168,6 +168,11 @@
   used to go through the queue of scripts first. Reading a file of 1.6 million
   lines with `line` takes about 40% less processor time, and printing 200,000
   short texts about a quarter less. Scripts still take turns in the same order.
+- Functions that call themselves are faster in release builds. Once a number is
+  known to be small, the calls inside pass it on without checking again, and
+  small functions hold a few levels of themselves, so fewer real calls are
+  left. Most recursive functions that count or add take 30 to 50% fewer cycles.
+  Numbers of any size still work as before.
 
 ## 0.3.0
 
