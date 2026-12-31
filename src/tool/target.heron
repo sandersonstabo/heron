@@ -1,16 +1,60 @@
-gives Target ⊎, target_named, system_named, on_system, chosen, target_flags
+gives Target ⊎, target_named, system_named, on_system, chosen, target_flags, host_system, settled,
+    home_words, foreign
 
 use data/list (flatten, try_map)
 use machine/features
 use names/similar (closest)
 use std/data/list (find_first)
-use std/text/text (split, without_start)
+use std/system/path (extension)
+use std/text/text (ends_with, holds, split, starts_with, without_start)
 
-Target = Native ⊎ Explicit Features
+Target = Native ⊎ Explicit Features ⊎ Placed Features
 
 chosen : Target × Features → Features
-  Native, host        ↦ host
-  Explicit target, _  ↦ target
+  Native, host           ↦ host
+  Explicit target, host  ↦ on (system_of host) target
+  Placed target, _       ↦ target
+
+host_system : 𝟙 → Task System needs read
+  () ⇒
+    name ← "/proc/sys/kernel/ostype" @ read ▷ (✗ _ ↦ "")
+    ! starts_with name "Windows" ▷ (True ↦ Windows; False ↦ Linux)
+
+settled : Features × Text → Text
+  target, output ↦ on Windows target = target ∧ extension output = "" ▷ (
+      True  ↦ output ⧺ ".exe";
+      False ↦ output)
+
+home_words : System × List Text → List Text
+  Windows, "run" ∷ words  ↦ "run" ∷ up_to_program words
+  Windows, "dev" ∷ words  ↦ "dev" ∷ up_to_program words
+  Windows, words          ↦ map words home_path
+  _, words                ↦ words
+
+up_to_program : List Text → List Text
+  []         ↦ []
+  w ∷ words  ↦ starts_with w "--" ▷ (
+      True  ↦ w ∷ up_to_program words;
+      False ↦ home_path w ∷ words)
+
+home_path : Text → Text
+  w ↦ join (split w "\\") "/" ▷ (path ↦
+      split path "/" ▷ (
+          "" ∷ "" ∷ rest ↦ "/UNC/" ⧺ join rest "/";
+          drive ∷ _      ↦ is_drive drive ▷ (True ↦ "/" ⧺ path; False ↦ path);
+          []             ↦ path))
+
+is_drive : Text → Bool
+  w ↦ scalars w = 2 ∧ ends_with w ":"
+
+foreign : Features × System → Text
+  target, host ↦ "[TARGET_FOREIGN]: this program is for " ⧺ system_name (system_of target)
+      ⧺ ", and this computer runs " ⧺ system_name host
+      ⧺ ". Build it with `heron build` and run it there\n"
+
+system_name : System → Text
+  Linux    ↦ "Linux"
+  Windows  ↦ "Windows"
 
 v2     = [Sse42, Cx16, Lahf, Popcnt]
 v3     = v2 ⧺ [Avx2, Bmi1, Bmi2, F16c, Fma, Lzcnt, Movbe]
@@ -30,14 +74,14 @@ systems = [("linux-x86-64", Linux), ("windows-x86-64", Windows)]
 
 system_named : Text → Target ✗ Text
   w ↦ find_first systems (name, _ ↦ name = w) ▷ (
-      Some (_, system) ↦ Explicit (on system x86_64);
+      Some (_, system) ↦ Placed (on system x86_64);
       None             ✗ "[TARGET_UNKNOWN]: unknown target `" ⧺ w ⧺ "`. Heron builds for "
           ⧺ join (map systems (name, _ ↦ "`" ⧺ name ⧺ "`")) ", " ⧺ "\n")
 
 on_system : Text × Text → Target ✗ Text
   system, cpu ↦ (system_named system, target_named cpu) ▷ (
-      Explicit base, Explicit found ↦ Explicit (on (system_of base) found);
-      _, _                          ✗ "[TARGET_UNKNOWN]: --features=native follows this machine, so it cannot go with --target\n")
+      Placed base, Explicit found ↦ Placed (on (system_of base) found);
+      _, _                        ✗ "[TARGET_UNKNOWN]: --features=native follows this machine, so it cannot go with --target\n")
 
 target_flags : Features → List Text
   target  ↦ []                    when ¬ is_generic target
@@ -73,12 +117,28 @@ test target_named from "x86-64 psABI microarchitecture levels"
   "avx2,bmi2"  ↦ Explicit (features [Bmi2, Avx2])
 
 law on_system
-  ∀ f : Feature. on_system "linux-x86-64" (feature_name f) = target_named (feature_name f)
+  ∀ f : Feature. on_system "linux-x86-64" (feature_name f) = Placed (features [f])
   ∀ system : Text. on_system system "native" ▷ (_ ↦ False; ✗ _ ↦ True)
 
 law system_named
   ∀ name : Text. system_named name ▷ (_ ↦ is_system name; ✗ _ ↦ ¬ is_system name)
       where is_system = (w ↦ w = "linux-x86-64" ∨ w = "windows-x86-64")
+
+law chosen
+  ∀ f : Feature. chosen (Explicit (features [f])) (on Windows x86_64) = on Windows (features [f])
+  ∀ f : Feature. chosen (Placed (features [f])) (on Windows x86_64) = features [f]
+
+law settled
+  ∀ output : Text. settled x86_64 output = output
+  ∀ output : Text. settled (on Windows x86_64) (output ⧺ "a.exe") = output ⧺ "a.exe"
+  ∀ output : Text. settled (on Windows x86_64) output = output ⧺ ".exe"   when extension output = ""
+
+law home_words
+  ∀ words : List Text. home_words Linux words = words
+  ∀ words : List Text. home_words Windows ("run" ∷ "--profile=release" ∷ "C:\\a\\b.heron" ∷ words)
+      = "run" ∷ "--profile=release" ∷ "/C:/a/b.heron" ∷ words
+  ∀ name : Text. home_words Windows ["build", "a\\" ⧺ name, "\\\\host\\" ⧺ name]
+      = ["build", "a/" ⧺ name, "/UNC/host/" ⧺ name]   when ¬ holds name "\\"
 
 law target_flags
   ∀ f : Feature. target_flags (features [f]) ▷ (

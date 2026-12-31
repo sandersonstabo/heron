@@ -5490,6 +5490,14 @@ example : List ℤ → List ℤ
   xs ↦ take xs 4
 ```
 
+## TARGET_FOREIGN
+
+Group: commands
+
+`heron run`, `heron dev` and `heron test` start the program they build, so it has to be for the system the compiler is running on.
+
+Fix: leave `--target` out to run the program here, or use `heron build --target=...` and take the program to a computer with that system.
+
 ## TARGET_UNKNOWN
 
 Group: commands
