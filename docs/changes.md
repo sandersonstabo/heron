@@ -157,6 +157,10 @@
   cycles in two small examples. A loop that builds such a value no longer runs
   first either.
   Calls whose result nobody uses are left out under the same condition.
+- Only the first item of a list after `keep` or `map` is worked out when
+  nothing else of the list is used, as in `keep xs is_good ▷ (x ∷ _ ↦ …)` or
+  `first (keep xs is_good)`. The search stops at the first match: 20 times
+  fewer cycles for one in the first few hundred of 10,000 numbers.
 
 ## 0.3.0
 
