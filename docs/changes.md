@@ -32,6 +32,12 @@
   an array of `ℤ` 2.2 times and loops that change a record 1.9 times.
 - A choice between two short calculations in a loop no longer jumps, so it
   costs the same whether the outcome is easy to predict or not.
+- A function that calls itself twice or more, as walks over trees do, looks
+  for its simplest case before the call. More than half of such calls ended
+  there at once, and those calls are now gone. `fib` takes about 20% fewer
+  cycles.
+- A function sets up room on the stack only on the paths that need it. A path
+  that answers at once, such as the end of a list or a leaf, no longer does.
 - Functions start at multiples of 16 bytes. Where a function landed could make
   the same instructions take 50% longer.
 - Loops over arrays look at the array once instead of at every step. This now
