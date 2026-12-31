@@ -30,6 +30,9 @@
   the compiler can bound, such as a counter that runs towards a limit, are not
   watched at all. Counting loops run about 2.4 times as fast, loops that read
   an array of `ℤ` 2.2 times and loops that change a record 1.9 times.
+- Division, remainders and `and`, `or` and `xor` in loops work on those plain
+  numbers too, and a loop keeps its values away from the register that
+  division needs. Loops that divide take up to 11% fewer cycles.
 - A choice between two short calculations in a loop no longer jumps, so it
   costs the same whether the outcome is easy to predict or not.
 - A function that calls itself twice or more, as walks over trees do, looks
