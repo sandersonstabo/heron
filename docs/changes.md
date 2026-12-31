@@ -135,6 +135,9 @@
   such as making it writable or shortening it, so writing small numbers into
   it takes one instruction. Picking numbers out of an array with `kept` takes
   43% fewer cycles.
+- Loops that keep only some of the items, as `kept` does, work on eight items
+  at a time on processors with AVX-512. Choosing from an array of bytes takes
+  about an eighth of the cycles.
 
 ## 0.3.0
 

@@ -8,8 +8,8 @@ use std/data/bits as bits
 use std/number/ieee (bits_of_ratio)
 use std/number/ieee as ieee
 use machine/lanes (
-    shifted_lanes, LaneShift, widened_lanes, narrowed_lanes, permuted_lanes, turned_lanes,
-    chosen_lanes, compared_lanes, mask_math, MaskMath)
+    shifted_lanes, LaneShift, widened_lanes, narrowed_lanes, gathered_lanes, permuted_lanes,
+    turned_lanes, chosen_lanes, compared_lanes, mask_math, MaskMath)
 use machine/model/state
 use machine/vector (Opcode, Page, Prefix, Mask, Tuple, Width, vex, evex, evex_byte)
 use machine/vector as v
@@ -256,11 +256,20 @@ law parallel
               False ↦ (2^64 + 1) * (2^(8 * 2^step) - 1)));
           _             ↦ False))
       where cpu = idle [(0, 64)] [(80, -1), (88, 5), (96, 7), (104, 9)]
-  ∀ step : 0‥2. parallel (octets (narrowed_lanes step (v.Memory 0 16) 5)) cpu ▷ (
-      Went [] after ↦ word_at after 80 = Some (3 + 2^(8 * 2^step) * 9 + 2^64 - 2^(16 * 2^step));
-      _             ↦ False)
+  ∀ step : 0‥2. every [(Unmasked, 3), (Merge 2, 2^(8 * 2^step) - 1)] (gate, first ↦
+      parallel (octets (narrowed_lanes step gate (v.Memory 0 16) 5)) (with_mask cpu 2 254) ▷ (
+          Went [] after ↦
+              word_at after 80 = Some (first + 2^(8 * 2^step) * 9 + 2^64 - 2^(16 * 2^step));
+          _             ↦ False))
       where cpu = with_vector ((idle [(0, 64)] [(80, -1)]) {room = [(80, 144)]}) 5
                 (3 + 2^64 * 9 + 2^128 * (2^384 - 1))
+  ∀ k : 0‥255. parallel (octets (gathered_lanes 4 3 20)) (with_mask cpu 3 k)
+      = Went []
+          (with_vector (with_mask cpu 3 k) 4
+              (lanes (keep [0, 1, 2, 3, 4, 5, 6, 7] (i ↦ k / 2^i mod 2 = 1))))
+      where lanes = (is ↦ fold (reverse is) 0 (sum, i ↦ sum * 2^64 + 2^63 + i)),
+            cpu   =
+                with_vector (with_vector (idle [] []) 4 (-1)) 20 (lanes [0, 1, 2, 3, 4, 5, 6, 7])
   ∀ x : 1‥5. parallel (octets (permuted_lanes 1 2 3)) wide
           = Went [] (with_vector wide 1 (9 + 2^64 * 6 + x * ((2^512 - 2^128) / (2^64 - 1))))
       ∧ parallel (octets (turned_lanes 1 3)) half
@@ -369,11 +378,13 @@ applied : Instruction × Cpu → Step
           ∧ (op ∈ 0x20‥0x25 ∨ op ∈ 0x30‥0x35)
           ∧ (op mod 16 = 2 ∨ op mod 16 = 4 ∨ op mod 16 = 5)
       where width = narrow_width op
-  Instruction (Opcode Map38 Pf3 False op) 512 from 0 to 0 False rest, cpu                     ↦
+  Instruction (Opcode Map38 P66 True 0x8B) 512 from 0 (Whole to) gate True rest, cpu          ↦
+      Went rest (with_vector cpu to (gathered 8 (mask cpu gate) (vector cpu from)))
+  Instruction (Opcode Map38 Pf3 False op) 512 from 0 to gate False rest, cpu                  ↦
       address cpu to ▷ (
-          Some at ↦ stored_at cpu at 8 width (-1) (joined_items 8 width (vector cpu from)) ▷ (
-              Some after ↦ Went rest after;
-              None       ↦ lost);
+          Some at ↦ stored_at cpu at 8 width (gate = 0 ▷ (True ↦ 255; False ↦ mask cpu gate))
+                  (joined_items 8 width (vector cpu from))
+              ▷ (Some after ↦ Went rest after; None ↦ lost);
           None    ↦ lost)
       when op = 0x32 ∨ op = 0x34 ∨ op = 0x35
       where width = narrow_width op
@@ -629,6 +640,11 @@ spread_items : ℤ × (8‥32) × Bool × ℤ → ℤ
 joined_items : ℤ × (8‥32) × ℤ → ℤ
   n, _, _      ↦ 0   when n ≤ 0
   n, width, x  ↦ x mod 2^width + 2^width * joined_items (n - 1) width (x / 2^64)
+
+gathered : ℤ × ℤ × ℤ → ℤ
+  n, _, _       ↦ 0   when n ≤ 0
+  n, active, x  ↦ active mod 2 = 0 ▷ (True ↦ rest; False ↦ x mod 2^64 + 2^64 * rest)
+      where rest = gathered (n - 1) (active / 2) (x / 2^64)
 
 merged_bytes : ℤ × ℤ × ℤ → ℤ
   active, yes, no ↦ (yes ∧ take) ∨ (no ∧ (2^256 - 1 - take))   where take = spread 32 8 active

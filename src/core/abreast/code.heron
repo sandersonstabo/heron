@@ -19,14 +19,16 @@ use machine/link (laid_out)
 use machine/model (Cpu, Ran)
 use machine/model as model
 use machine/program (Program, called)
+use machine/scalar (gathered_bits)
 use machine/settle (fixed_piece)
 use data/table (Table, find)
 use machine/lanes
 use machine/vector
 
-Mode  = Mode {reach : 20‥40, known : 16‥40, chunk : ℤ}
-Group = Group {row : ℤ, layout : ℤ, spot : Linear, base : ℤ, is_forward : Bool}
-Site  = Site {
+Mode   = Mode {reach : 20‥40, known : 16‥40, chunk : ℤ}
+Group  = Group {row : ℤ, layout : ℤ, spot : Linear, base : ℤ, course : Course}
+Course = Forward ⊎ Backward ⊎ Behind {index : ℤ, unit : 1‥2, gate : ℤ}
+Site   = Site {
     wide : Bool,
     mode : Mode,
     plan : Plan,
@@ -34,7 +36,7 @@ Site  = Site {
     groups : List Group,
     sizes : Slots ℤ,
     out : ℤ}
-Gen   = Gen {
+Gen    = Gen {
     code : List Code,
     homes : Slots ℤ,
     lasting : List ℤ,
@@ -78,6 +80,7 @@ Trial = Trial {
     oddity : ℤ,
     is_same_row : Bool,
     is_dependent : Bool,
+    is_turned : Bool,
     seed : ℤ}
 Found = Untaken ⊎ Helped ⊎ Broken Text ⊎ Reached ℤ State Cpu
 
@@ -101,16 +104,22 @@ trial_from : ℤ × ℤ → Trial
               False ↦ n mod 17 = 6 ▷ (
                   True  ↦ 2^50;
                   False ↦ loop.step < 0 ▷ (True ↦ n mod 23; False ↦ n * 3 mod 13 - 3)))),
-      total = n mod 13 = 4 ▷ (True ↦ 2^62 - 1 - n; False ↦ n * 31 mod 50 - 25),
+      total = n mod 13 = 4 ▷ (
+          True  ↦ 2^62 - 1 - n;
+          False ↦ is_packing ▷ (True ↦ n mod 4; False ↦ n * 31 mod 50 - 25)),
       oddity = n mod 5 = 0 ▷ (True ↦ n / 5 mod 8; False ↦ -1),
       is_same_row = first = 0 ∧ n mod 7 = 2,
-      is_dependent = has [28, 29, 36] which,
+      is_dependent = has [28, 29, 36, 49, 50, 51] which,
+      is_turned = n mod 4 > 1,
       seed = n * 37}
-      where first  = has [15, 16, 40] which ∨ n mod 2 = 0 ▷ (True ↦ 4 + n / 3 mod 6; False ↦ 0),
-            second = n mod 4 = 1 ∧ ¬ has [16, 17, 25, 40] which ▷ (
+      where is_packing = which ≥ 43,
+            first      = has [15, 16, 40, 46] which ∨ n mod 2 = 0 ▷ (
+                True  ↦ 4 + n / 3 mod 6;
+                False ↦ 0),
+            second     = n mod 4 = 1 ∧ ¬ (is_packing ∨ has [16, 17, 25, 40] which) ▷ (
                 True  ↦ 0;
                 False ↦ 4 + n * 5 / 7 mod 6),
-            loop   = sample_loop which first second
+            loop       = sample_loop which first second
 
 items_for : Trial × ℤ × ℤ → List ℤ
   t, layout, salt ↦ map (range 0 (room_for - 1)) (j ↦
@@ -151,7 +160,7 @@ started_at : Trial → State
       words = fold
           [
               (index, t.loop.is_raw ▷ (True ↦ t.from; False ↦ small t.from)),
-              (8, t.total = no_number ▷ (True ↦ stranger; False ↦ small t.total)),
+              (t.loop.total, t.total = no_number ▷ (True ↦ stranger; False ↦ small t.total)),
               (10, small (3 - t.known)),
               (12, small t.to),
               (13, t.to),
@@ -191,8 +200,8 @@ place_of_row : ℤ → ℤ
   name ↦ 0x20000 + 0x1000 * name
 
 ran_loop : Trial → Found
-  t ↦ number_loop (cpu.features [t.wide ▷ (True ↦ Avx512f; False ↦ Avx2)]) 90 t.loop.params
-          t.loop.body (homes t) 0
+  t ↦ number_loop (cpu.features (t.wide ▷ (True ↦ [Avx512f, Bmi2]; False ↦ [Avx2]))) 90
+          t.loop.params t.loop.body (homes t) 0
       ▷ (None ↦ Untaken; Some (code, _, _) ↦ ran_code t (then code give_back))
 
 ran_code : Trial × Code → Found
@@ -215,13 +224,19 @@ helpers = [
 
 homes : Trial → List Held
   t ↦ [
-      Held {var = 2, reg = rdi, slot = -1},
+      Held {var = 2, reg = first_home t, slot = -1},
       Held {var = 4, reg = rsi, slot = -1},
       Held {var = t.loop.is_raw ▷ (True ↦ 7; False ↦ 6), reg = rdx, slot = -1},
-      Held {var = 8, reg = r8, slot = -1},
+      Held {var = t.loop.total, reg = total_home t, slot = -1},
       Held {var = 10, reg = -1, slot = 2},
       Held {var = t.loop.is_raw ▷ (True ↦ 13; False ↦ 12), reg = r9, slot = -1},
       Held {var = 14, reg = -1, slot = 3}]
+
+first_home : Trial → ℤ
+  t ↦ t.is_turned ▷ (True ↦ r8; False ↦ rdi)
+
+total_home : Trial → ℤ
+  t ↦ t.is_turned ▷ (True ↦ rdi; False ↦ r8)
 
 before : Trial → Cpu
   t ↦ (model.idle
@@ -229,10 +244,10 @@ before : Trial → Cpu
           (rsp, stack_at),
           (r13, 0x22000),
           (r14, 0x30000),
-          (rdi, place_of_row 2),
+          (first_home t, place_of_row 2),
           (rsi, second_place t),
           (rdx, word 6 + word 7),
-          (r8, word 8),
+          (total_home t, word t.loop.total),
           (r9, t.loop.is_raw ▷ (True ↦ word 13; False ↦ word 12))]
       ([(stack_at + 8, word 10), (stack_at + 16, word 14), (0x2FF80, 0x800)]
           ⧺ flatten (map state.rows (row ↦ row_words (place_of_row row.name) row))))
@@ -267,11 +282,11 @@ is_state : Trial × State × Cpu → Bool
   t, state, after ↦ signed_word (model.register after rdx) = word (t.loop.is_raw ▷ (
           True  ↦ 7;
           False ↦ 6))
-      ∧ signed_word (model.register after r8) = word 8
+      ∧ signed_word (model.register after (total_home t)) = word t.loop.total
       ∧ model.word_at after (stack_at + 8) = Some (word 10 mod 2^64)
       ∧ model.word_at after (stack_at + 16) = Some (word 14 mod 2^64)
       ∧ model.register after rsp = stack_at
-      ∧ model.register after rdi = place_of_row 2
+      ∧ model.register after (first_home t) = place_of_row 2
       ∧ model.register after rsi = second_place t
       ∧ every state.rows (row ↦ every (row_words (place_of_row row.name) row) (at, x ↦
           model.word_at after at = Some (x mod 2^64)))
@@ -307,6 +322,7 @@ is_too_large : ℤ → Bool
 law ran_loop
   ∀ which : 0‥36, n : 0‥53. is_right t (ran_loop t)    where t = trial_from which n
   ∀ which : 37‥42, n : 0‥53. is_right t (ran_loop t)   where t = trial_from which n
+  ∀ which : 43‥52, n : 0‥53. is_right t (ran_loop t)   where t = trial_from which n
 
 live_in : Term → List ℤ
   Alive live _  ↦ live
@@ -323,7 +339,8 @@ fits : Mode × Plan → Bool
       ∧ every plan.endings (end ↦ end ▷ (
           Grows _ n c  ↦ (size_of sizes n + absolute c) * mode.chunk ≤ 2^61;
           Tops _ _ n c ↦ size_of sizes n + absolute c < 2^61;
-          Moves _ _    ↦ True))
+          Moves _ _    ↦ True;
+          Packs _ _    ↦ True))
       ∧ every plan.writes (w ↦ size_of sizes w.node + absolute w.plus < 2^61)
       where sizes = sizes_in mode plan
 
@@ -429,13 +446,13 @@ generated : Features × Mode × Plan × List ℤ × List Held × ℤ → Maybe (
                   sequence (map (reverse bases) pop),
                   load rcx rsp (8 * #groups),
                   sequence
-                      (map (keep groups (g ↦ g.is_forward)) (g ↦
+                      (map (keep groups (g ↦ g.course = Forward)) (g ↦
                           scaled_address g.base g.base rcx (scale_of g.layout) 0)),
                   negate rcx,
                   Mark again,
                   sequence (reverse made.code),
                   sequence
-                      (map (keep groups (g ↦ ¬ g.is_forward)) (g ↦
+                      (map (keep groups (g ↦ g.course = Backward)) (g ↦
                           subtract_constant g.base (width * width_of g.layout))),
                   add_constant rcx width,
                   GoIf not_equal again,
@@ -455,6 +472,7 @@ generated : Features × Mode × Plan × List ℤ × List Held × ℤ → Maybe (
       when every atoms (v ↦ reg held v ≥ 0)
           ∧ every plan.spots (_, _, spot ↦ is_plain plan spot)
           ∧ every plan.writes (w ↦ wide ∨ w.layout = 0)
+          ∧ (indexes = [] ∨ cpu.has target Bmi2 ∧ cpu.has target Popcnt)
           ∧ every (symbols ⧺ growing) (v ↦ ¬ any rows (r, _ ↦ r = v))
           ∧ #groups ≤ 6
           ∧ made.high > made.peak
@@ -481,10 +499,13 @@ generated : Features × Mode × Plan × List ℤ × List Held × ℤ → Maybe (
             growing      = flatten (map changing (end ↦ end ▷ (
                 Grows v _ _  ↦ [v];
                 Tops v _ _ _ ↦ [v];
-                Moves _ _    ↦ []))),
+                _            ↦ []))),
             atoms        = distinct (symbols ⧺ map rows (r, _ ↦ r) ⧺ growing),
             (warm, held) = warmed before (map atoms (v ↦ Var v)) live,
-            groups       = grouped plan plan.spots pool [],
+            indexes      = flatten (map plan.writes (w ↦ w.packing ▷ (
+                Following index _ _ ↦ [reg held index];
+                _                   ↦ []))),
+            groups       = grouped plan held plan.spots (keep pool (r ↦ ¬ has indexes r)) [],
             bases        = map groups (g ↦ g.base),
             site         = Site {
                 wide,
@@ -520,6 +541,7 @@ param_of : Ending → ℤ
   Moves v _     ↦ v
   Grows v _ _   ↦ v
   Tops v _ _ _  ↦ v
+  Packs v _     ↦ v
 
 saved_home : List Held × List Held × ℤ → Code
   before, held, v ↦ home.slot ≥ 0 ∧ ¬ is_lane home.slot ▷ (
@@ -624,20 +646,30 @@ cell_address : ℤ × ℤ → Code
           1 ↦ scaled_address rax rax rcx 0 (-1);
           _ ↦ scaled_address rax rax rcx 1 (-2))))
 
-grouped : Plan × List (ℤ × ℤ × Linear) × List ℤ × List Group → List Group
-  plan, (r, layout, spot) ∷ rest, b ∷ bases, found  ↦
+grouped : Plan × List Held × List (ℤ × ℤ × Linear) × List ℤ × List Group → List Group
+  plan, held, (r, layout, spot) ∷ rest, b ∷ bases, found  ↦
       any found (g ↦ g.row = r ∧ g.spot.parts = spot.parts) ▷ (
-          True  ↦ grouped plan rest (b ∷ bases) found;
-          False ↦ grouped plan rest bases
+          True  ↦ grouped plan held rest (b ∷ bases) found;
+          False ↦ grouped plan held rest bases
               (found
-                  ⧺ [Group {row = r, layout, spot, base = b, is_forward = is_forward plan spot}]))
-  _, _, _, found  ↦ found
+                  ⧺ [Group {row = r, layout, spot, base = b, course = course_of plan held r spot}]))
+  _, _, _, _, found  ↦ found
+
+course_of : Plan × List Held × ℤ × Linear → Course
+  plan, held, r, spot ↦ flatten (map plan.writes (w ↦ w.packing ▷ (
+          Following index unit (Some gate) ↦ [Behind {index = reg held index, unit, gate}]
+              when w.row = r;
+          _                                ↦ [])))
+      ▷ (
+          course ∷ _ ↦ course;
+          []         ↦ is_forward plan spot ▷ (True ↦ Forward; False ↦ Backward))
 
 place_of : Site × ℤ × Linear → Operand × Bool
   site, r, spot ↦ keep site.groups (g ↦ g.row = r ∧ g.spot.parts = spot.parts) ▷ (
-      g ∷ _ ↦ (cells ↦ g.is_forward ▷ (
-          True  ↦ (Indexed g.base rcx (scale_of g.layout) (cells * width_of g.layout), True);
-          False ↦ (Memory g.base ((cells + 1 - lanes_in site) * width_of g.layout), False)))
+      g ∷ _ ↦ (cells ↦ g.course ▷ (
+          Forward      ↦ (Indexed g.base rcx (scale_of g.layout) (cells * width_of g.layout), True);
+          Backward     ↦ (Memory g.base ((cells + 1 - lanes_in site) * width_of g.layout), False);
+          Behind _ _ _ ↦ (Memory g.base 0, True)))
           ((spot.plus - g.spot.plus) / 2);
       []    ↦ (Memory rsp 0, True))
 
@@ -654,10 +686,11 @@ first_gen : Site → Gen
       code = [],
       homes = Vacant,
       lasting = (site.plan.stop ▷ (Some n ↦ [n]; None ↦ [])) ⧺ map site.plan.writes (w ↦ w.node)
+          ⧺ flatten (map site.plan.endings (end ↦ end ▷ (Packs _ gate ↦ [gate]; _ ↦ [])))
           ⧺ flatten (map site.plan.endings (end ↦ end ▷ (
               Grows _ n _  ↦ [n];
               Tops _ _ n _ ↦ [n];
-              Moves _ _    ↦ []))),
+              _            ↦ []))),
       free = range 0 (highest site),
       gates = [2, 3, 4, 5, 6, 7],
       constants = [],
@@ -813,6 +846,9 @@ made_node : Site × ℤ × Node × Gen → Gen
 gate_number : ℤ → 0‥15
   r ↦ r mod 16
 
+real_gate : ℤ → 1‥7
+  r ↦ (r - first_gate - 1) mod 7 + 1
+
 given_back : Gen × ℤ → Gen
   g, r ↦ r ≥ first_gate ▷ (
       True  ↦ g {gates = r - first_gate ∷ g.gates};
@@ -952,9 +988,12 @@ written : Site × Gen × Write → Gen
   site, g, w ↦ place_of site w.row w.spot
       ▷ (to, forward ↦ released
           (released
-              (emitted g4 (then3 ready turn (w.layout = 0 ▷ (
-                  True  ↦ saved_lane site to y;
-                  False ↦ narrowed_lanes (step_of_layout w.layout) to y))))
+              (emitted g4 (then3 ready turn (courses ▷ (
+                  Behind index unit gate ∷ _ ↦
+                      packed_behind w.layout to index unit (real_gate (home g gate)) spare y;
+                  _                          ↦ w.layout = 0 ▷ (
+                      True  ↦ saved_lane site to y;
+                      False ↦ narrowed_lanes (step_of_layout w.layout) Unmasked to y)))))
               spare True)
           x is_own
           where (turn, g4) = forward ▷ (
@@ -967,7 +1006,19 @@ written : Site × Gen × Write → Gen
             ready           = untag ▷ (
                 True  ↦ shifted_lanes site.wide Vpsrlq spare x 1;
                 False ↦ Nothing),
-            y0              = untag ▷ (True ↦ spare; False ↦ x)
+            y0              = untag ▷ (True ↦ spare; False ↦ x),
+            courses         = map (keep site.groups (g ↦ g.row = w.row)) (g ↦ g.course)
+
+packed_behind : ℤ × Operand × ℤ × (1‥2) × (1‥7) × ℤ × ℤ → Code
+  layout, to, index, unit, gate, spare, from ↦ sequence [
+      gathered_lanes spare gate from,
+      mask_to_word rax gate,
+      gathered_bits rax rax rax,
+      word_to_mask 1 rax,
+      narrowed_lanes (step_of_layout layout) (Merge 1) to spare,
+      counted_ones rax rax,
+      to ▷ (Memory base _ ↦ scaled_address base base rax (step_of_layout layout) 0; _ ↦ Nothing),
+      scaled_address index index rax (unit - 1) 0]
 
 gathered : Site × Gen × Ending → Gen
   site, g, Grows v n _     ↦ emitted (after {steady = (-v - 1, r) ∷ after.steady})
@@ -1035,6 +1086,7 @@ finished : Site × Gen × List Held × Ending → Code
               True  ↦ Nothing;
               False ↦ then (multiply_constant rcx rax c) (add (reg held v) rcx)))
           (unloaded site made v (at ↦ then (load rcx rsp at) (add (reg held v) rcx)));
+      Packs _ _      ↦ Nothing;
       Tops v top _ _ ↦ unloaded site made v (at ↦ sequence [
           load rcx rsp at,
           compare rcx (reg held v),
