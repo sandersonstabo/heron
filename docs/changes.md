@@ -164,6 +164,10 @@
 - Loops over arrays of floats that run eight at a time move fewer counters and
   read straight into the calculation. Multiplying matrices takes 19% fewer
   instructions.
+- A script that runs alone goes straight on to its next step, where every step
+  used to go through the queue of scripts first. Reading a file of 1.6 million
+  lines with `line` takes about 40% less processor time, and printing 200,000
+  short texts about a quarter less. Scripts still take turns in the same order.
 
 ## 0.3.0
 
