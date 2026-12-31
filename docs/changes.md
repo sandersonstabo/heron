@@ -161,6 +161,9 @@
   nothing else of the list is used, as in `keep xs is_good ▷ (x ∷ _ ↦ …)` or
   `first (keep xs is_good)`. The search stops at the first match: 20 times
   fewer cycles for one in the first few hundred of 10,000 numbers.
+- Loops over arrays of floats that run eight at a time move fewer counters and
+  read straight into the calculation. Multiplying matrices takes 19% fewer
+  instructions.
 
 ## 0.3.0
 

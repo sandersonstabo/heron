@@ -21,7 +21,7 @@ use std/number/ieee (bits_of_ratio, wide)
 use data/table (find)
 use machine/vector
 
-Step  = Fetch ℤ Spot ⊎ Work Text ℤ ℤ ℤ ⊎ Save Spot ℤ
+Step  = Fetch ℤ Spot ⊎ Work Text ℤ ℤ ℤ ⊎ Fused Text ℤ ℤ Spot ⊎ Save Spot ℤ
 Spot  = Spot {data : ℤ, index : ℤ, disp : ℤ}
 Limit = Limit {index : ℤ, offset : ℤ, size : ℤ, margin : ℤ}
 Trace = Trace {
@@ -220,7 +220,7 @@ is_somewhere : List Held × Atom → Bool
   held, a ↦ source_of held a ▷ (Loc _ ↦ True; Fix _ ↦ True; Unplaced _ ↦ False)
 
 generated : Features × Count × Trace × List Held × ℤ → Maybe (Code × ℤ × ℤ)
-  target, count, p, held, next ↦ Some (
+  target, count, p, held, next  ↦ Some (
       sequence [
           turns_left count held,
           sequence (map p.limits (x ↦ within x held slow)),
@@ -234,12 +234,16 @@ generated : Features × Count × Trace × List Held × ℤ → Maybe (Code × �
                   sequence (map p.outer (a, to ↦ spread_from held a to wide)),
                   compare_constant rax width,
                   GoIf less tail,
+                  move rcx rax,
+                  and_constant rcx (-width),
+                  subtract rax rcx,
+                  sequence (map resting (v, n ↦ moved_by (reg held v) n)),
+                  add rcx (reg held lead),
                   Mark again,
-                  sequence (map p.steps (step ↦ worked step held wide Unmasked Unmasked)),
-                  sequence (map p.moves (v, n ↦ add_constant (reg held v) (n * width))),
-                  subtract_constant rax width,
-                  compare_constant rax width,
-                  GoIf greater_equal again,
+                  sequence (map (fused p.steps) (step ↦ worked step held wide Unmasked Unmasked)),
+                  sequence (map indexes (v ↦ add_constant (reg held v) width)),
+                  compare (reg held lead) rcx,
+                  GoIf not_equal again,
                   Mark tail,
                   wide ▷ (True ↦ ending p held done; False ↦ Nothing),
                   Mark done,
@@ -247,14 +251,83 @@ generated : Features × Count × Trace × List Held × ℤ → Maybe (Code × �
           Mark slow],
       slow,
       next + 4)
-      where wide  = cpu.has target Avx512bw,
-            width = wide ▷ (True ↦ 8; False ↦ 4),
-            slow  = next,
-            again = next + 1,
-            tail  = next + 2,
-            done  = next + 3,
-            all   = spots p.steps,
-            saved = spots (keep p.steps is_save)
+      when indexes ≠ []
+      where all     = spots p.steps,
+            indexes = distinct (map all (s ↦ s.index)),
+            lead    = indexes ▷ (v ∷ _ ↦ v; [] ↦ 0),
+            resting = keep p.moves (v, _ ↦ ¬ has indexes v),
+            wide    = cpu.has target Avx512bw,
+            width   = wide ▷ (True ↦ 8; False ↦ 4),
+            slow    = next,
+            again   = next + 1,
+            tail    = next + 2,
+            done    = next + 3,
+            saved   = spots (keep p.steps is_save)
+  _, _, _, _, _                 ↦ None
+
+moved_by : ℤ × ℤ → Code
+  to, 1   ↦ add to rcx
+  to, -1  ↦ subtract to rcx
+  to, n   ↦ sequence [push rax, multiply_constant rax rcx n, add to rax, pop rax]
+
+fused : List Step → List Step
+  Fetch to spot ∷ rest  ↦ fused rest ▷ (done ↦ folded_in to spot done ▷ (
+      Some steps ↦ steps;
+      None       ↦ Fetch to spot ∷ done))
+  step ∷ rest           ↦ step ∷ fused rest
+  []                    ↦ []
+
+law fused
+  ∀ a : 0‥2, b : 0‥2, c : 0‥2, d : 0‥3, first : Bool, last : 0‥3.
+      cells_after (fused steps) = cells_after steps
+      where place = (n ↦ Spot {data = 0, index = n, disp = 0}),
+            save  = Save (place 0) 1,
+            steps = Fetch 0 (place 0) ∷ (first ▷ (True ↦ [save]; False ↦ []))
+                ⧺ [Work "%f64:-" 2 a b, Work "%f64:+" 3 c d, Save (place 1) last, Save (place 2) 3]
+  ∀ a : 0‥2, b : 0‥2. any (fused [Fetch 0 (Spot 0 0 0), Work "%f64:-" 2 a b]) (
+          Fused _ _ _ _ ↦ True;
+          _             ↦ False)
+      = (b = 0 ∧ a ≠ 0)
+
+cells_after : List Step → List ℤ
+  steps ↦ map [0, 1, 2] (n ↦ number_in cells n)
+      where (_, cells) = fold steps (numbers [5, 11, 23, 47], numbers [101, 211, 431]) after_step
+
+numbers : List ℤ → Slots ℤ
+  xs ↦ fold (list.numbered xs) Vacant (table, (n, x) ↦ with_slot table n x)
+
+number_in : Slots ℤ × ℤ → ℤ
+  table, n ↦ slot_for table n ▷ (Some x ↦ x; None ↦ 0)
+
+after_step : (Slots ℤ × Slots ℤ) × Step → Slots ℤ × Slots ℤ
+  (lanes, cells), Fetch to spot      ↦ (with_slot lanes to (number_in cells spot.index), cells)
+  (lanes, cells), Save spot from     ↦ (lanes, with_slot cells spot.index (number_in lanes from))
+  (lanes, cells), Work p to a b      ↦
+      (with_slot lanes to (combined p (number_in lanes a) (number_in lanes b)), cells)
+  (lanes, cells), Fused p to a spot  ↦
+      (with_slot lanes to (combined p (number_in lanes a) (number_in cells spot.index)), cells)
+
+combined : Text × ℤ × ℤ → ℤ
+  "%f64:-", x, y  ↦ x - y
+  _, x, y         ↦ x + 2 * y
+
+folded_in : ℤ × Spot × List Step → Maybe (List Step)
+  lane, spot, Work p to a b ∷ rest  ↦ Some (Fused p to a spot ∷ rest)
+      when b = lane ∧ a ≠ lane ∧ ¬ any rest (step ↦ reads step lane)
+  lane, spot, step ∷ rest           ↦ folded_in lane spot rest ▷ (
+      Some steps ↦ Some (step ∷ steps);
+      None       ↦ None)
+      when ¬ is_save step ∧ ¬ reads step lane
+  _, _, _                           ↦ None
+
+reads : Step × ℤ → Bool
+  Work _ _ a b, lane   ↦ a = lane ∨ b = lane
+  Fused _ _ a _, lane  ↦ a = lane
+  Save _ from, lane    ↦ from = lane
+  Fetch _ _, _         ↦ False
+
+distinct : List ℤ → List ℤ
+  vs ↦ reverse (fold vs [] (found, v ↦ has found v ▷ (True ↦ found; False ↦ v ∷ found)))
 
 ending : Trace × List Held × ℤ → Code
   p, held, done ↦ sequence [
@@ -310,11 +383,17 @@ worked : Step × List Held × Bool × Mask × Mask → Code
   Fetch to spot, held, wide, active, _   ↦ wide ▷ (
       True  ↦ load_512 3 active to (operand spot held);
       False ↦ load_256 True to (operand spot held))
-  Work p to a b, _, wide, _, _           ↦ real_lanes wide
-      (p ▷ ("%f64:+" ↦ Vaddpd; "%f64:-" ↦ Vsubpd; "%f64:*" ↦ Vmulpd; _ ↦ Vdivpd)) to a b
+  Work p to a b, _, wide, _, _           ↦ real_lanes wide (lanes_for p) to a (Register b)
+  Fused p to a spot, held, wide, _, _    ↦ real_lanes wide (lanes_for p) to a (operand spot held)
   Save spot from, held, wide, _, active  ↦ wide ▷ (
       True  ↦ store_512 3 active (operand spot held) from;
       False ↦ store_256 (operand spot held) from)
+
+lanes_for : Text → RealLanes
+  "%f64:+"  ↦ Vaddpd
+  "%f64:-"  ↦ Vsubpd
+  "%f64:*"  ↦ Vmulpd
+  _         ↦ Vdivpd
 
 operand : Spot × List Held → Operand
   Spot data index disp, held ↦ Indexed (reg held data) (reg held index) 3 disp
@@ -327,7 +406,8 @@ Trial = Trial {
     room : ℤ,
     limit : ℤ,
     bounded : Bool,
-    third : Bool}
+    third : Bool,
+    stride : ℤ}
 
 first_word = 0x20000
 words_held = 48
@@ -338,7 +418,7 @@ starting : ℤ → ℤ
 
 line_of : Trial → Term
   t ↦ Alive all (Branch (Compare greater (Var 5) (Word 0)) (Alive all work) (Give [Var 2]))
-      where all    = [21, 19, 17, 15, 9, 5, 3, 2, 1],
+      where all    = [21, 19, 17, 15, 11, 9, 5, 3, 2, 1],
             size   = (v ↦ t.bounded ▷ (True ↦ [Var v]; False ↦ [])),
             stored = Set 30
                 (Prim "%store"
@@ -352,18 +432,22 @@ line_of : Trial → Term
                 (Set 31 (Math "%+" (Var 1) (Word 1))
                     (Set 33 (Math "%+" (Var 3) (Word 1))
                         (Set 35 (Math "%-" (Var 5) (Word 1))
-                            (Goto 7 [Var 31, Var 33, Var 35, Var 30])))),
+                            (Set 37 (Math "%+" (Var 11) (Word t.stride))
+                                (Goto 7 [Var 31, Var 33, Var 35, Var 30, Var 37]))))),
             work   = Set 23 (Prim "%inside" ([Var 2, Var 1, Word 23, Word 0, Var 15] ⧺ size 19))
                 (Set 25 (Prim "%inside" ([Var 8, Var 3, Word 23, Word 8, Var 17] ⧺ size 21))
                     (Set 27 (Math "%f64:*" (Var 9) (Var 25))
                         (Set 29 (Math "%f64:+" (Var 23) (Var 27)) stored)))
 
-homes = map [(1, rdi), (3, rsi), (5, rdx), (2, r8), (15, r9), (17, r10), (19, r11), (21, rbx)]
+homes = map
+        [
+            (1, rdi), (3, rsi), (5, rdx), (2, r8), (15, r9), (17, r10), (19, r11), (21, rbx),
+            (11, rbp)]
         (var, reg ↦ Held {var, reg, slot = -1})
     ⧺ [Held {var = 9, reg = -1, slot = lane_place - 16 + 3}]
 
 ran_line : Features × Trial → Maybe Cpu
-  target, t ↦ element_loop target 7 [1, 3, 5, 2] (line_of t) homes 0 ▷ (
+  target, t ↦ element_loop target 7 [1, 3, 5, 2, 11] (line_of t) homes 0 ▷ (
       None              ↦ None;
       Some (code, _, _) ↦
           laid_out [fixed_piece "s" (then code give_back)] 0x1000 ▷ (fill, places, _ ↦
@@ -387,7 +471,8 @@ before : Trial → Cpu
               (r9, first_word + 8 * store_word),
               (r10, first_word + 8 * t.source),
               (r11, t.room),
-              (rbx, t.limit)]
+              (rbx, t.limit),
+              (rbp, 100)]
           (map (range 0 (words_held - 1)) (n ↦ (first_word + 8 * n, real (starting n)))))
           {room = [(0xF000, 0x10000), (first_word, first_word + 8 * words_held)]})
       3 (real 2)
@@ -421,6 +506,7 @@ is_right : Trial × Cpu → Bool
       ∧ model.register after rsi = (t.from + done) mod 2^64
       ∧ model.register after rdx = (t.turns - done) mod 2^64
       ∧ model.register after rsp = 0x10000
+      ∧ model.register after rbp = (100 + t.stride * done) mod 2^64
       ∧ model.vector after 3 mod 2^64 = real 2
       ∧ every (list.numbered wanted) (n, x ↦
           model.word_at after (first_word + 8 * n) = Some (real x))
@@ -436,7 +522,8 @@ trial_from : ℤ → Trial
       room = 9 + n / 7 mod 8,
       limit = 9 + n / 11 mod 8,
       bounded = n mod 4 ≠ 0,
-      third = n mod 3 = 0}
+      third = n mod 3 = 0,
+      stride = n mod 5 * 2 - 3}
 
 law ran_line
   ∀ n : 0‥399. every [Avx512bw, Avx2] (feature ↦
@@ -456,4 +543,5 @@ long_trial : ℤ → Trial
       room = 20,
       limit = 20,
       bounded = True,
-      third = False}
+      third = False,
+      stride = 7}
