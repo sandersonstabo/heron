@@ -23,7 +23,7 @@ Rule       = Send ℤ Input
            ⊎ Inspect ℤ Projection Input
            ⊎ Entries ℤ Change Input Input
 Change     = Filled ⊎ Replaced
-Projection = Length ⊎ Shelf ℤ ⊎ Stored ℤ ⊎ Picked
+Projection = Shortened ⊎ Length ⊎ Shelf ℤ ⊎ Stored ℤ ⊎ Picked
 Place      = Place {rows : Table (ℤ × ℤ), base : ℤ, top : ℤ, params : List ℤ, results : List ℤ}
 Env        = Env {known : Table Place, place : Place, labels : Slots (List ℤ), tests : Slots Input}
 
@@ -217,6 +217,24 @@ inside : Place × Array Span × Atom × Atom × ℤ → Bool
       Packed layout count _ ↦ layout = n ∧ within (span place facts i) count;
       _                     ↦ False)
 
+is_held : ℤ × Span → Bool
+  n, Between a b  ↦ from_layout (n / 2) ▷ (Between low high ↦ low ≤ a ∧ b ≤ high; _ ↦ False)
+      when n ≥ 9 ∧ n ≤ 19
+  _, _            ↦ False
+
+law is_held
+  ∀ layout : 4‥9, i : -3‥3, j : -3‥3, d : -1‥1.
+      is_held k (Between a b) = (fits a ∧ fits b)
+          ∧ fits (edge i + 0 * d) = is_held k (Between (edge i) (edge i))
+          ∧ ¬ is_held 1 (Between a b)
+          ∧ ¬ is_held k Wide   when a ≤ b
+      where k    = small layout,
+            a    = edge i + d,
+            b    = edge j,
+            fits = (x ↦ item_type layout integer ▷ (
+                Range (Some low) (Some high) ↦ low ≤ x ∧ x ≤ high;
+                _                            ↦ False))
+
 SmallInteger = -4611686018427387904‥4611686018427387903
 
 unconstrained = Env Empty (Place Empty 0 8 [] []) Vacant Vacant
@@ -271,8 +289,11 @@ cell_op : Span × Span × Text × Text × List Atom → Op
 direct : Place × Array Span × Op → Op
   p, f, Prim "%item_at" [a, i, Word 1]    ↦
       cell_op (span p f a) (span p f i) "%item_at" "%inside" [a, i]
-  p, f, Prim "%put_at" [a, i, x, Word 1]  ↦
-      cell_op (span p f a) (span p f i) "%put_at" "%store" [a, i, x]
+  p, f, Prim "%put_at" [a, i, x, Word 1]  ↦ span p f a ▷ (
+      Packed n count _ ↦
+          Prim (within (span p f i) count ▷ (True ↦ "%store"; False ↦ "%put_at")) [a, i, x, Word n]
+          when is_held n (span p f x);
+      row              ↦ cell_op row (span p f i) "%put_at" "%store" [a, i, x])
   p, f, Prim "%size" [a, n]               ↦ span p f a ▷ (
       Packed _ count True ↦ Prim "%known" [Word (small count)];
       Packed k _ _        ↦ Prim "%size" [a, Word k] when n = Word 1;
@@ -319,17 +340,30 @@ law direct
             op                 = Prim name args
   ∀ count : 0‥4, i : -1‥5. direct place cells read = Prim load args
       ∧ direct place cells write = Prim save (args ⧺ [Word 1])
-      ∧ direct place packed write = write
       where place        = Place Empty 0 4 [] [],
             args         = [Var 0, Var 2],
             read         = Prim "%item_at" (args ⧺ [Word 1]),
             write        = Prim "%put_at" (args ⧺ [Word 1, Word 1]),
             index        = Between i i,
             cells        = array_of [Elements low high count, index],
-            packed       = array_of [Packed 9 count True, index],
             (load, save) = 0 ≤ i ∧ i < count ▷ (
                 True  ↦ ("%inside", "%store");
                 False ↦ ("%item_at", "%put_at"))
+  ∀ layout : 4‥9, i : -1‥3, x : ℤ. direct place facts (write value 1)
+          = (is_held k (place_span value) ▷ (
+              True  ↦ Prim (0 ≤ i ∧ i < 2 ▷ (True ↦ "%store"; False ↦ "%put_at")) [
+                  Var 0,
+                  Var 2,
+                  value,
+                  Word k];
+              False ↦ write value 1))
+      ∧ direct place facts (write (Var 0) 1) = write (Var 0) 1
+      where place      = Place Empty 0 4 [] [],
+            k          = small layout,
+            value      = Word (small (x mod 2^33 - 2^32)),
+            facts      = array_of [Packed k 2 False, Between i i],
+            place_span = (a ↦ span place facts a),
+            write      = (a, form ↦ Prim "%put_at" [Var 0, Var 2, a, Word form])
   ∀ i : -3‥3, d : -1‥31. every ["+", "-", "*", "mod", "/"]
       (op ↦ (d < 2 ∨ (op ≠ "mod" ∧ op ≠ "/")) ▷ (
           True  ↦ result = before;
@@ -486,6 +520,8 @@ calculation : Env × ℤ × Op → Rule
       Entries (index env v) Filled (source env count) (source env x)
   env, v, Prim "%put_at" [a, _, x, Word 1]          ↦
       Entries (index env v) Replaced (source env a) (source env x)
+  env, v, Prim "%thaw" [a]                          ↦ Send (index env v) (source env a)
+  env, v, Prim "%part" [a, _, _]                    ↦ Inspect (index env v) Shortened (source env a)
   env, v, Prim "%item_at" [a, _, Word 1]            ↦ Inspect (index env v) Picked (source env a)
   env, v, Prim "%shelf" [count, _, Word n]          ↦
       Inspect (index env v) (Shelf n) (source env count)
@@ -504,6 +540,10 @@ calculation : Env × ℤ × Op → Rule
   env, v, _  ↦ Send (index env v) (Known (is_pointer v ▷ (True ↦ Wide; False ↦ tagged)))
 
 law calculation
+  ∀ v : 0‥9. calculation unconstrained 2 (Prim "%thaw" [Var (2 * v)])
+          = Send 1 (source unconstrained (Var (2 * v)))
+      ∧ calculation unconstrained 2 (Prim "%part" [Var (2 * v), Word 1, Word 3])
+          = Inspect 1 Shortened (source unconstrained (Var (2 * v)))
   ∀ n : 1‥255. calculation unconstrained 2 (Math "mod" (Var 0) (Word (small n)))
       = Send 1 (Known (Between 0 (n - 1)))
   ∀ n : 1‥4611686018427387903, x : ℤ.
@@ -770,11 +810,17 @@ projected : Projection × Span → Span
   Shelf n, Between a b            ↦ Packed n (larger 0 a) (a = b)
   Shelf n, _                      ↦ Packed n 0 False
   Stored n, Packed m count exact  ↦ Packed m count exact   when m = n
+  Shortened, Packed n _ _         ↦ Packed n 0 False
+  Shortened, Elements a b _       ↦ Elements a b 0
   Picked, Packed n _ _            ↦ from_layout (n / 2)
   Picked, Elements a b _          ↦ Between a b
   _, _                            ↦ Wide
 
 law projected
+  ∀ layout : 4‥9, a : ℤ, count : ℕ, exact : Bool.
+      projected Shortened (Packed (small layout) count exact) = Packed (small layout) 0 False
+          ∧ projected Shortened (Elements a (a + count) count) = Elements a (a + count) 0
+          ∧ projected Shortened Wide = Wide
   ∀ layout : 4‥9, exact : Bool. item_type layout integer ▷ (
       Range (Some a) (Some b) ↦ projected Picked (Packed (small layout) 1 exact) = Between a b;
       _                       ↦ False)
@@ -801,9 +847,14 @@ updated : Change × Span × Span → Span
   Filled, Between n _, Between a b       ↦ Elements a b (larger 0 n)
   Filled, _, Between a b                 ↦ Elements a b 0
   Replaced, Elements a b n, Between x y  ↦ Elements (lesser a x) (larger b y) n
+  Replaced, Packed k n exact, x          ↦ Packed k n exact   when is_held k x
   _, _, _                                ↦ Wide
 
 law updated
+  ∀ layout : 4‥9, i : -3‥3, j : -3‥3, exact : Bool.
+      updated Replaced row x = (is_held (small layout) x ▷ (True ↦ row; False ↦ Wide))   when i ≤ j
+      where row = Packed (small layout) 3 exact,
+            x   = Between (edge i) (edge j)
   ∀ a : SmallInteger, b : SmallInteger, x : SmallInteger, y : SmallInteger, count : ℕ.
       admits (projected Picked filled) x
           ∧ admits (projected Picked changed) x
