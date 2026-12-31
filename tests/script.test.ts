@@ -352,6 +352,84 @@ sleeps_beside : ℤ → Task Bool needs sleep
     });
   });
 
+  test("first_ended gives the first of the scripts in the list that is over, however it ended", () => {
+    expect(
+      ran(`main : List Text → Task 𝟙 ✗ Text needs sleep, print
+  words ⇒
+    slow    ← start (after 5000 "slow")
+    quick   ← start (after 20 "quick")
+    failing ← start (divided 60 (#words - 1))
+    a       ← first_ended [slow, quick, failing]
+    b       ← first_ended [slow, failing]
+    why     ← wait failing ▷ (_ ↦ "fine"; ✗ Fault _ ↦ "broken")
+    c       ← first_ended [slow, quick, failing]
+    stopper ← start (stopping slow)
+    d       ← first_ended [slow]
+    ← wait stopper ▷ (✗ Fault _ ↦ ())
+    e       ← first_ended (keep [quick] (_ ↦ False))
+    ← join (map [a, b, c, d, e] placed) " " ⧺ " " ⧺ why ⧺ "\\n" @ print
+
+placed : Maybe ℤ → Text
+  Some n ↦ decimal n
+  None   ↦ "none"
+
+after : ℤ × Text → Task Text needs sleep
+  time, said ⇒
+    ← time @ sleep
+    ! said
+
+divided : ℤ × ℤ → Task Text needs sleep
+  time, n ⇒
+    ← time @ sleep
+    ! decimal (7 / n)
+
+stopping : ∀ A. Running A → Task 𝟙 needs sleep
+  r ⇒
+    ← 20 @ sleep
+    ← stop r
+`, "", "one"),
+    ).toMatchObject({ status: 0, stdout: "1 1 1 0 none broken\n", stderr: "" });
+  });
+
+  test("a loop over first_ended loses nothing while several scripts keep ending", () => {
+    expect(
+      ran(`main : List Text → Task 𝟙 needs sleep, print
+  _ ⇒
+    a     ← start (ticks 1 0)
+    b     ← start (ticks 2 0)
+    c     ← start (ticks 3 0)
+    total ← heard [(1, 0, a), (2, 0, b), (3, 0, c)] 0 ▷ (✗ Fault _ ↦ 0)
+    ← decimal total ⧺ "\\n" @ print
+
+ticks : ℤ × ℤ → Task ℤ needs sleep
+  who, n ⇒
+    ← (n * who) mod 3 @ sleep
+    ! who * 1000 + n
+
+heard : List (ℤ × ℤ × Running ℤ) × ℤ → Task ℤ ✗ Fault needs sleep
+  running, total ⇒
+    first ← first_ended (map running (_, _, r ↦ r))
+    ⇒ first ▷ (None ↦ answer total; Some at ↦ taken running at [] total)
+
+taken : List (ℤ × ℤ × Running ℤ) × ℤ × List (ℤ × ℤ × Running ℤ) × ℤ → Task ℤ ✗ Fault needs sleep
+  [], _, _, total ⇒ ! total
+  (who, n, r) ∷ rest, 0, before, total ⇒
+    value ← wait r
+    ⇒ n < 200 ▷ (
+        True  ↦ next_tick who (n + 1) (reverse before) rest (total + value);
+        False ↦ heard (reverse before ⧺ rest) (total + value))
+  row ∷ rest, at, before, total ⇒
+    ← 0 @ sleep
+    ⇒ taken rest (at - 1) (row ∷ before) total
+
+next_tick : ℤ × ℤ × List (ℤ × ℤ × Running ℤ) × List (ℤ × ℤ × Running ℤ) × ℤ → Task ℤ ✗ Fault needs sleep
+  who, n, before, rest, total ⇒
+    r ← start (ticks who n)
+    ⇒ heard (before ⧺ rest ⧺ [(who, n, r)]) total
+`),
+    ).toMatchObject({ status: 0, stdout: `${201 * 6000 + 3 * 20100}\n`, stderr: "" });
+  });
+
   test("a cancelled checkout frees its place and closing a reservoir wakes waiters", () => {
     expect(
       ran(`main : List Text → Task 𝟙 needs sleep, print

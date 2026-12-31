@@ -42,6 +42,8 @@
   Heron's own 187,000 lines. Add `--deep` to also see code that only laws and
   tests need.
 - `heron fix` joins two imports of one module under the right path.
+- `first_ended` waits for whichever of several started scripts ends first, so
+  one loop can react to input, a deadline and a child without polling.
 - A script step without its sign now says which one it needs and shows the
   line with it, where it used to say only that it expected `=`. `heron fix`
   turns `x <- task` into `x ← task`.
