@@ -158,6 +158,7 @@ static Word listening(Word number, Word room) {
 static Word accepted(Word number) {
   File *file = socket_at(number);
   if (!file) return BADF;
+  if (file->ended) return INVAL;
   uint64_t made = net.accept(socket_of(file), 0, 0);
   if (made == ~0ull) return network_failure();
   net.WSAEventSelect(made, 0, 0);
@@ -183,15 +184,32 @@ static Word heard(Word number, char *to, Word room, char *place, int *place_room
   int count = net.recvfrom(socket_of(file), to, (int)room, 0, place ? &address : 0, place ? &size : 0);
   if (count < 0) {
     int why = net.WSAGetLastError();
-    return why == 10040 ? room : network_reason(why);
+    return why == 10040 ? room : why == 10035 && file->deaf ? 0 : network_reason(why);
   }
   address_given(&address, size, place, place_room);
   return count;
 }
 
+static Word listening_ended(File *file) {
+  file->ended = 1;
+  net.closesocket(socket_of(file));
+  SetEvent(network_event);
+  return 0;
+}
+
 static Word shut(Word number, Word how) {
   File *file = socket_at(number);
-  return !file ? BADF : net.shutdown(socket_of(file), (int)how) == 0 ? 0 : network_failure();
+  int listens = 0, size = sizeof listens;
+  if (file && !file->ended && !net.getsockopt(socket_of(file), 0xFFFF, 2, (char *)&listens, &size) && listens) return listening_ended(file);
+  Address other;
+  int extent = sizeof other;
+  if (!file) return BADF;
+  if (net.getpeername(socket_of(file), &other, &extent)) return network_failure();
+  if (how != 1) {
+    file->deaf = 1;
+    SetEvent(network_event);
+  }
+  return how == 0 || net.shutdown(socket_of(file), 1) == 0 ? 0 : network_failure();
 }
 
 static Word named(Word number, char *to, int *room, int other) {
@@ -484,7 +502,7 @@ static void let_go(File *file) {
   if (file->kind == Scratch)
     for (int i = 0; i < 50 && !DeleteFileW((Wide *)file->memory) && GetLastError() == 5; i++) Sleep(2);
   if (file->kind == Socket) {
-    net.closesocket(socket_of(file));
+    if (!file->ended) net.closesocket(socket_of(file));
     file->handle = 0;
   }
   if (file->kind == Watch)
@@ -552,7 +570,9 @@ static int looked(Asked *asked, Word count, SocketAsked *sockets, int socket_cou
     File *file = file_at(asked[i].file);
     if (!file) asked[i].found = 32;
     else if (file->kind == Socket) {
-      int16_t state = sockets[next++].found;
+      int16_t state = file->ended ? 0x302 : sockets[next].found;
+      if (file->deaf && !file->ended) state |= sockets[next].wanted & 0x300;
+      next++;
       asked[i].found = (state & 0x300 ? 1 : 0) | (state & 0x10 ? 4 : 0) | (state & 1 ? 8 : 0) | (state & 2 ? 16 : 0) | (state & 4 ? 32 : 0);
     } else asked[i].found = state_of(file, asked[i].wanted);
     if (asked[i].found) found++;

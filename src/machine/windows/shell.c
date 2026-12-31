@@ -103,7 +103,7 @@ typedef struct { Word rax, rbx, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r12, r13, 
 typedef enum { Free, Plain, Console, Pipe, Folder, Memory, Unmade, Counter, Program, Socket, Signals, Watch, Scratch } Kind;
 typedef struct { uint64_t internal[2]; uint64_t place; Handle event; } Overlapped;
 typedef struct { Handle folder; Overlapped work; uint32_t room[4096]; } Watched;
-typedef struct { Handle handle; Kind kind; int appends, restart; uint32_t held; char holds[4]; char *memory; Word size, at; int quiet, overlaps, asked, family, partner; Overlapped work; uint64_t count; Watched *folders[64]; int folder_count; Handle folder_lock; } File;
+typedef struct { Handle handle; Kind kind; int appends, restart; uint32_t held; char holds[4]; char *memory; Word size, at; int quiet, overlaps, asked, family, partner, ended, deaf; Overlapped work; uint64_t count; Watched *folders[64]; int folder_count; Handle folder_lock; } File;
 typedef struct { char *start; size_t length; } Region;
 
 void heron_enter(void *, void *);
@@ -207,6 +207,20 @@ static Region *region_of(char *at) {
   return found;
 }
 
+static void stack_guarded_again(void) {
+  uint32_t before;
+  VirtualProtect(*(char **)(teb() + 0x1478) + 65536, 65536, READ_WRITE | GUARD, &before);
+}
+
+typedef struct { __declspec(align(16)) char room[65536]; Word news[16], place[32]; } Shelter;
+typedef struct { Frame frame; char *stack; uint32_t *cleared; char *top, *limit, *low; uint32_t kept; Shelter *shelter; } Newborn;
+
+static Shelter *shelter(void) {
+  static Shelter first;
+  Newborn *mine = TlsGetValue(own_slot);
+  return mine ? mine->shelter : &first;
+}
+
 static long troubled(Trouble *trouble) {
   Record *record = trouble->record;
   char *context = trouble->context;
@@ -230,14 +244,15 @@ static long troubled(Trouble *trouble) {
   } else if (record->code == 0xC00000FD) {
     signal = 11;
     address = REGISTER(context, RSP);
+    stack_guarded_again();
   } else if (record->code == 0x80000003) {
     signal = 5;
   } else {
     return 0;
   }
   if (!handlers[signal]) return 0;
-  static __declspec(align(16)) char room[65536];
-  static Word news[16], place[32];
+  Shelter *kept = shelter();
+  Word *news = kept->news, *place = kept->place;
   news[2] = address;
   place[10] = REGISTER(context, R13);
   place[11] = REGISTER(context, R14);
@@ -247,11 +262,8 @@ static long troubled(Trouble *trouble) {
   REGISTER(context, RDI) = signal;
   REGISTER(context, RSI) = (Word)news;
   REGISTER(context, RDX) = (Word)place;
-  REGISTER(context, RSP) = (Word)(room + sizeof room - 8);
+  REGISTER(context, RSP) = (Word)(kept->room + sizeof kept->room - 8);
   REGISTER(context, RIP) = handlers[signal];
-  char *t = teb();
-  *(char **)(t + 0x08) = room + sizeof room;
-  *(char **)(t + 0x10) = room;
   return -1;
 }
 
@@ -1026,8 +1038,6 @@ static Word waited(uint32_t *at, Word kind, uint32_t value, Word *limit) {
   return wait(at, &value, 4, patience) ? 0 : GetLastError() == 1460 ? TIMEDOUT : -4;
 }
 
-typedef struct { Frame frame; char *stack; uint32_t *cleared; char *top, *limit, *low; uint32_t kept; } Newborn;
-
 static uint32_t born(void *given) {
   Newborn mine = *(Newborn *)given;
   VirtualFree(given, 0, RELEASE);
@@ -1046,18 +1056,21 @@ static uint32_t born(void *given) {
 static Word started(Frame *f) {
   Newborn *child = VirtualAlloc(0, sizeof *child, COMMIT | RESERVE, READ_WRITE);
   if (!child) return NOMEM;
+  child->shelter = VirtualAlloc(0, sizeof(Shelter), COMMIT | RESERVE, READ_WRITE);
+  if (!child->shelter) { VirtualFree(child, 0, RELEASE); return NOMEM; }
   child->frame = *f;
   child->stack = (char *)f->rsi;
   child->cleared = (uint32_t *)f->r10;
   uint32_t number;
   Handle thread = CreateThread(0, 65536, born, child, 0x10000, &number);
-  if (!thread) { VirtualFree(child, 0, RELEASE); return AGAIN; }
+  if (!thread) { VirtualFree(child->shelter, 0, RELEASE); VirtualFree(child, 0, RELEASE); return AGAIN; }
   CloseHandle(thread);
   return number;
 }
 
 static void thread_gone(void) {
   Newborn *mine = TlsGetValue(own_slot);
+  VirtualFree(mine->shelter, 0, RELEASE);
   if (mine->cleared) {
     __atomic_store_n(mine->cleared, 0, __ATOMIC_SEQ_CST);
     woken(mine->cleared, 1);
