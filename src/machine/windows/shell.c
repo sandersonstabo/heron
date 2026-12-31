@@ -35,6 +35,7 @@ API int ResetEvent(Handle);
 API uint32_t SearchPathW(const Wide *, const Wide *, const Wide *, uint32_t, Wide *, Wide **);
 API int SetConsoleCtrlHandler(int (*)(uint32_t), int);
 API int SetEvent(Handle);
+API int TerminateJobObject(Handle, uint32_t);
 API int SetInformationJobObject(Handle, int, void *, uint32_t);
 API int TerminateProcess(Handle, uint32_t);
 API int UnmapViewOfFile(const void *);
@@ -101,7 +102,7 @@ API int WriteConsoleW(Handle, const void *, uint32_t, uint32_t *, void *);
 API int WriteFile(Handle, const void *, uint32_t, uint32_t *, void *);
 
 enum { NOPERM = -1, NOENT = -2, IO = -5, BADF = -9, NOMEM = -12, ACCES = -13, EXISTS = -17, XDEV = -18, LOOPS = -40, NOTDIR = -20, ISDIR = -21,
-       INVAL = -22, MFILE = -24, NOSPC = -28, SPIPE = -29, PIPE = -32, NOSYS = -38, NOTEMPTY = -39, TIMEDOUT = -110, AGAIN = -11 };
+       INVAL = -22, NOT_ALLOWED = -1, MFILE = -24, NOSPC = -28, SPIPE = -29, PIPE = -32, NOSYS = -38, NOTEMPTY = -39, TIMEDOUT = -110, AGAIN = -11 };
 
 typedef struct { Word rax, rbx, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, rbp, back; } Frame;
 typedef enum { Free, Plain, Console, Pipe, Folder, Memory, Unmade, Counter, Program, Socket, Signals, Watch, Scratch } Kind;
@@ -1293,7 +1294,7 @@ Word heron_answer(Frame *f) {
     case 59: return replaced((char **)f->rdi, (char **)f->rsi, (char **)f->rdx);
     case 60: thread_left();
     case 61: return ended((uint32_t)f->rdi, (uint32_t *)f->rsi, f->rdx);
-    case 62: return signalled((uint32_t)f->rdi, f->rsi);
+    case 62: return f->rdi < 0 ? group_signalled((uint32_t)-f->rdi, f->rsi) : signalled((uint32_t)f->rdi, f->rsi);
     case 74: case 75: { File *file = file_at(f->rdi); return !file ? BADF : FlushFileBuffers(file->handle) ? 0 : failure(); }
     case 72: return file_control(f->rdi, f->rsi, f->rdx);
     case 73: return file_locked(f->rdi, f->rsi);
@@ -1338,7 +1339,7 @@ Word heron_answer(Frame *f) {
     case 437: return opened_within(f->rdi, (const char *)f->rsi, (const uint64_t *)f->rdx);
     case 1001: return version_loaded(f->rdi);
     case 1002: return f->rdi == NATIVE_ROOM ? native_stack() : INVAL;
-    case 1000: return program_started((char **)f->rdi, (char **)f->rsi, (char *)f->rdx, f->r10, f->r8, f->r9);
+    case 1000: return program_started((char **)f->rdi, (char **)f->rsi, (char *)f->rdx, f->r10 ? (const Manner *)f->r10 : &usual_manner);
     default: return NOSYS;
   }
 }

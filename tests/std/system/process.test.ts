@@ -105,3 +105,87 @@ test("a closed reader rejects data, accepts empty input, and preserves a previou
 test("starting and reaping failed and successful commands leaves the descriptors available for reuse", () => {
   expect(run("prlimit", "", "--nofile=16:16", "--", program, "retry")).toMatchObject({ status: 0, stdout: "ok", stderr: "" });
 });
+
+const groups = `use std/system/process
+use std/system/pipe
+
+ports Groups = Processes, signal_group, signal_process
+
+main : List Text → Task 𝟙 ✗ Text needs Groups, print
+  words ⇒ ⇒ tried words ▷ (✗ Fault t ✗ t; ✗ e ✗ explained e)
+
+told : Command → Task Text ✗ FileError ⊎ Fault needs Groups
+  c ⇒
+    got ← output_of c []
+    ! got.ended = Exited 0 ▷ (True ↦ text_of_bytes got.output ▷ (Some t ↦ t; None ↦ "?"); False ↦ "failed")
+
+place = ["sh", "-c", "echo $$ $(cut -d' ' -f5,19 /proc/$$/stat)"]
+
+tried : List Text → Task 𝟙 ✗ FileError ⊎ Fault needs Groups, print
+  ["places"] ⇒
+    same   ← told (command place)
+    own    ← told ((command place) {group = OwnGroup, niceness = 3})
+    leader ← ((command ["sleep", "30"]) {group = OwnGroup}) @ start_process
+    joined ← told ((command place) {group = GroupOf leader})
+    ← (leader, 9) @ signal_group
+    ended  ← leader @ process_ended
+    ← (same ⧺ own ⧺ joined ⧺ decimal leader.number ⧺ (ended = Killed 9 ▷ (True ↦ " killed"; False ↦ " other"))) @ print
+  ["whole"] ⇒
+    leader ← ((command ["sh", "-c", "sleep 30 & echo $!; exec sleep 30"]) {group = OwnGroup, output = Piped}) @ start_process
+    output = leader.output ▷ (Some p ↦ p; None ✗ FileTrouble "missing" 9)
+    first  ← output @ read_pipe
+    ← (leader, 9) @ signal_group
+    _      ← leader @ process_ended
+    rest   ← output @ read_pipe
+    ← ((first ▷ (Some _ ↦ "started"; None ↦ "nothing")) ⧺ (rest = None ▷ (True ↦ " ended"; False ↦ " left"))) @ print
+  ["late"] ⇒
+    leader ← ((command ["true"]) {group = OwnGroup}) @ start_process
+    _      ← leader @ process_ended
+    signal ← (leader, 9) @ signal_group ▷ (_ ↦ "sent"; ✗ _ ↦ "gone")
+    joined ← ((command ["true"]) {group = GroupOf leader}) @ start_process ▷ (_ ↦ "joined"; ✗ _ ↦ "gone")
+    ← (signal ⧺ " " ⧺ joined) @ print
+  ["follower"] ⇒
+    child ← (command ["sleep", "30"]) @ start_process
+    sent  ← (child, 9) @ signal_group ▷ (_ ↦ "sent"; ✗ _ ↦ "refused")
+    ← (child, 9) @ signal_process
+    _     ← child @ process_ended
+    ← sent @ print
+  "write" ∷ paths ⇒
+    c    = (command ["cat", "/proc/self/oom_score_adj"]) {writes = map paths (path ↦ (path, "500"))}
+    seen ← told c
+    ← seen @ print
+  _ ⇒ ✗ Fault "unknown"
+`;
+let grouped: string;
+beforeAll(() => {
+  grouped = build_text(groups, "build");
+});
+
+test("a child stays in its group, leads its own or joins the one of another child", () => {
+  const { status, stdout } = run(grouped, "", "places");
+  const [same, own, joined, leader] = stdout.trim().split("\n").map((row) => row.split(" "));
+  expect(status).toBe(0);
+  expect(same?.[1]).not.toBe(same?.[0]);
+  expect(own?.[1]).toBe(own?.[0]);
+  expect(Number(own?.[2]) - Number(same?.[2])).toBe(3);
+  expect(joined?.[1]).toBe(leader?.[0]);
+  expect(leader?.[1]).toBe("killed");
+});
+
+test("signalling a group ends the processes its members started", () => {
+  expect(run(grouped, "", "whole")).toMatchObject({ status: 0, stdout: "started ended", stderr: "" });
+});
+
+test("the group of a child that was waited for can no longer be signalled or joined", () => {
+  expect(run(grouped, "", "late")).toMatchObject({ status: 0, stdout: "gone gone", stderr: "" });
+});
+
+test("a child that leads no group cannot be signalled as one", () => {
+  expect(run(grouped, "", "follower")).toMatchObject({ status: 0, stdout: "refused", stderr: "" });
+});
+
+test("a child writes its files itself before the program starts, and a failure names the file", () => {
+  const score = "/proc/self/oom_score_adj";
+  expect(run(grouped, "", "write", score)).toMatchObject({ status: 0, stdout: "500\n", stderr: "" });
+  expect(run(grouped, "", "write", score, "/missing/heron")).toMatchObject({ status: 1, stderr: expect.stringContaining("/missing/heron") });
+});

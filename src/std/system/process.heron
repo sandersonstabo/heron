@@ -1,19 +1,24 @@
-gives Processes, Stream ⊎, Command ⊎, Child ⊎, Ended ⊎, Output ⊎, command, start_process,
-    process_ended, signal_process, own_number, output_of
+gives Processes, Stream ⊎, Group ⊎, Command ⊎, Child ⊎, Ended ⊎, Output ⊎, command, start_process,
+    process_ended, signal_process, signal_group, own_number, output_of
 
+use std/data/list (flat_map)
 use std/system/pipe
 use std/text/text (split)
 
 ports Processes = start_process, process_ended, read_pipe, write_pipe, close_pipe
 
 Stream  = Same ⊎ Nowhere ⊎ Piped
+Group   = SameGroup ⊎ OwnGroup ⊎ GroupOf Child
 Command = Command {
     words : List Text,
     folder : Maybe Text,
     environment : Maybe (List (Text × Text)),
     input : Stream,
     output : Stream,
-    errors : Stream}
+    errors : Stream,
+    group : Group,
+    niceness : ℤ,
+    writes : List (Text × Text)}
 Child   = Child {
     number : ℤ,
     held : Held,
@@ -31,11 +36,15 @@ command : List Text → Command
       environment = None,
       input = Same,
       output = Same,
-      errors = Same}
+      errors = Same,
+      group = SameGroup,
+      niceness = 0,
+      writes = []}
 
 port start_process : Command → Child ✗ FileError
   c ⇒
     name    = c.words ▷ (w ∷ _ ↦ w; [] ✗ NoFile "")
+    group   ← group_number c.group
     input   = prepared c.input False []
     output  = prepared c.output True [input]
     errors  = prepared c.errors True [input, output]
@@ -43,26 +52,43 @@ port start_process : Command → Child ✗ FileError
         reads, writes ↦ Ends writes reads;
         ✗ e           ✗ e where _ = map [input, output, errors] closed_ends)
     process = system_call 57 [] ▷ (
-        -38 ↦ started_apart c input output errors;
-        n   ↦ forked c input output errors trouble (paths_for name) (environment_rows c.environment)
-            n)
+        -38 ↦ started_apart c group input output errors;
+        n   ↦ forked c group input output errors trouble (paths_for name)
+            (environment_rows c.environment) n)
     _       = map [input, output, errors, trouble] (ends ↦ closed (inner_end ends))
     problem = process < 0 ▷ (
         True  ↦ process;
         False ↦ first_four (outer_end trouble) (system_space 4) 0)
     _       = closed (outer_end trouble)
     file    = problem < 0 ▷ (True ↦ problem; False ↦ system_restarted 434 [process, 0])
-    _       = file < 0 ▷ (True ↦ failed_start name file process [input, output, errors]; False ↦ 0)
+    _       = file < 0 ▷ (
+        True  ↦ failed_start c name file process [input, output, errors];
+        False ↦ 0)
     held    ← system_hold_process process file
     a       ← kept_end (outer_end input)
     b       ← kept_end (outer_end output)
     d       ← kept_end (outer_end errors)
     ! Child {number = process, held, input = a, output = b, errors = d}
 
-failed_start : Text × ℤ × ℤ × List Ends → ℤ ✗ FileError
-  name, problem, process, ends ↦ system_file_error name problem
+group_number : Group → Task ℤ ✗ FileError
+  SameGroup      ⇒ ! -1
+  OwnGroup       ⇒ ! 0
+  GroupOf child  ⇒
+    found ← system_file_behind child.held
+    ! found ▷ (Some _ ↦ child.number; None ✗ FileTrouble "a process" 10)
+
+failed_start : Command × Text × ℤ × ℤ × List Ends → ℤ ✗ FileError
+  c, name, problem, process, ends ↦ system_file_error
+      (blamed c.writes name (-problem / problem_place)) (-(-problem mod problem_place))
       where _ = map ends (pair ↦ closed (outer_end pair)),
             _ = process > 0 ▷ (True ↦ reaped process; False ↦ 0)
+
+problem_place = 4096
+
+blamed : List (Text × Text) × Text × ℤ → Text
+  (path, _) ∷ _, _, 1      ↦ path
+  _ ∷ writes, name, place  ↦ blamed writes name (place - 1)   when place > 1
+  _, name, _               ↦ name
 
 reaped : ℤ → ℤ
   process ↦ system_restarted 61 [process, 0, 0, 0]   where _ = system_call 62 [process, 9]
@@ -127,12 +153,14 @@ environment_rows : Maybe (List (Text × Text)) → Maybe (List Text)
   Some rows  ↦ Some (map rows (name, value ↦ name ⧺ "=" ⧺ value ⧺ "\0"))
   None       ↦ None
 
-forked : Command × Ends × Ends × Ends × Ends × List Text × Maybe (List Text) × ℤ → ℤ
-  c, input, output, errors, trouble, paths, rows, 0  ↦ system_exit 127
+forked : Command × ℤ × Ends × Ends × Ends × Ends × List Text × Maybe (List Text) × ℤ → ℤ
+  c, group, input, output, errors, trouble, paths, rows, 0  ↦ system_exit 127
       where _       = system_call 157 [1, 15],
             _       = system_call 14 [2, system_as (system_pack (system_little_bytes 0 8)), 0, 8],
             streams = in_place errors 2 (in_place output 1 (in_place input 0 0)),
-            moved   = (streams, c.folder) ▷ (
+            placed  =
+                joined group (made_nicer c.niceness (all_written c.writes problem_place streams)),
+            moved   = (placed, c.folder) ▷ (
                 n, _           ↦ n when n < 0;
                 _, Some folder ↦ system_restarted 80 [system_as (folder ⧺ "\0")];
                 _              ↦ 0),
@@ -144,16 +172,41 @@ forked : Command × Ends × Ends × Ends × Ends × List Text × Maybe (List Tex
             _       = sent < 0 ▷ (
                 True  ↦ system_write 2 (explained (FileTrouble "the process pipe" (-sent)));
                 False ↦ 0)
-  _, _, _, _, _, _, _, n                             ↦ n
+  _, _, _, _, _, _, _, _, n                                 ↦ n
 
-started_apart : Command × Ends × Ends × Ends → ℤ
-  c, input, output, errors ↦ system_call 1000 [
+all_written : List (Text × Text) × ℤ × ℤ → ℤ
+  writes, _, result                 ↦ result   when result < 0 ∨ writes = []
+  (path, words) ∷ writes, place, _  ↦ written path words ▷ (n ↦ n < 0 ▷ (
+      True  ↦ n - place;
+      False ↦ all_written writes (place + problem_place) 0))
+  _, _, result                      ↦ result
+
+written : Text × Text → ℤ
+  path, words ↦ system_restarted 2 [system_as (path ⧺ "\0"), 0x80001, 0] ▷ (file ↦ file < 0 ▷ (
+      True  ↦ file;
+      False ↦ system_write file words ▷ (sent ↦ sent where _ = closed file)))
+
+made_nicer : ℤ × ℤ → ℤ
+  added, result  ↦ result   when result < 0 ∨ added = 0
+  added, _       ↦ system_call 141 [0, 0, 20 - system_call 140 [0, 0] + added]
+
+joined : ℤ × ℤ → ℤ
+  group, result  ↦ result   when result < 0 ∨ group < 0
+  group, _       ↦ system_call 109 [0, group]
+
+started_apart : Command × ℤ × Ends × Ends × Ends → ℤ
+  c, group, input, output, errors ↦ all_written c.writes problem_place 0 ▷ (
+      n ↦ n when n < 0;
+      _ ↦ begun_apart c
+          (flat_map [inner_end input, inner_end output, inner_end errors, group, c.niceness] (n ↦
+              system_little_bytes n 8)))
+
+begun_apart : Command × List ℤ → ℤ
+  c, manner ↦ system_call 1000 [
       system_as (system_pack (addresses words)),
       rows ▷ (Some lines ↦ system_as (system_pack (addresses lines)); None ↦ 0),
       c.folder ▷ (Some _ ↦ system_as folder; None ↦ 0),
-      inner_end input,
-      inner_end output,
-      inner_end errors,
+      system_as (system_pack manner),
       system_as words,
       system_as rows,
       system_as folder]
@@ -215,6 +268,15 @@ port signal_process : Child × ℤ → 𝟙 ✗ FileError
     ! system_call 424 [file, signal, 0, 0] ▷ (n ↦ n < 0 ▷ (
         True  ↦ system_file_error "a process" n;
         False ↦ ()))
+
+port signal_group : Child × ℤ → 𝟙 ✗ FileError
+  child, signal ⇒
+    found ← system_file_behind child.held
+    ! found ▷ (
+        None   ✗ FileTrouble "a process group" 10;
+        Some _ ↦ system_call 62 [-child.number, signal] ▷ (n ↦ n < 0 ▷ (
+            True  ↦ system_file_error "a process group" n;
+            False ↦ ())))
 
 port own_number : 𝟙 → ℤ
   () ⇒ ! system_call 39 []

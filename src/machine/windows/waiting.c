@@ -3,7 +3,11 @@ typedef struct { uint64_t socket; int16_t wanted, found; } SocketAsked;
 typedef struct { uint16_t family, port; char rest[128]; } Address;
 typedef struct { Handle process, thread; uint32_t number, thread_number; } Started;
 typedef struct { char *shown, *view; } View;
-typedef struct { Handle handle; uint32_t number; } Born;
+typedef struct { Handle handle, group; uint32_t number; } Born;
+
+typedef struct { Word streams[3], group, niceness; } Manner;
+
+static const Manner usual_manner = {{-1, -1, -1}, -1, 0};
 
 #define PENDING 997
 #define FOREVER 0xFFFFFFFF
@@ -775,7 +779,7 @@ static Handle children(void) {
 
 typedef struct { Wide path[PATH_ROOM + 8], line[PATH_ROOM + 8], folder[PATH_ROOM], shell[512]; char list[1024]; } Order;
 
-static Word program_begun(char **words, char **variables, const char *folder, Handle *streams, Started *started) {
+static Word program_begun(char **words, char **variables, const char *folder, Handle *streams, uint32_t priority, Started *started) {
   Order *order = VirtualAlloc(0, sizeof *order, COMMIT | RESERVE, READ_WRITE);
   if (!order) return NOMEM;
   Wide *block = 0;
@@ -841,7 +845,7 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
     if (count) UpdateProcThreadAttribute(order->list, 0, 0x20002, passed, count * sizeof *passed, 0, 0);
     Wide *place = order->folder;
     if (folder && place[0] == '\\' && place[1] == '\\' && place[2] == '?' && place[5] == ':') place += 4;
-    if (!CreateProcessW(batch ? order->shell : order->path, order->line, 0, 0, count > 0, 0x80404, block, folder ? place : 0, startup, started)) {
+    if (!CreateProcessW(batch ? order->shell : order->path, order->line, 0, 0, count > 0, 0x80404 | priority, block, folder ? place : 0, startup, started)) {
       uint32_t why = GetLastError();
       result = why == 193 || why == 216 ? -8 : failure();
     }
@@ -855,30 +859,66 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
 
 API uint32_t ResumeThread(Handle);
 
-static Word program_started(char **words, char **variables, const char *folder, Word input, Word output, Word errors) {
-  Handle streams[3] = {inherited(input, 0), inherited(output, 1), inherited(errors, 2)};
+static Born *born_as(uint32_t number) {
+  for (int i = 0; i < MOST_PROGRAMS; i++)
+    if (programs[i].handle && programs[i].number == number) return &programs[i];
+  return 0;
+}
+
+static Word group_for(Word leader, Handle *to) {
+  *to = 0;
+  if (leader < 0) return 0;
+  if (!leader) return (*to = CreateJobObjectW(0, 0)) ? 0 : failure();
+  locked(&table_lock);
+  Born *one = born_as((uint32_t)leader);
+  int shared = one && one->group && DuplicateHandle(GetCurrentProcess(), one->group, GetCurrentProcess(), to, 0, 0, 2);
+  unlocked(&table_lock);
+  return shared ? 0 : NOT_ALLOWED;
+}
+
+static uint32_t priority_for(Word niceness) {
+  return niceness >= 15 ? 0x40 : niceness > 0 ? 0x4000 : niceness <= -15 ? 0x80 : niceness < 0 ? 0x8000 : 0;
+}
+
+static Word program_started(char **words, char **variables, const char *folder, const Manner *manner) {
+  Handle streams[3], group;
   Started started;
-  Word result = program_begun(words, variables, folder, streams, &started);
-  for (int i = 0; i < 3; i++) if (streams[i]) CloseHandle(streams[i]);
+  Word result = group_for(manner->group, &group);
   if (result) return result;
-  AssignProcessToJobObject(children(), started.process);
+  for (int i = 0; i < 3; i++) streams[i] = inherited(manner->streams[i], i);
+  result = program_begun(words, variables, folder, streams, priority_for(manner->niceness), &started);
+  for (int i = 0; i < 3; i++) if (streams[i]) CloseHandle(streams[i]);
+  if (!result) {
+    AssignProcessToJobObject(children(), started.process);
+    if (group && !AssignProcessToJobObject(group, started.process)) {
+      result = failure();
+      TerminateProcess(started.process, KILLED | 9);
+      CloseHandle(started.process);
+      CloseHandle(started.thread);
+    }
+  }
+  if (group && (result || manner->group)) CloseHandle(group);
+  if (result) return result;
   ResumeThread(started.thread);
   CloseHandle(started.thread);
   locked(&table_lock);
   int at = 0;
   while (at < MOST_PROGRAMS && programs[at].handle) at++;
-  if (at < MOST_PROGRAMS) programs[at].handle = started.process, programs[at].number = started.number;
+  if (at < MOST_PROGRAMS) programs[at] = (Born){started.process, manner->group ? 0 : group, started.number};
   unlocked(&table_lock);
   if (at < MOST_PROGRAMS) return started.number;
   TerminateProcess(started.process, KILLED | 9);
   CloseHandle(started.process);
+  if (group && !manner->group) CloseHandle(group);
   return AGAIN;
 }
 
-static Born *born_as(uint32_t number) {
-  for (int i = 0; i < MOST_PROGRAMS; i++)
-    if (programs[i].handle && programs[i].number == number) return &programs[i];
-  return 0;
+static Word group_signalled(uint32_t leader, Word signal) {
+  locked(&table_lock);
+  Born *one = born_as(leader);
+  Word result = !one || !one->group ? -3 : !signal || TerminateJobObject(one->group, KILLED | (uint32_t)signal) ? 0 : failure();
+  unlocked(&table_lock);
+  return result;
 }
 
 static Word program_found(uint32_t number) {
@@ -895,8 +935,11 @@ static Word ended(uint32_t number, uint32_t *to, Word how) {
   if (!one) return -10;
   if (WaitForSingleObject(one->handle, how & 1 ? 0 : FOREVER) != 0) return 0;
   GetExitCodeProcess(one->handle, &code);
+  locked(&table_lock);
+  if (one->group) CloseHandle(one->group);
   CloseHandle(one->handle);
-  one->handle = 0;
+  one->group = one->handle = 0;
+  unlocked(&table_lock);
   if (to) {
     touched(to, 4);
     *to = (code & 0xFFFFFF80) == KILLED ? code & 127 : code >= 0xC0000000 && code < 0xD0000000 ? (code == 0xC000013A ? 2 : 11) : (code & 255) << 8;
@@ -949,7 +992,7 @@ static Word signals_made(uint64_t wanted) {
 
 static Word replaced(char **path, char **words, char **variables) {
   (void)path;
-  Word number = program_started(words, variables, 0, -1, -1, -1);
+  Word number = program_started(words, variables, 0, &usual_manner);
   if (number < 0) return number;
   uint32_t status = 0;
   ended((uint32_t)number, &status, 0);

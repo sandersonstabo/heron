@@ -45,6 +45,10 @@
   Heron's own 187,000 lines. Add `--deep` to also see code that only laws and
   tests need.
 - `heron fix` joins two imports of one module under the right path.
+- `std/system/process` can start a child in a process group of its own or in
+  that of another child, and `signal_group` signals the whole group. A
+  `Command` also takes a `niceness` and files the child writes itself before
+  the program starts, such as `cgroup.procs`.
 - `first_ended` waits for whichever of several started scripts ends first, so
   one loop can react to input, a deadline and a child without polling.
 - A script step without its sign now says which one it needs and shows the
