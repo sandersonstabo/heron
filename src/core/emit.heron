@@ -10,8 +10,11 @@ use machine/features as cpu (Feature, Features, x86_64, features)
 use machine/scalar (extract, zero_high)
 use machine/encode
 use machine/decode as d
+use machine/link (laid_out)
 use machine/model (Cpu, Ran)
 use machine/model as model
+use machine/program as program (Program)
+use machine/settle (fixed_piece)
 use core/alive
 use core/layout
 use core/slide (slide)
@@ -589,12 +592,12 @@ equal_result : Asked × ℤ × List ℤ × Work → Ready × Work
             (to, after, spill) = placed_with kept kept v live []
 
 operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
-  env, held, v, Math p a b, live, w                          ↦
-      (Ready (then3 spill (single (quick {slow = safe quick.slow})) (move to rax)) after, done)
-      when env.lanes ∧ slow_function p ≠ None ∧ ¬ (¬ is_pointer v ∧ is_flat_atom a ∧ is_flat_atom b)
+  env, held, v, Math p a b, live, w                          ↦ (Ready (then spill code) after, done)
+      when env.quick ∧ slow_function p ≠ None ∧ ¬ (¬ is_pointer v ∧ is_flat_atom a ∧ is_flat_atom b)
       where (to, after, spill) = placed held v live (likely held a),
-            (safe, done)       = sheltered env held live w,
-            quick              = arithmetic p held a b (is_pointer v) Nothing
+            (safe, ready)      = sheltered env held live w,
+            quick              = arithmetic p held a b (is_pointer v) Nothing,
+            (code, done)       = outlined (quick {slow = safe quick.slow}) to ready
   env, held, v, Math p a b, live, w                          ↦
       (Ready (then spill (calculated env.features p held a b to (is_pointer v))) after, w)
       where (to, after, spill) = placed held v live (likely held a)
@@ -1076,7 +1079,8 @@ calculation : (Code → Code) × List Held × ℤ × Text × Atom × Atom × Ter
     → Code × ℤ × Term × Work
   safe, held, v, p, a, b, t, cleanup, w ↦
       (c.overflow ∧ can_chain p ▷ (True ↦ more_steps held v t w.next c.form; False ↦ None)) ▷ (
-          None                            ↦ (single (c {slow = safe c.slow}), v, t, w);
+          None                            ↦ (code, v, t, done)
+              where (code, done) = outlined (c {slow = safe c.slow}) rax w;
           Some (Chain fast slow out next) ↦ (
               then6 c.setup tests c.step (GoIf overflow w.next) fast (Mark end),
               out,
@@ -1086,6 +1090,72 @@ calculation : (Code → Code) × List Held × ℤ × Text × Atom × Atom × Ter
                     end   = w.next + 1,
                     cold  = then4 w.cold (Mark w.next) (safe (then c.slow slow)) (Go end))
       where c = arithmetic p held a b (is_pointer v) cleanup
+
+outlined : Calculation × ℤ × Work → Code × Work
+  c, to, w ↦ c.tests = [] ∧ ¬ c.overflow ▷ (
+      True  ↦ (then4 c.setup c.step (as_tagged c.form rax) (copied to rax), w);
+      False ↦ (
+          sequence [
+              c.setup,
+              sequence (map c.tests (r ↦ then (low_bits r 1) (GoIf equal other))),
+              c.step,
+              c.overflow ▷ (True ↦ GoIf overflow other; False ↦ Nothing),
+              c.form ▷ (Tagged ↦ copied to rax; Doubled ↦ offset_address to rax 1),
+              Mark end],
+          w2 {cold = then5 w2.cold (Mark other) c.slow (copied to rax) (Go end)}))
+      where (other, w1) = fresh w,
+            (end, w2)   = fresh w1
+
+law outlined_sum
+  ∀ which : 0‥2, left : 0‥6, right : 0‥6, spot : 0‥2.
+      outlined_sum which (edge left) (edge right) (pool_register spot)
+          = Some (summed (growing which) (edge left) (edge right))
+
+outlined_sum : 0‥2 × ℤ × ℤ × ℤ → Maybe ℤ
+  which, a, b, to ↦ ran_alone (sequence [code, give_back, w.cold])
+          (then (constant rax marker) give_back)
+          (slow_function (growing which) ▷ (Some name ↦ name; None ↦ "")) a b
+      ▷ (Some after ↦ Some (model.register after to); None ↦ None)
+      where (code, w) = outlined (arithmetic (growing which) two_held (Var 2) (Var 4) True Nothing)
+                to no_work
+
+summed : Text × ℤ × ℤ → ℤ
+  w, a, b ↦ a mod 2 = 0 ∨ b mod 2 = 0 ▷ (
+      True  ↦ marker;
+      False ↦ evaluator.math w (Number a) (Number b) ▷ (
+          Number n ↦ n ≥ -(2^63) ∧ n < 2^63 ▷ (True ↦ n mod 2^64; False ↦ marker);
+          _        ↦ marker;
+          ✗ _      ↦ marker))
+
+marker = 0x7700
+
+two_held = [
+    Held {var = 2, reg = pool_register 0, slot = -1},
+    Held {var = 4, reg = pool_register 1, slot = -1}]
+
+no_work = Work {top = 0, next = 0, goals = Vacant, entries = Vacant, cold = Nothing, throws = False}
+
+edge : 0‥6 → ℤ
+  0  ↦ small 5
+  1  ↦ small (-3)
+  2  ↦ small (2^62 - 1)
+  3  ↦ small (-(2^62))
+  4  ↦ 0x3000
+  5  ↦ small (2^40)
+  _  ↦ 0x3008
+
+ran_alone : Code × Code × Text × ℤ × ℤ → Maybe Cpu
+  code, slow, name, a, b ↦
+      laid_out [fixed_piece "s" code, fixed_piece (slow_name name) slow] 0x1000 ▷ (fill, places, _ ↦
+          fill places ▷ (
+              image ↦ find places "s" ▷ (
+                  Some at ↦ program.called (Program image 0x1000 []) ready at 60 ▷ (
+                      Done after ↦ Some after;
+                      _          ↦ None);
+                  None    ↦ None);
+              ✗ _   ↦ None))
+      where ready = (model.idle [(rsp, stack_top), (pool_register 0, a), (pool_register 1, b)] []) {
+                room = [(stack_top - 0x100, stack_top)]}
 
 single : Calculation → Code
   c ↦ then c.setup (guarded c.tests (then c.step (as_tagged c.form rax)) c.overflow c.slow)
@@ -2124,10 +2194,54 @@ atoms_asked : Test → List Atom
 
 branched : Env × List Held × Test × Term × Term × Work → Code × Work
   env, held, asked, a, b, w ↦ (then warm code, done)
-      where live          = joined_live (later_live a) (later_live b),
-            (warm, held0) = warmed held (atoms_asked asked) live,
-            (safe, w1)    = sheltered env held0 live (with_top w held0),
-            (code, done)  = decided env (asked_code safe held0 asked live) a b w1
+      where live           = joined_live (later_live a) (later_live b),
+            (warm, held0)  = warmed held (atoms_asked asked) live,
+            (safe, w1)     = sheltered env held0 live (with_top w held0),
+            (question, w2) = question_for env safe held0 asked live w1,
+            (code, done)   = decided env question a b w2
+
+question_for : Env × (Code → Code) × List Held × Test × List ℤ × Work → Asked × Work
+  env, safe, held, Ordered c a b, live, w  ↦ (
+      Asked
+          (sequence [
+              first,
+              second,
+              sequence (map (unsure [(a, x), (b, y)]) (r ↦ then (low_bits r 1) (GoIf equal other))),
+              b ▷ (Word n ↦ compare_constant x n when fits_word n; _ ↦ compare x y),
+              Mark back])
+          None c (only_live held live),
+      w2 {
+          cold = then4 w2.cold (Mark other)
+              (safe (then (arguments held a b) (Call (slow_name order_function)))) (Go back)})
+      when env.quick ∧ c ≠ equal ∧ c ≠ not_equal ∧ ¬ (is_flat_atom a ∧ is_flat_atom b)
+      where (first, x)  = in_register held a rax,
+            (second, y) = right_operand held "<" b,
+            (other, w1) = fresh w,
+            (back, w2)  = fresh w1
+  _, safe, held, asked, live, w            ↦ (asked_code safe held asked live, w)
+
+law outlined_order
+  ∀ way : 0‥3, left : 0‥6, right : 0‥6. outlined_order (12 + way) (edge left) (edge right)
+      = Some (left ≥ 4 ∧ left ≠ 5 ∨ right ≥ 4 ∧ right ≠ 5 ▷ (
+          True  ↦ is_ordered (12 + way) (edge right) (edge left);
+          False ↦ is_ordered (12 + way) (edge left) (edge right)))
+
+outlined_order : ℤ × ℤ × ℤ → Maybe Bool
+  c, a, b ↦ ran_alone
+          (sequence [
+              code, GoIf after yes, constant rax 0, give_back, Mark yes, constant rax 1, give_back,
+              done.cold])
+          (then (compare rcx rax) give_back) order_function a b
+      ▷ (Some cpu ↦ Some (model.register cpu rax = 1); None ↦ None)
+      where (Asked code _ after _, w) =
+                question_for plain (code ↦ code) two_held (Ordered c (Var 2) (Var 4)) [] no_work,
+            (yes, done)               = fresh w
+
+is_ordered : ℤ × ℤ × ℤ → Bool
+  12, a, b  ↦ a < b
+  13, a, b  ↦ a ≥ b
+  14, a, b  ↦ a ≤ b
+  _, a, b   ↦ a > b
 
 decided : Env × Asked × Term × Term × Work → Code × Work
   env, Asked code early c after, a, b, w ↦ jump_only env after b w0 ▷ (
