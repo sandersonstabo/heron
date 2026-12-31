@@ -33,7 +33,7 @@ package letters
 function strlen string -> u64
 ```
 
-Build the package tool once from the Heron repository. Set `HERON` to the absolute path of that repository. Run the rest in a new folder with the two files above. This example uses the system C library on x86-64 Linux.
+Build the package tool once from the Heron repository. Set `HERON` to the absolute path of that repository. Run the rest in a new folder with the two files above. This example uses the system C library on x86-64 Linux. To support Windows and Macs as well, see [C on every system](#c-on-every-system).
 
 ```sh
 "$HERON/build/heron" build --profile=release "$HERON/src/native/freeze.heron" freeze
@@ -62,7 +62,7 @@ freeze TARGET PATH.hni PLAN HEADER [--load SONAME] [--link SONAME]... [OBJECT ..
 
 Object and archive names are relative to the manifest folder. Supply the header name as for a C include, using `-I` after the compiler when needed. The package tool runs the preprocessor and compiles one adapter with assertions about the C prototypes, fields, resource functions and callback types. It reads constants, sizes, alignments and offsets from an ELF section without running the target code. It writes the reviewable `.hni.c`, an object `.hni.o` and the manifest. For the system target it also reads the installed C library's symbol versions with `readelf`.
 
-The printed `use` line pins the manifest with SHA-256. Keep paths relative to the project root. Use format `heron-abi 2` for the reply protocol that returns a ticket alongside a failed status. Regenerate packages made with an earlier tool. A manifest names the target and includes the digest of the preprocessed input, the declarations, facts, requested library and object hashes. `heron check` checks the pins, manifests and port types. A build that uses native calls checks the object bytes before linking them. All packages must agree on the target and include one runtime between them. Treat a native package as code running with the privileges of the application. Hashes detect changes. They cannot vouch for the provider or the code.
+The printed `use` line pins the manifest with SHA-256. Keep paths relative to the project root. Use format `heron-abi 2` for the reply protocol that returns a ticket alongside a failed status. Regenerate packages made with an earlier tool. A manifest names the target and includes the digest of the preprocessed input, the declarations, facts, requested library and object hashes. `heron check` checks the pins, manifests and port types. A build that uses native calls checks the object bytes before linking them. A `heron.native` file can list manifests for several targets. A build takes those that suit its system and says which package has none. The packages it takes must agree on the target and include one runtime between them. Treat a native package as code running with the privileges of the application. Hashes detect changes. They cannot vouch for the provider or the code.
 
 - `x86_64-linux-musl` produces a static executable. Use a matching musl C toolchain, `crt1.o` and `libc.a` in the runtime package. Supply relocatable objects or regular archives in the library packages. Rebuild all dependencies for that target.
 - `x86_64-linux-gnu` produces an executable with the system ELF interpreter, versioned libc imports and eager relocations. Use the matching glibc startup object and relocatable inputs. Compile inputs that read data from libc, such as `stdout`, with `-fPIC`. The loader fills protected slots for the addresses. Add `--load libexample.so.1` to resolve the declared API from a shared object on first use. A missing library or symbol gives a port failure. The machine's loader chooses the installed implementation. The manifest pins the requested name. The installed driver remains a runtime dependency.
@@ -71,7 +71,42 @@ For a wrapper that uses a shared library directly, name it at freeze time with `
 
 A linked dependency goes into the executable's `DT_NEEDED` list. A missing library or version stops it before `main`. Use `--load` when the application should be able to answer a missing driver itself. Both choices require the system target. Neither stores a copy of a shared library in the program.
 
-The ordinary build invokes neither the C toolchain nor the system linker. Both native targets let libc perform startup, TLS initialization and process shutdown. Heron uses pthreads for its workers there.
+The ordinary build invokes neither the C toolchain nor the system linker. Both Linux targets let libc perform startup, TLS initialization and process shutdown. Heron uses pthreads for its workers there.
+
+## C on every system
+
+Two more targets hold C code that runs without the C library of the system.
+
+| Target | Used for |
+|---|---|
+| `x86_64-heron` | `--target=windows-x86-64` |
+| `aarch64-heron` | `--target=mac-arm64` |
+
+Their objects are ELF files on every system, and Heron's own linker puts them into the `.exe` or the signed Mac program. Any machine can therefore build the program, with the same bytes. The C library is musl 1.2.5, built to ask Heron for files, memory, threads and time the way it would ask Linux. It behaves the same on both systems.
+
+`packages/libc.sh` builds that library and its headers. It needs clang and LLVM 18 and the unpacked source of [musl 1.2.5](https://musl.libc.org/releases/musl-1.2.5.tar.gz), whose archive has the SHA-256 `a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4`.
+
+```sh
+export MUSL_SOURCE=$PWD/musl-1.2.5
+source "$HERON/src/native/portable/flags.sh"
+for processor in x86_64 aarch64; do
+  mkdir -p "vendor/$processor"
+  "$HERON/packages/libc.sh" "$processor" "libc/$processor"
+  cp "libc/$processor/libc.a" "vendor/$processor/"
+  flags=($(portable_flags "$processor" "$PWD/libc/$processor/include"))
+  ./freeze "$processor-heron" "vendor/$processor/runtime.hni" runtime libc.a -- clang "${flags[@]}" >> proposed
+  ./freeze "$processor-heron" "vendor/$processor/letters.hni" letters.api string.h -- clang "${flags[@]}" >> proposed
+done
+```
+
+Compile the objects of your package with the same `portable_flags`. `__heron__` is defined there. These rules differ from Linux:
+
+- There is no `main`, no dynamic loader and so no `--load` or `--link`. Everything the package calls has to be in its objects. Calls to Windows or macOS libraries are not possible.
+- C code runs on a stack of 2 MB with a guard below it. A thread made with `pthread_create` gets the same. Asking for a larger stack gives `EINVAL`.
+- Thread-local variables work through emulated TLS. `pthread_cancel` answers `ENOSYS`.
+- `long double` is the same as `double` on `aarch64-heron`.
+- Paths reach C as Heron writes them, `/C:/Users/ada/notes.db` on Windows. The C library accepts `C:\Users\ada\notes.db` as well.
+- The library leaves out sockets, name lookup, `fork`, `exec`, `system`, `popen`, asynchronous I/O and message queues. A package that calls one of them does not link, and the error names the function. Use Heron's ports for that work and pass the bytes to C. `sigaction` answers `ENOSYS`.
 
 ## Describe the boundary
 
@@ -191,7 +226,7 @@ A callback can run on a foreign thread, concurrently or nested. Checked Heron fa
 
 ## SQLite on a real file
 
-In a new folder, [add the library](packages.md). It holds SQLite 3.50.4, musl 1.2.4, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron) and its reviewed native bindings for x86-64 Linux.
+In a new folder, [add the library](packages.md). It holds SQLite 3.50.4, the C library musl, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron) and its reviewed native bindings for Linux, Windows and Macs. Linux uses musl 1.2.4, the other two musl 1.2.5.
 
 ```sh
 heron add github.com/sandersonstabo/heron sqlite
@@ -318,10 +353,10 @@ For PostgreSQL, `open_database` and `pool` from `std/database/postgres` give a v
 
 ### Rebuild and test the package
 
-After a change to the C sources, run this in the checkout. Set `MUSL` to a musl sysroot and `SQLITE` to the unpacked SQLite amalgamation directory containing `sqlite3.c` and `sqlite3.h`. Use absolute paths. The sysroot of the committed objects contains Ubuntu's `musl` and `musl-dev` 1.2.4-2 for amd64. The SQLite archive `sqlite-amalgamation-3500400.zip` had SHA-256 `1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032`. The compiler was GCC 13.3.0. The object digests depend on the toolchain.
+After a change to the C sources, run this in the checkout. Set `MUSL` to a musl sysroot, `MUSL_SOURCE` to the [source of musl 1.2.5](#c-on-every-system) and `SQLITE` to the unpacked SQLite amalgamation directory containing `sqlite3.c` and `sqlite3.h`. Use absolute paths. The sysroot of the committed objects contains Ubuntu's `musl` and `musl-dev` 1.2.4-2 for amd64. The SQLite archive `sqlite-amalgamation-3500400.zip` had SHA-256 `1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032`. The compiler was GCC 13.3.0 for Linux and Clang 18 for the other two targets. The object digests depend on the toolchain.
 
 ```sh
-MUSL="$MUSL" SQLITE="$SQLITE" pnpm run objects sqlite
+MUSL="$MUSL" MUSL_SOURCE="$MUSL_SOURCE" SQLITE="$SQLITE" pnpm run objects sqlite
 npx vp test run --project tests tests/native/sqlite.test.ts tests/native/objects.test.ts
 ```
 

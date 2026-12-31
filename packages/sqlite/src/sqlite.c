@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include "sqlite.h"
 #include <limits.h>
 #include <malloc.h>
@@ -83,6 +84,25 @@ static int stopping(void *context) {
     return atomic_load(&s->stopped);
 }
 
+#if defined(__heron__) && defined(__x86_64__)
+static char *rooted(const char *path) {
+    int shared = (path[0] == '\\' || path[0] == '/') && path[1] == path[0];
+    int drive = ((path[0] | 32) >= 'a' && (path[0] | 32) <= 'z') && path[1] == ':';
+    const char *root = shared ? "/UNC/" : drive ? "/" : "";
+    char *made = malloc(strlen(root) + strlen(path) + 1);
+    if (!made) return NULL;
+    strcpy(made, root);
+    strcat(made, path + (shared ? 2 : 0));
+    for (char *at = made; *at; ++at)
+        if (*at == '\\') *at = '/';
+    return made;
+}
+#else
+static char *rooted(const char *path) {
+    return strdup(path);
+}
+#endif
+
 int start_session(const char *path, uint8_t create, sqlite_session **out) {
     sqlite_session *s = calloc(1, sizeof *s);
     if (!s) return heron_error(SQLITE_NOMEM, "cannot allocate a SQLite connection");
@@ -90,7 +110,10 @@ int start_session(const char *path, uint8_t create, sqlite_session **out) {
     atomic_init(&s->stopped, 0);
     int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX;
     if (create) flags |= SQLITE_OPEN_CREATE;
-    int code = sqlite3_open_v2(path, &s->db, flags, NULL);
+    char *place = rooted(path);
+    if (!place) return heron_error(SQLITE_NOMEM, "cannot allocate a SQLite path");
+    int code = sqlite3_open_v2(place, &s->db, flags, NULL);
+    free(place);
     if (code == SQLITE_OK) code = sqlite3_extended_result_codes(s->db, 1);
     if (code == SQLITE_OK) code = sqlite3_busy_timeout(s->db, 0);
     if (code == SQLITE_OK) sqlite3_progress_handler(s->db, 1000, stopping, s);

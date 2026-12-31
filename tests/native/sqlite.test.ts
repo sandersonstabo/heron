@@ -93,7 +93,7 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
   const exe = new_path("client");
   beforeAll(() => {
     invoke("env", "PATH=", compiler(), "build", "--profile=" + profile, join(root, "main.heron"), exe);
-    expect(invoke("readelf", "-l", exe)).not.toContain("INTERP");
+    if (process.platform === "linux") expect(invoke("readelf", "-l", exe)).not.toContain("INTERP");
   });
 
   const database = () => {

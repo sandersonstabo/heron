@@ -6,7 +6,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 gnu=x86_64-linux-gnu
 musl=x86_64-linux-musl
-driver=(../../src/native/heron.h ../../src/native/jobs.h ../../src/native/jobs.c ../../src/native/host.c ../../src/native/values.c)
+source "$root/src/native/portable/flags.sh"
+driver=(../../src/native/heron.h ../../src/native/jobs.h ../../src/native/jobs.c ../../src/native/host.c ../../src/native/values.c
+  ../../src/native/portable/{call.S,flags.sh,host.c,pthread_arch.h,start.c,syscall_arch.h,threads.c})
 
 needed() {
   local missing=0 name
@@ -24,12 +26,41 @@ compiled() {
   done
 }
 
+libc() {
+  needed MUSL_SOURCE
+  [ -d "$work/$1" ] || "$root/packages/libc.sh" "$1" "$work/$1"
+  mkdir -p "vendor/$1"
+  cp "$work/$1/libc.a" "vendor/$1/"
+  portable=($(portable_flags "$1" "$work/$1/include"))
+  "$work/freeze" "$1-heron" "vendor/$1/runtime.hni" runtime libc.a -- clang "${portable[@]}" >> "$work/pins"
+}
+
 recorded() {
   sha256sum "$@" > vendor/sources
 }
 
 unchanged() {
   [ -f vendor/sources ] && sha256sum --check --quiet --ignore-missing <(grep '  src/' vendor/sources) >/dev/null 2>&1
+}
+
+portable_fonts() {
+  local processor=$1 place="$work/$1/fonts" name
+  local kept=(load_fonts stop_fonts close_fonts layout_runs draw_paths)
+  if [ -n "${HARFBUZZ:-}" ]; then
+    mkdir -p "$place"
+    clang++ -nostdinc -isystem /usr/include/c++/13 -isystem /usr/include/x86_64-linux-gnu/c++/13 "${portable[@]}" "-D__GLIBC_PREREQ(a,b)=0" \
+      -std=c++17 -Oz -fno-rtti -fno-exceptions -ffunction-sections -fdata-sections -fvisibility=hidden -DNDEBUG -DHAVE_PTHREAD -DHB_LEAN \
+      -DHB_NO_AAT -DHB_OPTIMIZE_SIZE_MORE -DHB_NO_SVG -DHB_CONFIG_OVERRIDE_H='"features.hh"' -Isrc -I"$HARFBUZZ/src" \
+      -c "$HARFBUZZ/src/harfbuzz.cc" -o "$place/core.o"
+    llvm-objcopy --remove-section=.group "$place/core.o"
+    for name in fonts tables; do
+      clang "${portable[@]}" -Wall -Wextra -Werror -std=c11 -O2 -ffunction-sections -fdata-sections \
+        -I../../src/native -I"$HARFBUZZ/src" -Isrc -c "src/$name.c" -o "$place/$name.o"
+    done
+    ld.lld -r --gc-sections -T src/fonts.ld "${kept[@]/#/--undefined=}" "$place"/{fonts,tables,core}.o -o "$place/joined.o"
+    llvm-objcopy --strip-unneeded "${kept[@]/#/--keep-global-symbol=}" "$place/joined.o" "vendor/$processor/fonts.o"
+  fi
+  "$work/freeze" "$processor-heron" "vendor/$processor/fonts.hni" src/fonts.api fonts.h fonts.o -- clang "${portable[@]}" -Isrc -I../../src/native >> "$work/pins"
 }
 
 fonts() {
@@ -54,6 +85,11 @@ fonts() {
   fi
   "$work/freeze" $gnu vendor/runtime.hni runtime crt1.o -- cc > "$work/pins"
   "$work/freeze" $gnu vendor/fonts.hni src/fonts.api fonts.h fonts.o -- cc -Isrc -I../../src/native >> "$work/pins"
+  local processor
+  for processor in x86_64 aarch64; do
+    libc "$processor"
+    portable_fonts "$processor"
+  done
   cp "$work/pins" fonts.native
   recorded "${driver[@]}" src/*.c src/*.h src/*.hh src/*.api src/*.ld
 }
@@ -69,6 +105,16 @@ sqlite() {
   gcc -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" -c src/sqlite.c -o vendor/sqlite.o
   "$work/freeze" $musl vendor/runtime.hni runtime crt1.o libc.a -- gcc -nostdinc -isystem "$headers" > "$work/pins"
   "$work/freeze" $musl vendor/sqlite.hni src/sqlite.api sqlite.h sqlite.o sqlite3.o -- gcc "${flags[@]}" -include sqlite3.h >> "$work/pins"
+  local processor
+  for processor in x86_64 aarch64; do
+    libc "$processor"
+    clang "${portable[@]}" -O2 -w -DSQLITE_OMIT_LOAD_EXTENSION -Dmalloc=heron_sqlite_malloc -Dfree=heron_sqlite_free \
+      -c "$SQLITE/sqlite3.c" -o "vendor/$processor/sqlite3.o"
+    clang "${portable[@]}" -std=c11 -O2 -Wall -Wextra -Werror -I"$SQLITE" -I../../src/native -Isrc -c src/sqlite.c -o "vendor/$processor/sqlite.o"
+    llvm-strip --strip-debug "vendor/$processor"/sqlite*.o
+    "$work/freeze" "$processor-heron" "vendor/$processor/sqlite.hni" src/sqlite.api sqlite.h sqlite.o sqlite3.o \
+      -- clang "${portable[@]}" -I"$SQLITE" -I../../src/native -Isrc -include sqlite3.h >> "$work/pins"
+  done
   cp "$work/pins" sqlite.native
   recorded "${driver[@]}" src/*.c src/*.h src/*.api
 }

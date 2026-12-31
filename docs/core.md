@@ -562,7 +562,8 @@ A program reads its system at run time the same way everywhere, because the port
 - On Windows and Macs, `map∥` gets help each time an item is done. On Linux it also gets help while an item is running, so one slow item with a `map∥` of its own is shared sooner there.
 - Windows has no signals. Ctrl+C arrives as `Interrupt`, Ctrl+Break as `Quit`, and closing the window as `Hangup`. Sending another program a signal ends it.
 - `HOME` is the user's folder on every system. Trusted certificates, name servers and time zones come from the system.
-- A program that links a [C library](native.md) can be built for Linux only.
+- A program that uses a [C library](native.md) can be built for each system the library has objects for. `sqlite` and `fonts` have them for all three. `wayland`, `vulkan` and `paint` draw through Linux libraries and are for Linux only.
+- [`--library`](exports.md) makes a library for C programs on Linux only.
 
 ### Choosing a CPU
 

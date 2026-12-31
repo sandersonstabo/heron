@@ -98,7 +98,7 @@ A dense contour of 1,200 random points in a 60 × 60 box took 56.25 s of CPU bef
 
 ## Rebuild from source
 
-After a change to the C sources, run this in the checkout with Bash, Clang 18, binutils 2.42, glibc development files and GCC 13 on Ubuntu 24.04. The C++ translation unit uses pthread locks. The partial link keeps only reachable code and data, and localises the math and C++ symbols. Heron links the application.
+After a change to the C sources, run this in the checkout with Bash, Clang and LLVM 18, binutils 2.42, glibc development files and GCC 13 on Ubuntu 24.04. The C++ translation unit uses pthread locks. The partial link keeps only reachable code and data, and localises the math and C++ symbols. Heron links the application.
 
 ```bash
 curl -fLO https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz
@@ -107,12 +107,15 @@ tar -xf harfbuzz-15.2.0.tar.xz
 curl -fLo musl-dev.deb https://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl-dev_1.2.4-2_amd64.deb
 echo '4b451ecb6a0f8469883058cf22a807f3bd9cc16d115cc08b7efc35fe8eb44db2  musl-dev.deb' | sha256sum -c -
 dpkg-deb -x musl-dev.deb sysroot
-export HARFBUZZ="$PWD/harfbuzz-15.2.0" MUSL="$PWD/sysroot"
+curl -fLO https://musl.libc.org/releases/musl-1.2.5.tar.gz
+echo 'a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4  musl-1.2.5.tar.gz' | sha256sum -c -
+tar -xf musl-1.2.5.tar.gz
+export HARFBUZZ="$PWD/harfbuzz-15.2.0" MUSL="$PWD/sysroot" MUSL_SOURCE="$PWD/musl-1.2.5"
 pnpm run objects fonts
 nm -u packages/fonts/vendor/fonts.o
 ```
 
-Unpack the downloads outside the checkout if you want to keep it clean. Review the manifests and objects, check that `nm -u` shows only libc and `heron_error`, and commit them with the sources. Run [the tests](../tests/native/fonts/shape.test.ts) with an independent `hb-shape` on PATH. The source release supplies all font fixtures.
+Unpack the downloads outside the checkout if you want to keep it clean. The objects for Windows and Macs are in `vendor/x86_64` and `vendor/aarch64`, [built with musl 1.2.5](native.md#c-on-every-system). Review the manifests and objects, check that `nm -u` shows only libc and `heron_error`, and commit them with the sources. Run [the tests](../tests/native/fonts/shape.test.ts) with an independent `hb-shape` on PATH. The source release supplies all font fixtures.
 
 ```sh
 export HERON_FONTS="$PWD/packages/fonts" HARFBUZZ_SRC="$HARFBUZZ"

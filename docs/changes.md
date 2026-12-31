@@ -12,6 +12,11 @@
   gives the same bytes on every machine that builds it, whichever folder the
   project lies in. Without a target, a build is for the machine it runs on
   and uses everything its CPU can do.
+- C libraries work on all three systems too. Programs with `sqlite` or
+  `fonts` build for Windows and Macs from any machine, again with the same
+  bytes. A package lists objects for [each system it
+  supports](native.md#c-on-every-system), and a build for another says which
+  package has none.
 - `map∥` gets help after 0.1 ms even when the first item is still running.
   Before, one slow item had to end first, so a list of two slow items was no
   faster than `map`. Now it takes half the time.
