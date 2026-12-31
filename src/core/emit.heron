@@ -200,6 +200,12 @@ law emit
                 Alive [1] (Branch (Compare equal (Var 1) (Word 3)) (exit first) (exit second)),
             definition = (straight_def [1] body) {fails = True}
   ∀ quick : Bool. has_trap (emit (straight_def [] (Stop "halt")) quick x86_64 ▷ (c, _ ↦ c)) "halt"
+  ∀ n : 0‥3, x : -2‥2, flipped : Bool.
+      emit (straight_def [1, 3] (counting_loop flipped)) True x86_64 ▷ (code, _ ↦
+          exit_is_last code False
+              ∧ (ran_alone code Nothing order_function (small n) (small x) ▷ (
+                  Some cpu ↦ model.register cpu rdi = small (x + 2 * n) mod 2^64;
+                  None     ↦ False)))
 
 straight : Def × List ℤ → Maybe Code
   d, registers ↦ steps (alive d.body) held registers   where (held, _) = arrivals d.params 0 []
@@ -520,6 +526,7 @@ term : Env × List Held × Term × Work → Code × Work
                         floats = env.lanes ▷ (
                             True  ↦ float_homes w.goals body params [];
                             False ↦ []),
+                        calls = False,
                         loops = False})}),
             (inner, w2) =
                 stage (env {fields = joined_fields env l params t}) (Stage l params body) w1
@@ -534,7 +541,8 @@ term : Env × List Held × Term × Work → Code × Work
                                 True  ↦ float_homes w.goals body (later_live body)
                                     (map blocks (Stage k _ _ ↦ k));
                                 False ↦ []),
-                            loops = calls_in body}))})
+                            calls = calls_in body,
+                            loops = True}))})
   _, held, Goto l atoms, w                            ↦ gone held l atoms w
 
 joined_fields : Env × ℤ × List ℤ × Term → Slots (List (ℤ × ℤ))
@@ -671,7 +679,8 @@ swift_loop : Env × ℤ × List ℤ × Term × Entry × ℤ × Work → Maybe (C
                                     params = map params small,
                                     live = later_live s.body,
                                     floats = [],
-                                    loops = False}))
+                                    calls = False,
+                                    loops = True}))
                                 exits.out open_goal)
                             exits.back open_goal,
                         entries = with_slot
@@ -692,7 +701,7 @@ swift_loop : Env × ℤ × List ℤ × Term × Entry × ℤ × Work → Maybe (C
                     ⧺ (h.slot ≥ 0 ▷ (True ↦ [(h.var, 16 + h.slot, h.reg < 0)]; False ↦ [])))),
             home_of    = (v ↦ keep homes (u, _, _ ↦ u = v) ▷ ((_, r, _) ∷ _ ↦ r; [] ↦ rax)),
             free       = keep pool (r ↦ ¬ any kept (h ↦ h.reg = r)),
-            open_goal  = Goal {live = [], params = [], floats = [], loops = False},
+            open_goal  = Goal {live = [], params = [], floats = [], calls = False, loops = False},
             (fast, w1) = fresh w,
             (out, w2)  = fresh w1,
             (back, w3) = fresh w2,
@@ -2703,12 +2712,43 @@ decided : Env × Asked × Term × Term × Work → Code × Work
           where (yes, w2) = term env after a w1;
       None         ↦ (early = None ▷ (True ↦ jump_only env after a w0; False ↦ None)) ▷ (
           Some (l, w1) ↦ (then3 code (GoIf c l) no, w2) where (no, w2) = term env after b w1;
+          None         ↦ (sequence [code, GoIf c l, no, Mark l, yes], w3)
+              when early = None ∧ goes_round w0 b ∧ ¬ goes_round w0 a
+              where (l, w1)   = fresh w0,
+                    (no, w2)  = term env after b w1,
+                    (yes, w3) = term env after a w2;
           None         ↦ (sequence [code, late l, GoIf (opposite c) l, yes, Mark l, no], w3)
               where (l, w1)   = fresh w0,
                     (yes, w2) = term env after a w1,
                     (no, w3)  = term env after b w2))
       where w0   = with_top w after,
             late = (l ↦ early ▷ (Some more ↦ then (GoIf not_equal l) more; None ↦ Nothing))
+
+counting_loop : Bool → Term
+  flipped ↦ alive (Loops [Stage 2 [5, 7] turn] (Goto 2 [Var 1, Var 3]))
+      where exit = Give [Var 7],
+            more = Set 9 (Math "+" (Var 7) (Word 5))
+                (Set 11 (Math "-" (Var 5) (Word 3)) (Goto 2 [Var 11, Var 9])),
+            turn = flipped ▷ (
+                True  ↦ Branch (Compare not_equal (Var 5) (Word 1)) more exit;
+                False ↦ Branch (Compare equal (Var 5) (Word 1)) exit more)
+
+exit_is_last : Code × Bool → Bool
+  Go _, _         ↦ False
+  code, _         ↦ True   when code = give_back
+  Then a b, last  ↦ exit_is_last b (exit_is_last a last)
+  _, last         ↦ last
+
+goes_round : Work × Term → Bool
+  w, Goto l _          ↦ slot_for w.goals l ▷ (Some goal ↦ goal.loops; None ↦ False)
+  w, Set _ _ t         ↦ goes_round w t
+  w, Invoke _ _ _ _ t  ↦ goes_round w t
+  w, Branch _ a b      ↦ goes_round w a ∨ goes_round w b
+  w, Join _ _ a b      ↦ goes_round w a ∨ goes_round w b
+  w, Loops _ t         ↦ goes_round w t
+  w, Mind _ t          ↦ goes_round w t
+  w, Alive _ t         ↦ goes_round w t
+  _, _                 ↦ False
 
 gone : List Held × ℤ × List Atom × Work → Code × Work
   held, l, atoms, w ↦ slot_for w.entries l ▷ (
@@ -2730,7 +2770,7 @@ gone : List Held × ℤ × List Atom × Work → Code × Work
                 settled        = homed = [] ▷ (
                     True  ↦ outer;
                     False ↦ keep outer (h ↦ ¬ any homed (k ↦ k.var = h.var))),
-                (kept, stored) = goal.loops ▷ (
+                (kept, stored) = goal.calls ▷ (
                     True  ↦ with_slots held settled Backup;
                     False ↦ (settled, Nothing)),
                 spots          = spots_for goal atoms held (taken_registers kept)
@@ -2738,7 +2778,12 @@ gone : List Held × ℤ × List Atom × Work → Code × Work
                 entry          = spotted goal.params spots ⧺ homed ⧺ kept)
       where goal = slot_for w.goals l ▷ (
                 Some goal ↦ goal;
-                None      ↦ Goal {live = [], params = [], floats = [], loops = False})
+                None      ↦ Goal {
+                    live = [],
+                    params = [],
+                    floats = [],
+                    calls = False,
+                    loops = False})
 
 outer_moves : List Held × List Held × List ℤ → List (ℤ × Source)
   held, entry, params ↦
@@ -2954,6 +2999,7 @@ meeting : List Held × List Held × List ℕ × List ℕ × ℤ × Bool → Meet
               live,
               params = arrival_params,
               floats = keep [106, 102, 79, 73] (v ↦ mask mod 3 = 0 ∨ v > 100 ∧ mask mod 3 = 1),
+              calls = loops,
               loops}),
           entries = Vacant,
           cold = Nothing,
