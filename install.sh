@@ -8,8 +8,13 @@ fail() {
 
 system=$(uname -s)
 cpu=$(uname -m)
-[ "$system" = Linux ] || fail "unsupported system $system. Heron requires Linux."
-[ "$cpu" = x86_64 ] || fail "unsupported CPU $cpu. Heron requires x86-64."
+case "$system $cpu" in
+    'Linux x86_64') asset=heron-linux-x86_64 ;;
+    'Darwin arm64') asset=heron-mac-arm64 ;;
+    Linux*) fail "unsupported CPU $cpu. Heron on Linux requires x86-64." ;;
+    Darwin*) fail "unsupported CPU $cpu. Heron on macOS requires an Apple chip." ;;
+    *) fail "unsupported system $system. Heron requires Linux or macOS here, and install.ps1 installs it on Windows." ;;
+esac
 [ "$#" -le 1 ] || fail 'usage: sh install.sh [version]'
 base=${HERON_RELEASES:-https://github.com/sandersonstabo/heron/releases}
 if [ "$#" = 1 ]; then
@@ -43,7 +48,13 @@ elif command -v wget >/dev/null 2>&1; then
 else
     fail 'install curl or wget with trusted CA certificates and retry'
 fi
-command -v sha256sum >/dev/null 2>&1 || fail 'install sha256sum and retry'
+if command -v sha256sum >/dev/null 2>&1; then
+    hashed() { sha256sum "$1"; }
+elif command -v shasum >/dev/null 2>&1; then
+    hashed() { shasum -a 256 "$1"; }
+else
+    fail 'install sha256sum and retry'
+fi
 storage_error() {
     fail "check free space and write access in $directory or set HERON_INSTALL to a writable directory, then retry"
 }
@@ -52,7 +63,6 @@ mkdir -p "$directory" || storage_error
 work=$(mktemp -d "$directory/.heron-XXXXXXXX") || storage_error
 trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
-asset=heron-linux-x86_64
 download() {
     case "$client" in
         curl) curl -q -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 "$url/$1" -o "$work/$1" ;;
@@ -65,7 +75,7 @@ download "$asset"
 [ -s "$work/$asset" ] || fail 'empty download. Check the connection and retry.'
 (
     cd "$work" || storage_error
-    actual=$(sha256sum "$asset") || storage_error
+    actual=$(hashed "$asset") || storage_error
     expected=$(cat "$asset.sha256") || storage_error
     [ "$actual" = "$expected" ] || fail 'SHA-256 check failed. Retry from a trusted release source.'
     chmod 755 "$asset" || storage_error

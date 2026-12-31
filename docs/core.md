@@ -549,13 +549,17 @@ Every Heron compiler can build for every system it knows, and needs nothing from
 |---|---|
 | `linux-x86-64` | A static executable for x86-64 Linux |
 | `windows-x86-64` | A console program for 64-bit Windows 10 or newer. `.exe` is added to an output name without an ending. |
+| `mac-arm64` | A program for Macs with an Apple chip and macOS 11 or newer |
 
 The result depends only on the compiler's version, the source, the profile and the target. The building machine, its system, the folder the project lies in and the way its path is written make no difference to a single byte. Without `--target` a program is for the system the compiler runs on. `heron run`, `heron dev` and `heron test` start the program, so they accept only that system.
 
 A program reads its system at run time the same way everywhere, because the ports keep their meaning:
 
 - On Windows a full path is written `/C:/Users/ada/notes.txt`, and a shared folder `/UNC/server/share/notes.txt`. `here` and the other ports give paths in this form, so `std/system/path` works on them. Ports that take a path also accept `C:\Users\ada`, as a user would type it.
+- macOS refuses to run a program whose signature is missing, so a Mac program carries one. It is made from the program's own bytes, needs no Apple account and is the same whoever builds it. Changing a byte of the file breaks it.
+- A Mac refuses to make a file whose name is not UTF-8. `map_file` there keeps the bytes a file had when somebody makes it shorter, where Linux stops the program with `FILE_SHRANK`.
 - Windows has no access bits. `set_mode` succeeds and changes nothing, and `file_facts` tells whether a file is read-only.
+- On Windows and Macs, `map∥` gets help each time an item is done. On Linux it also gets help while an item is running, so one slow item with a `map∥` of its own is shared sooner there.
 - Windows has no signals. Ctrl+C arrives as `Interrupt`, Ctrl+Break as `Quit`, and closing the window as `Hangup`. Sending another program a signal ends it.
 - `HOME` is the user's folder on every system. Trusted certificates, name servers and time zones come from the system.
 - A program that links a [C library](native.md) can be built for Linux only.
@@ -564,7 +568,9 @@ A program reads its system at run time the same way everywhere, because the port
 
 `heron build`, `heron run` and `heron dev` default to `--features=native`. The compiler asks the processor which instructions it supports and checks which vector registers the operating system saves. It also reads the vendor, family and model to choose between equivalent instructions. Building on the machine that will run the program lets the compiler tune for that CPU.
 
-A `--target` starts from the x86-64 baseline and ignores the CPU that runs the compiler. Add `--features` to allow more instructions, for example `--target=linux-x86-64 --features=v3`. `--features=native` follows the building machine and cannot go with a target.
+`--features` is about x86-64 processors. A Mac program uses what every Apple chip has, so it is the same with and without them.
+
+An x86-64 `--target` starts from the baseline and ignores the CPU that runs the compiler. Add `--features` to allow more instructions, for example `--target=linux-x86-64 --features=v3`. `--features=native` follows the building machine and cannot go with a target.
 
 For another machine, give `--features` before the source path, for example `heron build --features=avx2,bmi2 main.heron`. `build` also accepts it after the path. With `run` and `dev`, words after the path go to the program.
 

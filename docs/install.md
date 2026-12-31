@@ -1,11 +1,13 @@
 # Install Heron
 
-Heron runs on **Linux x86-64** and **Windows x86-64**. The release is one
-executable with the standard library inside, and every release can
-[build for both](core.md#building-for-another-system).
+Heron runs on **Linux x86-64**, **Windows x86-64** and **Macs with an Apple
+chip**. The release is one executable with the standard library inside, and
+every release can [build for all three](core.md#building-for-another-system).
 
-On Linux, check with `uname -sm` and look for `Linux x86_64`. The installer needs a POSIX shell, curl or wget, a working CA certificate
-store, sha256sum and the usual Linux file utilities.
+On Linux, check with `uname -sm` and look for `Linux x86_64`. The installer needs a
+POSIX shell, curl or wget, a working CA certificate store, sha256sum and the
+usual Linux file utilities. On a Mac, look for `Darwin arm64`. It needs macOS
+11 or newer and nothing else. The commands are the same on both.
 
 ## Install for your account
 
@@ -91,7 +93,8 @@ from the same release. To check build provenance separately, download
 `heron-linux-x86_64` and `heron-linux-x86_64.sha256` from the
 [release page](https://github.com/sandersonstabo/heron/releases) and use the
 GitHub CLI in that directory. The Windows files are named
-`heron-windows-x86_64.exe`.
+`heron-windows-x86_64.exe`, the Mac files `heron-mac-arm64`. A Mac has
+`shasum -a 256` for the first command.
 
 ```sh
 sha256sum -c heron-linux-x86_64.sha256
