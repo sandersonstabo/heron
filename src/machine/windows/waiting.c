@@ -269,7 +269,7 @@ static Word counter_made(Word start) {
   return number;
 }
 
-static Word pipe_pair(uint32_t *to) {
+static Word pipe_pair(uint32_t *to, Word flags) {
   Word reads = file_added(0, Unmade), writes = reads < 0 ? reads : file_added(0, Unmade);
   if (writes < 0) {
     if (reads >= 0) files[reads].kind = Free;
@@ -277,6 +277,7 @@ static Word pipe_pair(uint32_t *to) {
   }
   files[reads].partner = (int)writes + 1;
   files[writes].partner = -(int)reads - 1;
+  files[reads].passes = files[writes].passes = !(flags & 0x80000);
   touched(to, 8);
   to[0] = (uint32_t)reads;
   to[1] = (uint32_t)writes;
@@ -316,6 +317,15 @@ static Word pipe_made(Word number, int mine_waits) {
   mine->kind = other->kind = Pipe;
   if (mine_waits) mine->work.event = CreateEventW(0, 1, 0, 0);
   return 0;
+}
+
+static Word pipe_copied(Word number) {
+  File *file = file_at(number);
+  Handle copy;
+  if (!file || (file->kind != Pipe && file->kind != Unmade)) return NOSYS;
+  Word made = file->kind == Unmade ? pipe_made(number, 0) : 0;
+  if (made < 0) return made;
+  return DuplicateHandle(GetCurrentProcess(), file->handle, GetCurrentProcess(), &copy, 0, 0, 2) ? file_added(copy, Pipe) : failure();
 }
 
 static uint32_t pipe_watched(void *given) {
@@ -726,6 +736,31 @@ static Handle inherited(Word number, int standard) {
   return copy;
 }
 
+typedef struct { uint32_t count, passed; char *block; uint32_t size; Handle handles[MOST_PASSED]; } Bequest;
+
+static void files_passed(Bequest *to) {
+  memset(to, 0, sizeof *to);
+  for (int i = 3; i < MOST_FILES; i++) if (files[i].passes && (files[i].kind == Pipe || files[i].kind == Unmade)) to->count = (uint32_t)i + 1;
+  if (!to->count) return;
+  to->size = 4 + to->count * 9;
+  to->block = to->size <= 65535 ? VirtualAlloc(0, to->size, COMMIT | RESERVE, READ_WRITE) : 0;
+  if (!to->block) return;
+  memcpy(to->block, &to->count, 4);
+  for (uint32_t i = 3; i < to->count && to->passed < MOST_PASSED; i++) {
+    if (!files[i].passes || (files[i].kind != Pipe && files[i].kind != Unmade)) continue;
+    Handle copy = inherited(i, 0);
+    if (!copy) continue;
+    to->handles[to->passed++] = copy;
+    to->block[4 + i] = 9;
+    memcpy(to->block + 4 + to->count + i * 8, &copy, 8);
+  }
+}
+
+static void passing_ended(Bequest *given) {
+  for (uint32_t i = 0; i < given->passed; i++) CloseHandle(given->handles[i]);
+  if (given->block) VirtualFree(given->block, 0, RELEASE);
+}
+
 static Handle children(void) {
   static Handle job;
   if (!job) {
@@ -785,7 +820,9 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
   }
   if (!result) {
     uint64_t startup[14] = {0};
-    Handle passed[3];
+    Bequest more;
+    files_passed(&more);
+    Handle passed[3 + MOST_PASSED];
     int count = 0;
     size_t size = sizeof order->list;
     *(uint32_t *)startup = sizeof startup;
@@ -793,6 +830,11 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
     for (int i = 0; i < 3; i++) {
       startup[10 + i] = (uint64_t)streams[i];
       if (streams[i]) passed[count++] = streams[i];
+    }
+    for (uint32_t i = 0; i < more.passed; i++) passed[count++] = more.handles[i];
+    if (more.block) {
+      *(uint16_t *)((char *)startup + 66) = (uint16_t)more.size;
+      startup[9] = (uint64_t)more.block;
     }
     startup[13] = (uint64_t)order->list;
     InitializeProcThreadAttributeList(order->list, 1, 0, &size);
@@ -804,6 +846,7 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
       result = why == 193 || why == 216 ? -8 : failure();
     }
     DeleteProcThreadAttributeList(order->list);
+    passing_ended(&more);
   }
   if (block) VirtualFree(block, 0, RELEASE);
   VirtualFree(order, 0, RELEASE);
@@ -914,24 +957,37 @@ static Word replaced(char **path, char **words, char **variables) {
   return 0;
 }
 
+static void moved_aside(const Wide *path) {
+  static int moved;
+  if (GetFileAttributesW(path) == 0xFFFFFFFF) return;
+  Wide *aside = VirtualAlloc(0, PATH_ROOM * 2, COMMIT | RESERVE, READ_WRITE);
+  if (!aside) return;
+  scratch_name(aside, GetCurrentProcessId(), 0x80000000u | (uint32_t)__sync_add_and_fetch(&moved, 1));
+  if (MoveFileExW(path, aside, 1)) DeleteFileW(aside);
+  VirtualFree(aside, 0, RELEASE);
+}
+
 static Word scratch_made(void) {
   Wide *path = VirtualAlloc(0, PATH_ROOM * 2, COMMIT | RESERVE, READ_WRITE);
   if (!path) return NOMEM;
-  uint32_t length = GetTempPathW(PATH_ROOM - 64, path);
+  Word result = file_added(0, Scratch);
   Handle handle = INVALID;
-  for (int tries = 0; tries < 16 && handle == INVALID; tries++) {
-    uint32_t chance[2];
-    if (random_bytes((char *)chance, sizeof chance) < 0) break;
-    letters_put(path + length, "heron", chance[0], chance[1]);
-    uint32_t end = length;
-    while (path[end]) end++;
-    memcpy(path + end, u".exe", 10);
+  for (int tries = 0; result >= 0 && tries < 16 && handle == INVALID; tries++) {
+    uint32_t chance[2] = {GetCurrentProcessId(), (uint32_t)result};
+    if (tries && random_bytes((char *)chance, sizeof chance) < 0) break;
+    scratch_name(path, chance[0], chance[1]);
+    if (!tries) moved_aside(path);
     handle = CreateFileW(path, 0x10000, 7, 0, 1, 0x04000080, 0);
   }
-  Word result = handle == INVALID ? failure() : file_added(handle, Scratch);
-  if (result >= 0) files[result].memory = (char *)path;
-  else VirtualFree(path, 0, RELEASE);
-  return result;
+  if (result >= 0 && handle != INVALID) {
+    files[result].memory = (char *)path;
+    files[result].handle = handle;
+    return result;
+  }
+  Word why = result < 0 ? result : failure();
+  if (result >= 0) files[result].kind = Free;
+  VirtualFree(path, 0, RELEASE);
+  return why;
 }
 
 static Word folder_watched(Word number, const char *path) {

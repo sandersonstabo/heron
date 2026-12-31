@@ -14,6 +14,7 @@ API Handle CreateEventW(void *, int, int, const Wide *);
 API Handle CreateFileMappingW(Handle, void *, uint32_t, uint32_t, uint32_t, const Wide *);
 API Handle CreateJobObjectW(void *, const Wide *);
 API Handle CreateNamedPipeW(const Wide *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void *);
+API void GetStartupInfoW(void *);
 API int CreateProcessW(const Wide *, Wide *, void *, void *, int, uint32_t, void *, const Wide *, void *, void *);
 API void DeleteProcThreadAttributeList(void *);
 API int DuplicateHandle(Handle, Handle, Handle, Handle *, uint32_t, int, uint32_t);
@@ -103,7 +104,7 @@ typedef struct { Word rax, rbx, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r12, r13, 
 typedef enum { Free, Plain, Console, Pipe, Folder, Memory, Unmade, Counter, Program, Socket, Signals, Watch, Scratch } Kind;
 typedef struct { uint64_t internal[2]; uint64_t place; Handle event; } Overlapped;
 typedef struct { Handle folder; Overlapped work; uint32_t room[4096]; } Watched;
-typedef struct { Handle handle; Kind kind; int appends, restart; uint32_t held; char holds[4]; char *memory; Word size, at; int quiet, overlaps, asked, family, partner, ended, deaf; Overlapped work; uint64_t count; Watched *folders[64]; int folder_count; Handle folder_lock; } File;
+typedef struct { Handle handle; Kind kind; int appends, restart; uint32_t held; char holds[4]; char *memory; Word size, at; int quiet, overlaps, asked, family, partner, ended, deaf, passes; Overlapped work; uint64_t count; Watched *folders[64]; int folder_count; Handle folder_lock; } File;
 typedef struct { char *start; size_t length; } Region;
 
 void heron_enter(void *, void *);
@@ -121,6 +122,7 @@ void *memcpy(void *to, const void *from, size_t count) {
 }
 
 #define MOST_FILES 4096
+#define MOST_PASSED 32
 #define MOST_REGIONS 256
 #define PATH_ROOM 32768
 #define FIRST_STACK 524288
@@ -350,6 +352,22 @@ static Word descriptor_in(const char *path) {
   return number;
 }
 
+static uint32_t process_in(const char *path) {
+  uint32_t number = 0;
+  if (same_start(path, "/proc/self")) return GetCurrentProcessId();
+  for (path += 6; *path >= '0' && *path <= '9'; path++) number = number * 10 + (uint32_t)(*path - '0');
+  return number;
+}
+
+static void letters_put(Wide *, const char *, Word, Word);
+static uint32_t scratch_name(Wide *path, uint32_t process, uint32_t number) {
+  uint32_t length = GetTempPathW(PATH_ROOM - 64, path);
+  letters_put(path + length, "heron", process, number);
+  while (path[length]) length++;
+  memcpy(path + length, u".exe", 10);
+  return length;
+}
+
 static Word wide_path(const char *path, Wide *out) {
   static const char null_device[] = "/dev/null", own[] = "/proc/self/exe", self[] = "/proc/self";
   if (!*path) return NOENT;
@@ -360,6 +378,7 @@ static Word wide_path(const char *path, Wide *out) {
   }
   if (path[0] == '/' && path[1] == 'p' && same_start(path, "/proc/")) {
     Word number = descriptor_in(path);
+    if (number >= 0 && process_in(path) != GetCurrentProcessId()) return scratch_name(out, process_in(path), (uint32_t)number) ? 0 : NOENT;
     if (number >= 0 && file_at(number) && files[number].kind == Scratch) {
       memcpy(out, files[number].memory, PATH_ROOM * 2);
       return 0;
@@ -473,12 +492,17 @@ static Word provided(const char *);
 static Word closed(Word);
 static char *variables_text(Word *);
 
+static Word pipe_copied(Word);
 static Word opened(Word folder, const char *path, Word flags) {
   Word made_up = provided(path);
   uint32_t last = 0;
   while (path[last]) last++;
   if (last > 1 && path[last - 1] == '/') flags &= ~(Word)0x20000;
   if (made_up != NOSYS) return made_up;
+  if (same_start(path, "/proc/") && process_in(path) == GetCurrentProcessId()) {
+    Word copied = pipe_copied(descriptor_in(path));
+    if (copied != NOSYS) return copied;
+  }
   if (same(path, "/proc/self/environ")) {
     Word made = file_added(0, Memory);
     if (made < 0) return made;
@@ -813,7 +837,6 @@ static Word replaced_by(const Wide *from, const Wide *to, int keeps) {
   return result == INVAL ? MoveFileExW(from, to, keeps ? 0 : 1) ? 0 : failure() : result;
 }
 
-static void letters_put(Wide *, const char *, Word, Word);
 static Word put_in_place(const Wide *from, const Wide *to, int keeps) {
   Word result = replaced_by(from, to, keeps);
   if (result != ACCES || keeps) return result;
@@ -1154,6 +1177,44 @@ static Word accessible(const char *path) {
   return long_facts(-100, path, 0, facts);
 }
 
+enum { SHELL_BASE = 0x300000, VERSION_ROOM = 0x4000000, MOST_VERSIONS = 60 };
+static uint64_t versions_free;
+
+static const char *program_row(const char *header) {
+  const char *plain = header + *(const uint32_t *)(header + 0x3C);
+  return plain + 24 + *(const uint16_t *)(plain + 20) + 40 * (*(const uint16_t *)(plain + 6) - 1);
+}
+
+static uint64_t version_of(const char *row) { return (SHELL_BASE + (uint64_t)*(const uint32_t *)(row + 12)) / VERSION_ROOM; }
+
+static void versions_reserved(void) {
+  const char *row = program_row((const char *)(uintptr_t)SHELL_BASE);
+  if (*(const uint32_t *)(row + 36) != 0xE0000020) return;
+  for (uint64_t version = 0; version < MOST_VERSIONS; version++) {
+    char *start = (char *)(version * VERSION_ROOM + 0x400000);
+    if (version != version_of(row) && VirtualAlloc(start, VERSION_ROOM - 0x400000, RESERVE, 0x40)) versions_free |= 1ull << version;
+  }
+}
+
+static Word version_loaded(Word number) {
+  char head[4096];
+  if (read_from(number, head, sizeof head, 0) != sizeof head) return 0;
+  const char *row = program_row(head);
+  if (row + 40 > head + sizeof head) return 0;
+  uint64_t version = version_of(row);
+  char *start = (char *)(SHELL_BASE + (uintptr_t)*(const uint32_t *)(row + 12));
+  uint32_t size = *(const uint32_t *)(row + 8), from = *(const uint32_t *)(row + 20);
+  if (version >= MOST_VERSIONS || !(versions_free >> version & 1) || size > VERSION_ROOM - 0x401000) return 0;
+  versions_free &= ~(1ull << version);
+  if (!VirtualAlloc(start, size, COMMIT, 0x40)) return 0;
+  for (uint32_t done = 0; done < size;) {
+    Word count = read_from(number, start + done, size - done, from + done);
+    if (count <= 0) return 0;
+    done += (uint32_t)count;
+  }
+  return (Word)start;
+}
+
 Word heron_answer(Frame *f) {
   switch (f->rax) {
     case 0: return read_from(f->rdi, (char *)f->rsi, f->rdx, -1);
@@ -1229,7 +1290,7 @@ Word heron_answer(Frame *f) {
     case 288: return accepted(f->rdi);
     case 289: return signals_made(*(uint64_t *)f->rsi);
     case 290: return counter_made(f->rdi);
-    case 293: return pipe_pair((uint32_t *)f->rdi);
+    case 293: return pipe_pair((uint32_t *)f->rdi, f->rsi);
     case 294: return file_added(0, Watch);
     case 316: return renamed(f->rdi, (const char *)f->rsi, f->rdx, (const char *)f->r10, f->r8);
     case 318: return random_bytes((char *)f->rdi, f->rsi);
@@ -1238,6 +1299,7 @@ Word heron_answer(Frame *f) {
     case 424: return program_signalled(f->rdi, f->rsi);
     case 434: return program_found((uint32_t)f->rdi);
     case 437: return opened_within(f->rdi, (const char *)f->rsi, (const uint64_t *)f->rdx);
+    case 1001: return version_loaded(f->rdi);
     case 1000: return program_started((char **)f->rdi, (char **)f->rsi, (char *)f->rdx, f->r10, f->r8, f->r9);
     default: return NOSYS;
   }
@@ -1283,6 +1345,22 @@ static char *listed(const Wide *from, int size, char *to, int room) {
   return to + WideCharToMultiByte(65001, 0, from, size, to, room, 0, 0);
 }
 
+static void files_inherited(void) {
+  uint64_t startup[14] = {0};
+  GetStartupInfoW(startup);
+  const char *given = (const char *)startup[9];
+  uint32_t size = *(uint16_t *)((char *)startup + 66), count;
+  if (!given || size < 4) return;
+  memcpy(&count, given, 4);
+  if (count > MOST_FILES || size < 4 + count * 9) return;
+  for (uint32_t i = 3; i < count; i++) {
+    if ((given[4 + i] & 9) != 9) continue;
+    memcpy(&files[i].handle, given + 4 + count + i * 8, 8);
+    files[i].kind = Pipe;
+    files[i].passes = 1;
+  }
+}
+
 void heron_boot(void) {
   files = VirtualAlloc(0, MOST_FILES * sizeof *files, COMMIT | RESERVE, READ_WRITE);
   if (!files) ExitProcess(70);
@@ -1295,6 +1373,7 @@ void heron_boot(void) {
     uint32_t mode;
     if (i && files[i].kind == Console && GetConsoleMode(handle, &mode)) SetConsoleMode(handle, mode | 4);
   }
+  files_inherited();
   own_slot = TlsAlloc();
   AddVectoredExceptionHandler(1, troubled);
   const Wide *line = GetCommandLineW(), *variables = GetEnvironmentStringsW();
@@ -1327,6 +1406,7 @@ void heron_boot(void) {
   *next++ = 0;
   *next++ = 0;
   *next++ = 0;
+  versions_reserved();
   Word start = *(Word *)(0x300000 + 0x28);
   heron_enter((void *)start, place);
 }
