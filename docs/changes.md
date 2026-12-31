@@ -47,6 +47,8 @@
   a `Map` take 27% fewer cycles that way, and maps with number keys 19%.
   Nothing has to be written for it, and a program only holds the copies it
   calls.
+- Reading a record, a list or a text from an array only looks at it, without
+  counting who holds it. Loops over such arrays take about 28% fewer cycles.
 - A function sets up room on the stack only on the paths that need it. A path
   that answers at once, such as the end of a list or a leaf, no longer does.
 - Functions start at multiples of 16 bytes. Where a function landed could make
