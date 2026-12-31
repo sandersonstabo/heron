@@ -184,6 +184,8 @@
 - Fast loops start with fewer steps: each counter is checked once. This counts
   for short loops inside other loops. Multiplying 8 by 8 matrices takes 15%
   fewer cycles.
+- Small loops do up to four rounds before they jump back. Reading an array and
+  adding numbers take about a third fewer cycles.
 - Mistakes that are certain are errors while compiling (`ALWAYS_STOPS`):
   dividing by zero, an index that is never inside the array, as in
   `item_at xs (#xs)`, a negative size for `array`, and a number that is no
