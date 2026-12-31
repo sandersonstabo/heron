@@ -1,6 +1,6 @@
 gives emit, pending_place, memo_shape, straight, byte_offset, stub_register, stub_words,
     clean_place, heap_words, debt_place, limit_place, scratch_place, is_own, dropped, shared,
-    kept_clean, allocated, Env ⊎, plain
+    kept_clean, allocated, Env ⊎, plain, swift_loop, Entry ⊎, Work ⊎, no_work
 
 use data/slots
 use data/list
@@ -18,6 +18,7 @@ use machine/settle (fixed_piece)
 use core/alive
 use core/layout
 use core/slide (slide)
+use core/swift/turn
 use core/place
 use core/radix (radix_loop)
 use core/abreast/code (number_loop)
@@ -300,18 +301,18 @@ later_live : Term → List ℤ
 
 term : Env × List Held × Term × Work → Code × Work
   trust finishes
-  env, held, Alive live t, w                       ↦ term env (only_live held live) t w
-  env, held, t, w                                  ↦ (then code rest, done)
+  env, held, Alive live t, w                          ↦ term env (only_live held live) t w
+  env, held, t, w  ↦ (then code rest, done)
       when env.lanes ∧ ¬ is_quiet t ∧ any held (h ↦ is_lane h.slot)
       where (kept, code) = landed held (slots_used held),
             (rest, done) = term env kept t (with_top w kept)
-  env, held, Give atoms, w                         ↦ (
+  env, held, Give atoms, w                            ↦ (
       then4 (moves_code (zipped_places argument_registers atoms held)) Shrink
           (env.fails ▷ (True ↦ clear_carry; False ↦ Nothing)) give_back,
       w)
-  env, held, Throw a, w                            ↦
+  env, held, Throw a, w                               ↦
       (then (moves_code [(rdi, source_of held a)]) (Go env.rethrow), w {throws = True})
-  _, _, Stop t, w                                  ↦ (then (Quote rdi t) (Call "%trap"), w)
+  _, _, Stop t, w  ↦ (then (Quote rdi t) (Call "%trap"), w)
   env, held, Set u (Math "*" x (Word a)) (Alive _ (Set v (Math "+" (Var y) (Word b)) t)), w  ↦
       (then4 spill first (scaled_product to from scale offset) rest, done)
       when env.quick
@@ -344,7 +345,7 @@ term : Env × List Held × Term × Work → Code × Work
       where (first, from)      = in_register held x rax,
             (to, after, spill) = placed held v (later_live t) [],
             (rest, done)       = term env after (past_live t) (with_top w after)
-  env, held, Set v (Math p a b) (Alive live t), w  ↦
+  env, held, Set v (Math p a b) (Alive live t), w     ↦
       (then4 spill first (then second (real_math p lane x y)) (then finish rest), done)
       when env.quick ∧ is_double_math p
       where (lane, after, spill, finish) = real_home env held v live t
@@ -430,20 +431,32 @@ term : Env × List Held × Term × Work → Code × Work
                 then4 w2.cold (Mark other) (safe (then3 read save write)) (Go end),
             (rest, done)         = term (remember_write env b j x) after (past_live t)
                 (with_top (with_top (w2 {cold}) middle) after)
-  env, held, Set v op t, w                         ↦ (then3 warm code rest, w3)
+  env, held, Set v op (Alive _ (Branch _ away t)), w  ↦ (then3 spill code rest, done)
+      when is_checked op
+      where live               = joined_live (later_live away) (later_live t),
+            (to, after, spill) = placed held v live [],
+            ready              = with_top w after,
+            (l, w1)            = jump_only env after away ready ▷ (
+                Some found ↦ found;
+                None       ↦ (other, w4 {cold = then3 w4.cold (Mark other) moves})
+                    where (other, w3) = fresh ready,
+                          (moves, w4) = term env after away w3),
+            code               = checked_step op held to l,
+            (rest, done)       = term env after t w1
+  env, held, Set v op t, w                            ↦ (then3 warm code rest, w3)
       where (warm, held0)          = warmed held (operands op) (later_live t),
             (Ready code after, w1) = operation env held0 v op (later_live t) (with_top w held0),
             (rest, w3)             =
                 term (after_write env v op) after (past_live t) (with_top w1 after)
-  env, held, Mind care t, w                        ↦ (then code rest, w3)
+  env, held, Mind care t, w                           ↦ (then code rest, w3)
       where (Ready code after, w1) = cared env held care (later_live t) w,
             (rest, w3)             = term (after_care env care) after
                 (care ▷ (Dup _ ↦ t; _ ↦ past_live t)) (with_top w1 after)
-  env, held, Invoke vs f atoms failing t, w        ↦ is_tail env vs failing t ▷ (
+  env, held, Invoke vs f atoms failing t, w           ↦ is_tail env vs failing t ▷ (
       True  ↦ (tail_call held f atoms, w);
       False ↦ called env held vs f atoms failing t w)
-  env, held, Branch asked a b, w                   ↦ branched env held asked a b w
-  env, held, Join l params body t, w               ↦ (then code inner, w2)
+  env, held, Branch asked a b, w                      ↦ branched env held asked a b w
+  env, held, Join l params body t, w                  ↦ (then code inner, w2)
       where (code, w1)  = term env held t
                 (w {
                     goals = with_slot w.goals l (Goal {
@@ -455,7 +468,7 @@ term : Env × List Held × Term × Work → Code × Work
                         loops = False})}),
             (inner, w2) =
                 stage (env {fields = joined_fields env l params t}) (Stage l params body) w1
-  env, held, Loops blocks t, w                     ↦ stages env blocks code w1
+  env, held, Loops blocks t, w                        ↦ stages env blocks code w1
       where (code, w1) = term env held t
                 (w {
                     goals = fold blocks w.goals (table, Stage l params body ↦
@@ -467,7 +480,7 @@ term : Env × List Held × Term × Work → Code × Work
                                     (map blocks (Stage k _ _ ↦ k));
                                 False ↦ []),
                             loops = calls_in body}))})
-  _, held, Goto l atoms, w                         ↦ gone held l atoms w
+  _, held, Goto l atoms, w                            ↦ gone held l atoms w
 
 joined_fields : Env × ℤ × List ℤ × Term → Slots (List (ℤ × ℤ))
   env, l, params, t ↦ env.fields ▷ (
@@ -498,14 +511,140 @@ stage : Env × Stage × Work → Code × Work
                 (code, w1)            = term env entry.held rest ready;
       None       ↦ (Nothing, w))
 
+checked_step : Op × List Held × ℤ × ℤ → Code
+  Math "+!" a (Word n), held, to, l  ↦
+      then4 first (copied to x) (add_constant to n) (GoIf overflow l)
+      when fits_word n
+      where (first, x) = in_register held a rax
+  Math "-!" a (Word n), held, to, l  ↦
+      then4 first (copied to x) (subtract_constant to n) (GoIf overflow l)
+      when fits_word n
+      where (first, x) = in_register held a rax
+  Math "*!" a (Word n), held, to, l  ↦
+      then3 first (multiply_constant to x (n / 2)) (GoIf overflow l)
+      when fits_word n
+      where (first, x) = in_register held a rax
+  Math w a b, held, to, l            ↦ sequence [
+      first,
+      second,
+      w ▷ (
+          "+!" ↦ to = y ▷ (True ↦ add to x; False ↦ then (copied to x) (add to y));
+          "-!" ↦ to = y ▷ (
+              True  ↦ then3 (copied rax x) (subtract rax y) (move to rax);
+              False ↦ then (copied to x) (subtract to y));
+          _    ↦ sequence [
+              copied rcx y,
+              shift_right_signed rcx 1,
+              copied rax x,
+              multiply rax rcx,
+              move to rax]),
+      GoIf overflow l]
+      where (first, x)  = in_register held a rax,
+            (second, y) = in_register held b rcx
+  Prim "%small" [a], held, to, l     ↦ then4 first (low_bits x 1) (GoIf equal l) (copied to x)
+      where (first, x) = in_register held a rax
+  Prim "%small_item" [a, i, Word row, within], held, to, l  ↦ sequence [
+      first,
+      second,
+      row mod 2 = 0 ▷ (
+          True  ↦ then (compare_half from 4 boxed_shape) (GoIf not_equal l);
+          False ↦ Nothing),
+      within ▷ (
+          Word 0 ↦ load_scaled to from index 2 24;
+          Word _ ↦ then4 (offset_address rcx index 1) (compare_memory rcx from 16)
+              (GoIf above_equal l) (load_scaled to from rcx 2 20);
+          size   ↦
+              then3 (compared held i size) (GoIf above_equal l) (load_scaled to from index 2 24)),
+      row ≥ 2 ▷ (True ↦ Nothing; False ↦ then (low_bits to 1) (GoIf equal l))]
+      where (first, from)   = in_register held a rax,
+            (second, index) = in_register held i rcx
+  _, _, _, _                         ↦ Refuse "a checked step of another kind"
+
+swift_loop : Env × ℤ × List ℤ × Term × Entry × ℤ × Work → Maybe (Code × Work)
+  env, l, params, body, entry, target, w  ↦
+      swift_turn l params body (map homes (v, _, own ↦ (v, own))) (#free - 4) exits ▷ (
+          Some s ↦ Some (
+              sequence [
+                  sequence (map s.numbers (v ↦ is_pointer v ▷ (
+                      True  ↦ home_of v ▷ (r ↦ r < 16 ▷ (
+                          True  ↦ then (low_bits r 1) (GoIf equal exits.back);
+                          False ↦ then3 (into_register rax r) (low_bits rax 1)
+                              (GoIf equal exits.back)));
+                      False ↦ Nothing))),
+                  sequence
+                      (map s.rows (v ↦
+                          in_register entry.held (Var v) rax ▷ (first, r ↦
+                          then3 first (compare_half r 4 boxed_shape) (GoIf not_equal exits.back)))),
+                  sequence
+                      (map sizes (v, to ↦
+                          in_register entry.held (Var v) rax ▷ (first, r ↦
+                          then3 first (load to r 16) (subtract_constant to 1)))),
+                  sequence (map s.numbers (v ↦ stepped_home (home_of v) (-1))),
+                  Mark exits.fast,
+                  code,
+                  Mark exits.out,
+                  sequence (map s.numbers (v ↦ stepped_home (home_of v) 1)),
+                  Mark exits.back],
+              done)
+              where is_number    = (v ↦ any s.numbers (u ↦ u = v)),
+                    small        = (v ↦ is_number v ▷ (True ↦ as_loose v; False ↦ v)),
+                    sizes        = list.zip s.sized free,
+                    held         = flatten (map kept (h ↦ is_number h.var ▷ (
+                            True  ↦ h.reg ≥ 0 ∧ h.slot ≥ 0 ▷ (
+                                True  ↦ [h {var = as_loose h.var, slot = -1}, h {reg = -1}];
+                                False ↦ [h {var = as_loose h.var}]);
+                            False ↦ [h])))
+                        ⧺ map sizes (v, reg ↦ Held {var = as_size v, reg, slot = -1}),
+                    around       = map homes (_, at, _ ↦ at),
+                    ready        = w3 {
+                        goals = with_slot
+                            (with_slot
+                                (with_slot w3.goals exits.fast (Goal {
+                                    params = map params small,
+                                    live = later_live s.body,
+                                    floats = [],
+                                    loops = False}))
+                                exits.out open_goal)
+                            exits.back open_goal,
+                        entries = with_slot
+                            (with_slot
+                                (with_slot w3.entries exits.fast
+                                    (Entry {held, spots = entry.spots, target = exits.fast}))
+                                exits.out (Entry {held = [], spots = around, target = exits.out}))
+                            exits.back (Entry {held = [], spots = around, target})},
+                    (code, done) = term env held s.body (with_top ready held);
+          None   ↦ None)
+      when env.quick ∧ ¬ env.lanes
+      where kept       = only_live entry.held (later_live body),
+            homes      = flatten (map kept (h ↦
+                (h.reg ≥ 0 ▷ (True ↦ [(h.var, h.reg, True)]; False ↦ []))
+                    ⧺ (h.slot ≥ 0 ▷ (True ↦ [(h.var, 16 + h.slot, h.reg < 0)]; False ↦ [])))),
+            home_of    = (v ↦ keep homes (u, _, _ ↦ u = v) ▷ ((_, r, _) ∷ _ ↦ r; [] ↦ rax)),
+            free       = keep pool (r ↦ ¬ any kept (h ↦ h.reg = r)),
+            open_goal  = Goal {live = [], params = [], floats = [], loops = False},
+            (fast, w1) = fresh w,
+            (out, w2)  = fresh w1,
+            (back, w3) = fresh w2,
+            exits      = Exits {fast, out, back}
+  _, _, _, _, _, _, _                     ↦ None
+
+stepped_home : ℤ × ℤ → Code
+  r, by  ↦ add_constant r by   when r < 16
+  r, by  ↦ then3 (into_register rax r) (add_constant rax by) (store rsp (slot_at (r - 16)) rax)
+
 loop_code : Env × ℤ × List ℤ × Term × Entry × Work → Code × Term × Work
   env, l, params, body, entry, w ↦ ahead ▷ (
       Some (code, target, next) ↦
           (code, body, w {next, entries = with_slot w.entries l (entry {target})});
-      None                      ↦ (code, rest, w {next})
+      None                      ↦ swift ▷ (
+          Some (code, ready) ↦ (code, body, ready);
+          None               ↦ (code, rest, w {next}))
           where (code, rest, next) = env.quick ∧ ¬ env.lanes ∧ is_plain ▷ (
                     True  ↦ radix_loop env.features l params body entry.held w.next;
-                    False ↦ (Nothing, body, w.next)))
+                    False ↦ (Nothing, body, w.next)),
+                swift              = size code = 0 ▷ (
+                    True  ↦ swift_loop env l params body entry l w;
+                    False ↦ None))
       where is_plain = ¬ any entry.held (h ↦ is_lane h.slot),
             ahead    = env.lanes ∧ any entry.held (h ↦ h.reg ≥ 0)
                 ▷ (True ↦ element_loop env.features l params body entry.held w.next; False ↦ None)
@@ -568,6 +707,13 @@ placed_with : List Held × List Held × ℤ × List ℤ × List ℤ → ℤ × L
       True  ↦ (reg, Held {var = v, reg = reg, slot = -1} ∷ rest, code)
           where (reg, rest, code) = register_for kept liked before;
       False ↦ (rax, kept, Nothing))
+
+is_apart : ℤ × List ℤ → Bool
+  to, others ↦ to ≠ rax ∧ to ≠ rcx ∧ every others (r ↦ r ≠ to)
+
+held_register : List Held × Atom → ℤ
+  held, Var v  ↦ (held_for held v).reg
+  _, _         ↦ -1
 
 likely : List Held × Atom → List ℤ
   held, Var v  ↦ held_for held v ▷ (h ↦ h.reg ≥ 0 ▷ (True ↦ [h.reg]; False ↦ []))
@@ -723,6 +869,30 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
                 then3 (brought held a rax) (brought held x rcx) (brought held y to),
             (quick, cold, next) = prefix_code env.features to x y (n / 2)
                 (data ▷ ([Var d] ↦ Some (held_for held d).reg; _ ↦ None)) w.next
+  _, held, v, Prim "%tight" [a], live, w                     ↦
+      (Ready (then3 spill first (offset_address to x 1)) after, w)
+      where (to, after, spill) = placed held v live [],
+            (first, x)         = in_register held a rax
+  _, held, v, Prim "%loose" [a], live, w                     ↦
+      (Ready (then3 spill first (offset_address to x (-1))) after, w)
+      where (to, after, spill) = placed held v live [],
+            (first, x)         = in_register held a rax
+  _, held, v, Prim "%chosen" (Word c ∷ a ∷ b ∷ x ∷ y ∷ again), live, w  ↦ (
+      Ready
+          (is_apart to (map [a, b, x] (atom ↦ held_register held atom)) ▷ (
+              True  ↦ sequence [spill, brought held y to, asked, first, move_if c to from];
+              False ↦ sequence [
+                  spill,
+                  asked,
+                  brought held y rax,
+                  first,
+                  move_if c rax from,
+                  move to rax]))
+          after,
+      w)
+      where (to, after, spill) = placed held v live (likely held y),
+            (first, from)      = in_register held x rcx,
+            asked              = again = [] ▷ (True ↦ compared held a b; False ↦ Nothing)
   _, held, v, Prim "%bounded_right" [a, b], live, w          ↦ (
       Ready
           (sequence [
@@ -2132,6 +2302,46 @@ law inlined
             index  = mode = 4 ▷ (
                 True  ↦ 4;
                 False ↦ mode = 5 ▷ (True ↦ small 10; False ↦ small 5))
+
+chosen_trial : ℤ × Atom × Atom × Atom × Atom → Ran
+  c, a, b, x, y ↦
+      operation plain at_start 9 (Prim "%chosen" [Word c, a, b, x, y])
+          (fold [x, y] [9] (live, atom ↦ atom ▷ (Var v ↦ with_live live v; _ ↦ live)))
+          (no_work {next = 1})
+      ▷ (Ready one held, w ↦
+          operation plain held 11 (Prim "%chosen" [Word c, a, b, y, x, Word 1]) [11, 9] w
+          ▷ (Ready other after, _ ↦
+              model.ran
+                  (sequence [one, other, brought after (Var 9) rax, brought after (Var 11) rcx])
+                  (model.idle [(rsp, 0x200000), (rdi, 10), (rsi, 20)] [(0x200000, 10)])))
+
+at_start = [
+    Held {var = 5, reg = -1, slot = 0},
+    Held {var = 3, reg = rsi, slot = -1},
+    Held {var = 1, reg = rdi, slot = -1}]
+
+law chosen_trial
+  ∀ c : 14‥15, a : 0‥4, b : 0‥4, x : 0‥4, y : 0‥4.
+      chosen_trial c (choice_atom a) (choice_atom b) (choice_atom x) (choice_atom y) ▷ (
+          Done after ↦ model.register after rax = (is_first ▷ (
+                  True  ↦ choice_value x;
+                  False ↦ choice_value y))
+              ∧ model.register after rcx = (is_first ▷ (
+                  True  ↦ choice_value y;
+                  False ↦ choice_value x));
+          _          ↦ False)
+      where is_first = c = 14 ▷ (
+                True  ↦ choice_value a ≤ choice_value b;
+                False ↦ choice_value a > choice_value b)
+
+choice_atom : ℤ → Atom
+  n ↦ n < 3 ▷ (True ↦ Var (2 * n + 1); False ↦ Word (15 * n - 45))
+
+choice_value : ℤ → ℤ
+  0  ↦ 10
+  1  ↦ 20
+  2  ↦ 10
+  n  ↦ 15 * n - 45
 
 closure_arguments : Callee × List Atom → List Atom
   Direct _, atoms   ↦ atoms
