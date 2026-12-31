@@ -173,6 +173,9 @@
   small functions hold a few levels of themselves, so fewer real calls are
   left. Most recursive functions that count or add take 30 to 50% fewer cycles.
   Numbers of any size still work as before.
+- Fast loops start with fewer steps: each counter is checked once. This counts
+  for short loops inside other loops. Multiplying 8 by 8 matrices takes 15%
+  fewer cycles.
 
 ## 0.3.0
 
