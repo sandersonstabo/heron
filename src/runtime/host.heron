@@ -1,4 +1,4 @@
-gives hosted
+gives hosted, saved_stack, called_out, close_noticed, native_call, retained_call, terminate
 
 use machine/code
 use machine/encode
@@ -10,6 +10,7 @@ use machine/link (Piece)
 use machine/settle
 use runtime/cores
 use runtime/layout
+use runtime/library (Flags)
 use runtime/start
 use runtime/system (syscall_with)
 use runtime/turns
@@ -19,7 +20,7 @@ thread_slot = 1320
 
 hosted : List Piece × List Piece × List (Piece × ℤ) × List (Text × Text) → List Piece
   kept, pieces, functions, constants ↦ any kept (Piece w _ ↦ w = "%system_keep") ▷ (
-      True  ↦ retaining functions constants all;
+      True  ↦ retaining KeepsFlags functions constants all;
       False ↦ all)
       where target = features (needed kept),
             ready  = has target Avx ▷ (True ↦ requiring Avx clear_upper; False ↦ Nothing),
@@ -31,26 +32,16 @@ hosted : List Piece × List Piece × List (Piece × ℤ) × List (Text × Text) 
                     fixed_piece "%signal" fault]
 
 hosted_piece : (Text → Code) × Piece → Piece
-  enter, Piece "%system_call" _       ↦ fixed_piece "%system_call" (syscall_with (host_call enter))
-  enter, Piece "%system_native" _     ↦ fixed_piece "%system_native" (native_call enter)
-  enter, Piece "%system_keep" _       ↦ fixed_piece "%system_keep"
-      (sequence [
-          untagged rdi,
-          add_constant rsi 8,
-          add_constant rdx 8,
-          push_memory r14 first_core_place,
-          push r8,
-          move rcx rsp,
-          Address r8 copy_entry,
-          call_host enter "heron_retain",
-          add_constant rsp 16,
-          tagged rax rax,
-          give_back])
+  enter, Piece "%system_call" _       ↦
+      fixed_piece "%system_call" (syscall_with (close_noticed (from_host enter) system_call))
+  enter, Piece "%system_native" _     ↦ fixed_piece "%system_native" (native_call (from_host enter))
+  enter, Piece "%system_keep" _       ↦ fixed_piece "%system_keep" (retained_call (from_host enter))
   enter, Piece "%start" _             ↦ fixed_piece "%start" (start_host enter)
-  enter, Piece "%leave" _             ↦ fixed_piece "%leave" (leave_with (terminate enter))
+  enter, Piece "%leave" _             ↦
+      fixed_piece "%leave" (leave_with (terminate (from_host enter)))
   _, Piece "%system_finish" _         ↦ fixed_piece "%system_finish" (Tail "%system_exit")
   enter, Piece "%system_exit" _       ↦
-      fixed_piece "%system_exit" (then (untagged rdi) (terminate enter))
+      fixed_piece "%system_exit" (then (untagged rdi) (terminate (from_host enter)))
   enter, Piece "%system_offload" _    ↦
       fixed_piece "%system_offload" (offload_with (launched enter "%worker"))
   enter, Piece "%system_collected" _  ↦ fixed_piece "%system_collected" (collect_with (wait enter))
@@ -59,39 +50,52 @@ hosted_piece : (Text → Code) × Piece → Piece
       fixed_piece "%recruit" (recruit_with (launched enter "%pthread"))
   _, p                                ↦ p
 
+from_host : (Text → Code) → (Text → Code)
+  enter ↦ (name ↦ call_host enter name)
+
 call_host : (Text → Code) × Text → Code
-  enter, name ↦ sequence [
+  enter, name ↦ called_out (enter name)
+
+called_out : Code → Code
+  entering ↦ sequence [
       move r11 rsp,
       load rsp r14 saved_stack,
       subtract_constant rsp 16,
       store rsp 0 r11,
-      enter name,
+      entering,
       load rsp rsp 0]
 
-host_call : (Text → Code) → Code
-  enter ↦ sequence [
-      compare_constant rax 3,
-      GoIf equal 8,
-      system_call,
-      Go 9,
-      Mark 8,
-      call_host enter "heron_close",
-      Mark 9]
-
-native_call : (Text → Code) → Code
-  enter ↦ sequence [
+retained_call : (Text → Code) → Code
+  call ↦ sequence [
       untagged rdi,
-      untagged rsi,
-      load rcx rdx 16,
-      load rdx rdx 8,
-      load r9 r8 16,
-      load r8 r8 8,
-      call_host enter "heron_request",
+      add_constant rsi 8,
+      add_constant rdx 8,
+      push_memory r14 first_core_place,
+      push r8,
+      move rcx rsp,
+      Address r8 copy_entry,
+      call "heron_retain",
+      add_constant rsp 16,
       tagged rax rax,
       give_back]
 
+close_noticed : (Text → Code) × Code → Code
+  call, asked ↦ sequence [
+      compare_constant rax 3,
+      GoIf equal 8,
+      asked,
+      Go 9,
+      Mark 8,
+      call "heron_close",
+      Mark 9]
+
+native_call : (Text → Code) → Code
+  call ↦ sequence [
+      untagged rdi, untagged rsi, load rcx rdx 16, load rdx rdx 8, load r9 r8 16, load r8 r8 8,
+      call "heron_request", tagged rax rax, give_back]
+
 terminate : (Text → Code) → Code
-  enter ↦ then (call_host enter "heron_exit") trap_instruction
+  call ↦ then (call "heron_exit") trap_instruction
 
 attach : (Text → Code) → Code
   enter ↦ sequence [
@@ -118,7 +122,7 @@ start_host : (Text → Code) → Code
       add rsp rbp,
       Call "%entry",
       zero rdi,
-      terminate enter]
+      terminate (from_host enter)]
 
 launched : (Text → Code) × Text → Code
   enter, entry ↦ sequence [

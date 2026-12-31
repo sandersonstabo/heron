@@ -6,6 +6,26 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __aarch64__
+enum { flushing = 1 << 24 };
+static uint64_t rounding(void) {
+    uint64_t control;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(control));
+    return control;
+}
+static void round_by(uint64_t control) {
+    __asm__ volatile("msr fpcr, %0" : : "r"(control));
+}
+#else
+enum { flushing = 0xffc0 };
+static uint64_t rounding(void) {
+    return __builtin_ia32_stmxcsr();
+}
+static void round_by(uint64_t control) {
+    __builtin_ia32_ldmxcsr((unsigned)control);
+}
+#endif
+
 struct hook {
     Visit visit;
     void *context;
@@ -18,9 +38,9 @@ static int64_t releases;
 static int invoke(hook *h, int64_t n, int64_t *out) {
     *out = 9;
     errno = EDOM;
-    unsigned before = __builtin_ia32_stmxcsr();
+    uint64_t before = rounding();
     int status = h->visit(h->context, n, 0.5f, UINT64_MAX, out);
-    if (__builtin_ia32_stmxcsr() != before || errno != EDOM || (status && *out)) return -EINVAL;
+    if (rounding() != before || errno != EDOM || (status && *out)) return -EINVAL;
     return status;
 }
 
@@ -35,7 +55,7 @@ int attach(Visit visit, void *context, hook **out) {
 
 static void *events(void *data) {
     hook *h = data;
-    __builtin_ia32_ldmxcsr(0xffc0);
+    round_by(flushing);
     for (int i = 0; i < 128; ++i) {
         int64_t out;
         if (invoke(h, i, &out) || out != h->base + i) return h;
@@ -88,15 +108,15 @@ int filter_on(Scale scale, void *context, filter **out) {
     if (!f) return -ENOMEM;
     *out = f;
     *f = (filter){scale, context};
-    unsigned prior = __builtin_ia32_stmxcsr();
-    __builtin_ia32_ldmxcsr(0xffc0);
+    uint64_t prior = rounding();
+    round_by(flushing);
     float x = 0x1p-149f;
     int status = scale(context, x, &x);
-    unsigned after = __builtin_ia32_stmxcsr();
-    __builtin_ia32_ldmxcsr(prior);
+    uint64_t after = rounding();
+    round_by(prior);
     uint32_t bits;
     memcpy(&bits, &x, sizeof bits);
-    return !status && after == 0xffc0 && bits == 2 ? 0 : -EINVAL;
+    return !status && after == flushing && bits == 2 ? 0 : -EINVAL;
 }
 
 void discard_filter(filter *f) {

@@ -26,15 +26,17 @@ use machine/code
 use machine/features (Features, System, system_of, x86_64)
 use machine/encode (quad)
 use machine/link
-use machine/mac/image (mac_program)
+use machine/mac/image (mac_program, mac_file, mac_first, mac_pieces, head_room)
 use machine/settle (filled_out)
-use machine/windows/image (windows_program)
+use machine/windows/image (windows_program, windows_file, kernel_at)
 use names/path (is_standard_path)
 use names/resolve
 use names/scope (File)
-use native/link (type Inputs, type Plan, Startup, combined)
+use native/layout (Ground)
+use native/link (type Inputs, type Plan, Startup, combined, beside)
+use native/object (Machine)
 use problem
-use runtime (crossing_names, data_names, guarded, routines, prepared, hosted, for_reload)
+use runtime (crossing_names, data_names, guarded, routines, prepared, hosted, portable, for_reload)
 use syntax/mention (mentioned_after, mentioned_by)
 use syntax/tree (Expr, Rule, Definition, Example, Outcome, Constant, Clause, Pattern, Written)
 use generate/constant
@@ -347,23 +349,16 @@ linked : System × Maybe Plan × Goal × Parts × List (Piece × ℤ) × List (T
 selected_image : System × Maybe Plan × Goal × Parts × List (Piece × ℤ) × List (Text × Text)
         × (Text → Usage) × ℤ × Bool
     → Array Byte × Maybe Plan ✗ Problem
-  Windows, _, Program _ (Some _), _, _, _, _, _, _         ✗
-      Problem 0 "NATIVE_LINK"
-          "libraries written in C are built for Linux and cannot go into a Windows program"
-  Mac, _, Program _ (Some _), _, _, _, _, _, _             ✗
-      Problem 0 "NATIVE_LINK"
-          "libraries written in C are built for Linux and cannot go into a Mac program"
-  _, earlier, Program _ (Some inputs), parts, functions, constants, used, _, _  ↦
-      combined earlier inputs (hosted kept pieces functions constants) ▷ (
-          code, next ↦ (code, Some next);
-          ✗ why      ✗ Problem 0 "NATIVE_LINK" why)
+  system, earlier, Program _ (Some inputs), parts, functions, constants, used, _, _  ↦
+      native_image system earlier inputs parts functions constants
+              (keep pieces (Piece w _ ↦ used w ≠ Unreached)) pieces
+          ▷ (code, next ↦ (code, Some next); ✗ why ✗ Problem 0 "NATIVE_LINK" why)
       when inputs.startup = Forced
           ∨ used "%system_native" ≠ Unreached
           ∨ used "%system_keep" ≠ Unreached
       where pieces = parts.start ⧺ parts.functions ⧺ parts.data ⧺ map parts.runtime prepared
-                ⧺ parts.names,
-            kept   = keep pieces (Piece w _ ↦ used w ≠ Unreached)
-  system, _, goal, parts, _, constants, used, base, debug  ↦
+                ⧺ parts.names
+  system, _, goal, parts, _, constants, used, base, debug                            ↦
       assembled system goal (suited system goal parts constants (ready goal kept)) base debug ▷ (
           code              ↦ (code, None);
           ✗ NoPiece w       ✗ Problem 0 "COMPILER_WRONG" ("nothing is called `" ⧺ w ⧺ "`");
@@ -376,9 +371,48 @@ selected_image : System × Maybe Plan × Goal × Parts × List (Piece × ℤ) ×
             kept   = keep parts.start wanted ⧺ bodies ⧺ keep parts.data wanted
                 ⧺ map (keep parts.runtime wanted) prepared ⧺ keep parts.names wanted
 
+native_image : System × Maybe Plan × Inputs × Parts × List (Piece × ℤ) × List (Text × Text)
+        × List Piece × List Piece
+    → Array Byte × Plan ✗ Text
+  system, _, inputs, _, _, _, _, _  ✗ absent system inputs.missing   when inputs.missing ≠ []
+  Linux, earlier, inputs, _, functions, constants, kept, pieces       ↦
+      combined earlier inputs (hosted kept pieces functions constants)
+  system, earlier, inputs, parts, functions, constants, kept, pieces  ↦
+      beside earlier inputs machine ground kernel ready_pieces ▷ (body, plan ↦
+          (system ▷ (Mac ↦ mac_file body; _ ↦ windows_file False code_start body), plan))
+      where linked_pieces             =
+                guarded (kept_pieces (portable system kept pieces functions constants) ["%start"]),
+            (machine, ground, kernel) = system ▷ (
+                Mac ↦ (
+                    Arm64,
+                    Ground {
+                        first = mac_first,
+                        code = mac_first + head_room,
+                        page = 16384,
+                        limit = mac_first + 2^31},
+                    None);
+                _   ↦ (
+                    X64,
+                    Ground {first = code_start, code = code_start, page = 4096, limit = 2^31},
+                    Some kernel_at)),
+            ready_pieces              = system ▷ (
+                Mac ↦ mac_pieces (suited system (Program "" None) parts constants linked_pieces ▷ (
+                    made              ↦ made;
+                    ✗ InvalidCode why ✗ why;
+                    ✗ _               ✗ "code that ARM64 cannot run"));
+                _   ↦ linked_pieces)
+
+absent : System × List Text → Text
+  system, names ↦ join (map names (w ↦ "`" ⧺ w ⧺ "`")) ", " ⧺ (names ▷ ([_] ↦ " has"; _ ↦ " have"))
+      ⧺ " no objects for "
+      ⧺ (system ▷ (
+          Linux   ↦ "Linux. Freeze for x86_64-linux-musl or x86_64-linux-gnu";
+          Windows ↦ "Windows. Freeze for x86_64-heron";
+          Mac     ↦ "Macs. Freeze for aarch64-heron"))
+
 suited : System × Goal × Parts × List (Text × Text) × List Piece → List Piece ✗ Unlinked
   Mac, goal, parts, constants, pieces  ↦ on_arm (w ↦ find crossing w ≠ None)
-      (w ↦ find data w ≠ None) (w ↦ find replaced w ≠ None) pieces
+      (w ↦ find data w ≠ None ∨ starts_with w "%libc:") (w ↦ find replaced w ≠ None) pieces
       where crossing = crossing_names constants,
             data     = fold
                 (map

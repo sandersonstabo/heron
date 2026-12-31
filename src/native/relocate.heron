@@ -5,6 +5,7 @@ use native/layout
 use native/object
 use native/select
 use data/table
+use machine/arm64/encode as arm
 use std/data/bytes (little_bytes)
 use std/data/list (try_fold)
 
@@ -25,11 +26,13 @@ count : Table ℤ × Unit × Relocation → Table ℤ ✗ Text
   seen, _, _     ↦ seen
 
 slot_words : Method → ℤ
-  ViaGot         ↦ 1
-  ThreadGot      ↦ 1
-  ThreadGeneral  ↦ 2
-  ThreadModule   ↦ 2
-  _              ↦ 0
+  ViaGot           ↦ 1
+  GotPageDistance  ↦ 1
+  GotPagePlace     ↦ 1
+  ThreadGot        ↦ 1
+  ThreadGeneral    ↦ 2
+  ThreadModule     ↦ 2
+  _                ↦ 0
 
 slot_name : ℤ × Symbol × Method → Text
   _, _, ThreadModule  ↦ "m"
@@ -89,23 +92,27 @@ unit_patches : Unit × Targets × Slots → Slots ✗ Text
 
 changed : Unit × Numbered ℤ × Targets × Slots × Relocation → Slots ✗ Text
   u, _, _, slots, r          ↦ slots   when ¬ present u r.section
-  u, row, targets, slots, r  ↦ patched targets u.index slots at r sym (target targets row sym) ▷ (
-      next  ↦ next;
-      ✗ why ✗ section.name ⧺ "+" ⧺ decimal r.offset ⧺ " for " ⧺ sym.name ⧺ ": " ⧺ why)
-      where section = checked u.file.sections r.section "relocated section",
-            sym     = checked u.file.symbols r.symbol "symbol",
-            at      = in_section row r.section + r.offset
+  u, row, targets, slots, r  ↦
+      patched targets u.index slots at r sym original (target targets row sym) ▷ (
+          next  ↦ next;
+          ✗ why ✗ section.name ⧺ "+" ⧺ decimal r.offset ⧺ " for " ⧺ sym.name ⧺ ": " ⧺ why)
+      where section  = checked u.file.sections r.section "relocated section",
+            sym      = checked u.file.symbols r.symbol "symbol",
+            at       = in_section row r.section + r.offset,
+            original = section.content ▷ (b ↦ width r.method = 4 ▷ (
+                True  ↦ word b r.offset;
+                False ↦ 0))
 
-patched : Targets × ℤ × Slots × ℤ × Relocation × Symbol × Target → Slots ✗ Text
-  _, _, slots, at, r, _, Imported slot     ↦
+patched : Targets × ℤ × Slots × ℤ × Relocation × Symbol × ℤ × Target → Slots ✗ Text
+  _, _, slots, at, r, _, _, Imported slot     ↦
       slots {patches = Patch at (little_bytes offset (width r.method)) ∷ slots.patches}
       when r.method = ViaGot
       where offset = adjusted r.method (slot + r.addend) at
-  targets, _, slots, at, r, _, Imported _  ↦ slots
+  targets, _, slots, at, r, _, _, Imported _  ↦ slots
       when r.method = Absolute64 ∧ at ≥ targets.plan.data.start ∧ at + 8 ≤ targets.plan.file_end
-  _, _, _, _, _, _, Imported _             ✗
+  _, _, _, _, _, _, _, Imported _             ✗
       "compile with -fPIC to access imported data through the GOT"
-  targets, id, slots, at, r, sym, Target address_value is_thread  ↦
+  targets, id, slots, at, r, sym, original, Target address_value is_thread  ↦
       next {patches = Patch at (little_bytes checked_value (width r.method)) ∷ next.patches}
       where (thread, base) = thread_base targets.plan.thread r.method,
             _              = required (thread = is_thread)
@@ -114,7 +121,45 @@ patched : Targets × ℤ × Slots × ℤ × Relocation × Symbol × Target → S
             (n, next)      = slot_words r.method > 0 ▷ (
                 True  ↦ slotted slots sym id r.method value;
                 False ↦ (value, slots)),
-            checked_value  = adjusted r.method (n + r.addend) at
+            checked_value  = changes_instruction r.method ▷ (
+                True  ↦ original + instruction_field r.method (n + r.addend) at;
+                False ↦ adjusted r.method (n + r.addend) at)
+
+changes_instruction : Method → Bool
+  PageDistance     ↦ True
+  PagePlace _      ↦ True
+  Jump _ _         ↦ True
+  GotPageDistance  ↦ True
+  GotPagePlace     ↦ True
+  _                ↦ False
+
+instruction_field : Method × ℤ × ℤ → ℤ ✗ Text
+  PageDistance, n, at     ↦ page_field (n / 4096 - at / 4096)
+  GotPageDistance, n, at  ↦ page_field (n / 4096 - at / 4096)
+  PagePlace scale, n, _   ↦ place_field (n mod 4096) (2^scale)
+  GotPagePlace, n, _      ↦ place_field (n mod 4096) 8
+  Jump bits shift, n, at  ↦ (n - at) / 4 mod 2^bits * 2^shift
+      where _ = required ((n - at) mod 4 = 0) "a jump to an unaligned instruction",
+            _ = required (n - at ≥ -(2^(bits + 1)) ∧ n - at < 2^(bits + 1)) "a jump that is too far"
+  _, _, _                 ✗ "expected a relocation of an instruction"
+
+law instruction_field
+  ∀ at : 0‥2147483647, target : 0‥2147483647. (
+          instruction_field PageDistance target at,
+          instruction_field (PagePlace 0) target at)
+      ▷ (pages, place ↦ [0x90000000 + pages, 0x91000000 + place] = arm.page_address 0 at target)
+  ∀ at : 0‥1048575, words : -33554432‥33554431.
+      instruction_field (Jump 26 0) (at * 4 + words * 4) (at * 4) ▷ (
+          field ↦ 0x94000000 + field = arm.call words;
+          ✗ _   ↦ False)
+
+page_field : ℤ → ℤ ✗ Text
+  pages ↦ pages mod 4 * 2^29 + pages / 4 mod 2^19 * 32
+      where _ = required (pages ≥ -(2^20) ∧ pages < 2^20) "an address that is too far"
+
+place_field : ℤ × ℤ → ℤ ✗ Text
+  at, unit ↦ at / unit * 1024
+      where _ = required (at mod unit = 0) "an unaligned address in an instruction"
 
 thread_base : Tls × Method → Bool × ℤ
   t, ThreadGot      ↦ (True, t.end)

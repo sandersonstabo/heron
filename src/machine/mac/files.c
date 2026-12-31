@@ -2,6 +2,8 @@ typedef enum { Ordinary, Counter, Signals, Program, Watch, Ended } Kind;
 typedef struct Watched { struct Watched *next; int file, folder, number; uint64_t stamp; char name[]; } Watched;
 typedef struct { Kind kind; int process, folders; uint64_t wanted; Watched *watched; char *scratch; } Special;
 
+typedef struct { short kind, from; int spare; int64_t start, length; int process, end; } Lock;
+
 static Special specials[MOST_FILES];
 
 static Special *special_at(int number) {
@@ -190,25 +192,29 @@ static Word facts_at(Word folder, const char *path, int follows, Facts *facts) {
   return answer(fstatat(base_of(folder), real_path(path, room), facts, follows ? 0 : 0x20));
 }
 
-static Word plain_facts(int number, char *to) {
-  Facts facts;
-  if (fstat(number, &facts)) return answer(-1);
+static void facts_put(const Facts *facts, char *to) {
   Word *words = (Word *)to;
   uint32_t *halves = (uint32_t *)to;
   memset(to, 0, 144);
-  words[0] = (uint32_t)facts.device;
-  words[1] = (Word)facts.number;
-  words[2] = facts.links;
-  halves[6] = facts.mode;
-  halves[7] = facts.user;
-  halves[8] = facts.group;
-  words[5] = (uint32_t)facts.special;
-  words[6] = facts.size;
-  words[7] = facts.block;
-  words[8] = facts.blocks;
-  words[9] = facts.read.seconds, words[10] = facts.read.nanoseconds;
-  words[11] = facts.written.seconds, words[12] = facts.written.nanoseconds;
-  words[13] = facts.changed.seconds, words[14] = facts.changed.nanoseconds;
+  words[0] = (uint32_t)facts->device;
+  words[1] = (Word)facts->number;
+  words[2] = facts->links;
+  halves[6] = facts->mode;
+  halves[7] = facts->user;
+  halves[8] = facts->group;
+  words[5] = (uint32_t)facts->special;
+  words[6] = facts->size;
+  words[7] = facts->block;
+  words[8] = facts->blocks;
+  words[9] = facts->read.seconds, words[10] = facts->read.nanoseconds;
+  words[11] = facts->written.seconds, words[12] = facts->written.nanoseconds;
+  words[13] = facts->changed.seconds, words[14] = facts->changed.nanoseconds;
+}
+
+static Word plain_facts(int number, char *to) {
+  Facts facts;
+  if (fstat(number, &facts)) return answer(-1);
+  facts_put(&facts, to);
   return 0;
 }
 
@@ -303,8 +309,10 @@ static Word doubled(int from, int to) {
   return answer(dup2(from, to));
 }
 
+static Word range_locked(int, Word, Lock *);
 static Word file_control(int number, Word what, Word value) {
   switch (what) {
+    case 5: case 6: case 7: return range_locked(number, what, (Lock *)value);
     case 1: case 2: return answer(fcntl(number, (int)what, value));
     case 0: return answer(fcntl(number, 0, value));
     case 1030: return answer(fcntl(number, 67, value));

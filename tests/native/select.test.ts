@@ -110,7 +110,7 @@ test("corrupt offsets, formats, relocations and archives produce errors in the s
   const file = assemble(".globl entry\nentry: call entry\n.quad entry");
   const checks = [
     [0, "expected little-endian ELF64"],
-    [18, "expected a relocatable x86-64"],
+    [18, "expected an object for x86-64 or ARM64"],
     [40, "missing"],
     [58, "invalid ELF section table"],
     [62, "missing"],

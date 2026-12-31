@@ -3,7 +3,9 @@ gives Catalog ⊎, including, contents, linked
 use data/table
 use native/binary
 use native/declarations (Api)
+use machine/features (System)
 use native/dynamic (Import, imports)
+use native/object (Machine)
 use native/package
 use std/data/list (try_fold, unique_by, any)
 use std/text/text (split)
@@ -15,16 +17,38 @@ Catalog = Catalog {
     objects : List File,
     prebuilt : List File,
     imports : List Import,
-    sources : List (Text × Text)}
+    sources : List (Text × Text),
+    missing : List Text}
 
-combined : List (Text × Manifest) × List (Text × Manifest) → Catalog ✗ Text
-  local, extra ↦ complete
-      (both {objects = manual.objects, prebuilt = unique_by (reverse both.objects) (f ↦ f.hash)})
-      where target = local ⧺ extra ▷ (
+suits : System × Target → Bool
+  Linux, Musl            ↦ True
+  Linux, Glibc           ↦ True
+  Windows, Portable X64  ↦ True
+  Mac, Portable Arm64    ↦ True
+  _, _                   ↦ False
+
+fitting : System × List (Text × Manifest) → List (Text × Manifest)
+  system, found ↦ keep found (_, m ↦
+      suits system m.target
+          ∨ (¬ any found (_, other ↦ other.api.name = m.api.name ∧ suits system other.target)
+              ∧ (keep found (_, other ↦ other.api.name = m.api.name) ▷ (
+                  (_, first) ∷ _ ↦ first.target = m.target;
+                  []             ↦ False))))
+
+combined : System × List (Text × Manifest) × List (Text × Manifest) → Catalog ✗ Text
+  system, local, extra ↦ complete
+      (both {
+          objects = manual.objects,
+          prebuilt = unique_by (reverse both.objects) (f ↦ f.hash),
+          missing = map (keep all (_, m ↦ ¬ suits system m.target)) (_, m ↦ m.api.name)})
+      where all    = local ⧺ extra,
+            target = keep all (_, m ↦ suits system m.target) ⧺ all ▷ (
                 []         ✗ "choose a runtime and packages in heron.native";
                 (_, m) ∷ _ ↦ m.target),
-            manual = try_fold local (Catalog target Empty Empty [] [] [] []) included,
-            both   = try_fold extra (manual {objects = []}) included
+            manual = try_fold local (Catalog target Empty Empty [] [] [] [] []) (known, entry ↦
+                included system known entry),
+            both   =
+                try_fold extra (manual {objects = []}) (known, entry ↦ included system known entry)
 
 complete : Catalog → Catalog ✗ Text
   c ↦ c {objects = reverse c.objects, imports = symbols}
@@ -32,13 +56,13 @@ complete : Catalog → Catalog ✗ Text
                 Some _ ↦ ();
                 None   ✗ "include a runtime package in heron.native"),
             symbols = unique_by c.imports (i ↦ i.name),
-            _       = c.target ▷ (Musl ↦ (); Glibc ↦ imports symbols ▷ (_ ↦ ()))
+            _       = c.target ▷ (Glibc ↦ imports symbols ▷ (_ ↦ ()); _ ↦ ())
 
-included : Catalog × (Text × Manifest) → Catalog ✗ Text
-  c, (path, m) ↦ try_fold m.entries (c {packages = put c.packages name m.api}) (known, entry ↦
-      added known (base path) name entry)
+included : System × Catalog × (Text × Manifest) → Catalog ✗ Text
+  system, c, (path, m) ↦ try_fold m.entries (c {packages = put c.packages name m.api})
+      (known, entry ↦ added known (base path) name entry)
       where name = m.api.name,
-            _    = required (m.target = c.target)
+            _    = required (m.target = c.target ∨ ¬ suits system m.target)
                 ("expected " ⧺ target_name c.target ⧺ " in `" ⧺ path ⧺ "`, found "
                     ⧺ target_name m.target),
             _    = find c.packages name ▷ (
@@ -63,8 +87,8 @@ base : Text → Text
       _ ∷ rest ↦ join (reverse rest) "/" ⧺ "/" when rest ≠ [];
       _        ↦ "")
 
-including : Text × List Text × List Text → Task Catalog ✗ Text needs read
-  root, kept, live ⇒
+including : System × Text × List Text × List Text → Task Catalog ✗ Text needs read
+  system, root, kept, live ⇒
     path            = root ⧺ "/heron.native"
     source          ← path @ read ▷ (✗ NoFile _ ↦ "" when kept ≠ [] ∨ live ≠ []; ✗ e ✗ explained e)
     local           = chosen source
@@ -73,8 +97,11 @@ including : Text × List Text × List Text → Task Catalog ✗ Text needs read
     near            ← imports_at "" True (without beside local)
     (extra, _)      ← bundled kept
     active          ← imports_at "" False (without extra (local ⧺ beside))
-    known           = combined (map (packages ⧺ near) (file, _, m ↦ (file, m)))
-        (map active (file, _, m ↦ (file, m)))
+    own             = map (packages ⧺ near) (file, _, m ↦ (file, m))
+    others          = map active (file, _, m ↦ (file, m))
+    chosen_files    = fitting system (own ⧺ others)
+    is_chosen       = ((file, _) ↦ any chosen_files (other, _ ↦ other = file))
+    known           = combined system (keep own is_chosen) (keep others is_chosen)
     ! known {
         sources = (path, source) ∷ lists ⧺ map (packages ⧺ near) (file, text, _ ↦ (file, text))}
 

@@ -1015,10 +1015,11 @@ static Word folder_watched(Word number, const char *path) {
 static Word file_mapped(Frame *f) {
   File *file = file_at(f->r8);
   if (!file || file->kind != Plain) return BADF;
-  Handle mapping = CreateFileMappingW(file->handle, 0, 8, 0, 0, 0);
+  int shared = f->r10 & 1, written = f->rdx & 2;
+  Handle mapping = CreateFileMappingW(file->handle, 0, !shared ? 8 : written ? 4 : 2, 0, 0, 0);
   if (!mapping) return failure();
   Word skipped = f->r9 & 65535, from = f->r9 - skipped;
-  char *view = MapViewOfFile(mapping, 1, (uint32_t)(from >> 32), (uint32_t)from, f->rsi + skipped);
+  char *view = MapViewOfFile(mapping, !shared ? 1 : written ? 2 : 4, (uint32_t)(from >> 32), (uint32_t)from, f->rsi + skipped);
   Word result = view ? (Word)(view + skipped) : failure();
   CloseHandle(mapping);
   if (!view) return result;

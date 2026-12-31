@@ -1,10 +1,12 @@
-gives windows_program
+gives windows_program, windows_file, kernel_at
 
 use data/table
 use machine/fields (fields, rounded)
-use machine/link (Piece, Unlinked, laid_out)
+use machine/link (Piece, Unlinked, Body, laid_out)
 use std/encoding/base64 (from_base64)
+use std/data/list (flat_map, numbered)
 use std/inner/words (copied_in, load16, load32, store16, store64)
+use std/number/integer (larger, smaller)
 use "machine/windows/shell.txt" as encoded_shell
 
 Short = ℤ mod 2^16
@@ -18,38 +20,61 @@ sector     = 512
 row_size   = 40
 readable   = 0x60000020
 changeable = 0xE0000020
+data_only  = 0xC0000040
+highest    = 0x7FFFFFFF
 
 shell : 𝟙 → Array Byte
   () ↦ from_base64 encoded_shell ▷ (found ↦ found; ✗ _ ↦ bytes "")
 
 windows_program : Bool × List Piece × ℤ × Text → Array Byte ✗ Unlinked
   live, pieces, base, name ↦ laid_out pieces base ▷ (fill, table, _ ↦ find table name ▷ (
-      Some start ↦ with_section live (shell ()) (fill (put table "%kernel" kernel_at)) base start;
+      Some start ↦ windows_file live base (Body {
+          content = fill (put table "%kernel" kernel_at),
+          start,
+          rows = 0,
+          writable = None});
       None       ✗ NoPiece name))
 
-with_section : Bool × Array Byte × Array Byte × ℤ × ℤ → Array Byte
-  live, shell, code, base, start ↦ headed live
-      (copied_in (copied_in blank 0 shell 0 (#shell)) (#shell) code 0 (#code)) shell code base start
-      where blank = array (#shell + rounded (#code) sector) 0
+Row = Row {name : Text, room : ℤ, place : ℤ, size : ℤ, from : ℤ, rights : ℤ}
 
-headed : Bool × (Array Byte)¹ × Array Byte × Array Byte × ℤ × ℤ → Array Byte
-  live, out, shell, code, base, start ↦ fields
+windows_file : Bool × ℤ × Body → Array Byte
+  live, base, body ↦ headed (copied_in (copied_in blank 0 shell 0 (#shell)) (#shell) code 0 (#code))
+      shell body.start
+      (rows_of body (base - image_base) (#shell) (live ▷ (True ↦ changeable; False ↦ readable)))
+      where shell = shell (),
+            code  = body.content,
+            blank = array (#shell + rounded (#code) sector) 0
+
+rows_of : Body × ℤ × ℤ × ℤ → List Row
+  body, place, from, rights ↦ body.writable ▷ (
+      None            ↦ [Row ".heron" size place (rounded size sector) from rights];
+      Some (at, room) ↦ [
+          Row ".heron" at place at from rights,
+          Row ".held" (room - at) (place + at) (rounded size sector - at) (from + at) data_only])
+      where size = #body.content
+
+headed : (Array Byte)¹ × Array Byte × ℤ × List Row → Array Byte
+  out, shell, start, rows ↦ fields
       (freeze
-          (store64
-              (store16 (copied_in out row (bytes ".heron") 0 6) (header + 6)
-                  ((count + 1) mod Short))
-              start_at (start mod Long)))
-      [
-          (last + 8, place - residue (load32 shell (last + 12))),
-          (header + 80, place + rounded (#code) page),
-          (row + 8, #code),
-          (row + 12, place),
-          (row + 16, rounded (#code) sector),
-          (row + 20, #shell),
-          (row + 36, live ▷ (True ↦ changeable; False ↦ readable))]
-      where header = residue (load32 shell 0x3C),
-            count  = residue (load16 shell (header + 6)),
-            rows   = header + 24 + residue (load16 shell (header + 20)),
-            last   = rows + row_size * (count - 1),
-            row    = rows + row_size * count,
-            place  = base - image_base
+          (store64 (store16 named (header + 6) ((count + #rows) mod Short)) start_at
+              (start mod Long)))
+      ([(last + 8, first - residue (load32 shell (last + 12))), (header + 80, end)]
+          ⧺ flat_map numbered_rows (at, row ↦ [
+              (at + 8, row.room),
+              (at + 12, row.place),
+              (at + 16, row.size),
+              (at + 20, row.from),
+              (at + 36, row.rights)]))
+      where header        = residue (load32 shell 0x3C),
+            count         = residue (load16 shell (header + 6)),
+            table         = header + 24 + residue (load16 shell (header + 20)),
+            last          = table + row_size * (count - 1),
+            numbered_rows = map (numbered rows) (i, row ↦ (table + row_size * (count + i), row)),
+            named         = with_names out numbered_rows,
+            first         = fold rows highest (n, row ↦ smaller n row.place),
+            end           =
+                fold rows 0 (n, row ↦ larger n (row.place + (row.room + page - 1) / page * page))
+
+with_names : (Array Byte)¹ × List (ℤ × Row) → (Array Byte)¹
+  out, []                ↦ out
+  out, (at, row) ∷ rest  ↦ with_names (copied_in out at (bytes row.name) 0 (#(bytes row.name))) rest

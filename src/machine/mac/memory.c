@@ -27,7 +27,8 @@ static int region_kept(char *start, size_t length, int backed) {
 static Word mapped(Frame *f) {
   int backed = f->r8 >= 0, skipped = backed ? (int)(f->r9 & (PAGE - 1)) : 0;
   size_t length = rounded_up((uintptr_t)f->rsi + (uintptr_t)skipped);
-  char *start = mmap(0, length, (int)f->rdx, SHARED_WITH_NONE | (backed ? 0 : UNBACKED | 0x40), backed ? (int)f->r8 : -1, backed ? f->r9 - skipped : 0);
+  int shared = backed && f->r10 & 1;
+  char *start = mmap(0, length, (int)f->rdx, shared ? SHARED : SHARED_WITH_NONE | (backed ? 0 : UNBACKED | 0x40), backed ? (int)f->r8 : -1, backed ? f->r9 - skipped : 0);
   if (start == (char *)-1) return answer(-1);
   if (region_kept(start, length, backed)) return (Word)(start + skipped);
   munmap(start, length);

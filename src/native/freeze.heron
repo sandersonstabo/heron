@@ -1,6 +1,7 @@
 use "native/heron.h" as public_header
 use "native/jobs.h" as jobs_header
 use "native/host.c" as host_source
+use "native/portable/host.c" as portable_source
 use "native/jobs.c" as jobs_source
 use "native/values.c" as values_source
 use native/adapter
@@ -10,6 +11,7 @@ use native/declarations
 use native/dynamic (Import, Kind, valid_library)
 use native/select (Definition, selected_with)
 use data/table (entries)
+use native/object (Machine)
 use native/package
 use native/witness
 use std/data/bytes (lossy_text)
@@ -41,7 +43,8 @@ planned : Target × Text × List Text × List Text → Task Plan ✗ Text needs 
   target, path, "runtime" ∷ files, "--" ∷ cc ∷ flags ⇒
     source  = "package runtime\n"
     api     = declarations source
-    program = host_source ⧺ "\n" ⧺ internal_header ⧺ without_includes jobs_source
+    host    = target ▷ (Portable _ ↦ portable_source; _ ↦ host_source)
+    program = host ⧺ "\n" ⧺ internal_header ⧺ without_includes jobs_source
         ⧺ without_includes values_source ⧺ witness api
     ! Plan target path source api program None [] files (cc ∷ flags)
   target, path, contract ∷ header ∷ args, "--" ∷ cc ∷ flags ⇒
@@ -80,11 +83,11 @@ packaged : Plan → Task 𝟙 ✗ Text needs Processes, read_bytes, write, print
     program      = p.program
         ⧺ (p.target ▷ (
             Glibc ↦ "\n#ifndef __GLIBC__\n#error expected glibc headers\n#endif\n";
-            Musl  ↦ "\n#ifdef __GLIBC__\n#error expected musl headers\n#endif\n"))
+            _     ↦ "\n#ifdef __GLIBC__\n#error expected musl headers\n#endif\n"))
     flags        = p.compiler
         ⧺ [
             "-std=c11", "-O2", "-fno-pie", "-fno-pic", "-fno-stack-protector",
-            "-fno-asynchronous-unwind-tables", "-Werror"]
+            "-fno-asynchronous-unwind-tables", "-Werror"] ⧺ target_flags p.target
     source       ← checked (flags ⧺ ["-x", "c", "-E", "-P", "-"]) (bytes program)
     _            ← checked
         (flags
@@ -114,6 +117,15 @@ packaged : Plan → Task 𝟙 ✗ Text needs Processes, read_bytes, write, print
     relative     = valid_path p.path ▷ (True ↦ p.path; False ↦ name)
     ⇒ ("use " ⧺ relative ⧺ " " ⧺ fingerprint (bytes text) ⧺ "\n") @ print
 
+target_flags : Target → List Text
+  Portable X64    ↦ "--target=x86_64-linux-musl" ∷ "-mno-red-zone" ∷ portable_flags
+  Portable Arm64  ↦ [
+          "--target=aarch64-linux-musl", "-mcpu=apple-m1", "-ffixed-x18", "-mno-outline-atomics",
+          "-Xclang", "-mlong-double-64"] ⧺ portable_flags
+  _               ↦ []
+
+portable_flags = ["-D__heron__=1", "-femulated-tls"]
+
 parts : Text → Text × Text
   path ↦ reverse (split path "/") ▷ (
       name ∷ rest ↦ (join (reverse rest) "/" ⧺ "/", name) when rest ≠ [];
@@ -128,8 +140,7 @@ inputs : Text × List Text → Task (List (Text × Bin)) ✗ Text needs read_byt
 
 versions : Target × List Text × List Text × List (Text × Bin) × List Text → Task (List Entry) ✗ Text
     needs Processes
-  Musl, _, _, _, _                          ⇒ ! []
-  Glibc, compiler, libraries, files, extra  ⇒
+  Glibc, compiler, libraries, files, extra ⇒
     selection = selected_with files [] [] (_, _ ↦ True)
     names     = flat_map (entries selection.symbols) (name, definition ↦ definition ▷ (
         Provided ↦ [name];
@@ -140,6 +151,7 @@ versions : Target × List Text × List Text × List (Text × Bin) × List Text �
         False ↦ answer [])
     others    ← dependencies_of compiler libraries names
     ! map (unique_by (libc ⧺ tls ⧺ others) (symbol ↦ symbol.name)) (symbol ↦ Linked symbol)
+  _, _, _, _, _ ⇒ ! []
 
 dependencies_of : List Text × List Text × List Text → Task (List Import) ✗ Text needs Processes
   _, [], _                     ⇒ ! []

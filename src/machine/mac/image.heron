@@ -1,11 +1,11 @@
-gives mac_program
+gives mac_program, mac_file, mac_first, mac_pieces, head_room
 
 use data/table
 use machine/arm64/encode as arm
 use machine/code (Code)
 use machine/encode (little)
 use machine/fields (fields, rounded)
-use machine/link (Piece, Unlinked, laid_out)
+use machine/link (Piece, Unlinked, Body, laid_out)
 use std/data/array (array_of, list_of)
 use std/data/bytes (joined)
 use std/data/list (flat_map, range)
@@ -21,6 +21,8 @@ shell_door  = image_base - mapped_page
 signer      = bytes "heron\0"
 code_header = 88
 most_live   = 0x2000000
+head_room   = 32
+mac_first   = image_base
 
 Command = Command {at : ℤ, kind : ℤ, segment : ℤ}
 Change  = Narrow ℤ ℤ ⊎ Wide ℤ ℤ
@@ -34,16 +36,23 @@ shell : 𝟙 → Array Byte
   () ↦ from_base64 encoded_shell ▷ (found ↦ found; ✗ _ ↦ bytes "")
 
 mac_program : Bool × List Piece × ℤ × Text → Array Byte ✗ Unlinked
-  live, pieces, offset, start ↦ laid_out (Piece "%kernel" through_door ∷ pieces)
-          (image_base + offset + 16)
-      ▷ (fill, table, length ↦
+  live, pieces, offset, start ↦
+      laid_out (mac_pieces pieces) (image_base + offset + head_room) ▷ (fill, table, length ↦
           (live ∧ length > most_live, find table start, find table "%live") ▷ (
               True, _, _            ✗
                   InvalidCode "a program larger than 32 MB cannot change while it runs";
-              _, Some at, Some rows ↦ signed (with_program (shell ()) (fill table) at (live ▷ (
-                  True  ↦ rows;
-                  False ↦ 0)));
+              _, Some at, Some rows ↦ mac_file (Body {
+                  content = joined [freeze (array head_room 0), fill table],
+                  start = at,
+                  rows = live ▷ (True ↦ rows; False ↦ 0),
+                  writable = None});
               _, _, _               ✗ NoPiece start))
+
+mac_pieces : List Piece → List Piece
+  pieces ↦ Piece "%kernel" through_door ∷ pieces
+
+mac_file : Body → Array Byte
+  body ↦ signed (with_program (shell ()) body)
 
 through_door = Arm (array_of (map (flat_map door_words (w ↦ little w 4)) (n ↦ n mod 256))) []
 
@@ -119,19 +128,25 @@ changed : Array Byte × List Change → Array Byte
 
 Unsigned = Unsigned {file : Array Byte, first : ℤ}
 
-with_program : Array Byte × Array Byte × ℤ × ℤ → Unsigned
-  shell, code, start, rows ↦ Unsigned {
+with_program : Array Byte × Body → Unsigned
+  shell, body ↦ Unsigned {
       file = changed (freeze filled)
-          (Wide known.program start ∷ Wide (known.program + 8) rows
-              ∷ flat_map found (c ↦ changes shell c size more known)),
+          ([
+                  Wide known.program body.start,
+                  Wide (known.program + 8) body.rows,
+                  Wide (known.program + 16) writable,
+                  Wide (known.program + 24) room]
+              ⧺ flat_map found (c ↦ changes shell c size more known)),
       first = known.first}
-      where found  = commands_of shell,
-            known  = layout_of shell found,
-            size   = rounded (#code + 16) mapped_page,
-            more   = size - (known.tables - known.program),
-            filled = copied_in
+      where found            = commands_of shell,
+            known            = layout_of shell found,
+            code             = body.content,
+            (writable, room) = body.writable ▷ (Some pair ↦ pair; None ↦ (0, 0)),
+            size             = rounded (#code) mapped_page,
+            more             = size - (known.tables - known.program),
+            filled           = copied_in
                 (copied_in (copied_in (array (known.signature + more) 0) 0 shell 0 known.program)
-                    (known.program + 16) code 0 (#code))
+                    known.program code 0 (#code))
                 (known.tables + more) shell known.tables (known.signature - known.tables)
 
 big : ℤ × ℤ → List ℤ

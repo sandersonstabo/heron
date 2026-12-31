@@ -84,8 +84,8 @@ void heron_drain(void);
 #endif
 
 #include "swapchain.h"
-#if !defined(__x86_64__) || !defined(__linux__)
-#error expected x86-64 Linux
+#if !(defined(__x86_64__) || defined(__aarch64__)) || !defined(__linux__)
+#error expected x86-64 or ARM64 Linux
 #endif
 _Static_assert(sizeof(void *) == 8 && sizeof(long) == 8 && sizeof(int) == 4 && sizeof(double) == 8 && sizeof(float) == 4, "expected LP64 and IEEE floats");
 _Static_assert(__builtin_classify_type(*(Notice *)0) == __builtin_classify_type((struct { int x; }){1}), "Notice must be a struct");

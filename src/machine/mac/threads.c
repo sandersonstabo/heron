@@ -65,17 +65,17 @@ static void thread_left(void) {
   pthread_exit(0);
 }
 
-static int in_file(const char *at) {
+static int in_region(const char *at, int backed) {
   for (int i = 0; i < MOST_REGIONS; i++)
-    if (regions[i].backed && at >= regions[i].start && at < regions[i].start + regions[i].length) return 1;
+    if (regions[i].length && regions[i].backed == backed && at >= regions[i].start && at < regions[i].start + regions[i].length) return 1;
   return 0;
 }
 
 static void troubled(int signal, const char *facts, char *context) {
   Word *saved = (Word *)(*(char **)(context + 48) + 16);
   Word address = *(const Word *)(facts + 24);
-  int kind = signal == 5 ? 5 : signal == 10 && in_file((const char *)address) ? 7 : 11;
-  if (!handlers[kind]) {
+  int kind = signal == 5 ? 5 : signal == 10 && in_region((const char *)address, 1) ? 7 : 11;
+  if (!handlers[kind] || in_region((const char *)saved[31], NATIVE_STACK)) {
     Handling usual = {0, 0, 0};
     sigaction(signal, &usual, 0);
     return;

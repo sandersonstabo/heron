@@ -46,6 +46,7 @@ extern int dup2(int, int);
 extern int execve(const char *, char *const *, char *const *);
 extern int faccessat(int, const char *, int, int);
 extern int fchmod(int, uint16_t);
+extern int fchown(int, uint32_t, uint32_t);
 extern void *dlopen(const char *, int);
 extern void *dlsym(void *, const char *);
 extern int fcntl(int, int, ...);
@@ -79,6 +80,7 @@ extern int mkstemps(char *, int);
 extern void *mmap(void *, size_t, int, int, int, int64_t);
 extern int mprotect(void *, size_t, int);
 extern int munmap(void *, size_t);
+extern int nanosleep(const Moment *, Moment *);
 extern int openat(int, const char *, int, ...);
 extern int pipe(int *);
 extern int poll(Asked *, uint32_t, int);
@@ -102,6 +104,7 @@ extern ptrdiff_t readlinkat(int, const char *, char *, size_t);
 extern ptrdiff_t recvfrom(int, void *, size_t, int, void *, uint32_t *);
 extern int renameatx_np(int, const char *, int, const char *, uint32_t);
 extern ptrdiff_t sendto(int, const void *, size_t, int, const void *, uint32_t);
+extern int sched_yield(void);
 extern int setrlimit(int, const Limit *);
 extern int setsockopt(int, int, int, const void *, uint32_t);
 extern int shutdown(int, int);
@@ -126,7 +129,7 @@ void heron_resume(Frame *, char *, void *) __attribute__((noreturn));
 
 enum { NOENT = -2, INTERRUPTED = -4, IO = -5, NOEXEC = -8, BADF = -9, AGAIN = -11, NOMEM = -12, ACCES = -13, XDEV = -18, NOTDIR = -20, INVAL = -22, NOTTY = -25, NOSYS = -38, LOOPS = -40 };
 enum { HERE = -2, PATH_ROOM = 4096, PAGE = 16384, MOST_FILES = 10240, MOST_REGIONS = 4096 };
-enum { SHARED_WITH_NONE = 2, IN_PLACE = 16, NOT_NEEDED = 4, UNBACKED = 4096, CLOSES_ON_START = 0x1000000 };
+enum { SHARED = 1, SHARED_WITH_NONE = 2, NATIVE_STACK = 2, NATIVE_ROOM = 0x200000, IN_PLACE = 16, NOT_NEEDED = 4, UNBACKED = 4096, CLOSES_ON_START = 0x1000000 };
 
 static const uintptr_t image_base = 0x200000000000;
 enum { VERSION_ROOM = 0x4000000, VERSION_TABLE = 0x2000000 };
@@ -189,6 +192,7 @@ static void unlocked(void) {
 #include "waiting.c"
 #include "network.c"
 #include "terminal.c"
+#include "native.c"
 
 static Word machine_facts(Word *to) {
   uint64_t bytes = 0;
@@ -218,8 +222,10 @@ Word heron_answer(Frame *f, void *back) {
     case 1: return written_to((int)f->rdi, (const char *)f->rsi, f->rdx);
     case 2: return opened(-100, (const char *)f->rdi, f->rsi, f->rdx, 0);
     case 3: return closed((int)f->rdi);
+    case 4: case 6: return plain_facts_at(-100, (const char *)f->rdi, f->rax == 4, (char *)f->rsi);
     case 5: return plain_facts((int)f->rdi, (char *)f->rsi);
     case 7: return answer(poll((Asked *)f->rdi, (uint32_t)f->rsi, (int)f->rdx));
+    case 8: return answer(lseek((int)f->rdi, f->rsi, (int)f->rdx));
     case 9: return mapped(f);
     case 10: return protected((char *)f->rdi, f->rsi, (int)f->rdx);
     case 11: return unmapped((char *)f->rdi, f->rsi);
@@ -228,9 +234,13 @@ Word heron_answer(Frame *f, void *back) {
     case 16: return terminal((int)f->rdi, f->rsi, (char *)f->rdx);
     case 17: return answer(pread((int)f->rdi, (void *)f->rsi, limited(f->rdx), f->r10));
     case 18: return answer(pwrite((int)f->rdi, (void *)f->rsi, limited(f->rdx), f->r10));
+    case 19: case 20: return spans_moved((int)f->rdi, (const Span *)f->rsi, f->rdx, f->rax == 20);
     case 21: return accessible((const char *)f->rdi, (int)f->rsi);
+    case 24: return answer(sched_yield());
     case 28: return f->rdx == NOT_NEEDED ? given_back((char *)f->rdi, f->rsi) : 0;
+    case 32: return file_control((int)f->rdi, 0, 0);
     case 33: return doubled((int)f->rdi, (int)f->rsi);
+    case 35: return slept(0, 0, (const Moment *)f->rdi);
     case 39: return getpid();
     case 41: return socket_made(f->rdi, f->rsi, f->rdx);
     case 42: return connected((int)f->rdi, (const char *)f->rsi, f->rdx);
@@ -250,7 +260,7 @@ Word heron_answer(Frame *f, void *back) {
     case 62: return answer(kill((int)f->rdi, mac_signal((int)f->rsi)));
     case 72: return file_control((int)f->rdi, f->rsi, f->rdx);
     case 73: return answer(flock((int)f->rdi, (int)f->rsi));
-    case 74: return kept_safe((int)f->rdi);
+    case 74: case 75: return kept_safe((int)f->rdi);
     case 77: return answer(ftruncate((int)f->rdi, f->rsi));
     case 79: return getcwd((char *)f->rdi, (size_t)f->rsi) ? (Word)length_of((char *)f->rdi) + 1 : answer(-1);
     case 80: return on_path((const char *)f->rdi, 0, chdir);
@@ -263,7 +273,10 @@ Word heron_answer(Frame *f, void *back) {
     case 89: return link_read((const char *)f->rdi, (char *)f->rsi, f->rdx);
     case 90: return on_path((const char *)f->rdi, (int)f->rsi, 0);
     case 91: return answer(fchmod((int)f->rdi, (uint16_t)f->rsi));
+    case 93: return answer(fchown((int)f->rdi, (uint32_t)f->rsi, (uint32_t)f->rdx));
     case 99: return machine_facts((Word *)f->rdi);
+    case 102: case 107: return geteuid();
+    case 104: case 108: return getegid();
     case 110: return getppid();
     case 127: *(uint64_t *)f->rdi = 0; return 0;
     case 128: return AGAIN;
@@ -272,10 +285,12 @@ Word heron_answer(Frame *f, void *back) {
     case 204: return cores((uint64_t *)f->rdx, f->rsi);
     case 217: return entries((int)f->rdi, (char *)f->rsi, f->rdx);
     case 228: return clock_read(f->rdi, (Moment *)f->rsi);
+    case 230: return slept((int)f->rdi, (int)f->rsi & 1, (const Moment *)f->rdx);
     case 231: finished((int)f->rdi);
     case 254: return folder_watched((int)f->rdi, (const char *)f->rsi);
     case 257: return opened(f->rdi, (const char *)f->rsi, f->rdx, f->r10, 0);
     case 258: return answer(mkdirat(base_of(f->rdi), (const char *)f->rsi, (uint16_t)f->rdx));
+    case 262: return plain_facts_at(f->rdi, (const char *)f->rsi, !(f->r10 & 0x100), (char *)f->rdx);
     case 263: return answer(unlinkat(base_of(f->rdi), (const char *)f->rsi, f->rdx & 0x200 ? 0x80 : 0));
     case 264: return renamed(f->rdi, (const char *)f->rsi, f->rdx, (const char *)f->r10, 0);
     case 288: return accepted((int)f->rdi, f->r10);
@@ -291,6 +306,7 @@ Word heron_answer(Frame *f, void *back) {
     case 434: return program_found((int)f->rdi);
     case 437: return opened_within((int)f->rdi, (const char *)f->rsi, (const uint64_t *)f->rdx);
     case 1001: return version_loaded((int)f->rdi);
+    case 1002: return f->rdi == NATIVE_ROOM ? native_stack() : INVAL;
     default: return NOSYS;
   }
 }
@@ -350,6 +366,14 @@ static Word version_loaded(int file) {
   return code_read(file, place, from, size) && successors_ready(base) ? ((const Word *)base)[1] : 0;
 }
 
+static int writable_mapped(uintptr_t base, int file, uint64_t from, uint64_t size) {
+  uint64_t start = ((const uint64_t *)base)[2], end = rounded_up(((const uint64_t *)base)[3]);
+  if (!start) return 1;
+  if (start < size && mmap((void *)(base + start), size - start, 3, SHARED_WITH_NONE | IN_PLACE, file, (int64_t)(from + start)) != (void *)(base + start)) return 0;
+  uint64_t empty = start > size ? start : size;
+  return end <= empty || mmap((void *)(base + empty), end - empty, 3, SHARED_WITH_NONE | IN_PLACE | UNBACKED, -1, 0) == (void *)(base + empty);
+}
+
 static void program_mapped(void) {
   static const char refused[] = "[IMAGE_REFUSED]: macOS did not let this program load its own code\n";
   char path[PATH_ROOM];
@@ -360,7 +384,7 @@ static void program_mapped(void) {
   int file = openat(HERE, path, CLOSES_ON_START);
   if (file < 0 || !size) told_and_ended(refused);
   own_base = version_base(file, from);
-  if (!version_taken(own_base) || mmap((void *)own_base, size, 5, SHARED_WITH_NONE | IN_PLACE, file, (int64_t)from) != (void *)own_base || !successors_ready(own_base)) told_and_ended(refused);
+  if (!version_taken(own_base) || mmap((void *)own_base, size, 5, SHARED_WITH_NONE | IN_PLACE, file, (int64_t)from) != (void *)own_base || !writable_mapped(own_base, file, from, size) || !successors_ready(own_base)) told_and_ended(refused);
   close(file);
   void **door = mmap((void *)(image_base - PAGE), PAGE, 3, SHARED_WITH_NONE | IN_PLACE | UNBACKED, -1, 0);
   if (door != (void *)(image_base - PAGE)) told_and_ended(refused);

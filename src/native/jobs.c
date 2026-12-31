@@ -56,6 +56,22 @@ struct {
 
 _Static_assert(sizeof(pthread_once_t) == 4 && sizeof(pthread_key_t) == 4, "pthread state for callback entry");
 
+#ifdef __heron__
+int64_t heron_enter(const void *entry, uintptr_t first, uintptr_t second, uintptr_t third, uintptr_t fourth);
+#define visited(closure, words, size, out) \
+    (int32_t)heron_enter((const void *)(closure)->invoke, (uintptr_t)(closure), (uintptr_t)(words), size, (uintptr_t)(out))
+#define captured(copy, value, closure) (int32_t)heron_enter((const void *)(copy), value, (uintptr_t)(closure), 0, 0)
+#else
+#define visited(closure, words, size, out) closure->invoke(closure, words, size, out)
+#define captured(copy, value, closure) copy(value, closure)
+#endif
+
+#ifdef __aarch64__
+#define rest() __asm__ volatile("yield")
+#else
+#define rest() __builtin_ia32_pause()
+#endif
+
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t settled = PTHREAD_COND_INITIALIZER;
 static pthread_t reaper;
@@ -107,7 +123,7 @@ static bool crowded_until(waiter *w) {
     for (int i = 0; i < attempts; ++i) {
         if (__atomic_load_n(&w->ready, __ATOMIC_RELAXED)) break;
         if (w->manner == Yield) sched_yield();
-        else __builtin_ia32_pause();
+        else rest();
     }
     bool crowded = w->manner == Yield && nanoseconds() - start > crowded_nanoseconds;
     pthread_mutex_lock(&lock);
@@ -227,7 +243,7 @@ int32_t heron_retained(void *context, const uint64_t *words, size_t count, uint6
         const heron_closure *fn = j->closure;
         ++j->readers;
         pthread_mutex_unlock(&lock);
-        status = fn->invoke(fn, words, count * sizeof *words, out);
+        status = visited(fn, words, count * sizeof *words, out);
         pthread_mutex_lock(&lock);
         if (!--j->readers && j->state == Retiring) retire(j);
     }
@@ -460,7 +476,7 @@ static int64_t receive(job *j, int action, void *buffer, size_t size) {
 
 int64_t heron_retain(int file, const heron_text *name, const heron_text *input, uintptr_t value, heron_capture copy) {
     heron_closure *closure = NULL;
-    int32_t status = copy(value, &closure);
+    int32_t status = captured(copy, value, &closure);
     if (status != HERON_OK) return status == HERON_NOMEM ? -ENOMEM : -EFAULT;
     int64_t result = start(false, file, name->data, name->size, input->data, input->size, closure);
     if (result) free(closure);

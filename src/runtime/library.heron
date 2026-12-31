@@ -1,5 +1,6 @@
-gives input_slots, invalid_slot, support, support_for, library_entry, checked_stack,
-    stack_arguments, caller, completed, host_call, discard_result, discard_handle, checked_handle
+gives input_slots, invalid_slot, support, support_for, library_entry, entry_for, Flags ⊎,
+    checked_stack, stack_arguments, caller, completed, host_call, discard_result, discard_handle,
+    checked_handle
 
 use core/emit (clean_place, heap_words, limit_place)
 use core/place (extra_place)
@@ -17,6 +18,8 @@ use runtime/turns (unwind)
 use std/data/list (range)
 
 input_slots = (cells_place - extra_place) / 8
+
+Flags = KeepsFlags ⊎ NoFlags
 
 saved           = [rbx, rbp, r12, r13, r14, r15]
 entry           = 112
@@ -47,16 +50,22 @@ overflowed = "%library:stack"
 host_call : Text → Code
   name ↦ then (Address r11 (host name)) (call_through r11 0)
 
-save = sequence [
-    sequence (map saved push),
-    subtract_constant rsp frame,
-    push_flags,
-    pop rax,
-    clear_direction,
-    store rsp saved_flags rax]
+save = save_for KeepsFlags
+
+save_for : Flags → Code
+  flags ↦ sequence [
+      sequence (map saved push),
+      subtract_constant rsp frame,
+      flags ▷ (
+          KeepsFlags ↦ sequence [push_flags, pop rax, clear_direction, store rsp saved_flags rax];
+          NoFlags    ↦ Nothing)]
 
 library_entry : Text × Code → Code
-  target, inputs ↦ sequence [save, inputs, Address rax target, store rsp entry rax, Tail begin]
+  target, inputs ↦ entry_for KeepsFlags target inputs
+
+entry_for : Flags × Text × Code → Code
+  flags, target, inputs ↦
+      sequence [save_for flags, inputs, Address rax target, store rsp entry rax, Tail begin]
 
 preserved = sequence [
     save_mxcsr rsp mxcsr,
@@ -67,22 +76,27 @@ preserved = sequence [
     load_half rcx rax 0,
     store_half rsp saved_error rcx]
 
-restored = sequence [
-    load rdx rsp error_number,
-    load_half rcx rsp saved_error,
-    store_half rdx 0 rcx,
-    load_mxcsr rsp mxcsr,
-    popped]
+restored : Flags → Code
+  flags ↦ sequence [
+      load rdx rsp error_number,
+      load_half rcx rsp saved_error,
+      store_half rdx 0 rcx,
+      load_mxcsr rsp mxcsr,
+      popped_for flags]
 
 invalid_slot = then (constant rax 2) popped
 
-popped = sequence [
-    load rcx rsp saved_flags,
-    bit_test rcx 10,
-    skip above_equal set_direction,
-    add_constant rsp frame,
-    sequence (map (reverse saved) pop),
-    give_back]
+popped = popped_for KeepsFlags
+
+popped_for : Flags → Code
+  flags ↦ sequence [
+      flags ▷ (
+          KeepsFlags ↦
+              sequence [load rcx rsp saved_flags, bit_test rcx 10, skip above_equal set_direction];
+          NoFlags    ↦ Nothing),
+      add_constant rsp frame,
+      sequence (map (reverse saved) pop),
+      give_back]
 
 discard_result = sequence [
     save,
@@ -121,17 +135,17 @@ completed : ℤ → Code
   status ↦ then (constant rax status) (Tail leave)
 
 support : List Feature × ℤ × ℤ → List Piece
-  used, frame_words, count ↦ support_for globals used frame_words count
+  used, frame_words, count ↦ support_for KeepsFlags globals used frame_words count
 
-support_for : Text × List Feature × ℤ × ℤ → List Piece
-  state, used, frame_words, count ↦ [
+support_for : Flags × Text × List Feature × ℤ × ℤ → List Piece
+  flags, state, used, frame_words, count ↦ [
       Piece prepare (initialization state used),
       Piece finalizer (finished count),
       Piece begin (started state minimum),
       Piece enter (entered margin),
       Piece allocate (allocated state),
       Piece leave returned,
-      Piece restore restored,
+      Piece restore (restored flags),
       Piece "%exhausted" (grown capacity largest_heap 3),
       Piece overflowed (grown depth largest_stack 4),
       Piece "%trap" (then unwind (completed 6)),

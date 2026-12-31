@@ -85,6 +85,9 @@ API int ReadConsoleW(Handle, void *, uint32_t, uint32_t *, void *);
 API int ReadFile(Handle, void *, uint32_t, uint32_t *, void *);
 API int RemoveDirectoryW(const Wide *);
 API int SetConsoleMode(Handle, uint32_t);
+API Handle ReOpenFile(Handle, uint32_t, uint32_t, uint32_t);
+API int SetFilePointerEx(Handle, int64_t, int64_t *, uint32_t);
+API int GetFileSizeEx(Handle, int64_t *);
 API int SetFileInformationByHandle(Handle, int, void *, uint32_t);
 API void Sleep(uint32_t);
 API uint32_t TlsAlloc(void);
@@ -137,6 +140,7 @@ void *memcpy(void *to, const void *from, size_t count) {
 #define NO_ACCESS 1
 #define READ_WRITE 4
 #define GUARD 0x100
+#define NATIVE_THREAD 0x400000
 
 static File *files;
 static Region regions[MOST_REGIONS];
@@ -215,7 +219,7 @@ static void stack_guarded_again(void) {
 }
 
 typedef struct { __declspec(align(16)) char room[65536]; Word news[16], place[32]; } Shelter;
-typedef struct { Frame frame; char *stack; uint32_t *cleared; char *top, *limit, *low; uint32_t kept; Shelter *shelter; } Newborn;
+typedef struct { Frame frame; char *stack; uint32_t *cleared; char *top, *limit, *low; uint32_t kept; int native; Shelter *shelter; } Newborn;
 
 static Shelter *shelter(void) {
   static Shelter first;
@@ -223,6 +227,7 @@ static Shelter *shelter(void) {
   return mine ? mine->shelter : &first;
 }
 
+static int on_native_stack(Word);
 static long troubled(Trouble *trouble) {
   Record *record = trouble->record;
   char *context = trouble->context;
@@ -252,7 +257,7 @@ static long troubled(Trouble *trouble) {
   } else {
     return 0;
   }
-  if (!handlers[signal]) return 0;
+  if (!handlers[signal] || on_native_stack(REGISTER(context, RSP))) return 0;
   Shelter *kept = shelter();
   Word *news = kept->news, *place = kept->place;
   news[2] = address;
@@ -274,9 +279,10 @@ static int view_closed(char *);
 static Word mapped(Frame *f) {
   size_t length = (f->rsi + 4095) & ~(size_t)4095;
   if (f->r8 != -1) return file_mapped(f);
-  char *start = VirtualAlloc(0, length, RESERVE, READ_WRITE);
+  int lazy = (f->r10 & 0x4000) != 0;
+  char *start = VirtualAlloc(0, length, lazy ? RESERVE : RESERVE | COMMIT, READ_WRITE);
   if (!start) return NOMEM;
-  if (f->r14 && length == 1073741824) return stack_prepared(start + MEBIBYTE, start + length) ? (Word)start : NOMEM;
+  if (lazy && f->r14 && length == 1073741824) return stack_prepared(start + MEBIBYTE, start + length) ? (Word)start : NOMEM;
   locked(&region_lock);
   long at = 0;
   while (at < region_count && regions[at].length) at++;
@@ -559,12 +565,14 @@ static Word opened_within(Word folder, const char *path, const uint64_t *how) {
 }
 
 static void let_go(File *);
+static void locks_left(Handle);
 static Word special_read(Word, File *, char *, Word);
 static Word special_write(Word, File *, const char *, Word);
 
 static Word closed(Word number) {
   File *file = file_at(number);
   if (!file) return BADF;
+  if (file->kind == Plain) locks_left(file->handle);
   if (file->kind >= Unmade || file->overlaps || file->asked) let_go(file);
   Handle handle = file->handle;
   if (file->memory) VirtualFree(file->memory, 0, RELEASE);
@@ -708,34 +716,36 @@ static Word facts_of(File *file, Facts *facts) {
 static Word seconds_of(Word ticks) { return (ticks - EPOCH) / 10000000; }
 static Word nanoseconds_of(Word ticks) { return (ticks - EPOCH) % 10000000 * 100; }
 
+static void facts_put(const Facts *facts, char *to) {
+  touched(to, 144);
+  memset(to, 0, 144);
+  Word *words = (Word *)to;
+  words[0] = facts->volume;
+  words[1] = facts->number;
+  words[2] = facts->links;
+  *(uint32_t *)(to + 24) = facts->mode;
+  words[6] = facts->size;
+  words[7] = 4096;
+  words[8] = (facts->size + 511) / 512;
+  words[9] = seconds_of(facts->read), words[10] = nanoseconds_of(facts->read);
+  words[11] = seconds_of(facts->written), words[12] = nanoseconds_of(facts->written);
+  words[13] = seconds_of(facts->changed), words[14] = nanoseconds_of(facts->changed);
+}
+
 static Word plain_facts(Word number, char *to) {
   File *file = file_at(number);
   Facts facts;
   if (!file) return BADF;
   Word result = facts_of(file, &facts);
-  if (result) return result;
-  touched(to, 144);
-  memset(to, 0, 144);
-  Word *words = (Word *)to;
-  words[0] = facts.volume;
-  words[1] = facts.number;
-  words[2] = facts.links;
-  *(uint32_t *)(to + 24) = facts.mode;
-  words[6] = facts.size;
-  words[7] = 4096;
-  words[8] = (facts.size + 511) / 512;
-  words[9] = seconds_of(facts.read), words[10] = nanoseconds_of(facts.read);
-  words[11] = seconds_of(facts.written), words[12] = nanoseconds_of(facts.written);
-  words[13] = seconds_of(facts.changed), words[14] = nanoseconds_of(facts.changed);
-  return 0;
+  if (!result) facts_put(&facts, to);
+  return result;
 }
 
-static Word long_facts(Word folder, const char *path, Word flags, char *to) {
-  Facts facts;
+static Word facts_at(Word folder, const char *path, Word flags, Facts *facts) {
   Word result;
   if (!*path && flags & 0x1000) {
     File *file = file_at(folder);
-    result = file ? facts_of(file, &facts) : BADF;
+    result = file ? facts_of(file, facts) : BADF;
   } else {
     Wide *wide = VirtualAlloc(0, PATH_ROOM * 2, COMMIT | RESERVE, READ_WRITE);
     if (!wide) return NOMEM;
@@ -747,14 +757,27 @@ static Word long_facts(Word folder, const char *path, Word flags, char *to) {
       if (file.handle == INVALID) result = failure();
       else {
         if (GetFileType(file.handle) != 1) file.kind = Console;
-        result = facts_of(&file, &facts);
+        result = facts_of(&file, facts);
         CloseHandle(file.handle);
         File *held = same_start(path, "/proc/") ? file_at(descriptor_in(path)) : 0;
-        if (held && held->kind == Scratch) facts.links = 0;
+        if (held && held->kind == Scratch) facts->links = 0;
       }
     }
     VirtualFree(wide, 0, RELEASE);
   }
+  return result;
+}
+
+static Word plain_facts_at(Word folder, const char *path, Word flags, char *to) {
+  Facts facts;
+  Word result = facts_at(folder, path, flags, &facts);
+  if (!result) facts_put(&facts, to);
+  return result;
+}
+
+static Word long_facts(Word folder, const char *path, Word flags, char *to) {
+  Facts facts;
+  Word result = facts_at(folder, path, flags, &facts);
   if (result) return result;
   touched(to, 256);
   memset(to, 0, 256);
@@ -978,9 +1001,12 @@ static Word file_locked(Word number, Word how) {
 }
 
 static Word pipe_made(Word, int);
+typedef struct { short kind, from; int spare; Word start, length; int process, end; } Lock;
+static Word range_locked(File *, Word, Lock *);
 static Word file_control(Word number, Word what, Word value) {
   File *file = file_at(number);
   if (!file) return BADF;
+  if (what >= 5 && what <= 7) return range_locked(file, what, (Lock *)value);
   if (what == 4 && value & 0x800) file->quiet = 1;
   if (what == 4 && value & 0x800 && file->kind == Unmade) return pipe_made(number, 1);
   return what == 1 || what == 2 || what == 3 || what == 4 ? 0 : INVAL;
@@ -1071,7 +1097,7 @@ static uint32_t born(void *given) {
   mine.low = *(char **)(t + 0x1478);
   mine.kept = *(uint32_t *)(t + 0x1748);
   TlsSetValue(own_slot, &mine);
-  if (!stack_prepared(control - 254 * (Word)MEBIBYTE, mine.stack)) ExitThread(1);
+  if (!mine.native && !stack_prepared(control - 254 * (Word)MEBIBYTE, mine.stack)) ExitThread(1);
   heron_resume(&mine.frame, mine.stack);
   return 0;
 }
@@ -1084,6 +1110,7 @@ static Word started(Frame *f) {
   child->frame = *f;
   child->stack = (char *)f->rsi;
   child->cleared = (uint32_t *)f->r10;
+  child->native = (f->rdi & NATIVE_THREAD) != 0;
   uint32_t number;
   Handle thread = CreateThread(0, 65536, born, child, 0x10000, &number);
   if (!thread) { VirtualFree(child->shelter, 0, RELEASE); VirtualFree(child, 0, RELEASE); return AGAIN; }
@@ -1113,6 +1140,7 @@ static void thread_left(void) {
 }
 
 #include "waiting.c"
+#include "native.c"
 
 static Word terminal(Word number, Word what, char *to) {
   File *file = file_at(number);
@@ -1221,8 +1249,10 @@ Word heron_answer(Frame *f) {
     case 1: return write_to(f->rdi, (const char *)f->rsi, f->rdx, -1);
     case 2: return opened(HERE, (const char *)f->rdi, f->rsi);
     case 3: return closed(f->rdi);
+    case 4: case 6: return plain_facts_at(HERE, (const char *)f->rdi, f->rax == 6 ? 0x100 : 0, (char *)f->rsi);
     case 5: return plain_facts(f->rdi, (char *)f->rsi);
     case 7: return polled((Asked *)f->rdi, f->rsi, f->rdx);
+    case 8: return moved_to(f->rdi, f->rsi, f->rdx);
     case 9: return mapped(f);
     case 10: return 0;
     case 11: return unmapped((char *)f->rdi, f->rsi);
@@ -1237,7 +1267,9 @@ Word heron_answer(Frame *f) {
     case 16: return terminal(f->rdi, f->rsi, (char *)f->rdx);
     case 17: return read_from(f->rdi, (char *)f->rsi, f->rdx, f->r10);
     case 18: return write_to(f->rdi, (const char *)f->rsi, f->rdx, f->r10);
+    case 19: case 20: return spans_moved(f->rdi, (const Span *)f->rsi, f->rdx, f->rax == 20);
     case 21: return accessible((const char *)f->rdi);
+    case 24: Sleep(0); return 0;
     case 28: {
       Region *found = region_of((char *)f->rdi);
       if (found && f->rsi > 0 && f->rdx == NOT_NEEDED) VirtualFree((void *)f->rdi, f->rsi, DECOMMIT);
@@ -1245,6 +1277,7 @@ Word heron_answer(Frame *f) {
       return 0;
     }
     case 33: return doubled(f->rdi, f->rsi);
+    case 35: return slept(0, 0, (const Word *)f->rdi);
     case 41: return socket_made(f->rdi, f->rsi);
     case 42: return connected(f->rdi, (char *)f->rsi, f->rdx);
     case 44: return sent(f->rdi, (char *)f->rsi, f->rdx, (char *)f->r8, f->r9);
@@ -1261,7 +1294,7 @@ Word heron_answer(Frame *f) {
     case 60: thread_left();
     case 61: return ended((uint32_t)f->rdi, (uint32_t *)f->rsi, f->rdx);
     case 62: return signalled((uint32_t)f->rdi, f->rsi);
-    case 74: { File *file = file_at(f->rdi); return !file ? BADF : FlushFileBuffers(file->handle) ? 0 : failure(); }
+    case 74: case 75: { File *file = file_at(f->rdi); return !file ? BADF : FlushFileBuffers(file->handle) ? 0 : failure(); }
     case 72: return file_control(f->rdi, f->rsi, f->rdx);
     case 73: return file_locked(f->rdi, f->rsi);
     case 77: return resized(f->rdi, f->rsi);
@@ -1276,15 +1309,19 @@ Word heron_answer(Frame *f) {
     case 89: return link_read((const char *)f->rdi, (char *)f->rsi, f->rdx);
     case 90: return accessible((const char *)f->rdi);
     case 91: return file_at(f->rdi) ? 0 : BADF;
+    case 93: return file_at(f->rdi) ? 0 : BADF;
     case 99: return memory_facts((Word *)f->rdi);
+    case 102: case 104: case 107: case 108: return 1000;
     case 202: return waited((uint32_t *)f->rdi, f->rsi, (uint32_t)f->rdx, (Word *)f->r10);
     case 204: return cores((uint64_t *)f->rdx, f->rsi);
     case 217: return entries(f->rdi, (char *)f->rsi, f->rdx);
     case 228: return clock_read(f->rdi, (Word *)f->rsi);
+    case 230: return slept(f->rdi, f->rsi & 1, (const Word *)f->rdx);
     case 231: ExitProcess((uint32_t)f->rdi);
     case 254: return folder_watched(f->rdi, (const char *)f->rsi);
     case 257: return opened(f->rdi, (const char *)f->rsi, f->rdx);
     case 258: return on_path(f->rdi, (const char *)f->rsi, folder_made);
+    case 262: return plain_facts_at(f->rdi, (const char *)f->rsi, f->r10, (char *)f->rdx);
     case 263: return on_path(f->rdi, (const char *)f->rsi, f->rdx & 0x200 ? folder_removed : file_removed);
     case 264: return renamed(f->rdi, (const char *)f->rsi, f->rdx, (const char *)f->r10, 0);
     case 288: return accepted(f->rdi);
@@ -1300,6 +1337,7 @@ Word heron_answer(Frame *f) {
     case 434: return program_found((uint32_t)f->rdi);
     case 437: return opened_within(f->rdi, (const char *)f->rsi, (const uint64_t *)f->rdx);
     case 1001: return version_loaded(f->rdi);
+    case 1002: return f->rdi == NATIVE_ROOM ? native_stack() : INVAL;
     case 1000: return program_started((char **)f->rdi, (char **)f->rsi, (char *)f->rdx, f->r10, f->r8, f->r9);
     default: return NOSYS;
   }

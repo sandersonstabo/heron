@@ -40,3 +40,10 @@ test("a library for C is refused for the systems that cannot load it", () => {
     expect(existsSync(output)).toBe(false);
   }
 });
+
+test("a native package without objects for the target is named", () => {
+  const source = join(import.meta.dirname, "../../packages/wayland/example/main.heron");
+  const result = run(compiler(), "", "build", "--json", "--target=windows-x86-64", source, new_path("window"));
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stderr)).toMatchObject([{ code: "NATIVE_LINK", sentence: expect.stringMatching(/`wayland`.*Windows.*x86_64-heron/u) }]);
+});

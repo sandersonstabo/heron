@@ -1,0 +1,76 @@
+gives portable
+
+use machine/code
+use machine/encode
+use machine/features (Feature, System, has, features)
+use machine/link (Piece)
+use machine/settle (fixed_piece)
+use runtime/host (saved_stack, called_out, close_noticed, native_call, retained_call, terminate)
+use runtime/layout
+use runtime/library (Flags)
+use runtime/processor (needed)
+use runtime/retained (retaining)
+use runtime/system (syscall_with)
+use runtime/turns (leave_with)
+use std/data/list (any)
+
+native_room   = 0x200000
+stack_request = 1002
+top_gap       = 64
+passed        = [rdi, rsi, rdx, rcx, r8, r9]
+
+portable : System × List Piece × List Piece × List (Piece × ℤ) × List (Text × Text) → List Piece
+  system, kept, pieces, functions, constants ↦ any kept (Piece w _ ↦ w = "%system_keep") ▷ (
+      True  ↦
+          retaining (system = Mac ▷ (True ↦ NoFlags; False ↦ KeepsFlags)) functions constants all;
+      False ↦ all)
+      where ready = has (features (needed kept)) Avx ▷ (True ↦ clear_upper; False ↦ Nothing),
+            enter = (name ↦ then ready (Call ("c:" ⧺ name))),
+            call  = (name ↦ sequence [
+                compare_memory_with_zero,
+                skip not_equal (Call "%native_stack"),
+                called_out (enter name)]),
+            all   = map pieces (p ↦ portable_piece call p)
+                ⧺ [
+                    fixed_piece "%native_stack" (stack_made enter),
+                    fixed_piece "%native_begin" (begun system call)]
+
+compare_memory_with_zero = compare_word r14 saved_stack 0
+
+portable_piece : (Text → Code) × Piece → Piece
+  call, Piece "%system_call" _    ↦
+      fixed_piece "%system_call" (syscall_with (close_noticed call kernel))
+  call, Piece "%system_native" _  ↦ fixed_piece "%system_native" (native_call call)
+  call, Piece "%system_keep" _    ↦ fixed_piece "%system_keep" (retained_call call)
+  _, Piece "%start" _             ↦
+      fixed_piece "%start" (sequence [Call "%begin", Call "%native_begin", Call "%entry"])
+  call, Piece "%leave" _          ↦ fixed_piece "%leave" (leave_with (terminate call))
+  _, Piece "%system_finish" _     ↦ fixed_piece "%system_finish" (Tail "%system_exit")
+  call, Piece "%system_exit" _    ↦
+      fixed_piece "%system_exit" (then (untagged rdi) (terminate call))
+  _, p                            ↦ p
+
+page_of : System → ℤ
+  Mac  ↦ 16384
+  _    ↦ 65536
+
+begun : System × (Text → Code) → Code
+  system, call ↦ sequence [
+      load rdi r14 words_place,
+      constant rsi (page_of system),
+      call "__heron_begin",
+      give_back]
+
+stack_made : (Text → Code) → Code
+  enter ↦ sequence [
+      sequence (map passed push),
+      constant rdi native_room,
+      request stack_request,
+      compare_constant rax 0,
+      stops less "[MEMORY_REFUSED]: the system gave this program no memory\n",
+      move rdi rax,
+      add_constant rax (native_room - top_gap),
+      store r14 saved_stack rax,
+      called_out (enter "heron_adopt"),
+      sequence (map (reverse passed) pop),
+      give_back]

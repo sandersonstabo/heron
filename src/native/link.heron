@@ -1,21 +1,26 @@
-gives Platform ⊎, Startup ⊎, Inputs ⊎, Plan ⊎, combined
+gives Platform ⊎, Startup ⊎, Inputs ⊎, Plan ⊎, combined, beside
 
 use data/table
 use generate/reach (kept_pieces, names_in_code)
-use machine/link (Piece, Unlinked, laid_out)
+use machine/link (Piece, Unlinked, Body, laid_out)
 use native/binary
 use native/dynamic
 use runtime (guarded)
 use native/image
 use native/layout
+use native/object (Machine)
 use native/relocate
 use native/select
 use std/data/list (try_fold, unique_by, flat_map)
 use std/text/text (starts_with, drop)
 
-Platform = Static ⊎ System (List Import)
+Platform = Static ⊎ System (List Import) ⊎ Standalone Machine
 Startup  = Forced ⊎ OnDemand
-Inputs   = Inputs {platform : Platform, files : List (Text × Bin), startup : Startup}
+Inputs   = Inputs {
+    platform : Platform,
+    files : List (Text × Bin),
+    startup : Startup,
+    missing : List Text}
 
 Plan = Plan {roots : List Text, selection : Selection}
 
@@ -26,20 +31,19 @@ combined : Maybe Plan × Inputs × List Piece → Bin × Plan ✗ Text
       where prepared            = guarded (kept_pieces pieces ["%start", "%live"]),
             (fill, table, size) = laid_out prepared code_base,
             end                 = code_base + size,
-            names               = unique_by
-                (flat_map prepared (Piece _ c ↦ keep (names_in_code c []) (w ↦ starts_with w "c:")))
-                (w ↦ w),
+            names               = names_in_c prepared,
             provided            = put Empty "main" (supplied table "%start"),
             libraries           = inputs.platform ▷ (
-                Static         ↦ [];
-                System symbols ↦ map symbols (s ↦ s.name)),
+                System symbols ↦ map symbols (s ↦ s.name);
+                _              ↦ []),
             roots               = "_start" ∷ map names (w ↦ drop w 2),
             selection           = earlier ▷ (
                 Some plan ↦ plan.selection when plan.roots = roots;
-                _         ↦ selected_for_image inputs.files (["main"] ⧺ libraries) roots),
+                _         ↦
+                    for_machine X64 (selected_for_image inputs.files (["main"] ⧺ libraries) roots)),
             (targets, extra)    = inputs.platform ▷ (
-                Static         ↦ (with_musl selection end provided, empty);
-                System symbols ↦ loaded selection end provided (imports symbols)),
+                System symbols ↦ loaded selection end provided (imports symbols);
+                _              ↦ (with_musl selection end provided, empty)),
             code_addresses      = put (put table "%host_begin" code_base) "%host_end" end,
             patched             = try_fold names code_addresses (locations, w ↦
                 put locations w (lookup targets (drop w 2))),
@@ -51,8 +55,66 @@ combined : Maybe Plan × Inputs × List Piece → Bin × Plan ✗ Text
 
 with_musl : Selection × ℤ × Table ℤ → Targets ✗ Text
   selection, end, provided ↦ addresses selection plan provided Empty
-      where plan = layout selection end (slot_count selection) (Space 0 0 0),
+      where plan = layout linux_ground selection end (slot_count selection) (Space 0 0 0),
             _    = required
                 (find plan.placed.names "__preinit_array_start"
                     = find plan.placed.names "__preinit_array_end")
                 "musl startup does not run .preinit_array. Use .init_array"
+
+names_in_c : List Piece → List Text
+  pieces ↦ unique_by
+      (flat_map pieces (Piece _ c ↦ keep (names_in_code c []) (w ↦ starts_with w "c:"))) (w ↦ w)
+
+for_machine : Machine × Selection → Selection ✗ Text
+  machine, selection ↦ selection
+      where _ = try_fold selection.units () (_, unit ↦
+                required (unit.file.machine = machine)
+                    (unit.file.name ⧺ ": expected an object for " ⧺ machine_name machine))
+
+machine_name : Machine → Text
+  X64    ↦ "x86-64"
+  Arm64  ↦ "ARM64"
+
+entry_symbol : Machine × Text → Text
+  X64, name                      ↦ name
+  Arm64, "heron_callback_state"  ↦ "heron_callback_state"
+  Arm64, name                    ↦ "heron_to_" ⧺ name
+
+door = "%kernel"
+
+beside : Maybe Plan × Inputs × Machine × Ground × Maybe ℤ × List Piece → Body × Plan ✗ Text
+  earlier, inputs, machine, ground, kernel, pieces ↦ (
+      Body {
+          content = bytes_from ground.first targets.plan.file_end
+              (Patch ground.code code ∷ targets.plan.placed.parts ⧺ relocations selection targets),
+          start = supplied table "%start",
+          rows = 0,
+          writable =
+              Some (targets.plan.data.start - ground.first, targets.plan.data.end - ground.first)},
+      Plan {roots, selection})
+      where (fill, table, size) = laid_out pieces ground.code,
+            end                 = ground.code + size,
+            names               = names_in_c pieces,
+            roots               = map names (w ↦ entry_symbol machine (drop w 2)),
+            selection           = earlier ▷ (
+                Some plan ↦ plan.selection when plan.roots = roots;
+                _         ↦
+                    for_machine machine (selected_for_image inputs.files ["heron_kernel"] roots)),
+            at_kernel           = kernel ▷ (Some at ↦ at; None ↦ supplied table door),
+            targets             = without_threads
+                (addresses selection
+                    (layout ground selection end (slot_count selection) (Space 0 0 0))
+                    (put Empty "heron_kernel" at_kernel) Empty),
+            doors               = kernel ▷ (Some at ↦ put table door at; None ↦ table),
+            patched             = try_fold names doors (locations, w ↦
+                put locations w (lookup targets (entry_symbol machine (drop w 2)))),
+            code                = fill patched ▷ (
+                values            ↦ values;
+                ✗ NoPiece w       ✗ "missing Heron code for " ⧺ w;
+                ✗ InvalidCode why ✗ why;
+                ✗ NoBlock _       ✗ "a jump leaves too many blocks")
+
+without_threads : Targets → Targets ✗ Text
+  targets ↦ targets
+      where _ = required (targets.plan.thread.end = targets.plan.thread.start)
+                "compile thread-local variables with -femulated-tls for this target"

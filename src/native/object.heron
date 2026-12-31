@@ -1,5 +1,5 @@
-gives Object ⊎, Section ⊎, Symbol ⊎, Binding ⊎, Location ⊎, Relocation ⊎, Method ⊎, Group ⊎, object,
-    allocated, tls, writable, executable, width, method_of
+gives Object ⊎, Machine ⊎, Section ⊎, Symbol ⊎, Binding ⊎, Location ⊎, Relocation ⊎, Method ⊎,
+    Group ⊎, object, allocated, tls, writable, executable, width, method_of
 
 use native/binary
 use std/data/array (array_of)
@@ -28,12 +28,28 @@ Symbol     = Symbol {
     visibility : ℤ,
     location : Location,
     size : ℤ}
-Method     = Absolute64 ⊎ Absolute32 ⊎ Signed32 ⊎ Relative32 ⊎ Relative64 ⊎ ViaGot ⊎ ThreadOffset
-           ⊎ ThreadGot ⊎ ThreadGeneral ⊎ ThreadModule ⊎ ModuleOffset
+Machine    = X64 ⊎ Arm64
+Method     = Absolute64
+           ⊎ Absolute32
+           ⊎ Signed32
+           ⊎ Relative32
+           ⊎ Relative64
+           ⊎ ViaGot
+           ⊎ ThreadOffset
+           ⊎ ThreadGot
+           ⊎ ThreadGeneral
+           ⊎ ThreadModule
+           ⊎ ModuleOffset
+           ⊎ PageDistance
+           ⊎ PagePlace (0‥4)
+           ⊎ Jump (14‥26) (0‥5)
+           ⊎ GotPageDistance
+           ⊎ GotPagePlace
 Relocation = Relocation {section : ℤ, offset : ℤ, method : Method, symbol : ℤ, addend : ℤ}
 Group      = Group Text (List ℤ)
 Object     = Object {
     name : Text,
+    machine : Machine,
     start : ℤ,
     sections : Array Section,
     symbols : Array Symbol,
@@ -56,8 +72,8 @@ object : Text × Bin → Object ✗ Text
   name, input ↦ read_object name input ▷ (value ↦ value; ✗ why ✗ name ⧺ ": " ⧺ why)
 
 read_object : Text × Bin → Object ✗ Text
-  name, b ↦ Object {name, start = 0, sections, symbols, relocations, groups}
-      where _                 = validate b,
+  name, b ↦ Object {name, machine, start = 0, sections, symbols, relocations, groups}
+      where machine           = validate b,
             offset            = long b 40,
             first             = slice b offset 64,
             count             = extended (short b 60) 0 (long first 32),
@@ -76,22 +92,26 @@ read_object : Text × Bin → Object ✗ Text
             (symtab, symbols) = symbol_table sections headers,
             relocations       = flatten
                 (try_map (keep headers (s ↦ s.kind = 4 ∨ s.kind = 9)) (s ↦
-                    read_relocations sections symbols symtab s)),
+                    read_relocations machine sections symbols symtab s)),
             groups            =
                 try_map (keep headers (s ↦ s.kind = 17)) (s ↦ read_group sections symbols symtab s)
 
-validate : Bin → 𝟙 ✗ Text
-  b ↦ ()
-      where _ = required (#b ≥ 64) "truncated ELF header",
-            _ = required
+validate : Bin → Machine ✗ Text
+  b ↦ machine
+      where _       = required (#b ≥ 64) "truncated ELF header",
+            _       = required
                 (word b 0 = 0x464C457F
                     ∧ short b 4 = 258
                     ∧ item_at b 6 = 1
                     ∧ (item_at b 7 = 0 ∨ item_at b 7 = 3))
                 "expected little-endian ELF64 for Linux",
-            _ = required (short b 16 = 1 ∧ short b 18 = 62 ∧ word b 20 = 1 ∧ word b 48 = 0)
-                "expected a relocatable x86-64 object",
-            _ = required (short b 52 = 64 ∧ short b 58 = 64 ∧ long b 40 ≥ 64)
+            machine = short b 18 ▷ (
+                62  ↦ X64;
+                183 ↦ Arm64;
+                _   ✗ "expected an object for x86-64 or ARM64"),
+            _       = required (short b 16 = 1 ∧ word b 20 = 1 ∧ word b 48 = 0)
+                "expected a relocatable object",
+            _       = required (short b 52 = 64 ∧ short b 58 = 64 ∧ long b 40 ≥ 64)
                 "invalid ELF section table"
 
 extended : ℤ × ℤ × ℤ → ℤ
@@ -219,53 +239,70 @@ member : Array Section × ℤ → ℤ ✗ Text
       where s = checked sections i "group member",
             _ = required ((s.flags ∧ 512) ≠ 0) ("invalid group member " ⧺ s.name)
 
-read_relocations : Array Section × Array Symbol × ℤ × Section → List Relocation ✗ Text
-  sections, symbols, tab, s ↦ allocated target ▷ (
+read_relocations : Machine × Array Section × Array Symbol × ℤ × Section → List Relocation ✗ Text
+  machine, sections, symbols, tab, s ↦ allocated target ▷ (
       False ↦ [];
       True  ↦ reverse
           (try_fold (range 0 (s.size / 24 - 1)) [] (found, i ↦
-              relocation target symbols (slice s.content (i * 24) 24) found))
+              relocation machine target symbols (slice s.content (i * 24) 24) found))
           when s.kind = 4 ∧ s.stride = 24 ∧ s.size mod 24 = 0 ∧ tab ≠ 0 ∧ s.link = tab;
       True  ✗ "invalid or unsupported relocation table " ⧺ s.name)
       where target = checked sections s.info "relocation target"
 
-relocation : Section × Array Symbol × Bin × List Relocation → List Relocation ✗ Text
-  target, symbols, r, found ↦ kind = 0 ▷ (
+relocation : Machine × Section × Array Symbol × Bin × List Relocation → List Relocation ✗ Text
+  machine, target, symbols, r, found ↦ kind = 0 ▷ (
       True  ↦ found;
-      False ↦ relocate target (long r 0) kind (checked symbols (word r 12) "relocation symbol")
-              (signed (long r 16)) ∷ found)
+      False ↦ relocate machine target (long r 0) kind
+              (checked symbols (word r 12) "relocation symbol") (signed (long r 16)) ∷ found)
       where kind = word r 8
 
-relocate : Section × ℤ × ℤ × Symbol × ℤ → Relocation ✗ Text
-  target, offset, code, sym, addend ↦ Relocation {
+relocate : Machine × Section × ℤ × ℤ × Symbol × ℤ → Relocation ✗ Text
+  machine, target, offset, code, sym, addend ↦ Relocation {
       section = target.index,
       offset,
       method,
       symbol = sym.index,
       addend}
-      where method = method_of code ▷ (
+      where method = method_of machine code ▷ (
                 Some value ↦ value;
                 None       ✗ "unsupported relocation " ⧺ decimal code ⧺ " in " ⧺ target.name
                     ⧺ " for " ⧺ sym.name),
             _      = required (target.kind ≠ 8 ∧ offset + width method ≤ target.size)
                 ("relocation outside " ⧺ target.name ⧺ " for " ⧺ sym.name)
 
-method_of : ℤ → Maybe Method
-  1   ↦ Some Absolute64
-  2   ↦ Some Relative32
-  4   ↦ Some Relative32
-  9   ↦ Some ViaGot
-  10  ↦ Some Absolute32
-  11  ↦ Some Signed32
-  19  ↦ Some ThreadGeneral
-  20  ↦ Some ThreadModule
-  21  ↦ Some ModuleOffset
-  22  ↦ Some ThreadGot
-  23  ↦ Some ThreadOffset
-  24  ↦ Some Relative64
-  41  ↦ Some ViaGot
-  42  ↦ Some ViaGot
-  _   ↦ None
+method_of : Machine × ℤ → Maybe Method
+  X64, 1      ↦ Some Absolute64
+  X64, 2      ↦ Some Relative32
+  X64, 4      ↦ Some Relative32
+  X64, 9      ↦ Some ViaGot
+  X64, 10     ↦ Some Absolute32
+  X64, 11     ↦ Some Signed32
+  X64, 19     ↦ Some ThreadGeneral
+  X64, 20     ↦ Some ThreadModule
+  X64, 21     ↦ Some ModuleOffset
+  X64, 22     ↦ Some ThreadGot
+  X64, 23     ↦ Some ThreadOffset
+  X64, 24     ↦ Some Relative64
+  X64, 41     ↦ Some ViaGot
+  X64, 42     ↦ Some ViaGot
+  Arm64, 257  ↦ Some Absolute64
+  Arm64, 258  ↦ Some Absolute32
+  Arm64, 260  ↦ Some Relative64
+  Arm64, 261  ↦ Some Relative32
+  Arm64, 275  ↦ Some PageDistance
+  Arm64, 277  ↦ Some (PagePlace 0)
+  Arm64, 278  ↦ Some (PagePlace 0)
+  Arm64, 284  ↦ Some (PagePlace 1)
+  Arm64, 285  ↦ Some (PagePlace 2)
+  Arm64, 286  ↦ Some (PagePlace 3)
+  Arm64, 299  ↦ Some (PagePlace 4)
+  Arm64, 279  ↦ Some (Jump 14 5)
+  Arm64, 280  ↦ Some (Jump 19 5)
+  Arm64, 282  ↦ Some (Jump 26 0)
+  Arm64, 283  ↦ Some (Jump 26 0)
+  Arm64, 311  ↦ Some GotPageDistance
+  Arm64, 312  ↦ Some GotPagePlace
+  _, _        ↦ None
 
 width : Method → ℤ
   Absolute64  ↦ 8
