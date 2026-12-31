@@ -14,6 +14,12 @@
 - A script step without its sign now says which one it needs and shows the
   line with it, where it used to say only that it expected `=`. `heron fix`
   turns `x <- task` into `x ← task`.
+- `heron build` and `heron check` are fast after a small edit again in
+  programs whose `main.heron` holds laws or whose modules embed files.
+  Every edit used to start from scratch there. For Heron's own compiler a
+  debug build after an edit went from 1.8 to about 0.4 seconds, a check from
+  0.85 to 0.1. Edited laws and a changed list of imported names no longer
+  start from scratch either.
 
 ## 0.3.0
 
