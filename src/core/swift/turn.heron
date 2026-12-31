@@ -48,7 +48,7 @@ as_size : ℤ → ℤ
   v ↦ as_loose v + 0x10000000
 
 is_checked : Op → Bool
-  Math w _ _  ↦ contains ["+!", "-!", "*!"] w
+  Math w _ _  ↦ contains ["+!", "-!", "*!", "/!"] w
   Prim w _    ↦ w = "%small" ∨ w = "%small_item"
   _           ↦ False
 
@@ -472,8 +472,13 @@ few_steps : Walk × Term × ℤ → Maybe (List Step × List Atom)
               (few_steps w rest (left - 1));
           _                      ↦ None);
       False ↦ one_more (Step v (Math p a b) None) (few_steps w t (left - 1))))
-      when left > 0 ∧ p ≠ "/" ∧ p ≠ "mod"
+      when
+          left > 0 ∧ ¬ contains ["/", "mod", "/!", "loose:/", "loose:mod"] p ∧ is_near a ∧ is_near b
   _, _, _                        ↦ None
+
+is_near : Atom → Bool
+  Word n  ↦ n ≥ -2 * any_step ∧ n ≤ 2 * any_step
+  _       ↦ True
 
 one_more : Step × Maybe (List Step × List Atom) → Maybe (List Step × List Atom)
   step, Some (steps, xs)  ↦ Some (step ∷ steps, xs)
@@ -494,21 +499,91 @@ selected : Walk × ℤ × Atom × Atom × List ℤ × List Atom × List Atom × 
   w, _, _, _, _, _, _, done, _                        ↦ Goto w.exits.fast (reverse done)
 
 calculated : Walk × ℤ × Text × Atom × Atom × Term → Maybe Term
-  w, v, p, a, b, t  ↦ known w [a, b] (sure ↦
+  w, v, p, a, b, t    ↦ known w [a, b] (sure ↦
       loosened sure (not_loose_yet sure p a b (first_use t v)) (after ↦ added after v p a b t))
       when (p = "+" ∨ p = "-" ∨ p = "*" ∧ is_pointer v)
           ∧ can_know w [a, b]
           ∧ (¬ w.is_late ∨ ¬ is_pointer v)
-  w, v, p, a, b, t  ↦ known w [a, b] (sure ↦ tightened sure [a, b] (after ↦
+  w, v, p, a, b, t    ↦ known w [a, b] (sure ↦ prefers_loose sure p a (first_use t v) ▷ (
+      True  ↦ loosened sure (loose_inputs p a b) (after ↦
+          set after (as_loose v) (loose_step p (loose_atom after a) (loose_input after p b))
+              (walked (loosely (limited after v p a b) v (Var (as_loose v))) t));
+      False ↦ tightened sure [a, b] (after ↦
+          set after (as_tight v) (Math p (named after a) (named after b))
+              (walked (called (limited after v p a b) v (Var (as_tight v))) t))))
+      when stays_small p b ∧ can_know w [a, b] ∧ (is_pointer v ∨ works_loose p)
+  w, v, "/", a, b, t  ↦ known w [a, b] (sure ↦
+      set sure (as_loose v) (Math "/!" (any_form sure a) (any_form sure b))
+          (walked (loosely sure v (Var (as_loose v))) t))
+      when can_know w [a, b] ∧ ¬ w.is_late
+  w, v, p, a, b, t    ↦ known w [a, b] (sure ↦ tightened sure [a, b] (after ↦
       is_pointer v ∧ stays_small p b ▷ (
           True  ↦ set after (as_tight v) (Math p (named after a) (named after b))
               (walked (called after v (Var (as_tight v))) t);
           False ↦ set after v (Math p (named after a) (named after b)) (walked after t))))
       when slow_function p ≠ None ∧ can_know w [a, b]
-  w, v, p, a, b, t  ↦ tightened w [a, b] (ready ↦ waits_for ready [a, b] ▷ (
+  w, v, p, a, b, t    ↦ tightened w [a, b] (ready ↦ waits_for ready [a, b] ▷ (
       True  ↦ flushed ready (after ↦
           set after v (Math p (named after a) (named after b)) (walked after t));
       False ↦ set ready v (Math p (named ready a) (named ready b)) (walked ready t)))
+
+works_loose : Text → Bool
+  p ↦ contains ["/", "mod", "and", "or", "xor"] p
+
+prefers_loose : Walk × Text × Atom × Bool → Bool
+  w, p, a, is_marked_next ↦ works_loose p ∧ loose_of w a ≠ None ∧ ¬ (is_marked_next ∧ has_tight w a)
+
+loose_inputs : Text × Atom × Atom → List Atom
+  p, a, b ↦ is_shared p ▷ (True ↦ [a]; False ↦ [a, b])
+
+any_form : Walk × Atom → Atom
+  w, a ↦ is_only_loose w a ▷ (True ↦ loose_atom w a; False ↦ named w a)
+
+is_shared : Text → Bool
+  p ↦ p = "/" ∨ p = "mod"
+
+loose_input : Walk × Text × Atom → Atom
+  w, p, b ↦ is_shared p ∧ (¬ is_var b ∨ has_tight w b) ▷ (True ↦ named w b; False ↦ loose_atom w b)
+
+loose_step : Text × Atom × Atom → Op
+  "and", a, b  ↦ Math "%∧" a b
+  "or", a, b   ↦ Math "%∨" a b
+  "xor", a, b  ↦ Math "%⊕" a b
+  p, a, b      ↦ Math ("loose:" ⧺ p) a b
+
+limited : Walk × ℤ × Text × Atom × Atom → Walk
+  w, v, p, a, b ↦ w {facts = limits (as_loose v) p b (is_natural w (loose_atom w a) 0) ⧺ w.facts}
+
+law limited
+  ∀ p : 0‥4, i : 0‥13, d : 0‥13. every (list.range 7 14) (k ↦
+      has_true_facts (limited (certain x 0) 5 (nth_name p) (Var 1) (Word (small y)))
+          (Var (as_loose 5)) x (result_of p x y) (edge k))   where x = edge i, y = edge d
+
+limits : ℤ × Text × Atom × Bool → List Fact
+  v, "/", Word n, is_natural_left  ↦
+      Rises v any_step ∷ Falls v any_step ∷ (is_natural_left ▷ (True ↦ [Natural v]; False ↦ []))
+      when n > 3
+  v, "mod", Word n, _              ↦ [Natural v, Falls v any_step, Rises v any_step]
+      when n > 1 ∧ n ≤ 2 * any_step
+  v, "mod", Word n, _              ↦ [Natural v, Falls v any_step]   when n > 1
+  v, "and", Word n, _              ↦ [Natural v, Falls v any_step, Rises v any_step]
+      when n > 0 ∧ n < 2 * any_step
+  v, "and", Word n, _              ↦ [Natural v, Falls v any_step]   when n > 0
+  _, _, _, _                       ↦ []
+
+nth_name : ℤ → Text
+  0  ↦ "/"
+  1  ↦ "mod"
+  2  ↦ "and"
+  3  ↦ "or"
+  _  ↦ "xor"
+
+result_of : ℤ × ℤ × ℤ → ℤ
+  0, x, y  ↦ y = 0 ▷ (True ↦ 0; False ↦ x / y)
+  1, x, y  ↦ y = 0 ▷ (True ↦ 0; False ↦ x mod y)
+  2, x, y  ↦ x ∧ y
+  3, x, y  ↦ x ∨ y
+  _, x, y  ↦ x ⊕ y
 
 added : Walk × ℤ × Text × Atom × Atom × Term → Maybe Term
   w, v, p, a, b, t ↦ (first_use t v ▷ (True ↦ tight_pair w p a b; False ↦ None)) ▷ (
@@ -535,7 +610,7 @@ has_tight : Walk × Atom → Bool
 
 first_use : Term × ℤ → Bool
   Set _ (Math p a b) t, v  ↦ a = Var v ∨ b = Var v ▷ (
-      True  ↦ ¬ contains ["+", "-", "*"] p;
+      True  ↦ ¬ contains ["+", "-", "*"] p ∧ ¬ works_loose p;
       False ↦ first_use t v)
   Set _ op t, v            ↦ any (atoms_of_op op) (a ↦ a = Var v) ∨ first_use t v
   Mind _ t, v              ↦ first_use t v
@@ -552,9 +627,12 @@ is_var : Atom → Bool
 
 stays_small : Text × Atom → Bool
   "mod", Word n  ↦ n ≥ 3
+  "mod", Var _   ↦ True
   "/", Word n    ↦ n ≥ 3
   "≫", Word n    ↦ n ≥ 1
   "and", _       ↦ True
+  "or", _        ↦ True
+  "xor", _       ↦ True
   _, _           ↦ False
 
 stepped : Walk × ℤ × Op × Term → Maybe Term
