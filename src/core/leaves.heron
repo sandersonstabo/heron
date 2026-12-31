@@ -1,0 +1,215 @@
+gives without_leaf_calls
+
+use core/edges (ends_changed)
+use core/equivalence (answers_match, definitions, entry, literal)
+use core/rename (shifted, top_number)
+use core/term
+use core/tidy (tidy)
+use data/list (any)
+use machine/encode (equal, less)
+use std/data/list (numbered)
+
+Side = First ⊎ Second
+Base = Base {name : Text, params : List ℤ, asked : Test, cheap : Term, side : Side}
+
+most_steps = 3
+most_calls = 6
+
+without_leaf_calls : Def → Def
+  d ↦ is_branching d ▷ (
+      True  ↦ base_of d ▷ (
+          Some base ↦ spared base d.body (top_number d) ▷ (body, _ ↦ d {body = tidy body});
+          None      ↦ d);
+      False ↦ d)
+
+is_branching : Def → Bool
+  d ↦ ¬ d.fails
+      ∧ ¬ d.closed
+      ∧ ¬ d.raw
+      ∧ calls_on_path d.name d.body ≥ 2
+      ∧ calls_in d.name d.body ≤ most_calls
+
+base_of : Def → Maybe Base
+  d ↦ inside d ▷ (params, body ↦ body ▷ (
+      Branch asked yes no ↦ is_plain asked params ▷ (
+          True  ↦ is_cheap yes most_steps ▷ (
+              True  ↦ Some (Base {name = d.name, params, asked, cheap = yes, side = First});
+              False ↦ is_cheap no most_steps ▷ (
+                  True  ↦ Some (Base {name = d.name, params, asked, cheap = no, side = Second});
+                  False ↦ None));
+          False ↦ None);
+      _                   ↦ None))
+
+inside : Def → List ℤ × Term
+  d ↦ d.body ▷ (
+      Loops [Stage 0 vs body] (Goto 0 start) ↦ (vs, body) when start = map d.params (v ↦ Var v);
+      body ↦ (d.params, body))
+
+is_plain : Test × List ℤ → Bool
+  Compare _ a b, vs  ↦ is_known vs a ∧ is_known vs b
+  Ordered _ a b, vs  ↦ is_known vs a ∧ is_known vs b
+  Shaped a _ _, vs   ↦ is_known vs a
+  _, _               ↦ False
+
+is_known : List ℤ × Atom → Bool
+  vs, Var v  ↦ any vs (u ↦ u = v)
+  _, Word _  ↦ True
+  _, _       ↦ False
+
+is_cheap : Term × ℤ → Bool
+  Give _, _                   ↦ True
+  Alive _ t, left             ↦ is_cheap t left
+  Set _ (Read _ _ _) t, left  ↦ left > 0 ∧ is_cheap t (left - 1)
+  _, _                        ↦ False
+
+calls_on_path : Text × Term → ℤ
+  w, Set _ _ t              ↦ calls_on_path w t
+  w, Mind _ t               ↦ calls_on_path w t
+  w, Alive _ t              ↦ calls_on_path w t
+  w, Invoke _ f _ _ t       ↦ calls_on_path w t + (f = Direct w ▷ (True ↦ 1; False ↦ 0))
+  w, Branch _ a b           ↦ larger (calls_on_path w a) (calls_on_path w b)
+  w, Join _ _ a b           ↦ calls_on_path w a + calls_on_path w b
+  w, Loops [Stage 0 _ a] _  ↦ calls_on_path w a
+  _, _                      ↦ 0
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+calls_in : Text × Term → ℤ
+  w, Set _ _ t         ↦ calls_in w t
+  w, Mind _ t          ↦ calls_in w t
+  w, Alive _ t         ↦ calls_in w t
+  w, Invoke _ f _ _ t  ↦ calls_in w t + (f = Direct w ▷ (True ↦ 1; False ↦ 0))
+  w, Branch _ a b      ↦ calls_in w a + calls_in w b
+  w, Join _ _ a b      ↦ calls_in w a + calls_in w b
+  w, Loops blocks t    ↦ fold blocks (calls_in w t) (n, Stage _ _ a ↦ n + calls_in w a)
+  _, _                 ↦ 0
+
+spared : Base × Term × ℤ → Term × ℤ
+  b, Set v op t, n                 ↦ (Set v op rest, m)     where (rest, m) = spared b t n
+  b, Mind care t, n                ↦ (Mind care rest, m)    where (rest, m) = spared b t n
+  b, Alive live t, n               ↦ (Alive live rest, m)   where (rest, m) = spared b t n
+  b, Branch asked x y, n           ↦ (Branch asked yes no, k)
+      where (yes, m) = spared b x n,
+            (no, k)  = spared b y m
+  b, Join l vs x y, n              ↦ (Join l vs inner rest, k)
+      where (inner, m) = spared b x n,
+            (rest, k)  = spared b y m
+  b, Loops [Stage l vs body] t, n  ↦ (Loops [Stage l vs inner] rest, k)
+      where (inner, m) = spared b body n,
+            (rest, k)  = spared b t m
+  b, Invoke vs f xs None t, n      ↦
+      (asked_first b vs xs rest m, m + top_number (as_def b) + 4 + 2 * #vs)
+      when f = Direct b.name ∧ ¬ returns_call vs None t
+      where (rest, m) = spared b t n
+  b, Invoke vs f xs failing t, n   ↦ (Invoke vs f xs failing rest, m)
+      where (rest, m) = spared b t n
+  _, t, n                          ↦ (t, n)
+
+as_def : Base → Def
+  b ↦ Def {
+      name = b.name,
+      params = b.params,
+      results = 1,
+      fails = False,
+      closed = False,
+      raw = False,
+      body = Branch b.asked b.cheap b.cheap}
+
+asked_first : Base × List ℤ × List Atom × Term × ℤ → Term
+  b, vs, xs, rest, n ↦ Join after vs rest
+      (Join n (map b.params (v ↦ v + by))
+          (b.side ▷ (First ↦ Branch asked quick call; Second ↦ Branch asked call quick))
+          (Goto n xs))
+      where after = n + 2,
+            by    = n + 4,
+            again = map (numbered vs) (i, v ↦ v mod 2 + 2 * i + by + top_number (as_def b)),
+            both  = shifted (Branch b.asked b.cheap b.cheap) by,
+            asked = both ▷ (Branch found _ _ ↦ found; _ ↦ b.asked),
+            quick = both ▷ (
+                Branch _ found _ ↦ ends_changed found (atoms ↦ Goto after atoms) (e ↦ Throw e);
+                other            ↦ other),
+            call  = Invoke again (Direct b.name) xs None (Goto after (map again (v ↦ Var v)))
+
+law without_leaf_calls
+  ∀ shape : 0‥7, n : -1‥4, x : -1‥2, flipped : Bool.
+      (after ≠ before) = (shape ≠ 7)
+          ∧ without_leaf_calls (single n x) = single n x
+          ∧ answers_match (definitions [start, before]) (definitions [start, after])
+      where before = branching shape flipped,
+            after  = without_leaf_calls before,
+            start  = entry (shape ▷ (
+                2 ↦ grown 100 (n + 1) (Var (100 + 2 * (n + 1)));
+                6 ↦ Invoke [2, 8] (Direct "f") [literal n, literal x] None
+                    (Set 10 (Math "+" (Var 2) (Var 8)) (Give [Var 10]));
+                _ ↦ Invoke [2] (Direct "f") [literal n, literal x] None (Give [Var 2])))
+
+grown : ℤ × ℤ × Atom → Term
+  v, left, root ↦ Set v (Make tuple_kind [literal 3, literal 4] (-1)) (forked (v + 2) left root)
+
+forked : ℤ × ℤ × Atom → Term
+  trust finishes
+  v, left, root  ↦ left > 0 ▷ (
+      True  ↦ Set v (Make (tuple_kind + 1) [Var (v - 2), Var 100, literal left] (-1))
+          (forked (v + 2) (left - 1) root);
+      False ↦ Invoke [2] (Direct "f") [root, literal 7] None (Give [Var 2]))
+
+single : ℤ × ℤ → Def
+  n, x ↦ Def "f" [4, 6] 1 False False False
+      (Branch (Ordered less (Var 4) (literal n)) (Give [Var 6])
+          (Set 8 (Math "-" (Var 4) (literal 1))
+              (Invoke [10] (Direct "f") [Var 8, literal x] None
+                  (Set 12 (Math "+" (Var 10) (Var 6)) (Give [Var 12])))))
+
+branching : ℤ × Bool → Def
+  shape, flipped ↦ Def "f" [4, 6] (shape = 6 ▷ (True ↦ 2; False ↦ 1)) False False False (shape ▷ (
+      0 ↦ either (Ordered less (Var 4) (literal 1)) (Give [Var 6]) twice;
+      1 ↦ either (Ordered less (Var 4) (literal 1)) (Give [literal 5])
+          (Branch (Compare equal (Var 6) (literal 1)) (fewer 40 (Give [Var 42])) twice);
+      2 ↦ either (Shaped (Var 4) tuple_kind 2)
+          (Set 8 (Read (Var 4) 2 (shape_of tuple_kind 2)) (Give [Var 8])) both;
+      3 ↦ Loops
+          [Stage 0 [24, 26]
+              (either (Ordered less (Var 24) (literal 1)) (Give [Var 26])
+                  (Set 28 (Math "-" (Var 24) (literal 1))
+                      (Invoke [30] (Direct "f") [Var 28, literal 2] None
+                          (Invoke [32] (Direct "f") [Var 28, Var 30] None
+                              (Goto 0 [Var 28, Var 32])))))]
+          (Goto 0 [Var 4, Var 6]);
+      4 ↦ either (Ordered less (Var 4) (literal 1)) (Give [Var 6])
+          (Join 50 [52] (fewer 40 (Set 54 (Math "+" (Var 42) (Var 52)) (Give [Var 54])))
+              (fewer 60 (Goto 50 [Var 62])));
+      5 ↦ either (Compare equal (Var 4) (Var 6)) (Give [Var 4])
+          (Branch (Ordered less (Var 4) (literal 1)) (Give [literal 0]) twice);
+      6 ↦ either (Ordered less (Var 4) (literal 1)) (Give [Var 6, Var 4])
+          (Set 8 (Math "-" (Var 4) (literal 1))
+              (Invoke [10, 12] (Direct "f") [Var 8, Var 6] None
+                  (Invoke [14, 16] (Direct "f") [Var 8, Var 12] None
+                      (Set 18 (Math "+" (Var 10) (Var 16)) (Give [Var 18, Var 14])))));
+      _ ↦ Loops
+          [Stage 0 [24, 26]
+              (either (Ordered less (Var 24) (literal 1)) (Give [Var 26])
+                  (Set 28 (Math "-" (Var 24) (literal 1))
+                      (Invoke [30] (Direct "f") [Var 28, literal 2] None
+                          (Invoke [32] (Direct "f") [Var 28, Var 30] None (Give [Var 32])))))]
+          (Goto 0 [Var 4, literal 3])))
+      where either = (asked, a, b ↦ flipped ∧ shape ≠ 2 ▷ (
+                True  ↦ Branch (opposed asked) b a;
+                False ↦ Branch asked a b)),
+            fewer  = (v, t ↦
+                Set v (Math "-" (Var 4) (literal 1))
+                    (Invoke [v + 2] (Direct "f") [Var v, Var 6] None t)),
+            twice  = fewer 10
+                (Set 14 (Math "-" (Var 4) (literal 2))
+                    (Invoke [16] (Direct "f") [Var 14, Var 12] None
+                        (Set 18 (Math "+" (Var 12) (Var 16)) (Give [Var 18])))),
+            both   = Set 10 (Read (Var 4) 1 (shape_of (tuple_kind + 1) 3))
+                (Set 12 (Read (Var 4) 2 (shape_of (tuple_kind + 1) 3))
+                    (Invoke [14] (Direct "f") [Var 10, Var 6] None
+                        (Invoke [16] (Direct "f") [Var 12, Var 6] None
+                            (Set 18 (Math "+" (Var 14) (Var 16)) (Give [Var 18])))))
+
+opposed : Test → Test
+  Compare c a b  ↦ Compare (c + 1 - c mod 2 * 2) a b
+  Ordered c a b  ↦ Ordered (c + 1 - c mod 2 * 2) a b
+  asked          ↦ asked
