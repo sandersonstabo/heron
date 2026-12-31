@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed a wrong result in release builds. A loop that rebuilds a record with
+  one field moved to another place, such as `r {a = r.b, b = r.a * r.a}`,
+  could free a big number, text or list that it still needed. The program
+  then printed a wrong answer or stopped with `COMPILER_WRONG`. Heron 0.3.0
+  has this mistake, debug builds never had it.
 - `heron lint` finds dead code across the whole program: functions and types
   nothing reaches from `main`, groups that only use each other, files nobody
   uses, and names in `gives` that no other file needs. `heron fix` takes such
