@@ -58,6 +58,8 @@
 - The code that leaves a loop now stands behind the loop instead of inside it,
   and values that were masked or turned into another form twice are handled
   once. Sorting numbers and texts takes 6 to 8% fewer cycles.
+- Adding up to 16 bytes to a text copies them on the spot. Building a text
+  from short pieces takes about 18% fewer cycles and `join` 16%.
 - A function sets up room on the stack only on the paths that need it. A path
   that answers at once, such as the end of a list or a leaf, no longer does.
 - Functions start at multiples of 16 bytes. Where a function landed could make

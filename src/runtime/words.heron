@@ -9,14 +9,14 @@ use machine/vector
 use machine/lanes
 use machine/encode
 use machine/link (Piece, laid_out)
-use machine/model (Ran)
+use machine/model (Cpu, Ran)
 use machine/model as model
 use machine/program (Program, called)
 use machine/settle (fixed_piece)
 use runtime/layout
 use runtime/ledger (available)
 use core/layout
-use std/data/array (array_of)
+use std/data/array (array_of, list_of)
 use core/term (
     small, nil_word, order_function, slow_name, shape_of, buffer_kind, cons_kind, text_kind,
     array_kind, grown_kind)
@@ -415,6 +415,32 @@ ends : ℤ × (ℤ × ℤ × ℤ → Code) × (ℤ × ℤ × ℤ → Code) → C
 fresh_header =
     sequence [new 4 text_shape, store rax 8 rdi, store rax 16 rsi, store rax 24 rdx, give_back]
 
+few_copied : ℤ → Code
+  done ↦ sequence [
+      compare_constant r9 8,
+      GoIf below 22,
+      both_ends 3 load store done,
+      Mark 22,
+      compare_constant r9 4,
+      GoIf below 23,
+      both_ends 2 load_half store_half done,
+      Mark 23,
+      compare_constant r9 2,
+      GoIf below 24,
+      both_ends 1 load_short store_short done,
+      Mark 24,
+      load_byte rax r11 0,
+      store_byte rcx 0 rax,
+      Go done]
+
+both_ends : (1‥3) × (ℤ × ℤ × ℤ → Code) × (ℤ × ℤ × ℤ → Code) × ℤ → Code
+  step, read, write, done ↦ sequence [
+      read rax r11 0,
+      load_indexed step False rdx r11 r9 0 (-(2^step)),
+      write rcx 0 rax,
+      store_indexed step rcx r9 0 (-(2^step)) rdx,
+      Go done]
+
 buffer_shape = shape_of buffer_kind 0
 
 room = sequence [
@@ -806,13 +832,20 @@ spliced = sequence [
     compare rax rcx,
     GoIf above 17,
     Mark 18,
-    push rdi,
-    load rdi r10 16,
+    load rcx r10 16,
     store r10 16 rax,
-    load rsi rsi 8,
+    load r11 rsi 8,
+    compare_constant r9 16,
+    GoIf above 20,
+    few_copied 21,
+    Mark 20,
+    push rdi,
+    move rdi rcx,
+    move rsi r11,
     move rcx r9,
     Call "%copy",
     pop rdi,
+    Mark 21,
     add r8 r9,
     is_own rdi,
     GoIf foreign 13,
@@ -1064,10 +1097,11 @@ packed_word : Array Byte × ℕ × (0‥8) → ℤ
       where j = 8 - left
   _, _, _         ↦ 0
 
-text_words : Array Byte × ℕ × ℕ → List (ℤ × ℤ)
-  bs, k, left  ↦ (0x20020 + k * 8, packed_word bs (k * 8) 8) ∷ text_words bs (k + 1) (left - 1)
+text_words : Array Byte × ℤ × ℕ × ℕ → List (ℤ × ℤ)
+  bs, base, k, left  ↦
+      (base + k * 8, packed_word bs (k * 8) 8) ∷ text_words bs base (k + 1) (left - 1)
       when left > 0
-  _, _, _      ↦ []
+  _, _, _, _         ↦ []
 
 hash_piece = laid_out [fixed_piece "%hash_text" hash_of_text] 0x1000 ▷ (fill, places, _ ↦
     fill places ▷ (
@@ -1083,7 +1117,7 @@ ran_hash : Array Byte → Maybe ℤ
           _          ↦ None);
       None               ↦ None)
       where cpu = (model.idle [(rsp, 0x10000), (rdi, 0x20000)]
-                ([(0x20000, 1), (0x20008, 0x20020), (0x20010, #bs)] ⧺ text_words bs 0 6))
+                ([(0x20000, 1), (0x20008, 0x20020), (0x20010, #bs)] ⧺ text_words bs 0x20020 0 6))
                 {room = [(0xF000, 0x10000), (0x1FF00, 0x21000)]}
 
 sample_bytes : ℕ × ℤ → List Byte
@@ -1151,6 +1185,63 @@ ran_copy_run : ℤ → Maybe (ℤ × ℤ × ℤ)
 
 law ran_copy_run
   ∀ len : 1‥2. ran_copy_run (len * 3) = Some (0x44444, small 0x20024, small 4)
+
+unreached = map ["%header", "%lone:7", "%room", "%drop:0", "%drop:7", "%drop:9", "%drop:10"] (name ↦
+    fixed_piece name (bytes [0xCC]))
+
+splicing = laid_out ([fixed_piece "%spliced" spliced, fixed_piece "%copy" copy] ⧺ unreached) 0x1000
+    ▷ (fill, places, _ ↦ fill places ▷ (
+        image ↦ find places "%spliced" ▷ (
+            Some at ↦ Some (Program image 0x1000 [], at);
+            None    ↦ None);
+        ✗ _   ↦ None))
+
+ran_spliced : Array Byte × Array Byte → Maybe (List (Maybe ℤ))
+  left, right ↦ splicing ▷ (
+      Some (program, at) ↦ called program cpu at 400 ▷ (
+          Done after ↦ model.register after rax = 0x20000
+                  ∧ model.word_at after 0x20010 = Some size
+                  ∧ model.word_at after 0x20050 = Some (0x20058 + size)
+              ▷ (True ↦ Some (memory_bytes after 0x20058 (#left + #right + 1)); False ↦ None);
+          _          ↦ None);
+      None               ↦ None)
+      where size = #left + #right,
+            cpu  = (model.idle
+                [(rsp, 0x10000), (rdi, 0x20000), (rsi, 0x21000), (r13, 0x20000), (r14, 0x30000)]
+                ([
+                        (0x20000, text_shape * 2^32 + 1),
+                        (0x20008, 0x20058),
+                        (0x20010, #left),
+                        (0x20018, 0x20040),
+                        (0x20040, buffer_shape * 2^32 + 2),
+                        (0x20048, 200),
+                        (0x20050, 0x20058 + #left),
+                        (0x21000, text_shape * 2^32 + 1),
+                        (0x21008, 0x21100),
+                        (0x21010, #right),
+                        (0x30000 - 0x80, 0x100)]
+                    ⧺ text_words (array_of (list_of left ⧺ zeros 48)) 0x20058 0 8
+                    ⧺ text_words right 0x21100 0 6))
+                {
+                    room = [
+                        (0xF000, 0x10000),
+                        (0x20000, 0x20200),
+                        (0x21000, 0x21200),
+                        (0x2FF00, 0x30000)]}
+
+memory_bytes : Cpu × ℤ × ℕ → List (Maybe ℤ)
+  cpu, at, n  ↦ model.fetched cpu at 1 ∷ memory_bytes cpu (at + 1) (n - 1)   when n > 0
+  _, _, _     ↦ []
+
+zeros : ℕ → List Byte
+  n  ↦ 0 ∷ zeros (n - 1)   when n > 0
+  _  ↦ []
+
+law ran_spliced
+  ∀ left : 0‥17, right : 1‥40.
+      ran_spliced (array_of a) (array_of b) = Some (map (a ⧺ b ⧺ [0]) (x ↦ Some x))
+      where a = sample_bytes left 3,
+            b = sample_bytes right 11
 
 ascii_from : ℤ → List Code
   n  ↦ []   when n > 127
