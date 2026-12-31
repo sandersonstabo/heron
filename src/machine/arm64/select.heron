@@ -1,0 +1,784 @@
+gives Out ⊎, Strictness ⊎, chosen_words, settled_kind, condition, link_home, passing
+
+use machine/code (type Code)
+use machine/arm64/encode as a
+use machine/arm64/encode (Condition, Logic, Sum, Way, frame_home, home)
+use machine/arm64/flags
+use machine/arm64/steps
+
+Out        = Word ℤ ⊎ Leap (ℤ → ℤ) ℤ ⊎ Hold Code
+Strictness = Relaxed ⊎ Ordered
+
+link_home = 30
+value     = 16
+passing   = value
+address   = 17
+second    = 19
+rounding  = 20
+zero      = 31
+
+words : List ℤ → List Out
+  found ↦ map found (n ↦ Word n)
+
+sum_by : ℤ × ℤ × ℤ → List ℤ
+  d, n, offset  ↦ []   when offset = 0 ∧ d = n
+  d, n, 0       ↦ [a.move 64 d n]
+  d, n, offset  ↦ offset > 0
+      ▷ (
+          True  ↦ a.sum_constant Add False 64 d n offset;
+          False ↦ a.sum_constant Subtract False 64 d n (-offset))
+      ▷ (
+          Some word ↦ [word];
+          None      ↦ offset > 0 ∧ offset < 16777216 ▷ (
+              True  ↦ [
+                  0x91400000 + d + n * 32 + offset / 4096 * 1024,
+                  0x91000000 + d + d * 32 + offset mod 4096 * 1024];
+              False ↦ d ≠ n ▷ (
+                  True  ↦ a.constant_words d (offset mod 2^64) ⧺ [a.add 64 d n d];
+                  False ↦ a.constant_words second (offset mod 2^64) ⧺ [a.add 64 d n second])))
+
+based : ℤ → ℤ
+  base ↦ base < 0 ▷ (True ↦ zero; False ↦ home base)
+
+address_words : ℤ × Operand → List ℤ
+  d, Mem base index scale offset  ↦ index < 0 ▷ (
+      True  ↦ sum_by d (home base) offset;
+      False ↦ a.sum_shifted Add False 64 d (based base) (home index) scale ∷ sum_by d d offset)
+  _, _                            ↦ [a.undefined]
+
+Transfer = Load ⊎ Store
+
+transfer : Transfer × Strictness × ℤ × ℤ × Operand → List ℤ
+  way, Relaxed, width, t, Mem base index scale offset  ↦ index < 0 ▷ (
+      True  ↦ reach way width t (home base) offset;
+      False ↦ base ≥ 0 ∧ offset = 0 ∧ (scale = 0 ∨ 8 * 2^(scale mod 4) = width) ▷ (
+          True  ↦ [way ▷ (
+              Load  ↦ a.load_indexed width t (home base) (home index) (scale > 0);
+              Store ↦ a.store_indexed width t (home base) (home index) (scale > 0))];
+          False ↦ a.sum_shifted Add False 64 address (based base) (home index) scale
+              ∷ reach way width t address offset))
+  way, Ordered, width, t, Mem base (-1) _ offset       ↦ [ordered way width t (home base) offset]
+      when offset ≥ -256 ∧ offset ≤ 255
+  way, Ordered, width, t, o                            ↦
+      address_words address o ⧺ [ordered way width t address 0]
+  _, _, _, _, _  ↦ [a.undefined]
+
+ordered : Transfer × ℤ × ℤ × ℤ × ℤ → ℤ
+  Load, width, t, n, offset   ↦ a.load_acquire width t n offset
+  Store, width, t, n, offset  ↦ a.store_release width t n offset
+
+reach : Transfer × ℤ × ℤ × ℤ × ℤ → List ℤ
+  way, width, t, n, offset  ↦
+      [way ▷ (Load ↦ a.load_at width t n offset; Store ↦ a.store_at width t n offset)]
+      when offset ≥ 0 ∧ offset < 512 * width ∧ offset mod bytes_in width = 0
+  way, width, t, n, offset  ↦
+      [way ▷ (Load ↦ a.load_near width t n offset; Store ↦ a.store_near width t n offset)]
+      when offset ≥ -256 ∧ offset ≤ 255
+  way, width, t, n, offset  ↦ sum_by address n offset ⧺ reach_at way width t
+
+reach_at : Transfer × ℤ × ℤ → List ℤ
+  Load, width, t   ↦ [a.load_at width t address 0]
+  Store, width, t  ↦ [a.store_at width t address 0]
+
+bytes_in : ℤ → 1‥8
+  8   ↦ 1
+  16  ↦ 2
+  32  ↦ 4
+  _   ↦ 8
+
+load : Strictness × ℤ × ℤ × Operand → List ℤ
+  strict, width, t, o ↦ transfer Load strict width t o
+
+store : Strictness × ℤ × ℤ × Operand → List ℤ
+  strict, width, t, o ↦ transfer Store strict width t o
+
+wrapped : ℤ × ℤ → ℤ
+  64, n     ↦ n mod 2^64
+  width, n  ↦ n mod 2^(width mod 64)
+
+settled_kind : Kind × ℤ → List Out × Kind ✗ Text
+  kind, 0           ↦ ([], kind)
+  Borrowed, _       ↦ ([], Borrowed)
+  Carried, live     ↦ live mod 2 = 0 ▷ (
+      True  ↦ ([], Borrowed);
+      False ↦ (words [a.invert_carry], Borrowed))
+  Unordered, live   ↦ live ≥ parity ▷ (
+      True  ✗ "an order of real numbers crosses a jump";
+      False ↦ (words [a.float_flags], Borrowed))
+  Widened, live     ↦ (live ∧ (zero_flag + sign)) = 0 ▷ (
+      True  ↦ (
+          words [
+              a.set_if value NotEqual,
+              a.overflow_from value,
+              a.flip_lowest value,
+              a.carry_from value],
+          Borrowed);
+      False ✗ "the sign of a product")
+  Held _ _ k, live  ↦ live = carry ▷ (
+      True  ↦ settled_kind k live;
+      False ✗ "a count and a carry cross a jump")
+
+condition : Kind × ℤ × ℤ → List Out × Condition × Kind ✗ Text
+  kind, c, live ↦ (kind, condition_for kind c) ▷ (
+      Carried, Some found ↦ live mod 2 = 0 ▷ (
+          True  ↦ ([], found, kind);
+          False ↦ (words [a.invert_carry], borrowed_condition c, Borrowed));
+      _, Some found       ↦ ([], found, kind);
+      Carried, None       ↦ (words [a.invert_carry], borrowed_condition c, Borrowed);
+      Unordered, None     ↦ (words [a.float_flags], borrowed_condition c, Borrowed);
+      _, None             ✗ "a condition has no flags")
+
+borrowed_condition : ℤ → Condition ✗ Text
+  c ↦ condition_for Borrowed c ▷ (Some found ↦ found; None ✗ "a condition on parity")
+
+chosen_words : Strictness × Step × List Step × ℤ × ℤ × ℤ × Kind → List Out × Kind × ℤ ✗ Text
+  _, SetTruth c r, Widen False 8 d (Reg s) ∷ _, live, _, _, kind  ↦
+      condition kind c live ▷ (before, found, next ↦
+          (before ⧺ words [a.set_if (home r) found], next, 2))
+      when r = d ∧ r = s
+  strict, step, after, live, later, landing, kind                 ↦
+      fused step after live later kind ▷ (
+          Some (out, next, used) ↦ (out, next, used);
+          None                   ↦
+              single strict step live landing kind ▷ (out, next ↦ (out, next, 1)))
+
+fused : Step × List Step × ℤ × ℤ × Kind → Maybe (List Out × Kind × ℤ)
+  Compute Test width (Reg r) (Reg s), GoIf c at ∷ _, _, 0, kind     ↦
+      Some ([zero_jump width r c at], kind, 2)
+      when r = s ∧ c / 2 = 2 ∧ width ≥ 32
+  Compute Test 64 (Reg r) (Reg s), GoIf c at ∷ _, _, 0, kind        ↦
+      Some ([Leap (n ↦ a.jump_if_bit (c = 8) (home r) 63 n) at], kind, 2)
+      when r = s ∧ c / 2 = 4
+  Compute Compare width (Reg r) (Imm 0), GoIf c at ∷ _, _, 0, kind  ↦
+      Some ([zero_jump width r c at], kind, 2)
+      when c / 2 = 2 ∧ width ≥ 32
+  Compute Test 8 (Reg r) (Imm n), GoIf c at ∷ _, _, 0, kind         ↦
+      Some ([Leap (away ↦ a.jump_if_bit (c = 5) (home r) (bit_of n) away) at], kind, 2)
+      when c / 2 = 2 ∧ is_single_bit n
+  TestBit (Reg r) (Imm n), GoIf c at ∷ _, _, 0, kind                ↦
+      Some ([Leap (away ↦ a.jump_if_bit (c = 2) (home r) (n mod 64) away) at], kind, 2)
+      when c / 2 = 1
+  SpreadSign, Divide r ∷ _, _, _, kind                              ↦ Some (divided r, kind, 2)
+      when r ≠ 2
+  _, _, _, _, _  ↦ None
+
+is_single_bit : ℤ → Bool
+  n ↦ n = 2^bit_of n
+
+bit_of : ℤ → 0‥7
+  n ↦ n ≥ 16 ▷ (
+      True  ↦ n ≥ 64 ▷ (
+          True  ↦ n ≥ 128 ▷ (True ↦ 7; False ↦ 6);
+          False ↦ n ≥ 32 ▷ (True ↦ 5; False ↦ 4));
+      False ↦ n ≥ 4 ▷ (
+          True  ↦ n ≥ 8 ▷ (True ↦ 3; False ↦ 2);
+          False ↦ n ≥ 2 ▷ (True ↦ 1; False ↦ 0)))
+
+zero_jump : ℤ × ℤ × ℤ × ℤ → Out
+  width, r, c, at ↦ Leap (n ↦ a.jump_if_zero (c = 4) width (home r) n) at
+
+divided : ℤ → List Out
+  r ↦ words [
+      a.divide_signed 64 value 0 (home r),
+      a.multiply_subtract 64 2 value (home r) 0,
+      a.move 64 0 value]
+
+single : Strictness × Step × ℤ × ℤ × Kind → List Out × Kind ✗ Text
+  strict, step, live, landing, kind ↦ step ▷ (
+      Move width to from         ↦ plain (moved strict width to from);
+      Compute math width to from ↦ computed strict math width to from live kind;
+      Turn way width r count     ↦ turned way width r count live kind;
+      Widen signed width r from  ↦ plain (widened strict signed width (home r) from);
+      Lea r from                 ↦ plain (address_words (home r) from);
+      Product r from             ↦ product (home r) (loaded strict 64 from second) live kind;
+      ProductBy r from n         ↦ loaded strict 64 from value ▷ (n0, before ↦
+          product_of (home r) n0 second (before ⧺ a.constant_words second (n mod 2^64)) live kind);
+      WideProduct signed r       ↦ (
+          words
+              ([
+                      signed ▷ (
+                          True  ↦ a.high_signed value 0 (home r);
+                          False ↦ a.high_unsigned value 0 (home r)),
+                      a.multiply 64 0 0 (home r),
+                      a.move 64 2 value]
+                  ⧺ (live = 0 ▷ (
+                      True  ↦ [];
+                      False ↦ [signed ▷ (
+                          True  ↦ compare_sign 2 0;
+                          False ↦ a.subtract_flags 64 zero 2 zero)]))),
+          Widened);
+      Divide r                   ↦ r = 2 ▷ (
+          True  ✗ "a division by its own remainder";
+          False ↦ (divided r, kind));
+      SpreadSign                 ↦ plain [a.shift SignedWay 64 2 0 63];
+      Negate r                   ↦ (words [a.subtract_flags 64 (home r) zero (home r)], Borrowed);
+      Invert r                   ↦ plain [0xAA2003E0 + home r + home r * 65536];
+      OneMore width to           ↦ stepped strict Add width to live kind;
+      OneLess width to           ↦ stepped strict Subtract width to live kind;
+      Push (Reg 4)               ↦ plain [a.move 64 value frame_home, pushed value];
+      Push (Reg r)               ↦ plain [pushed r];
+      Push from                  ↦ plain (load strict 64 value from ⧺ [pushed value]);
+      Pop r                      ↦ plain [a.load_after 64 (home r) frame_home 8];
+      CallTo (Reg r)             ↦ (words [a.call_register (home r)], Borrowed);
+      CallTo from                ↦
+          (words (load strict 64 value from ⧺ [a.call_register value]), Borrowed);
+      JumpTo r                   ↦ plain [0x91001000 + value + home r * 32, a.jump_register value];
+      Go at                      ↦ plain_jump at;
+      GoIf c at                  ↦ conditional c at live landing kind;
+      Return                     ↦ settled_kind kind live ▷ (before, next ↦
+          (before ⧺ words [a.load_after 64 link_home frame_home 8, a.return_to link_home], next));
+      Carry set                  ↦ live ≥ 2 ▷ (
+          True  ✗ "other flags live on past a set carry";
+          False ↦ (
+              words [set ▷ (
+                  True  ↦ a.add_flags 64 zero zero zero;
+                  False ↦ a.subtract_flags 64 zero zero zero)],
+              Borrowed));
+      SetTruth c r               ↦ condition kind c live ▷ (before, found, next ↦
+          (before ⧺ words [a.set_if value found, a.put_bits 64 (home r) value 8], next));
+      MoveIf c to from           ↦ condition kind c live ▷ (before, found, next ↦
+          (before ⧺ words [a.select 64 (home to) (home from) (home to) found], next));
+      SwapBytes r                ↦ plain [a.reversed_bytes (home r) (home r)];
+      LowestBit r from           ↦
+          loaded strict 64 from value ▷ (n, before ↦
+          tested n before live kind ▷ (before, next ↦
+          (before ⧺ words [a.reversed_bits (home r) n, a.leading_zeros (home r) (home r)], next)));
+      HighestBit r from          ↦
+          loaded strict 64 from value ▷ (n, before ↦
+          tested n before live kind ▷ (before, next ↦ (
+          before
+              ⧺ words
+                  ([a.leading_zeros (home r) n] ⧺ a.constant_words second 63
+                      ⧺ [a.subtract 64 (home r) second (home r)]),
+          next)));
+      TestBit from which         ↦ live ≥ 2 ▷ (
+          True  ✗ "other flags live on past a tested bit";
+          False ↦ (
+              words (bit_words strict from which ⧺ [a.subtract_flags 64 zero zero value]),
+              Borrowed));
+      Fill width                 ↦ plain (filled width);
+      CopyBytes backward         ↦ plain (copied backward);
+      Backward _                 ↦ plain [];
+      LeaveFrame                 ↦ plain [a.move 64 frame_home 5, a.load_after 64 5 frame_home 8];
+      Ticket r at                ↦ live = 0 ▷ (
+          True  ↦ plain
+              (address_words address at
+                  ⧺ [a.exchange_add 64 (home r) value address, a.move 64 (home r) value]);
+          False ✗ "flags of a taken ticket");
+      Exchange r at              ↦ (
+          words
+              (address_words address at
+                  ⧺ [
+                      a.move 64 value 0,
+                      a.compare_swap 64 value (home r) address,
+                      a.subtract_flags 64 zero 0 value,
+                      a.move 64 0 value]),
+          Borrowed);
+      Clock                      ↦ plain
+          ([a.read_counter, 0xD53BE000 + value] ⧺ a.constant_words second 3000000000
+              ⧺ [
+                  0x9AC00800 + value + second * 32 + value * 65536,
+                  a.multiply 64 0 0 value,
+                  a.shift RightWay 64 2 0 32,
+                  a.move 32 0 0]);
+      Identify                   ↦
+          plain [a.move 64 0 zero, a.move 64 3 zero, a.move 64 1 zero, a.move 64 2 zero];
+      Stop                       ↦ plain [a.undefined];
+      Trap                       ↦ plain [a.breakpoint];
+      Idle                       ↦ plain [];
+      LoadReal width d from      ↦ plain (real_words True width d from);
+      StoreReal width to s       ↦ plain (real_words False width s to);
+      RealStep code width d s    ↦ plain [a.float_word code width d d s];
+      RealRoot d s               ↦ plain [a.float_unary 3 64 d s];
+      RealResized width d s      ↦
+          plain [a.float_unary (width = 64 ▷ (True ↦ 4; False ↦ 5)) width d s];
+      RealOrder width x y        ↦ (words [a.float_compare width x y], Unordered);
+      RealFromWord d r           ↦ plain [a.float_from_integer d (home r)];
+      WordFromReal r s           ↦ plain
+          (kept live
+              ([a.integer_from_float (home r) s] ⧺ a.constant_words value (2^63)
+                  ⧺ [
+                      0xB100041F + home r * 32,
+                      a.select 64 (home r) value (home r) Overflow,
+                      a.float_compare 64 s s,
+                      a.select 64 (home r) value (home r) Overflow]));
+      IntoLane width d r         ↦ plain [a.float_from_register width d (home r)];
+      FromLane width r s         ↦ plain [a.register_from_float width (home r) s];
+      LoadLane d from            ↦ plain (address_words address from ⧺ [a.load_vector d address]);
+      StoreLane to s             ↦ plain (address_words address to ⧺ [a.store_vector s address]);
+      OnLanes act d s            ↦ plain (lanes act d s);
+      LaneSigns r s              ↦ plain
+          ([0x4F090400 + value + s * 32] ⧺ a.constant_words value 0x8040201008040201
+              ⧺ [
+                  0x4E080C00 + address + value * 32,
+                  0x4E311E10,
+                  0x6E104211,
+                  0x4E113A10,
+                  0x4E71BA10,
+                  0x0E023C00 + home r + value * 32]);
+      SaveRounding to            ↦ plain (a.constant_words value 0x037F ⧺ store strict 16 value to);
+      LoadRounding from          ↦ plain (load strict 16 rounding from);
+      LoadRounded from           ↦ plain (real_words True 64 address from);
+      StoreRounded to            ↦ plain (stored_rounded to);
+      RoundReal                  ↦ plain [
+          a.take_bits 64 value rounding 10 2,
+          a.reversed_bits value value,
+          a.shift RightWay 64 value value 40,
+          a.write_rounding + value,
+          a.float_unary 15 64 address address,
+          a.write_rounding + zero];
+      RoundedIn mode d s         ↦
+          plain [a.float_unary (mode ▷ (0 ↦ 8; 1 ↦ 10; 2 ↦ 9; _ ↦ 11)) 64 d s];
+      SaveModes to               ↦ plain (a.constant_words value 0x1F80 ⧺ store strict 32 value to);
+      Unknown                    ✗ "an instruction it does not know")
+      where plain      = (found ↦ (words found, kind)),
+            plain_jump = (at ↦
+                settled_kind kind live ▷ (before, next ↦ (before ⧺ [Leap (n ↦ a.jump n) at], next)))
+
+pushed : ℤ → ℤ
+  r ↦ a.store_before 64 r frame_home (-8)
+
+compare_sign : ℤ × ℤ → ℤ
+  high, low ↦ a.subtract_flags 64 zero high low + 0x800000 + 63 * 1024
+
+kept : ℤ × List ℤ → List ℤ
+  0, found  ↦ found
+  _, found  ↦ [a.read_flags second] ⧺ found ⧺ [a.write_flags second]
+
+conditional : ℤ × ℤ × ℤ × ℤ × Kind → List Out × Kind ✗ Text
+  c, at, live, _, Held r width k   ↦ c / 2 = 2 ▷ (
+      True  ↦
+          settled_kind k (live mod 2) ▷ (before, next ↦ (before ⧺ [zero_jump width r c at], next));
+      False ✗ "a condition on a count that keeps the carry")
+  c, at, live, landing, Unordered  ↦ condition_for Unordered c ▷ (
+      Some found ↦ (landing = 0 ▷ (
+          True  ↦ ([Leap (n ↦ a.jump_if found n) at], Unordered);
+          False ✗ "an order of real numbers crosses a jump"));
+      None       ↦ live ≥ parity ▷ (
+          True  ✗ "an order of real numbers is asked twice";
+          False ↦ borrowed_condition c ▷ (found ↦
+              (words [a.float_flags] ⧺ [Leap (n ↦ a.jump_if found n) at], Borrowed))))
+  c, at, live, _, kind             ↦
+      condition kind c live ▷ (before, found, next ↦
+      settled_kind next live ▷ (more, final ↦
+      (before ⧺ more ⧺ [Leap (n ↦ a.jump_if found n) at], final)))
+
+loaded : Strictness × ℤ × Operand × ℤ → ℤ × List ℤ
+  _, _, Reg r, _          ↦ (home r, [])
+  _, _, Imm 0, _          ↦ (zero, [])
+  _, width, Imm n, t      ↦ (t, a.constant_words t (wrapped width n))
+  strict, width, from, t  ↦ (t, load strict width t from)
+
+moved : Strictness × ℤ × Operand × Operand → List ℤ
+  _, width, Reg r, Reg s      ↦ [a.move width (home r) (home s)]
+  _, width, Reg r, Imm n      ↦ a.constant_words (home r) (wrapped width n)
+  strict, width, Reg r, from  ↦ load strict width (home r) from
+  strict, width, to, from     ↦
+      loaded strict width from value ▷ (t, before ↦ before ⧺ store strict width t to)
+
+widened : Strictness × Bool × ℤ × ℤ × Operand → List ℤ
+  _, True, width, d, Reg r       ↦ [a.take_signed_bits 64 d (home r) 0 width]
+  _, False, width, d, Reg r      ↦ [a.take_bits 64 d (home r) 0 width]
+  strict, False, width, d, from  ↦ load strict width d from
+  strict, True, width, d, from   ↦ load strict width d from ⧺ [a.take_signed_bits 64 d d 0 width]
+
+product : ℤ × (ℤ × List ℤ) × ℤ × Kind → List Out × Kind
+  d, (m, before), live, kind ↦ product_of d d m before live kind
+
+product_of : ℤ × ℤ × ℤ × List ℤ × ℤ × Kind → List Out × Kind
+  d, n, m, before, 0, kind  ↦ (words (before ⧺ [a.multiply 64 d n m]), kind)
+  d, n, m, before, _, _     ↦ (
+      words (before ⧺ [a.high_signed address n m, a.multiply 64 d n m, compare_sign address d]),
+      Widened)
+
+tested : ℤ × List ℤ × ℤ × Kind → List Out × Kind
+  _, before, 0, kind  ↦ (words before, kind)
+  n, before, _, _     ↦ (words (before ⧺ [a.logic AndFlags 64 zero n n]), Carried)
+
+bit_words : Strictness × Operand × Operand → List ℤ
+  _, Reg r, Imm n           ↦ [a.take_bits 64 value (home r) (n mod 64) 1]
+  _, Reg r, Reg s           ↦
+      [a.shift_by RightWay 64 value (home r) (home s), 0x92400000 + value + value * 32]
+  _, Mem b (-1) _ 0, Reg s  ↦ [
+      a.shift SignedWay 64 value (home s) 6,
+      a.load_indexed 64 value (home b) value True,
+      a.shift_by RightWay 64 value value (home s),
+      0x92400000 + value + value * 32]
+  strict, from, Imm n       ↦ load strict 64 value from ⧺ [a.take_bits 64 value value (n mod 64) 1]
+  _, _, _                   ↦ [a.undefined]
+
+stepped : Strictness × Sum × ℤ × Operand × ℤ × Kind → List Out × Kind ✗ Text
+  strict, sum, width, to, live, kind ↦ (live = 0, live mod 2 = 0) ▷ (
+      True, _     ↦ (words (changed strict sum False width to), kind);
+      False, True ↦ (words (changed strict sum True width to), Borrowed);
+      _, _        ↦ to ▷ (
+          Reg r ↦ (
+              words (changed strict sum False width to),
+              (live = carry ▷ (True ↦ kind; False ↦ Held r width kind)));
+          _     ↦ (
+              words (changed strict sum False width to),
+              (live = carry ▷ (True ↦ kind; False ↦ Held passing width kind)))))
+
+changed : Strictness × Sum × Bool × ℤ × Operand → List ℤ
+  _, sum, flags, width, Reg r    ↦ [one_step sum flags width (home r) (home r)]
+  strict, sum, flags, width, to  ↦ index_of to ≥ 0 ▷ (
+      True  ↦ address_words second to
+          ⧺ [
+              strict ▷ (
+                  Relaxed ↦ a.load_at width value second 0;
+                  Ordered ↦ a.load_acquire width value second 0),
+              one_step sum flags width value value,
+              strict ▷ (
+                  Relaxed ↦ a.store_at width value second 0;
+                  Ordered ↦ a.store_release width value second 0)];
+      False ↦ load strict width value to ⧺ [one_step sum flags width value value]
+          ⧺ store strict width value to)
+
+computed : Strictness × Math × ℤ × Operand × Operand × ℤ × Kind → List Out × Kind ✗ Text
+  strict, Compare, width, to, from, live, _     ↦ width = 8 ▷ (
+      True  ↦ compared_bytes strict to from live;
+      False ↦ width < 32 ▷ (
+          True  ✗ "a comparison of two bytes";
+          False ↦ loaded strict width to value ▷ (n, before ↦ (
+              words (before ⧺ summed Subtract True width zero n (source strict width from)),
+              Borrowed))))
+  strict, Test, 8, to, from, live, _            ↦ loaded_byte strict to value ▷ (n, before ↦
+      (words (before ⧺ tested_byte n (source_byte strict from) live), Carried))
+  strict, Test, width, to, from, _, _           ↦ width < 32 ▷ (
+      True  ✗ "a test of two bytes";
+      False ↦ loaded strict width to value ▷ (n, before ↦
+          (words (before ⧺ joined AndFlags width zero n (source strict width from)), Carried)))
+  strict, math, 8, to, from, live, kind         ↦ live = 0 ▷ (
+      True  ↦ (words (changed_byte strict math to from), kind);
+      False ✗ "the flags of one byte")
+  strict, math, width, Reg r, from, live, kind  ↦ width < 32 ▷ (
+      True  ✗ "arithmetic on two bytes";
+      False ↦ arithmetic math width (home r) (home r) (source strict width from) live kind)
+  strict, math, width, to, from, live, kind     ↦ width < 32 ▷ (
+      True  ✗ "arithmetic on two bytes";
+      False ↦ arithmetic math width value value (source strict width from) live kind ▷ (out, next ↦
+          (words (load strict width value to) ⧺ out ⧺ words (store strict width value to), next)))
+
+Source = InRegister ℤ (List ℤ) ⊎ Constant ℤ
+
+source : Strictness × ℤ × Operand → Source
+  _, _, Imm n          ↦ Constant n
+  strict, width, from  ↦ loaded strict width from second ▷ (n, before ↦ InRegister n before)
+
+loaded_byte : Strictness × Operand × ℤ → ℤ × List ℤ
+  _, Reg r, t      ↦ (t, [a.take_bits 64 t (home r) 0 8])
+  strict, from, t  ↦ (t, load strict 8 t from)
+
+source_byte : Strictness × Operand → Source
+  _, Imm n      ↦ Constant (n mod 256)
+  strict, from  ↦ loaded_byte strict from second ▷ (n, before ↦ InRegister n before)
+
+in_register : Source × ℤ → ℤ × List ℤ
+  InRegister n before, _  ↦ (n, before)
+  Constant n, width       ↦ wrapped width n = 0 ▷ (
+      True  ↦ (zero, []);
+      False ↦ (second, a.constant_words second (wrapped width n)))
+
+summed : Sum × Bool × ℤ × ℤ × ℤ × Source → List ℤ
+  sum, flags, width, d, n, Constant value       ↦ a.sum_constant sum flags width d n value ▷ (
+      Some word ↦ [word];
+      None      ↦ in_register (Constant value) width ▷ (m, before ↦
+          before ⧺ [a.sum_shifted sum flags width d n m 0]))
+  sum, flags, width, d, n, InRegister m before  ↦ before ⧺ [a.sum_shifted sum flags width d n m 0]
+
+joined : Logic × ℤ × ℤ × ℤ × Source → List ℤ
+  op, width, d, n, Constant value       ↦ a.logic_constant op width d n (wrapped width value) ▷ (
+      Some word ↦ [word];
+      None      ↦
+          in_register (Constant value) width ▷ (m, before ↦ before ⧺ [a.logic op width d n m]))
+  op, width, d, n, InRegister m before  ↦ before ⧺ [a.logic op width d n m]
+
+compared_bytes : Strictness × Operand × Operand × ℤ → List Out × Kind
+  strict, to, from, live ↦ loaded_byte strict to value ▷ (n, before ↦ (
+      words
+          (before
+              ⧺ ((live ∧ (sign + overflowed)) = 0 ▷ (
+                  True  ↦ summed Subtract True 32 zero n (source_byte strict from);
+                  False ↦ in_register (source_byte strict from) 32 ▷ (m, more ↦
+                      more
+                          ⧺ [
+                              a.shift LeftWay 32 value n 24,
+                              a.shift LeftWay 32 second m 24,
+                              a.subtract_flags 32 zero value second])))),
+      Borrowed))
+
+tested_byte : ℤ × Source × ℤ → List ℤ
+  n, from, live ↦ (live ∧ (sign + overflowed)) = 0 ▷ (
+      True  ↦ joined AndFlags 32 zero n from;
+      False ↦ joined And 32 value n from
+          ⧺ [a.shift LeftWay 32 value value 24, a.logic AndFlags 32 zero value value])
+
+changed_byte : Strictness × Math × Operand × Operand → List ℤ
+  strict, Differ, Reg r, from  ↦
+      loaded_byte strict from second ▷ (m, before ↦ before ⧺ [a.logic Xor 64 (home r) (home r) m])
+  strict, Plus, to, from       ↦ in_register (source_byte strict from) 32 ▷ (m, before ↦
+      load strict 8 value to ⧺ before ⧺ [a.add 32 value value m] ⧺ store strict 8 value to)
+  _, _, _, _                   ↦ [a.undefined]
+
+arithmetic : Math × ℤ × ℤ × ℤ × Source × ℤ × Kind → List Out × Kind ✗ Text
+  Plus, width, d, n, Constant value, live, kind     ↦
+      (words (summed Subtract (live ≠ 0) width d n (Constant (-value))), after live Borrowed kind)
+      when value < 0 ∧ live mod 2 = 0
+  Plus, width, d, n, from, live, kind               ↦
+      (words (summed Add (live ≠ 0) width d n from), after live Carried kind)
+  Minus, width, d, n, Constant value, live, kind    ↦
+      (words (summed Add (live ≠ 0) width d n (Constant (-value))), after live Carried kind)
+      when value < 0 ∧ live mod 2 = 0
+  Minus, width, d, n, from, live, kind              ↦
+      (words (summed Subtract (live ≠ 0) width d n from), after live Borrowed kind)
+  Both, width, d, n, from, live, kind               ↦ (
+      words (joined (live = 0 ▷ (True ↦ And; False ↦ AndFlags)) width d n from),
+      after live Carried kind)
+  Either, width, d, n, from, live, kind             ↦
+      (words (joined Or width d n from ⧺ shown_flags width d live), after live Carried kind)
+  Differ, width, d, n, InRegister m [], live, kind  ↦ (
+      words
+          ((m = n ▷ (True ↦ [a.move 64 d zero]; False ↦ [a.logic Xor width d n m]))
+              ⧺ shown_flags width d live),
+      after live Carried kind)
+  Differ, width, d, n, from, live, kind             ↦
+      (words (joined Xor width d n from ⧺ shown_flags width d live), after live Carried kind)
+  PlusCarry, width, d, n, from, _, kind             ↦
+      in_register from width ▷ (m, before ↦
+      as_carried kind ▷ (turn ↦
+      (words (turn ⧺ before ⧺ [a.sum_with_carry Add width d n m]), Carried)))
+  LessCarry, width, d, n, from, _, kind             ↦
+      in_register from width ▷ (m, before ↦
+      as_borrowed kind ▷ (turn ↦
+      (words (turn ⧺ before ⧺ [a.sum_with_carry Subtract width d n m]), Borrowed)))
+  _, _, _, _, _, _, _                               ✗ "a kind of arithmetic it does not know"
+
+after : ℤ × Kind × Kind → Kind
+  0, _, kind  ↦ kind
+  _, next, _  ↦ next
+
+shown_flags : ℤ × ℤ × ℤ → List ℤ
+  _, _, 0      ↦ []
+  width, d, _  ↦ [a.logic AndFlags width zero d d]
+
+as_carried : Kind → List ℤ ✗ Text
+  Borrowed    ↦ [a.invert_carry]
+  Carried     ↦ []
+  Held _ _ k  ↦ as_carried k
+  _           ✗ "a sum with an unknown carry"
+
+as_borrowed : Kind → List ℤ ✗ Text
+  Borrowed    ↦ []
+  Carried     ↦ [a.invert_carry]
+  Held _ _ k  ↦ as_borrowed k
+  _           ✗ "a difference with an unknown carry"
+
+index_of : Operand → ℤ
+  Mem _ index _ _  ↦ index
+  _                ↦ -1
+
+one_step : Sum × Bool × ℤ × ℤ × ℤ → ℤ
+  sum, flags, width, d, n ↦ a.sum_constant sum flags width d n 1 ▷ (
+      Some word ↦ word;
+      None      ↦ a.undefined)
+
+turned : Way × ℤ × ℤ × Count × ℤ × Kind → List Out × Kind ✗ Text
+  _, _, _, By 0, _, kind                   ↦ ([], kind)
+  RoundWay, width, r, By n, live, kind     ↦ (live ∧ (carry + overflowed)) = 0 ▷ (
+      True  ↦ (words (rounded width (home r) n), kind);
+      False ✗ "the carry of a rotation")
+  _, 8, _, _, _, _                         ✗ "a shift of one byte"
+  _, 16, _, _, _, _                        ✗ "a shift of two bytes"
+  RoundWay, width, r, ByRegister, 0, kind  ↦ width < 0 ▷ (
+      True  ↦ rounded_back (-width) (home r) kind;
+      False ↦ (words [a.shift_by RoundWay width (home r) (home r) 1], kind))
+  way, width, r, ByRegister, live, kind    ↦ live = 0 ▷ (
+      True  ↦ (words [a.shift_by way width (home r) (home r) 1], kind);
+      False ✗ "the flags of a shift by a register")
+  way, width, r, By n, live, kind          ↦ live ▷ (
+      0 ↦ (words [a.shift way width d d (n mod width_or_one width)], kind);
+      1 ↦ (
+          words [
+              a.take_bits width value d (way ▷ (LeftWay ↦ width - n; _ ↦ n - 1)) 1,
+              a.shift way width d d (n mod width_or_one width),
+              a.subtract_flags 64 zero zero value],
+          Borrowed);
+      _ ↦ live mod 2 = 0 ▷ (
+          True  ↦ (
+              words [
+                  a.shift way width d d (n mod width_or_one width),
+                  a.logic AndFlags width zero d d],
+              Carried);
+          False ↦ (
+              words [
+                  a.take_bits width value d (way ▷ (LeftWay ↦ width - n; _ ↦ n - 1)) 1,
+                  a.flip_lowest value,
+                  a.shift way width d d (n mod width_or_one width),
+                  a.logic AndFlags width zero d d,
+                  a.carry_from value],
+              Borrowed)))
+      where d = home r
+
+width_or_one : ℤ → 1‥64
+  32  ↦ 32
+  _   ↦ 64
+
+rounded : ℤ × ℤ × ℤ → List ℤ
+  8, d, n      ↦ [
+      a.take_bits 32 value d 0 8,
+      a.sum_shifted Add False 32 value value value 8,
+      a.shift RightWay 32 value value (n mod 8),
+      a.put_bits 64 d value 8]
+  16, d, n     ↦ [
+      a.take_bits 32 value d 0 16,
+      a.sum_shifted Add False 32 value value value 16,
+      a.shift RightWay 32 value value (n mod 16),
+      a.put_bits 64 d value 16]
+  width, d, n  ↦ [a.shift RoundWay width d d (n mod width_or_one width)]
+
+rounded_back : ℤ × ℤ × Kind → List Out × Kind
+  width, d, kind  ↦ (
+      words
+          (back
+              ⧺ [a.take_bits 32 value d 0 width, a.sum_shifted Add False 32 value value value width]
+              ⧺ [
+                  a.logic And 32 second second address,
+                  a.shift_by RightWay 32 value value second,
+                  a.put_bits 64 d value width]),
+      kind)
+      when width < 32
+      where back = a.subtract 32 second zero 1 ∷ a.constant_words address (width - 1)
+  width, d, kind  ↦
+      (words [a.subtract 32 second zero 1, a.shift_by RoundWay width d d second], kind)
+
+real_words : Bool × ℤ × ℤ × Operand → List ℤ
+  loads, width, t, Mem base (-1) _ offset  ↦
+      [real_word loads width t (home base) + offset / bytes_in width * 1024]
+      when offset ≥ 0 ∧ offset < 512 * width ∧ offset mod bytes_in width = 0
+  loads, width, t, o                       ↦
+      address_words address o ⧺ [real_word loads width t address]
+
+real_word : Bool × ℤ × ℤ × ℤ → ℤ
+  True, width, t, n   ↦ a.load_double width t n
+  False, width, t, n  ↦ a.store_double width t n
+
+stored_rounded : Operand → List ℤ
+  o ↦ address_words address o ⧺ [a.store_double 64 address address]
+
+lanes : Lanes × ℤ × ℤ → List ℤ
+  Copied, d, s               ↦ [0x4EA01C00 + d + s * 32 + s * 65536]
+  LowCopied width, d, s      ↦ [(width = 64 ▷ (True ↦ 0x6E080400; False ↦ 0x6E040400)) + d + s * 32]
+  OrLanes, d, s              ↦ [0x4EA01C00 + d + d * 32 + s * 65536]
+  XorLanes, d, s             ↦ [0x6E201C00 + d + d * 32 + s * 65536]
+  Alike word, d, s           ↦ [word + d + d * 32 + s * 65536]
+  AndNot, d, s               ↦ [0x4E601C00 + d + s * 32 + d * 65536]
+  Distances, d, s            ↦ [
+      0x6E207400 + d + d * 32 + s * 65536,
+      0x6E202800 + d + d * 32,
+      0x6E602800 + d + d * 32,
+      0x6EA02800 + d + d * 32]
+  Shifted width way n, d, _  ↦ way ▷ (
+      2 ↦ n ≥ width ▷ (
+          True  ↦ [cleared d];
+          False ↦ n = 0 ▷ (True ↦ []; False ↦ [0x6F000400 + d + d * 32 + (2 * width - n) * 65536]));
+      4 ↦ n = 0 ▷ (
+          True  ↦ [];
+          False ↦ [0x4F000400 + d + d * 32
+              + (n > width ▷ (True ↦ width; False ↦ 2 * width - n)) * 65536]);
+      6 ↦ n ≥ width ▷ (True ↦ [cleared d]; False ↦ [0x4F005400 + d + d * 32 + (width + n) * 65536]);
+      _ ↦ [a.undefined])
+  LowLanes, d, s             ↦ [0x4EC03800 + d + d * 32 + s * 65536]
+  Shuffled, d, s             ↦ [
+      0x4F04E5E0 + value,
+      0x4E201C00 + value + s * 32 + value * 65536,
+      0x4E000000 + d + d * 32 + value * 65536]
+  Spread n, d, s             ↦ [
+      0x4EA01C00 + value + s * 32 + s * 65536,
+      lane_copy d 0 (n mod 4),
+      lane_copy d 1 (n / 4 mod 4),
+      lane_copy d 2 (n / 16 mod 4),
+      lane_copy d 3 (n / 64 mod 4)]
+  Aligned n, d, s            ↦ [0x6E000000 + d + s * 32 + d * 65536 + n mod 16 * 2048]
+  Blended n, d, s            ↦ map (keep [0, 1, 2, 3, 4, 5, 6, 7] (i ↦ n / 2^i mod 2 = 1)) (i ↦
+      0x6E000400 + d + s * 32 + (i * 4 + 2) * 65536 + i * 2 * 2048)
+  ShiftedUp n, d, _          ↦ n ≥ 16 ▷ (
+      True  ↦ [cleared d];
+      False ↦ n = 0 ▷ (
+          True  ↦ [];
+          False ↦ [cleared value, 0x6E000000 + d + value * 32 + d * 65536 + (16 - n) * 2048]))
+  ShiftedDown n, d, _        ↦ n ≥ 16 ▷ (
+      True  ↦ [cleared d];
+      False ↦ [cleared value, 0x6E000000 + d + d * 32 + value * 65536 + n * 2048])
+  Encrypt, d, s              ↦ [
+      cleared value,
+      0x4E284800 + d + value * 32,
+      0x4E286800 + d + d * 32,
+      0x6E201C00 + d + d * 32 + s * 65536]
+  EncryptLast, d, s          ↦
+      [cleared value, 0x4E284800 + d + value * 32, 0x6E201C00 + d + d * 32 + s * 65536]
+  KeyAssist n, d, s          ↦ [
+          cleared value,
+          0x4E040400 + address + s * 32 + 0x80000,
+          0x4E284800 + address + value * 32,
+          0x0E043C00 + second + address * 32,
+          0x4E040400 + address + s * 32 + 0x180000,
+          0x4E284800 + address + value * 32,
+          0x0E043C00 + value + address * 32] ⧺ a.constant_words address n
+      ⧺ [
+          0x4E041C00 + d + second * 32,
+          a.shift RoundWay 32 second second 8,
+          a.logic Xor 32 second second address,
+          0x4E0C1C00 + d + second * 32,
+          0x4E141C00 + d + value * 32,
+          a.shift RoundWay 32 value value 8,
+          a.logic Xor 32 value value address,
+          0x4E1C1C00 + d + value * 32]
+  CarryLess n, d, s          ↦ [
+      0x4E080400 + value + d * 32 + n mod 2 * 0x100000,
+      0x4E080400 + address + s * 32 + n / 16 mod 2 * 0x100000,
+      0x0EF1E200 + d]
+  _, _, _                    ↦ [a.undefined]
+
+cleared : ℤ → ℤ
+  d ↦ 0x6F00E400 + d
+
+lane_copy : ℤ × ℤ × ℤ → ℤ
+  d, to, from ↦ 0x6E000400 + d + value * 32 + (to * 8 + 4) * 65536 + from * 4 * 2048
+
+filled : ℤ → List ℤ
+  width ↦ [
+      width ▷ (8 ↦ 0x4E010C10; 16 ↦ 0x4E020C10; 32 ↦ 0x4E040C10; _ ↦ 0x4E080C10),
+      smaller each 1 32,
+      a.jump_if_bit True value 63 4,
+      0xAC8140F0,
+      a.move 64 1 value,
+      a.jump (-4),
+      a.jump_if_zero True 64 1 4,
+      a.store_after width 0 7 (bytes_in width),
+      one_step Subtract False 64 1 1,
+      a.jump (-3)]
+      where each = bytes_in width
+
+smaller : (1‥8) × ℤ × ℤ → ℤ
+  each, n, count ↦ a.sum_constant Subtract False 64 value n (count / each) ▷ (
+      Some word ↦ word;
+      None      ↦ a.undefined)
+
+copied : Bool → List ℤ
+  backward ↦ [
+          backward ▷ (True ↦ a.subtract 64 value 6 7; False ↦ a.subtract 64 value 7 6),
+          a.shift RightWay 64 value value 4,
+          a.jump_if_zero True 64 value (chunk + 3),
+          smaller 1 1 16,
+          a.jump_if_bit True value 63 (chunk + 1)]
+      ⧺ (backward ▷ (
+          True  ↦ [0x3CDF10D0, 0x3C9F10F0, 0xD10040C6, 0xD10040E7, a.move 64 1 value, a.jump (-7)];
+          False ↦ [0x3CC104D0, 0x3C8104F0, a.move 64 1 value, a.jump (-5)]))
+      ⧺ [
+          a.jump_if_zero True 64 1 5,
+          a.load_after 8 value 6 step,
+          a.store_after 8 value 7 step,
+          one_step Subtract False 64 1 1,
+          a.jump (-4)]
+      where step  = backward ▷ (True ↦ -1; False ↦ 1),
+            chunk = backward ▷ (True ↦ 6; False ↦ 4)

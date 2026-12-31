@@ -1,0 +1,94 @@
+gives on_arm, version_table
+
+use machine/arm64/select (Strictness)
+use machine/arm64/translate (given_flags, translated)
+use machine/code (Code, size)
+use machine/encode (little, long_jump)
+use machine/link (Piece, Unlinked)
+use machine/settle (settled)
+use std/data/array (array_of)
+use std/data/bytes (joined)
+use std/data/list (flat_map)
+use std/inner/words (copied_in)
+
+Result = Done Piece ⊎ Wrong Text
+
+on_arm : (Text → Bool) × (Text → Bool) × (Text → Bool) × List Piece → List Piece ✗ Unlinked
+  crosses_threads, is_data, is_replaced, pieces ↦ refused found ▷ (
+      []  ↦ flat_map found (Done piece ↦ [piece]; Wrong _ ↦ []);
+      why ✗ InvalidCode (join why "\n"))
+      where found = map∥ pieces (Piece name code ↦ is_data name ▷ (
+                True  ↦ Done (Piece name code);
+                False ↦ one_piece crosses_threads is_replaced (Piece name code)))
+
+refused : List Result → List Text
+  found ↦ flat_map found (Wrong why ↦ [why]; Done _ ↦ [])
+
+one_piece : (Text → Bool) × (Text → Bool) × Piece → Result
+  _, _, Piece name Nothing                       ↦ Done (Piece name Nothing)
+  crosses_threads, is_replaced, Piece name code  ↦
+      translated (crosses_threads name ▷ (True ↦ Ordered; False ↦ Relaxed)) (given_flags name)
+              (opened (settled_code code))
+          ▷ (
+              made  ↦ Done (Piece name (is_replaced name ▷ (
+                  True  ↦ asking_successor made;
+                  False ↦ made)));
+              ✗ why ↦ Wrong ("`" ⧺ name ⧺ "` cannot run on ARM64: " ⧺ why))
+
+asking_successor : Code → Code
+  Arm xs fixes  ↦ Arm
+      (joined [
+          part xs 0 4,
+          array_of (map (flat_map successor_words (w ↦ little w 4)) (n ↦ n mod 256)),
+          part xs 4 (#xs - 4)])
+      (map fixes (at, code ↦ (at + 4 * #successor_words, code)))
+  code          ↦ code
+
+version_table = 0x2000000
+
+successor_words =
+    [0x10000010, 0xD2A00011 + version_table / 0x10000 * 32, 0xF8716A10, 0xB4000050, 0xD61F0200]
+
+settled_code : Code → Code
+  Chunk xs fixes  ↦ Chunk xs fixes
+  code            ↦ settled code 0
+
+opened : Code → Code ✗ Text
+  Chunk xs fixes  ↦
+      all_opened fixes 0 [] (thaw xs) [] ▷ (out, found ↦ Chunk (freeze out) (reverse found))
+  _               ✗ "code that is not settled"
+
+all_opened : List (ℤ × Code) × ℤ × List ℤ × (Array Byte)¹ × List (ℤ × Code)
+    → (Array Byte)¹ × List (ℤ × Code) ✗ Text
+  [], _, _, out, found                         ↦ (out, found)
+  (pos, code) ∷ rest, at, targets, out, found  ↦
+      one_opened code (at + pos) targets out found ▷ (out, found ↦
+          all_opened rest at targets out found)
+
+one_opened : Code × ℤ × List ℤ × (Array Byte)¹ × List (ℤ × Code) → (Array Byte)¹ × List (ℤ × Code)
+    ✗ Text
+  Then a b, at, targets, out, found         ↦ one_opened a at targets out found ▷ (out, found ↦
+      one_opened b (at + size a) targets out found)
+  Block n c, at, targets, out, found        ↦ one_opened c at (at + n ∷ targets) out found
+  Loop _ c, at, targets, out, found         ↦ one_opened c at (at ∷ targets) out found
+  Leave depth, at, targets, out, found      ↦
+      (put_all out at (long_jump None (target_at targets depth - at - 5)), found)
+  LeaveIf c depth, at, targets, out, found  ↦
+      (put_all out at (long_jump (Some c) (target_at targets depth - at - 6)), found)
+  Bytes _ xs, at, _, out, found             ↦ (put_all out at xs, found)
+  Octets n v, at, _, out, found             ↦ (put_all out at (little v n), found)
+  Chunk xs fixes, at, targets, out, found   ↦
+      all_opened fixes at targets (copied_in out at xs 0 (#xs)) found
+  Packed xs, at, _, out, found              ↦ (copied_in out at xs 0 (#xs), found)
+  Nothing, _, _, out, found                 ↦ (out, found)
+  Requires _, _, _, out, found              ↦ (out, found)
+  code, at, _, out, found                   ↦ (out, (at, code) ∷ found)
+
+target_at : List ℤ × ℤ → ℤ ✗ Text
+  target ∷ _, 0    ↦ target
+  _ ∷ rest, depth  ↦ target_at rest (depth - 1)
+  [], _            ✗ "a jump that leaves too many blocks"
+
+put_all : (Array Byte)¹ × ℤ × List ℤ → (Array Byte)¹
+  out, _, []         ↦ out
+  out, at, b ∷ rest  ↦ put_all (put_at out at (b mod 256)) (at + 1) rest

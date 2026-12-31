@@ -1,0 +1,292 @@
+gives translated, given_flags
+
+use machine/arm64/encode as a
+use machine/arm64/encode (Way, frame_home)
+use machine/arm64/flags
+use machine/arm64/select (
+    Out, Strictness, chosen_words, condition, link_home, passing, settled_kind)
+use machine/arm64/steps as s
+use machine/code
+use std/data/list (any, flat_map, range)
+use std/text/text (starts_with)
+use std/inner/words (store32)
+
+Entry = Entry {at : ℤ, next : ℤ, step : s.Step, hole : Maybe Code}
+
+translated : Strictness × ℤ × Code → Code ✗ Text
+  strict, way, Chunk xs fixes  ↦
+      entries xs fixes 0 False (#xs) ▷ (found ↦
+      handing_on way found ▷ (_ ↦ rewritten strict way (#xs) found))
+  _, _, _                      ✗ "code that is not settled"
+
+handing_on : ℤ × List Entry → 𝟙 ✗ Text
+  0, _           ↦ ()
+  _, []          ↦ ()
+  way, e ∷ rest  ↦ e.hole
+      ▷ (Some (Tail name) ↦ handed way name; Some (TailIf _ name) ↦ handed way name; _ ↦ ())
+      ▷ (_ ↦ handing_on way rest)
+
+handed : ℤ × Text → 𝟙 ✗ Text
+  way, name ↦ (given_flags name ∧ way) = way ∨ any ends_program (w ↦ w = name) ▷ (
+      True  ↦ ();
+      False ✗ "flags that `" ⧺ name ⧺ "` should hand on")
+
+entries : Array Byte × List (ℤ × Code) × ℤ × Bool × ℤ → List Entry ✗ Text
+  shrinks _, _, _, _, left ↦ left
+  xs, _, at, _, left                           ↦ []   when at ≥ #xs ∨ left ≤ 0
+  xs, (pos, code) ∷ fixes, at, backward, left  ↦
+      entries xs fixes (at + size code) backward (left - 1) ▷ (rest ↦
+          Entry {at, next = at + size code, step = s.Idle, hole = Some code} ∷ rest)
+      when pos = at
+  xs, fixes, at, backward, left                ↦ s.step_at xs at ▷ (
+      s.Unknown, _ ✗
+          "an instruction it does not know at byte " ⧺ decimal at ⧺ " (" ⧺ shown xs at 8 ⧺ ")";
+      step, next   ↦ next ≤ at ▷ (
+          True  ✗ "an instruction without an end";
+          False ↦ entries xs fixes next (turned step backward) (left - 1) ▷ (rest ↦
+              Entry {at, next, step = directed step backward, hole = None} ∷ rest)))
+
+shown : Array Byte × ℤ × ℤ → Text
+  xs, at, count ↦ join
+      (map (keep (range at (at + count - 1)) (i ↦ i ≥ 0 ∧ i < #xs)) (i ↦ decimal (item_at xs i)))
+      " "
+
+turned : s.Step × Bool → Bool
+  s.Backward now, _  ↦ now
+  _, before          ↦ before
+
+directed : s.Step × Bool → s.Step
+  s.CopyBytes _, backward  ↦ s.CopyBytes backward
+  step, _                  ↦ step
+
+rewritten : Strictness × ℤ × ℤ × List Entry → Code ✗ Text
+  strict, way, length, found ↦ flag_at live 0 = 0 ▷ (
+      True  ↦ each_entry strict found (Facts {marks, asked, live, near = length < 16000})
+              (Made {out = [], kind = Borrowed, count = 1})
+          ▷ (made ↦ assembled (reverse made.out) length made.count);
+      False ✗ "flags that come from the caller")
+      where marks = freeze (marked found (length + 1) (array (length + 1) 0)),
+            size  = length + 2,
+            blank = freeze (array size 0),
+            asked = lived (reverse found) size blank 64 way,
+            live  = read_carries asked (carried found size blank 64) size
+
+marked : List Entry × ℤ × (Array Byte)¹ → (Array Byte)¹
+  [], _, out           ↦ out
+  e ∷ rest, size, out  ↦
+      marked rest size (put_flag out size (s.target_of e.step ▷ (Some at ↦ at; None ↦ -1)) 1)
+
+flag_at : Array Byte × ℤ → ℤ
+  xs, at ↦ at ≥ 0 ∧ at < #xs ▷ (True ↦ item_at xs at; False ↦ 0)
+
+put_flag : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
+  out, size, at, n ↦ at ≥ 0 ∧ at < size ▷ (True ↦ put_at out at (n mod 256); False ↦ out)
+
+read_carries : Array Byte × Array Byte × ℤ → Array Byte
+  live, set, size ↦ freeze (each_read live set size 0 (array size 0))
+
+each_read : Array Byte × Array Byte × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, size, at, out       ↦ out   when at ≥ size
+  live, set, size, at, out  ↦ each_read live set size (at + 1)
+      (put_flag out size at
+          (now ∧ 31 ∨ (now ≥ returned ∧ flag_at set at ≠ 0 ▷ (True ↦ carry; False ↦ 0))))
+      where now = flag_at live at
+
+carried : List Entry × ℤ × Array Byte × ℤ → Array Byte
+  shrinks _, _, _, left ↦ left
+  found, size, before, left  ↦ left ≤ 0 ∨ now = before ▷ (
+      True  ↦ now;
+      False ↦ carried found size now (left - 1))
+      where now = freeze (carried_on found size (thaw before))
+
+carried_on : List Entry × ℤ × (Array Byte)¹ → (Array Byte)¹
+  [], _, out           ↦ out
+  e ∷ rest, size, out  ↦
+      kept_flag out size e.at ▷ (out, before ↦
+      sets_carry e before ▷ (after ↦
+      carried_on rest size
+          (joined_flag (joined_flag out size (goes_on e ▷ (True ↦ e.next; False ↦ -1)) after) size
+              (s.target_of e.step ▷ (Some at ↦ at; None ↦ -1)) after)))
+
+joined_flag : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
+  out, size, at, n ↦ kept_flag out size at ▷ (out, before ↦ put_flag out size at (before ∨ n))
+
+goes_on : Entry → Bool
+  e ↦ (e.hole, e.step) ▷ (
+      Some (Tail _), _ ↦ False;
+      Some _, _        ↦ True;
+      None, s.Go _     ↦ False;
+      None, s.Return   ↦ False;
+      None, s.JumpTo _ ↦ False;
+      None, s.Stop     ↦ False;
+      _, _             ↦ True)
+
+sets_carry : Entry × ℤ → ℤ
+  e, before ↦ (e.hole, e.step) ▷ (
+      Some (Call name), _             ↦ given_flags name = zero_flag ▷ (True ↦ 0; False ↦ 1);
+      Some _, _                       ↦ before;
+      None, s.Turn RoundWay _ _ _     ↦ 0;
+      None, s.Turn _ _ _ s.ByRegister ↦ 0;
+      None, step                      ↦ (written_by step ∧ carry) = 0 ▷ (True ↦ before; False ↦ 1))
+
+lived : List Entry × ℤ × Array Byte × ℤ × ℤ → Array Byte
+  shrinks _, _, _, left, _ ↦ left
+  backwards, size, before, left, way  ↦ left ≤ 0 ∨ now = before ▷ (
+      True  ↦ now;
+      False ↦ lived backwards size now (left - 1) way)
+      where now = freeze (passed backwards size way (thaw before))
+
+passed : List Entry × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  [], _, _, out             ↦ out
+  e ∷ rest, size, way, out  ↦
+      kept_flag out size e.next ▷ (out, following ↦
+      kept_flag out size (s.target_of e.step ▷ (Some at ↦ at; None ↦ -1)) ▷ (out, landing ↦
+      passed rest size way
+          (put_flag out size e.at (flags_before way e (flags_after e following landing)))))
+
+kept_flag : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹ × ℤ
+  out, size, at ↦ at ≥ 0 ∧ at < size ▷ (True ↦ look_at out at; False ↦ (out, 0))
+
+flags_after : Entry × ℤ × ℤ → ℤ
+  e, following, landing ↦ (e.hole, e.step) ▷ (
+      Some (Tail _), _ ↦ 0;
+      Some _, _        ↦ following;
+      None, s.Go _     ↦ landing;
+      None, s.GoIf _ _ ↦ following ∨ landing;
+      None, s.Return   ↦ 0;
+      None, s.JumpTo _ ↦ 0;
+      None, s.Stop     ↦ 0;
+      _, _             ↦ following)
+
+flags_before : ℤ × Entry × ℤ → ℤ
+  way, Entry _ _ s.Return None, _  ↦ way   when way ≠ 0
+  _, e, live                       ↦ e.hole ▷ (
+      Some (Call _)     ↦ 0;
+      Some (Tail _)     ↦ 0;
+      Some (TailIf c _) ↦ live ∨ asked_by c;
+      Some _            ↦ live;
+      None              ↦ (live - (live ∧ written_by e.step)) ∨ read_by e.step)
+
+Facts = Facts {marks : Array Byte, asked : Array Byte, live : Array Byte, near : Bool}
+Made  = Made {out : List (ℤ × List Out), kind : Kind, count : ℤ}
+
+live_past : Entry × Facts → ℤ
+  Entry _ next (s.Turn RoundWay _ _ _) None, facts      ↦ flag_at facts.asked next ∧ 31
+  Entry _ next (s.Turn _ _ _ s.ByRegister) None, facts  ↦ flag_at facts.asked next ∧ 31
+  e, facts  ↦ flags_after e (flag_at facts.live e.next) (landing_of e facts)
+
+landing_of : Entry × Facts → ℤ
+  e, facts ↦ s.target_of e.step ▷ (Some at ↦ flag_at facts.live at; None ↦ 0)
+
+each_entry : Strictness × List Entry × Facts × Made → Made ✗ Text
+  _, [], _, made                 ↦ made
+  strict, e ∷ rest, facts, made  ↦
+      landed e facts made ▷ (made ↦
+      one_entry strict e rest facts made.kind ▷ (out, kind, used ↦
+      each_entry strict (used = 2 ▷ (True ↦ after_first rest; False ↦ rest)) facts
+          (Made {
+              out = (e.at, out) ∷ made.out,
+              kind = held_until_jump kind (used = 2 ▷ (True ↦ after_first rest; False ↦ rest)),
+              count = made.count + length_of out})))
+
+held_until_jump : Kind × List Entry → Kind ✗ Text
+  Held r width before, rest  ↦ r ≠ passing ▷ (
+      True  ↦ Held r width before;
+      False ↦ rest ▷ (
+          Entry _ _ (s.GoIf _ _) None ∷ _ ↦ Held r width before;
+          _                               ✗ "a count in memory whose carry lives on"))
+  kind, _                    ↦ kind
+
+after_first : ∀ A. List A → List A
+  []        ↦ []
+  _ ∷ rest  ↦ rest
+
+landed : Entry × Facts × Made → Made ✗ Text
+  e, facts, made ↦ flag_at facts.marks e.at = 0 ▷ (
+      True  ↦ made;
+      False ↦ settled_kind made.kind (flag_at facts.live e.at) ▷ (out, _ ↦
+          Made {out = (-1, out) ∷ made.out, kind = Borrowed, count = made.count + length_of out}))
+
+length_of : List Out → ℤ
+  found ↦ fold found 0 (n, one ↦ n + words_in one)
+
+words_in : Out → ℤ
+  Hold (Address _ _)   ↦ 2
+  Hold (Quote _ _)     ↦ 2
+  Hold (NumberAt _ _)  ↦ 2
+  _                    ↦ 1
+
+one_entry : Strictness × Entry × List Entry × Facts × Kind → List Out × Kind × ℤ ✗ Text
+  strict, e, rest, facts, kind ↦ e.hole ▷ (
+      Some (Call name)     ↦ (live ∧ given_flags name) = live ∨ live ≤ carry ▷ (
+          True  ↦ ([Hold (Call name)], Borrowed, 1);
+          False ✗ "flags that `" ⧺ name ⧺ "` gives back");
+      Some (Tail name)     ↦ ([Hold (Tail name)], Borrowed, 1);
+      Some (TailIf c name) ↦ condition kind c live ▷ (before, found, next ↦
+          (before ⧺ [Word (a.jump_if (a.opposite found) 2), Hold (Tail name)], next, 1));
+      Some (Address r w)   ↦ ([Hold (Address r w)], kind, 1);
+      Some (Quote r w)     ↦ ([Hold (Quote r w)], kind, 1);
+      Some (NumberAt r n)  ↦ ([Hold (NumberAt r n)], kind, 1);
+      Some (Requires _)    ↦ ([], kind, 1);
+      Some _               ✗ "data between its instructions";
+      None                 ↦ rest ▷ (
+          e2 ∷ _ ↦ chosen_words strict e.step [e2.step] live (live_past e2 facts) landing kind
+              when can_join e e2 facts;
+          _      ↦ chosen_words strict e.step [] live 0 landing kind))
+      where live    = e.step ▷ (s.Return ↦ flag_at facts.live e.at; _ ↦ live_past e facts),
+            landing = landing_of e facts
+
+given_flags : Text → ℤ
+  name ↦ starts_with name "%lone" ▷ (
+      True  ↦ zero_flag;
+      False ↦ any orders (w ↦ w = name) ▷ (True ↦ carry + zero_flag + sign + overflowed; False ↦ 0))
+
+orders = [
+    "%equal", "%same_text", "%slow:whole_order@", "%equal_large", "%equal_span", "%equal_bytes",
+    "%fits_raw"]
+
+ends_program = ["%zero", "%outside", "%trap", "%leave", "%exhausted"]
+
+can_join : Entry × Entry × Facts → Bool
+  e, e2, facts ↦
+      e2.hole = None ∧ flag_at facts.marks e2.at = 0 ∧ (facts.near ∨ ¬ jumps_on_bit e.step)
+
+jumps_on_bit : s.Step → Bool
+  s.Compute s.Test _ _ _  ↦ True
+  s.TestBit _ _           ↦ True
+  _                       ↦ False
+
+assembled : List (ℤ × List Out) × ℤ × ℤ → Code ✗ Text
+  out, length, count ↦ count > 200000 ▷ (
+      True  ✗ "a function of more than 800 kB";
+      False ↦ resolved out labels 1 ▷ (found, fixes ↦
+          Arm (freeze (put_words found 0 (array (count * 4) 0))) fixes))
+      where labels = freeze (labelled out (length + 1) (array (length + 1) (-1)) 1)
+
+Half = ℤ mod 2^32
+
+labelled : List (ℤ × List Out) × ℤ × (Array ℤ)¹ × ℤ → (Array ℤ)¹
+  [], _, made, _                   ↦ made
+  (at, out) ∷ rest, size, made, n  ↦ labelled rest size
+      (at ≥ 0 ∧ at < size ▷ (True ↦ put_at made at n; False ↦ made)) (n + length_of out)
+
+resolved : List (ℤ × List Out) × Array ℤ × ℤ → List ℤ × List (ℤ × Code) ✗ Text
+  found, labels, first ↦ resolve_each (flat_map found (_, out ↦ out)) labels first
+          [a.store_before 64 link_home frame_home (-8)] []
+      ▷ (made, fixes ↦ (reverse made, reverse fixes))
+
+resolve_each : List Out × Array ℤ × ℤ × List ℤ × List (ℤ × Code) → List ℤ × List (ℤ × Code) ✗ Text
+  [], _, _, made, fixes                         ↦ (made, fixes)
+  Word w ∷ rest, labels, n, made, fixes         ↦ resolve_each rest labels (n + 1) (w ∷ made) fixes
+  Leap build to ∷ rest, labels, n, made, fixes  ↦
+      (to ≥ 0 ∧ to < #labels ▷ (True ↦ item_at labels to; False ↦ -1)) ▷ (label ↦ label < 0 ▷ (
+          True  ✗ "a jump into the middle of an instruction";
+          False ↦ resolve_each rest labels (n + 1) (build (label - n) ∷ made) fixes))
+  Hold code ∷ rest, labels, n, made, fixes      ↦
+      resolve_each rest labels (n + words_in (Hold code))
+          (words_in (Hold code) = 2 ▷ (True ↦ 0 ∷ 0 ∷ made; False ↦ 0 ∷ made))
+          ((n * 4, code) ∷ fixes)
+
+put_words : List ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  [], _, out         ↦ out
+  w ∷ rest, at, out  ↦ put_words rest (at + 4) (store32 out at (w mod Half))
