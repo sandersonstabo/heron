@@ -151,6 +151,11 @@
   soon as the answer is known: `every` after `map` over 10,000 numbers takes
   up to 1,800 times fewer cycles, a `fold` over a `range` 25 times and
   counting after `keep` 10 times.
+- A release build works out a name after `where` only in the branches that use
+  it, when nothing in it can stop the program. A list or text that one call in
+  a hundred needs now costs those calls and no others: 68 and 22 times fewer
+  cycles in two small examples. A loop that builds such a value no longer runs
+  first either.
 
 ## 0.3.0
 

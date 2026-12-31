@@ -182,7 +182,7 @@ Evaluation is strict and goes from left to right. Choosing a rule and running it
 
 A failure in any step is a failure of the whole function. It never causes another rule to be tried.
 
-Commas separate the names after `where`. They can stand on lines of their own, each one after a name it uses. The guard is evaluated first, so it cannot use them.
+Commas separate the names after `where`. They can stand on lines of their own, each one after a name it uses. The guard is evaluated first, so it cannot use them. A release build works a name out only in the branches that use it, as long as nothing in it can stop the program.
 
 ```
 shown_total : List ℤ × Text → Text
