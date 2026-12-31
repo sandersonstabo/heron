@@ -6,7 +6,12 @@ use core/term (text_kind, buffer_kind, shape_of)
 use core/layout (boxed_shape)
 use machine/code
 use machine/encode
-use machine/link (Piece)
+use machine/link (Piece, laid_out)
+use machine/model (Cpu, Ran)
+use machine/model as model
+use machine/program (Program, called)
+use data/table (find)
+use std/data/list (range)
 use machine/settle (fixed_piece)
 use runtime/layout
 
@@ -243,8 +248,22 @@ pay = sequence [
     test_bits rsi rsi,
     GoIf equal 6,
     load_scaled rax rdi rsi 3 16,
+    low_bits rax 1,
+    GoIf equal 11,
+    compare_constant rsi 8,
+    GoIf below 12,
+    sequence
+        (map [1, 2, 3, 4, 5, 6, 7] (n ↦
+            then (load_scaled rcx rdi rsi 3 (16 - 8 * n)) (both_bits rax rcx))),
+    low_bits rax 1,
+    GoIf equal 12,
+    subtract_constant rsi 8,
+    Go 13,
+    Mark 11,
     drop_it rax,
+    Mark 12,
     subtract_constant rsi 1,
+    Mark 13,
     subtract_constant rdx 1,
     GoIf not_equal 5,
     tagged rsi rsi,
@@ -263,3 +282,62 @@ pay = sequence [
     add_constant rcx 3,
     move rax rdi,
     put_back]
+
+ran_payment : ℤ × ℤ × ℤ → Ran
+  count, at, holders ↦ laid_out
+          [
+              fixed_piece "%pay" pay,
+              fixed_piece "%unspace" unspace,
+              fixed_piece "drive"
+                  (sequence [
+                      Mark 1,
+                      service,
+                      compare_half r14 debt_place 0,
+                      GoIf not_equal 1,
+                      give_back])]
+          0x1000
+      ▷ (fill, places, _ ↦ fill places ▷ (
+          image ↦ find places "drive" ▷ (
+              Some start ↦
+                  called (Program image 0x1000 []) (before_payment count at holders) start 4000;
+              None       ↦ Lost "missing");
+          ✗ _   ↦ Lost "link"))
+
+before_payment : ℤ × ℤ × ℤ → Cpu
+  count, at, holders ↦ (model.idle [(rsp, 0x10000), (r13, 0x2F000), (r14, 0x20000)]
+      ([
+              (0x20000 + heap_words, 0x8000),
+              (0x20000 + debt_place, 0x200),
+              (0x20000 + clean_place 3, 0),
+              (0x20000 + clean_place (count + 3), 0),
+              (freed_row, boxed_shape * 2^32),
+              (freed_row + 8, count),
+              (freed_row + 16, 2 * count + 1),
+              (held_pair, cons_shape * 2^32 + holders),
+              (held_pair + 8, 3),
+              (held_pair + 16, 5)]
+          ⧺ map (range 0 (count - 1)) (j ↦ (
+              freed_row + 24 + 8 * j,
+              j = at ▷ (True ↦ held_pair; False ↦ 6 * j + 1)))))
+      {
+          room = [
+              (0xF000, 0x10000),
+              (0x20000 + debt_place, 0x20000 + clean_place 40),
+              (freed_row, freed_row + 24),
+              (held_pair, held_pair + 24)]}
+
+freed_row = 0x30000
+held_pair = 0x34000
+
+law ran_payment
+  ∀ count : 1‥25, at : 0‥25, holders : 1‥2. ran_payment count at holders ▷ (
+      Done after ↦ model.half_at after (0x20000 + debt_place) = Some 0
+          ∧ model.word_at after (0x20000 + clean_place (count + 3)) = Some freed_row
+          ∧ model.word_at after freed_row = Some 0
+          ∧ model.register after rsp = 0x10000
+          ∧ (at < count ▷ (
+              True  ↦ holders = 1 ▷ (
+                  True  ↦ model.word_at after (0x20000 + clean_place 3) = Some held_pair;
+                  False ↦ model.half_at after held_pair = Some 1);
+              False ↦ model.half_at after held_pair = Some holders));
+      _          ↦ False)
