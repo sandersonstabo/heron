@@ -74,7 +74,7 @@ oversized : ℤ → ℤ
 
 broken : Text × ℤ → ℤ
   "stack", n ↦ deep n
-  "divide", n ↦ n / 0
+  "divide", n ↦ n / (n - n)
   _, n ↦ oversized n
 
 later : Text × ℤ → Task ℤ
@@ -107,7 +107,7 @@ main : List Text → Task 𝟙 needs print
     words ← aside (_ ↦ [word, decimal (busy 3003 1), word])
     ← join words ";" @ print
   ["faults"] ⇒ ⇒ round 2
-  ["divide"] ⇒ ← decimal (busy 20 3 / 0) @ print
+  ["divide"] ⇒ ← decimal (busy 20 3 / (busy 1 3 - busy 1 3)) @ print
   words ⇒
     result = fold (map∥ (numbers 400 []) (n ↦ busy (3000 + #words) n)) 0 (a, b ↦ a + b)
     ⇒ join words ";" ⧺ "=" ⧺ decimal result ⧺ "\\n" @ print

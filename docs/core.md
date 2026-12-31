@@ -420,6 +420,8 @@ A fault is a defect that no type mentions: a number divided by zero, an index ou
 
 `→` promises that the computation finishes. A function that stops with a fault has finished. Use `⇀` for a computation that can run forever.
 
+An operation that would cause a fault every time it runs is an error while compiling: dividing by zero, an index that is never inside the array, a negative size for `array` and a number that is no `scalar`. The compiler tries to show this for divisors that are a name or zero, and for indexes that are written as a number, below zero or counted from the size of the array.
+
 `heron proof` names each operation in the requested files whose safety the range checker could not show, with its file, line and column. It uses the types, patterns, guards and local bindings available at the operation. It relies on callers meeting the declared input types. For example, it leaves out `item_at a i` under `when 0 ≤ i ∧ i < #a`. A listed operation may be safe for a reason the checker cannot see. If a trial finds an input that causes a fault, the report also gives that input.
 
 | Operation | What must hold |

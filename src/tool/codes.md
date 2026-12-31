@@ -104,6 +104,27 @@ Another program already listens at this address.
 
 Fix: stop the other program, or use another port number.
 
+## ALWAYS_STOPS
+
+Group: types
+
+Every time this part of the program runs, it stops the program: it divides by zero, or it asks for an item that the array never has. The compiler can show that without running it.
+
+A place that only sometimes stops is not an error. It is checked while the program runs, and `heron proof` lists it.
+
+Fix: change the number, or leave the operation out.
+
+```wrong
+last : Array ℤ → ℤ
+  xs ↦ item_at xs (#xs)
+```
+
+```right
+last : Array ℤ → ℤ
+  xs ↦ item_at xs (#xs - 1)   when #xs > 0
+  _  ↦ 0
+```
+
 ## ANSWERS_ONCE
 
 Group: machines and scripts
