@@ -51,6 +51,7 @@ Env         = Env {
     quick : Bool,
     lanes : Bool,
     framed : Bool,
+    divides : Bool,
     rethrow : ℤ,
     features : Features,
     flat_slots : Slots Atom,
@@ -72,6 +73,7 @@ plain = Env {
     quick = True,
     lanes = True,
     framed = True,
+    divides = False,
     rethrow = 0,
     features = x86_64,
     flat_slots = Vacant,
@@ -113,6 +115,7 @@ emit : Def × Bool × Features → Code × ℤ
                         fails = d.fails ∨ d.closed,
                         quick,
                         lanes = quick ∧ has_floats d.body,
+                        divides = False,
                         framed = True,
                         rethrow,
                         features,
@@ -486,7 +489,7 @@ term : Env × List Held × Term × Work → Code × Work
   env, held, Set v op (Alive _ (Branch _ away t)), w  ↦ (then3 spill code rest, done)
       when is_checked op
       where live               = joined_live (later_live away) (later_live t),
-            (to, after, spill) = placed held v live [],
+            (to, after, spill) = placed_in env held v live [],
             ready              = with_top w after,
             (l, w1)            = jump_only env after away ready ▷ (
                 Some found ↦ found;
@@ -634,6 +637,7 @@ swift_loop : Env × ℤ × List ℤ × Term × Entry × ℤ × Work → Maybe (C
                           in_register entry.held (Var v) rax ▷ (first, r ↦
                           then3 first (load to r 16) (subtract_constant to 1)))),
                   sequence (map s.numbers (v ↦ stepped_home (home_of v) (-1))),
+                  copied (moved rdx) rdx,
                   Mark exits.fast,
                   code,
                   Mark exits.out,
@@ -642,12 +646,22 @@ swift_loop : Env × ℤ × List ℤ × Term × Entry × ℤ × Work → Maybe (C
               done)
               where is_number    = (v ↦ any s.numbers (u ↦ u = v)),
                     small        = (v ↦ is_number v ▷ (True ↦ as_loose v; False ↦ v)),
-                    sizes        = list.zip s.sized free,
-                    held         = flatten (map kept (h ↦ is_number h.var ▷ (
-                            True  ↦ h.reg ≥ 0 ∧ h.slot ≥ 0 ▷ (
-                                True  ↦ [h {var = as_loose h.var, slot = -1}, h {reg = -1}];
-                                False ↦ [h {var = as_loose h.var}]);
-                            False ↦ [h])))
+                    divides      = needs_rdx s.body,
+                    calm         = divides ▷ (True ↦ keep free (r ↦ r ≠ rdx); False ↦ free),
+                    sizes        = list.zip s.sized calm,
+                    unused       = list.drop calm (#s.sized),
+                    moved        = (r ↦ r = rdx ∧ divides ∧ ¬ has free rdx ▷ (
+                        True  ↦ first_free unused [] ▷ (-1 ↦ r; other ↦ other);
+                        False ↦ r)),
+                    held         = flatten
+                            (map kept (h ↦
+                                is_number h.var
+                                ▷ (
+                                    True  ↦ h.reg ≥ 0 ∧ h.slot ≥ 0 ▷ (
+                                        True  ↦ [h {var = as_loose h.var, slot = -1}, h {reg = -1}];
+                                        False ↦ [h {var = as_loose h.var}]);
+                                    False ↦ [h])
+                                ▷ (all ↦ map all (one ↦ one {reg = moved one.reg}))))
                         ⧺ map sizes (v, reg ↦ Held {var = as_size v, reg, slot = -1}),
                     around       = map homes (_, at, _ ↦ at),
                     ready        = w3 {
@@ -663,10 +677,13 @@ swift_loop : Env × ℤ × List ℤ × Term × Entry × ℤ × Work → Maybe (C
                         entries = with_slot
                             (with_slot
                                 (with_slot w3.entries exits.fast
-                                    (Entry {held, spots = entry.spots, target = exits.fast}))
+                                    (Entry {
+                                        held,
+                                        spots = map entry.spots moved,
+                                        target = exits.fast}))
                                 exits.out (Entry {held = [], spots = around, target = exits.out}))
                             exits.back (Entry {held = [], spots = around, target})},
-                    (code, done) = term env held s.body (with_top ready held);
+                    (code, done) = term (env {divides}) held s.body (with_top ready held);
           None   ↦ None)
       when env.quick ∧ ¬ env.lanes
       where kept       = only_live entry.held (later_live body),
@@ -681,6 +698,19 @@ swift_loop : Env × ℤ × List ℤ × Term × Entry × ℤ × Work → Maybe (C
             (back, w3) = fresh w2,
             exits      = Exits {fast, out, back}
   _, _, _, _, _, _, _                     ↦ None
+
+needs_rdx : Term → Bool
+  Set _ (Math p _ b) t  ↦
+      contains ["/", "mod", "/!", "loose:/", "loose:mod", "%⊠"] p ∧ ¬ is_power b ∨ needs_rdx t
+  Set _ _ t             ↦ needs_rdx t
+  Mind _ t              ↦ needs_rdx t
+  Alive _ t             ↦ needs_rdx t
+  Branch _ a b          ↦ needs_rdx a ∨ needs_rdx b
+  _                     ↦ False
+
+is_power : Atom → Bool
+  Word n  ↦ power_of (n / 2) > 0
+  _       ↦ False
 
 stepped_home : ℤ × ℤ → Code
   r, by  ↦ add_constant r by   when r < 16
@@ -756,6 +786,11 @@ in_register : List Held × Atom × ℤ → Code × ℤ
 placed : List Held × ℤ × List ℤ × List ℤ → ℤ × List Held × Code
   held, v, live, liked ↦ placed_with held (only_live held live) v live liked
 
+placed_in : Env × List Held × ℤ × List ℤ × List ℤ → ℤ × List Held × Code
+  env, held, v, live, liked ↦ placed held v live (env.divides ▷ (
+      True  ↦ keep (liked ⧺ pool) (r ↦ r ≠ rdx);
+      False ↦ liked))
+
 placed_with : List Held × List Held × ℤ × List ℤ × List ℤ → ℤ × List Held × Code
   before, kept, v, live, liked ↦ is_live live v ▷ (
       True  ↦ (reg, Held {var = v, reg = reg, slot = -1} ∷ rest, code)
@@ -827,7 +862,7 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
             (code, done)       = outlined (quick {slow = safe quick.slow}) to ready
   env, held, v, Math p a b, live, w                          ↦
       (Ready (then spill (calculated env.features p held a b to (is_pointer v))) after, w)
-      where (to, after, spill) = placed held v live (likely held a)
+      where (to, after, spill) = placed_in env held v live (likely held a)
   _, held, v, Read a at _, live, w                           ↦
       (Ready (then3 spill code (load to from (at * 8))) after, w)
       where (code, from)       = in_register held a rax,
@@ -923,15 +958,15 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
                 then3 (brought held a rax) (brought held x rcx) (brought held y to),
             (quick, cold, next) = prefix_code env.features to x y (n / 2)
                 (data ▷ ([Var d] ↦ Some (held_for held d).reg; _ ↦ None)) w.next
-  _, held, v, Prim "%tight" [a], live, w                     ↦
+  env, held, v, Prim "%tight" [a], live, w                   ↦
       (Ready (then3 spill first (offset_address to x 1)) after, w)
-      where (to, after, spill) = placed held v live [],
+      where (to, after, spill) = placed_in env held v live [],
             (first, x)         = in_register held a rax
-  _, held, v, Prim "%loose" [a], live, w                     ↦
+  env, held, v, Prim "%loose" [a], live, w                   ↦
       (Ready (then3 spill first (offset_address to x (-1))) after, w)
-      where (to, after, spill) = placed held v live [],
+      where (to, after, spill) = placed_in env held v live [],
             (first, x)         = in_register held a rax
-  _, held, v, Prim "%chosen" (Word c ∷ a ∷ b ∷ x ∷ y ∷ again), live, w  ↦ (
+  env, held, v, Prim "%chosen" (Word c ∷ a ∷ b ∷ x ∷ y ∷ again), live, w  ↦ (
       Ready
           (is_apart to (map [a, b, x] (atom ↦ held_register held atom)) ▷ (
               True  ↦ sequence [spill, brought held y to, asked, first, move_if c to from];
@@ -944,7 +979,7 @@ operation : Env × List Held × ℤ × Op × List ℤ × Work → Ready × Work
                   move to rax]))
           after,
       w)
-      where (to, after, spill) = placed held v live (likely held y),
+      where (to, after, spill) = placed_in env held v live (likely held y),
             (first, from)      = in_register held x rcx,
             asked              = again = [] ▷ (True ↦ compared held a b; False ↦ Nothing)
   _, held, v, Prim "%bounded_right" [a, b], live, w          ↦ (
