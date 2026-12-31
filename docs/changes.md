@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `map∥` gets help after 0.1 ms even when the first item is still running.
+  Before, one slow item had to end first, so a list of two slow items was no
+  faster than `map`. Now it takes half the time.
+- `map∥` inside `map∥` uses the cores that are free. Before, only the
+  outermost one was shared. Two groups of 32 items take about an eighth of the
+  time on 16 cores.
+- Items behind a fault are no longer started in `map∥`. A debug build cuts a
+  message about a fault through very many cores after 4,000 bytes.
 - Fixed a wrong result in release builds. A loop that rebuilds a record with
   one field moved to another place, such as `r {a = r.b, b = r.a * r.a}`,
   could free a big number, text or list that it still needed. The program
