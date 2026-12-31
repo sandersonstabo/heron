@@ -5,9 +5,11 @@ use core/emit
 use machine/code
 use machine/features (Features, Feature, has)
 use machine/encode
+use data/list (every, flatten)
+use std/data/list (range)
 use data/table (find)
 use machine/link (Piece, laid_out)
-use machine/model (Ran)
+use machine/model (Cpu, Ran)
 use machine/model as model
 use machine/program (Program, called)
 use machine/settle (fixed_piece)
@@ -18,7 +20,7 @@ use runtime/turns (call_any)
 cores : Features → List Piece
   target ↦ [
           Piece "%helpers" (helper_count target),
-          Piece "%share" (shared Nothing),
+          Piece "%share" (shared Nothing Nothing),
           Piece "%share_first"
               (shared
                   (sequence [
@@ -26,7 +28,8 @@ cores : Features → List Piece
                       load rcx rbp begun_at,
                       subtract rax rcx,
                       compare_constant rax alone_ticks,
-                      GoIf above 2]))] ⧺ plain_cores
+                      GoIf above 2])
+                  Nothing)] ⧺ plain_cores
 
 plain_cores = [
     fixed_piece "%system_spread" spread,
@@ -44,13 +47,14 @@ items_at    = -8
 work_at     = -16
 results_at  = -24
 count_at    = -32
-next_at     = -40
-helpers_at  = -48
-part_at     = -56
-begun_at    = -64
+helpers_at  = -40
+part_at     = -48
+begun_at    = -56
+spreader_at = -64
 alone_ticks = 300000
 control     = 12
 most_cores  = 16
+range_place = 1352
 
 alternate_room = 16384
 shares_all     = 0x00250F00
@@ -78,19 +82,26 @@ each_helper : Code → Code
                   subtract_constant rbx 1,
                   Leave 0]))]
 
-shared : Code → Code
-  before ↦ sequence [
+range_ends = sequence [
+    move rcx rax,
+    shift_left rcx 32,
+    shift_right rcx 32,
+    shift_right rax 32,
+    compare rcx rax]
+
+shared : Code × Code → Code
+  before, meanwhile ↦ sequence [
       Mark 1,
       before,
       constant rax 1,
-      take_ticket rbp next_at rax,
-      compare_memory rax rbp count_at,
-      GoIf greater_equal 2,
-      push rax,
+      take_ticket r14 range_place rax,
+      range_ends,
+      GoIf above_equal 4,
+      push rcx,
       push rbp,
       load rdi rbp work_at,
-      load rcx rbp items_at,
-      load_scaled rsi rcx rax 3 24,
+      load rax rbp items_at,
+      load_scaled rsi rax rcx 3 24,
       share_it rsi,
       Address rdx "%broken",
       Call "%system_guarded",
@@ -103,10 +114,58 @@ shared : Code → Code
       load rdx rbp results_at,
       store_scaled rdx rcx 3 24 rax,
       Go 1,
+      Mark 4,
+      longest_range,
+      test_bits r8 r8,
+      GoIf equal 2,
+      move rax rsi,
+      range_ends,
+      move rdx rax,
+      move rax rsi,
+      back_half,
+      meanwhile,
+      compare_exchange r9 range_place r10,
+      GoIf not_equal 4,
+      store r14 range_place rdx,
+      Go 1,
       Mark 3,
       store r14 fault_index_place rcx,
+      zero rax,
+      store r14 range_place rax,
       Mark 2,
       give_back]
+
+longest_range = sequence [
+    zero r8,
+    load r11 rbp spreader_at,
+    move control r11,
+    load rbx rbp helpers_at,
+    block
+        (loop
+            (sequence [
+                load rax control range_place,
+                move rdx rax,
+                range_ends,
+                skip above_equal
+                    (sequence [
+                        subtract rax rcx,
+                        compare rax r8,
+                        skip below_equal (sequence [move r8 rax, move r9 control, move rsi rdx])]),
+                test_bits rbx rbx,
+                LeaveIf equal 1,
+                move control rbx,
+                load rcx rbp part_at,
+                multiply control rcx,
+                load rcx r11 region_place,
+                add control rcx,
+                subtract_constant control control_room,
+                subtract_constant rbx 1,
+                Leave 0]))]
+
+back_half = sequence [
+    move rsi rdx, subtract rsi rcx, add_constant rsi 1, shift_right rsi 1, move r10 rdx,
+    subtract r10 rsi, move rsi r10, shift_left r10 32, either_bits r10 rcx, shift_left rdx 32,
+    either_bits rdx rsi]
 
 population : Features → Code
   target  ↦ count_bits rax   when has target Popcnt
@@ -142,13 +201,8 @@ helper_count : Features → Code
               constant rax most_cores]),
       block
           (sequence [
-              load rcx rbp count_at,
-              load rdx rbp next_at,
-              subtract rcx rdx,
-              add_constant rcx 1,
-              compare rax rcx,
-              LeaveIf less_equal 0,
-              move rax rcx]),
+              move rdx rax, load rax r14 range_place, range_ends, subtract rax rcx,
+              add_constant rax 1, compare rdx rax, LeaveIf above 0, move rax rdx]),
       subtract_constant rax 1,
       store rbp helpers_at rax,
       give_back]
@@ -346,22 +400,23 @@ spread_with : Code × Code → Code
       load rax rdi 16,
       shift_right rax 1,
       push rax,
+      shift_left rax 32,
+      store r14 range_place rax,
       zero rax,
-      push rax,
       push rax,
       push rax,
       store r14 fault_place rax,
       read_clock,
       push rax,
+      push r14,
       constant rax 1,
       store r14 busy_place rax,
       Call "%share_first",
       block
           (sequence [
-              load rax rbp next_at, load rcx rbp count_at, compare rax rcx, LeaveIf greater_equal 0,
-              load rax r14 fault_place, test_bits rax rax, LeaveIf not_equal 0, Call "%helpers",
-              region_ready, load rax r14 part_place, store rbp part_at rax, each_helper start,
-              Call "%share"]),
+              load rax r14 range_place, range_ends, LeaveIf above_equal 0, load rax r14 fault_place,
+              test_bits rax rax, LeaveIf not_equal 0, Call "%helpers", region_ready,
+              load rax r14 part_place, store rbp part_at rax, each_helper start, Call "%share"]),
       each_helper wait,
       load r8 r14 fault_place,
       load r9 r14 fault_index_place,
@@ -714,3 +769,136 @@ pin_balanced : ℤ × Bool → Bool
                     (first, count),
                     (second, count)])
                 {room = [(0xF000, 0x10000), (0x1FF00, 0x70000)]}
+
+Sharing = Sharing {mine : ℤ, theirs : ℤ, bad : ℤ, is_helper : Bool, is_joined : Bool}
+
+law ran_shared
+  ∀ mine : 0‥5, theirs : 0‥9, is_helper : Bool, is_joined : Bool. ran_shared (Sharing {
+      mine,
+      theirs,
+      bad = -1,
+      is_helper,
+      is_joined})
+  ∀ mine : 1‥5, theirs : 0‥3, bad : 0‥4, is_joined : Bool. ran_shared (Sharing {
+      mine,
+      theirs,
+      bad,
+      is_helper = True,
+      is_joined})   when bad < mine
+
+ran_shared : Sharing → Bool
+  h ↦ laid_out (sharing_pieces h) 0x1000 ▷ (fill, places, _ ↦ fill places ▷ (
+      image ↦ find places "%share" ▷ (
+          Some at ↦ called (Program image 0x1000 []) (before_sharing h) at 40000 ▷ (
+              Done after ↦ model.register after rsp = 0x10000
+                  ∧ is_spent after (own_block h)
+                  ∧ every (range 0 (h.mine + h.theirs - 1)) (at ↦
+                      (
+                                  model.word_at after (seen_items + 8 * at),
+                                  model.word_at after (made_items + 24 + 8 * at))
+                              = (Some 1, Some (item_shared at + 6000))
+                          ∨ h.bad ≥ 0 ∧ at ≥ h.bad)
+                  ∧ (h.bad < 0 ▷ (
+                      True  ↦ is_spent after (other_block h);
+                      False ↦ model.word_at after (own_block h + fault_index_place) = Some h.bad
+                          ∧ model.word_at after (seen_items + 8 * h.bad) = Some 1));
+              _          ↦ False);
+          None    ↦ False);
+      ✗ _   ↦ False))
+
+is_spent : Cpu × ℤ → Bool
+  after, block ↦ model.word_at after (block + range_place) ▷ (
+      Some word ↦ word mod 2^32 ≥ word / 2^32;
+      None      ↦ False)
+
+seen_items  = 0x50000
+made_items  = 0x60000
+given_items = 0x81000
+first_block = 0x20000
+next_block  = 0x30000
+shared_page = 0x90000
+
+own_block : Sharing → ℤ
+  h ↦ h.is_helper ▷ (True ↦ next_block; False ↦ first_block)
+
+other_block : Sharing → ℤ
+  h ↦ h.is_helper ▷ (True ↦ first_block; False ↦ next_block)
+
+item_shared : ℤ → ℤ
+  at ↦ 2 * at + 1
+
+sharing_pieces : Sharing → List Piece
+  h ↦ [
+      fixed_piece "%share" (shared Nothing (h.is_joined ▷ (
+          True  ↦ sequence [
+              push rax,
+              push rcx,
+              push rdx,
+              push r8,
+              taken_by_another (other_block h),
+              pop r8,
+              pop rdx,
+              pop rcx,
+              pop rax];
+          False ↦ Nothing))),
+      fixed_piece "%broken" give_back,
+      fixed_piece "%system_guarded"
+          (sequence [
+              constant rcx seen_items,
+              load_scaled rax rcx rsi 2 (-4),
+              add_constant rax 1,
+              store_scaled rcx rsi 2 (-4) rax,
+              load rcx rdi 0,
+              compare rcx rsi,
+              skip not_equal (store r14 fault_place rsi),
+              push rsi,
+              h.is_joined ▷ (True ↦ taken_by_another (other_block h); False ↦ Nothing),
+              pop rsi,
+              offset_address rax rsi 6000,
+              constant rcx 0xBAD,
+              constant rdx 0xBAD,
+              constant rdi 0xBAD,
+              constant rsi 0xBAD,
+              constant rbp 0xBAD,
+              give_back])]
+
+taken_by_another : ℤ → Code
+  block ↦ sequence [
+      constant r8 block,
+      constant rax 1,
+      take_ticket r8 range_place rax,
+      range_ends,
+      skip above_equal
+          (sequence [
+              constant rdx seen_items,
+              load_scaled rax rdx rcx 3 0,
+              add_constant rax 1,
+              store_scaled rdx rcx 3 0 rax,
+              constant rdx made_items,
+              doubled rax rcx 1,
+              add_constant rax 6000,
+              store_scaled rdx rcx 3 24 rax])]
+
+before_sharing : Sharing → Cpu
+  h ↦ (model.idle [(rsp, 0x10000), (rbp, shared_page), (r13, 0x90000000), (r14, own_block h)]
+      ([
+              (own_block h + heap_words, 0x100),
+              (own_block h + fault_place, 0),
+              (own_block h + fault_index_place, 0),
+              (own_block h + own_place, 0),
+              (own_block h + range_place, h.mine * 2^32),
+              (other_block h + range_place, h.mine + (h.mine + h.theirs) * 2^32),
+              (first_block + region_place, control_room),
+              (shared_page + work_at, 0x80000),
+              (shared_page + items_at, given_items),
+              (shared_page + results_at, made_items),
+              (shared_page + helpers_at, 1),
+              (shared_page + part_at, next_block),
+              (shared_page + spreader_at, first_block),
+              (0x80000, item_shared h.bad)]
+          ⧺ flatten
+              (map (range 0 (h.mine + h.theirs - 1)) (at ↦ [
+                  (seen_items + 8 * at, 0),
+                  (made_items + 24 + 8 * at, 0),
+                  (given_items + 24 + 8 * at, item_shared at)]))))
+      {room = [(0xF000, 0x10000)]}

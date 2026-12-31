@@ -127,6 +127,10 @@
   it.
 - `upper` and `lower` take about a sixth of the cycles on long texts in
   release builds.
+- `map∥` gives every core its own part of the list, and a core that is done
+  takes half of the longest part that is left. Cores no longer wait for each
+  other to fetch the next item, so 200,000 very small pieces of work take 27%
+  less time. Uneven work is shared as well as before.
 
 ## 0.3.0
 
