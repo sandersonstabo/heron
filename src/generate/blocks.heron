@@ -1,16 +1,19 @@
 gives with_blocks, expand, uses_blocks, algorithm, BlockMode ⊎, block_selector, use_blocks
 
 use core/alive (mentioned, is_live)
+use core/evaluate (Data, evaluated)
+use core/ledger (quiet_run)
 use core/rename (top_number)
 use core/term
 use data/table
 use data/list (any, contains)
 use generate/vectors
+use std/data/bits (bytes_turned_around, count_ones, gathered, leading_zeros, spread, trailing_zeros)
 use machine/code
 use machine/encode
 use machine/vector
 use generate/profile (Build, Profile)
-use machine/features (has, Feature, Features)
+use machine/features (all_features, fast_pdep, features, has, x86_64, Feature, Features)
 
 BlockMode      = ForTarget ⊎ WithBlocks ⊎ WithoutBlocks
 block_selector = "block_instructions@std/data/blocks"
@@ -37,6 +40,11 @@ prepared : Def × Features → Def
       d {body = Set result (Prim "%text_position" (map d.params (v ↦ Var v))) (Give [Var result])}
       when d.name = "position@std/text/text" ∧ #d.params = 3
       where result = top_number d + 1
+  d, target  ↦ d.params ▷ (
+      v ∷ rest ↦ d {body = bit_body w is_small v rest (top_number d + 1)};
+      []       ↦ d)
+      when w ≠ ""
+      where (w, is_small) = bit_operation d.name target
   d, target  ↦ d.name ▷ (
       "permuted@std/data/blocks" ↦ packed d "%permuted" d.params when wide;
       "windows@std/data/blocks"  ↦ packed d "%windows" d.params when wide;
@@ -49,6 +57,65 @@ prepared : Def × Features → Def
       when has target Avx512bw
       where wide = has target Avx512vbmi
   d, _       ↦ d
+
+bit_operation : Text × Features → Text × Bool
+  "count_ones@std/data/bits", target      ↦ ("%ones", True)         when has target Popcnt
+  "trailing_zeros@std/data/bits", target  ↦ ("%low_zeros", True)    when has target Bmi1
+  "leading_zeros@std/data/bits", target   ↦ ("%high_zeros", True)   when has target Lzcnt
+  "bytes_turned_around@std/data/bits", _  ↦ ("%swapped", False)
+  "spread@std/data/bits", target          ↦ ("%spread", False)      when fast_pdep target
+  "gathered@std/data/bits", target        ↦ ("%gathered", False)    when fast_pdep target
+  _, _  ↦ ("", False)
+
+bit_body : Text × Bool × ℤ × List ℤ × ℤ → Term
+  w, is_small, v, rest, n ↦
+      Set made (Math w (Var v) (rest ▷ (m ∷ _ ↦ Var m; [] ↦ Word 1))) (is_small ▷ (
+          True  ↦ Set (made + 2) (Prim "%tag_word" [Var made]) (Give [Var (made + 2)]);
+          False ↦ Give [Var made]))
+      where made = n + (n + 1) mod 2
+
+law bit_operation
+  ∀ which : 0‥5, a : Word, b : Word, level : 0‥2.
+      swapped_answer name (bit_operation name (levels level)) (residue a) (residue b)
+          = (level = 0 ∧ which ≠ 3 ▷ (
+              True  ↦ None;
+              False ↦ Some (which ▷ (
+                  0 ↦ small (count_ones a);
+                  1 ↦ small (trailing_zeros a);
+                  2 ↦ small (leading_zeros a);
+                  3 ↦ residue (bytes_turned_around a);
+                  4 ↦ residue (spread a b);
+                  _ ↦ residue (gathered a b)))))
+      where name   = nth_bit_function which ⧺ "@std/data/bits",
+            levels = (n ↦ n ▷ (
+                0 ↦ x86_64;
+                1 ↦ features [Popcnt, Lzcnt, Bmi1, Bmi2];
+                _ ↦ features all_features))
+
+Word = ℤ mod 2^64
+
+nth_bit_function : ℤ → Text
+  0  ↦ "count_ones"
+  1  ↦ "trailing_zeros"
+  2  ↦ "leading_zeros"
+  3  ↦ "bytes_turned_around"
+  4  ↦ "spread"
+  _  ↦ "gathered"
+
+swapped_answer : Text × (Text × Bool) × ℤ × ℤ → Maybe ℤ
+  _, ("", _), _, _           ↦ None
+  name, (w, is_small), a, b  ↦ evaluated (put Empty name d) name [Number a, Number b] quiet_run ▷ (
+      ([Number x], _) ↦ Some (x mod 2^64);
+      _               ↦ None;
+      ✗ _             ↦ None)
+      where d = Def {
+                name,
+                params = [3, 5],
+                results = 1,
+                fails = False,
+                closed = False,
+                raw = True,
+                body = bit_body w is_small 3 [5] 6}
 
 packed : Def × Text × List ℤ → Def
   d, primitive, arrays ↦ d {body = Join next [] d.body guarded}
