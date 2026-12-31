@@ -1,21 +1,51 @@
 gives variant_name, variant_of, is_variant, filling
 
 use check/type (integer, words, Type)
+use core/layout (item_type, layout_of)
 use data/list
 use data/table
 use std/text/text (split_once, characters)
 use std/data/list (zip)
 use syntax/tree (has_equality)
 
-variant_name : Text × List Text × Table Type → Text
-  w, params, table ↦ map (keep params has_equality) (p ↦ mark_of (find table p)) ▷ (marks ↦
+variant_name : Text × List Text × Type × Table Type → Text
+  w, params, t, table ↦ map (marked_params params t) (p ↦ mark_of p t (find table p)) ▷ (marks ↦
       every marks (mark ↦ mark = "a") ▷ (True ↦ w; False ↦ w ⧺ "#" ⧺ join marks ""))
 
-mark_of : Maybe Type → Text
-  Some (Con "ℤ" _)      ↦ "n"
-  Some (Range _ _)      ↦ "n"
-  Some (Con "Text" [])  ↦ "t"
-  _                     ↦ "a"
+marked_params : List Text × Type → List Text
+  params, t ↦ keep params (p ↦ has_equality p ∨ is_packed_by p t)
+
+is_packed_by : Text × Type → Bool
+  p, Con "Array" (Rigid w ∷ _)  ↦ p = w
+  p, Con _ ts                   ↦ any ts (t ↦ is_packed_by p t)
+  p, Fun a b _ _                ↦ is_packed_by p a ∨ is_packed_by p b
+  _, _                          ↦ False
+
+mark_of : Text × Type × Maybe Type → Text
+  p, t, Some found            ↦ layout_mark found (has_equality p)
+      when is_packed_by p t ∧ layout_mark found (has_equality p) ≠ ""
+  p, _, _                     ↦ "a"   when ¬ has_equality p
+  _, _, Some (Con "ℤ" _)      ↦ "n"
+  _, _, Some (Range _ _)      ↦ "n"
+  _, _, Some (Con "Text" [])  ↦ "t"
+  _, _, _                     ↦ "a"
+
+layout_mark : Type × Bool → Text
+  Con "F64" [], False    ↦ "r"
+  Modulo n, is_compared  ↦ n = 2^64 ▷ (
+      True  ↦ is_compared ▷ (True ↦ ""; False ↦ "w");
+      False ↦ narrow_mark (layout_of (Modulo n)))
+  Range low high, _      ↦ narrow_mark (layout_of (Range low high))
+  _, _                   ↦ ""
+
+narrow_mark : ℤ → Text
+  4  ↦ "b"
+  5  ↦ "c"
+  6  ↦ "d"
+  7  ↦ "e"
+  8  ↦ "f"
+  9  ↦ "g"
+  _  ↦ ""
 
 is_variant : Text → Bool
   w ↦ variant_of w ≠ None
@@ -26,39 +56,86 @@ variant_of : Text → Maybe (Text × Text)
       _                  ↦ None)
 
 is_mark : Char → Bool
-  c ↦ c = 'n' ∨ c = 't' ∨ c = 'a'
+  c ↦ c = 'n' ∨ c = 't' ∨ c = 'r' ∨ c = 'w' ∨ c ∈ 'a'‥'g'
 
-filling : List Text × Text → Table Type
-  params, marks ↦ fold (zip (keep params has_equality) (characters marks)) Empty (table, (p, mark) ↦
-      mark ▷ ('n' ↦ put table p integer; 't' ↦ put table p words; _ ↦ table))
+filling : List Text × Type × Text → Table Type
+  params, t, marks ↦
+      fold (zip (marked_params params t) (characters marks)) Empty (table, (p, mark) ↦ mark ▷ (
+          'a' ↦ table;
+          'n' ↦ put table p integer;
+          't' ↦ put table p words;
+          'r' ↦ put table p (Con "F64" []);
+          'w' ↦ put table p (Modulo (2^64));
+          _   ↦ put table p (item_type (code mark - code 'b' + 4) integer)))
 
 law variant_name
-  ∀ a : 0‥2, b : 0‥2, c : 0‥2. variant_name "find" params (table [a, b, c]) = (a = 2 ∧ c = 2 ▷ (
-      True  ↦ "find";
-      False ↦ "find#" ⧺ marked a ⧺ marked c))
-      where params = ["K=", "V", "L="],
-            types  = (n ↦ n ▷ (0 ↦ integer; 1 ↦ words; _ ↦ Con "List" [integer])),
-            table  = (ns ↦ fold (zip params ns) Empty (found, (p, n) ↦ put found p (types n))),
-            marked = (n ↦ n ▷ (0 ↦ "n"; 1 ↦ "t"; _ ↦ "a"))
+  ∀ a : 0‥4, b : 0‥4, c : 0‥4.
+      variant_name "find" params sign (table [a, b, c]) = (a > 2 ∧ b < 2 ∧ c > 2 ▷ (
+          True  ↦ "find";
+          False ↦ "find#" ⧺ compared a ⧺ stored b ⧺ compared c))
+      where params   = ["K=", "V", "L="],
+            table    =
+                (ns ↦ fold (zip params ns) Empty (found, (p, n) ↦ put found p (some_type n))),
+            compared = (n ↦ n ▷ (0 ↦ "n"; 1 ↦ "t"; 2 ↦ "n"; _ ↦ "a")),
+            stored   = (n ↦ n ▷ (2 ↦ "b"; 3 ↦ "r"; 4 ↦ "w"; _ ↦ "a"))
+
+law filling
+  ∀ i : 0‥12, is_compared : Bool, nested : Bool.
+      layout_of (filled_by (variant_name "f" [p] t (put Empty p (kind i)))) = kept_layout
+      where p           = is_compared ▷ (True ↦ "V="; False ↦ "V"),
+            kind        = (j ↦ j ▷ (
+                0  ↦ Range (Some 0) (Some 255);
+                1  ↦ Range (Some 0) (Some 256);
+                2  ↦ Range (Some 9) (Some 65536);
+                3  ↦ Range (Some (-1)) (Some 127);
+                4  ↦ Range (Some (-1)) (Some 128);
+                5  ↦ Range (Some (-32769)) (Some 0);
+                6  ↦ Range (Some 0) (Some (2^32));
+                7  ↦ Range (Some 0) None;
+                8  ↦ Modulo 256;
+                9  ↦ Modulo (2^32);
+                10 ↦ Modulo 2305843009213693952;
+                11 ↦ Modulo (2^64);
+                _  ↦ Con "F64" [])),
+            t           = nested ▷ (
+                True  ↦ Con "Maybe" [Con "Array" [Rigid p]];
+                False ↦ Con "Array" [Rigid p]),
+            filled_by   = (name ↦ variant_of name ▷ (
+                Some (_, marks) ↦ find (filling [p] t marks) p ▷ (Some u ↦ u; None ↦ integer);
+                None            ↦ integer)),
+            kept_layout = i > 10 ∧ is_compared ▷ (True ↦ 0; False ↦ layout_of (kind i))
 
 law variant_of
-  ∀ a : 0‥2, c : 0‥2. variant_of (variant_name "find" params (table a c)) ▷ (
-      Some (base, marks) ↦ base = "find" ∧ filling params marks = known a c;
-      None               ↦ a = 2 ∧ c = 2)
-      where params = ["K=", "V", "L="],
-            types  = (n ↦ n ▷ (0 ↦ Range (Some 0) (Some 9); 1 ↦ words; _ ↦ Con "F64" [])),
-            table  = (x, y ↦ put (put Empty "K=" (types x)) "L=" (types y)),
-            place  = (found, p, n ↦ n ▷ (
-                0 ↦ put found p integer;
-                1 ↦ put found p words;
-                _ ↦ found)),
-            known  = (x, y ↦ place (place Empty "K=" x) "L=" y)
+  ∀ a : 0‥4, b : 0‥4, c : 0‥4. variant_of
+          (variant_name "find" params sign
+              (put (put (put Empty "K=" (some_type a)) "V" (some_type b)) "L=" (some_type c)))
+      ▷ (
+          Some (base, marks) ↦ base = "find" ∧ filling params sign marks = known;
+          None               ↦ a > 2 ∧ b < 2 ∧ c > 2)
+      where params   = ["K=", "V", "L="],
+            place    = (found, p, wanted ↦ wanted ▷ (Some t ↦ put found p t; None ↦ found)),
+            compared = (n ↦ n ▷ (0 ↦ Some integer; 1 ↦ Some words; 2 ↦ Some integer; _ ↦ None)),
+            stored   = (n ↦ n ▷ (
+                2 ↦ Some (Range (Some 0) (Some 255));
+                3 ↦ Some (some_type 3);
+                4 ↦ Some (some_type 4);
+                _ ↦ None)),
+            known    =
+                place (place (place Empty "K=" (compared a)) "V" (stored b)) "L=" (compared c)
 
 law is_variant
-  ∀ a : 0‥2, c : 0‥2, inner : 0‥2, id : 0‥20. is_variant
-          (name a c ⧺ (inner ▷ (0 ↦ ""; 1 ↦ step; _ ↦ step ⧺ step)))
-      = (inner = 0 ∧ (a < 2 ∨ c < 2))
-      where types = (n ↦ n ▷ (0 ↦ integer; 1 ↦ words; _ ↦ Con "F64" [])),
-            step  = "\\" ⧺ decimal id,
-            name  = (x, y ↦
-                variant_name "find" ["K=", "L="] (put (put Empty "K=" (types x)) "L=" (types y)))
+  ∀ a : 0‥4, b : 0‥4, inner : 0‥2, id : 0‥20. is_variant
+          (name ⧺ (inner ▷ (0 ↦ ""; 1 ↦ step; _ ↦ step ⧺ step)))
+      = (inner = 0 ∧ (a < 3 ∨ b > 1))
+      where step = "\\" ⧺ decimal id,
+            name = variant_name "find" ["K=", "V"] sign
+                (put (put Empty "K=" (some_type a)) "V" (some_type b))
+
+sign = Fun (Con "Array" [Rigid "V", Con "List" [Rigid "K="]]) (Rigid "L=") [] False
+
+some_type : ℤ → Type
+  0  ↦ integer
+  1  ↦ words
+  2  ↦ Range (Some 0) (Some 9)
+  3  ↦ Con "F64" []
+  _  ↦ Modulo (2^64)
