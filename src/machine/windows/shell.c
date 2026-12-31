@@ -117,7 +117,7 @@ static void traced(const char *w, Word a, Word b) {
 #define TRACED(f)
 #define traced(a, b, c)
 #endif
-typedef struct { Handle handle; Kind kind; int appends, restart; uint32_t held; char holds[4]; char *memory; Word size, at; int quiet, overlaps, asked, family, partner; Overlapped work; uint64_t count; Watched *folders[64]; int folder_count; } File;
+typedef struct { Handle handle; Kind kind; int appends, restart; uint32_t held; char holds[4]; char *memory; Word size, at; int quiet, overlaps, asked, family, partner; Overlapped work; uint64_t count; Watched *folders[64]; int folder_count; Handle folder_lock; } File;
 typedef struct { char *start; size_t length; } Region;
 
 void heron_enter(void *, void *);
@@ -354,7 +354,7 @@ static Word descriptor_in(const char *path) {
 }
 
 static Word wide_path(const char *path, Wide *out) {
-  static const char null_device[] = "/dev/null", own[] = "/proc/self/exe";
+  static const char null_device[] = "/dev/null", own[] = "/proc/self/exe", self[] = "/proc/self";
   if (!*path) return NOENT;
   if (same(path, null_device)) {
     static const Wide name[] = u"\\\\.\\NUL";
@@ -375,7 +375,7 @@ static Word wide_path(const char *path, Wide *out) {
     memcpy(out + size, u"\\drivers\\etc\\hosts", 40);
     return 0;
   }
-  if (same(path, own)) return GetModuleFileNameW(0, out, PATH_ROOM) ? 0 : failure();
+  if (same(path, own) || same(path, self)) return GetModuleFileNameW(0, out, PATH_ROOM) ? 0 : failure();
   Wide *plain = VirtualAlloc(0, PATH_ROOM * 2, COMMIT | RESERVE, READ_WRITE);
   if (!plain) return NOMEM;
   if (path[0] == '/' && path[1] && path[2] == ':') path++;
@@ -464,6 +464,8 @@ static Word closed(Word number) {
   Handle handle = file->handle;
   if (file->memory) VirtualFree(file->memory, 0, RELEASE);
   file->memory = 0;
+  if (file->folder_lock) CloseHandle(file->folder_lock);
+  file->folder_lock = 0;
   file->kind = Free;
   return !handle || CloseHandle(handle) ? 0 : failure();
 }
@@ -566,7 +568,7 @@ static Word write_to(Word number, const char *from, Word size, Word at) {
 
 static uint32_t mode_of(uint32_t attributes, uint32_t tag) {
   if (attributes & 0x400 && (tag == 0xA000000C || tag == 0xA0000003)) return 0120777;
-  return attributes & 16 ? 040755 : attributes & 1 ? 0100555 : 0100755;
+  return attributes & 16 ? 040700 : attributes & 1 ? 0100500 : 0100700;
 }
 
 typedef struct { uint32_t mode, links, volume; Word size, number, read, written, changed, made; } Facts;
@@ -817,10 +819,30 @@ static Word link_read(const char *path, char *to, Word room) {
   return result;
 }
 
+static void letters_put(Wide *, const char *, Word, Word);
+static Word folder_locked(File *file, Word how) {
+  if (file->folder_lock) CloseHandle(file->folder_lock);
+  file->folder_lock = 0;
+  if (how & 8) return 0;
+  uint32_t info[13];
+  Wide name[64];
+  if (!GetFileInformationByHandle(file->handle, info)) return failure();
+  letters_put(name, "Local\\heron-lock", info[7], info[11]);
+  int length = 0;
+  while (name[length]) length++;
+  letters_put(name + length, "", info[12], 0);
+  Handle lock = CreateEventW(0, 1, 0, name);
+  if (!lock) return failure();
+  if (GetLastError() == 183) { CloseHandle(lock); return AGAIN; }
+  file->folder_lock = lock;
+  return 0;
+}
+
 static Word file_locked(Word number, Word how) {
   File *file = file_at(number);
   uint64_t place[4] = {0, 0, 0xFFFFFFFF00000000, 0};
   if (!file) return BADF;
+  if (file->kind == Folder) return folder_locked(file, how);
   place[2] = (uint64_t)0x7FFFFFFF << 32;
   if (how & 8) return UnlockFileEx(file->handle, 0, 1, 0, place) || GetLastError() == 158 ? 0 : failure();
   UnlockFileEx(file->handle, 0, 1, 0, place);

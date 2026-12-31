@@ -357,6 +357,35 @@ static Word signals_taken(char *to, Word room) {
   return AGAIN;
 }
 
+static int still_written(Watched *one, uint32_t *event) {
+  Wide *path = VirtualAlloc(0, PATH_ROOM * 2, COMMIT | RESERVE, READ_WRITE);
+  if (!path) return 0;
+  uint32_t length = GetFinalPathNameByHandleW(one->folder, path, PATH_ROOM, 0);
+  int written = 0;
+  if (length && length + event[2] / 2 + 2 < PATH_ROOM) {
+    path[length] = '\\';
+    memcpy(path + length + 1, event + 3, event[2]);
+    path[length + 1 + event[2] / 2] = 0;
+    Handle handle = CreateFileW(path, 0x80000000, 5, 0, 3, 0x02000000, 0);
+    written = handle == INVALID && GetLastError() == 32;
+    if (handle != INVALID) CloseHandle(handle);
+  }
+  VirtualFree(path, 0, RELEASE);
+  return written;
+}
+
+static uint32_t told_by(Watched *one) {
+  uint32_t size, told = 0;
+  if (!GetOverlappedResult(one->folder, &one->work, &size, 0) || !size) return 8;
+  for (uint32_t at = 0;;) {
+    uint32_t *event = (uint32_t *)((char *)one->room + at);
+    if (event[1] == 1 || event[1] == 3) told |= still_written(one, event) ? 0x100 : 8;
+    else told |= event[1] == 2 ? 0x200 : 0x80;
+    if (!event[0]) return told & ~0x100u ? told & ~0x100u : 0x100;
+    at += event[0];
+  }
+}
+
 static Word special_read(Word number, File *file, char *to, Word room) {
   uint32_t done = 0;
   if (file->kind == Unmade) {
@@ -396,7 +425,7 @@ static Word special_read(Word number, File *file, char *to, Word room) {
         if (WaitForSingleObject(one->work.event, 0) != 0) continue;
         if (used + 16 > room) break;
         uint32_t *event = (uint32_t *)(to + used);
-        event[0] = i + 1, event[1] = 8, event[2] = event[3] = 0;
+        event[0] = i + 1, event[1] = told_by(one), event[2] = event[3] = 0;
         used += 16;
         ResetEvent(one->work.event);
         ReadDirectoryChangesW(one->folder, one->room, sizeof one->room, 0, 0x1B, 0, &one->work, 0);
