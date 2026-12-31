@@ -5498,6 +5498,14 @@ Group: commands
 
 Fix: leave `--target` out to run the program here, or use `heron build --target=...` and take the program to a computer with that system.
 
+## TARGET_LIBRARY
+
+Group: commands
+
+`heron build --library` writes an ELF object and a shared library, which Linux programs can load. Windows and macOS programs cannot.
+
+Fix: add `--target=linux-x86-64`, or use `heron build --target=...` without `--library` to make a program for the other system.
+
 ## TARGET_UNKNOWN
 
 Group: commands

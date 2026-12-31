@@ -15,7 +15,7 @@ api = c⟦
 ⟧
 ```
 
-Run `heron build --library labels.heron out`. It writes `out/labels.h`, `out/labels.o` and `out/liblabels.so`. Omit the directory to write them here. Heron supplies its own object writer and linker. An export alone needs no `main`, C tools or `heron.native`. Use `--profile=release` for optimisation and `--features=x86-64` for a portable x86-64 build.
+Run `heron build --library labels.heron out`. It writes `out/labels.h`, `out/labels.o` and `out/liblabels.so`. Omit the directory to write them here. Heron supplies its own object writer and linker. An export alone needs no `main`, C tools or `heron.native`. Use `--profile=release` for optimisation and `--features=x86-64` for a portable x86-64 build. The result is for Linux. On Windows or a Mac, add `--target=linux-x86-64`.
 
 For example, save this caller as `client.c`.
 

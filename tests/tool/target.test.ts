@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { compiler, new_path, run, write_files } from "../heron.ts";
@@ -28,4 +28,15 @@ test("an unused feature has no startup or size cost", () => {
     return readFileSync(output);
   };
   expect(compiled("avx512er").equals(compiled("x86-64"))).toBe(true);
+});
+
+test("a library for C is refused for the systems that cannot load it", () => {
+  const source = join(import.meta.dirname, "../native/exports/notes.heron");
+  for (const target of ["windows-x86-64", "mac-arm64"]) {
+    const output = new_path("library");
+    const result = run(compiler(), "", "build", "--json", "--target=" + target, "--library", source, output);
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stderr)).toMatchObject([{ code: "TARGET_LIBRARY" }]);
+    expect(existsSync(output)).toBe(false);
+  }
 });
