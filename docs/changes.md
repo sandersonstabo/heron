@@ -25,6 +25,15 @@
   debug build after an edit went from 1.8 to about 0.4 seconds, a check from
   0.85 to 0.1. Edited laws and a changed list of imported names no longer
   start from scratch either.
+- Loops look once whether their whole numbers are small and then only watch
+  for overflow, where they used to look at every number at every step. Numbers
+  the compiler can bound, such as a counter that runs towards a limit, are not
+  watched at all. Counting loops run about 2.4 times as fast, loops that read
+  an array of `ℤ` 2.2 times and loops that change a record 1.9 times.
+- A choice between two short calculations in a loop no longer jumps, so it
+  costs the same whether the outcome is easy to predict or not.
+- Functions start at multiples of 16 bytes. Where a function landed could make
+  the same instructions take 50% longer.
 - Loops over arrays look at the array once instead of at every step. This now
   also holds for arrays of `F64`, 64-bit words and secrets, and for loops
   inside loops. A loop that changes every number of an `F64` array runs about
