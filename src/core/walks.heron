@@ -1,0 +1,176 @@
+gives walked_twice
+
+use core/alive (alive, is_live, made_in, moved_labels)
+use core/edges (argument, gotos)
+use core/rename (renamed, top_number, width_of)
+use core/term
+use data/list
+use data/slots
+use machine/encode (equal)
+
+Walks = Walks {top : ℤ, lent : Slots (List Bool)}
+
+largest_walk = 80
+largest_copy = 12
+
+walked_twice : Def × List Bool → Def × Slots (List Bool)
+  d, flags ↦ copied (alive d.body) (Walks {top = top_number d, lent = Vacant}) flags ▷ (body, w ↦
+      (d {body = body}, w.lent))
+
+copied : Term × Walks × List Bool → Term × Walks
+  Loops [Stage l vs body] (Goto k xs), w, flags  ↦
+      first_walked l vs body xs (l = 0 ▷ (True ↦ flags; False ↦ [])) ▷ (
+          Some (p, x) ↦ with_copy l vs body xs p x w
+              when is_kept_beyond body x ∨ fits body largest_copy;
+          _           ↦ (Loops [Stage l vs inner] (Goto l xs), after)
+              where (inner, after) = copied body w flags)
+      when l = k ∧ fits body largest_walk
+  Loops blocks t, w, flags            ↦ (Loops (reverse stages) rest, after)
+      where (stages, next) = fold blocks ([], w) ((done, n), Stage l vs body ↦
+                copied body n flags ▷ (inner, m ↦ (Stage l vs inner ∷ done, m))),
+            (rest, after)  = copied t next flags
+  Set v op t, w, flags                ↦ (Set v op rest, after)
+      where (rest, after) = copied t w flags
+  Mind care t, w, flags               ↦ (Mind care rest, after)
+      where (rest, after) = copied t w flags
+  Alive live t, w, flags              ↦ (Alive live rest, after)
+      where (rest, after) = copied t w flags
+  Invoke vs f xs failing t, w, flags  ↦ (Invoke vs f xs handler rest, after)
+      where (handler, next) = failing ▷ (
+                Some (v, other) ↦ copied other w flags ▷ (found, n ↦ (Some (v, found), n));
+                None            ↦ (None, w)),
+            (rest, after)   = copied t next flags
+  Branch ask a b, w, flags            ↦ (Branch ask yes no, after)
+      where (yes, next) = copied a w flags,
+            (no, after) = copied b next flags
+  Join l vs a b, w, flags             ↦ (Join l vs first second, after)
+      where (first, next)   = copied a w flags,
+            (second, after) = copied b next flags
+  t, w, _                             ↦ (t, w)
+
+fits : Term × ℤ → Bool
+  t, room ↦ room_after t room > 0
+
+room_after : Term × ℤ → ℤ
+  _, room                       ↦ 0   when room ≤ 0
+  Set _ _ t, room               ↦ room_after t (room - 1)
+  Mind _ t, room                ↦ room_after t (room - 1)
+  Alive _ t, room               ↦ room_after t room
+  Invoke _ _ _ failing t, room  ↦ room_after t (failing ▷ (
+      Some (_, other) ↦ room_after other (room - 1);
+      None            ↦ room - 1))
+  Branch _ a b, room            ↦ room_after b (room_after a (room - 1))
+  Join _ _ a b, room            ↦ room_after b (room_after a (room - 1))
+  Loops _ _, _                  ↦ 0
+  _, room                       ↦ room - 1
+
+first_walked : ℤ × List ℤ × Term × List Atom × List Bool → Maybe (ℤ × ℤ)
+  l, vs, body, xs, flags ↦ gotos l body ▷ ([] ↦ None; edges ↦ first_in vs edges body vs xs flags)
+
+first_in : List ℤ × List (List Atom) × Term × List ℤ × List Atom × List Bool → Maybe (ℤ × ℤ)
+  vs, edges, body, p ∷ ps, Var x ∷ xs, lent  ↦ is_pointer p
+          ∧ is_pointer x
+          ∧ ¬ starts_with_yes lent
+          ∧ is_walk edges vs p (parts_of p body)
+      ▷ (True ↦ Some (p, x); False ↦ first_in vs edges body ps xs (rest_of lent))
+  vs, edges, body, _ ∷ ps, _ ∷ xs, lent      ↦ first_in vs edges body ps xs (rest_of lent)
+  _, _, _, _, _, _                           ↦ None
+
+starts_with_yes : List Bool → Bool
+  True ∷ _  ↦ True
+  _         ↦ False
+
+rest_of : List Bool → List Bool
+  _ ∷ rest  ↦ rest
+  []        ↦ []
+
+is_walk : List (List Atom) × List ℤ × ℤ × Slots 𝟙 → Bool
+  edges, vs, p, inside ↦ every edges (args ↦ argument p vs args ▷ (
+          Var w ↦ slot_for inside w ≠ None;
+          _     ↦ False))
+      ∧ any edges (args ↦ argument p vs args ≠ Var p)
+
+parts_of : ℤ × Term → Slots 𝟙
+  p, t ↦ parts_in t (with_slot Vacant p ())
+
+parts_in : Term × Slots 𝟙 → Slots 𝟙
+  Set v (Read (Var a) _ _) t, found  ↦ parts_in t (is_pointer v ∧ slot_for found a ≠ None ▷ (
+      True  ↦ with_slot found v ();
+      False ↦ found))
+  Set _ _ t, found                   ↦ parts_in t found
+  Mind _ t, found                    ↦ parts_in t found
+  Alive _ t, found                   ↦ parts_in t found
+  Invoke _ _ _ failing t, found      ↦ parts_in t (failing ▷ (
+      Some (_, other) ↦ parts_in other found;
+      None            ↦ found))
+  Branch _ a b, found                ↦ parts_in b (parts_in a found)
+  Join _ _ a b, found                ↦ parts_in a (parts_in b found)
+  _, found                           ↦ found
+
+with_copy : ℤ × List ℤ × Term × List Atom × ℤ × ℤ × Walks → Term × Walks
+  l, vs, body, xs, p, x, w ↦ (
+      is_kept_beyond body x ▷ (
+          True  ↦ lent;
+          False ↦ Set asked (Prim "%is_shared" [Var x])
+              (Branch (Compare equal (Var asked) (Word 3)) lent loop)),
+      Walks {top = after + 2, lent = with_slot w.lent (l + offset) (map vs (v ↦ v = p))})
+      where asked         = w.top + 1,
+            offset        = w.top + 2,
+            loop          = Loops [Stage l vs body] (Goto l xs),
+            local         = made_in loop Vacant,
+            by            = (v ↦ slot_for local v = None ▷ (True ↦ v; False ↦ v + offset)),
+            moved         = renamed loop by (moved_labels loop offset),
+            next          = width_of moved offset,
+            (lent, after) = moved ▷ (
+                Loops [Stage k ps inner] start ↦ leaving inner
+                        (Leaving {
+                            label = k,
+                            held = x,
+                            inside = parts_of (p + offset) inner,
+                            joins = Vacant})
+                        next
+                    ▷ (kept, n ↦ (Loops [Stage k ps kept] start, n));
+                t                              ↦ (t, next))
+
+is_kept_beyond : Term × ℤ → Bool
+  Alive live _, x  ↦ is_live live x
+  _, _             ↦ False
+
+Leaving = Leaving {label : ℤ, held : ℤ, inside : Slots 𝟙, joins : Slots 𝟙}
+
+leaving : Term × Leaving × ℤ → Term × ℤ
+  Set v op t, w, n                ↦ (Set v op rest, after)    where (rest, after) = leaving t w n
+  Mind care t, w, n               ↦ (Mind care rest, after)   where (rest, after) = leaving t w n
+  Alive _ t, w, n                 ↦ leaving t w n
+  Invoke vs f xs failing t, w, n  ↦ (Invoke vs f xs handler rest, after)
+      where (handler, next) = failing ▷ (
+                Some (v, other) ↦ leaving other w n ▷ (found, m ↦ (Some (v, found), m));
+                None            ↦ (None, n)),
+            (rest, after)   = leaving t w next
+  Branch ask a b, w, n            ↦ (Branch ask yes no, after)
+      where (yes, next) = leaving a w n,
+            (no, after) = leaving b w next
+  Join l vs a b, w, n             ↦ (Join l vs first second, after)
+      where (first, next)   = leaving a w n,
+            (second, after) = leaving b (w {joins = with_slot w.joins l ()}) next
+  Goto l atoms, w, n              ↦ l = w.label ∨ slot_for w.joins l ≠ None ▷ (
+      True  ↦ (Goto l atoms, n);
+      False ↦ let_go atoms w n (kept ↦ Goto l kept))
+  Give atoms, w, n                ↦ let_go atoms w n (kept ↦ Give kept)
+  Throw a, w, n                   ↦ let_go [a] w n (kept ↦ kept ▷ (b ∷ _ ↦ Throw b; [] ↦ Throw a))
+  t, _, n                         ↦ (t, n)
+
+let_go : List Atom × Leaving × ℤ × (List Atom → Term) → Term × ℤ
+  atoms, w, n, end ↦ (
+      fold shares (Set (after + 1) (Prim "%held" [Var w.held]) (end kept)) (t, (to, a) ↦
+          Set to (Prim "%share" [a]) t),
+      after + 2)
+      where (kept, shares, after) = own_copies atoms w.inside n
+
+own_copies : List Atom × Slots 𝟙 × ℤ → List Atom × List (ℤ × Atom) × ℤ
+  [], _, n                 ↦ ([], [], n)
+  Var v ∷ rest, inside, n  ↦ (Var n ∷ kept, (n, Var v) ∷ shares, after)
+      when slot_for inside v ≠ None
+      where (kept, shares, after) = own_copies rest inside (n + 2)
+  a ∷ rest, inside, n      ↦ (a ∷ kept, shares, after)
+      where (kept, shares, after) = own_copies rest inside n

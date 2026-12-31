@@ -7,6 +7,7 @@ use core/borrow
 use core/evaluate (Data, Halt, Run, evaluated)
 use core/own (owned)
 use core/term
+use machine/encode (equal)
 use std/text/text (starts_with)
 
 Value   = Plain ℤ ⊎ Held ℤ ⊎ Token ℤ ⊎ NoToken
@@ -107,11 +108,11 @@ unread : List Value × List (ℤ × ℤ) × ℤ → List Value
       where others = unread rest views (at + 1)
 
 worked : Frame × Op × Heap → Value × Heap ✗ Text
-  frame, Read a at _, heap           ↦ atom frame a ▷ (
+  frame, Read a at _, heap            ↦ atom frame a ▷ (
       Held id ↦ counted heap id ▷ (_, _, fields ↦ (field fields at, heap));
       _       ✗ "a field of something that is no cell is read")
-  frame, Make kind found (-1), heap  ↦ made heap kind (atoms frame found)
-  frame, Make kind found v, heap     ↦ atom frame (Var v) ▷ (
+  frame, Make kind found (-1), heap   ↦ made heap kind (atoms frame found)
+  frame, Make kind found v, heap      ↦ atom frame (Var v) ▷ (
       Token id ↦ slot_for heap.cells id ▷ (
           Some (Taken size) ↦ made
               (heap {cells = with_slot heap.cells id Gone, tokens = heap.tokens - 1}) kind
@@ -120,7 +121,14 @@ worked : Frame × Op × Heap → Value × Heap ✗ Text
           _                 ✗ "a kept cell is used twice or has another size");
       NoToken  ↦ made heap kind (atoms frame found);
       _        ✗ "this is no kept cell")
-  _, _, _                            ✗ "an operation the ledger does not know"
+  frame, Prim "%is_shared" [a], heap  ↦ atom frame a ▷ (
+      Held id ↦ counted heap id ▷ (count, _, _ ↦ (Plain (count = 1 ▷ (True ↦ 1; False ↦ 3)), heap));
+      _       ↦ (Plain 1, heap))
+  frame, Prim "%held" [a], heap       ↦ atom frame a ▷ (
+      Held id ↦ counted heap id ▷ (_, _, _ ↦ (Plain 1, heap));
+      _       ↦ (Plain 1, heap))
+  frame, Prim "%share" [a], heap      ↦ atom frame a ▷ (x ↦ (x, raised heap x))
+  _, _, _                             ✗ "an operation the ledger does not know"
 
 field : List Value × ℤ → Value ✗ Text
   x ∷ _, 1   ↦ x
@@ -145,6 +153,10 @@ ran : Frame × Term × Heap × ℤ → End ✗ Text
       is_shaped heap (atom frame a) kind size ▷ (
           True  ↦ ran frame yes heap (left - 1);
           False ↦ ran frame no heap (left - 1))
+  frame, Branch (Compare c a (Word n)) yes no, heap, left  ↦ atom frame a ▷ (
+      Plain k ↦ ran frame yes heap (left - 1) when k = n;
+      _       ↦ ran frame no heap (left - 1))
+      when c = equal
   frame, Join l vs body t, heap, left  ↦
       ran (frame {labels = with_slot frame.labels l (Label vs body)}) t heap (left - 1)
   frame, Loops blocks t, heap, left    ↦ ran
@@ -385,3 +397,38 @@ law balance
       balance [15, way, 197] [] (tree 92096 6) (tree 89 6) is_shared reuse = Even
   ∀ way : 0‥47, is_shared, reuse.
       balance [6, way] [] (tree 3256225 6) (tree 3179 6) is_shared reuse = Even
+
+law walk_with
+  ∀ step : 0‥5, exit : 0‥4, long : 0‥3, is_shared, again.
+      settled [d] [owned lent True d] lent (spine long) (Fork (spine 2) (spine 1)) is_shared
+          = Even   where d = walk_with step exit again, lent = lent_table [d]
+
+spine : ℤ → Tree
+  n  ↦ Fork (Fork Leaf Leaf) (spine (n - 1))   when n > 0
+  _  ↦ Leaf
+
+walk_with : 0‥5 × 0‥4 × Bool → Def
+  step, exit, again ↦ Def {
+      name = "main",
+      params = [0, 2],
+      results = 1,
+      fails = True,
+      closed = False,
+      raw = False,
+      body =
+          Loops [Stage 10 [12, 14] (when_pair (Var 12) 16 further done)] (Goto 10 [Var 0, Var 2])}
+      where further = step ▷ (
+                0 ↦ Goto 10 [Var 18, Var 16];
+                1 ↦ Set 20 (Make tuple_kind [Var 16, Var 14] (-1)) (Goto 10 [Var 18, Var 20]);
+                2 ↦ Join 22 [24] (Goto 10 [Var 18, Var 24])
+                    (when_pair (Var 16) 26 (Goto 22 [Var 26]) (Goto 22 [Var 14]));
+                3 ↦ when_pair (Var 16) 26 (Goto 10 [Var 18, Var 14]) (Give [Var 18]);
+                4 ↦ Goto 10 [Var 18, Var 18];
+                _ ↦ when_pair (Var 18) 26 (Goto 10 [Var 28, Var 26]) (Throw (Var 16))),
+            last    = again ▷ (True ↦ Var 0; False ↦ Var 14),
+            done    = exit ▷ (
+                0 ↦ Give [Var 14];
+                1 ↦ Give [Var 12];
+                2 ↦ Set 30 (Make tuple_kind [Var 12, last] (-1)) (Give [Var 30]);
+                3 ↦ Throw last;
+                _ ↦ Give [Var 0])

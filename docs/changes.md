@@ -39,6 +39,10 @@
   the array and vector improvements above. Before, only loops did whose
   counters had a limit the compiler could see. A matrix multiplication
   written that way takes about 18 times fewer cycles.
+- A loop that walks a list or tree something else still holds no longer counts
+  every cell up and down on the way. It holds on to the first cell and lets go
+  of it at the end. Working through such a list takes about half as many
+  instructions.
 
 ## 0.3.0
 
