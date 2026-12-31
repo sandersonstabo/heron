@@ -20,6 +20,10 @@
   debug build after an edit went from 1.8 to about 0.4 seconds, a check from
   0.85 to 0.1. Edited laws and a changed list of imported names no longer
   start from scratch either.
+- Loops over arrays look at the array once instead of at every step. This now
+  also holds for arrays of `F64`, 64-bit words and secrets, and for loops
+  inside loops. A loop that changes every number of an `F64` array runs about
+  twice as fast.
 
 ## 0.3.0
 
