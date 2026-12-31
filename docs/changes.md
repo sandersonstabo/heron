@@ -43,6 +43,18 @@
   every cell up and down on the way. It holds on to the first cell and lets go
   of it at the end. Working through such a list takes about half as many
   instructions.
+- `sorted` on lists and arrays of `ℤ` no longer compares. It sorts by digits
+  and stops at the highest digit in use, or counts when the numbers lie close
+  together. Sorting a million numbers takes about a fifth of the cycles.
+- `sorted` on texts sorts by the first eight bytes and compares only texts
+  that share them. It takes about 40% fewer instructions.
+- `upper` and `lower` work on eight bytes at a time and give back the same
+  text when nothing changes. They take about 15 times fewer instructions.
+- `decimal` writes numbers of 10 to 18 digits into one buffer.
+- `changed` on a `Map` walks down once instead of twice, and `put` no longer
+  reads the parts of the map beside its way.
+- A cell that is reused after a branch keeps the fields that stay the same
+  instead of writing them again.
 
 ## 0.3.0
 
