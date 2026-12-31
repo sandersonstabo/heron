@@ -125,6 +125,8 @@
   a twelfth of the cycles and over `F64` about a fortieth, and arrays made
   that way take up to eight times less memory. Nothing has to be written for
   it.
+- `upper` and `lower` take about a sixth of the cycles on long texts in
+  release builds.
 
 ## 0.3.0
 
