@@ -1,8 +1,9 @@
-gives number_loop
+gives number_loop, ran_code, trial_from, homes, Trial ⊎, Found ⊎, is_after, turns_possible,
+    started_at, no_number
 
 use core/abreast/samples (Sample, sample_loop)
 use core/abreast/plan
-use core/abreast/turn (Row, State, one_turn)
+use core/abreast/turn (Row, State, one_turn, stranger)
 use core/layout (boxed_shape, is_signed, packed_shape)
 use core/place
 use core/term
@@ -19,7 +20,7 @@ use machine/model (Cpu, Ran)
 use machine/model as model
 use machine/program (Program, called)
 use machine/settle (fixed_piece)
-use data/table (find)
+use data/table (Table, find)
 use machine/lanes
 use machine/vector
 
@@ -78,7 +79,7 @@ Trial = Trial {
     is_same_row : Bool,
     is_dependent : Bool,
     seed : ℤ}
-Found = Untaken ⊎ Broken Text ⊎ Reached ℤ State Cpu
+Found = Untaken ⊎ Helped ⊎ Broken Text ⊎ Reached ℤ State Cpu
 
 room_for  = 40
 no_number = 2^50 + 1
@@ -124,7 +125,7 @@ items_for : Trial × ℤ × ℤ → List ℤ
 odd_word : ℤ × ℤ → ℤ
   7, n  ↦ small (2^33 + n)
   k, n  ↦ odd_word (k - 4) n   when k ≥ 4
-  0, _  ↦ 0x50000
+  0, _  ↦ stranger
   1, n  ↦ small (2^45 + n)
   2, n  ↦ small (2^62 - 60 - n)
   3, n  ↦ small (-(2^31) - n)
@@ -150,22 +151,27 @@ started_at : Trial → State
       words = fold
           [
               (index, t.loop.is_raw ▷ (True ↦ t.from; False ↦ small t.from)),
-              (8, small t.total),
+              (8, t.total = no_number ▷ (True ↦ stranger; False ↦ small t.total)),
               (10, small (3 - t.known)),
               (12, small t.to),
               (13, t.to),
-              (14, t.known = no_number ▷ (True ↦ 0x50000; False ↦ small t.known))]
+              (14, t.known = no_number ▷ (True ↦ stranger; False ↦ small t.known))]
           Vacant (table, (v, n) ↦ with_slot table v n),
       names = with_slot (with_slot Vacant 2 2) 4 (t.is_same_row ▷ (True ↦ 2; False ↦ 4)),
       rows = [
-          Row {name = 2, layout = first, items = items_for t first 0},
-          Row {name = 4, layout = second_layout t, items = items_for t (second_layout t) 11}]}
+          Row {name = 2, layout = first, items = items_for t first 0, holders = 3},
+          Row {
+              name = 4,
+              layout = second_layout t,
+              items = items_for t (second_layout t) 11,
+              holders = 3}],
+      drops = False}
       where index = t.loop.is_raw ▷ (True ↦ 7; False ↦ 6),
             first = t.loop.writes = 1 ▷ (True ↦ 0; False ↦ t.first)
 
 row_words : ℤ × Row → List (ℤ × ℤ)
   at, row ↦ [
-          (at, 1 + 2^32 * shape_in row.layout),
+          (at, row.holders + 2^32 * shape_in row.layout),
           (at + 8, at + 24),
           (
               at + 16,
@@ -187,18 +193,25 @@ place_of_row : ℤ → ℤ
 ran_loop : Trial → Found
   t ↦ number_loop (cpu.features [t.wide ▷ (True ↦ Avx512f; False ↦ Avx2)]) 90 t.loop.params
           t.loop.body (homes t) 0
-      ▷ (
-          None              ↦ Untaken;
-          Some (code, _, _) ↦
-              laid_out [fixed_piece "s" (then code give_back)] 0x1000 ▷ (fill, places, _ ↦
-                  fill places ▷ (
-                      image ↦ find places "s" ▷ (
-                          Some at ↦ called (Program image 0x1000 []) (before t) at 4000 ▷ (
-                              Done after ↦ reached t after;
-                              Lost why   ↦ Broken why;
-                              _          ↦ Broken "it called something");
-                          None    ↦ Broken "it has no place");
-                      ✗ _   ↦ Broken "it cannot be placed")))
+      ▷ (None ↦ Untaken; Some (code, _, _) ↦ ran_code t (then code give_back))
+
+ran_code : Trial × Code → Found
+  t, code ↦ laid_out (fixed_piece "s" code ∷ map helpers (name ↦ fixed_piece name give_back)) 0x1000
+      ▷ (fill, places, _ ↦ fill places ▷ (
+          image ↦ find places "s" ▷ (
+              Some at ↦ called (Program image 0x1000 (map helpers (name ↦ place_in places name)))
+                      (before t) at 4000
+                  ▷ (Done after ↦ reached t after; Called _ ↦ Helped; Lost why ↦ Broken why);
+              None    ↦ Broken "it has no place");
+          ✗ _   ↦ Broken "it cannot be placed"))
+
+place_in : Table ℤ × Text → ℤ
+  places, name ↦ find places name ▷ (Some at ↦ at; None ↦ -1)
+
+helpers = [
+        "%item_any", "%put_any", "%size_any", "%outside", "%pay", "%item_raw", "%item_float",
+        "%drop:0", "%dup:0", slow_name order_function]
+    ⧺ map whole_operations (_, name ↦ slow_name name)
 
 homes : Trial → List Held
   t ↦ [
@@ -214,15 +227,16 @@ before : Trial → Cpu
   t ↦ (model.idle
       [
           (rsp, stack_at),
+          (r13, 0x22000),
           (r14, 0x30000),
           (rdi, place_of_row 2),
           (rsi, second_place t),
           (rdx, word 6 + word 7),
           (r8, word 8),
           (r9, t.loop.is_raw ▷ (True ↦ word 13; False ↦ word 12))]
-      ([(stack_at + 8, word 10), (stack_at + 16, word 14)]
+      ([(stack_at + 8, word 10), (stack_at + 16, word 14), (0x2FF80, 0x800)]
           ⧺ flatten (map state.rows (row ↦ row_words (place_of_row row.name) row))))
-      {room = [(0xF000, 0x10000), (0x22000, 0x26000)]}
+      {room = [(0xF000, 0x10000), (0x22000, 0x26000), (0x2FF80, 0x2FF88), (0x30700, 0x30800)]}
       where state = started_at t,
             word  = (v ↦ slot_for state.words v ▷ (Some n ↦ n; None ↦ 0))
 
@@ -263,15 +277,21 @@ is_state : Trial × State × Cpu → Bool
           model.word_at after at = Some (x mod 2^64)))
       where word = (v ↦ slot_for state.words v ▷ (Some n ↦ n; None ↦ 0))
 
+is_after : Trial × State × ℤ × Cpu → Bool
+  t, start, done, after ↦ after_turns t start done ▷ (
+      Some state ↦ is_state t state after;
+      None       ↦ False)
+
 is_right : Trial × Found → Bool
   t, Untaken                   ↦ t.is_dependent
       ∨ is_too_large t.first
       ∨ is_too_large t.second
       ∨ ¬ t.wide ∧ second_layout t ≠ 0 ∧ t.loop.writes = 2
   _, Broken _                  ↦ False
+  _, Helped                    ↦ False
   t, Reached done start after  ↦ done ≥ 0
       ∧ (done = 0 ∨ t.known ≠ no_number ∨ ¬ t.loop.asks_known)
-      ∧ (after_turns t start done ▷ (Some state ↦ is_state t state after; None ↦ False))
+      ∧ is_after t start done after
       ∧ (t.oddity ≥ 0
           ∨ t.is_same_row
           ∨ t.known > 2^40
