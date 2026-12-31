@@ -34,6 +34,11 @@
 - Arithmetic and comparisons on whole numbers keep the code for big numbers
   out of the way of small ones, where it used to sit in the middle of every
   loop. Programs that mostly count and call take 20 to 30% fewer cycles.
+- Loops that step through plain `ℤ` counters look once whether the counters
+  are small and then run on plain machine numbers, which also lets them use
+  the array and vector improvements above. Before, only loops did whose
+  counters had a limit the compiler could see. A matrix multiplication
+  written that way takes about 18 times fewer cycles.
 
 ## 0.3.0
 
