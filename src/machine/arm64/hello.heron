@@ -1,0 +1,88 @@
+use machine/arm64/instruction
+use machine/arm64/encode
+use machine/arm64/decode (decoded)
+use std/compress/output (explain_pack)
+use std/data/array (array_of, list_of)
+use std/data/bytes (joined, same_at)
+use std/data/list (try_map, flatten)
+use std/format/elf as elf
+use std/format/binary (Order, piece)
+use std/system/file (write_executable)
+
+main : List Text → Task 𝟙 ✗ Text needs write_executable
+  [path] ⇒
+    image = executable (hello "Hello")
+    ← (path, image) @ write_executable ▷ (✗ e ✗ explained e)
+  _ ⇒ ✗ "give a path for the AArch64 executable\n"
+
+hello : Text → Array Byte ✗ Text
+  text ↦ #message ▷ (
+      n ↦ joined [pointed (instructions n), message] when n ∈ 0‥65535;
+      _ ✗ "the message is too long for one MOVZ")
+      where message = bytes text
+
+pointed : List Instruction → Array Byte ✗ Text
+  following ↦ 4 * (#following + 1) ▷ (
+      distance ↦ assembled (Address 1 distance ∷ following) when distance ∈ 0‥1048575;
+      _        ✗ "the message is out of reach of ADR")
+
+instructions : Half → List Instruction
+  n ↦ [
+      MoveZero 0 1 0,
+      MoveZero 2 n 0,
+      MoveZero 8 64 0,
+      Supervisor 0,
+      Compute Subtracts Zero (X 0) (X 2),
+      MoveZero 0 1 0,
+      Select (X 0) Zero (X 0) 0,
+      MoveZero 8 94 0,
+      Supervisor 0]
+
+assembled : List Instruction → Array Byte ✗ Text
+  ops ↦ try_map ops encoded ▷ (
+      words               ↦ array_of (flatten words);
+      ✗ OverlappingStatus ✗ "exclusive store status overlaps its source or address")
+
+base  = 0x400000
+start = 64 + 2 * 56
+
+executable : Array Byte → Array Byte ✗ Text
+  code ↦ elf.write
+          (elf.Elf True Low 0 0 2 elf.arm64 (base + start) 0 64 0 0
+              [elf.Segment 1 5 0 base base size size 65536, elf.Segment 0x6474E551 6 0 0 0 0 0 16]
+              [] (joined [freeze (array start 0), code]))
+      ▷ (image ↦ image; ✗ e ✗ explain_pack e)
+      where size = start + #code
+
+instruction_at : Array Byte × ℤ → Maybe Instruction
+  code, at ↦ piece code at 4 ▷ (bs ↦ decoded (list_of bs); ✗ _ ↦ None)
+
+law hello
+  ∀ text : Text. hello text ▷ (
+      body ↦ (instruction_at body 0, instruction_at body 8) ▷ (
+          Some (Address 1 offset), Some (MoveZero 2 count 0) ↦
+              count = #(bytes text) ∧ offset + count = #body ∧ same_at body offset (bytes text);
+          _, _ ↦ False);
+      ✗ _  ↦ #(bytes text) > 65535)
+
+law executable
+  ∀ payload : Array Byte. executable payload ▷ (
+      image ↦ elf.read image ▷ (
+          file ↦ file.segments ▷ (
+              [load, stack] ↦ file.machine = elf.arm64
+                  ∧ file.kind = 2
+                  ∧ load.kind = 1
+                  ∧ load.flags = 5
+                  ∧ load.align = 65536
+                  ∧ load.offset mod 65536 = load.address mod 65536
+                  ∧ load.file_size = load.memory_size
+                  ∧ load.offset + load.file_size = #image
+                  ∧ file.entry ≥ load.address
+                  ∧ file.entry mod 4 = 0
+                  ∧ file.entry - load.address + #payload = load.file_size
+                  ∧ same_at image (file.entry - load.address + load.offset) payload
+                  ∧ stack.kind = 0x6474E551
+                  ∧ stack.flags = 6;
+              _             ↦ False);
+          ✗ _  ↦ False);
+      ✗ _   ↦ False)
