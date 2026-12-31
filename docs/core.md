@@ -545,6 +545,8 @@ A constant is computed by running its definition inside the compiler, for at mos
 
 `heron build`, `heron run` and `heron dev` default to `--features=native`. The compiler asks the processor which instructions it supports and checks which vector registers the operating system saves. It also reads the vendor, family and model to choose between equivalent instructions. Building on the machine that will run the program lets the compiler tune for that CPU.
 
+To get the same bytes on every machine, give `--target=linux-x86-64`. It starts from the x86-64 baseline and ignores the CPU that runs the compiler, so the same compiler, source and profile give an identical file. Add `--features` to allow more instructions, for example `--target=linux-x86-64 --features=v3`. `--features=native` follows the building machine and cannot go with a target.
+
 For another machine, give `--features` before the source path, for example `heron build --features=avx2,bmi2 main.heron`. `build` also accepts it after the path. With `run` and `dev`, words after the path go to the program.
 
 | Target | Instructions the compiler can use |

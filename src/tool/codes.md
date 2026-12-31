@@ -5490,6 +5490,14 @@ example : List ℤ → List ℤ
   xs ↦ take xs 4
 ```
 
+## TARGET_UNKNOWN
+
+Group: commands
+
+A target names the system and processor that run the program. It starts from the baseline of that processor, so the same source gives the same bytes wherever it is built.
+
+Fix: use `--target=linux-x86-64`, and add `--features=avx2,bmi2` when the program may need more than the baseline.
+
 ## TASK_GROUP
 
 Group: syntax
