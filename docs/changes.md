@@ -116,6 +116,9 @@
 - A function that ends in `∧`, `∨` or `⊃` goes on in the last part instead of
   waiting for its answer, so `x = y ∨ among xs y` runs as a loop.
 - Copying and freeing an array passes over eight plain numbers at a time.
+- Loops over arrays that mix numbers with `and`, `or`, `xor`, `∧`, `∨` or `⊕`
+  work on several items at a time in release builds. A loop with `⊕` takes
+  about an eighth of the cycles.
 
 ## 0.3.0
 
