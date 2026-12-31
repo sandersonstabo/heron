@@ -131,6 +131,10 @@
   takes half of the longest part that is left. Cores no longer wait for each
   other to fetch the next item, so 200,000 very small pieces of work take 27%
   less time. Uneven work is shared as well as before.
+- The compiler remembers the size of the items of an array through more steps,
+  such as making it writable or shortening it, so writing small numbers into
+  it takes one instruction. Picking numbers out of an array with `kept` takes
+  43% fewer cycles.
 
 ## 0.3.0
 
