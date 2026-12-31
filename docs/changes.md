@@ -12,6 +12,9 @@
   gives the same bytes on every machine that builds it, whichever folder the
   project lies in. Without a target, a build is for the machine it runs on
   and uses everything its CPU can do.
+- Heron files may end their lines the way Windows does. The program is the
+  same to the last byte, and `heron fmt` and `heron fix` keep the endings a
+  file has.
 - C libraries work on all three systems too. Programs with `sqlite` or
   `fonts` build for Windows and Macs from any machine, again with the same
   bytes. A package lists objects for [each system it

@@ -227,3 +227,28 @@ ticking : Service Order ℤ × ℤ → Task 𝟙 needs print, sleep
     await dev.until("started again, because `main` changed\nthree new\n");
   });
 });
+
+describe("Windows line endings", () => {
+  const plain = {
+    "heron.packages": "",
+    "words.heron": 'gives lines\n\nshown : List Part → Text ✗ Flaw\n  [Raw t]  ↦ t\n  _        ✗ Flaw 0 0 "only words"\n\nlines = shown⟦one\ntwo⟧\n',
+    "main.heron": "use words\n\nmain : Text → Text\n  _ ↦ lines\n",
+  };
+  const windows = Object.fromEntries(Object.entries(plain).map(([name, content]) => [name, content.replaceAll("\n", "\r\n")]));
+
+  test("make the same program", () => {
+    const [first, second] = [plain, windows].map((files) => {
+      const root = write_files(files);
+      expect(heron("build", "--profile=release", join(root, "main.heron"), join(root, "out"))).toMatchObject({ status: 0, stderr: "" });
+      return readFileSync(join(root, "out"));
+    });
+    expect(second).toEqual(first);
+  });
+
+  test("are kept by the formatter", () => {
+    const root = write_files({ "a.heron": "f : ℤ → ℤ\r\n  n ↦ n+1\r\n", "b.heron": "f : ℤ → ℤ\r\n  n ↦ n + 1\r\n" });
+    expect(heron("fmt", "--check", join(root, "b.heron"))).toMatchObject({ status: 0 });
+    expect(heron("fmt", root)).toMatchObject({ status: 0 });
+    expect(readFileSync(join(root, "a.heron"), "utf8")).toBe("f : ℤ → ℤ\r\n  n ↦ n + 1\r\n");
+  });
+});
