@@ -20,6 +20,9 @@
   bytes. A package lists objects for [each system it
   supports](native.md#c-on-every-system), and a build for another says which
   package has none.
+- `real_path` in `std/system/file` follows every link in a path and gives the
+  absolute path of what is really there. `working_folder` gives the folder
+  that relative paths start from.
 - `map∥` gets help after 0.1 ms even when the first item is still running.
   Before, one slow item had to end first, so a list of two slow items was no
   faster than `map`. Now it takes half the time.

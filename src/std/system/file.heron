@@ -1,13 +1,14 @@
 gives LockMode ⊎, OpenFile, Access ⊎, Kind ⊎, FileFacts ⊎, open_at, read_at, map_at, map_file,
     write_at, write_executable, file_size, set_size, sync, lock_file, unlock_file, close_file,
     append_to, file_facts, link_facts, rename, make_folder, make_folders, remove_folder, link,
-    link_target, hard_link, set_mode, copy_file, folder_entries, DiskEntry ⊎, disk_entry,
-    disk_folders, open_below
+    link_target, real_path, working_folder, hard_link, set_mode, copy_file, folder_entries,
+    DiskEntry ⊎, disk_entry, disk_folders, open_below
 
 use std/data/array (array_of, any_item)
 use std/inner/words (load16, load32, load64)
 use std/data/list (any, flat_map, repeated, sum)
 use std/system/path (folder_of)
+use std/text/text (ends_with, split, starts_with, without_end)
 
 LockMode = SharedLock ⊎ ExclusiveLock
 
@@ -292,7 +293,55 @@ port hard_link : Text × Text → 𝟙 ✗ FileError
 port link_target : Text → Text ✗ FileError
   path ⇒
     space = system_space 4096
-    ! system_part space 0 (usable path (system_call 89 [with_end path, system_as space, 4096]))
+    ! filled space (usable path (system_call 89 [with_end path, system_as space, 4096]))
+
+filled : Text × ℕ → Text
+  space, count ↦ system_part space 0 count
+
+port working_folder : 𝟙 → Text ✗ FileError
+  () ⇒
+    space = system_space 4096
+    whole = filled space (usable "." (system_call 79 [system_as space, 4096]))
+    ! without_end whole "\0" ▷ (Some folder ↦ folder; None ↦ whole)
+
+most_links = 40
+
+real_path : Text → Task Text ✗ FileError needs link_target, working_folder
+  ""    ⇒ ✗ NoFile ""
+  path  ⇒
+    begin ← starts_with path "/" ▷ (True ↦ answer ""; False ↦ () @ working_folder)
+    found ← followed path (steps_in path) begin most_links
+    ! found ▷ ("" ↦ "/"; real ↦ real)
+
+steps_in : Text → List Text
+  path ↦
+      keep (split path "/") (step ↦ step ≠ "") ⧺ (ends_with path "/" ▷ (True ↦ ["."]; False ↦ []))
+
+followed : Text × List Text × Text × ℤ → Task Text ✗ FileError needs link_target
+  _, [], at, _                ⇒ ! at
+  path, "." ∷ rest, at, room  ⇒
+    _ ← link_at (at ⧺ "/.")
+    ⇒ followed path rest at room
+  path, ".." ∷ rest, at, room ⇒
+    _ ← link_at (at ⧺ "/.")
+    ⇒ followed path rest (without_last at) room
+  path, step ∷ rest, at, room ⇒
+    next   = at ⧺ "/" ⧺ step
+    target ← link_at next
+    ⇒ target ▷ (
+        None       ↦ followed path rest next room;
+        Some leads ↦ through_link path (steps_in leads ⧺ rest)
+            (starts_with leads "/" ▷ (True ↦ ""; False ↦ at)) room)
+
+through_link : Text × List Text × Text × ℤ → Task Text ✗ FileError needs link_target
+  path, _, _, 0          ⇒ ✗ FileTrouble path 40
+  path, steps, at, room  ⇒ ⇒ followed path steps at (room - 1)
+
+link_at : Text → Task (Maybe Text) ✗ FileError needs link_target
+  path ⇒ ⇒ path @ link_target ▷ (target ↦ Some target; ✗ FileTrouble _ 22 ↦ None; ✗ why ✗ why)
+
+without_last : Text → Text
+  at ↦ join (reverse (reverse (split at "/") ▷ (_ ∷ rest ↦ rest; [] ↦ []))) "/"
 
 port set_mode : Text × (0‥0xfff) → 𝟙 ✗ FileError
   path, mode ⇒ ! done_with path (system_call 90 [with_end path, mode])

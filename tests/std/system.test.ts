@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -119,6 +119,24 @@ kind_text : Kind → Text
   _       ↦ "other"
 `;
 
+const real_paths = `use std/system/file
+
+main : List Text → Task 𝟙 needs link_target, working_folder, print
+  []            ⇒ ! ()
+  path ∷ paths  ⇒
+    found ← real_path path ▷ (✗ NoFile _ ↦ "ENOENT"; ✗ NoFolder _ ↦ "ENOTDIR"; ✗ FileTrouble _ 40 ↦ "ELOOP"; ✗ _ ↦ "other")
+    ← found ⧺ "\\n" @ print
+    ⇒ main paths
+`;
+
+const real_path_in_node = (path: string) => {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    return error instanceof Error && "code" in error ? String(error.code) : "other";
+  }
+};
+
 const processes = `use std/system/process
 use std/system/pipe
 use std/system/signal
@@ -177,11 +195,15 @@ ended_text : Ended → Text
   Killed n  ↦ "killed " ⧺ decimal n ⧺ "\\n"
 `;
 
-const output = (profile: string, source: string): string => {
+const program_from = (profile: string, source: string): string => {
   const root = write_files({ "main.heron": source });
   const built = run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`);
   expect(built.stderr).toBe("");
-  const { stdout, stderr } = run("env", "", "MARK=kept", `${root}/program`, mkdtempSync(join(tmpdir(), "heron-system-")));
+  return `${root}/program`;
+};
+
+const output = (profile: string, source: string): string => {
+  const { stdout, stderr } = run("env", "", "MARK=kept", program_from(profile, source), mkdtempSync(join(tmpdir(), "heron-system-")));
   return stdout + stderr;
 };
 
@@ -192,6 +214,19 @@ describe.each(["debug", "release"])("the system in a %s build", (profile) => {
 
   test("open files are read, written, locked and described at any place", () => {
     expect(output(profile, files)).toBe("yes no loworld 7 b 8 2 plain link 384 5 \nmissing");
+  });
+
+  test("the real path of a file follows every link as the system does", () => {
+    const folder = mkdtempSync(join(tmpdir(), "heron-real-"));
+    mkdirSync(join(folder, "a/b"), { recursive: true });
+    writeFileSync(join(folder, "a/b/file"), "");
+    const links = { near: "a/b", far: join(folder, "near/../b"), up: "../a", round: "round", chain: "far/file", gone: "nothing", slashed: "a//b/" };
+    for (const [name, target] of Object.entries(links)) symlinkSync(target, join(folder, name));
+    symlinkSync("../../a", join(folder, "a/b/top"));
+    const names = ["", "/", "near", "near/..", "near/file", "far", "far/", "far/top/b/file", "chain", "chain/", "chain/.", "chain/..", "chain/x", "round", "round/x", "gone", "gone/..", "slashed/file", "none", "a/./b//file", "../../..", "a/b/top/b/top/b"];
+    const paths = [...names.map((name) => `${folder}/${name}`), "/", "/..", "//", ".", "tests/..", "/proc/self/root", ""];
+    const { stdout } = run(program_from(profile, real_paths), "", ...paths);
+    expect(stdout.trimEnd().split("\n")).toEqual(paths.map(real_path_in_node));
   });
 
   test("programs get their input, folder and environment, and signals and waits arrive in time", () => {
