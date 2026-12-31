@@ -50,6 +50,7 @@ Env         = Env {
     fails : Bool,
     quick : Bool,
     lanes : Bool,
+    framed : Bool,
     rethrow : ℤ,
     features : Features,
     flat_slots : Slots Atom,
@@ -70,6 +71,7 @@ plain = Env {
     fails = False,
     quick = True,
     lanes = True,
+    framed = True,
     rethrow = 0,
     features = x86_64,
     flat_slots = Vacant,
@@ -88,7 +90,7 @@ emit : Def × Bool × Features → Code × ℤ
   d, quick, features ↦ without_live (later_live d.body) d.params ▷ (
       v ∷ _ ↦ (Refuse ("undefined variable " ⧺ decimal v ⧺ " in " ⧺ d.name), 0);
       []    ↦ (
-          then5 Grow late body w1.cold (w1.throws ▷ (
+          then3 body w1.cold (w1.throws ▷ (
               True  ↦ then4 (Mark rethrow) Shrink set_carry give_back;
               False ↦ Nothing)),
           w1.top)
@@ -101,17 +103,67 @@ emit : Def × Bool × Features → Code × ℤ
                     entries = Vacant,
                     cold = Nothing,
                     throws = False},
-                (body, w1)   = term
+                enter        = quick ∧ late = Nothing ∧ ¬ has_floats d.body ▷ (
+                    True  ↦ unframed;
+                    False ↦ (env, homes, t, w ↦
+                        term env homes t w ▷ (code, done ↦ (then3 Grow late code, done)))),
+                (body, w1)   = enter
                     (Env {
                         results = d.results,
                         fails = d.fails ∨ d.closed,
                         quick,
                         lanes = quick ∧ has_floats d.body,
+                        framed = True,
                         rethrow,
                         features,
                         flat_slots = Vacant,
                         fields = Vacant})
                     held d.body start)
+
+entered_first : Env × List Held × Term × Work → Code × Work
+  env, held, t, w ↦ (then Grow code, done)   where (code, done) = term env held t w
+
+unframed : Env × List Held × Term × Work → Code × Work
+  env, held, Alive live t, w           ↦ unframed env (only_live held live) t w
+  env, held, Branch asked a b, w       ↦
+      question_for env (code ↦ code) held asked live (w {top = 0}) ▷ (Asked code early c after, w1 ↦
+          is_slotless w1 after ▷ (
+              True  ↦ (sequence [code, late, GoIf (opposite c) l, yes, Mark l, no], w4)
+                  where (l, w2)   = fresh (w1 {top = w.top}),
+                        (yes, w3) = unframed env after a w2,
+                        (no, w4)  = unframed env after b w3,
+                        late      = early ▷ (
+                            Some more ↦ then (GoIf not_equal l) more;
+                            None      ↦ Nothing);
+              False ↦ entered_first env held (Branch asked a b) w))
+      where live = joined_live (later_live a) (later_live b)
+  env, held, Set v (Read a at n) t, w  ↦
+      operation env held v (Read a at n) (later_live t) (w {top = 0}) ▷ (Ready code after, w1 ↦
+          is_slotless w1 after ▷ (
+              True  ↦ (then code rest, w2)
+                  where (rest, w2) =
+                            unframed (after_write env v (Read a at n)) after t (w1 {top = w.top});
+              False ↦ entered_first env held (Set v (Read a at n) t) w))
+  env, held, t, w                      ↦ needs_frame env t ▷ (
+      True  ↦ entered_first env held t w;
+      False ↦ term (env {framed = False}) held t (w {top = 0}) ▷ (code, done ↦ done.top = 0 ▷ (
+          True  ↦ (code, done {top = w.top});
+          False ↦ entered_first env held t w)))
+
+is_slotless : Work × List Held → Bool
+  w, held ↦ (with_top w held).top = 0
+
+needs_frame : Env × Term → Bool
+  env, Set _ _ t                ↦ needs_frame env t
+  env, Mind _ t                 ↦ needs_frame env t
+  env, Alive _ t                ↦ needs_frame env t
+  env, Branch _ a b             ↦ needs_frame env a ∨ needs_frame env b
+  _, Give _                     ↦ False
+  env, Invoke vs _ _ failing t  ↦ ¬ is_tail env vs failing t
+  _, _                          ↦ True
+
+leaving : Env → Code
+  env ↦ env.framed ▷ (True ↦ Shrink; False ↦ Nothing)
 
 has_floats : Term → Bool
   Set _ (Math w _ _) t    ↦ is_double_math w ∨ is_double_order w ∨ has_floats t
@@ -307,7 +359,7 @@ term : Env × List Held × Term × Work → Code × Work
       where (kept, code) = landed held (slots_used held),
             (rest, done) = term env kept t (with_top w kept)
   env, held, Give atoms, w                            ↦ (
-      then4 (moves_code (zipped_places argument_registers atoms held)) Shrink
+      then4 (moves_code (zipped_places argument_registers atoms held)) (leaving env)
           (env.fails ▷ (True ↦ clear_carry; False ↦ Nothing)) give_back,
       w)
   env, held, Throw a, w                               ↦
@@ -453,7 +505,7 @@ term : Env × List Held × Term × Work → Code × Work
             (rest, w3)             = term (after_care env care) after
                 (care ▷ (Dup _ ↦ t; _ ↦ past_live t)) (with_top w1 after)
   env, held, Invoke vs f atoms failing t, w           ↦ is_tail env vs failing t ▷ (
-      True  ↦ (tail_call held f atoms, w);
+      True  ↦ (tail_call env held f atoms, w);
       False ↦ called env held vs f atoms failing t w)
   env, held, Branch asked a b, w                      ↦ branched env held asked a b w
   env, held, Join l params body t, w                  ↦ (then code inner, w2)
@@ -2368,8 +2420,8 @@ entered : Callee × ℤ × (Text → Code) × Code → Code
 is_tail : Env × List ℤ × Maybe (ℤ × Term) × Term → Bool
   env, vs, failing, t ↦ returns_call vs failing t ∧ #vs = env.results ∧ env.fails = (failing ≠ None)
 
-tail_call : List Held × Callee × List Atom → Code
-  held, f, atoms ↦ then3 (passed held (closure_arguments f atoms)) Shrink
+tail_call : Env × List Held × Callee × List Atom → Code
+  env, held, f, atoms ↦ then3 (passed held (closure_arguments f atoms)) (leaving env)
       (entered f (#atoms) (w ↦ Tail w) (jump_register rax))
 
 called : Env × List Held × List ℤ × Callee × List Atom × Maybe (ℤ × Term) × Term × Work
