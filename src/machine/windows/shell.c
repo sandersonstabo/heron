@@ -155,6 +155,7 @@ static Region regions[MOST_REGIONS];
 static volatile long region_count, region_lock, file_lock;
 static Word handlers[32];
 static uint32_t own_slot;
+int _fltused;
 
 static void locked(volatile long *lock) {
   while (__sync_lock_test_and_set(lock, 1)) Sleep(0);

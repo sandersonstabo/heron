@@ -93,6 +93,127 @@ static Word name_servers(void) {
   return kept_text(text, used);
 }
 
+typedef struct { int seconds; unsigned char summer, name; } Offset;
+typedef struct { double when; int kind; } Turn;
+typedef struct {
+  Offset kinds[200];
+  Turn turns[2048];
+  char names[250];
+  int kind_count, turn_count, name_size;
+} Found;
+
+static char *put_number(char *to, Word value, int size) {
+  for (int i = size - 1; i >= 0; i--) *to++ = (char)(value >> (8 * i));
+  return to;
+}
+
+static struct {
+  void *(*open)(const Wide *, int, const char *, int, int *);
+  void (*set)(void *, double, int *);
+  int8_t (*turn)(void *, int, double *, int *);
+  int (*get)(void *, int, int *);
+  int (*name)(void *, int, const char *, Wide *, int, int *);
+  int (*canonical)(const Wide *, int, Wide *, int, int8_t *, int *);
+  void (*close)(void *);
+} calendar;
+
+static int short_name(void *zone, int summer, int seconds, char *to) {
+  static const char *const places[] = {"en_US", "en_GB", "en_AU", "en_NZ", "en_IN", "en_ZA", "en_IL", "ja_JP", "ko_KR"};
+  Wide found[64];
+  for (int i = 0; i < 9; i++) {
+    int wrong = 0, size = calendar.name(zone, summer ? 3 : 1, places[i], found, 64, &wrong), plain = wrong <= 0 && size >= 3 && size < 6;
+    for (int j = 0; j < size && plain; j++) plain = found[j] >= 'A' && found[j] <= 'Z';
+    if (!plain) continue;
+    for (int j = 0; j < size; j++) to[j] = (char)found[j];
+    to[size] = 0;
+    return size + 1;
+  }
+  int away = seconds < 0 ? -seconds : seconds, minutes = away / 60 % 60, size = 3;
+  to[0] = seconds < 0 ? '-' : '+';
+  to[1] = (char)('0' + away / 36000);
+  to[2] = (char)('0' + away / 3600 % 10);
+  if (minutes) to[3] = (char)('0' + minutes / 10), to[4] = (char)('0' + minutes % 10), size = 5;
+  to[size] = 0;
+  return size + 1;
+}
+
+static int offset_kind(Found *found, void *zone) {
+  int wrong = 0, summer = calendar.get(zone, 16, &wrong), seconds = (calendar.get(zone, 15, &wrong) + summer) / 1000;
+  char name[16];
+  int size = short_name(zone, summer != 0, seconds, name), at = 0;
+  for (int i = 0; i < found->kind_count; i++)
+    if (found->kinds[i].seconds == seconds && found->kinds[i].summer == (summer != 0) && same(found->names + found->kinds[i].name, name)) return i;
+  if (found->kind_count == 200) return 0;
+  while (at < found->name_size && !same(found->names + at, name)) {
+    while (found->names[at]) at++;
+    at++;
+  }
+  if (at >= found->name_size) {
+    if (found->name_size + size > 250) return 0;
+    at = found->name_size;
+    memcpy(found->names + at, name, (size_t)size);
+    found->name_size += size;
+  }
+  found->kinds[found->kind_count] = (Offset){seconds, summer != 0, (unsigned char)at};
+  return found->kind_count++;
+}
+
+static Word zone_file(const char *name) {
+  static void *kept;
+  if (!borrowed(&kept, u"icu.dll", "ucal_open")) return NOENT;
+  Handle library = LoadLibraryExW(u"icu.dll", 0, 0x800);
+  calendar.open = kept;
+  calendar.set = GetProcAddress(library, "ucal_setMillis");
+  calendar.turn = GetProcAddress(library, "ucal_getTimeZoneTransitionDate");
+  calendar.get = GetProcAddress(library, "ucal_get");
+  calendar.name = GetProcAddress(library, "ucal_getTimeZoneDisplayName");
+  calendar.canonical = GetProcAddress(library, "ucal_getCanonicalTimeZoneID");
+  calendar.close = GetProcAddress(library, "ucal_close");
+  if (!calendar.set || !calendar.turn || !calendar.get || !calendar.name || !calendar.canonical || !calendar.close) return NOENT;
+  Wide wide[128], plain[128];
+  int wrong = 0, size = MultiByteToWideChar(65001, 8, name, -1, wide, 128);
+  if (!size) return NOENT;
+  calendar.canonical(wide, -1, plain, 128, 0, &wrong);
+  if (wrong > 0) return NOENT;
+  void *zone = calendar.open(wide, -1, "en_US", 1, &wrong);
+  if (wrong > 0 || !zone) return NOENT;
+  Found *found = VirtualAlloc(0, sizeof *found, COMMIT | RESERVE, READ_WRITE);
+  char *text = VirtualAlloc(0, 65536, COMMIT | RESERVE, READ_WRITE);
+  if (!found || !text) return NOMEM;
+  double when = -5000000000000.0, next;
+  calendar.set(zone, when, &wrong);
+  offset_kind(found, zone);
+  while (found->turn_count < 2048 && calendar.turn(zone, 0, &next, &wrong) && wrong <= 0 && next > when && next < 13569465600000.0) {
+    when = next;
+    calendar.set(zone, when, &wrong);
+    found->turns[found->turn_count] = (Turn){when, offset_kind(found, zone)};
+    found->turn_count++;
+  }
+  calendar.close(zone);
+  char *at = text;
+  for (int part = 0; part < 2; part++) {
+    at += put_word(at, "TZif2");
+    at += 15;
+    at = put_number(put_number(at, 0, 8), 0, 4);
+    at = put_number(at, part ? found->turn_count : 0, 4);
+    at = put_number(at, part ? found->kind_count : 0, 4);
+    at = put_number(at, part ? found->name_size : 0, 4);
+  }
+  for (int i = 0; i < found->turn_count; i++) at = put_number(at, (Word)(found->turns[i].when / 1000), 8);
+  for (int i = 0; i < found->turn_count; i++) *at++ = (char)found->turns[i].kind;
+  for (int i = 0; i < found->kind_count; i++) {
+    at = put_number(at, found->kinds[i].seconds, 4);
+    *at++ = (char)found->kinds[i].summer;
+    *at++ = (char)found->kinds[i].name;
+  }
+  memcpy(at, found->names, (size_t)found->name_size);
+  at += found->name_size;
+  *at++ = '\n';
+  *at++ = '\n';
+  VirtualFree(found, 0, RELEASE);
+  return kept_text(text, at - text);
+}
+
 static Word system_name(void) {
   char *text = VirtualAlloc(0, 4096, COMMIT | RESERVE, READ_WRITE);
   return text ? kept_text(text, put_word(text, "Windows\n")) : NOMEM;
@@ -100,7 +221,9 @@ static Word system_name(void) {
 
 static Word provided(const char *path) {
   if (same(path, "/proc/sys/kernel/ostype")) return system_name();
-  if (path[0] != '/' || path[1] != 'e') return NOSYS;
+  static const char zones[] = "/usr/share/zoneinfo/";
+  if (path[0] != '/' || (path[1] != 'e' && path[1] != 'u')) return NOSYS;
+  if (same_start(path, zones)) return zone_file(path + sizeof zones - 1);
   if (same(path, "/etc/ssl/certs/ca-certificates.crt")) return certificates();
   if (same(path, "/etc/resolv.conf")) return name_servers();
   return NOSYS;
