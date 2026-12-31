@@ -3,23 +3,31 @@ gives settled, fixed_piece, whole_blocks, filled_out
 use data/slots
 use machine/code
 use machine/encode (
-    breakpoint, add_constant, little, subtract_constant, word, short_jump, long_jump)
-use machine/link (plain_code, Piece)
+    breakpoint, add_constant, little, subtract_constant, word, short_jump, long_jump, not_equal,
+    low_bits, shift_left, shift_right, give_back, rax, rcx, rdi, rsp)
+use data/table (find)
+use machine/link (plain_code, Piece, laid_out)
+use machine/model (Ran)
+use machine/model as model
+use machine/program (Program, called)
 use std/data/array (array_of, list_of)
-use std/data/list (range)
+use std/data/list (flatten, range, drop)
 use std/inner/words (store16, store64)
 
 Long  = ℤ mod 2^64
 Short = ℤ mod 2^16
 
 Spots = Spots {marks : Slots ℤ, frame : ℤ}
+Marks = Marks {places : Slots ℤ, onward : Slots ℤ, here : List ℤ, last : ℤ}
 
 fixed_piece : Text × Code → Piece
   name, code ↦ Piece name (settled code 0)
 
 settled : Code × ℤ → Code
-  c, frame ↦ reduced (Spots {marks, frame}) (then c far) 0 0 Vacant (array (limit + 23) 0) []
-      ▷ (_, pos, places, out, done ↦ fixed places done pos out [])
+  c, frame ↦ slot_for found used_twice ▷ (
+      Some l ↦ Refuse ("label " ⧺ decimal l ⧺ " is marked twice");
+      None   ↦ reduced (Spots {marks, frame}) (then c far) 0 0 unmarked (array (limit + 23) 0) []
+          ▷ (_, pos, places, out, done ↦ fixed places done pos out []))
       where (found, end)        = marks_in c 0 Vacant,
             (far, marks, limit) = fold far_places (Nothing, found, end) ((extra, table, at), w ↦
                 with_far found extra table at w)
@@ -41,12 +49,120 @@ law settled
             jump     = n + 12 ≤ 120 ▷ (True ↦ [0xEB, n + 5]; False ↦ 0xE9 ∷ word (n + 5)),
             blank    = [0, 0, 0, 0, 0],
             expected = whole (jump ⧺ blank ⧺ between ⧺ [0x74, 0] ⧺ blank)
+  ∀ n : 1‥40, l : 0‥40. settled (sequence [Mark l, Mark n, Mark 50]) 0 ▷ (
+      Refuse _ ↦ l = n;
+      _        ↦ l ≠ n)
+  ∀ n : 1‥40. plain_code (settled (relay n) 0)
+      = bytes
+          (whole
+              (flatten [
+                  [0x74, n * 3 + 6, 0x75, n * 3 + 4],
+                  filler n,
+                  [0xEB, n * 2 + 2],
+                  filler n,
+                  [0xEB, n],
+                  filler n]))
+  ∀ n : 130‥160. plain_code (settled (relay n) 0)
+      = bytes
+          (whole
+              (flatten [
+                  [0x0F, 0x84], word (n * 3 + 16), [0x0F, 0x85], word (n * 3 + 10), filler n,
+                  0xE9 ∷ word (n * 2 + 5), filler n, 0xE9 ∷ word n, filler n]))
+  ∀ n : 1‥100. plain_code (settled (skipping n) 0) = bytes (whole ([0x75, n] ⧺ filler n))
+  ∀ n : 130‥200.
+      plain_code (settled (skipping n) 0) = bytes (whole ([0x0F, 0x85] ⧺ word n ⧺ filler n))
+
+relay : ℤ → Code
+  n ↦ sequence [
+      GoIf 4 1, GoIf 5 2, bytes (filler n), Mark 1, Mark 2, Go 3, bytes (filler n), Mark 3, Go 4,
+      bytes (filler n), Mark 4]
+
+skipping : ℤ → Code
+  n ↦ sequence [GoIf 4 1, Go 2, Mark 1, bytes (filler n), Mark 2]
+
+filler : ℤ → List ℤ
+  n ↦ map (range 1 n) (_ ↦ 0x90)
+
+Turn = Onward ⊎ Leap ℤ ⊎ Choice ℤ ⊎ Fork ℤ ℤ ⊎ Past ℤ
+
+law ends_alike
+  ∀ seed : 0‥1500. ends_alike (web seed) (seed * 7919 + 5)
+
+ends_alike : List (Bool × ℤ × Turn) × ℤ → Bool
+  steps, bits ↦ walked steps 0 bits 0 40 ▷ (
+      None      ↦ True;
+      Some seen ↦ laid_out [fixed_piece "s" (web_code steps 0)] 0x1000 ▷ (fill, places, _ ↦
+          fill places ▷ (
+              image ↦ find places "s" ▷ (
+                  Some at ↦ called (Program image 0x1000 []) ready at 4000 ▷ (
+                      Done after ↦ model.register after rax = seen;
+                      _          ↦ False);
+                  None    ↦ False);
+              ✗ _   ↦ False)))
+      where ready = (model.idle [(rsp, 0x90000), (rdi, bits)] []) {room = [(0x8FF00, 0x90000)]}
+
+web : ℤ → List (Bool × ℤ × Turn)
+  seed ↦ map (range 0 6) (i ↦ (
+      drawn seed i 0 3 = 0,
+      drawn seed i 1 5 = 0 ▷ (True ↦ 33; False ↦ 0),
+      drawn seed i 2 9 ▷ (
+          0 ↦ Onward;
+          1 ↦ Leap (drawn seed i 3 8);
+          2 ↦ Leap (i + 1 + drawn seed i 3 2);
+          3 ↦ Choice (drawn seed i 3 8);
+          4 ↦ Choice (i + 1);
+          5 ↦ Fork (drawn seed i 3 8) (drawn seed i 4 8);
+          6 ↦ Past (drawn seed i 3 8);
+          _ ↦ Fork (i + 1) (drawn seed i 3 8))))
+
+drawn : ℤ × ℤ × ℤ × ℤ → ℤ
+  seed, i, k, n ↦
+      (((seed * 92821 + i * 68917 + k * 7919 + 17) * 2654435761 + 40503) mod 2^40 / 2^13) mod n
+
+web_code : List (Bool × ℤ × Turn) × ℤ → Code
+  [], i                             ↦ then (Mark i) (then (Mark (i + 1)) give_back)
+  (counts, filler, turn) ∷ rest, i  ↦ sequence [
+      Mark i,
+      counts ▷ (True ↦ then (shift_left rax 2) (add_constant rax (i mod 3 + 1)); False ↦ Nothing),
+      sequence (map (range 1 filler) (_ ↦ add_constant rcx 1)),
+      turn ▷ (
+          Onward    ↦ Nothing;
+          Leap to   ↦ Go to;
+          Choice to ↦ then asked_bit (GoIf not_equal to);
+          Fork a b  ↦ sequence [asked_bit, GoIf not_equal a, Go b];
+          Past to   ↦ sequence [asked_bit, GoIf not_equal (i + 1), shift_left rax 1, Go to]),
+      web_code rest (i + 1)]
+
+asked_bit = then (shift_right rdi 1) (low_bits rdi 1)
+
+walked : List (Bool × ℤ × Turn) × ℤ × ℤ × ℤ × ℤ → Maybe ℤ
+  shrinks _, _, _, _, left ↦ left
+  _, _, _, _, left            ↦ None   when left ≤ 0
+  steps, i, bits, seen, left  ↦ drop steps i ▷ (
+      []                    ↦ Some seen;
+      (counts, _, turn) ∷ _ ↦ turn
+          ▷ (
+              Onward    ↦ (i + 1, bits, 1);
+              Leap to   ↦ (to, bits, 1);
+              Choice to ↦ ((odd ▷ (True ↦ to; False ↦ i + 1)), next, 1);
+              Fork a b  ↦ ((odd ▷ (True ↦ a; False ↦ b)), next, 1);
+              Past to   ↦ odd ▷ (True ↦ (i + 1, next, 1); False ↦ (to, next, 2)))
+          ▷ (to, bits, times ↦
+              walked steps to bits
+                  ((counts ▷ (True ↦ seen * 4 + i mod 3 + 1; False ↦ seen)) * times mod 2^64)
+                  (left - 1))
+          where next = bits / 2,
+                odd  = next mod 2 = 1)
+
+unmarked = Marks {places = Vacant, onward = Vacant, here = [], last = -1}
 
 jump_over : ℤ → List ℤ
   0  ↦ []
   n  ↦ [0xEB, n]   when n ≤ 120
   n  ↦ 0xE9 ∷ word n
 
+most_hops  = 4
+used_twice = 1048573
 
 far_label : Text → ℤ
   "%zero"     ↦ 1048574
@@ -64,7 +180,8 @@ marks_in : Code × ℤ × Slots ℤ → Slots ℤ × ℤ
   Then a b, at, found             ↦ marks_in a at found ▷ (next, pos ↦ marks_in b pos next)
   Octets n _, at, found           ↦ (found, at + n)
   Bytes _ xs, at, found           ↦ (found, at + #xs)
-  Mark l, at, found               ↦ (with_slot found l at, at)
+  Mark l, at, found               ↦
+      (slot_for found l ▷ (Some _ ↦ with_slot found used_twice l; None ↦ with_slot found l at), at)
   TailIf _ w, at, found           ↦ (with_slot found (far_label w) 0, at + 6)
   Go _, at, found                 ↦ (found, at + 5)
   GoIf _ _, at, found             ↦ (found, at + 6)
@@ -98,15 +215,15 @@ conditional : ℤ × ℤ × ℤ × ℤ → Code × ℕ × ℕ
       True  ↦ (GoNearIf c l, 6, 2);
       False ↦ (GoIf c l, 6, 6))
 
-reduced : Spots × Code × ℤ × ℤ × Slots ℤ × (Array Byte)¹ × List (ℤ × Code)
-    → ℤ × ℤ × Slots ℤ × (Array Byte)¹ × List (ℤ × Code)
+reduced : Spots × Code × ℤ × ℤ × Marks × (Array Byte)¹ × List (ℤ × Code)
+    → ℤ × ℤ × Marks × (Array Byte)¹ × List (ℤ × Code)
   spots, Then (Octets n v) b, at, pos, marks, out, done  ↦
       reduced spots b (at + n) (pos + n) marks (stored out pos n v) done
   spots, Then a b, at, pos, marks, out, done             ↦
       reduced spots a at pos marks out done ▷ (next, written_to, seen, out, fixes ↦
           reduced spots b next written_to seen out fixes)
   _, Mark l, at, pos, marks, out, done                   ↦
-      (at, pos, with_slot marks l pos, out, done)
+      turned l pos marks.last done ▷ (pos, done ↦ (at, pos, marked marks l pos, out, done))
   _, Octets n v, at, pos, marks, out, done               ↦
       (at + n, pos + n, marks, stored out pos n v, done)
   _, Bytes _ xs, at, pos, marks, out, done               ↦
@@ -114,23 +231,63 @@ reduced : Spots × Code × ℤ × ℤ × Slots ℤ × (Array Byte)¹ × List (�
   spots, c, at, pos, marks, out, done                    ↦ shortened spots c at ▷ (
       Nothing, before, _    ↦ (at + before, pos, marks, out, done);
       Octets n v, before, _ ↦ (at + before, pos + n, marks, stored out pos n v, done);
-      short, before, after  ↦ (at + before, pos + after, marks, out, (pos, short) ∷ done))
+      short, before, after  ↦
+          (at + before, pos + after, sent_on marks short pos, out, (pos, short) ∷ done))
 
-fixed : Slots ℤ × List (ℤ × Code) × ℤ × (Array Byte)¹ × List (ℤ × Code) → Code
+turned : ℤ × ℤ × ℤ × List (ℤ × Code) → ℤ × List (ℤ × Code)
+  l, pos, last, (over, jump) ∷ (from, choice) ∷ rest  ↦ (choice, jump) ▷ (
+      GoNearIf c k, GoNear to ↦ (from + 2, (from, GoNearIf (opposite c) to) ∷ rest)
+          when k = l ∧ over = from + 2 ∧ pos = over + 2;
+      GoNearIf c k, Go to     ↦ (from + 6, (from, GoIf (opposite c) to) ∷ rest)
+          when k = l ∧ over = from + 2 ∧ pos = over + 5;
+      _                       ↦ (pos, (over, jump) ∷ (from, choice) ∷ rest))
+      when last < over
+  _, pos, _, done  ↦ (pos, done)
+
+opposite : ℤ → ℤ
+  c ↦ c + 1 - c mod 2 * 2
+
+marked : Marks × ℤ × ℤ → Marks
+  marks, l, pos ↦ marks {
+      places = with_slot marks.places l pos,
+      here = (marks.last = pos ▷ (True ↦ l ∷ marks.here; False ↦ [l])),
+      last = pos}
+
+sent_on : Marks × Code × ℤ → Marks
+  marks, jump, pos  ↦ jump ▷ (Go to ↦ all_sent marks to; GoNear to ↦ all_sent marks to; _ ↦ marks)
+      when marks.last = pos
+  marks, _, _       ↦ marks
+
+all_sent : Marks × ℤ → Marks
+  marks, to ↦ marks {onward = fold marks.here marks.onward (found, l ↦ with_slot found l to)}
+
+goal_of : Marks × ℤ × ℤ → ℤ
+  shrinks _, _, hops ↦ hops
+  marks, l, hops  ↦ slot_for marks.onward l ▷ (Some to ↦ goal_of marks to (hops - 1); None ↦ l)
+      when hops > 0
+  _, l, _         ↦ l
+
+far_goal : Marks × ℤ → ℤ
+  marks, l ↦ place_in marks.places (goal_of marks l most_hops)
+
+near_goal : Marks × ℤ × ℤ → ℤ
+  marks, l, at ↦ far_goal marks l ▷ (to ↦ to when to - at ∈ -126‥129; _ ↦ place_in marks.places l)
+
+fixed : Marks × List (ℤ × Code) × ℤ × (Array Byte)¹ × List (ℤ × Code) → Code
   _, [], n, out, fixes                             ↦
       written out n (padding n) ▷ (out, end ↦ Chunk (part (freeze out) 0 end) fixes)
   marks, (at, Go l) ∷ rest, n, out, fixes          ↦
-      written out at (long_jump None (place_in marks l - at - 5)) ▷ (out, _ ↦
+      written out at (long_jump None (far_goal marks l - at - 5)) ▷ (out, _ ↦
           fixed marks rest n out fixes)
   marks, (at, GoIf c l) ∷ rest, n, out, fixes      ↦
-      written out at (long_jump (Some c) (place_in marks l - at - 6)) ▷ (out, _ ↦
+      written out at (long_jump (Some c) (far_goal marks l - at - 6)) ▷ (out, _ ↦
           fixed marks rest n out fixes)
   marks, (at, GoNear l) ∷ rest, n, out, fixes      ↦
-      fixed marks rest n (store16 out at ((short_jump None (place_in marks l - at - 2)) mod Short))
-          fixes
+      fixed marks rest n
+          (store16 out at ((short_jump None (near_goal marks l at - at - 2)) mod Short)) fixes
   marks, (at, GoNearIf c l) ∷ rest, n, out, fixes  ↦
       fixed marks rest n
-          (store16 out at ((short_jump (Some c) (place_in marks l - at - 2)) mod Short)) fixes
+          (store16 out at ((short_jump (Some c) (near_goal marks l at - at - 2)) mod Short)) fixes
   marks, patch ∷ rest, n, out, fixes               ↦ fixed marks rest n out (patch ∷ fixes)
 
 whole : List ℤ → List ℤ
