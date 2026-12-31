@@ -156,6 +156,7 @@
   a hundred needs now costs those calls and no others: 68 and 22 times fewer
   cycles in two small examples. A loop that builds such a value no longer runs
   first either.
+  Calls whose result nobody uses are left out under the same condition.
 
 ## 0.3.0
 
