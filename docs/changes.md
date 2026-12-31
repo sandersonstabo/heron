@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `heron build --target=linux-x86-64` gives the same bytes on every machine
-  that builds it. Without a target, a build still uses everything the CPU of
+  that builds it, whichever folder the project lies in. Without a target, a build still uses everything the CPU of
   the building machine can do.
 - `map∥` gets help after 0.1 ms even when the first item is still running.
   Before, one slow item had to end first, so a list of two slow items was no

@@ -154,7 +154,11 @@ const linked = (profile: string, root: string, path: string, target: string, inp
 test("a plain project keeps the compiler's existing bytes", () => {
   const folder = write_files({ "app.heron": source });
   const path = join(folder, "app.heron");
-  expect(run("cmp", "", build(path, "build"), linked("debug", folder, path, "plain"))).toMatchObject({ status: 0 });
+  const exe = new_path("beside");
+  expect(run("env", "", "-C", folder, tools.link, "plain", "debug", exe, "app.heron", ".", tools.start, tools.host, tools.observer)).toMatchObject({
+    status: 0, stderr: "",
+  });
+  expect(run("cmp", "", build(path, "build"), exe)).toMatchObject({ status: 0 });
 });
 
 test.each(["debug", "release"])("cached %s code links the current objects", (profile) => {

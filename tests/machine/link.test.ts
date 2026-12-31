@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { expect, test } from "vitest";
 import { build, write_files } from "../heron.ts";
 
@@ -28,6 +29,6 @@ test("debug symbols cover the text segment and point to consecutive UTF-8 names"
     name_at += Buffer.byteLength(name) + 1;
   }
   expect(next).toBe(word(text + 16) + word(text + 32));
-  expect(names).toContain("main@" + source);
+  expect(names).toContain("main@" + basename(source));
   expect(name_at).toBe(file.readUInt32LE(text));
 });
