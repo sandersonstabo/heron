@@ -5,9 +5,9 @@ typedef struct { Handle process, thread; uint32_t number, thread_number; } Start
 typedef struct { char *shown, *view; } View;
 typedef struct { Handle handle, group; uint32_t number; } Born;
 
-typedef struct { Word streams[3], group, niceness; } Manner;
+typedef struct { Word streams[3], group, niceness, outlives; } Manner;
 
-static const Manner usual_manner = {{-1, -1, -1}, -1, 0};
+static const Manner usual_manner = {{-1, -1, -1}, -1, 0, 0};
 
 #define PENDING 997
 #define FOREVER 0xFFFFFFFF
@@ -779,6 +779,24 @@ static Handle children(void) {
 
 typedef struct { Wide path[PATH_ROOM + 8], line[PATH_ROOM + 8], folder[PATH_ROOM], shell[512]; char list[1024]; } Order;
 
+static int named_as(const char *line, const char *name) {
+  while (*name && (*line == *name || (*line >= 'a' && *line <= 'z' && *line - 32 == *name))) line++, name++;
+  return !*name && *line == '=';
+}
+
+static Wide *home_restored(Wide *at) {
+  for (; at[1]; at++) at[0] = at[1] == '/' ? '\\' : at[1];
+  *at = 0;
+  return at + 1;
+}
+
+static Wide *plain_path(Wide *path) {
+  if (path[0] != '\\' || path[1] != '\\' || path[2] != '?' || path[5] != ':') return path;
+  int size = 4;
+  while (path[size]) size++;
+  return size < 264 ? path + 4 : path;
+}
+
 static Word program_begun(char **words, char **variables, const char *folder, Handle *streams, uint32_t priority, Started *started) {
   Order *order = VirtualAlloc(0, sizeof *order, COMMIT | RESERVE, READ_WRITE);
   if (!order) return NOMEM;
@@ -795,7 +813,7 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
       static const Wide start[] = u"cmd.exe /e:ON /v:OFF /d /c \"\"";
       memcpy(order->line, start, sizeof start);
       at = sizeof start / 2 - 1;
-      Wide *name = order->path[0] == '\\' && order->path[1] == '\\' && order->path[2] == '?' ? order->path + 4 : order->path;
+      Wide *name = plain_path(order->path);
       while (*name) order->line[at++] = *name++;
       order->line[at++] = '"';
       for (int i = 1; words[i] && !result; i++)
@@ -820,7 +838,11 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
     block = VirtualAlloc(0, size * 2, COMMIT | RESERVE, READ_WRITE);
     if (!block) result = NOMEM;
     Wide *next = block;
-    for (int i = 0; !result && variables[i]; i++) next += MultiByteToWideChar(65001, 0, variables[i], -1, next, (int)(size - (next - block)));
+    for (int i = 0; !result && variables[i]; i++) {
+      Wide *row = next;
+      next += MultiByteToWideChar(65001, 0, variables[i], -1, next, (int)(size - (next - block)));
+      if (named_as(variables[i], "HOME") && row[5] == '/' && row[6] && row[7] == ':') next = home_restored(row + 5);
+    }
   }
   if (!result) {
     uint64_t startup[14] = {0};
@@ -843,9 +865,8 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
     startup[13] = (uint64_t)order->list;
     InitializeProcThreadAttributeList(order->list, 1, 0, &size);
     if (count) UpdateProcThreadAttribute(order->list, 0, 0x20002, passed, count * sizeof *passed, 0, 0);
-    Wide *place = order->folder;
-    if (folder && place[0] == '\\' && place[1] == '\\' && place[2] == '?' && place[5] == ':') place += 4;
-    if (!CreateProcessW(batch ? order->shell : order->path, order->line, 0, 0, count > 0, 0x80404 | priority, block, folder ? place : 0, startup, started)) {
+    Wide *place = folder ? plain_path(order->folder) : 0;
+    if (!CreateProcessW(batch ? order->shell : plain_path(order->path), order->line, 0, 0, count > 0, 0x80404 | (GetConsoleCP() ? 0 : 0x8000000) | priority, block, place, startup, started)) {
       uint32_t why = GetLastError();
       result = why == 193 || why == 216 ? -8 : failure();
     }
@@ -863,6 +884,14 @@ static Born *born_as(uint32_t number) {
   for (int i = 0; i < MOST_PROGRAMS; i++)
     if (programs[i].handle && programs[i].number == number) return &programs[i];
   return 0;
+}
+
+static void made_to_yield(Handle process) {
+  Handle library = LoadLibraryExW(u"ntdll.dll", 0, 0x800);
+  Word (*set)(Handle, int, const void *, uint32_t) = library ? GetProcAddress(library, "NtSetInformationProcess") : 0;
+  uint32_t memory = 4, disk = 1;
+  SetProcessInformation(process, 0, &memory, sizeof memory);
+  if (set) set(process, 33, &disk, sizeof disk);
 }
 
 static Word group_for(Word leader, Handle *to) {
@@ -889,7 +918,7 @@ static Word program_started(char **words, char **variables, const char *folder, 
   result = program_begun(words, variables, folder, streams, priority_for(manner->niceness), &started);
   for (int i = 0; i < 3; i++) if (streams[i]) CloseHandle(streams[i]);
   if (!result) {
-    AssignProcessToJobObject(children(), started.process);
+    if (!manner->outlives) AssignProcessToJobObject(children(), started.process);
     if (group && !AssignProcessToJobObject(group, started.process)) {
       result = failure();
       TerminateProcess(started.process, KILLED | 9);
@@ -899,6 +928,7 @@ static Word program_started(char **words, char **variables, const char *folder, 
   }
   if (group && (result || manner->group)) CloseHandle(group);
   if (result) return result;
+  if (manner->niceness > 0) made_to_yield(started.process);
   ResumeThread(started.thread);
   CloseHandle(started.thread);
   locked(&table_lock);
