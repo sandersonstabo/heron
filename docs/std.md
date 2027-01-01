@@ -327,7 +327,7 @@ The following paths start with `std/`. See the [naming rules](contributing.md) w
 | `system/roots` | The certificates the system trusts |
 | `system/signal` | Waiting for signals and sending them |
 | `system/stream` | A connection that may be sealed with TLS: `reach` a host by name, `sealed` and `sealed_guest`, then `say`, `hear` and `leave` |
-| `system/tcp`, `system/udp`, `system/unix`, `system/socket` | Connections and parcels over IPv4, IPv6 and Unix sockets, with a time to wait |
+| `system/tcp`, `system/udp`, `system/unix`, `system/socket` | Connections and parcels over IPv4, IPv6, Unix sockets and the named pipes of Windows, with a time to wait. `peer_owner` tells who runs the other end of a Unix socket or pipe |
 | `system/terminal` | Keys, sizes, colours and raw input |
 | `text/collate` | The order people expect of words, by the Unicode algorithm: sorting, comparing on fewer levels, and keys to store |
 | `text/diff` | The fewest changed lines between two texts, as hunks or a unified patch, and patches read, applied and turned back |

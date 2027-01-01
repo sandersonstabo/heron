@@ -67,6 +67,7 @@ extern uint32_t getegid(void);
 extern void freeifaddrs(struct Interface *);
 extern int getifaddrs(struct Interface **);
 extern int getpeername(int, void *, uint32_t *);
+extern int getpeereid(int, uint32_t *, uint32_t *);
 extern int getpid(void);
 extern int getppid(void);
 extern int getrlimit(int, Limit *);
