@@ -29,8 +29,8 @@
   and Macs.
 - `outlives = True` in a `Command` lets a child go on after the script or
   program that started it has ended.
-- `stay_in_memory` in `std/system/process` keeps a program's memory from being
-  moved to disk on Linux.
+- `stay_in_memory` in `std/system/process` keeps a program's own code in memory on
+  Linux when the system drops cached files.
 - `http.ask_stream` gives an answer as soon as its head arrives and then its
   body piece by piece, for event streams and downloads too large to hold.
 - `open_shared_with` in the SQLite package gives a shared connection settings

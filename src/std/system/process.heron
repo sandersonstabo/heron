@@ -1,11 +1,15 @@
 gives Processes, Stream ⊎, Group ⊎, Command ⊎, Child ⊎, Ended ⊎, Output ⊎, command, start_process,
-    process_ended, signal_process, signal_group, own_number, output_of, stay_in_memory
+    process_ended, signal_process, signal_group, own_number, output_of, Staying, stay_in_memory,
+    keep_pages
 
 use std/data/list (flat_map)
-use std/system/file (OpenFile, file_held)
+use std/data/bytes (big_number)
+use std/encoding/hex (NotHexText, from_hex)
+use std/system/file (OpenFile, file_held, link_target)
 use std/system/pipe
-use std/text/text (split)
+use std/text/text (ends_with, split, split_once)
 
+ports Staying   = read, link_target, keep_pages
 ports Processes = start_process, process_ended, read_pipe, write_pipe, close_pipe
 
 Stream  = Same ⊎ Nowhere ⊎ Piped ⊎ HandedFile OpenFile ⊎ HandedListener Listener
@@ -300,8 +304,41 @@ port signal_group : Child × ℤ → 𝟙 ✗ FileError
 port own_number : 𝟙 → ℤ
   () ⇒ ! system_call 39 []
 
-port stay_in_memory : 𝟙 → 𝟙 ✗ FileError
-  () ⇒ ! system_call 151 [1] ▷ (n ↦ n < 0 ▷ (True ↦ system_file_error "memory" n; False ↦ ()))
+port keep_pages : ℤ × ℤ → 𝟙 ✗ FileError
+  start, count ⇒ ! system_call 149 [start, count] ▷ (n ↦ n < 0 ▷ (
+      True  ↦ system_file_error "memory" n;
+      False ↦ ()))
+
+stay_in_memory : 𝟙 → Task 𝟙 ✗ FileError needs Staying
+  () ⇒
+    own  ← "/proc/self/exe" @ link_target
+    maps ← "/proc/self/maps" @ read
+    ⇒ each_kept (spans_of own maps)
+
+each_kept : List (ℤ × ℤ) → Task 𝟙 ✗ FileError needs keep_pages
+  []                    ⇒ ! ()
+  (start, end) ∷ spans  ⇒
+    ← (start, end - start) @ keep_pages
+    ⇒ each_kept spans
+
+spans_of : Text × Text → List (ℤ × ℤ)
+  own, maps ↦ flat_map (keep (split maps "\n") (line ↦ ends_with line (" " ⧺ own))) span_of
+
+span_of : Text → List (ℤ × ℤ)
+  line ↦ split_once line " " ▷ (
+      Some (place, _) ↦ split place "-" ▷ (
+          [start, end] ↦ (address_in start, address_in end) ▷ (span ↦ [span]; ✗ _ ↦ []);
+          _            ↦ []);
+      None            ↦ [])
+
+address_in : Text → ℕ ✗ NotHexText
+  digits ↦ big_number (from_hex (#(bytes digits) mod 2 = 0 ▷ (True ↦ digits; False ↦ "0" ⧺ digits)))
+
+test spans_of from "Linux proc_pid_maps(5)"
+  (
+      "/bin/a",
+      "00400000-00401000 r--p 00000000 08:30 7      /bin/a\n7f00-7f10 rw-p 00000000 00:00 0 \n00401000-0040a000 r-xp 00001000 08:30 7      /bin/a\n") ↦
+      [(0x400000, 0x401000), (0x401000, 0x40a000)]
 
 captured : Stream → Stream
   Same    ↦ Piped
