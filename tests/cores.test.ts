@@ -85,9 +85,10 @@ deep : ℤ → ℤ
 total : List ℤ → ℤ
   ns ↦ fold ns 0 (a, b ↦ (a + b) mod 1000003)
 
-main : List Text → Task 𝟙 ✗ Text needs read, print
+main : List Text → Task 𝟙 ✗ Text needs read, sleep, print
   words ⇒
     ← decimal (${expression}) ⧺ "\\n" @ print
+    ← 50 @ sleep
     status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
     ← status @ print
 `, "build");
