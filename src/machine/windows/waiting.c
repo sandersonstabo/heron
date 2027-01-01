@@ -790,6 +790,13 @@ static Wide *home_restored(Wide *at) {
   return at + 1;
 }
 
+static Wide *plain_path(Wide *path) {
+  if (path[0] != '\\' || path[1] != '\\' || path[2] != '?' || path[5] != ':') return path;
+  int size = 4;
+  while (path[size]) size++;
+  return size < 264 ? path + 4 : path;
+}
+
 static Word program_begun(char **words, char **variables, const char *folder, Handle *streams, uint32_t priority, Started *started) {
   Order *order = VirtualAlloc(0, sizeof *order, COMMIT | RESERVE, READ_WRITE);
   if (!order) return NOMEM;
@@ -806,7 +813,7 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
       static const Wide start[] = u"cmd.exe /e:ON /v:OFF /d /c \"\"";
       memcpy(order->line, start, sizeof start);
       at = sizeof start / 2 - 1;
-      Wide *name = order->path[0] == '\\' && order->path[1] == '\\' && order->path[2] == '?' ? order->path + 4 : order->path;
+      Wide *name = plain_path(order->path);
       while (*name) order->line[at++] = *name++;
       order->line[at++] = '"';
       for (int i = 1; words[i] && !result; i++)
@@ -858,9 +865,8 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
     startup[13] = (uint64_t)order->list;
     InitializeProcThreadAttributeList(order->list, 1, 0, &size);
     if (count) UpdateProcThreadAttribute(order->list, 0, 0x20002, passed, count * sizeof *passed, 0, 0);
-    Wide *place = order->folder;
-    if (folder && place[0] == '\\' && place[1] == '\\' && place[2] == '?' && place[5] == ':') place += 4;
-    if (!CreateProcessW(batch ? order->shell : order->path, order->line, 0, 0, count > 0, 0x80404 | (GetConsoleCP() ? 0 : 0x8000000) | priority, block, folder ? place : 0, startup, started)) {
+    Wide *place = folder ? plain_path(order->folder) : 0;
+    if (!CreateProcessW(batch ? order->shell : plain_path(order->path), order->line, 0, 0, count > 0, 0x80404 | (GetConsoleCP() ? 0 : 0x8000000) | priority, block, place, startup, started)) {
       uint32_t why = GetLastError();
       result = why == 193 || why == 216 ? -8 : failure();
     }
