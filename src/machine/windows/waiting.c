@@ -779,6 +779,17 @@ static Handle children(void) {
 
 typedef struct { Wide path[PATH_ROOM + 8], line[PATH_ROOM + 8], folder[PATH_ROOM], shell[512]; char list[1024]; } Order;
 
+static int named_as(const char *line, const char *name) {
+  while (*name && (*line == *name || (*line >= 'a' && *line <= 'z' && *line - 32 == *name))) line++, name++;
+  return !*name && *line == '=';
+}
+
+static Wide *home_restored(Wide *at) {
+  for (; at[1]; at++) at[0] = at[1] == '/' ? '\\' : at[1];
+  *at = 0;
+  return at + 1;
+}
+
 static Word program_begun(char **words, char **variables, const char *folder, Handle *streams, uint32_t priority, Started *started) {
   Order *order = VirtualAlloc(0, sizeof *order, COMMIT | RESERVE, READ_WRITE);
   if (!order) return NOMEM;
@@ -820,7 +831,11 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
     block = VirtualAlloc(0, size * 2, COMMIT | RESERVE, READ_WRITE);
     if (!block) result = NOMEM;
     Wide *next = block;
-    for (int i = 0; !result && variables[i]; i++) next += MultiByteToWideChar(65001, 0, variables[i], -1, next, (int)(size - (next - block)));
+    for (int i = 0; !result && variables[i]; i++) {
+      Wide *row = next;
+      next += MultiByteToWideChar(65001, 0, variables[i], -1, next, (int)(size - (next - block)));
+      if (named_as(variables[i], "HOME") && row[5] == '/' && row[6] && row[7] == ':') next = home_restored(row + 5);
+    }
   }
   if (!result) {
     uint64_t startup[14] = {0};
@@ -865,6 +880,14 @@ static Born *born_as(uint32_t number) {
   return 0;
 }
 
+static void made_to_yield(Handle process) {
+  Handle library = LoadLibraryExW(u"ntdll.dll", 0, 0x800);
+  Word (*set)(Handle, int, const void *, uint32_t) = library ? GetProcAddress(library, "NtSetInformationProcess") : 0;
+  uint32_t memory = 4, disk = 1;
+  SetProcessInformation(process, 0, &memory, sizeof memory);
+  if (set) set(process, 33, &disk, sizeof disk);
+}
+
 static Word group_for(Word leader, Handle *to) {
   *to = 0;
   if (leader < 0) return 0;
@@ -899,6 +922,7 @@ static Word program_started(char **words, char **variables, const char *folder, 
   }
   if (group && (result || manner->group)) CloseHandle(group);
   if (result) return result;
+  if (manner->niceness > 0) made_to_yield(started.process);
   ResumeThread(started.thread);
   CloseHandle(started.thread);
   locked(&table_lock);

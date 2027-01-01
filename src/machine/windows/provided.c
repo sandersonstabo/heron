@@ -6,11 +6,6 @@ static Word kept_text(char *text, Word size) {
   return made;
 }
 
-static int named_as(const char *line, const char *name) {
-  while (*name && (*line == *name || (*line >= 'a' && *line <= 'z' && *line - 32 == *name))) line++, name++;
-  return !*name && *line == '=';
-}
-
 static char *variables_text(Word *size) {
   Wide *all = GetEnvironmentStringsW();
   int length = 0;

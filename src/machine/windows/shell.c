@@ -37,6 +37,7 @@ API int SetConsoleCtrlHandler(int (*)(uint32_t), int);
 API int SetEvent(Handle);
 API int TerminateJobObject(Handle, uint32_t);
 API int SetInformationJobObject(Handle, int, void *, uint32_t);
+API int SetProcessInformation(Handle, int, const void *, uint32_t);
 API uint32_t GetConsoleCP(void);
 API int TerminateProcess(Handle, uint32_t);
 API int UnmapViewOfFile(const void *);
