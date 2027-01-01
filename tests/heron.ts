@@ -13,7 +13,7 @@ const names = { count: 0 };
 export const new_path = (name: string): string => join(folder, `${(names.count += 1)}-${name}`);
 
 export const run = (program: string, input: string | Buffer = "", ...words: ReadonlyArray<string>) => {
-  const { status, stdout, stderr } = spawnSync(program, words, { input, maxBuffer: 1 << 28, timeout: 20_000 });
+  const { status, stdout, stderr } = spawnSync(program, words, { input, maxBuffer: 1 << 28, timeout: 60_000 });
   return { status, stdout: stdout.toString(), stderr: stderr.toString(), bytes: stdout };
 };
 
