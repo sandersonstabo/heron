@@ -126,9 +126,14 @@ void *memcpy(void *to, const void *from, size_t count) {
   return all;
 }
 
+static void rows_shifted(Region *to, const Region *from, size_t count) {
+  if (to < from) for (size_t i = 0; i < count; i++) to[i] = from[i];
+  else while (count--) to[count] = from[count];
+}
+
 #define MOST_FILES 4096
 #define MOST_PASSED 32
-#define MOST_REGIONS 256
+#define MOST_REGIONS 65536
 #define PATH_ROOM 32768
 #define FIRST_STACK 524288
 #define MEBIBYTE 1048576
@@ -145,8 +150,9 @@ void *memcpy(void *to, const void *from, size_t count) {
 #define NATIVE_THREAD 0x400000
 
 static File *files;
-static Region regions[MOST_REGIONS];
-static volatile long region_count, region_lock, file_lock;
+static Region *regions;
+static long region_count;
+static volatile long region_lock, file_lock;
 static Word handlers[32];
 static uint32_t own_slot;
 int _fltused;
@@ -206,13 +212,43 @@ typedef struct { Record *record; char *context; } Trouble;
 enum { RAX = 0x78, RSP = 0x98, RSI = 0xA8, RDI = 0xB0, RDX = 0x88, R13 = 0xE0, R14 = 0xE8, R15 = 0xF0, RIP = 0xF8 };
 #define REGISTER(context, at) (*(Word *)((context) + (at)))
 
-static Region *region_of(char *at) {
-  Region *found = 0;
+static long regions_up_to(const char *at) {
+  long low = 0, high = region_count;
+  while (low < high) {
+    long middle = (low + high) / 2;
+    if (regions[middle].start <= at) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+static Region region_of(const char *at) {
+  Region found = {0, 0};
   locked(&region_lock);
-  for (long i = 0; i < region_count && !found; i++)
-    if (at >= regions[i].start && at < regions[i].start + regions[i].length) found = &regions[i];
+  long place = regions_up_to(at);
+  if (place && at < regions[place - 1].start + regions[place - 1].length) found = regions[place - 1];
   unlocked(&region_lock);
   return found;
+}
+
+static int region_kept(char *start, size_t length) {
+  locked(&region_lock);
+  int room = region_count < MOST_REGIONS;
+  if (room) {
+    long place = regions_up_to(start);
+    rows_shifted(regions + place + 1, regions + place, (size_t)(region_count++ - place));
+    regions[place] = (Region){start, length};
+  }
+  unlocked(&region_lock);
+  return room;
+}
+
+static void region_dropped(const char *start) {
+  locked(&region_lock);
+  long place = regions_up_to(start);
+  if (place && regions[place - 1].start == start)
+    rows_shifted(regions + place - 1, regions + place, (size_t)(region_count-- - place));
+  unlocked(&region_lock);
 }
 
 static void stack_guarded_again(void) {
@@ -237,11 +273,11 @@ static long troubled(Trouble *trouble) {
   Word address = 0;
   if (record->code == 0xC0000005 || record->code == 0xC0000006) {
     address = record->facts[1];
-    Region *found = region_of((char *)address);
-    if (found && record->code == 0xC0000005 && record->facts[0] != 8) {
+    Region found = region_of((char *)address);
+    if (found.length && record->code == 0xC0000005 && record->facts[0] != 8) {
       char *from = (char *)((uintptr_t)address & ~(uintptr_t)4095);
       char *end = (char *)(((uintptr_t)address + MEBIBYTE) & ~(uintptr_t)(MEBIBYTE - 1));
-      if (end > found->start + found->length) end = found->start + found->length;
+      if (end > found.start + found.length) end = found.start + found.length;
       if (VirtualAlloc(from, end - from, COMMIT, READ_WRITE)) return -1;
       if (VirtualAlloc((void *)((uintptr_t)address & ~(uintptr_t)4095), 4096, COMMIT, READ_WRITE)) return -1;
       static const char full[] = "[MEMORY_EXHAUSTED]: this program used all the memory it may have\n";
@@ -285,16 +321,7 @@ static Word mapped(Frame *f) {
   char *start = VirtualAlloc(0, length, lazy ? RESERVE : RESERVE | COMMIT, READ_WRITE);
   if (!start) return NOMEM;
   if (lazy && f->r14 && length == 1073741824) return stack_prepared(start + MEBIBYTE, start + length) ? (Word)start : NOMEM;
-  locked(&region_lock);
-  long at = 0;
-  while (at < region_count && regions[at].length) at++;
-  if (at < MOST_REGIONS) {
-    regions[at].start = start;
-    __atomic_store_n(&regions[at].length, length, __ATOMIC_RELEASE);
-    if (at == region_count) __atomic_store_n(&region_count, at + 1, __ATOMIC_RELEASE);
-  }
-  unlocked(&region_lock);
-  if (at == MOST_REGIONS) {
+  if (!region_kept(start, length)) {
     VirtualFree(start, 0, RELEASE);
     return NOMEM;
   }
@@ -302,10 +329,10 @@ static Word mapped(Frame *f) {
 }
 
 static Word unmapped(char *start, size_t length) {
-  Region *found = region_of(start);
-  if (!found) return view_closed(start) ? 0 : INVAL;
-  if (found->start == start && length >= found->length) {
-    __atomic_store_n(&found->length, 0, __ATOMIC_RELEASE);
+  Region found = region_of(start);
+  if (!found.length) return view_closed(start) ? 0 : INVAL;
+  if (found.start == start && length >= found.length) {
+    region_dropped(start);
     return VirtualFree(start, 0, RELEASE) ? 0 : failure();
   }
   return VirtualFree(start, length, DECOMMIT) ? 0 : failure();
@@ -1293,7 +1320,7 @@ Word heron_answer(Frame *f) {
     case 21: return accessible((const char *)f->rdi);
     case 24: Sleep(0); return 0;
     case 28: {
-      Region *found = region_of((char *)f->rdi);
+      int found = region_of((char *)f->rdi).length != 0;
       if (found && f->rsi > 0 && f->rdx == NOT_NEEDED) VirtualFree((void *)f->rdi, f->rsi, DECOMMIT);
       if (found && f->rsi > 0 && f->rdx == FILL_AHEAD) VirtualAlloc((void *)f->rdi, f->rsi, COMMIT, READ_WRITE);
       return 0;
@@ -1425,7 +1452,8 @@ static void files_inherited(void) {
 
 void heron_boot(void) {
   files = VirtualAlloc(0, MOST_FILES * sizeof *files, COMMIT | RESERVE, READ_WRITE);
-  if (!files) ExitProcess(70);
+  regions = VirtualAlloc(0, MOST_REGIONS * sizeof *regions, COMMIT | RESERVE, READ_WRITE);
+  if (!files || !regions) ExitProcess(70);
   static const uint32_t names[3] = {-10, -11, -12};
   for (int i = 0; i < 3; i++) {
     Handle handle = GetStdHandle(names[i]);
