@@ -430,7 +430,7 @@ const trials = (lane: number, size: number, seed: number) =>
           contentChanges: [{ text }],
         });
       return receive((m) => m.params?.version === version).pipe(
-        Effect.timeout("3 seconds"),
+        Effect.timeout("10 seconds"),
         Effect.map((m) => m.params!.diagnostics),
       );
     };

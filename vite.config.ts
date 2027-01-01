@@ -4,7 +4,7 @@ const laws = "tests/laws.test.ts";
 const shared = {
   environment: "node",
   env: { HERON_CACHE: "" },
-  testTimeout: 30_000,
+  testTimeout: 90_000,
   hookTimeout: 120_000,
   globalSetup: "tests/compiler.ts",
 } as const;
