@@ -27,6 +27,8 @@
   `HandedListener` and `HandedFile` give a child process something already
   open, and `take_listener` and `take_output` receive it. This works on Linux
   and Macs.
+- `interfaces` in `std/system/interfaces` lists the addresses of this computer,
+  each with the name of its network interface.
 - `outlives = True` in a `Command` lets a child go on after the script or
   program that started it has ended.
 - `stay_in_memory` in `std/system/process` keeps a program's own code in memory on

@@ -128,3 +128,31 @@ static Word option_read(int number, Word level, Word name, char *value, uint32_t
   if (fault && *(int *)value) *(int *)value = (int)-linux_reason(*(int *)value);
   return 0;
 }
+
+typedef struct Interface {
+  struct Interface *next;
+  const char *name;
+  uint32_t flags;
+  const Address *address;
+} Interface;
+
+static Word interfaces(char *to, Word room) {
+  Interface *all;
+  if (getifaddrs(&all)) return answer(-1);
+  Word used = 0;
+  for (const Interface *one = all; one; one = one->next) {
+    int wide = one->address && one->address->family == 30;
+    if (!one->address || (one->address->family != 2 && !wide)) continue;
+    Word size = (Word)length_of(one->name) + 1;
+    if (used + 17 + size > room) { used = -105; break; }
+    char *row = to + used;
+    memset(row, 0, 17);
+    row[0] = wide ? 6 : 4;
+    memcpy(row + 1, one->address->rest + (wide ? 6 : 2), wide ? 16 : 4);
+    if (wide && row[1] == (char)0xFE && (row[2] & 0xC0) == 0x80) row[3] = row[4] = 0;
+    memcpy(row + 17, one->name, (size_t)size);
+    used += 17 + size;
+  }
+  freeifaddrs(all);
+  return used;
+}

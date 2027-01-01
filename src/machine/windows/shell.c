@@ -1353,6 +1353,7 @@ Word heron_answer(Frame *f) {
     case 1001: return version_loaded(f->rdi);
     case 1002: return f->rdi == NATIVE_ROOM ? native_stack() : INVAL;
     case 1000: return program_started((char **)f->rdi, (char **)f->rsi, (char *)f->rdx, f->r10 ? (const Manner *)f->r10 : &usual_manner);
+    case 1003: return interfaces((char *)f->rdi, f->rsi);
     default: return NOSYS;
   }
 }
