@@ -845,7 +845,7 @@ static Word program_begun(char **words, char **variables, const char *folder, Ha
     if (count) UpdateProcThreadAttribute(order->list, 0, 0x20002, passed, count * sizeof *passed, 0, 0);
     Wide *place = order->folder;
     if (folder && place[0] == '\\' && place[1] == '\\' && place[2] == '?' && place[5] == ':') place += 4;
-    if (!CreateProcessW(batch ? order->shell : order->path, order->line, 0, 0, count > 0, 0x80404 | priority, block, folder ? place : 0, startup, started)) {
+    if (!CreateProcessW(batch ? order->shell : order->path, order->line, 0, 0, count > 0, 0x80404 | (GetConsoleCP() ? 0 : 0x8000000) | priority, block, folder ? place : 0, startup, started)) {
       uint32_t why = GetLastError();
       result = why == 193 || why == 216 ? -8 : failure();
     }

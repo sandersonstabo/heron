@@ -3,7 +3,8 @@
   .p2align 4
 heron_entry:
   subq $40, %rsp
-  jmp heron_boot
+  callq heron_boot
+  int3
   .p2align 4, 0xCC
 heron_kernel:
   pushq %rbp

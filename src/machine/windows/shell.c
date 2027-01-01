@@ -37,6 +37,7 @@ API int SetConsoleCtrlHandler(int (*)(uint32_t), int);
 API int SetEvent(Handle);
 API int TerminateJobObject(Handle, uint32_t);
 API int SetInformationJobObject(Handle, int, void *, uint32_t);
+API uint32_t GetConsoleCP(void);
 API int TerminateProcess(Handle, uint32_t);
 API int UnmapViewOfFile(const void *);
 API int UpdateProcThreadAttribute(void *, uint32_t, size_t, void *, size_t, void *, void *);
@@ -1457,7 +1458,7 @@ void heron_boot(void) {
   static const uint32_t names[3] = {-10, -11, -12};
   for (int i = 0; i < 3; i++) {
     Handle handle = GetStdHandle(names[i]);
-    if (!handle || handle == INVALID) continue;
+    if (!handle || handle == INVALID) handle = CreateFileW(u"NUL", i ? 0x40000000 : 0x80000000, 3, 0, 3, 0, 0);
     files[i].handle = handle;
     files[i].kind = kind_of(handle);
     uint32_t mode;
