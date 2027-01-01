@@ -17,7 +17,7 @@ use std/number/integer (larger)
 Long       = ℤ mod 2^64
 Private64  = Secret (ℤ mod 2^64)
 RsaHash    = WithSha1 ⊎ WithSha224 ⊎ WithSha256 ⊎ WithSha384 ⊎ WithSha512
-RsaPublic  = RsaPublic {modulus : Modulus, exponent : Array Byte, size : ℤ, bits : ℤ}
+RsaPublic  = RsaPublic {modulus : Array Byte, exponent : Array Byte, size : ℤ, bits : ℤ}
 RsaParts   = RsaParts {
     n : Array Byte,
     e : Array Byte,
@@ -29,6 +29,7 @@ RsaParts   = RsaParts {
     inverse : Array Hidden}
 RsaPrivate = RsaPrivate {
     public : RsaPublic,
+    whole : Modulus,
     p : Modulus,
     q : Modulus,
     dp : Array Hidden,
@@ -41,13 +42,7 @@ public_key : Array Byte × Array Byte → RsaPublic ✗ Refused
       (trimmed n 0, trimmed e 0) ▷ (n, e ↦
       bits_of n ▷ (bits ↦
           bits < 1024 ∨ bits > 16384 ∨ is_even n ∨ is_even e ∨ #e > 8 ∨ (#e = 1 ∧ item_at e 0 < 3)
-              ▷ (
-                  True  ✗ BadKey;
-                  False ↦ RsaPublic {
-                      modulus = modulus_of (secret_bytes n),
-                      exponent = e,
-                      size = #n,
-                      bits})))
+              ▷ (True ✗ BadKey; False ↦ RsaPublic {modulus = n, exponent = e, size = #n, bits})))
 
 public_half : RsaPrivate → RsaPublic
   key ↦ key.public
@@ -62,7 +57,7 @@ byte_count : RsaPublic → ℤ
   key ↦ key.size
 
 modulus_bytes : RsaPublic → Array Byte
-  key ↦ revealed_bytes (m.bytes_from key.modulus.limbs key.size)
+  key ↦ key.modulus
 
 is_even : Array Byte → Bool
   n  ↦ True   when #n = 0
@@ -102,22 +97,24 @@ private_key : RsaParts → RsaPrivate ✗ Refused
               ∨ hidden_even q
           ▷ (
               True  ✗ BadKey;
-              False ↦ (modulus_of p, modulus_of q) ▷ (first, second ↦
-                  known
-                          (m.is_same
-                              (m.times public.modulus (m.into public.modulus (limbs_of p))
-                                  (m.into public.modulus (limbs_of q)))
-                              (m.none public.modulus.count))
-                      ▷ (
-                          True  ↦ RsaPrivate {
-                              public,
-                              p = first,
-                              q = second,
-                              dp,
-                              dq,
-                              inverse = m.into first (limbs_of inverse),
-                              factor = m.into public.modulus (limbs_of q)};
-                          False ✗ BadKey))))
+              False ↦ (modulus_of (secret_bytes public.modulus), modulus_of p, modulus_of q)
+                  ▷ (whole, first, second ↦
+                      known
+                              (m.is_same
+                                  (m.times whole (m.into whole (limbs_of p))
+                                      (m.into whole (limbs_of q)))
+                                  (m.none whole.count))
+                          ▷ (
+                              True  ↦ RsaPrivate {
+                                  public,
+                                  whole,
+                                  p = first,
+                                  q = second,
+                                  dp,
+                                  dq,
+                                  inverse = m.into first (limbs_of inverse),
+                                  factor = m.into whole (limbs_of q)};
+                              False ✗ BadKey))))
 
 hidden_even : Array Hidden → Bool
   n ↦ residue (revealed (item_at n (#n - 1) ∧ 1)) = 0
@@ -126,33 +123,32 @@ known : Private64 → Bool
   n ↦ residue (revealed n) = 1
 
 raised_public : RsaPublic × Array Hidden → Array Hidden ✗ Refused
-  key, x ↦ m.limbs_from x key.modulus.count ▷ (a ↦ known (m.is_below a key.modulus.limbs) ▷ (
-      True  ↦ m.bytes_from
-          (m.out_of key.modulus (m.power_known key.modulus (m.into key.modulus a) key.exponent))
-          key.size;
-      False ✗ BadLength))
+  key, x ↦
+      limbs_of (secret_bytes key.modulus) ▷ (limbs ↦
+      m.limbs_from x (#limbs) ▷ (a ↦ known (m.is_below a limbs) ▷ (
+          True  ↦ m.modulus limbs ▷ (whole ↦
+              m.bytes_from (m.out_of whole (m.power_known whole (m.into whole a) key.exponent))
+                  key.size);
+          False ✗ BadLength)))
 
 raised_private : RsaPrivate × Array Hidden → Array Hidden ✗ Refused
-  key, x ↦ m.limbs_from x key.public.modulus.count ▷ (a ↦
-      known (m.is_below a key.public.modulus.limbs) ▷ (
-          False ✗ BadLength;
-          True  ↦
-              m.out_of key.q (m.power key.q (m.into key.q a) key.dq) ▷ (second ↦
-              m.out_of key.p
-                  (m.times key.p key.inverse
-                      (m.minus key.p (m.power key.p (m.into key.p a) key.dp) (m.into key.p second)))
-              ▷ (gap ↦
-                  m.plus key.public.modulus (m.into key.public.modulus second)
-                          (m.times key.public.modulus key.factor (m.into key.public.modulus gap))
-                      ▷ (made ↦
-                          known
-                                  (m.is_same
-                                      (m.power_known key.public.modulus made key.public.exponent)
-                                      (m.into key.public.modulus a))
-                              ▷ (
-                                  True  ↦ m.bytes_from (m.out_of key.public.modulus made)
-                                      key.public.size;
-                                  False ✗ BadKey))))))
+  key, x ↦ m.limbs_from x key.whole.count ▷ (a ↦ known (m.is_below a key.whole.limbs) ▷ (
+      False ✗ BadLength;
+      True  ↦
+          m.out_of key.q (m.power key.q (m.into key.q a) key.dq) ▷ (second ↦
+          m.out_of key.p
+              (m.times key.p key.inverse
+                  (m.minus key.p (m.power key.p (m.into key.p a) key.dp) (m.into key.p second)))
+          ▷ (gap ↦
+              m.plus key.whole (m.into key.whole second)
+                      (m.times key.whole key.factor (m.into key.whole gap))
+                  ▷ (made ↦
+                      known
+                              (m.is_same (m.power_known key.whole made key.public.exponent)
+                                  (m.into key.whole a))
+                          ▷ (
+                              True  ↦ m.bytes_from (m.out_of key.whole made) key.public.size;
+                              False ✗ BadKey))))))
 
 digest_of : RsaHash × Array Hidden → Array Hidden
   WithSha1, content    ↦ sha1.finish_secret (sha1.add_secret sha1.start content)
