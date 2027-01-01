@@ -64,6 +64,7 @@ API uint32_t GetCurrentDirectoryW(uint32_t, Wide *);
 API uint32_t GetCurrentProcessId(void);
 API Wide *GetEnvironmentStringsW(void);
 API int FreeEnvironmentStringsW(Wide *);
+API int GetDiskFreeSpaceExW(const Wide *, uint64_t *, uint64_t *, uint64_t *);
 API int GetFileInformationByHandle(Handle, void *);
 API int GetFileInformationByHandleEx(Handle, int, void *, uint32_t);
 API uint32_t GetFileType(Handle);
@@ -843,6 +844,17 @@ static int folder_made(const Wide *path) { return CreateDirectoryW(path, 0); }
 static int folder_removed(const Wide *path) { return RemoveDirectoryW(path); }
 static int file_removed(const Wide *path) { return DeleteFileW(path); }
 
+static Word room_facts(const char *path, uint64_t *to) {
+  Wide *wide = VirtualAlloc(0, PATH_ROOM * 2, COMMIT | RESERVE, READ_WRITE);
+  if (!wide) return NOMEM;
+  Word result = wide_below(HERE, path, wide);
+  memset(to, 0, 120);
+  to[1] = to[9] = 1;
+  if (!result) result = GetDiskFreeSpaceExW(wide, &to[4], &to[2], &to[3]) ? 0 : failure();
+  VirtualFree(wide, 0, RELEASE);
+  return result;
+}
+
 static Word replaced_by(const Wide *from, const Wide *to, int keeps) {
   uint32_t length = 0;
   Handle handle = CreateFileW(from, 0x110000, 7, 0, 3, 0x02200000, 0);
@@ -1313,6 +1325,7 @@ Word heron_answer(Frame *f) {
     case 93: return file_at(f->rdi) ? 0 : BADF;
     case 99: return memory_facts((Word *)f->rdi);
     case 102: case 104: case 107: case 108: return 1000;
+    case 137: return room_facts((const char *)f->rdi, (uint64_t *)f->rsi);
     case 202: return waited((uint32_t *)f->rdi, f->rsi, (uint32_t)f->rdx, (Word *)f->r10);
     case 204: return cores((uint64_t *)f->rdx, f->rsi);
     case 217: return entries(f->rdi, (char *)f->rsi, f->rdx);

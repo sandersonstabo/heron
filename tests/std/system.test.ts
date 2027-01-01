@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync, statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -195,6 +195,16 @@ ended_text : Ended → Text
   Killed n  ↦ "killed " ⧺ decimal n ⧺ "\\n"
 `;
 
+const room = `use std/system/file
+
+main : List Text → Task 𝟙 needs free_space, print
+  []           ⇒ ! ()
+  path ∷ rest  ⇒
+    told ← path @ free_space ▷ (size ↦ decimal size; ✗ NoFile _ ↦ "missing"; ✗ _ ↦ "other")
+    ← (told ⧺ "\\n") @ print
+    ⇒ main rest
+`;
+
 const program_from = (profile: string, source: string): string => {
   const root = write_files({ "main.heron": source });
   const built = run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`);
@@ -227,6 +237,15 @@ describe.each(["debug", "release"])("the system in a %s build", (profile) => {
     const paths = [...names.map((name) => `${folder}/${name}`), "/", "/..", "//", ".", "tests/..", "/proc/self/root", ""];
     const { stdout } = run(program_from(profile, real_paths), "", ...paths);
     expect(stdout.trimEnd().split("\n")).toEqual(paths.map(real_path_in_node));
+  });
+
+  test("the free space of a disk is what the system says it is", () => {
+    const folder = mkdtempSync(join(tmpdir(), "heron-room-"));
+    const { stdout } = run(program_from(profile, room), "", folder, `${folder}/none`);
+    const [found, missing] = stdout.trimEnd().split("\n");
+    const disk = statfsSync(folder);
+    expect(Math.abs(Number(found) / (disk.bavail * disk.bsize) - 1)).toBeLessThan(0.1);
+    expect(missing).toBe("missing");
   });
 
   test("programs get their input, folder and environment, and signals and waits arrive in time", () => {

@@ -25,6 +25,8 @@
   that relative paths start from.
 - `http.ask_stream` gives an answer as soon as its head arrives and then its
   body piece by piece, for event streams and downloads too large to hold.
+- `free_space` in `std/system/file` tells how many bytes the disk of a folder
+  has left, on all three systems.
 - `map∥` gets help after 0.1 ms even when the first item is still running.
   Before, one slow item had to end first, so a list of two slow items was no
   faster than `map`. Now it takes half the time.

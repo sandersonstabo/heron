@@ -113,6 +113,7 @@ extern int setsockopt(int, int, int, const void *, uint32_t);
 extern int shutdown(int, int);
 extern int sigaction(int, const Handling *, Handling *);
 extern int socket(int, int, int);
+extern int statfs(const char *, void *);
 extern int symlink(const char *, const char *);
 extern long sysconf(int);
 extern int sysctlbyname(const char *, void *, size_t *, void *, size_t);
@@ -287,6 +288,7 @@ Word heron_answer(Frame *f, void *back) {
     case 131: case 157: return 0;
     case 140: return 20 - getpriority((int)f->rdi, (uint32_t)f->rsi);
     case 141: return answer(setpriority((int)f->rdi, (uint32_t)f->rsi, (int)f->rdx));
+    case 137: return room_facts((const char *)f->rdi, (uint64_t *)f->rsi);
     case 202: return waited((uint32_t *)f->rdi, f->rsi, (uint32_t)f->rdx, (const Moment *)f->r10);
     case 204: return cores((uint64_t *)f->rdx, f->rsi);
     case 217: return entries((int)f->rdi, (char *)f->rsi, f->rdx);
