@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync, statfsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync, statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -205,6 +205,28 @@ main : List Text → Task 𝟙 needs free_space, print
     ⇒ main rest
 `;
 
+const clones = `use std/system/file (Access, clone_file, file_facts, open_at, write_at)
+
+main : List Text → Task 𝟙 ✗ Text needs clone_file, file_facts, open_at, write_at, read, print
+  [from, to] ⇒
+    source ← (from, Reading) @ open_at ▷ (✗ _ ✗ "missing")
+    shared ← (source, to) @ clone_file ▷ (✗ _ ✗ "refused")
+    there  ← to @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ shared ▷ (True ↦ changed from to; False ↦ told (there ▷ (True ↦ "left behind"; False ↦ "whole")))
+  _ ⇒ ! ()
+
+told : Text → Task 𝟙 ✗ Text needs print
+  words ⇒ ⇒ words @ print
+
+changed : Text × Text → Task 𝟙 ✗ Text needs open_at, write_at, read, print
+  from, to ⇒
+    file ← (to, Writing) @ open_at ▷ (✗ _ ✗ "not opened")
+    ← (file, 0, bytes "b") @ write_at ▷ (✗ _ ✗ "not written")
+    a ← from @ read ▷ (✗ _ ✗ "not read")
+    b ← to @ read ▷ (✗ _ ✗ "not read")
+    ⇒ (a = "a cloned file" ∧ b = "b cloned file" ▷ (True ↦ "whole"; False ↦ "mixed up")) @ print
+`;
+
 const program_from = (profile: string, source: string): string => {
   const root = write_files({ "main.heron": source });
   const built = run(compiler(), "", "build", `--profile=${profile}`, `${root}/main.heron`, `${root}/program`);
@@ -246,6 +268,17 @@ describe.each(["debug", "release"])("the system in a %s build", (profile) => {
     const disk = statfsSync(folder);
     expect(Math.abs(Number(found) / (disk.bavail * disk.bsize) - 1)).toBeLessThan(0.1);
     expect(missing).toBe("missing");
+  });
+
+  test("a clone holds the same bytes as its file and changes on its own, or nothing is made", () => {
+    const folder = mkdtempSync(join(tmpdir(), "heron-clone-"));
+    writeFileSync(join(folder, "from"), "a cloned file");
+    const program = program_from(profile, clones);
+    expect(run(program, "", `${folder}/from`, `${folder}/to`).stdout).toBe("whole");
+    writeFileSync(join(folder, "taken"), "");
+    const taken = run(program, "", `${folder}/from`, `${folder}/taken`);
+    const missing = run(program, "", `${folder}/none`, `${folder}/other`);
+    expect([taken.stdout, missing.stdout, existsSync(join(folder, "taken")), existsSync(join(folder, "other"))]).toEqual(["", "", true, false]);
   });
 
   test("programs get their input, folder and environment, and signals and waits arrive in time", () => {
