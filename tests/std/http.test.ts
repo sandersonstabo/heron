@@ -201,7 +201,8 @@ test("a full server's refusal survives a request that arrives after it", async (
   const active = exchange(port, [Buffer.from("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")]);
   expect(await server.until("\n")).toBe("handling");
   const idle = connect(port, "127.0.0.1");
-  await once(idle, "connect");
+  idle.write("GET /quick HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  expect(String(await once(idle, "data"))).toMatch(/^HTTP\/1.1 200/u);
   const guest = connect({ port, host: "127.0.0.1", allowHalfOpen: true });
   guest.pause();
   await once(guest, "connect");
