@@ -79,3 +79,21 @@ test("a child ends with the script that started it unless it outlives it", () =>
   expect(run(program, "", "outlives").stdout).toBe("here\n");
   expect(run(program, "", "stays").stdout).toBe("");
 });
+
+const staying = `use std/system/process
+use std/system/file (link_target)
+
+main : List Text → Task 𝟙 ✗ Text needs Staying, print
+  _ ⇒
+    ← stay_in_memory () ▷ (✗ e ✗ explained e)
+    status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
+    ← status @ print
+`;
+
+test.runIf(process.platform === "linux")("a program keeps its own code in memory", () => {
+  const { stdout, status } = run(build_text(staying, "build"), "");
+  expect(status).toBe(0);
+  const locked = Number(/^VmLck:\s+(\d+) kB$/mu.exec(stdout)?.[1]);
+  expect(locked).toBeGreaterThan(0);
+  expect(locked).toBeLessThan(8192);
+});
