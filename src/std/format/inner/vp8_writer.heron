@@ -1,0 +1,876 @@
+gives encode
+
+use std/compress/output (BadPack)
+use std/data/array
+use std/data/bytes (joined, little_bytes)
+use std/inner/words
+use std/number/elementary (cube_root, log2)
+use std/format/binary
+use std/format/inner/vp8 (
+    Coef, Plan, Values, added, bands, direct_steps, empty_frame, first_odds, guessed, in_byte,
+    larger, long_odds, mode_odds, odds_changes, order, other_steps, plan_for, quant_at, small_guess,
+    smaller, spread_directs, within)
+
+Code   = 0‥0xffff
+Steps  = Steps {
+    direct : ℤ,
+    others : ℤ,
+    whole_direct : ℤ,
+    whole_others : ℤ,
+    tint_direct : ℤ,
+    tint_others : ℤ,
+    price : ℤ}
+Tape   = Tape {codes : (Array Code)¹, at : ℤ, room : ℤ}
+Canvas = Canvas {
+    frame : (Array Byte)¹,
+    modes : (Array Byte)¹,
+    marks : (Array Byte)¹,
+    heads : Tape,
+    tokens : Tape}
+Tried  = Tried {
+    whole : -1‥3,
+    inner : Array Byte,
+    levels : Array Coef,
+    pixels : Array Byte,
+    some : Bool,
+    cost : ℤ}
+Out    = Out {made : (Array Byte)¹, at : ℤ, range : ℤ, value : ℤ, run : ℤ, count : ℤ}
+
+skip_slot : ℤ = 1312
+
+fixed : ℤ → ℤ
+  odds ↦ 1056 + odds
+
+code_of : ℤ × Bool → Code
+  slot, bit ↦ (slot * 2 + (bit ▷ (True ↦ 1; False ↦ 0))) mod 0x10000
+
+prices : Array ℤ = array_by 512 (n ↦ price_of (n / 2) (n mod 2 = 1))
+
+price_of : ℤ × Bool → ℤ
+  odds, bit ↦ (bit ▷ (True ↦ 256 - odds; False ↦ odds)) ▷ (share ↦ share ≤ 0 ▷ (
+      True  ↦ 4096;
+      False ↦ nearest_to (256.0 * (8.0 - log2 (float share)))))
+
+nearest_to : F64 → ℤ
+  x ↦ whole_part (floor (x + 0.5)) ▷ (Some n ↦ n; None ↦ 0)
+
+mode_paths : Array (List (ℤ × Bool)) = [
+    [(0, False)],
+    [(0, True), (1, False)],
+    [(0, True), (1, True), (2, False)],
+    [(0, True), (1, True), (2, True), (3, False), (4, False)],
+    [(0, True), (1, True), (2, True), (3, True), (6, False)],
+    [(0, True), (1, True), (2, True), (3, False), (4, True), (5, False)],
+    [(0, True), (1, True), (2, True), (3, False), (4, True), (5, True)],
+    [(0, True), (1, True), (2, True), (3, True), (6, True), (7, False)],
+    [(0, True), (1, True), (2, True), (3, True), (6, True), (7, True), (8, False)],
+    [(0, True), (1, True), (2, True), (3, True), (6, True), (7, True), (8, True)]]
+
+mode_prices : Array ℤ = array_by 1000 (n ↦
+    fold (item_at mode_paths (n mod 10)) 0 (sum, (step, bit) ↦
+        sum + price_of (item_at mode_odds (n / 10 * 9 + step)) bit))
+
+steps_for : ℤ → Steps
+  quant ↦ item_at other_steps (quant_at quant 127) ▷ (others ↦ Steps {
+      direct = item_at direct_steps (quant_at quant 127),
+      others,
+      whole_direct = item_at direct_steps (quant_at quant 127) * 2,
+      whole_others = larger 8 (others * 155 / 100),
+      tint_direct = item_at direct_steps (quant_at quant 117),
+      tint_others = others,
+      price = larger 1 (others * others / 40)})
+
+quant_for : ℤ → ℤ
+  quality ↦
+      float (within quality 0 100) / 100.0 ▷ (share ↦
+      (share < 0.75 ▷ (True ↦ share * 2.0 / 3.0; False ↦ share * 2.0 - 1.0)) ▷ (straight ↦
+      within (nearest_to (127.0 * (1.0 - cube_root straight))) 0 127))
+
+encode : Array Byte × ℤ × ℤ × ℤ × ℤ → Array Byte ✗ BadPack
+  pixels, channels, width, height, quality ↦
+      ((width + 15) / 16, (height + 15) / 16, quant_for quality) ▷ (across, down, quant ↦
+      plan_for across down ▷ (plan ↦
+      painted plan pixels channels width height across down ▷ (source ↦
+      each_cell source plan (steps_for quant) across down 0 0 (Canvas {
+          frame = empty_frame down plan,
+          modes = array (across * 4 + 4) 0,
+          marks = array (across * 9 + 9) 0,
+          heads = tape (across * down * 8 + 1000),
+          tokens = tape (across * down * 64 + 20000)})
+      ▷ (heads, tokens ↦ whole_frame heads tokens width height quant))))
+
+tape : ℤ → Tape
+  room ↦ Tape {codes = array room 0, at = 0, room}
+
+roomy : Tape × ℤ → Tape
+  Tape codes at room, more ↦ at + more ≤ room ▷ (
+      True  ↦ Tape codes at room;
+      False ↦
+          Tape (each_moved (freeze codes) 0 at (array (room * 2 + more) 0)) at (room * 2 + more))
+
+each_moved : Array Code × ℤ × ℤ × (Array Code)¹ → (Array Code)¹
+  _, at, end, made    ↦ made   when at ≥ end
+  old, at, end, made  ↦ each_moved old (at + 1) end (put_at made at (item_at old at))
+
+said : Tape × ℤ × Bool → Tape
+  Tape codes at room, slot, bit ↦ Tape (put_at codes at (code_of slot bit)) (at + 1) room
+
+painted : Plan × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ → Array Byte
+  plan, pixels, channels, width, height, across, down ↦
+      freeze
+          (each_tint_row plan pixels channels width height (across * 8) (down * 8) 0
+              (each_light_row plan pixels channels width height (across * 16) (down * 16) 0
+                  (array (plan.stride * (down * 16 + 1) + plan.half * (down * 8 + 1) * 2 + 8) 0)))
+
+each_light_row : Plan × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, _, _, _, _, down, y, made                               ↦ made   when y ≥ down
+  plan, pixels, channels, width, height, across, down, y, made  ↦
+      each_light_row plan pixels channels width height across down (y + 1)
+          (each_light pixels (smaller y (height - 1) * width) channels width across 0
+              (plan.luma + y * plan.stride) made)
+
+each_light : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, _, _, across, x, _, made                     ↦ made   when x ≥ across
+  pixels, row, channels, width, across, x, to, made  ↦
+      (row + smaller x (width - 1)) * channels ▷ (at ↦
+          each_light pixels row channels width across (x + 1) to
+              (put_at made (to + x)
+                  (in_byte
+                      ((16839 * item_at pixels at + 33059 * item_at pixels (at + 1)
+                              + 6420 * item_at pixels (at + 2) + 0x108000) / 0x10000))))
+
+each_tint_row : Plan × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, _, _, _, _, down, y, made                               ↦ made   when y ≥ down
+  plan, pixels, channels, width, height, across, down, y, made  ↦
+      each_tint_row plan pixels channels width height across down (y + 1)
+          (each_tint pixels (smaller (y * 2) (height - 1) * width)
+              (smaller (y * 2 + 1) (height - 1) * width) channels width across 0
+              (plan.first + y * plan.half) (plan.second + y * plan.half) made)
+
+each_tint : Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, _, _, _, across, x, _, _, made                                ↦ made   when x ≥ across
+  pixels, high, low, channels, width, across, x, first, second, made  ↦
+      (smaller (x * 2) (width - 1), smaller (x * 2 + 1) (width - 1)) ▷ (left, right ↦
+      (
+          (high + left) * channels,
+          (high + right) * channels,
+          (low + left) * channels,
+          (low + right) * channels)
+      ▷ (a, b, c, d ↦
+          (
+              four_sum pixels a b c d,
+              four_sum pixels (a + 1) (b + 1) (c + 1) (d + 1),
+              four_sum pixels (a + 2) (b + 2) (c + 2) (d + 2))
+          ▷ (red, green, blue ↦
+              each_tint pixels high low channels width across (x + 1) first second
+                  (put_at
+                      (put_at made (first + x)
+                          (in_byte
+                              ((28800 * blue - 9719 * red - 19081 * green + 0x2020000) / 0x40000)))
+                      (second + x)
+                      (in_byte
+                          ((28800 * red - 24116 * green - 4684 * blue + 0x2020000) / 0x40000))))))
+
+four_sum : Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ
+  pixels, a, b, c, d ↦ item_at pixels a + item_at pixels b + item_at pixels c + item_at pixels d
+
+each_cell : Array Byte × Plan × Steps × ℤ × ℤ × ℤ × ℤ × Canvas → Array Code × Array Code
+  _, _, _, _, down, _, y, canvas                   ↦ finished canvas   when y ≥ down
+  source, plan, steps, across, down, x, y, canvas  ↦ x ≥ across ▷ (
+      True  ↦ each_cell source plan steps across down 0 (y + 1)
+          (row_ended canvas plan across (y * 16 + 15));
+      False ↦ each_cell source plan steps across down (x + 1) y
+          (cell_drawn source plan steps across x y canvas))
+
+row_ended : Canvas × Plan × ℤ × ℤ → Canvas
+  Canvas frame modes marks heads tokens, plan, across, y ↦ Canvas {
+      frame = repeated_back frame (plan.luma + y * plan.stride + across * 16) 1 4,
+      modes = zeroed modes (across * 4) 4,
+      marks = zeroed marks (across * 9) 9,
+      heads,
+      tokens}
+
+zeroed : (Array Byte)¹ × ℤ × ℤ → (Array Byte)¹
+  made, at, size ↦ repeated_back (put_at made at 0) (at + 1) 1 (size - 1)
+
+finished : Canvas → Array Code × Array Code
+  Canvas frame modes marks heads tokens ↦
+      without_rest (freeze frame) (freeze modes) (freeze marks) (taped heads) (taped tokens)
+
+without_rest : Array Byte × Array Byte × Array Byte × Array Code × Array Code
+    → Array Code × Array Code
+  _, _, _, heads, tokens ↦ (heads, tokens)
+
+taped : Tape → Array Code
+  Tape codes at _ ↦ part (freeze codes) 0 at
+
+cell_drawn : Array Byte × Plan × Steps × ℤ × ℤ × ℤ × Canvas → Canvas
+  source, plan, steps, across, x, y, Canvas frame modes marks heads tokens ↦
+      (plan.luma + y * 16 * plan.stride + x * 16, y * 8 * plan.half + x * 8) ▷ (at, near ↦
+      nearby modes (x * 4) (across * 4) 4 ▷ (modes, around ↦
+      nearby marks (x * 9) (across * 9) 9 ▷ (marks, touching ↦
+      whole_tried frame source plan.stride at steps touching x y ▷ (frame, one ↦
+      (one.some ▷ (
+          True  ↦ small_tried frame source plan.stride at steps touching around ▷ (frame, other ↦ (
+              frame,
+              other.cost < one.cost ▷ (True ↦ other; False ↦ one)));
+          False ↦ (frame, one)))
+      ▷ (frame, chosen ↦
+          pasted frame at plan.stride chosen.pixels 16 ▷ (frame ↦
+          tint_drawn frame source plan near steps x y ▷ (frame, tint, tints ↦
+          (chosen.some ∨ tints.some) ▷ (some ↦
+          mode_said (said (roomy heads 200) skip_slot (¬ some)) chosen around tint ▷ (heads ↦
+          tokens_said (roomy tokens 12000) chosen tints touching some ▷ (tokens, touched ↦ Canvas {
+          frame,
+          modes = put_near modes (x * 4) (across * 4) 4 (modes_after chosen),
+          marks = put_near marks (x * 9) (across * 9) 9 touched,
+          heads,
+          tokens}))))))))))
+
+nearby : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹ × Array Byte
+  made, top, left, size ↦ each_nearby made top left size 0 (array (size * 2) 0)
+
+each_nearby : (Array Byte)¹ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹ × Array Byte
+  made, _, _, size, i, kept       ↦ (made, freeze kept)   when i ≥ size
+  made, top, left, size, i, kept  ↦
+      look_at made (top + i) ▷ (made, above ↦
+      look_at made (left + i) ▷ (made, before ↦
+      each_nearby made top left size (i + 1) (put_at (put_at kept i above) (size + i) before)))
+
+put_near : (Array Byte)¹ × ℤ × ℤ × ℤ × Array Byte → (Array Byte)¹
+  made, top, left, size, kept ↦ copied_in (copied_in made top kept 0 size) left kept size size
+
+modes_after : Tried → Array Byte
+  tried ↦ tried.whole < 0 ▷ (
+      True  ↦ [
+          item_at tried.inner 12, item_at tried.inner 13, item_at tried.inner 14,
+          item_at tried.inner 15, item_at tried.inner 3, item_at tried.inner 7,
+          item_at tried.inner 11, item_at tried.inner 15];
+      False ↦ freeze (array 8 (tried.whole mod 256)))
+
+taken_out : (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹ × Array Byte
+  frame, at, stride, size ↦ each_taken frame at stride size 0 (array (size * size) 0)
+
+each_taken : (Array Byte)¹ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹ × Array Byte
+  shrinks _, _, _, size, i, _ ↦ size * size - i
+  frame, _, _, size, i, kept        ↦ (frame, freeze kept)   when i ≥ size * size
+  frame, at, stride, size, i, kept  ↦ look32 frame (at + i / size * stride + i mod size)
+      ▷ (frame, four ↦ each_taken frame at stride size (i + 4) (store32 kept i four))
+
+pasted : (Array Byte)¹ × ℤ × ℤ × Array Byte × ℤ → (Array Byte)¹
+  frame, at, stride, pixels, size ↦ each_pasted frame at stride pixels size 0
+
+each_pasted : (Array Byte)¹ × ℤ × ℤ × Array Byte × ℤ × ℤ → (Array Byte)¹
+  frame, _, _, _, size, y             ↦ frame   when y ≥ size
+  frame, at, stride, pixels, size, y  ↦ each_pasted
+      (copied_in frame (at + y * stride) pixels (y * size) size) at stride pixels size (y + 1)
+
+error_of : Array Byte × ℤ × ℤ × Array Byte × ℤ → ℤ
+  source, at, stride, pixels, size ↦ each_error source at stride pixels size 0 0
+
+each_error : Array Byte × ℤ × ℤ × Array Byte × ℤ × ℤ × ℤ → ℤ
+  _, _, _, _, size, y, sum                  ↦ sum   when y ≥ size
+  source, at, stride, pixels, size, y, sum  ↦ each_error source (at + stride) stride pixels size
+      (y + 1) (row_error source at pixels (y * size) 0 size sum)
+
+row_error : Array Byte × ℤ × Array Byte × ℤ × ℤ × ℤ × ℤ → ℤ
+  _, _, _, _, x, size, sum                ↦ sum   when x ≥ size
+  source, at, pixels, from, x, size, sum  ↦ item_at source (at + x) - item_at pixels (from + x)
+      ▷ (d ↦ row_error source at pixels from (x + 1) size (sum + d * d))
+
+Guess = Guess {mode : ℤ, cost : ℤ}
+
+whole_tried : (Array Byte)¹ × Array Byte × ℤ × ℤ × Steps × Array Byte × ℤ × ℤ
+    → (Array Byte)¹ × Tried
+  frame, source, stride, at, steps, touching, x, y ↦
+      best_guess frame source stride at 16 x y steps.price 0 (Guess 0 (2^50))
+      ▷ (frame, Guess mode _ ↦
+          taken_out (guessed frame at stride 16 mode x y) at stride 16 ▷ (frame, pixels ↦
+          whole_levels (each_forward source at stride pixels 16 0 (array 400 0)) steps
+          ▷ (levels, coefs, kinds ↦
+              Values {coefs, kinds, some = any_kind kinds 0 16} ▷ (values ↦
+              taken_out (each_block_added frame values 0 4 at stride 0) at stride 16
+              ▷ (frame, pixels ↦ (
+                  frame,
+                  Tried {
+                      whole = as_whole mode,
+                      inner = [],
+                      levels,
+                      pixels,
+                      some = any_level levels 0 400,
+                      cost = error_of source at stride pixels 16 * 256
+                          + steps.price * (luma_price levels False touching + whole_price mode)
+                              / 256 * 256}))))))
+
+as_whole : ℤ → 0‥3
+  n ↦ n mod 4
+
+any_kind : Array Byte × ℤ × ℤ → Bool
+  kinds, at, end ↦ at < end ∧ (item_at kinds at > 0 ∨ any_kind kinds (at + 1) end)
+
+any_level : Array Coef × ℤ × ℤ → Bool
+  levels, at, end ↦ at < end ∧ (item_at levels at ≠ 0 ∨ any_level levels (at + 1) end)
+
+whole_price : ℤ → ℤ
+  0  ↦ price_at 145 True + price_at 156 False + price_at 163 False
+  1  ↦ price_at 145 True + price_at 156 True + price_at 128 True
+  2  ↦ price_at 145 True + price_at 156 False + price_at 163 True
+  _  ↦ price_at 145 True + price_at 156 True + price_at 128 False
+
+price_at : ℤ × Bool → ℤ
+  odds, bit ↦ item_at prices (odds * 2 + (bit ▷ (True ↦ 1; False ↦ 0)))
+
+best_guess : (Array Byte)¹ × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × Guess → (Array Byte)¹ × Guess
+  frame, _, _, _, _, _, _, _, mode, best                    ↦ (frame, best)   when mode > 3
+  frame, source, stride, at, size, x, y, price, mode, best  ↦
+      taken_out (guessed frame at stride size mode x y) at stride size ▷ (frame, pixels ↦
+      error_of source at stride pixels size * 256 + price * whole_price mode ▷ (cost ↦
+      best_guess frame source stride at size x y price (mode + 1) (cost < best.cost ▷ (
+          True  ↦ Guess {mode, cost};
+          False ↦ best))))
+
+each_forward : Array Byte × ℤ × ℤ × Array Byte × ℤ × ℤ × (Array Coef)¹ → Array Coef
+  shrinks _, _, _, _, size, i, _ ↦ size * size / 16 - i
+  _, _, _, _, size, i, raw                  ↦ freeze raw   when i ≥ size * size / 16
+  source, at, stride, pixels, size, i, raw  ↦
+      i / (size / 4) * 4 ▷ (y ↦
+      i mod (size / 4) * 4 ▷ (x ↦
+      each_forward source at stride pixels size (i + 1)
+          (forward source (at + y * stride + x) stride pixels (y * size + x) size raw (i * 16))))
+
+forward : Array Byte × ℤ × ℤ × Array Byte × ℤ × ℤ × (Array Coef)¹ × ℤ → (Array Coef)¹
+  source, at, stride, pixels, from, size, raw, to ↦
+      (
+              forward_row source at pixels from,
+              forward_row source (at + stride) pixels (from + size),
+              forward_row source (at + stride * 2) pixels (from + size * 2),
+              forward_row source (at + stride * 3) pixels (from + size * 3))
+          ▷ ((a, b, c, d), (e, f, g, h), (i, j, k, l), (m, n, o, p) ↦
+              forward_column
+                  (forward_column (forward_column (forward_column raw to a e i m) (to + 1) b f j n)
+                      (to + 2) c g k o)
+                  (to + 3) d h l p)
+
+forward_row : Array Byte × ℤ × Array Byte × ℤ → ℤ × ℤ × ℤ × ℤ
+  source, at, pixels, from ↦
+      (
+          item_at source at - item_at pixels from,
+          item_at source (at + 1) - item_at pixels (from + 1),
+          item_at source (at + 2) - item_at pixels (from + 2),
+          item_at source (at + 3) - item_at pixels (from + 3))
+      ▷ (a, b, c, d ↦
+          (a + d, b + c, b - c, a - d) ▷ (p, q, r, s ↦ (
+          (p + q) * 8,
+          (r * 2217 + s * 5352 + 1812) / 512,
+          (p - q) * 8,
+          (s * 2217 - r * 5352 + 937) / 512)))
+
+forward_column : (Array Coef)¹ × ℤ × ℤ × ℤ × ℤ × ℤ → (Array Coef)¹
+  raw, to, a, b, c, d ↦ (a + d, b + c, b - c, a - d) ▷ (p, q, r, s ↦
+      put_at
+          (put_at
+              (put_at (put_at raw to (as_coef ((p + q + 7) / 16))) (to + 4)
+                  (as_coef
+                      ((r * 2217 + s * 5352 + 12000) / 65536 + (s = 0 ▷ (True ↦ 0; False ↦ 1)))))
+              (to + 8) (as_coef ((p - q + 7) / 16)))
+          (to + 12) (as_coef ((s * 2217 - r * 5352 + 51000) / 65536)))
+
+as_coef : ℤ → Coef
+  n ↦ (n + 0x8000) mod 0x10000 - 0x8000
+
+Draft = Draft {levels : (Array Coef)¹, coefs : (Array Coef)¹, kinds : (Array Byte)¹}
+
+whole_levels : Array Coef × Steps → Array Coef × Array Coef × Array Byte
+  raw, steps ↦
+      gathered_directs raw ▷ (directs ↦
+      leveled directs 0 384 0 steps.whole_direct steps.whole_others 128 96 24
+          (Draft {levels = array 400 0, coefs = array 400 0, kinds = array 25 0})
+      ▷ (draft ↦
+          each_leveled raw 0 16 1 steps.direct steps.others 96 110 draft
+          ▷ (Draft levels coefs kinds ↦
+              with_directs (spread_directs coefs) kinds 0 ▷ (coefs, kinds ↦
+              (freeze levels, freeze coefs, freeze kinds)))))
+
+with_directs : (Array Coef)¹ × (Array Byte)¹ × ℤ → (Array Coef)¹ × (Array Byte)¹
+  coefs, kinds, i  ↦ (coefs, kinds)   when i ≥ 16
+  coefs, kinds, i  ↦
+      look_at kinds i ▷ (kinds, kind ↦
+      look_at coefs (i * 16) ▷ (coefs, direct ↦
+      with_directs coefs (put_at kinds i (direct ≠ 0 ∧ kind = 0 ▷ (True ↦ 1; False ↦ kind)))
+          (i + 1)))
+
+gathered_directs : Array Coef → Array Coef
+  raw ↦ array_by 16 (i ↦
+          i / 4 * 4 ▷ (row ↦
+          (
+              item_at raw (row * 16),
+              item_at raw ((row + 1) * 16),
+              item_at raw ((row + 2) * 16),
+              item_at raw ((row + 3) * 16))
+          ▷ (a, b, c, d ↦
+              (a + c, b + d, b - d, a - c) ▷ (p, q, r, s ↦ i mod 4 ▷ (
+                  0 ↦ p + q;
+                  1 ↦ s + r;
+                  2 ↦ s - r;
+                  _ ↦ p - q)))))
+      ▷ (rows ↦ array_by 16 (i ↦
+          i mod 4 ▷ (x ↦
+          (item_at rows x, item_at rows (x + 4), item_at rows (x + 8), item_at rows (x + 12))
+          ▷ (a, b, c, d ↦
+              (a + c, b + d, b - d, a - c) ▷ (p, q, r, s ↦
+              as_coef ((i / 4 ▷ (0 ↦ p + q; 1 ↦ s + r; 2 ↦ s - r; _ ↦ p - q)) / 2))))))
+
+each_leveled : Array Coef × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × Draft → Draft
+  _, i, end, _, _, _, _, _, draft                                ↦ draft   when i ≥ end
+  raw, i, end, start, direct, others, first_round, round, draft  ↦
+      each_leveled raw (i + 1) end start direct others first_round round
+          (leveled raw (i * 16) (i * 16) start direct others first_round round i draft)
+
+leveled : Array Coef × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × Draft → Draft
+  raw, from, to, start, direct, others, first_round, round, block, draft ↦
+      each_level raw from to start direct others first_round round block 0 draft
+
+each_level : Array Coef × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × Byte × Draft → Draft
+  raw, from, to, n, direct, others, first_round, round, block, kind, Draft levels coefs kinds ↦
+      n ≥ 16 ▷ (
+          True  ↦ Draft {levels, coefs, kinds = put_at kinds block kind};
+          False ↦
+              (n = 0 ▷ (True ↦ (direct, first_round); False ↦ (others, round))) ▷ (step, rounding ↦
+              item_at raw (from + item_at order n) ▷ (coef ↦
+              leveled_at coef step rounding ▷ (level ↦ level = 0 ▷ (
+                  True  ↦ each_level raw from to (n + 1) direct others first_round round block kind
+                      (Draft levels coefs kinds);
+                  False ↦ each_level raw from to (n + 1) direct others first_round round block
+                      (n = 0 ▷ (True ↦ 1; False ↦ 2))
+                      (Draft (put_at levels (to + n) (as_coef level))
+                          (put_at coefs (to + item_at order n) (as_coef (level * step))) kinds))))))
+
+leveled_at : ℤ × ℤ × ℤ → ℤ
+  coef, step, rounding  ↦ -(leveled_size (-coef) step rounding)   when coef < 0
+  coef, step, rounding  ↦ leveled_size coef step rounding
+
+leveled_size : ℤ × ℤ × ℤ → ℤ
+  coef, step, rounding ↦ smaller 2047 ((coef * 256 + rounding * step) / (larger 1 step * 256))
+
+each_block_added : (Array Byte)¹ × Values × ℤ × ℤ × ℤ × ℤ × ℤ → (Array Byte)¹
+  shrinks _, _, _, side, _, _, i ↦ side * side - i
+  frame, values, _, side, _, _, i           ↦ frame   when i ≥ side * side ∨ ¬ values.some
+  frame, values, from, side, at, stride, i  ↦ each_block_added
+      (added frame values (from + i) (at + i / side * 4 * stride + i mod side * 4) stride) values
+      from side at stride (i + 1)
+
+Small = Small {
+    frame : (Array Byte)¹,
+    near : (Array Byte)¹,
+    levels : (Array Coef)¹,
+    inner : (Array Byte)¹,
+    error : ℤ,
+    price : ℤ}
+
+small_tried : (Array Byte)¹ × Array Byte × ℤ × ℤ × Steps × Array Byte × Array Byte
+    → (Array Byte)¹ × Tried
+  frame, source, stride, at, steps, touching, around ↦
+      each_small source stride at steps 0 (Small {
+          frame,
+          near = thaw around,
+          levels = array 400 0,
+          inner = array 16 0,
+          error = 0,
+          price = price_at 145 False})
+      ▷ (Small frame near levels inner error price ↦
+          taken_out frame at stride 16 ▷ (frame, pixels ↦
+          ended_small (freeze near) (freeze levels) ▷ (levels ↦ (
+          frame,
+          Tried {
+              whole = -1,
+              inner = freeze inner,
+              levels,
+              pixels,
+              some = any_level levels 0 256,
+              cost = error * 256
+                  + steps.price * (luma_price levels True touching + price) / 256 * 256}))))
+
+ended_small : Array Byte × Array Coef → Array Coef
+  _, levels ↦ levels
+
+each_small : Array Byte × ℤ × ℤ × Steps × ℤ × Small → Small
+  _, _, _, _, i, small  ↦ small   when i ≥ 16
+  source, stride, at, steps, i, Small frame near levels inner error price  ↦
+      (i mod 4, i / 4) ▷ (x, y ↦
+      at + y * 4 * stride + x * 4 ▷ (to ↦
+      (x = 3 ▷ (True ↦ at - stride + 16; False ↦ to - stride + 4)) ▷ (corner ↦
+      look_at near x ▷ (near, above ↦
+      look_at near (4 + y) ▷ (near, before ↦
+      (above * 10 + before) * 10 ▷ (place ↦
+      best_small frame source stride to corner place steps.price 0 (Guess 0 (2^50))
+      ▷ (frame, Guess mode _ ↦
+          taken_out (small_guess frame to stride corner (mode mod 256)) to stride 4
+          ▷ (frame, pixels ↦
+              leveled (freeze (forward source to stride pixels 0 4 (array 16 0) 0)) 0 0 0
+                  steps.direct steps.others 96 110 0
+                  (Draft {levels = array 16 0, coefs = array 16 0, kinds = array 1 0})
+              ▷ (Draft own coefs kinds ↦
+                  (freeze own, freeze kinds) ▷ (own, kinds ↦
+                  taken_out
+                      (added frame (Values {coefs = freeze coefs, kinds, some = True}) 0 to stride)
+                      to stride 4
+                  ▷ (frame, pixels ↦ each_small source stride at steps (i + 1) (Small {
+                      frame,
+                      near = put_at (put_at near x (mode mod 256)) (4 + y) (mode mod 256),
+                      levels = each_put levels (i * 16) own 0,
+                      inner = put_at inner i (mode mod 256),
+                      error = error + error_of source to stride pixels 4,
+                      price = price + item_at mode_prices (place + mode)}))))))))))))
+
+each_put : (Array Coef)¹ × ℤ × Array Coef × ℤ → (Array Coef)¹
+  made, _, _, i     ↦ made   when i ≥ 16
+  made, to, own, i  ↦ each_put (put_at made (to + i) (item_at own i)) to own (i + 1)
+
+best_small : (Array Byte)¹ × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × Guess → (Array Byte)¹ × Guess
+  frame, _, _, _, _, _, _, mode, best                          ↦ (frame, best)   when mode > 9
+  frame, source, stride, to, corner, place, price, mode, best  ↦
+      taken_out (small_guess frame to stride corner (mode mod 256)) to stride 4 ▷ (frame, pixels ↦
+      error_of source to stride pixels 4 * 256 + price * item_at mode_prices (place + mode)
+      ▷ (cost ↦
+          best_small frame source stride to corner place price (mode + 1) (cost < best.cost ▷ (
+              True  ↦ Guess {mode, cost};
+              False ↦ best))))
+
+Tints = Tints {levels : Array Coef, some : Bool}
+
+tint_drawn : (Array Byte)¹ × Array Byte × Plan × ℤ × Steps × ℤ × ℤ → (Array Byte)¹ × ℤ × Tints
+  frame, source, plan, near, steps, x, y ↦
+      (plan.first + near, plan.second + near) ▷ (first, second ↦
+      best_tint frame source plan.half first second x y steps.price 0 (Guess 0 (2^50))
+      ▷ (frame, Guess mode _ ↦
+          taken_out (guessed frame first plan.half 8 mode x y) first plan.half 8 ▷ (frame, one ↦
+          taken_out (guessed frame second plan.half 8 mode x y) second plan.half 8 ▷ (frame, other ↦
+          each_leveled (each_forward source second plan.half other 8 0 (array 400 0)) 0 4 0
+              steps.tint_direct steps.tint_others 110 115
+              (Draft {levels = array 400 0, coefs = array 400 0, kinds = array 25 0})
+          ▷ (draft ↦
+              moved_up draft ▷ (draft ↦
+              each_leveled (each_forward source first plan.half one 8 0 (array 400 0)) 0 4 0
+                  steps.tint_direct steps.tint_others 110 115 draft
+              ▷ (Draft levels coefs kinds ↦
+                  (freeze levels, freeze coefs, freeze kinds) ▷ (levels, coefs, kinds ↦
+                  Values {coefs, kinds, some = any_kind kinds 0 8} ▷ (values ↦ (
+                  each_block_added (each_block_added frame values 0 2 first plan.half 0) values 4 2
+                      second plan.half 0,
+                  mode,
+                  Tints {levels, some = values.some}))))))))))
+
+moved_up : Draft → Draft
+  Draft levels coefs kinds ↦ (freeze levels, freeze coefs, freeze kinds) ▷ (levels, coefs, kinds ↦
+      Draft {
+          levels = each_shifted levels 0 (array 400 0),
+          coefs = each_shifted coefs 0 (array 400 0),
+          kinds = copied_in (array 25 0) 4 kinds 0 4})
+
+each_shifted : Array Coef × ℤ × (Array Coef)¹ → (Array Coef)¹
+  _, i, made    ↦ made   when i ≥ 64
+  old, i, made  ↦ each_shifted old (i + 1) (put_at made (64 + i) (item_at old i))
+
+best_tint : (Array Byte)¹ × Array Byte × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × Guess → (Array Byte)¹ × Guess
+  frame, _, _, _, _, _, _, _, mode, best                       ↦ (frame, best)   when mode > 3
+  frame, source, half, first, second, x, y, price, mode, best  ↦
+      taken_out (guessed frame first half 8 mode x y) first half 8 ▷ (frame, one ↦
+      taken_out (guessed frame second half 8 mode x y) second half 8 ▷ (frame, other ↦
+      (error_of source first half one 8 + error_of source second half other 8) * 256
+          + price * tint_price mode
+      ▷ (cost ↦ best_tint frame source half first second x y price (mode + 1) (cost < best.cost ▷ (
+          True  ↦ Guess {mode, cost};
+          False ↦ best)))))
+
+tint_price : ℤ → ℤ
+  0  ↦ price_at 142 False
+  2  ↦ price_at 142 True + price_at 114 False
+  1  ↦ price_at 142 True + price_at 114 True + price_at 183 True
+  _  ↦ price_at 142 True + price_at 114 True + price_at 183 False
+
+mode_said : Tape × Tried × Array Byte × ℤ → Tape
+  heads, tried, around, tint ↦ tint_said
+      (tried.whole ▷ (
+          0 ↦ said (said (said heads (fixed 145) True) (fixed 156) False) (fixed 163) False;
+          1 ↦ said (said (said heads (fixed 145) True) (fixed 156) True) (fixed 128) True;
+          2 ↦ said (said (said heads (fixed 145) True) (fixed 156) False) (fixed 163) True;
+          3 ↦ said (said (said heads (fixed 145) True) (fixed 156) True) (fixed 128) False;
+          _ ↦ each_mode_said (said heads (fixed 145) False) tried.inner (thaw around) 0))
+      tint
+
+tint_said : Tape × ℤ → Tape
+  heads, 0  ↦ said heads (fixed 142) False
+  heads, 2  ↦ said (said heads (fixed 142) True) (fixed 114) False
+  heads, 1  ↦ said (said (said heads (fixed 142) True) (fixed 114) True) (fixed 183) True
+  heads, _  ↦ said (said (said heads (fixed 142) True) (fixed 114) True) (fixed 183) False
+
+each_mode_said : Tape × Array Byte × (Array Byte)¹ × ℤ → Tape
+  heads, _, near, i      ↦ without_near heads (freeze near)   when i ≥ 16
+  heads, inner, near, i  ↦
+      look_at near (i mod 4) ▷ (near, above ↦
+      look_at near (4 + i / 4) ▷ (near, before ↦
+      item_at inner i ▷ (mode ↦
+      each_mode_said (each_step_said heads (item_at mode_paths mode) ((above * 10 + before) * 9))
+          inner (put_at (put_at near (i mod 4) mode) (4 + i / 4) mode) (i + 1))))
+
+each_step_said : Tape × List (ℤ × Bool) × ℤ → Tape
+  heads, [], _                     ↦ heads
+  heads, (step, bit) ∷ rest, odds  ↦
+      each_step_said (said heads (fixed (item_at mode_odds (odds + step))) bit) rest odds
+
+without_near : Tape × Array Byte → Tape
+  heads, _ ↦ heads
+
+tokens_said : Tape × Tried × Tints × Array Byte × Bool → Tape × Array Byte
+  tokens, tried, _, touching, False  ↦ (tokens, freeze (untouched (thaw touching) tried.whole))
+  tokens, tried, tints, touching, _  ↦
+      luma_said tokens tried.levels (tried.whole < 0) (thaw touching) ▷ (tokens, touched ↦
+      each_block_said tokens tints.levels 528 0 2 4 0 0 touched ▷ (tokens, touched ↦
+      each_block_said tokens tints.levels 528 0 2 6 4 0 touched ▷ (tokens, touched ↦
+      (tokens, freeze touched))))
+
+untouched : (Array Byte)¹ × ℤ → (Array Byte)¹
+  touched, whole ↦ whole < 0 ▷ (True ↦ zeroed (zeroed touched 0 8) 9 8; False ↦ zeroed touched 0 18)
+
+luma_said : Tape × Array Coef × Bool × (Array Byte)¹ → Tape × (Array Byte)¹
+  tokens, levels, True, touched   ↦ each_block_said tokens levels 792 0 4 0 0 0 touched
+  tokens, levels, False, touched  ↦ each_block_said tokens levels 264 0 1 8 24 0 touched
+      ▷ (tokens, touched ↦ each_block_said tokens levels 0 1 4 0 0 0 touched)
+
+each_block_said : Tape × Array Coef × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → Tape × (Array Byte)¹
+  shrinks _, _, _, _, side, _, _, i, _ ↦ side * side - i
+  tokens, _, _, _, side, _, _, i, touched                   ↦ (tokens, touched)
+      when i ≥ side * side
+  tokens, levels, odds, start, side, top, from, i, touched  ↦
+      (top + i mod side, 9 + top + i / side) ▷ (up, back ↦
+      look_at touched up ▷ (touched, above ↦
+      look_at touched back ▷ (touched, before ↦
+      last_level levels ((from + i) * 16) 15 start ▷ (last ↦
+      values_said tokens levels ((from + i) * 16) odds start last (above + before) ▷ (tokens ↦
+      (last ≥ start ▷ (True ↦ 1; False ↦ 0)) ▷ (mark ↦
+      each_block_said tokens levels odds start side top from (i + 1)
+          (put_at (put_at touched up mark) back mark)))))))
+
+last_level : Array Coef × ℤ × ℤ × ℤ → ℤ
+  levels, at, n, start ↦ n < start ∨ item_at levels (at + n) ≠ 0 ▷ (
+      True  ↦ n;
+      False ↦ last_level levels at (n - 1) start)
+
+slot_at : ℤ × ℤ × ℤ → ℤ
+  odds, n, near ↦ odds + (item_at bands (n mod 16) * 3 + near) * 11
+
+values_said : Tape × Array Coef × ℤ × ℤ × ℤ × ℤ × ℤ → Tape
+  shrinks _, _, _, _, n, _, _ ↦ (16 - n, 1)
+  tokens, _, _, _, n, _, _                 ↦ tokens   when n ≥ 16
+  tokens, levels, at, odds, n, last, near  ↦ n > last ▷ (
+      True  ↦ said tokens (slot_at odds n near) False;
+      False ↦ value_said (said tokens (slot_at odds n near) True) levels at odds n last near)
+
+value_said : Tape × Array Coef × ℤ × ℤ × ℤ × ℤ × ℤ → Tape
+  shrinks _, _, _, _, n, _, _ ↦ (16 - n, 0)
+  tokens, _, _, _, n, _, _                 ↦ tokens   when n ≥ 16
+  tokens, levels, at, odds, n, last, near  ↦
+      slot_at odds n near ▷ (slot ↦
+      item_at levels (at + n) ▷ (level ↦
+      (level < 0 ▷ (True ↦ -level; False ↦ level)) ▷ (size ↦ size ▷ (
+          0 ↦ value_said (said tokens (slot + 1) False) levels at odds (n + 1) last 0;
+          1 ↦ values_said
+              (said (said (said tokens (slot + 1) True) (slot + 2) False) (fixed 128) (level < 0))
+              levels at odds (n + 1) last 1;
+          _ ↦ values_said
+              (said (large_said (said (said tokens (slot + 1) True) (slot + 2) True) slot size)
+                  (fixed 128) (level < 0))
+              levels at odds (n + 1) last 2))))
+
+large_said : Tape × ℤ × ℤ → Tape
+  tokens, slot, 2     ↦ said (said tokens (slot + 3) False) (slot + 4) False
+  tokens, slot, size  ↦
+      said (said (said tokens (slot + 3) False) (slot + 4) True) (slot + 5) (size = 4)
+      when size ≤ 4
+  tokens, slot, size  ↦ said tokens (slot + 3) True ▷ (tokens ↦ size < 11 ▷ (
+      True  ↦ said tokens (slot + 6) False ▷ (tokens ↦ size < 7 ▷ (
+          True  ↦ said (said tokens (slot + 7) False) (fixed 159) (size = 6);
+          False ↦ said (said (said tokens (slot + 7) True) (fixed 165) (size ≥ 9)) (fixed 145)
+              ((size - 7) mod 2 = 1)));
+      False ↦
+          said tokens (slot + 6) True ▷ (tokens ↦
+          long_kind size ▷ (kind ↦
+          said (said tokens (slot + 8) (kind ≥ 2)) (slot + 9 + kind / 2) (kind mod 2 = 1)
+          ▷ (tokens ↦
+              item_at long_odds (kind mod 4) ▷ (odds ↦
+              each_bit_said tokens odds (size - 3 - 8 * 2^(kind mod 4)) 0))))))
+
+long_kind : ℤ → ℤ
+  size ↦ size < 19 ▷ (
+      True  ↦ 0;
+      False ↦ size < 35 ▷ (
+          True  ↦ 1;
+          False ↦ size < 67 ▷ (True ↦ 2; False ↦ 3)))
+
+each_bit_said : Tape × Array Byte × ℤ × ℤ → Tape
+  tokens, odds, _, n     ↦ tokens   when n ≥ #odds
+  tokens, odds, more, n  ↦ each_bit_said
+      (said tokens (fixed (item_at odds n)) (more / 2^((#odds - 1 - n) mod 16) mod 2 = 1)) odds more
+      (n + 1)
+
+luma_price : Array Coef × Bool × Array Byte → ℤ
+  levels, inner, touching ↦ luma_said (tape 9600) levels inner (thaw touching) ▷ (tokens, touched ↦
+      priced (taped tokens) (freeze touched))
+
+priced : Array Code × Array Byte → ℤ
+  codes, _ ↦ each_price codes 0 0
+
+each_price : Array Code × ℤ × ℤ → ℤ
+  codes, at, sum  ↦ sum   when at ≥ #codes
+  codes, at, sum  ↦ item_at codes at ▷ (code ↦
+      each_price codes (at + 1)
+          (sum + item_at prices (odds_at first_odds 0 (code / 2) * 2 + code mod 2)))
+
+odds_at : Byte^1056 × ℤ × ℤ → ℤ
+  odds, skip, slot ↦ slot < 1056 ▷ (
+      True  ↦ item_at odds (slot mod 1056);
+      False ↦ slot = skip_slot ▷ (True ↦ skip; False ↦ slot - 1056))
+
+whole_frame : Array Code × Array Code × ℤ × ℤ × ℤ → Array Byte ✗ BadPack
+  heads, tokens, width, height, quant ↦
+      counted heads ▷ (head_counts ↦
+      share_of (item_at head_counts (skip_slot * 2)) (item_at head_counts (skip_slot * 2 + 1))
+      ▷ (skip ↦
+          new_odds (counted tokens) ▷ (odds ↦
+          coded (head_codes quant skip odds ⧺ heads) odds skip ▷ (first ↦
+          ensure (#first < 2^19) 0 "the picture has too much detail for one WebP" ▷ (_ ↦ joined [
+          little_bytes (#first * 32 + 16) 3,
+          these [0x9d, 0x01, 0x2a],
+          little_bytes width 2,
+          little_bytes height 2,
+          first,
+          coded tokens odds skip])))))
+
+counted : Array Code → Array ℤ
+  codes ↦ freeze (each_counted codes 0 (array 2626 0))
+
+each_counted : Array Code × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  codes, at, made  ↦ made   when at ≥ #codes
+  codes, at, made  ↦
+      item_at codes at ▷ (code ↦
+      look_at made code ▷ (made, n ↦ each_counted codes (at + 1) (put_at made code (n + 1))))
+
+share_of : ℤ × ℤ → ℤ
+  zeros, ones ↦ zeros + ones = 0 ▷ (
+      True  ↦ 255;
+      False ↦ within (255 - ones * 255 / larger 1 (zeros + ones)) 1 255)
+
+new_odds : Array ℤ → Byte^1056
+  counts ↦ freeze (each_new_odds counts 0 (thaw first_odds))
+
+each_new_odds : Array ℤ × ℤ × (Byte^1056)¹ → (Byte^1056)¹
+  _, at, made       ↦ made   when at ≥ 1056
+  counts, at, made  ↦
+      (item_at counts (at * 2), item_at counts (at * 2 + 1)) ▷ (zeros, ones ↦
+      look_at made at ▷ (made, old ↦
+      share_of zeros ones ▷ (new ↦
+      item_at odds_changes (at mod 1056) ▷ (change ↦
+      zeros * price_at old False + ones * price_at old True + price_at change False
+          > zeros * price_at new False + ones * price_at new True + price_at change True + 2048
+      ▷ (worth ↦ each_new_odds counts (at + 1) (worth ▷ (
+          True  ↦ put_at made at (new mod 256);
+          False ↦ made)))))))
+
+head_codes : ℤ × ℤ × Byte^1056 → Array Code
+  quant, skip, odds ↦
+      number_said (tape 12000) 0 4 ▷ (to ↦
+      number_said to (smoothing_for quant) 6 ▷ (to ↦
+      number_said to 0 6 ▷ (to ↦
+      number_said to quant 7 ▷ (to ↦
+      number_said to 0 6 ▷ (to ↦
+      each_change_said to odds 0 ▷ (to ↦ taped (number_said (said to (fixed 128) True) skip 8)))))))
+
+smoothing_for : ℤ → ℤ
+  quant ↦ item_at other_steps (quant_at quant 127) / 4 * 300 / 256 ▷ (level ↦ level < 2 ▷ (
+      True  ↦ 0;
+      False ↦ smaller level 63))
+
+number_said : Tape × ℤ × ℤ → Tape
+  to, _, left  ↦ to   when left ≤ 0
+  to, n, left  ↦
+      number_said (said to (fixed 128) (n / 2^((left - 1) mod 16) mod 2 = 1)) n (left - 1)
+
+each_change_said : Tape × Byte^1056 × ℤ → Tape
+  to, _, at     ↦ to   when at ≥ 1056
+  to, odds, at  ↦
+      (item_at odds (at mod 1056), item_at first_odds (at mod 1056)) ▷ (new, old ↦
+      said to (fixed (item_at odds_changes (at mod 1056))) (new ≠ old) ▷ (to ↦
+      each_change_said (new ≠ old ▷ (True ↦ number_said to new 8; False ↦ to)) odds (at + 1)))
+
+coded : Array Code × Byte^1056 × ℤ → Array Byte
+  codes, odds, skip ↦ each_coded codes odds skip 0 (Out {
+          made = array (#codes + 64) 0,
+          at = 0,
+          range = 254,
+          value = 0,
+          run = 0,
+          count = -8})
+      ▷ (out ↦ closed out)
+
+each_coded : Array Code × Byte^1056 × ℤ × ℤ × Out → Out
+  codes, _, _, at, out        ↦ out   when at ≥ #codes
+  codes, odds, skip, at, out  ↦ item_at codes at ▷ (code ↦
+      each_coded codes odds skip (at + 1) (bit_put out (odds_at odds skip (code / 2)) (code mod 2)))
+
+bit_put : Out × ℤ × ℤ → Out
+  Out made at range value run count, odds, bit ↦
+      range * odds / 256 ▷ (cut ↦
+      (bit = 1 ▷ (True ↦ (range - cut - 1, value + cut + 1); False ↦ (cut, value)))
+          ▷ (range, value ↦ range ≥ 127 ▷ (
+              True  ↦ Out made at range value run count;
+              False ↦ shift_for range ▷ (shift ↦
+                  flushed
+                      (Out made at ((range + 1) * 2^shift - 1) (value * 2^shift) run
+                          (count + shift))))))
+
+shift_for : ℤ → 0‥7
+  range ↦ item_at shifts (range mod 128)
+
+shifts : Array (0‥7) = array_by 128 (n ↦ shift_from n 0)
+
+shift_from : ℤ × (0‥7) → 0‥7
+  shrinks _, k ↦ 7 - k
+  n, k  ↦ k < 7 ∧ (n + 1) * 2^k < 128 ▷ (True ↦ shift_from n (next k); False ↦ k)
+
+next : 0‥7 → 0‥7
+  k ↦ k < 7 ▷ (True ↦ k + 1; False ↦ 7)
+
+flushed : Out → Out
+  Out made at range value run count ↦ count > 0 ▷ (
+      True  ↦ byte_out (Out made at range value run count);
+      False ↦ Out made at range value run count)
+
+byte_out : Out → Out
+  Out made at range value run count ↦
+      2^((8 + count) mod 32) ▷ (unit ↦
+      value / unit ▷ (top ↦
+      value - top * unit ▷ (value ↦ top mod 256 = 255 ▷ (
+          True  ↦ Out made at range value (run + 1) (count - 8);
+          False ↦
+              (top ≥ 256 ∧ at > 0 ▷ (
+                  True  ↦
+                      look_at made (at - 1) ▷ (made, n ↦ put_at made (at - 1) ((n + 1) mod 256));
+                  False ↦ made))
+              ▷ (made ↦
+                  each_run made at run (top ≥ 256 ▷ (True ↦ 0; False ↦ 255)) ▷ (made ↦
+                  Out (put_at made (at + run) (top mod 256)) (at + run + 1) range value 0
+                      (count - 8)))))))
+
+each_run : (Array Byte)¹ × ℤ × ℤ × Byte → (Array Byte)¹
+  made, _, left, _   ↦ made   when left ≤ 0
+  made, at, left, n  ↦ each_run (put_at made at n) (at + 1) (left - 1) n
+
+closed : Out → Array Byte
+  Out made at range value run count ↦
+      each_zero (Out made at range value run count) (9 - count) ▷ (Out made at range value run _ ↦
+      byte_out (Out made at range value run 0) ▷ (Out made at _ _ run _ ↦
+      each_run made at run 255 ▷ (made ↦ part (freeze made) 0 (at + run))))
+
+each_zero : Out × ℤ → Out
+  out, left  ↦ out   when left ≤ 0
+  out, left  ↦ each_zero (bit_put out 128 0) (left - 1)
