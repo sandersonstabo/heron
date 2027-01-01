@@ -143,7 +143,7 @@ The following paths start with `std/`. See the [naming rules](contributing.md) w
 | `check/bench` | How long a piece of work takes, measured until it is certain, and how the time grows with the size of the input |
 | `compress/brotli` | Brotli: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size |
 | `compress/common_words` | The 13,504 words Brotli has built in, and the 121 ways to change them |
-| `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size. `pack_part` and `unpack_part` of `deflate` do one part of a longer stream |
+| `compress/deflate`, `compress/gzip`, `compress/zlib` | `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_from` for content inside other content, with a largest size. `pack_part` and `unpack_part` of `deflate` do one part of a longer stream. `unpacking` and `next_piece` of `deflate` and `gzip` give the content about a megabyte at a time, for content too large to hold, and `unread` shrinks with every piece |
 | `compress/lz4`, `compress/snappy` | The framed forms with `pack` and `unpack`, and single blocks. `pack_block` fails with `TooLarge` above 2³¹ − 1 bytes. Use the framed writer for larger inputs |
 | `compress/huffman`, `compress/bits`, `compress/output` | What a compressor of your own needs: Huffman codes, bits in a row that are read or written into output that grows, and the failures of unpacking |
 | `compress/zstd` | Zstandard: `pack` and `unpack`, `pack_with` for the effort from 0 to 9, and `unpack_up_to` with a largest size. Inputs of 2³¹ bytes or more use raw blocks in one frame |
@@ -233,7 +233,7 @@ The following paths start with `std/`. See the [naming rules](contributing.md) w
 | `format/scan` | What a reader of your own needs: numbers in either byte order, places in a text, and refusals that show the place |
 | `format/sound` | The sound all sound formats read and write, with whole or fractional samples, changing their size, and taking channels apart and together |
 | `format/sqlite_file` | Reading an SQLite database file without SQLite: `open`, `open_with_log` for a file with its write-ahead log, `schema`, `rows` and `fold_rows` for the rows of a table, `row_at` for one row, and `records` for the content of an index |
-| `format/tar` | `unpack` and `pack` for ustar, pax and GNU archives |
+| `format/tar` | `unpack` and `pack` for ustar, pax and GNU archives. `take` reads an archive that arrives in parts: it tells of each entry with its size as it is `Opened`, its `Content` as it comes, and when it is `Closed`. `ended` refuses an archive that stops in the middle |
 | `format/thrift` | Values in the compact form of Apache Thrift, read and written |
 | `format/toml` | TOML 1.1: `decode` and `encode`, `read_toml` and `toml_text` for a tree with days and times in it |
 | `format/wasm` | WebAssembly modules: `read` and `write` with types, imports, functions as lists of instructions, tables, memories, globals, tags, elements, data and custom sections, and the names of functions |

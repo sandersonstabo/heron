@@ -17,8 +17,21 @@ answered : Text → Text
 
 told : Text × Array Byte → Text ✗ BadPack
   "tar", b  ↦ join (map (tar.unpack (tar.pack (tar.unpack b))) (e ↦ join [e.name, e.link, decimal (#e.content), decimal e.time] "|")) ","
+  "fed", b  ↦ fed tar.unpacking b []
   "zip", b  ↦ zip_shown b ⧺ ";" ⧺ zip_shown (zip.pack (each_item b (zip.members b)))
   _, _      ↦ "?"
+
+fed : tar.Unpacking × Array Byte × List Text → Text ✗ BadPack
+  shrinks _, b, _ ↦ #b
+  held, b, found ↦ tar.ended held ▷ (_ ↦ join (reverse found) "") when #b = 0
+  held, b, found ↦ (#b < 333 ▷ (True ↦ #b; False ↦ 333)) ▷ (size ↦
+      tar.take held (part b 0 size) ▷ (held, events ↦
+      fed held (part b size (#b - size)) (reverse (map events event_shown) ⧺ found)))
+
+event_shown : tar.Event → Text
+  tar.Opened e size   ↦ join [e.name, e.link, decimal size, decimal e.time] "|" ⧺ "<"
+  tar.Content here    ↦ text_of_bytes here ▷ (Some t ↦ t; None ↦ "?")
+  tar.Closed          ↦ ">"
 
 each_item : Array Byte × List Member → List Item ✗ BadPack
   _, []         ↦ []
@@ -37,8 +50,14 @@ describe.each(profiles)("archives in a %s build", (profile) => {
     expect(asked(built(program, profile), [["zip", zipped], ["tar", tarred]])).toEqual([`${listed};${listed}`, `${"é".repeat(70)}||9|1700000000,plain||600|1700000000,link|plain|0|0`]);
   });
 
+  test("an archive that arrives in parts tells its files as they come", () => {
+    const [shown = ""] = asked(built(program, profile), [["fed", tarred]]);
+    const whole = [...shown.matchAll(/([^<>]*)<([^<>]*)>/g)].map(([, head = "", content = ""]) => [head, content.length]);
+    expect(whole).toEqual([[`${"é".repeat(70)}||9|1700000000`, 9], ["plain||600|1700000000", 600], ["link|plain|0|0", 0]]);
+  });
+
   test("damaged archives are refused or read, and never stop the program", () => {
-    const questions = [zipped, tarred].flatMap((whole, at) => damaged(whole).map((content) => [at === 0 ? "zip" : "tar", content] as const));
+    const questions = ([["zip", zipped], ["tar", tarred], ["fed", tarred]] as const).flatMap(([name, whole]) => damaged(whole).map((content) => [name, content] as const));
     expect(asked(built(program, profile), questions)).toHaveLength(questions.length);
   });
 });

@@ -1,4 +1,4 @@
-gives Entry ⊎, Kind ⊎, unpack, pack, file
+gives Entry ⊎, Kind ⊎, unpack, pack, file, Unpacking, Event ⊎, unpacking, take, ended
 
 use std/compress/output (BadPack)
 use std/data/bytes (joined)
@@ -30,6 +30,12 @@ Entry = Entry {
     minor : ℤ}
 Notes = Notes {shared : List (Text × Text), own : List (Text × Text)}
 
+Unpacking = Unpacking {left : Array Byte, notes : Notes, place : Place}
+Place     = AtHead ⊎ InContent ℤ ℤ ⊎ InPadding ℤ ⊎ AtEnd
+Event     = Opened Entry ℤ ⊎ Content (Array Byte) ⊎ Closed
+
+most_notes = 1024 * 1024
+
 file : Text × Array Byte → Entry
   name, content ↦ Entry {
       name,
@@ -52,25 +58,83 @@ each_entry : Array Byte × ℤ × Notes × List Entry → List Entry ✗ BadPack
   shrinks src, at, _, _ ↦ #src - at
   src, at, notes, found  ↦ at = #src ∨ is_blank src (inside src at 512) (at + 512) ▷ (
       True  ↦ reverse found;
-      False ↦ (right_sum src at, sized src at notes) ▷ (_, size ↦ item_at src (at + 156) ▷ (
-          0x4c ↦ each_entry src (next_place src at size)
-              (noted notes "path" (text_before_zero src (at + 512) size)) found;
-          0x4b ↦ each_entry src (next_place src at size)
-              (noted notes "linkpath" (text_before_zero src (at + 512) size)) found;
-          0x78 ↦ each_entry src (next_place src at size)
-              (notes {
-                  own =
-                      pax_notes src (at + 512) (inside src (at + 512) size + size) [] ⧺ notes.own})
-              found;
-          0x67 ↦ each_entry src (next_place src at size)
-              (notes {
-                  shared = pax_notes src (at + 512) (inside src (at + 512) size + size) []
-                      ⧺ notes.shared})
-              found;
-          0x53 ✗ BadPack at "a sparse file cannot be read";
-          kind ↦ content_size kind size ▷ (size ↦
-              each_entry src (next_place src at size) (notes {own = []})
-                  (entry_at src at size kind notes ∷ found)))))
+      False ↦ head_at src at notes ▷ (
+          NoteHead kind size  ↦
+              each_entry src (next_place src at size) (notes_with src at size kind notes) found;
+          EntryHead kind size ↦ each_entry src (next_place src at size) (notes {own = []})
+              (entry_at src at size kind notes ∷ found)))
+
+Head = NoteHead Byte ℤ ⊎ EntryHead Byte ℤ
+
+head_at : Array Byte × ℤ × Notes → Head ✗ BadPack
+  src, at, notes ↦ (right_sum src at, sized src at notes) ▷ (_, size ↦ item_at src (at + 156) ▷ (
+      0x53 ✗ BadPack at "a sparse file cannot be read";
+      kind ↦ NoteHead kind size when kind ∈ 0x4b‥0x4c ∨ kind = 0x67 ∨ kind = 0x78;
+      kind ↦ EntryHead kind (content_size kind size)))
+
+notes_with : Array Byte × ℤ × ℤ × Byte × Notes → Notes ✗ BadPack
+  src, at, size, 0x4c, notes  ↦ noted notes "path" (text_before_zero src (at + 512) size)
+  src, at, size, 0x4b, notes  ↦ noted notes "linkpath" (text_before_zero src (at + 512) size)
+  src, at, size, 0x78, notes  ↦ notes {own = pax_at src at size ⧺ notes.own}
+  src, at, size, _, notes     ↦ notes {shared = pax_at src at size ⧺ notes.shared}
+
+pax_at : Array Byte × ℤ × ℤ → List (Text × Text) ✗ BadPack
+  src, at, size ↦ pax_notes src (at + 512) (inside src (at + 512) size + size) []
+
+unpacking : Unpacking = Unpacking {left = [], notes = Notes {shared = [], own = []}, place = AtHead}
+
+take : Unpacking × Array Byte → Unpacking × List Event ✗ BadPack
+  held, more ↦ each_event (held.left ⧺ more) 0 held.notes held.place []
+
+ended : Unpacking → 𝟙 ✗ BadPack
+  held  ↦ ()   when may_end held.place (#held.left)
+  _     ✗ CutShort
+
+may_end : Place × ℤ → Bool
+  AtHead, left         ↦ left = 0
+  InContent size _, _  ↦ size = 0
+  _, _                 ↦ True
+
+each_event : Array Byte × ℤ × Notes × Place × List Event → Unpacking × List Event ✗ BadPack
+  shrinks src, at, _, place, _ ↦ (#src - at, turns_left place)
+  src, at, notes, AtHead, events               ↦ #src - at < 512 ▷ (
+      True  ↦ paused src at notes AtHead events;
+      False ↦ event_at src at notes events)
+  src, at, notes, InContent 0 more, events     ↦
+      each_event src at notes (InPadding more) (Closed ∷ events)
+  src, at, notes, InContent size more, events  ↦ smaller size (#src - at) ▷ (
+      0    ↦ paused src at notes (InContent size more) events;
+      here ↦ each_event src (at + here) notes (InContent (size - here) more)
+          (Content (part src at here) ∷ events))
+  src, at, notes, InPadding 0, events          ↦ each_event src at notes AtHead events
+  src, at, notes, InPadding more, events       ↦ smaller more (#src - at) ▷ (
+      0    ↦ paused src at notes (InPadding more) events;
+      here ↦ each_event src (at + here) notes (InPadding (more - here)) events)
+  _, _, notes, AtEnd, events                   ↦ paused [] 0 notes AtEnd events
+
+turns_left : Place → ℕ
+  InContent _ _  ↦ 3
+  InPadding _    ↦ 2
+  _              ↦ 1
+
+paused : Array Byte × ℤ × Notes × Place × List Event → Unpacking × List Event
+  src, at, notes, place, events ↦
+      (Unpacking {left = part src at (#src - at), notes, place}, reverse events)
+
+event_at : Array Byte × ℤ × Notes × List Event → Unpacking × List Event ✗ BadPack
+  shrinks src, at, _, _ ↦ (#src - at, 0)
+  src, at, notes, events  ↦ paused [] 0 notes AtEnd events   when is_blank src at (at + 512)
+  src, at, notes, events  ↦ head_at src at notes ▷ (
+      NoteHead kind size  ↦ ensure (size ≤ most_notes) at "a note is too large" ▷ (_ ↦
+          #src - at - 512 < size ▷ (
+              True  ↦ paused src at notes AtHead events;
+              False ↦ each_event src (at + 512 + size) (notes_with src at size kind notes)
+                  (InPadding (padding size)) events));
+      EntryHead kind size ↦ each_event src (at + 512) (notes {own = []})
+          (InContent size (padding size)) (Opened (entry_at src at 0 kind notes) size ∷ events))
+
+padding : ℤ → ℤ
+  size ↦ (512 - size mod 512) mod 512
 
 content_size : Byte × ℤ → ℤ
   kind, _  ↦ 0   when kind ∈ 0x31‥0x36
