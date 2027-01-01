@@ -1,10 +1,11 @@
 gives tables_of, query_tokens, label
 
-use std/data/list (any, drop, flat_map, try_map, item)
-use std/database/inner/catalog (Table, Tables, table_from, is_name)
+use std/data/list (any, drop, item, try_fold)
+use std/database/inner/catalog (Table, Tables, find_table, table_from, is_name)
 use std/database/inner/sql
+use std/database/inner/sqlite_query (view)
 use std/language/guest
-use std/text/text (starts_with)
+use std/text/text (starts_with, without_start)
 
 tables_of : Text → Tables ✗ Problem
   schema ↦ tables_in schema ▷ (
@@ -16,22 +17,81 @@ tables_of : Text → Tables ✗ Problem
 tables_in : Text → Tables ✗ Problem
   schema ↦
       tokens (bits_of [Raw schema]) ▷ (ts ↦
-      flat_map (try_map (groups ts ";") statement) (xs ↦ xs) ▷ (tables ↦
+      try_fold (without_triggers (groups ts ";")) [] migrated ▷ (tables ↦
           unique (map tables (t ↦ t.name)) ▷ (
-              True  ↦ tables;
+              True  ↦ reverse tables;
               False ✗ Mistake 0 "a table is declared twice")))
 
-statement : Tokens → Tables ✗ Problem
-  []  ↦ []
-  Token _ "create" _ ∷ Token _ "table" _ ∷ rest  ↦ [table rest]
-  Token _ "create" _ ∷ Token _ "index" _ ∷ _     ↦ []
-  Token _ "create" _ ∷ Token _ "unique" _ ∷ Token _ "index" _ ∷ _  ↦ []
-  ts  ✗ unsupported (place ts) "this schema statement"
+without_triggers : List Tokens → List Tokens
+  ts ∷ rest  ↦ without_triggers (after_trigger rest)   when opens_trigger ts
+  ts ∷ rest  ↦ ts ∷ without_triggers rest
+  []         ↦ []
+
+opens_trigger : Tokens → Bool
+  Token _ "create" _ ∷ Token _ "temp" _ ∷ t ∷ _       ↦ t.w = "trigger"
+  Token _ "create" _ ∷ Token _ "temporary" _ ∷ t ∷ _  ↦ t.w = "trigger"
+  Token _ "create" _ ∷ t ∷ _                          ↦ t.w = "trigger"
+  _  ↦ False
+
+after_trigger : List Tokens → List Tokens
+  []         ↦ []
+  ts ∷ rest  ↦ word ts = "end" ▷ (True ↦ rest; False ↦ after_trigger rest)
+
+migrated : Tables × Tokens → Tables ✗ Problem
+  tables, []  ↦ tables
+  tables, Token _ "create" _ ∷ Token _ "table" _ ∷ rest                    ↦ table rest ∷ tables
+  tables, Token _ "create" _ ∷ Token _ "virtual" _ ∷ Token _ "table" _ ∷ rest  ↦
+      searchable rest ∷ tables
+  tables, Token _ "create" _ ∷ Token _ "view" _ ∷ rest                     ↦
+      seen tables rest ∷ tables
+  tables, Token _ "create" _ ∷ Token _ "index" _ ∷ _                       ↦ tables
+  tables, Token _ "create" _ ∷ Token _ "unique" _ ∷ Token _ "index" _ ∷ _  ↦ tables
+  tables, Token _ "alter" _ ∷ Token _ "table" _ ∷ name ∷ Token _ "add" _ ∷ rest  ↦
+      find_table tables name ▷ (old ↦
+      table_from name (without_word rest "column") (entry, _ ↦ definition False False entry [])
+      ▷ (new ↦ map tables (t ↦ t.name = old.name ▷ (
+          True  ↦ t {columns = t.columns ⧺ new.columns, defaults = t.defaults ⧺ new.defaults};
+          False ↦ t))))
+  _, ts  ✗ unsupported (place ts) "this schema statement"
+
+seen : Tables × Tokens → Table ✗ Problem
+  tables, Token _ "if" _ ∷ Token _ "not" _ ∷ Token _ "exists" _ ∷ rest  ↦ seen tables rest
+  tables, name ∷ Token _ "as" _ ∷ body                                  ↦ view tables name [] body
+  tables, name ∷ Token _ "()" columns ∷ Token _ "as" _ ∷ body           ↦
+      view tables name (keep (names columns) (w ↦ w ≠ ",")) body
+  _, ts  ✗ unsupported (place ts) "this view"
+
+without_word : Tokens × Text → Tokens
+  ts, w ↦ word ts = w ▷ (True ↦ drop ts 1; False ↦ ts)
+
+searchable : Tokens → Table ✗ Problem
+  Token _ "if" _ ∷ Token _ "not" _ ∷ Token _ "exists" _ ∷ rest    ↦ searchable rest
+  [name, Token _ "using" _, Token _ "fts5" _, Token _ "()" body]  ↦ Table {
+      name = name.w,
+      alias = name.w,
+      defaults = [],
+      columns = map (keep (groups body ",") (entry ↦ ¬ one_of "=" (names entry))) (entry ↦ Field {
+          at = place entry,
+          name = unquoted (word entry),
+          kind = "text",
+          nullable = True}),
+      hidden = hidden_rowid name.at
+          ⧺ [
+              Field {at = name.at, name = "rank", kind = "float8", nullable = True},
+              Field {at = name.at, name = name.w, kind = "text", nullable = False}]}
+  ts  ✗ unsupported (place ts) "this virtual table"
+
+unquoted : Text → Text
+  w ↦ without_start w "\"" ▷ (Some name ↦ name; None ↦ w)
+
+hidden_rowid : ℤ → List Field
+  at ↦ map ["rowid", "oid", "_rowid_"] (name ↦ Field {at, name, kind = "int4", nullable = False})
 
 table : Tokens → Table ✗ Problem
   Token _ "if" _ ∷ Token _ "not" _ ∷ Token _ "exists" _ ∷ rest  ↦ table rest
   name ∷ Token _ "()" body ∷ rest  ↦ options (names rest) ▷ (
-      strict, bare ↦ table_from name body (entry, keys ↦ definition strict bare entry keys);
+      strict, bare ↦ table_from name body (entry, keys ↦ definition strict bare entry keys)
+          ▷ (made ↦ made {hidden = bare ▷ (True ↦ []; False ↦ hidden_rowid name.at)});
       ✗ _          ✗ unsupported (place rest) "this table option")
       when is_name name.w
   ts                               ✗ unsupported (place ts) "this table definition"
@@ -49,9 +109,10 @@ definition : Bool × Bool × Tokens × List Text → Field × Bool ✗ Problem
       unsupported t.at ("type starting with `" ⧺ t.w ⧺ " " ⧺ w.w ⧺ "`")
       when ¬ one_of w.w [
           "constraint", "primary", "not", "null", "unique", "check", "default", "collate",
-          "references"]
-  strict, bare, x ∷ t ∷ rest, keys  ↦
-      (Field x.at x.w (kind_of t strict) (¬ required), alias ∨ one_of "default" rules)
+          "references", "generated", "as", "()"]
+  strict, bare, x ∷ t ∷ rest, keys  ↦ (
+      Field x.at x.w (kind_of t strict) (¬ required),
+      alias ∨ any ["default", "generated", "as"] (w ↦ one_of w rules))
       when is_name x.w
       where rules    = names rest,
             inline   = follows rules "primary" "key",
@@ -72,6 +133,7 @@ kind_of : Token × Bool → Text ✗ Problem
       "text"    ↦ "text";
       "real"    ↦ "float8";
       "blob"    ↦ "bytea";
+      "any"     ↦ "any" when strict;
       w         ↦ "boolean" when ¬ strict ∧ one_of w ["bool", "boolean"];
       w         ↦ "int4" when ¬ strict ∧ one_of w ["bigint", "smallint"];
       w         ↦ "float8" when ¬ strict ∧ one_of w ["float", "double"];
@@ -98,7 +160,7 @@ query_tokens : List Part × ℤ → Tokens ✗ Problem
 checked : Tokens × List Bit → List Char ✗ Problem
   [], _           ↦ []
   t ∷ _, _        ✗ unsupported t.at ("SQLite expression with `" ⧺ t.w ⧺ "`")
-      when one_of t.w ["::", "ilike", "any", "bool_and", "bool_or", "/", "%"]
+      when one_of t.w ["::", "ilike", "any", "bool_and", "bool_or"]
   t ∷ _, _        ✗ Mistake t.at "number parameters from 1 without leading zeroes"
       when starts_with t.w "$0"
   t ∷ rest, bits  ↦ item bits t.at ▷ (

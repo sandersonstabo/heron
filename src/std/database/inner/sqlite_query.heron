@@ -1,0 +1,1070 @@
+gives signature, view
+
+use std/data/list (
+    any, every, find_first, flat_map, flatten, item, last, numbered, sorted_by, take, try_fold,
+    try_map, zip, zip_with)
+use std/database/inner/catalog (Table, Tables, column, find_table, nullable_table)
+use std/database/inner/sql
+use std/database/inner/sqlite_calls
+use std/database/inner/sqlite_tree
+use std/text/text (characters, starts_with)
+
+Absence = Allows ⊎ Avoids ⊎ Wants ⊎ Forbids
+Use     = Use {at : ℤ, index : ℤ, kind : Text, absence : Absence}
+Value   = Value {at : ℤ, kind : Text, nullable : Bool, uses : List Use}
+Mode    = Single ⊎ Grouped ⊎ Whole
+Env     = Env {tables : Tables, scopes : List Tables, outputs : List Field, mode : Mode}
+Want    = Want Text Absence
+Rows    = Rows {fields : List Field, uses : List Use, always : Bool}
+
+signature : Tables × Source × Tokens → Signature ✗ Problem
+  tables, q, ts ↦ groups ts ";" ▷ (
+      [xs]     ↦ complete tables q xs;
+      [xs, []] ↦ complete tables q xs;
+      _        ✗ Mistake q.start "give one statement at a time")
+
+view : Tables × Token × List Text × Tokens → Table ✗ Problem
+  tables, t, columns, body ↦
+      query (Env {tables, scopes = [], outputs = [], mode = Single}) body [] ▷ (rows ↦
+      renamed t columns rows ▷ (rows ↦ plain (bare t) rows.fields))
+
+complete : Tables × Source × Tokens → Signature ✗ Problem
+  tables, q, ts ↦ q.holes ≠ [] ∧ any ts numbered_marker ▷ (
+      True  ✗ Mistake q.start "use either numbered parameters or holes throughout the query";
+      False ↦
+          statement (Env {tables = tables ⧺ built_in, scopes = [], outputs = [], mode = Single}) ts
+          ▷ (rows ↦
+              slots rows.uses ▷ (slots ↦ Signature {slots, fields = try_map rows.fields selected})))
+
+built_in : Tables = map ["sqlite_schema", "sqlite_master", "sqlite_temp_schema"] (name ↦
+    made_up (Token 0 name []) [
+        ("type", "text", False),
+        ("name", "text", False),
+        ("tbl_name", "text", False),
+        ("rootpage", "int4", False),
+        ("sql", "text", True)])
+
+numbered_marker : Token → Bool
+  t ↦ starts_with t.w "$" ∨ any t.inside numbered_marker
+
+selected : Field → Field ✗ Problem
+  f  ✗ Mistake f.at "give this expression a row field name with AS"   when f.name = ""
+  f  ✗ Mistake f.at "give this value a type with `cast(… as …)`"      when one_of f.kind ["", "any"]
+  f  ↦ f
+
+slots : List Use → List SlotType ✗ Problem
+  uses ↦ try_fold uses [] merged ▷ (found ↦
+      try_map (numbered (sorted_by found (a, b ↦ a.index < b.index))) settled)
+
+merged : List Use × Use → List Use ✗ Problem
+  found, use_ ↦ find_first found (other ↦ other.index = use_.index) ▷ (
+      None       ↦ use_ ∷ found;
+      Some other ↦ other.kind = "" ∨ use_.kind = "" ∨ other.kind = use_.kind ▷ (
+          True  ↦ map found (x ↦ x.index = use_.index ▷ (
+              True  ↦ x {
+                  kind = x.kind = "" ▷ (True ↦ use_.kind; False ↦ x.kind),
+                  absence = stronger x.absence use_.absence};
+              False ↦ x));
+          False ✗ Mistake use_.at
+              ("parameter $" ⧺ decimal (use_.index + 1) ⧺ " is used as both " ⧺ other.kind ⧺ " and "
+                  ⧺ use_.kind)))
+
+stronger : Absence × Absence → Absence
+  a, b ↦ rank a < rank b ▷ (True ↦ b; False ↦ a)
+
+rank : Absence → ℤ
+  Allows   ↦ 0
+  Avoids   ↦ 1
+  Wants    ↦ 2
+  Forbids  ↦ 3
+
+settled : ℤ × Use → SlotType ✗ Problem
+  n, u  ✗ Mistake u.at ("missing parameter $" ⧺ decimal (n + 1))   when n ≠ u.index
+  _, u  ✗ Untyped u.at   when u.kind = ""
+  _, u  ↦ SlotType {at = u.at, index = u.index, kind = u.kind, nullable = optional u.absence}
+
+optional : Absence → Bool
+  absence ↦ absence = Allows ∨ absence = Wants
+
+statement : Env × Tokens → Rows ✗ Problem
+  env, ts ↦
+      with_tables env ts ▷ (inner, rest, uses ↦
+      rest
+      ▷ (
+          Token _ "insert" _ ∷ Token _ "into" _ ∷ tail   ↦ inserted inner tail;
+          Token _ "replace" _ ∷ Token _ "into" _ ∷ tail  ↦ inserted inner tail;
+          Token _ "insert" _ ∷ Token _ "or" _ ∷ _ ∷ Token _ "into" _ ∷ tail ↦ inserted inner tail;
+          Token _ "update" _ ∷ Token _ "or" _ ∷ _ ∷ tail ↦ updated inner tail;
+          Token _ "update" _ ∷ tail                      ↦ updated inner tail;
+          Token _ "delete" _ ∷ Token _ "from" _ ∷ tail   ↦ deleted inner tail;
+          _ ↦
+              unstarred ("," ∷ names rest) rest ▷ (_ ↦
+              query inner rest [] ▷ (rows ↦ distinct_names rows.fields (place rest) ▷ (_ ↦ rows)))
+              when is_query rest;
+          _ ✗ unsupported (place rest) "this statement")
+      ▷ (rows ↦ rows {uses = uses ⧺ rows.uses}))
+
+unstarred : List Text × Tokens → 𝟙 ✗ Problem
+  _, []                 ↦ ()
+  w ∷ _, t ∷ _          ✗ Mistake t.at "name the columns this row needs instead of `*`"
+      when t.w = "*" ∧ one_of w [",", "select", "distinct", "all", ".", "returning"]
+  _ ∷ rest, _ ∷ others  ↦ unstarred rest others
+  [], _                 ↦ ()
+
+distinct_names : List Field × ℤ → 𝟙 ✗ Problem
+  fields, at ↦ unique (keep (map fields (f ↦ f.name)) (name ↦ name ≠ "")) ▷ (
+      True  ↦ ();
+      False ✗ Mistake at "give columns with the same name distinct aliases with AS")
+
+with_tables : Env × Tokens → Env × Tokens × List Use ✗ Problem
+  env, Token _ "with" _ ∷ Token _ "recursive" _ ∷ rest  ↦ definitions env True rest []
+  env, Token _ "with" _ ∷ rest  ↦ definitions env False rest []
+  env, ts                       ↦ (env, ts, [])
+
+definitions : Env × Bool × Tokens × List Use → Env × Tokens × List Use ✗ Problem
+  env, recursive, t ∷ Token _ "()" columns ∷ Token _ "as" _ ∷ rest, uses  ↦
+      definition env recursive t (names columns) rest uses
+  env, recursive, t ∷ Token _ "as" _ ∷ rest, uses  ↦ definition env recursive t [] rest uses
+  _, _, ts, _  ✗ unsupported (place ts) "this WITH clause"
+
+definition : Env × Bool × Token × List Text × Tokens × List Use → Env × Tokens × List Use ✗ Problem
+  env, recursive, t, columns, Token _ "not" _ ∷ Token _ "materialized" _ ∷ rest, uses  ↦
+      definition env recursive t columns rest uses
+  env, recursive, t, columns, Token _ "materialized" _ ∷ rest, uses                    ↦
+      definition env recursive t columns rest uses
+  env, recursive, t, columns, Token _ "()" body ∷ rest, uses                           ↦
+      named_rows env (recursive ∧ any body (x ↦ mentions x (bare t))) t (kept_names columns) body
+          ▷ (rows ↦ rest ▷ (
+              Token _ "," _ ∷ more ↦ definitions after recursive more (uses ⧺ rows.uses);
+              _                    ↦ (after, rest, uses ⧺ rows.uses))
+              where after = env {tables = plain (bare t) rows.fields ∷ env.tables})
+  _, _, t, _, _, _  ✗ Mistake t.at "write `name as (select …)`"
+
+kept_names : List Text → List Text
+  columns ↦ keep columns (w ↦ w ≠ ",")
+
+bare : Token → Text
+  t ↦ name_in t ▷ (Some name ↦ name; None ↦ t.w)
+
+mentions : Token × Text → Bool
+  t, name ↦ bare t = name ∨ any t.inside (x ↦ mentions x name)
+
+plain : Text × List Field → Table
+  name, columns ↦ Table {name, alias = name, columns, defaults = [], hidden = []}
+
+named_rows : Env × Bool × Token × List Text × Tokens → Rows ✗ Problem
+  env, False, t, columns, body  ↦ query env body [] ▷ (rows ↦ renamed t columns rows)
+  env, True, t, columns, body   ↦ arms body ▷ (
+      (_, first) ∷ _ ↦
+          query env first [] ▷ (rows ↦
+          renamed t columns rows ▷ (rows ↦
+          steady env t columns body rows.fields (#rows.fields * 2 + 1)));
+      []             ✗ Mistake t.at "write `name as (select …)`")
+
+steady : Env × Token × List Text × Tokens × List Field × ℤ → Rows ✗ Problem
+  env, t, columns, body, fields, left ↦
+      query env {tables = plain (bare t) fields ∷ env.tables} body [] ▷ (rows ↦
+      renamed t columns rows ▷ (rows ↦ left ≤ 0 ∨ map rows.fields sort_of = map fields sort_of ▷ (
+          True  ↦ rows;
+          False ↦ steady env t columns body rows.fields (left - 1))))
+
+sort_of : Field → Text × Bool
+  f ↦ (f.kind, f.nullable)
+
+renamed : Token × List Text × Rows → Rows ✗ Problem
+  _, [], rows       ↦ rows
+  t, columns, rows  ↦ #columns = #rows.fields ▷ (
+      True  ↦ rows {fields = zip_with columns rows.fields (name, f ↦ f {name = unquoted name})};
+      False ✗ Mistake t.at
+          ("`" ⧺ bare t ⧺ "` names " ⧺ decimal (#columns) ⧺ " columns and its query gives "
+              ⧺ decimal (#rows.fields)))
+
+unquoted : Text → Text
+  w ↦ bare (Token 0 w [])
+
+arms : Tokens → List (Text × Tokens)
+  ts ↦ separate "" ts
+
+separate : Text × Tokens → List (Text × Tokens)
+  op, ts ↦ until ts ["union", "except", "intersect"] ▷ (
+      front, []       ↦ [(op, front)];
+      front, Token _ "union" _ ∷ Token _ "all" _ ∷ rest ↦ (op, front) ∷ separate "union" rest;
+      front, t ∷ rest ↦ (op, front) ∷ separate t.w rest)
+
+query : Env × Tokens × List Want → Rows ✗ Problem
+  trust finishes
+  env, ts, wants  ↦
+      with_tables env ts ▷ (inner, rest, uses ↦
+      until rest ["order", "limit"] ▷ (core, tail ↦
+      until tail ["limit"] ▷ (order, limit ↦
+      limits inner limit ▷ (bounds ↦
+      (arms core ▷ (
+          [(_, one)] ↦ arm inner one (ordering order) wants;
+          many       ↦
+              united inner many wants ▷ (rows ↦
+              terms inner {scopes = [[plain "" rows.fields]]} (ordering order) ▷ (sorting ↦
+              rows {uses = rows.uses ⧺ sorting, always = False}))))
+      ▷ (rows ↦ rows {uses = uses ⧺ rows.uses ⧺ bounds, always = rows.always ∧ limit = []})))))
+
+ordering : Tokens → Tokens
+  Token _ "order" _ ∷ Token _ "by" _ ∷ rest  ↦ rest
+  ts  ↦ ts
+
+limits : Env × Tokens → List Use ✗ Problem
+  _, []          ↦ []
+  env, _ ∷ rest  ↦ until rest ["offset"] ▷ (amount, tail ↦
+      try_map (groups amount "," ⧺ (tail ▷ (_ ∷ skip ↦ [skip]; [] ↦ []))) (ts ↦
+              whole_expression ts ▷ (tree ↦ infer env {scopes = []} tree "int4" Avoids ▷ (
+                  v ↦ v.uses when one_of v.kind ["int4", "any"];
+                  _ ✗ Mistake (place ts) "limit and offset take an integer")))
+          ▷ flatten)
+
+united : Env × List (Text × Tokens) × List Want → Rows ✗ Problem
+  env, parts, wants ↦ unite env parts wants ▷ (rows ↦
+      wants = [] ∧ any rows.fields (f ↦ f.kind ≠ "") ∧ any rows.uses (u ↦ u.kind = "") ▷ (
+          True  ↦ unite env parts (map rows.fields (f ↦ Want f.kind Forbids));
+          False ↦ rows))
+
+unite : Env × List (Text × Tokens) × List Want → Rows ✗ Problem
+  env, parts, wants ↦ parts ▷ (
+      (_, first) ∷ rest ↦ arm env first [] wants ▷ (start ↦ try_fold rest start (rows, (_, ts) ↦
+          arm env ts [] wants ▷ (next ↦ stacked (place ts) rows next)));
+      []                ✗ Mistake (-1) "expected a query")
+
+stacked : ℤ × Rows × Rows → Rows ✗ Problem
+  at, a, b  ✗ Mistake at "each part of this query must give the same number of columns"
+      when #a.fields ≠ #b.fields
+  _, a, b   ↦ try_map (zip a.fields b.fields) (f, g ↦ common f.kind g.kind ▷ (
+          Some kind ↦ f {kind, nullable = f.nullable ∨ g.nullable};
+          None      ✗ Mistake g.at ("this column is " ⧺ f.kind ⧺ " above and " ⧺ g.kind ⧺ " here")))
+      ▷ (fields ↦ Rows {fields, uses = a.uses ⧺ b.uses, always = False})
+
+arm : Env × Tokens × Tokens × List Want → Rows ✗ Problem
+  env, Token at "values" _ ∷ rest, _, wants                       ↦ listed env at rest wants
+  env, Token _ "select" _ ∷ Token _ "distinct" _ ∷ rest, order, wants  ↦
+      selection env rest order wants
+  env, Token _ "select" _ ∷ Token _ "all" _ ∷ rest, order, wants  ↦ selection env rest order wants
+  env, Token _ "select" _ ∷ rest, order, wants                    ↦ selection env rest order wants
+  _, ts, _, _  ✗ unsupported (place ts) "this query"
+
+listed : Env × ℤ × Tokens × List Want → Rows ✗ Problem
+  env, at, ts, wants ↦ try_map (groups ts ",") (row ↦ row ▷ (
+          [Token _ "()" contents] ↦ try_map (numbered (groups contents ",")) (n, xs ↦
+                  whole_expression xs ▷ (tree ↦
+                  wanted env tree (want_at wants n) ▷ (v ↦ (
+                  Field {
+                      at = place xs,
+                      name = "column" ⧺ decimal (n + 1),
+                      kind = v.kind,
+                      nullable = v.nullable},
+                  v.uses))))
+              ▷ (cells ↦ Rows {
+                  fields = map cells (f, _ ↦ f),
+                  uses = flat_map cells (_, u ↦ u),
+                  always = True});
+          _                       ✗ unsupported (place row) "these values"))
+      ▷ (
+          first ∷ rest ↦ try_fold rest first (a, b ↦ stacked at a b);
+          []           ✗ Mistake at "expected values")
+
+wanted : Env × Expr × Want → Value ✗ Problem
+  env, tree, Want kind absence ↦ infer env tree kind absence
+
+want_at : List Want × ℤ → Want
+  wants, n ↦ item wants n ▷ (Some w ↦ w; None ↦ Want "" Forbids)
+
+clauses = ["where", "group", "having", "window"]
+
+clause : Tokens × Text × List Text → Tokens × Tokens ✗ Problem
+  t ∷ rest, name, stops  ↦ until (after_by rest) stops ▷ (
+      [], _      ✗ Mistake t.at ("give a value after " ⧺ name);
+      body, tail ↦ (body, tail))
+      when t.w = name
+  ts, _, _               ↦ ([], ts)
+
+after_by : Tokens → Tokens
+  Token _ "by" _ ∷ rest  ↦ rest
+  ts                     ↦ ts
+
+selection : Env × Tokens × Tokens × List Want → Rows ✗ Problem
+  env, ts, order, wants ↦
+      until ts ("from" ∷ clauses) ▷ (columns, tail ↦
+      sources env tail ▷ (scope, tail, joining ↦
+      clause tail "where" clauses ▷ (predicate, tail ↦
+      clause tail "group" clauses ▷ (group, tail ↦
+      clause tail "having" clauses ▷ (having, tail ↦
+      clause tail "window" clauses ▷ (windows, tail ↦
+      unfinished tail ▷ (_ ↦
+      env {scopes = scope ∷ env.scopes, mode = Single, outputs = []} ▷ (rows ↦
+      condition rows predicate ▷ (filtering ↦
+      present rows.scopes predicate ▷ (scopes ↦
+      try_map (groups columns ",") projection ▷ (parts ↦
+      mode_of group (having ∷ sorts order) parts ▷ (mode ↦
+      rows {scopes = mode = Whole ▷ (True ↦ absent scopes; False ↦ scopes), mode} ▷ (inner ↦
+      projected inner parts wants ▷ (cells ↦
+      inner {outputs = map cells (f, _ ↦ f)} ▷ (outer ↦
+      terms rows {outputs = outer.outputs} group ▷ (grouping ↦
+      condition outer having ▷ (kept ↦
+      sorted_rows outer order ▷ (sorting ↦
+      window_uses outer windows ▷ (framing ↦ Rows {
+      fields = outer.outputs,
+      uses = flat_map cells (_, u ↦ u) ⧺ joining ⧺ filtering ⧺ grouping ⧺ kept ⧺ sorting ⧺ framing,
+      always = having = []
+          ∧ (mode = Whole ∨ (scope = [] ∧ predicate = [] ∧ group = []))})))))))))))))))))))
+
+unfinished : Tokens → 𝟙 ✗ Problem
+  []     ↦ ()
+  t ∷ _  ✗ unsupported t.at ("clause `" ⧺ t.w ⧺ "`")
+
+sorted_rows : Env × Tokens → List Use ✗ Problem
+  env, ts ↦
+      try_map (keep (sorts ts) (term ↦ ¬ names_output env term)) (term ↦ terms env term) ▷ flatten
+
+names_output : Env × Tokens → Bool
+  env, [t]  ↦ any env.outputs (f ↦ f.name = bare t)
+  _, _      ↦ False
+
+sorts : Tokens → List Tokens
+  []  ↦ []
+  ts  ↦ map (groups ts ",") undirected
+
+undirected : Tokens → Tokens
+  ts ↦ until ts ["asc", "desc", "nulls"] ▷ (front, _ ↦ front)
+
+absent : List Tables → List Tables
+  []             ↦ []
+  first ∷ outer  ↦ map first missing ∷ outer
+
+missing : Table → Table
+  t ↦ nullable_table t ▷ (t ↦ t {hidden = map t.hidden (f ↦ f {nullable = True})})
+
+mode_of : Tokens × List Tokens × List (Tokens × Expr × Text) → Mode ✗ Problem
+  [], others, parts  ↦ try_map (keep others (ts ↦ ts ≠ [])) whole_expression ▷ (trees ↦
+      any parts (_, tree, _ ↦ has_aggregate tree) ∨ any trees has_aggregate ▷ (
+          True  ↦ Whole;
+          False ↦ Single))
+  _, _, _            ↦ Grouped
+
+projection : Tokens → Tokens × Expr × Text ✗ Problem
+  ts ↦ expression_in ts ▷ (tree, rest ↦ rest ▷ (
+      []                  ↦ (ts, tree, natural_name tree);
+      [Token _ "as" _, t] ↦ named_as ts tree t;
+      [t]                 ↦ named_as ts tree t;
+      t ∷ _               ✗ unsupported t.at ("the expression before `" ⧺ t.w ⧺ "`")))
+
+named_as : Tokens × Expr × Token → Tokens × Expr × Text ✗ Problem
+  ts, tree, t ↦ name_in t ▷ (
+      Some name ↦ (ts, tree, name);
+      None      ✗ unsupported t.at ("the name `" ⧺ t.w ⧺ "`"))
+
+natural_name : Expr → Text
+  Named _ _ name  ↦ name
+  Call {name}     ↦ name
+  _               ↦ ""
+
+projected : Env × List (Tokens × Expr × Text) × List Want → List (Field × List Use) ✗ Problem
+  env, parts, wants ↦ try_map (numbered parts) (n, (ts, tree, name) ↦ tree ▷ (
+          Star at alias ↦ starred env at alias;
+          _             ↦ wanted env tree (want_at wants n) ▷ (v ↦
+              [(Field {at = place ts, name, kind = v.kind, nullable = v.nullable}, v.uses)])))
+      ▷ flatten
+
+starred : Env × ℤ × Text → List (Field × List Use) ✗ Problem
+  env, at, alias ↦ env.scopes ▷ (
+      scope ∷ _ ↦ keep scope (t ↦ alias = "" ∨ t.alias = alias) ▷ (
+          []     ✗ Mistake at "there is no table here to take every column from";
+          tables ↦ flat_map tables (t ↦ map t.columns (f ↦ (f {at}, []))));
+      []        ✗ Mistake at "there is no table here to take every column from")
+
+terms : Env × Tokens → List Use ✗ Problem
+  env, ts ↦ try_map (sorts ts) (term ↦ whole_expression term ▷ (
+          Literal at _             ✗ unsupported at "ordering by position";
+          Unary at _ (Literal _ _) ✗ unsupported at "ordering by position";
+          tree                     ↦ infer env tree "" Avoids ▷ (v ↦ v.uses)))
+      ▷ flatten
+
+condition : Env × Tokens → List Use ✗ Problem
+  _, []    ↦ []
+  env, ts  ↦ whole_expression ts ▷ (tree ↦ truth env tree ▷ (v ↦ v.uses))
+
+present : List Tables × Tokens → List Tables ✗ Problem
+  scopes, []         ↦ scopes
+  [], _              ↦ []
+  scope ∷ outer, ts  ↦ whole_expression ts ▷ (tree ↦
+      fold (proven tree) scope (tables, (alias, name) ↦ settle tables alias name) ∷ outer)
+
+proven : Expr → List (Text × Text)
+  Binary _ "and" a b  ↦ proven a ⧺ proven b
+  Unary _ "not" (NullTest _ (Named _ alias name))  ↦ [(alias, name)]
+  _                   ↦ []
+
+settle : Tables × Text × Text → Tables
+  tables, alias, name ↦ map tables (t ↦ alias = "" ∨ t.alias = alias ▷ (
+      True  ↦ t {
+          columns = map t.columns (f ↦ f.name = name ▷ (True ↦ f {nullable = False}; False ↦ f))};
+      False ↦ t))
+
+window_uses : Env × Tokens → List Use ✗ Problem
+  _, []    ↦ []
+  env, ts  ↦ try_map (groups ts ",") (part ↦ part ▷ (
+          [_, Token _ "as" _, Token _ "()" body] ↦ framed env body;
+          _ ✗ unsupported (place part) "this window"))
+      ▷ flatten
+
+frames = ["rows", "range", "groups"]
+
+framed : Env × Tokens → List Use ✗ Problem
+  env, ts ↦
+      until ts ("partition" ∷ "order" ∷ frames) ▷ (_, rest ↦
+      clause rest "partition" ("order" ∷ frames) ▷ (parts, rest ↦
+      clause rest "order" frames ▷ (order, frame ↦ find_first frame numbered_marker ▷ (
+          Some t ✗ unsupported t.at "a parameter in a window frame";
+          None   ↦ terms env parts ▷ (a ↦ terms env order ▷ (b ↦ a ⧺ b))))))
+
+reserved = [
+    "left", "right", "full", "inner", "cross", "natural", "join", "on", "using", "indexed", "not",
+    "where", "group", "having", "window", "order", "limit", "set", "returning", "union", "except",
+    "intersect", "from", "values", "select", "default"]
+
+sources : Env × Tokens → Tables × Tokens × List Use ✗ Problem
+  env, Token _ "from" _ ∷ rest  ↦
+      source_item env [] rest ▷ (tables, tail, uses ↦ joined env tables tail uses)
+  _, ts                         ↦ ([], ts, [])
+
+joined : Env × Tables × Tokens × List Use → Tables × Tokens × List Use ✗ Problem
+  trust finishes
+  env, scope, ts, uses  ↦ join_kind ts ▷ (
+      None              ↦ (scope, ts, uses);
+      Some (kind, rest) ↦ source_item env scope rest ▷ (added, tail, more ↦
+          find_first added (t ↦ t.alias ≠ "" ∧ any scope (other ↦ other.alias = t.alias)) ▷ (
+              Some t ✗ Mistake (place rest) ("give `" ⧺ t.alias ⧺ "` a distinct alias");
+              None   ↦ matched env scope added tail ▷ (added, tail, tests ↦
+                  joined env
+                      ((one_of kind ["right", "full"] ▷ (True ↦ map scope missing; False ↦ scope))
+                          ⧺ (one_of kind ["left", "full"] ▷ (
+                              True  ↦ map added missing;
+                              False ↦ added)))
+                      tail (uses ⧺ more ⧺ tests)))))
+
+join_kind : Tokens → Maybe (Text × Tokens)
+  Token _ "," _ ∷ rest         ↦ Some ("inner", rest)
+  Token _ "join" _ ∷ rest      ↦ Some ("inner", rest)
+  t ∷ Token _ "join" _ ∷ rest  ↦ Some (t.w, rest)
+      when one_of t.w ["left", "right", "full", "inner", "cross"]
+  t ∷ Token _ "outer" _ ∷ Token _ "join" _ ∷ rest  ↦ Some (t.w, rest)
+      when one_of t.w ["left", "right", "full"]
+  _                            ↦ None
+
+matched : Env × Tables × Tables × Tokens → Tables × Tokens × List Use ✗ Problem
+  env, scope, added, Token _ "on" _ ∷ rest  ↦
+      expression_in rest ▷ (tree, tail ↦
+      truth env {scopes = (scope ⧺ added) ∷ env.scopes, mode = Single} tree ▷ (v ↦
+      (added, tail, v.uses)))
+  _, scope, added, Token _ "using" _ ∷ Token _ "()" columns ∷ tail  ↦
+      try_map (keep columns (t ↦ t.w ≠ ",")) (t ↦ t {w = bare t}) ▷ (shared ↦
+      try_map shared (t ↦ column scope "" t ▷ (_ ↦ column added "" t)) ▷ (_ ↦
+      (map added (t ↦ tucked t (names shared)), tail, [])))
+  _, _, added, ts                           ↦ (added, ts, [])
+
+tucked : Table × List Text → Table
+  t, shared ↦ t {
+      columns = keep t.columns (f ↦ ¬ one_of f.name shared),
+      hidden = t.hidden ⧺ keep t.columns (f ↦ one_of f.name shared)}
+
+source_item : Env × Tables × Tokens → Tables × Tokens × List Use ✗ Problem
+  env, _, Token _ "()" body ∷ rest          ↦ is_query body ▷ (
+      True  ↦
+          query env body [] ▷ (rows ↦
+          aliased (plain "" rows.fields) rest ▷ (t, tail ↦ ([t], tail, rows.uses)));
+      False ↦
+          source_item env [] body
+          ▷ (tables, tail, uses ↦ joined env tables tail uses)
+          ▷ (tables, left, uses ↦ unfinished left ▷ (_ ↦ (tables, rest, uses))))
+  _, _, t ∷ Token _ "." _ ∷ _               ✗ unsupported t.at "a schema-qualified table"
+  env, scope, t ∷ Token _ "()" args ∷ rest  ↦
+      produced t ▷ (table ↦
+      try_map (keep (groups args ",") (ts ↦ ts ≠ [])) (ts ↦
+          whole_expression ts ▷ (tree ↦
+          infer env {scopes = scope ∷ env.scopes, mode = Single} tree "text" Avoids ▷ (v ↦ v.uses)))
+      ▷ (uses ↦ aliased table rest ▷ (table, tail ↦ ([table], tail, flatten uses))))
+  env, _, t ∷ rest                          ↦ name_in t ▷ (
+      Some name ↦
+          find_table env.tables t {w = name} ▷ (table ↦
+          aliased table rest ▷ (r, tail ↦ ([r], tail, [])));
+      None      ✗ unsupported t.at "this FROM item")
+  _, _, []                                  ✗ Mistake (-1) "name a table after FROM"
+
+produced : Token → Table ✗ Problem
+  t ↦ one_of t.w ["json_each", "json_tree"] ▷ (
+      True  ↦ made_up t [
+          ("key", "any", True),
+          ("value", "any", True),
+          ("type", "text", False),
+          ("atom", "any", True),
+          ("id", "int4", False),
+          ("parent", "int4", True),
+          ("fullkey", "text", False),
+          ("path", "text", False)];
+      False ↦ t.w ▷ (
+          "pragma_table_info"  ↦ made_up t [
+              ("cid", "int4", False),
+              ("name", "text", False),
+              ("type", "text", False),
+              ("notnull", "boolean", False),
+              ("dflt_value", "text", True),
+              ("pk", "int4", False)];
+          "pragma_table_xinfo" ↦ made_up t [
+              ("cid", "int4", False),
+              ("name", "text", False),
+              ("type", "text", False),
+              ("notnull", "boolean", False),
+              ("dflt_value", "text", True),
+              ("pk", "int4", False),
+              ("hidden", "int4", False)];
+          "pragma_table_list"  ↦ made_up t [
+              ("schema", "text", False),
+              ("name", "text", False),
+              ("type", "text", False),
+              ("ncol", "int4", False),
+              ("wr", "boolean", False),
+              ("strict", "boolean", False)];
+          "pragma_index_list"  ↦ made_up t [
+              ("seq", "int4", False),
+              ("name", "text", False),
+              ("unique", "boolean", False),
+              ("origin", "text", False),
+              ("partial", "boolean", False)];
+          _                    ✗ unsupported t.at ("table function `" ⧺ t.w ⧺ "`")))
+
+made_up : Token × List (Text × Text × Bool) → Table
+  t, columns ↦ plain t.w (map columns (name, kind, nullable ↦ Field {
+      at = t.at,
+      name,
+      kind,
+      nullable}))
+
+aliased : Table × Tokens → Table × Tokens ✗ Problem
+  table, Token _ "as" _ ∷ t ∷ rest  ↦ name_in t ▷ (
+      Some name ↦ unhinted (table {alias = name}) rest;
+      None      ✗ Mistake t.at "give this table a name after AS")
+  table, t ∷ rest                   ↦ name_in t ▷ (
+      Some name ↦ unhinted (table {alias = name}) rest;
+      None      ↦ unhinted table (t ∷ rest))
+      when ¬ one_of t.w reserved
+  table, ts                         ↦ unhinted table ts
+
+unhinted : Table × Tokens → Table × Tokens
+  table, Token _ "indexed" _ ∷ Token _ "by" _ ∷ _ ∷ rest  ↦ (table, rest)
+  table, Token _ "not" _ ∷ Token _ "indexed" _ ∷ rest     ↦ (table, rest)
+  table, ts  ↦ (table, ts)
+
+found : Env × ℤ × Text × Text → Field ✗ Problem
+  env, at, alias, name ↦ seek env.scopes at alias name ▷ (
+      Some f ↦ f {at};
+      None   ↦ alias = ""
+          ▷ (True ↦ find_first env.outputs (f ↦ f.name = name); False ↦ None)
+          ▷ (Some f ↦ f {at}; None ↦ column (flatten env.scopes) alias (Token at name [])))
+
+seek : List Tables × ℤ × Text × Text → Maybe Field ✗ Problem
+  [], _, _, _                     ↦ None
+  scope ∷ outer, at, alias, name  ↦ flat_map tables (t ↦ keep t.columns (f ↦ f.name = name)) ▷ (
+      [f] ↦ Some f;
+      []  ↦ flat_map tables (t ↦ keep t.hidden (f ↦ f.name = name)) ▷ (
+          []  ↦ seek outer at alias name;
+          [f] ↦ Some f;
+          _   ✗ ambiguous at name);
+      _   ✗ ambiguous at name)
+      where tables = keep scope (t ↦ alias = "" ∨ t.alias = alias)
+
+ambiguous : ℤ × Text → Problem
+  at, name ↦ Mistake at ("`" ⧺ name ⧺ "` names more than one column. Qualify it with a table alias")
+
+common : Text × Text → Maybe Text
+  a, b  ↦ Some b       when a = ""
+  a, b  ↦ Some a       when b = "" ∨ a = b
+  a, b  ↦ Some "any"   when a = "any" ∨ b = "any"
+  a, b  ↦ Some (one_of "float8" [a, b] ▷ (True ↦ "float8"; False ↦ "int4"))
+      when numeric a ∧ numeric b
+  _, _  ↦ None
+
+numeric : Text → Bool
+  kind ↦ one_of kind ["int4", "float8", "boolean"]
+
+alike : Text × Text → Bool
+  a, b ↦ common a b ≠ None
+
+infer : Env × Expr × Text × Absence → Value ✗ Problem
+  trust finishes
+  _, Param at index, kind, absence                   ↦ Value {
+      at,
+      kind = sort,
+      nullable = optional absence,
+      uses = [Use {at, index, kind = sort, absence}]}
+      where sort = kind = "any" ▷ (True ↦ ""; False ↦ kind)
+  _, Literal at w, kind, _                           ↦ known at (literal w kind) False
+  _, NoValue at, _, _                                ↦ known at "" True
+  _, Star at _, _, _                                 ✗ unsupported at "`*` here"
+  env, Named at alias name, _, _                     ↦
+      found env at alias name ▷ (f ↦ known at f.kind f.nullable)
+  env, Unary _ "not" inner, _, _                     ↦ truth env inner
+  env, Unary at op inner, kind, absence              ↦ infer env inner kind absence ▷ (
+      v ↦ v {at} when alike v.kind "float8";
+      v ✗ unsupported at ("`" ⧺ op ⧺ " " ⧺ v.kind ⧺ "`"))
+  env, NullTest at inner, _, _                       ↦ infer env inner "" Wants ▷ (v ↦ Value {
+      at,
+      kind = "boolean",
+      nullable = False,
+      uses = v.uses})
+  env, Binary at op left right, kind, absence        ↦ binary env at op left right kind absence
+  env, Among at left items, _, _                     ↦ among env at left items
+  env, AmongRows at left ts, _, _                    ↦
+      query env ts [] ▷ (rows ↦ lined env at left rows)
+  env, Scalar at ts, kind, absence                   ↦ query env ts [Want kind absence] ▷ (rows ↦
+      rows.fields ▷ (
+          [f] ↦ Value {at, kind = f.kind, nullable = f.nullable ∨ ¬ rows.always, uses = rows.uses};
+          _   ✗ Mistake at "a scalar subquery must select one column"))
+  env, Exists at ts, _, _                            ↦ query env ts [] ▷ (rows ↦ Value {
+      at,
+      kind = "boolean",
+      nullable = False,
+      uses = rows.uses})
+  _, Together at _, _, _                             ✗ unsupported at "a row value here"
+  env, Cast at inner name, _, absence                ↦
+      cast_kind at name ▷ (kind ↦ infer env inner kind absence ▷ (v ↦ v {at, kind}))
+  env, Choice at subject pairs other, kind, absence  ↦
+      choice env at subject pairs other kind absence
+  env, Call {at, name, args, filter, window}, kind, absence  ↦
+      call env at name args filter window kind absence
+
+known : ℤ × Text × Bool → Value
+  at, kind, nullable ↦ Value {at, kind, nullable, uses = []}
+
+literal : Text × Text → Text
+  "''", _         ↦ "text"
+  "x''", _        ↦ "bytea"
+  "true", _       ↦ "boolean"
+  "false", _      ↦ "boolean"
+  "0", "boolean"  ↦ "boolean"
+  "1", "boolean"  ↦ "boolean"
+  w, _            ↦ any (characters w) (c ↦ c = '.') ▷ (True ↦ "float8"; False ↦ "int4")
+
+cast_kind : ℤ × Text → Text ✗ Problem
+  at, name ↦ find_first
+          [
+              ("integer", "int4"), ("int", "int4"), ("bigint", "int4"), ("text", "text"),
+              ("varchar", "text"), ("real", "float8"), ("float", "float8"), ("double", "float8"),
+              ("blob", "bytea"), ("boolean", "boolean"), ("bool", "boolean")]
+          (other, _ ↦ other = name)
+      ▷ (Some (_, kind) ↦ kind; None ✗ unsupported at ("SQLite type `" ⧺ name ⧺ "`"))
+
+truth : Env × Expr → Value ✗ Problem
+  env, tree ↦ infer env tree "boolean" Avoids ▷ (
+      v ↦ v {kind = "boolean"} when alike v.kind "boolean";
+      v ✗ Mistake v.at ("this condition needs a boolean value, found " ⧺ v.kind))
+
+gathered : ℤ × Text × Bool × List Value → Value
+  at, kind, nullable, values ↦ Value {at, kind, nullable, uses = flat_map values (v ↦ v.uses)}
+
+either : Value × Value → Bool
+  a, b ↦ a.nullable ∨ b.nullable
+
+pair : Env × Expr × Expr × Absence → Value × Value ✗ Problem
+  env, left, right, absence ↦
+      infer env left "" absence ▷ (a ↦
+      infer env right a.kind (open absence a) ▷ (b ↦ a.kind = "" ∧ b.kind ≠ "" ▷ (
+          True  ↦ infer env left b.kind (open absence b) ▷ (a ↦ (a, b));
+          False ↦ (a, b))))
+
+open : Absence × Value → Absence
+  Wants, v  ↦ v.nullable ▷ (True ↦ Wants; False ↦ Avoids)
+  other, _  ↦ other
+
+comparisons = ["=", "==", "<>", "!=", "<", "<=", ">", ">="]
+
+binary : Env × ℤ × Text × Expr × Expr × Text × Absence → Value ✗ Problem
+  env, at, op, left, right, _, _                   ↦
+      truth env left ▷ (a ↦ truth env right ▷ (b ↦ gathered at "boolean" (either a b) [a, b]))
+      when one_of op ["and", "or"]
+  env, at, op, Together _ xs, Together _ ys, _, _  ↦ #xs = #ys ▷ (
+      True  ↦ try_map (zip xs ys) (x, y ↦ compared env at op x y) ▷ (values ↦
+          gathered at "boolean" (any values (v ↦ v.nullable)) values);
+      False ✗ Mistake at "compare rows with the same number of values")
+      when one_of op comparisons
+  env, at, op, Together p xs, Scalar _ ts, _, _    ↦
+      query env ts [] ▷ (rows ↦ lined env at (Together p xs) rows)
+      when one_of op comparisons
+  env, at, "is", left, right, _, _                 ↦ pair env left right Wants ▷ (a, b ↦
+      alike a.kind b.kind ▷ (
+          True  ↦ gathered at "boolean" False [a, b];
+          False ✗ mismatch at a.kind "is" b.kind))
+  env, at, op, left, right, _, _                   ↦ compared env at op left right
+      when one_of op comparisons
+  env, at, op, left, right, _, _                   ↦
+      infer env left "text" Avoids ▷ (a ↦
+      infer env right "text" Avoids ▷ (b ↦
+          every [a, b] (v ↦ alike v.kind "text" ∨ (op = "||" ∧ numeric v.kind)) ▷ (
+              True  ↦ gathered at (text_result op) (either a b) [a, b];
+              False ✗ mismatch at a.kind op b.kind)))
+      when one_of op ["like", "glob", "match", "regexp", "||"]
+  env, at, op, left, right, _, _                   ↦
+      infer env left "text" Avoids ▷ (a ↦
+      infer env right "text" Avoids ▷ (b ↦ alike a.kind "text" ▷ (
+          True  ↦ gathered at (op = "->" ▷ (True ↦ "text"; False ↦ "any")) True [a, b];
+          False ✗ mismatch at a.kind op b.kind)))
+      when one_of op ["->", "->>"]
+  env, at, op, left, right, kind, absence          ↦ sided env left right kind absence ▷ (a, b ↦
+      common a.kind b.kind ▷ (
+          Some k ↦ gathered at (arithmetic op k) (either a b ∨ may_divide op right) [a, b]
+              when alike k "float8";
+          _      ✗ mismatch at a.kind op b.kind))
+
+text_result : Text → Text
+  "||"  ↦ "text"
+  _     ↦ "boolean"
+
+arithmetic : Text × Text → Text
+  op, "float8"  ↦ one_of op ["%", "&", "|", "<<", ">>"] ▷ (True ↦ "int4"; False ↦ "float8")
+  _, "boolean"  ↦ "int4"
+  _, k          ↦ k
+
+may_divide : Text × Expr → Bool
+  op, Literal _ w  ↦ one_of op ["/", "%"] ∧ one_of w ["0", "0.0"]
+  op, _            ↦ one_of op ["/", "%"]
+
+sided : Env × Expr × Expr × Text × Absence → Value × Value ✗ Problem
+  env, left, right, kind, absence ↦ pair env left right absence ▷ (a, b ↦
+      a.kind = "" ∧ b.kind = "" ∧ kind ≠ "" ▷ (
+          True  ↦ (infer env left kind absence, infer env right kind absence);
+          False ↦ (a, b)))
+
+compared : Env × ℤ × Text × Expr × Expr → Value ✗ Problem
+  env, at, op, left, right ↦ pair env left right Avoids ▷ (a, b ↦ alike a.kind b.kind ▷ (
+      True  ↦ gathered at "boolean" (either a b) [a, b];
+      False ✗ mismatch at a.kind op b.kind))
+
+mismatch : ℤ × Text × Text × Text → Problem
+  at, a, op, b ↦ unsupported at ("`" ⧺ a ⧺ " " ⧺ op ⧺ " " ⧺ b ⧺ "`")
+
+among : Env × ℤ × Expr × List Expr → Value ✗ Problem
+  env, at, left, items ↦
+      infer env left "" Avoids ▷ (x ↦
+      unified env items x.kind Avoids ▷ (kind, values ↦
+      (x.kind = "" ∧ kind ≠ "" ▷ (True ↦ infer env left kind Avoids; False ↦ x)) ▷ (x ↦
+          alike x.kind kind ▷ (
+              True  ↦ gathered at "boolean" (x.nullable ∨ any values (v ↦ v.nullable)) (x ∷ values);
+              False ✗ Mistake at ("each value in this list must match " ⧺ x.kind)))))
+
+lined : Env × ℤ × Expr × Rows → Value ✗ Problem
+  env, at, left, rows ↦ (left ▷ (Together _ xs ↦ xs; one ↦ [one])) ▷ (
+      xs ↦ try_map (zip xs rows.fields) (x, f ↦ infer env x f.kind Avoids ▷ (
+              v ↦ v when alike v.kind f.kind;
+              v ✗ mismatch at v.kind "in" f.kind))
+          ▷ (values ↦
+              gathered at "boolean" (any values (v ↦ v.nullable) ∨ any rows.fields (f ↦ f.nullable))
+                  (Value {at, kind = "", nullable = False, uses = rows.uses} ∷ values))
+          when #xs = #rows.fields;
+      xs ✗ Mistake at
+          ("this needs " ⧺ decimal (#xs) ⧺ " columns and the query gives "
+              ⧺ decimal (#rows.fields)))
+
+unified : Env × List Expr × Text × Absence → Text × List Value ✗ Problem
+  env, trees, kind, absence ↦
+      try_map trees (tree ↦ infer env tree kind absence) ▷ (values ↦
+      shared values ▷ (k ↦ kind = "" ∧ k ≠ "" ∧ any values (v ↦ v.kind = "" ∧ v.uses ≠ []) ▷ (
+          True  ↦ try_map trees (tree ↦ infer env tree k absence) ▷ (values ↦ (k, values));
+          False ↦ (k, values))))
+
+shared : List Value → Text ✗ Problem
+  values ↦ try_fold values "" (kind, v ↦ common kind v.kind ▷ (
+      Some k ↦ k;
+      None   ✗ unsupported v.at ("mixing " ⧺ kind ⧺ " and " ⧺ v.kind)))
+
+choice : Env × ℤ × Maybe Expr × List (Expr × Expr) × Maybe Expr × Text × Absence → Value ✗ Problem
+  env, at, subject, pairs, other, kind, absence ↦
+      try_map pairs (check, _ ↦ subject ▷ (
+          None   ↦ truth env check;
+          Some s ↦ compared env at "=" s check))
+      ▷ (checks ↦
+          unified env (map pairs (_, value ↦ value) ⧺ (other ▷ (Some e ↦ [e]; None ↦ []))) kind
+              absence
+          ▷ (k, values ↦
+              gathered at k (other = None ∨ any values (v ↦ v.nullable)) (checks ⧺ values)))
+
+call : Env × ℤ × Text × List Expr × Tokens × Tokens × Text × Absence → Value ✗ Problem
+  env, at, name, args, filter, window, kind, absence ↦
+      surroundings env filter window ▷ (around ↦
+      called_as env at name args (filter ≠ []) window kind absence ▷ (v ↦
+      v {uses = v.uses ⧺ around}))
+
+surroundings : Env × Tokens × Tokens → List Use ✗ Problem
+  env, filter, window ↦ condition env {mode = Single} filter ▷ (kept ↦ window ▷ (
+      [Token _ "()" body] ↦ framed env body ▷ (framing ↦ kept ⧺ framing);
+      _                   ↦ kept))
+
+called_as : Env × ℤ × Text × List Expr × Bool × Tokens × Text × Absence → Value ✗ Problem
+  env, at, name, args, filtered, window, _, _  ↦ aggregated env at name args filtered window
+      when one_of name aggregates ∧ (#args = 1 ∨ ¬ one_of name ["min", "max"])
+  _, at, name, _, _, window, _, _              ✗
+      Mistake at ("give `" ⧺ name ⧺ "` a window with OVER")
+      when window = [] ∧ one_of name rankings
+  _, at, name, _, _, window, _, _              ✗
+      Mistake at ("`" ⧺ name ⧺ "` is not a window function")
+      when window ≠ [] ∧ ¬ one_of name rankings
+  env, at, name, args, _, _, kind, absence     ↦ one_of name neighbours ▷ (
+      True  ↦ neighbour env at args kind absence;
+      False ↦ scalar env at name args kind absence)
+
+neighbour : Env × ℤ × List Expr × Text × Absence → Value ✗ Problem
+  env, at, first ∷ rest, kind, absence  ↦
+      infer env first kind absence ▷ (v ↦
+      typed env rest ["int4", v.kind] ▷ (others ↦ gathered at v.kind True (v ∷ others)))
+  _, at, [], _, _                       ✗ Mistake at "this function needs a value"
+
+aggregated : Env × ℤ × Text × List Expr × Bool × Tokens → Value ✗ Problem
+  env, at, name, _, _, []                ✗
+      Mistake at ("the aggregate `" ⧺ name ⧺ "` cannot be used here")
+      when env.mode = Single
+  _, at, "count", [], _, _               ↦ known at "int4" False
+  _, at, "count", [Star _ ""], _, _      ↦ known at "int4" False
+  _, at, name, [], _, _                  ✗ Mistake at ("`" ⧺ name ⧺ "` needs a value")
+  env, at, name, args, filtered, window  ↦
+      try_map args (e ↦
+          infer inner e (one_of name ["group_concat", "string_agg"] ▷ (True ↦ "text"; False ↦ ""))
+              Avoids)
+      ▷ (values ↦
+          total_kind at name (map values (v ↦ v.kind)) ▷ (kind ↦
+          gathered at kind
+              (¬ one_of name ["count", "total", "json_group_array", "json_group_object"]
+                  ∧ (filtered ∨ any (take values 1) (v ↦ v.nullable) ∨ may_be_empty env window))
+              values))
+      where inner = window = [] ▷ (True ↦ env {mode = Single}; False ↦ env)
+
+may_be_empty : Env × Tokens → Bool
+  env, []                 ↦ env.mode = Whole
+  _, [Token _ "()" body]  ↦ any body (t ↦ one_of t.w frames)
+  _, _                    ↦ True
+
+total_kind : ℤ × Text × List Text → Text ✗ Problem
+  _, "count", _              ↦ "int4"
+  _, "json_group_array", _   ↦ "text"
+  _, "json_group_object", _  ↦ "text"
+  _, "group_concat", _       ↦ "text"
+  _, "string_agg", _         ↦ "text"
+  _, "min", kind ∷ _         ↦ kind
+  _, "max", kind ∷ _         ↦ kind
+  _, "sum", "any" ∷ _        ↦ "any"
+  _, "sum", "float8" ∷ _     ↦ "float8"
+  _, "sum", kind ∷ _         ↦ "int4"     when numeric kind
+  _, _, kind ∷ _             ↦ "float8"   when alike kind "float8"
+  at, name, kinds            ✗ unsupported at ("`" ⧺ name ⧺ "(" ⧺ join kinds ", " ⧺ ")`")
+
+scalar : Env × ℤ × Text × List Expr × Text × Absence → Value ✗ Problem
+  env, at, name, args, kind, absence           ↦ coalesced env at args kind absence
+      when one_of name ["coalesce", "ifnull"]
+  env, at, "nullif", [a, b], _, _              ↦
+      pair env a b Avoids ▷ (x, y ↦ gathered at x.kind True [x, y])
+  env, at, name, [check, a, b], kind, absence  ↦
+      choice env at None [(check, a)] (Some b) kind absence
+      when one_of name ["iif", "if"]
+  env, at, "abs", [a], kind, absence           ↦ infer env a kind absence ▷ (
+      v ↦ v {at} when alike v.kind "float8";
+      v ✗ unsupported at ("`abs(" ⧺ v.kind ⧺ ")`"))
+  env, at, name, args, kind, absence           ↦ unified env args kind absence ▷ (kind, values ↦
+      gathered at kind (any values (v ↦ v.nullable)) values)
+      when one_of name ["min", "max"]
+  env, at, name, first ∷ rest, _, _            ↦
+      infer env first "text" Avoids ▷ (v ↦
+      typed env rest ["int4"] ▷ (others ↦ one_of v.kind ["int4", "float8", "boolean"] ▷ (
+          True  ✗ unsupported at ("`" ⧺ name ⧺ "(" ⧺ v.kind ⧺ ")`");
+          False ↦ gathered at v.kind (any (v ∷ others) (x ↦ x.nullable)) (v ∷ others))))
+      when one_of name ["substr", "substring"]
+  env, at, name, args, _, _                    ↦ shape_of name ▷ (
+      None       ✗ unsupported at ("function `" ⧺ name ⧺ "`");
+      Some shape ↦ typed env args shape.takes ▷ (values ↦
+          gathered at shape.gives_kind
+              (shape.nulls ▷ (
+                  Never   ↦ False;
+                  Always  ↦ True;
+                  First   ↦ any (take values 1) (v ↦ v.nullable);
+                  Follows ↦ any values (v ↦ v.nullable)))
+              values))
+
+coalesced : Env × ℤ × List Expr × Text × Absence → Value ✗ Problem
+  env, at, args, kind, absence ↦
+      weighed env args kind absence ▷ (values ↦
+      shared_or at values ▷ (found ↦
+      (kind = "" ∧ found ≠ "" ▷ (True ↦ weighed env args found absence; False ↦ values)) ▷ (values ↦
+      gathered at found (every values (v ↦ v.nullable)) values)))
+
+shared_or : ℤ × List Value → Text ✗ Problem
+  at, values ↦ shared values ▷ (kind ↦ kind; ✗ _ ✗ unsupported at "mixed coalesce types")
+
+weighed : Env × List Expr × Text × Absence → List Value ✗ Problem
+  _, [], _, _                   ↦ []
+  env, [e], kind, absence       ↦ [infer env e kind absence]
+  env, e ∷ rest, kind, absence  ↦ infer env e kind Wants ▷ (v ↦ v ∷ weighed env rest kind absence)
+
+typed : Env × List Expr × List Text → List Value ✗ Problem
+  env, args, kinds ↦ try_map (numbered args) (n, e ↦
+      (item kinds n ▷ (
+              Some k ↦ k;
+              None   ↦ last kinds ▷ (Some k ↦ k; None ↦ "any")))
+          ▷ (kind ↦ infer env e kind Avoids ▷ (
+              v ↦ v when alike v.kind kind;
+              v ✗ Mistake v.at ("this needs " ⧺ kind ⧺ ", found " ⧺ v.kind))))
+
+changes_only : List Use → Rows
+  uses ↦ Rows {fields = [], uses, always = False}
+
+target : Env × Tokens → Table × Tokens ✗ Problem
+  _, t ∷ Token _ "." _ ∷ _  ✗ unsupported t.at "a schema-qualified table"
+  env, t ∷ rest             ↦ find_table env.tables t {w = bare t} ▷ (table ↦ aliased table rest)
+  _, []                     ✗ Mistake (-1) "name a table"
+
+inserted : Env × Tokens → Rows ✗ Problem
+  env, ts ↦
+      target env ts ▷ (table, rest ↦
+      until rest ["returning"] ▷ (main, back ↦
+      conflicts main ▷ (rows, clashes ↦
+      filled env table rows ▷ (uses ↦
+      try_map clashes (clash ↦ clashed env table clash) ▷ (more ↦
+      returned env table (uses ⧺ flatten more) back)))))
+
+filled : Env × Table × Tokens → List Use ✗ Problem
+  _, table, [Token _ "default" _, Token _ "values" _]  ↦ complete_targets table [] ▷ (_ ↦ [])
+  env, table, Token at "()" columns ∷ body             ↦
+      try_map (groups columns ",") (ts ↦ target_field table ts) ▷ (fields ↦
+      complete_targets table fields ▷ (_ ↦
+      query env body (map fields want_of) ▷ (rows ↦ #rows.fields = #fields ▷ (
+          True  ↦ try_map (zip fields rows.fields) (f, g ↦ fitting f g.at g.kind g.nullable) ▷ (_ ↦
+              rows.uses);
+          False ✗ Mistake at "give one value per target column"))))
+      when ¬ is_query columns
+  _, _, ts  ✗
+      Mistake (place ts) "name the target columns, for example `insert into t (a, b) values (…)`"
+
+want_of : Field → Want
+  f ↦ Want f.kind (f.nullable ▷ (True ↦ Allows; False ↦ Forbids))
+
+target_field : Table × Tokens → Field ✗ Problem
+  table, [t]  ↦ seek [[table]] t.at "" (bare t) ▷ (
+      Some f ↦ f {at = t.at};
+      None   ↦ column [table] "" t {w = bare t})
+  _, ts       ✗ unsupported (place ts) "this assignment target"
+
+complete_targets : Table × List Field → 𝟙 ✗ Problem
+  table, fields ↦ different fields ▷ (_ ↦
+      find_first table.columns (f ↦ ¬ f.nullable ∧ ¬ one_of f.name (labels ⧺ table.defaults)) ▷ (
+          None   ↦ ();
+          Some f ✗ Mistake 0 ("insert into `" ⧺ table.name ⧺ "` needs column `" ⧺ f.name ⧺ "`")))
+      where labels = map fields (f ↦ f.name)
+
+different : List Field → 𝟙 ✗ Problem
+  fields ↦ unique (map fields (f ↦ f.name)) ▷ (
+      True  ↦ ();
+      False ✗ Mistake 0 "a target column is given twice")
+
+fitting : Field × ℤ × Text × Bool → 𝟙 ✗ Problem
+  f, at, kind, _      ✗ Mistake at "give this value a type with `cast(… as …)`"
+      when kind = "any" ∧ f.kind ≠ "any"
+  f, at, kind, _      ✗ Mistake at ("column `" ⧺ f.name ⧺ "` needs " ⧺ f.kind ⧺ ", found " ⧺ kind)
+      when ¬ storable kind f.kind
+  f, at, _, nullable  ✗ Mistake at ("column `" ⧺ f.name ⧺ "` cannot be null")
+      when nullable ∧ ¬ f.nullable
+  _, _, _, _          ↦ ()
+
+storable : Text × Text → Bool
+  kind, into ↦ one_of kind ["", into]
+      ∨ into = "any"
+      ∨ (kind = "int4" ∧ into = "float8")
+      ∨ (kind = "boolean" ∧ into = "int4")
+
+conflicts : Tokens → Tokens × List Tokens
+  ts ↦ ts ▷ (
+      Token _ "on" _ ∷ Token _ "conflict" _ ∷ rest ↦
+          conflicts rest ▷ (body, more ↦ ([], body ∷ more));
+      t ∷ rest ↦ conflicts rest ▷ (front, more ↦ (t ∷ front, more));
+      []       ↦ ([], []))
+
+clashed : Env × Table × Tokens → List Use ✗ Problem
+  env, table, ts ↦
+      until ts ["do"] ▷ (key, action ↦
+      (key ▷ (
+              []    ↦ [];
+              Token _ "()" columns ∷ rest ↦
+                  try_map (groups columns ",") (xs ↦
+                      whole_expression xs ▷ (tree ↦ infer own tree "" Avoids ▷ (v ↦ v.uses)))
+                  ▷ (uses ↦
+                      clause rest "where" [] ▷ (predicate, _ ↦
+                      flatten uses ⧺ condition own predicate));
+              t ∷ _ ✗ unsupported t.at "this conflict target"))
+          ▷ (keyed ↦ action ▷ (
+              [_, Token _ "nothing" _] ↦ keyed;
+              _ ∷ Token _ "update" _ ∷ Token _ "set" _ ∷ rest ↦
+                  until rest ["where"] ▷ (changes, tail ↦
+                  clause tail "where" [] ▷ (predicate, _ ↦
+                  assigned both table changes ▷ (uses ↦ keyed ⧺ uses ⧺ condition both predicate)));
+              _                        ✗ unsupported (place ts) "this conflict clause")))
+      where own      = env {scopes = [[table]], mode = Single},
+            excluded = table {alias = "excluded", columns = [], hidden = table.columns},
+            both     = env {scopes = [[table, excluded]], mode = Single}
+
+assigned : Env × Table × Tokens → List Use ✗ Problem
+  env, table, ts ↦
+      try_map (groups ts ",") (change ↦ change ▷ (
+          Token at "()" columns ∷ Token _ "=" _ ∷ rest ↦
+              try_map (groups columns ",") (xs ↦ target_field table xs) ▷ (fields ↦
+              whole_expression rest ▷ (tree ↦ spread env at fields tree ▷ (uses ↦ (fields, uses))));
+          t ∷ Token _ "=" _ ∷ rest ↦
+              target_field table [t] ▷ (f ↦
+              whole_expression rest ▷ (tree ↦
+              stored env f tree (place rest) ▷ (uses ↦ ([f], uses))));
+          _                        ✗ Mistake (place change) "write `column = value` after SET"))
+      ▷ (pairs ↦
+          different (flat_map pairs (fields, _ ↦ fields)) ▷ (_ ↦ flat_map pairs (_, uses ↦ uses)))
+
+stored : Env × Field × Expr × ℤ → List Use ✗ Problem
+  env, f, tree, at ↦
+      wanted env tree (want_of f) ▷ (v ↦ fitting f at v.kind v.nullable ▷ (_ ↦ v.uses))
+
+spread : Env × ℤ × List Field × Expr → List Use ✗ Problem
+  env, _, fields, Together at values  ↦ #fields = #values ▷ (
+      True  ↦ try_map (zip fields values) (f, tree ↦ stored env f tree at) ▷ flatten;
+      False ✗ Mistake at "give one value per target column")
+  env, _, fields, Scalar at ts        ↦ query env ts (map fields want_of) ▷ (rows ↦
+      #fields = #rows.fields ▷ (
+          True  ↦ try_map (zip fields rows.fields) (f, g ↦
+                  fitting f g.at g.kind (g.nullable ∨ ¬ rows.always))
+              ▷ (_ ↦ rows.uses);
+          False ✗ Mistake at "give one value per target column"))
+  _, at, _, _                         ✗ unsupported at "this assignment"
+
+updated : Env × Tokens → Rows ✗ Problem
+  env, ts ↦ target env ts ▷ (
+      table, Token _ "set" _ ∷ rest ↦
+          until rest ["from", "where", "returning"] ▷ (changes, tail ↦
+          sources env tail ▷ (others, tail, joining ↦
+          env {scopes = [table ∷ others], mode = Single} ▷ (inner ↦
+          assigned inner table changes ▷ (uses ↦
+          clause tail "where" ["returning"] ▷ (predicate, back ↦
+          condition inner predicate ▷ (filtering ↦
+          returned env table (uses ⧺ joining ⧺ filtering) back))))));
+      _, rest                       ✗ unsupported (place rest) "this update")
+
+deleted : Env × Tokens → Rows ✗ Problem
+  env, ts ↦
+      target env ts ▷ (table, rest ↦
+      clause rest "where" ["returning"] ▷ (predicate, back ↦
+      condition env {scopes = [[table]], mode = Single} predicate ▷ (filtering ↦
+      returned env table filtering back)))
+
+returned : Env × Table × List Use × Tokens → Rows ✗ Problem
+  _, _, uses, []  ↦ changes_only uses
+  env, table, uses, Token _ "returning" _ ∷ ts  ↦
+      unstarred ("," ∷ names ts) ts ▷ (_ ↦
+      try_map (groups ts ",") projection ▷ (parts ↦
+      projected env {scopes = [[table]], mode = Single} parts [] ▷ (cells ↦
+      map cells (f, _ ↦ f) ▷ (fields ↦
+      distinct_names fields (place ts) ▷ (_ ↦
+      Rows {fields, uses = uses ⧺ flat_map cells (_, u ↦ u), always = False})))))
+  _, _, _, ts     ✗ unsupported (place ts) "this mutation clause"

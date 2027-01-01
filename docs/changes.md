@@ -25,6 +25,11 @@
   that relative paths start from.
 - `http.ask_stream` gives an answer as soon as its head arrives and then its
   body piece by piece, for event streams and downloads too large to hold.
+- The SQLite reader checks nearly every statement SQLite has: `WITH RECURSIVE`,
+  unions, subqueries, windows, `CASE`, `CAST`, JSON functions, upserts,
+  `UPDATE … FROM`, full-text search and views. A column is no longer a `Maybe`
+  after `is not null` in `where`, and the last value of `coalesce`
+  has to be there, so the result always is.
 - `next_piece` in `std/compress/gzip` and `std/compress/deflate` gives content
   about a megabyte at a time, and `take` in `std/format/tar` reads an archive
   that arrives in parts. A large `.tar.gz` unpacks without being held whole.

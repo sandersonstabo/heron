@@ -2,9 +2,9 @@ gives checked_query, checked_query_layout, checked_query_meaning, Plan, Request 
 
 use std/database/field
 use std/data/list (item)
-use std/database/inner/check (against)
 use std/database/inner/reader
 use std/database/inner/sql
+use std/database/inner/sqlite_query (signature)
 use std/database/inner/sqlite_schema
 use std/format/sqlite_file as file
 use std/language/code
@@ -40,11 +40,7 @@ checked_query_meaning : Code → Code
 
 compiled : Text × List Part → Code ✗ Problem
   schema, parts ↦ source parts ▷ (q ↦
-      built (builder ()) q (against (tables_of schema) q (query_tokens parts q.start) normalized))
-
-normalized : Text → Text
-  "int8"  ↦ "int4"
-  w       ↦ w
+      built (builder ()) q (signature (tables_of schema) q (query_tokens parts q.start)))
 
 builder : 𝟙 → Builder
   () ↦ Builder "SQLite" label (carried made) (carried parameter) (carried field) column codec
@@ -106,3 +102,99 @@ law field
   ∀ b. field (optional (blob ())) [parameter (optional (blob ())) b] 0 = b
   ∀ s. field (optional (string ())) [parameter (optional (string ())) s] 0 = s
   ∀ x. field (boolean ()) [parameter (boolean ()) x] 0 = x
+
+sample = "create table notes(id integer primary key, title text not null, body text, price real not null);"
+    ⧺ "create table edits(note integer not null, tag text, at integer not null) strict;"
+    ⧺ "create virtual table search using fts5(title, body, content='notes');"
+    ⧺ "create trigger kept after delete on notes begin delete from edits; end;"
+    ⧺ "create view tagged as select note, max(at) as at from edits group by note;"
+
+summary : Text → Text
+  sql ↦ summarised sql ▷ (
+      w               ↦ w;
+      ✗ Mistake _ why ↦ why;
+      ✗ Outside _ why ↦ why;
+      ✗ Untyped _     ↦ "untyped")
+
+summarised : Text → Text ✗ Problem
+  sql ↦
+      source parts ▷ (q ↦
+      signature (tables_of sample) q (query_tokens parts q.start) ▷ (s ↦
+      join (map s.slots (slot ↦ sort slot.kind slot.nullable)) " " ⧺ "; "
+          ⧺ join (map s.fields (f ↦ f.name ⧺ " " ⧺ sort f.kind f.nullable)) ", "))
+      where parts = [Raw ("Row | " ⧺ sql)]
+
+sort : Text × Bool → Text
+  kind, True   ↦ kind ⧺ "?"
+  kind, False  ↦ kind
+
+test summary from "https://www.sqlite.org/lang.html"
+  "select n.title, e.tag, e.at from notes n left join edits e on e.note = n.id where n.id = ?1"  ↦
+      "int4; title text, tag text?, at int4?"
+  "select count(*) as n, sum(at) as total, max(at, 0) as newest from edits"                 ↦
+      "; n int4, total int4?, newest int4?"
+  "select tag, sum(at) as total from edits group by tag having count(*) > ?1 order by total desc"  ↦
+      "int4; tag text?, total int4"
+  "select body from notes where body is not null and body like ?1 escape '!'"               ↦
+      "text; body text"
+  "select case when price > ?1 then 'high' else title end as label from notes"              ↦
+      "float8; label text"
+  "select case title when ?1 then 1 end as found from notes"                                ↦
+      "text; found int4?"
+  "select id from notes where ?1 is null or title = ?1"  ↦ "text?; id int4"
+  "select coalesce(body, ?1) as body from notes"  ↦ "text; body text"
+  "select (select count(*) from edits e where e.note = n.id) as edits from notes n"         ↦
+      "; edits int4"
+  "select (select tag from edits e where e.note = n.id limit 1) as tag from notes n"        ↦
+      "; tag text?"
+  "select exists(select 1 from edits where note = ?1) as edited"                            ↦
+      "int4; edited boolean"
+  "select id from notes where (title, price) > (?1, ?2) order by title limit ?3 offset ?4"  ↦
+      "text float8 int4 int4; id int4"
+  "with newest as (select note, max(at) as at from edits group by note) select note, at from newest"  ↦
+      "; note int4, at int4"
+  "with recursive up(n) as (select 1 union all select n + 1 from up where n < ?1) select n from up"  ↦
+      "int4; n int4"
+  "with recursive up(n) as (select 1 union all select nullif(n, 3) from up) select n from up"  ↦
+      "; n int4?"
+  "select title as name from notes union select tag from edits order by name"               ↦
+      "; name text?"
+  "select note, row_number() over (partition by note order by at desc) as place from edits"  ↦
+      "; note int4, place int4"
+  "select lag(at) over (order by at) as earlier from edits"                                 ↦
+      "; earlier int4?"
+  "select cast(json_extract(body, '$.name') as text) as name from notes"                    ↦
+      "; name text?"
+  "select json_extract(body, '$.name') as name from notes"                                  ↦
+      "give this value a type with `cast(… as …)`"
+  "select id from notes where id in (select value from json_each(?1))"                      ↦
+      "text; id int4"
+  "select n.id from search join notes n on n.id = search.rowid where search match ?1 order by rank"  ↦
+      "text; id int4"
+  "select at from tagged where note = ?1"  ↦ "int4; at int4"
+  "select id / ?1 as part from notes"  ↦ "int4; part int4?"
+  "insert or ignore into edits (note, tag, at) select id, ?1, ?2 from notes"                ↦
+      "text? int4; "
+  "insert into notes (id, title, price) values (?1, ?2, 0) on conflict (id) do update set title = excluded.title where price < ?3 returning id"  ↦
+      "int4 text float8; id int4"
+  "update notes set body = e.tag from edits e where e.note = notes.id returning id, body"   ↦
+      "; id int4, body text?"
+  "update notes set (title, price) = (select tag, 1 from edits)"                            ↦
+      "column `title` cannot be null"
+  "delete from notes where id not in (select note from edits) returning title"              ↦
+      "; title text"
+  "insert into edits (note, tag) values (1, 'a')"  ↦ "insert into `edits` needs column `at`"
+  "insert into edits (note, at) values (1, 'a')"  ↦ "column `at` needs int4, found text"
+  "insert into edits (note, at) values (1)"  ↦ "give one value per target column"
+  "select * from notes"  ↦ "name the columns this row needs instead of `*`"
+  "select id from notes join tagged on note = id where count(*) = 1"                        ↦
+      "the aggregate `count` cannot be used here"
+  "select lower(title, 1) as name, title as name from notes"                                ↦
+      "this needs text, found int4"
+  "select id as name, title as name from notes"  ↦
+      "give columns with the same name distinct aliases with AS"
+  "select id from notes n join notes m on n.id = m.id"  ↦
+      "`id` names more than one column. Qualify it with a table alias"
+  "select id from notes order by 1"  ↦ "ordering by position is outside the checked SQL subset"
+  "select id from notes where title = id"  ↦ "`text = int4` is outside the checked SQL subset"
+  "select id from notes union select tag from edits"  ↦ "this column is int4 above and text here"
