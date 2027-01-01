@@ -150,6 +150,13 @@ describe.each(["debug", "release"])("static SQLite in a %s build", { skip: distr
     expect(invoke(exe, path, "change")).toBe("0\n");
   });
 
+  test("full-text search finds a part of a word and ranks it", () => {
+    const path = database();
+    const row = "1 Hello\0π 3 4612811918334230528\n";
+    invoke(exe, path);
+    expect(invoke(exe, path, "search")).toBe(row + "2 found 1 -1 4607182418800017408\n");
+  });
+
   test("query errors return a usable connection with its transaction still open", () => {
     const path = database();
     expect(invoke(exe, path, "recover")).toBe("2 3\n");
