@@ -245,6 +245,19 @@ static Word long_facts(Word folder, const char *path, Word flags, char *to) {
   return 0;
 }
 
+static Word room_facts(const char *path, uint64_t *to) {
+  char room[PATH_ROOM];
+  uint64_t facts[280];
+  Word result = answer(statfs(real_path(path, room), facts));
+  if (result) return result;
+  memset(to, 0, 120);
+  to[1] = to[9] = (uint32_t)facts[0];
+  to[2] = facts[1];
+  to[3] = facts[2];
+  to[4] = facts[3];
+  return 0;
+}
+
 static Word accessible(const char *path, int mode) {
   char room[PATH_ROOM];
   return answer(access(real_path(path, room), mode));

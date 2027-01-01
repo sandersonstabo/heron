@@ -11,6 +11,7 @@ use std/compress/snappy as snappy
 use std/compress/zstd as zstd
 use std/compress/brotli as brotli
 use std/compress/output
+use std/data/bytes (joined)
 use std/encoding/hex
 use std/text/text (split)
 
@@ -27,6 +28,7 @@ asked : Text × Array Byte → Array Byte ✗ BadPack
   "inflate", b   ↦ deflate.unpack b
   "gzip", b      ↦ gzip.pack b
   "gunzip", b    ↦ gzip.unpack b
+  "pieces", b    ↦ pieces_of (gzip.next_piece (gzip.unpacking b) 2000000) []
   "zlib", b      ↦ zlib.pack b
   "unzlib", b    ↦ zlib.unpack b
   "brotli", b    ↦ brotli.pack b
@@ -39,6 +41,11 @@ asked : Text × Array Byte → Array Byte ✗ BadPack
   "unsnappy", b  ↦ snappy.unpack_block b 100000
   "block", b     ↦ snappy.unpack_block (snappy.pack_block b) 1000000
   _, _           ↦ []
+
+pieces_of : gzip.Piece × List (Array Byte) → Array Byte ✗ BadPack
+  shrinks piece, _ ↦ gzip.unread piece
+  gzip.Last content, found       ↦ joined (reverse (content ∷ found))
+  gzip.More content rest, found  ↦ pieces_of (gzip.next_piece rest 2000000) (content ∷ found)
 `;
 
 const noise = (size: number): Buffer => Buffer.from(Array.from({ length: size }, (_, at) => Math.imul(at + 1, 2654435761) >>> 24));
@@ -88,6 +95,16 @@ describe.each(["debug", "release"])("compression in a %s build", (profile) => {
   test("a long stretch without repeats is cut into runs that the format can hold", () => {
     const content = Buffer.concat(Array.from({ length: 3200 }, (_, at) => createHash("sha512").update(`${at}`).digest()));
     expect(answers(profile, [["block", content]])).toEqual([content.toString("hex")]);
+  });
+
+  test("gzip comes out the same piece by piece, across long content and several members", () => {
+    const long = Buffer.concat([Buffer.from(Array.from({ length: 300_000 }, (_, at) => `${at * 37},`).join("")), noise(40_000), Buffer.alloc(1_500_000, 7)]);
+    const members = [[long], [Buffer.alloc(0), long, Buffer.from("a")], ...contents.map((content) => [content])];
+    const packed = members.map((content) => Buffer.concat(content.map((one) => gzipSync(one))));
+    const broken = [packed[0]?.subarray(0, 90_000), packed[0]?.subarray(0, -3), packed[0]?.map((byte, at) => (at === 200 ? byte ^ 1 : byte))].map((content) => ["pieces", Buffer.from(content ?? [])] as const);
+    const found = answers(profile, [...packed.map((content) => ["pieces", content] as const), ...broken]);
+    expect(found.slice(0, members.length)).toEqual(members.map((content) => Buffer.concat(content).toString("hex")));
+    expect(found.slice(members.length)).toEqual(broken.map(() => "refused"));
   });
 
   test("damaged and cut content is refused, never read past its end", () => {
