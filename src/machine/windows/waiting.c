@@ -244,10 +244,10 @@ static Word accepted(Word number) {
 static Word sent(Word number, const char *from, Word size, const char *place, Word place_size) {
   File *file = socket_at(number);
   Address address;
+  touched(from, size);
   if (duplex_at(number)) return special_write(number, duplex_at(number), from, size);
   if (!file) return BADF;
   if (place && !address_taken(place, place_size, &address)) return INVAL;
-  touched(from, size);
   int count = net.sendto(socket_of(file), from, size > 0x40000000 ? 0x40000000 : (int)size, 0, place ? &address : 0, place ? (int)place_size : 0);
   return count >= 0 ? count : network_failure();
 }
@@ -256,9 +256,9 @@ static Word heard(Word number, char *to, Word room, char *place, int *place_room
   File *file = socket_at(number);
   Address address;
   int size = sizeof address;
+  touched(to, room);
   if (duplex_at(number)) return special_read(number, duplex_at(number), to, room);
   if (!file) return BADF;
-  touched(to, room);
   int count = net.recvfrom(socket_of(file), to, (int)room, 0, place ? &address : 0, place ? &size : 0);
   if (count < 0) {
     int why = net.WSAGetLastError();
@@ -516,7 +516,7 @@ static Word special_read(Word number, File *file, char *to, Word room) {
         int good = ReadFile(file->handle, to, (uint32_t)room, &done, &work) || (GetLastError() == PENDING && GetOverlappedResult(file->handle, &work, &done, 1));
         uint32_t why = good ? 0 : GetLastError();
         CloseHandle(work.event);
-        return good ? done : why == 109 || why == 233 ? 0 : IO;
+        return good ? (Word)done : why == 109 || why == 233 ? 0 : IO;
       }
       if (ReadFile(file->handle, to, (uint32_t)room, &done, 0)) return done;
       return GetLastError() == 109 ? 0 : failure();
