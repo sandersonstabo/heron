@@ -31,6 +31,7 @@ use core/evaluate as evaluator (Data)
 use core/edges (argument, gotos)
 use core/elements (element_loop)
 use core/floats
+use std/data/bits (is_power_of_two)
 use std/number/ieee (bits_of_ratio, wide)
 use core/term
 use std/data/array (array_of)
@@ -439,6 +440,20 @@ term : Env × List Held × Term × Work → Code × Work
           ∧ ¬ is_live (later_live no) c
       where (first, x)  = in_lane held a 0,
             (second, y) = in_lane held b 1
+  env, held, Set v op (Alive _ (Branch (Compare k (Var d) (Word n)) yes no)), w  ↦
+      decided env
+          (Asked (then first (low_bits from (bits_asked op n))) None
+              (n = nothing_left op ▷ (True ↦ k; False ↦ opposite k))
+              (only_live held (joined_live (later_live yes) (later_live no))))
+          yes no (with_top w held)
+      when env.quick
+          ∧ v = d
+          ∧ ¬ is_pointer v
+          ∧ (k = equal ∨ k = not_equal)
+          ∧ bits_asked op n > 0
+          ∧ ¬ is_live (later_live yes) v
+          ∧ ¬ is_live (later_live no) v
+      where (first, from) = in_register held (masked_atom op) rax
   env, held, Set v (Prim "%inside" (a ∷ i ∷ Word 23 ∷ Word disp ∷ data)) (Alive live t), w  ↦ (
       then4 spill (then3 (checked_index held i data) code at) (load_real_at lane base index 3 disp)
           (then finish rest),
@@ -2712,6 +2727,66 @@ jump_only : Env × List Held × Term × Work → Maybe (ℤ × Work)
 
 opposite : ℤ → ℤ
   n ↦ n + 1 - n mod 2 * 2
+
+masked_atom : Op → Atom
+  Math _ a _  ↦ a
+  _           ↦ Word 0
+
+nothing_left : Op → ℤ
+  Math p _ _  ↦ p = "mod" ∨ p = "and" ▷ (True ↦ 1; False ↦ 0)
+  _           ↦ 0
+
+bits_asked : Op × ℤ → ℤ
+  op, n ↦ mask_of op ▷ (
+      bits ↦ bits when bits > 0 ∧ bits < 256 ∧ (rest = 0 ∨ rest = bits ∧ is_power_of_two bits)
+          where rest = n - nothing_left op;
+      _    ↦ 0)
+
+mask_of : Op → ℤ
+  Math p a (Word n)  ↦ p ▷ (
+      "loose:mod" ↦ is_power_of_two (n / 2) ▷ (True ↦ n - 3; False ↦ 0);
+      "mod"       ↦ is_power_of_two (n / 2) ▷ (True ↦ n - 3; False ↦ 0);
+      "and"       ↦ n - 1;
+      "%∧"        ↦ n;
+      _           ↦ 0)
+      when is_flat_atom a ∧ n > 0
+  _                  ↦ 0
+
+law bits_asked
+  ∀ way : 0‥3, e : 0‥7, wanted : 0‥3, flipped : Bool.
+      every [-5, -4, 0, 1, 2, 3, 4, 8, 37, 64, 100, 128, 255, 256, 1000] (x ↦
+          asks_well bits_asked way e wanted x flipped)
+
+asks_well : (Op × ℤ → ℤ) × ℤ × ℕ × ℤ × ℤ × Bool → Bool
+  asked, way, e, wanted, x, flipped ↦ asked op n ≥ 0
+      ∧ (emit
+              (straight_def [1, 3]
+                  (alive
+                      (Set 5 op
+                          (Branch
+                              (Compare (flipped ▷ (True ↦ not_equal; False ↦ equal)) (Var 5)
+                                  (Word n))
+                              (Give [Word 21]) (Give [Word 43])))))
+              True x86_64
+          ▷ (code, _ ↦ ran_alone code Nothing order_function (2 * x + tag) 1 ▷ (
+              Some cpu ↦ model.register cpu rdi = ((left = n) = flipped ▷ (True ↦ 43; False ↦ 21));
+              None     ↦ False)))
+      where tag  = way = 1 ∨ way = 2 ▷ (True ↦ 1; False ↦ 0),
+            size = 2^(e + 1),
+            by   = e < 4 ▷ (True ↦ 2^e; False ↦ e * 37),
+            op   = way ▷ (
+                0 ↦ Math "loose:mod" (Var 1) (Word (2 * size + 1));
+                1 ↦ Math "mod" (Var 1) (Word (2 * size + 1));
+                2 ↦ Math "and" (Var 1) (Word (2 * by + 1));
+                _ ↦ Math "%∧" (Var 1) (Word (2 * by))),
+            left = tag + 2 * (way < 2 ▷ (True ↦ x mod size; False ↦ x ∧ by)),
+            n    = tag
+                + 2
+                    * (wanted ▷ (
+                        0 ↦ 0;
+                        1 ↦ 1;
+                        2 ↦ way < 2 ▷ (True ↦ size - 1; False ↦ by);
+                        _ ↦ 2))
 
 asked_code : (Code → Code) × List Held × Test × List ℤ → Asked
   _, held, Compare c a b, live     ↦ Asked (compared held a b) None c (only_live held live)
