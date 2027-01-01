@@ -289,3 +289,73 @@ main : List Text → Task 𝟙 needs Client, print
   expect(paths).toEqual(["/redirect", "/redirect", "/ok", "/denied", "/loop", "/loop", "/large", "/slow", "/ok"]);
   expect(new Set(peers.slice(0, 4)).size).toBe(1);
 });
+
+test("an answer arrives piece by piece, and waiting for a quiet server ends in time", async () => {
+  const root = write_files({ "client.heron": `use std/data/bytes (lossy_text)
+use std/protocol/http
+use std/system/stream (StreamIo)
+
+Heard = Piece AnswerStream (Maybe (Array Byte)) ⊎ Trouble ℤ
+
+heard : AnswerStream × ℤ → Task 𝟙 needs Client, print
+  answering, time ⇒
+    got ← next_piece answering time ▷ (answering, piece ↦ Piece answering piece; ✗ HttpWrong n _ ↦ Trouble n)
+    ⇒ got ▷ (
+        Piece answering (Some piece) ↦ told answering time (lossy_text piece);
+        Piece answering None         ↦ ended answering "end";
+        Trouble n                    ↦ ended answering (decimal n))
+
+told : AnswerStream × ℤ × Text → Task 𝟙 needs Client, print
+  answering, time, words ⇒
+    ← words ⧺ " " @ print
+    ⇒ heard answering time
+
+ended : AnswerStream × Text → Task 𝟙 needs Client, print
+  answering, words ⇒
+    ← words ⧺ "\\n" @ print
+    ⇒ close_answer answering
+
+show : Policy × Text × ℤ → Task 𝟙 needs Client, print
+  policy, url, time ⇒
+    begun ← ask_stream policy "GET" url [] [] ▷ (answering ↦ Ok answering; ✗ HttpWrong n _ ↦ Err n)
+    ⇒ begun ▷ (Ok answering ↦ headed answering time; Err n ↦ (decimal n ⧺ "\\n") @ print)
+
+Begun = Ok AnswerStream ⊎ Err ℤ
+
+headed : AnswerStream × ℤ → Task 𝟙 needs Client, print
+  answering, time ⇒
+    (status, _) = answer_head answering
+    ← decimal status ⧺ " " @ print
+    ⇒ heard answering time
+
+main : List Text → Task 𝟙 needs Client, print
+  words ⇒
+    base = join words ""
+    ← show defaults (base ⧺ "/steps") 20000
+    ← show defaults (base ⧺ "/quiet") 100
+    ← show (defaults {timeout = 100}) (base ⧺ "/never") 20000
+    ← show (defaults {most = 4}) (base ⧺ "/steps") 20000
+    ← show defaults (base ⧺ "/cut") 20000
+` });
+  const bin = build(join(root, "client.heron"), "build");
+  const closed: string[] = [];
+  const server = createServer(async (request, response) => {
+    const path = request.url ?? "";
+    response.once("close", () => closed.push(path));
+    if (path === "/never") return;
+    response.writeHead(path === "/quiet" ? 201 : 200);
+    response.write("one");
+    if (path === "/quiet") return;
+    await pause(60);
+    if (path === "/cut") return void response.destroy();
+    response.write("two");
+    await pause(60);
+    response.end("three");
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  const result = await run_beside(bin, "http://127.0.0.1:" + (address && typeof address === "object" ? address.port : 0));
+  server.close();
+  expect(result).toEqual({ status: 0, text: "200 one two three end\n201 one 408\n408\n200 one 413\n200 one 0\n" });
+  expect(closed).toEqual(["/steps", "/quiet", "/never", "/steps", "/cut"]);
+});

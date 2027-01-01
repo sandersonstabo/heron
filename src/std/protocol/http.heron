@@ -1,10 +1,10 @@
 gives RequestIo, Persistence ⊎, Server, Client, BodyPolicy ⊎, body_policy, accept_piece, Request ⊎,
     Response ⊎, HttpWrong ⊎, respond, serve, serving, serving_within, serve_connection,
     ServerHandle, start_server, stop_server, stop_listening, Answer ⊎, fetch, Policy ⊎, defaults,
-    Pool, connection_pool, close_pool, ask_with, ask_for, ask_bytes, ask_within, header,
-    text_response, bytes_response, html_response, json_response, typed_json_response, not_found,
-    BadUtf8 ⊎, response_bytes, body_bytes, body_text, lossy_body_text, url_decoded, url_encoded,
-    query_from, explain_http
+    Pool, connection_pool, close_pool, ask_with, ask_for, ask_bytes, ask_within, AnswerStream,
+    ask_stream, answer_head, next_piece, close_answer, header, text_response, bytes_response,
+    html_response, json_response, typed_json_response, not_found, BadUtf8 ⊎, response_bytes,
+    body_bytes, body_text, lossy_body_text, url_decoded, url_encoded, query_from, explain_http
 
 use std/data/bytes (joined, lossy_text)
 use std/http/h1 as h1
@@ -520,16 +520,18 @@ ask_for : Text × Text × List (Text × Text) × Text → Task Response ✗ Http
     Answer status headers content ← ask_bytes method url headers (bytes body)
     ! Response {status, headers, body = checked_text content}
 
-Policy     = Policy {
+Policy       = Policy {
     timeout : ℕ,
     most : ℕ,
     redirects : ℕ,
     allowed : Url × Place → Bool,
     pool : Maybe Pool}
-Pool       = Pool (Reservoir IdleStream)
-IdleStream = IdleStream {url : Url, place : Place, stream : Stream}
-Attempt    = Attempt {method : Text, url : Url, headers : List (Text × Text), body : Array Byte}
-Outcome    = Received Answer ⊎ Rejected HttpWrong
+Pool         = Pool (Reservoir IdleStream)
+IdleStream   = IdleStream {url : Url, place : Place, stream : Stream}
+Attempt      = Attempt {method : Text, url : Url, headers : List (Text × Text), body : Array Byte}
+Outcome      = Received Answer ⊎ Rejected HttpWrong
+AnswerStream = AnswerStream {stream : Stream, hearing : Hearing}
+Opening      = Begun AnswerStream ⊎ NotBegun HttpWrong
 
 defaults = Policy {
     timeout = 30000,
@@ -573,6 +575,95 @@ ask_with : Policy × Text × Text × List (Text × Text) × Array Byte → Task 
     done ← ended_within work policy.timeout
     ⇒ done ▷ (True ↦ result_of work; False ↦ timed_out work)
   _, _, _, _, _ ⇒ ✗ too_late
+
+ask_stream : Policy × Text × Text × List (Text × Text) × Array Byte → Task AnswerStream ✗ HttpWrong
+    needs Client
+  policy, method, url, headers, body   when policy.timeout > 0 ⇒
+    work ← start (opening policy method url headers body)
+    done ← ended_within work policy.timeout
+    ⇒ done ▷ (True ↦ opened_by work; False ↦ not_opened work)
+  _, _, _, _, _ ⇒ ✗ too_late
+
+opened_by : Running Opening → Task AnswerStream ✗ HttpWrong
+  work ⇒
+    result ← wait work ▷ (✗ Fault why ✗ HttpWrong 0 why)
+    ! result ▷ (Begun answering ↦ answering; NotBegun why ✗ why)
+
+not_opened : Running Opening → Task AnswerStream ✗ HttpWrong
+  work ⇒
+    ← stop work
+    ✗ too_late
+
+opening : Policy × Text × Text × List (Text × Text) × Array Byte → Task Opening needs Client
+  policy, method, url, headers, body ⇒
+    ⇒ asked_open policy method url headers body ▷ (
+        answering ↦ Begun answering;
+        ✗ why     ↦ NotBegun why)
+
+asked_open : Policy × Text × Text × List (Text × Text) × Array Byte → Task AnswerStream ✗ HttpWrong
+    needs Client
+  policy, method, url, headers, body ⇒
+    target   = parsed_url url
+    outgoing = prepared method target headers body False
+    item     ← opened policy target outgoing
+    stream   ← say item.stream outgoing.content ▷ (✗ why ✗ stream_wrong why)
+    ⇒ head_heard (AnswerStream {stream, hearing = awaiting_answer policy method False})
+
+awaiting_answer : Policy × Text × Bool → Hearing
+  policy, method, reusable ↦ Hearing {
+      reader = h1.expecting (h1.response_reader h1.usual_limits) method,
+      head = None,
+      parts = [],
+      whole = False,
+      room = policy.most,
+      reusable}
+
+head_heard : AnswerStream → Task AnswerStream ✗ HttpWrong needs StreamIo, close
+  answering ⇒ ⇒ is_final answering.hearing.head ▷ (
+      True  ↦ answer answering;
+      False ↦ heard_on answering)
+
+heard_on : AnswerStream → Task AnswerStream ✗ HttpWrong needs StreamIo, close
+  answering ⇒
+    answering ← more_heard answering 2147483647
+    ⇒ head_heard answering
+
+more_heard : AnswerStream × ℤ → Task AnswerStream ✗ HttpWrong needs StreamIo, close
+  answering, time ⇒
+    (stream, got) ← hear answering.stream time ▷ (✗ why ✗ stream_wrong why)
+    ! AnswerStream {
+        stream,
+        hearing = got ▷ (
+            Heard b ↦ h1.read_more answering.hearing.reader b ▷ (reader, events ↦
+                with_events (answering.hearing {reader}) events);
+            Closed  ↦ ended_hearing
+                (with_events answering.hearing (h1.read_end answering.hearing.reader));
+            Quiet   ✗ too_late)}
+
+ended_hearing : Hearing → Hearing ✗ HttpWrong
+  hearing  ↦ hearing   when hearing.whole
+  _        ✗ HttpWrong 0 "the connection closed before the answer"
+
+answer_head : AnswerStream → ℤ × List (Text × Text)
+  answering ↦ answering.hearing.head ▷ (Some head ↦ (head.status, head.fields); None ↦ (0, []))
+
+next_piece : AnswerStream × ℤ → Task (AnswerStream × Maybe (Array Byte)) ✗ HttpWrong
+    needs StreamIo, close
+  answering, time ⇒ ⇒ (answering.hearing.parts, answering.hearing.whole) ▷ (
+      ([], True)  ↦ answer (answering, None);
+      ([], False) ↦ awaited_piece answering time;
+      (parts, _)  ↦ answer (
+          answering {hearing = answering.hearing {parts = []}},
+          Some (joined (reverse parts))))
+
+awaited_piece : AnswerStream × ℤ → Task (AnswerStream × Maybe (Array Byte)) ✗ HttpWrong
+    needs StreamIo, close
+  answering, time ⇒
+    answering ← more_heard answering time
+    ⇒ next_piece answering time
+
+close_answer : AnswerStream → Task 𝟙 needs send_bytes, close
+  answering ⇒ ⇒ leave answering.stream
 
 result_of : Running Outcome → Task Answer ✗ HttpWrong
   work ⇒

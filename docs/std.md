@@ -586,6 +586,8 @@ plus sign as a space before decoding each key and value.
 
 `http.fetch url` gets a text response over HTTP or HTTPS. Like `ask_for` and `ask_bytes`, it uses `http.defaults`. The whole exchange gets 30 seconds, the response body at most 10 MiB. There is no shared pool. Redirects come back as responses. All destinations, including local addresses, are allowed. For user-supplied URLs, set a rule that checks both the URL and the actual address.
 
+`ask_stream` gives the answer as soon as its head has arrived, for event streams and large downloads. `answer_head` gives the status and headers. Each `next_piece answering time` waits up to `time` milliseconds and gives the next bytes, or `None` after the last. `policy.timeout` covers the time until the head, and `policy.most` the whole body. It does not follow redirects or use a pool. End it with `close_answer`.
+
 ```heron
 policy = http.defaults {
     timeout = 6000,
