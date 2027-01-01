@@ -194,6 +194,9 @@
 - Programs jump less: rare work, such as making the heap larger or decoding a
   letter outside ASCII, now sits behind the code that runs often. Programs that
   build trees take about 9% fewer cycles.
+- Steps that add, subtract or multiply by a fixed number become one or two
+  instructions, and `n mod 2 = 0` becomes one. Loops that do such sums take 4 to
+  48% fewer cycles.
 
 ## 0.3.0
 
