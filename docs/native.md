@@ -347,7 +347,7 @@ curl http://127.0.0.1:8080/notes
 
 Use `with_shared connection input body` for several statements with nobody in between, such as a transaction. The `body` is the same as for `with_database`. A transaction that it leaves open is rolled back. Inside `body` use the `Db` it gets. Asking `connection` there would wait for itself.
 
-If a script is stopped or has a fault while it uses the connection, SQLite rolls back what it had not committed, and the next `ask` opens the file again. A temporary database such as `":memory:"` is gone then, and `ask` says so. The connection closes with the script that opened it. `close_shared connection` closes it earlier. If a script is using it at that moment, it closes as soon as that script is done with it.
+If a script is stopped or has a fault while it uses the connection, SQLite rolls back what it had not committed, and the next `ask` opens the file again. `open_shared_with path settings` runs the SQL in `settings`, such as pragmas, each time it opens the file. A temporary database such as `":memory:"` is gone then, and `ask` says so. The connection closes with the script that opened it. `close_shared connection` closes it earlier. If a script is using it at that moment, it closes as soon as that script is done with it.
 
 For PostgreSQL, `open_database` and `pool` from `std/database/postgres` give a value that requests can share in the same way.
 
