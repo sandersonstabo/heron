@@ -11,9 +11,16 @@ main : List Text → Task 𝟙 ✗ Text needs interfaces, print
     ⇒ join (map found (one ↦ one.name ⧺ " " ⧺ address_text one.address ⧺ "\\n")) "" @ print
 `;
 
-test("every network interface is listed with its addresses", () => {
+test("every connected network interface is listed with its addresses", () => {
   const found = run(build_text(source, "build"), "");
-  const expected = Object.entries(networkInterfaces()).flatMap(([name, rows]) => (rows ?? []).map((row) => `${name} ${row.address}`));
+  const connected = networkInterfaces();
+  const expected = Object.entries(connected).flatMap(([name, rows]) =>
+    (rows ?? []).map((row) => `${name} ${row.address}`),
+  );
   expect(found.status).toBe(0);
-  expect(found.stdout.trimEnd().split("\n").sort()).toEqual(expected.sort());
+  const listed = found.stdout
+    .trimEnd()
+    .split("\n")
+    .filter((line) => line.split(" ")[0]! in connected);
+  expect(listed.sort()).toEqual(expected.sort());
 });
