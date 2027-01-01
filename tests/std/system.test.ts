@@ -66,6 +66,49 @@ shown : Maybe (Array Byte) → Text
   None    ↦ "end\\n"
 `;
 
+const both_ways = `use std/text/text (repeat)
+use std/system/tcp (Heard, receive_within)
+use std/system/unix (Owner, connect_unix, listen_unix, peer_owner)
+
+main : List Text → Task 𝟙 ✗ Text needs listen_unix, connect_unix, peer_owner, accept, receive_within, receive_bytes, send_bytes, sleep, print
+  [folder] ⇒
+    ← spoken folder ▷ (✗ e ✗ net_explained e)
+  _ ⇒ ! ()
+
+spoken : Text → Task 𝟙 ✗ NetError needs listen_unix, connect_unix, peer_owner, accept, receive_within, receive_bytes, send_bytes, sleep, print
+  folder ⇒
+    door  ← folder ⧺ "/both" @ listen_unix
+    near  ← (folder ⧺ "/both", 1000) @ connect_unix
+    far   ← door @ accept
+    owner ← near @ peer_owner
+    ← (owner = Some Ourselves ∨ owner = Some System ▷ (True ↦ "known\\n"; False ↦ "unknown\\n")) @ print
+    _     ← start (filled near (bytes (repeat "x" 100000)) 20)
+    _     ← start (emptied far)
+    said  ← (near, 5000) @ receive_within
+    ← (said ▷ (Heard b ↦ decimal (#b); Closed ↦ "closed"; Quiet ↦ "woken too early")) @ print
+
+filled : Connection × Array Byte × ℤ → Task 𝟙 needs send_bytes, sleep
+  _, _, 0              ⇒ ⇒ 5000 @ sleep
+  line, content, left  ⇒
+    ← (line, content) @ send_bytes ▷ (✗ _ ↦ ())
+    ⇒ filled line content (left - 1)
+
+emptied : Connection → Task 𝟙 needs receive_bytes, send_bytes, sleep
+  line ⇒
+    ← 100 @ sleep
+    ← drained line 2000000
+    ← 100 @ sleep
+    ← (line, bytes "late") @ send_bytes ▷ (✗ _ ↦ ())
+    ⇒ 5000 @ sleep
+
+drained : Connection × ℤ → Task 𝟙 needs receive_bytes
+  trust finishes
+  _, left     when left ≤ 0 ⇒ ! ()
+  line, left  ⇒
+    got ← line @ receive_bytes ▷ (✗ _ ↦ None)
+    ⇒ drained line (left - (got ▷ (Some b ↦ #b; None ↦ left)))
+`;
+
 const files = `use std/system/file
 
 main : List Text → Task 𝟙 ✗ Text needs open_at, write_at, read_at, file_size, set_size, sync, lock_file, unlock_file, close_file, append_to, file_facts, link_facts, rename, make_folder, remove_folder, link, link_target, hard_link, set_mode, copy_file, folder_entries, print
@@ -242,6 +285,10 @@ const output = (profile: string, source: string): string => {
 describe.each(["debug", "release"])("the system in a %s build", (profile) => {
   test("connections and parcels over IPv4, IPv6 and Unix sockets, with and without a time to wait", () => {
     expect(output(profile, network)).toBe(`${"same place\nquiet\ntcp\nclosed\n".repeat(2)}unix\nparcel\nfrom there\nnothing came\n`);
+  });
+
+  test("a script that waits to read is not woken when another may write", () => {
+    expect(output(profile, both_ways)).toBe("known\n4");
   });
 
   test("open files are read, written, locked and described at any place", () => {

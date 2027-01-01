@@ -32,6 +32,8 @@
 - `connect_unix` also opens the named pipes of Windows, such as
   `\\.\pipe\name`, and `peer_owner` in `std/system/unix` tells whether the
   system, this account or someone else runs the other end.
+- A script that waits to read from a connection is no longer woken, as if its
+  time were up, when another script may write to the same connection again.
 - `interfaces` in `std/system/interfaces` lists the addresses of this computer,
   each with the name of its network interface.
 - `outlives = True` in a `Command` lets a child go on after the script or
