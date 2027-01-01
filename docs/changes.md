@@ -27,8 +27,8 @@
   `HandedListener` and `HandedFile` give a child process something already
   open, and `take_listener` and `take_output` receive it. This works on Linux
   and Macs.
-- `outlives = True` in a `Command` lets a child go on after the program that
-  started it has ended, also on Linux.
+- `outlives = True` in a `Command` lets a child go on after the script or
+  program that started it has ended.
 - `stay_in_memory` in `std/system/process` keeps a program's memory from being
   moved to disk on Linux.
 - `http.ask_stream` gives an answer as soon as its head arrives and then its
