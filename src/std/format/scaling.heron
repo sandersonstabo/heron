@@ -1,0 +1,215 @@
+gives fitted, resized, averaged, turned
+
+use std/compress/output (BadPack)
+use std/data/array
+use std/format/binary (ensure)
+use std/format/picture
+
+Share = Share {from : Array ℤ, counts : Array ℤ, weights : Array ℤ, most : ℤ}
+
+fitted : ℤ × ℤ × ℤ × ℤ → ℤ × ℤ
+  width, height, wide, high ↦ width ≤ 0 ∨ height ≤ 0 ▷ (
+      True  ↦ (larger 1 wide, larger 1 high);
+      False ↦ wide * height ≤ high * width ▷ (
+          True  ↦ (larger 1 wide, larger 1 ((height * wide * 2 + width) / (larger 1 width * 2)));
+          False ↦ (larger 1 ((width * high * 2 + height) / (larger 1 height * 2)), larger 1 high)))
+
+law fitted
+  ∀ width, height : 1‥400, wide, high : 1‥90. fitted width height wide high ▷ (w, h ↦
+      w ≤ larger wide 1 ∧ h ≤ larger high 1 ∧ (w = wide ∨ h = high))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+smaller : ℤ × ℤ → ℤ
+  a, b ↦ a < b ▷ (True ↦ a; False ↦ b)
+
+in_byte : ℤ → Byte
+  n  ↦ n   when n ∈ 0‥255
+  n  ↦ n < 0 ▷ (True ↦ 0; False ↦ 255)
+
+has_sides : ℤ × ℤ → 𝟙 ✗ BadPack
+  wide, high ↦ ensure (wide > 0 ∧ high > 0) 0 "a side of the new picture is less than 1"
+
+resized : Picture × ℤ × ℤ → Picture ✗ BadPack
+  from, wide, high ↦
+      has_sides wide high ▷ (_ ↦
+      raster (with_eight_bits from) ▷ (p ↦
+      ensure (p.width > 0 ∧ p.height > 0) 0 "the picture has no pixels" ▷ (_ ↦
+      (shares_for p.width wide, shares_for p.height high) ▷ (across, down ↦
+      freeze
+          (each_down p down 0 (p.width * p.channels) 0 high (array (p.width * p.channels * high) 0))
+      ▷ (rows ↦
+          picture wide high p.channels
+              (freeze
+                  (each_across rows (p.width * p.channels) p.channels across 0 0 0 wide high
+                      (array (wide * high * p.channels) 0))))))))
+
+shares_for : ℤ × ℤ → Share
+  size, wanted ↦
+      float size / float wanted ▷ (ratio ↦
+      (ratio > 1.0 ▷ (True ↦ ratio; False ↦ 1.0)) ▷ (scale ↦
+      whole_of (ceiling (scale * 4.0)) + 2 ▷ (most ↦
+      array_by wanted (n ↦ first_place ((float n + 0.5) * ratio) scale size) ▷ (from ↦
+      array_by wanted (n ↦
+          end_place ((float n + 0.5) * ratio) scale size (item_at from n) - item_at from n)
+      ▷ (counts ↦ Share {
+          from,
+          counts,
+          weights =
+              freeze (each_share from counts ratio scale most 0 wanted (array (wanted * most) 0)),
+          most})))))
+
+whole_of : F64 → ℤ
+  x ↦ whole_part x ▷ (Some n ↦ n; None ↦ 0)
+
+first_place : F64 × F64 × ℤ → ℤ
+  middle, scale, size ↦ smaller (size - 1) (larger 0 (whole_of (floor (middle - scale * 2.0))))
+
+end_place : F64 × F64 × ℤ × ℤ → ℤ
+  middle, scale, size, from ↦
+      smaller size (larger (from + 1) (whole_of (ceiling (middle + scale * 2.0))))
+
+each_share : Array ℤ × Array ℤ × F64 × F64 × ℤ × ℤ × ℤ × (Array ℤ)¹ → (Array ℤ)¹
+  _, _, _, _, _, n, wanted, made                     ↦ made   when n ≥ wanted
+  from, counts, ratio, scale, most, n, wanted, made  ↦
+      (float n + 0.5) * ratio - 0.5 ▷ (middle ↦
+      weight_sum (item_at from n) (item_at counts n) middle scale 0 0.0 ▷ (sum ↦
+      each_share from counts ratio scale most (n + 1) wanted
+          (each_weight made (n * most) (item_at from n) (smaller most (item_at counts n)) middle
+              scale sum 0)))
+
+weight_sum : ℤ × ℤ × F64 × F64 × ℤ × F64 → F64
+  _, count, _, _, i, sum              ↦ sum   when i ≥ count
+  from, count, middle, scale, i, sum  ↦
+      weight_sum from count middle scale (i + 1) (sum + curve ((float (from + i) - middle) / scale))
+
+each_weight : (Array ℤ)¹ × ℤ × ℤ × ℤ × F64 × F64 × F64 × ℤ → (Array ℤ)¹
+  made, _, _, count, _, _, _, i                 ↦ made   when i ≥ count
+  made, to, from, count, middle, scale, sum, i  ↦
+      each_weight
+          (put_at made (to + i)
+              (whole_of
+                  (floor (curve ((float (from + i) - middle) / scale) / sum * 65536.0 + 0.5))))
+          to from count middle scale sum (i + 1)
+
+curve : F64 → F64
+  x ↦ (x < 0.0 ▷ (True ↦ -x; False ↦ x)) ▷ (x ↦ x < 1.0 ▷ (
+      True  ↦ (1.5 * x - 2.5) * x * x + 1.0;
+      False ↦ x < 2.0 ▷ (True ↦ ((2.5 - 0.5 * x) * x - 4.0) * x + 2.0; False ↦ 0.0)))
+
+each_down : Raster × Share × ℤ × ℤ × ℤ × ℤ × (Array (-0x8000‥0x7fff))¹ → (Array (-0x8000‥0x7fff))¹
+  _, _, _, _, y, high, made          ↦ made   when y ≥ high
+  p, down, x, stride, y, high, made  ↦ x ≥ stride ▷ (
+      True  ↦ each_down p down 0 stride (y + 1) high made;
+      False ↦ each_down p down (x + 1) stride y high
+          (put_at made (y * stride + x)
+              (in_half
+                  ((column_sum p.pixels (item_at down.from y * stride + x) stride down.weights
+                              (y * down.most) (smaller down.most (item_at down.counts y)) 0 + 512)
+                      / 1024))))
+
+in_half : ℤ → -0x8000‥0x7fff
+  n  ↦ n   when n ∈ -0x8000‥0x7fff
+  n  ↦ n < 0 ▷ (True ↦ -0x8000; False ↦ 0x7fff)
+
+column_sum : Array Byte × ℤ × ℤ × Array ℤ × ℤ × ℤ × ℤ → ℤ
+  _, _, _, _, _, left, sum                     ↦ sum   when left ≤ 0
+  pixels, at, step, weights, place, left, sum  ↦
+      column_sum pixels (at + step) step weights (place + 1) (left - 1)
+          (sum + item_at pixels at * item_at weights place)
+
+each_across : Array (-0x8000‥0x7fff) × ℤ × ℤ × Share × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹
+    → (Array Byte)¹
+  shrinks _, _, channels, _, c, x, y, wide, high, _ ↦ (high - y, wide - x, channels - c)
+  _, _, _, _, _, _, y, _, high, made                         ↦ made   when y ≥ high
+  rows, stride, channels, across, _, x, y, wide, high, made  ↦
+      each_across rows stride channels across 0 0 (y + 1) wide high made
+      when x ≥ wide
+  rows, stride, channels, across, c, x, y, wide, high, made  ↦ c ≥ channels ▷ (
+      True  ↦ each_across rows stride channels across 0 (x + 1) y wide high made;
+      False ↦ each_across rows stride channels across (c + 1) x y wide high
+          (put_at made ((y * wide + x) * channels + c)
+              (in_byte
+                  ((row_sum rows (y * stride + item_at across.from x * channels + c) channels
+                              across.weights (x * across.most)
+                              (smaller across.most (item_at across.counts x)) 0 + 0x200000)
+                      / 0x400000))))
+
+row_sum : Array (-0x8000‥0x7fff) × ℤ × ℤ × Array ℤ × ℤ × ℤ × ℤ → ℤ
+  _, _, _, _, _, left, sum                   ↦ sum   when left ≤ 0
+  rows, at, step, weights, place, left, sum  ↦ row_sum rows (at + step) step weights (place + 1)
+      (left - 1) (sum + item_at rows at * item_at weights place)
+
+averaged : Picture × ℤ × ℤ → Picture ✗ BadPack
+  from, wide, high ↦
+      has_sides wide high ▷ (_ ↦
+      raster (with_eight_bits from) ▷ (p ↦
+      ensure (wide ≤ p.width ∧ high ≤ p.height) 0 "the new picture is larger than the old one"
+      ▷ (_ ↦
+          picture wide high p.channels
+              (freeze (each_average p wide high 0 0 0 (array (wide * high * p.channels) 0))))))
+
+each_average : Raster × ℤ × ℤ × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  shrinks p, wide, high, c, x, y, _ ↦ (high - y, wide - x, p.channels - c)
+  _, _, high, _, _, y, made     ↦ made   when y ≥ high
+  p, wide, high, _, x, y, made  ↦ each_average p wide high 0 0 (y + 1) made   when x ≥ wide
+  p, wide, high, c, x, y, made  ↦ c ≥ p.channels ▷ (
+      True  ↦ each_average p wide high 0 (x + 1) y made;
+      False ↦
+          (
+              edge x p.width wide,
+              edge (x + 1) p.width wide,
+              edge y p.height high,
+              edge (y + 1) p.height high)
+          ▷ (left, right, top, bottom ↦
+              (right - left) * (bottom - top) ▷ (count ↦
+              each_average p wide high (c + 1) x y
+                  (put_at made ((y * wide + x) * p.channels + c)
+                      (in_byte
+                          ((box_sum p c left right bottom left top 0 + count / 2)
+                              / larger 1 count))))))
+
+edge : ℤ × ℤ × ℤ → ℤ
+  n, size, wanted ↦ (n * size + wanted - 1) / larger 1 wanted
+
+box_sum : Raster × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → ℤ
+  shrinks _, _, _, right, bottom, x, y, _ ↦ (bottom - y, right - x)
+  _, _, _, _, bottom, _, y, sum         ↦ sum   when y ≥ bottom
+  p, c, left, right, bottom, x, y, sum  ↦ box_sum p c left right bottom left (y + 1) sum
+      when x ≥ right
+  p, c, left, right, bottom, x, y, sum  ↦ box_sum p c left right bottom (x + 1) y
+      (sum + item_at p.pixels ((y * p.width + x) * p.channels + c))
+
+turned : Picture × (1‥8) → Picture ✗ BadPack
+  from, 1    ↦ from
+  from, how  ↦
+      raster (with_eight_bits from) ▷ (p ↦
+      (how ≥ 5 ▷ (True ↦ (p.height, p.width); False ↦ (p.width, p.height))) ▷ (wide, high ↦
+      picture wide high p.channels
+          (freeze (each_turned p how wide 0 (wide * high) (array (#p.pixels) 0)))))
+
+each_turned : Raster × (1‥8) × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, _, _, n, end, made       ↦ made   when n ≥ end
+  p, how, wide, n, end, made  ↦ source_of how (n mod larger 1 wide) (n / larger 1 wide)
+          (p.width - 1) (p.height - 1)
+      ▷ (x, y ↦
+          each_turned p how wide (n + 1) end
+              (each_copied made p.pixels (n * p.channels) ((y * p.width + x) * p.channels)
+                  p.channels))
+
+each_copied : (Array Byte)¹ × Array Byte × ℤ × ℤ × ℤ → (Array Byte)¹
+  made, _, _, _, left         ↦ made   when left ≤ 0
+  made, pixels, to, at, left  ↦
+      each_copied (put_at made to (item_at pixels at)) pixels (to + 1) (at + 1) (left - 1)
+
+source_of : (1‥8) × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ
+  how, x, y, right, bottom ↦ how ▷ (
+      1 ↦ (x, y);
+      2 ↦ (right - x, y);
+      3 ↦ (right - x, bottom - y);
+      4 ↦ (x, bottom - y);
+      5 ↦ (y, x);
+      6 ↦ (y, bottom - x);
+      7 ↦ (right - y, bottom - x);
+      _ ↦ (right - y, x))

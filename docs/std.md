@@ -219,6 +219,7 @@ The following paths start with `std/`. See the [naming rules](contributing.md) w
 | `format/messagepack` | MessagePack, with the same functions, and times |
 | `format/mime` | Mail as headers and parts, read and written: encoded words, addresses, dates, parameters, character sets and transfer encodings |
 | `format/multipart` | Form uploads: reading them piece by piece as they arrive, and writing them |
+| `format/orientation` | `orientation_of` tells how a camera held a JPEG, PNG or WebP, from 1 to 8. `turned` in `format/scaling` sets it upright |
 | `format/parquet` | Apache Parquet: `read` with a largest size, `open`, `group` and `group_columns` for a part of a file, `write`, and `write_with` for the packing, the size of the groups and the way each column is written |
 | `format/pdf` | `open` reads the objects of a file, however they are kept, and finds them again when its table is broken. `pages`, `field` and `stream_content` go through them, and `pdf_file` writes objects |
 | `format/pdf_draw` | `document` makes pages of words, boxes, lines, pictures and photos with the standard fonts, `text_width` and `broken_lines` fit text |
@@ -230,6 +231,7 @@ The following paths start with `std/`. See the [naming rules](contributing.md) w
 | `format/png` | `decode` with a largest number of pixels, and `encode`. Reads every kind, depth and interlacing, and `chunks` gives the rest of the file |
 | `format/protobuf` | Protocol buffers: `schema` reads a `.proto` file, `decode` and `encode` read and write its messages, `message_plain` and `message_bytes` do so without a type, `delimited_at` for many in a row, and `wire_at` without a schema |
 | `format/protobuf/schema` | What a `.proto` file says, and `linked` for more than one file |
+| `format/scaling` | Pictures in another size: `resized` with smooth curves, `averaged` for a small copy, and `fitted` for the largest size inside a box. `turned` turns and mirrors |
 | `format/scan` | What a reader of your own needs: numbers in either byte order, places in a text, and refusals that show the place |
 | `format/sound` | The sound all sound formats read and write, with whole or fractional samples, changing their size, and taking channels apart and together |
 | `format/sqlite_file` | Reading an SQLite database file without SQLite: `open`, `open_with_log` for a file with its write-ahead log, `schema`, `rows` and `fold_rows` for the rows of a table, `row_at` for one row, and `records` for the content of an index |
@@ -238,7 +240,7 @@ The following paths start with `std/`. See the [naming rules](contributing.md) w
 | `format/toml` | TOML 1.1: `decode` and `encode`, `read_toml` and `toml_text` for a tree with days and times in it |
 | `format/wasm` | WebAssembly modules: `read` and `write` with types, imports, functions as lists of instructions, tables, memories, globals, tags, elements, data and custom sections, and the names of functions |
 | `format/wav` | `decode` for whole and fractional samples, both byte orders, the A and mu laws and RF64, and `encode` |
-| `format/webp` | `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss up to 16,384 pixels wide and high, and `chunks` for the rest of the file |
+| `format/webp` | `size_of`, `decode` for lossless and lossy pictures and `decode_all` for an animation, `encode` and `encode_all` without loss up to 16,384 pixels wide and high, `encode_with` with loss for the quality from 0 to 100, which keeps clearness exactly, and `chunks` for the rest of the file |
 | `format/xml` | XML 1.0: `decode` and `encode`, `read_xml` and `xml_text` for a tree, `child`, `children`, `attribute` and `text_inside`, and `with_namespaces`. Other files are never read |
 | `format/xml/document` | The `Doctype` of an XML document |
 | `format/xml/tokens` | XML piece by piece, for texts too large for a tree |
