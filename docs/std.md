@@ -311,7 +311,7 @@ The following paths start with `std/`. See the [naming rules](contributing.md) w
 | `protocol/websocket` | WebSocket for both sides over HTTP/1 and HTTP/2, with compression, and its frames by themselves |
 | `quic/header` | Read packet headers to route datagrams to connections |
 | `quic/settings` | Transport parameters, their defaults and congestion control |
-| `quic/connection` | QUIC 1 and 2 for both sides without sockets or clocks: datagrams and the time go in, and events, datagrams and the next deadline come out. Streams, messages, early content, new keys, and moving to another address |
+| `quic/connection` | QUIC 1 and 2 for both sides without sockets or clocks: datagrams and the time go in, and events, datagrams and the next deadline come out. Streams, messages, early content, new keys, and moving to another address. `unsent` tells how many bytes of a stream still wait for room, so a program can stop adding more |
 | `ssh/algorithms` | Choose ciphers and message authentication codes for SSH |
 | `ssh/connection` | SSH 2 for both sides over any stream: `connect`, `serve`, `read_more`, logging in with keys, passwords and questions, channels with windows, requests, tunnels and new keys. Whom to trust and whom to let in is up to you |
 | `ssh/keys` | OpenSSH keys: reading and writing the files, also locked with a password, lines and fingerprints, signing and checking |
