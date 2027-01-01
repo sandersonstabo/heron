@@ -1,0 +1,120 @@
+gives Interface ⊎, interfaces
+
+use std/data/bytes (little_bytes, little_number, lossy_text, scan_to)
+use std/data/list (find_first)
+use std/protocol/ip
+
+Interface = Interface {name : Text, address : Address}
+
+Note = Note {kind : ℤ, content : Array Byte}
+
+Heard = More (List Note) ⊎ Last (List Note) ⊎ Failed ℤ
+
+room = 262144
+
+link_question = 18
+
+address_question = 22
+
+port interfaces : 𝟙 → List Interface ✗ NetError
+  () ⇒
+    space = system_space room
+    count = system_call 1003 [system_as space, room]
+    ! count = -38 ▷ (
+        True  ↦ of_notes (notes_for link_question) (notes_for address_question);
+        False ↦ listed (bytes (system_part space 0 (usable count))) 0 [])
+
+usable : ℤ → ℤ ✗ NetError
+  n  ↦ system_net_error "" n   when n < 0
+  n  ↦ n
+
+listed : Array Byte × ℕ × List Interface → List Interface
+  shrinks rows, at, _ ↦ #rows - at
+  rows, at, found  ↦ reverse found   when #rows - at < 18
+  rows, at, found  ↦ listed rows (end + 1)
+      (address_of_bytes (part rows (at + 1) (item_at rows at = 4 ▷ (True ↦ 4; False ↦ 16))) ▷ (
+          address ↦ Interface (lossy_text (part rows (at + 17) (end - at - 17))) address ∷ found;
+          ✗ _     ↦ found))
+      where end = scan_to rows 0 (at + 17)
+
+notes_for : ℤ → List Note ✗ NetError
+  question ↦ answers
+      where file    = usable (system_call 41 [16, 524291, 0]),
+            asked   = little_bytes 20 4 ⧺ little_bytes question 2 ⧺ [1, 3] ⧺ little_bytes 1 4
+                ⧺ freeze (array 8 0),
+            sent    = system_call 44 [file, system_as (system_text asked), #asked, 0, 0, 0],
+            heard   = sent < 0 ▷ (True ↦ Failed sent; False ↦ all_heard file []),
+            closed  = system_call 3 [file],
+            answers = (closed, heard) ▷ (
+                (_, Failed n)   ↦ [] where _ = usable n;
+                (_, More notes) ↦ notes;
+                (_, Last notes) ↦ notes)
+
+all_heard : ℤ × List Note → Heard
+  trust finishes
+  file, known  ↦ count < 0 ▷ (
+      True  ↦ count = -4 ▷ (True ↦ all_heard file known; False ↦ Failed count);
+      False ↦ notes_in (bytes (system_part space 0 count)) 0 known ▷ (
+          More found ↦ all_heard file found;
+          heard      ↦ heard))
+      where space = system_space 65536,
+            count = system_call 45 [file, system_as space, 65536, 0, 0, 0]
+
+notes_in : Array Byte × ℕ × List Note → Heard
+  shrinks b, at, _ ↦ #b - at
+  b, at, known  ↦ More known   when #b - at < 16
+  b, at, known  ↦ kind ▷ (
+      3 ↦ Last (reverse known);
+      2 ↦ Failed (failure_in b (at + 16));
+      _ ↦ size < 16 ∨ size > #b - at ▷ (
+          True  ↦ More known;
+          False ↦ notes_in b (at + aligned size)
+              (Note {kind, content = part b (at + 16) (size - 16)} ∷ known)))
+      where size = little_number (part b at 4),
+            kind = little_number (part b (at + 4) 2)
+
+failure_in : Array Byte × ℕ → ℤ
+  b, at ↦ #b - at < 4 ▷ (True ↦ -5; False ↦ little_number (part b at 4) - 2^32)
+
+aligned : ℕ → ℕ
+  size ↦ (size + 3) / 4 * 4
+
+mark_in : Array Byte × ℕ × ℤ → Maybe (Array Byte)
+  shrinks b, at, _ ↦ #b - at
+  b, at, _       ↦ None   when #b - at < 4
+  b, at, wanted  ↦ size < 4 ∨ size > #b - at ▷ (
+      True  ↦ None;
+      False ↦ little_number (part b (at + 2) 2) = wanted ▷ (
+          True  ↦ Some (part b (at + 4) (size - 4));
+          False ↦ mark_in b (at + aligned size) wanted))
+      where size = little_number (part b at 2)
+
+of_notes : List Note × List Note → List Interface
+  _, []               ↦ []
+  links, note ∷ rest  ↦ interface_in (map links link_in) note.content ▷ (
+      Some found ↦ found ∷ of_notes links rest;
+      None       ↦ of_notes links rest)
+
+link_in : Note → ℤ × Text
+  note ↦ #note.content < 16 ▷ (
+      True  ↦ (0, "");
+      False ↦ (little_number (part note.content 4 4), named (mark_in note.content 16 3)))
+
+named : Maybe (Array Byte) → Text
+  Some b  ↦ lossy_text (part b 0 (scan_to b 0 0))
+  None    ↦ ""
+
+interface_in : List (ℤ × Text) × Array Byte → Maybe Interface
+  _, b      ↦ None   when #b < 8
+  links, b  ↦ (mark_in b 8 2 ▷ (None ↦ mark_in b 8 1; own ↦ own)) ▷ (
+      None    ↦ None;
+      Some at ↦ address_of_bytes at ▷ (
+          address ↦ Some
+              (Interface {
+                  name = mark_in b 8 3 ▷ (
+                      None  ↦ find_first links (index, _ ↦ index = little_number (part b 4 4)) ▷ (
+                          Some (_, name) ↦ name;
+                          None           ↦ "");
+                      label ↦ named label),
+                  address});
+          ✗ _     ↦ None))

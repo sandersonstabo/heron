@@ -1084,3 +1084,31 @@ static int view_closed(char *start) {
   unlocked(&table_lock);
   return view && UnmapViewOfFile(view);
 }
+
+typedef struct Unicast { Word facts; struct Unicast *next; const char *address; int size; } Unicast;
+typedef struct Adapter { Word facts; struct Adapter *next; char *id; Unicast *first; void *others[5]; const Wide *name; } Adapter;
+
+static Word interfaces(char *to, Word room) {
+  Handle library = LoadLibraryExW(u"iphlpapi.dll", 0, 0x800);
+  uint32_t (*work)(uint32_t, uint32_t, void *, Adapter *, uint32_t *) = library ? GetProcAddress(library, "GetAdaptersAddresses") : 0;
+  uint32_t size = 1 << 20;
+  Adapter *all = VirtualAlloc(0, size, COMMIT | RESERVE, READ_WRITE);
+  if (!all) return NOMEM;
+  Word used = 0;
+  if (work && work(0, 0x0E, 0, all, &size) == 0)
+    for (const Adapter *adapter = all; adapter && used >= 0; adapter = adapter->next)
+      for (const Unicast *one = adapter->first; one; one = one->next) {
+        int family = *(const uint16_t *)one->address;
+        if (family != 2 && family != 23) continue;
+        if (used + 17 > room) { used = -105; break; }
+        char *row = to + used;
+        memset(row, 0, 17);
+        row[0] = family == 2 ? 4 : 6;
+        memcpy(row + 1, one->address + (family == 2 ? 4 : 8), family == 2 ? 4 : 16);
+        int name = WideCharToMultiByte(65001, 0, adapter->name, -1, row + 17, (int)(room - used - 17), 0, 0);
+        if (!name) { used = -105; break; }
+        used += 17 + name;
+      }
+  VirtualFree(all, 0, RELEASE);
+  return used;
+}

@@ -25,6 +25,7 @@ typedef struct { uint64_t now, most; } Limit;
 typedef void *Thread;
 typedef struct { long sign; char rest[56]; } ThreadPlan;
 
+struct Interface;
 extern char ***_NSGetEnviron(void);
 extern int *__error(void);
 extern int __ulock_wait(uint32_t, void *, uint64_t, uint32_t);
@@ -63,6 +64,8 @@ extern int ftruncate(int, int64_t);
 extern char *getcwd(char *, size_t);
 extern uint32_t geteuid(void);
 extern uint32_t getegid(void);
+extern void freeifaddrs(struct Interface *);
+extern int getifaddrs(struct Interface **);
 extern int getpeername(int, void *, uint32_t *);
 extern int getpid(void);
 extern int getppid(void);
@@ -317,6 +320,7 @@ Word heron_answer(Frame *f, void *back) {
     case 437: return opened_within((int)f->rdi, (const char *)f->rsi, (const uint64_t *)f->rdx);
     case 1001: return version_loaded((int)f->rdi);
     case 1002: return f->rdi == NATIVE_ROOM ? native_stack() : INVAL;
+    case 1003: return interfaces((char *)f->rdi, f->rsi);
     default: return NOSYS;
   }
 }
