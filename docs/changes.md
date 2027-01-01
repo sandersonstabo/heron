@@ -23,6 +23,12 @@
 - `real_path` in `std/system/file` follows every link in a path and gives the
   absolute path of what is really there. `working_folder` gives the folder
   that relative paths start from.
+- A server can hand its port and its lock to a newer version of itself.
+  `HandedListener` and `HandedFile` give a child process something already
+  open, and `take_listener` and `take_output` receive it. This works on Linux
+  and Macs.
+- `stay_in_memory` in `std/system/process` keeps a program's memory from being
+  moved to disk on Linux.
 - `http.ask_stream` gives an answer as soon as its head arrives and then its
   body piece by piece, for event streams and downloads too large to hold.
 - `open_shared_with` in the SQLite package gives a shared connection settings
