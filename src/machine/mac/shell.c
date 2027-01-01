@@ -49,6 +49,7 @@ extern int fchmod(int, uint16_t);
 extern int fchown(int, uint32_t, uint32_t);
 extern void *dlopen(const char *, int);
 extern void *dlsym(void *, const char *);
+extern int fclonefileat(int, int, const char *, uint32_t);
 extern int fcntl(int, int, ...);
 extern int flock(int, int);
 extern int fork(void);
@@ -235,7 +236,8 @@ Word heron_answer(Frame *f, void *back) {
     case 11: return unmapped((char *)f->rdi, f->rsi);
     case 13: return handled((int)f->rdi, (const Word *)f->rsi);
     case 14: return signals_masked((int)f->rdi, (const uint64_t *)f->rsi, (uint64_t *)f->rdx);
-    case 16: return terminal((int)f->rdi, f->rsi, (char *)f->rdx);
+    case 16: if (f->rsi == 0x40049409) return cloned((int)f->rdx, (int)f->rdi);
+      return terminal((int)f->rdi, f->rsi, (char *)f->rdx);
     case 17: return answer(pread((int)f->rdi, (void *)f->rsi, limited(f->rdx), f->r10));
     case 18: return answer(pwrite((int)f->rdi, (void *)f->rsi, limited(f->rdx), f->r10));
     case 19: case 20: return spans_moved((int)f->rdi, (const Span *)f->rsi, f->rdx, f->rax == 20);

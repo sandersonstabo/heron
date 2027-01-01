@@ -258,6 +258,13 @@ static Word room_facts(const char *path, uint64_t *to) {
   return 0;
 }
 
+static Word cloned(int source, int target) {
+  char path[PATH_ROOM];
+  if (fcntl(target, 50, path)) return answer(-1);
+  if (unlinkat(HERE, path, 0)) return answer(-1);
+  return answer(fclonefileat(source, HERE, path, 0));
+}
+
 static Word accessible(const char *path, int mode) {
   char room[PATH_ROOM];
   return answer(access(real_path(path, room), mode));

@@ -35,6 +35,9 @@
   that arrives in parts. A large `.tar.gz` unpacks without being held whole.
 - `free_space` in `std/system/file` tells how many bytes the disk of a folder
   has left, on all three systems.
+- `clone_file` in `std/system/file` makes a file that shares its bytes with
+  another until either changes, on disks that can. It gives `False` and makes
+  nothing where the disk can't.
 - `map∥` gets help after 0.1 ms even when the first item is still running.
   Before, one slow item had to end first, so a list of two slow items was no
   faster than `map`. Now it takes half the time.
