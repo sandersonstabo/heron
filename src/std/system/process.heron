@@ -1,13 +1,14 @@
 gives Processes, Stream ⊎, Group ⊎, Command ⊎, Child ⊎, Ended ⊎, Output ⊎, command, start_process,
-    process_ended, signal_process, signal_group, own_number, output_of
+    process_ended, signal_process, signal_group, own_number, output_of, stay_in_memory
 
 use std/data/list (flat_map)
+use std/system/file (OpenFile, file_held)
 use std/system/pipe
 use std/text/text (split)
 
 ports Processes = start_process, process_ended, read_pipe, write_pipe, close_pipe
 
-Stream  = Same ⊎ Nowhere ⊎ Piped
+Stream  = Same ⊎ Nowhere ⊎ Piped ⊎ HandedFile OpenFile ⊎ HandedListener Listener
 Group   = SameGroup ⊎ OwnGroup ⊎ GroupOf Child
 Command = Command {
     words : List Text,
@@ -45,9 +46,12 @@ port start_process : Command → Child ✗ FileError
   c ⇒
     name    = c.words ▷ (w ∷ _ ↦ w; [] ✗ NoFile "")
     group   ← group_number c.group
-    input   = prepared c.input False []
-    output  = prepared c.output True [input]
-    errors  = prepared c.errors True [input, output]
+    i       ← handed_number c.input
+    o       ← handed_number c.output
+    e       ← handed_number c.errors
+    input   = prepared c.input i False []
+    output  = prepared c.output o True [input]
+    errors  = prepared c.errors e True [input, output]
     trouble = new_pipe () ▷ (
         reads, writes ↦ Ends writes reads;
         ✗ e           ✗ e where _ = map [input, output, errors] closed_ends)
@@ -69,6 +73,16 @@ port start_process : Command → Child ✗ FileError
     b       ← kept_end (outer_end output)
     d       ← kept_end (outer_end errors)
     ! Child {number = process, held, input = a, output = b, errors = d}
+
+handed_number : Stream → Task ℤ ✗ FileError
+  HandedFile file          ⇒ ⇒ number_behind (file_held file) "a handed file"
+  HandedListener listener  ⇒ ⇒ number_behind (system_listener_held listener) "a handed listener"
+  _                        ⇒ ! -1
+
+number_behind : Held × Text → Task ℤ ✗ FileError
+  held, name ⇒
+    found ← system_file_behind held
+    ! found ▷ (Some n ↦ n; None ✗ FileTrouble name 9)
 
 group_number : Group → Task ℤ ✗ FileError
   SameGroup      ⇒ ! -1
@@ -101,19 +115,22 @@ first_four : ℤ × Text × ℤ → ℤ
       n ↦ n when n < 0;
       n ↦ first_four file space (at + n))
 
-prepared : Stream × Bool × List Ends → Ends ✗ FileError
-  stream, sending, made ↦ ends_for stream sending ▷ (
+prepared : Stream × ℤ × Bool × List Ends → Ends ✗ FileError
+  stream, handed, sending, made ↦ ends_for stream handed sending ▷ (
       ends ↦ ends;
       ✗ e  ✗ e where _ = map made closed_ends)
 
-ends_for : Stream × Bool → Ends ✗ FileError
-  Same, _         ↦ Ends (-1) (-1)
-  Nowhere, _      ↦ system_restarted 2 [system_as "/dev/null\0", 0x80002, 0] ▷ (n ↦ n < 0 ▷ (
+ends_for : Stream × ℤ × Bool → Ends ✗ FileError
+  Same, _, _         ↦ Ends (-1) (-1)
+  Nowhere, _, _      ↦ system_restarted 2 [system_as "/dev/null\0", 0x80002, 0] ▷ (n ↦ n < 0 ▷ (
       True  ↦ system_file_error "/dev/null" n;
       False ↦ Ends n (-1)))
-  Piped, sending  ↦ new_pipe () ▷ (reads, writes ↦ sending ▷ (
+  Piped, _, sending  ↦ new_pipe () ▷ (reads, writes ↦ sending ▷ (
       True  ↦ ready_ends writes reads;
       False ↦ ready_ends reads writes))
+  _, handed, _       ↦ system_restarted 72 [handed, 1030, 3] ▷ (n ↦ n < 0 ▷ (
+      True  ↦ system_file_error "a handed file" n;
+      False ↦ Ends n (-1)))
 
 ready_ends : ℤ × ℤ → Ends ✗ FileError
   inner, outer ↦ system_nonblocking_end outer ▷ (
@@ -280,6 +297,9 @@ port signal_group : Child × ℤ → 𝟙 ✗ FileError
 
 port own_number : 𝟙 → ℤ
   () ⇒ ! system_call 39 []
+
+port stay_in_memory : 𝟙 → 𝟙 ✗ FileError
+  () ⇒ ! system_call 151 [1] ▷ (n ↦ n < 0 ▷ (True ↦ system_file_error "memory" n; False ↦ ()))
 
 captured : Stream → Stream
   Same    ↦ Piped
