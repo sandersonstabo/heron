@@ -1,0 +1,265 @@
+gives Expr ⊎, expression_in, whole_expression, name_in, is_query, until
+
+use std/data/list (item, try_map)
+use std/database/inner/catalog (is_name)
+use std/database/inner/sql
+use std/language/guest
+use std/number/integer (whole)
+use std/text/text (characters, drop, is_digit, starts_with, without_start)
+
+Expr = Param ℤ ℤ
+     ⊎ Literal ℤ Text
+     ⊎ NoValue ℤ
+     ⊎ Named ℤ Text Text
+     ⊎ Star ℤ Text
+     ⊎ Unary ℤ Text Expr
+     ⊎ Binary ℤ Text Expr Expr
+     ⊎ NullTest ℤ Expr
+     ⊎ Among ℤ Expr (List Expr)
+     ⊎ AmongRows ℤ Expr Tokens
+     ⊎ Choice ℤ (Maybe Expr) (List (Expr × Expr)) (Maybe Expr)
+     ⊎ Cast ℤ Expr Text
+     ⊎ Call {at : ℤ, name : Text, args : List Expr, filter : Tokens, window : Tokens}
+     ⊎ Scalar ℤ Tokens
+     ⊎ Exists ℤ Tokens
+     ⊎ Together ℤ (List Expr)
+
+operators = [
+    ["or"],
+    ["and"],
+    [],
+    ["=", "==", "<>", "!=", "is", "in", "like", "glob", "match", "regexp", "between"],
+    ["<", "<=", ">", ">="],
+    ["&", "|", "<<", ">>"],
+    ["+", "-"],
+    ["*", "/", "%"],
+    ["||", "->", "->>"]]
+
+equality = 3
+
+unary_level = 9
+
+kept_words = [
+    "select", "from", "where", "group", "having", "order", "limit", "union", "except", "intersect",
+    "and", "or", "not", "as", "then", "when", "else", "end", "in", "is", "between", "like", "glob",
+    "match", "on", "using", "join", "set", "returning", "values", "collate", "escape"]
+
+name_in : Token → Maybe Text
+  t ↦ without_start t.w "\"" ▷ (
+      Some name ↦ Some name;
+      None      ↦ is_name t.w ∧ ¬ one_of t.w kept_words ▷ (True ↦ Some t.w; False ↦ None))
+
+is_query : Tokens → Bool
+  ts ↦ one_of (word ts) ["select", "with", "values"]
+
+until : Tokens × List Text → Tokens × Tokens
+  a ∷ b ∷ rest, stops  ↦ until rest stops ▷ (front, back ↦ (a ∷ b ∷ front, back))
+      when a.w = "distinct" ∧ b.w = "from"
+  t ∷ rest, stops      ↦ one_of t.w stops ▷ (
+      True  ↦ ([], t ∷ rest);
+      False ↦ until rest stops ▷ (front, back ↦ (t ∷ front, back)))
+  [], _                ↦ ([], [])
+
+whole_expression : Tokens → Expr ✗ Problem
+  ts ↦ expression_in ts ▷ (
+      tree, [] ↦ tree;
+      _, rest  ✗ unsupported (place rest) ("the expression before `" ⧺ word rest ⧺ "`"))
+
+expression_in : Tokens → Expr × Tokens ✗ Problem
+  ts ↦ climbed 0 ts
+
+climbed : ℤ × Tokens → Expr × Tokens ✗ Problem
+  trust finishes
+  2, Token at "not" _ ∷ rest  ↦ climbed 2 rest ▷ (tree, tail ↦ (Unary at "not" tree, tail))
+  level, ts                   ↦ unary ts   when level ≥ unary_level
+  level, ts                   ↦ climbed (level + 1) ts ▷ (left, tail ↦ carried_on level left tail)
+
+carried_on : ℤ × Expr × Tokens → Expr × Tokens ✗ Problem
+  trust finishes
+  _, left, []            ↦ (left, [])
+  level, left, t ∷ rest  ↦ tested left (t ∷ rest) ▷ (tree, tail ↦ carried_on level tree tail)
+      when level = equality ∧ is_test (t ∷ rest)
+  level, left, t ∷ rest  ↦
+      climbed (level + 1) rest ▷ (right, tail ↦ carried_on level (Binary t.at t.w left right) tail)
+      when one_of t.w (operators_at level)
+  _, left, ts            ↦ (left, ts)
+
+operators_at : ℤ → List Text
+  level ↦ item operators level ▷ (Some row ↦ row; None ↦ [])
+
+is_test : Tokens → Bool
+  Token _ "not" _ ∷ t ∷ _  ↦ one_of t.w ["null", "in", "like", "glob", "match", "regexp", "between"]
+  t ∷ _                    ↦
+      one_of t.w ["is", "isnull", "notnull", "in", "like", "glob", "match", "regexp", "between"]
+  []                       ↦ False
+
+tested : Expr × Tokens → Expr × Tokens ✗ Problem
+  left, Token at "isnull" _ ∷ rest                    ↦ (NullTest at left, rest)
+  left, Token at "notnull" _ ∷ rest                   ↦ (present at left, rest)
+  left, Token at "not" _ ∷ Token _ "null" _ ∷ rest    ↦ (present at left, rest)
+  left, Token at "is" _ ∷ Token _ "null" _ ∷ rest     ↦ (NullTest at left, rest)
+  left, Token at "is" _ ∷ Token _ "not" _ ∷ Token _ "null" _ ∷ rest  ↦ (present at left, rest)
+  left, Token at "is" _ ∷ Token _ "not" _ ∷ Token _ "distinct" _ ∷ Token _ "from" _ ∷ rest  ↦
+      same at left rest
+  left, Token at "is" _ ∷ Token _ "distinct" _ ∷ Token _ "from" _ ∷ rest  ↦ same at left rest
+  left, Token at "is" _ ∷ Token _ "not" _ ∷ rest      ↦ same at left rest
+  left, Token at "is" _ ∷ rest                        ↦ same at left rest
+  left, Token at "not" _ ∷ rest                       ↦
+      tested left rest ▷ (tree, tail ↦ (Unary at "not" tree, tail))
+  left, Token at "between" _ ∷ rest                   ↦ climbed (equality + 1) rest ▷ (low, tail ↦
+      tail ▷ (
+          Token _ "and" _ ∷ rest ↦ climbed (equality + 1) rest ▷ (high, tail ↦
+              (Binary at "and" (Binary at ">=" left low) (Binary at "<=" left high), tail));
+          _                      ✗ Mistake at "write `between low and high`"))
+  left, Token _ "in" _ ∷ Token at "()" inside ∷ rest  ↦ (
+      is_query inside ▷ (
+          True  ↦ AmongRows at left inside;
+          False ↦ Among at left (inside = [] ▷ (
+              True  ↦ [];
+              False ↦ try_map (groups inside ",") whole_expression))),
+      rest)
+  left, Token _ "in" _ ∷ t ∷ rest                     ↦
+      (AmongRows t.at left [t {w = "select"}, t {w = "*"}, t {w = "from"}, t], rest)
+  left, t ∷ rest  ↦ climbed (equality + 1) rest ▷ (right, tail ↦ tail ▷ (
+      Token _ "escape" _ ∷ more ↦
+          climbed (equality + 1) more ▷ (_, tail ↦ (Binary t.at t.w left right, tail));
+      _                         ↦ (Binary t.at t.w left right, tail)))
+  _, []  ✗ Mistake (-1) "expected an expression"
+
+present : ℤ × Expr → Expr
+  at, left ↦ Unary at "not" (NullTest at left)
+
+same : ℤ × Expr × Tokens → Expr × Tokens ✗ Problem
+  at, left, ts ↦ climbed (equality + 1) ts ▷ (right, tail ↦ (Binary at "is" left right, tail))
+
+unary : Tokens → Expr × Tokens ✗ Problem
+  t ∷ rest  ↦ unary rest ▷ (tree, tail ↦ (Unary t.at t.w tree, tail))
+      when one_of t.w ["-", "+", "~"]
+  ts        ↦ primary ts ▷ (tree, tail ↦ (tree, without_collation tail))
+
+without_collation : Tokens → Tokens
+  Token _ "collate" _ ∷ _ ∷ rest  ↦ without_collation rest
+  ts                              ↦ ts
+
+primary : Tokens → Expr × Tokens ✗ Problem
+  []  ✗ Mistake (-1) "expected an expression"
+  Token at "null" _ ∷ rest                        ↦ (NoValue at, rest)
+  Token at "*" _ ∷ rest                           ↦ (Star at "", rest)
+  Token at "x" _ ∷ Token _ "''" _ ∷ rest          ↦ (Literal at "x''", rest)
+  Token at "case" _ ∷ rest                        ↦ choice at rest
+  Token at "cast" _ ∷ Token _ "()" body ∷ rest    ↦ before body ["as"] ▷ (
+      inner, _ ∷ kind ↦ (Cast at (whole_expression inner) (join (names kind) " "), rest);
+      _, _            ✗ Mistake at "write `cast(value as type)`")
+  Token at "exists" _ ∷ Token _ "()" body ∷ rest  ↦ (Exists at body, rest)
+  Token at "()" inside ∷ rest                     ↦ (grouped at inside, rest)
+  t ∷ rest  ↦ (Param t.at (number_of t), rest)   when starts_with t.w "?" ∨ starts_with t.w "$"
+  t ∷ rest  ↦ (Literal t.at t.w, rest)           when is_literal t.w
+  t ∷ Token _ "()" args ∷ rest                    ↦ name_in t ▷ (
+      Some name ↦ called t.at name args rest;
+      None      ✗ unsupported t.at ("`" ⧺ t.w ⧺ "`"))
+  a ∷ Token _ "." _ ∷ Token _ "*" _ ∷ rest        ↦ name_in a ▷ (
+      Some table ↦ (Star a.at table, rest);
+      None       ✗ unsupported a.at ("`" ⧺ a.w ⧺ "`"))
+  a ∷ Token _ "." _ ∷ b ∷ rest                    ↦ (name_in a, name_in b) ▷ (
+      (Some table, Some name) ↦ (Named b.at table name, rest);
+      _                       ✗ unsupported a.at ("`" ⧺ a.w ⧺ "." ⧺ b.w ⧺ "`"))
+  t ∷ rest  ↦ name_in t ▷ (
+      Some name ↦ (Named t.at "" name, rest);
+      None      ✗ Mistake t.at ("expected an expression before `" ⧺ t.w ⧺ "`"))
+
+number_of : Token → ℤ ✗ Problem
+  t ↦ whole (drop t.w 1) ▷ (
+      n   ↦ n - 1 when n > 0;
+      _   ✗ Mistake t.at "parameter numbers start at $1";
+      ✗ _ ✗ Mistake t.at "expected a parameter number")
+
+is_literal : Text → Bool
+  "''"     ↦ True
+  "true"   ↦ True
+  "false"  ↦ True
+  w        ↦ characters w ▷ (c ∷ _ ↦ is_digit c; [] ↦ False)
+
+grouped : ℤ × Tokens → Expr ✗ Problem
+  at, []      ✗ Mistake at "expected an expression"
+  at, inside  ↦ Scalar at inside   when is_query inside
+  at, inside  ↦ try_map (groups inside ",") whole_expression ▷ (
+      [one] ↦ one;
+      many  ↦ Together at many)
+
+called : ℤ × Text × Tokens × Tokens → Expr × Tokens ✗ Problem
+  at, name, args, rest ↦
+      filtered rest ▷ (filter, tail ↦
+      windowed tail ▷ (window, tail ↦
+      (Call {at, name, args = arguments args, filter, window}, tail)))
+
+arguments : Tokens → List Expr ✗ Problem
+  []  ↦ []
+  Token _ "distinct" _ ∷ rest  ↦ arguments rest
+  ts  ↦ before ts ["order"] ▷ (front, _ ↦ try_map (groups front ",") whole_expression)
+
+filtered : Tokens → Tokens × Tokens
+  Token _ "filter" _ ∷ Token _ "()" (Token _ "where" _ ∷ body) ∷ rest  ↦ (body, rest)
+  ts  ↦ ([], ts)
+
+windowed : Tokens → Tokens × Tokens
+  over ∷ Token at "()" body ∷ rest  ↦ ([Token at "()" body], rest)   when over.w = "over"
+  over ∷ name ∷ rest                ↦ ([name], rest)                 when over.w = "over"
+  ts                                ↦ ([], ts)
+
+choice : ℤ × Tokens → Expr × Tokens ✗ Problem
+  at, Token p "when" x ∷ rest  ↦ branches at None (Token p "when" x ∷ rest) []
+  at, ts                       ↦
+      expression_in ts ▷ (subject, tail ↦ branches at (Some subject) tail [])
+
+branches : ℤ × Maybe Expr × Tokens × List (Expr × Expr) → Expr × Tokens ✗ Problem
+  trust finishes
+  at, subject, Token _ "when" _ ∷ ts, found   ↦ expression_in ts ▷ (
+      check, Token _ "then" _ ∷ ts ↦
+          expression_in ts ▷ (value, tail ↦ branches at subject tail ((check, value) ∷ found));
+      _, tail                      ✗ Mistake (place tail) "write `when test then value`")
+  at, subject, Token _ "else" _ ∷ ts, found   ↦ expression_in ts ▷ (
+      value, Token _ "end" _ ∷ rest ↦ (Choice at subject (reverse found) (Some value), rest);
+      _, _                          ✗ Mistake at "close this case with `end`")
+  at, subject, Token _ "end" _ ∷ rest, found  ↦ (Choice at subject (reverse found) None, rest)
+      when found ≠ []
+  at, _, _, _                                 ✗ Mistake at "close this case with `end`"
+
+parsed : Text → Text
+  sql ↦ outline sql ▷ (w ↦ w; ✗ _ ↦ "refused")
+
+outline : Text → Text ✗ Problem
+  sql ↦ shape (whole_expression (tokens (bits_of [Raw sql])))
+
+shape : Expr → Text
+  Param _ n            ↦ "$" ⧺ decimal (n + 1)
+  Literal _ w          ↦ w
+  NoValue _            ↦ "null"
+  Named _ "" name      ↦ name
+  Named _ table name   ↦ table ⧺ "." ⧺ name
+  Star _ _             ↦ "*"
+  Unary _ op inner     ↦ "(" ⧺ op ⧺ " " ⧺ shape inner ⧺ ")"
+  Binary _ op a b      ↦ "(" ⧺ op ⧺ " " ⧺ shape a ⧺ " " ⧺ shape b ⧺ ")"
+  NullTest _ inner     ↦ "(null " ⧺ shape inner ⧺ ")"
+  Among _ inner items  ↦ "(in " ⧺ join (map (inner ∷ items) shape) " " ⧺ ")"
+  AmongRows _ inner _  ↦ "(in " ⧺ shape inner ⧺ " query)"
+  Choice _ _ pairs _   ↦ "(case " ⧺ decimal (#pairs) ⧺ ")"
+  Cast _ inner kind    ↦ "(cast " ⧺ shape inner ⧺ " " ⧺ kind ⧺ ")"
+  Call {name, args}    ↦ "(" ⧺ join (name ∷ map args shape) " " ⧺ ")"
+  Scalar _ _           ↦ "query"
+  Exists _ _           ↦ "exists"
+  Together _ items     ↦ "(row " ⧺ join (map items shape) " " ⧺ ")"
+
+test parsed from "https://www.sqlite.org/lang_expr.html"
+  "not a = b and c or d"               ↦ "(or (and (not (= a b)) c) d)"
+  "a is not null = b"                  ↦ "(= (not (null a)) b)"
+  "a not in (1, 2) and b"              ↦ "(and (not (in a 1 2)) b)"
+  "a between 1 and 2 + 3 and b"        ↦ "(and (and (>= a 1) (<= a (+ 2 3))) b)"
+  "-a || b collate nocase"             ↦ "(|| (- a) b)"
+  "x -> '$.a' ->> 'b' = c"             ↦ "(= (->> (-> x '') '') c)"
+  "case when a then b else c end + 1"  ↦ "(+ (case 1) 1)"
+  "a - b - c < d = e"                  ↦ "(= (< (- (- a b) c) d) e)"
+  "(a, b) = (select 1, 2)"             ↦ "(= (row a b) query)"
+  "\"Order\" & ~$2"                    ↦ "(& order (~ $2))"
+  "a b"                                ↦ "refused"
+  "a +"                                ↦ "refused"
+  "case a end"                         ↦ "refused"
