@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { cache_size = 8, block_count = 32, block_bytes = 256 * 1024 };
+enum { cache_size = 128, block_count = 32, block_bytes = 256 * 1024 };
 
 typedef struct {
     size_t size;

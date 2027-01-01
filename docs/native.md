@@ -226,7 +226,7 @@ A callback can run on a foreign thread, concurrently or nested. Checked Heron fa
 
 ## SQLite on a real file
 
-In a new folder, [add the library](packages.md). It holds SQLite 3.50.4, the C library musl, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron) and its reviewed native bindings for Linux, Windows and Macs. Linux uses musl 1.2.4, the other two musl 1.2.5.
+In a new folder, [add the library](packages.md). It holds SQLite 3.50.4 with its FTS5 full-text search, the C library musl, the Heron runtime, the [driver](../packages/sqlite/src/sqlite.heron) and its reviewed native bindings for Linux, Windows and Macs. Linux uses musl 1.2.4, the other two musl 1.2.5.
 
 ```sh
 heron add github.com/sandersonstabo/heron sqlite
@@ -281,7 +281,7 @@ For an import, pass `execute_many` the rows and a function that makes a checked 
 
 The commands run in order in a savepoint. The first failure undoes the import and returns the error. A successful import commits only if there is no enclosing transaction. If SQLite itself interrupts the entire transaction or the driver cannot undo the import, the driver closes the connection. An empty list leaves the connection alone. Use `execute` for a query that returns rows.
 
-A connection keeps the eight most recently used statements. It resets them, clears all bindings and binds the new values on each use. An evicted statement is finalized, and closing the connection finalizes the rest. `execute` prepares, reads and finishes on the worker in one call for a small result. It fetches more batches for larger results. `prepare`, `step` and `finish` still give control over individual rows.
+A connection keeps the 128 most recently used statements. It resets them, clears all bindings and binds the new values on each use. An evicted statement is finalized, and closing the connection finalizes the rest. `execute` prepares, reads and finishes on the worker in one call for a small result. It fetches more batches for larger results. `prepare`, `step` and `finish` still give control over individual rows.
 
 The connection belongs to one worker, including finalization and close. The default busy timeout is zero. A lock conflict returns `Busy extended_code message`. Other SQLite errors give `Sqlite primary_code extended_code message`. A conversion error gives `Invalid message`. A failed query finishes its statement and returns `QueryError db error`. This includes syntax, constraint, busy and row conversion errors. The connection remains open. You can handle the error inside the task and use `db` again, including in a transaction if SQLite kept it open. An error opening or closing a connection, or a lost connection, gives a plain `DbError`.
 
@@ -362,7 +362,7 @@ npx vp test run --project tests tests/native/sqlite.test.ts tests/native/objects
 
 Review the manifest and objects and commit them with the sources. Retain the musl copyright notice when distributing them. The second test compares the C sources with the ones the objects were built from, and names the command to run when they differ.
 
-The two allocation flags apply only to the SQLite amalgamation. During a row read, the worker can reuse up to 32 freed blocks totaling at most 256 KiB per connection. This avoids repeatedly mapping temporary storage for `RETURNING` with musl. Other allocations use the system allocator. All retained blocks are freed at close.
+`HAVE_USLEEP` lets a connection wait milliseconds for a lock instead of whole seconds. The two allocation flags apply only to the SQLite amalgamation. During a row read, the worker can reuse up to 32 freed blocks totaling at most 256 KiB per connection. This avoids repeatedly mapping temporary storage for `RETURNING` with musl. Other allocations use the system allocator. All retained blocks are freed at close.
 
 ## Use a driver entry point
 

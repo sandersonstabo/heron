@@ -100,7 +100,7 @@ sqlite() {
   local flags=(-nostdinc -isystem "$headers" -isystem "$(gcc -print-file-name=include)" -I"$SQLITE" -I../../src/native -Isrc
     -fno-pic -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables)
   cp "$MUSL/usr/lib/$musl/crt1.o" "$MUSL/usr/lib/$musl/libc.a" vendor/
-  gcc -O2 -fno-pie -nostdinc -isystem "$headers" -isystem "$(gcc -print-file-name=include)" -DSQLITE_OMIT_LOAD_EXTENSION \
+  gcc -O2 -fno-pie -nostdinc -isystem "$headers" -isystem "$(gcc -print-file-name=include)" -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_ENABLE_FTS5 -DHAVE_USLEEP=1 \
     -Dmalloc=heron_sqlite_malloc -Dfree=heron_sqlite_free -c "$SQLITE/sqlite3.c" -o vendor/sqlite3.o
   gcc -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" -c src/sqlite.c -o vendor/sqlite.o
   "$work/freeze" $musl vendor/runtime.hni runtime crt1.o libc.a -- gcc -nostdinc -isystem "$headers" > "$work/pins"
@@ -108,7 +108,7 @@ sqlite() {
   local processor
   for processor in x86_64 aarch64; do
     libc "$processor"
-    clang "${portable[@]}" -O2 -w -DSQLITE_OMIT_LOAD_EXTENSION -Dmalloc=heron_sqlite_malloc -Dfree=heron_sqlite_free \
+    clang "${portable[@]}" -O2 -w -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_ENABLE_FTS5 -DHAVE_USLEEP=1 -Dmalloc=heron_sqlite_malloc -Dfree=heron_sqlite_free \
       -c "$SQLITE/sqlite3.c" -o "vendor/$processor/sqlite3.o"
     clang "${portable[@]}" -std=c11 -O2 -Wall -Wextra -Werror -I"$SQLITE" -I../../src/native -Isrc -c src/sqlite.c -o "vendor/$processor/sqlite.o"
     llvm-strip --strip-debug "vendor/$processor"/sqlite*.o
