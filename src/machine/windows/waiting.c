@@ -5,9 +5,9 @@ typedef struct { Handle process, thread; uint32_t number, thread_number; } Start
 typedef struct { char *shown, *view; } View;
 typedef struct { Handle handle, group; uint32_t number; } Born;
 
-typedef struct { Word streams[3], group, niceness; } Manner;
+typedef struct { Word streams[3], group, niceness, outlives; } Manner;
 
-static const Manner usual_manner = {{-1, -1, -1}, -1, 0};
+static const Manner usual_manner = {{-1, -1, -1}, -1, 0, 0};
 
 #define PENDING 997
 #define FOREVER 0xFFFFFFFF
@@ -889,7 +889,7 @@ static Word program_started(char **words, char **variables, const char *folder, 
   result = program_begun(words, variables, folder, streams, priority_for(manner->niceness), &started);
   for (int i = 0; i < 3; i++) if (streams[i]) CloseHandle(streams[i]);
   if (!result) {
-    AssignProcessToJobObject(children(), started.process);
+    if (!manner->outlives) AssignProcessToJobObject(children(), started.process);
     if (group && !AssignProcessToJobObject(group, started.process)) {
       result = failure();
       TerminateProcess(started.process, KILLED | 9);

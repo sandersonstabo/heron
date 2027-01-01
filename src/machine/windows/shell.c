@@ -1207,6 +1207,15 @@ static Word memory_facts(Word *to) {
   return 0;
 }
 
+static Word flushed(Word number) {
+  uint32_t info[13];
+  File *file = file_at(number);
+  if (!file) return BADF;
+  if (FlushFileBuffers(file->handle)) return 0;
+  Word why = failure();
+  return why == ACCES && GetFileInformationByHandle(file->handle, info) && info[0] & 16 ? 0 : why;
+}
+
 static Word resized(Word number, Word size) {
   File *file = file_at(number);
   if (!file) return BADF;
@@ -1307,7 +1316,7 @@ Word heron_answer(Frame *f) {
     case 60: thread_left();
     case 61: return ended((uint32_t)f->rdi, (uint32_t *)f->rsi, f->rdx);
     case 62: return f->rdi < 0 ? group_signalled((uint32_t)-f->rdi, f->rsi) : signalled((uint32_t)f->rdi, f->rsi);
-    case 74: case 75: { File *file = file_at(f->rdi); return !file ? BADF : FlushFileBuffers(file->handle) ? 0 : failure(); }
+    case 74: case 75: return flushed(f->rdi);
     case 72: return file_control(f->rdi, f->rsi, f->rdx);
     case 73: return file_locked(f->rdi, f->rsi);
     case 77: return resized(f->rdi, f->rsi);
