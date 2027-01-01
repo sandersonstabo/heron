@@ -231,6 +231,7 @@ test.skipIf(distribution === "").each(["debug", "release"])("scripts share one c
     `after a stopped holder: ${after}`,
     ...(refusal === "" ? [] : [`refused: ${refusal}`]),
     `once more: ${later}`,
+    `settings: ${refusal === "" ? "1" : refusal}`,
     "closed: the shared connection is closed",
     "",
   ].join("\n");

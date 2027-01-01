@@ -25,6 +25,8 @@
   that relative paths start from.
 - `http.ask_stream` gives an answer as soon as its head arrives and then its
   body piece by piece, for event streams and downloads too large to hold.
+- `open_shared_with` in the SQLite package gives a shared connection settings
+  that also hold after it had to open the file again.
 - The SQLite reader checks nearly every statement SQLite has: `WITH RECURSIVE`,
   unions, subqueries, windows, `CASE`, `CAST`, JSON functions, upserts,
   `UPDATE … FROM`, full-text search and views. A column is no longer a `Maybe`
