@@ -49,6 +49,8 @@
   that of another child, and `signal_group` signals the whole group. A
   `Command` also takes a `niceness` and files the child writes itself before
   the program starts, such as `cgroup.procs`.
+- A `Mailbox` carries values between running scripts. `post` never waits, and
+  `letters` waits for the first one and gives all that have arrived.
 - `first_ended` waits for whichever of several started scripts ends first, so
   one loop can react to input, a deadline and a child without polling.
 - A script step without its sign now says which one it needs and shows the

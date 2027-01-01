@@ -430,6 +430,56 @@ next_tick : ℤ × ℤ × List (ℤ × ℤ × Running ℤ) × List (ℤ × ℤ �
     ).toMatchObject({ status: 0, stdout: `${201 * 6000 + 3 * 20100}\n`, stderr: "" });
   });
 
+  test("a mailbox keeps every letter in order, wakes its reader and loses nothing when a reader is stopped", () => {
+    expect(ran(`main : List Text → Task 𝟙 ✗ Text needs sleep, print
+  _ ⇒
+    box     ← mailbox ()
+    ← post box 1
+    ← post box 2
+    early   ← letters box
+    _       ← start (senders_to box 3)
+    total   ← heard box 0 0
+    late    ← start (letters box)
+    idle    ← ended_within late 20
+    ← post box 9
+    all     ← wait late ▷ (✗ Fault _ ↦ [])
+    stopped ← start (letters box)
+    _       ← ended_within stopped 1
+    ← stop stopped
+    ← post box 7
+    kept    ← letters box
+    none    ← letters_within box 20
+    waiting ← start (letters_within box 5000)
+    _       ← ended_within waiting 1
+    ← post box 4
+    some    ← wait waiting ▷ (✗ Fault _ ↦ [])
+    ← shown early ⧺ " " ⧺ decimal total ⧺ " " ⧺ (idle ▷ (True ↦ "early"; False ↦ "waited")) ⧺ " " ⧺ shown all ⧺ " " ⧺ shown kept ⧺ " [" ⧺ shown none ⧺ "] " ⧺ shown some ⧺ "\\n" @ print
+
+shown : List ℤ → Text
+  ns ↦ join (map ns decimal) ","
+
+senders_to : Mailbox ℤ × ℤ → Task 𝟙 needs sleep
+  box, 0 ⇒ ! ()
+  box, n ⇒
+    one ← start (sending box n 1000)
+    ← senders_to box (n - 1)
+    ⇒ wait one ▷ (✗ _ ↦ ())
+
+sending : Mailbox ℤ × ℤ × ℤ → Task 𝟙 needs sleep
+  _, _, 0 ⇒ ! ()
+  box, who, left ⇒
+    ← post box who
+    ← left mod 100 = 0 ▷ (True ↦ who @ sleep; False ↦ answer ())
+    ⇒ sending box who (left - 1)
+
+heard : Mailbox ℤ × ℤ × ℤ → Task ℤ
+  _, 3000, total ⇒ ! total
+  box, count, total ⇒
+    found ← letters box
+    ⇒ heard box (count + #found) (fold found total (a, b ↦ a + b))
+`)).toMatchObject({ status: 0, stdout: "1,2 6000 waited 9 7 [] 4\n", stderr: "" });
+  });
+
   test("a cancelled checkout frees its place and closing a reservoir wakes waiters", () => {
     expect(
       ran(`main : List Text → Task 𝟙 needs sleep, print

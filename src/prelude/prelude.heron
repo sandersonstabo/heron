@@ -8,13 +8,13 @@ gives aside, Reservoir, Checkout, reservoir, borrow_connection, return_connectio
     Watcher, write_bytes, read_bytes, input_bytes, print_bytes, write_program, scratch, discard,
     Channel ⊎, channel, watcher, watch, changed, ended, print, report, read, write, folder, here,
     remove, now, sleep, line, run, listen, accept, connect, receive, send, receive_bytes,
-    send_bytes, close, ended_within, first_ended, Held, system_environment_text,
-    system_nonblocking_end, system_restarted, system_writing, system_written, system_closed,
-    system_executable, system_close, system_hold_output, system_hold, system_hold_process,
-    system_file_behind, system_ready, system_ready_within, system_release, system_connection,
-    system_connection_held, system_listener, system_listener_held, system_file_error,
-    system_net_error, system_number_in, system_little_bytes, system_starts_letter,
-    system_tells_change, system_full_line
+    send_bytes, close, ended_within, first_ended, Mailbox, mailbox, post, letters, letters_within,
+    Held, system_environment_text, system_nonblocking_end, system_restarted, system_writing,
+    system_written, system_closed, system_executable, system_close, system_hold_output, system_hold,
+    system_hold_process, system_file_behind, system_ready, system_ready_within, system_release,
+    system_connection, system_connection_held, system_listener, system_listener_held,
+    system_file_error, system_net_error, system_number_in, system_little_bytes,
+    system_starts_letter, system_tells_change, system_full_line
 
 Bool    = False ⊎ True
 Byte    = 0‥255
@@ -714,6 +714,9 @@ Plan        = Done Any
             ⊎ UntilBy ℤ ℤ ℤ
             ⊎ AwaitBy Cell ℤ
             ⊎ AwaitFirst (List Cell)
+            ⊎ OpenTray
+            ⊎ Post Tray Any
+            ⊎ Collect Tray (Maybe ℤ)
             ⊎ Pause ℤ
             ⊎ Own Resource
             ⊎ Reach Held
@@ -733,12 +736,15 @@ Stand       = Stand Text (Any → Plan ✗ Any)
 Thread      = Thread ℤ ℤ Cell (List Frame) (List Stand)
 Progress    = Working ℤ Bool ⊎ Over Plan ⊎ Seen Plan
 Cell        = Cell (Array Progress)
+Tray        = Tray ℤ (Array (List Any))
+Mailbox A   = Mailbox Tray
 Ready       = Ready Thread Plan
 Reason      = OnStore ℤ
             ⊎ Fallen
             ⊎ OnCell ℤ
             ⊎ OnCellBy ℤ ℤ
             ⊎ OnCells (List ℤ) (List Cell)
+            ⊎ OnTray Tray (Maybe ℤ)
             ⊎ OnFile ℤ ℤ
             ⊎ OnFileBy ℤ ℤ ℤ
             ⊎ OnTime ℤ
@@ -761,6 +767,15 @@ set_cell : Cell × Progress → 𝟙
 
 changed_cell : Array Progress¹ → Array Progress
   a ↦ freeze a
+
+lying_in : Tray → List Any
+  Tray _ held ↦ item_at held 0
+
+set_tray : Tray × List Any → 𝟙
+  Tray _ held, found ↦ ()   where _ = changed_tray (put_at (system_as held) 0 found)
+
+changed_tray : Array (List Any)¹ → Array (List Any)
+  held ↦ freeze held
 
 stepped : Due → Plan
   Due f x ↦ f x ▷ (t ↦ t; ✗ e ↦ Failed e)
@@ -998,6 +1013,14 @@ step : Thread × Plan × World → World
   thread, AwaitFirst cells, world          ↦ place_ended cells 0 ▷ (
       None  ↦ waits thread (OnCells (flatten_all (map cells working_number)) cells) world;
       place ↦ again thread (done place) world)
+  thread, OpenTray, World ready back waiting handles next ticks kept  ↦
+      again thread (done (Tray next (system_as (array 1 []))))
+          (World ready back waiting handles (next + 1) ticks kept)
+  thread, Post tray letter, world          ↦ again thread (done ()) (delivered tray world)
+      where _ = set_tray tray (letter ∷ lying_in tray)
+  thread, Collect tray until, world        ↦ lying_in tray ▷ (
+      []    ↦ waits thread (OnTray tray until) world;
+      found ↦ again thread (done (reverse found)) world where _ = set_tray tray [])
   thread, Pause time, world                ↦ waits thread (OnTime (clock 1 + larger time 0)) world
   Thread id parent cell frames stands, Own resource,
       World ready back waiting handles next ticks kept  ↦
@@ -1023,6 +1046,24 @@ step : Thread × Plan × World → World
   thread, Keep t, World ready back waiting handles next ticks _  ↦
       again thread (done ()) (World ready back waiting handles next ticks t)
   _, _, Finished result                    ↦ Finished result
+
+delivered : Tray × World → World
+  tray, World ready back waiting handles next ticks kept  ↦ has_any woken ▷ (
+      False ↦ World ready back waiting handles next ticks kept;
+      True  ↦ World ready
+          (map woken (Waiting thread reason _ ↦ Ready thread (Collect tray (deadline reason)))
+              ⧺ back)
+          (keep waiting (w ↦ ¬ is_at tray w)) handles next ticks kept)
+      where woken = keep waiting (w ↦ is_at tray w)
+  _, Finished result  ↦ Finished result
+
+deadline : Reason → Maybe ℤ
+  OnTray _ until  ↦ until
+  _               ↦ None
+
+is_at : Tray × Waiting → Bool
+  Tray id _, Waiting _ (OnTray (Tray other _) _) _  ↦ id = other
+  _, _  ↦ False
 
 place_ended : List Cell × ℤ → Maybe ℤ
   [], _             ↦ None
@@ -1463,10 +1504,11 @@ polled : World × ℤ → World
                 Waiting _ (OnFileBy file events _) _ ↦ [(file, events)];
                 _ ↦ [])),
             times    = flatten_all (map waiting (
-                Waiting _ (OnTime time) _       ↦ [time];
-                Waiting _ (OnFileBy _ _ time) _ ↦ [time];
-                Waiting _ (OnCellBy _ time) _   ↦ [time];
-                _                               ↦ [])),
+                Waiting _ (OnTime time) _          ↦ [time];
+                Waiting _ (OnFileBy _ _ time) _    ↦ [time];
+                Waiting _ (OnCellBy _ time) _      ↦ [time];
+                Waiting _ (OnTray _ (Some time)) _ ↦ [time];
+                _ ↦ [])),
             now      = clock 1,
             asked    = system_pack
                 (flatten_all
@@ -1485,10 +1527,11 @@ polled : World × ℤ → World
                 OnFileBy file _ _ ↦ find_number woken file ≠ None;
                 _                 ↦ False),
             is_late  = (
-                OnTime time       ↦ time ≤ after;
-                OnFileBy _ _ time ↦ time ≤ after;
-                OnCellBy _ time   ↦ time ≤ after;
-                _                 ↦ False),
+                OnTime time          ↦ time ≤ after;
+                OnFileBy _ _ time    ↦ time ≤ after;
+                OnCellBy _ time      ↦ time ≤ after;
+                OnTray _ (Some time) ↦ time ≤ after;
+                _                    ↦ False),
             is_woken = (Waiting _ reason _ ↦ is_ready reason ∨ is_late reason)
   Finished result, _  ↦ Finished result
 
@@ -1498,6 +1541,7 @@ woken_answer : Reason × Cell × Bool → Plan
       _           ↦ Retired where _ = collect False)
   OnFileBy _ _ _, _, in_time    ↦ done in_time
   OnCellBy _ _, _, _            ↦ done False
+  OnTray _ _, _, _              ↦ done []
   _, _, _                       ↦ done ()
 
 nothing_left : ℤ × World → World
@@ -1802,6 +1846,20 @@ ended_within : ∀ A. Running A × ℤ → Task Bool
 first_ended : ∀ A. List (Running A) → Task (Maybe ℤ)
   []       ⇒ ! None
   running  ⇒ ⇒ raw (AwaitFirst (map running (r ↦ system_as r)))
+
+mailbox : ∀ A. 𝟙 → Task (Mailbox A)
+  () ⇒
+    tray ← raw OpenTray
+    ! Mailbox tray
+
+post : ∀ A. Mailbox A × A → Task 𝟙
+  Mailbox tray, letter ⇒ ⇒ raw (Post tray (system_as letter))
+
+letters : ∀ A. Mailbox A → Task (List A)
+  Mailbox tray ⇒ ⇒ raw (Collect tray None)
+
+letters_within : ∀ A. Mailbox A × ℤ → Task (List A)
+  Mailbox tray, time ⇒ ⇒ raw (Collect tray (Some (clock 1 + larger time 0)))
 
 system_hold_output : Text × ℤ → Task Held
   path, file ⇒ ⇒ raw (Own (Writable path file))
