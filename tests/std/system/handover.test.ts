@@ -59,3 +59,17 @@ test("taking a listener from an input that is none is refused", () => {
   const program = build_text(source, "build");
   expect(run(program, "words", "second").status).not.toBe(0);
 });
+
+const leaving = `use std/system/process
+
+main : List Text → Task 𝟙 ✗ Text needs start_process, print
+  words ⇒
+    _ ← ((command ["sh", "-c", "sleep 0.5; echo here"]) {outlives = words = ["outlives"]}) @ start_process ▷ (✗ e ✗ explained e)
+    ! ()
+`;
+
+test.runIf(process.platform === "linux")("a child ends with its parent unless it outlives it", () => {
+  const program = build_text(leaving, "build");
+  expect(run(program, "", "outlives").stdout).toBe("here\n");
+  expect(run(program, "", "stays").stdout).toBe("");
+});
