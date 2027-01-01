@@ -111,7 +111,7 @@ typedef struct { Word rax, rbx, rcx, rdx, rsi, rdi, r8, r9, r10, r11, r12, r13, 
 typedef enum { Free, Plain, Console, Pipe, Folder, Memory, Unmade, Counter, Program, Socket, Signals, Watch, Scratch } Kind;
 typedef struct { uint64_t internal[2]; uint64_t place; Handle event; } Overlapped;
 typedef struct { Handle folder; Overlapped work; uint32_t room[4096]; } Watched;
-typedef struct { Handle handle; Kind kind; int appends, restart; uint32_t held; char holds[4]; char *memory; Word size, at; int quiet, overlaps, asked, family, partner, ended, deaf, passes; Overlapped work; uint64_t count; Watched *folders[64]; int folder_count; Handle folder_lock; } File;
+typedef struct { Handle handle; Kind kind; int appends, restart; uint32_t held; char holds[4]; char *memory; Word size, at; int quiet, overlaps, asked, family, partner, ended, deaf, passes, duplex; Overlapped work, asking; uint64_t count; Watched *folders[64]; int folder_count; Handle folder_lock; } File;
 typedef struct { char *start; size_t length; } Region;
 
 void heron_enter(void *, void *);

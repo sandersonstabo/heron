@@ -103,6 +103,77 @@ static File *socket_at(Word number) {
 }
 static uint64_t socket_of(File *file) { return (uint64_t)file->handle; }
 
+static Word special_read(Word, File *, char *, Word);
+static Word special_write(Word, File *, const char *, Word);
+
+static File *duplex_at(Word number) {
+  File *file = file_at(number);
+  return file && file->kind == Pipe && file->duplex ? file : 0;
+}
+static Overlapped *asking_of(File *file) { return file->duplex ? &file->asking : &file->work; }
+
+static int names_pipe(const char *path) {
+  const char *start = "\\\\.\\pipe\\";
+  while (*start) if (*path++ != *start++) return 0;
+  return 1;
+}
+
+static Word pipe_joined(File *file, const char *path, Word size) {
+  Wide name[128];
+  Word length = 0;
+  while (length < size && length < 127 && path[length]) name[length] = (unsigned char)path[length], length++;
+  name[length] = 0;
+  Handle handle = CreateFileW(name, 0x0012019B, 0, 0, 3, 0x40110000, 0);
+  if (handle == INVALID) return GetLastError() == 231 ? -111 : failure();
+  net.closesocket(socket_of(file));
+  file->handle = handle;
+  file->overlaps = file->duplex = file->quiet = 1;
+  file->work.event = CreateEventW(0, 1, 1, 0);
+  file->asking.event = CreateEventW(0, 1, 0, 0);
+  file->kind = Pipe;
+  return 0;
+}
+
+static Word pipe_owner(File *file, char *to, int *size) {
+  static uint32_t (*owner_of)(Handle, int, uint32_t, void **, void *, void *, void *, void **);
+  static int (*token_of)(Handle, uint32_t, Handle *);
+  static int (*told_of)(Handle, int, void *, uint32_t, uint32_t *);
+  static int (*same)(void *, void *);
+  static int (*is_known)(void *, int);
+  static int (*server_of)(Handle, uint32_t *);
+  static void *(*freed)(void *);
+  if (*size < 12) return INVAL;
+  if (!freed) {
+    Handle rights = LoadLibraryExW(u"advapi32.dll", 0, 0x800), kernel = LoadLibraryExW(u"kernel32.dll", 0, 0x800);
+    if (!rights || !kernel) return NOSYS;
+    owner_of = GetProcAddress(rights, "GetSecurityInfo");
+    token_of = GetProcAddress(rights, "OpenProcessToken");
+    told_of = GetProcAddress(rights, "GetTokenInformation");
+    same = GetProcAddress(rights, "EqualSid");
+    is_known = GetProcAddress(rights, "IsWellKnownSid");
+    server_of = GetProcAddress(kernel, "GetNamedPipeServerProcessId");
+    if (!owner_of || !token_of || !told_of || !same || !is_known || !server_of) return NOSYS;
+    freed = GetProcAddress(kernel, "LocalFree");
+    if (!freed) return NOSYS;
+  }
+  void *owner = 0, *described = 0;
+  Handle token;
+  uint64_t user[64];
+  uint32_t used, *told = (uint32_t *)to;
+  if (owner_of(file->handle, 6, 1, &owner, 0, 0, 0, &described) || !owner) return ACCES;
+  touched(to, 12);
+  told[1] = told[2] = 65534;
+  if (is_known(owner, 22)) told[1] = told[2] = 0;
+  else if (token_of(GetCurrentProcess(), 8, &token)) {
+    if (told_of(token, 1, user, sizeof user, &used) && same(*(void **)user, owner)) told[1] = told[2] = 1000;
+    CloseHandle(token);
+  }
+  freed(described);
+  if (!server_of(file->handle, &told[0])) told[0] = 0;
+  *size = 12;
+  return 0;
+}
+
 static Word socket_kept(uint64_t made, int family, int kind) {
   uint32_t on = 1, off = 0, done;
   net.ioctlsocket(made, (long)0x8004667E, &on);
@@ -141,6 +212,7 @@ static Word connected(Word number, const char *place, Word size) {
   Address address;
   if (!file) return BADF;
   if (!address_taken(place, size, &address)) return INVAL;
+  if (address.family == 1 && names_pipe(place + 2)) return pipe_joined(file, place + 2, size - 2);
   if (net.connect(socket_of(file), &address, (int)size) == 0) return 0;
   int why = net.WSAGetLastError();
   return why == 10035 ? -115 : network_reason(why);
@@ -172,6 +244,7 @@ static Word accepted(Word number) {
 static Word sent(Word number, const char *from, Word size, const char *place, Word place_size) {
   File *file = socket_at(number);
   Address address;
+  if (duplex_at(number)) return special_write(number, duplex_at(number), from, size);
   if (!file) return BADF;
   if (place && !address_taken(place, place_size, &address)) return INVAL;
   touched(from, size);
@@ -183,6 +256,7 @@ static Word heard(Word number, char *to, Word room, char *place, int *place_room
   File *file = socket_at(number);
   Address address;
   int size = sizeof address;
+  if (duplex_at(number)) return special_read(number, duplex_at(number), to, room);
   if (!file) return BADF;
   touched(to, room);
   int count = net.recvfrom(socket_of(file), to, (int)room, 0, place ? &address : 0, place ? &size : 0);
@@ -203,6 +277,10 @@ static Word listening_ended(File *file) {
 
 static Word shut(Word number, Word how) {
   File *file = socket_at(number);
+  if (duplex_at(number)) {
+    if (how != 1) duplex_at(number)->deaf = 1, SetEvent(duplex_at(number)->asking.event);
+    return 0;
+  }
   int listens = 0, size = sizeof listens;
   if (file && !file->ended && !net.getsockopt(socket_of(file), 0xFFFF, 2, (char *)&listens, &size) && listens) return listening_ended(file);
   Address other;
@@ -256,6 +334,7 @@ static Word option_set(Word number, Word level, Word name, const char *value, Wo
 
 static Word option_read(Word number, Word level, Word name, char *value, int *size) {
   File *file = socket_at(number);
+  if (duplex_at(number)) return level == 1 && name == 17 ? pipe_owner(duplex_at(number), value, size) : level == 1 && name == 4 ? (*(int *)value = 0) : -92;
   if (!file) return BADF;
   int fault = level == 1 && name == 4;
   if (!option_known(&level, &name)) return -92;
@@ -343,7 +422,8 @@ static uint32_t pipe_watched(void *given) {
 
 static int pipe_readable(File *file) {
   uint32_t ready = 0;
-  if (file->asked && WaitForSingleObject(file->work.event, 0) != 0) return 0;
+  if (file->deaf) return 1;
+  if (file->asked && WaitForSingleObject(asking_of(file)->event, 0) != 0) return 0;
   file->asked = 0;
   return !PeekNamedPipe(file->handle, 0, 0, 0, &ready, 0) || ready > 0;
 }
@@ -351,15 +431,16 @@ static int pipe_readable(File *file) {
 static void pipe_asked(File *file) {
   uint32_t done;
   if (file->asked) return;
-  if (!file->work.event) file->work.event = CreateEventW(0, 1, 0, 0);
-  ResetEvent(file->work.event);
+  Overlapped *asking = asking_of(file);
+  if (!asking->event) asking->event = CreateEventW(0, 1, 0, 0);
+  ResetEvent(asking->event);
   file->asked = 1;
   if (file->overlaps) {
-    Handle event = file->work.event;
-    memset(&file->work, 0, sizeof file->work);
-    file->work.event = event;
+    Handle event = asking->event;
+    memset(asking, 0, sizeof *asking);
+    asking->event = event;
     static char none;
-    if (ReadFile(file->handle, &none, 0, &done, &file->work) || GetLastError() != PENDING) SetEvent(event);
+    if (ReadFile(file->handle, &none, 0, &done, asking) || GetLastError() != PENDING) SetEvent(event);
   } else {
     Handle thread = CreateThread(0, 65536, pipe_watched, file, 0x10000, 0);
     if (thread) CloseHandle(thread);
@@ -427,14 +508,15 @@ static Word special_read(Word number, File *file, char *to, Word room) {
   }
   switch (file->kind) {
     case Pipe:
+      if (file->deaf) return 0;
       if (file->quiet && !pipe_readable(file)) return AGAIN;
-      if (file->asked) WaitForSingleObject(file->work.event, FOREVER), file->asked = 0;
+      if (file->asked) WaitForSingleObject(asking_of(file)->event, FOREVER), file->asked = 0;
       if (file->overlaps) {
         Overlapped work = {{0, 0}, 0, CreateEventW(0, 1, 0, 0)};
         int good = ReadFile(file->handle, to, (uint32_t)room, &done, &work) || (GetLastError() == PENDING && GetOverlappedResult(file->handle, &work, &done, 1));
         uint32_t why = good ? 0 : GetLastError();
         CloseHandle(work.event);
-        return good ? done : why == 109 ? 0 : IO;
+        return good ? done : why == 109 || why == 233 ? 0 : IO;
       }
       if (ReadFile(file->handle, to, (uint32_t)room, &done, 0)) return done;
       return GetLastError() == 109 ? 0 : failure();
@@ -506,11 +588,14 @@ static void let_go(File *file) {
   uint32_t done;
   if (file->kind == Unmade && file->partner) files[file->partner > 0 ? file->partner - 1 : -file->partner - 1].partner = 0;
   if (file->kind == Pipe && file->overlaps) {
+    Overlapped *asking = asking_of(file);
+    if (file->size && file->duplex) CancelIoEx(file->handle, &file->work);
     if (file->size) GetOverlappedResult(file->handle, &file->work, &done, 1);
-    if (file->asked && WaitForSingleObject(file->work.event, 0) != 0) {
-      CancelIoEx(file->handle, &file->work);
-      WaitForSingleObject(file->work.event, FOREVER);
+    if (file->asked && WaitForSingleObject(asking->event, 0) != 0) {
+      CancelIoEx(file->handle, asking);
+      GetOverlappedResult(file->handle, asking, &done, 1);
     }
+    if (file->duplex) CloseHandle(asking->event);
     CloseHandle(file->work.event);
   }
   if (file->kind == Scratch)
@@ -605,7 +690,11 @@ static int waits_on(Asked *asked, Word count, Handle *to, int *more) {
       if (file->kind == Watch) one = file->folders[j]->work.event;
       if (file->kind == Pipe) {
         if (asked[i].wanted & 1) pipe_asked(file);
-        one = file->work.event;
+        one = asked[i].wanted & 4 || !file->duplex ? file->work.event : 0;
+        if (file->duplex && asked[i].wanted & 1) {
+          if (used == 62) { *more = 1; return used; }
+          to[used++] = file->asking.event;
+        }
       }
       if (!one) continue;
       if (used == 63) { *more = 1; return used; }

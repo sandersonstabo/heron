@@ -123,6 +123,13 @@ static Word option_set(int number, Word level, Word name, const char *value, uin
 
 static Word option_read(int number, Word level, Word name, char *value, uint32_t *size) {
   int fault = level == 1 && name == 4;
+  if (level == 1 && name == 17) {
+    uint32_t *told = (uint32_t *)value;
+    if (*size < 12) return INVAL;
+    told[0] = 0;
+    *size = 12;
+    return answer(getpeereid(number, &told[1], &told[2]));
+  }
   if (!option_known(&level, &name)) return -92;
   if (getsockopt(number, (int)level, (int)name, value, size)) return answer(-1);
   if (fault && *(int *)value) *(int *)value = (int)-linux_reason(*(int *)value);
