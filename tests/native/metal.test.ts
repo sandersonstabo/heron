@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
 import { compiler, new_path, run, write_files } from "../heron.ts";
-import { converted, corner_cases, samples, words } from "./vulkan/expected.ts";
+import { answers, converted, filtered_row, rows_of, weighted_pixel, corner_cases, samples, words } from "./vulkan/expected.ts";
 import { read } from "./vulkan/project.ts";
 
 const everywhere = (name: string) => read("tests/native/vulkan/" + name).replaceAll('compile "vs"', 'compile_everywhere "vs"');
@@ -16,6 +16,10 @@ const project = () => {
     "limits.wgsl": read("tests/native/vulkan/limits.wgsl"),
     "samples.heron": everywhere("samples.heron"),
     "layers.wgsl": read("tests/native/vulkan/layers.wgsl"),
+    "control.heron": everywhere("control.heron").replace("source : Texture", "source : Page"),
+    "control.wgsl": read("tests/native/vulkan/control.wgsl"),
+    "shared.wgsl": read("tests/native/vulkan/shared.wgsl"),
+    "mixed.wgsl": read("tests/native/vulkan/mixed.wgsl"),
   });
   Effect.runSync(Effect.try(() => symlinkSync(resolve("packages"), join(root, "packages"))));
   return root;
@@ -40,6 +44,14 @@ describe.each(["debug", "release"])("Metal in a %s build", (profile) => {
     ["arithmetic", corner_cases],
   ] as const)("each lane matches the bits that Vulkan gives for %s", (name, expected) => {
     expect(words(picture(name))).toEqual(expected);
+  });
+
+  test.runIf(process.platform === "darwin").each([
+    ["control", "loops, changing indices, bits and comparisons of vectors give their WGSL answers", answers],
+    ["filtered", "a sampler mixes neighbouring texels and repeats the edge", filtered_row],
+    ["weighted", "a second colour weighs what is already there in each channel", weighted_pixel],
+  ] as const)("%s: %s", (name, _, expected) => {
+    expect(rows_of(picture(name))).toEqual(expected);
   });
 
   test.runIf(process.platform === "darwin")("reads across all four edges of two textures give the original texels", () => {

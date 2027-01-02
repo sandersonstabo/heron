@@ -37,6 +37,9 @@
     X(vkDestroyFramebuffer) \
     X(vkCreateShaderModule) \
     X(vkDestroyShaderModule) \
+    X(vkGetPhysicalDeviceFeatures) \
+    X(vkCreateSampler) \
+    X(vkDestroySampler) \
     X(vkCreateDescriptorSetLayout) \
     X(vkDestroyDescriptorSetLayout) \
     X(vkCreateDescriptorPool) \
@@ -83,7 +86,7 @@ typedef struct {
 } Mapping;
 
 typedef struct {
-    uint32_t instances, stride, attributes, uniform_binding, uniform_size, images, components;
+    uint32_t instances, stride, attributes, uniform_binding, uniform_size, images, components, samplers, weighted;
 } Layout;
 
 typedef struct program {
@@ -114,7 +117,8 @@ struct renderer {
     VkExtent2D extent;
     VkFormat format;
     VkSampleCountFlagBits samples;
-    bool multisample;
+    bool multisample, two_sources;
+    VkSampler smooth;
     Target colour, resolved;
     Mapping pixels, stream;
     uint32_t allocations;

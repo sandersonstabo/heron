@@ -170,6 +170,7 @@ names=("$@")
 [ $# -gt 0 ] || names=(fonts sqlite wayland vulkan metal)
 "${HERON_COMPILER:-$root/build/heron}" build --profile=release "$root/src/native/freeze.heron" "$work/freeze"
 for name in "${names[@]}"; do
+  rm -f "$work/pins"
   case "$name" in
     fonts | sqlite | wayland | vulkan | metal) (cd "$root/packages/$name" && "$name") ;;
     *) echo "a library with native objects is fonts, sqlite, wayland, vulkan or metal, and \`$name\` is none of them" >&2; exit 1 ;;

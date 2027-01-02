@@ -1,6 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 #pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
 #pragma clang diagnostic ignored "-Wparentheses-equality"
 
 template <int size> struct gap { uchar bytes[size]; };
@@ -31,6 +32,10 @@ template <typename T> static inline T bounded(T x, T low, T high) { return min(m
 template <typename T> static inline T chosen(T no, T yes, bool test) { return test ? yes : no; }
 template <typename T, int n> static inline vec<T, n> chosen(vec<T, n> no, vec<T, n> yes, vec<bool, n> test) { return select(no, yes, test); }
 
+static inline float reach(float x) { return abs(x); }
+template <int n> static inline float reach(vec<float, n> x) { return length(x); }
+template <typename T> static inline float apart(T a, T b) { return reach(a - b); }
+
 #define CONVERSIONS(N) \
   static inline int##N signed_of(float##N x) { return int##N(select(clamp(x, float##N(-2147483648.0f), float##N(2147483520.0f)), float##N(0.0f), isnan(x))); } \
   static inline int##N signed_of(int##N x) { return x; } \
@@ -47,3 +52,9 @@ static inline float4 texel(texture2d<float> image, int2 at, int level) {
   int2 end = int2(image.get_width(), image.get_height());
   return all(at >= int2(0)) && all(at < end) ? image.read(uint2(at), level) : float4(0.0f);
 }
+
+static inline float4 filtered(texture2d<float> image, sampler way, float2 at, float depth) { return image.sample(way, at, level(depth)); }
+
+static inline uint within(uint at, uint size) { return min(at, size - 1u); }
+template <typename T, int size, typename I> static inline uint inside(vec<T, size>, I at) { return within(uint(at), uint(size)); }
+template <typename T, size_t size, typename I> static inline uint inside(array<T, size>, I at) { return within(uint(at), uint(size)); }

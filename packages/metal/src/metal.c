@@ -8,7 +8,8 @@
 #include <string.h>
 
 typedef enum { End, Pipeline, Texture, Write, Drop, Pass, Draw, Copy, Read } step;
-typedef struct { uint32_t source; bool blends; word format; id by_row[2]; } program;
+typedef enum { Covering, Over, Weighted } blending;
+typedef struct { uint32_t source, blend; word format; id by_row[2]; } program;
 typedef struct { id texture; word format; uint32_t width, height; } image;
 typedef struct { word x, y, z; } origin;
 typedef struct { word width, height, depth; } size3;
@@ -106,13 +107,13 @@ static int add_library(run *r) {
     return g->libraries[slot] ? 0 : told(problem, "Metal refused a shader");
 }
 
-static program *program_for(gpu *g, uint32_t source, bool blends, word format) {
+static program *program_for(gpu *g, uint32_t source, uint32_t blend, word format) {
     for (uint32_t i = 0; i < g->program_count; i++)
-        if (g->programs[i].format == format && g->programs[i].source == source && g->programs[i].blends == blends) return g->programs + i;
+        if (g->programs[i].format == format && g->programs[i].source == source && g->programs[i].blend == blend) return g->programs + i;
     uint32_t slot = 0;
     while (slot < g->program_count && g->programs[slot].format) slot++;
     if (!grown((void **)&g->programs, &g->program_count, slot, sizeof(program))) return NULL;
-    g->programs[slot] = (program){source, blends, format, {NULL, NULL}};
+    g->programs[slot] = (program){source, blend, format, {NULL, NULL}};
     return g->programs + slot;
 }
 
@@ -120,8 +121,8 @@ static id function_named(id library, const char *name) {
     return CALLED(id, id)(library, SELECTOR("newFunctionWithName:"), string_from(name, strlen(name)));
 }
 
-static id pipeline_for(gpu *g, uint32_t source, bool blends, word format, bool instances) {
-    program *p = source < g->library_count && g->libraries[source] ? program_for(g, source, blends, format) : NULL;
+static id pipeline_for(gpu *g, uint32_t source, uint32_t blend, word format, bool instances) {
+    program *p = source < g->library_count && g->libraries[source] ? program_for(g, source, blend, format) : NULL;
     if (!p) return heron_error(EINVAL, "a draw names a shader that is not there"), NULL;
     if (p->by_row[instances]) return p->by_row[instances];
     id library = g->libraries[source], made = GET(GET(class_named("MTLRenderPipelineDescriptor"), "new"), "autorelease");
@@ -132,11 +133,11 @@ static id pipeline_for(gpu *g, uint32_t source, bool blends, word format, bool i
     released(fragment);
     id colours = AT(GET(made, "colorAttachments"), 0);
     SET(colours, "setPixelFormat:", format);
-    SET(colours, "setBlendingEnabled:", blends);
+    SET(colours, "setBlendingEnabled:", blend != Covering);
     SET(colours, "setSourceRGBBlendFactor:", 1);
     SET(colours, "setSourceAlphaBlendFactor:", 1);
-    SET(colours, "setDestinationRGBBlendFactor:", 5);
-    SET(colours, "setDestinationAlphaBlendFactor:", 5);
+    SET(colours, "setDestinationRGBBlendFactor:", blend == Weighted ? 16 : 5);
+    SET(colours, "setDestinationAlphaBlendFactor:", blend == Weighted ? 18 : 5);
     p->by_row[instances] = CALLED(id, id, id *)(g->device, SELECTOR("newRenderPipelineStateWithDescriptor:error:"), made, &problem);
     if (!p->by_row[instances]) told(problem, "Metal refused a pipeline");
     return p->by_row[instances];
@@ -196,15 +197,15 @@ static int begin_pass(run *r) {
 static int draw(run *r) {
     typedef struct { word x, y, width, height; } box;
     reader *in = &r->in;
-    uint32_t source = next(in), blends = next(in), instances = next(in), x = next(in), y = next(in), width = next(in), height = next(in), count = next(in);
+    uint32_t source = next(in), blend = next(in), instances = next(in), x = next(in), y = next(in), width = next(in), height = next(in), count = next(in);
     uint32_t uniform_size = next(in);
     size_t uniforms = block(in, uniform_size);
     uint32_t row_size = next(in);
     size_t rows = block(in, row_size);
     uint32_t images = next(in);
     image *to = r->encoder ? image_at(r->owner, r->target) : NULL;
-    if (in->broken || !to || images > 16 || uniform_size > inline_bytes || instances > 1) return heron_error(EINVAL, "a draw has no pass or too much input");
-    id pipeline = pipeline_for(r->owner, source, blends, formats[to->format].metal, instances);
+    if (in->broken || !to || images > 16 || uniform_size > inline_bytes || instances > 1 || blend > Weighted) return heron_error(EINVAL, "a draw has no pass or too much input");
+    id pipeline = pipeline_for(r->owner, source, blend, formats[to->format].metal, instances);
     if (!pipeline) return EIO;
     SET(r->encoder, "setRenderPipelineState:", pipeline);
     for (uint32_t i = 0; i < images; i++) {

@@ -33,11 +33,14 @@ static int check_layout(renderer *r, Program *p, const uint8_t *plan, size_t len
     if (l.attributes > limits.maxVertexInputAttributes || l.stride > limits.maxVertexInputBindingStride ||
         l.components > limits.maxVertexOutputComponents || l.components > limits.maxFragmentInputComponents ||
         l.images > limits.maxPerStageDescriptorSampledImages || l.images > limits.maxDescriptorSetSampledImages ||
+        l.samplers > limits.maxPerStageDescriptorSamplers || l.samplers > limits.maxDescriptorSetSamplers ||
         l.images + (l.uniform_size != 0) > limits.maxPerStageResources ||
         l.uniform_size > limits.maxUniformBufferRange)
         return heron_error(-E2BIG, "shader layout exceeds Vulkan device limits");
-    size_t prefix = sizeof(Layout) + 12ull * l.attributes + 4ull * l.images;
-    if (l.instances > 1 || l.uniform_size % 16 || length < prefix + 20)
+    if (l.weighted && (!r->two_sources || !limits.maxFragmentDualSrcAttachments))
+        return heron_error(-ENOTSUP, "this Vulkan device cannot blend with two sources");
+    size_t prefix = sizeof(Layout) + 12ull * l.attributes + 4ull * l.images + 4ull * l.samplers;
+    if (l.instances > 1 || l.weighted > 1 || l.uniform_size % 16 || length < prefix + 20)
         return heron_error(-EINVAL, "invalid shader layout");
     p->plan = malloc(length);
     if (!p->plan) return heron_error(-ENOMEM, "cannot allocate shader program");
@@ -72,18 +75,20 @@ static int check_layout(renderer *r, Program *p, const uint8_t *plan, size_t len
 
 static int descriptors(renderer *r, Program *p) {
     Layout l = p->layout;
-    uint32_t count = l.images + (l.uniform_size != 0);
+    uint32_t listed = l.images + l.samplers, count = listed + (l.uniform_size != 0);
     if (!count) return 0;
     p->bindings = calloc(count, sizeof *p->bindings);
     if (!p->bindings) return heron_error(-ENOMEM, "cannot allocate descriptor bindings");
     const uint32_t *indices = p->plan + sizeof(Layout) / 4 + 3 * l.attributes;
     for (uint32_t i = 0; i < count; ++i) {
-        uint32_t binding = i < l.images ? indices[i] : l.uniform_binding;
+        uint32_t binding = i < listed ? indices[i] : l.uniform_binding;
         for (uint32_t j = 0; j < i; ++j)
             if (p->bindings[j].binding == binding) return heron_error(-EINVAL, "duplicate shader binding");
         p->bindings[i] = (VkDescriptorSetLayoutBinding){
             .binding = binding, .descriptorCount = 1,
-            .descriptorType = i < l.images ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .descriptorType = i < l.images ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+                : i < listed ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+            .pImmutableSamplers = i >= l.images && i < listed ? &r->smooth : NULL,
             .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
         };
     }
@@ -97,7 +102,8 @@ static int descriptors(renderer *r, Program *p) {
 int reserve_sets(renderer *r, Program *p) {
     if (!p->descriptors || p->uses <= p->capacity) return 0;
     uint32_t count = p->uses;
-    uint32_t limit = p->layout.images ? UINT32_MAX / p->layout.images : UINT32_MAX;
+    uint32_t most = p->layout.images > p->layout.samplers ? p->layout.images : p->layout.samplers;
+    uint32_t limit = most ? UINT32_MAX / most : UINT32_MAX;
     if (count > limit) return heron_error(-E2BIG, "too many sampled images in a frame");
     if (p->capacity <= limit / 2 && p->capacity * 2 > count) count = p->capacity * 2;
     if (p->pool) r->vkDestroyDescriptorPool(r->device, p->pool, NULL);
@@ -106,10 +112,12 @@ int reserve_sets(renderer *r, Program *p) {
     free(p->sets);
     p->sets = calloc(count, sizeof *p->sets);
     if (!p->sets) return heron_error(-ENOMEM, "cannot allocate shader sets");
-    VkDescriptorPoolSize sizes[2];
+    VkDescriptorPoolSize sizes[3];
     uint32_t kinds = 0;
     if (p->layout.images)
         sizes[kinds++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, count * p->layout.images};
+    if (p->layout.samplers)
+        sizes[kinds++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_SAMPLER, count * p->layout.samplers};
     if (p->layout.uniform_size)
         sizes[kinds++] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, count};
     VkDescriptorPoolCreateInfo pool = {
@@ -170,10 +178,12 @@ static int graphics(renderer *r, Program *p, const uint8_t *plan, size_t length)
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .rasterizationSamples = r->samples
     };
+    VkBlendFactor kept = p->layout.weighted ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    VkBlendFactor kept_alpha = p->layout.weighted ? VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     VkPipelineColorBlendAttachmentState attachment = {
         .blendEnable = VK_TRUE,
-        .srcColorBlendFactor = VK_BLEND_FACTOR_ONE, .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .srcColorBlendFactor = VK_BLEND_FACTOR_ONE, .dstColorBlendFactor = kept,
+        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = kept_alpha,
         .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT
     };
