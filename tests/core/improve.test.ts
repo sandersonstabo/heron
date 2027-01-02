@@ -206,3 +206,38 @@ test.each(["debug", "release"])("a matched result keeps its payload in either ar
   });
   expect(answers_of(choices, profile)(rows.map((row) => " " + row.join(" ")))).toEqual(expected);
 });
+
+const calling = String.raw`use std/text/text (lines)
+
+depth : ℤ → ℤ
+  x  ↦ x   when x ≤ 0
+  x  ↦ 1 + depth (x - 2)
+
+share : ℤ × ℤ → ℤ
+  n, d  ↦ 100 / (d - n)
+
+calm : List ℤ × ℤ → ℤ
+  xs, d ↦ fold (keep (map xs (x ↦ depth x * 2 + d)) (x ↦ depth x mod 3 ≠ 1)) 0 (t, x ↦ t * 7 + x)
+
+risky : List ℤ × ℤ → ℤ
+  xs, d ↦ fold (map xs (x ↦ share (x, d))) 0 (t, x ↦ t + 1000 mod (x + 1000))
+
+one : Text → Text
+  t ↦ join [decimal (calm (xs, n)), decimal (risky (xs, n + 2000))] ":"
+      where n = scalars t, xs = [n, 3, n * n, -4, 17]
+
+main : Text → Text
+  t ↦ join (map (lines t) one) "\n"
+`;
+
+test.each(["debug", "release"])("a fold runs mapped calls that cannot fail as it goes in %s", (profile) => {
+  const depth = (x: number): number => (x <= 0 ? x : 1 + depth(x - 2));
+  const inputs = Array.from({ length: 30 }, (_, n) => "ü".repeat(n));
+  const expected = inputs.map((_, n) => {
+    const xs = [n, 3, n * n, -4, 17];
+    const kept = xs.map((x) => depth(x) * 2 + n).filter((x) => ((depth(x) % 3) + 3) % 3 !== 1);
+    const risky = xs.reduce((t, x) => t + (1000 % (Math.floor(100 / (n + 2000 - x)) + 1000)), 0);
+    return `${kept.reduce((t, x) => t * 7n + BigInt(x), 0n)}:${risky}`;
+  });
+  expect(answers_of(calling, profile)(inputs)).toEqual(expected);
+});
