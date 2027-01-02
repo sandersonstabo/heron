@@ -15,6 +15,9 @@
 - Heron files may end their lines the way Windows does. The program is the
   same to the last byte, and `heron fmt` and `heron fix` keep the endings a
   file has.
+- Packing short content with `zstd` takes a tenth of the time or less. It
+  used to fill tables of four megabytes for a few hundred bytes. The packed
+  bytes are the same.
 - C libraries work on all three systems too. Programs with `sqlite` or
   `fonts` build for Windows and Macs from any machine, again with the same
   bytes. A package lists objects for [each system it
