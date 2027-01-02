@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum { End, Pipeline, Texture, Write, Drop, Pass, Draw, Copy, Read } step;
+typedef enum { End, Pipeline, Texture, Write, Drop, Pass, Draw, Copy, Read, Present, Leave } step;
 typedef enum { Covering, Over, Weighted } blending;
 typedef struct { uint32_t source, blend; word format; id by_row[2]; } program;
 typedef struct { id texture; word format; uint32_t width, height; } image;
@@ -16,6 +16,8 @@ typedef struct { word width, height, depth; } size3;
 typedef struct { origin at; size3 size; } region;
 typedef struct { double r, g, b, a; } colour;
 typedef struct { const uint8_t *data; size_t at, size; bool broken; } reader;
+
+typedef struct { uint32_t window; id layer; } screen;
 
 struct gpu {
     id device, queue;
@@ -26,6 +28,8 @@ struct gpu {
     uint32_t program_count;
     image *images;
     uint32_t image_count;
+    screen *screens;
+    uint32_t screen_count;
     uint8_t *output;
     size_t output_size, output_room;
 };
@@ -276,6 +280,61 @@ static int drop_texture(run *r) {
     return 0;
 }
 
+static id asked_on_main(id target, SEL question, word *given) {
+    id answer = NULL;
+    if (!target) return NULL;
+    id call = CALLED(id, id)(class_named("NSInvocation"), SELECTOR("invocationWithMethodSignature:"), CALLED(id, SEL)(target, SELECTOR("methodSignatureForSelector:"), question));
+    CALLED(void, id)(call, SELECTOR("setTarget:"), target);
+    CALLED(void, SEL)(call, SELECTOR("setSelector:"), question);
+    if (given) CALLED(void, void *, word)(call, SELECTOR("setArgument:atIndex:"), given, 2);
+    CALLED(void, SEL, id, bool)(call, SELECTOR("performSelectorOnMainThread:withObject:waitUntilDone:"), SELECTOR("invoke"), NULL, true);
+    CALLED(void, void *)(call, SELECTOR("getReturnValue:"), &answer);
+    return answer;
+}
+
+static id layer_of(gpu *g, uint32_t window) {
+    uint32_t slot = 0;
+    for (uint32_t i = 0; i < g->screen_count; i++)
+        if (g->screens[i].layer && g->screens[i].window == window) return g->screens[i].layer;
+    while (slot < g->screen_count && g->screens[slot].layer) slot++;
+    if (!grown((void **)&g->screens, &g->screen_count, slot, sizeof(screen))) return NULL;
+    word number = window;
+    id desk = class_named("NSApplication");
+    id found = asked_on_main(desk ? GET(desk, "sharedApplication") : NULL, SELECTOR("windowWithWindowNumber:"), &number);
+    id layer = asked_on_main(asked_on_main(found, SELECTOR("contentView"), NULL), SELECTOR("layer"), NULL);
+    if (!layer || !CALLED(bool, id)(layer, SELECTOR("isKindOfClass:"), class_named("CAMetalLayer"))) return NULL;
+    CALLED(void, id)(layer, SELECTOR("setDevice:"), g->device);
+    g->screens[slot] = (screen){window, GET(layer, "retain")};
+    return layer;
+}
+
+static int present(run *r) {
+    typedef struct { double width, height; } extent;
+    uint32_t slot = next(&r->in), window = next(&r->in);
+    image *from = image_at(r->owner, slot);
+    if (r->in.broken || !from) return heron_error(EINVAL, "nothing to show there");
+    id layer = layer_of(r->owner, window);
+    if (!layer) return heron_error(ENOENT, "no open window has that number");
+    if (NUMBER(layer, "pixelFormat") != formats[from->format].metal) return heron_error(EINVAL, "a window shows BGRA8 pictures");
+    extent size = CALLED(extent)(layer, SELECTOR("drawableSize"));
+    if (size.width != from->width || size.height != from->height) CALLED(void, extent)(layer, SELECTOR("setDrawableSize:"), (extent){from->width, from->height});
+    encoder_ended(r);
+    id drawable = GET(layer, "nextDrawable");
+    if (!drawable) return 0;
+    id encoder = GET(r->commands, "blitCommandEncoder");
+    CALLED(void, id, id)(encoder, SELECTOR("copyFromTexture:toTexture:"), from->texture, GET(drawable, "texture"));
+    DO(encoder, "endEncoding");
+    CALLED(void, id)(r->commands, SELECTOR("presentDrawable:"), drawable);
+    return 0;
+}
+
+static int leave(run *r) {
+    uint32_t window = next(&r->in);
+    for (uint32_t i = 0; i < r->owner->screen_count; i++)
+        if (r->owner->screens[i].window == window) released(r->owner->screens[i].layer), r->owner->screens[i] = (screen){0};
+    return 0;
+}
+
 static int each_step(run *r) {
     int status = 0;
     while (!status && r->in.at < r->in.size) switch ((step)next(&r->in)) {
@@ -287,6 +346,8 @@ static int each_step(run *r) {
         case Draw: status = draw(r); break;
         case Copy: status = copy_texture(r); break;
         case Read: status = read_texture(r); break;
+        case Present: status = present(r); break;
+        case Leave: status = leave(r); break;
         default: status = heron_error(EINVAL, "an unknown step");
     }
     return status;
@@ -314,12 +375,14 @@ const char *gpu_name(gpu *g) { return g->name; }
 void close_gpu(gpu *g) {
     void *pool = pool_opened();
     for (uint32_t i = 0; i < g->image_count; i++) released(g->images[i].texture);
+    for (uint32_t i = 0; i < g->screen_count; i++) released(g->screens[i].layer);
     for (uint32_t i = 0; i < g->program_count; i++) released(g->programs[i].by_row[0]), released(g->programs[i].by_row[1]);
     for (uint32_t i = 0; i < g->library_count; i++) released(g->libraries[i]);
     released(g->queue);
     released(g->device);
     pool_closed(pool);
     free(g->images);
+    free(g->screens);
     free(g->programs);
     free(g->libraries);
     free(g->output);
