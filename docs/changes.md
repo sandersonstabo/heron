@@ -20,6 +20,8 @@
   bytes. A package lists objects for [each system it
   supports](native.md#c-on-every-system), and a build for another says which
   package has none.
+- A tag with fields can be passed as a function. `map names Person` is
+  `map names (name ↦ Person name)`.
 - `real_path` in `std/system/file` follows every link in a path and gives the
   absolute path of what is really there. `working_folder` gives the folder
   that relative paths start from.
