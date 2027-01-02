@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Release builds do less work for the same program. Calling the same function
+  twice with the same input runs it once, and a call whose answer nobody reads
+  is left out with its loop. A `fold` over a `map` makes no list in between
+  when the mapped function calls others that cannot fail. A loop that carries a
+  record around keeps its fields apart, and a record of plain values is built
+  again in the same place.
+- A release build stops again with `DIVISION_BY_ZERO` when a fast loop divides
+  by zero and never uses the answer. It used to go on.
 - Heron runs on Windows x86-64 and on Macs with an Apple chip, with its whole
   standard library, `heron dev` and the language server.
   [Install it](install.md) with one line in a terminal or
