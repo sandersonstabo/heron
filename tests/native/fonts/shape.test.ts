@@ -86,6 +86,7 @@ describe.skipIf(!available).each(["debug", "release"])("font outlines in %s", (p
     const result = answer<Sample>(selection, fonts(variable), fonts(latin));
     const outlines = result.paths;
     const light = outlines.slice(0, 3);
+    expect(result.runs[4]).toEqual(result.runs[1]);
     expect(light).not.toEqual(outlines.slice(3, 6));
     expect(light).toEqual(outlines.slice(-3));
     expect(light.flat().some((item) => typeof item !== "string" && item.tag === curve)).toBe(true);
@@ -103,6 +104,7 @@ describe.skipIf(!available).each(["debug", "release"])("font outlines in %s", (p
       reference(variable, "abc", "--variations=wght=800"),
       reference(latin, "office", "--language=en", "--script=Latn", "--direction=ltr", "--features=-liga"),
       reference(latin, "office"),
+      reference(variable, "abc", "--variations=wght=800"),
       reference(variable, "abc", "--variations=wght=200", "--font-size=2048"),
       small,
     ]);

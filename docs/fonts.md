@@ -34,6 +34,7 @@ Call `width ← with_fonts [face data] text measure` where `data` came from `rea
 ## Coordinates and clusters
 
 - `face data` selects face zero. Use `Face data index [Variation "wght" 630.0]` for a collection member or a variable instance. The order in this list sets the zero-based face numbers used in runs and requests.
+- `vary book [Instance 0 [Variation "wght" 630.0]]` adds variable instances of faces that are already open, without reading their files again. They take the next face numbers, in order.
 - `run 0 16.0 text` sets 16 physical pixels per em. Scale is rounded to 1/64 px. The defaults guess script and direction with language `und`. For one script run, override them with e.g. `r {direction = Rtl, script = "Arab", language = "ar", features = ["-liga"]}`. Features follow HarfBuzz syntax. This call shapes one directional run at a time.
 - Each result contains ascent, signed descent (usually negative), line gap and glyphs in drawing order. `cluster` is a UTF-8 byte offset within the input run. Several glyphs can share it and a ligature can cover several characters. `unsafe_break` indicates a boundary requiring reshaping on a line break. A missing glyph has id zero.
 - Start at the baseline. Add `(g.x, g.y)` to place a glyph, then advance the pen by `(g.advance, g.rise)`. All four lengths are pixels, with positive y upwards. In a top-down image subtract the vertical coordinates.
@@ -47,7 +48,7 @@ The [official HarfBuzz 15.2.0 release](https://github.com/harfbuzz/harfbuzz/rele
 
 On x86-64 the release paint window was 463,144 bytes. Adding a local native pin made it 947,976. Opening a file, shaping a run and counting its outlines brought it to 972,552, an increase of 509,408 bytes. The installed package activates its native binding when a program imports `fonts`.
 
-The loader checks directory and table bounds, checksums, metrics and TrueType locations before giving the face to HarfBuzz. Some collections include the checksum adjustment in the head checksum. Both encodings are accepted in collections. A failed check, unknown axis or unreadable outline reports an error. This is no guarantee that every damaged glyph is detectable. HarfBuzz can ignore malformed optional tables. Supply outline fonts in sfnt or TTC form. Bitmap-only fonts, colour painting and AAT shaping are outside this package.
+The loader checks directory and table bounds, checksums, metrics and TrueType locations before giving the face to HarfBuzz. The checksum of the head table is not compared, because many fonts that come with macOS carry a stale one. Its magic number and limits are still checked. A failed check, unknown axis or unreadable outline reports an error. This is no guarantee that every damaged glyph is detectable. HarfBuzz can ignore malformed optional tables. Supply outline fonts in sfnt or TTC form. Bitmap-only fonts, colour painting and AAT shaping are outside this package.
 
 ## Make an unhinted mask in Heron
 

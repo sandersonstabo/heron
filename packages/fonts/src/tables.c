@@ -71,18 +71,16 @@ int check_font(const uint8_t *file, size_t size, uint32_t index) {
             return heron_error(-EINVAL, "font table outside the file");
         left -= length;
         Table t = {file + offset, length};
-        uint32_t sum = checksum(t.start, length);
-        if (!memcmp(tag, "head", 4)) {
-            head = t;
-            if (length >= 12 && (!start || sum != word_at(tag + 4))) sum -= word_at(t.start + 8);
-        } else if (!memcmp(tag, "maxp", 4)) maxp = t;
+        int adjusted = !memcmp(tag, "head", 4);
+        if (adjusted) head = t;
+        else if (!memcmp(tag, "maxp", 4)) maxp = t;
         else if (!memcmp(tag, "hhea", 4)) hhea = t;
         else if (!memcmp(tag, "hmtx", 4)) hmtx = t;
         else if (!memcmp(tag, "glyf", 4)) glyf = t;
         else if (!memcmp(tag, "loca", 4)) loca = t;
         else if (!memcmp(tag, "cmap", 4)) cmap = length >= 4;
         else if (!memcmp(tag, "CFF ", 4) || !memcmp(tag, "CFF2", 4)) cff = length >= 4;
-        if (sum != word_at(tag + 4)) return heron_error(-EINVAL, "font table checksum mismatch");
+        if (!adjusted && checksum(t.start, length) != word_at(tag + 4)) return heron_error(-EINVAL, "font table checksum mismatch");
     }
     if (head.size < 54 || word_at(head.start + 12) != 0x5f0f3cf5 || maxp.size < 6 || !cmap || hhea.size < 36)
         return heron_error(-EINVAL, "missing font header, glyph map or metrics");

@@ -1,0 +1,151 @@
+gives CoreText, Pen, Face ⊎, Axis ⊎, Instance ⊎, Letter ⊎, Mask ⊎, Band, Found ⊎, band_of, open_pen,
+    close_pen, vary, draw, find_font
+
+use std/data/array (list_of)
+use std/data/bytes (joined, little_bytes)
+use std/data/list (flat_map)
+use std/data/words (OutsideBytes, load32)
+use std/language/c (c, Handle, NativeError, Refused)
+
+Case     = Case
+Pen      = Pen (Handle Case)
+Word     = 0‥4294967295
+Band     = 0‥4
+Source   = (Array Byte)
+Axis     = Axis {tag : Text, value : F64}
+Face     = Face {data : Array Byte, index : ℤ, axes : List Axis}
+Instance = Instance {face : ℤ, axes : List Axis}
+Letter   = Letter {face : ℤ, slanted : Bool, pixels : F64, glyph : ℤ, quarter : 0‥3, band : Band}
+Mask     = Mask {left : ℤ, top : ℤ, width : ℤ, height : ℤ, alpha : Array Byte}
+Found    = Found {name : Text, path : Text}
+
+ports CoreText = open_case, vary_case, draw_glyphs, find_named, close_case
+
+port open_case : Array Byte → Handle Case ✗ NativeError
+port vary_case : Handle Case × Array Byte → Handle Case ✗ NativeError ⊎ Refused Case
+port draw_glyphs : Handle Case × Array Byte → Handle Case × Array Byte ✗ NativeError ⊎ Refused Case
+port find_named : Text × Word → Array Byte ✗ NativeError
+port close_case : Handle Case → 𝟙 ✗ NativeError
+
+binding = c⟦
+  use coretext
+  open_case
+  vary_case
+  draw_glyphs
+  find_named = find_font
+  close_case
+⟧
+
+band_of : F64 × F64 × F64 → Band
+  red, green, blue ↦ 0.3 * red + 0.59 * green + 0.11 * blue ▷ (
+      n ↦ 0 when n < 99.5 / 255.0;
+      n ↦ 1 when n < 164.5 / 255.0;
+      n ↦ 2 when n < 207.5 / 255.0;
+      n ↦ 3 when n < 240.5 / 255.0;
+      _ ↦ 4)
+
+open_pen : List Face → Task Pen ✗ Text needs open_case
+  faces ⇒ ⇒ joined (whole (#faces) ∷ flat_map faces face_parts)
+      @ open_case
+      ▷ (live ↦ Pen live; ✗ e ✗ e.message)
+
+face_parts : Face → List Source
+  Face data index axes ↦ [whole (#data), data, padding (-(#data) mod 4), whole index, whole (#axes)]
+      ⧺ flat_map axes axis_parts
+
+axis_parts : Axis → List Source
+  Axis tag value ↦ [whole (tag_number tag), real value]
+
+vary : Pen × List Instance → Task Pen ✗ Text needs vary_case, close_case
+  Pen live, instances ⇒
+      ⇒ (live, joined (whole (#instances) ∷ flat_map instances instance_parts))
+          @ vary_case
+          ▷ (next ↦ Pen next; ✗ Refused left e ⇒ given_up (Pen left) e.message; ✗ e ✗ e.message)
+
+given_up : Pen × Text → Task Pen ✗ Text needs close_case
+  pen, why ⇒
+    ← close_pen pen
+    ✗ why
+
+instance_parts : Instance → List Source
+  Instance face axes ↦ [whole face, whole (#axes)] ⧺ flat_map axes axis_parts
+
+tag_number : Text → ℤ
+  tag ↦ fold (list_of (bytes tag)) 0 (sum, letter ↦ sum * 256 + letter)
+
+draw : Pen × List Letter → Task (Pen × List Mask) ✗ Text needs draw_glyphs, close_case
+  Pen live, letters ⇒
+    (pen, content) ← (live, joined (flat_map letters letter_parts))
+        @ draw_glyphs
+        ▷ (
+            next, out        ↦ (Pen next, out);
+            ✗ Refused left e ⇒ stopped (Pen left) e.message;
+            ✗ e              ✗ e.message)
+    ⇒ replied pen (masks content 0 (#letters) [] ▷ (found ↦ Some found; ✗ OutsideBytes ↦ None))
+
+replied : Pen × Maybe (List Mask) → Task (Pen × List Mask) ✗ Text needs close_case
+  pen, Some found  ⇒ ! (pen, found)
+  pen, None        ⇒ ⇒ stopped pen "Core Text gave an incomplete letter"
+
+letter_parts : Letter → List Source
+  l ↦ [
+      whole l.face,
+      whole (l.slanted ▷ (True ↦ 1; False ↦ 0)),
+      real l.pixels,
+      whole l.glyph,
+      whole l.quarter,
+      whole l.band]
+
+masks : Source × ℤ × ℤ × List Mask → List Mask ✗ OutsideBytes
+  s, at, left, made  ↦ masks s (at + 16 + (area + 3) / 4 * 4) (left - 1) (mask s at area ∷ made)
+      when left > 0
+      where area = residue (load32 s (at + 8)) * residue (load32 s (at + 12))
+  _, _, _, made      ↦ reverse made
+
+mask : Source × ℤ × ℤ → Mask ✗ OutsideBytes
+  s, at, area ↦ Mask (signed (load32 s at)) (signed (load32 s (at + 4)))
+      (residue (load32 s (at + 8))) (residue (load32 s (at + 12))) (part s (at + 16) area)
+
+signed : ℤ mod 2^32 → ℤ
+  word ↦ residue word ▷ (n ↦ n - 2^32 when n ≥ 2^31; n ↦ n)
+
+find_font : Text × Maybe ℤ → Task (Maybe Found) ✗ Text needs find_named
+  family, letter ⇒
+    answer ← (family, (letter ▷ (Some n ↦ n; None ↦ 0)) mod 2^32) @ find_named ▷ (✗ e ✗ e.message)
+    ! found answer
+
+found : Source → Maybe Found
+  answer ↦ split_once answer ▷ (
+      Some (name, path) ↦ (text_of_bytes name, text_of_bytes path) ▷ (
+          (Some a, Some b) ↦ Some (Found a b);
+          _                ↦ None);
+      None              ↦ None)
+
+split_once : Source → Maybe (Source × Source)
+  s ↦ zero_in s 0 (#s) ▷ (Some at ↦ Some (part s 0 at, part s (at + 1) (#s - at - 1)); None ↦ None)
+
+zero_in : Source × ℤ × ℤ → Maybe ℤ
+  _, _, 0      ↦ None
+  s, at, left  ↦ item_at s at = 0 ▷ (True ↦ Some at; False ↦ zero_in s (at + 1) (left - 1))
+      when left > 0
+  _, _, _      ↦ None
+
+close_pen : Pen → Task 𝟙 ✗ Text needs close_case
+  Pen live ⇒ ⇒ live @ close_case ▷ (✗ e ✗ e.message)
+
+stopped : ∀ A. Pen × Text → Task (Pen × A) ✗ Text needs close_case
+  pen, why ⇒
+    ← close_pen pen
+    ✗ why
+
+whole : ℤ → Source
+  n ↦ little_bytes n 4
+
+real : F64 → Source
+  x ↦ little_bytes (residue (single_bits (single x))) 4
+
+padding : ℤ → Source
+  0  ↦ []
+  1  ↦ [0]
+  2  ↦ [0, 0]
+  _  ↦ [0, 0, 0]

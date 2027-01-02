@@ -61,6 +61,7 @@ void told(void);
 
 void answer(work *w, id text);
 void answer_number(work *w, uint32_t value);
+void answer_bytes(work *w, const void *bytes, size_t size);
 void refuse(work *w, const char *why);
 
 pane *pane_at(uint32_t slot);
@@ -92,6 +93,8 @@ bool menu_claims(id event);
 void board_order(work *w, uint32_t order);
 void picker_order(work *w);
 void open_order(work *w);
+void reveal_order(work *w);
+void clip_order(work *w);
 
 #define BOOLEAN(object, name) CALLED(bool)(object, SELECTOR(name))
 #define REAL(object, name) CALLED(double)(object, SELECTOR(name))

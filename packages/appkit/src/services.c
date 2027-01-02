@@ -1,4 +1,5 @@
 #include "parts.h"
+#include "system.h"
 
 #define APPKIT "/System/Library/Frameworks/AppKit.framework/AppKit"
 
@@ -119,7 +120,51 @@ void picker_order(work *w) {
     CALLED(void, SEL, id, double)(picker, SELECTOR("performSelector:withObject:afterDelay:"), SELECTOR("pick:"), wanted, 0);
 }
 
+static void beep(void) {
+    void (*sound)(void) = (void (*)(void))heron_system(APPKIT, "NSBeep");
+    if (sound) sound();
+}
+
 void open_order(work *w) {
     id address = CALLED(id, id)(class_named("NSURL"), SELECTOR("URLWithString:"), words(&w->in));
-    if (!address || !CALLED(bool, id)(GET(class_named("NSWorkspace"), "sharedWorkspace"), SELECTOR("openURL:"), address)) refuse(w, "nothing opens that address");
+    if (!address || !CALLED(bool, id)(GET(class_named("NSWorkspace"), "sharedWorkspace"), SELECTOR("openURL:"), address)) beep();
+}
+
+void reveal_order(work *w) {
+    id path = words(&w->in);
+    if (!CALLED(bool, id)(GET(class_named("NSFileManager"), "defaultManager"), SELECTOR("fileExistsAtPath:"), path)) return beep();
+    id file = CALLED(id, id)(class_named("NSURL"), SELECTOR("fileURLWithPath:"), path);
+    GIVE(GET(class_named("NSWorkspace"), "sharedWorkspace"), "activateFileViewerSelectingURLs:", CALLED(id, id)(class_named("NSArray"), SELECTOR("arrayWithObject:"), file));
+}
+
+static id picture_on(id board) {
+    id found = CALLED(id, id)(board, SELECTOR("dataForType:"), name_of("public.png"));
+    if (found) return found;
+    id other = CALLED(id, id)(board, SELECTOR("dataForType:"), name_of("public.tiff"));
+    id drawn = other ? CALLED(id, id)(class_named("NSBitmapImageRep"), SELECTOR("imageRepWithData:"), other) : NULL;
+    return drawn ? CALLED(id, word, id)(drawn, SELECTOR("representationUsingType:properties:"), 4, GET(class_named("NSDictionary"), "dictionary")) : NULL;
+}
+
+void clip_order(work *w) {
+    id board = GET(class_named("NSPasteboard"), "generalPasteboard");
+    id kinds = CALLED(id, id)(class_named("NSArray"), SELECTOR("arrayWithObject:"), class_named("NSURL"));
+    id urls = CALLED(id, id, id)(board, SELECTOR("readObjectsForClasses:options:"), kinds, NULL);
+    word count = urls ? NUMBER(urls, "count") : 0;
+    bool files = count > 0;
+    for (word i = 0; i < count; i++) files = files && CALLED(bool)(AT(urls, i), SELECTOR("isFileURL"));
+    if (files) {
+        answer_number(w, 2);
+        answer_number(w, (uint32_t)count);
+        for (word i = 0; i < count; i++) answer(w, GET(AT(urls, i), "path"));
+        return;
+    }
+    id text = CALLED(id, id)(board, SELECTOR("stringForType:"), constant(APPKIT, "NSPasteboardTypeString"));
+    if (text) {
+        answer_number(w, 1);
+        answer(w, text);
+        return;
+    }
+    id picture = picture_on(board);
+    answer_number(w, picture ? 3 : 0);
+    if (picture) answer_bytes(w, CALLED(const void *)(picture, SELECTOR("bytes")), NUMBER(picture, "length"));
 }
