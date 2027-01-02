@@ -369,3 +369,15 @@ Call `typing slot (Some near)` while a text field has the focus. `near` holds th
 While the user drags an edge, the window waits up to 120 milliseconds for a picture of its new size. Report each one with `shown`. `beats slot True` sends a `Beat` before every refresh of the screen, and skips those you have not heard yet.
 
 [The example](../packages/appkit/example/main.heron) fills a window and prints what happens in it.
+
+## Letters as macOS draws them
+
+The `coretext` library draws glyphs with Core Text, so they look like the letters in other Mac apps. `fonts` still places them: give its glyph numbers to `draw`.
+
+```sh
+heron add github.com/sandersonstabo/heron coretext
+```
+
+`open_pen` takes font files and `draw` gives a mask for each letter. `left` and `top` say where the mask lies from the place of the letter on the baseline, with `top` counting upwards. `quarter` moves a letter by quarters of a pixel. macOS makes light letters a little bolder than dark ones, so give the band of your ink from `band_of`, and fill the mask with the ink itself.
+
+`find_font` gives the file and the name of an installed family, or of the font macOS would use for a letter that the family lacks. `system-ui` and `monospace` name the fonts of the system.

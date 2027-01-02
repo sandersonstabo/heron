@@ -181,13 +181,21 @@ appkit() {
   recorded "${driver[@]}" src/*.c src/*.h src/*.api ../metal/src/objc.c ../metal/src/objc.h
 }
 
+coretext() {
+  libc aarch64
+  clang "${portable[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc -I../../src/native -c src/pen.c -o vendor/aarch64/pen.o
+  "$work/freeze" aarch64-heron vendor/aarch64/pen.hni src/pen.api pen.h pen.o -- clang "${portable[@]}" -Isrc -I../../src/native >> "$work/pins"
+  cp "$work/pins" pen.native
+  recorded "${driver[@]}" src/*.c src/*.h src/*.api
+}
+
 names=("$@")
-[ $# -gt 0 ] || names=(fonts sqlite wayland vulkan metal appkit)
+[ $# -gt 0 ] || names=(fonts sqlite wayland vulkan metal appkit coretext)
 "${HERON_COMPILER:-$root/build/heron}" build --profile=release "$root/src/native/freeze.heron" "$work/freeze"
 for name in "${names[@]}"; do
   rm -f "$work/pins"
   case "$name" in
-    fonts | sqlite | wayland | vulkan | metal | appkit) (cd "$root/packages/$name" && "$name") ;;
-    *) echo "a library with native objects is fonts, sqlite, wayland, vulkan, metal or appkit, and \`$name\` is none of them" >&2; exit 1 ;;
+    fonts | sqlite | wayland | vulkan | metal | appkit | coretext) (cd "$root/packages/$name" && "$name") ;;
+    *) echo "a library with native objects is fonts, sqlite, wayland, vulkan, metal, appkit or coretext, and \`$name\` is none of them" >&2; exit 1 ;;
   esac
 done
