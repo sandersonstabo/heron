@@ -10,7 +10,7 @@
 #define APPKIT "/System/Library/Frameworks/AppKit.framework/AppKit"
 #define QUARTZ "/System/Library/Frameworks/QuartzCore.framework/QuartzCore"
 
-typedef enum { OpenWindow = 1, CloseWindow, Menus, PutBoard, GetBoard, PickFiles, OpenAddress, Typing, RevealFile, FirstOfWindow = 20 } order;
+typedef enum { OpenWindow = 1, CloseWindow, Menus, PutBoard, GetBoard, PickFiles, OpenAddress, Typing, RevealFile, GetClip, FirstOfWindow = 20 } order;
 typedef struct { uint8_t *data; size_t size, room; } buffer;
 
 struct desk { uint8_t *output; };
@@ -134,6 +134,13 @@ void answer(work *w, id text) {
     w->output = out.data, w->output_size = out.size, w->output_room = out.room;
 }
 
+void answer_bytes(work *w, const void *bytes, size_t size) {
+    static const uint8_t none[4];
+    answer_number(w, (uint32_t)size);
+    give(w, bytes, size);
+    give(w, none, -size & 3);
+}
+
 void refuse(work *w, const char *why) { w->status = EINVAL, w->why = why; }
 
 pane *pane_at(uint32_t slot) { return slot < pane_count && panes[slot].open ? panes + slot : NULL; }
@@ -192,6 +199,7 @@ static void each_order(work *w) {
             case PutBoard: case GetBoard: board_order(w, wanted == GetBoard); break;
             case PickFiles: picker_order(w); break;
             case OpenAddress: open_order(w); break;
+            case GetClip: clip_order(w); break;
             case RevealFile: reveal_order(w); break;
             case Typing: typing_order(w, pane_at(next(&w->in))); break;
             default: window_order(w, wanted - FirstOfWindow);
