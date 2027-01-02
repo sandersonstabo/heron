@@ -34,6 +34,7 @@ asked : Text × Array Byte → Array Byte ✗ BadPack
   "brotli", b    ↦ brotli.pack b
   "unbrotli", b  ↦ brotli.unpack b
   "zstd", b      ↦ zstd.pack b
+  "fast", b      ↦ zstd.pack_with b 1
   "unzstd", b    ↦ zstd.unpack b
   "lz4", b       ↦ lz4.unpack (lz4.pack b)
   "unlz4", b     ↦ lz4.unpack b
@@ -50,6 +51,8 @@ pieces_of : gzip.Piece × List (Array Byte) → Array Byte ✗ BadPack
 
 const noise = (size: number): Buffer => Buffer.from(Array.from({ length: size }, (_, at) => Math.imul(at + 1, 2654435761) >>> 24));
 
+const numbers = Buffer.from(Array.from({ length: 5000 }, (_, at) => `${at * 37},`).join(""));
+
 const contents: ReadonlyArray<Buffer> = [
   Buffer.alloc(0),
   Buffer.from("a"),
@@ -58,11 +61,12 @@ const contents: ReadonlyArray<Buffer> = [
   noise(3000),
   Buffer.from("The website of the Government and the University, with information about the International Council. "),
   Buffer.concat([noise(500), Buffer.alloc(300), noise(500)]),
-  Buffer.from(Array.from({ length: 5000 }, (_, at) => `${at * 37},`).join("")),
+  numbers,
+  ...[512, 513, 1025, 2049, 4097, 8193].map((size) => numbers.subarray(0, size)),
 ];
 
 type Reader = (content: Buffer) => Buffer;
-const readers: Readonly<Record<string, Reader>> = { stored: inflateRawSync, quick: inflateRawSync, deflate: inflateRawSync, gzip: gunzipSync, zlib: inflateSync, zstd: zstdDecompressSync, brotli: brotliDecompressSync };
+const readers: Readonly<Record<string, Reader>> = { stored: inflateRawSync, quick: inflateRawSync, deflate: inflateRawSync, gzip: gunzipSync, zlib: inflateSync, zstd: zstdDecompressSync, fast: zstdDecompressSync, brotli: brotliDecompressSync };
 const writers: Readonly<Record<string, Reader>> = { inflate: deflateRawSync, gunzip: (content) => Buffer.concat([gzipSync(content), gzipSync(content)]), unzlib: deflateSync, unzstd: zstdCompressSync, unbrotli: brotliCompressSync };
 
 const answers = (profile: string, questions: ReadonlyArray<readonly [string, Buffer]>): ReadonlyArray<string> => {
