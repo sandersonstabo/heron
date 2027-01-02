@@ -18,6 +18,7 @@ const project = () => {
     "layers.wgsl": read("tests/native/vulkan/layers.wgsl"),
     "control.heron": everywhere("control.heron").replace("source : Texture", "source : Page"),
     "control.wgsl": read("tests/native/vulkan/control.wgsl"),
+    "shared.wgsl": read("tests/native/vulkan/shared.wgsl"),
     "mixed.wgsl": read("tests/native/vulkan/mixed.wgsl"),
   });
   Effect.runSync(Effect.try(() => symlinkSync(resolve("packages"), join(root, "packages"))));

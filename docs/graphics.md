@@ -133,6 +133,15 @@ Define helpers before calling them. Use decimal numbers, hexadecimal integers, s
 
 A `sampler` mixes neighbouring texels and repeats the edge. It needs no value from Heron, so the texture record lists only textures. Read through it with `textureSampleLevel(image, smooth, uv, 0.0)`.
 
+To share functions between shaders, put them in a file of their own and place its text before the shader in the reader. A mistake in the shared text is reported at the start of the shader.
+
+```heron
+use "shapes.wgsl" as shapes
+
+panel : List Part → Shader Row Frame 𝟙 ✗ Flaw
+  parts ↦ compile "vs" "fs" shape shape shape (Raw shapes ∷ parts)
+```
+
 An entry point takes either one struct or plain parameters such as `@builtin(vertex_index) corner: u32`. One file can hold several entry points, and the reader picks two by name. After `enable dual_source_blending;` a fragment can return a struct with `@blend_src(0)` and `@blend_src(1)`. The second colour then weighs what is already there in each channel. Draw it with `Weighted` in the Metal package. Vulkan does this by itself when the device can.
 
 Convert an `f32` to `i32` or `u32` with the [WGSL conversion rules](https://www.w3.org/TR/WGSL/#floating-point-conversion). Each lane is clamped before rounding toward zero. The signed limits are −2147483648 and 2147483520. The unsigned limits are 0 and 4294967040. Larger integers near the upper limits cannot be represented by an `f32`. For NaN the reader chooses zero.

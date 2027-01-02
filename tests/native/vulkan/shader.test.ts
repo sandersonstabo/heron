@@ -80,8 +80,18 @@ const fixtures = {
   "layers.wgsl": read("tests/native/vulkan/layers.wgsl"),
   "control.heron": read("tests/native/vulkan/control.heron"),
   "control.wgsl": read("tests/native/vulkan/control.wgsl"),
+  "shared.wgsl": read("tests/native/vulkan/shared.wgsl"),
   "mixed.wgsl": read("tests/native/vulkan/mixed.wgsl"),
 };
+
+test("a mistake in shared shader text is reported at the start of the shader that uses it", () => {
+  const root = write_files({ ...fixtures, "shared.wgsl": "fn broken() -> f32 { return 1u; }", "shader.heron": library("shader") });
+  Effect.runSync(Effect.try(() => cpSync("packages/vulkan/src/shader", join(root, "shader"), { recursive: true })));
+  const result = run(compiler(), "", "check", join(root, "control.heron"));
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stderr).toMatch(/control\.wgsl:1:/u);
+  expect(result.stderr).toContain("found u32");
+});
 
 const validate = tools("spirv-val") || distribution !== "";
 const compare = tools("naga") && distribution !== "";

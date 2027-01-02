@@ -29,19 +29,6 @@ fn until_twelve(first: i32) -> i32 {
     return sum;
 }
 
-fn pairs(limit: u32) -> u32 {
-    var found = 0u;
-    for (var a = 0u; a < limit; a += 1u) {
-        for (var b = 0u; b < limit; b += 1u) {
-            if b > a {
-                break;
-            }
-            found += 1u;
-        }
-    }
-    return found;
-}
-
 fn assigned(x: i32) -> f32 {
     var v = vec4<f32>(0.0);
     for (var row = 0; row < 4; row += 1) {
@@ -60,7 +47,7 @@ fn answer(x: i32, line: i32) -> u32 {
         return u32(until_twelve(x));
     }
     if line == 2 {
-        return bitcast<u32>(f32(x) * -1.5) >> 16u;
+        return upper_half(bitcast<u32>(f32(x) * -1.5));
     }
     if line == 3 {
         return u32(assigned(x));
