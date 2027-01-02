@@ -1,4 +1,5 @@
 #include "parts.h"
+#include "system.h"
 
 #define APPKIT "/System/Library/Frameworks/AppKit.framework/AppKit"
 
@@ -119,7 +120,19 @@ void picker_order(work *w) {
     CALLED(void, SEL, id, double)(picker, SELECTOR("performSelector:withObject:afterDelay:"), SELECTOR("pick:"), wanted, 0);
 }
 
+static void beep(void) {
+    void (*sound)(void) = (void (*)(void))heron_system(APPKIT, "NSBeep");
+    if (sound) sound();
+}
+
 void open_order(work *w) {
     id address = CALLED(id, id)(class_named("NSURL"), SELECTOR("URLWithString:"), words(&w->in));
-    if (!address || !CALLED(bool, id)(GET(class_named("NSWorkspace"), "sharedWorkspace"), SELECTOR("openURL:"), address)) refuse(w, "nothing opens that address");
+    if (!address || !CALLED(bool, id)(GET(class_named("NSWorkspace"), "sharedWorkspace"), SELECTOR("openURL:"), address)) beep();
+}
+
+void reveal_order(work *w) {
+    id path = words(&w->in);
+    if (!CALLED(bool, id)(GET(class_named("NSFileManager"), "defaultManager"), SELECTOR("fileExistsAtPath:"), path)) return beep();
+    id file = CALLED(id, id)(class_named("NSURL"), SELECTOR("fileURLWithPath:"), path);
+    GIVE(GET(class_named("NSWorkspace"), "sharedWorkspace"), "activateFileViewerSelectingURLs:", CALLED(id, id)(class_named("NSArray"), SELECTOR("arrayWithObject:"), file));
 }

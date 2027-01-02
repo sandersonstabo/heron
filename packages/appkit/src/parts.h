@@ -92,6 +92,7 @@ bool menu_claims(id event);
 void board_order(work *w, uint32_t order);
 void picker_order(work *w);
 void open_order(work *w);
+void reveal_order(work *w);
 
 #define BOOLEAN(object, name) CALLED(bool)(object, SELECTOR(name))
 #define REAL(object, name) CALLED(double)(object, SELECTOR(name))
