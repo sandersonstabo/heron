@@ -351,3 +351,21 @@ Pass the items to `printed` in paint order. Coordinates are in physical pixels f
 `hit page x y` picks the nearest side of a grapheme on that line, clamping outside the text. At a soft break or a change of direction, one byte offset can have two screen positions. `caret page (Cursor byte Upstream)` follows the preceding grapheme and `Downstream` precedes the next. If only one side exists, either works. An offset inside a grapheme has no caret. Draw `selection page anchor.byte focus.byte` behind the text. A logical range can have several rectangles on one line.
 
 Run `npx vp test run --project tests tests/native/paint` with the settings above. For the complete [Unicode 18](https://www.unicode.org/Public/18.0.0/ucd/) checks, point `HERON_UCD` to a directory containing `BidiTest.txt`, `BidiCharacterTest.txt`, `BidiBrackets.txt`, `PropertyValueAliases.txt` and `DerivedBidiClass.txt` (from `extracted/`). The [layout tests](../tests/native/paint/paragraph.test.ts) use the supplied fonts without a display. With `hb-shape` on the path they also check the glyphs, clusters, advances and offsets of the reshaped runs.
+
+## A window on a Mac
+
+The `appkit` library opens windows, reports input and uses the menus, the clipboard and the file panels of macOS. AppKit runs on the first thread while your script runs on another one. Nothing from a Mac is needed to build the program.
+
+```sh
+heron add github.com/sandersonstabo/heron appkit
+```
+
+`open ()` gives the `Desk` that takes orders and `listen ()` gives the `Ear` that hears events. They are separate, so a started script can wait in `hear` and post what it hears to a mailbox while another one draws. Give `give` a list of orders, which run together between two events. `ask` also gives the answers of `number` and `pasted`, in order.
+
+Windows have a slot of your choice. Positions and sizes are in points from the top left, and `Sized` tells the scale of the screen. To draw with `metal`, paint a `BGRA8` texture, ask for the `number` of the window and end the steps with `present slot number`. Call `leave number` after closing the window.
+
+Call `typing slot (Some near)` while a text field has the focus. `near` holds the text around the cursor, the selection in UTF-16 units and the place of the cursor, which input methods and the accent menu need. `Typed text replaced` then says how many units before the cursor the text replaces, and `Marked` shows what is being composed.
+
+While the user drags an edge, the window waits up to 120 milliseconds for a picture of its new size. Report each one with `shown`. `beats slot True` sends a `Beat` before every refresh of the screen, and skips those you have not heard yet.
+
+[The example](../packages/appkit/example/main.heron) fills a window and prints what happens in it.

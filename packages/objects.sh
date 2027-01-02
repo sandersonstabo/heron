@@ -166,13 +166,28 @@ metal() {
   recorded "${driver[@]}" src/*.c src/*.h src/*.api
 }
 
+appkit() {
+  libc aarch64
+  local name place="$work/appkit" kept=(open_desk run_orders frame_shown close_desk open_ear wait_events wake_ear close_ear)
+  mkdir -p "$place"
+  clang "${portable[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -I../metal/src -I../../src/native -c ../metal/src/objc.c -o "$place/objc.o"
+  for name in desk window typing services; do
+    clang "${portable[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc -I../metal/src -I../../src/native -c "src/$name.c" -o "$place/$name.o"
+  done
+  ld.lld -r "$place"/*.o -o "$place/joined.o"
+  llvm-objcopy --strip-unneeded "${kept[@]/#/--keep-global-symbol=}" "$place/joined.o" vendor/aarch64/appkit.o
+  "$work/freeze" aarch64-heron vendor/aarch64/appkit.hni src/desk.api desk.h appkit.o -- clang "${portable[@]}" -Isrc -I../metal/src -I../../src/native >> "$work/pins"
+  cp "$work/pins" desk.native
+  recorded "${driver[@]}" src/*.c src/*.h src/*.api ../metal/src/objc.c ../metal/src/objc.h
+}
+
 names=("$@")
-[ $# -gt 0 ] || names=(fonts sqlite wayland vulkan metal)
+[ $# -gt 0 ] || names=(fonts sqlite wayland vulkan metal appkit)
 "${HERON_COMPILER:-$root/build/heron}" build --profile=release "$root/src/native/freeze.heron" "$work/freeze"
 for name in "${names[@]}"; do
   rm -f "$work/pins"
   case "$name" in
-    fonts | sqlite | wayland | vulkan | metal) (cd "$root/packages/$name" && "$name") ;;
-    *) echo "a library with native objects is fonts, sqlite, wayland, vulkan or metal, and \`$name\` is none of them" >&2; exit 1 ;;
+    fonts | sqlite | wayland | vulkan | metal | appkit) (cd "$root/packages/$name" && "$name") ;;
+    *) echo "a library with native objects is fonts, sqlite, wayland, vulkan, metal or appkit, and \`$name\` is none of them" >&2; exit 1 ;;
   esac
 done
