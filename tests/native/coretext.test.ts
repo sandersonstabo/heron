@@ -25,7 +25,8 @@ describe("Core Text", () => {
   test.runIf(process.platform === "darwin")("letters lean, move and grow bolder with lighter ink", () => {
     const result = run(program, "");
     const lines = result.stdout.trimEnd().split("\n");
-    const [dark, leaning, blank, light] = lines.map((line) => line.split(" ").map(Number));
+    const [varied, dark, leaning, blank, light] = lines.map((line) => line.split(" ").map(Number));
+    expect(varied).toEqual(dark);
     expect(leaning![2]).toBeGreaterThan(dark![2]!);
     expect(blank).toEqual([0, 0, 0, 0, 0]);
     expect(light!.slice(0, 4)).toEqual(dark!.slice(0, 4));

@@ -378,6 +378,6 @@ The `coretext` library draws glyphs with Core Text, so they look like the letter
 heron add github.com/sandersonstabo/heron coretext
 ```
 
-`open_pen` takes font files and `draw` gives a mask for each letter. `left` and `top` say where the mask lies from the place of the letter on the baseline, with `top` counting upwards. `quarter` moves a letter by quarters of a pixel. macOS makes light letters a little bolder than dark ones, so give the band of your ink from `band_of`, and fill the mask with the ink itself.
+`open_pen` takes font files, `vary` adds variable instances of them, and `draw` gives a mask for each letter. `left` and `top` say where the mask lies from the place of the letter on the baseline, with `top` counting upwards. `quarter` moves a letter by quarters of a pixel. macOS makes light letters a little bolder than dark ones, so give the band of your ink from `band_of`, and fill the mask with the ink itself.
 
 `find_font` gives the file and the name of an installed family, or of the font macOS would use for a letter that the family lacks. `system-ui` and `monospace` name the fonts of the system.

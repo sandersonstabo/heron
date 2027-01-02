@@ -90,6 +90,7 @@ void heron_drain(void);
 _Static_assert(sizeof(void *) == 8 && sizeof(long) == 8 && sizeof(int) == 4 && sizeof(double) == 8 && sizeof(float) == 4, "expected LP64 and IEEE floats");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&close_case), void (*)(type_case *)), "close_case must have type void (*)(type_case *)");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&draw_glyphs), int (*)(type_case *, const uint8_t *, size_t, heron_bytes *)), "draw_glyphs must have type int (*)(type_case *, const uint8_t *, size_t, heron_bytes *)");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&vary_case), int (*)(type_case *, const uint8_t *, size_t)), "vary_case must have type int (*)(type_case *, const uint8_t *, size_t)");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&find_font), int (*)(const char *, uint32_t, heron_bytes *)), "find_font must have type int (*)(const char *, uint32_t, heron_bytes *)");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&open_case), int (*)(const uint8_t *, size_t, type_case * *)), "open_case must have type int (*)(const uint8_t *, size_t, type_case * *)");
 __attribute__((used, section(".heron.facts"))) static const uint64_t heron_facts[] = {
@@ -106,6 +107,13 @@ static void heron_run_draw_glyphs(heron_call *call) {
     int status = draw_glyphs(call->value, p0.data, p0.size, &result);
     if (status) heron_failure(call, status, "draw_glyphs failed");
     if (!call->status) heron_put_buffer(call, result.data, result.size);
+}
+static void heron_run_vary_case(heron_call *call) {
+    heron_bytes p0 = heron_buffer(call, 0);
+    if (call->status) return;
+    if (call->input.size) { heron_failure(call, -EINVAL, "unexpected native arguments"); return; }
+    int status = vary_case(call->value, p0.data, p0.size);
+    if (status) heron_failure(call, status, "vary_case failed");
 }
 static void heron_run_find_font(heron_call *call) {
     heron_bytes p0 = heron_buffer(call, 1);
@@ -130,6 +138,7 @@ static void heron_run_open_case(heron_call *call) {
 static const heron_operation heron_operations[] = {
     {"heron_8_coretext_close_case", HERON_CLOSE, &heron_kind_Case, NULL},
     {"heron_8_coretext_draw_glyphs", HERON_USE, &heron_kind_Case, heron_run_draw_glyphs},
+    {"heron_8_coretext_vary_case", HERON_USE, &heron_kind_Case, heron_run_vary_case},
     {"heron_8_coretext_find_font", HERON_CALL, NULL, heron_run_find_font},
     {"heron_8_coretext_open_case", HERON_OPEN, &heron_kind_Case, heron_run_open_case},
 };

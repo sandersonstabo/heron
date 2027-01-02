@@ -167,6 +167,23 @@ int open_case(const uint8_t *faces, size_t size, type_case **out) {
     return *out = c, 0;
 }
 
+int vary_case(type_case *c, const uint8_t *wanted, size_t size) {
+    reader in = {wanted, 0, size, false};
+    uint32_t count = next(&in);
+    if (in.broken || count > size / 8) return heron_error(EINVAL, "incomplete font variations");
+    ref *more = realloc(c->faces, (c->face_count + count + 1) * sizeof *more);
+    if (!more) return heron_error(ENOMEM, "no room for the fonts");
+    c->faces = more;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t face = next(&in), axes = next(&in);
+        if (in.broken || face >= c->face_count) return heron_error(EINVAL, "a variation names a font that is not there");
+        ref made = varied(os.retain(c->faces[face]), &in, axes);
+        if (!made || in.broken) return let_go(made), heron_error(EINVAL, "Core Text cannot vary a font");
+        c->faces[c->face_count++] = made;
+    }
+    return 0;
+}
+
 static ref font_for(type_case *c, uint32_t face, float pixels, bool slanted) {
     for (size_t i = 0; i < c->font_count; i++)
         if (c->fonts[i].face == face && c->fonts[i].pixels == pixels && c->fonts[i].slanted == slanted) return c->fonts[i].described;
