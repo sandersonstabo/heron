@@ -280,3 +280,36 @@ test.each(["debug", "release"])("a call that is made again or never read keeps e
   });
   expect(answers_of(repeated, profile)(inputs)).toEqual(expected);
 });
+
+const steady = String.raw`use std/text/text (lines)
+
+weighed : List ℤ × ℤ × ℤ × ℤ × ℤ → ℤ
+  xs, i, a, b, t  ↦ t   when i ≥ #xs
+  xs, i, a, b, t  ↦ weighed xs (i + 1) a b ((t * 31 + i * ((a * b) mod 1009)) mod 1000003)
+
+split : ℤ × ℤ × ℤ × ℤ → ℤ
+  n, a, b, t  ↦ t   when n ≤ 0
+  n, a, b, t  ↦ split (n - 1) a b (t + a * b / (b - 3))
+
+one : Text → Text
+  t ↦ join (map [weighed xs 0 (n + 2^70) n 1, split (n - 3) n n 0, split 0 5 3 7] decimal) ":"
+      where n = scalars t, xs = map (characters_of n) (x ↦ x * 2)
+
+characters_of : ℤ → List ℤ
+  n  ↦ []   when n ≤ 0
+  n  ↦ n ∷ characters_of (n - 1)
+
+main : Text → Text
+  t ↦ join (map (lines t) one) "\n"
+`;
+
+test.each(["debug", "release"])("work that is the same in every round of a loop gives the same answer before it in %s", (profile) => {
+  const inputs = Array.from({ length: 25 }, (_, n) => "ü".repeat(n));
+  const expected = inputs.map((_, n) => {
+    const scale = ((BigInt(n) + (1n << 70n)) * BigInt(n)) % 1009n;
+    const weighed = Array.from({ length: n }, (_, i) => BigInt(i)).reduce((t, i) => (t * 31n + i * scale) % 1000003n, 1n);
+    const split = n > 3 ? (n - 3) * Math.floor((n * n) / (n - 3)) : 0;
+    return [weighed, split, 7].join(":");
+  });
+  expect(answers_of(steady, profile)(inputs)).toEqual(expected);
+});
