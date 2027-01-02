@@ -33,3 +33,26 @@ export const samples = [
   0, 0x002090, 0xc0380e, 0, 0,
   0, 0, 0, 0, 0,
 ].map((rgb) => rgb * 256 + 255);
+
+export const rows_of = (image: Buffer) => Array.from({ length: image.length / 4 }, (_, i) => image.readUInt32LE(4 * i));
+
+const table = [10, 11, 12, 13, 20, 21, 22, 23, 30, 31, 32, 33];
+const entry = (row: number, column: number) => table[4 * (row >>> 0 > 2 ? 2 : row) + column] ?? 0;
+const bits = new DataView(new ArrayBuffer(4));
+const bits_of = (x: number) => (bits.setFloat32(0, x), bits.getUint32(0));
+const until_twelve = (next: number, end: number, sum: number): number => (next >= end || sum > 12 ? sum : until_twelve(next + 1, end, sum + next));
+const assigned = (x: number) => [1, 2, 4, 8].reduce((sum, weight, row) => sum + weight * (row * x + (row === x % 4 ? 100 : 0)), 0);
+
+const lines: ReadonlyArray<(x: number) => number> = [
+  (x) => entry((x + 3) >> 2, (x + 3) & 3),
+  (x) => until_twelve(x, x + 5, 0),
+  (x) => bits_of(Math.fround(x * -1.5)) >>> 16,
+  assigned,
+  (x) => (x > 2 && x > 4 ? 1 : 0) + (x > 2 || x > 4 ? 2 : 0),
+  (x) => entry(x - 4, 2),
+  (x) => (x * (x + 1)) / 2,
+];
+
+export const answers = lines.flatMap((line) => Array.from({ length: 8 }, (_, x) => (line(x) + 0xff000000) >>> 0));
+export const filtered_row = [0xff000000, 0xff081020, 0xff183060, 0xff204080];
+export const weighted_pixel = [0xffffcc33];

@@ -1,6 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 #pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
 #pragma clang diagnostic ignored "-Wparentheses-equality"
 
 template <int size> struct gap { uchar bytes[size]; };
@@ -47,3 +48,9 @@ static inline float4 texel(texture2d<float> image, int2 at, int level) {
   int2 end = int2(image.get_width(), image.get_height());
   return all(at >= int2(0)) && all(at < end) ? image.read(uint2(at), level) : float4(0.0f);
 }
+
+static inline float4 filtered(texture2d<float> image, sampler way, float2 at, float depth) { return image.sample(way, at, level(depth)); }
+
+static inline uint within(uint at, uint size) { return min(at, size - 1u); }
+template <typename T, int size, typename I> static inline uint inside(vec<T, size>, I at) { return within(uint(at), uint(size)); }
+template <typename T, size_t size, typename I> static inline uint inside(array<T, size>, I at) { return within(uint(at), uint(size)); }

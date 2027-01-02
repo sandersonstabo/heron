@@ -52,13 +52,24 @@ int open_device(renderer *r, supports_queue supports, void *context) {
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = r->family, .queueCount = 1, .pQueuePriorities = &priority
     };
+    VkPhysicalDeviceFeatures offered;
+    r->vkGetPhysicalDeviceFeatures(r->physical, &offered);
+    r->two_sources = offered.dualSrcBlend;
+    VkPhysicalDeviceFeatures wanted = {.dualSrcBlend = offered.dualSrcBlend};
     VkDeviceCreateInfo info = {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pEnabledFeatures = &wanted,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue,
         .enabledExtensionCount = supports ? 1 : 0, .ppEnabledExtensionNames = &swapchain
     };
     CREATE(vkCreateDevice, r->device, r->physical, &info, NULL);
     r->vkGetDeviceQueue(r->device, r->family, 0, &r->queue);
+    VkSamplerCreateInfo smooth = {
+        .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR, .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+        .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+    };
+    CREATE(vkCreateSampler, r->smooth, r->device, &smooth, NULL);
     VkCommandPoolCreateInfo pool = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
         .queueFamilyIndex = r->family, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
@@ -320,6 +331,7 @@ void close_renderer(renderer *r) {
     if (r->device) {
         if (r->pool) r->vkDestroyCommandPool(r->device, r->pool, NULL);
         release_programs(r);
+        if (r->smooth) r->vkDestroySampler(r->device, r->smooth, NULL);
         release_textures(r);
         release_pages(r);
         release_pass(r);

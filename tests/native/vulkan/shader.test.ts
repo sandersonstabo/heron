@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, describe, expect, test } from "vitest";
 import { compiler, run, run_beside, write_files } from "../../heron.ts";
-import { converted, corner_cases, samples, words } from "./expected.ts";
+import { answers, converted, filtered_row, rows_of, weighted_pixel, corner_cases, samples, words } from "./expected.ts";
 import { assembled, built, distribution, driver, library, plan_from, project, read, source_folder, substitute, tools } from "./project.ts";
 
 test.each([
@@ -26,8 +26,8 @@ const cases = [
   [vertex, vertex + " @location(2) scale: f32,", "field here is `bounds`"],
   ["tide: f32,", "", "field here is `tide`"],
   ["palette: array<vec4<f32>, 4>", "palette: array<vec4<f32>, 3>", "needs (F32^4)^3"],
-  ["light.palette[0]", "light.palette[1 + 2]", "integer literal"],
-  ["light.palette[0].rgb", "light.palette[0].rgb[1 + 2]", "integer literal"],
+  ["light.palette[0]", "light.palette[light.tide]", "an index is an i32 or a u32"],
+  ["light.palette[0].rgb", "light.palette[0].rgb[light.tide]", "an index is an i32 or a u32"],
   ["light.tide, 0.0, 1.0", "light.tide, 2.0, 1.0", "lower bound"],
   ["0.0, 0.77", "0.0, 0.0", "two different edges"],
   ["sqrt(d)", "sqrt(-1.0)", "non-negative input"],
@@ -40,7 +40,9 @@ const cases = [
   ["i.bounds.xy", "i.bounds.xr", "xyzw or rgba"],
   ["light.palette[0]", "light.palette[4]", "index outside"],
   ["n += 1", "n += 2", "unit step"],
-  ["n < 4", "n < i.layer", "counted loop"],
+  ["n < 4", "n > 4", "counted loop"],
+  ["n < 4", "n < light.tide", "expected i32, found f32"],
+  ["n += 1) {", "n += 1) { break; n = 2;", "no statement can run after this"],
   ["let t = x + phase", "let t = ridge(x, phase)", "no shader function ridge"],
   ["return sail(i.uv)", "return i.uv", "expected vec4"],
   ["fn water(", "fn missing() -> f32 {} fn water(", "every path"],
@@ -76,6 +78,9 @@ const fixtures = {
   "limits.wgsl": read("tests/native/vulkan/limits.wgsl"),
   "samples.heron": read("tests/native/vulkan/samples.heron"),
   "layers.wgsl": read("tests/native/vulkan/layers.wgsl"),
+  "control.heron": read("tests/native/vulkan/control.heron"),
+  "control.wgsl": read("tests/native/vulkan/control.wgsl"),
+  "mixed.wgsl": read("tests/native/vulkan/mixed.wgsl"),
 };
 
 const validate = tools("spirv-val") || distribution !== "";
@@ -107,7 +112,7 @@ describe.skipIf(!validate).each(["debug", "release"])("SPIR-V in %s", (profile) 
     executable = built(root, profile);
   });
 
-  test.each(["triangle", "layers", "fjord", "limits"])("spirv-val verifies %s for Vulkan 1.0 without a driver", (name) => {
+  test.each(["triangle", "layers", "fjord", "limits", "control", "filtered", "weighted"])("spirv-val verifies %s for Vulkan 1.0 without a driver", (name) => {
     plan_from(plans, name);
   });
 
@@ -124,6 +129,16 @@ describe.skipIf(!validate).each(["debug", "release"])("SPIR-V in %s", (profile) 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toBe("");
     expect(words(result.bytes)).toEqual(expected);
+  });
+
+  test.skipIf(distribution === "").each([
+    ["control", "loops, changing indices, bits and comparisons of vectors give their WGSL answers", answers],
+    ["filtered", "a sampler mixes neighbouring texels and repeats the edge", filtered_row],
+    ["weighted", "a second colour weighs what is already there in each channel", weighted_pixel],
+  ] as const)("%s: %s", (name, _, expected) => {
+    const result = run("env", "", "XDG_RUNTIME_DIR=" + root, "VK_DRIVER_FILES=" + driver, "LP_NUM_THREADS=2", executable, name);
+    expect(result.status, result.stderr).toBe(0);
+    expect(rows_of(result.bytes)).toEqual(expected);
   });
 
   test.skipIf(!compare)("the fjord agrees with Naga at every pixel", () => {

@@ -24,7 +24,9 @@ names_of : List Declaration → Names
       helpers = flat_map ds (Routine f ↦ [f.name.word]; _ ↦ [])}
 
 resources : List Declaration → List (Field × ℤ)
-  ds ↦ flat_map ds (Resource f binding ↦ [(f, binding)]; _ ↦ [])
+  ds ↦ flat_map ds (
+      Resource f binding ↦ f.kind = Sampler ▷ (True ↦ []; False ↦ [(f, binding)]);
+      _                  ↦ [])
 
 is_image : Field → Bool
   f ↦ f.kind = Texture2D
@@ -50,6 +52,7 @@ spelled : Type → Text
   Record name  ↦ own name
   Fixed t n    ↦ "array<" ⧺ spelled t ⧺ ", " ⧺ decimal n ⧺ ">"
   Texture2D    ↦ "texture2d<float>"
+  Sampler      ↦ "sampler"
   Void         ↦ "void"
 
 packed : Type → Text
@@ -61,13 +64,22 @@ structure : Names × Interface × Declaration → Text
       ⧺ join (map fields (f ↦ plain_line f (fields = io.varying))) "" ⧺ "};\n"
   names, _, Constant t ty e  ↦
       "constant " ⧺ spelled ty ⧺ " " ⧺ own t.word ⧺ " = " ⧺ expression names e ⧺ ";\n"
+  _, _, Resource f _         ↦ f.kind = Sampler ▷ (
+      True  ↦ "constexpr sampler " ⧺ own f.name.word
+          ⧺ "(coord::normalized, address::clamp_to_edge, filter::linear);\n";
+      False ↦ "")
   _, _, _                    ↦ ""
 
 plain_line : Field × Bool → Text
   f, varying ↦ "  " ⧺ spelled f.kind ⧺ " " ⧺ field_name f.name.word
-      ⧺ (varying ▷ (True ↦ placed f.slot; False ↦ "")) ⧺ ";\n"
+      ⧺ (varying ∨ is_blended f.slot ▷ (True ↦ placed f.slot; False ↦ "")) ⧺ ";\n"
+
+is_blended : Slot → Bool
+  Blended _  ↦ True
+  _          ↦ False
 
 placed : Slot → Text
+  Blended n        ↦ " [[color(0), index(" ⧺ decimal n ⧺ ")]]"
   Position         ↦ " [[position]]"
   Location n flat  ↦ " [[user(l" ⧺ decimal n ⧺ ")" ⧺ (flat ▷ (True ↦ ", flat"; False ↦ "")) ⧺ "]]"
   _                ↦ ""
@@ -138,6 +150,7 @@ statement : Names × Statement × Text → Text
                 Some "" ↦ expression names e;
                 Some w  ↦ combined w place (expression names e);
                 None    ↦ expression names e)
+  _, Leave _, _                           ↦ "break;"
   names, Return _ e, _                    ↦ "return " ⧺ expression names e ⧺ ";"
   names, Branch e yes no, indent          ↦ "if (" ⧺ expression names e ⧺ ") {\n"
       ⧺ statements names yes (indent ⧺ "  ") ⧺ indent ⧺ "}"
@@ -150,19 +163,27 @@ unended : Text → Text
   w ↦ without_end w ";" ▷ (Some rest ↦ rest; None ↦ w)
 
 expression : Names × Expr → Text
-  _, Leaf (Token _ "true")          ↦ "true"
-  _, Leaf (Token _ "false")         ↦ "false"
-  _, Leaf t                         ↦ numeral t   when begins_number t.word
-  _, Leaf t                         ↦ own t.word
-  names, Pick e t                   ↦ expression names e ⧺ "."
+  _, Leaf (Token _ "true")                  ↦ "true"
+  _, Leaf (Token _ "false")                 ↦ "false"
+  _, Leaf t                                 ↦ numeral t   when begins_number t.word
+  _, Leaf t                                 ↦ own t.word
+  names, Pick e t                           ↦ expression names e ⧺ "."
       ⧺ (any names.fields (w ↦ w = t.word) ▷ (True ↦ field_name t.word; False ↦ t.word))
-  names, Index e _ at               ↦ expression names e ⧺ "[" ⧺ expression names at ⧺ "]"
-  _, Prefix (Token _ "-") (Leaf t)  ↦ "as_type<int>(2147483648u)"
+  names, Index e _ (Leaf at)                ↦ expression names e ⧺ "[" ⧺ numeral at ⧺ "]"
+      when begins_number at.word
+  names, Index e _ at                       ↦
+      base ⧺ "[inside(" ⧺ base ⧺ ", " ⧺ expression names at ⧺ ")]"
+      where base = expression names e
+  _, Prefix (Token _ "-") (Leaf t)          ↦ "as_type<int>(2147483648u)"
       when t.word = "2147483648" ∨ t.word = "0x80000000"
-  names, Prefix t e                 ↦ "(" ⧺ t.word ⧺ expression names e ⧺ ")"
-  names, Binary a t b               ↦ combined t.word (expression names a) (expression names b)
-  names, Invoke _ (Record w) es     ↦ called names w (join (map es (e ↦ expression names e)) ", ")
-  names, Invoke _ ty es             ↦ converted ty (map es (e ↦ expression names e))
+  names, Prefix t e                         ↦ "(" ⧺ t.word ⧺ expression names e ⧺ ")"
+  names, Binary a t b                       ↦
+      combined t.word (expression names a) (expression names b)
+  names, Invoke (Token _ "bitcast") ty [e]  ↦
+      "as_type<" ⧺ spelled ty ⧺ ">(" ⧺ expression names e ⧺ ")"
+  names, Invoke _ (Record w) es             ↦
+      called names w (join (map es (e ↦ expression names e)) ", ")
+  names, Invoke _ ty es                     ↦ converted ty (map es (e ↦ expression names e))
 
 numeral : Token → Text
   t ↦ number t ▷ (
@@ -185,13 +206,14 @@ called : Names × Text × Text → Text
   _, w, args      ↦ intrinsic w ⧺ "(" ⧺ args ⧺ ")"
 
 intrinsic : Text → Text
-  "select"       ↦ "chosen"
-  "sqrt"         ↦ "root"
-  "pow"          ↦ "powered"
-  "clamp"        ↦ "bounded"
-  "smoothstep"   ↦ "hermite"
-  "textureLoad"  ↦ "texel"
-  w              ↦ w
+  "select"              ↦ "chosen"
+  "sqrt"                ↦ "root"
+  "pow"                 ↦ "powered"
+  "clamp"               ↦ "bounded"
+  "smoothstep"          ↦ "hermite"
+  "textureLoad"         ↦ "texel"
+  "textureSampleLevel"  ↦ "filtered"
+  w                     ↦ w
 
 converted : Type × List Text → Text
   Lanes Signed n, [x]    ↦ spelled (Lanes Signed n) ⧺ "(signed_of(" ⧺ x ⧺ "))"
@@ -234,6 +256,6 @@ given_field : Field → Text
       _             ↦ spelled f.kind ⧺ "(row." ⧺ field_name f.name.word ⧺ ")")
 
 fragment_entry : List Declaration × Interface → Text
-  ds, io ↦ "fragment float4 shaded("
+  ds, io ↦ "fragment " ⧺ spelled io.fragment.result ⧺ " shaded("
       ⧺ join ((spelled io.vertex.result ⧺ " in [[stage_in]]") ∷ parameters ds) ", " ⧺ ") {\n"
       ⧺ program ds ⧺ "  return program." ⧺ own io.fragment.name.word ⧺ "(in);\n}\n"

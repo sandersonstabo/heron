@@ -50,7 +50,7 @@ export const plan_from = (executable: string, name: string) => {
   const result = run(executable, "", name);
   expect(result.status, result.stderr).toBe(0);
   const plan = result.bytes;
-  const offset = 28 + 12 * plan.readUInt32LE(8) + 4 * plan.readUInt32LE(20);
+  const offset = 36 + 12 * plan.readUInt32LE(8) + 4 * (plan.readUInt32LE(20) + plan.readUInt32LE(28));
   checked(plan.subarray(offset));
   return plan.subarray(0, offset);
 };

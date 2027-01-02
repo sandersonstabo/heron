@@ -1,5 +1,5 @@
-gives Scope, Binding ⊎, lookup, available, known_type, value, values_for, member, function_call,
-    checked_arguments
+gives Scope, Binding ⊎, lookup, available, known_type, value, values_for, clamped_index,
+    first_token, member, function_call, checked_arguments
 
 use shader/syntax
 use shader/scan (begins_number)
@@ -13,6 +13,7 @@ Binding = Bound ValueId
         ⊎ Global ValueId
         ⊎ Callable Function ℤ
         ⊎ Structure (List Field)
+        ⊎ Exit ℤ
 Scope   = List (Text × Binding)
 
 lookup : Scope × Text → Maybe Binding
@@ -41,33 +42,42 @@ field_at : List Field × ℤ × Text × Token → ℤ × Type ✗ Flaw
   f ∷ fs, i, w, t  ↦ f.name.word = t.word ▷ (True ↦ (i, f.kind); False ↦ field_at fs (i + 1) w t)
 
 value : Writer × Scope × Expr → ValueId × Writer ✗ Flaw
-  s, _, Leaf (Token _ "true")          ↦ literal s flag 1
-  s, _, Leaf (Token _ "false")         ↦ literal s flag 0
-  s, _, Leaf t                         ↦ number t ▷ (ty, bits ↦ literal s ty bits)
+  s, _, Leaf (Token _ "true")                 ↦ literal s flag 1
+  s, _, Leaf (Token _ "false")                ↦ literal s flag 0
+  s, _, Leaf t                                ↦ number t ▷ (ty, bits ↦ literal s ty bits)
       when begins_number t.word
-  s, env, Leaf t                       ↦ lookup env t.word ▷ (
+  s, env, Leaf t                              ↦ lookup env t.word ▷ (
       Some (Bound x)     ↦ (x, s);
       Some (Local ptr)   ↦ load s ptr;
       Some (Global ptr)  ↦ load s ptr;
       Some (Counter ptr) ↦ load s ptr;
       _                  ✗ wrong t ("no shader value `" ⧺ t.word ⧺ "` is defined here"))
-  s, env, Pick base t                  ↦ x.kind ▷ (
+  s, env, Pick base t                         ↦ x.kind ▷ (
       Record _ ↦ member env x.kind t ▷ (i, ty ↦ extract a x ty i);
       _        ↦ swizzle a x t)
       where (x, a) = value s env base
-  s, env, Index base _ (Leaf t)        ↦ x.kind ▷ (
+  s, env, Index base _ (Leaf t)               ↦ x.kind ▷ (
       Fixed ty n ↦ extract a x ty i when i < n;
       Lanes b n  ↦ extract a x (Lanes b 1) i when n > 1 ∧ i < n;
       _          ✗ wrong t ("index outside " ⧺ show x.kind))
       where (x, a) = value s env base,
             i      = natural t
-  _, _, Index _ t _                    ✗ wrong t "a shader index needs an integer literal"
-  s, env, Invoke t ty args             ↦ invoked a env t ty xs
+  s, env, Index base t index                  ↦ place_of s env (Index base t index) ▷ (
+      Some (Place ptr _ a) ↦ load a ptr;
+      None                 ↦ x.kind ▷ (
+          Lanes lane n ↦ result b (Lanes lane 1) 77 [x.id, at.id] when n > 1
+              where (at, b) = clamped_index a env index n;
+          _            ✗ wrong t "a changing index needs a vector, or an array in a uniform")
+          where (x, a) = value s env base)
+  s, env, Invoke (Token at "bitcast") ty [e]  ↦ reinterpreted a (Token at "bitcast") ty x
+      where (x, a) = value s env e
+  s, env, Invoke t ty args                    ↦ invoked a env t ty xs
       where (xs, a) = values_for s env args
-  s, _, Prefix (Token _ "-") (Leaf t)  ↦ literal s i32 2147483648
+  s, _, Prefix (Token _ "-") (Leaf t)         ↦ literal s i32 2147483648
       when t.word = "2147483648" ∨ t.word = "0x80000000"
-  s, env, Prefix t e                   ↦ unary a t x   where (x, a) = value s env e
-  s, env, Binary left t right          ↦ result joined flag 245 [x.id, a.block, y.id, c.block]
+  s, env, Prefix t e                          ↦ unary a t x   where (x, a) = value s env e
+  s, env, Binary left t right                 ↦
+      result joined flag 245 [x.id, a.block, y.id, c.block]
       when t.word = "&&" ∨ t.word = "||"
       where (x, a)   = value s env left,
             _        = compatible t flag x.kind,
@@ -80,9 +90,52 @@ value : Writer × Scope × Expr → ValueId × Writer ✗ Flaw
             (y, c)   = value (label test_rhs rhs) env right,
             _        = compatible t flag y.kind,
             joined   = label (branch_to c end) end
-  s, env, Binary left t right          ↦ combine b t x y
+  s, env, Binary left t right                 ↦ combine b t x y
       where (x, a) = value s env left,
             (y, b) = value a env right
+
+Place = Place ValueId ℤ Writer
+
+place_of : Writer × Scope × Expr → Maybe Place ✗ Flaw
+  s, env, Leaf t              ↦ lookup env t.word ▷ (
+      Some (Local ptr)  ↦ Some (Place ptr 7 s);
+      Some (Global ptr) ↦ Some (Place ptr 2 s);
+      _                 ↦ None)
+  s, env, Pick base t         ↦ place_of s env base ▷ (
+      Some (Place ptr storage a) ↦ ptr.kind ▷ (
+          Record w ↦ Some (inside b storage ptr ty at)
+              where (i, ty) = member env (Record w) t,
+                    (at, b) = literal a i32 i;
+          _        ↦ None);
+      None                       ↦ None)
+  s, env, Index base _ index  ↦ place_of s env base ▷ (
+      Some (Place ptr storage a) ↦ ptr.kind ▷ (
+          Fixed ty n ↦ Some (inside b storage ptr ty at)
+              where (at, b) = clamped_index a env index n;
+          _          ↦ None);
+      None                       ↦ None)
+  _, _, _                     ↦ None
+
+inside : Writer × ℤ × ValueId × Type × ValueId → Place
+  s, storage, ptr, ty, at ↦ Place found storage a
+      where (found, a) = place_in s storage ptr ty at.id
+
+clamped_index : Writer × Scope × Expr × ℤ → ValueId × Writer ✗ Flaw
+  s, env, index, n ↦ smallest c whole last
+      where (x, a)     = value s env index,
+            (whole, b) = x.kind ▷ (
+                Lanes Unsigned 1 ↦ (x, a);
+                Lanes Signed 1   ↦ result a u32 124 [x.id];
+                _                ✗ wrong (first_token index) "an index is an i32 or a u32"),
+            (last, c)  = literal b u32 (n - 1)
+
+first_token : Expr → Token
+  Leaf t        ↦ t
+  Prefix t _    ↦ t
+  Pick e _      ↦ first_token e
+  Index e _ _   ↦ first_token e
+  Binary e _ _  ↦ first_token e
+  Invoke t _ _  ↦ t
 
 values_for : Writer × Scope × List Expr → List ValueId × Writer ✗ Flaw
   s, _, []        ↦ ([], s)
