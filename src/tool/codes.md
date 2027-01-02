@@ -1576,25 +1576,25 @@ The work grew with the square of the number of items when it was measured.
 Fix: add at the front and reverse at the end, or look things up in a `Table` or a `Set`.
 
 ```wrong in heron lint --deep
-gives squares
+gives squares_back
 
-squares : List ℤ × List ℤ → List ℤ
-  [], made        ↦ made
-  x ∷ rest, made  ↦ squares rest (made ⧺ [x * x])
+squares_back : List ℤ → List ℤ
+  []        ↦ []
+  x ∷ rest  ↦ squares_back rest ⧺ [x * x]
 
-law squares
-  ∀ n : 0‥9. squares [n, 3] [] = [n * n, 9]
+law squares_back
+  ∀ n : 0‥9. squares_back [n, 3] = [9, n * n]
 ```
 
 ```right in heron lint --deep
-gives squares
+gives squares_back
 
-squares : List ℤ × List ℤ → List ℤ
-  [], made        ↦ reverse made
-  x ∷ rest, made  ↦ squares rest (x * x ∷ made)
+squares_back : List ℤ × List ℤ → List ℤ
+  [], made        ↦ made
+  x ∷ rest, made  ↦ squares_back rest (x * x ∷ made)
 
-law squares
-  ∀ n : 0‥9. squares [n, 3] [] = [n * n, 9]
+law squares_back
+  ∀ n : 0‥9. squares_back [n, 3] [] = [9, n * n]
 ```
 
 ## GUARD_MAY_FAIL
