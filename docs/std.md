@@ -602,6 +602,14 @@ reply ← http.ask_with policy "GET" url [("accept", "text/html")] []
 
 Supply your own `public` predicate. The client tests each candidate before connecting and tests the peer again before reusing a connection. With a positive redirect allowance it follows 301, 302, 303, 307 and 308, resolving relative locations and dropping caller headers on a change of origin. A redirect can still forward a request body. The byte limit applies to each reply. One deadline in milliseconds covers waiting for a pool slot, name lookup, connection, TLS, headers and body across the chain. `HttpWrong` distinguishes a deadline (408), oversized reply (413), exhausted redirects (310) and denied destination (403) from a received `Answer` with the same status.
 
+`terms` changes the TLS settings of every `https://` connection, such as the client's own certificate, or a `judge` that trusts one server certificate only:
+
+```heron
+policy = http.defaults {terms = (usual ↦ usual {identities = [me], judge = pinned})}
+```
+
+A connection in a pool keeps the settings it was opened with, so give policies with other terms a pool of their own.
+
 For repeated calls, create `pool ← http.connection_pool 8` once and pass `policy {pool = Some pool}` to each call. This bounds active and idle connections together. A completed persistent response can leave a connection ready for the same origin. The client does not automatically replay a failed request. Call `http.close_pool pool` when the callers are done.
 
 ## Reading HTML from outside

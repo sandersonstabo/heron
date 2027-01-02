@@ -1,10 +1,24 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { createServer as create_sealed_server } from "node:https";
 import { connect } from "node:net";
+import type { TLSSocket } from "node:tls";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { expect, test } from "vitest";
 import { build, run_beside, watched, write_files } from "../heron.ts";
+
+const certificate_hex =
+  "3082019f30820144a00302010202145269478fd5a863b05108c55ea8f7b9388bbd1799300a06082a8648ce3d04030230173115301306035504030c0c6578616d706c652e746573743020170d3236313232363233323234305a180f32313236313230323233323234305a30173115301306035504030c0c6578616d706c652e746573743059301306072a8648ce3d020106082a8648ce3d030107034200044dba0a9ca48f49bf698e7e6c8e53b12becdc8171424e33e8bb60ce55ed2b2487b9a512317d22a3e7e5702e2175aa783a12f6c43fe8e317254cf283ce32ea8c85a36c306a301d0603551d0e0416041438d83f6187e00566a5ba1f6d1881f7b086d17863301f0603551d2304183016801438d83f6187e00566a5ba1f6d1881f7b086d17863300f0603551d130101ff040530030101ff30170603551d110410300e820c6578616d706c652e74657374300a06082a8648ce3d0403020349003046022100adbcab823625eda3a5ba391d7dfa1a752c66c90f88b3fe676e720c3b4b70bf83022100e35dab54950a5fd7f95663bf83c80656ef4b531fa9289cfb0112b24ccb6380f5";
+const certificate = `-----BEGIN CERTIFICATE-----\n${Buffer.from(certificate_hex, "hex").toString("base64")}\n-----END CERTIFICATE-----\n`;
+const secret = `-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIA3i7ZLU+kfX1sYK2FrkWKeIu1tzYdHIzVvN19M5DFpJoAoGCCqGSM49
+AwEHoUQDQgAETboKnKSPSb9pjn5sjlOxK+zcgXFCTjPou2DOVe0rJIe5pRIxfSKj
+5+VwLiF1qng6EvbEP+jjFyVM8oPOMuqMhQ==
+-----END EC PRIVATE KEY-----\n`;
+
+const quoted = (text: string): string => text.replaceAll("\n", "\\n");
 
 test("a server answers with pages, JSON and queries that keep values apart from code", async () => {
   const root = write_files({
@@ -358,4 +372,42 @@ main : List Text → Task 𝟙 needs Client, print
   server.close();
   expect(result).toEqual({ status: 0, text: "200 one two three end\n201 one 408\n408\n200 one 413\n200 one 0\n" });
   expect(closed).toEqual(["/steps", "/quiet", "/never", "/steps", "/cut"]);
+});
+
+test("TLS terms show the client's own certificate and trust one server certificate only", async () => {
+  const root = write_files({ "client.heron": `use std/crypto/x509 (certificate)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/protocol/http
+use std/tls/certified (identity_in, key_for)
+use std/tls/config (Config, Identity, Key, NotTrusted)
+
+me : List Identity = identity_in "${quoted(certificate)}" "${quoted(secret)}" ▷ (one ↦ [one]; ✗ _ ↦ [])
+
+pinned : Text × List (Array Byte) → Key ✗ NotTrusted
+  wanted, leaf ∷ _  ↦ certificate leaf ▷ (✗ _ ✗ NotTrusted 42 "unreadable") ▷ (known ↦ known.key ▷ (
+      Some key ↦ key_for key when to_hex (digest leaf) = wanted;
+      _        ✗ NotTrusted 42 "another certificate"))
+  _, []             ✗ NotTrusted 42 "no certificate"
+
+main : List Text → Task 𝟙 needs Client, print
+  [url, wanted]  ⇒
+    policy = defaults {terms = (usual ↦ usual {identities = me, judge = (chain, _ ↦ pinned wanted chain)})}
+    answer ← ask_with policy "GET" url [] [] ▷ (Answer n _ content ↦ decimal n ⧺ " " ⧺ to_hex content; ✗ HttpWrong _ why ↦ why)
+    ⇒ answer @ print
+  _              ⇒ ! ()
+` });
+  const bin = build(join(root, "client.heron"), "build");
+  const server = create_sealed_server({ key: secret, cert: certificate, requestCert: true, rejectUnauthorized: false }, (request, response) => {
+    response.end((request.socket as TLSSocket).getPeerCertificate().raw);
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  const url = `https://127.0.0.1:${address !== null && typeof address === "object" ? address.port : 0}/`;
+  const print = createHash("sha256").update(Buffer.from(certificate_hex, "hex")).digest("hex");
+  const trusted = await run_beside(bin, url, print);
+  const refused = await run_beside(bin, url, "00".repeat(32));
+  server.close();
+  expect(trusted).toEqual({ status: 0, text: `200 ${certificate_hex}` });
+  expect(refused.text).toContain("another certificate");
 });
