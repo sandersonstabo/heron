@@ -241,3 +241,42 @@ test.each(["debug", "release"])("a fold runs mapped calls that cannot fail as it
   });
   expect(answers_of(calling, profile)(inputs)).toEqual(expected);
 });
+
+const repeated = String.raw`use std/text/text (lines)
+
+work : ℤ × ℤ → ℤ
+  k, n  ↦ n   when k ≤ 0
+  k, n  ↦ work (k - 1, (n * 31 + k) mod 1009)
+
+part : ℤ × ℤ → ℤ
+  k, n  ↦ 100 / (n - 3) + n   when k ≤ 0
+  k, n  ↦ part (k - 1, n)
+
+even : ℤ × ℤ → ℤ ✗ ℤ
+  k, n  ✗ n   when k ≤ 0 ∧ n mod 2 = 1
+  k, n  ↦ n   when k ≤ 0
+  k, n  ↦ even (k - 1, n)
+
+thrice : ℤ → ℤ
+  n ↦ work (n, 7) * 3 + work (n, 7) + work (n, 8)
+
+either : ℤ → ℤ
+  n ↦ even (n, n) ▷ (x ↦ x + 1000; ✗ y ↦ (even (n, n) ▷ (x ↦ x; ✗ z ↦ z * 2)) + y)
+
+one : Text → Text
+  t ↦ join (map [thrice n, part (n, n + 4) * part (n, n + 4), either n, last] decimal) ":"
+      where n = scalars t, (_, last) = (work (n, n), n + 1)
+
+main : Text → Text
+  t ↦ join (map (lines t) one) "\n"
+`;
+
+test.each(["debug", "release"])("a call that is made again or never read keeps every answer in %s", (profile) => {
+  const work = (k: number, n: number): number => (k <= 0 ? n : work(k - 1, (n * 31 + k) % 1009));
+  const inputs = Array.from({ length: 30 }, (_, n) => "ü".repeat(n));
+  const expected = inputs.map((_, n) => {
+    const part = Math.floor(100 / (n + 1)) + n + 4;
+    return [work(n, 7) * 4 + work(n, 8), part * part, n % 2 === 0 ? n + 1000 : n * 3, n + 1].join(":");
+  });
+  expect(answers_of(repeated, profile)(inputs)).toEqual(expected);
+});
