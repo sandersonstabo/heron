@@ -246,6 +246,18 @@ test("a folder on disk is read as it is, also by a running dev, and cannot be pu
   expect(refused(await heron(project(), "add", repository.address), "PACKAGE_WRONG")).toContain("../salute");
 });
 
+test("a folder on disk brings its libraries from a repository", async () => {
+  const server = await git_server();
+  const base = server.repository("base");
+  base.publish(library("base", "deep"), "v1.0.0");
+  const p = project();
+  mkdirSync(p.path("beside"));
+  p.save("beside/heron.packages", `package near\n${await line_of(base.address)}\n`);
+  p.save("beside/salute.heron", "gives message\n\nuse base as b\n\nmessage = b.message\n");
+  p.save("heron.packages", "use near ./beside\n");
+  expect(await built(p)).toBe("deep");
+});
+
 test("two libraries with one module name are told apart by their names, and an own file wins", async () => {
   const server = await git_server();
   for (const name of ["red", "blue"]) server.repository(name).publish({ "shade.heron": module_text(name) }, "v1.0.0");
