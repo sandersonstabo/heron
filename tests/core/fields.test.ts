@@ -57,3 +57,40 @@ test.each(["debug", "release"])("keeps simultaneous field updates, shared inputs
   });
   expect(answers_of(program, profile)(rows)).toEqual(expected);
 });
+
+const swapping = String.raw`use std/text/text (lines)
+
+Pair  = Pair {a : ℤ, b : ℤ}
+Point = Point {x : Char, y : Char, name : Text}
+Shape = Square {side : ℤ, turns : ℤ} ⊎ Dot
+
+swapped : Pair × ℤ → Pair
+  p, i  ↦ swapped (Pair {a = p.b, b = p.a}) (i - 1)   when i > 0
+  p, _  ↦ p
+
+moved : Point × ℤ → Point
+  p, i  ↦ moved (Point {x = p.y, y = p.x, name = i mod 3 = 0 ▷ (True ↦ p.name ⧺ "!"; False ↦ p.name)}) (i - 1)   when i > 0
+  p, _  ↦ p
+
+grown : Shape × ℤ → ℤ
+  Square {side, turns}, i  ↦ grown (Square {side = turns, turns = side}) (i - 1)   when i > 0
+  Square {side, turns}, _  ↦ side * 10 + turns
+  Dot, i                   ↦ -i
+
+one : Text → Text
+  t ↦ join [decimal p.a, decimal p.b, text q.x ⧺ text q.y ⧺ q.name, text first.x, decimal (grown (Square {side = 3, turns = 4}) n), decimal (grown Dot n)] ":"
+      where n = scalars t, p = swapped (Pair {a = n, b = 2^70}) n, first = Point {x = 'x', y = '🍃', name = t}, q = moved first n
+
+main : Text → Text
+  t ↦ join (map (lines t) one) "\n"
+`;
+
+test.each(["debug", "release"])("a loop that only moves the fields of a record around keeps every one of them in %s", (profile) => {
+  const inputs = Array.from({ length: 20 }, (_, n) => "ü".repeat(n));
+  const expected = inputs.map((t, n) => {
+    const even = n % 2 === 0;
+    const large = (1n << 70n).toString();
+    return [even ? n : large, even ? large : n, (even ? "x🍃" : "🍃x") + t + "!".repeat(Math.floor(n / 3)), "x", even ? 34 : 43, n === 0 ? 0 : -n].join(":");
+  });
+  expect(answers_of(swapping, profile)(inputs)).toEqual(expected);
+});
