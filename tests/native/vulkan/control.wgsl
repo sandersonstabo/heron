@@ -41,7 +41,8 @@ fn assigned(x: i32) -> f32 {
 fn answer(x: i32, line: i32) -> u32 {
     if line == 0 {
         let k = u32(x + table.shift);
-        return u32(table.rows[k >> 2u][k & 3u]);
+        let lane = k & 3u;
+        return u32(table.rows[k >> 2u][lane]);
     }
     if line == 1 {
         return u32(until_twelve(x));
@@ -57,7 +58,8 @@ fn answer(x: i32, line: i32) -> u32 {
         return select(0u, 1u, all(above)) + select(0u, 2u, any(above));
     }
     if line == 5 {
-        return u32(table.rows[x - 4][2]);
+        let row = x - 4;
+        return u32(table.rows[row][2]);
     }
     return pairs(u32(x));
 }
