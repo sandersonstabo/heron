@@ -1,5 +1,6 @@
 typedef struct { char room[65536]; Word news[16], place[32]; } Shelter;
-typedef struct { Frame frame; char *stack; void *back; uint32_t *cleared; Shelter shelter; } Newborn;
+enum { BEAT_ROOM = 32768 };
+typedef struct { Frame frame; char *stack; void *back; uint32_t *cleared; Shelter shelter; char beat_room[BEAT_ROOM] __attribute__((aligned(16))); } Newborn;
 
 static unsigned long own_key;
 static Shelter first_shelter __attribute__((aligned(16)));
@@ -52,7 +53,9 @@ static Word begun(Frame *f, void *back) {
   return 1000000;
 }
 
+static void beats_left(void);
 static void thread_left(void) {
+  beats_left();
   Newborn *mine = pthread_getspecific(own_key);
   if (!mine) pthread_exit(0);
   uint32_t *cleared = mine->cleared;

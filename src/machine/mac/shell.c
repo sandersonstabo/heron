@@ -103,6 +103,8 @@ extern int pthread_create(Thread *, const ThreadPlan *, void *(*)(void *), void 
 extern _Noreturn void pthread_exit(void *);
 extern void *pthread_getspecific(unsigned long);
 extern int pthread_key_create(unsigned long *, void *);
+extern int pthread_kill(Thread, int);
+extern Thread pthread_self(void);
 extern int pthread_setspecific(unsigned long, const void *);
 extern int pthread_sigmask(int, const uint32_t *, uint32_t *);
 extern int pthread_threadid_np(Thread, uint64_t *);
@@ -136,6 +138,7 @@ void heron_kernel(void);
 void heron_enter(Word, void *) __attribute__((noreturn));
 void heron_resume(Frame *, char *, void *) __attribute__((noreturn));
 void heron_host(Word, Word) __attribute__((noreturn));
+void heron_beat(Word, const void *, char *);
 
 enum { NOENT = -2, INTERRUPTED = -4, IO = -5, NOEXEC = -8, BADF = -9, AGAIN = -11, NOMEM = -12, ACCES = -13, XDEV = -18, NOTDIR = -20, INVAL = -22, NOTTY = -25, NOSYS = -38, LOOPS = -40 };
 enum { HERE = -2, PATH_ROOM = 4096, PAGE = 16384, MOST_FILES = 10240, MOST_REGIONS = 4096 };
@@ -198,6 +201,7 @@ static void unlocked(void) {
 #include "files.c"
 #include "memory.c"
 #include "threads.c"
+#include "beat.c"
 #include "programs.c"
 #include "waiting.c"
 #include "network.c"
@@ -240,7 +244,7 @@ Word heron_answer(Frame *f, void *back) {
     case 9: return mapped(f);
     case 10: return protected((char *)f->rdi, f->rsi, (int)f->rdx);
     case 11: return unmapped((char *)f->rdi, f->rsi);
-    case 13: return handled((int)f->rdi, (const Word *)f->rsi);
+    case 13: return f->rdi == BEAT_SIGNAL ? beat_handled((const Word *)f->rsi, (Word *)f->rdx) : handled((int)f->rdi, (const Word *)f->rsi);
     case 14: return signals_masked((int)f->rdi, (const uint64_t *)f->rsi, (uint64_t *)f->rdx);
     case 16: if (f->rsi == 0x40049409) return cloned((int)f->rdx, (int)f->rdi);
       return terminal((int)f->rdi, f->rsi, (char *)f->rdx);
@@ -297,6 +301,9 @@ Word heron_answer(Frame *f, void *back) {
     case 140: return 20 - getpriority((int)f->rdi, (uint32_t)f->rsi);
     case 141: return answer(setpriority((int)f->rdi, (uint32_t)f->rsi, (int)f->rdx));
     case 137: return room_facts((const char *)f->rdi, (uint64_t *)f->rsi);
+    case 222: return beat_made((const Word *)f->rsi, (int *)f->rdx);
+    case 223: return beat_set(f->rdi, (const Moment *)f->rdx);
+    case 226: return beat_dropped(f->rdi);
     case 202: return waited((uint32_t *)f->rdi, f->rsi, (uint32_t)f->rdx, (const Moment *)f->r10);
     case 204: return cores((uint64_t *)f->rdx, f->rsi);
     case 217: return entries((int)f->rdi, (char *)f->rsi, f->rdx);
