@@ -1,0 +1,136 @@
+gives Metal, Gpu, Format ⊎, Area ⊎, Blend ⊎, Step, library, texture, write, drop, begin, paint,
+    copy, read, encoded, open, name_of, run, close
+
+use shader
+use std/data/list (every, flat_map)
+use std/data/words (OutsideBytes, store32, copied_in)
+use std/language/c (c, Handle, NativeError, Refused)
+
+Device = Device
+Gpu    = Gpu (Handle Device)
+Word32 = ℤ mod 2^32
+Colour = (F64 × F64 × F64 × F64)
+Area   = Area {x : ℤ, y : ℤ, width : ℤ, height : ℤ}
+Format = RGBA8 ⊎ BGRA8 ⊎ RGBA16 ⊎ R8 ⊎ RGBA32
+Blend  = Replace ⊎ Over
+Part   = Number ℤ ⊎ Content (Array Byte)
+Step   = Step (List Part)
+
+ports Metal = open_gpu, gpu_name, run_steps, close_gpu
+
+port open_gpu : 𝟙 → Handle Device ✗ NativeError
+port gpu_name : Handle Device → Handle Device × Text ✗ NativeError ⊎ Refused Device
+port run_steps : Handle Device × Array Byte → Handle Device × Array Byte
+    ✗ NativeError ⊎ Refused Device
+port close_gpu : Handle Device → 𝟙 ✗ NativeError
+
+binding = c⟦
+  use metal
+  open_gpu
+  gpu_name
+  run_steps
+  close_gpu
+⟧
+
+library : ∀ V U T. ℤ × Shader V U T → Step
+  slot, shader ↦ Step [Number 1, Number slot, Content (bytes (metal shader))]
+
+texture : ℤ × ℤ × ℤ × Format → Step
+  slot, width, height, format ↦
+      Step [Number 2, Number slot, Number width, Number height, Number (format_number format)]
+
+write : ℤ × Area × Array Byte → Step
+  slot, area, pixels ↦ Step ([Number 3, Number slot] ⧺ corners area ⧺ [Content pixels])
+
+drop : ℤ → Step
+  slot ↦ Step [Number 4, Number slot]
+
+begin : ℤ × Maybe Colour → Step
+  slot, None               ↦ Step (map [5, slot, 0, 0, 0, 0, 0] numbered)
+  slot, Some (r, g, b, a)  ↦ Step
+      ([Number 5, Number slot, Number 1]
+          ⧺ map [r, g, b, a] (x ↦ Number (residue (single_bits (single x)))))
+
+paint : ∀ V U T. ℤ × Shader V U T × Blend × Area × Geometry V × U × T → Step ✗ OutsideBytes
+  slot, shader, blend, area, geometry, uniforms, textures ↦
+      Step
+          ([Number 6, Number slot, Number blends, Number instances] ⧺ corners area
+              ⧺ [Number made.count, Content made.uniforms, Content made.rows, Number (#made.images)]
+              ⧺ map made.images numbered)
+      where made      = described shader geometry uniforms textures,
+            blends    = blend ▷ (Over ↦ 1; Replace ↦ 0),
+            instances = made.instances ▷ (True ↦ 1; False ↦ 0)
+
+copy : ℤ × Area × ℤ × ℤ × ℤ → Step
+  from, area, to, x, y ↦
+      Step (map [7, from, area.x, area.y, to, x, y, area.width, area.height] numbered)
+
+read : ℤ → Step
+  slot ↦ Step [Number 8, Number slot]
+
+numbered : ℤ → Part
+  n ↦ Number n
+
+corners : Area → List Part
+  Area x y width height ↦ map [x, y, width, height] numbered
+
+format_number : Format → ℤ
+  RGBA8   ↦ 0
+  BGRA8   ↦ 1
+  RGBA16  ↦ 2
+  R8      ↦ 3
+  RGBA32  ↦ 4
+
+encoded : List Step → Array Byte ✗ OutsideBytes
+  steps ↦ laid_out (flat_map steps (Step found ↦ found))
+
+laid_out : List Part → Array Byte ✗ OutsideBytes
+  parts  ✗ OutsideBytes   when ¬ every parts fits
+  parts  ↦ freeze (placed (array (fold parts 0 (n, x ↦ n + size x)) 0) 0 parts)
+
+fits : Part → Bool
+  Number n   ↦ n ∈ 0‥4294967295
+  Content _  ↦ True
+
+size : Part → ℤ
+  Number _      ↦ 4
+  Content body  ↦ 4 + (#body + 3) / 4 * 4
+
+placed : (Array Byte)¹ × ℤ × List Part → (Array Byte)¹ ✗ OutsideBytes
+  out, _, []                    ↦ out
+  out, at, Number n ∷ rest      ↦ placed (store32 out at (n mod Word32)) (at + 4) rest
+  out, at, Content body ∷ rest  ↦ placed
+      (copied_in (store32 out at (#body mod Word32)) (at + 4) body 0 (#body))
+      (at + size (Content body)) rest
+
+open : 𝟙 → Task Gpu ✗ Text needs open_gpu
+  () ⇒ ⇒ () @ open_gpu ▷ (gpu ↦ Gpu gpu; ✗ e ✗ e.message)
+
+name_of : Gpu → Task (Gpu × Text) ✗ Text needs gpu_name, close_gpu
+  Gpu live ⇒ ⇒ live
+      @ gpu_name
+      ▷ (next, name ↦ (Gpu next, name); ✗ Refused left e ⇒ failed left e; ✗ e ✗ e.message)
+
+run : Gpu × List Step → Task (Gpu × Array Byte) ✗ Text needs run_steps, close_gpu
+  Gpu live, steps ⇒
+    content = encoded steps ▷ (content ↦ Some content; ✗ OutsideBytes ↦ None)
+    chosen  = content ▷ (
+        Some made ↦ sent live made;
+        None      ↦ stopped live "a step does not fit its encoding")
+    ⇒ chosen
+
+sent : Handle Device × Array Byte → Task (Gpu × Array Byte) ✗ Text needs run_steps, close_gpu
+  live, content ⇒ ⇒ (live, content)
+      @ run_steps
+      ▷ (next, output ↦ (Gpu next, output); ✗ Refused left e ⇒ failed left e; ✗ e ✗ e.message)
+
+close : Gpu → Task 𝟙 ✗ Text needs close_gpu
+  Gpu live ⇒ ⇒ live @ close_gpu ▷ (✗ e ✗ e.message)
+
+failed : ∀ A. Handle Device × NativeError → Task (Gpu × A) ✗ Text needs close_gpu
+  left, e ⇒ ⇒ stopped left e.message
+
+stopped : ∀ A. Handle Device × Text → Task (Gpu × A) ✗ Text needs close_gpu
+  left, why ⇒
+    ← left @ close_gpu ▷ (✗ _ ✗ why)
+    ✗ why

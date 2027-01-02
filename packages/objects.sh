@@ -155,12 +155,23 @@ vulkan() {
   recorded "${driver[@]}" src/*.c src/*.h src/*.api ../wayland/src/*.c ../wayland/src/*.h ../wayland/vendor/{xdg-shell,decoration}.{c,h}
 }
 
+metal() {
+  libc aarch64
+  local name
+  for name in objc metal; do
+    clang "${portable[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc -I../../src/native -c "src/$name.c" -o "vendor/aarch64/$name.o"
+  done
+  "$work/freeze" aarch64-heron vendor/aarch64/metal.hni src/metal.api metal.h objc.o metal.o -- clang "${portable[@]}" -Isrc -I../../src/native >> "$work/pins"
+  cp "$work/pins" gpu.native
+  recorded "${driver[@]}" src/*.c src/*.h src/*.api
+}
+
 names=("$@")
-[ $# -gt 0 ] || names=(fonts sqlite wayland vulkan)
+[ $# -gt 0 ] || names=(fonts sqlite wayland vulkan metal)
 "${HERON_COMPILER:-$root/build/heron}" build --profile=release "$root/src/native/freeze.heron" "$work/freeze"
 for name in "${names[@]}"; do
   case "$name" in
-    fonts | sqlite | wayland | vulkan) (cd "$root/packages/$name" && "$name") ;;
-    *) echo "a library with native objects is fonts, sqlite, wayland or vulkan, and \`$name\` is none of them" >&2; exit 1 ;;
+    fonts | sqlite | wayland | vulkan | metal) (cd "$root/packages/$name" && "$name") ;;
+    *) echo "a library with native objects is fonts, sqlite, wayland, vulkan or metal, and \`$name\` is none of them" >&2; exit 1 ;;
   esac
 done

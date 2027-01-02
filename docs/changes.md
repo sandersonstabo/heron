@@ -23,6 +23,8 @@
 - A C library in a Mac program can [call the libraries of macOS](native.md#call-a-library-of-macos)
   and take the first thread of the process, which AppKit needs. Such a program
   still builds on any machine.
+- The `metal` package [draws WGSL shaders on a Mac](graphics.md#draw-with-metal-on-a-mac)
+  with Metal. One shader source serves it and Vulkan.
 - `real_path` in `std/system/file` follows every link in a path and gives the
   absolute path of what is really there. `working_folder` gives the folder
   that relative paths start from.
