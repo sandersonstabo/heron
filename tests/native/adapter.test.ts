@@ -2,6 +2,7 @@ import { basename, dirname, join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
 import { build, new_path, run, write_files } from "../heron.ts";
+import { on_linux } from "../platform.ts";
 import { archive } from "./inputs.ts";
 
 const tools = { freeze: "" };
@@ -18,7 +19,7 @@ const checked = (tool: string, ...args: ReadonlyArray<string>) => {
   expect(result.status, result.stderr).toBe(0);
 };
 
-test.each([
+test.runIf(on_linux).each([
   ["gcc", "clang", "static"],
   ["clang", "gcc", "dynamic"],
 ])("the %s adapter calls %s across register and stack arguments, records, handles, buffers and a callback (%s)", (cc, other, mode) => {
@@ -36,7 +37,7 @@ test.each([
   checked(exe);
 });
 
-test.each(["gcc", "clang"])("%s keeps the record and constant checks through preprocessing", (cc) => {
+test.runIf(on_linux).each(["gcc", "clang"])("%s keeps the record and constant checks through preprocessing", (cc) => {
   const freeze = (fields: string, value: string) => {
     const dir = write_files({
       "point.api": "package point\nrecord Point a:u8 b:i32\nconstant VALUE\n",
@@ -56,7 +57,7 @@ test.each(["gcc", "clang"])("%s keeps the record and constant checks through pre
   expect(freeze(fields, "2.5").result).toMatchObject({ status: 1, stderr: expect.stringContaining("integer constant") });
 });
 
-test("a system loader is a target decision and requires a single soname", () => {
+test.runIf(on_linux)("a system loader is a target decision and requires a single soname", () => {
   const rejected = (platform: string, name: string) => run(tools.freeze, "", platform, new_path("bad.hni"), ...plan, "--load", name, "--", "cc");
   expect(rejected("x86_64-linux-musl", "libvulkan.so.1")).toMatchObject({ status: 1, stderr: expect.stringContaining(target) });
   const linked = (platform: string, name: string) => run(tools.freeze, "", platform, new_path("bad.hni"), ...plan, "--link", name, "--", "cc");
@@ -65,7 +66,7 @@ test("a system loader is a target decision and requires a single soname", () => 
   expect(rejected(target, "../trick.so")).toMatchObject({ status: 1, stderr: expect.stringContaining("library name") });
 });
 
-test("only selected archive members contribute libc data and loader TLS imports", () => {
+test.runIf(on_linux)("only selected archive members contribute libc data and loader TLS imports", () => {
   const manifest = new_path("tls.hni");
   const object = new_path("extra.o");
   const source = "#include <stdio.h>\n_Thread_local int slot; int *current(void) { fflush(stdout); return &slot; }";

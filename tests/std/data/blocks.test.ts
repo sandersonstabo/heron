@@ -120,7 +120,7 @@ test("the compiler folds the target choice through constants, aliases and functi
     ["debug", "avx512vbmi", 0],
   ] as const;
   for (const [profile, features, chosen] of builds) {
-    const built = run(compiler(), "", "build", `--profile=${profile}`, `--features=${features}`, `${root}/picked.heron`, executable);
+    const built = run(compiler(), "", "build", `--profile=${profile}`, "--target=linux-x86-64", `--features=${features}`, `${root}/picked.heron`, executable);
     expect(built.status, built.stderr).toBe(0);
     const image = readFileSync(executable);
     expect(branches.map((branch) => image.includes(branch))).toEqual([chosen === 0, chosen === 1]);

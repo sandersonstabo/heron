@@ -1,8 +1,9 @@
 import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, onTestFinished, test } from "vitest";
 import { build, run, write_files } from "../heron.ts";
+import { full_disk, on_mac } from "../platform.ts";
 
 let search: string;
 beforeAll(() => {
@@ -53,7 +54,7 @@ test("chunks keep a split match, merge adjacent context and discard matches befo
     expect(run(search, "", "-Fl", "needle", root).stdout).toBe(join(root, "data") + "\n");
   })));
 
-test("raw paths and bytes survive pipe output and can be recovered from JSON", () =>
+test.skipIf(on_mac)("raw paths and bytes survive pipe output and can be recovered from JSON", () =>
   Effect.runSync(Effect.sync(() => {
     const root = write_files({ "empty": "" });
     const file = Buffer.concat([Buffer.from(root + "/raw"), Buffer.from([255])]);
@@ -70,7 +71,9 @@ test("raw paths and bytes survive pipe output and can be recovered from JSON", (
 test("a failed write stops the walk and reports an output error", () =>
   Effect.runSync(Effect.sync(() => {
     const root = write_files({ a: "one\n", b: "two\n" });
-    const result = run("sh", "", "-c", 'exec "$@" >/dev/full', "sh", search, "one|two", root, join(root, "missing"));
+    const disk = full_disk();
+    onTestFinished(disk.close);
+    const result = run("sh", "", "-c", 'full=$1; shift; exec "$@" >"$full"', "sh", disk.place, search, "one|two", root, join(root, "missing"));
     expect(result.status).toBe(2);
     expect(result.stderr).toBe("search: standard output: no space left on device\n");
   })));

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, writeFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { build, new_path, run } from "../heron.ts";
+import { on_linux } from "../platform.ts";
 
 describe("machine code", () => {
   test("every instruction keeps the encoding that a second encoder agreed with", () => {
@@ -14,7 +15,7 @@ describe("machine code", () => {
     expect(bytes.toString("hex")).toBe("488b442408" + "48897c24f0" + "cc".repeat(6));
   });
 
-  test("a program can write another program", () => {
+  test.runIf(on_linux)("a program can write another program", () => {
     const path = new_path("written");
     writeFileSync(path, run(build("src/machine/hello.heron", "build"), "hello\n").bytes);
     chmodSync(path, 0o755);

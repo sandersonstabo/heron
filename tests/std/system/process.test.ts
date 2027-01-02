@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeAll, expect, test } from "vitest";
-import { build_text, new_path, run } from "../../heron.ts";
+import { build_text, new_path, run, write_files } from "../../heron.ts";
+import { on_linux, run_within } from "../../platform.ts";
 
 const source = `use std/system/process
 use std/system/pipe
@@ -84,7 +86,7 @@ main : List Text → Task 𝟙 ✗ Text needs process.Processes, input_bytes, pr
     [["true"], "0"],
     [["sh", "-c", "echo done"], "done\n0"],
     [["sh", "-c", "echo warning >&2; exit 17"], "warning\n17"],
-    [["discard", "sh", "-c", "wc -c; echo ignored >&2"], "0\n0"],
+    [["discard", "sh", "-c", "wc -c | tr -d ' '; echo ignored >&2"], "0\n0"],
   ] as const;
   for (const [words, expected] of cases) {
     expect(run(collect, input, ...words), words.join(" ")).toMatchObject({ status: 0, stdout: expected, stderr: "" });
@@ -103,7 +105,7 @@ test("a closed reader rejects data, accepts empty input, and preserves a previou
 });
 
 test("starting and reaping failed and successful commands leaves the descriptors available for reuse", () => {
-  expect(run("prlimit", "", "--nofile=16:16", "--", program, "retry")).toMatchObject({ status: 0, stdout: "ok", stderr: "" });
+  expect(run_within("NOFILE=16", program, "retry")).toMatchObject({ status: 0, stdout: "ok", stderr: "" });
 });
 
 const groups = `use std/system/process
@@ -119,7 +121,7 @@ told : Command → Task Text ✗ FileError ⊎ Fault needs Groups
     got ← output_of c []
     ! got.ended = Exited 0 ▷ (True ↦ text_of_bytes got.output ▷ (Some t ↦ t; None ↦ "?"); False ↦ "failed")
 
-place = ["sh", "-c", "echo $$ $(cut -d' ' -f5,19 /proc/$$/stat)"]
+place = ["sh", "-c", "echo $$ $(ps -o pgid= -o nice= -p $$)"]
 
 tried : List Text → Task 𝟙 ✗ FileError ⊎ Fault needs Groups, print
   ["places"] ⇒
@@ -150,8 +152,8 @@ tried : List Text → Task 𝟙 ✗ FileError ⊎ Fault needs Groups, print
     ← (child, 9) @ signal_process
     _     ← child @ process_ended
     ← sent @ print
-  "write" ∷ paths ⇒
-    c    = (command ["cat", "/proc/self/oom_score_adj"]) {writes = map paths (path ↦ (path, "500"))}
+  "write" ∷ shown ∷ paths ⇒
+    c    = (command ["cat", shown]) {writes = map paths (path ↦ (path, "500"))}
     seen ← told c
     ← seen @ print
   _ ⇒ ✗ Fault "unknown"
@@ -185,7 +187,7 @@ test("a child that leads no group cannot be signalled as one", () => {
 });
 
 test("a child writes its files itself before the program starts, and a failure names the file", () => {
-  const score = "/proc/self/oom_score_adj";
-  expect(run(grouped, "", "write", score)).toMatchObject({ status: 0, stdout: "500\n", stderr: "" });
-  expect(run(grouped, "", "write", score, "/missing/heron")).toMatchObject({ status: 1, stderr: expect.stringContaining("/missing/heron") });
+  const score = on_linux ? "/proc/self/oom_score_adj" : join(write_files({ score: "0" }), "score");
+  expect(run(grouped, "", "write", score, score)).toMatchObject({ status: 0, stdout: on_linux ? "500\n" : "500", stderr: "" });
+  expect(run(grouped, "", "write", score, score, "/missing/heron")).toMatchObject({ status: 1, stderr: expect.stringContaining("/missing/heron") });
 });

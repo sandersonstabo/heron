@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
 import { run } from "../../heron.ts";
+import { on_linux } from "../../platform.ts";
 import { built, profiles } from "../built.ts";
 
 const processor_flags = Effect.sync(() => {
@@ -11,7 +12,7 @@ const processor_flags = Effect.sync(() => {
   return [aes, aes && flags.has("sha_ni")];
 });
 
-test.each(profiles)("a %s executable selects the running processor's crypto instructions", (profile) => {
+test.runIf(on_linux).each(profiles)("a %s executable selects the running processor's crypto instructions", (profile) => {
   const program = built(`use std/crypto/processor (has_aes, has_sha)
 
 main : Text → Text

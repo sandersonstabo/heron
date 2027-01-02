@@ -1,12 +1,18 @@
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
 import { new_path, run } from "../heron.ts";
+import { elf_compiler } from "../platform.ts";
 import { driver } from "./inputs.ts";
 
 const tools = { check: "" };
 beforeAll(() => {
   tools.check = Effect.runSync(driver("witness"));
 });
+
+const run_compiler = (cc: string, source: string, ...words: ReadonlyArray<string>) => {
+  const [tool, ...flags] = elf_compiler(cc);
+  return run(tool, source, ...flags, ...words);
+};
 
 const surface = `package atlas
 constant SCALE
@@ -45,7 +51,7 @@ test.each(["gcc", "clang"])("%s records offsets, widths and constants from the a
   const checks = generated();
   const inspect = (source: string, ...options: ReadonlyArray<string>) => {
     const path = new_path("facts.o");
-    const result = run(cc, source + checks, ...options, "-x", "c", "-c", "-o", path, "-");
+    const result = run_compiler(cc, source + checks, ...options, "-x", "c", "-c", "-o", path, "-");
     expect(result.status, result.stderr).toBe(0);
     return run(tools.check, surface, path);
   };
@@ -71,7 +77,7 @@ test.each(["gcc", "clang"])("%s rejects drift in each direction and in ownership
     ["Point, heron_bytes *", "Point, ...", "visit"],
     ["const uint8_t *,", "uint8_t *,", "pixel"],
   ] as const) {
-    const result = run(cc, header.replace(fragment, change) + checks, "-x", "c", "-fsyntax-only", "-");
+    const result = run_compiler(cc, header.replace(fragment, change) + checks, "-x", "c", "-fsyntax-only", "-");
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(name + " must have type");
   }
@@ -106,7 +112,7 @@ test.each(["gcc", "clang"])("%s requires every field in C order even when neighb
   const inspect = (fields: string, spec: string, kind = "struct") => {
     const code = run(tools.check, "package geometry\nrecord Point " + spec + "\n");
     expect(code.status, code.stderr).toBe(0);
-    return run(cc, "#include <stdint.h>\n#include <stddef.h>\ntypedef " + kind + " { " + fields + " } Point;\n" + code.stdout, "-x", "c", "-fsyntax-only", "-");
+    return run_compiler(cc, "#include <stdint.h>\n#include <stddef.h>\ntypedef " + kind + " { " + fields + " } Point;\n" + code.stdout, "-x", "c", "-fsyntax-only", "-");
   };
   const fields = "uint8_t a; int32_t b; double c;";
   for (const [description, spec] of [
@@ -139,7 +145,7 @@ test.each(["gcc", "clang"])("%s preserves the sign of integer constants without 
   const code = run(tools.check, decl);
   expect(code.status, code.stderr).toBe(0);
   const path = new_path("values.o");
-  const result = run(cc, header + "enum Value { Earlier = -19 };\n" + definitions + "\n" + code.stdout,
+  const result = run_compiler(cc, header + "enum Value { Earlier = -19 };\n" + definitions + "\n" + code.stdout,
     "-std=c11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-c", "-o", path, "-");
   expect(result.status, result.stderr).toBe(0);
   const entries = cases.flatMap(([name, , value, sign]) => [name + " " + value, name + ".signed " + sign]);
@@ -149,7 +155,7 @@ test.each(["gcc", "clang"])("%s preserves the sign of integer constants without 
 test.each(["gcc", "clang"])("%s refuses fractional, nonconstant and oversized inputs instead of converting them", (cc) => {
   const checks = generated();
   for (const value of ["2.5", "2.0f", "((__int128)1 << 80)", "variable", "((int *)0)"]) {
-    const result = run(cc, "extern int variable;\n" + header.replace("SCALE 17", "SCALE " + value) + checks, "-x", "c", "-fsyntax-only", "-");
+    const result = run_compiler(cc, "extern int variable;\n" + header.replace("SCALE 17", "SCALE " + value) + checks, "-x", "c", "-fsyntax-only", "-");
     expect(result.status, value).not.toBe(0);
     expect(result.stderr).toContain("SCALE must be an integer constant");
   }

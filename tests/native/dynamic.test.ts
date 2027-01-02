@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
 import { new_path, run } from "../heron.ts";
+import { on_linux } from "../platform.ts";
 import { assemble, driver } from "./inputs.ts";
 
 const client = `#include <dlfcn.h>
@@ -72,7 +73,7 @@ const compiled = (pic: boolean, compiler = "cc", tls = "initial-exec") => {
   return object;
 };
 
-test.each([true, false])(
+test.runIf(on_linux).each([true, false])(
   "eager calls, TLS and initializers survive the full loader lifecycle with PIC %s",
   (pic) => {
     const file = new_path("client");
@@ -103,7 +104,7 @@ test.each([true, false])(
   },
 );
 
-test.each(["gcc", "clang"])("%s reads the loader's stdout slot directly through the GOT", (cc) => {
+test.runIf(on_linux).each(["gcc", "clang"])("%s reads the loader's stdout slot directly through the GOT", (cc) => {
   const file = new_path("output");
   const obj = new_path("stream.o");
   const src = `#include <stdio.h>
@@ -117,14 +118,14 @@ int main(void) { puts("output"); return fflush(stdout); }`;
   expect(link()).toMatchObject({ status: 1, stderr: expect.stringContaining("-fPIC") });
 });
 
-test.each(["gcc", "clang"])("%s can address local and global TLS through the executable's module index", (cc) => {
+test.runIf(on_linux).each(["gcc", "clang"])("%s can address local and global TLS through the executable's module index", (cc) => {
   const file = new_path("tls");
   const obj = compiled(true, cc, "global-dynamic");
   expect(run(tools.link, "", file, "GLIBC_2.34", tools.start, obj)).toMatchObject({ status: 0, stderr: "" });
   expect(run(file, "", "libm.so.6", "cos")).toMatchObject({ status: 0, stdout: "worked\nexit\n", stderr: "" });
 });
 
-test("the loader enters the startup and shutdown code between crti and crtn", () => {
+test.runIf(on_linux)("the loader enters the startup and shutdown code between crti and crtn", () => {
   const fragments = assemble(`.section .rodata
 early: .asciz "preinit"
 start: .asciz "init"
@@ -147,7 +148,7 @@ lea stop(%rip),%rdi; call puts
   expect(run(file)).toMatchObject({ status: 0, stdout: "preinit\ninit\nfini\n", stderr: "" });
 });
 
-test("versions are checked before loading, and a missing release prevents entry", () => {
+test.runIf(on_linux)("versions are checked before loading, and a missing release prevents entry", () => {
   const file = new_path("client");
   const obj = compiled(false);
   expect(run(tools.link, "", file, "GLIBC_PRIVATE", tools.start, obj)).toMatchObject({

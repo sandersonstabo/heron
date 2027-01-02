@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeAll, expect, onTestFinished, test } from "vitest";
 import { build, run, write_files } from "../heron.ts";
+import { on_mac } from "../platform.ts";
 
 let usage: string;
 beforeAll(() => {
@@ -69,7 +70,7 @@ test("filters by the file's modification time and groups only the outermost buil
     expect(scan(path, "--depth=0").rebuildable.total.files).toBe(2);
   })));
 
-test("raw folder names survive another lookup and terminal controls cannot make new rows", () =>
+test.skipIf(on_mac)("raw folder names survive another lookup and terminal controls cannot make new rows", () =>
   Effect.runSync(Effect.sync(() => {
     const path = realpathSync(write_files({ "a\n\u001b[31m": "text", "raw\\xff": "literal" }));
     const raw = Buffer.concat([Buffer.from(path + "/raw"), Buffer.from([255])]);

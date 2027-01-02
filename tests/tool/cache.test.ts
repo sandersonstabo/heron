@@ -44,7 +44,7 @@ const project = (files: Files) => {
     return actual;
   };
   const check = (...words: string[]) => compared("check", ...words);
-  const build = (profile: string, target = "x86-64") => compared("build", "program", "--features=" + target, `--profile=${profile}`);
+  const build = (profile: string, target = "x86-64", ...more: string[]) => compared("build", "program", "--features=" + target, `--profile=${profile}`, ...more);
   const record = () => {
     const entries = readdirSync(home, { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
     expect(entries).toHaveLength(1);
@@ -803,11 +803,13 @@ test.each(["debug", "release"])("a damaged %s binary tail is discarded even when
   expect(readFileSync(path).equals(bytes)).toBe(false);
 });
 
+const for_linux = process.platform === "linux" ? [] : ["--target=linux-x86-64"];
+
 test("a check shares a CPU-specific record without relabelling lowered or emitted code", () => {
   const { build, check, record, root } = project({ "main.heron": "main : Text → Text\n  t ↦ decimal (residue (float_bits (floor (float (scalars t) / 3.0))))\n" });
   for (const profile of ["debug", "release"]) {
     const compiled = (target: string) => {
-      expect(build(profile, target).status).toBe(0);
+      expect(build(profile, target, ...for_linux).status).toBe(0);
       const saved = readFileSync(record());
       expect(check().status).toBe(0);
       expect(readFileSync(record()).equals(saved)).toBe(true);

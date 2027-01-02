@@ -1,6 +1,13 @@
 import { existsSync } from "node:fs";
-import { expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vitest";
 import { build_text, new_path, run } from "../heron.ts";
+import { full_disk, on_linux, type FullDisk } from "../platform.ts";
+
+const disk: { full?: FullDisk } = {};
+beforeAll(() => {
+  disk.full = full_disk();
+});
+afterAll(() => disk.full?.close());
 
 const scripted = `main : List Text → Task 𝟙 ✗ Text needs print, print_bytes, write, input_bytes
   [mode, marker] ⇒
@@ -13,7 +20,7 @@ const scripted = `main : List Text → Task 𝟙 ✗ Text needs print, print_byt
 test.each(["pure", "text", "bytes"])("%s output stops immediately on full storage or a closed pipe", (mode) => {
   const program = build_text(mode === "pure" ? "main : Text → Text\n  t ↦ t\n" : scripted, "build");
   const marker = new_path("marker");
-  const full = run("sh", "hello", "-c", 'exec "$@" > /dev/full', "sh", program, mode, marker);
+  const full = run("sh", "hello", "-c", 'full=$1; shift; exec "$@" > "$full"', "sh", disk.full?.place ?? "", program, mode, marker);
   expect(full.status).toBe(1);
   expect(full.stderr).toContain("standard output");
   expect(full.stderr).toContain("no space left");
@@ -29,7 +36,7 @@ test.each(["pure", "text", "bytes"])("%s output stops immediately on full storag
 
 const nonblocking = `import fcntl, os, subprocess, sys
 reader, writer = os.pipe()
-fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096)
+if hasattr(fcntl, "F_SETPIPE_SZ"): fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096)
 os.set_blocking(writer, False)
 channel = sys.argv[2]
 child = subprocess.Popen(sys.argv[1:], stdout=writer if channel == "out" else None, stderr=writer if channel == "err" else None)
@@ -71,7 +78,7 @@ while True:
     assert trace(0x420e, child, ctypes.sizeof(info), info) >= 0
     if info[0] & 255 == 1: print(info[3])`;
 
-test("printing costs one write per call and an executable needs no sync", () => {
+test.runIf(on_linux)("printing costs one write per call and an executable needs no sync", () => {
   const program = build_text(`use std/system/file (write_executable)
 
 main : List Text → Task 𝟙 ✗ Text needs print, write_executable

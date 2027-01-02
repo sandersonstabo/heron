@@ -1,5 +1,6 @@
 typedef struct { char room[65536]; Word news[16], place[32]; } Shelter;
-typedef struct { Frame frame; char *stack; void *back; uint32_t *cleared; Shelter shelter; } Newborn;
+enum { BEAT_ROOM = 32768 };
+typedef struct { Frame frame; char *stack; void *back; uint32_t *cleared; Shelter shelter; char beat_room[BEAT_ROOM] __attribute__((aligned(16))); } Newborn;
 
 static unsigned long own_key;
 static Shelter first_shelter __attribute__((aligned(16)));
@@ -52,7 +53,9 @@ static Word begun(Frame *f, void *back) {
   return 1000000;
 }
 
+static void beats_left(void);
 static void thread_left(void) {
+  beats_left();
   Newborn *mine = pthread_getspecific(own_key);
   if (!mine) pthread_exit(0);
   uint32_t *cleared = mine->cleared;
@@ -74,7 +77,9 @@ static int in_region(const char *at, int backed) {
 static void troubled(int signal, const char *facts, char *context) {
   Word *saved = (Word *)(*(char **)(context + 48) + 16);
   Word address = *(const Word *)(facts + 24);
-  int kind = signal == 5 ? 5 : signal == 10 && in_region((const char *)address, 1) ? 7 : 11;
+  int copies = signal != 5 && in_region((const char *)address, FILE_COPIES);
+  if (copies && was_writing(context) && own_page_made((uintptr_t)address)) return;
+  int kind = signal == 5 ? 5 : copies || (signal == 10 && in_region((const char *)address, FILE_PAGES)) ? 7 : 11;
   if (!handlers[kind] || in_region((const char *)saved[31], NATIVE_STACK)) {
     Handling usual = {0, 0, 0};
     sigaction(signal, &usual, 0);

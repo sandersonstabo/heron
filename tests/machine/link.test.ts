@@ -1,12 +1,14 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { expect, test } from "vitest";
-import { build, write_files } from "../heron.ts";
+import { compiler, new_path, run, write_files } from "../heron.ts";
 
 test("debug symbols cover the text segment and point to consecutive UTF-8 names", () => {
   const root = write_files({ "café/鳥/main.heron": "main : Text → Text\n  t ↦ t\n" });
   const source = root + "/café/鳥/main.heron";
-  const file = readFileSync(build(source, "build"));
+  const program = new_path("program");
+  expect(run(compiler(), "", "build", "--target=linux-x86-64", source, program)).toMatchObject({ status: 0, stderr: "" });
+  const file = readFileSync(program);
   const word = (at: number) => Number(file.readBigUInt64LE(at));
   const sections = word(40);
   const text = sections + 64;
