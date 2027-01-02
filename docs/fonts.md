@@ -48,7 +48,7 @@ The [official HarfBuzz 15.2.0 release](https://github.com/harfbuzz/harfbuzz/rele
 
 On x86-64 the release paint window was 463,144 bytes. Adding a local native pin made it 947,976. Opening a file, shaping a run and counting its outlines brought it to 972,552, an increase of 509,408 bytes. The installed package activates its native binding when a program imports `fonts`.
 
-The loader checks directory and table bounds, checksums, metrics and TrueType locations before giving the face to HarfBuzz. Some collections include the checksum adjustment in the head checksum. Both encodings are accepted in collections. A failed check, unknown axis or unreadable outline reports an error. This is no guarantee that every damaged glyph is detectable. HarfBuzz can ignore malformed optional tables. Supply outline fonts in sfnt or TTC form. Bitmap-only fonts, colour painting and AAT shaping are outside this package.
+The loader checks directory and table bounds, checksums, metrics and TrueType locations before giving the face to HarfBuzz. The checksum of the head table is not compared, because many fonts that come with macOS carry a stale one. Its magic number and limits are still checked. A failed check, unknown axis or unreadable outline reports an error. This is no guarantee that every damaged glyph is detectable. HarfBuzz can ignore malformed optional tables. Supply outline fonts in sfnt or TTC form. Bitmap-only fonts, colour painting and AAT shaping are outside this package.
 
 ## Make an unhinted mask in Heron
 
