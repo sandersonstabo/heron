@@ -101,12 +101,27 @@ done
 
 Compile the objects of your package with the same `portable_flags`. `__heron__` is defined there. These rules differ from Linux:
 
-- There is no `main`, no dynamic loader and so no `--load` or `--link`. Everything the package calls has to be in its objects. Calls to Windows or macOS libraries are not possible.
+- There is no `main`, no dynamic loader and so no `--load` or `--link`. Everything the package calls has to be in its objects, except functions of macOS, which it can [ask for by name](#call-a-library-of-macos). Calls to Windows libraries are not possible.
 - C code runs on a stack of 2 MB with a guard below it. A thread made with `pthread_create` gets the same. Asking for a larger stack gives `EINVAL`.
 - Thread-local variables work through emulated TLS. `pthread_cancel` answers `ENOSYS`.
 - `long double` is the same as `double` on `aarch64-heron`.
 - Paths reach C as Heron writes them, `/C:/Users/ada/notes.db` on Windows. The C library accepts `C:\Users\ada\notes.db` as well.
 - The library leaves out sockets, name lookup, `fork`, `exec`, `system`, `popen`, asynchronous I/O and message queues. A package that calls one of them does not link, and the error names the function. Use Heron's ports for that work and pass the bytes to C. `sigaction` answers `ENOSYS`.
+
+### Call a library of macOS
+
+Include [system.h](../src/native/system.h) in a package for `aarch64-heron`. `heron_system` opens a library of the system and gives the address of one of its functions, or `NULL` when either is missing. Cast the address to the function's type. Keep it, as each call looks it up again. Nothing from a Mac is needed to build the package or the program.
+
+```c
+double (*now)(void) = (double (*)(void))heron_system(
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", "CFAbsoluteTimeGetCurrent");
+```
+
+Apple's calling convention differs from the one the package is compiled for in two ways. Arguments that do not fit in registers are packed closely on the stack, so call only functions whose arguments fit in eight integer and eight floating-point registers. Variadic functions take the variable part on the stack. Cast `objc_msgSend` to the exact type of each method, as on any Mac. `char` is unsigned in the package and signed in Apple's headers.
+
+AppKit works only on the first thread of a process. `heron_take_main(work, given)` hands it to the package, which usually runs an event loop there. It returns zero at once, and `EBUSY` if a package already has the thread. Only a program that links a package calling it starts its Heron code on another thread. `work` runs on a stack of 2 MB and can use the whole C library. If it returns, the thread stays idle until the program ends.
+
+The system can call a function of the package on the thread that runs `work` and on threads the package made itself. Other threads, such as those of a dispatch queue, lack what the C library needs. Wait for their result in place of registering a callback.
 
 ## Describe the boundary
 

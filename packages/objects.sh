@@ -8,7 +8,8 @@ gnu=x86_64-linux-gnu
 musl=x86_64-linux-musl
 source "$root/src/native/portable/flags.sh"
 driver=(../../src/native/heron.h ../../src/native/jobs.h ../../src/native/jobs.c ../../src/native/host.c ../../src/native/values.c
-  ../../src/native/portable/{call.S,flags.sh,host.c,pthread_arch.h,start.c,syscall_arch.h,threads.c})
+  ../../src/native/system.h
+  ../../src/native/portable/{call.S,flags.sh,host.c,main.c,pthread_arch.h,start.c,syscall_arch.h,system.c,threads.c})
 
 needed() {
   local missing=0 name

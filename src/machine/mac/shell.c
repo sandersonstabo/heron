@@ -135,6 +135,7 @@ extern const char image_header[] __asm__("__mh_execute_header");
 void heron_kernel(void);
 void heron_enter(Word, void *) __attribute__((noreturn));
 void heron_resume(Frame *, char *, void *) __attribute__((noreturn));
+void heron_host(Word, Word) __attribute__((noreturn));
 
 enum { NOENT = -2, INTERRUPTED = -4, IO = -5, NOEXEC = -8, BADF = -9, AGAIN = -11, NOMEM = -12, ACCES = -13, XDEV = -18, NOTDIR = -20, INVAL = -22, NOTTY = -25, NOSYS = -38, LOOPS = -40 };
 enum { HERE = -2, PATH_ROOM = 4096, PAGE = 16384, MOST_FILES = 10240, MOST_REGIONS = 4096 };
@@ -225,6 +226,7 @@ static Word clock_read(Word kind, Moment *to) {
 }
 
 static Word version_loaded(int);
+static Word system_function(const char *, const char *);
 Word heron_answer(Frame *f, void *back) {
   switch (f->rax) {
     case 0: return read_from((int)f->rdi, (char *)f->rsi, f->rdx);
@@ -322,6 +324,7 @@ Word heron_answer(Frame *f, void *back) {
     case 1001: return version_loaded((int)f->rdi);
     case 1002: return f->rdi == NATIVE_ROOM ? native_stack() : INVAL;
     case 1003: return interfaces((char *)f->rdi, f->rsi);
+    case 1004: return system_function((const char *)f->rdi, (const char *)f->rsi);
     default: return NOSYS;
   }
 }
@@ -330,6 +333,8 @@ static void told_and_ended(const char *message) {
   write(2, message, length_of(message));
   _exit(70);
 }
+
+#include "system.c"
 
 static int program_place(const char *header, uint64_t *from, uint64_t *size) {
   const char *command = header + 32;
@@ -430,5 +435,7 @@ int main(int count, char **words, char **variables) {
   *next++ = 0;
   for (size_t i = 0; i < extent; i++) *next++ = (Word)variables[i];
   *next = 0;
-  heron_enter(*(const Word *)own_base, place);
+  const Word *head = (const Word *)own_base;
+  if (head[4]) main_handed_over(head[4], head[0], place);
+  heron_enter(head[0], place);
 }
