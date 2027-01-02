@@ -65,6 +65,19 @@ _heron_resume:
   ldp x14, x15, [x16, #112]
   mov x0, #0
   br x17
+  .globl _heron_host
+  .p2align 4
+_heron_host:
+  mov x16, x0
+  mov x0, x1
+  mov x17, sp
+  str x17, [x1, #16376]
+  add x17, x1, #0x200, lsl #12
+  mov sp, x17
+  mov x29, #0
+  mov x30, #0
+  blr x16
+  brk #1
   .section __HERON,__heron
   .p2align 14
   .globl _heron_program

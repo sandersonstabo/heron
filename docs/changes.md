@@ -20,6 +20,9 @@
   bytes. A package lists objects for [each system it
   supports](native.md#c-on-every-system), and a build for another says which
   package has none.
+- A C library in a Mac program can [call the libraries of macOS](native.md#call-a-library-of-macos)
+  and take the first thread of the process, which AppKit needs. Such a program
+  still builds on any machine.
 - `real_path` in `std/system/file` follows every link in a path and gives the
   absolute path of what is really there. `working_folder` gives the folder
   that relative paths start from.

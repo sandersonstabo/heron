@@ -56,6 +56,8 @@ cd "$own"
 queued call.S heron-call
 queued start.c heron-start
 queued threads.c heron-threads
+queued system.c heron-system
+queued main.c heron-main
 wait
 [ ! -e "$work/failed" ] || { echo "the C library did not compile" >&2; exit 1; }
 rm -f "$out/libc.a"
