@@ -32,6 +32,10 @@ template <typename T> static inline T bounded(T x, T low, T high) { return min(m
 template <typename T> static inline T chosen(T no, T yes, bool test) { return test ? yes : no; }
 template <typename T, int n> static inline vec<T, n> chosen(vec<T, n> no, vec<T, n> yes, vec<bool, n> test) { return select(no, yes, test); }
 
+static inline float reach(float x) { return abs(x); }
+template <int n> static inline float reach(vec<float, n> x) { return length(x); }
+template <typename T> static inline float apart(T a, T b) { return reach(a - b); }
+
 #define CONVERSIONS(N) \
   static inline int##N signed_of(float##N x) { return int##N(select(clamp(x, float##N(-2147483648.0f), float##N(2147483520.0f)), float##N(0.0f), isnan(x))); } \
   static inline int##N signed_of(int##N x) { return x; } \

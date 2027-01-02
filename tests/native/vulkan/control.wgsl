@@ -38,6 +38,14 @@ fn assigned(x: i32) -> f32 {
     return dot(v, vec4<f32>(1.0, 2.0, 4.0, 8.0));
 }
 
+fn measured(x: f32) -> f32 {
+    let far = vec2<f32>(3.0, 4.0) * x;
+    let quarter = atan2(x + 1.0, x + 1.0) - atan(1.0);
+    return round(x * 0.5) + 8.0 * trunc(x * -0.75 - 0.1) + 128.0 * (sign(x - 3.0) + step(4.0, x) + 1.0)
+        + 1024.0 * round(distance(far, vec2<f32>(0.0)) + length(x)) + 65536.0 * round(exp2(x)) + round(quarter) + round(tan(0.0))
+        + round(normalize(far + 1.0).x * 0.1);
+}
+
 fn answer(x: i32, line: i32) -> u32 {
     if line == 0 {
         let k = u32(x + table.shift);
@@ -60,6 +68,9 @@ fn answer(x: i32, line: i32) -> u32 {
     if line == 5 {
         let row = x - 4;
         return u32(table.rows[row][2]);
+    }
+    if line == 7 {
+        return u32(measured(f32(x)) + 64.0);
     }
     return pairs(u32(x));
 }
