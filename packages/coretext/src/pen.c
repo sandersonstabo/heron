@@ -9,6 +9,7 @@
 
 #define FOUNDATION "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 #define GRAPHICS "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+#define WINDOWS "/System/Library/Frameworks/AppKit.framework/AppKit"
 #define TEXT "/System/Library/Frameworks/CoreText.framework/CoreText"
 
 typedef const void *ref;
@@ -71,6 +72,7 @@ static const double inks[] = {49.5 / 255, 132.0 / 255, 186.0 / 255, 224.0 / 255,
 static ref grey[5], black, white;
 
 static void prepare(void) {
+    heron_system(WINDOWS, "NSApplicationLoad");
     const struct { void *place; const char *library, *name; } wanted[] = {
         {&os.release, FOUNDATION, "CFRelease"}, {&os.retain, FOUNDATION, "CFRetain"}, {&os.data, FOUNDATION, "CFDataCreate"}, {&os.number, FOUNDATION, "CFNumberCreate"},
         {&os.string, FOUNDATION, "CFStringCreateWithCString"}, {&os.letters, FOUNDATION, "CFStringGetCString"}, {&os.count, FOUNDATION, "CFArrayGetCount"},

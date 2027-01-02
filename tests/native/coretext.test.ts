@@ -5,10 +5,10 @@ import { beforeAll, describe, expect, test } from "vitest";
 import { compiler, new_path, run, write_files } from "../heron.ts";
 import { read } from "./vulkan/project.ts";
 
-const project = () => {
+const project = (source: string) => {
   const root = write_files({
-    "heron.packages": "package letters\nuse coretext ./packages/coretext\n",
-    "main.heron": read("tests/native/coretext/main.heron"),
+    "heron.packages": "package letters\nuse appkit ./packages/appkit\nuse coretext ./packages/coretext\n",
+    "main.heron": read(`tests/native/coretext/${source}.heron`),
   });
   Effect.runSync(Effect.try(() => symlinkSync(resolve("packages"), join(root, "packages"))));
   return root;
@@ -16,10 +16,16 @@ const project = () => {
 
 describe("Core Text", () => {
   let program: string;
-  beforeAll(() => {
-    program = new_path("letters");
-    const result = run(compiler(), "", "build", "--target=mac-arm64", join(project(), "main.heron"), program);
+  let window: string;
+  const built = (source: string) => {
+    const place = new_path(source);
+    const result = run(compiler(), "", "build", "--target=mac-arm64", join(project(source), "main.heron"), place);
     expect(result.status, result.stderr).toBe(0);
+    return place;
+  };
+  beforeAll(() => {
+    program = built("main");
+    window = built("window");
   });
 
   test.runIf(process.platform === "darwin")("letters lean, move and grow bolder with lighter ink", () => {
@@ -34,5 +40,9 @@ describe("Core Text", () => {
     expect(lines.at(-1)).toBe("no such family");
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("a glyph names a font, size or ink that is not there");
+  });
+
+  test.runIf(process.platform === "darwin")("a window with a title opens after a font was looked up", () => {
+    expect(run(window, "")).toMatchObject({ status: 0, stdout: "opened", stderr: "" });
   });
 });
