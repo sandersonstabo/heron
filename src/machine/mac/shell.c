@@ -79,6 +79,8 @@ extern int kevent(int, const Notice *, int, Notice *, int, const Moment *);
 extern int kill(int, int);
 extern int kqueue(void);
 extern int link(const char *, const char *);
+extern uint32_t mach_task_self(void);
+extern int mach_vm_read_overwrite(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t *);
 extern int listen(int, int);
 extern int64_t lseek(int, int64_t, int);
 extern void *memcpy(void *, const void *, size_t);
@@ -200,6 +202,7 @@ static void unlocked(void) {
 
 #include "files.c"
 #include "memory.c"
+#include "sharing.c"
 #include "threads.c"
 #include "beat.c"
 #include "programs.c"

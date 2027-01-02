@@ -77,7 +77,9 @@ static int in_region(const char *at, int backed) {
 static void troubled(int signal, const char *facts, char *context) {
   Word *saved = (Word *)(*(char **)(context + 48) + 16);
   Word address = *(const Word *)(facts + 24);
-  int kind = signal == 5 ? 5 : signal == 10 && in_region((const char *)address, 1) ? 7 : 11;
+  int copies = signal != 5 && in_region((const char *)address, FILE_COPIES);
+  if (copies && was_writing(context) && own_page_made((uintptr_t)address)) return;
+  int kind = signal == 5 ? 5 : copies || (signal == 10 && in_region((const char *)address, FILE_PAGES)) ? 7 : 11;
   if (!handlers[kind] || in_region((const char *)saved[31], NATIVE_STACK)) {
     Handling usual = {0, 0, 0};
     sigaction(signal, &usual, 0);
