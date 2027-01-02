@@ -148,6 +148,14 @@ static int variations(Input *in, hb_font_t *font) {
     return 0;
 }
 
+static int add_instance(font_book *book, Input *in, hb_face_t *face) {
+    hb_font_t *font = hb_font_create(face);
+    if (font == hb_font_get_empty()) return heron_error(-ENOMEM, "cannot create the font");
+    book->fonts[book->count++] = font;
+    hb_ot_font_set_funcs(font);
+    return variations(in, font);
+}
+
 static int add_font(font_book *book, Input *in) {
     Input file;
     uint32_t index;
@@ -162,12 +170,9 @@ static int add_font(font_book *book, Input *in) {
         hb_face_destroy(face);
         return heron_error(-EINVAL, "cannot read the font face");
     }
-    hb_font_t *font = hb_font_create(face);
+    int added = add_instance(book, in, face);
     hb_face_destroy(face);
-    if (font == hb_font_get_empty()) return heron_error(-ENOMEM, "cannot create the font");
-    book->fonts[book->count++] = font;
-    hb_ot_font_set_funcs(font);
-    return variations(in, font);
+    return added;
 }
 
 int load_fonts(const uint8_t *data, size_t size, font_book **result) {
@@ -195,6 +200,21 @@ int load_fonts(const uint8_t *data, size_t size, font_book **result) {
         if (status) return status;
     }
     return in.size ? heron_error(-EINVAL, "trailing bytes after font files") : 0;
+}
+
+int vary_fonts(font_book *book, const uint8_t *data, size_t size) {
+    Input in = {data, size};
+    uint32_t count, index;
+    if (!number(&in, &count) || count > in.size / 8) return heron_error(-EINVAL, "incomplete font variations");
+    hb_font_t **fonts = realloc(book->fonts, (book->count + count + 1) * sizeof(*fonts));
+    if (!fonts) return heron_error(-ENOMEM, "cannot allocate the font variations");
+    book->fonts = fonts;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!number(&in, &index) || index >= book->count) return heron_error(-EINVAL, "font index outside the book");
+        int status = add_instance(book, &in, hb_font_get_face(book->fonts[index]));
+        if (status) return status;
+    }
+    return in.size ? heron_error(-EINVAL, "trailing bytes after font variations") : 0;
 }
 
 static int select_font(font_book *book, Input *in, hb_font_t **font) {

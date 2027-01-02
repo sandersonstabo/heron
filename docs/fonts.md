@@ -34,6 +34,7 @@ Call `width ← with_fonts [face data] text measure` where `data` came from `rea
 ## Coordinates and clusters
 
 - `face data` selects face zero. Use `Face data index [Variation "wght" 630.0]` for a collection member or a variable instance. The order in this list sets the zero-based face numbers used in runs and requests.
+- `vary book [Instance 0 [Variation "wght" 630.0]]` adds variable instances of faces that are already open, without reading their files again. They take the next face numbers, in order.
 - `run 0 16.0 text` sets 16 physical pixels per em. Scale is rounded to 1/64 px. The defaults guess script and direction with language `und`. For one script run, override them with e.g. `r {direction = Rtl, script = "Arab", language = "ar", features = ["-liga"]}`. Features follow HarfBuzz syntax. This call shapes one directional run at a time.
 - Each result contains ascent, signed descent (usually negative), line gap and glyphs in drawing order. `cluster` is a UTF-8 byte offset within the input run. Several glyphs can share it and a ligature can cover several characters. `unsafe_break` indicates a boundary requiring reshaping on a line break. A missing glyph has id zero.
 - Start at the baseline. Add `(g.x, g.y)` to place a glyph, then advance the pen by `(g.advance, g.rise)`. All four lengths are pixels, with positive y upwards. In a top-down image subtract the vertical coordinates.

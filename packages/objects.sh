@@ -46,7 +46,7 @@ unchanged() {
 
 portable_fonts() {
   local processor=$1 place="$work/$1/fonts" name
-  local kept=(load_fonts stop_fonts close_fonts layout_runs draw_paths)
+  local kept=(load_fonts stop_fonts close_fonts vary_fonts layout_runs draw_paths)
   if [ -n "${HARFBUZZ:-}" ]; then
     mkdir -p "$place"
     clang++ -nostdinc -isystem /usr/include/c++/13 -isystem /usr/include/x86_64-linux-gnu/c++/13 "${portable[@]}" "-D__GLIBC_PREREQ(a,b)=0" \
@@ -78,8 +78,8 @@ fonts() {
         -I../../src/native -I"$HARFBUZZ/src" -Isrc -c "src/$name.c" -o "$work/$name.o"
     done
     (cd "$work" && ld -r --gc-sections --force-group-allocation -T "$OLDPWD/src/fonts.ld" \
-      -u load_fonts -u stop_fonts -u close_fonts -u layout_runs -u draw_paths fonts.o tables.o core.o math.o -o joined.o)
-    objcopy --strip-unneeded -G load_fonts -G stop_fonts -G close_fonts -G layout_runs -G draw_paths "$work/joined.o" vendor/fonts.o
+      -u load_fonts -u stop_fonts -u close_fonts -u vary_fonts -u layout_runs -u draw_paths fonts.o tables.o core.o math.o -o joined.o)
+    objcopy --strip-unneeded -G load_fonts -G stop_fonts -G close_fonts -G vary_fonts -G layout_runs -G draw_paths "$work/joined.o" vendor/fonts.o
     cp "$HARFBUZZ/COPYING" vendor/harfbuzz-COPYING
   elif ! unchanged; then
     needed HARFBUZZ MUSL

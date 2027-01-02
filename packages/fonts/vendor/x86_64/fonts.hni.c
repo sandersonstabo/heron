@@ -89,6 +89,7 @@ void heron_drain(void);
 #endif
 _Static_assert(sizeof(void *) == 8 && sizeof(long) == 8 && sizeof(int) == 4 && sizeof(double) == 8 && sizeof(float) == 4, "expected LP64 and IEEE floats");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&stop_fonts), void (*)(font_book *)), "stop_fonts must have type void (*)(font_book *)");
+_Static_assert(__builtin_types_compatible_p(__typeof__(&vary_fonts), int (*)(font_book *, const uint8_t *, size_t)), "vary_fonts must have type int (*)(font_book *, const uint8_t *, size_t)");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&layout_runs), int (*)(font_book *, const uint8_t *, size_t, heron_bytes *)), "layout_runs must have type int (*)(font_book *, const uint8_t *, size_t, heron_bytes *)");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&draw_paths), int (*)(font_book *, const uint8_t *, size_t, heron_bytes *)), "draw_paths must have type int (*)(font_book *, const uint8_t *, size_t, heron_bytes *)");
 _Static_assert(__builtin_types_compatible_p(__typeof__(&load_fonts), int (*)(const uint8_t *, size_t, font_book * *)), "load_fonts must have type int (*)(const uint8_t *, size_t, font_book * *)");
@@ -100,6 +101,13 @@ __attribute__((used, section(".heron.facts"))) static const uint64_t heron_facts
 static int heron_release_Library(void *p) { close_fonts(p); return 0; }
 static void heron_stop_Library(void *p) { stop_fonts(p); }
 static const heron_resource heron_kind_Library = {heron_release_Library, heron_stop_Library};
+static void heron_run_vary_fonts(heron_call *call) {
+    heron_bytes p0 = heron_buffer(call, 0);
+    if (call->status) return;
+    if (call->input.size) { heron_failure(call, -EINVAL, "unexpected native arguments"); return; }
+    int status = vary_fonts(call->value, p0.data, p0.size);
+    if (status) heron_failure(call, status, "vary_fonts failed");
+}
 static void heron_run_layout_runs(heron_call *call) {
     heron_bytes p0 = heron_buffer(call, 0);
     if (call->status) return;
@@ -129,6 +137,7 @@ static void heron_run_load_fonts(heron_call *call) {
     if (!result) heron_failure(call, -EINVAL, "a native handle is null");
 }
 static const heron_operation heron_operations[] = {
+    {"heron_5_fonts_vary_fonts", HERON_USE, &heron_kind_Library, heron_run_vary_fonts},
     {"heron_5_fonts_layout_runs", HERON_USE, &heron_kind_Library, heron_run_layout_runs},
     {"heron_5_fonts_draw_paths", HERON_USE, &heron_kind_Library, heron_run_draw_paths},
     {"heron_5_fonts_load_fonts", HERON_OPEN, &heron_kind_Library, heron_run_load_fonts},
