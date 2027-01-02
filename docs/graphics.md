@@ -176,6 +176,33 @@ export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
 npx vp test run --project tests tests/native/vulkan
 ```
 
+## Draw with Metal on a Mac
+
+The [Metal package](../packages/metal/src/gpu.heron) draws the same WGSL shaders on a Mac. Describe the work as a list of steps, then run it. Textures and shaders have numbers that you choose and stay on the GPU until you drop them.
+
+```heron
+steps = [
+    texture 0 960 640 RGBA8,
+    library 0 landscape,
+    begin 0 (Some (0.0, 0.0, 0.0, 1.0)),
+    paint 0 landscape Over (Area 0 0 960 640) (Instances tiles) light maps,
+    read 0]
+```
+
+Steps take effect in order, so a `write` reaches the draws after it and no draw before it. `begin` opens a pass on a texture and clears it when given a colour. `paint` draws into an area with its rows and uniforms. `copy` moves pixels between two textures of one format, and `read` appends the pixels of a texture to the answer of `run`.
+
+Compile the shader with `compile_everywhere` in place of `compile`. It makes the SPIR-V module and the Metal text from one checked source. `compile` leaves the Metal text out, which keeps programs for Vulkan alone smaller. A texture of the GPU is given as `Page 0 slot 0` with the number of the texture.
+
+Build the [example](../packages/metal/example/main.heron) on any machine and run it on a Mac:
+
+```sh
+cd packages/metal/example
+heron build --target=mac-arm64 main.heron shore
+./shore dusk.png
+```
+
+Integer division, conversions and texture reads give the same bits as Vulkan. `sin`, `exp` and `pow` can differ in their last bits between GPUs. `pnpm run objects metal` builds the objects from the C sources and needs nothing from a Mac. The [Metal tests](../tests/native/metal.test.ts) draw on the GPU when they run on a Mac.
+
 ## Rounded rectangles, gradients and soft shadows
 
 [Paint](../packages/paint/src/paint.heron) builds a pure `Batch`. Its `heron.packages` brings the shaders, fonts and Vulkan along. To try the [radio](../packages/paint/example/radio.heron) without a display, build the [poster](../packages/paint/example/poster.heron) in the checkout with a Vulkan driver installed.

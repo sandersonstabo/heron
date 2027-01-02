@@ -1,12 +1,14 @@
-gives Shader, Texture ⊎, Page ⊎, Patch ⊎, Update ⊎, updated, Geometry ⊎, Batch, compile, spirv,
-    batch, Clip ⊎, scissor, stack, pipeline, payload, packet, unfit
+gives Shader, metal, Described ⊎, described, Texture ⊎, Page ⊎, Patch ⊎, Update ⊎, updated,
+    Geometry ⊎, Batch, compile, compile_everywhere, spirv, batch, Clip ⊎, scissor, stack, pipeline,
+    payload, packet, unfit
 
 use shader/parse (parse)
 use shader/interface (checked, Layout, Attribute)
 use shader/module (emit)
+use shader/metal (metal_source)
 use shader/spirv (Word)
 use std/data/words (OutsideBytes, store32, copied_in)
-use std/data/list (flat_map, sorted, is_empty)
+use std/data/list (flat_map, sorted, is_empty, try_map)
 use std/data/array (array_of)
 use std/algorithm/search (lower_place)
 use std/number/integer (larger, smaller)
@@ -22,7 +24,8 @@ Shader V U T = Shader {
     uniforms : Shape U,
     textures : Shape T,
     layout : Layout,
-    plan : Plan}
+    plan : Plan,
+    source : Text}
 Geometry V   = Triangles (List V) ⊎ Instances (List V)
 Batch        = Batch Colour (List Layer) (List Update)
 Plan         = Plan {mode : ℤ, prefix : List ℤ, code : Array Word}
@@ -31,15 +34,27 @@ Clip         = Clip {x : ℤ, y : ℤ, width : ℤ, height : ℤ}
 Colour       = (F64 × F64 × F64 × F64)
 
 compile : ∀ V U T. Text × Text × Shape V × Shape U × Shape T × List Part → Shader V U T ✗ Flaw
-  vs, fs, vertex, uniforms, textures, parts ↦ Shader {
+  vs, fs, vertex, uniforms, textures, parts ↦ compiled vs fs vertex uniforms textures parts False
+
+compile_everywhere : ∀ V U T. Text × Text × Shape V × Shape U × Shape T × List Part → Shader V U T
+    ✗ Flaw
+  vs, fs, vertex, uniforms, textures, parts ↦ compiled vs fs vertex uniforms textures parts True
+
+compiled : ∀ V U T. Text × Text × Shape V × Shape U × Shape T × List Part × Bool → Shader V U T
+    ✗ Flaw
+  vs, fs, vertex, uniforms, textures, parts, everywhere ↦ Shader {
       vertex,
       uniforms,
       textures,
       layout = io.layout,
-      plan = Plan 0 (specification io.layout) (emit declarations io)}
+      plan = Plan 0 (specification io.layout) (emit declarations io),
+      source = everywhere ▷ (True ↦ metal_source declarations io; False ↦ "")}
       where declarations = parse parts,
             io           = checked declarations vs fs (description vertex) (description uniforms)
                 (description textures)
+
+metal : ∀ V U T. Shader V U T → Text
+  shader ↦ shader.source
 
 spirv : ∀ V U T. Shader V U T → (Array Byte) ✗ OutsideBytes
   shader ↦ freeze (written shader.plan.code 0 0 (array (4 * #shader.plan.code) 0))
@@ -154,6 +169,30 @@ commands : Bytes¹ × ℤ × List Layer × Array Plan × Array Image → Bytes¹
             prefix   = header output at [lower_place programs plan, x, y, w, h],
             vertices = copied_in prefix (at + 20) data 16 (#data - 16),
             packed   = header vertices (at + 4 + #data) (map images (t ↦ lower_place textures t))
+
+Described = Described {
+    source : Text,
+    instances : Bool,
+    uniforms : Bytes,
+    rows : Bytes,
+    count : ℤ,
+    images : List ℤ}
+
+described : ∀ V U T. Shader V U T × Geometry V × U × T → Described ✗ OutsideBytes
+  shader, geometry, uniforms, textures ↦ Described {
+      source = shader.source,
+      instances,
+      uniforms = part data 20 shader.layout.bytes,
+      rows = part data start (#data - start),
+      count = #rows,
+      images}
+      where (instances, rows) = geometry ▷ (Triangles vs ↦ (False, vs); Instances vs ↦ (True, vs)),
+            data              = laid_out shader.layout shader uniforms rows,
+            start             = 20 + shader.layout.bytes,
+            images            = try_map (fields (taken_apart textures shader.textures)) slot
+
+slot : Value → ℤ ✗ OutsideBytes
+  value ↦ image value ▷ (Mask page ↦ page.slot; _ ✗ OutsideBytes)
 
 batch : ∀ V U T. Shader V U T × Geometry V × (F64 × F64 × F64 × F64) × U × T → Batch
   shader, geometry, colour, uniforms, textures ↦

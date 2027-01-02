@@ -1,0 +1,239 @@
+gives metal_source
+
+use shader/syntax
+use shader/interface
+use shader/literal (number)
+use shader/scan (begins_number)
+use std/data/list (any, every, flat_map, numbered, zip)
+use std/text/text (characters, without_end)
+use "shader/prelude.metal" as prelude
+
+Names = Names {fields : List Text, structs : List Text, helpers : List Text}
+
+metal_source : List Declaration × Interface → Text
+  ds, io ↦ prelude ⧺ join (map ds (d ↦ structure names io d)) "" ⧺ block ds io ⧺ row io
+      ⧺ "struct Program {\n" ⧺ join (map (resources ds) member_line) ""
+      ⧺ join (map ds (d ↦ routine names d)) "" ⧺ "};\n" ⧺ vertex_entry ds io "by_vertex" "vertex_id"
+      ⧺ vertex_entry ds io "by_instance" "instance_id" ⧺ fragment_entry ds io
+      where names = names_of ds
+
+names_of : List Declaration → Names
+  ds ↦ Names {
+      fields = flat_map ds (Struct _ fields ↦ map fields (f ↦ f.name.word); _ ↦ []),
+      structs = flat_map ds (Struct t _ ↦ [t.word]; _ ↦ []),
+      helpers = flat_map ds (Routine f ↦ [f.name.word]; _ ↦ [])}
+
+resources : List Declaration → List (Field × ℤ)
+  ds ↦ flat_map ds (Resource f binding ↦ [(f, binding)]; _ ↦ [])
+
+is_image : Field → Bool
+  f ↦ f.kind = Texture2D
+
+own : Text → Text
+  w ↦ "u_" ⧺ w
+
+is_swizzle : Text → Bool
+  w ↦ every (characters w) (c ↦ c ∈ "xyzw") ∨ every (characters w) (c ↦ c ∈ "rgba")
+
+field_name : Text → Text
+  w ↦ is_swizzle w ▷ (True ↦ w; False ↦ own w)
+
+scalar : Scalar → Text
+  Real      ↦ "float"
+  Signed    ↦ "int"
+  Unsigned  ↦ "uint"
+  Truth     ↦ "bool"
+
+spelled : Type → Text
+  Lanes s 1    ↦ scalar s
+  Lanes s n    ↦ scalar s ⧺ decimal n
+  Record name  ↦ own name
+  Fixed t n    ↦ "array<" ⧺ spelled t ⧺ ", " ⧺ decimal n ⧺ ">"
+  Texture2D    ↦ "texture2d<float>"
+  Void         ↦ "void"
+
+packed : Type → Text
+  Lanes s 1  ↦ scalar s
+  t          ↦ "packed_" ⧺ spelled t
+
+structure : Names × Interface × Declaration → Text
+  _, io, Struct t fields     ↦ "struct " ⧺ own t.word ⧺ " {\n"
+      ⧺ join (map fields (f ↦ plain_line f (fields = io.varying))) "" ⧺ "};\n"
+  names, _, Constant t ty e  ↦
+      "constant " ⧺ spelled ty ⧺ " " ⧺ own t.word ⧺ " = " ⧺ expression names e ⧺ ";\n"
+  _, _, _                    ↦ ""
+
+plain_line : Field × Bool → Text
+  f, varying ↦ "  " ⧺ spelled f.kind ⧺ " " ⧺ field_name f.name.word
+      ⧺ (varying ▷ (True ↦ placed f.slot; False ↦ "")) ⧺ ";\n"
+
+placed : Slot → Text
+  Position         ↦ " [[position]]"
+  Location n flat  ↦ " [[user(l" ⧺ decimal n ⧺ ")" ⧺ (flat ▷ (True ↦ ", flat"; False ↦ "")) ⧺ "]]"
+  _                ↦ ""
+
+block : List Declaration × Interface → Text
+  ds, io ↦ uniform_fields ds ▷ (
+      [] ↦ "";
+      fs ↦ "struct Block {\n" ⧺ join (uniform_lines (zip fs io.layout.offsets) 0 0) "" ⧺ "};\n")
+
+uniform_fields : List Declaration → List Field
+  ds ↦ flat_map (resources ds) (f, _ ↦ f.kind ▷ (Record name ↦ fields_of ds name; _ ↦ []))
+
+fields_of : List Declaration × Text → List Field
+  ds, name ↦ flat_map ds (
+      Struct t fields ↦ t.word = name ▷ (True ↦ fields; False ↦ []);
+      _               ↦ [])
+
+uniform_lines : List (Field × ℤ) × ℤ × ℤ → List Text
+  [], _, _                  ↦ []
+  (f, at) ∷ rest, end, gap  ↦ (padding ⧺ "  " ⧺ stored f.kind ⧺ " " ⧺ field_name f.name.word
+          ⧺ ";\n") ∷ uniform_lines rest (at + size f.kind) (gap + 1)
+      where padding = at > end ▷ (
+                True  ↦ "  gap<" ⧺ decimal (at - end) ⧺ "> gap" ⧺ decimal gap ⧺ ";\n";
+                False ↦ "")
+
+stored : Type → Text
+  Lanes s 3  ↦ "packed_" ⧺ spelled (Lanes s 3)
+  t          ↦ spelled t
+
+size : Type → ℤ
+  Lanes _ n  ↦ 4 * n
+  Fixed _ n  ↦ 16 * n
+  _          ↦ 0
+
+row : Interface → Text
+  io ↦ "struct Row {\n"
+      ⧺ join
+          (map (keep io.inputs is_located) (f ↦
+              "  " ⧺ packed f.kind ⧺ " " ⧺ field_name f.name.word ⧺ ";\n"))
+          "" ⧺ (any io.inputs is_located ▷ (True ↦ ""; False ↦ "  uint nothing;\n")) ⧺ "};\n"
+
+is_located : Field → Bool
+  f ↦ f.slot ▷ (Location _ _ ↦ True; _ ↦ False)
+
+member_line : Field × ℤ → Text
+  f, _ ↦ "  " ⧺ held f ⧺ ";\n"
+
+held : Field → Text
+  f  ↦ "texture2d<float> " ⧺ own f.name.word   when is_image f
+  f  ↦ spelled f.kind ⧺ " " ⧺ own f.name.word
+
+routine : Names × Declaration → Text
+  names, Routine f  ↦ "  " ⧺ spelled f.result ⧺ " " ⧺ own f.name.word ⧺ "("
+      ⧺ join (map f.params (p ↦ spelled p.kind ⧺ " " ⧺ own p.name.word)) ", " ⧺ ") const {\n"
+      ⧺ statements names f.body "    " ⧺ "  }\n"
+  _, _              ↦ ""
+
+statements : Names × List Statement × Text → Text
+  names, steps, indent ↦ join (map steps (s ↦ indent ⧺ statement names s indent ⧺ "\n")) ""
+
+statement : Names × Statement × Text → Text
+  names, Bind t _ hint initial, _         ↦ kind ⧺ " " ⧺ own t.word ⧺ " = " ⧺ value ⧺ ";"
+      where kind  = hint ▷ (Some ty ↦ spelled ty; None ↦ "auto"),
+            value = initial ▷ (Some e ↦ expression names e; None ↦ "{}")
+  names, Assign target op e, _            ↦ place ⧺ " = " ⧺ value ⧺ ";"
+      where place = expression names target,
+            value = without_end op.word "=" ▷ (
+                Some "" ↦ expression names e;
+                Some w  ↦ combined w place (expression names e);
+                None    ↦ expression names e)
+  names, Return _ e, _                    ↦ "return " ⧺ expression names e ⧺ ";"
+  names, Branch e yes no, indent          ↦ "if (" ⧺ expression names e ⧺ ") {\n"
+      ⧺ statements names yes (indent ⧺ "  ") ⧺ indent ⧺ "}"
+      ⧺ (no ▷ ([] ↦ ""; _ ↦ " else {\n" ⧺ statements names no (indent ⧺ "  ") ⧺ indent ⧺ "}"))
+  names, Count first e next body, indent  ↦ "for (" ⧺ statement names first indent ⧺ " "
+      ⧺ expression names e ⧺ "; " ⧺ unended (statement names next indent) ⧺ ") {\n"
+      ⧺ statements names body (indent ⧺ "  ") ⧺ indent ⧺ "}"
+
+unended : Text → Text
+  w ↦ without_end w ";" ▷ (Some rest ↦ rest; None ↦ w)
+
+expression : Names × Expr → Text
+  _, Leaf (Token _ "true")          ↦ "true"
+  _, Leaf (Token _ "false")         ↦ "false"
+  _, Leaf t                         ↦ numeral t   when begins_number t.word
+  _, Leaf t                         ↦ own t.word
+  names, Pick e t                   ↦ expression names e ⧺ "."
+      ⧺ (any names.fields (w ↦ w = t.word) ▷ (True ↦ field_name t.word; False ↦ t.word))
+  names, Index e _ at               ↦ expression names e ⧺ "[" ⧺ expression names at ⧺ "]"
+  _, Prefix (Token _ "-") (Leaf t)  ↦ "as_type<int>(2147483648u)"
+      when t.word = "2147483648" ∨ t.word = "0x80000000"
+  names, Prefix t e                 ↦ "(" ⧺ t.word ⧺ expression names e ⧺ ")"
+  names, Binary a t b               ↦ combined t.word (expression names a) (expression names b)
+  names, Invoke _ (Record w) es     ↦ called names w (join (map es (e ↦ expression names e)) ", ")
+  names, Invoke _ ty es             ↦ converted ty (map es (e ↦ expression names e))
+
+numeral : Token → Text
+  t ↦ number t ▷ (
+      ty, bits ↦ ty ▷ (
+          Lanes Real _   ↦ "as_type<float>(" ⧺ decimal bits ⧺ "u)";
+          Lanes Signed _ ↦ "as_type<int>(" ⧺ decimal bits ⧺ "u)";
+          _              ↦ decimal bits ⧺ "u");
+      ✗ _      ↦ t.word)
+
+combined : Text × Text × Text → Text
+  "/", a, b   ↦ "quotient(" ⧺ a ⧺ ", " ⧺ b ⧺ ")"
+  "%", a, b   ↦ "modulo(" ⧺ a ⧺ ", " ⧺ b ⧺ ")"
+  "<<", a, b  ↦ "(" ⧺ a ⧺ " << (" ⧺ b ⧺ " & 31u))"
+  ">>", a, b  ↦ "(" ⧺ a ⧺ " >> (" ⧺ b ⧺ " & 31u))"
+  op, a, b    ↦ "(" ⧺ a ⧺ " " ⧺ op ⧺ " " ⧺ b ⧺ ")"
+
+called : Names × Text × Text → Text
+  names, w, args  ↦ own w ⧺ "{" ⧺ args ⧺ "}"   when any names.structs (s ↦ s = w)
+  names, w, args  ↦ own w ⧺ "(" ⧺ args ⧺ ")"   when any names.helpers (s ↦ s = w)
+  _, w, args      ↦ intrinsic w ⧺ "(" ⧺ args ⧺ ")"
+
+intrinsic : Text → Text
+  "select"       ↦ "chosen"
+  "sqrt"         ↦ "root"
+  "pow"          ↦ "powered"
+  "clamp"        ↦ "bounded"
+  "smoothstep"   ↦ "hermite"
+  "textureLoad"  ↦ "texel"
+  w              ↦ w
+
+converted : Type × List Text → Text
+  Lanes Signed n, [x]    ↦ spelled (Lanes Signed n) ⧺ "(signed_of(" ⧺ x ⧺ "))"
+  Lanes Unsigned n, [x]  ↦ spelled (Lanes Unsigned n) ⧺ "(unsigned_of(" ⧺ x ⧺ "))"
+  ty, es                 ↦ spelled ty ⧺ "(" ⧺ join es ", " ⧺ ")"
+
+parameters : List Declaration → List Text
+  ds ↦ map (keep found (f, _ ↦ ¬ is_image f)) (_, _ ↦ "constant Block& block [[buffer(0)]]")
+      ⧺ map (numbered (keep found (f, _ ↦ is_image f))) (i, (f, _) ↦
+          held f ⧺ " [[texture(" ⧺ decimal i ⧺ ")]]")
+      where found = resources ds
+
+program : List Declaration → Text
+  ds ↦ "  Program program{" ⧺ join (map (resources ds) (f, _ ↦ supplied ds f)) ", " ⧺ "};\n"
+
+supplied : List Declaration × Field → Text
+  _, f   ↦ own f.name.word   when is_image f
+  ds, f  ↦ spelled f.kind ⧺ "{"
+      ⧺ join (map (uniform_fields ds) (g ↦ unpacked g.kind ("block." ⧺ field_name g.name.word)))
+          ", " ⧺ "}"
+
+unpacked : Type × Text → Text
+  Lanes s 3, w  ↦ spelled (Lanes s 3) ⧺ "(" ⧺ w ⧺ ")"
+  _, w          ↦ w
+
+vertex_entry : List Declaration × Interface × Text × Text → Text
+  ds, io, name, chosen ↦ "vertex " ⧺ spelled io.vertex.result ⧺ " " ⧺ name ⧺ "("
+      ⧺ join
+          ([
+                  "uint vertex_id [[vertex_id]]", "uint instance_id [[instance_id]]",
+                  "const device Row* rows [[buffer(1)]]"] ⧺ parameters ds)
+          ", " ⧺ ") {\n" ⧺ program ds ⧺ "  const device Row& row = rows[" ⧺ chosen
+      ⧺ "];\n  return program." ⧺ own io.vertex.name.word ⧺ "({"
+      ⧺ join (map io.inputs given_field) ", " ⧺ "});\n}\n"
+
+given_field : Field → Text
+  f ↦ f.slot ▷ (
+      VertexIndex   ↦ "vertex_id";
+      InstanceIndex ↦ "instance_id";
+      _             ↦ spelled f.kind ⧺ "(row." ⧺ field_name f.name.word ⧺ ")")
+
+fragment_entry : List Declaration × Interface → Text
+  ds, io ↦ "fragment float4 shaded("
+      ⧺ join ((spelled io.vertex.result ⧺ " in [[stage_in]]") ∷ parameters ds) ", " ⧺ ") {\n"
+      ⧺ program ds ⧺ "  return program." ⧺ own io.fragment.name.word ⧺ "(in);\n}\n"
