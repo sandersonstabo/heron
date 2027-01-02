@@ -25,6 +25,7 @@ asked : Text × Text → Text
   "cases", t   ↦ join [upper t, lower t, title t, folded t] " | "
   "turkic", t  ↦ join [upper_in t Turkic, lower_in t Turkic] " | "
   "kinds", t   ↦ join (map (characters t) (c ↦ script c ⧺ " " ⧺ shown (is_alphabetic c) ⧺ " " ⧺ (numeric_value c ▷ (Some n ↦ show_rational n; None ↦ "-")))) " | "
+  "scripts", t ↦ join (map (characters t) script_code) " "
   "parts", t   ↦ join (graphemes t) " | "
   "width", t   ↦ decimal (columns t)
   "turned", t  ↦ turned_around t
@@ -48,6 +49,7 @@ const known: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> 
   ],
   "scripts, letters and numbers": [
     ["kinds|aЖ漢٣½Ⅷ!", "Latin yes - | Cyrillic yes - | Han yes - | Arabic no 3 | Common no 1/2 | Latin yes 8 | Common no -"],
+    ["scripts|aЖ漢٣…\u0301한あ", "Latn Cyrl Hani Arab Zyyy Zinh Hang Hira"],
   ],
   "what a reader sees as one character": [
     ["parts|é👨‍👩‍👧🇳🇴🇸🇪", "é | 👨‍👩‍👧 | 🇳🇴 | 🇸🇪"],
