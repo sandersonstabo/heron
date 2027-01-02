@@ -115,3 +115,18 @@ test.each(["debug", "release"])("floats keep their value in constants, data and 
   const wanted = `${4 * Math.PI} 0.75 -3.1415927 ${Math.PI / 2} 0.1 5.5 8.98846567431158e307 ${written(Number(-(2n ** 60n) - 129n))} -2 100000000000000000000 none`;
   expect(run(compiler(), "", "run", `--profile=${profile}`, `${root}/kept.heron`)).toMatchObject({ status: 0, stdout: wanted });
 });
+
+test.each(["F64", "F32"])("a guard can compare an %s that its rule names with `where`", (size) => {
+  const root = write_files({
+    "main.heron": `main : Text → Text
+  _ ↦ asked 1.0 ⧺ asked (-1.0)
+
+asked : ${size} → Text
+  x  ↦ "above"   when more > 1.0   where more = x + 1.0
+  _  ↦ "below"
+`,
+  });
+  const built = run(compiler(), "", "build", "--profile=release", `${root}/main.heron`, `${root}/program`);
+  expect(built.status, built.stderr).toBe(0);
+  expect(run(`${root}/program`)).toMatchObject({ status: 0, stdout: "abovebelow" });
+});
