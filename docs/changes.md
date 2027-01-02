@@ -23,6 +23,8 @@
 - A C library in a Mac program can [call the libraries of macOS](native.md#call-a-library-of-macos)
   and take the first thread of the process, which AppKit needs. Such a program
   still builds on any machine.
+- Floats give the same bits on Macs as on Linux and Windows, also when an
+  operation such as `0.0 / 0.0` has no number for an answer.
 - On Macs, `map∥` gets help while an item is still running, as on Linux, and a
   program stops with `FILE_SHRANK` when another one shortens a file it has
   mapped.
