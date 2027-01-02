@@ -193,6 +193,8 @@ shown_total : List ℤ × Text → Text
 
 `f a b` abbreviates `(a, b) ▷ f`. For functions `x ▷ (f ⨟ g) = (x ▷ f) ▷ g`.
 
+A tag with fields is also the function that makes its values. With `Shape = Dot ⊎ Box ℤ ℤ`, `Box : ℤ × ℤ → Shape`, so `map sizes Box` gives a list of boxes.
+
 A `→` function must terminate for every argument of its type, including every function it could be passed. It terminates by recursion on a structurally smaller argument, or by a measure that decreases in a well-founded order. A decreasing integer is not enough without a lower bound. Otherwise its type is `⇀`. A `→` function cannot call a `⇀` function or be given one. The check covers functions and the machines they run as one call graph.
 
 The compiler shows this by size-change termination: along every endless chain of calls, something would have to get smaller endlessly. It knows these measures:
