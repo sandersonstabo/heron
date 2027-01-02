@@ -1,7 +1,8 @@
 import { chmodSync, linkSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test } from "vitest";
 import { build_text, new_path, run, write_files } from "../../heron.ts";
+import { full_disk, run_within, type FullDisk } from "../../platform.ts";
 
 const source = `use std/system/file
 
@@ -35,25 +36,29 @@ writing : List Text → Task 𝟙 ✗ FileError needs Writers
 
 const writers = ["write", "write_bytes", "append", "at", "program", "executable", "copy"];
 let program: string;
+const disk: { full?: FullDisk } = {};
 beforeAll(() => {
+  disk.full = full_disk();
   program = build_text(source, "build");
 });
+afterAll(() => disk.full?.close());
 
 const arguments_for = (writer: string, path: string) => writer === "copy" ? [writer, program, path] : [writer, path];
 
 test.each(writers)("%s reports the requested path when the device is full", (writer) => {
   const target = new_path("destination");
-  symlinkSync("/dev/full", target);
+  const full = disk.full?.place ?? "";
+  symlinkSync(full, target);
   const result = run(program, "", ...arguments_for(writer, target));
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(target);
   expect(result.stderr).toContain("no space left");
-  expect(readlinkSync(target)).toBe("/dev/full");
+  expect(readlinkSync(target)).toBe(full);
 });
 
 test.each([...writers, "size"])("%s reports a file size limit even when the first bytes fit", (writer) => {
   const target = new_path("limited");
-  const result = run("prlimit", "", "--fsize=4:4", "--", program, ...arguments_for(writer, target));
+  const result = run_within("FSIZE=4", program, ...arguments_for(writer, target));
   expect(result.status).toBe(1);
   expect(result.stderr).toContain(target);
   expect(result.stderr).toContain("too large");
@@ -68,7 +73,7 @@ test("programs follow links, retain permissions, and replace the old target only
   chmodSync(saved, 0o751);
   symlinkSync("saved", relative);
   symlinkSync(relative, destination);
-  expect(run("prlimit", "", "--fsize=4:4", "--", program, "executable", destination)).toMatchObject({
+  expect(run_within("FSIZE=4", program, "executable", destination)).toMatchObject({
     status: 1,
     stderr: expect.stringContaining(destination),
   });
@@ -80,7 +85,7 @@ test("programs follow links, retain permissions, and replace the old target only
   expect(readlinkSync(relative)).toBe("saved");
   expect(statSync(saved).mode & 0o777).toBe(0o751);
   symlinkSync("fresh", join(root, "bin/link"));
-  expect(run("prlimit", "", "--fsize=4:4", "--", program, "program", join(root, "bin/link")).status).toBe(1);
+  expect(run_within("FSIZE=4", program, "program", join(root, "bin/link")).status).toBe(1);
   expect(readdirSync(join(root, "bin")).sort()).toEqual(["link", "relative", "saved"]);
   expect(run(program, "", "program", join(root, "bin/link")).status).toBe(0);
   expect(readFileSync(join(root, "bin/fresh"), "utf8")).toBe("0123456789");
@@ -117,7 +122,7 @@ test("a writable executable can still be built in a protected folder", () => {
   chmodSync(folder, 0o555);
   const result = run("sh", "", "-c", 'umask 022 && exec "$@"', "sh", program, "executable", path);
   const output = readFileSync(path, "utf8");
-  const failed = run("prlimit", "", "--fsize=4:4", "--", program, "executable", path);
+  const failed = run_within("FSIZE=4", program, "executable", path);
   chmodSync(folder, 0o755);
   expect(failed).toMatchObject({ status: 1, stderr: expect.stringContaining(path) });
   expect(result).toMatchObject({ status: 0, stderr: "" });

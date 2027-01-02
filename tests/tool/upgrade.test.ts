@@ -9,7 +9,7 @@ import { Effect } from "effect";
 import { expect, onTestFinished, test } from "vitest";
 import { compiler, new_path } from "../heron.ts";
 
-const asset = "heron-linux-x86_64";
+const asset = process.platform === "darwin" ? "heron-mac-arm64" : "heron-linux-x86_64";
 const program = Buffer.concat([Buffer.from("#!/bin/sh\nexit 0\n#"), Buffer.alloc(65536, 65)]);
 const hash = createHash("sha256").update(program).digest("hex");
 const version = "999.10.0";
@@ -131,4 +131,4 @@ const exercise = (tool: string) => Effect.gen(function* () {
   }
 });
 
-test.each(["install", "wget", "upgrade"])("%s verifies TLS and preserves the executable on failure", { timeout: 60000 }, (tool) => Effect.runPromise(exercise(tool)));
+test.each(["install", ...(process.platform === "darwin" ? [] : ["wget"]), "upgrade"])("%s verifies TLS and preserves the executable on failure", { timeout: 60000 }, (tool) => Effect.runPromise(exercise(tool)));

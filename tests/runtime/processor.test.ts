@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { expect, test } from "vitest";
 import { build, new_path, run, with_compiler_sources } from "../heron.ts";
+import { on_linux } from "../platform.ts";
 
 const driver_for = (source: string) => Effect.try(() => build(with_compiler_sources(`tests/runtime/${source}`), "build"));
 
@@ -24,4 +25,4 @@ const refusal = Effect.gen(function* () {
   });
 });
 
-test("an unsupported reachable instruction is refused on startup and live reload, ignoring dead code", () => Effect.runSync(refusal));
+test.runIf(on_linux)("an unsupported reachable instruction is refused on startup and live reload, ignoring dead code", () => Effect.runSync(refusal));

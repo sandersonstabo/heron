@@ -3,6 +3,7 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { build_text, run, watched, write_files, without_folders } from "./heron.ts";
+import { run_measured } from "./platform.ts";
 
 const ran = (source: string, input = "", ...words: ReadonlyArray<string>) => run(build_text(source, "build"), input, ...words);
 const tested = (source: string) => run(build_text(source, "test"));
@@ -102,7 +103,9 @@ numbers : ℤ × List ℤ → List ℤ
   n, ns  ↦ ns   when n ≤ 0
   n, ns  ↦ numbers (n - 1) (n ∷ ns)
 `, "build");
-    expect(run("prlimit", "", "--as=268435456", program)).toMatchObject({ status: 0, stdout: "ab16001\n", stderr: "" });
+    const measured = run_measured(program);
+    expect(measured).toMatchObject({ status: 0, stdout: "ab16001\n", stderr: "" });
+    expect(measured.memory).toBeLessThan(33_554_432);
   });
 });
 

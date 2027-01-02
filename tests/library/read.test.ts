@@ -1,8 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, expect, test } from "vitest";
 import { compiler, new_path, run, write_files } from "../heron.ts";
+import { on_mac } from "../platform.ts";
 
+const signed = (path: string) => on_mac && execFileSync("codesign", ["--force", "--sign", "-", path], { stdio: "ignore" });
 const without_image = new_path("from-source");
 
 beforeAll(() => {
@@ -19,6 +22,7 @@ beforeAll(() => {
     ]),
     { mode: 0o755 },
   );
+  signed(without_image);
 });
 
 const program = (source: string) => join(write_files({ "main.heron": source }), "main.heron");
@@ -99,6 +103,7 @@ test("a changed embedded prelude invalidates the stored check", () => {
   expect(at).toBeGreaterThan(0);
   binary[at] = 63;
   writeFileSync(changed, binary, { mode: 0o755 });
+  signed(changed);
   const file = program("main : Text → Text\n  t ↦ t\n");
   const result = run(changed, "", "check", file);
   expect(result.status).toBe(1);

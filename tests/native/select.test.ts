@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
 import { run } from "../heron.ts";
+import { on_linux } from "../platform.ts";
 import { altered, archive, assemble, driver } from "./inputs.ts";
 
 const tools = { inspect: "" };
@@ -20,7 +21,7 @@ const rejects = (reason: string, ...files: ReadonlyArray<string>) => {
   expect(stderr).toContain(reason);
 };
 
-test("archive search revisits earlier inputs for a new dependency and leaves out weak and unused definitions", () => {
+test.runIf(on_linux)("archive search revisits earlier inputs for a new dependency and leaves out weak and unused definitions", () => {
   const root = assemble(".globl root\nroot: call middle\n.weak optional\n.quad optional");
   const middle = assemble(".globl middle\nmiddle: jmp end", "part-with-a-long-name.o");
   const end = assemble(".globl end\nend: ret");
@@ -86,7 +87,7 @@ test("a missing symbol table is allowed unless a relocation needs it", () => {
   rejects("invalid or unsupported relocation table", dangling);
 });
 
-test("COMDAT signatures can come from a section symbol or a GNU unique definition", () => {
+test.runIf(on_linux)("COMDAT signatures can come from a section symbol or a GNU unique definition", () => {
   const section = (group: string, name: string) =>
     assemble(`.section .text.${group},"axG",@progbits,.text.${group},comdat
 .globl ${name}
@@ -106,7 +107,7 @@ cell: .long 4`);
   rejects("GNU IFUNC resolver for resolve", indirect);
 });
 
-test("corrupt offsets, formats, relocations and archives produce errors in the supplying file", () => {
+test.runIf(on_linux)("corrupt offsets, formats, relocations and archives produce errors in the supplying file", () => {
   const file = assemble(".globl entry\nentry: call entry\n.quad entry");
   const checks = [
     [0, "expected little-endian ELF64"],

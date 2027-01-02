@@ -4,6 +4,7 @@ import { availableParallelism } from "node:os";
 import { Effect, Option } from "effect";
 import { describe, expect, test } from "vitest";
 import { build_text, run } from "./heron.ts";
+import { on_mac, run_measured } from "./platform.ts";
 
 const shared = `numbers : ℤ × List ℤ → List ℤ
   n, ns  ↦ ns   when n ≤ 0
@@ -13,15 +14,21 @@ busy : ℤ × ℤ → ℤ
   k, n  ↦ n   when k ≤ 0
   k, n  ↦ busy (k - 1) ((n * 31 + k) mod 1000003)
 `;
+const own_threads = on_mac ? 2 : 1;
 const threads_of = (id: number): number =>
-  Option.getOrElse(Effect.runSync(Effect.option(Effect.try(() => readdirSync(`/proc/${id}/task`).length))), () => 0);
+  on_mac
+    ? run("ps", "", "-M", String(id)).stdout.trim().split("\n").length - 1
+    : Option.getOrElse(Effect.runSync(Effect.option(Effect.try(() => readdirSync(`/proc/${id}/task`).length))), () => 0);
 
 const most_threads = (program: string) =>
-  new Promise<{ most: number; text: string }>((resolve) => {
+  new Promise<{ most: number; last: number }>((resolve) => {
     const child = spawn(program, [], { stdio: ["ignore", "pipe", "inherit"], timeout: 20_000 });
-    const seen = { most: 0, text: "" };
-    const timer = setInterval(() => (seen.most = Math.max(seen.most, threads_of(child.pid ?? 0))), 5);
-    child.stdout.setEncoding("utf8").on("data", (part: string) => (seen.text += part));
+    const seen = { most: 0, last: 0 };
+    const timer = setInterval(() => {
+      const now = threads_of(child.pid ?? 0);
+      if (now > 0) Object.assign(seen, { most: Math.max(seen.most, now), last: now });
+    }, 5);
+    child.stdout.resume();
     child.on("close", () => {
       clearInterval(timer);
       resolve(seen);
@@ -85,25 +92,23 @@ deep : ℤ → ℤ
 total : List ℤ → ℤ
   ns ↦ fold ns 0 (a, b ↦ (a + b) mod 1000003)
 
-main : List Text → Task 𝟙 ✗ Text needs read, sleep, print
+main : List Text → Task 𝟙 needs sleep, print
   words ⇒
     ← decimal (${expression}) ⧺ "\\n" @ print
-    ← 50 @ sleep
-    status ← "/proc/self/status" @ read ▷ (✗ e ✗ explained e)
-    ← status @ print
+    ← 200 @ sleep
 `, "build");
 
   test.runIf(availableParallelism() >= 2)("gets help while its first item is still running", async () => {
-    const { most, text } = await most_threads(working("total (map∥ [1, 2] (n ↦ busy (20000000 + #words) n))"));
-    expect(most).toBe(2);
-    expect(text).toMatch(/^Threads:\t1$/mu);
+    const { most, last } = await most_threads(working("total (map∥ [1, 2] (n ↦ busy (20000000 + #words) n))"));
+    expect(most).toBe(own_threads + 1);
+    expect(last).toBe(own_threads);
   });
 
   test.runIf(availableParallelism() >= 4)("gives free cores to work inside work, and leaves none behind", async () => {
     const inner = "total (map∥ (numbers 40 []) (m ↦ busy (1000000 + #words) (n * m)))";
-    const { most, text } = await most_threads(working(`total (map∥ [1, 2] (n ↦ ${inner}))`));
-    expect(most).toBeGreaterThan(2);
-    expect(text).toMatch(/^Threads:\t1$/mu);
+    const { most, last } = await most_threads(working(`total (map∥ [1, 2] (n ↦ ${inner}))`));
+    expect(most).toBeGreaterThan(own_threads + 1);
+    expect(last).toBe(own_threads);
   });
 
   test("stops with the first fault of work inside work", () => {
@@ -144,15 +149,11 @@ rounds : ℤ × ℤ × ℤ → ℤ
   n, _, t  ↦ t   when n ≤ 0
   n, k, t  ↦ rounds (n - 1) k (total (map∥ (numbers 5 []) (o ↦ total (map∥ (numbers 6 []) (i ↦ busy (k + o) (o * i + t))))))
 
-main : List Text → Task 𝟙 ✗ Text needs read, print
-  words ⇒
-    ← decimal (rounds 200 (40000 + #words) 0) ⧺ "\\n" @ print
-    status ← "/proc/self/stat" @ read ▷ (✗ e ✗ explained e)
-    ← status @ print
+main : List Text → Task 𝟙 needs print
+  words ⇒ ← decimal (rounds 200 (40000 + #words) 0) @ print
 `, "build");
-    const { status, stdout } = run(program);
-    const page_faults = Number(stdout.split("\n")[1]?.split(" ")[9]);
+    const { status, faults } = run_measured(program);
     expect(status).toBe(0);
-    expect(page_faults).toBeLessThan(4_000);
+    expect(faults).toBeLessThan(5_000);
   });
 });

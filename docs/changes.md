@@ -23,6 +23,9 @@
 - A C library in a Mac program can [call the libraries of macOS](native.md#call-a-library-of-macos)
   and take the first thread of the process, which AppKit needs. Such a program
   still builds on any machine.
+- On Macs, `map∥` gets help while an item is still running, as on Linux, and a
+  program stops with `FILE_SHRANK` when another one shortens a file it has
+  mapped.
 - `real_path` in `std/system/file` follows every link in a path and gives the
   absolute path of what is really there. `working_folder` gives the folder
   that relative paths start from.

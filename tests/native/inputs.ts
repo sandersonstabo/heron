@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { Effect } from "effect";
 import { expect } from "vitest";
 import { build, new_path, run, write_files } from "../heron.ts";
+import { on_mac } from "../platform.ts";
 
 export const driver_source = (name: string) =>
   Effect.try(() => {
@@ -21,7 +22,7 @@ export const driver = (name: string) =>
 
 export const assemble = (source: string, name = "file.o"): string => {
   const path = new_path(name);
-  expect(run("as", source + "\n", "--64", "-o", path)).toMatchObject({ status: 0, stderr: "" });
+  expect(on_mac ? run("clang", source + "\n", "--target=x86_64-linux-gnu", "-x", "assembler", "-c", "-o", path, "-") : run("as", source + "\n", "--64", "-o", path)).toMatchObject({ status: 0, stderr: "" });
   return path;
 };
 

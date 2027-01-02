@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { Effect } from "effect";
 import { expect, test } from "vitest";
 import { build, new_path, run, write_files } from "../heron.ts";
+import { on_linux } from "../platform.ts";
 
 const registers = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
 const instructions = ["vpxor", "shrx", "sarx", "vaddps", "vpmultishiftqb", "vpmovzxbq", "vpternlogq"] as const;
@@ -64,4 +65,4 @@ const compare = Effect.gen(function* () {
   expect(result.bytes.equals(expected)).toBe(true);
 });
 
-test("VEX and EVEX agree with the assembler across registers, addressing modes, masks and tuple sizes", () => Effect.runSync(compare));
+test.runIf(on_linux)("VEX and EVEX agree with the assembler across registers, addressing modes, masks and tuple sizes", () => Effect.runSync(compare));

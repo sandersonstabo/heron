@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, test } from "vitest";
 import { compiler, run, write_files } from "../heron.ts";
+import { on_linux } from "../platform.ts";
 
 const values = `use std/crypto/secret as s
 use std/number/integer (hex)
@@ -130,7 +131,7 @@ describe.each(["debug", "release"])("secret numbers in %s", (profile) => {
     expect(run(compiler(), "", "run", `--profile=${profile}`, `${root}/values.heron`)).toMatchObject({ status: 0, stdout });
   });
 
-  test("take the same instructions whatever they are", () => {
+  test.runIf(on_linux)("take the same instructions whatever they are", () => {
     const root = write_files({ "secret.heron": computed });
     expect(run(compiler(), "", "build", `--profile=${profile}`, `${root}/secret.heron`, `${root}/secret`)).toMatchObject({ status: 0 });
     const texts = ["~".repeat(24), "\u0001".repeat(24)];

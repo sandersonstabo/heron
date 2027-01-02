@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { compiler, new_path, run, watched, write_files, type Files } from "../../heron.ts";
+import { on_mac } from "../../platform.ts";
 import { module_text, program, project } from "./inputs.ts";
 import { git_server, heron, listening, type Outcome } from "./server.ts";
 
@@ -107,7 +108,7 @@ test("native objects come along, are checked, and link into a program, with valu
   }
   const inner = new_path("inner");
   cpSync("packages/sqlite", inner, { recursive: true });
-  appendFileSync(join(inner, "vendor/sqlite.o"), "x");
+  appendFileSync(join(inner, on_mac ? "vendor/aarch64/sqlite.o" : "vendor/sqlite.o"), "x");
   p.save("heron.packages", `use sqlite ${inner}\n`);
   refused(await heron(p, "build"), "NATIVE_PACKAGE");
 });
@@ -267,7 +268,11 @@ test("links, submodules, paths that differ only in capitals and hidden parents a
   symlinkSync("/etc/passwd", join(linked.work, "src/word.heron"));
   linked.publish({ "src/linked.heron": module_text("a") });
   const alike = server.repository("alike");
-  alike.publish({ "src/alike.heron": module_text("a"), "src/Alike.heron": module_text("b") });
+  alike.publish({ "src/alike.heron": module_text("a") });
+  alike.git("config", "core.ignorecase", "false");
+  alike.git("update-index", "--add", "--cacheinfo", `100644,${alike.git("rev-parse", "HEAD:src/alike.heron").trim()},src/Alike.heron`);
+  alike.git("commit", "-qm", "Alike");
+  alike.push_raw("HEAD");
   const nested = server.repository("nested");
   nested.publish({ "src/nested.heron": module_text("a") });
   nested.git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},src/inner`);

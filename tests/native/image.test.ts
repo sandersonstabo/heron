@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { Effect } from "effect";
 import { beforeAll, expect, test } from "vitest";
 import { new_path, run } from "../heron.ts";
+import { on_linux } from "../platform.ts";
 import { archive, assemble, driver } from "./inputs.ts";
 
 const tools = { link: "" };
@@ -32,7 +33,7 @@ const segments = (path: string) => {
   });
 };
 
-test("an archive call observes aligned storage, the winning definition, a GOT address and an absent weak reference", () => {
+test.runIf(on_linux)("an archive call observes aligned storage, the winning definition, a GOT address and an absent weak reference", () => {
   const entry = assemble(`.globl _start
 .weak optional
 .comm bytes,3,2
@@ -92,7 +93,7 @@ value:
   }
 });
 
-test.each([".init", ".fini", ".text.pieces", "steps"])("pieces of %s run together in link order", (section) => {
+test.runIf(on_linux).each([".init", ".fini", ".text.pieces", "steps"])("pieces of %s run together in link order", (section) => {
   const first = assemble(`.section ${section},"ax",@progbits
 .globl _init
 _init: push %rbx; mov $1,%ebx
@@ -118,7 +119,7 @@ middle: imul $4,%ebx,%ebx`));
   }
 });
 
-test("preinitializers keep link order across sections and legacy arrays fail by name", () => {
+test.runIf(on_linux)("preinitializers keep link order across sections and legacy arrays fail by name", () => {
   const first = assemble(`.globl _start
 _start:
   mov $__preinit_array_start,%rbx
@@ -148,7 +149,7 @@ one: mov $4,%edi; ret
   }
 });
 
-test("start and stop delimit the selected contributions to an identifier section", () => {
+test.runIf(on_linux)("start and stop delimit the selected contributions to an identifier section", () => {
   const read = (name: string, weak: boolean) =>
     assemble(`.globl _start
 ${weak ? ".weak __start_" + name + ",__stop_" + name : ""}
@@ -191,7 +192,7 @@ done:
   }
 });
 
-test("image boundaries include BSS and respect a program's definition of end", () => {
+test.runIf(on_linux)("image boundaries include BSS and respect a program's definition of end", () => {
   const bounds = assemble(`.globl _start
 _start:
   mov $1,%edi
@@ -226,7 +227,7 @@ after_zero:`);
   expect(run(linked(bounds, own)).status).toBe(42);
 });
 
-test("the linker orders initializers by priority, keeps equal priorities stable and exposes both ends", () => {
+test.runIf(on_linux)("the linker orders initializers by priority, keeps equal priorities stable and exposes both ends", () => {
   const entry = assemble(`.globl _start
 _start:
   mov $__init_array_start,%rbx
@@ -264,7 +265,7 @@ done:
   });
 });
 
-test("the thread image and thread offsets include initialized bytes, zero fill and alignment padding", () => {
+test.runIf(on_linux)("the thread image and thread offsets include initialized bytes, zero fill and alignment padding", () => {
   const entry = assemble(`.globl _start
 _start:
   mov $from_data@tpoff,%rdi
@@ -286,7 +287,7 @@ from_bss: .zero 9`);
   });
 });
 
-test.each([
+test.runIf(on_linux).each([
   [".long far", "unsigned 32-bit address overflow"],
   ["mov $far,%rax", "signed 32-bit offset overflow"],
   ["call far", "signed 32-bit offset overflow"],

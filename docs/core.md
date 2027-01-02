@@ -559,10 +559,10 @@ A program reads its system at run time the same way everywhere, because the port
 
 - On Windows a full path is written `/C:/Users/ada/notes.txt`, and a shared folder `/UNC/server/share/notes.txt`. `here` and the other ports give paths in this form, so `std/system/path` works on them. Ports that take a path also accept `C:\Users\ada`, as a user would type it.
 - macOS refuses to run a program whose signature is missing, so a Mac program carries one. It is made from the program's own bytes, needs no Apple account and is the same whoever builds it. Changing a byte of the file breaks it.
-- A Mac refuses to make a file whose name is not UTF-8. `map_file` there keeps the bytes a file had when somebody makes it shorter, where Linux stops the program with `FILE_SHRANK`.
+- A Mac refuses to make a file whose name is not UTF-8.
 - Heron files can have Windows line endings, which Git on Windows adds by default. Files that a program embeds or a package pins are taken byte for byte, so mark those with `-text` in `.gitattributes`.
 - Windows has no access bits. `set_mode` succeeds and changes nothing, and `file_facts` tells whether a file is read-only.
-- On Windows and Macs, `map∥` gets help each time an item is done. On Linux it also gets help while an item is running, so one slow item with a `map∥` of its own is shared sooner there.
+- On Windows, `map∥` gets help each time an item is done. On Linux and Macs it also gets help while an item is running, so one slow item with a `map∥` of its own is shared sooner there.
 - Windows has no signals. Ctrl+C arrives as `Interrupt`, Ctrl+Break as `Quit`, and closing the window as `Hangup`. Sending another program a signal ends it.
 - `HOME` is the user's folder on every system. Trusted certificates, name servers and time zones come from the system.
 - A program that uses a [C library](native.md) can be built for each system the library has objects for. `sqlite` and `fonts` have them for all three. `wayland`, `vulkan` and `paint` draw through Linux libraries and are for Linux only.
