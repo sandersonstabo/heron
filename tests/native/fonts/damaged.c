@@ -49,15 +49,14 @@ static void collection(uint8_t *file, uint32_t size) {
         if (!memcmp(tag, "head", 4)) head = tag;
     }
     assert(head);
-    uint8_t *adjustment = packet + 8 + be32(head + 8) + 8;
-    put_word(adjustment, 17);
-    for (unsigned style = 0; style < 2; ++style) {
+    uint8_t *magic = packet + 8 + be32(head + 8) + 12;
+    for (uint32_t stale = 0; stale < 2; ++stale) {
         font_book *book = NULL;
         assert(!load_fonts(packet, length + 16, &book));
         close_fonts(book);
-        head[7] ^= 64;
+        *magic ^= 64;
         rejected(packet, length);
-        head[7] ^= 64;
+        *magic ^= 64;
         put_word(head + 4, be32(head + 4) + 17);
     }
     packet[8 + length] = 1;
@@ -105,14 +104,14 @@ static void exercise(uint8_t *packet, uint32_t size) {
         uint32_t offset = be32(tag + 8), length = be32(tag + 12);
         assert(offset <= size && length <= size - offset);
         if (!length) continue;
-        for (size_t j = 4; j < 16; ++j) {
+        int head = !memcmp(tag, "head", 4);
+        for (size_t j = head ? 8 : 4; j < (head ? 12 : 16); ++j) {
             tag[j] ^= 128;
             rejected(packet, size);
             tag[j] ^= 128;
         }
         for (uint32_t j = 0; j < length; j += 1 + length / 8) checked_payload(packet, size, tag, j);
-        for (uint32_t j = 0; j < length; j += 1 + length / 64) {
-            if (!memcmp(tag, "head", 4) && j >= 8 && j < 12) continue;
+        for (uint32_t j = head ? 12 : 0; j < (head ? 16 : length); j += 1 + (head ? 0 : length / 64)) {
             file[offset + j] ^= 1u << (j % 8);
             rejected(packet, size);
             file[offset + j] ^= 1u << (j % 8);
